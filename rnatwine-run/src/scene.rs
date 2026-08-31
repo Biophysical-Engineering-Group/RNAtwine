@@ -928,11 +928,11 @@ fn curvature(p: &[[f64; 3]], breaks: &[bool], w: usize) -> (Vec<f64>, Vec<bool>)
     if n < 2 * w + 1 {
         return (t, measured);
     }
+    // The window is `[i - w, i + w)` — half-open, matching the original index
+    // loop exactly. `i + w` is in bounds because `i < n - w`.
     'outer: for i in w..n - w {
-        for j in i - w..i + w {
-            if breaks[j] {
-                continue 'outer;
-            }
+        if breaks[i - w..i + w].iter().any(|&b| b) {
+            continue 'outer;
         }
         let a = to_f32(sub_f64(p[i], p[i - w]));
         let b = to_f32(sub_f64(p[i + w], p[i]));

@@ -238,9 +238,30 @@ mod tests {
 
     #[test]
     fn saving_into_an_unwritable_location_reports_false_and_does_not_panic() {
-        // The build machine's $HOME is not writable; this must degrade quietly.
-        let p = Path::new("/rnatwine_prefs_definitely_not_writable/prefs.json");
-        assert!(!Prefs::default().save_to(p));
+        // A save that cannot happen must return false rather than panicking:
+        // the build machine's $HOME is not writable, and a user can point the
+        // app at a read-only volume.
+        //
+        // The unwritable location is constructed by putting a regular FILE
+        // where `save_to` expects a directory, so `create_dir_all` fails with
+        // NotADirectory. The earlier version of this test used the absolute
+        // Unix path `/rnatwine_prefs_definitely_not_writable/prefs.json` and
+        // FAILED ON WINDOWS in CI: there that path resolves to
+        // `C:\rnatwine_prefs_definitely_not_writable\`, and the GitHub runner
+        // is administrator, so the directory was created and the save
+        // succeeded — the test asserted the opposite of what it measured.
+        // Do not reintroduce a hardcoded path whose writability depends on the
+        // platform's root permissions.
+        let d = scratch("unwritable");
+        let blocker = d.join("i_am_a_file_not_a_directory");
+        std::fs::write(&blocker, b"x").expect("write blocker");
+        let p = blocker.join("prefs.json");
+        assert!(
+            !Prefs::default().save_to(&p),
+            "save_to({}) should fail: its parent is a file",
+            p.display()
+        );
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

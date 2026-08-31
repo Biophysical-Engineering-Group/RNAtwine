@@ -64,9 +64,9 @@ These were run on macOS/arm64 and passed:
   reasoned from what `rfd`, `winit` and `wgpu` link, not from a successful build.
 * **Every cross-compilation target.** `rustup target list --installed` shows only
   `aarch64-apple-darwin`.
-* **All pinned action versions** (`actions/checkout@v4`,
+* **All pinned action versions** (`actions/checkout@v5`,
   `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`,
-  `actions/upload-artifact@v4`, `actions/download-artifact@v4`,
+  `actions/upload-artifact@v5`, `actions/download-artifact@v5`,
   `softprops/action-gh-release@v2`) — pinned by major version, never `@master`,
   but not resolved against the marketplace.
 * **Release publication.** No Release was created; `permissions: contents:

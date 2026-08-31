@@ -23,9 +23,25 @@ rnatwine-run = { path = "../rnatwine-run" }
 # separately, so the interactive path and the headless path cannot end up on two
 # incompatible wgpu versions (an `egui-wgpu` built against a different `wgpu`
 # than the one creating the device fails at the `RenderPass` type, not at link).
+# `x11` and `wayland` are LOAD-BEARING and must not be dropped again.
+# `default-features = false` (above) switches off eframe's defaults, which
+# normally include BOTH — and with neither set, `winit` reaches its platform
+# match with no Linux backend selected and fails at
+# `compile_error!("The platform you're compiling for is not supported by
+# winit")`. That is a compile error in a dependency, not a missing system
+# package, so no amount of apt installs fixes it; CI on ubuntu-latest failed
+# exactly this way on the first push.
+#
+# Both are listed unconditionally rather than behind a target cfg because
+# `winit` gates its x11/wayland dependencies on
+# `cfg(all(unix, not(target_os = "macos")))` internally, so the features are
+# inert on macOS and Windows. Listing both (rather than x11 alone) keeps the
+# app native on Wayland sessions instead of going through XWayland.
 eframe = { version = "0.36", default-features = false, features = [
     "wgpu",
     "default_fonts",
+    "x11",
+    "wayland",
 ] }
 egui = "0.36"
 bytemuck = { version = "1.25", features = ["derive"] }

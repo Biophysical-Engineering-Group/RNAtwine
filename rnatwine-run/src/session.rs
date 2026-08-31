@@ -53,7 +53,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 use std::sync::{mpsc, Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
@@ -282,7 +282,7 @@ impl Observer for WorkerObserver {
         if self.cancel.load(Ordering::Relaxed) {
             return Control::Stop;
         }
-        if p.n_iter % self.report_every == 0 {
+        if p.n_iter.is_multiple_of(self.report_every) {
             // A closed channel means the UI is gone; that is not a reason to
             // stop the solve, so the send result is deliberately ignored.
             let _ = self.tx.send(Progress {
@@ -292,7 +292,7 @@ impl Observer for WorkerObserver {
                 grad_inf: p.grad_inf,
             });
         }
-        if p.n_iter % self.every == 0 {
+        if p.n_iter.is_multiple_of(self.every) {
             if let Ok(mut g) = self.preview.lock() {
                 *g = Some(p.x.to_vec());
             }
@@ -367,11 +367,11 @@ impl SolveHandle {
     ///
     /// Returns `Some` exactly once, when the worker finishes.
     pub fn poll(&mut self) -> Option<SolveOutcome> {
-        loop {
-            match self.progress.try_recv() {
-                Ok(p) => self.last = Some(p),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        // Drain every queued progress message, keeping only the newest. A
+        // disconnected channel ends the drain the same way an empty one does:
+        // the worker is gone, so there is nothing further to read.
+        while let Ok(p) = self.progress.try_recv() {
+            self.last = Some(p);
         }
         if self.finished {
             return None;
