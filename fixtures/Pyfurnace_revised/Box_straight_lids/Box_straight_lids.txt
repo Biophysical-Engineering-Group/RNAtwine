@@ -1,0 +1,253 @@
+>Box_straight_lids
+Sequence:
+NNNKNNNNNNKNNNNNNNNNNKNNNKNNNNNNNKNNNNNNKNNNNKNNNAANNNNNNANNNKNNNNKNNNNNNKNNNNNNNKNNNKNNNNNNNNKNNNNNKNNNKNNNNNNKNNNNKNNNKNAANNNNNNANKNNNKNNNNKNNNNNNKNNNKNNNNNKNNNNNNNNNNNNKNNNKNNNKNNNKNNKNNNNKNNNNNNAANNNNNNANNNNNNKNNNNKNNKNNNKNNNKNNNKNNNNNNNNNNNNNNKNNNNNNKNNNNUUCGNNNNKNNNNNNKNNNNNNNKNNNKNNNKNNNNNNNUUCGNNNNNNNKNNNKNNNKNNNNNNKNNNKNNNNKNNNNKNUUCGNKNNNNKNNNNKNNNKNNNNNKNNNNKNNNNKNNNKNUUCGNKNNNKNNNNKNNNNKNNNNNNNNNNKNNNNUUCGNNNNKNNNNNNNKNNNNKNNNNGAUGGAUUAGACCAUCCAACGCANNNNKNNNNKNNNNNNNKNNNKNNNKNNCCCGGACACCACCGGGCAGACAANNKNNNKNNNKNNNNNNKNNNNNKNNNNCAUGGAUUACACCAUGCAACGCANNNNKNNNNNKNNNNNKNNNNKNNNNUUCGNNNNKNNNNNNNNKNNNNUUCGNNNNKNNNNNNKNNNKNUUCGNKNNNKNNNNNKNNNNUUCGNNNNKNNNNNNKNNNKNNKNNAANNNNNNANNKNNKNNNKNNNNNKNNNNKNNKNNAANNNNNNANNKNNKNNNNKNNNNKNNNNNNKNNNAANNNNNNANNNKNNNNNNKNNKNNNNNNNNKNNNNAANNNNNNANNNNKNNNNNNNNNNNKNNNKNNNAANNNNNNANNNKNNNKNNNNNNNNNKNNNNKNNNAANNNNNNANNNKNNNNKNNNNNNNKNNNNNKNNAANNNNNNANNKNNNNNKNNNNNNNNNKNNNNKNNNAANNNNNNANNNKNNNNKNNNNNNNKNNNKNNAANNNNNNANNKNNNKNNNNNNNNNNKNNNNKNNNAANNNNNNANNNKNNNNKNNNNNKNNNNNNKNNNAANNNNNNANNNKNNNNNNKNNNNNNNNNNNKNNNNAANNNNNNANNNNKNNNNNNNNNNNNKNNNNKNNAANNNNNNANNKNNNNKNNNNNNKNNNNKNNKNNAANNNNNNANNKNNKNNNNKNNNNNNNNKNNNNNNKNNNNNNNKNNNNNKNNNNNNNNNKNNNNKNNAANNNNNNANNKNNNNKNNNNNNNNKNNKNNKNNAANNNNNNANNKNNKNNKNNNNKNNNNKNNNNKNAANNNNNNANKNNNNKNNNNNNKNNNNKNNNNAANNNNNNANNNNKNNNNKNNNNNNNKNNNNKNNAANNNNNNANNKNNNNKNNNNNNNKNNNNKNNNAANNNNNNANNNKNNNNKNNNNNNNNNNKNNNNKNNAANNNNNNANNKNNNNKNNNNNNKNNNKNNNNAANNNNNNANNNNKNNNKNNNNNNNNKNNNKNNNAANNNNNNANNNKNNNKNNNNNNNKNNNNKNNNAANNNNNNANNNKNNNNKNNNNNKNNNKNNNNKNNAANNNNNNANNKNNNNKNNNNNNKNNNNNKNNAANNNNNNANNKNNNNNKNNNNNNNKNNNNNKNAANNNNNNANKNNNNNKNNNNNNKNNKNNNNKNAANNNNNNANKNNNNKNNKNNNKNNNKNNNNKNNNKNNNNKNNNNNNKNNNNKNNNNNNNNNNNNNNNNNNNNNNNNANNKNNNNKNNNNNNKNNNNKNNNKNNNNKNNNKNNNNNNKNNNKNNKNNNKNNNKNNNNNKNNNNNKNNNNNNNNNNNNNNNNNNNNNNNNNANNNKNNNNNKNNNNNKNNNKNNNKNNKNNNKNNNNNNNNNNKNNNNNKNNKNNNNKNNNNNNKNNNNNKNNNNNNNNNNNNNNNNNNNNNNNNNANNNKNNNNNKNNNNNNKNNNNKNNKNNNNNKNNNNNKNNNNNNNKNNNNNKNNNNUUCGNNNNKNNNNNKNNNNNNNKNNNNNNKNNNNNKNNNUUCGNNNKNNNNNKNNNNNNKNNNNNNNKNNNKNNNNNKNNNUUCGNNNKNNNNNKNNNKNNNNNNNKNNNNNNKNNNNNKNNNNNNKNNNUUCGNNNKNNNNNNKNNNNNKNNNNNNKNNNNNNNNNNNKNNNUUCGNNNKNNNNNNNKNNNNKNNNAANNNNNNANNNKNNNNKNNNNSSSNKNNNKNNAANNNNNNANNKNNNKNSSSNNKNNNNNNKNNNAANNNNNNANNNKNNNNNNKNNKNNNNNNKNNNUUCGNNNKNNNNNNNNNNNKNNUUCGNNKNNNNNNNNNNNKNNUUCGNNKNNNNNNNNNNNKNNNUUCGNNNKNNNNNNNNNNKNNNNNKNNNN
+Structure:
+(((((((((((((((((((((((((((((((((((((((((((((((((.........)))))))))))))))))))))))))))))))(((((((((((((((((((((((((((((((((.........))))))))))))))))))))))))))))))))(((((((((((((((((((((((((((((((((((.........)))))))))))))))))))))))))))))))))((((((((((((((((((((....))))))))))))))))(((((((((((((((((((....))))))))))))))))))((((((((((((((((((((....))))))))))))))))))(((((((((((((((((((....))))))))))))))))))(((((((((((((....))))))))(((((((((((((((((((......))))).......)))))))))))))((((((((((((((((((((......))))).......)))))))))))))((((((((((((((((((((......))))).......))))))))))))))((((((((((((....))))))))((((((((((....))))))))(((((((((....))))))))((((((((....))))))))(((((((((((((..[[[[[[.))))))))))))))((((((((((((..[[[[[[.))))))))))))))((((((((((((..[[[[[[.))))))))))))))))(((((((((((..[[[[[[.))))))))))))((((((((((((..[[[[[[.))))))))))))))((((((((((((..[[[[[[.)))))))))))))((((((((((((..[[[[[[.)))))))))))))))))((((((((((..[[[[[[.)))))))))))((((((((((((..[[[[[[.))))))))))))))((((((((((((..[[[[[[.)))))))))))))((((((((((((..[[[[[[.))))))))))))))))(((((((((((..[[[[[[.)))))))))))))((((((((((((..[[[[[[.)))))))))))))((((((((((((..[[[[[[.))))))))))))))))))))))))))))))((((((((((((((((((((((((((((..]]]]]].))))))))))))(((((((((((((..]]]]]].)))))))))))((((((((((((((..]]]]]].))))))))))(((((((((((((..]]]]]].))))))))))))(((((((((((((..]]]]]].)))))))))))(((((((((((((..]]]]]].))))))))))))(((((((((((((((..]]]]]].))))))))))(((((((((((((..]]]]]].))))))))))))(((((((((((((..]]]]]].)))))))))))(((((((((((((..]]]]]].))))))))))))((((((((((((((..]]]]]].))))))))))(((((((((((((..]]]]]].)))))))))))(((((((((((((..]]]]]].))))))))))))((((((((((((..]]]]]].))))))))))))(((((((((((((((((((((((((((((((((((((((......))))).......)))))))))))))))))))))))))))))))))))((((((((((((((((((((((((((((((((((((((((......))))).......)))))))))))))))))))))))))))))))))))))((((((((((((((((((((((((((((((((((((((((......))))).......)))))))))))))))))))))))))))))))))))))))((((((((((((((((....)))))))))))))))))((((((((((((((((((....))))))))))))))))))))((((((((((((((((((....)))))))))))))))))))((((((((((((((((((((((((((....)))))))))))))))))))))))))))))))((((((((....)))))))))(((((((((((.........)))))))))))))(((((((((((.........))))))))))))((((((((((((.........))))))))))))))))((((((((....))))))))))((((((((....)))))))))((((((((....))))))))((((((((((....)))))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(51, 56)], 'ind_rev': [(561, 566)], 'E': -6.95, 'dE': 0.5}, '0_1': {'ind_fwd': [(1200, 1205)], 'ind_rev': [(1133, 1138)], 'E': -7.0, 'dE': 1.0}, '2': {'ind_fwd': [(124, 129)], 'ind_rev': [(510, 515)], 'E': -6.65, 'dE': 0.5}, '0_2': {'ind_fwd': [(1234, 1239)], 'ind_rev': [(1099, 1104)], 'E': -7.0, 'dE': 1.0}, '3': {'ind_fwd': [(200, 205)], 'ind_rev': [(459, 464)], 'E': -6.95, 'dE': 0.5}, '0_3': {'ind_fwd': [(1268, 1273)], 'ind_rev': [(1065, 1070)], 'E': -7.0, 'dE': 1.0}, '4': {'ind_fwd': [(2219, 2224)], 'ind_rev': [(1704, 1709)], 'E': -7.0, 'dE': 1.0}, '0_4': {'ind_fwd': [(1300, 1305)], 'ind_rev': [(1029, 1034)], 'E': -7.0, 'dE': 1.0}, '5': {'ind_fwd': [(2186, 2191)], 'ind_rev': [(1797, 1802)], 'E': -7.0, 'dE': 1.0}, '0_5': {'ind_fwd': [(1334, 1339)], 'ind_rev': [(995, 1000)], 'E': -7.0, 'dE': 1.0}, '6': {'ind_fwd': [(2153, 2158)], 'ind_rev': [(1892, 1897)], 'E': -7.0, 'dE': 1.0}, '0_6': {'ind_fwd': [(1367, 1372)], 'ind_rev': [(960, 965)], 'E': -7.0, 'dE': 1.0}, '0_7': {'ind_fwd': [(1403, 1408)], 'ind_rev': [(928, 933)], 'E': -7.0, 'dE': 1.0}, '0_8': {'ind_fwd': [(1435, 1440)], 'ind_rev': [(892, 897)], 'E': -7.0, 'dE': 1.0}, '0_9': {'ind_fwd': [(1469, 1474)], 'ind_rev': [(858, 863)], 'E': -7.0, 'dE': 1.0}, '0_10': {'ind_fwd': [(1502, 1507)], 'ind_rev': [(823, 828)], 'E': -7.0, 'dE': 1.0}, '0_11': {'ind_fwd': [(1537, 1542)], 'ind_rev': [(790, 795)], 'E': -7.0, 'dE': 1.0}, '0_12': {'ind_fwd': [(1569, 1574)], 'ind_rev': [(754, 759)], 'E': -7.0, 'dE': 1.0}, '0_13': {'ind_fwd': [(1602, 1607)], 'ind_rev': [(719, 724)], 'E': -7.0, 'dE': 1.0}, '0_14': {'ind_fwd': [(1635, 1640)], 'ind_rev': [(684, 689)], 'E': -7.0, 'dE': 1.0}}
+
+Blueprint:
+
+                                                                                             ╭───────╮                          
+╭CGNNNKNNNN──NN───NNNNKNNNNNKNNNN─3 5─NNNKNNNNNNKNNNNN──NN──NNNKNNNKNNNNNNNKNNNNNNKNNNNKNNNAA┼─NNNNNN╯                          
+│  ┊┊┊┊┊┊┊┊  ┊┊   ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                                  
+╰UUNNNKNNNN──NN╮╭─NNNNKNNNNNKNNNN─────NNNKNNNNNNKNNNNN──NN╮╭NNNKNNNKNNNNNNNKNNNNNNKNNNNKNNNA─╯                                  
+               ││                                         ││                                                                    
+               ↑↓                                         ↑↓                                                                    
+               ││                 ╭───────╮               ││                                     ╭───────╮                      
+    ╭CGNNKNNNNN╯╰N──NNNNKNNNNKNNAA┼─NNNNNN╯╭─ANNKNNKNNNNKN╯╰N──NNNNKNNNNNKNNNKNNNNNNKNNNNKNNNKNAA┼─NNNNNN╯                      
+    │  ┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                              
+    ╰UUNNKNNNNN──N╮╭NNNNKNNNNKNNA─╯╭NNNNNN─┼AANNKNNKNNNNKN──N╮╭NNNNKNNNNNKNNNKNNNNNNKNNNNKNNNKNA─╯                              
+                  ││               ╰───────╯                 ││                                                                 
+                  ││                                         ││                                                                 
+                  ↑↓                                         ↑↓                                                                 
+                  ││                 ╭───────╮               ││                                       ╭───────╮                 
+       ╭CGNNKNNNNN╯╰NN──NNKNNKNNKNNAA┼─NNNNNN╯╭─ANNKNNNNKNNNN╯╰NN──NNNNNNKNNNKNNNKNNNKNNKNNNNKNNNNNNAA┼─NNNNNN╯                 
+       │  ┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                         
+       ╰UUNNKNNNNN──NN╮╭NNKNNKNNKNNA─╯╭NNNNNN─┼AANNKNNNNKNNNN──NN╮╭NNNNNNKNNNKNNNKNNNKNNKNNNNKNNNNNNA─╯                         
+                      ││              ╰───────╯                  ││                                                             
+                      ││                                         ││                                                             
+                      ↑↓                                         ↑↓                                                             
+                      ││                  ╭───────╮              ││                                                             
+           ╭CGNNNKNNNN╯╰NNKN──NNNKNNNNKNAA┼─NNNNNN╯╭─ANNNNKNNNNNN╯╰NNNN──NNNNKNNNNNNKNNNNUU╮                                    
+           │  ┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                                    
+           ╰UUNNNKNNNN──NNKN╮╭NNNKNNNNKNA─╯╭NNNNNN─┼AANNNNKNNNNNN──NNNN╮╭NNNNKNNNNNNKNNNNGC╯                                    
+                            ││             ╰───────╯                   ││                                                       
+                            ││                                         ││                                                       
+                            ↑↓                                         ↑↓                                                       
+                            ││                 ╭───────╮               ││                                                       
+             ╭─ANNNKNNNNNNKN╯╰N──NNKNNNNKNNNNAA┼─NNNNNN╯╭─ANNNKNNNNNNKN╯╰N──NNKNNNKNNNKNNNNNNNUU╮                               
+             │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                               
+     ╭NNNNNN─┼AANNNKNNNNNNKN──N╮╭NNKNNNNKNNNNA─╯╭NNNNNN─┼AANNNKNNNNNNKN──N╮╭NNKNNNKNNNKNNNNNNNGC╯                               
+     ╰───────╯                 ││               ╰───────╯                 ││                                                    
+                               ││                                         ││                                                    
+                               ↑↓                                         ↑↓                                                    
+                               ││                 ╭───────╮               ││                                                    
+                 ╭─ANNKNNNKNSSS╯╰NN──NNNKNNNNKNNAA┼─NNNNNN╯╭─ANNNKNNNNKNNN╯╰NN──NNKNNNKNNNNKNNNNKNUU╮                           
+                 │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                           
+         ╭NNNNNN─┼AANNKNNNKNSSS──NN╮╭NNNKNNNNKNNA─╯╭NNNNNN─┼AANNNKNNNNKNNN──NN╮╭NNKNNNKNNNNKNNNNKNGC╯                           
+         ╰───────╯                 ││              ╰───────╯                  ││                                                
+                                   ││                                         ││                                                
+                                   ↑↓                                         ↑↓                                                
+                                   ││                 ╭───────╮               ││                                                
+                     ╭─ANNNKNNNNKNN╯╰N──NNNKNNNNKNNNAA┼─NNNNNN╯╭─ANNKNNNKNNNNN╯╰N──NNKNNNNKNNNNKNNNKNUU╮                        
+                     │  ┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                        
+             ╭NNNNNN─┼AANNNKNNNNKNN──N╮╭NNNKNNNNKNNNA─╯╭NNNNNN─┼AANNKNNNKNNNNN──N╮╭NNKNNNNKNNNNKNNNKNGC╯                        
+             ╰───────╯                ││               ╰───────╯                 ││                                             
+                                      ││                                         ││                                             
+                                      ↑↓                                         ↑↓                                             
+                                      ││                   ╭───────╮             ││                                             
+                           ╭CGNNNKNNNN╯╰NNNNN──NNKNNNNKNNAA┼─NNNNNN╯╭─ANNNKNNNNKN╯╰NNNNN──NNNKNNNNUU╮                           
+                           │  ┊┊┊┊┊┊┊┊  ┊┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊  ┊┊┊┊┊┊┊┊  │                           
+                           ╰UUNNNKNNNN──NNNNN╮╭NNKNNNNKNNA─╯╭NNNNNN─┼AANNNKNNNNKN──NNNNN╮╭NNNKNNNNGC╯                           
+                                             ││             ╰───────╯                   ││                                      
+                                             ││                                         ││                                      
+                                             ↑↓                                         ↑↓                                      
+                                             ││                                         ││                ╭─GAUGGAUUAGA╮        
+                                             ││                                         ││                │ ┊┊┊┊┊      │        
+                                             ││                                         ││                │╭CUACC──────╯        
+                                             ││                 ╭───────╮               ││                ││╭───────╮           
+                ╭CGNNNKNNNNNNKNNNNNKNNNNNNKNN╯╰N──NNNKNNNKNNNNAA┼─NNNNNN╯╭─ANNKNNNNNKNNN╯╰N──NNNKNNNNKNNNN╯╰┼─CAACGC╯           
+                │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊  │                   
+                ╰UUNNNKNNNNNNKNNNNNKNNNNNNKNN──N╮╭NNNKNNNKNNNNA─╯╭NNNNNN─┼AANNKNNNNNKNNN──N╮╭NNNKNNNNKNNNNA─╯                   
+                                                ││               ╰───────╯                 ││                                   
+                                                ││                                         ││                                   
+                                                ↑↓                                         ↑↓                                   
+                                                ││                                         ││                 ╭─CCCGGACACCA╮    
+                                                ││                                         ││                 │ ┊┊┊┊┊      │    
+                                                ││                                         ││                 │╭GGGCC──────╯    
+                                                ││                 ╭───────╮               ││                 ││╭───────╮       
+                           ╭CGNNNKNNNNNKNNNKNNNN╯╰NN──NNNKNNNKNNNAA┼─NNNNNN╯╭─ANNNKNNNNKNNN╯╰NN──NNKNNNKNNNKNN╯╰┼─CAGACA╯       
+                           │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊  │               
+                           ╰UUNNNKNNNNNKNNNKNNNN──NN╮╭NNNKNNNKNNNA─╯╭NNNNNN─┼AANNNKNNNNKNNN──NN╮╭NNKNNNKNNNKNNA─╯               
+                                                    ││              ╰───────╯                  ││                               
+                                                    ││                                         ││                               
+                                                    ↑↓                                         ↑↓                               
+                                                    ││                                         ││                 ╭─CAUGGAUUACA╮
+                                                    ││                                         ││                 │ ┊┊┊┊┊      │
+                                                    ││                                         ││                 │╭GUACC──────╯
+                                                    ││                 ╭───────╮               ││                 ││╭───────╮   
+                               ╭CGNNNKNNNNNKNNNNNNKN╯╰N──NNNKNNNNKNNNAA┼─NNNNNN╯╭─ANNNKNNNKNNNN╯╰N──NNNKNNNNNKNNNN╯╰┼─CAACGC╯   
+                               │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │           
+                               ╰UUNNNKNNNNNKNNNNNNKN──N╮╭NNNKNNNNKNNNA─╯╭NNNNNN─┼AANNNKNNNKNNNN──N╮╭NNNKNNNNNKNNNNA─╯           
+                                                       ││               ╰───────╯                 ││                            
+                                                       ││                                         ││                            
+                                                       ↑↓                                         ↑↓                            
+                                                       ││                  ╭───────╮              ││                            
+                                    ╭CGNNNNKNNNNNKNNNNN╯╰NNKN──NNKNNNNKNNAA┼─NNNNNN╯╭─ANNNNKNNNNNN╯╰NNKN──NNNKNNNNUU╮           
+                                    │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊  │           
+                                    ╰UUNNNNKNNNNNKNNNNN──NNKN╮╭NNKNNNNKNNA─╯╭NNNNNN─┼AANNNNKNNNNNN──NNKN╮╭NNNKNNNNGC╯           
+                                                             ││             ╰───────╯                   ││                      
+                                                             ││                                         ││                      
+                                                             ↑↓                                         ↑↓                      
+                                                             ││                 ╭───────╮               ││                      
+           ╭─A────────────NNNKNNNNNKNNNNNNKNNNNKNNKNNNNNKNNNN╯╰NN──NNKNNNNNKNNAA┼─NNNNNN╯╭─ANNNKNNNNNNKN╯╰NN──NNNKNNNNUU╮       
+           │              ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊  │       
+   ╭NNNNNN─┼╮╭────────────NNNKNNNNNKNNNNNNKNNNNKNNKNNNNNKNNNN──NN╮╭NNKNNNNNKNNA─╯╭NNNNNN─┼AANNNKNNNNNNKN──NN╮╭NNNKNNNNGC╯       
+   ╰───────╯││                                                   ││              ╰───────╯                  ││                  
+            │╰NNNNNNNNNNN╮                                       ││                                         ││                  
+            │ ┊┊┊┊┊      │                                       ││                                         ││                  
+            ╰─NNNNN──────╯                                       ││                                         ││                  
+                                                                 ││                                         ││                  
+                                                                 ↑↓                                         ↑↓                  
+                                                                 ││                 ╭───────╮               ││                  
+               ╭─A────────────NNNKNNNNNKNNNNNKNNNKNNNKNNKNNNKNNNN╯╰N──NNNNKNNNNNKNAA┼─NNNNNN╯╭─ANNKNNKNNNNKN╯╰N──NNKNNNKNUU╮    
+               │              ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊  │    
+       ╭NNNNNN─┼╮╭────────────NNNKNNNNNKNNNNNKNNNKNNNKNNKNNNKNNNN──N╮╭NNNNKNNNNNKNA─╯╭NNNNNN─┼AANNKNNKNNNNKN──N╮╭NNKNNNKNGC╯    
+       ╰───────╯││                                                  ││               ╰───────╯                 ││               
+                │╰NNNNNNNNNNN╮                                      ││                                         ││               
+                │ ┊┊┊┊┊      │                                      ││                                         ││               
+                ╰─NNNNN──────╯                                      ││                                         ││               
+                                                                    ││                                         ││               
+                                                                    ↑↓                                         ↑↓               
+                                                                    ││              ╭───────╮                  ││               
+                 ╭─A────────────NNKNNNNKNNNNNNKNNNNKNNNKNNNNKNNNKN──╯╰NNKNNKNNNNKNAA┼─NNNNNN╯╭─ANNKNNKNNNKNNN──╯╰NNNKNNNNUU╮    
+                 │              ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊  │    
+         ╭NNNNNN─┼╮╭────────────NNKNNNNKNNNNNNKNNNNKNNNKNNNNKNNNKN────NNKNNKNNNNKNA─╯╭NNNNNN─┼AANNKNNKNNNKNNN────NNNKNNNNGC╯    
+         ╰───────╯││                                                                 ╰───────╯                                  
+                  │╰NNNNNNNNNNN╮                                                                                                
+                  │ ┊┊┊┊┊      │                                                                                                
+                  ╰─NNNNN──────╯                                                                                                
+
+Folding Barriers:
+
+                                                                                             ╭───────╮                          
+╭─────────────────────────────────3 5────────────────────────────────────────────────────────┼───────╯                          
+│  ┊┊┊┊┊┊┊┊  ┊┊   ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                                  
+╰──────────────╮╭─────────────────────────────────────────╮╭─────────────────────────────────╯                                  
+               ││                                         ││                                                                    
+               ↑↓                                         ↑↓                                                                    
+               ││                 ╭───────╮               ││                                     ╭───────╮                      
+    ╭──────────╯╰▄────────────────┼───────╯╭──────────────╯╰─────────────────────────────────────┼───────╯                      
+    │  ┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                              
+    ╰────────────▄╮╭──────────────╯╭───────┼─────────────────╮╭──────────────────────────────────╯                              
+                  ││               ╰───────╯                 ││                                                                 
+                  ││                                         ││                                                                 
+                  ↑↓                                         ↑↓                                                                 
+                  ││                 ╭───────╮               ││                                       ╭───────╮                 
+       ╭──────────╯╰▄▄───────────────┼───────╯╭──────────────╯╰───────────────────────────────────────┼───────╯                 
+       │  ┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                         
+       ╰────────────▄▄╮╭─────────────╯╭───────┼──────────────────╮╭───────────────────────────────────╯                         
+                      ││              ╰───────╯                  ││                                                             
+                      ││                                         ││                                                             
+                      ↑↓                                         ↑↓                                                             
+                      ││                  ╭───────╮              ││                                                             
+           ╭──────────╯╰▄▄▄▄──────────────┼───────╯╭─────────────╯╰────────────────────────╮                                    
+           │  ┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                                    
+           ╰────────────▄▄▄▄╮╭────────────╯╭───────┼───────────────────╮╭──────────────────╯                                    
+                            ││             ╰───────╯                   ││                                                       
+                            ││                                         ││                                                       
+                            ↑↓                                         ↑↓                                                       
+                            ││                 ╭───────╮               ││                                                       
+             ╭──────────────╯╰▄────────────────┼───────╯╭──────────────╯╰───────────────────────╮                               
+             │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                               
+     ╭───────┼────────────────▄╮╭──────────────╯╭───────┼─────────────────╮╭────────────────────╯                               
+     ╰───────╯                 ││               ╰───────╯                 ││                                                    
+                               ││                                         ││                                                    
+                               ↑↓                                         ↑↓                                                    
+                               ││                 ╭───────╮               ││                                                    
+                 ╭─────────────╯╰▄▄───────────────┼───────╯╭──────────────╯╰────────────────────────╮                           
+                 │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                           
+         ╭───────┼───────────────▄▄╮╭─────────────╯╭───────┼──────────────────╮╭────────────────────╯                           
+         ╰───────╯                 ││              ╰───────╯                  ││                                                
+                                   ││                                         ││                                                
+                                   ↑↓                                         ↑↓                                                
+                                   ││                 ╭───────╮               ││                                                
+                     ╭─────────────╯╰▄────────────────┼───────╯╭──────────────╯╰───────────────────────╮                        
+                     │  ┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │                        
+             ╭───────┼───────────────▄╮╭──────────────╯╭───────┼─────────────────╮╭────────────────────╯                        
+             ╰───────╯                ││               ╰───────╯                 ││                                             
+                                      ││                                         ││                                             
+                                      ↑↓                                         ↑↓                                             
+                                      ││                   ╭───────╮             ││                                             
+                           ╭──────────╯╰▄▄▄▄▄──────────────┼───────╯╭────────────╯╰─────────────────╮                           
+                           │  ┊┊┊┊┊┊┊┊  ┊┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊  ┊┊┊┊┊┊┊┊  │                           
+                           ╰────────────▄▄▄▄▄╮╭────────────╯╭───────┼───────────────────╮╭──────────╯                           
+                                             ││             ╰───────╯                   ││                                      
+                                             ││                                         ││                                      
+                                             ↑↓                                         ↑↓                                      
+                                             ││                                         ││                ╭────────────╮        
+                                             ││                                         ││                │ ┊┊┊┊┊      │        
+                                             ││                                         ││                │╭───────────╯        
+                                             ││                 ╭───────╮               ││                ││╭───────╮           
+                ╭────────────────────────────╯╰▄────────────────┼───────╯╭──────────────╯╰────────────────╯╰┼───────╯           
+                │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊  │                   
+                ╰──────────────────────────────▄╮╭──────────────╯╭───────┼─────────────────╮╭───────────────╯                   
+                                                ││               ╰───────╯                 ││                                   
+                                                ││                                         ││                                   
+                                                ↑↓                                         ↑↓                                   
+                                                ││                                         ││                 ╭────────────╮    
+                                                ││                                         ││                 │ ┊┊┊┊┊      │    
+                                                ││                                         ││                 │╭───────────╯    
+                                                ││                 ╭───────╮               ││                 ││╭───────╮       
+                           ╭────────────────────╯╰▄▄───────────────┼───────╯╭──────────────╯╰─────────────────╯╰┼───────╯       
+                           │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊  │               
+                           ╰──────────────────────▄▄╮╭─────────────╯╭───────┼──────────────────╮╭───────────────╯               
+                                                    ││              ╰───────╯                  ││                               
+                                                    ││                                         ││                               
+                                                    ↑↓                                         ↑↓                               
+                                                    ││                                         ││                 ╭────────────╮
+                                                    ││                                         ││                 │ ┊┊┊┊┊      │
+                                                    ││                                         ││                 │╭───────────╯
+                                                    ││                 ╭───────╮               ││                 ││╭───────╮   
+                               ╭────────────────────╯╰▄────────────────┼───────╯╭──────────────╯╰─────────────────╯╰┼───────╯   
+                               │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊  │           
+                               ╰──────────────────────▄╮╭──────────────╯╭───────┼─────────────────╮╭────────────────╯           
+                                                       ││               ╰───────╯                 ││                            
+                                                       ││                                         ││                            
+                                                       ↑↓                                         ↑↓                            
+                                                       ││                  ╭───────╮              ││                            
+                                    ╭──────────────────╯╰▄▄▄▄──────────────┼───────╯╭─────────────╯╰────────────────╮           
+                                    │  ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊  ┊┊┊┊┊┊┊┊  │           
+                                    ╰────────────────────▄▄▄▄╮╭────────────╯╭───────┼───────────────────╮╭──────────╯           
+                                                             ││             ╰───────╯                   ││                      
+                                                             ││                                         ││                      
+                                                             ↑↓                                         ↑↓                      
+                                                             ││                 ╭───────╮               ││                      
+           ╭─────────────────────────────────────────────────╯╰▄▄───────────────┼───────╯╭──────────────╯╰──────────────╮       
+           │              ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊  │       
+   ╭───────┼╮╭─────────────────────────────────────────────────▄▄╮╭─────────────╯╭───────┼──────────────────╮╭──────────╯       
+   ╰───────╯││                                                   ││              ╰───────╯                  ││                  
+            │╰───────────╮                                       ││                                         ││                  
+            │ ┊┊┊┊┊      │                                       ││                                         ││                  
+            ╰────────────╯                                       ││                                         ││                  
+                                                                 ││                                         ││                  
+                                                                 ↑↓                                         ↑↓                  
+                                                                 ││                 ╭───────╮               ││                  
+               ╭─────────────────────────────────────────────────╯╰─────────────────┼───────╯╭──────────────╯╰─────────────╮    
+               │              ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊  ┊  ┊┊┊┊┊┊┊┊  │    
+       ╭───────┼╮╭──────────────────────────────────────────────────╮╭──────────────╯╭───────┼─────────────────╮╭──────────╯    
+       ╰───────╯││                                                  ││               ╰───────╯                 ││               
+                │╰───────────╮                                      ││                                         ││               
+                │ ┊┊┊┊┊      │                                      ││                                         ││               
+                ╰────────────╯                                      ││                                         ││               
+                                                                    ││                                         ││               
+                                                                    ↑↓                                         ↑↓               
+                                                                    ││              ╭───────╮                  ││               
+                 ╭──────────────────────────────────────────────────╯╰──────────────┼───────╯╭─────────────────╯╰──────────╮    
+                 │              ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊  │    
+         ╭───────┼╮╭────────────────────────────────────────────────────────────────╯╭───────┼─────────────────────────────╯    
+         ╰───────╯││                                                                 ╰───────╯                                  
+                  │╰───────────╮                                                                                                
+                  │ ┊┊┊┊┊      │                                                                                                
+                  ╰────────────╯                                                                                                

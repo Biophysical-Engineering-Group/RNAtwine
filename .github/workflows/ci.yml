@@ -1,0 +1,233 @@
+name: CI
+
+# Build and test on all three desktop platforms, plus formatting and lints.
+#
+# Three build jobs, split by what they need from the machine:
+#
+#   headless — rnatwine-core, rnatwine-pdb, rnatwine-run, rnatwine-cli.
+#              NO system packages. These crates name no GUI dependency, and the
+#              `cargo tree` step below is what enforces that.
+#   gui      — rnatwine-app, which needs GTK/X11/Wayland/Vulkan development
+#              headers on Linux. Every package is listed explicitly with the
+#              crate that wants it, so a failure is diagnosable from the log.
+#   bundle   — the macOS .app, so the packaging script cannot rot between
+#              releases.
+#
+# Splitting them means a red job localises the break: `headless` is the solver
+# or the CLI, `gui` is the renderer or its system deps.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # A backtrace on a failed test is the difference between "assertion failed"
+  # and a diagnosis, and costs nothing when tests pass.
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ── Formatting and lints ───────────────────────────────────────────────────
+  # One platform is enough: rustfmt and clippy are host-independent here.
+  lint:
+    name: fmt + clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust with rustfmt and clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+
+      # Verified clean locally: `cargo fmt --all --check` reports 0 diffs.
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      # Needed because `--all-targets` below includes rnatwine-app.
+      # See the `gui` job for what each package is for.
+      - name: Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libvulkan-dev
+
+      # NOT `-D warnings`, deliberately.
+      #
+      # The workspace carries ~138 clippy STYLE warnings (needless_range_loop
+      # over `0..3` coordinate triples, too_many_arguments on term
+      # constructors, and similar). Most sit in ported physics code where the
+      # loop shape mirrors the Python original on purpose, and rewriting it as
+      # an iterator chain would make the two harder to compare — which is the
+      # basis of the parity work. Promoting all of them to errors would make CI
+      # red on arrival and invite the fix of silencing them wholesale.
+      #
+      # What this step DOES gate on is clippy's deny-by-default lints, the
+      # correctness class: those fail the build with no extra flag, because
+      # clippy already treats them as errors. The tree had exactly one
+      # (`absurd_extreme_comparisons` in `rnatwine-core/src/solve/kllinker.rs`,
+      # where `gap <= LINKER_MAX_INDEX_GAP` compares against a constant 0). It
+      # is now silenced at that one expression with the reasoning recorded in
+      # place, so this step passes on a clean checkout — measured locally: 0
+      # errors, 138 warnings.
+      #
+      # To tighten later, add lints one group at a time, e.g.
+      #     cargo clippy --workspace --all-targets -- -D clippy::correctness
+      # rather than turning the whole set on at once.
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets
+
+  # ── The headless crates: no GUI, no system packages ───────────────────────
+  headless:
+    name: headless (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # One platform's failure should not cancel the others — with three
+      # platforms it matters whether a break is universal or local.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: headless-${{ matrix.os }}
+
+      # THE LOAD-BEARING CHECK.
+      #
+      # `rnatwine-cli` reaches the shared load/solve/save/export pipeline
+      # through `rnatwine-run`, which must name no GUI crate. That is what lets
+      # this job install no system packages at all, and what stops a headless
+      # Linux build from pulling in GTK, X11 and a Vulkan loader. If someone
+      # re-adds a `rnatwine-app` dependency to the CLI, it fails HERE with a
+      # message that says why, rather than as a confusing missing-header error
+      # on a machine with no GTK.
+      - name: The CLI must not depend on any GUI crate
+        shell: bash
+        run: |
+          tree=$(cargo tree -p rnatwine-cli)
+          echo "$tree"
+          if echo "$tree" | grep -Eiq '(^|[^a-z-])(eframe|wgpu|egui|rfd|winit)([^a-z-]|$)'; then
+            echo "::error::rnatwine-cli's dependency graph contains a GUI crate."
+            echo "The CLI must reach session/runfile through rnatwine-run, which has no GUI"
+            echo "dependencies. See rnatwine-run/src/lib.rs and PORT_LOG.md, Phase 10."
+            exit 1
+          fi
+          echo "OK: no eframe/wgpu/egui/rfd/winit in rnatwine-cli's graph."
+
+      # Always --release. Debug L-BFGS-B on the 2573-nucleotide nanopore
+      # fixture takes tens of minutes; release solves it in ~1.7 s. A debug test
+      # run would time the job out rather than fail it, which is a worse signal.
+      - name: Build (release)
+        run: cargo build --release -p rnatwine-core -p rnatwine-pdb -p rnatwine-run -p rnatwine-cli
+
+      - name: Test (release)
+        run: cargo test --release -p rnatwine-core -p rnatwine-pdb -p rnatwine-run -p rnatwine-cli
+
+      # A smoke test on the real binary, not just the libraries: solve the
+      # small fixture end to end. Catches an argument-parsing or fixture-path
+      # break that the library tests would not see.
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          bin=./target/release/rnatwine
+          [ "${{ runner.os }}" = "Windows" ] && bin=./target/release/rnatwine.exe
+          "$bin" relax fixtures/RNAtwine/tests/data/origami_base.dat
+
+  # ── The GUI crate: needs GTK/X11/Wayland/Vulkan headers on Linux ──────────
+  gui:
+    name: gui (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gui-${{ matrix.os }}
+
+      # Each package with the crate that needs it, so a build failure is
+      # readable from the log rather than needing a bisect of an apt line: an
+      # error mentioning `gtk/gtk.h` is `rfd`; one mentioning `xkbcommon` is
+      # `winit`; one mentioning `vulkan.h` is `wgpu`.
+      #
+      # macOS and Windows need none of this — Cocoa and Win32 are in the SDK.
+      #
+      #   libgtk-3-dev                        -> rfd (native file dialogs)
+      #   libxkbcommon-dev, libwayland-dev    -> winit (Wayland backend, keymaps)
+      #   libxcb-*, libx11/xrandr/xi/xcursor  -> winit (X11 backend)
+      #   libvulkan-dev                       -> wgpu (Vulkan loader headers)
+      #
+      # No `mesa-vulkan-drivers`: that is a RUNTIME ICD, and nothing in this job
+      # creates a device (see the test step). Installing it would suggest these
+      # tests need a GPU, which they do not.
+      - name: Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libvulkan-dev
+
+      - name: Build (release)
+        run: cargo build --release -p rnatwine-app
+
+      # These tests do NOT need a GPU, and no runner here has one. The
+      # renderer's coverage is a naga parse/validate/translate of the WGSL —
+      # the same front end wgpu uses — plus a CPU rasteriser that consumes the
+      # same `DrawData` the GPU path is handed. Nothing constructs a device, so
+      # a headless runner with no display is fine.
+      - name: Test (release)
+        run: cargo test --release -p rnatwine-app
+
+  # ── The macOS .app bundle ─────────────────────────────────────────────────
+  # Built on every run so the packaging script cannot rot unnoticed between
+  # releases. The release workflow runs the same script.
+  bundle:
+    name: macOS .app bundle
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bundle-macos
+
+      - name: Build the bundle
+        run: ./scripts/bundle_macos.sh
+
+      # The script's own `plutil -lint` and `codesign -dv` already run inside
+      # it; this is the structural check that the layout macOS requires exists.
+      - name: The bundle must have the layout macOS requires
+        run: |
+          app=target/RNAtwine.app
+          test -x "$app/Contents/MacOS/RNAtwine" \
+            || { echo "::error::no executable at $app/Contents/MacOS/RNAtwine"; exit 1; }
+          test -f "$app/Contents/Info.plist" \
+            || { echo "::error::$app is missing Contents/Info.plist"; exit 1; }
+          test -f "$app/Contents/PkgInfo" \
+            || { echo "::error::$app is missing Contents/PkgInfo"; exit 1; }
+          echo "OK: $app has MacOS/RNAtwine, Info.plist and PkgInfo."

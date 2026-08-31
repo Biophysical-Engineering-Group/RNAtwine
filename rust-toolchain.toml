@@ -1,0 +1,13 @@
+[toolchain]
+# Pinned to the toolchain this port was developed and verified against
+# (rustc 1.98.0 / cargo 1.98.0). `stable` alone would let a future
+# toolchain change float-formatting or lint behaviour under the parity
+# tests without anyone noticing.
+# toolchain under which this port is developed and verified.
+channel = "stable"
+
+# Verified build: rustc 1.98.0 (88d9e12ae 2026-08-18) / cargo 1.98.0.
+# `rust-version = "1.98"` in Cargo.toml is the hard floor; the channel is left
+# at `stable` rather than pinned to `1.98.0` so the workspace builds on a
+# machine that has only the stable toolchain installed (pinning an exact
+# version makes cargo try to download that version).

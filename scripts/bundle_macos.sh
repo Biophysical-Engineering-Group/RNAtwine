@@ -1,0 +1,220 @@
+#!/bin/bash
+#
+# Build RNAtwine.app — a double-clickable macOS application bundle.
+#
+#   ./scripts/bundle_macos.sh              # build --release, then assemble
+#   ./scripts/bundle_macos.sh --no-build   # assemble from an existing binary
+#   ./scripts/bundle_macos.sh --out DIR    # put the bundle somewhere else
+#
+# The result is `target/RNAtwine.app`. Drag it to /Applications and
+# double-click it.
+#
+# ---------------------------------------------------------------------------
+# What a `.app` actually is, and why the bare binary is not one
+# ---------------------------------------------------------------------------
+#
+# `cargo build --release` produces `target/release/rnatwine-app`, a Mach-O
+# executable. Double-clicking that in Finder opens a Terminal window and runs
+# it as a command — it gets no Dock icon, no application menu, and no
+# activation policy, because those come from the BUNDLE, not the binary. macOS
+# decides an executable is an application when it finds it at
+# `Foo.app/Contents/MacOS/<CFBundleExecutable>` next to a valid
+# `Contents/Info.plist`. This script builds exactly that layout:
+#
+#   RNAtwine.app/
+#     Contents/
+#       Info.plist              identity, version, minimum OS, high-DPI flag
+#       PkgInfo                 the four-byte legacy type/creator record
+#       MacOS/RNAtwine          the Mach-O binary, renamed from rnatwine-app
+#       Resources/RNAtwine.icns the Dock and Finder icon
+#
+# ---------------------------------------------------------------------------
+# Signing
+# ---------------------------------------------------------------------------
+#
+# The bundle is ad-hoc signed (`codesign -s -`). That is NOT a Developer ID
+# signature and it does not clear Gatekeeper for a downloaded app; it exists so
+# that a LOCALLY built bundle launches without being killed for having an
+# invalid signature, which is what happens on Apple silicon if a modified
+# binary is left unsigned. See README.md, "Running it", for what the user sees
+# on first open.
+
+set -euo pipefail
+
+APP_NAME="RNAtwine"
+BUNDLE_ID="org.rnatwine.app"
+BIN_NAME="rnatwine-app"          # cargo's output name
+MIN_MACOS="11.0"                 # arm64 floor; wgpu/Metal needs Big Sur or later
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+out_dir="$repo_root/target"
+do_build=1
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-build) do_build=0; shift ;;
+    --out) out_dir="$2"; shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+# The version is read from the workspace manifest rather than duplicated here,
+# so `CFBundleShortVersionString` cannot drift from the crate version.
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo_root/Cargo.toml" | head -1)"
+[ -n "$version" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
+
+app="$out_dir/$APP_NAME.app"
+contents="$app/Contents"
+
+echo "==> $APP_NAME $version -> $app"
+
+# ---------------------------------------------------------------------------
+# 1. Build
+# ---------------------------------------------------------------------------
+if [ "$do_build" -eq 1 ]; then
+  echo "==> cargo build --release -p rnatwine-app"
+  ( cd "$repo_root" && cargo build --release -p rnatwine-app )
+fi
+
+binary="$repo_root/target/release/$BIN_NAME"
+if [ ! -f "$binary" ]; then
+  echo "no binary at $binary — run without --no-build" >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# 2. Layout
+# ---------------------------------------------------------------------------
+rm -rf "$app"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp "$binary" "$contents/MacOS/$APP_NAME"
+chmod +x "$contents/MacOS/$APP_NAME"
+
+# ---------------------------------------------------------------------------
+# 3. Icon
+# ---------------------------------------------------------------------------
+# Two paths, in preference order.
+#
+# 1. `iconutil -c icns` over an .iconset built with `sips`. Both ship with
+#    macOS, so this needs nothing but the OS.
+# 2. The pre-built `assets/RNAtwine.icns`, checked into the repo.
+#
+# The fallback is not belt-and-braces: `iconutil` FAILS on some machines,
+# including the one this port was developed on, where it rejects any input —
+# including a canonical ten-member iconset of solid-colour PNGs at exactly the
+# required sizes — with "Invalid Iconset". That is the tool, not the iconset.
+# `scripts/make_icns.py` writes the same container directly and its output is
+# checked in, so a bundle built on such a machine still gets a real icon
+# instead of the generic one. Regenerate with:
+#
+#     python3 scripts/make_icns.py        # after changing assets/icon_1024.png
+master="$repo_root/assets/icon_1024.png"
+prebuilt="$repo_root/assets/$APP_NAME.icns"
+icon_dst="$contents/Resources/$APP_NAME.icns"
+echo "==> icon"
+icon_done=0
+if [ -f "$master" ]; then
+  tmp_icon="$(mktemp -d)"
+  iconset="$tmp_icon/$APP_NAME.iconset"
+  mkdir -p "$iconset"
+  for sz in 16 32 128 256 512; do
+    sips -z $sz $sz "$master" --out "$iconset/icon_${sz}x${sz}.png" >/dev/null 2>&1 || true
+    sips -z $((sz*2)) $((sz*2)) "$master" --out "$iconset/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1 || true
+  done
+  if iconutil -c icns "$iconset" -o "$icon_dst" 2>/dev/null; then
+    echo "    built with iconutil"
+    icon_done=1
+  fi
+  rm -rf "$tmp_icon"
+fi
+if [ "$icon_done" -eq 0 ] && [ -f "$prebuilt" ]; then
+  cp "$prebuilt" "$icon_dst"
+  echo "    iconutil unavailable or failed; used the checked-in assets/$APP_NAME.icns"
+  icon_done=1
+fi
+if [ "$icon_done" -eq 0 ]; then
+  echo "!! no icon produced — the bundle will show the generic application icon" >&2
+fi
+
+# ---------------------------------------------------------------------------
+# 4. Info.plist
+# ---------------------------------------------------------------------------
+# NSHighResolutionCapable is load-bearing for this app specifically: without it
+# macOS runs the window through the 2x magnifier and the wgpu surface renders
+# at half resolution on a Retina display, which looks like a blurry viewer
+# rather than a scaling flag.
+echo "==> Info.plist"
+cat > "$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>$APP_NAME</string>
+	<key>CFBundleIconFile</key>
+	<string>$APP_NAME</string>
+	<key>CFBundleIdentifier</key>
+	<string>$BUNDLE_ID</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$APP_NAME</string>
+	<key>CFBundleDisplayName</key>
+	<string>$APP_NAME</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$version</string>
+	<key>CFBundleVersion</key>
+	<string>$version</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$MIN_MACOS</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.education</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT licensed. Rust port of RNAtwine 0.44.0.</string>
+</dict>
+</plist>
+PLIST
+
+# The legacy type/creator record. Four bytes plus four, no newline. Finder no
+# longer requires it, but its absence is a common cause of a bundle being
+# treated as a plain folder by older tooling.
+printf 'APPL????' > "$contents/PkgInfo"
+
+# ---------------------------------------------------------------------------
+# 5. Sign
+# ---------------------------------------------------------------------------
+echo "==> ad-hoc codesign"
+codesign --force --deep -s - "$app"
+
+# ---------------------------------------------------------------------------
+# 6. Verify the structure
+# ---------------------------------------------------------------------------
+# Every check below is mechanical and runs on every build, so a bundle that
+# assembles wrongly fails here rather than at the user's double-click.
+echo "==> verify"
+plutil -lint "$contents/Info.plist"
+codesign -dv "$app" 2>&1 | sed 's/^/    /'
+file "$contents/MacOS/$APP_NAME" | sed 's/^/    /'
+if [ -f "$contents/Resources/$APP_NAME.icns" ]; then
+  echo "    icon: $(du -h "$contents/Resources/$APP_NAME.icns" | cut -f1)"
+fi
+
+echo
+echo "built $app"
+echo
+echo "First launch from Finder: macOS may refuse an app that is not signed by a"
+echo "registered Apple developer. Right-click the app and choose Open (then Open"
+echo "again in the dialog) — that records an exception and every later launch is a"
+echo "plain double-click. Or clear the quarantine flag:"
+echo "    xattr -d com.apple.quarantine \"$app\""

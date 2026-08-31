@@ -1,0 +1,242 @@
+name: Release
+
+# Cross-compile on a tag and attach the binaries to a GitHub Release.
+#
+#     git tag v0.1.0 && git push origin v0.1.0
+#
+# WHAT SHIPS, PER PLATFORM
+#
+#   rnatwine       (CLI)  every target below. Headless, no system libraries.
+#   rnatwine-app   (GUI)  macOS as RNAtwine.app; Linux and Windows as a plain
+#                         executable.
+#
+# There is NO installer — no .dmg, no .msi, no AppImage, no .deb. Building one
+# is a separate piece of work with its own signing and notarisation story, and
+# naming an artefact `installer` that is really a zipped binary would be worse
+# than shipping the binary honestly. The macOS `.app` is a real double-clickable
+# bundle but it is AD-HOC SIGNED, not Developer ID signed and not notarised, so
+# Gatekeeper will warn on first open; see README.md, "Running it".
+#
+# WHY THE GUI IS NOT CROSS-COMPILED
+#
+# The CLI cross-compiles cleanly because `rnatwine-run` links no system
+# libraries. The GUI links GTK (via rfd), X11/Wayland (winit) and a Vulkan
+# loader (wgpu); cross-linking those needs a sysroot for the target, which is a
+# much larger undertaking than a target triple. So each GUI binary is built on
+# its own native runner, and the only cross-compiled GUI target is
+# aarch64 -> x86_64 on macOS, where Apple ships both slices in one SDK.
+
+on:
+  push:
+    tags: ["v*"]
+  # So the matrix can be exercised without cutting a real release: a manual run
+  # builds and uploads workflow artefacts but publishes no Release.
+  workflow_dispatch:
+
+permissions:
+  contents: write # required to create the Release and upload assets
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ── The CLI, for every target ─────────────────────────────────────────────
+  cli:
+    name: CLI ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          # Cross-compiled with a GCC cross-linker; `cross` is not needed
+          # because there is nothing to link but libc. If this target is the
+          # one that fails on the first run, delete this entry — everything
+          # else is independent of it.
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            linker: aarch64-linux-gnu-gcc
+            apt: gcc-aarch64-linux-gnu
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-${{ matrix.target }}
+
+      - name: Cross-linker for ${{ matrix.target }}
+        if: matrix.apt != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
+
+      # Cargo needs to be told which linker to invoke for a foreign target.
+      # Set via the environment rather than a checked-in `.cargo/config.toml`
+      # so a local build on the developer's machine is unaffected.
+      - name: Point cargo at the cross-linker
+        if: matrix.linker != ''
+        shell: bash
+        run: |
+          t=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
+          echo "CARGO_TARGET_${t}_LINKER=${{ matrix.linker }}" >> "$GITHUB_ENV"
+
+      - name: Build the CLI
+        run: cargo build --release --target ${{ matrix.target }} -p rnatwine-cli
+
+      # Named per-target so five uploads cannot collide in one Release.
+      - name: Stage the artefact
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/rnatwine.exe" \
+               "dist/rnatwine-${{ matrix.target }}.exe"
+          else
+            cp "target/${{ matrix.target }}/release/rnatwine" \
+               "dist/rnatwine-${{ matrix.target }}"
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+
+  # ── The GUI, built natively per platform ──────────────────────────────────
+  gui:
+    name: GUI ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          # Both macOS slices build on the same runner: Apple's SDK carries
+          # x86_64 and arm64 together.
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gui-${{ matrix.target }}
+
+      # Same list as ci.yml's `gui` job, same reasons — see that file for which
+      # crate needs which package.
+      - name: Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libvulkan-dev
+
+      - name: Build the GUI
+        run: cargo build --release --target ${{ matrix.target }} -p rnatwine-app
+
+      # macOS gets a real .app bundle. The script builds for the HOST by
+      # default, so for the cross slice the binary is built above and the
+      # script is invoked with --no-build over it.
+      - name: Assemble RNAtwine.app (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # `bundle_macos.sh --no-build` reads target/release/rnatwine-app, so
+          # put this target's binary there.
+          mkdir -p target/release
+          cp "target/${{ matrix.target }}/release/rnatwine-app" target/release/rnatwine-app
+          ./scripts/bundle_macos.sh --no-build --out "dist"
+          # Zip it: a .app is a DIRECTORY, and uploading it unarchived loses the
+          # executable bit and the bundle structure.
+          ( cd dist && zip -qry "RNAtwine-${{ matrix.target }}.app.zip" RNAtwine.app )
+          rm -rf dist/RNAtwine.app
+          ls -la dist
+
+      - name: Stage the plain binary (Linux / Windows)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/rnatwine-app.exe" \
+               "dist/rnatwine-app-${{ matrix.target }}.exe"
+          else
+            cp "target/${{ matrix.target }}/release/rnatwine-app" \
+               "dist/rnatwine-app-${{ matrix.target }}"
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-${{ matrix.target }}
+          path: dist/*
+
+  # ── Collect everything and publish ────────────────────────────────────────
+  publish:
+    name: Publish the Release
+    needs: [cli, gui]
+    runs-on: ubuntu-latest
+    # Only for a real tag. A manual run stops after building, leaving the
+    # per-target artefacts downloadable from the run page.
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: staged
+
+      - name: Flatten and list what will be attached
+        shell: bash
+        run: |
+          mkdir -p dist
+          find staged -type f -exec cp {} dist/ \;
+          ls -la dist
+          ( cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt )
+
+      - name: Create the Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            RNAtwine — Rust port. Elastic relaxation of RNA origami designs.
+
+            **`rnatwine-<target>`** — the CLI. Headless, links no system
+            libraries; run `rnatwine --help`.
+
+            **`RNAtwine-<target>.app.zip`** — the macOS desktop app. Unzip and
+            drag to /Applications. AD-HOC SIGNED, not notarised: on first open
+            macOS will refuse it, so right-click the app and choose Open (then
+            Open again), or run
+            `xattr -d com.apple.quarantine /Applications/RNAtwine.app`.
+
+            **`rnatwine-app-<target>`** — the desktop app as a plain executable
+            on Linux and Windows. No installer is provided.
+
+            `SHA256SUMS.txt` covers every file above.

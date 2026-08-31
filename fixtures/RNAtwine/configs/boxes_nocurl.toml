@@ -1,0 +1,28 @@
+# BOX-TYPE DESIGNS: curl OFF. Not a preference -- curl STALLS these. Measured A/B on
+# Box_straight_lids with curl the only difference: curl on stops at 122 iterations with
+# grad_norm 1.06e+06 and an ABNORMAL line search; curl off runs 113,267 iterations to
+# grad_norm 5.8e-05 and converges. Box_straight_flexible_lids fails the same way.
+#
+# This file exists so the workaround is a config choice rather than a source edit -- editing
+# CURL_SCALE_DEFAULT or curl_term in the library would silently change every bundle design too,
+# where curl is the largest single improvement in the project.
+#
+# OPEN: whether the stall is the curl gradient on a sheet-like cross-section, or an interaction
+# with the x4 KL-diagonal boost the series applies. Until that is known this is a workaround,
+# not a fix.
+
+[run]
+designs = "/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised/designs.py"   # your registry; override with RNATWINE_DESIGNS
+out     = "runs/boxes_nocurl"
+trials  = 1
+
+[flags]
+kl_register       = true
+kl_fixture        = true
+kl_release_flank  = true
+kl_bend_balance   = true
+kl_bend_balance_k = 8.0e4
+curl_term         = false        # THE POINT OF THIS FILE
+propeller_term    = true
+propeller_scale   = 1.0          # propeller was only pinned to 0.25 to let curl outprice it
+k_diagonal_bend   = 459.5

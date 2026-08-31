@@ -1,0 +1,77 @@
+# ADOPTED as of RNAtwine 0.29.0 -- the settings the designer approved on the structures:
+# "coax chain off then. Perfect 5/5 KL formed."
+#
+# WHY coax_chain IS OFF. It was the one term whose removal closes 6HBC's clasp: twist error
+# 23.56 -> 4.13 deg, raw twist 105.2 -> 137.8 (reference 145), with the four body loops UNHARMED at
+# 0.84 and ZERO broken stacks. Every other candidate leaves the clasp within 2 deg of the shipped
+# fold -- propeller 23.57, bend balance 22.69, twist 24.82, capsules 25.84, stack truss 25.80, and
+# curl across its entire range 23.56 -> 25.60.
+#
+# It is a COMPETING RESTRAINT, not a barrier: handing the model with coax ON a closed clasp reopens
+# it (4.13 -> 23.42 in 3528 iterations). Of its 75 edges, 73 are indifferent in the closed geometry
+# (median strain 0.29 A) and two are not -- nt 27-519 at 17.80 A and 37-529 at 9.72 A, the coaxial
+# stacking links between the two helices the clasp joins. The clasp closes by ARM SWING (its welded
+# stems stay 33 A apart in the layout, the fold, and a closed clasp), so a stacking restraint across
+# the junction that must hinge is a restraint against the hinge.
+#
+# STILL OPEN, and worth measuring before this is treated as physics rather than a working setting:
+# whether coaxial stacking across a clasp junction is real in the mature conformer. 7ptl would say.
+# If it is real, the fix is compliant links while the clasp travels, not dropping the term.
+#
+# THESE ARE NOT configs/adopted.toml's VALUES. That file carries curl_scale 0.5 and
+# k_diagonal_bend 459.5, from the earlier curl-by-bending grid. The structures approved here were
+# produced at curl_scale 1.0 and k_diagonal_bend 3676.0, with k_stack_scale 1.0 (the stiff stack
+# truss) and kl_formed_rest on. Both files are kept: adopted.toml is the older calibration, this one
+# is what the loops close under. On broken stacks this combination gives 7 non-crossover breaks on
+# 6HBC against the shipped softening's 14 -- see the k_stack_scale note below, and do not quote the
+# "14 -> 4" figure here: that is a different arm's result.
+
+[run]
+designs = "/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised"   # a FOLDER (scanned) or a designs.py; override with RNATWINE_DESIGNS
+out     = "runs/coax_off"
+trials  = 1                     # single-start is the standing decision; multistart adds noise
+workers = 1                     # one design per process, BLAS threading off (OMP_NUM_THREADS=1)
+
+[flags]
+# --- kissing loops: closure is the primary objective, geometry follows from it ----------------
+kl_register       = true
+kl_fixture        = true
+kl_half_rigid     = true
+kl_stem_braces    = true
+kl_release_flank  = true        # frees the unpaired flank member; rungs stay pinned
+kl_formed_rest    = true        # rest the loop-to-stem welds on a FORMED pose, not the compressed
+                                # layout. Body-loop twist error 15.6 -> 0.8 deg, H-bond 4.53 -> 3.34.
+                                # Rest lengths only -- no coordinate is moved.
+
+# --- THE CHANGE THIS FILE EXISTS FOR ---------------------------------------------------------
+coax_chain        = false       # see the header: it holds the clasp open
+
+# --- helix mechanics -------------------------------------------------------------------------
+twist_term        = true
+twist_scale       = 16.0        # helices resist winding, so twist propagates to the crossovers
+k_stack_scale     = 1.0         # stiff stack truss, NOT the 0.033 softening. Measured on 6HBC, this
+                                # exact combination (tw 16 / st 1.0 / bd 3676) gives 7 non-crossover
+                                # broken stacks against the shipped 0.033/919's 14. The often-quoted
+                                # "14 -> 4" is a DIFFERENT arm (st 0.333 or 1.0 at tw 1.0, bd 919);
+                                # raising twist_scale to 16 costs some of that gain back.
+k_diagonal_bend   = 3676.0      # bending stiffness under that stiffer truss
+curl_term         = true
+curl_scale        = 1.0         # holds the designed cross-section; the ladder showed loosening it
+                                # neither closes the clasp nor helps the barrel
+capsules          = true        # full-backbone exclusion, single strands included
+
+[constants]
+# KL_STEM_K: THE HARNESS RAN 3.0e3, THE LIBRARY DEFAULT IS 5.0e4 -- 17x stiffer.
+#
+# Every arm in the clasp investigation (and the formed-rest arms before it) set this at module level
+# in the harness, so the structures the designer approved were produced at 3.0e3. Without pinning it
+# here the series would run 17x stiffer stem braces and would NOT reproduce them -- the run would look
+# fine and be a different model. This is exactly the trap already recorded for MIN_AXIS_BP: a constant
+# captured at import cannot be set by a plain assignment at runtime, which is why it goes in
+# [constants] where the config loader rebinds it.
+"model.kissing_loop.KL_STEM_K" = 3.0e3
+
+# The closed-form helix axis made the one-turn floor unnecessary; 8 is where the deposited error
+# reaches its plateau. Carried over from configs/adopted.toml -- curl_pairs captures it as a default
+# argument, so setting it at runtime without the config's rebind is inert.
+"solve.curl.MIN_AXIS_BP" = 8

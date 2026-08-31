@@ -1,0 +1,28 @@
+[package]
+name = "rnatwine-core"
+description = "Elastic relaxation of RNA origami designs: geometry, physics terms, solver. No GUI dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+# The run config MUST parse the same TOML schema as `configs/adopted.toml` —
+# that file is the run definition, and a config that means different physics in
+# the two codebases is the exact failure its header records. A hand-rolled reader
+# would be a second dialect, so this is a real dependency rather than a
+# dev-dependency.
+toml.workspace = true
+
+[dev-dependencies]
+serde = { workspace = true }
+# `float_roundtrip` is REQUIRED, not a nicety. serde_json's default float parser
+# takes a fast approximate path that is NOT correctly rounded: measured over the
+# KL reference dumps it disagrees with Rust's own `str::parse` — and with Python —
+# on 6854 of 71553 decimal literals, always by 1 ulp. One ulp is harmless in a
+# rest length and fatal in a unit vector: `acos` near an argument of 1.0 amplifies
+# it to ~sqrt(eps), which showed up as a rung-0 twist of 8.5e-7 deg against
+# Python's 0.0 and put `twist_error` 1e-10 outside the parity tolerance. With this
+# feature the parse is correctly rounded and matches Python bit for bit.
+serde_json = { workspace = true, features = ["float_roundtrip"] }

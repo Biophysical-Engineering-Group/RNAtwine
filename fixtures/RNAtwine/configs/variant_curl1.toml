@@ -1,0 +1,22 @@
+# VARIANT: full curl and default bending -- the arm that fixed barrel radius best but overshot the
+# cross-section (eccentricity 1.28 against a deposited 1.59). Kept as a comparison run: copy this
+# pattern rather than editing constants in the source.
+[run]
+designs = "/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised/designs.py"   # your registry; override with RNATWINE_DESIGNS
+out     = "runs/variant_curl1"
+trials  = 1
+
+[flags]
+kl_register       = true
+kl_fixture        = true
+kl_release_flank  = true
+kl_bend_balance   = true
+kl_bend_balance_k = 8.0e4
+curl_term         = true
+curl_scale        = 1.0
+propeller_term    = true
+propeller_scale   = 0.25
+k_diagonal_bend   = 919.0
+
+[constants]
+"solve.curl.MIN_AXIS_BP" = 8

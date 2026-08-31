@@ -1,0 +1,215 @@
+# RNAtwine 0.33.0 -- coax_off.toml PLUS the dovetail braces, on the designer's assessment:
+# "dovetail braces seems to fix the problem."
+#
+# WHAT THE BRACES DO. Measured on Nanopore_8H_bKL: ZERO edges joined the two helices each of its 12
+# dovetails bridges. Each hung off its flanks by a single backbone bond -- a free hinge on both sides for
+# 11 of 12 (dovetail 6 has 4 edges on one side) -- and the coaxial chain topology reaches only ONE flank
+# on all 12, so coax_chain cannot fuse the seam either. The bridged helices are laid out PARALLEL (0.00
+# deg on all 12) and folded to 49.70 deg apart, 4 past 20 deg. That is the reported "exploded around the
+# dovetail seam". With 16 cross-braces per dovetail: max 49.70 -> 28.44 deg, count past 20 halved, and
+# NOTHING traded -- 21/21 loops still formed, breaks 0, clashes 0, exporter 98.1% -> 98.3%.
+#
+# Rests come from BUILT geometry, deliberately: which angle a dovetail sets is a property of the design
+# layout, not of a library motif. Zero added strain, exact gradient.
+#
+# ALSO AVAILABLE AND DELIBERATELY OFF: kl_branch_template (a KL unit's non-rung members; closes the
+# nanopore's last loop but is a separate change) and kl_bkl_elbow (the bKL two-helix interface; it fixes
+# the mangled elbow and costs a loop at every stiffness tested, so it is not ready).
+#
+# Inherited from coax_off.toml, whose settings the designer approved as:
+# "coax chain off then. Perfect 5/5 KL formed."
+#
+# WHY coax_chain IS OFF. It was the one term whose removal closes 6HBC's clasp: twist error
+# 23.56 -> 4.13 deg, raw twist 105.2 -> 137.8 (reference 145), with the four body loops UNHARMED at
+# 0.84 and ZERO broken stacks. Every other candidate leaves the clasp within 2 deg of the shipped
+# fold -- propeller 23.57, bend balance 22.69, twist 24.82, capsules 25.84, stack truss 25.80, and
+# curl across its entire range 23.56 -> 25.60.
+#
+# It is a COMPETING RESTRAINT, not a barrier: handing the model with coax ON a closed clasp reopens
+# it (4.13 -> 23.42 in 3528 iterations). Of its 75 edges, 73 are indifferent in the closed geometry
+# (median strain 0.29 A) and two are not -- nt 27-519 at 17.80 A and 37-529 at 9.72 A, the coaxial
+# stacking links between the two helices the clasp joins. The clasp closes by ARM SWING (its welded
+# stems stay 33 A apart in the layout, the fold, and a closed clasp), so a stacking restraint across
+# the junction that must hinge is a restraint against the hinge.
+#
+# STILL OPEN, and worth measuring before this is treated as physics rather than a working setting:
+# whether coaxial stacking across a clasp junction is real in the mature conformer. 7ptl would say.
+# If it is real, the fix is compliant links while the clasp travels, not dropping the term.
+#
+# THESE ARE NOT configs/adopted.toml's VALUES. That file carries curl_scale 0.5 and
+# k_diagonal_bend 459.5, from the earlier curl-by-bending grid. The structures approved here were
+# produced at curl_scale 1.0 and k_diagonal_bend 3676.0, with k_stack_scale 1.0 (the stiff stack
+# truss) and kl_formed_rest on. Both files are kept: adopted.toml is the older calibration, this one
+# is what the loops close under. On broken stacks this combination gives 7 non-crossover breaks on
+# 6HBC against the shipped softening's 14 -- see the k_stack_scale note below, and do not quote the
+# "14 -> 4" figure here: that is a different arm's result.
+
+[run]
+designs = "/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised"   # a FOLDER (scanned) or a designs.py; override with RNATWINE_DESIGNS
+out     = "runs/dovetail"
+trials  = 1                     # single-start is the standing decision; multistart adds noise
+workers = 1                     # one design per process, BLAS threading off (OMP_NUM_THREADS=1)
+
+[flags]
+# --- kissing loops: closure is the primary objective, geometry follows from it ----------------
+kl_register       = true
+kl_fixture        = true
+kl_half_rigid     = true
+kl_stem_braces    = true
+kl_release_flank  = true        # frees the unpaired flank member; rungs stay pinned
+kl_formed_rest    = true        # rest the loop-to-stem welds on a FORMED pose, not the compressed
+                                # layout. Body-loop twist error 15.6 -> 0.8 deg, H-bond 4.53 -> 3.34.
+                                # Rest lengths only -- no coordinate is moved.
+
+# --- THE CHANGE THIS FILE EXISTS FOR ---------------------------------------------------------
+coax_chain        = false       # see the header: it holds the clasp open
+
+# --- helix mechanics -------------------------------------------------------------------------
+twist_term        = true
+twist_scale       = 16.0        # helices resist winding, so twist propagates to the crossovers
+k_stack_scale     = 1.0         # stiff stack truss, NOT the 0.033 softening. Measured on 6HBC, this
+                                # exact combination (tw 16 / st 1.0 / bd 3676) gives 7 non-crossover
+                                # broken stacks against the shipped 0.033/919's 14. The often-quoted
+                                # "14 -> 4" is a DIFFERENT arm (st 0.333 or 1.0 at tw 1.0, bd 919);
+                                # raising twist_scale to 16 costs some of that gain back.
+k_diagonal_bend   = 3676.0      # bending stiffness under that stiffer truss
+curl_term         = true
+curl_scale        = 1.0         # holds the designed cross-section; the ladder showed loosening it
+                                # neither closes the clasp nor helps the barrel
+capsules          = true        # full-backbone exclusion, single strands included
+
+# --- THE CHANGE THIS FILE ADDS ---------------------------------------------------------------
+dovetail_braces   = true        # fuse the two helices each 1-2 bp dovetail bridges: 16 cross-braces
+                                # between each flank's seam base pair and the pair one step in. Rests
+                                # from built geometry, so zero strain at the designed configuration.
+
+# --- THE ADOPTED KL-DIAGONAL BOOST, now a real parameter -------------------------------------
+# Previously reachable ONLY as `DIAG = 4.0` inside scripts/series_revised.py, which is why the batch
+# runner could not reproduce the approved 6HBC fold from any config. Applied AFTER the model is built
+# (the pipeline rescales by matching on value and K_KL_PHYSICAL collides with one of those values).
+# Delivered stiffness verified: 50 edges, 3.0e4 -> 1.2e5 pN/nm, matching the approved record's diag_k.
+kl_diag_scale     = 4.0
+
+# --- INPUT-GEOMETRY CORRECTIONS: what the relaxation is told to pull TOWARD -------------------
+# Moved here from [constants], where a bare flag name makes the loader raise -- see the note at the
+# bottom of this file.
+kl_bulge_template = true        # bulge half rests on the measured library pose, not the layout
+cx_linker         = true        # crossover backbone steps retargeted into the deposited range
+stack_joins       = true        # crossover-seam braces; stiffness below
+
+# --- THE SEAM-BRACE STIFFNESS, FITTED TO THE DEPOSITS ----------------------------------------
+# 425, down from the library default 3.0e4. The earlier adoption took that default without fitting it,
+# and it is ~70x too stiff for the designs that have experimental data.
+#
+# WHY 425. Fitted against all three designs with data, on two INDEPENDENT quantities, because
+# whole-structure RMSD conflates them: RMSD rated the stiff brace better on 5HTA (11.796 vs 12.159 A)
+# where the designer's manual alignment said the global curvature was better with the braces OFF -- and
+# both readings were correct.
+#   GLOBAL  total axis-to-axis turning summed along each ordered coaxial chain, vs the deposit's. The
+#           built layout turns 0.00 deg -- perfectly straight at every boundary -- against the deposits'
+#           462.4 (5HTA/7ptq) and 389.5 (6HBC/7ptl). Every fold UNDER-curves, so this is a DEFICIT.
+#   LOCAL   axis-to-axis kink at each boundary, vs the deposit's own value. The deposits kink MORE than
+#           any arm (5HTA worst 57.04 deg), so "lower kink is better" is the wrong reading.
+# At 3.0e4 the curvature deficit was 154.8 (5HTA) and 220.8 (6HBC); at 425 it is 59.9 and 75.4 -- 2.6x
+# and 2.9x less missing curvature, with 5HTA's worst kink landing at 55.6 against the deposit's 57.0.
+# Nanopore (MRC only, no coordinates): coaxiality median 11.95 -> 6.36 deg, closure 21/21 at every k.
+#
+# The mechanism is not a tuning accident. The brace's rests come from the straight layout, so holding
+# them stiffly pulls the whole structure back toward zero curvature.
+#
+# DO NOT RE-FIT THIS TO THREE DIGITS. Folds are deterministic (refolding a given k reproduces
+# coordinates exactly, max diff 0.0) but the response is RUGGED: adjacent k values land in different
+# basins 0.6-1.6 A apart, and 5HTA's deficit runs 53.7 / 62.7 / 56.0 / 59.9 / 81.5 / 59.7 at
+# k = 410 / 415 / 420 / 425 / 430 / 435 -- non-monotonically. The result is the PLATEAU 400-450, not a
+# point inside it. k=435 scored 0.015 better on the joint metric, an order of magnitude below the basin
+# scatter, i.e. noise. 425 was chosen because it also carries the designer's visual endorsement on the
+# nanopore: "the K425 nanopore looks the best to me, it's visually a lot like the EM data".
+#
+# THE COST, recorded so it is not rediscovered as a surprise: the box designs REGRESS badly here
+# (Box_straight_lids 18/20 -> 14/20 formed, gradient 5.8 -> 1312). They need the stiff brace. This is
+# accepted on the designer's instruction -- "the structures of 6HBC and 5HTA are our main guides. We are
+# fitting these to the PDB, not the boxes" -- since box closure has no experimental support. The real fix
+# is a term holding the axial RISE across a seam while leaving the inter-stack ANGLE free within its
+# measured envelope, which would serve both. Not built.
+stack_joins_k     = 425.0       # MAP-FITTED. See the junction-twist block below for why 425 was dropped.
+
+# --- JUNCTION TWIST: A-form continuation through the crossover, with bounded play ----------------
+# WHAT THIS RESTRAINS, AND WHY IT WAS MISSING. `solve.twist.twist_steps` builds steps only WITHIN a
+# segment, so the base-pair step that CROSSES a coaxial junction was in no term at all, and
+# COAXIAL_STEP_TURN_DEG = 31.5 had two references in the whole tree, both inside model/reference.py.
+# A-form continuation through a crossover was never enforced -- it was emergent, and it came out
+# systematically under-twisted. Junction twist minus the median twist inside the two stacks it joins
+# (true deg; 0 = continuation):
+#     DEPOSIT 7ptq  +1.0     DEPOSIT 7ptl  -1.5      <- real structures are continuous to 1-2 deg
+#     5HTA          -3.8     6HBC          -6.7         our folds, at the k=425 baseline
+#
+# THE SHAPE IS THE WHOLE POINT, and both obvious choices were measured and rejected:
+#   soft = 0 (flat bottom)   INERT. The mis-centring is 3.8-5.4 deg, entirely inside a 15 deg window,
+#                            so zero stiffness there means zero correction. No k helps.
+#   soft = 1 (pure harmonic) CORRECTS the target but FIGHTS: its own gradient norm exceeds the full
+#                            model's total (667 vs 194 on 6HBC) and the clasp register goes 3.64 -> 9.72.
+# The soft edge separates the two physical cases by MAGNITUDE rather than by which loop a junction sits
+# next to: 6HBC's clasp asks +7.56 deg (a loop that must still SWING to close, so it should yield) while
+# the nanopore's bKL 0_1/0_4 ask -15 to -27 (loops the LAYOUT drew wrong, so they should not).
+# TURNED OFF ON THE MAP EVIDENCE -- and this reverses the 0.46.0 adoption. The term was adopted on
+# GEOMETRIC criteria (continuation error, coaxiality, hinge count), before anything in this project had
+# ever been compared against a density map. Measured against the nanopore cryo-EM map, with everything
+# else at this config and only this flag toggled:
+#
+#                              r50 / map     coaxiality     KL twist max     gradient
+#     jt OFF, k=420              0.8546          --            18.66           4.52
+#     jt OFF, k=425              0.8502          --            18.66           7.65
+#     jt ON,  k=420              0.8232                        13.95         419.5
+#     jt ON,  k=425              0.8232                        14.05         437.6
+#     jt ON,  k=500              0.8229
+#
+# THE TERM MAKES THE RADIAL FIT WORSE, and it is the ONLY thing that moves it: with the term on, r50/map
+# is flat at 0.823 across k = 420 to 500 (a 19% stiffness change moves it 0.0003), while toggling the
+# term alone moves it 0.8546 -> 0.8232. Every model is already too TIGHT in radius against the map, and
+# the junction restraint tightens it further. It also raises the residual gradient by two orders of
+# magnitude (4.5 -> 420) because it applies force at a configuration it cannot reach.
+#
+# WHAT IT WAS BOUGHT WITH, so the trade is on the record: KL twist max 18.66 -> 13.95 deg on the
+# nanopore, hinges over 10 deg 1 -> 0, clashes 16 -> 4, and the boxes' convergence (Box_lids gradient
+# 298 -> 11, Box_flex 8405 -> 15.5). Those are real gains on geometric criteria. The designer's ruling is
+# that the map is the data-driven criterion and outranks them: "so final set k=420 and turn junction
+# twist off."
+#
+# k = 420 rather than 425 for the same reason: with the term OFF the map DOES discriminate, 0.8546
+# against 0.8502, and 420 is the closer -- which is also the value the designer picked by eye from the
+# structures before any of this was measured.
+junction_twist        = false
+junction_twist_window_deg = 25.0    # retained so re-enabling reproduces the measured arm exactly
+junction_twist_soft   = 0.1         # stiffness inside the window, as a fraction of k
+# junction_twist_skip_kl stays FALSE -- and is deliberately not written here. It fixed 6HBC's clasp
+# (register 9.72 -> 3.38) and gave away the nanopore's entire coaxiality gain (2.29 -> 8.29) by exempting
+# the junctions that were correcting the layout's own error at bKL 0_1/0_4. The rejection and its numbers
+# are recorded in solve/junctwist.py; the fix for those two loops is upstream, at the input.
+
+# --- SOLVE ROUTE ----------------------------------------------------------------------------
+# "plain" = ONE deterministic relax from built. NOT multistart: perturbed starts add noise, and the
+# batch had been silently routing through multistart, which is what lost the 5/5 result.
+route             = "plain"
+
+[constants]
+# KL_STEM_K: THE HARNESS RAN 3.0e3, THE LIBRARY DEFAULT IS 5.0e4 -- 17x stiffer.
+#
+# Every arm in the clasp investigation (and the formed-rest arms before it) set this at module level
+# in the harness, so the structures the designer approved were produced at 3.0e3. Without pinning it
+# here the series would run 17x stiffer stem braces and would NOT reproduce them -- the run would look
+# fine and be a different model. This is exactly the trap already recorded for MIN_AXIS_BP: a constant
+# captured at import cannot be set by a plain assignment at runtime, which is why it goes in
+# [constants] where the config loader rebinds it.
+"model.kissing_loop.KL_STEM_K" = 3.0e3
+
+# The closed-form helix axis made the one-turn floor unnecessary; 8 is where the deposited error
+# reaches its plateau. Carried over from configs/adopted.toml -- curl_pairs captures it as a default
+# argument, so setting it at runtime without the config's rebind is inert.
+"solve.curl.MIN_AXIS_BP" = 8
+
+# NOTE FOR ANYONE ADDING A SETTING HERE. [constants] is ONLY for dotted module paths that the loader
+# rebinds. A bare flag name in this section makes the shipped loader RAISE ("constant key 'stack_joins'
+# must be a dotted path like 'solve.curl.MIN_AXIS_BP'"), so the repo runner refuses the file. Three flags
+# -- kl_bulge_template, cx_linker, stack_joins -- were mistakenly appended here and have been moved to
+# [flags]. The defect was invisible during measurement because every harness flattens all sections into
+# one dict before folding; only the repo runner reads the sections separately.

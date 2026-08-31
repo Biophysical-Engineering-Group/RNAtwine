@@ -1,0 +1,18 @@
+[package]
+name = "rnatwine-pdb"
+description = "Atomistic (all-atom PDB) export of a relaxed RNAtwine coarse-grained model."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rnatwine-core = { path = "../rnatwine-core" }
+thiserror.workspace = true
+
+[dev-dependencies]
+# `float_roundtrip` is NOT optional: without it 9.6% of the coordinate literals in
+# the Python reference dumps parse 1 ulp off, which turns an exact-agreement test
+# into a tolerance test. See PORT_LOG.md, Phase 1 elastic-core track.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde = { workspace = true }

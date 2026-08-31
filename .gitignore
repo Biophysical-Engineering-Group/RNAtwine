@@ -1,0 +1,97 @@
+# Specific rather than broad, deliberately. This project ships DATA that a
+# careless pattern would swallow: `fixtures/` holds the small design INPUT files
+# a clone needs to fold anything, and `*/assets/*.pdb` are `include_str!`'d into
+# the binary. A blanket `*.pdb` or `assets/` rule would silently break the
+# build, so every rule below names what it excludes.
+#
+# THE ONE THING THAT IS DATA AND IS STILL IGNORED: the parity REFERENCE DUMPS
+# (see the section at the bottom). Inputs are tracked; generated floats are not.
+# The distinction is what you can regenerate:
+#
+#   tracked    fixtures/**/*.dat, *_forces.txt, *.txt, *.top   design inputs,
+#              exported from PyfuRNAce. Cannot be regenerated from this repo.
+#   ignored    rnatwine-core/tests/refs/, rnatwine-pdb/tests/refs/,
+#              fixtures/RNAtwine/porting/ — ~35 MB of floats dumped from
+#              Python RNAtwine 0.44.0.
+#              `./scripts/fetch_references.sh <path-to-RNAtwine>` regenerates them.
+
+# ── Build output ──────────────────────────────────────────────────────────
+/target
+# A second target dir that appeared during the port from an out-of-tree
+# --target-dir; nothing generates it now, but it is 264 MB when it exists.
+/target-struct
+
+# ── macOS noise ───────────────────────────────────────────────────────────
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# ── Per-phase scratch from the port ───────────────────────────────────────
+# Working directories from the porting phases: probe output, measurement dumps
+# and intermediate exports. Kept out of the repo; the conclusions drawn from
+# them are in PORT_LOG.md.
+/phase7/
+/phase8/
+/phase9/
+/cli_run/
+/_scratch/
+
+# ── Rendered evidence ─────────────────────────────────────────────────────
+# Regenerate with `cargo run --release --example atomistic_renders -p rnatwine-app`.
+# PNGs are large, change wholesale on any colour tweak, and are outputs rather
+# than inputs.
+/renders/
+
+# ── Run and export output ─────────────────────────────────────────────────
+# Anything the app or CLI writes. Scoped to the repo ROOT and to an `out/`
+# directory so a file of the same kind under `fixtures/` is never matched:
+# `fixtures/**/*.dat` and `fixtures/**/*.pdb` ARE tracked inputs.
+/*.rtrun
+/*.run
+/*.pdb
+/*.dat
+/out/
+/dist/
+out/*.pdb
+out/*.dat
+
+# Measurement dumps written to the repo root by the dev probes.
+/kl_residuals.tsv
+/structural_term_parity.csv
+/*.tsv
+/*.csv
+
+# ── Parity reference dumps: GENERATED, regenerable, ~35 MB ────────────────
+#
+# The parity suite compares against dumps produced by Python RNAtwine 0.44.0's
+# `porting/dump_*.py` generators. They are arrays of floats — nobody reads them
+# by eye — and they are 35 MB, which is most of what a clone would download.
+#
+# So they are not in the repository. The parity tests SKIP when their directory
+# is absent, print the regeneration command, and the suite runs green on a fresh
+# clone. To turn them on:
+#
+#     ./scripts/fetch_references.sh /path/to/RNAtwine
+#
+# See README.md, "Parity references", for the results the maintainers measured
+# with them present.
+#
+# This covers rnatwine-pdb/tests/refs/{powell,rotvec}.json too. They are only
+# 3 KB and an earlier draft of this file kept them, on the reasoning that
+# `optimiser_parity.rs` read them unconditionally so they would always resolve.
+# That reasoning served convenience, not the rule: they are SciPy output from
+# `porting/dump_optimiser.py` — generated dumps, not design inputs — so they go
+# with the rest, and `optimiser_parity.rs` now skips like every other parity
+# test. See PORT_LOG 10.10.
+/rnatwine-core/tests/refs/
+/rnatwine-pdb/tests/refs/
+/fixtures/RNAtwine/porting/
+
+# ── Editor / tooling ──────────────────────────────────────────────────────
+*.swp
+*~
+.idea/
+.vscode/
+# rust-analyzer / rustfmt scratch
+*.rs.bk

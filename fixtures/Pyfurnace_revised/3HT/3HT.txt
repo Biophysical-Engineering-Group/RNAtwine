@@ -1,0 +1,49 @@
+>3HT
+Sequence:
+NNNKNNNNKNNNNNKNNNNUUCGNNNNKNNNNNNNNNKNNNNUUCGNNNNKNNNNNKNNNNNUUCGNNNNNKNNNNNKNNNAANNNNNNANNNKNNNNNNNNKNNNAANNNNNNANNNKNNNNKNNNNKNNNNNNKNNNNKNNNNNNNKNNAANNNNNNANNKNNNNKNNNNAANNNNNNANNNNKNNNNNNKNNNUUCGNNNKNNNNNNNNKNNNKNNUUCGNNKNNNKNNNNKNNNNUUCGNNNNKNNNNNKNNNNKNNN
+Structure:
+(((((((((((((((((((....))))))))(((((((((((....))))))))((((((((....))))))))(((((((..[[[[[[.))))))))))((((((..[[[[[[.)))))))))))))))))(((((((((((((((((((..]]]]]].)))))(((((((..]]]]]].)))))))((((((((....)))))))))))((((((((....))))))))((((((((....)))))))))))))))))))
+Pseudoknots info:
+{'0_1': {'ind_fwd': [(153, 158)], 'ind_rev': [(108, 113)], 'E': -7.0, 'dE': 1.0}, '0_2': {'ind_fwd': [(174, 179)], 'ind_rev': [(83, 88)], 'E': -7.0, 'dE': 1.0}}
+
+Blueprint:
+
+╭CGNNNNKNNN─────NNKNNNNKNNN─3 5─NNNKNNNNKNN────NNNKNNNNUU╮   
+│  ┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊  │   
+╰UUNNNNKNNN╮╭───NNKNNNNKNNN─────NNNKNNNNKNN╮╭──NNNKNNNNGC╯   
+           ││                              ││                
+           ↑↓                              ↑↓                
+           ││            ╭───────╮         ││                
+╭CGNNKNNNKN╯╰NNN──NNKNNAA┼─NNNNNN╯╭─ANNNKNN╯╰NNN──NNNKNNNNUU╮
+│  ┊┊┊┊┊┊┊┊  ┊┊┊  ┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊  ┊┊┊  ┊┊┊┊┊┊┊┊  │
+╰UUNNKNNNKN──NNN╮╭NNKNNA─╯╭NNNNNN─┼AANNNKNN──NNN╮╭NNNKNNNNGC╯
+                ││        ╰───────╯             ││           
+             ╭──╯│                           ╭──╯│           
+             │╭──╯                           │╭──╯           
+             ↑↓                              ↑↓              
+             ││         ╭───────╮            ││              
+╭CGNNNKNNNN──╯╰NNKNNNNAA┼─NNNNNN╯╭─ANNNKNNN──╯╰NNKNNNNNUU╮   
+│  ┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊  │   
+╰UUNNNKNNNN────NNKNNNNA─╯╭NNNNNN─┼AANNNKNNN────NNKNNNNNGC╯   
+                         ╰───────╯                           
+
+Folding Barriers:
+
+╭───────────────────────────3 5──────────────────────────╮   
+│  ┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊  │   
+╰──────────╮╭──────────────────────────────╮╭────────────╯   
+           ││                              ││                
+           ↑↓                              ↑↓                
+           ││            ╭───────╮         ││                
+╭──────────╯╰────────────┼───────╯╭────────╯╰───────────────╮
+│  ┊┊┊┊┊┊┊┊  ┊┊┊  ┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊  ┊┊┊  ┊┊┊┊┊┊┊┊  │
+╰───────────────╮╭───────╯╭───────┼─────────────╮╭──────────╯
+                ││        ╰───────╯             ││           
+             ╭──╯│                           ╭──╯│           
+             │╭──╯                           │╭──╯           
+             ↑↓                              ↑↓              
+             ││         ╭───────╮            ││              
+╭────────────╯╰─────────┼───────╯╭───────────╯╰──────────╮   
+│  ┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊  │   
+╰───────────────────────╯╭───────┼───────────────────────╯   
+                         ╰───────╯                           

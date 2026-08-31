@@ -1,0 +1,39 @@
+[package]
+name = "rnatwine-cli"
+description = "Headless RNAtwine driver: parse a PyfuRNAce export, relax it, report. Used for Python parity checks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rnatwine"
+path = "src/main.rs"
+
+[dependencies]
+rnatwine-core = { path = "../rnatwine-core" }
+rnatwine-pdb = { path = "../rnatwine-pdb" }
+# For `session` and `runfile` — the load / solve / save / export path. The CLI
+# and the GUI run the SAME code, which is the point: a scriptable path that
+# reimplemented the pipeline would be a second pipeline to keep in agreement,
+# and the parity tables would then describe whichever one was measured.
+#
+# Until Phase 10 that shared path lived in `rnatwine-app`, so this binary linked
+# `eframe`/`wgpu`/`rfd` — harmless at runtime (nothing here constructs a device)
+# but fatal for CI: building the CLI on a bare Linux runner pulled in GTK, X11 and
+# a Vulkan loader. The path moved to `rnatwine-run`, which names no GUI crate, so
+# the single-pipeline property is kept and this binary's dependency graph now
+# contains none of `eframe`, `wgpu`, `egui` or `rfd`. A CI job asserts that with
+# `cargo tree`; `dev/check-headless.sh` is the local form.
+rnatwine-run = { path = "../rnatwine-run" }
+anyhow.workspace = true
+# Subcommand parsing. Hand-rolled `std::env::args` matching was what phase 0
+# had; four subcommands with shared options is where that stops being cheaper
+# than a derive.
+clap = { version = "4", features = ["derive"] }
+# `--set key=value` parses each value as TOML and merges it into the flag set's
+# own serialised table, so the override goes through `Flags::from_toml` — the
+# same validated reader a config file uses. Matching on the key here instead
+# would be a second answer to "which flags exist and what type is each", and the
+# two would drift.
+toml.workspace = true
