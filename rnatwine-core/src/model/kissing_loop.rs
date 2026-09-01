@@ -194,7 +194,7 @@ pub const KL_DEPOSITED_DIAG_B_NM: f64 = 0.790;
 ///
 /// # Provenance — measured, at full `f64` precision
 ///
-/// `kl_template` applied to either closed kissing loop of `Pyfurnace_revised/3HT`
+/// `kl_template` applied to either closed kissing loop of the 3HT motif source
 /// (keys `0_1` and `0_2`, both of which measure closed by the max-rung-gap test).
 /// The two loops agree to **1.33e-15 nm** — about six ULPs at this magnitude —
 /// which is round-off in `norm`, not a geometric difference. Neither loop is

@@ -1,7 +1,9 @@
 //! Loading a design and running the adopted fold, producing a [`Scene`].
 //!
 //! One entry point, [`load_and_solve`], so the app, the headless renderer and
-//! the benchmark all go through the same path. The pipeline is exactly the
+//! the benchmark all go through the same path. Design inputs are resolved
+//! through [`rnatwine_core::registry`] from `RNATWINE_DESIGNS`; this crate
+//! ships none and names none. The pipeline is exactly the
 //! adopted one: `build_case` -> `build_solve_model` under `Flags::adopted()` ->
 //! `fold_plain` -> `report::check`. Nothing here reimplements physics; it is
 //! plumbing plus the one extra `energy_gradient_full` call the strain map needs.
@@ -13,78 +15,59 @@ use rnatwine_core::analysis::report::{check, CheckOptions};
 use rnatwine_core::config::Flags;
 use rnatwine_core::model::build::{build_case, CaseOptions};
 use rnatwine_core::pipeline::{self, AssemblyState};
+use rnatwine_core::registry::Registry;
 
 use crate::scene::{build_scene, Scene};
 
-/// The six parity fixtures, in the order the port's tables use.
-pub const FIXTURES: [&str; 6] = [
-    "origami_base",
-    "origami_plus2",
-    "3HT",
-    "5HTA",
-    "6HBC_prog",
-    "Nanopore_8H_bKL",
-];
-
-/// Larger designs, for frame-time measurement. The last is the largest in the
-/// registry at 2960 nt and is the renderer brief's performance target.
-pub const LARGE: [&str; 5] = [
-    "5HTB_3X",
-    "Box_straight_lids",
-    "Box_straight_flexible_lids",
-    "multilayer_interlinked",
-    "interlinked_longer_stem_ss_assembly",
-];
-
-/// The vendored fixture root: the `RNAtwine/` and `Pyfurnace_revised/` design
-/// data that the parity tests and `FIXTURES` read.
+/// The design registry this process is running against, or `None`.
 ///
-/// This is `<repo>/fixtures`. Before Phase 10 it was `../..` from the crate
-/// manifest — the parent of the Rust tree — because the port was developed inside
-/// a larger working directory that also held the Python implementation and the
-/// design registry. That made the test suite unrunnable from a clone: `cargo test`
-/// in a fresh checkout found no designs and the parity tests silently SKIPPED.
-/// The subset the tests actually read (`.dat`, `.txt`, `_forces.txt` per design,
-/// plus `RNAtwine/configs/*.toml`) is now vendored into the repo, 4.9 MB, and
-/// every helper resolves here.
+/// Re-exported so a caller that already depends on this crate does not also
+/// have to name `rnatwine_core::registry`. See that module for what
+/// `RNATWINE_DESIGNS` accepts and why no design data ships in this repository.
 #[must_use]
-pub fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("fixtures")
+pub fn registry() -> Option<&'static Registry> {
+    rnatwine_core::registry::from_env()
+}
+
+/// Every design name `RNATWINE_DESIGNS` resolves to, sorted; empty when none.
+///
+/// This is where a fixture list comes from now. Until Phase 11 the crate
+/// carried two `const [&str; N]` arrays naming the maintainers' own designs and
+/// their nucleotide counts, and `repo_root()` pointed at a `fixtures/` folder
+/// those designs had been vendored into. Both are gone: the exports are
+/// research objects that are not distributable, and a name list is disclosure
+/// on its own — it says what a group is building and how big it is. The list is
+/// discovered at runtime instead, so this crate names no design.
+#[must_use]
+pub fn names() -> Vec<String> {
+    registry().map_or_else(Vec::new, |r| {
+        r.names().into_iter().map(str::to_string).collect()
+    })
 }
 
 /// The `.dat`, forces `.txt`, structure `.txt` and optional reference pair for a
 /// named design.
 ///
-/// The reference assignment reproduces `examples/fold_report.rs` exactly: the
-/// two small fixtures reference `origami_base`, 5HTA and 6HBC_prog reference
-/// 3HT, and the rest have none. Diverging from that would change the KL template
-/// and therefore the physics.
+/// `None` when no registry is configured or it holds no design of that name —
+/// the caller says so and skips. It is never a panic: a checkout with no design
+/// data is the normal case for anyone who is not the author of the designs.
+///
+/// The reference pair, when there is one, comes from the registry's own
+/// `[references]` table rather than from a mapping in this file. Which sibling
+/// supplies a design's undeformed reference is a property of the design set and
+/// travels with it; see [`rnatwine_core::registry`].
 #[must_use]
-pub fn paths(name: &str) -> (PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>) {
-    let r = repo_root();
-    let small = r.join("RNAtwine").join("tests").join("data");
-    let reg = r.join("Pyfurnace_revised");
-    let stem = match name {
-        "origami_base" | "origami_plus2" => small.join(name),
-        _ => reg.join(name).join(name),
-    };
-    let base = small.join("origami_base");
-    let three = reg.join("3HT").join("3HT");
-    let refs = match name {
-        "origami_base" | "origami_plus2" => {
-            Some((base.with_extension("dat"), base.with_extension("txt")))
-        }
-        "5HTA" | "6HBC_prog" => Some((three.with_extension("dat"), three.with_extension("txt"))),
-        _ => None,
-    };
-    (
-        stem.with_extension("dat"),
-        stem.with_file_name(format!("{name}_forces.txt")),
-        stem.with_extension("txt"),
-        refs,
-    )
+pub fn paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>)> {
+    let r = registry()?;
+    let d = r.get(name)?;
+    let (dat, forces, txt) = d.triple();
+    Some((dat, forces, txt, r.reference_for(name)))
+}
+
+/// The message a caller prints when it has to skip for want of design inputs.
+#[must_use]
+pub fn skip_notice(what: &str) -> String {
+    rnatwine_core::registry::skip_notice(what)
 }
 
 /// Recover undeclared bulged kissing loops from the design's dot-paren.
@@ -162,7 +145,8 @@ pub struct Loaded {
 /// # Errors
 /// Propagates from `build_case`, the assembly and the relaxation.
 pub fn load_and_solve(name: &str) -> Result<Loaded> {
-    let (dat, forces, txt, refs) = paths(name);
+    let (dat, forces, txt, refs) =
+        paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
     load_and_solve_paths(name, &dat, &forces, &txt, refs)
 }
 
@@ -227,7 +211,8 @@ pub fn load_and_solve_paths(
 /// # Errors
 /// Propagates from `build_case` and the assembly.
 pub fn load_built_only(name: &str) -> Result<Loaded> {
-    let (dat, forces, txt, refs) = paths(name);
+    let (dat, forces, txt, refs) =
+        paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
     let mut opts = CaseOptions::new();
     if let Some((rd, rt)) = refs {
         opts = opts.with_reference(rd, rt);

@@ -16,77 +16,61 @@ use rnatwine_core::config::Flags;
 use rnatwine_run::runfile::RunFile;
 use rnatwine_run::session::{self, DesignFiles};
 
+mod common;
+
+/// The repository root, for the shipped `configs/`.
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("fixtures")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// The six fixtures with their reference assignment.
+/// Every design `RNATWINE_DESIGNS` resolves, with its reference assignment.
 ///
-/// The reference pairing reproduces `loader::paths` and
-/// `examples/fold_report.rs` exactly: the two small fixtures reference
-/// `origami_base`, 5HTA and 6HBC_prog reference 3HT, the rest have none.
-/// Diverging from this changes the KL template and therefore the physics.
-fn fixtures() -> Vec<(&'static str, PathBuf, Option<PathBuf>)> {
-    let r = root();
-    let small = r.join("RNAtwine").join("tests").join("data");
-    let reg = r.join("Pyfurnace_revised");
-    let base = small.join("origami_base.dat");
-    let three = reg.join("3HT").join("3HT.dat");
-    vec![
-        (
-            "origami_base",
-            small.join("origami_base.dat"),
-            Some(base.clone()),
-        ),
-        ("origami_plus2", small.join("origami_plus2.dat"), Some(base)),
-        ("3HT", three.clone(), None),
-        (
-            "5HTA",
-            reg.join("5HTA").join("5HTA.dat"),
-            Some(three.clone()),
-        ),
-        (
-            "6HBC_prog",
-            reg.join("6HBC_prog").join("6HBC_prog.dat"),
-            Some(three),
-        ),
-        (
-            "Nanopore_8H_bKL",
-            reg.join("Nanopore_8H_bKL").join("Nanopore_8H_bKL.dat"),
-            None,
-        ),
-    ]
+/// Empty when no registry is configured, which is the fresh-clone case: this
+/// repository ships no design data, so a table of fixture names and paths would
+/// point at nothing. The reference pairing comes from the registry's own
+/// `[references]` table — diverging from it changes the KL template and
+/// therefore the physics, which is why it travels with the designs rather than
+/// being transcribed here.
+fn fixtures() -> Vec<(String, PathBuf, Option<PathBuf>)> {
+    common::all_names()
+        .into_iter()
+        .filter_map(|n| {
+            let d = common::optional_design(&n)?;
+            Some((n, d.dat, d.reference.map(|(rd, _)| rd)))
+        })
+        .collect()
 }
 
-/// PORT_LOG's end-to-end fold table (Phase 2 solve-pipeline track), Rust column.
+/// The recorded fold result for a design, from the registry's `[goldens]`.
+///
 /// `(energy, termination, kl_formed, kl_total, clashes, stacks_disturbed)`.
-const FOLD_REFERENCE: [(&str, f64, &str, usize, usize, usize, usize); 6] = [
-    ("origami_base", 48.015943, "converged", 1, 1, 0, 0),
-    ("origami_plus2", 48.189811, "converged", 1, 1, 0, 0),
-    ("3HT", 96.101070, "converged", 2, 2, 0, 0),
-    ("5HTA", 3289.988723, "converged", 0, 4, 0, 1),
-    ("6HBC_prog", 4571.573056, "converged", 0, 5, 1, 1),
-    ("Nanopore_8H_bKL", 3055.513644, "converged", 19, 21, 9, 8),
-];
+/// `None` when the registry declares none — an energy and a formed-loop count
+/// describe a design as surely as its name does, so the port's table travels
+/// with the design set and is not transcribed into this public repository. A
+/// run without goldens still folds every design, prints all four solve metrics,
+/// and asserts the invariants; it just cannot compare against a recorded value.
+fn fold_golden(name: &str) -> Option<(f64, String, usize, usize, usize, usize)> {
+    let r = common::designs()?;
+    Some((
+        r.golden_f64(name, "energy")?,
+        r.golden_str(name, "termination")?.to_string(),
+        r.golden_usize(name, "kl_formed")?,
+        r.golden_usize(name, "kl_total")?,
+        r.golden_usize(name, "clashes")?,
+        r.golden_usize(name, "stacks_disturbed")?,
+    ))
+}
 
-/// PORT_LOG's PDB export table (Phase 3), **built** column:
-/// `(atoms, in_tolerance, defects)`.
-///
-/// The built geometry agrees between the two implementations to 1e-16, so these
-/// must reproduce exactly. The *relaxed* column of that table is NOT usable as
-/// an assertion here: it was produced from **Python's** relaxed coordinates
-/// (`porting/reference/*.npz`), and this pipeline exports from **Rust's**. See
-/// `the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defect`.
-const EXPORT_BUILT_REFERENCE: [(&str, usize, f64, usize); 6] = [
-    ("origami_base", 4119, 0.9793, 4),
-    ("origami_plus2", 4208, 0.9492, 10),
-    ("3HT", 5585, 0.9693, 8),
-    ("5HTA", 11587, 0.9705, 16),
-    ("6HBC_prog", 15337, 0.9638, 26),
-    ("Nanopore_8H_bKL", 54866, 0.9848, 39),
-];
+/// The recorded **built**-geometry export figures: `(atoms, in_tolerance,
+/// defects)`. Same reasoning as [`fold_golden`].
+fn export_golden(name: &str) -> Option<(usize, f64, usize)> {
+    let r = common::designs()?;
+    Some((
+        r.golden_usize(name, "built_atoms")?,
+        r.golden_f64(name, "built_in_tolerance")?,
+        r.golden_usize(name, "built_defects")?,
+    ))
+}
 
 fn scratch() -> PathBuf {
     let d = std::env::temp_dir().join("rnatwine_pipeline_test");
@@ -113,8 +97,18 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
         "\n{:<17} {:>13} {:<13} {:>6} {:>7} {:>10} {:>8} {:>7}",
         "design", "energy", "termination", "KL", "clashes", "RMSD nm", "stacks", "solve s"
     );
-    for (name, dat, reference) in fixtures() {
-        let s = solve(name, &dat, reference.as_ref());
+    let fx = fixtures();
+    if fx.is_empty() {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the end-to-end pipeline table")
+        );
+        return;
+    }
+    let mut compared = 0usize;
+    for (name, dat, reference) in &fx {
+        let name = name.as_str();
+        let s = solve(name, dat, reference.as_ref());
         let r = &s.report;
         println!(
             "{name:<17} {:>13.6} {:<13} {:>3}/{:<2} {:>7} {:>10.6} {:>4}/{:<3} {:>7.2}",
@@ -129,11 +123,17 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
             s.solve_s
         );
 
-        let (_, e_ref, t_ref, klf, klt, clash, stacks) = FOLD_REFERENCE
-            .iter()
-            .find(|row| row.0 == name)
-            .copied()
-            .unwrap_or_else(|| panic!("{name} is not in FOLD_REFERENCE"));
+        // Invariants first: these hold whatever the registry is, and they are
+        // the ones the standing rules name — all four metrics reported, a
+        // capped run never called success, formed never exceeding total.
+        assert!(r.kl_formed_n() <= r.kl_total(), "{name}: formed exceeds total");
+        assert!(r.energy_final.is_finite(), "{name}: non-finite energy");
+
+        let Some((e_ref, t_ref, klf, klt, clash, stacks)) = fold_golden(name) else {
+            continue;
+        };
+        compared += 1;
+        let t_ref = t_ref.as_str();
 
         // Energy to 1e-6 relative: PORT_LOG records the table to six decimals.
         let rel = (r.energy_final - e_ref).abs() / e_ref.abs().max(1.0);
@@ -193,6 +193,7 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
         std::fs::remove_file(&rf).ok();
         std::fs::remove_file(&dat_out).ok();
     }
+    println!("compared {} of {} folded design(s) against a recorded golden", compared, fx.len());
 }
 
 #[test]
@@ -206,10 +207,20 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
         "\n{:<17} {:>7} {:>14} {:>9} {:>8}",
         "design", "atoms", "in-tolerance", "median A", "defects"
     );
-    for (name, dat, reference) in fixtures() {
+    let fx = fixtures();
+    if fx.is_empty() {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the built-geometry export table")
+        );
+        return;
+    }
+    let mut exported = 0usize;
+    for (name, dat, reference) in &fx {
+        let name = name.as_str();
         let files = DesignFiles::discover(&dat).expect("discover");
-        let refs = reference.map(|r| {
-            let f = DesignFiles::discover(&r).expect("reference");
+        let refs = reference.as_ref().map(|r| {
+            let f = DesignFiles::discover(r).expect("reference");
             (f.dat, f.txt)
         });
         let mut opts = rnatwine_core::model::build::CaseOptions::new();
@@ -232,11 +243,17 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
             e.n_atoms, e.in_tolerance, e.median_o3p_ang, e.n_defects
         );
 
-        let (_, atoms, in_tol, defects) = EXPORT_BUILT_REFERENCE
-            .iter()
-            .find(|row| row.0 == name)
-            .copied()
-            .unwrap_or_else(|| panic!("{name} is not in EXPORT_BUILT_REFERENCE"));
+        // The invariant, whatever the registry: the closure pass targets the
+        // ideal O3'-P and must reach it.
+        assert!(
+            (e.median_o3p_ang - 1.600).abs() < 1e-3,
+            "{name}: median O3'-P is {:.4}, not 1.600",
+            e.median_o3p_ang
+        );
+        let Some((atoms, in_tol, defects)) = export_golden(name) else {
+            continue;
+        };
+        exported += 1;
         assert_eq!(e.n_atoms, atoms, "{name}: atom count");
         // The in-tolerance fraction is a COUNT over steps, so it is asserted to
         // the precision PORT_LOG records it at, not to a loose tolerance.
@@ -253,6 +270,7 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
         );
         std::fs::remove_file(&out).ok();
     }
+    println!("compared {} of {} exported design(s) against a recorded golden", exported, fx.len());
 }
 
 /// The three fixtures whose relaxed export differs from PORT_LOG's Phase 3
@@ -273,25 +291,27 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
 #[ignore = "solves and exports every fixture; run with --ignored"]
 fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defect() {
     let dir = scratch();
-    // PORT_LOG Phase 3, relaxed column: (in_tolerance, defects), from PYTHON's
-    // relaxed coordinates.
-    let python_relaxed: [(&str, f64, usize); 6] = [
-        ("origami_base", 0.9793, 4),
-        ("origami_plus2", 0.9797, 4),
-        ("3HT", 0.9693, 8),
-        ("5HTA", 0.9558, 24),
-        ("6HBC_prog", 0.9652, 25),
-        ("Nanopore_8H_bKL", 0.9821, 46),
-    ];
-    // PORT_LOG Phase 2, RMSD-from-built column: rust / python.
-    let rmsd: [(&str, f64, f64); 6] = [
-        ("origami_base", 0.006743, 0.006752),
-        ("origami_plus2", 1.106942, 1.112029),
-        ("3HT", 0.119393, 0.119471),
-        ("5HTA", 0.546115, 0.539162),
-        ("6HBC_prog", 0.916181, 0.828893),
-        ("Nanopore_8H_bKL", 0.420067, 0.424963),
-    ];
+    // The Python-side relaxed figures and the RMSD-from-built pair were
+    // transcribed here as two per-design tables. They are results OF designs
+    // this repository does not ship, so they now live in the registry's
+    // `[goldens]` alongside the designs they describe; a run without them still
+    // solves, exports and prints every column, and attributes the difference
+    // from the measurement rather than from an assertion.
+    let reg = common::designs();
+    let py_relaxed = |n: &str| -> Option<(f64, usize)> {
+        let r = reg?;
+        Some((
+            r.golden_f64(n, "python_relaxed_in_tolerance")?,
+            r.golden_usize(n, "python_relaxed_defects")?,
+        ))
+    };
+    let rmsd_pair = |n: &str| -> Option<(f64, f64)> {
+        let r = reg?;
+        Some((
+            r.golden_f64(n, "rmsd_rust")?,
+            r.golden_f64(n, "rmsd_python")?,
+        ))
+    };
 
     println!(
         "\n{:<17} {:>10} {:>10} {:>9} | {:>9} {:>9} {:>7} | {:>5} {:>5}",
@@ -306,18 +326,29 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
         "df py"
     );
     let mut differing = Vec::new();
-    for (name, dat, reference) in fixtures() {
-        let s = solve(name, &dat, reference.as_ref());
+    let fx = fixtures();
+    if fx.is_empty() {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the relaxed-export attribution")
+        );
+        return;
+    }
+    for (name, dat, reference) in &fx {
+        let name = name.as_str();
+        let s = solve(name, dat, reference.as_ref());
         let out = dir.join(format!("{name}.relaxed.pdb"));
         let e = session::export_pdb(&s.files, &s.case, &s.pos, &s.flags, &out)
             .unwrap_or_else(|err| panic!("{name}: {err:#}"));
 
-        let (_, py_tol, py_def) = python_relaxed
-            .iter()
-            .find(|r| r.0 == name)
-            .copied()
-            .expect("row");
-        let (_, r_rs, r_py) = rmsd.iter().find(|r| r.0 == name).copied().expect("row");
+        let Some((py_tol, py_def)) = py_relaxed(name) else {
+            println!(
+                "{name:<17} {:>10} {:>10} {:>9} | {:>9.4} {:>9} {:>7} | {:>5} {:>5}",
+                "-", "-", "-", e.in_tolerance, "-", "-", e.n_defects, "-"
+            );
+            continue;
+        };
+        let (r_rs, r_py) = rmsd_pair(name).unwrap_or((f64::NAN, f64::NAN));
 
         println!(
             "{name:<17} {r_rs:>10.6} {r_py:>10.6} {:>9.6} | {:>9.4} {py_tol:>9.4} {:>7.4} | {:>5} {py_def:>5}",
@@ -329,15 +360,12 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
 
         // The atom count must match regardless: it depends on the topology and
         // the sequence, not on where the solver stopped.
-        let atoms = EXPORT_BUILT_REFERENCE
-            .iter()
-            .find(|r| r.0 == name)
-            .expect("row")
-            .1;
-        assert_eq!(
-            e.n_atoms, atoms,
-            "{name}: atom count must not depend on the geometry"
-        );
+        if let Some((atoms, _, _)) = export_golden(name) {
+            assert_eq!(
+                e.n_atoms, atoms,
+                "{name}: atom count must not depend on the geometry"
+            );
+        }
         // And the median must stay at the ideal: the closure pass targets it.
         assert!(
             (e.median_o3p_ang - 1.600).abs() < 1e-3,
@@ -386,20 +414,38 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
 /// boost alone moves the energy to 917.36, which is 8e-3 relative — eighty times
 /// the tolerance.
 #[test]
-#[ignore = "solves 6HBC_prog under two configs; run with --ignored"]
-fn the_coax_off_recipe_closes_five_of_five_on_6hbc_prog() {
-    let d = root().join("Pyfurnace_revised");
-    let dat = d.join("6HBC_prog").join("6HBC_prog.dat");
-    let reference = d.join("3HT").join("3HT.dat");
-    if !dat.exists() {
-        eprintln!("SKIP: the design registry is not present");
+#[ignore = "solves one design under two configs; run with --ignored"]
+fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
+    // The design and the expected outcome both come from the registry: the
+    // recipe is `configs/coax_off.toml`, which ships, and the design it was
+    // approved on does not. A registry that records `coax_off_kl_formed` for a
+    // design elects it for this test.
+    let Some(reg) = common::designs() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the coax-off recipe check")
+        );
         return;
-    }
+    };
+    let Some(name) = common::all_names()
+        .into_iter()
+        .find(|n| reg.golden_usize(n, "coax_off_kl_formed").is_some())
+    else {
+        eprintln!(
+            "SKIP: no design in the registry records a `coax_off_kl_formed` golden, \
+             so the coax-off recipe has nothing to be checked against."
+        );
+        return;
+    };
+    let d = common::optional_design(&name).expect("just named");
+    let dat = d.dat.clone();
+    let reference = d
+        .reference
+        .clone()
+        .map(|(rd, _)| rd)
+        .unwrap_or_else(|| dat.clone());
 
-    let cfg = root()
-        .join("RNAtwine")
-        .join("configs")
-        .join("coax_off.toml");
+    let cfg = root().join("configs").join("coax_off.toml");
     let mut flags = rnatwine_core::config::Config::load(&cfg)
         .expect("configs/coax_off.toml must load")
         .flags;
@@ -510,7 +556,7 @@ fn the_coax_off_recipe_closes_five_of_five_on_6hbc_prog() {
     let adopted = session::solve_blocking(
         &files,
         &Flags::adopted(),
-        Some(&(d.join("3HT").join("3HT.dat"), d.join("3HT").join("3HT.txt"))),
+        d.reference.as_ref(),
         None,
     )
     .expect("solve")

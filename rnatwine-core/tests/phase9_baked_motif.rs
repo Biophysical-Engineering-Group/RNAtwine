@@ -25,12 +25,14 @@
 //! Geometry elsewhere is compared exactly, because a template entry's slot pair is
 //! an integer pair and its order is an index.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rnatwine_core::io::{elastic_build as eb, pyfurnace_pk as pk};
 use rnatwine_core::model::build::{build_case, CaseOptions, TemplateChoice, TemplateSource};
 use rnatwine_core::model::kissing_loop as klm;
 use rnatwine_core::units::{KL_TARGET_NM, OXU_TO_NM};
+
+mod common;
 
 /// Agreement bound between the baked constants and a live `kl_template` lift, nm.
 ///
@@ -46,73 +48,55 @@ use rnatwine_core::units::{KL_TARGET_NM, OXU_TO_NM};
 /// larger) could not hide under it.
 const ULP_TOL_NM: f64 = 4e-15;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace parent")
-        .join("fixtures")
-}
-
-/// The triple for a design, from whichever of the two real layouts holds it.
+/// The triple for a design, from `RNATWINE_DESIGNS`.
 fn design_files(name: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
-    let flat = repo_root().join("RNAtwine").join("tests").join("data");
-    let base = flat.join(name);
-    if base.with_extension("dat").exists() {
-        return Some((
-            base.with_extension("dat"),
-            flat.join(format!("{name}_forces.txt")),
-            base.with_extension("txt"),
-        ));
-    }
-    let d = repo_root().join("Pyfurnace_revised").join(name);
-    let base = d.join(name);
-    if base.with_extension("dat").exists() {
-        return Some((
-            base.with_extension("dat"),
-            d.join(format!("{name}_forces.txt")),
-            base.with_extension("txt"),
-        ));
-    }
-    None
+    common::optional_design(name).map(|d| (d.dat, d.forces, d.txt))
 }
 
-/// Every design in both real layouts. Nine registry designs plus the two flat
-/// fixtures; `flat` is listed in the brief but ships no `.dat`, so it is absent by
-/// construction rather than by omission.
-const ALL_DESIGNS: [&str; 11] = [
-    "origami_base",
-    "origami_plus2",
-    "3HT",
-    "5HTA",
-    "5HTB_3X",
-    "6HBC_prog",
-    "Box_straight_flexible_lids",
-    "Box_straight_lids",
-    "Nanopore_8H_bKL",
-    "interlinked_longer_stem_ss_assembly",
-    "multilayer_interlinked",
-];
+/// Every design the configured registry holds; empty when there is none.
+///
+/// Discovered rather than declared: this crate ships no design data and names
+/// no design, so a test that wants "all of them" asks the registry.
+fn all_designs() -> Vec<String> {
+    common::all_names()
+}
 
-/// 3HT's closed loops, with the coordinates they were measured in.
-fn three_ht_closed() -> (rnatwine_core::geom::Positions, Vec<pk::KissingLoop>) {
-    let d = repo_root().join("Pyfurnace_revised").join("3HT");
-    let pos = eb::read_configuration(d.join("3HT.dat"))
-        .expect("3HT.dat")
+/// The motif source design, by the one name this port is allowed to use.
+///
+/// `3HT` is the design the baked motif was measured from, and the three `f64`
+/// constants in `model::kissing_loop` are named after it. Numbers measured from
+/// a design are not the design, and those constants ship deliberately — so the
+/// name survives here as the identifier of a shipped constant's provenance,
+/// which is the only role any design name has in this repository.
+const MOTIF_SOURCE: &str = "3HT";
+
+/// The motif source's closed loops, with the coordinates they were measured in.
+///
+/// `None` when the design is not available, so every test that measures the
+/// baked constants against their source skips rather than failing.
+fn three_ht_closed() -> Option<(rnatwine_core::geom::Positions, Vec<pk::KissingLoop>)> {
+    let d = common::optional_design(MOTIF_SOURCE)?;
+    let pos = eb::read_configuration(&d.dat)
+        .expect("the registry's motif source must have a readable .dat")
         .com
         .scaled(OXU_TO_NM);
-    let pkf = pk::read_pseudoknots(d.join("3HT.txt")).expect("3HT.txt");
+    let pkf = pk::read_pseudoknots(&d.txt)
+        .expect("the registry's motif source must have a readable .txt");
     let closed: Vec<pk::KissingLoop> = pkf
         .kissing_loops
         .iter()
         .filter(|k| !k.open_by_geometry_default(&pos))
         .cloned()
         .collect();
-    (pos, closed)
+    Some((pos, closed))
 }
 
 #[test]
 fn three_ht_has_exactly_two_closed_loops_and_they_are_the_motif_source() {
-    let (_, closed) = three_ht_closed();
+    let Some((_, closed)) = three_ht_closed() else {
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the motif source's closed loops"));
+        return;
+    };
     let keys: Vec<&str> = closed.iter().map(|k| k.key.as_str()).collect();
     assert_eq!(
         keys,
@@ -133,7 +117,10 @@ fn three_ht_has_exactly_two_closed_loops_and_they_are_the_motif_source() {
 fn the_baked_motif_matches_a_live_lift_to_a_few_ulps() {
     // THE PROVENANCE ASSERTION. Both closed loops, every entry, against the baked
     // builder — and the ORDER and SLOT PAIRS exactly, since those are integers.
-    let (pos, closed) = three_ht_closed();
+    let Some((pos, closed)) = three_ht_closed() else {
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the motif source's closed loops"));
+        return;
+    };
     let baked = klm::kl_template_3ht(6);
     assert_eq!(baked.len(), 16, "6 rungs + 5 + 5 diagonals");
 
@@ -325,7 +312,8 @@ fn every_design_builds_with_no_reference_and_no_template_flag() {
     // The headline claim: no design fails for want of a template. Both real
     // layouts, default options, nothing supplied.
     let mut seen = 0;
-    for name in ALL_DESIGNS {
+    for name in all_designs() {
+        let name = name.as_str();
         let Some((dat, forces, txt)) = design_files(name) else {
             continue;
         };
@@ -339,46 +327,62 @@ fn every_design_builds_with_no_reference_and_no_template_flag() {
         assert!(!case.template.is_empty(), "{name}");
     }
     assert_eq!(
-        seen, 11,
-        "all eleven designs must be present to make this meaningful"
+        seen,
+        all_designs().len(),
+        "every design the registry resolves must have been built"
     );
 }
 
 #[test]
 fn an_explicit_reference_still_overrides_the_baked_default() {
-    // `origami_plus2` is the exception that matters: its recorded reference is
-    // `origami_base`, whose motif differs from 3HT's by 2.242e-03 nm. If the baked
-    // default displaced an explicit reference, its Phase 0 goldens would move.
-    let Some((dat, forces, txt)) = design_files("origami_plus2") else {
+    // The precedence that matters: a design whose registry entry names an
+    // undeformed sibling must take its template from that sibling, not from the
+    // baked motif. If the baked default displaced an explicit reference, every
+    // golden generated under one would move.
+    //
+    // The design is chosen by that PROPERTY — "the registry declares a
+    // reference for it" — rather than named here, because this repository ships
+    // and names no design. Any registry that declares one exercises the rule.
+    let Some(reg) = common::designs() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("explicit-reference precedence")
+        );
         return;
     };
-    let flat = repo_root().join("RNAtwine").join("tests").join("data");
+    let Some((name, _)) = reg
+        .declared_references()
+        .into_iter()
+        .find(|(d, r)| d != r && reg.get(d).is_some() && reg.get(r).is_some())
+    else {
+        eprintln!(
+            "SKIP: the configured registry declares no design-to-sibling reference, \
+             so explicit-reference precedence has nothing to exercise. Add a \
+             `[references]` entry to the registry file to turn this on."
+        );
+        return;
+    };
+    let d = common::optional_design(name).expect("the registry just named it");
+    let (rd, rt) = d.reference.clone().expect("a declared reference");
 
-    let bare = build_case(&dat, &forces, &txt, &CaseOptions::new()).expect("bare build");
+    let bare =
+        build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("bare build");
     let bare_src = bare.template_source.clone().expect("source");
 
-    let opts = CaseOptions::new()
-        .with_reference(flat.join("origami_base.dat"), flat.join("origami_base.txt"));
-    let with_ref = build_case(&dat, &forces, &txt, &opts).expect("referenced build");
+    let opts = CaseOptions::new().with_reference(rd, rt);
+    let with_ref = build_case(&d.dat, &d.forces, &d.txt, &opts).expect("referenced build");
     let ref_src = with_ref.template_source.clone().expect("source");
 
     assert!(
         matches!(ref_src, TemplateSource::Reference { .. }),
-        "an explicit reference must win, got {ref_src:?}"
+        "{name}: an explicit reference must win, got {ref_src:?}"
     );
-    assert!(!ref_src.is_baked_default());
+    assert!(!ref_src.is_baked_default(), "{name}");
     // The two routes give DIFFERENT templates, which is why the precedence is
     // load-bearing rather than cosmetic.
-    let worst = bare
-        .template
-        .iter()
-        .zip(with_ref.template.iter())
-        .map(|(a, b)| (a.rest_nm - b.rest_nm).abs())
-        .fold(0.0f64, f64::max);
     assert!(
-        worst > 1.0e-3,
-        "the baked and origami_base motifs must differ measurably; got {worst:e} nm \
-         (bare source {bare_src:?})"
+        bare_src != ref_src,
+        "{name}: the bare and referenced routes must not resolve the same template"
     );
 }
 

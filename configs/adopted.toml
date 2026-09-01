@@ -6,7 +6,11 @@
 # Copy this file to make a run variant; do not edit constants in the source to try a setting.
 
 [run]
-designs = "/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised/designs.py"   # your registry; override with RNATWINE_DESIGNS
+designs = ""   # EMPTY ON PURPOSE: this repository ships no design data, and a hard-coded
+#                # path to somebody's machine is not shippable. Point
+#                # RNATWINE_DESIGNS at your own designs instead — a folder of
+#                # per-design subdirectories, a flat folder, or a registry
+#                # file. See README.md, "Pointing RNAtwine at your designs".
 out     = "runs/adopted"
 trials  = 1                     # single-start is the standing decision
 workers = 1                     # one design per process; BLAS threading off (OMP_NUM_THREADS=1)

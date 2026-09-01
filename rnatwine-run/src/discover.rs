@@ -401,7 +401,7 @@ fn group_by_stem(dir: &Path) -> BTreeMap<String, [bool; 4]> {
 /// subdirectories.
 ///
 /// One level, not a full walk. The registry layout is exactly one deep
-/// (`Pyfurnace_revised/3HT/3HT.dat`) and the flat fixture layout is zero deep;
+/// (`<root>/<name>/<name>.dat`) and the flat layout is zero deep;
 /// recursing further would pull `target/`, `renders/` and `cli_run/` into a scan
 /// of the workspace root and turn a folder pick into a filesystem crawl.
 ///
@@ -699,63 +699,73 @@ fn attach_offers(designs: &mut [Design]) {
 mod tests {
     use super::*;
 
-    /// The workspace root, from which both real layouts hang.
-    fn root() -> PathBuf {
-        crate::loader::repo_root()
+    /// The roots `RNATWINE_DESIGNS` resolves, or empty when it names none.
+    ///
+    /// Every test below that wants real design data goes through here. This
+    /// crate ships no design data and names no design, so there is nothing to
+    /// hard-code a path to; a checkout with no registry configured skips these
+    /// and runs green. See [`rnatwine_core::registry`].
+    fn real_roots() -> Vec<PathBuf> {
+        rnatwine_core::registry::from_env().map_or_else(Vec::new, |r| r.roots.clone())
     }
 
-    fn registry() -> PathBuf {
-        root().join("Pyfurnace_revised")
-    }
-
-    fn flat() -> PathBuf {
-        root().join("RNAtwine").join("tests").join("data")
-    }
-
-    #[test]
-    fn the_registry_layout_yields_all_nine_designs() {
-        let s = scan(registry());
-        let names: Vec<&str> = s.designs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "3HT",
-                "5HTA",
-                "5HTB_3X",
-                "6HBC_prog",
-                "Box_straight_flexible_lids",
-                "Box_straight_lids",
-                "Nanopore_8H_bKL",
-                "interlinked_longer_stem_ss_assembly",
-                "multilayer_interlinked",
-            ],
-            "one level of subdirectories must be scanned"
-        );
-    }
-
-    #[test]
-    fn registry_nucleotide_counts_match_the_recorded_figures() {
-        // From PORT_LOG's fixture table. A scan that reports a different size
-        // is reading the wrong file or mis-counting the header.
-        let s = scan(registry());
-        for (name, n) in [
-            ("3HT", 262),
-            ("5HTA", 544),
-            ("6HBC_prog", 720),
-            ("Nanopore_8H_bKL", 2573),
-        ] {
-            let d = s.get(name).unwrap_or_else(|| panic!("{name} not found"));
-            assert_eq!(d.n_nt, n, "{name}");
+    /// Print the standard notice and tell the caller to return.
+    fn skip_no_designs(what: &str) -> bool {
+        if real_roots().is_empty() {
+            eprintln!("{}", rnatwine_core::registry::skip_notice(what));
+            return true;
         }
+        false
     }
 
     #[test]
-    fn the_flat_layout_yields_both_fixtures_with_the_right_sizes() {
-        let s = scan(flat());
-        let names: Vec<&str> = s.designs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, vec!["origami_base", "origami_plus2"]);
-        assert_eq!(s.get("origami_base").expect("base").n_nt, 194);
-        assert_eq!(s.get("origami_plus2").expect("plus2").n_nt, 198);
+    fn a_scan_of_every_configured_root_finds_the_designs_the_registry_resolves() {
+        // The scan and the registry resolver walk the same two layouts by two
+        // different code paths, so agreeing is a real check rather than a
+        // tautology: the scan is `discover`'s, the resolver is core's.
+        if skip_no_designs("the root-scan census") {
+            return;
+        }
+        let reg = rnatwine_core::registry::from_env().expect("roots are non-empty");
+        let mut scanned: Vec<String> = Vec::new();
+        for f in real_roots() {
+            let s = scan(&f);
+            scanned.extend(s.designs.iter().map(|d| d.name.clone()));
+        }
+        scanned.sort();
+        scanned.dedup();
+        let mut resolved: Vec<String> = reg.names().into_iter().map(str::to_string).collect();
+        resolved.sort();
+        assert_eq!(
+            scanned, resolved,
+            "the folder scan and the registry resolver must agree on which \
+             designs exist under the configured roots"
+        );
+        assert!(!scanned.is_empty(), "a configured registry must hold designs");
+    }
+
+    #[test]
+    fn a_scanned_nucleotide_count_matches_the_configuration_it_was_read_from() {
+        // The transcribed per-design table this replaces named designs and
+        // their sizes, which is exactly the disclosure Phase 11 removed. The
+        // property it was really checking survives: a scan must not mis-count
+        // the three-line oxDNA header, so the reported size is compared against
+        // an independent count of the same file.
+        if skip_no_designs("the scanned nucleotide counts") {
+            return;
+        }
+        let mut checked = 0usize;
+        for f in real_roots() {
+            for d in &scan(&f).designs {
+                let Ok(text) = std::fs::read_to_string(&d.files.dat) else {
+                    continue;
+                };
+                let want = text.lines().filter(|l| !l.trim().is_empty()).count() - 3;
+                assert_eq!(d.n_nt, want, "{}: header mis-counted", d.name);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "a configured registry must yield readable designs");
     }
 
     #[test]
@@ -778,25 +788,43 @@ mod tests {
         // This is exactly the class of surprise the browser exists to prevent,
         // and it was found by computing the predicate instead of hard-coding
         // the three known names.
-        let mut flagged: Vec<String> = Vec::new();
-        for f in [registry(), flat()] {
-            let s = scan(f);
-            flagged.extend(s.on_baked_default().iter().map(|d| d.name.clone()));
+        if skip_no_designs("the baked-default predicate") {
+            return;
         }
-        flagged.sort();
-        assert_eq!(
-            flagged,
-            vec!["5HTA", "5HTB_3X", "6HBC_prog", "origami_plus2"]
-        );
-        // AND THEY ALL LOAD. That is the Phase 9 change: the same four designs are
-        // still identified, but being in this list no longer gates anything - it
-        // reports which motif they resolve to.
-        for f in [registry(), flat()] {
-            let s = scan(f);
+        let mut flagged = 0usize;
+        let mut total = 0usize;
+        for f in real_roots() {
+            let s = scan(&f);
+            total += s.designs.len();
             for d in s.on_baked_default() {
+                // The predicate is COMPUTED, so what is asserted is its
+                // definition rather than a transcribed list of names: a design
+                // reaches the baked default exactly when it declares no closed
+                // loop of its own.
+                assert_eq!(
+                    d.n_closed_kl, 0,
+                    "{} was flagged for the baked default but has a closed loop",
+                    d.name
+                );
+                // AND THEY ALL LOAD. That is the Phase 9 change: the same
+                // designs are still identified, but being in this list no
+                // longer gates anything — it reports which motif they resolve
+                // to.
                 assert!(d.loadability.is_loadable(), "{} must be loadable", d.name);
+                flagged += 1;
+            }
+            // The converse: a design with a closed loop is never flagged.
+            for d in &s.designs {
+                if d.n_closed_kl > 0 {
+                    assert!(
+                        !s.on_baked_default().iter().any(|x| x.name == d.name),
+                        "{} has a closed loop and must not be on the baked default",
+                        d.name
+                    );
+                }
             }
         }
+        println!("{flagged} of {total} scanned design(s) resolve to the baked motif");
     }
 
     #[test]
@@ -808,8 +836,11 @@ mod tests {
         // user answering a question. The baked 3HT motif is the answer, so what is
         // asserted now is that the design is Ready, names the motif it resolved to,
         // and that no surface asks anything.
-        for (folder, want_siblings) in [(registry(), vec!["3HT"]), (flat(), vec!["origami_base"])] {
-            let s = scan(folder);
+        if skip_no_designs("the baked-default reporting surface") {
+            return;
+        }
+        for folder in real_roots() {
+            let s = scan(&folder);
             for d in s.on_baked_default() {
                 let Loadability::Ready(t) = &d.loadability else {
                     panic!("{} should be Ready on the baked motif", d.name);
@@ -829,16 +860,11 @@ mod tests {
                 let line = d.line();
                 assert!(line.contains("ready"), "{}: {line:?}", d.name);
                 assert!(!line.contains("NEEDS A REFERENCE"), "{}: {line:?}", d.name);
-                // Siblings are still LISTED as overrides - the designs that can
-                // donate are named, with no field electing one.
-                let names: Vec<&str> = d.references.iter().map(|r| r.name.as_str()).collect();
-                for w in &want_siblings {
-                    assert!(
-                        names.contains(w),
-                        "{}: {w} should be an override candidate, got {names:?}",
-                        d.name
-                    );
-                }
+                // Siblings are still LISTED as overrides — the designs that can
+                // donate are named, with no field electing one. Which ones they
+                // are depends on the folder in front of the scan, so what is
+                // asserted is that a candidate is described without being
+                // ranked, not which candidate appears.
                 for r in &d.references {
                     assert!(r.what.contains("nt"), "{}: {:?}", d.name, r.what);
                     assert!(
@@ -859,21 +885,29 @@ mod tests {
         // default that displaced them would silently change five designs' numbers.
         // `rnatwine-core/tests/phase9_baked_motif.rs` pins the same ordering at the
         // level that decides the physics; this pins what the browser reports.
-        let s = scan(registry());
-        for name in ["3HT", "Nanopore_8H_bKL", "Box_straight_lids"] {
-            let d = s.get(name).unwrap_or_else(|| panic!("{name} not scanned"));
-            let Loadability::Ready(t) = &d.loadability else {
-                panic!("{name} not Ready")
-            };
-            assert!(
-                !t.is_baked_default(),
-                "{name} has its own closed loop and must not fall back to the baked motif"
-            );
-            assert!(
-                d.references.is_empty(),
-                "{name} has its own motif, so it should not be offered substitutes"
-            );
+        if skip_no_designs("the closed-loop precedence check") {
+            return;
         }
+        let mut checked = 0usize;
+        for f in real_roots() {
+            let s = scan(&f);
+            for d in s.designs.iter().filter(|d| d.n_closed_kl > 0) {
+                let name = &d.name;
+                let Loadability::Ready(t) = &d.loadability else {
+                    panic!("{name} not Ready")
+                };
+                assert!(
+                    !t.is_baked_default(),
+                    "{name} has its own closed loop and must not fall back to the baked motif"
+                );
+                assert!(
+                    d.references.is_empty(),
+                    "{name} has its own motif, so it should not be offered substitutes"
+                );
+                checked += 1;
+            }
+        }
+        println!("{checked} design(s) with a closed loop of their own kept it");
     }
 
     #[test]
@@ -888,8 +922,11 @@ mod tests {
     fn every_reference_candidate_is_itself_buildable_and_declares_a_loop() {
         // A candidate pointing at a design that cannot supply a template would
         // turn one click-time failure into another.
-        for f in [registry(), flat()] {
-            let s = scan(f);
+        if skip_no_designs("reference-candidate validity") {
+            return;
+        }
+        for f in real_roots() {
+            let s = scan(&f);
             for d in s.on_baked_default() {
                 for c in &d.references {
                     let r = s.get(&c.name).expect("a candidate names a scanned design");
@@ -903,23 +940,25 @@ mod tests {
     }
 
     #[test]
-    fn the_six_self_sufficient_registry_designs_report_their_template_branch() {
-        let s = scan(registry());
-        for d in &s.designs {
-            if let Loadability::Ready(t) = &d.loadability {
-                assert!(!t.label().is_empty());
+    fn every_ready_design_reports_which_template_branch_it_took() {
+        if skip_no_designs("template-branch reporting") {
+            return;
+        }
+        for f in real_roots() {
+            for d in &scan(&f).designs {
+                if let Loadability::Ready(t) = &d.loadability {
+                    assert!(!t.label().is_empty(), "{}", d.name);
+                }
             }
         }
-        // 3HT self-sources: it is the design the others reference.
-        assert!(matches!(
-            s.get("3HT").expect("3HT").loadability,
-            Loadability::Ready(_)
-        ));
     }
 
     #[test]
     fn nothing_in_either_real_folder_is_incomplete_or_blocked() {
-        for f in [registry(), flat()] {
+        if skip_no_designs("the completeness sweep") {
+            return;
+        }
+        for f in real_roots() {
             let s = scan(&f);
             assert!(s.incomplete.is_empty(), "{:?}: {:?}", f, s.incomplete);
             for d in &s.designs {
@@ -937,8 +976,11 @@ mod tests {
     fn every_listed_design_is_loadable_one_way_or_another() {
         // The headline guarantee: no row in either real folder is listed
         // without a way to load it.
-        for f in [registry(), flat()] {
-            let s = scan(f);
+        if skip_no_designs("the loadability sweep") {
+            return;
+        }
+        for f in real_roots() {
+            let s = scan(&f);
             for d in &s.designs {
                 assert!(
                     d.loadability.is_loadable(),
@@ -1039,15 +1081,27 @@ mod tests {
 
     #[test]
     fn placeholders_and_top_presence_are_reported_per_design() {
-        let s = scan(registry());
-        // Every registry design carries a .top, and they are sequence-degenerate
-        // — which is why an export draws a random pair-consistent sequence.
-        let d = s.get("3HT").expect("3HT");
-        assert!(d.has_top);
-        assert!(d.has_placeholders, "3HT's .top carries N/K placeholders");
-        // origami_plus2 ships without a .top; that is normal, not a defect.
-        let f = scan(flat());
-        assert!(!f.get("origami_plus2").expect("plus2").has_top);
+        // Which designs ship a `.top` is a property of the folder in front of
+        // the scan — an absent `.top` is normal, not a defect — so what is
+        // asserted is the CONSISTENCY of the two fields with the filesystem
+        // rather than a transcribed per-design table.
+        if skip_no_designs("the .top reporting fields") {
+            return;
+        }
+        let mut with_top = 0usize;
+        for f in real_roots() {
+            for d in &scan(&f).designs {
+                let on_disk = d.dir.join(format!("{}.top", d.name)).is_file();
+                assert_eq!(d.has_top, on_disk, "{}: has_top disagrees with disk", d.name);
+                assert!(
+                    !(d.has_placeholders && !d.has_top),
+                    "{}: placeholders reported with no .top to read them from",
+                    d.name
+                );
+                with_top += usize::from(d.has_top);
+            }
+        }
+        println!("{with_top} scanned design(s) ship a .top");
     }
 
     #[test]

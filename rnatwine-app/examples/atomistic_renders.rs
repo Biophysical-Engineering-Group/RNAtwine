@@ -73,26 +73,23 @@ fn shot(scene: &Scene, data: &rnatwine_app::render::DrawData, name: &str) -> (f6
 }
 
 fn main() {
-    let root = rnatwine_app::loader::repo_root();
-    // 3HT (5585 atoms) and the nanopore (54,866 atoms) at minimum, per the brief.
-    let designs: [(&str, PathBuf); 3] = [
-        (
-            "3HT",
-            root.join("Pyfurnace_revised").join("3HT").join("3HT.dat"),
-        ),
-        (
-            "6HBC_prog",
-            root.join("Pyfurnace_revised")
-                .join("6HBC_prog")
-                .join("6HBC_prog.dat"),
-        ),
-        (
-            "Nanopore_8H_bKL",
-            root.join("Pyfurnace_revised")
-                .join("Nanopore_8H_bKL")
-                .join("Nanopore_8H_bKL.dat"),
-        ),
-    ];
+    // Whatever `RNATWINE_DESIGNS` resolves, smallest first so the cheap ones
+    // land before the multi-thousand-nucleotide ones. This example used to name
+    // three designs and their atom counts out of a vendored fixture tree; it
+    // ships and names none now.
+    let Some(reg) = rnatwine_core::registry::from_env() else {
+        println!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the atomistic render sweep")
+        );
+        return;
+    };
+    let mut designs: Vec<(String, PathBuf)> = reg
+        .names()
+        .into_iter()
+        .filter_map(|n| Some((n.to_string(), reg.get(n)?.dat.clone())))
+        .collect();
+    designs.sort_by_key(|(_, p)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(u64::MAX));
 
     println!(
         "{:<18} {:>7} {:>8} {:>10} {:>11} {:>11} {:>9} {:>9}",

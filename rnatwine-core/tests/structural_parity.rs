@@ -53,15 +53,18 @@ use rnatwine_core::solve::twist::{twist_steps, TwistTerm, MIN_STACK_BP};
 use rnatwine_core::units::KL_TARGET_NM;
 use serde_json::Value;
 
-/// The six parity fixtures, smallest first so a smoke run fails fast.
-const FIXTURES: [&str; 6] = [
-    "origami_base",
-    "origami_plus2",
-    "3HT",
-    "5HTA",
-    "6HBC_prog",
-    "Nanopore_8H_bKL",
-];
+mod common;
+
+/// The parity fixtures: one per reference dump in `refs_dir`.
+///
+/// Derived rather than declared. A `const` list of design names in a public
+/// repository is disclosure on its own — it says what the maintainers are
+/// building — and the designs themselves are not distributable, so they are
+/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
+/// reference set yields an empty list and every test here skips.
+fn fixtures() -> Vec<String> {
+    common::fixtures_from_refs(&refs_dir(), &[])
+}
 
 fn refs_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/refs/structural")
@@ -185,15 +188,15 @@ fn all_refs() -> Vec<Ref> {
         );
         return Vec::new();
     }
-    let v: Vec<Ref> = FIXTURES.iter().filter_map(|n| Ref::load(n)).collect();
+    let v: Vec<Ref> = fixtures().iter().filter_map(|n| Ref::load(n)).collect();
     assert_eq!(
         v.len(),
-        FIXTURES.len(),
+        fixtures().len(),
         "{} exists but does not hold all {} fixtures — a partial reference set \
          must not report green. Regenerate with \
          ./scripts/fetch_references.sh <path-to-RNAtwine>",
         refs_dir().display(),
-        FIXTURES.len()
+        fixtures().len()
     );
     v
 }

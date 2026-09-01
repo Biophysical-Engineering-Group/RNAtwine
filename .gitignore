@@ -95,3 +95,32 @@ out/*.dat
 .vscode/
 # rust-analyzer / rustfmt scratch
 *.rs.bk
+
+# ── Design inputs are NOT distributable ──────────────────────────────────────
+#
+# A PyfuRNAce export — the .dat/.top pair, the _forces.txt and the pseudoknot
+# .txt — is a research object belonging to whoever designed it. The Python
+# implementation settled this first; scripts/batch_designs.py says so in as many
+# words: "The design registry lives WITH THE DATA, not in the repo — the
+# .dat/.txt/forces files it points at are not distributable."
+#
+# Phase 11 removed 4.9 MB of vendored designs from this repository. These rules
+# exist so a stray copy cannot come back by accident. Point RNATWINE_DESIGNS at
+# your own designs instead — see README.md, "Pointing RNAtwine at your designs".
+/fixtures/
+/designs/
+# Naming a particular design folder here would itself say whose designs they
+# are, so the guard is by FILE SHAPE: an oxDNA configuration, a mutual-trap
+# forces file and a topology cannot be committed from anywhere in the tree.
+**/*_forces.txt
+*.dat
+*.top
+# ...but the tiny synthetic .dat files the unit tests write are in temp dirs, and
+# a design registry file describing where YOUR designs live is yours to keep:
+!designs.toml
+
+# Renders are pictures of somebody's designs. Outputs, and not ours to publish.
+/renders/
+
+# Scratch written by tooling during the port; not part of the project.
+/handoff/

@@ -105,8 +105,13 @@ copy_if() {  # copy_if <src dir> <dst dir> <glob>
   fi
 }
 copy_if "$PY_REPO/porting/reference_report" "$CORE_REFS/report" '*.json'
-mkdir -p "$REPO/fixtures/RNAtwine/porting/reference_pdb"
-copy_if "$PY_REPO/porting/reference_pdb" "$REPO/fixtures/RNAtwine/porting/reference_pdb" '*.json'
+# Phase 11: these used to land inside a vendored `fixtures/RNAtwine/porting/`
+# tree that no longer exists — the repository ships no design data and no
+# mirrored Python tree. Both the PDB dumps and the per-case construction dumps
+# now go under the crate that reads them, beside the rest of its refs.
+mkdir -p "$PDB_REFS/pdb" "$CORE_REFS/case"
+copy_if "$PY_REPO/porting/reference_pdb" "$PDB_REFS/pdb" '*.json'
+copy_if "$PY_REPO/porting/reference" "$CORE_REFS/case" '*.json'
 # export_elastic_refs' sibling default, if that is where it went.
 copy_if "$(dirname "$PY_REPO")/rnatwine-rs/rnatwine-core/tests/refs/elastic" "$CORE_REFS/elastic" '*.json'
 copy_if "$PY_REPO/porting/reference_core" "$CORE_REFS/elastic" '*.json'

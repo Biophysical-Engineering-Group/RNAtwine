@@ -31,13 +31,27 @@ use rnatwine_run::camera::Camera;
 use rnatwine_run::loader;
 use rnatwine_run::scene::{ColourMode, Scene};
 
-/// The sizes the brief names, plus the two the port's tables use.
-const SIZES: [&str; 4] = [
-    "origami_base",
-    "6HBC_prog",
-    "Nanopore_8H_bKL",
-    "interlinked_longer_stem_ss_assembly",
-];
+/// The designs to time, smallest first, from `RNATWINE_DESIGNS`.
+///
+/// This benchmark measures frame time against structure SIZE, so what it wants
+/// is a spread of sizes rather than four particular designs — which is what the
+/// `const` list of names it replaces was really encoding. Empty when no
+/// registry is configured; the benchmark then says so and exits.
+fn sizes() -> Vec<String> {
+    let Some(reg) = rnatwine_core::registry::from_env() else {
+        return Vec::new();
+    };
+    let mut v: Vec<(u64, String)> = reg
+        .names()
+        .into_iter()
+        .filter_map(|n| {
+            let p = &reg.get(n)?.dat;
+            Some((std::fs::metadata(p).ok()?.len(), n.to_string()))
+        })
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, n)| n).collect()
+}
 
 /// Frame budget at 60 Hz, milliseconds.
 const BUDGET_MS: f64 = 16.67;
@@ -85,7 +99,16 @@ fn main() -> Result<()> {
 
     let mut rows: Vec<(String, usize, u64, u64, f64)> = Vec::new();
 
-    for name in SIZES {
+    let all = sizes();
+    if all.is_empty() {
+        println!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the instancing benchmark")
+        );
+        return Ok(());
+    }
+    for name in &all {
+        let name = name.as_str();
         // The benchmark measures RENDERING, so the built geometry is enough and
         // the five large designs need not pay for a fold. `load_built_only`
         // still runs the full adopted assembly, so the bond classification —

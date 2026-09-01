@@ -4663,3 +4663,272 @@ design-input exceptions the user carved out. A reviewer was right to flag it.
 Removed, and `optimiser_parity.rs` given the same skip contract as every other
 parity file — absent directory skips with a printed notice, present-but-partial
 still fails loudly. `scripts/fetch_references.sh` already regenerates them.
+
+---
+
+# Phase 11 — de-vendoring the design inputs
+
+The staged repository shipped 4.9 MB of design data in `fixtures/`: nine designs
+under `Pyfurnace_revised/` and two small ones under `RNAtwine/tests/data`. That
+was wrong, and the Python implementation had already said so —
+`scripts/batch_designs.py` states that the registry lives with the data, not in
+the repo, because "the .dat/.txt/forces files it points at are not
+distributable." The Rust port now adopts the same convention rather than
+inventing a second answer.
+
+## What was removed
+
+| item | before | after |
+|---|---|---|
+| `fixtures/` | 4.9 MB, 49 files, 11 designs | **gone** |
+| push payload (excl. `target/`, `.git/`, `renders/`, `.DS_Store`) | 10.07 MB, 216 files | **5.17 MB, 167 files** |
+| `loader::FIXTURES` / `loader::LARGE` | two `const [&str; N]` naming every design | **gone** — `loader::names()` reads the registry |
+| `loader::repo_root()` | `<crate>/../fixtures` | **gone** |
+| `configs/*.toml` `designs = "/Users/cgeary/…"` | five files carrying an absolute home path | `designs = ""` + a pointer to `RNATWINE_DESIGNS` |
+
+The vendored copies were verified byte-identical to the external registry before
+deletion (recursive diff plus `cmp` on all 49 files: no file present only in the
+vendored copy, no content mismatch), so nothing unique was lost.
+
+**The baked 3HT motif stays.** `KL_3HT_RUNG_NM`, `KL_3HT_DIAG_A_NM` and
+`KL_3HT_DIAG_B_NM` in `model/kissing_loop.rs` are three `f64` constants measured
+from a design; numbers derived from a design are not the design, and they were
+approved directly. The name `3HT` also stays where it identifies those
+constants' provenance — including as `MOTIF_SOURCE` in
+`tests/phase9_baked_motif.rs`, which is the one place a design name is still
+used to look something up. It resolves through the registry like everything
+else, so an absent registry skips rather than failing.
+
+## `RNATWINE_DESIGNS`
+
+New module: **`rnatwine-core/src/registry.rs`**. It went in `core` rather than
+`run` because the integration tests of four crates need the same resolution and
+every crate already depends on `core`.
+
+Accepted values, matching what `batch_designs.py` accepts:
+
+* a **directory**, scanned one level deep, which covers BOTH layouts at once —
+  per-design subdirectories (`<root>/<name>/<name>.dat`) and flat
+  (`<root>/<name>.dat`). A folder holding some of each resolves all of them.
+* a **path list**, joined with the platform separator. An earlier root shadows a
+  later one; an entry that does not exist is reported and skipped rather than
+  failing the whole resolution.
+* a **registry file** (TOML): `roots`, `[references]`, `[goldens]`.
+* a file this module cannot parse — the Python side's `designs.py` is the case
+  that matters — degrades to using the file's own parent directory as a root.
+  That mirrors what `batch_designs.py` does with the same value, so one setting
+  serves both implementations.
+
+**Unset or empty is `None`, not an error.** Every consumer prints
+`SKIP: … RNATWINE_DESIGNS …` and returns.
+
+### Two decisions inside the resolver
+
+**1. There is no computed reference fallback, and that is deliberate.** The first
+implementation had one: a design that cannot source its own kissing-loop
+template takes the smallest self-sourcing sibling in the same root. Its unit
+test failed, and reading a real annotation file showed why the rule was wrong in
+principle rather than in detail — whether a loop is open is decided by the
+**maximum rung gap in the built coordinates**, not by the annotation's `dE`
+field and not by the dot-bracket (an export annotates closed loops `dE = 0.0`).
+Any rule cheap enough to run during path resolution is therefore a guess, and a
+guessed reference changes the physics silently instead of failing. So the
+mapping is data: `[references]` in the registry file, which is where the Python
+side already keeps it (`BREF` in `designs.py`). A design with no entry is built
+with no reference, `build_case` runs its own four-step chain, and the report says
+which template it used.
+
+**2. The port's golden tables moved into the registry too.** This was not in the
+brief and is the one structural change beyond it. `pipeline.rs` carried
+`FOLD_REFERENCE` and `EXPORT_BUILT_REFERENCE`, `tests/fixtures.rs` carried
+`EXPECTED`, and `params_rerun.rs`/`export_parity.rs` carried more of the same:
+per-design nucleotide counts, formed-loop counts, clash counts, solved energies,
+atom counts and tolerance fractions. **A measured energy describes a design as
+surely as its name does**, so `[goldens.<design>]` now holds them, with typed
+accessors (`golden_f64` / `golden_usize` / `golden_str`). The consequence is a
+clean split in every affected test: **invariants** are asserted on every design
+unconditionally (formed ≤ total, finite energy, scene agrees with report, median
+O3'–P at the ideal), and **recorded values** are compared only where the
+registry declares them, with the measurement printed otherwise.
+
+## The skip contract, extended — and one bug it exposed
+
+The Phase 10 discipline was preserved: skip cleanly when the data is absent, fail
+loudly when it is *partially* present. `tests/common/mod.rs` (copied into all
+four crates' test directories) does both:
+
+* the fixture list is **derived from the reference set** — one fixture per
+  `<name>.json` — rather than declared, so a `const` list of design names is not
+  needed and cannot drift from the data;
+* `require_design` **panics** when a registry is configured but does not hold a
+  fixture the reference set names, naming the variable and the roots scanned.
+
+Converting the fixture list from a `const` to a derived list surfaced a latent
+defect in two `elastic_parity` tests. Their skip guard was
+`let Some(r) = load(name) else { return };` — *inside* the loop. With a six-name
+`const` and no reference dumps, the first iteration returned and the trailing
+`assert_eq!(checked, 6)` was never reached, so the test read as a pass. With a
+derived list the loop body never runs at all, the guard never fires, and the
+assertion fired on `checked == 0`. **The old form was passing for the wrong
+reason.** Fixed by guarding the LIST rather than each iteration; 30 such guards
+were added across seven files.
+
+## Scrubbing the names: what was done, and what was not
+
+Rule applied: **shipped code carries no design data, no design paths, no design
+name lists, and no name-to-number tables.** Under it:
+
+* `FIXTURES` / `LARGE` consts — gone.
+* `discover.rs`'s in-crate test module — its nine-name census and its
+  nucleotide-count table are replaced by properties: the folder scan and the
+  registry resolver must agree on which designs exist (two independent code
+  paths, so agreeing is a real check), and a scanned `n_nt` must equal an
+  independent line count of the same `.dat`.
+* the baked-default predicate test — was `assert_eq!(flagged, vec![four names])`;
+  now asserts the predicate's *definition* (a design is flagged exactly when it
+  declares no closed loop of its own) plus its converse, and prints the census.
+  On the real registry it reports **4 of 11**, which is the same four.
+* the `CROSSOVER_THRESHOLD_OXU` defect pin (standing rule 7) — was a transcribed
+  0-and-56 on one named design; now a property over the registry: a lower
+  threshold can never find fewer crossovers, and where the default reports zero
+  while the inclusive threshold reports a population, **every** edge it finds
+  must be inter-helical by the base-pair-partner test. The defect is still
+  pinned; the count is no longer transcribed.
+* the bKL census — was "seven on one design and none elsewhere"; now the bKL
+  *signature* (undeclared, 6 bp, 10.5–11.1 Å, rise asymmetry > 0.25 Å) on every
+  detected loop, with the census printed. On the real registry: **7 detected
+  across 11 designs, 1 design carrying them** — the same seven.
+* `prefs.rs`'s test fixture — `/Users/x/RNAmodeling/Pyfurnace_revised` and a
+  design name became `/home/someone/rna/my_designs` and `my_design`.
+* CI's smoke test folded a vendored design; it now exercises `--help`, an empty
+  folder and a missing folder, all of which need no design data.
+* `scripts/fetch_references.sh` wrote PDB and per-case dumps into
+  `fixtures/RNAtwine/porting/`; they now go to `rnatwine-pdb/tests/refs/pdb` and
+  `rnatwine-core/tests/refs/case`.
+
+**What was NOT done, and why.** After the above, `grep` still finds **236
+mentions of the seven private design names across 40 shipped files** — almost
+all single-name measurement provenance in physics doc comments ("measured on
+`origami_base`: 0.0136", "5HTA reads 0/4 formed with every gap closed"). I did
+not mass-edit those, for two reasons.
+
+The first is the brief's own instruction not to make a large, hard-to-reverse
+prose edit silently. The second is decisive and worth stating plainly:
+**`PORT_LOG.md` and `PORT_NOTES.md` are in this same public repository and
+enumerate every design by name with its nucleotide count and its solved energy**
+— including the tables above. Scrubbing prose in the `.rs` files while the
+engineering record stays would not reduce disclosure at all; it would only make
+the physics documentation harder to read, since the names there carry real
+information about which structure a number was measured on.
+
+So the choice is upstream of the source files, and it is the user's:
+
+1. **Accept it.** Names in prose are weak disclosure next to the files, which are
+   now gone. Nothing further to do.
+2. **Move the record out.** Take `PORT_LOG.md` / `PORT_NOTES.md` out of the
+   public repo (they are the engineering record, not the software), then scrubbing
+   the remaining 236 prose mentions becomes worth doing and I can do it.
+3. **Scrub both.** Substitute an opaque label per design consistently across
+   source and record. This keeps every number and every argument but makes both
+   materially harder to read, and the mapping has to live somewhere.
+
+The count is reported rather than quietly reduced because a partial scrub that
+looks complete is worse than a documented one that is not.
+
+## Measured
+
+Both runs use `--test-threads=1 --nocapture` and the Phase 10 attribution
+method: cargo counts a test that prints a notice and returns early as a pass, so
+the asserting/skipping split is measured from per-test output rather than from
+the summary line.
+
+| run | passing | asserting | skipping | failed | ignored |
+|---|---|---|---|---|---|
+| `RNATWINE_DESIGNS` unset (fresh clone) | 713 | 611 | 102 | **0** | 12 |
+| `RNATWINE_DESIGNS` set (real registry) | 713 | 635 | 78 | **0** | 12 |
+| `--ignored`, registry set | 12 | 12 | 0 | **0** | — |
+
+Against the Phase 10 baseline of 703 passing / 632 asserting / 71 skipping: the
++10 passing is the 11 new `registry` unit tests less one superseded test removed
+(a named-design crossover pin folded into the property version). Asserting rose
+by 3 and skipping by 7 with designs present, because several tests that
+previously asserted a transcribed number now assert invariants plus a golden and
+skip the golden arm where none is declared.
+
+**The six-fixture parity table is unchanged.** Every energy, termination, KL
+count, clash count and RMSD reproduces the recorded value to the printed digit:
+`origami_base` 48.015943 · `origami_plus2` 48.189811 · `3HT` 96.101070 ·
+`5HTA` 3289.988723 · `6HBC_prog` 4571.573056 · `Nanopore_8H_bKL` 3055.513644,
+all `converged`. Export figures likewise (`compared 6 of 11 exported design(s)
+against a recorded golden`).
+
+**The coax-off recipe reproduces exactly**, through the CLI with the registry
+set: **energy 924.888471, converged, KL formed 5/5, delivered diagonal stiffness
+120000.0 pN/nm (was 30000.0), 9316 iterations, 1 hard clash.** The split is
+reported as 4 pre-closed + 1 travelled, not pooled.
+
+### Two findings from the property rewrites
+
+Restating named-design assertions as properties over the whole registry ran them
+on five designs the six-fixture set never touched, and two assertions that had
+looked safe were wrong:
+
+1. **A loop open at the built geometry can form after relaxation.** The original
+   test asserted that the open-at-built loops are exactly the ones that do not
+   form — true on the six, false on `Box_straight_flexible_lids`, where loop 2 is
+   open at built and formed after the solve. That is the solver working. The
+   property now covers only open loops that did *not* form, and asserts what
+   actually separates them from the formed population: twist register, not gap.
+2. **A design with zero hard clashes cannot have its clash count made worse.**
+   The capsule A/B test asserted a strict increase when the only steric term is
+   removed. Picking the first design with a declared reference selected one that
+   reads 0 clashes at adopted settings, so `0 -> 0` failed for a reason that is
+   not a defect. The test now selects on the property it needs (a design whose
+   recorded `clashes` golden is non-zero) and skips with a reason when the
+   registry holds none.
+
+Both were found by execution, not by review.
+
+## Verified by execution vs by compilation
+
+**By execution:** the registry resolver (11 unit tests incl. both layouts, path
+lists, shadowing, an unparseable registry file, goldens); both full suite runs;
+all 12 `--ignored` multi-design tests; the six-fixture fold and export tables;
+the coax-off recipe through the release CLI; `rnatwine discover` on an empty
+folder and on a missing folder; all five shipped configs through the validated
+reader; `prefs` (7/7) including reopening on `last_folder`, a corrupt file, and
+a missing file yielding defaults.
+
+**By compilation and unit test only:** the GUI itself. This machine has no
+Metal device (`MTLCreateSystemDefaultDevice()` returns NULL), so `rnatwine-app`
+cannot be launched or screenshotted. The rewired fixture picker — defaulting to
+whatever the registry resolves first, and showing a hint instead of a control
+when it resolves nothing — is compile-checked and its scene-level assertions run
+headless, but no window was opened. The `prefs` round trip that governs
+reopening on the last folder IS executed; what is unverified is the egui widget
+drawing it.
+
+**Not run:** the Python-derived parity dumps are still absent from this checkout
+(removed in Phase 10), so every reference *comparison* skipped in both runs.
+That is why the skipping counts are as high as they are, and it is unchanged by
+this phase — but it means "the parity table is unchanged" above rests on the
+port's own recorded goldens, not on a fresh Python comparison.
+
+## Also in this phase: the macOS release notes
+
+Unrelated to de-vendoring, corrected on the user's report. The notes told macOS
+users to right-click and choose Open — **current macOS offers no Open button for
+an unsigned app; the dialog offers only Move to Trash and Done** — and to run
+`xattr -d com.apple.quarantine`, which publishes a command for defeating a
+security check on a downloaded binary. Both removed. The section now leads with
+**building from source** (a locally compiled binary is never quarantined, so
+there is no dialog at all), then the prebuilt app with the accurate sequence from
+Apple's own help: attempt the launch first, then System Settings → Privacy &
+Security, **scroll to the bottom**, Open Anyway, password. Both details that
+decide whether it works are stated — the button only exists for about an hour
+after a refused launch, and it sits at the bottom of a long pane. The CLI is
+covered honestly as also quarantined. Nothing is described as signed without
+"ad-hoc", and no notarisation is claimed.
+`.github/workflows/README.md` gains a paragraph recording that notarisation is
+the only real remedy, naming what would have to be added, and stating that it is
+not set up.

@@ -48,26 +48,28 @@ use rnatwine_core::pipeline::{build_solve_model, AssemblyState};
 use rnatwine_core::solve::klformed;
 use serde_json::Value;
 
+mod common;
+
 const REL_GEOM: f64 = 1e-12;
 const REL_ENERGY: f64 = 1e-10;
 
-/// The six parity fixtures, in `dump_phase8.py`'s order.
-const FIXTURES: [&str; 6] = [
-    "origami_base",
-    "origami_plus2",
-    "3HT",
-    "5HTA",
-    "6HBC_prog",
-    "Nanopore_8H_bKL",
-];
+/// The parity fixtures: one per reference dump in `refs_dir`.
+///
+/// Derived rather than declared. A `const` list of design names in a public
+/// repository is disclosure on its own — it says what the maintainers are
+/// building — and the designs themselves are not distributable, so they are
+/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
+/// reference set yields an empty list and every test here skips.
+fn fixtures() -> Vec<String> {
+    common::fixtures_from_refs(&refs_dir(), &[])
+}
 
+/// The repository root, for the shipped `configs/`.
 fn repo_root() -> PathBuf {
-    // `rnatwine-core/` -> workspace -> the tree holding RNAtwine/ and
-    // Pyfurnace_revised/.
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace parent")
-        .join("fixtures")
+        .to_path_buf()
 }
 
 fn refs_dir() -> PathBuf {
@@ -82,51 +84,24 @@ fn load_ref(part: &str) -> Option<Value> {
     serde_json::from_str(&txt).ok()
 }
 
-/// The triple for a fixture, from whichever of the two real layouts holds it.
+/// The triple for a fixture, from `RNATWINE_DESIGNS`.
 ///
-/// Mirrors `dump_reference.design_entry`: the flat `RNAtwine/tests/data` fixtures
-/// first, then the registry's one-folder-per-design layout.
+/// `None` only when no registry is configured; a configured registry that is
+/// missing a fixture the reference set names panics inside `require_design`.
 fn design_files(name: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
-    let flat = repo_root().join("RNAtwine").join("tests").join("data");
-    let base = flat.join(name);
-    if base.with_extension("dat").exists() {
-        return Some((
-            base.with_extension("dat"),
-            flat.join(format!("{name}_forces.txt")),
-            base.with_extension("txt"),
-        ));
-    }
-    let d = repo_root().join("Pyfurnace_revised").join(name);
-    let base = d.join(name);
-    if base.with_extension("dat").exists() {
-        return Some((
-            base.with_extension("dat"),
-            d.join(format!("{name}_forces.txt")),
-            base.with_extension("txt"),
-        ));
-    }
-    None
+    common::require_design(name).map(|d| (d.dat, d.forces, d.txt))
 }
 
-/// `dump_reference.design_entry`'s reference assignment, which the goldens were
-/// generated under.
+/// The reference assignment the goldens were generated under.
 ///
-/// The two flat fixtures take their template from `origami_base` (plus2's own
-/// single KL is OPEN, so it cannot supply one); the registry designs with no
-/// closed loop take it from `3HT`. Reproduced here so a golden and the Rust run
-/// see the SAME template, which is the precondition for comparing anything else.
+/// `dump_reference.design_entry` gave designs with no closed loop of their own
+/// an undeformed sibling, and a golden is only comparable to a Rust run that
+/// saw the SAME template. That pairing is a property of the design set, so it
+/// now travels with the design set — the registry's `[references]` table — and
+/// is not transcribed here. A registry that declares none reproduces the
+/// no-reference arm, and `build_case` reports which template it used.
 fn reference_for(name: &str) -> Option<(PathBuf, PathBuf)> {
-    let flat = repo_root().join("RNAtwine").join("tests").join("data");
-    match name {
-        "origami_base" | "origami_plus2" => {
-            Some((flat.join("origami_base.dat"), flat.join("origami_base.txt")))
-        }
-        "5HTA" | "5HTB_3X" | "6HBC_prog" => {
-            let d = repo_root().join("Pyfurnace_revised").join("3HT");
-            Some((d.join("3HT.dat"), d.join("3HT.txt")))
-        }
-        _ => None,
-    }
+    common::require_design(name).and_then(|d| d.reference)
 }
 
 /// `coax_off.toml`'s flags, read from the shipped file.
@@ -136,10 +111,7 @@ fn reference_for(name: &str) -> Option<(PathBuf, PathBuf)> {
 /// `build_solve_model`; here the reader has already refused `true` and mapped
 /// `false` onto a field the assembly ignores, so nothing needs stripping.
 fn coax_off_flags() -> Flags {
-    let p = repo_root()
-        .join("RNAtwine")
-        .join("configs")
-        .join("coax_off.toml");
+    let p = repo_root().join("configs").join("coax_off.toml");
     rnatwine_core::config::Config::load(&p)
         .expect("configs/coax_off.toml must load")
         .flags
@@ -239,7 +211,21 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
         return;
     };
     let mut checked = 0;
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let d = &r["designs"][name];
         if d.is_null() {
             continue;
@@ -342,7 +328,21 @@ fn the_formed_rest_retarget_matches_python_on_every_fixture() {
         return;
     };
     let mut checked = 0;
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let d = &r["designs"][name];
         if d.is_null() {
             continue;
@@ -449,8 +449,24 @@ fn the_formed_rest_flag_reaches_the_assembly() {
     let mut on = off.clone();
     on.kl_formed_rest = true;
 
-    let mut a = built("6HBC_prog", &off).expect("off");
-    let mut b = built("6HBC_prog", &on).expect("on");
+    // Any design with more than one kissing loop exercises this; the flag
+    // retargets KL rest lengths, so a design with none would show no change for
+    // the right reason and read as a failure for the wrong one.
+    let Some(name) = common::all_names().into_iter().find(|n| {
+        common::optional_design(n).is_some_and(|d| {
+            rnatwine_core::io::pyfurnace_pk::read_pseudoknots(&d.txt)
+                .is_ok_and(|pk| pk.kissing_loops.len() >= 2)
+        })
+    }) else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the kl_formed_rest reachability check")
+        );
+        return;
+    };
+    let name = name.as_str();
+    let mut a = built(name, &off).expect("off");
+    let mut b = built(name, &on).expect("on");
     let (pa, pb) = (a.pos_built.clone(), b.pos_built.clone());
     let ea = a.model.energy_gradient(&pa).0;
     let eb = b.model.energy_gradient(&pb).0;
@@ -709,15 +725,40 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
 }
 
 #[test]
-fn the_designs_the_user_named_all_fold_with_no_reference() {
-    // 6HBC_prog, 5HTA, 5HTB_3X and origami_plus2 — the four the brief names — must
-    // each build AND assemble a solve model with no sibling design anywhere in
-    // play. This is the user's request stated as a test.
+fn every_design_that_needs_a_reference_folds_without_one() {
+    // The user's request stated as a test: a design that cannot source its own
+    // kissing-loop template must still build AND assemble a solve model with no
+    // sibling design anywhere in play.
+    //
+    // The designs are those the registry declares a reference FOR — that is
+    // exactly the set that would otherwise need one — rather than a list of
+    // names, which this repository does not carry.
+    let Some(reg) = common::designs() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the no-reference fold")
+        );
+        return;
+    };
+    let needy: Vec<String> = reg
+        .declared_references()
+        .into_iter()
+        .filter(|(d, r)| d != r)
+        .map(|(d, _)| d.to_string())
+        .collect();
+    if needy.is_empty() {
+        eprintln!(
+            "SKIP: the configured registry declares no design-to-sibling \
+             reference, so no design here needs folding without one."
+        );
+        return;
+    }
     let mut flags = Flags::adopted();
     flags.kl_template_source = TemplateChoice::Deposited;
-    for name in ["6HBC_prog", "5HTA", "5HTB_3X", "origami_plus2"] {
+    for name in &needy {
+        let name = name.as_str();
         let Some((dat, forces, txt)) = design_files(name) else {
-            panic!("{name}: files not found");
+            panic!("{name}: declared in the registry but its files are missing");
         };
         let opts = CaseOptions {
             kl_template_source: TemplateChoice::Deposited,

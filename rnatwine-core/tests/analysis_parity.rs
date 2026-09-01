@@ -43,14 +43,18 @@ use rnatwine_core::model::{RelaxationCase, Termination};
 use rnatwine_core::solve::elastic::{ElasticModel, RelaxResult};
 use serde_json::Value;
 
-const FIXTURES: [&str; 6] = [
-    "origami_base",
-    "origami_plus2",
-    "3HT",
-    "5HTA",
-    "6HBC_prog",
-    "Nanopore_8H_bKL",
-];
+mod common;
+
+/// The parity fixtures: one per reference dump in `refs_dir`.
+///
+/// Derived rather than declared. A `const` list of design names in a public
+/// repository is disclosure on its own — it says what the maintainers are
+/// building — and the designs themselves are not distributable, so they are
+/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
+/// reference set yields an empty list and every test here skips.
+fn fixtures() -> Vec<String> {
+    common::fixtures_from_refs(&refs_dir(), &[])
+}
 
 /// The brief's RMSD tolerance.
 const RMSD_TOL: f64 = 1e-6;
@@ -381,7 +385,21 @@ fn assert_per_kl(name: &str, geom: &str, kl: &[KlDetail], m: &Value) {
 
 #[test]
 fn the_four_metrics_match_python_at_both_geometries_on_every_fixture() {
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(v) = load(name) else { return };
         for key in ["metrics_built", "metrics_relaxed"] {
             let Some((_case, rep, m)) = score(&v, key) else {
@@ -397,7 +415,21 @@ fn the_four_metrics_match_python_at_both_geometries_on_every_fixture() {
 fn the_per_stack_rise_change_matches_so_a_stack_count_is_attributable() {
     // `stacks_disturbed` is a threshold over this vector. Asserting only the
     // count would let two compensating per-stack errors pass.
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(v) = load(name) else { return };
         for key in ["metrics_built", "metrics_relaxed"] {
             let (_case, rep, m) = score(&v, key).unwrap();
@@ -421,7 +453,21 @@ fn the_per_stack_rise_change_matches_so_a_stack_count_is_attributable() {
 fn the_clash_list_matches_pair_for_pair_not_merely_in_count() {
     // Same argument: an integer count that disagrees by one is a disagreement
     // about a specific pair of nucleotides, and this is what names it.
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(v) = load(name) else { return };
         for key in ["metrics_built", "metrics_relaxed"] {
             let (case, _rep, m) = score(&v, key).unwrap();
@@ -472,7 +518,21 @@ fn kl_antiparallel_matches_python_on_every_loop() {
     // both halves by list position instead of by nucleotide index made every 6HBC
     // loop read parallel. A per-loop assertion against Python is the check that a
     // reintroduced version of that mistake cannot pass.
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(v) = load(name) else { return };
         for key in ["metrics_built", "metrics_relaxed"] {
             let (case, _rep, m) = score(&v, key).unwrap();
@@ -501,7 +561,21 @@ fn the_report_helpers_match_python_on_real_coordinates() {
     // against Python on each fixture's own coordinates and a deterministic
     // displacement recorded in the dump (no RNG: Rust cannot reproduce numpy's
     // bit stream, so the probe is a shared input).
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(v) = load(name) else { return };
         let h = &v["helpers"];
         let built = positions(&v["pos_built"]);
@@ -631,23 +705,9 @@ fn the_summary_line_spells_out_a_capped_or_abnormal_label() {
 
 // ── the .dat round trip ─────────────────────────────────────────────────────
 
+/// A design's `.dat`, from `RNATWINE_DESIGNS`. `None` means "skip".
 fn design_dat(name: &str) -> Option<PathBuf> {
-    // Two levels above the crate manifest is the RNAmodeling root, matching the
-    // other parity tests' convention.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("fixtures");
-    for p in [
-        root.join("RNAtwine/tests/data").join(format!("{name}.dat")),
-        root.join("Pyfurnace_revised")
-            .join(name)
-            .join(format!("{name}.dat")),
-    ] {
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
+    common::optional_design(name).map(|d| d.dat)
 }
 
 #[test]
@@ -656,7 +716,21 @@ fn a_relaxed_structure_round_trips_through_the_dat_format() {
     // back with THIS crate's reader and confirm the coordinates survive. The
     // Python reader is exercised by `dat_roundtrip_via_python.rs`'s companion
     // script; this is the in-crate half, which runs without a Python interpreter.
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(v) = load(name) else { return };
         let Some(dat) = design_dat(name) else {
             panic!("{name}: no .dat found; the design registry is absent");
@@ -724,7 +798,21 @@ fn writing_the_built_geometry_back_reproduces_the_template_positions() {
     // give back the same numbers to the format's precision, with the orientation
     // rotations being the identity. This is what catches a unit-conversion error
     // that a relaxed-only test would attribute to the solver.
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(v) = load(name) else { return };
         let Some(dat) = design_dat(name) else { return };
         let template = std::fs::read_to_string(&dat).unwrap();

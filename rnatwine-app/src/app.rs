@@ -323,7 +323,11 @@ impl RnatwineApp {
             // default is testable without a GPU, which this struct is not.
             atom_colouring: crate::atomistic::ATOM_COLOURING_DEFAULT,
             atom_ball_scale: crate::atomistic::BALL_SCALE_DEFAULT,
-            pick: loader::FIXTURES[0].to_string(),
+            // Whatever `RNATWINE_DESIGNS` resolved first, or nothing. The app
+            // used to default to a hard-coded fixture name; it ships none now,
+            // and a machine with no design registry opens on an empty picker
+            // rather than on a name that resolves to no file.
+            pick: loader::names().first().cloned().unwrap_or_default(),
             status: "no design loaded".into(),
             files: None,
             reference: None,
@@ -968,18 +972,31 @@ impl RnatwineApp {
                 self.open_dialog();
             }
         });
+        // The registry picker. Empty unless `RNATWINE_DESIGNS` names a folder
+        // of designs — this application ships none, so on a fresh machine the
+        // row is a hint rather than a control, and the folder browser above is
+        // the way in.
+        let known = loader::names();
         ui.horizontal(|ui| {
+            if known.is_empty() {
+                ui.label("No design registry.")
+                    .on_hover_text(rnatwine_core::registry::skip_notice("the fixture picker"));
+                return;
+            }
             egui::ComboBox::from_id_salt("fixture")
                 .selected_text(&self.pick)
                 .show_ui(ui, |ui| {
-                    for f in loader::FIXTURES.iter().chain(loader::LARGE.iter()) {
-                        ui.selectable_value(&mut self.pick, (*f).to_string(), *f);
+                    for f in &known {
+                        ui.selectable_value(&mut self.pick, f.clone(), f);
                     }
                 });
             if ui.button("Open fixture").clicked() {
-                let (dat, _, _, refs) = loader::paths(&self.pick.clone());
-                self.reference = refs;
-                self.adopt(&dat);
+                if let Some((dat, _, _, refs)) = loader::paths(&self.pick.clone()) {
+                    self.reference = refs;
+                    self.adopt(&dat);
+                } else {
+                    self.status = format!("{}: no longer in the registry", self.pick);
+                }
             }
         });
 

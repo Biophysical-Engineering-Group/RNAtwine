@@ -15,6 +15,8 @@ use rnatwine_pdb::export::{ExportOptions, SequenceSource};
 use rnatwine_pdb::residues::Residue;
 use serde::Deserialize;
 
+mod common;
+
 #[derive(Deserialize)]
 struct Ref {
     sequence: String,
@@ -29,44 +31,28 @@ struct Geom {
     pdb_text: Option<String>,
 }
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("fixtures")
-}
-
-fn paths(name: &str) -> (PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>) {
-    let r = root();
-    let small = r.join("RNAtwine").join("tests").join("data");
-    let reg = r.join("Pyfurnace_revised");
-    let stem = match name {
-        "origami_base" | "origami_plus2" => small.join(name),
-        _ => reg.join(name).join(name),
-    };
-    let base = small.join("origami_base");
-    let three = reg.join("3HT").join("3HT");
-    let refs = match name {
-        "origami_base" | "origami_plus2" => {
-            Some((base.with_extension("dat"), base.with_extension("txt")))
-        }
-        "5HTA" | "6HBC_prog" => Some((three.with_extension("dat"), three.with_extension("txt"))),
-        _ => None,
-    };
-    (
-        stem.with_extension("dat"),
-        stem.with_file_name(format!("{name}_forces.txt")),
-        stem.with_extension("txt"),
-        refs,
-    )
+/// The triple and reference for a design, from `RNATWINE_DESIGNS`.
+///
+/// `None` when no registry is configured, or when a configured one does not
+/// hold the design. This repository ships no design data and names none: the
+/// hard-coded `fixtures/` table this replaces both vendored the maintainers'
+/// exports and enumerated them. The reference pairing comes from the registry's
+/// `[references]` table, because which sibling supplies a design's undeformed
+/// reference is a property of the design set.
+fn paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>)> {
+    common::optional_design(name).map(|d| (d.dat, d.forces, d.txt, d.reference))
 }
 
 /// The reference-dump directory. Not in the repository — the dumps are ~35 MB of
 /// generated floats. See README.md, "Parity references".
 fn refs_dir() -> std::path::PathBuf {
-    root()
-        .join("RNAtwine")
-        .join("porting")
-        .join("reference_pdb")
+    // Moved out of the deleted `fixtures/` tree in Phase 11. Same place every
+    // other crate keeps its dumps, and `scripts/fetch_references.sh` writes
+    // here.
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("refs")
+        .join("pdb")
 }
 
 /// Whether the dumps are present at all.
@@ -92,12 +78,20 @@ fn load_ref(name: &str) -> Option<Ref> {
 #[test]
 fn the_writer_reproduces_pythons_columns() {
     let mut checked = 0usize;
-    for name in ["origami_base", "origami_plus2", "3HT"] {
+    // Whichever designs have a reference dump AND are in the registry. Both
+    // sides are absent from a fresh clone, so this iterates nothing and the
+    // test skips; the count assertion below is what stops a partial set from
+    // reading green.
+    for name in common::fixtures_from_refs(&refs_dir(), &["rotvec", "powell"]) {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else {
             eprintln!("no reference for {name}; run porting/dump_pdb.py");
             continue;
         };
-        let (dat, forces, txt, refs) = paths(name);
+        let Some((dat, forces, txt, refs)) = paths(name) else {
+            eprintln!("{}", rnatwine_core::registry::skip_notice(name));
+            continue;
+        };
         let mut opts = CaseOptions::new();
         if let Some((rd, rt)) = refs {
             opts = opts.with_reference(rd, rt);
@@ -184,12 +178,24 @@ fn the_writer_reproduces_pythons_columns() {
 /// `export_pdb` writes a real, re-readable file — the app's actual entry point.
 #[test]
 fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
-    let name = "3HT";
+    // Any design with a reference dump will do; this exercises the writer, not
+    // a particular structure.
+    let Some(name) = common::fixtures_from_refs(&refs_dir(), &["rotvec", "powell"])
+        .into_iter()
+        .next()
+    else {
+        eprintln!("SKIP: no PDB reference dumps; run scripts/fetch_references.sh");
+        return;
+    };
+    let name = name.as_str();
     let Some(r) = load_ref(name) else {
         eprintln!("no reference for {name}");
         return;
     };
-    let (dat, forces, txt, refs) = paths(name);
+    let Some((dat, forces, txt, refs)) = paths(name) else {
+        eprintln!("{}", rnatwine_core::registry::skip_notice(name));
+        return;
+    };
     let mut opts = CaseOptions::new();
     if let Some((rd, rt)) = refs {
         opts = opts.with_reference(rd, rt);
@@ -255,7 +261,16 @@ fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
 /// A coordinate array of the wrong length is REFUSED, not exported.
 #[test]
 fn export_pdb_refuses_coordinates_from_a_different_design() {
-    let (dat, forces, txt, _) = paths("3HT");
+    // Any design at all: what is under test is that a coordinate array of the
+    // wrong length is refused, which is independent of the structure.
+    let Some(d) = common::all_designs().into_iter().next() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the wrong-length coordinate refusal")
+        );
+        return;
+    };
+    let (dat, forces, txt) = (d.dat, d.forces, d.txt);
     let case = build_case(&dat, &forces, &txt, &CaseOptions::new()).expect("build_case");
     let wrong = vec![[0.0, 0.0, 0.0]; 7];
     let out = std::env::temp_dir().join("rnatwine_should_not_exist.pdb");

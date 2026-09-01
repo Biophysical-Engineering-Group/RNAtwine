@@ -213,8 +213,10 @@ fi
 echo
 echo "built $app"
 echo
-echo "First launch from Finder: macOS may refuse an app that is not signed by a"
-echo "registered Apple developer. Right-click the app and choose Open (then Open"
-echo "again in the dialog) — that records an exception and every later launch is a"
-echo "plain double-click. Or clear the quarantine flag:"
-echo "    xattr -d com.apple.quarantine \"$app\""
+# You built this bundle locally, so Gatekeeper has nothing to say about it: the
+# quarantine attribute is set by whatever DOWNLOADS a file, and nothing did.
+# It opens from Finder with no dialog. Only a bundle fetched from the Releases
+# page needs the System Settings > Privacy & Security > Security > "Open Anyway"
+# route, which the release notes and README describe.
+echo "This bundle was built here, not downloaded, so it is not quarantined:"
+echo "it opens from Finder with no Gatekeeper dialog."

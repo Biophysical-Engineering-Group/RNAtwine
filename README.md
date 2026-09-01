@@ -72,29 +72,89 @@ macOS and Windows need nothing beyond the platform SDK.
 
 ---
 
+## Pointing RNAtwine at your designs
+
+**This repository ships no design data.** A PyfuRNAce export — the `.dat`/`.top`
+pair, the `_forces.txt` and the pseudoknot `.txt` — is a research object
+belonging to whoever designed it, so there is nothing here to fold until you
+supply your own. The CLI and the app both take a path directly, and neither
+needs any setup for that.
+
+What `RNATWINE_DESIGNS` adds is a **registry**: a name-to-design mapping so the
+tests, the examples and the app's fixture picker can resolve a design by name.
+Same variable, same accepted values as the Python implementation's
+`scripts/batch_designs.py`, so one setting serves both:
+
+```sh
+# A folder of per-design subdirectories — <root>/<name>/<name>.dat and siblings.
+export RNATWINE_DESIGNS=/path/to/my_designs
+
+# Or a flat folder — <root>/<name>.dat and siblings. Both layouts are scanned
+# one level deep, so a folder holding some of each resolves all of them.
+export RNATWINE_DESIGNS=/path/to/flat_designs
+
+# Or several roots, joined the way PATH is (`;` on Windows).
+export RNATWINE_DESIGNS=/path/to/my_designs:/path/to/flat_designs
+
+# Or a registry FILE, which can also record the reference mapping.
+export RNATWINE_DESIGNS=/path/to/designs.toml
+```
+
+A registry file looks like this. Paths are relative to the file unless absolute:
+
+```toml
+roots = ["my_designs", "more_designs"]
+
+# Which sibling design supplies the undeformed kissing-loop template for a
+# design that has no closed loop of its own. There is deliberately no computed
+# fallback: openness is decided by the maximum rung gap in the built
+# coordinates, so a rule cheap enough to run during path resolution would be a
+# guess, and a guessed reference changes the physics silently rather than
+# failing. A design with no entry is built with no reference, and the report
+# says which template it ended up using.
+[references]
+my_variant = "my_base"
+
+# Optional recorded results, so a parity test can compare against a number you
+# measured rather than one this repository transcribed. Any subset of keys.
+[goldens.my_variant]
+energy = 48.189811
+termination = "converged"
+kl_formed = 1
+kl_total = 1
+```
+
+**Unset means no designs are available, and that is not an error.** The suite
+runs green on a fresh clone; every test that needs a design prints a `SKIP:`
+line naming the variable. What is *not* tolerated is a half-populated
+registry — if it resolves some of the designs a reference set names but not all
+of them, the tests fail loudly rather than quietly folding four of six and
+reporting green.
+
 ## Run the CLI
+
+Every command takes a path. Pass the `.dat` and the `_forces.txt`, `.txt` and
+optional `.top` siblings are located by stem:
 
 ```sh
 # What is in this design? Topology only, no solve.
-rnatwine inventory fixtures/Pyfurnace_revised/3HT/3HT.dat
+rnatwine inventory /path/to/my_design.dat
 
 # Solve it and report.
-rnatwine relax fixtures/Pyfurnace_revised/3HT/3HT.dat
+rnatwine relax /path/to/my_design.dat
 
 # Solve, save a reloadable run file, write the relaxed .dat and an all-atom PDB.
-rnatwine relax fixtures/Pyfurnace_revised/3HT/3HT.dat \
-    --run out/3HT.rtrun --write-dat out/3HT_relaxed.dat --pdb out/3HT.pdb
+rnatwine relax /path/to/my_design.dat \
+    --run out/d.rtrun --write-dat out/d_relaxed.dat --pdb out/d.pdb
 
 # Try a parameter change against a baseline, both arms reported side by side.
-rnatwine ab fixtures/Pyfurnace_revised/6HBC_prog/6HBC_prog.dat \
+rnatwine ab /path/to/my_design.dat \
     --set kl_diag_scale=4.0 --expect "should close the clasp loop"
 
-# Which designs in this folder will build?
-rnatwine discover fixtures/Pyfurnace_revised
+# Which designs in this folder will build, and which need a reference?
+rnatwine discover /path/to/my_designs
 ```
 
-A design's files are found from any one of them — pass the `.dat` and the
-`_forces.txt`, `.txt` and optional `.top` siblings are located by stem.
 `rnatwine <command> --help` documents every flag; `--set key=value` overrides one
 parameter through the same validated reader a config file uses, so a misspelled
 or out-of-scope key is refused by name.
@@ -124,10 +184,23 @@ On macOS, build a double-clickable bundle instead:
 ./scripts/bundle_macos.sh          # -> target/RNAtwine.app
 ```
 
-The bundle is **ad-hoc signed**, not Developer-ID signed and not notarised. On
-first open macOS will refuse it: right-click the app, choose Open, then Open
-again — that records an exception and later launches are a plain double-click.
-Or `xattr -d com.apple.quarantine target/RNAtwine.app`.
+A bundle you build yourself opens with no dialog: Gatekeeper quarantines
+downloads, and nothing downloaded this one.
+
+A bundle from the Releases page is a different matter. It is **ad-hoc signed**,
+not Developer-ID signed and not notarised, so macOS refuses the first open and
+you allow it once:
+
+1. Double-click the app. macOS refuses it. The dialog offers only **Move to
+   Trash** and **Done** — there is no Open button, and right-clicking the app
+   does not produce one either on current macOS. Click **Done**.
+2. Open **Apple menu → System Settings → Privacy & Security**.
+3. **Scroll to the bottom** of that pane, to the **Security** section. The
+   notice about the blocked app is the last thing on a long page.
+4. Click **Open Anyway**, enter your login password, then **OK**.
+
+Do step 1 first: the Open Anyway button only appears once macOS has refused the
+app, and it stays for about an hour.
 
 There is no installer for Linux or Windows; the release workflow ships plain
 executables there.
@@ -143,7 +216,7 @@ rnatwine-run/       the headless pipeline: discover, load, solve, save, export.
 rnatwine-app/       the desktop app: renderer, egui shell, GPU instance building.
 rnatwine-cli/       the `rnatwine` binary.
 
-fixtures/           design files and Python reference dumps the tests read (~20 MB).
+configs/            parameter files (physics flag sets). No design data.
 assets/             application icon.
 scripts/            macOS bundling.
 dev/probes/         measurement probes from the port; see dev/README.md.
@@ -173,10 +246,14 @@ cargo test --workspace --release
 ```
 
 The script runs the `porting/dump_*.py` generators and copies their output into
-`rnatwine-core/tests/refs/`. Note the small design files under `fixtures/` are a
-different thing: those are **inputs** exported from PyfuRNAce, they cannot be
-regenerated from this repository, and they are tracked — a clone can fold
-something immediately.
+`rnatwine-core/tests/refs/`.
+
+The **design inputs** are a different thing and are missing for a different
+reason. The dumps are absent because they are 35 MB of generated floats nobody
+reads; the designs are absent because they are not ours to distribute. The
+dumps you can regenerate from a Python checkout, the designs you cannot — see
+"Pointing RNAtwine at your designs" above. A parity test needs both, and skips
+if either is missing.
 
 ### What was measured with them present
 
@@ -195,13 +272,20 @@ established, against Python RNAtwine 0.44.0 on six fixtures:
 * **Every PDB atom count exact**, and coordinates to the tolerance recorded in
   `PORT_NOTES.md`.
 
-And the single most sensitive result, 6HBC_prog under `configs/coax_off.toml`
+And the single most sensitive result — one design under `configs/coax_off.toml`
 with `kl_diag_scale=4.0`: **energy 924.888471, converged, 5/5 kissing loops
 formed, delivered diagonal stiffness 120000.0 pN/nm.** Reproduced by this port
-to every printed digit; it is the row to re-run first after any change.
+to every printed digit; it is the row to re-run first after any change. The
+config ships; the design does not, and the expected values live in the
+registry's `[goldens]` beside it.
 
-With the dumps present the suite is **703 passing / 0 failed**, plus 11 slow
-multi-fixture tests behind `--ignored` which also pass.
+On a fresh clone with neither the dumps nor a design registry the suite is
+**713 passing / 0 failed / 12 ignored** — of which 611 assert and 102 skip. The
+skip count is reported rather than hidden because cargo counts a test that
+prints a notice and returns early as a pass, and "713 passing" on its own would
+be a flattering way to describe a suite where 102 tests checked nothing. With a
+design registry configured the split moves to 635 asserting / 78 skipping; with
+the reference dumps as well, the remaining skips clear.
 
 ---
 

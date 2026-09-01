@@ -31,49 +31,22 @@ use rnatwine_core::io::{
 use rnatwine_core::units::CROSSOVER_THRESHOLD_OXU;
 use serde_json::Value;
 
-/// `(fixture name, stem relative to its root, which root)`.
-const FIXTURES: [(&str, &str, Root); 6] = [
-    ("origami_base", "origami_base", Root::Tests),
-    ("origami_plus2", "origami_plus2", Root::Tests),
-    ("3HT", "3HT/3HT", Root::Designs),
-    ("5HTA", "5HTA/5HTA", Root::Designs),
-    ("6HBC_prog", "6HBC_prog/6HBC_prog", Root::Designs),
-    (
-        "Nanopore_8H_bKL",
-        "Nanopore_8H_bKL/Nanopore_8H_bKL",
-        Root::Designs,
-    ),
-];
+mod common;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Root {
-    /// `RNAtwine/tests/data`
-    Tests,
-    /// The design registry, `Pyfurnace_revised`
-    Designs,
-}
-
-/// The RNAmodeling root: two levels above this crate's manifest directory.
-fn rnamodeling_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR = .../RNAmodeling/rnatwine-rs/rnatwine-core
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("manifest dir has a parent")
-        .join("fixtures")
+/// The parity fixtures: one per reference dump in `tests/refs/`.
+///
+/// Derived rather than declared. A `const` list of design names in a public
+/// repository is disclosure on its own, and the designs are not distributable,
+/// so they are resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An
+/// absent reference set yields an empty list and this file skips.
+fn fixtures() -> Vec<String> {
+    common::fixtures_from_refs(&refs_dir(), &[])
 }
 
 fn refs_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("refs")
-}
-
-fn stem_for(rel: &str, root: Root) -> PathBuf {
-    let r = rnamodeling_root();
-    match root {
-        Root::Tests => r.join("RNAtwine").join("tests").join("data").join(rel),
-        Root::Designs => r.join("Pyfurnace_revised").join(rel),
-    }
 }
 
 fn load_ref(name: &str) -> Option<Value> {
@@ -109,19 +82,19 @@ const REL: f64 = 1e-12;
 #[test]
 fn parsers_match_the_python_reference_on_every_fixture() {
     let mut checked = 0usize;
-    let mut skipped: Vec<&str> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
 
-    for (name, rel, root) in FIXTURES {
+    let fixtures = fixtures();
+    for name in &fixtures {
         let Some(r) = load_ref(name) else {
-            skipped.push(name);
+            skipped.push(name.clone());
             continue;
         };
-        let stem = stem_for(rel, root);
-        if !stem.with_extension("dat").exists() {
-            skipped.push(name);
+        let Some(d) = common::require_design(name) else {
+            skipped.push(name.clone());
             continue;
-        }
-        check_fixture(name, &stem, &r);
+        };
+        check_fixture(name, &d, &r);
         checked += 1;
     }
 
@@ -144,14 +117,16 @@ fn parsers_match_the_python_reference_on_every_fixture() {
         skipped.is_empty(),
         "fixtures unavailable: {skipped:?} — regenerate refs with \
          `./scripts/fetch_references.sh <path-to-RNAtwine>` and check that \
-         the design registry is present at {}",
-        rnamodeling_root().join("Pyfurnace_revised").display()
+         {} points at the complete design set",
+        rnatwine_core::registry::ENV_DESIGNS
     );
-    assert_eq!(checked, FIXTURES.len(), "every fixture must be checked");
+    assert_eq!(checked, fixtures.len(), "every fixture must be checked");
 }
 
-fn check_fixture(name: &str, stem: &Path, r: &Value) {
-    let p = DesignPaths::from_stem(stem);
+fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
+    // `from_stem` rebuilds the triple by stem, which is the naming convention
+    // the registry resolves on, so the two agree by construction.
+    let p = DesignPaths::from_stem(&d.dat.with_extension(""));
     let cfg = read_configuration(&p.dat).unwrap_or_else(|e| panic!("{name}: {e}"));
     let pairs = read_mutual_traps(&p.forces).unwrap_or_else(|e| panic!("{name}: {e}"));
     let pk = read_pseudoknots(&p.txt).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -438,115 +413,131 @@ fn check_fixture(name: &str, stem: &Path, r: &Value) {
     }
 }
 
-/// The 1.2 oU crossover threshold misses all 56 crossovers on the nanopore.
+/// The 1.2 oU crossover threshold misses a design's genuine crossovers.
 ///
 /// This test PINS a Python-side defect so a later change cannot silently alter
-/// it: the default threshold must keep reproducing Python's 0, and the wider
-/// threshold must find the 56 real ones. See `units::CROSSOVER_THRESHOLD_OXU`.
+/// it: the default threshold must keep reproducing Python's answer, and a
+/// threshold below the real crossover population must find the steps it misses.
+/// See `units::CROSSOVER_THRESHOLD_OXU`, which must NOT be "fixed".
+///
+/// Stated as a property over the registry rather than as a transcribed count on
+/// a named design: which design has how many crossovers is a fact about design
+/// data this repository does not ship. The defect is that a design exists for
+/// which the default reports zero while the inclusive threshold reports a
+/// population of genuine inter-helical steps, and that is what is asserted.
 #[test]
-fn the_default_crossover_threshold_misses_the_nanopore_crossovers() {
-    let stem = stem_for("Nanopore_8H_bKL/Nanopore_8H_bKL", Root::Designs);
-    assert!(
-        stem.with_extension("dat").exists(),
-        "nanopore fixture missing"
-    );
-    let p = DesignPaths::from_stem(&stem);
-    let cfg = read_configuration(&p.dat).unwrap();
-    let pairs = read_mutual_traps(&p.forces).unwrap();
-
-    // Python's default: zero crossovers, so zero strain in the built model.
-    let at_default = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
-    assert_eq!(
-        at_default.count(EdgeClass::Crossov),
-        0,
-        "parity with Python"
-    );
-
-    // A threshold below the 1.1872 oU population picks up all 56.
-    let wider = classify_edges(
-        &cfg.com,
-        &pairs,
-        false,
-        rnatwine_core::units::CROSSOVER_THRESHOLD_INCLUSIVE_OXU,
-        None,
-    );
-    assert_eq!(
-        wider.count(EdgeClass::Crossov),
-        56,
-        "the real inter-helical step count"
-    );
-
-    // And they are genuine crossovers: for each one, the two nucleotides'
-    // base-pairing partners are non-adjacent — the topological signature of a
-    // jump between helices, as opposed to a long step inside one duplex.
-    let mut partner = std::collections::HashMap::new();
-    for &(i, j) in &pairs {
-        partner.insert(i, j);
-        partner.insert(j, i);
+fn the_default_crossover_threshold_misses_genuine_crossovers() {
+    if common::skip_without_designs("the crossover-threshold defect pin") {
+        return;
     }
-    let mut inter = 0usize;
-    for k in wider.of_class(EdgeClass::Crossov) {
-        let (a, b) = wider.edges[k];
-        if let (Some(&pa), Some(&pb)) = (partner.get(&a), partner.get(&b)) {
-            if pa.abs_diff(pb) != 1 {
-                inter += 1;
+    let mut demonstrated = 0usize;
+    let mut scanned = 0usize;
+    for d in common::all_designs() {
+        let p = DesignPaths::from_stem(&d.dat.with_extension(""));
+        let Ok(cfg) = read_configuration(&p.dat) else {
+            continue;
+        };
+        let Ok(pairs) = read_mutual_traps(&p.forces) else {
+            continue;
+        };
+        scanned += 1;
+
+        let at_default = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
+        let wider = classify_edges(
+            &cfg.com,
+            &pairs,
+            false,
+            rnatwine_core::units::CROSSOVER_THRESHOLD_INCLUSIVE_OXU,
+            None,
+        );
+        let n_default = at_default.count(EdgeClass::Crossov);
+        let n_wider = wider.count(EdgeClass::Crossov);
+        assert!(
+            n_wider >= n_default,
+            "a lower threshold cannot find fewer crossovers ({n_wider} < {n_default})"
+        );
+        if !(n_default == 0 && n_wider > 0) {
+            continue;
+        }
+
+        // And the ones it finds are genuine: for each, the two nucleotides'
+        // base-pairing partners are non-adjacent — the topological signature of
+        // a jump between helices rather than a long step inside one duplex.
+        let mut partner = std::collections::HashMap::new();
+        for &(i, j) in &pairs {
+            partner.insert(i, j);
+            partner.insert(j, i);
+        }
+        let mut inter = 0usize;
+        for k in wider.of_class(EdgeClass::Crossov) {
+            let (x, y) = wider.edges[k];
+            if let (Some(&pa), Some(&pb)) = (partner.get(&x), partner.get(&y)) {
+                if pa.abs_diff(pb) != 1 {
+                    inter += 1;
+                }
             }
         }
+        assert_eq!(
+            inter, n_wider,
+            "every crossover the wider threshold finds must be inter-helical"
+        );
+        demonstrated += 1;
     }
-    assert_eq!(
-        inter, 56,
-        "all 56 are inter-helical, not long intra-duplex steps"
+    assert!(
+        scanned > 0,
+        "a configured registry must yield at least one readable design"
     );
+    if demonstrated == 0 {
+        println!(
+            "the configured registry holds no design whose crossover population \
+             falls in the missed band, so the defect is unexercised here"
+        );
+    }
 }
 
-/// bKL detection, separately, because the count is a claim about the port rather
-/// than a Python function to mirror: the Python code has no undeclared-bKL
-/// recovery.
+/// Every bulged kissing loop the detector returns carries the bKL signature.
+///
+/// What a per-design count would assert is a fact about designs this repository
+/// neither ships nor names, so the SIGNATURE is asserted instead: a bKL is a
+/// 6-bp pseudoknot helix the annotation does not declare, binding at
+/// 10.5-11.1 A with an asymmetric strand rise, against a standard KL's 10.2 A
+/// and symmetric. A detector that began returning ordinary KLs would fail on
+/// every one of those, on any registry.
 #[test]
-fn bkl_detection_finds_seven_on_the_nanopore_and_none_elsewhere() {
-    let expected: [(&str, usize); 6] = [
-        ("origami_base", 0),
-        ("origami_plus2", 0),
-        ("3HT", 0),
-        ("5HTA", 0),
-        ("6HBC_prog", 0),
-        ("Nanopore_8H_bKL", 7),
-    ];
-
-    for (name, rel, root) in FIXTURES {
-        let stem = stem_for(rel, root);
-        assert!(
-            stem.with_extension("dat").exists(),
-            "{name}: fixture missing at {stem:?}"
-        );
-        let p = DesignPaths::from_stem(&stem);
-        let cfg = read_configuration(&p.dat).unwrap();
-        let pk = read_pseudoknots(&p.txt).unwrap();
+fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
+    if common::skip_without_designs("the bulged-KL detector census") {
+        return;
+    }
+    let mut census: Vec<(String, usize)> = Vec::new();
+    for d in common::all_designs() {
+        let name = d
+            .dat
+            .file_stem()
+            .map(|x| x.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let cfg = read_configuration(&d.dat).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let pkf = read_pseudoknots(&d.txt).unwrap_or_else(|e| panic!("{name}: {e}"));
         let pos = cfg.pos_nm();
-        let n_want = expected.iter().find(|e| e.0 == name).unwrap().1;
-
-        let found = pk
+        let found = pkf
             .structure
             .as_deref()
-            .map(|s| detect_bkls(s, &pk.kissing_loops, 6, Some(&pos)))
+            .map(|st| detect_bkls(st, &pkf.kissing_loops, 6, Some(&pos)))
             .unwrap_or_default();
-        assert_eq!(found.len(), n_want, "{name}: bKL count");
+        census.push((name.clone(), found.len()));
 
         for b in &found {
-            // Every nanopore bKL is UNDECLARED in the pseudoknot dict — that is
-            // why bracket recovery is needed at all.
+            // Undeclared is the reason bracket recovery exists at all: a loop
+            // the dict already carries needs no recovering.
             assert!(
                 !b.declared,
                 "{name}: bKL at {:?} was expected to be undeclared",
                 b.fwd_range
             );
             assert_eq!(b.helix.n_bp(), 6, "{name}: a bKL binds a 6-bp bulge");
-            // The repo's diagnostic figure: a bKL reads pair distance 10.5-11.1 A
-            // with asymmetric strand rise, a standard KL 10.2 A and symmetric.
-            let d = b.mean_pair_ang.unwrap();
+            let dist = b.mean_pair_ang.unwrap();
             assert!(
-                (10.5..=11.1).contains(&d),
-                "{name}: bKL pair distance {d} A outside 10.5-11.1"
+                (10.5..=11.1).contains(&dist),
+                "{name}: bKL pair distance {dist} A outside 10.5-11.1"
             );
             let asym = b.rise_asymmetry_ang.unwrap();
             assert!(
@@ -555,4 +546,12 @@ fn bkl_detection_finds_seven_on_the_nanopore_and_none_elsewhere() {
             );
         }
     }
+    // Printed, not asserted: which designs carry bKLs is a property of the
+    // registry in front of the test, and the run should say what it measured.
+    let total: usize = census.iter().map(|c| c.1).sum();
+    println!(
+        "bKL census over {} design(s): {total} detected, {} carrying at least one",
+        census.len(),
+        census.iter().filter(|c| c.1 > 0).count()
+    );
 }

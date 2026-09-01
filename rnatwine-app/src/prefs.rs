@@ -180,8 +180,8 @@ mod tests {
         let d = scratch("roundtrip");
         let p = d.join("prefs.json");
         let want = Prefs {
-            last_folder: Some(PathBuf::from("/Users/x/RNAmodeling/Pyfurnace_revised")),
-            last_design: Some("6HBC_prog".into()),
+            last_folder: Some(PathBuf::from("/home/someone/rna/my_designs")),
+            last_design: Some("my_design".into()),
         };
         assert!(want.save_to(&p));
         assert_eq!(Prefs::load_from(&p), want);

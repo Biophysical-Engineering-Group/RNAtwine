@@ -18,18 +18,30 @@ use rnatwine_run::knobs;
 use rnatwine_run::runfile::RunFile;
 use rnatwine_run::session::{self, DesignFiles, Solved};
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("fixtures")
+mod common;
+
+/// The smallest design the configured registry holds, as a `.dat` path.
+///
+/// These tests need *a* design to drive the run-file and history machinery,
+/// not a particular one — so they take the cheapest available rather than
+/// naming one. `None` when `RNATWINE_DESIGNS` resolves nothing, and every test
+/// that needs a design then skips.
+fn smallest_design() -> Option<PathBuf> {
+    let mut all = common::all_designs();
+    all.sort_by_key(|d| std::fs::metadata(&d.dat).map(|m| m.len()).unwrap_or(u64::MAX));
+    all.into_iter().next().map(|d| d.dat)
 }
 
-fn origami_base() -> PathBuf {
-    root()
-        .join("RNAtwine")
-        .join("tests")
-        .join("data")
-        .join("origami_base.dat")
+/// Two designs that cost the most and least to solve, for the A/B tests.
+fn a_design_with_a_reference() -> Option<(PathBuf, PathBuf)> {
+    let reg = common::designs()?;
+    let (name, _) = reg
+        .declared_references()
+        .into_iter()
+        .find(|(d, r)| d != r && reg.get(d).is_some() && reg.get(r).is_some())?;
+    let d = common::optional_design(name)?;
+    let (rd, _) = d.reference?;
+    Some((d.dat, rd))
 }
 
 fn scratch() -> PathBuf {
@@ -71,7 +83,13 @@ fn an_edited_flag_reaches_the_solver_and_changes_the_result() {
     // accessor produces a different structure. A panel bound to a copy of the
     // flags, or to a field the pipeline never reads, would pass every unit test
     // and fail here.
-    let dat = origami_base();
+    let Some(dat) = smallest_design() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("this run-file test")
+        );
+        return;
+    };
     let base = Flags::adopted();
     let a = solve(&dat, &base, None);
 
@@ -92,7 +110,13 @@ fn an_edited_flag_reaches_the_solver_and_changes_the_result() {
 
 #[test]
 fn a_re_run_keeps_the_previous_result_and_compares_the_two() {
-    let dat = origami_base();
+    let Some(dat) = smallest_design() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("this run-file test")
+        );
+        return;
+    };
     let a = solve(&dat, &Flags::adopted(), None);
     let mut changed = Flags::adopted();
     changed.curl_scale = 1.0;
@@ -138,7 +162,13 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     // header. An artefact that silently looked like an adopted-path result is
     // the trap this exists to prevent.
     let dir = scratch();
-    let dat = origami_base();
+    let Some(dat) = smallest_design() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("this run-file test")
+        );
+        return;
+    };
     let mut changed = Flags::adopted();
     changed.curl_scale = 1.0;
     changed.capsules = false;
@@ -189,7 +219,13 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
 #[test]
 fn a_pdb_exported_from_edited_flags_carries_its_remarks_and_its_atoms() {
     let dir = scratch();
-    let dat = origami_base();
+    let Some(dat) = smallest_design() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("this run-file test")
+        );
+        return;
+    };
     let mut changed = Flags::adopted();
     changed.k_stack_scale = 0.2;
     let s = solve(&dat, &changed, None);
@@ -223,7 +259,13 @@ fn a_pdb_exported_from_edited_flags_carries_its_remarks_and_its_atoms() {
 #[test]
 fn a_run_file_records_the_edited_flags_and_reloads_through_the_validated_reader() {
     let dir = scratch();
-    let dat = origami_base();
+    let Some(dat) = smallest_design() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("this run-file test")
+        );
+        return;
+    };
     let mut changed = Flags::adopted();
     changed.curl_scale = 1.0;
     changed.kl_stem_k = Some(1.0e4);
@@ -264,8 +306,12 @@ fn a_parameter_set_saved_by_the_app_is_one_the_cli_can_load() {
 
     // And solving under the loaded set gives the same result as solving under
     // the in-memory one — which is what "reusable from the CLI" has to mean.
-    let a = solve(&origami_base(), &f, None);
-    let b = solve(&origami_base(), &cfg.flags, None);
+    let Some(dat) = smallest_design() else {
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this run-file test"));
+        return;
+    };
+    let a = solve(&dat, &f, None);
+    let b = solve(&dat, &cfg.flags, None);
     assert_eq!(
         a.energy.to_bits(),
         b.energy.to_bits(),
@@ -280,7 +326,7 @@ fn the_shipped_adopted_config_still_reads_as_the_adopted_path() {
     // A guard on this whole track: if anything here had shifted what "adopted"
     // means, the shipped file would stop matching `Flags::adopted()` and every
     // provenance stamp in the port would be wrong.
-    let p = root().join("RNAtwine").join("configs").join("adopted.toml");
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("configs").join("adopted.toml");
     let cfg = Config::load(&p).expect("the shipped adopted.toml must load");
     assert_eq!(cfg.flags, Flags::adopted());
     assert!(knobs::is_adopted(&cfg.flags));
@@ -293,14 +339,34 @@ fn the_shipped_adopted_config_still_reads_as_the_adopted_path() {
 fn removing_the_only_steric_term_increases_the_clash_count() {
     // A directional check with a mechanism behind it, run on real data:
     // `CapsuleContact` is the only steric term in the adopted solved energy, so
-    // turning capsules off must not leave the clash count alone. Measured on
-    // Nanopore_8H_bKL: 9 -> 29 hard clashes. 6HBC_prog is used here because it
-    // is far cheaper and shows the same direction (1 -> 4).
-    let three = root().join("Pyfurnace_revised").join("3HT").join("3HT.dat");
-    let dat = root()
-        .join("Pyfurnace_revised")
-        .join("6HBC_prog")
-        .join("6HBC_prog.dat");
+    // turning capsules off must not REDUCE the clash count, and on a design
+    // that has clashes to begin with it must increase it.
+    //
+    // The design is chosen by that property rather than named. Picking the
+    // first design with a declared reference is not enough — a design that
+    // reads 0 hard clashes with capsules ON has none to gain, and the strict
+    // form of this assertion then fails for a reason that is not a defect.
+    // That is what the first run of this rewritten test found, on a design
+    // outside the original six.
+    let Some(reg) = common::designs() else {
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this A/B test"));
+        return;
+    };
+    let Some((name, _)) = reg
+        .declared_references()
+        .into_iter()
+        .find(|(d, r)| d != r && reg.golden_usize(d, "clashes").is_some_and(|c| c > 0))
+    else {
+        eprintln!(
+            "SKIP: no design in the registry both declares a reference and \
+             records a non-zero `clashes` golden, so there is no design here \
+             whose clash count can be made worse."
+        );
+        return;
+    };
+    let d = common::optional_design(name).expect("just named");
+    let dat = d.dat.clone();
+    let three = d.reference.clone().expect("declared").0;
 
     let a = solve(&dat, &Flags::adopted(), Some(&three));
     let mut off = Flags::adopted();
@@ -308,7 +374,7 @@ fn removing_the_only_steric_term_increases_the_clash_count() {
     let b = solve(&dat, &off, Some(&three));
 
     println!(
-        "6HBC_prog capsules on -> off: hard clashes {} -> {}, soft {} -> {}",
+        "{name} capsules on -> off: hard clashes {} -> {}, soft {} -> {}",
         a.report.n_clashes_045,
         b.report.n_clashes_045,
         a.report.clash_pairs.len(),
@@ -328,11 +394,13 @@ fn removing_the_only_steric_term_increases_the_clash_count() {
 fn an_iteration_cap_below_what_the_design_needs_reports_iteration_cap() {
     // Rule 6, exercised rather than asserted about. 5HTA converges in ~22900
     // iterations; a 2000 cap must NOT come back labelled converged.
-    let three = root().join("Pyfurnace_revised").join("3HT").join("3HT.dat");
-    let dat = root()
-        .join("Pyfurnace_revised")
-        .join("5HTA")
-        .join("5HTA.dat");
+    let Some((dat, three)) = a_design_with_a_reference() else {
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("this A/B test")
+        );
+        return;
+    };
 
     let a = solve(&dat, &Flags::adopted(), Some(&three));
     assert_eq!(

@@ -12,7 +12,11 @@
 # not a fix.
 
 [run]
-designs = "/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised/designs.py"   # your registry; override with RNATWINE_DESIGNS
+designs = ""   # EMPTY ON PURPOSE: this repository ships no design data, and a hard-coded
+#                # path to somebody's machine is not shippable. Point
+#                # RNATWINE_DESIGNS at your own designs instead — a folder of
+#                # per-design subdirectories, a flat folder, or a registry
+#                # file. See README.md, "Pointing RNAtwine at your designs".
 out     = "runs/boxes_nocurl"
 trials  = 1
 

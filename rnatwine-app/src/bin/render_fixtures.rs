@@ -19,14 +19,24 @@ use rnatwine_app::offscreen::write_png;
 use rnatwine_app::raster;
 use rnatwine_app::render::Uniforms;
 use rnatwine_run::camera::Camera;
-use rnatwine_run::loader::{self, FIXTURES};
+use rnatwine_run::loader;
 use rnatwine_run::scene::{BondKind, ColourMode, FailureMode, Scene};
 
 const W: u32 = 1400;
 const H: u32 = 1000;
 
+/// Where the PNGs go: `renders/` at the repository root, which `.gitignore`
+/// excludes — they are outputs, and they are pictures of somebody's designs.
+/// `RNATWINE_RENDERS` overrides.
 fn out_dir() -> PathBuf {
-    let d = loader::repo_root().join("rnatwine-rs").join("renders");
+    let d = std::env::var_os("RNATWINE_RENDERS").map_or_else(
+        || {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("renders")
+        },
+        PathBuf::from,
+    );
     std::fs::create_dir_all(&d).ok();
     d
 }
@@ -92,7 +102,16 @@ fn main() -> Result<()> {
     let dir = out_dir();
     let mut lines = Vec::new();
 
-    for name in FIXTURES {
+    let names = loader::names();
+    if names.is_empty() {
+        println!(
+            "{}",
+            rnatwine_core::registry::skip_notice("rendering the fixture set")
+        );
+        return Ok(());
+    }
+    for name in &names {
+        let name = name.as_str();
         if !only.is_empty() && !only.iter().any(|x| x == name) {
             continue;
         }

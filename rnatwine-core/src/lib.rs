@@ -28,6 +28,10 @@ pub mod io;
 pub mod linalg;
 pub mod model;
 pub mod pipeline;
+// Where design inputs come from. Not physics: this crate ships no design data,
+// and every consumer resolves `RNATWINE_DESIGNS` through here so there is one
+// answer to "where are the designs" rather than one per test file.
+pub mod registry;
 pub mod solve;
 pub mod units;
 

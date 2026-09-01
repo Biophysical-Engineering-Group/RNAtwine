@@ -27,7 +27,11 @@
 # "14 -> 4" figure here: that is a different arm's result.
 
 [run]
-designs = "/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised"   # a FOLDER (scanned) or a designs.py; override with RNATWINE_DESIGNS
+designs = ""   # EMPTY ON PURPOSE: this repository ships no design data, and a hard-coded
+#                # path to somebody's machine is not shippable. Point
+#                # RNATWINE_DESIGNS at your own designs instead — a folder of
+#                # per-design subdirectories, a flat folder, or a registry
+#                # file. See README.md, "Pointing RNAtwine at your designs".
 out     = "runs/coax_off"
 trials  = 1                     # single-start is the standing decision; multistart adds noise
 workers = 1                     # one design per process, BLAS threading off (OMP_NUM_THREADS=1)

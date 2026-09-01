@@ -35,45 +35,29 @@ use rnatwine_pdb::residues::Residue;
 use rnatwine_pdb::{kl, repair};
 use serde::Deserialize;
 
-const FIXTURES: [&str; 6] = [
-    "origami_base",
-    "origami_plus2",
-    "3HT",
-    "5HTA",
-    "6HBC_prog",
-    "Nanopore_8H_bKL",
-];
+mod common;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("fixtures")
+/// The parity fixtures: one per reference dump in `refs_dir`.
+///
+/// Derived rather than declared. A `const` list of design names in a public
+/// repository is disclosure on its own — it says what the maintainers are
+/// building — and the designs themselves are not distributable, so they are
+/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
+/// reference set yields an empty list and every test here skips.
+fn fixtures() -> Vec<String> {
+    common::fixtures_from_refs(&refs_dir(), &[])
 }
 
-/// The same path table `rnatwine-core`'s examples use.
-fn paths(name: &str) -> (PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>) {
-    let r = root();
-    let small = r.join("RNAtwine").join("tests").join("data");
-    let reg = r.join("Pyfurnace_revised");
-    let stem = match name {
-        "origami_base" | "origami_plus2" => small.join(name),
-        _ => reg.join(name).join(name),
-    };
-    let base = small.join("origami_base");
-    let three = reg.join("3HT").join("3HT");
-    let refs = match name {
-        "origami_base" | "origami_plus2" => {
-            Some((base.with_extension("dat"), base.with_extension("txt")))
-        }
-        "5HTA" | "6HBC_prog" => Some((three.with_extension("dat"), three.with_extension("txt"))),
-        _ => None,
-    };
-    (
-        stem.with_extension("dat"),
-        stem.with_file_name(format!("{name}_forces.txt")),
-        stem.with_extension("txt"),
-        refs,
-    )
+/// The triple and reference for a design, from `RNATWINE_DESIGNS`.
+///
+/// `None` when no registry is configured, or when a configured one does not
+/// hold the design. This repository ships no design data and names none: the
+/// hard-coded `fixtures/` table this replaces both vendored the maintainers'
+/// exports and enumerated them. The reference pairing comes from the registry's
+/// `[references]` table, because which sibling supplies a design's undeformed
+/// reference is a property of the design set.
+fn paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>)> {
+    common::optional_design(name).map(|d| (d.dat, d.forces, d.txt, d.reference))
 }
 
 // ── the reference schema ────────────────────────────────────────────────────
@@ -127,10 +111,13 @@ struct Stage {
 /// Not in the repository: the dumps are ~35 MB of generated floats. See
 /// README.md, "Parity references", and `scripts/fetch_references.sh`.
 fn refs_dir() -> std::path::PathBuf {
-    root()
-        .join("RNAtwine")
-        .join("porting")
-        .join("reference_pdb")
+    // Moved out of the deleted `fixtures/` tree in Phase 11. Same place every
+    // other crate keeps its dumps, and `scripts/fetch_references.sh` writes
+    // here.
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("refs")
+        .join("pdb")
 }
 
 /// Whether the dumps are present at all.
@@ -151,7 +138,12 @@ fn load_ref(name: &str) -> Option<Ref> {
 }
 
 fn build(name: &str) -> RelaxationCase {
-    let (dat, forces, txt, refs) = paths(name);
+    let (dat, forces, txt, refs) = paths(name).unwrap_or_else(|| {
+        panic!(
+            "{}",
+            rnatwine_core::registry::skip_notice(&format!("building {name}"))
+        )
+    });
     let mut opts = CaseOptions::new();
     if let Some((rd, rt)) = refs {
         opts = opts.with_reference(rd, rt);
@@ -168,12 +160,12 @@ fn read_text(p: &std::path::Path) -> Option<String> {
 /// Selected by `RNATWINE_PDB_FIXTURES` (comma-separated), NOT by a positional
 /// argument: cargo's test harness consumes bare arguments as test-name filters,
 /// so `-- 3HT` silently runs zero tests rather than one fixture.
-fn selected() -> Vec<&'static str> {
+fn selected() -> Vec<String> {
     let Ok(want) = std::env::var("RNATWINE_PDB_FIXTURES") else {
-        return FIXTURES.to_vec();
+        return fixtures();
     };
-    let want: Vec<String> = want.split(',').map(|s| s.trim().to_string()).collect();
-    FIXTURES
+    let want: Vec<String> = want.split(',').map(|x| x.trim().to_string()).collect();
+    fixtures()
         .into_iter()
         .filter(|f| want.iter().any(|w| w == f))
         .collect()
@@ -260,13 +252,30 @@ fn export_matches_the_python_reference() {
     let mut failures: Vec<String> = Vec::new();
     let mut ran = 0usize;
 
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
     for name in selected() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else {
             rows.push(format!("{name:<17} NO REFERENCE — run porting/dump_pdb.py"));
             continue;
         };
         let case = build(name);
-        let (dat, _f, txt, _r) = paths(name);
+        let Some((dat, _f, txt, _r)) = paths(name) else {
+            rows.push(format!("{name:<17} NOT IN THE REGISTRY"));
+            continue;
+        };
         let top = read_text(&dat.with_extension("top"));
         let txt_text = read_text(&txt);
 
@@ -508,7 +517,21 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
     let mut unexplained: Vec<String> = Vec::new();
     let mut kl_body_counts: BTreeMap<String, usize> = BTreeMap::new();
 
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
     for name in selected() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         for (label, g) in &r.geometries {
@@ -644,7 +667,7 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
     // zero rows. Prose cannot be tested, but the numbers it describes can be, so
     // the documented figures are pinned here: if a change moves them, this fails
     // and the docs get updated with it instead of quietly going stale.
-    if selected().len() == FIXTURES.len() {
+    if selected().len() == fixtures().len() {
         let want: BTreeMap<String, usize> = [
             ("origami_base/built", 0usize),
             ("origami_base/relaxed", 0),
@@ -739,7 +762,21 @@ fn the_stack_bend_axis_sign_is_the_known_divergence() {
 /// population rather than a number.
 #[test]
 fn residual_divergence_localised_by_pass() {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
     for name in selected() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         let g = &r.geometries["built"];
@@ -814,7 +851,21 @@ fn residual_divergence_localised_by_pass() {
 /// Diagnostic, and it prints both.
 #[test]
 fn the_stack_bend_grid_choice_against_python() {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
     for name in selected() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         let g = &r.geometries["built"];
@@ -870,7 +921,21 @@ fn the_stack_bend_grid_choice_against_python() {
 /// Which ATOM NAMES carry the residual — diagnostic.
 #[test]
 fn residual_by_atom_name() {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
     for name in selected() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         let g = &r.geometries["built"];

@@ -51,14 +51,18 @@ use rnatwine_core::solve::klregister::{
 use rnatwine_core::units::KL_TARGET_NM;
 use serde_json::Value;
 
-const FIXTURES: [&str; 6] = [
-    "origami_base",
-    "origami_plus2",
-    "3HT",
-    "5HTA",
-    "6HBC_prog",
-    "Nanopore_8H_bKL",
-];
+mod common;
+
+/// The parity fixtures: one per reference dump in `refs_dir`.
+///
+/// Derived rather than declared. A `const` list of design names in a public
+/// repository is disclosure on its own — it says what the maintainers are
+/// building — and the designs themselves are not distributable, so they are
+/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
+/// reference set yields an empty list and every test here skips.
+fn fixtures() -> Vec<String> {
+    common::fixtures_from_refs(&refs_dir(), &[])
+}
 
 /// Constructed-geometry tolerance: same arithmetic on the same doubles.
 const REL_GEOM: f64 = 1e-12;
@@ -288,7 +292,21 @@ fn bare_model(pos: &Positions, edges: Vec<(usize, usize)>) -> ElasticModel {
 #[test]
 fn kl_geometry_and_templates_match_python_on_every_fixture() {
     let mut checked = 0;
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         // Skips when the dumps are absent (a fresh clone); `load_ref` still
         // panics when the directory exists but this fixture's file does not.
         let Some(r) = load_ref(name) else { continue };
@@ -302,7 +320,7 @@ fn kl_geometry_and_templates_match_python_on_every_fixture() {
     // absent (a fresh clone; the dumps are ~35 MB of generated floats and are
     // not in the repository) nothing is checked and the test skips.
     if refs_dir().exists() {
-        assert_eq!(checked, FIXTURES.len(), "every fixture must be checked");
+        assert_eq!(checked, fixtures().len(), "every fixture must be checked");
     } else {
         assert_eq!(checked, 0, "no dumps, so nothing should have been checked");
     }
@@ -496,7 +514,21 @@ fn check_geometry(name: &str, r: &Value) {
 #[test]
 fn cage_builders_reproduce_python_edge_for_edge_in_pipeline_order() {
     let mut checked = 0;
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         check_builders(name, &r);
         checked += 1;
@@ -736,7 +768,21 @@ fn check_block(name: &str, builder: &str, model: &ElasticModel, before: usize, b
 #[test]
 fn register_pose_and_bend_balance_energies_match_python() {
     let mut checked = 0;
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         check_terms(name, &r);
         checked += 1;
@@ -1078,7 +1124,21 @@ where
 
 #[test]
 fn the_kl_formed_metric_reproduces_the_reference_counts_and_twist_errors() {
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         let kls = kls_of(&r);
         let built = positions(&r["geometry_positions"]["built"]);
@@ -1244,7 +1304,21 @@ fn the_out_of_scope_kl_terms_are_provably_inactive() {
     // `kl_diag_scale` is unset and `apply_linker` is disabled on the adopted path.
     // A port that enabled either would silently change every reference number, so
     // the edge populations they WOULD touch are asserted against the dump instead.
-    for name in FIXTURES {
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty
+    // and there is nothing to compare. Guarding the LIST rather than each
+    // iteration matters: the `else { return }` inside the loop below never runs
+    // when the loop never runs, and the count assertion at the end would then
+    // fire on zero instead of skipping.
+    if fixtures().is_empty() {
+        eprintln!(
+            "SKIP: no reference dumps in {}. Regenerate with \
+             ./scripts/fetch_references.sh <path-to-RNAtwine>.",
+            refs_dir().display()
+        );
+        return;
+    }
+    for name in fixtures() {
+        let name = name.as_str();
         let Some(r) = load_ref(name) else { continue };
         let kls = kls_of(&r);
         let pairs = pairs_of(&r["pairs"]);
