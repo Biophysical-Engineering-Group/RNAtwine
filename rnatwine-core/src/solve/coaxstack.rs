@@ -1,24 +1,8 @@
 //! Coaxial helix chains: which helices stack end to end along the strand.
 //!
-//! Python: `solve/coaxstack.py`.
-//!
-//! # Why this is on the adopted path
-//!
-//! `CapsuleContact` groups its capsules **by coaxial chain** and drops same-chain
-//! pairs, so the chain enumeration decides the capsule pair count — and the
-//! capsule term is the only steric term in the adopted solved energy. Phase 1
-//! built its capsule terms from the dumped chain list because this module was not
-//! yet ported; `pipeline::build_solve_model` needs it for real.
-//!
-//! # Topology, not proximity
-//!
-//! The links come from the STRAND WALK, not from geometric proximity of stack
-//! ends. A proximity finder misses every stacking relationship that runs THROUGH
-//! a motif, including every clasp. Measured coverage of the geometric finder
-//! against this topology, found/total: 9/13 on 3HT, 25/83 on Multilayer_AB,
-//! 63/110 on the nanopore — and of the clasp bridges it braced **none**: 0 of
-//! Multilayer_AB's 2 and 0 of the nanopore's 7. (3HT has no clasp bridges at all;
-//! its loops sit inside a coaxial run.)
+//! Chain links come from the strand walk, not geometric proximity of stack
+//! ends: a proximity finder misses stacking relationships that run through a
+//! motif, including clasps.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -44,8 +28,7 @@ pub const HINGE_KL_ADJACENT_NT: usize = 2;
 
 /// A neighbour whose centre offset from a KL segment projects below this fraction
 /// onto the KL's own axis is a BRANCH (a bKL's projecting hairpin), not a coaxial
-/// continuation. Measured separation is total: continuations 0.729-0.748,
-/// branches 0.117.
+/// continuation. Continuations and branches separate cleanly on this fraction.
 pub const BRANCH_ALONG_MIN: f64 = 0.45;
 
 /// A clasp whose built gap exceeds this is UNFORMED in the layout, nm.
@@ -226,14 +209,12 @@ pub struct KlBridge {
 
 /// KLs that bridge two otherwise-separate coaxial runs.
 ///
-/// Python: `kl_bridges`. A clasp KL is a real chain link — it stacks the two
-/// halves it holds together — so without it each clasped bundle is enumerated as
-/// two chains instead of one (the nanopore gives 17 instead of the designer's 15).
+/// A clasp KL is a real chain link: it stacks the two halves it holds together,
+/// so without it a clasped bundle is enumerated as two chains instead of one.
 ///
-/// This is a BRIDGE test, not "add every KL": a loop already sitting INSIDE a coax
-/// run needs no extra link, and adding one would close a triangle and push its
-/// segment to degree 3. Measured: 3HT gets 0 bridges and stays at 3 chains; the
-/// nanopore gets 7 and goes 17 -> 15.
+/// This is a bridge test, not "add every KL": a loop already sitting inside a
+/// coax run needs no extra link, and adding one would close a triangle and push
+/// its segment to degree 3.
 #[must_use]
 pub fn kl_bridges(
     pos: &Positions,
@@ -261,7 +242,7 @@ pub fn kl_bridges(
     let flanking = |range: (usize, usize)| -> BTreeSet<usize> {
         let (a, b) = range;
         let mut out = BTreeSet::new();
-        // Python: `(a-1, a-2, a-3, b+1, b+2, b+3)`, guarded by `0 <= x < len(B)`.
+        // Flanking segments within 3 nt of either end of the range.
         for d in 1..=3usize {
             if let Some(x) = a.checked_sub(d) {
                 if let Some(&s) = own.get(&x) {
@@ -320,8 +301,8 @@ pub fn kl_bridges(
 /// Coaxial chains as lists of segment indices, largest first, plus the segments
 /// that stack with nothing.
 ///
-/// Python: `coax_chains`. `kl_join` adds clasp KLs as chain links; without it a
-/// clasped bundle is counted twice.
+/// `kl_join` adds clasp KLs as chain links; without it a clasped bundle is
+/// counted twice.
 #[must_use]
 pub fn coax_chains(
     pos: &Positions,
@@ -363,8 +344,7 @@ pub fn coax_chains(
         seen.extend(comp.iter().copied());
         chains.push(comp.into_iter().collect());
     }
-    // Python: `chains.sort(key=lambda c: -sum(len(segs[j]) for j in c))`. Rust's
-    // sort is stable, matching CPython's, so ties keep discovery order.
+    // Sort is stable, so ties keep discovery order.
     chains.sort_by_key(|c| std::cmp::Reverse(c.iter().map(|&j| segments[j].len()).sum::<usize>()));
     let unstacked: Vec<usize> = (0..segments.len())
         .filter(|si| !adj.contains_key(si))
@@ -372,13 +352,11 @@ pub fn coax_chains(
     (chains, unstacked)
 }
 
-/// Chain links contributed by a clasp that is OPEN at built geometry.
+/// Chain links contributed by a clasp that is open at built geometry.
 ///
-/// Python: `unformed_bridges`. `kl_bridges` deliberately reports TOPOLOGY — which
-/// helices the design intends to stack — but a term taking rest lengths from built
-/// geometry across such a link does not hold the chain straight, it holds the
-/// clasp OPEN. Not used by any adopted term; ported for completeness alongside its
-/// caller's flag, which is out of scope.
+/// `kl_bridges` reports topology: which helices the design intends to stack.
+/// A term taking rest lengths from built geometry across such a link does not
+/// hold the chain straight, it holds the clasp open.
 #[must_use]
 pub fn unformed_bridges(
     pos: &Positions,

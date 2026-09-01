@@ -1,22 +1,8 @@
 //! Turning a [`Scene`] into GPU instances: the representation layer.
 //!
-//! One function, [`build`], and a [`ViewOptions`] struct that is the whole
-//! user-facing state of the picture. Keeping it a pure function of
-//! `(scene, options)` means the headless renderer and the interactive app
-//! produce byte-identical instance buffers from the same inputs — which is what
-//! makes a reference PNG evidence about the app rather than about the PNG
-//! writer.
-//!
-//! # The built-vs-relaxed overlay
-//!
-//! `viewer/multistart_3d.html` draws the built geometry as a thin pale-grey
-//! backbone behind the relaxed structure, in the same panel and the same frame,
-//! toggled by a checkbox. That convention is reproduced here
-//! ([`ViewOptions::show_built`]) rather than replaced with a two-panel
-//! side-by-side: the panels in that file are one per *trial*, and the built
-//! overlay within a panel is what shows displacement directly. Both geometries
-//! go through one canonical frame (see [`rnatwine_run::scene::build_scene`]) so the
-//! overlay shows the structural difference and not a difference in viewpoint.
+//! [`build`] is a pure function of `(scene, options)`. The built geometry is drawn
+//! as a thin pale-grey backbone behind the relaxed structure in the same frame,
+//! toggled by [`ViewOptions::show_built`].
 
 use crate::render::{CylinderInstance, DrawData, SphereInstance};
 use rnatwine_run::colour::{self, palette, Rgb};
@@ -32,8 +18,8 @@ pub struct ViewOptions {
     pub show_rungs: bool,
     /// Draw KL bonds (thick, colour-coded by outcome).
     pub show_kl: bool,
-    /// Draw undeclared bKL bonds in their own colour. On by default: the whole
-    /// reason the class exists is that these are invisible among ordinary rungs.
+    /// Draw undeclared bKL bonds in their own colour; distinguishes them from
+    /// ordinary rungs, which they would otherwise be indistinguishable from.
     pub show_bkl: bool,
     /// Draw crossovers in their own colour.
     pub show_crossovers: bool,
@@ -52,47 +38,30 @@ pub struct ViewOptions {
     pub highlight_kl: Option<u32>,
     /// Cap for the strain ramp. `None` uses the scene's own p95.
     pub strain_cap: Option<f32>,
-    /// Fade geometry that is not part of the active highlight.
-    ///
-    /// Added by the app-shell track on the renderer track's finding: in KL-role
-    /// mode at 2573 nt the neutral backbone is **~90% of the ink** and competes
-    /// with the callouts. Applies only while a highlight is active (a selection
-    /// or a KL unit), so a design with nothing highlighted is never dimmed —
-    /// fading the whole structure to emphasise nothing would be worse than not
-    /// fading at all.
+    /// Fade geometry that is not part of the active highlight. Applies only
+    /// while a highlight is active (a selection or a KL unit); with nothing
+    /// highlighted, nothing is dimmed.
     pub dim_unhighlighted: bool,
 }
 
 /// How far unhighlighted geometry is faded toward the background, 0..1.
 ///
-/// 0.72 leaves the backbone legible as context — the point is to stop it
-/// competing with the callouts, not to hide the structure the callouts sit on.
+/// Leaves the backbone legible as context rather than hiding it.
 pub const DIM_FACTOR: f32 = 0.72;
 
 impl Default for ViewOptions {
     fn default() -> Self {
         Self {
-            // PHASE 9: was `Strain`. The user asked for shift-from-built as the
-            // default because it is the most informative view so far, and the mode
-            // already existed — `ColourMode::Displacement`, labelled "shift from
-            // built". This is a default change, not new machinery.
-            //
-            // The two quantities are NOT interchangeable and the ramp says so:
-            // `Strain` is the truss strain from `energy_gradient`'s per-vertex split
-            // (stretch + bend, and NOT a partition of the total energy — see
-            // `Scene::strain_caveat`), while this is |pos_relaxed - pos_built| per
-            // nucleotide, percentile-ranked. `Scene::displacement_caveat` states the
-            // ranking and the nm span in the panel so the colour is never read as
-            // an absolute distance.
+            // `Strain` (truss strain, stretch + bend) and this mode (|pos_relaxed - pos_built|
+            // per nucleotide, percentile-ranked) are not interchangeable; see `Scene::displacement_caveat`.
             colour_mode: ColourMode::Displacement,
             show_rungs: true,
             show_kl: true,
             show_bkl: true,
             show_crossovers: true,
-            // Left OFF with the displacement default, deliberately. The overlay
-            // draws the built geometry as a second pale backbone; with the colour
-            // already encoding the shift, the two encode the same fact and at
-            // 2573 nt the overlay roughly doubles the ink. It stays one click away.
+            // Off by default: the overlay draws the built geometry as a second
+            // pale backbone, which duplicates what the displacement colour
+            // already encodes.
             show_built: false,
             show_clashes: true,
             show_relaxed: true,
@@ -143,10 +112,8 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
         }
     }
 
-    // Dimming applies ONLY while something is highlighted: fading everything to
-    // emphasise nothing would be strictly worse than not fading. It touches
-    // colour and nothing else — geometry, radii and pick ids are unchanged, so a
-    // dimmed nucleotide is still exactly as clickable as a bright one.
+    // Dimming applies only while something is highlighted and affects colour only;
+    // geometry, radii and pick ids are unchanged.
     let dimming =
         opts.dim_unhighlighted && (opts.selected.is_some() || opts.highlight_kl.is_some());
     let bg = colour::srgb_hex(palette::BACKGROUND);
@@ -170,18 +137,14 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
             }
             data.cylinders.push(CylinderInstance {
                 a: scene.pos_built[a],
-                // Thinner than the relaxed backbone (0.042 against 0.105),
-                // matching the HTML viewer's 0.42 vs 1.05 A ratio — the overlay
-                // must read as a ghost, not as a second structure competing for
-                // attention.
+                // Thinner than the relaxed backbone (0.042 vs 0.105) so the
+                // overlay reads as a ghost, not a competing structure.
                 radius: 0.042,
                 b: scene.pos_built[c],
                 _pad: 0.0,
                 colour_a: built_col,
-                // The overlay is not pickable: its ids would collide with the
-                // relaxed structure's and clicking a ghost would select a
-                // nucleotide whose reported strain belongs to the other
-                // geometry. 0 reads back as "nothing" after the +1 offset.
+                // Not pickable: ids would collide with the relaxed structure's.
+                // 0 reads back as "nothing" after the +1 offset.
                 id_a: u32::MAX,
                 colour_b: built_col,
                 id_b: u32::MAX,
@@ -257,21 +220,13 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
         });
     }
 
-    // ── clash markers ────────────────────────────────────────────────────────
-    // A clash is a PAIR, so the marker is a pair: two rings and the segment
-    // between them. Marking only the midpoint would leave the reader unable to
-    // tell which two nucleotides are involved, and `report.clash_pairs` carries
-    // exactly that information.
+    // A clash is a pair: the marker draws two rings plus the connecting segment.
     if opts.show_clashes {
         for c in &scene.clashes {
             if c.i >= scene.n_nt || c.j >= scene.n_nt {
                 continue;
             }
-            // Hard clashes (< 0.45 nm) and merely-close contacts (0.45-0.60 nm)
-            // are different findings and are drawn differently. `clash_pairs`
-            // holds both: origami_base has 8 entries and 0 hard clashes, so
-            // painting them all alert-red would show a clean structure as badly
-            // clashing.
+            // Hard clashes (< 0.45 nm) and close contacts (0.45-0.60 nm) are drawn differently.
             let hard = c.d_nm < rnatwine_core::analysis::report::CLASH_HARD_NM;
             let marker = if hard { clash_col } else { soft_col };
             let radius = if hard {
@@ -285,10 +240,7 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
                     centre: p,
                     radius,
                     colour: marker,
-                    // Not pickable: a marker sits on top of the nucleotide it
-                    // marks, and picking the marker instead of the nucleotide
-                    // would make clashing nucleotides the only ones that cannot
-                    // be inspected.
+                    // Not pickable: it sits on top of the nucleotide it marks.
                     id: u32::MAX,
                 });
             }
@@ -311,14 +263,11 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
     data
 }
 
-/// Nearest nucleotide to a world-space ray, within `tolerance` nm of it.
+/// Nearest nucleotide to a world-space ray, within `tolerance` nm. Returns
+/// `(index, distance along ray)`.
 ///
-/// The CPU fallback for picking, used by the headless tests and available if a
-/// GPU readback is unavailable. Returns `(index, distance along ray)`.
-///
-/// This is a *fallback*, not the primary path: it tests distance to the sphere
-/// centre, so it can select a nucleotide whose sphere is entirely hidden behind
-/// a nearer one. The GPU pick buffer picks exactly what is drawn.
+/// CPU fallback for picking (used by headless tests): tests distance to the
+/// sphere centre, so it can select a nucleotide hidden behind a nearer one.
 #[must_use]
 pub fn pick_cpu(scene: &Scene, origin: Vec3, dir: Vec3, tolerance: f32) -> Option<(u32, f32)> {
     let dir = normalize_or(dir, [0.0, 0.0, -1.0]);
@@ -560,10 +509,9 @@ mod tests {
 
     #[test]
     fn an_undeclared_bkl_is_drawn_distinctly_from_an_ordinary_rung() {
-        // The nanopore's seven bKLs reach `case.pairs` as ordinary base pairs
-        // and are restrained as such, so `BondKind::Rung` would draw them as 42
-        // of ~1015 identical 0.03 nm grey sticks. The brief requires them to be
-        // identifiable.
+        // Undeclared bKLs reach `case.pairs` as ordinary base pairs and are
+        // restrained as such; they must be drawn distinctly from an ordinary
+        // rung to remain identifiable.
         let mut s = tiny_scene();
         s.bonds.push(Bond {
             i: 1,
@@ -600,7 +548,7 @@ mod tests {
         );
         assert_eq!(bkl.colour_a, colour::srgb_hex(palette::BKL));
 
-        // And it must be separately toggleable, without taking the rungs with it.
+        // Must be independently toggleable without affecting the rungs.
         let off = build(
             &s,
             &ViewOptions {
@@ -612,8 +560,7 @@ mod tests {
         assert!(off.cylinders.iter().all(|c| !(c.id_a == 1 && c.id_b == 6)));
         assert!(off.cylinders.iter().any(|c| c.id_a == 0 && c.id_b == 7));
 
-        // The description states what was measured and claims no `formed` test —
-        // check() never scores a bKL, so a formed/unformed label would be made up.
+        // check() never scores a bKL, so its description must not claim a formed/unformed result.
         let text = s.bkl_units[0].describe(0);
         assert!(
             text.contains("10.790 A") && text.contains("0.510 A"),
@@ -624,10 +571,8 @@ mod tests {
 
     #[test]
     fn a_soft_contact_is_not_drawn_as_a_hard_clash() {
-        // `clash_pairs` holds every contact within 0.60 nm, but only those under
-        // 0.45 are hard clashes. origami_base has 8 of the former and 0 of the
-        // latter (closest 0.4594 nm), so drawing them alike would present a
-        // structure the parity table records as clean as badly clashing.
+        // `clash_pairs` holds every contact within 0.60 nm; only those under 0.45 are hard clashes.
+        // Hard and soft contacts must be drawn distinguishably.
         let mut s = tiny_scene();
         s.clashes = vec![
             rnatwine_core::analysis::report::Clash {
@@ -689,13 +634,8 @@ mod tests {
     #[test]
     fn backbone_bonds_take_the_ramp_and_classed_bonds_do_not() {
         let s = tiny_scene();
-        // `colour_mode` is stated rather than defaulted. This test is about the
-        // per-nucleotide RAMP reaching a backbone bond's two endpoints, and it reads
-        // that through `tiny_scene`'s `strain` array — so it must name the strain
-        // mode. Phase 9 changed the DEFAULT mode to `Displacement`, under which this
-        // fixture is legitimately flat (`pos == pos_built`, so nothing moved and the
-        // flat guard fires by design). Relying on the default made a test of the
-        // ramp silently a test of whichever mode happened to be default.
+        // `colour_mode` is stated explicitly because this test checks the per-nucleotide ramp
+        // via `tiny_scene`'s `strain` array, which requires `Strain` mode regardless of default.
         let d = build(
             &s,
             &ViewOptions {
@@ -704,8 +644,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        // The backbone bond 1-2 spans strain 1.0 and 5.0, so its endpoint
-        // colours must differ; a KL bond is a single flat colour.
+        // The backbone bond 1-2 spans strain 1.0 to 5.0, so its endpoint colours must differ;
+        // a KL bond is a single flat colour.
         let bb = d
             .cylinders
             .iter()
@@ -743,7 +683,7 @@ mod tests {
 
     #[test]
     fn hiding_the_relaxed_structure_still_draws_the_built_overlay() {
-        // The HTML viewer's "start" state: built only.
+        // Built-only view: relaxed structure hidden.
         let s = tiny_scene();
         let d = build(
             &s,
@@ -762,9 +702,8 @@ mod tests {
 
     #[test]
     fn the_strain_colouring_is_captioned_as_truss_strain_not_total() {
-        // Phase 1: per_vertex splits only stretch, bend and the point contact
-        // term, so it is NOT a partition of the energy once object terms attach.
-        // The UI must say so rather than implying the colours sum to E.
+        // per_vertex splits only stretch, bend and the point contact term; it is NOT a partition
+        // of the energy once object terms attach. The caption must say so.
         let s = tiny_scene();
         let caption = s.strain_caveat();
         assert!(caption.contains("truss strain"));
@@ -804,8 +743,7 @@ mod tests {
 
     #[test]
     fn nothing_is_dimmed_when_nothing_is_highlighted() {
-        // Fading the whole structure to emphasise nothing would be worse than
-        // not fading at all.
+        // Dimming must not fire when nothing is highlighted.
         let s = tiny_scene();
         let plain = build(
             &s,
@@ -854,7 +792,7 @@ mod tests {
                 );
             } else if d != b {
                 moved += 1;
-                // Toward the background, never away from it.
+                // Dimming moves colour toward the background, never away from it.
                 let bg = colour::srgb_hex(palette::BACKGROUND);
                 for k in 0..3 {
                     assert!(
@@ -869,8 +807,7 @@ mod tests {
 
     #[test]
     fn a_dimmed_nucleotide_is_still_exactly_as_clickable() {
-        // Dimming is a colour change. If it touched ids or radii, the callout
-        // mode would quietly make most of the structure unselectable.
+        // Dimming must change colour only, not ids or radii, or selectability would break.
         let s = tiny_scene();
         let opts = ViewOptions {
             dim_unhighlighted: true,

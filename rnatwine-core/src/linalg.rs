@@ -1,19 +1,4 @@
-//! The small dense linear algebra the structural terms need, replacing the
-//! handful of `numpy.linalg` calls in the Python source.
-//!
-//! Created by the **Structural terms** track. Every routine here exists because
-//! one specific Python line calls it; the doc comment names that line. Scope is
-//! deliberately narrow — `(N, 3)` matrices and `3x3` rotations, nothing general.
-//!
-//! # Why not a linear-algebra crate
-//!
-//! Phase 0 recorded the no-`nalgebra` decision for the solver's hot loop
-//! (gather/scatter over an edge list). It holds here for a different reason: the
-//! only decompositions needed are the right singular vectors of an `(m, 3)`
-//! matrix and the rotation axis of a `3x3` rotation. Both are ~40 lines, and
-//! writing them keeps the *sign and ordering conventions* — which is where
-//! parity against `numpy.linalg` actually lives — visible and testable rather
-//! than delegated to a library whose conventions could differ.
+//! Small dense linear algebra for `(N, 3)` matrices and `3x3` rotations.
 
 use crate::geom::{dot, norm, Vec3};
 
@@ -65,27 +50,12 @@ pub fn mean(rows: &[Vec3]) -> Vec3 {
     scale(s, 1.0 / rows.len() as f64)
 }
 
-/// Right singular vectors of an `(m, 3)` matrix, columns ordered by **descending**
-/// singular value — i.e. the rows of numpy's `Vt`.
-///
-/// Python: `np.linalg.svd(A, full_matrices=...)[2]`, used in five places
-/// (`solve/curl.py::_exact_axis` takes row `-1`, `solve/propeller.py::_stack_axis`
-/// and `solve/coaxstack.py` take row `0`, `model/helixfit.py::axis_direction`
-/// takes row `0`).
-///
-/// # Method, and why not `eig(AᵀA)`
-///
-/// One-sided Jacobi: rotate pairs of *columns* of `A` until they are mutually
-/// orthogonal, accumulating the rotations into `V`. With only three columns there
-/// are three pairs per sweep, so this is short — and unlike forming `AᵀA` and
-/// eigendecomposing it, the condition number is not squared. That matters for
-/// `_exact_axis`, which wants the *smallest* singular vector of a matrix of
-/// second differences: those are small numbers whose null direction is the
-/// answer, exactly the case where the squared-condition route loses digits.
+/// Right singular vectors of an `(m, 3)` matrix, columns ordered by descending
+/// singular value — i.e. the rows of numpy's `Vt`. Uses one-sided Jacobi rotation
+/// to avoid squaring the condition number of `AᵀA`.
 ///
 /// Returns `(vt_rows, sigma)`, both in descending order of `sigma`. Signs of the
-/// singular vectors are arbitrary (as they are in LAPACK); every caller in this
-/// port resolves the sign explicitly, and the doc comment of each says how.
+/// singular vectors are arbitrary; callers must resolve the sign explicitly.
 #[must_use]
 pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
     // Columns of A, as three m-vectors held transposed for cache-friendly dots.
@@ -107,9 +77,8 @@ pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
         s
     };
 
-    // 30 sweeps is far past convergence for a 3-column matrix (Jacobi converges
-    // quadratically; 8-10 sweeps is typical). The loop exits on the off-diagonal
-    // test, so the bound is only a guard against a non-terminating pathology.
+    // 30 sweeps is far past convergence for a 3-column matrix; the loop exits
+    // on the off-diagonal test, so this bound only guards against non-termination.
     for _ in 0..30 {
         let mut off: f64 = 0.0;
         for (p, q) in [(0usize, 1usize), (0, 2), (1, 2)] {
@@ -158,8 +127,7 @@ pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
     (vt, sig)
 }
 
-/// `svd_right` on rows already centred by the caller — the common
-/// `np.linalg.svd(M - M.mean(0))` shape.
+/// `svd_right` on rows already centred by the caller.
 #[must_use]
 pub fn svd_right_centred(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
     let c = mean(rows);
@@ -220,24 +188,9 @@ pub fn det(m: &Mat3) -> f64 {
 
 /// Rotation axis of a `3x3` rotation matrix, as a unit vector.
 ///
-/// Python: the `np.linalg.eig(R)` / `argmin(|w - 1|)` pair in
-/// `solve/junction.py::stack_axis`, which takes the real part of the eigenvector
-/// whose eigenvalue is nearest `1`. For a proper rotation that eigenvector *is*
-/// real and is the screw axis, so this computes it directly instead of running a
-/// complex eigensolver and discarding the imaginary part.
-///
-/// The skew part of `R` gives `2 sin(theta) * axis`, which is the whole answer
-/// away from `theta = 0` and `theta = pi`. Both limits are handled: at
-/// `theta ~ 0` the axis is genuinely undefined and `None` is returned; at
-/// `theta ~ pi` the skew part vanishes but `R + I = 2 * axis axis^T`, so the
-/// axis is recovered from its largest column. `_bp_frames` produces steps of
-/// 24-33 degrees, so in practice only the generic branch runs — the other two
-/// are there because a degenerate frame pair must not return a silently wrong
-/// direction.
-///
-/// The **sign** is arbitrary here, exactly as it is out of `np.linalg.eig`;
-/// `stack_axis` resolves it twice (once against the first step's axis, once
-/// against the stack's own end-to-end direction).
+/// Near `theta = 0` the axis is undefined and `None` is returned; near `theta = pi`
+/// the skew part vanishes and the axis is recovered from the largest column of
+/// `R + I = 2 * axis axis^T` instead. Sign is arbitrary; callers must resolve it.
 #[must_use]
 pub fn rotation_axis(r: &Mat3) -> Option<Vec3> {
     let skew = [r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]];
@@ -270,11 +223,8 @@ pub fn rotation_axis(r: &Mat3) -> Option<Vec3> {
 }
 
 /// Kabsch fit: the rotation `r` and translation `t` minimising
-/// `sum |src_i @ r^T + t - dst_i|^2`.
-///
-/// Python: `model/helixfit.py::rigid_align`. Reflection-free — the determinant is
-/// corrected — so `r` is a proper rotation. Returned in the same convention as
-/// Python: apply as `x @ r.T + t`.
+/// `sum |src_i @ r^T + t - dst_i|^2`. Reflection-free (determinant corrected),
+/// so `r` is a proper rotation. Apply as `x @ r.T + t`.
 #[must_use]
 pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
     let cs = mean(src);
@@ -290,13 +240,12 @@ pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
             }
         }
     }
-    // R = Vt^T diag(1, 1, d) U^T. Right singular vectors of H give Vt; the left
-    // ones follow from U = H V Sigma^-1, which is well conditioned here because
-    // a rank-deficient H means a degenerate point set the caller must not pass.
+    // R = Vt^T diag(1, 1, d) U^T. U's columns follow from U = H V Sigma^-1, which
+    // is well conditioned unless H is rank-deficient (a degenerate point set).
     let hrows: [Vec3; 3] = [h[0], h[1], h[2]];
-    let (vt_of_h, _) = svd_right(&hrows); // right singular vectors of H
-                                          // U's columns: u_k = H v_k / sigma_k, computed from H directly.
-    let mut u = [[0.0; 3]; 3]; // u[i][k]
+    let (vt_of_h, _) = svd_right(&hrows);
+    // U's columns: u_k = H v_k / sigma_k, computed from H directly.
+    let mut u = [[0.0; 3]; 3];
     for k in 0..3 {
         let hv = mat_vec(&h, vt_of_h[k]);
         let n = norm(hv);
@@ -345,9 +294,6 @@ pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
 }
 
 /// Rotation matrix taking unit vector `a` onto unit vector `b`.
-///
-/// Python: `model/bending.py::_rot_a_to_b`, including its antiparallel branch
-/// (`-I + 2 v v^T` about an axis orthogonal to `a`).
 #[must_use]
 pub fn rot_a_to_b(a: Vec3, b: Vec3) -> Mat3 {
     let a = normalized(a, 0.0).unwrap_or([0.0, 0.0, 1.0]);
@@ -428,8 +374,8 @@ mod tests {
 
     #[test]
     fn svd_of_two_rows_gives_their_exact_cross_product_direction() {
-        // The `_exact_axis` case: two second differences, so the smallest right
-        // singular vector is the unique null direction cross(e0, e1).
+        // Two second differences: the smallest right singular vector is the
+        // unique null direction cross(e0, e1).
         let e: [Vec3; 2] = [[1.0, 2.0, 3.0], [-2.0, 0.5, 1.0]];
         let (vt, _) = svd_right(&e);
         let want = normalized(cross(e[0], e[1]), 0.0).unwrap();

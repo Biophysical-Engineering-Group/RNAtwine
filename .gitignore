@@ -30,7 +30,7 @@
 # ── Per-phase scratch from the port ───────────────────────────────────────
 # Working directories from the porting phases: probe output, measurement dumps
 # and intermediate exports. Kept out of the repo; the conclusions drawn from
-# them are in PORT_LOG.md.
+# them survive in the code and its comments.
 /phase7/
 /phase8/
 /phase9/
@@ -83,7 +83,7 @@ out/*.dat
 # That reasoning served convenience, not the rule: they are SciPy output from
 # `porting/dump_optimiser.py` — generated dumps, not design inputs — so they go
 # with the rest, and `optimiser_parity.rs` now skips like every other parity
-# test. See PORT_LOG 10.10.
+# test.
 /rnatwine-core/tests/refs/
 /rnatwine-pdb/tests/refs/
 /fixtures/RNAtwine/porting/
@@ -124,3 +124,25 @@ out/*.dat
 
 # Scratch written by tooling during the port; not part of the project.
 /handoff/
+
+# ── The port's engineering record ────────────────────────────────────────────
+#
+# PORT_LOG.md (the phase-by-phase development record) and PORT_NOTES.md (the
+# term-by-term parity status) are kept OUTSIDE this repository, one directory
+# up, beside the design registry they describe.
+#
+# They are not secret and they are not lost — they are the port's evidence, and
+# the numbers in them are what the doc comments in this tree were written from.
+# They are out because they enumerate the designs the port was measured on by
+# name, with nucleotide counts and solved energies, and those designs are not
+# distributable. Removing the design FILES while shipping a document that lists
+# them would have achieved nothing.
+#
+# These rules exist so a stray copy cannot come back by accident.
+/PORT_LOG.md
+/PORT_NOTES.md
+
+# ── Measurement probes ───────────────────────────────────────────────────────
+# The port's investigation probes are kept outside this repository: nothing
+# compiles them, and the conclusions they support are stated where the code is.
+/dev/

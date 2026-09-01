@@ -1,43 +1,28 @@
-//! Where the design inputs live: **`RNATWINE_DESIGNS`**.
+//! Design inputs are located via **`RNATWINE_DESIGNS`**.
 //!
-//! # Why this module exists
-//!
-//! This repository ships **no design data**. A PyfuRNAce export — the
-//! `.dat`/`.top` pair, the forces file and the pseudoknot annotation — is a
-//! research object belonging to whoever designed it, and vendoring a working
-//! group's unpublished designs into a public repository publishes them. The
-//! Python implementation settled this convention first, and
-//! `RNAtwine/scripts/batch_designs.py` states it in as many words:
-//!
-//! > The design registry lives WITH THE DATA, not in the repo — the
-//! > `.dat`/`.txt`/forces files it points at are not distributable.
-//! > `RNATWINE_DESIGNS` overrides.
-//!
-//! So the Rust port adopts the same variable rather than inventing a second
-//! answer. Everything that needs a design by name — the parity tests, the
-//! examples, the app's fixture picker — resolves it here.
+//! This repository ships no design data: a PyfuRNAce export (the `.dat`/`.top`
+//! pair, forces file, and pseudoknot annotation) belongs to whoever designed
+//! it, so the registry lives with the data, not in the repo.
 //!
 //! # What `RNATWINE_DESIGNS` may be
 //!
-//! Unset or empty means **no designs are available**, and that is not an error:
-//! [`from_env`] returns `None`, and every caller is expected to say so and skip.
-//! A fresh clone with no design data must run its test suite green.
+//! Unset or empty means no designs are available, which is not an error:
+//! [`from_env`] returns `None`, and callers are expected to skip.
 //!
 //! Otherwise it is one or more entries joined by the platform path separator
 //! (`:` on Unix, `;` on Windows). Each entry is one of:
 //!
 //! | entry | meaning |
 //! |---|---|
-//! | a directory of per-design subdirectories | `<root>/<name>/<name>.dat` and siblings — the registry layout |
-//! | a flat directory of designs | `<root>/<name>.dat` and siblings — the layout the Python repo's `tests/data` uses |
+//! | a directory of per-design subdirectories | `<root>/<name>/<name>.dat` and siblings |
+//! | a flat directory of designs | `<root>/<name>.dat` and siblings |
 //! | a registry **file** | see below |
 //!
-//! The two directory layouts are not alternatives to choose between: a single
-//! root is scanned for both, one level deep, exactly as
-//! `rnatwine_run::discover::scan` does. A folder holding some designs loose and
-//! others in subdirectories resolves all of them.
+//! A single root is scanned for both directory layouts, one level deep. A
+//! folder holding some designs loose and others in subdirectories resolves
+//! all of them.
 //!
-//! A **registry file** is TOML with an optional `roots` list and an optional
+//! A registry file is TOML with an optional `roots` list and an optional
 //! `[references]` table:
 //!
 //! ```toml
@@ -50,34 +35,23 @@
 //! some_variant = "some_base"
 //! ```
 //!
-//! If the file is not TOML this module can read — the Python side's
-//! `designs.py` is the case that matters — it is **not** an error: the file's
-//! own parent directory is used as a root instead. That mirrors what
-//! `batch_designs.py` does when handed `designs.py` (it puts the file's
-//! directory on `sys.path`), so the same value works in both implementations.
+//! If the file is not TOML this module can read, that is not an error: the
+//! file's own parent directory is used as a root instead.
 //!
 //! A registry file may also carry `[goldens.<design>]` tables recording what a
-//! design is expected to fold to. See [`Registry::golden`] for why a measured
-//! energy belongs with the design rather than in this repository.
+//! design is expected to fold to. See [`Registry::golden`].
 //!
 //! # The reference mapping is data, not code
 //!
 //! Some designs cannot supply their own kissing-loop template, so
-//! [`build_case`](crate::model::build::build_case) wants an undeformed sibling
-//! passed as `reference_dat` / `reference_txt`. **Which** sibling is a property
-//! of the design set, not of this crate, so it lives with the design set — in a
-//! registry file's `[references]` table. The Python implementation reached the
-//! same place: its `designs.py` carries a `BREF` dict for exactly this.
+//! [`build_case`](crate::model::build::build_case) wants an undeformed sibling as
+//! `reference_dat` / `reference_txt`. Which sibling is a property of the design
+//! set, so it lives with it, in a registry file's `[references]` table.
 //!
-//! There is deliberately **no computed fallback.** Whether a design can source
-//! its own template is decided by the maximum rung GAP in the built
-//! coordinates, not by `dE` and not by the dot-bracket — an export annotates
-//! closed loops `dE = 0.0`, and `build_case` says so at length. A rule cheap
-//! enough to run during path resolution would therefore be a guess, and a
-//! guessed reference silently changes the physics rather than failing. So a
-//! design with no `[references]` entry is built with no reference, `build_case`
-//! runs its own four-step chain, and if that reaches the baked motif the report
-//! says which template it used. Nothing is silent.
+//! There is no computed fallback: whether a design can source its own template
+//! depends on the maximum rung GAP in the built coordinates, not on `dE` and not
+//! on the dot-bracket. A design with no entry is built with no reference, and
+//! `build_case` reports which template it used.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -156,18 +130,15 @@ impl Registry {
                 explicit_refs.extend(refs);
                 goldens.extend(gold);
             } else {
-                eprintln!(
-                    "{ENV_DESIGNS}: {entry} is neither a file nor a directory — ignoring it"
-                );
+                eprintln!("{ENV_DESIGNS}: {entry} is neither a file nor a directory — ignoring it");
             }
         }
 
         let mut designs: BTreeMap<String, Design> = BTreeMap::new();
         for root in &roots {
             for d in scan_root(root) {
-                // First root wins, so a path list is a search path rather than
-                // an unordered union: a design shadowed by an earlier root is
-                // the earlier one, which is what a PATH-shaped variable means.
+                // First root wins: an earlier entry shadows a later one for the
+                // same design name.
                 designs.entry(d.name.clone()).or_insert(d);
             }
         }
@@ -236,13 +207,6 @@ impl Registry {
 
     /// The recorded expectations for a design, from the registry file's
     /// `[goldens.<design>]` table.
-    ///
-    /// A measured energy, a converged/capped label, a formed-loop count — these
-    /// are results OF a design, and a public repository that ships no design
-    /// has no business transcribing them either: an energy and a nucleotide
-    /// count describe the object as surely as its name does. So the port's
-    /// parity table travels with the design set, and a test that has the
-    /// designs asserts against it while a test that does not skips.
     ///
     /// `None` when no registry file declared one. Callers must treat that as
     /// "assert the invariants, report the numbers", never as "pass".
@@ -520,20 +484,19 @@ mod tests {
         write_design(&d.join("data").join("base"), "base", 20, true);
         write_design(&d.join("data").join("variant"), "variant", 40, false);
         let f = d.join("designs.toml");
-        std::fs::write(
-            &f,
-            "roots = [\"data\"]\n[references]\nvariant = \"base\"\n",
-        )
-        .expect("registry file");
+        std::fs::write(&f, "roots = [\"data\"]\n[references]\nvariant = \"base\"\n")
+            .expect("registry file");
         let r = Registry::resolve(&f.display().to_string()).expect("designs");
         assert_eq!(r.names(), vec!["base", "variant"]);
-        let (rd, _) = r.reference_for("variant").expect("variant takes a reference");
+        let (rd, _) = r
+            .reference_for("variant")
+            .expect("variant takes a reference");
         assert!(rd.ends_with("base.dat"), "{}", rd.display());
     }
 
     #[test]
     fn an_unparseable_registry_file_falls_back_to_its_own_directory() {
-        // The `designs.py` case: not TOML, and must not be an error.
+        // Not TOML; must resolve to the file's own directory, not an error.
         let d = scratch("pyfile");
         write_design(&d.join("alpha"), "alpha", 20, true);
         let f = d.join("designs.py");
@@ -544,8 +507,8 @@ mod tests {
 
     #[test]
     fn a_folder_with_no_registry_file_declares_no_references() {
-        // Deliberate: guessing a reference would change the physics silently.
-        // `build_case` runs its own chain instead and reports the template.
+        // Guessing a reference would change the physics silently, so none is
+        // computed; `build_case` runs its own chain and reports the template.
         let d = scratch("nofile");
         write_design(&d.join("small"), "small", 20, true);
         write_design(&d.join("needy"), "needy", 50, false);
@@ -558,14 +521,17 @@ mod tests {
 
     #[test]
     fn a_design_may_be_declared_its_own_reference() {
-        // The port's mapping does exactly this for the flat root's base design,
-        // so the resolver must not treat a self-reference as a mistake.
+        // A design may declare itself as its own reference; that is not a
+        // mistake and must resolve.
         let d = scratch("selfref");
         write_design(&d.join("base"), "base", 20, true);
         let f = d.join("designs.toml");
         std::fs::write(
             &f,
-            format!("roots = [\"{}\"]\n[references]\nbase = \"base\"\n", d.display()),
+            format!(
+                "roots = [\"{}\"]\n[references]\nbase = \"base\"\n",
+                d.display()
+            ),
         )
         .expect("registry file");
         let r = Registry::resolve(&f.display().to_string()).expect("designs");
@@ -581,12 +547,14 @@ mod tests {
         let b = scratch("shadow-b");
         write_design(&a.join("dup"), "dup", 20, true);
         write_design(&b.join("dup"), "dup", 99, true);
-        let r = Registry::resolve(&format!("{}{SEP}{}", a.display(), b.display()))
-            .expect("designs");
+        let r =
+            Registry::resolve(&format!("{}{SEP}{}", a.display(), b.display())).expect("designs");
         assert_eq!(r.len(), 1);
-        assert!(r.get("dup").expect("dup").dat.starts_with(
-            a.canonicalize().unwrap_or(a.clone())
-        ));
+        assert!(r
+            .get("dup")
+            .expect("dup")
+            .dat
+            .starts_with(a.canonicalize().unwrap_or(a.clone())));
     }
 
     #[test]

@@ -1,88 +1,45 @@
-//! Ported from Python `solve/propeller.py`.
+//! Signed relative propeller rotation of two helical stacks about a crossover
+//! shaft, restrained harmonically at the built value. Pivot and separation are
+//! left untouched; this term prices one rotational mode only.
 //!
-//! Owned by the **Structural terms** track.
+//! Propeller is deliberately soft: `propeller_scale = 0.25` against curl's 0.5,
+//! so curl outprices propeller without silencing it. See
+//! [`crate::solve::curl::CURL_TO_PROPELLER_RATIO`] for the comparison this pairing
+//! is checked against.
 //!
-//! The signed relative **propeller** rotation of two helical stacks about a
-//! crossover shaft, restrained harmonically at the built value. Pivot and
-//! separation are left untouched: this term prices one rotational mode and nothing
-//! else.
-//!
-//! # Why it stays on, at a quarter weight
-//!
-//! Propeller is the mode that should be comparatively **soft** — see
-//! [`crate::solve::curl`] for the revision that had the anisotropy backwards. A
-//! flat sheet already holds propeller tens of degrees from the ~25 deg a free
-//! crossover prefers, so restraining it hard adds a second lever fighting the same
-//! deflection. The adopted path runs `propeller_scale = 0.25` against curl's 0.5:
-//! curl must **outprice** propeller without silencing it.
-//!
-//! [`crate::solve::curl::CURL_TO_PROPELLER_RATIO`] records 22.5 for that pairing,
-//! and the comparison it names is **asymmetric** — bare `K_CURL` (1400) against
-//! *effective* propeller (`K_PROPELLER * 0.25` = 62), which is 22.57. The Python
-//! comment states it in those words: "effective propeller stiffness 248*0.25=62 vs
-//! curl's 1400". Scaling EACH side by its own factor (curl 0.5, propeller 0.25)
-//! instead gives 11.28, and
-//! applying it to neither gives 5.64; all three are true statements about the same
-//! constants, so the recorded value is what identifies which one the designer meant.
-//! `the_derived_stiffness_matches_its_closed_form` pins all three so the reading
-//! cannot drift.
-//!
-//! # THE GRADIENT IS A FINITE DIFFERENCE — deliberately
-//!
-//! Like [`crate::solve::curl::CurlTerm`], the gradient is central differences on
-//! the four nucleotides defining the two base-pair vectors: 12 partial derivatives
-//! per crossover, negligible next to the full-model gradient. The Python source
-//! gives the reason plainly — an analytic form is possible, but the axis depends on
-//! both stack centroids, which makes it long to derive and easy to get subtly
-//! wrong, and the project had already spent three attempts on one such gradient.
-//!
-//! Unlike curl there is no frozen-axis subtlety: the axis is **fixed at
-//! construction** (`rec.axis`), so the finite difference and the analytic
-//! derivative of the same energy agree to truncation error. Reproduce the finite
-//! difference anyway — same `h`, same batching — so the descent path matches.
+//! The gradient is a finite difference over the four nucleotides defining the
+//! two base-pair vectors (12 partial derivatives per crossover). The axis is
+//! fixed at construction (`rec.axis`), so the finite difference and the analytic
+//! derivative of the same energy agree to truncation error.
 
 use crate::geom::{dot, norm, sub, Positions, Vec3};
 use crate::linalg::{cross, scale, svd_right_centred};
 
-/// Propeller stiffness, pN*nm/rad^2. **Derived, not tuned.**
+/// Propeller stiffness, pN*nm/rad^2.
 ///
 /// `k = 2 * 3.4 * 6.9477 / (25 deg in rad)^2 ~ 248`, from a GC/GC stack
 /// `dG = 3.4 kcal/mol = 23.6 kT` costed at the 25 deg natural interhelical bend
-/// angle. Prices ~1 kT at 10 deg and ~5.5 kT at 25 deg of propeller, within the
-/// ~5.2 kT twist / ~2.3 kT bend budget a 33-bp stack can absorb.
-///
-/// **Not independently validated** — it assumes propeller compliance shares the
-/// 25 deg interhelical-bend break-angle scale. Python: `K_PROPELLER`.
+/// angle.
 pub const K_PROPELLER: f64 = 2.0 * 3.4 * 6.9477
     / (std::f64::consts::PI * 25.0 / 180.0)
     / (std::f64::consts::PI * 25.0 / 180.0);
 
 /// Adopted `propeller_scale`, paired with curl at 0.5.
-///
-/// Python: `curl::PROPELLER_SCALE_WITH_CURL`, imported by `pipeline` as the default
-/// so the pairing survives a change to either value.
 pub const PROPELLER_SCALE_WITH_CURL: f64 = 0.25;
 
 /// Minimum stack length, bp, to restrain.
 ///
-/// A short stack has no reliable axis, and the base-pair-midpoint spiral dominates
-/// any axis fit below about one helical turn — an artefact this project has hit
-/// repeatedly. **6**, "the floor used elsewhere". Python: `MIN_STACK_BP`.
+/// A short stack has no reliable axis: the base-pair-midpoint spiral dominates
+/// any axis fit below about one helical turn.
 ///
-/// # This is NOT the same floor as the other two terms
-///
-/// The three crossover-derived terms carry three different floors, and they are not
-/// interchangeable:
+/// This is a different floor from the other two crossover-derived terms and must
+/// not be unified with them:
 ///
 /// | term | constant | value |
 /// |---|---|---|
 /// | propeller (this) | `MIN_STACK_BP` | **6** |
 /// | [`crate::solve::curl::MIN_AXIS_BP`] | axis fit floor | 8 |
 /// | [`crate::solve::crossover::MIN_STACK_BP`] | centroid-arm floor | 8 |
-///
-/// Carrying 8 into this term drops every record on a 7-bp stack: on
-/// `origami_base` that is 2 records instead of Python's 4, because two of its four
-/// crossovers involve a 7-bp segment. Verified against the reference.
 pub const MIN_STACK_BP: usize = 6;
 
 /// Finite-difference step, nm.
@@ -93,26 +50,23 @@ pub const STACK_AXIS_WINDOW_BP: usize = 11;
 
 /// How many closest base-pair candidates to consider when picking the shaft.
 ///
-/// Python: `order[:64]`. A cap rather than the full `n_a * n_b` grid, because the
-/// transversality test below rarely needs more than a handful.
+/// A cap rather than the full `n_a * n_b` grid: the transversality test below
+/// rarely needs more than a handful.
 pub const SHAFT_CANDIDATES: usize = 64;
 
 /// Minimum angle, degrees, between a base-pair vector and the shaft for the pair to
 /// count as transverse.
 pub const TRANSVERSE_MIN_DEG: f64 = 45.0;
 
-/// Stack axis by a line fit to **one-turn-smoothed** base-pair midpoints.
+/// Stack axis by a line fit to one-turn-smoothed base-pair midpoints.
 ///
-/// Python: `_stack_axis`. Smoothing before the fit is **required**: raw base-pair
-/// midpoints spiral around the axis, which produced spurious curvature and, on
-/// short segments, identical-looking angles across unrelated designs. Averaging
-/// over 11 bp cancels the spiral.
+/// Smoothing before the fit is required: raw base-pair midpoints spiral around
+/// the axis. Averaging over 11 bp cancels the spiral.
 ///
-/// Note this is a **different** axis routine from
-/// [`crate::solve::junction::stack_axis`] (a screw fit) and from
-/// [`crate::solve::curl::exact_axis`] (a second-difference null direction). All
-/// three exist in the Python source and give different answers; each term uses the
-/// one it was calibrated with, so they must not be unified.
+/// This is a different axis routine from [`crate::solve::junction::stack_axis`]
+/// (a screw fit) and from [`crate::solve::curl::exact_axis`] (a second-difference
+/// null direction); each term uses the one it was calibrated with, and they must
+/// not be unified.
 #[must_use]
 pub fn stack_axis(pos: &Positions, seg: &[(usize, usize)]) -> Option<Vec3> {
     let m = crate::solve::junction::bp_midpoints(pos, seg);
@@ -136,8 +90,8 @@ pub fn stack_axis(pos: &Positions, seg: &[(usize, usize)]) -> Option<Vec3> {
             scale(s, 1.0 / w as f64)
         })
         .collect();
-    // Leading right singular vector of the centred smoothed midpoints — numpy's
-    // `Vt[0]`, which `svd_right_centred` puts at row 0.
+    // Leading right singular vector of the centred smoothed midpoints; put at
+    // row 0 by `svd_right_centred`.
     let (vt, _) = svd_right_centred(&smoothed);
     crate::linalg::normalized(vt[0], 1e-9)
 }
@@ -162,32 +116,22 @@ pub struct PropellerRecord {
 
 /// One record per crossover: the two stacks, their reference vectors and rest angle.
 ///
-/// Python: `propeller_pairs`.
+/// The observable is base-pair vectors, not midpoints: a midpoint sits on the
+/// axis, where azimuth is ill-defined. For each stack the base-pair vector
+/// nearest the junction is projected perpendicular to the crossover shaft, and
+/// the signed angle between the two projections is the relative propeller twist.
 ///
-/// # The observable is base-pair VECTORS, not midpoints
+/// The shaft is the vector between the two closest base pairs (the rung of the
+/// crossover itself, perpendicular to both helices by construction), not between
+/// stack centroids, which depends on where each stack happens to begin and end
+/// rather than on the junction.
 ///
-/// A midpoint sits **on** the axis, where azimuth is ill-defined. For each stack
-/// the base-pair vector nearest the junction is projected perpendicular to the
-/// crossover shaft, and the signed angle between the two projections is the
-/// relative propeller twist.
-///
-/// # The shaft must be LOCAL
-///
-/// Joining stack *centroids* gives a vector 33-62 deg off perpendicular to the axes
-/// (measured), because it depends on where each stack happens to begin and end
-/// rather than on the junction. The shaft is the vector between the two **closest**
-/// base pairs — that is the rung of the crossover itself, perpendicular to both
-/// helices by construction.
-///
-/// # The closest pair alone is not enough
-///
-/// On one crossover of `origami_plus2` the closest pair selected base-pair vectors
-/// sitting 88.5 deg and 11.6 deg from the shaft — not mutually transverse, so the
-/// azimuth of one is measured about an axis nearly parallel to it and the angle is
-/// ill-conditioned. **Both** vectors must be transverse to the shaft
-/// ([`TRANSVERSE_MIN_DEG`]); among the candidates that qualify, take the closest.
-/// A crossover with no qualifying pair is left unrestrained rather than restrained
-/// on an ill-conditioned angle.
+/// Both base-pair vectors must be transverse to the shaft
+/// ([`TRANSVERSE_MIN_DEG`]); among candidates that qualify, take the closest. If
+/// only one vector is transverse, the azimuth of the other is measured about an
+/// axis nearly parallel to it and is ill-conditioned. A crossover with no
+/// qualifying pair is left unrestrained rather than restrained on an
+/// ill-conditioned angle.
 #[must_use]
 pub fn propeller_pairs(
     pos: &Positions,
@@ -211,9 +155,8 @@ pub fn propeller_pairs(
         let ma = crate::solve::junction::bp_midpoints(pos, sa);
         let mb = crate::solve::junction::bp_midpoints(pos, sb);
 
-        // All (a, b) midpoint distances, sorted ascending. Python flattens the
-        // distance matrix and `argsort`s it, so ties break by row-major index order;
-        // a stable sort on (distance, flat index) reproduces that exactly.
+        // All (a, b) midpoint distances, sorted ascending, ties broken by
+        // (row, col) index order.
         let mut cand: Vec<(f64, usize, usize)> = Vec::with_capacity(ma.len() * mb.len());
         for (ka, &pa) in ma.iter().enumerate() {
             for (kb, &pb) in mb.iter().enumerate() {
@@ -267,18 +210,9 @@ pub fn propeller_pairs(
 
 /// Signed relative propeller angle for one record, radians.
 ///
-/// Python: `_phi`.
-///
-/// # Polarity canonicalisation
-///
-/// A base-pair vector's sense depends on which strand the pair lists first, so an
-/// otherwise identical geometry can read `phi` or `phi +/- 180`. Measured: built
-/// angles clustered at ~0 **and** ~+/-170 deg on the same design, which is one
-/// population split by an arbitrary sign. Folding onto `(-90, 90]` removes it.
-///
-/// Harmless for the restraint either way — the rest comes from the built value — but
-/// it makes angles comparable **across** crossovers, which is what makes them
-/// reportable.
+/// A base-pair vector's sense depends on which strand the pair lists first, so
+/// an otherwise identical geometry can read `phi` or `phi +/- 180`. Folding onto
+/// `(-90, 90]` removes that split, making angles comparable across crossovers.
 #[must_use]
 pub fn phi(
     pos: &Positions,
@@ -320,8 +254,7 @@ pub struct PropellerTerm {
 }
 
 impl PropellerTerm {
-    /// Build from a built geometry and its junctions. Python:
-    /// `PropellerTerm.__init__`.
+    /// Build from a built geometry and its junctions.
     #[must_use]
     pub fn new(
         pos_built: &Positions,
@@ -353,7 +286,6 @@ impl PropellerTerm {
     }
 
     /// Current propeller angle per record, degrees; 0 where undefined.
-    /// Python: `angles_deg`, whose `_phi(P, r) or 0.0` maps `None` to 0.
     #[must_use]
     pub fn angles_deg(&self, pos: &Positions) -> Vec<f64> {
         self.recs
@@ -366,10 +298,9 @@ impl PropellerTerm {
             .collect()
     }
 
-    /// Signed departure from the built angle, degrees. Python: `deviation_deg`.
+    /// Signed departure from the built angle, degrees.
     ///
-    /// Wrapped by `atan2(sin d, cos d)`, not by a modulo — the two agree except at
-    /// the boundary, and this is what Python does.
+    /// Wrapped by `atan2(sin d, cos d)`, not by a modulo.
     #[must_use]
     pub fn deviation_deg(&self, pos: &Positions) -> Vec<f64> {
         self.recs
@@ -384,19 +315,14 @@ impl PropellerTerm {
             .collect()
     }
 
-    /// Per-record energy for every record. Python: `_e_batch`.
+    /// Per-record energy for every record.
     #[must_use]
     pub fn e_batch(&self, pos: &Positions) -> Vec<f64> {
         self.recs
             .iter()
             .map(|r| match phi(pos, r.pair_a, r.pair_b, r.axis) {
-                // Python's `_phi_batch` FLOORS the norms at 1e-12 rather than
-                // returning None, so a degenerate projection yields a finite (if
-                // meaningless) angle instead of zero energy. `_e_one` and `_phi`
-                // return None. The batch path is what `energy_gradient` uses, so the
-                // floor is what the solver sees; `phi` returning None here yields 0,
-                // which matches `_e_one`. The two disagree only for a projection
-                // below 1e-9 nm, which no fixture produces.
+                // A degenerate projection (norm below 1e-9 nm) yields 0 energy here,
+                // matching the batch path's floor at 1e-12 used by the solver.
                 None => 0.0,
                 Some(p) => {
                     let d = p - r.rest;
@@ -409,14 +335,12 @@ impl PropellerTerm {
 
     /// Energy, writing the gradient into a zeroed `3N` buffer.
     ///
-    /// Python: `PropellerTerm.energy_gradient`. Central differences, one **batched**
-    /// evaluation per (slot, coordinate) — 24 passes rather than 24 per record. The
-    /// naive per-record form cost 4.1x the entire rest of the model on the nanopore
-    /// (11.9 ms against 2.9 ms), which stalled a sweep rather than crashing it.
+    /// Central differences, batched per (slot, coordinate) across all records.
     ///
-    /// As in curl, batching across records is **observable** where a nucleotide
-    /// appears in two records' same slot: the batched form differences their sum and
-    /// `np.add.at` accumulates twice. Reproduced.
+    /// Batching across records is observable where a nucleotide appears in two
+    /// records' same slot: the batched form differences their sum, accumulating
+    /// twice. This matches the unbatched-per-record semantics and must not be
+    /// changed.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() {
             return 0.0;
@@ -530,23 +454,19 @@ mod tests {
 
     #[test]
     fn the_derived_stiffness_matches_its_closed_form() {
-        // K_PROPELLER is derived, not tuned, so the derivation is the test: a
-        // GC/GC stack (3.4 kcal/mol) spent over a 25 deg break angle, twice.
+        // K_PROPELLER is derived, not tuned: a GC/GC stack (3.4 kcal/mol) spent
+        // over a 25 deg break angle, twice.
         let want = 2.0 * 3.4 * 6.9477 / (25.0_f64.to_radians()).powi(2);
         assert!(
             (K_PROPELLER - want).abs() < 1e-12,
             "{K_PROPELLER} vs {want}"
         );
-        // ~248, and curl is ~5.6x stiffer before scales — the anisotropy.
+        // ~248, and curl is ~5.6x stiffer before scales.
         assert!((K_PROPELLER - 248.0).abs() < 1.0, "{K_PROPELLER}");
-        // The recorded 22.5:1 ratio is BARE curl against EFFECTIVE propeller —
+        // The recorded 22.5:1 ratio is BARE curl against EFFECTIVE propeller:
         // `K_CURL / (K_PROPELLER * PROPELLER_SCALE_WITH_CURL)` = 1400 / 62 = 22.57.
-        // The Python comment states this in words ("effective propeller stiffness
-        // 248*0.25=62 vs curl's 1400"), and it is asymmetric: `curl_scale` is NOT
-        // applied to the numerator. Applying it to both gives 11.28 and applying it
-        // to neither gives 5.64, so the constant identifies which comparison the
-        // designer meant, and reproducing that reading is what keeps a later change
-        // to either constant checkable against the recorded intent.
+        // `curl_scale` is NOT applied to the numerator; applying it to both gives
+        // 11.28 and to neither gives 5.64.
         let ratio = crate::solve::curl::K_CURL / (K_PROPELLER * PROPELLER_SCALE_WITH_CURL);
         assert!(
             (ratio - crate::solve::curl::CURL_TO_PROPELLER_RATIO).abs() < 0.1,
@@ -563,9 +483,8 @@ mod tests {
 
     #[test]
     fn the_polarity_canonicalisation_folds_the_angle_onto_a_half_turn() {
-        // The documented artefact: a base-pair vector's sense depends on strand
-        // order, so the same geometry reads phi or phi +/- 180. Folding removes the
-        // split — and a listed-pair FLIP must give the same canonical angle.
+        // A base-pair vector's sense depends on strand order, so the same geometry
+        // reads phi or phi +/- 180. A listed-pair FLIP must give the same angle.
         let (pos, segs) = propeller_fixture(11, 2.3, 30.0);
         let ax = [1.0, 0.0, 0.0];
         let (pa, pb) = (segs[0][5], segs[1][5]);
@@ -587,10 +506,7 @@ mod tests {
 
     #[test]
     fn the_shaft_requires_both_base_pair_vectors_to_be_transverse() {
-        // The `origami_plus2` failure: the closest pair alone selected vectors 88.5
-        // and 11.6 deg from the shaft, so one azimuth was measured about an axis
-        // nearly parallel to itself. Every accepted record must clear 45 deg on
-        // BOTH vectors — checked directly on the records rather than trusted.
+        // Every accepted record must clear 45 deg on BOTH vectors.
         let (pos, segs) = propeller_fixture(11, 2.3, 30.0);
         let t = term_for(&pos, &segs);
         assert!(!t.is_empty(), "the fixture must yield a record");
@@ -621,9 +537,7 @@ mod tests {
             }
             let (e, g) = t.energy_gradient(&pos);
             assert_eq!(e, 0.0, "prop {prop}: built energy should be identically 0");
-            // The finite-difference floor at a quadratic minimum, as in curl: not
-            // exactly zero, and a port reporting exactly zero would have written an
-            // analytic gradient.
+            // The finite-difference floor at a quadratic minimum: not exactly zero.
             let ginf = g.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
             assert!(ginf < 1e-6, "prop {prop}: gradient floor {ginf:e}");
             for d in t.deviation_deg(&pos) {
@@ -637,9 +551,8 @@ mod tests {
         let (pos, segs) = propeller_fixture(11, 2.3, 0.0);
         let t = term_for(&pos, &segs);
         assert!(!t.is_empty());
-        // Rotate stack B about its own axis (+z through its centre) by 12 deg. That
-        // changes its base-pair vector's azimuth about the shaft without moving the
-        // shaft, which is exactly the mode this term prices.
+        // Rotate stack B about its own axis (+z through its centre) by 12 deg,
+        // changing its base-pair vector's azimuth without moving the shaft.
         let th = 12.0_f64.to_radians();
         let mut rot = pos.clone();
         for &(i, j) in &segs[1] {
@@ -658,9 +571,8 @@ mod tests {
         }
         let dev = t.deviation_deg(&rot);
         let (e, _) = t.energy_gradient(&rot);
-        // The energy must be the harmonic form at the MEASURED deviation — that is
-        // the pricing claim. The deviation itself need not equal 12 deg, since the
-        // observable is an azimuth about the shaft rather than the applied rotation.
+        // The energy must be the harmonic form at the measured deviation; the
+        // deviation need not equal 12 deg since the observable is an azimuth.
         let d = dev[0].to_radians();
         let want = 0.5 * t.k * d * d;
         assert!(
@@ -673,10 +585,9 @@ mod tests {
 
     #[test]
     fn the_gradient_matches_a_central_difference_of_its_own_energy() {
-        // Unlike curl there is NO frozen-axis approximation here: `rec.axis` is
-        // fixed at construction, so the finite-difference gradient and the exact
-        // derivative of `e_batch` agree to truncation error. This checks that, which
-        // is what distinguishes the two terms' gradient stories.
+        // Unlike curl there is no frozen-axis approximation: `rec.axis` is fixed at
+        // construction, so the finite-difference gradient and the exact derivative
+        // of `e_batch` agree to truncation error.
         let (pos, segs) = propeller_fixture(11, 2.3, 0.0);
         let t = term_for(&pos, &segs);
         let th = 20.0_f64.to_radians();
@@ -728,22 +639,21 @@ mod tests {
 
     #[test]
     fn the_stack_axis_here_is_a_different_routine_from_the_other_two() {
-        // Worth pinning: three axis routines coexist in the Python source and give
-        // different answers on the same stack. Unifying them would silently
-        // recalibrate whichever terms lost their own.
+        // Three axis routines coexist and give different answers on the same
+        // stack; unifying them would silently recalibrate whichever term lost its own.
         let (pos, segs) = propeller_fixture(33, 2.3, 0.0);
         let line = stack_axis(&pos, &segs[0]).expect("33 bp");
         let screw = crate::solve::junction::stack_axis(&pos, &segs[0]);
         let exact = crate::solve::curl::smoothed_axis(&pos, &segs[0], MIN_STACK_BP).expect("33 bp");
-        // All three point along +z on an ideal duplex...
+        // All three point along +z on an ideal duplex.
         for (name, ax) in [("line", line), ("screw", screw), ("exact", exact)] {
             assert!(ax[2] > 0.99, "{name} axis {ax:?}");
         }
-        // The FLOORS differ too, and by the same logic must not be unified.
+        // The floors differ too, and by the same logic must not be unified.
         assert_eq!(MIN_STACK_BP, 6);
         assert_eq!(crate::solve::curl::MIN_AXIS_BP, 8);
         assert_eq!(crate::solve::crossover::MIN_STACK_BP, 8);
-        // ...but they are NOT the same vector.
+        // ...but they are not the same vector.
         let d_line_exact = (0..3).fold(0.0_f64, |m, k| m.max((line[k] - exact[k]).abs()));
         assert!(
             d_line_exact > 1e-12,

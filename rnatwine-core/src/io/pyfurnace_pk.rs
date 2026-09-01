@@ -1,18 +1,10 @@
-//! Port of `rnatwine/io/pyfurnace_pk.py`: kissing-loop (pseudoknot) connectivity
-//! from a PyfuRNAce `.txt` export, plus the dot-bracket structure line and the
-//! pseudoknot helices read out of it.
+//! Kissing-loop (pseudoknot) connectivity from a PyfuRNAce `.txt` export, plus
+//! the dot-bracket structure line and the pseudoknot helices read from it.
 //!
-//! Two rules from the Python source govern everything here and both fail
-//! *silently* if broken:
-//!
-//! 1. **KL connectivity comes from the `.txt`, never from geometry.** A
-//!    nearest-neighbour search on coordinates picks raster neighbours over real
-//!    partners, and even with the right partners it picks the wrong base-pair
-//!    register (one design pairs `i <-> i+9`).
-//! 2. **The two halves pair ANTIPARALLEL**: `ind_fwd[0]` with `ind_rev[-1]`. A
-//!    parallel pairing gives a plausible mean distance on an *open* loop and only
-//!    surfaces later as a scrambled twist profile. [`KissingLoop::from_ranges`]
-//!    is the only constructor, so the rule cannot be bypassed.
+//! KL connectivity comes from the `.txt`, never from geometry: nearest-neighbour
+//! search on coordinates can pick the wrong base-pair register. The two halves
+//! pair ANTIPARALLEL (`ind_fwd[0]` with `ind_rev[-1]`); [`KissingLoop::from_ranges`]
+//! is the only constructor, so this cannot be bypassed.
 //!
 //! `dE` marks role: 1.0 for closed KLs, 0.5 for open ones; `E` is free energy in
 //! kcal/mol. See [`KissingLoop::is_open`] for why `dE` alone is only a hint.
@@ -26,8 +18,6 @@ use crate::geom::Positions;
 use crate::units::{KCAL_PER_MOL_TO_PN_NM, KL_TARGET_NM};
 
 /// One kissing loop with an explicit base-pair list.
-///
-/// Python: the `KissingLoop` dataclass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KissingLoop {
     /// The assignment key from the pseudoknot dict, e.g. `"1"` or `"0_3"`.
@@ -39,8 +29,6 @@ pub struct KissingLoop {
     pub energy_kcal: f64,
     /// `dE`: 1.0 closed, 0.5 open, and 0.0 in at least one export — see
     /// [`Self::is_open`]. NaN when absent.
-    ///
-    /// Named `d_e` to satisfy Rust naming; the Python field is `dE`.
     pub d_e: f64,
     /// `ind_fwd[0]` as `(first, last)`, inclusive.
     pub fwd_range: (usize, usize),
@@ -52,16 +40,8 @@ impl KissingLoop {
     /// Build a KL from its two declared index ranges, pairing them
     /// **antiparallel** — `fwd[0]` with `rev[last]`.
     ///
-    /// This is the only constructor that produces a pair list, which is the
-    /// point: the antiparallel rule is enforced by construction rather than by a
-    /// caller remembering to reverse one side. Python does the same thing inline
-    /// with `zip(range(f0, f1+1), list(range(r0, r1+1))[::-1])`.
-    ///
-    /// When the two ranges differ in length the pair list is truncated to the
-    /// shorter one, matching Python's `zip`. Because the reverse side is reversed
-    /// *before* zipping, an unequal-length declaration drops the **3' tail of the
-    /// forward side and the 5' tail of the reverse side** — see `PORT_LOG.md`,
-    /// this is preserved rather than corrected.
+    /// Unequal-length ranges are truncated to the shorter one, dropping the 3'
+    /// tail of the forward side and the 5' tail of the reverse side.
     #[must_use]
     pub fn from_ranges(
         key: impl Into<String>,
@@ -83,24 +63,16 @@ impl KissingLoop {
         }
     }
 
-    /// Number of base pairs. Python: the `n_bp` property.
+    /// Number of base pairs.
     #[must_use]
     pub fn n_bp(&self) -> usize {
         self.pairs.len()
     }
 
-    /// True for the `dE == 0.5` entries — KLs PyfuRNAce left unclosed.
+    /// True for the `dE == 0.5` entries — KLs left unclosed.
     ///
-    /// **WARNING** — `dE` alone does NOT determine whether a KL is closed, and
-    /// this is only a hint. The nanopore export uses a third value, `dE == 0.0`,
-    /// for 7 of its 21 KLs, of which 5 are already closed at 10.24 A and only 2
-    /// are open (and those two are *partially* zipped: the first base pairs sit at
-    /// ~10 A while the last reach 24 A). A design whose annotation uses 0.0 will
-    /// therefore report every KL as closed here.
-    ///
-    /// Use [`Self::open_by_geometry`] (or [`verify_against_geometry`]) when
-    /// coordinates are available; that measures pair distances instead of
-    /// trusting `dE`.
+    /// **WARNING**: some exports use `dE == 0.0` for KLs that may already be
+    /// closed; use [`Self::open_by_geometry`] when coordinates are available.
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.d_e == 0.5
@@ -108,9 +80,8 @@ impl KissingLoop {
 
     /// True when this KL's base pairs are NOT at the formed distance.
     ///
-    /// `pos_nm` is the `(N, 3)` nucleotide array in nm. A KL counts as closed only
-    /// if EVERY pair is within `tol_nm` of `target_nm` — a partially zipped KL
-    /// (some pairs formed, some splayed) is open, which is the case `dE` misses.
+    /// `pos_nm` is the `(N, 3)` nucleotide array in nm. Closed only if EVERY
+    /// pair is within `tol_nm` of `target_nm`; a partially zipped KL is open.
     #[must_use]
     pub fn open_by_geometry(&self, pos_nm: &Positions, target_nm: f64, tol_nm: f64) -> bool {
         self.pairs
@@ -129,17 +100,9 @@ impl KissingLoop {
 
     /// Per-KL spring constant from the annotated free energy, `k = 2|E| / d^2`.
     ///
-    /// A kissing loop is a few hydrogen bonds, NOT a covalent bond. Modelling it
-    /// with the same stiffness as a base pair (3e4 pN/nm, over ten times the
-    /// backbone's 2.6e3) makes it pull with ~74000 pN, which no bonded network
-    /// resists — the nearest short stem then telescopes instead of the arms
-    /// bending.
-    ///
-    /// At `E = -8.5 kcal/mol` and `d = 0.3 nm` this gives ~1300 pN/nm; the value
-    /// that actually stopped stem telescoping in tests was lower still
-    /// (30 pN/nm), so treat this as an **upper bound** and calibrate against
-    /// stack preservation. The adopted path uses
-    /// [`crate::units::K_KL_PHYSICAL`] (60 pN/nm) instead.
+    /// This scale pulls hard enough that no bonded network resists it and the
+    /// nearest short stem telescopes instead of the arms bending; treat as an
+    /// upper bound. [`crate::units::K_KL_PHYSICAL`] (60 pN/nm) is used instead.
     #[must_use]
     pub fn stiffness_pn_per_nm(&self, bond_range_nm: f64) -> f64 {
         let e = self.energy_kcal.abs() * KCAL_PER_MOL_TO_PN_NM;
@@ -172,15 +135,10 @@ pub struct RawPkEntry {
     pub d_e: Option<f64>,
 }
 
-/// Parse a PyfuRNAce `.txt` export.
+/// Parse a PyfuRNAce `.txt` export: kissing-loop connectivity plus the
+/// dot-bracket structure line.
 ///
-/// Python: `read_pseudoknots` (returning `(kissing_loops, incomplete)`) plus
-/// `read_structure`; they are merged here because both scan the same file and
-/// every caller wants both.
-///
-/// Only `ind_fwd[0]` and `ind_rev[0]` are used, exactly as Python does — an entry
-/// declaring more than one range per side would silently lose the rest on both
-/// sides, so the behaviour is preserved and flagged in `PORT_LOG.md`.
+/// Only `ind_fwd[0]` and `ind_rev[0]` are used; extra ranges per side are dropped.
 pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile> {
     let path = txt_path.as_ref();
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
@@ -210,15 +168,12 @@ pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile> {
     Ok(out)
 }
 
-/// Assert that a KL's pair list runs antiparallel — shared rule 2, made explicit.
+/// Assert that a KL's pair list runs antiparallel.
 ///
-/// The declared ranges both run 5'->3' in index order, so an antiparallel pairing
-/// has a **strictly increasing** forward column and a **strictly decreasing**
-/// reverse column, and `pairs[0].1 == rev_range.1` (`fwd[0]` with `rev[-1]`). A
-/// parallel pairing satisfies neither. This is checked rather than assumed
-/// because on an open loop a parallel pairing still produces a plausible mean
-/// pair distance; the error only shows up much later as a scrambled twist
-/// profile.
+/// Antiparallel pairing has a strictly increasing forward column and strictly
+/// decreasing reverse column, with `pairs[0].1 == rev_range.1`; a parallel
+/// pairing must be rejected here, since on an open loop it still yields a
+/// plausible mean pair distance and would surface only as a scrambled twist.
 pub fn check_antiparallel(kl: &KissingLoop) -> Result<()> {
     if kl.pairs.is_empty() {
         return Ok(());
@@ -247,8 +202,6 @@ pub fn check_antiparallel(kl: &KissingLoop) -> Result<()> {
 }
 
 /// Flatten to a single `(i, j)` list for use as relaxation targets.
-///
-/// Python: `kl_pair_list`.
 #[must_use]
 pub fn kl_pair_list(kls: &[KissingLoop], only_open: bool) -> Vec<(usize, usize)> {
     kls.iter()
@@ -278,10 +231,8 @@ pub struct KlGeometryRow {
 
 /// Cross-check the annotation against coordinates.
 ///
-/// Python: `verify_against_geometry`. A `dE == 1.0` entry that reads far from
-/// `target_nm`, or a `dE == 0.5` entry that reads closed, means the annotation
-/// and the `.dat` disagree — most often because the `.dat` filename does not
-/// match the `.top`/`.txt`. Resolve by particle count, not by name.
+/// A `dE == 1.0` entry that reads far from `target_nm`, or a `dE == 0.5` entry
+/// that reads closed, means the annotation and the coordinates disagree.
 #[must_use]
 pub fn verify_against_geometry(
     kls: &[KissingLoop],
@@ -326,13 +277,9 @@ pub fn verify_against_geometry_default(
     verify_against_geometry(kls, pos_nm, 0.15, KL_TARGET_NM)
 }
 
-// ── the dot-bracket structure line ───────────────────────────────────────────
-
 /// Bracket layers PyfuRNAce uses for pseudoknots in the dot-bracket string, in
 /// the order it assigns them. Round brackets are the nested secondary structure
 /// and are deliberately excluded.
-///
-/// Python: `PK_BRACKETS` — `[]`, `{}`, `<>`, then `Aa`..`Ff`.
 pub const PK_BRACKETS: [(char, char); 9] = [
     ('[', ']'),
     ('{', '}'),
@@ -404,13 +351,8 @@ impl PkHelix {
 
 /// Kissing-loop helices read from the dot-bracket pseudoknot layers.
 ///
-/// Python: `pk_helices_from_structure`. An export's `Pseudoknots info` block does
-/// not necessarily list every kissing loop, and its `dE` values do not
-/// necessarily mark the formed ones: the 4251-nt triangle declares 31 entries at
-/// `dE` 0.75/0.0 with no 1.0, while its structure string carries 24 clean 6-bp
-/// pseudoknot helices — the same 24 closed loops found geometrically. The 2573-nt
-/// nanopore likewise has 28 helices against 21 annotated entries. Reading the
-/// brackets recovers loops the annotation alone would miss.
+/// The `Pseudoknots info` block does not necessarily list every kissing loop;
+/// reading the brackets recovers loops the annotation alone would miss.
 ///
 /// Each bracket layer is paired independently as a stack, then consecutive
 /// `(i+1, j-1)` steps are grouped into helices.
@@ -456,12 +398,8 @@ pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix>
 
 /// A **bKL**: a kissing loop whose two halves are structurally asymmetric — one
 /// half is flanked by a stem, the other sits inside an unpaired loop/bulge.
-///
-/// These are the loops the Python docs describe as ASYMMETRIC: "one 9-nt unit,
-/// and one 6-nt PLAIN half with no bulge at all", where the plain side is
-/// "flanked by TWO DISTINCT STACKS where a plain KL half is flanked by one".
-/// They are frequently **undeclared** in the `Pseudoknots info` dict, so they
-/// have to be recovered from the dot-bracket string.
+/// Frequently undeclared in the `Pseudoknots info` dict; recovered from the
+/// dot-bracket string instead.
 #[derive(Debug, Clone)]
 pub struct BklEvidence {
     /// The helix in question.
@@ -480,18 +418,12 @@ pub struct BklEvidence {
     /// Mean pair distance in Angstrom, when coordinates were supplied.
     pub mean_pair_ang: Option<f64>,
     /// `|mean forward-strand rise - mean reverse-strand rise|`, Angstrom, when
-    /// coordinates were supplied. A bKL reads a non-zero value here; a standard
-    /// KL reads 0.00.
+    /// coordinates were supplied. Non-zero for a bKL; ~0 for a standard KL.
     pub rise_asymmetry_ang: Option<f64>,
 }
 
 /// Largest run of unpaired positions still counted as "stem-flanked" when
 /// looking outward from a pseudoknot helix.
-///
-/// Measured across the whole design inventory: a standard KL half sits either
-/// immediately against its stem or two dots away (the `(((((..[[[[[[` motif),
-/// while a bKL's loop-bound half is 5-6 dots from the nearest bracket. 2 is the
-/// gap that separates those two populations cleanly on all nine designs.
 pub const BKL_FLANK_GAP: usize = 2;
 
 /// True when a nesting bracket `(`/`)` lies within `gap` unpaired positions of
@@ -535,22 +467,13 @@ fn stem_flanked(chars: &[char], lo: usize, hi: usize, gap: usize) -> bool {
 /// Detect bKLs from the dot-bracket structure, optionally corroborated by
 /// coordinates.
 ///
-/// **The discriminator is structural, not geometric.** For each pseudoknot helix
-/// it asks whether each half is stem-flanked (a nesting bracket within
-/// [`BKL_FLANK_GAP`] dots). A standard KL has both halves flanked; a bKL binds a
-/// bulge, so exactly one half is. Measured over the nine designs in the registry
-/// this flags 7 helices on `Nanopore_8H_bKL` — the documented count — and 0 on
-/// every other design, including the two box designs whose bulge-bound sites are
-/// *declared* and carry no pseudoknot brackets at all.
+/// Discriminator is structural: for each pseudoknot helix, whether each half is
+/// stem-flanked (a nesting bracket within [`BKL_FLANK_GAP`] dots). A standard KL
+/// has both halves flanked; a bKL binds a bulge, so exactly one half is.
 ///
-/// When `pos_nm` is supplied, each candidate also carries its mean pair distance
-/// and its strand-rise asymmetry so the structural call can be checked against
-/// the repo's diagnostic figures. Geometry alone is **not** used as the test: the
-/// documented "10.5-11.1 A for a bKL, 10.2 A for a standard KL" separation holds
-/// on the nanopore but not across designs — `5HTA` and `6HBC_prog` read their
-/// closed standard KLs at 8.31-8.36 A, below both windows. The rise asymmetry is
-/// the robust geometric marker (0.00 A on every standard KL measured, 0.51 A on
-/// all seven nanopore bKLs).
+/// When `pos_nm` is supplied, each candidate also carries mean pair distance and
+/// strand-rise asymmetry. Pair-distance windows are not a reliable test across
+/// designs; rise asymmetry is (~0 A for a standard KL, nonzero for a bKL).
 #[must_use]
 pub fn detect_bkls(
     structure: &str,
@@ -615,17 +538,10 @@ fn mean_rise(pos_nm: &Positions, idx: &[usize]) -> f64 {
     s / (idx.len() - 1) as f64
 }
 
-// ── the Python dict literal ──────────────────────────────────────────────────
-
 /// Locate and parse the `Pseudoknots info:` dict.
 ///
-/// Python uses `re.search(r"Pseudoknots info:\s*(\{.*?\})\s*(?:\n[A-Z][A-Za-z ]*:|\Z)")`
-/// followed by `ast.literal_eval`. This port scans for the section header, takes
-/// the brace-balanced literal after it, and parses the one shape PyfuRNAce emits:
-/// `{'key': {'ind_fwd': [(a, b)], 'ind_rev': [(c, d)], 'E': -8.5, 'dE': 0.5}, ...}`.
-///
-/// Insertion order is preserved — Python iterates `raw.items()`, so the KL list
-/// order is file order and the parity dumps compare positionally.
+/// Parses the shape `{'key': {'ind_fwd': [(a, b)], 'ind_rev': [(c, d)], 'E':
+/// -8.5, 'dE': 0.5}, ...}`. Insertion order is preserved: KL list order is file order.
 fn parse_pk_dict(path: &Path, text: &str) -> Result<Vec<(String, RawPkEntry)>> {
     let head = "Pseudoknots info:";
     let at = text
@@ -885,7 +801,7 @@ mod tests {
         };
         let err = check_antiparallel(&bad).unwrap_err();
         assert!(matches!(err, Error::ParallelPairing { .. }), "got {err:?}");
-        // And the constructor cannot produce it in the first place.
+        // The constructor cannot produce this pairing.
         let good = KissingLoop::from_ranges("1", (72, 77), (117, 122), -8.5, 0.5);
         assert_ne!(good.pairs, bad.pairs);
     }
@@ -948,9 +864,8 @@ mod tests {
 
     #[test]
     fn detects_a_bkl_by_flanking_asymmetry() {
-        // Forward half sits against a stem (`(((((..[[[[[[)))))`), reverse half
-        // sits inside a loop (`)))))......]]]]]].....`) — the documented bKL
-        // signature.
+        // Forward half sits against a stem, reverse half sits inside a loop — the
+        // bKL signature.
         let s = "(((((..[[[[[[)))))......]]]]]].....";
         let b = detect_bkls(s, &[], 4, None);
         assert_eq!(b.len(), 1);
@@ -969,7 +884,7 @@ mod tests {
     fn stiffness_matches_the_documented_worked_example() {
         let k = KissingLoop::from_ranges("1", (0, 5), (10, 15), -8.5, 0.5);
         let got = k.stiffness_pn_per_nm(0.3);
-        // 2 * 8.5 * 6.9477 / 0.09 ~ 1312 pN/nm, the docstring's "~1300".
+        // 2 * 8.5 * 6.9477 / 0.09 ~ 1312 pN/nm.
         assert!((got - 1312.343_333_333_333_5).abs() < 1e-9, "got {got}");
     }
 

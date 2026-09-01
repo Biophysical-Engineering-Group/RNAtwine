@@ -58,8 +58,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: CylInst) -> VsOut {
     let axis = b_view - a_view;
     let half_len = 0.5 * length(axis);
     // A zero-length bond would produce a NaN basis. Degenerate bonds do occur:
-    // PORT_LOG records `classify_edges` emitting zero-length self-diagonals for
-    // vertex-adjacent pairs, reproduced deliberately from Python.
+    // `classify_edges` emits zero-length self-diagonals for vertex-adjacent
+    // pairs, reproduced deliberately from Python.
     let z = select(vec3<f32>(0.0, 0.0, 1.0), axis / (2.0 * half_len), half_len > 1e-9);
     let ref_v = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(z.x) >= 0.9);
     let x = normalize(cross(ref_v, z));

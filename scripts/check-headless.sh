@@ -1,27 +1,14 @@
 #!/bin/bash
 #
-# The CLI must not depend on any GUI crate.
+# The CLI must not depend on any GUI crate: a `rnatwine-app` dependency on
+# rnatwine-cli would make a headless Linux build pull in GTK, X11 and a Vulkan
+# loader to produce a binary that never opens a window. The shared pipeline
+# lives in `rnatwine-run` so both front ends can reach it without that.
 #
-# This is the local form of the check `.github/workflows/ci.yml` runs in its
-# `headless` job. Run it before pushing a change that touches crate
-# dependencies:
+# Local form of the `headless` job in `.github/workflows/ci.yml`. Run it before
+# pushing a change that touches crate dependencies:
 #
-#     ./dev/check-headless.sh
-#
-# WHY IT MATTERS
-#
-# `rnatwine-cli` and `rnatwine-app` are two front ends over ONE pipeline: the
-# load/solve/save/export path lives in `rnatwine-run` and both call it, so a
-# parity number measured through either describes the same code. Before Phase 10
-# the shared path lived in `rnatwine-app` and the CLI depended on that crate to
-# reach it — which made the CLI link eframe/wgpu/rfd and meant a headless Linux
-# build pulled in GTK, X11 and a Vulkan loader to produce a binary that never
-# opens a window.
-#
-# `rnatwine-run` exists to keep those two properties at once: one pipeline, and
-# a CLI that links no GUI. If someone adds a `rnatwine-app` dependency back to
-# the CLI, both are lost — silently on a developer's machine, and as a confusing
-# missing-header error on a CI runner. Hence this check.
+#     ./scripts/check-headless.sh
 
 set -euo pipefail
 

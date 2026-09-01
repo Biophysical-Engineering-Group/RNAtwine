@@ -1,7 +1,5 @@
 //! The export driver: the placement passes in order, then the repairs.
 //!
-//! Python: `io/pdb.py::export` and `export_pdb`.
-//!
 //! # The order is the algorithm
 //!
 //! Helical stacks first — they carry most of the structure and every other
@@ -23,17 +21,16 @@ use crate::repair::{self, ClosureReport, LinkageRecord};
 use crate::residues::{self, Residue};
 use crate::seq::RandomSequenceReport;
 
-/// Knobs on [`export`]. Python: `export`'s keyword arguments.
+/// Knobs on [`export`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExportOptions {
-    /// Run the backbone closure pass. Python default `True`.
+    /// Run the backbone closure pass.
     pub close_bonds: bool,
-    /// Rigidly refit each whole-KL body before closure. Python default `True`.
+    /// Rigidly refit each whole-KL body before closure.
     pub kl_refit: bool,
     /// **RETRACTED — leave `false`.** See [`kl::place_kl_rigid`]: it fixes
-    /// overlaps by breaking flanking-nucleotide-to-rung bonds instead, taking
-    /// backbone in-tolerance from 97.1% to 94.7% on 6HBC. Overlaps are a cost of
-    /// the junction correction, not a bug to relax away.
+    /// overlaps by breaking flanking-nucleotide-to-rung bonds instead. Overlaps
+    /// are a cost of the junction correction, not a bug to relax away.
     ///
     /// Exposed only because it cannot default on if it is a field with a
     /// `Default` of `false`; a GUI must not surface it as a checkbox.
@@ -41,15 +38,14 @@ pub struct ExportOptions {
     /// Invert the stack bend axis. **Not a modelling option — leave `false`.**
     ///
     /// `stack_atoms` bends each helical piece about its leading principal axis,
-    /// whose sign an SVD does not determine. This flag exists solely so the
-    /// parity test can attribute a coordinate deviation to that ambiguity, by
-    /// exporting under both signs and checking each atom matches Python under
-    /// one of them. A GUI must not surface it.
+    /// whose sign an SVD does not determine. This flag exists so a parity test
+    /// can attribute a coordinate deviation to that ambiguity by exporting under
+    /// both signs. A GUI must not surface it.
     pub stack_axis_flip: bool,
     /// Seed for the pair-consistent random sequence used when a design carries
     /// N/K placeholders. `None` restores the all-G behaviour, which gives every
     /// pyrimidine position a purine ring and a wrong C1'-N1 glycosidic bond —
-    /// so it is wrong, and is kept only for bug-for-bug comparison.
+    /// wrong, kept only for bug-for-bug comparison.
     pub random_sequence_seed: Option<u64>,
 }
 
@@ -65,7 +61,7 @@ impl Default for ExportOptions {
     }
 }
 
-/// Everything [`export`] measured. Python: the `report` dict.
+/// Everything [`export`] measured.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportReport {
     /// Nucleotides in the design.
@@ -122,7 +118,7 @@ pub struct ExportReport {
 /// # Errors
 ///
 /// Propagates the residue library, the duplex builder and `apply_bend`.
-#[allow(clippy::too_many_lines)] // mirrors Python's `export` pass for pass
+#[allow(clippy::too_many_lines)]
 pub fn export(
     case: &RelaxationCase,
     pos_ang: &[Vec3],
@@ -165,16 +161,16 @@ pub fn export(
     let n_stack = placed.len();
 
     // ── 2. short paired runs ────────────────────────────────────────────────
-    // Before the free/linker pass, so those nucleotides are claimed with an
-    // inherited helix frame instead of no frame at all.
+    // Runs before the free/linker pass, so those nucleotides are claimed with
+    // an inherited helix frame instead of no frame at all.
     let (short_at, n_short) = place::place_short_paired_runs(case, &placed, pos_ang, seq, &lib)?;
     let n_from_short = short_at.len();
     placed.extend(short_at);
 
     // ── 3. kissing loops, as rigid library units ────────────────────────────
-    // This overwrites `stack_atoms` duplex atoms with real KL geometry where the
-    // two overlap — intended, and the reason the KL pass runs after the stacks
-    // rather than before them.
+    // Overwrites `stack_atoms` duplex atoms with real KL geometry where the
+    // two overlap — intended, and why the KL pass runs after the stacks rather
+    // than before them.
     let (ku, kl_rep) = kl::place_kl_rigid(case, pos_ang, seq, &variants, opts.kl_relax_ends);
     let n_klunit = ku.len();
     placed.extend(ku);
@@ -233,9 +229,7 @@ pub fn export(
     }
 
     // ── 6. whole-KL rigid refit, BEFORE closure ─────────────────────────────
-    // So the closure pass works on the improved poses. Measured upstream: worst
-    // flanking bond 12.41 -> 8.08 A, bad bonds 31 -> 24, at the cost of the bond
-    // median rising 1.60 -> 1.80 A.
+    // Runs before closure so the closure pass works on the improved poses.
     let mut n_refit = 0usize;
     let mut refit_rep: Vec<KlRefit> = Vec::new();
     if opts.kl_refit {
@@ -248,8 +242,7 @@ pub fn export(
 
     // ── 7. backbone closure ─────────────────────────────────────────────────
     // Bases are where the helix and the motifs put them; only the flexible
-    // backbone turns to reach across junctions. Python records, on Nanopore_bKL_2_2:
-    // 86% -> 98% of steps within tolerance, with base ring atoms moving 0.00 A.
+    // backbone turns to reach across junctions.
     let mut closure = ClosureReport {
         n_adjusted: 0,
         n_unreachable: 0,
@@ -297,7 +290,7 @@ pub fn export(
     Ok((placed, report))
 }
 
-/// Where the exported sequence came from. Python: `export_pdb`'s `seq_src`.
+/// Where the exported sequence came from.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SequenceSource {
     /// The `.top` beside the `.dat`.
@@ -330,14 +323,8 @@ pub struct ExportPdbReport {
     pub n_backbone_defects: usize,
 }
 
-/// Resolve the sequence by `export_pdb`'s preference order.
-///
-/// Python tries, in order: `case.sequence` (which `build_case` never sets, so it
-/// is dead), the `.top` beside the `.dat`, the design `.txt`'s `Sequence:`
-/// block, a template PDB's residue names, and finally a random pair-consistent
-/// draw. The `case.sequence` and template steps are omitted here: the Rust
-/// `RelaxationCase` has no `sequence` field, and template mode is not on this
-/// crate's adopted path.
+/// Resolve the sequence by preference order: the `.top` beside the `.dat`,
+/// the design `.txt`'s `Sequence:` block, then a random pair-consistent draw.
 ///
 /// # Errors
 ///
@@ -366,21 +353,20 @@ pub fn resolve_sequence(
             let (s, rep) = crate::seq::random_sequence(case, seed, 0.5);
             Ok((s, SequenceSource::RandomPairConsistent(Box::new(rep))))
         }
-        // The all-G path is WRONG and Python warns loudly on it; kept only so a
-        // bug-for-bug comparison is possible.
+        // The all-G path is WRONG; kept only so a bug-for-bug comparison is
+        // possible.
         None => Ok((vec!['G'; n_expected], SequenceSource::AllG)),
     }
 }
 
 /// Write an atomistic PDB for a design, WITHOUT running a relaxation.
 ///
-/// Python: `io/pdb.py::export_pdb`. The standalone path — hand it a built case
-/// and the coordinates to export, and it resolves the sequence, places every
-/// atom, writes the file and measures the result.
+/// The standalone path — hand it a built case and the coordinates to export,
+/// and it resolves the sequence, places every atom, writes the file and
+/// measures the result.
 ///
-/// `pos_ang` may be the design's own built coordinates or a relaxed set
-/// (Python's `positions_from`); the topology comes from `case` either way. This
-/// is the app's "export PDB" entry point and it must work from both, since the
+/// `pos_ang` may be the design's own built coordinates or a relaxed set; the
+/// topology comes from `case` either way. This must work from both, since the
 /// app can export before or after solving.
 ///
 /// # Errors

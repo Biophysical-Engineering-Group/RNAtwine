@@ -1,68 +1,46 @@
 //! The outer KL-to-stem linker step: rest-length and stiffness retargeting.
 //!
-//! Ported from Python `solve/kllinker.py`. Owned by the **KL terms** track.
+//! `apply_linker` is disabled by default and is not part of the adopted
+//! pipeline configuration.
 //!
-//! # Not on the adopted path
-//!
-//! `apply_linker` is **disabled by default** and `configs/adopted.toml` does not
-//! enable it, so [`apply_linker`] contributes nothing to the parity numbers. It is
-//! ported because [`linker_steps`] identifies an edge population the reference
-//! records (and which the port must be able to prove it did NOT modify), and
-//! because the seam defect it addresses is the one `solve::bendbalance` is
-//! explicitly told not to "fix" at its end.
-//!
-//! # The defect, and where it actually lives
-//!
-//! The long bond at the KL-stem seam comes from `kl_release_flank` combined with
-//! this linker's rest length: a backbone spring at k = 2631 pN/nm resting at
-//! 8.30 A against a normal 5.09 A step. Deposited structures hold that step at
-//! 7.63 A and the step before it at 5.40 A — and in every deposited structure the
-//! second one is an ORDINARY backbone step (28 of 28 measurements below 6.5 A),
-//! against our built 7.00 A.
+//! A backbone spring at k = 2631 pN/nm resting at 8.30 A against a normal
+//! 5.09 A step produces a long bond at the KL-stem seam; the step before it
+//! is also stretched relative to an ordinary backbone step.
 
 use crate::io::pyfurnace_pk::KissingLoop;
 use crate::solve::elastic::ElasticModel;
 
 /// Deposited rest for the long linker step (the one adjacent to rung 1), nm.
 ///
-/// Python: `DEPOSITED_LONG_NM`. 7.63 A pooled over 28 KL half-measurements in
-/// 7ptl / 7ptk / 7ptq against our built 8.30. **Measured, not fitted.**
+/// Measured, not fitted.
 pub const DEPOSITED_LONG_NM: f64 = 0.763;
 
-/// Deposited rest for the step before it, nm. Python: `DEPOSITED_SHORT_NM`.
-///
-/// 5.40 A over the same measurements against our 7.00.
+/// Deposited rest for the step before the long linker step, nm.
 pub const DEPOSITED_SHORT_NM: f64 = 0.540;
 
-/// Stiffness multiplier on the linker steps. Python: `LINKER_K_SCALE`.
+/// Stiffness multiplier on the linker steps.
 ///
-/// 20x takes k from 2631 to ~5.3e4, i.e. into the same decade as the cage terms it
-/// has to resist rather than a decade below them. Swept: 1x / 20x / 100x give seam
-/// maxima of 8.90 / 7.75 / 7.65 A, so the response has flattened by 20x and 100x
-/// is not worth the extra rigidity at a junction that must still flex.
+/// Takes k from 2631 to ~5.3e4 pN/nm, into the same decade as the cage terms
+/// it resists rather than a decade below them.
 pub const LINKER_K_SCALE: f64 = 20.0;
 
 /// Rest length above which a backbone step at a KL junction counts as a linker, nm.
 ///
-/// Python: `LINKER_REST_MIN_NM`. Ordinary steps are 0.509; the two linker rests are
-/// 0.700 and 0.830. Keyed on the **rest** rather than on index position, because
-/// the linker length varies by design — and on a **threshold** rather than
-/// equality, because a rest may already have been retargeted by another term.
+/// Keyed on the rest length rather than index position, because linker length
+/// varies by design, and on a threshold rather than equality, because a rest
+/// may already have been retargeted by another term.
 pub const LINKER_REST_MIN_NM: f64 = 0.60;
 
 /// How far from a loop nucleotide a stretched step still counts as its linker.
 ///
-/// Python: `LINKER_MAX_INDEX_GAP`. **MUST BE 0**: only the step that TOUCHES a loop
-/// nucleotide is retargeted. Widening to 1 also retargets unrelated A:A bulge steps
-/// (54 against 10 true linkers on 6HBC) and destroys the fix. Do not widen.
+/// Must be 0: only the step that touches a loop nucleotide is retargeted.
+/// Widening this also retargets unrelated stretched steps and must not be done.
 pub const LINKER_MAX_INDEX_GAP: usize = 0;
 
 /// Edge indices of the KL-to-stem linker steps.
 ///
-/// Python: `linker_steps`. Returns an empty list rather than guessing when the
-/// model exposes no rest lengths — a caller that gets an empty list has applied
-/// nothing, which is visible, whereas a fabricated index list would silently
-/// restrain the wrong bonds.
+/// Returns an empty list rather than guessing when the model exposes no rest
+/// lengths, so a caller can tell "applied nothing" from a fabricated result.
 #[must_use]
 pub fn linker_steps(model: &ElasticModel, kissing_loops: &[KissingLoop]) -> Vec<usize> {
     if model.stretch.rest_len.len() != model.stretch.edges.len() {
@@ -90,21 +68,14 @@ pub fn linker_steps(model: &ElasticModel, kissing_loops: &[KissingLoop]) -> Vec<
                 .min()
                 .unwrap_or(usize::MAX);
             // `<=` against a `usize` constant that is 0 is the same test as `==`,
-            // and clippy's `absurd_extreme_comparisons` is a DENY-by-default
+            // and clippy's `absurd_extreme_comparisons` is a deny-by-default
             // correctness lint, so leaving it fails `cargo clippy` outright.
             //
-            // Written as `<=` with the threshold named, because the constant is a
-            // MAXIMUM: the predicate is "within LINKER_MAX_INDEX_GAP of a loop
-            // nucleotide", and that reading is what the constant's own docs and
-            // the Python source express. Rewriting it as `gap == 0` would state
-            // the current value instead of the rule and would silently become
-            // wrong if the constant were ever widened — which its docs forbid, but
-            // an assertion in this module's tests already enforces that rather
-            // than relying on the comparison operator to do it.
-            //
-            // So the lint is silenced HERE, on this expression, with the reason
-            // recorded — not disabled crate-wide and not "fixed" by narrowing the
-            // rule to its current instance.
+            // Written as `<=` with the threshold named because the constant is a
+            // maximum: the predicate is "within LINKER_MAX_INDEX_GAP of a loop
+            // nucleotide". Rewriting as `gap == 0` would state the current value
+            // instead of the rule and would silently become wrong if the
+            // constant were ever widened, which its docs forbid.
             #[allow(clippy::absurd_extreme_comparisons)]
             {
                 gap <= LINKER_MAX_INDEX_GAP
@@ -130,27 +101,20 @@ pub struct LinkerReport {
 
 /// Retarget and stiffen the linker steps in place.
 ///
-/// Python: `apply_linker`. **Not enabled on the adopted path** — see the module
-/// docs.
+/// Not enabled on the adopted path; see the module docs.
 ///
-/// Applied AFTER model construction, deliberately: the pipeline selects edges to
-/// rescale by MATCHING ON STIFFNESS VALUE, so setting a module constant to a value
-/// another population already uses silently rescales that population too — a trap
-/// the Python project hit twice (once on the KL fixture, once on a stiffness sweep
-/// that came back non-monotonic). Mutating the arrays here touches exactly the
-/// edges [`linker_steps`] returned, and the report states how many.
+/// Must run after model construction: edges are selected by matching on
+/// stiffness value, so setting a module constant to a value another
+/// population already uses would silently rescale that population too.
 ///
-/// # Classification is by POSITION, not by rest length
+/// # Classification is by position, not by rest length
 ///
 /// Which of the two stretched steps is which is decided by index position.
-/// Classifying on the rest was **not idempotent**: after one pass the long step
-/// sits at 0.763, which is BELOW the 0.78 threshold that identified it, so a second
-/// pass reclassified it as the short step and collapsed it to 0.540 — silently
-/// shortening the linker by 2.2 A on any re-fold, sweep arm or ablation that
-/// rebuilt on an already-corrected model. It cost a set of arms: a run reading seam
-/// 7.13 A was a double application of a fix that gives 5.26 once. Position cannot
-/// drift this way — the step adjacent to a loop nucleotide is the long one, by the
-/// same geometry that made it long.
+/// Classifying on rest length is not idempotent: after one pass the long
+/// step's rest is below the threshold that identified it, so a second pass
+/// would reclassify it as the short step and collapse its length. Position
+/// does not drift this way: the step adjacent to a loop nucleotide is always
+/// the long one, by the same geometry that made it long.
 pub fn apply_linker(
     model: &mut ElasticModel,
     kissing_loops: &[KissingLoop],

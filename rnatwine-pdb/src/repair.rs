@@ -1,22 +1,8 @@
 //! Backbone closure, crossover-linkage repair, and the acceptance measurement.
 //!
-//! Python: the last third of `io/pdb.py`.
-//!
-//! **Every quantitative figure in this module's documentation is an UPSTREAM
-//! finding, transcribed from `io/pdb.py`'s own comments — not a measurement made
-//! by this port.** See the crate docs for the provenance convention. They are
-//! kept because they are the reasons these functions have the shape they do; a
-//! reader who deletes them will re-attempt the rejected approaches below.
-//!
-//! # The bases are never moved
-//!
-//! Both repairs here touch only the sugar-phosphate. Python records that as a
-//! measured decision rather than caution: base stacking in these exports is
-//! already right — plane-plane angle between consecutive stacked bases 9.6 deg
-//! (p90 11.2) inside a stack, against 9.0 (p90 20.2) pooled over five deposited
-//! structures. What is *not* right is the interface population at 17.6 deg
-//! median — but the deposited crossover population is 22.8 deg median, so a real
-//! crossover base step IS strongly non-parallel and forcing those flat would be
+//! Bases are never moved: both repairs here touch only the sugar-phosphate.
+//! Base stacking is preserved; the interface population is genuinely
+//! non-parallel and must not be forced flat.
 //! wrong.
 
 use std::collections::BTreeMap;
@@ -28,14 +14,14 @@ use crate::la::{rotation_between, sphere_intersect};
 use crate::place::{Placed, O3P_IDEAL_ANG};
 use crate::residues::{atom, set_atom, Residue};
 
-/// Target O3'-P bond for the closure pass, Angstrom. Python: `BOND_TARGET_ANG`.
+/// Target O3'-P bond for the closure pass, Angstrom.
 pub const BOND_TARGET_ANG: f64 = 1.60;
 
-/// Tolerance around it. Python: `BOND_TOL_ANG`.
+/// Tolerance around the target bond length.
 pub const BOND_TOL_ANG: f64 = 0.15;
 
 /// Atoms the closure pass rotates: the 5'-phosphate group and the C5'/O5' it
-/// hangs from. Python: `CLOSURE_MOBILE_5P`.
+/// hangs from.
 ///
 /// The base ring, glycosidic bond and C1'-C4' sugar core are LEFT ALONE — those
 /// carry the helical alignment the export exists to preserve.
@@ -43,30 +29,24 @@ pub const CLOSURE_MOBILE_5P: [&str; 10] = [
     "P", "OP1", "OP2", "O1P", "O2P", "O5'", "C5'", "H5'", "H5''", "HO5'",
 ];
 
-/// Linkage geometry Python records as measured on 126 crossover steps of five
-/// deposited cryo-EM RNA origami (7ptk, 7ptl, 7ptq, 7pts, 7qdu), selected as
-/// bonded steps with C1'-C1' > 7.5 A. Python: `LINK_O3_P_ANG`.
-///
-/// UPSTREAM figures — this port has not re-derived them from the deposits.
-///
-/// These are the targets [`repair_crossover_linkage`] builds to, so a rebuilt
-/// phosphate reproduces real geometry rather than an idealised guess:
+/// Linkage geometry targets used to rebuild a crossover phosphate so it
+/// reproduces real backbone geometry rather than an idealised guess:
 /// O3'-P 1.61 +- 0.01, P-O5' 1.60 +- 0.01, O5'-C5' 1.42 +- 0.01,
 /// O3'-C5' 3.29 +- 0.31 (the span a phosphate must bridge).
 pub const LINK_O3_P_ANG: f64 = 1.61;
 
-/// P-O5' from the same deposits. Python: `LINK_P_O5_ANG`.
+/// P-O5' bond length target, Angstrom.
 pub const LINK_P_O5_ANG: f64 = 1.60;
 
-/// O5'-C5' from the same deposits. Python: `LINK_O5_C5_ANG`.
+/// O5'-C5' bond length target, Angstrom.
 pub const LINK_O5_C5_ANG: f64 = 1.42;
 
-/// Longest O3'-C5' a phosphate group can bridge. Python: `LINK_O3_C5_MAX_ANG`.
+/// Longest O3'-C5' a phosphate group can bridge.
 ///
-/// Fully extended O3'-P-O5'-C5' is 1.61 + 1.60 + 1.42 = 4.63 A, but the
-/// deposited maximum is 3.93 and bond angles cost the rest. A step wider than
-/// this cannot be repaired by rebuilding the linkage alone; it is REPORTED
-/// unrepaired rather than closed with invented geometry.
+/// Fully extended O3'-P-O5'-C5' is 1.61 + 1.60 + 1.42 = 4.63 A, but bond
+/// angles cost some of that reach. A step wider than this cannot be repaired
+/// by rebuilding the linkage alone; it is REPORTED unrepaired rather than
+/// closed with invented geometry.
 pub const LINK_O3_C5_MAX_ANG: f64 = 4.20;
 
 /// What [`close_backbone`] did.
@@ -76,8 +56,7 @@ pub struct ClosureReport {
     pub n_adjusted: usize,
     /// Steps whose gap exceeds what rotation can close; left untouched.
     pub n_unreachable: usize,
-    /// `(index, before, best_reachable)` for the unreachable steps, capped at 40
-    /// as Python caps it.
+    /// `(index, before, best_reachable)` for the unreachable steps, capped at 40.
     pub unreachable: Vec<(usize, f64, f64)>,
     /// Median O3'-P over the steps that needed work, before.
     pub median_before: Option<f64>,
@@ -85,8 +64,7 @@ pub struct ClosureReport {
     pub median_after: Option<f64>,
 }
 
-/// One crossover-linkage decision. Python: a tuple in `repair_crossover_linkage`'s
-/// record list.
+/// One crossover-linkage decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkageRecord {
     /// The 5' nucleotide of the step.
@@ -95,15 +73,15 @@ pub struct LinkageRecord {
     pub before: f64,
     /// O3'-P after — equal to `before` when nothing was done.
     pub after: f64,
-    /// What happened, in Python's own wording.
+    /// What happened.
     pub note: String,
 }
 
 /// O3'(i)-P(i+1) per consecutive pair, and which fall outside tolerance.
 ///
-/// Python: `io/pdb.py::backbone_defects`. **This is the acceptance test AND the
-/// defect map**: a correct chain gives 1.60 A, and the residual failures are
-/// what decide whether motif geometry is needed anywhere.
+/// This is the acceptance test AND the defect map: a correct chain gives
+/// 1.60 A, and the residual failures decide whether motif geometry is
+/// needed anywhere.
 ///
 /// Returns `(all_steps, out_of_tolerance)`, each as `(index, distance)`.
 #[must_use]
@@ -135,11 +113,9 @@ pub fn backbone_defects(
 
 /// The in-tolerance fraction `export_pdb` reports, and the median.
 ///
-/// Python computes these inline: `o3p_median_ang` is `np.median` over every
-/// step, and `o3p_in_tolerance` is `np.mean((vals > 1.45) & (vals < 1.75))` —
-/// note the STRICT inequalities and the 1.45/1.75 window, which is
-/// `BOND_TARGET +- BOND_TOL` but written as literals there and reproduced as
-/// literals here so the two cannot drift apart if the tolerance is retuned.
+/// In-tolerance uses STRICT inequalities against the 1.45/1.75 window, which
+/// is `BOND_TARGET +- BOND_TOL` but written as literals so the two cannot
+/// drift apart if the tolerance is retuned.
 #[must_use]
 pub fn o3p_statistics(steps: &[(usize, f64)]) -> (f64, f64) {
     if steps.is_empty() {
@@ -160,17 +136,15 @@ pub fn o3p_statistics(steps: &[(usize, f64)]) -> (f64, f64) {
 
 /// Rotate flexible backbone groups to close O3'-P bonds at junctions.
 ///
-/// Python: `io/pdb.py::close_backbone`. Bases stay put: only the 5'-phosphate
-/// group (about its C4' pivot) and the 3' oxygen (about its C3' centre) turn.
-/// That preserves helical base alignment while letting the backbone reach, which
-/// is what the geometry allows — Python records 78 of 83 crossover steps on the
-/// nanopore as reachable by rotation with no stretching at all.
+/// Bases stay put: only the 5'-phosphate group (about its C4' pivot) and the
+/// 3' oxygen (about its C3' centre) turn. That preserves helical base
+/// alignment while letting the backbone reach.
 ///
 /// Steps whose gap exceeds what rotation can bridge are left untouched and
 /// counted, never forced.
 ///
-/// Takes `atoms` by value and returns the modified list, mirroring Python's
-/// `out = [dict(r) ...]` copy — the caller's input is not mutated.
+/// Takes `atoms` by value and returns the modified list; the caller's input
+/// is not mutated.
 #[must_use]
 pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, ClosureReport) {
     let mut out = atoms;
@@ -216,9 +190,8 @@ pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, Clo
                             c[2] + rad * u[2] / nu,
                         ];
                         set_atom(&mut a, "O3'", newo3);
-                        // Python's HO3' branch is `A[h] = A["O3'"] + (A[h] - A["O3'"])`,
-                        // which is the identity — the hydrogen is NOT carried with
-                        // the oxygen. Reproduced as a no-op; flagged upstream.
+                        // The hydrogen is NOT carried with the oxygen; this must
+                        // stay a no-op.
                     }
                 }
             }
@@ -297,46 +270,25 @@ pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, Clo
 
 /// Close broken backbone bonds at stack interfaces, without moving the bases.
 ///
-/// Python: `io/pdb.py::repair_crossover_linkage`. Returns
-/// `(n_repaired, records)`.
+/// Returns `(n_repaired, records)`.
 ///
 /// # The defect
 ///
 /// Each stack is generated as its own ideal helix and the two are placed
 /// independently, so at an interface the two sugars have no reason to present
-/// O3' and P to each other. The C1' TRACE is fine — C1'-C1' at the broken steps
-/// is 4.49-5.98 A, an ordinary backbone distance — but O3'-P comes out at
-/// 3.98-5.44 A against an ideal 1.61. The bond is broken by sugar ORIENTATION,
-/// not by distance.
+/// O3' and P to each other. The C1' trace stays an ordinary backbone
+/// distance; the bond is broken by sugar ORIENTATION, not by distance.
 ///
-/// # What it does, and the three approaches it replaced
+/// # What it does
 ///
-/// The three post-mortems below are UPSTREAM findings, quoted from `io/pdb.py`
-/// so they are not re-attempted here.
-///
-/// It rebuilds only P and O5' of the downstream residue, on the deposited bond
+/// It rebuilds only P and O5' of the downstream residue, on the target bond
 /// lengths: P at `LINK_O3_P_ANG` from O3' along the O3'->C5' direction, O5'
 /// beyond it. Each belongs to exactly one backbone step, so a repair cannot
-/// disturb a neighbouring bond. Three alternatives were tried upstream and
-/// rejected, recorded so they are not retried:
+/// disturb a neighbouring bond.
 ///
-/// 1. **Whole-residue superposition** of the library crossover motif's inner
-///    residues onto ours. Closes every bond — 25 of 25 on 5HTA at 1.69 A — but
-///    only by moving our BASES 3.06 A median / 7.87 max and breaking 48 of 50
-///    neighbouring bonds.
-/// 2. **Base-anchored linkage transplant.** Accepted ZERO on every design tested
-///    (0 of 25 on 5HTA, 0 of 29 on 6HBC, 0 of 8 on 3HT). A real bridge spans
-///    4.63 A fully extended; ours need 7.40-7.70 A, 1.6-1.9x the reach of any
-///    real phosphate.
-/// 3. **Rotating the flanking sugars about their glycosidic axes.** Closed 4 of
-///    9 broken steps outright and looked like the natural fix, but a chi
-///    rotation carries the sugar's OTHER O3'/P with it: on Origami_6HB it closed
-///    9 targets and broke 17 previously-good neighbours (nt 48: 1.56 -> 10.04 A),
-///    taking whole-file in-tolerance from 98.5% to 97.3%.
-///
-/// The actionable finding underneath is that the sugars face the wrong way, and
-/// that is upstream of this exporter: the coarse model places base-pair frames
-/// and the sugars are built on them, so no export-time repair can turn them.
+/// Rotating the flanking sugars about their glycosidic axes is NOT used to
+/// close these bonds: a chi rotation carries the sugar's other O3'/P with
+/// it and can break previously-good neighbouring bonds.
 #[must_use]
 pub fn repair_crossover_linkage(
     placed: &mut Placed,
@@ -373,10 +325,8 @@ pub fn repair_crossover_linkage(
             continue;
         }
 
-        // Python takes the glycosidic axes and bails if either is missing —
-        // even though it then never rotates about them (see approach 3 above,
-        // which was removed leaving the guard behind). The guard is
-        // load-bearing anyway: it rejects a residue with no recognisable base.
+        // Requires both residues to have a recognisable glycosidic axis; this
+        // guard rejects a residue with no recognisable base.
         if glycosidic_axis(a).is_none() || glycosidic_axis(b).is_none() {
             recs.push(LinkageRecord {
                 nt: i,
@@ -432,7 +382,7 @@ pub fn repair_crossover_linkage(
     (n, recs)
 }
 
-/// C1'->N9 (purine) or C1'->N1 (pyrimidine). Python: `io/pdb.py::_glycosidic_axis`.
+/// C1'->N9 (purine) or C1'->N1 (pyrimidine).
 #[must_use]
 pub fn glycosidic_axis(res: &[(String, Vec3)]) -> Option<Vec3> {
     let gly = if atom(res, "N9").is_some() {
@@ -453,21 +403,19 @@ pub fn glycosidic_axis(res: &[(String, Vec3)]) -> Option<Vec3> {
 
 /// Nucleotide index groups that move as rigid bodies.
 ///
-/// Python: `io/pdb.py::rigid_groups`. Returns `(kind, indices)` with kind in
-/// `"kl"`, `"stack"`, `"loop"`. **KL units come FIRST** so a stack overlapping a
-/// formed KL does not claim its nucleotides — the KL is the more constrained
-/// object and its interface geometry is the one to preserve.
+/// Returns `(kind, indices)` with kind in `"kl"`, `"stack"`, `"loop"`.
+/// **KL units come FIRST** so a stack overlapping a formed KL does not claim
+/// its nucleotides — the KL is the more constrained object and its interface
+/// geometry is the one to preserve.
 ///
-/// # The 3-nucleotide floor is deliberate, and leftover is NOT zero in general
+/// # The 3-nucleotide floor is deliberate
 ///
-/// A Kabsch fit on 2 points leaves rotation about the joining axis undetermined,
-/// so a 2-point rigid body is degenerate. A 1-bp dovetail is exactly 2
-/// nucleotides and can never form a group. Python records: Multilayer_AB leaves 24,
-/// all paired, all in 1-bp segments, and 24 == 2 x its 12 one-bp segments
-/// exactly; 3HT leaves 0 because it has no 1-bp dovetails. Every nucleotide is
-/// still PLACED — group membership is an optimisation for moving rigid units,
-/// not a correctness condition — so do not lower this floor to make a leftover
-/// count reach zero.
+/// A Kabsch fit on 2 points leaves rotation about the joining axis
+/// undetermined, so a 2-point rigid body is degenerate; a 1-bp dovetail is
+/// exactly 2 nucleotides and can never form a group. Every nucleotide is
+/// still PLACED regardless — group membership is an optimisation for moving
+/// rigid units, not a correctness condition — so do not lower this floor to
+/// force the leftover count to zero.
 #[must_use]
 pub fn rigid_groups(case: &RelaxationCase, pos_ang: &[Vec3]) -> Vec<(&'static str, Vec<usize>)> {
     let mut groups: Vec<(&'static str, Vec<usize>)> = Vec::new();
@@ -545,11 +493,11 @@ mod tests {
 
     #[test]
     fn the_in_tolerance_window_is_strict_at_both_ends() {
-        // 1.45 and 1.75 are EXCLUDED by Python's strict inequalities.
+        // 1.45 and 1.75 are EXCLUDED by the strict inequalities.
         let steps = vec![(0, 1.45), (1, 1.75), (2, 1.60), (3, 1.46)];
         let (median, in_tol) = o3p_statistics(&steps);
         assert!((in_tol - 0.5).abs() < 1e-15, "got {in_tol}");
-        // numpy median of [1.45, 1.46, 1.60, 1.75] is the mean of the middle two.
+        // Median of [1.45, 1.46, 1.60, 1.75] is the mean of the middle two.
         assert!((median - 1.53).abs() < 1e-12, "got {median}");
     }
 

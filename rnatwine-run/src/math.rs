@@ -201,10 +201,6 @@ impl Mat4 {
     }
 
     /// Right-handed orthographic with a **0..1** clip-depth range.
-    ///
-    /// Used by the headless renderer's `--ortho` mode: an orthographic
-    /// projection makes two panels of the same design directly comparable in
-    /// scale, which a perspective view does not.
     #[must_use]
     pub fn orthographic(half_h: f32, aspect: f32, near: f32, far: f32) -> Self {
         let half_w = half_h * aspect;
@@ -279,9 +275,8 @@ mod tests {
 
     #[test]
     fn perspective_maps_near_to_zero_and_far_to_one() {
-        // The wgpu depth range is 0..1. A GL-style matrix would put the near
-        // plane at -1, and everything in the near half of the scene would be
-        // clipped away — a failure that looks like "the model is half missing".
+        // Clip depth is 0..1; a GL-style matrix mapping near to -1 would clip
+        // away the near half of the scene.
         let p = Mat4::perspective(60_f32.to_radians(), 1.0, 0.1, 100.0);
         let at_near = p.project_point([0.0, 0.0, -0.1]).unwrap();
         let at_far = p.project_point([0.0, 0.0, -100.0]).unwrap();
@@ -307,8 +302,7 @@ mod tests {
 
     #[test]
     fn look_at_survives_an_up_vector_parallel_to_the_view_direction() {
-        // Driving an arcball to the pole reaches this exactly. A naive
-        // implementation returns NaNs and the frame goes blank with no error.
+        // Must not return NaN when up is parallel to the view direction.
         let v = Mat4::look_at([0.0, 10.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         for c in v.cols {
             for e in c {
@@ -323,8 +317,7 @@ mod tests {
         let b = Mat4::look_at([3.0, 4.0, 5.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
         let p = [1.0, -2.0, 0.5];
         let via_product = a.mul(&b).project_point(p).unwrap();
-        // (A*B)p must equal A(Bp). Doing it the long way needs the homogeneous
-        // intermediate, so go through the un-divided form.
+        // (A*B)p must equal A(Bp); go through the un-divided homogeneous form.
         let mut bp = [0.0f32; 4];
         for (r, e) in bp.iter_mut().enumerate() {
             *e = b.at(r, 0) * p[0] + b.at(r, 1) * p[1] + b.at(r, 2) * p[2] + b.at(r, 3);

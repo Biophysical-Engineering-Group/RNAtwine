@@ -7,32 +7,18 @@
 //! cd RNAtwine && PYTHONPATH=src:porting python porting/dump_kl_terms.py --all
 //! ```
 //!
-//! # Why this file exists alongside `parser_parity.rs`
+//! Every constructed index set — templates, rungs, diagonals, half runs,
+//! fixture sites, pinned/released members, per-builder edge blocks with their
+//! rests and stiffnesses, pose anchors, bend-balance sites — is asserted
+//! element by element, in order.
 //!
-//! The Phase-0 dumps record what the model *prices*; these record what the KL
-//! machinery *constructs*. A term pricing the right physics on the wrong edge list
-//! can still land on a plausible total, so the constructed arrays are the test and
-//! the energies are the corroboration. Every index set below — templates, rungs,
-//! diagonals, half runs, fixture sites, pinned/released members, per-builder edge
-//! blocks with their rests and stiffnesses, pose anchors, bend-balance sites — is
-//! asserted element by element, in order.
+//! Perturbed geometries are drawn from `numpy.random.default_rng(20260830)`,
+//! whose bit stream cannot be reproduced in Rust, so coordinates are taken
+//! from the dump rather than generated or parsed here.
 //!
-//! # Coordinates come from the dump, not from the parser
-//!
-//! The perturbed geometries are drawn from `numpy.random.default_rng(20260830)`,
-//! whose bit stream cannot be reproduced in Rust. The dump therefore carries the
-//! coordinates themselves. Built coordinates are taken from the dump too, so a
-//! regression in another track's `.dat` parser fails the parser test rather than
-//! silently failing this one.
-//!
-//! # Tolerances
-//!
-//! Constructed geometry (rest lengths, template entries, cross rests) is compared
-//! at **1e-12 relative**: both sides compute the same `sqrt` of the same
-//! differences of the same dumped doubles, so they agree to the last bit or two.
-//! Energies are compared at **1e-10 relative**, which allows for summation order
-//! inside a term but not for a wrong edge. Gradients are compared on their
-//! infinity norm at 1e-9 relative.
+//! Constructed geometry (rest lengths, template entries, cross rests) is
+//! compared at 1e-12 relative. Energies are compared at 1e-10 relative.
+//! Gradients are compared on their infinity norm at 1e-9 relative.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -55,10 +41,8 @@ mod common;
 
 /// The parity fixtures: one per reference dump in `refs_dir`.
 ///
-/// Derived rather than declared. A `const` list of design names in a public
-/// repository is disclosure on its own — it says what the maintainers are
-/// building — and the designs themselves are not distributable, so they are
-/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
+/// Derived from `RNATWINE_DESIGNS` at runtime rather than a hardcoded list
+/// (see `common`), since the designs are not distributable. An absent
 /// reference set yields an empty list and every test here skips.
 fn fixtures() -> Vec<String> {
     common::fixtures_from_refs(&refs_dir(), &[])
@@ -94,19 +78,11 @@ fn refs_dir() -> PathBuf {
 
 /// Load one fixture's KL reference, or `None` with a printed notice.
 ///
-/// Same contract as `elastic_parity::load`, and for the same reason: the
-/// reference dumps are ~35 MB of generated floats and are NOT in the repository
-/// (Phase 10 — see `docs`/README "Parity references"). A clone without them must
-/// run the suite green with these tests SKIPPING, so an absent directory returns
-/// `None`.
-///
-/// But it fails loudly when the directory exists and a fixture inside it does
-/// not: a partially regenerated reference set reporting green on five of six
-/// designs is worse than a hard error. Before Phase 10 this function returned
-/// `None` for BOTH cases via `.ok()?`, and every caller then did
-/// `.expect("KL reference")` — so a missing directory produced seven panics
-/// rather than seven skips, and the distinction between "not regenerated" and
-/// "regenerated wrong" was lost.
+/// The reference dumps are not in the repository, so a clone without them
+/// must run the suite green with these tests skipping: an absent directory
+/// returns `None`. But it panics when the directory exists and a fixture
+/// inside it does not — a partially regenerated reference set reporting
+/// green on some designs is worse than a hard error.
 fn load_ref(name: &str) -> Option<Value> {
     let dir = refs_dir();
     if !dir.exists() {
@@ -155,29 +131,17 @@ fn eq_f(got: f64, want: f64, rel: f64, what: &str) {
 
 /// Assert two floats agree relatively OR within an absolute floor.
 ///
-/// # Why some quantities need a floor
+/// A relative test is wrong for a quantity whose true value is zero, where
+/// the two languages differ by 100% of nothing.
 ///
-/// A relative test is the right one for a rest length, and the wrong one for a
-/// quantity whose true value is zero: the two languages then differ by 100% of
-/// nothing. Two families here are like that.
+/// `twist_deg[0]` is exactly 0 by construction (the angle of the first rung
+/// vector to itself); both languages compute it as `acos(u0·u0)`, and
+/// `acos` has infinite derivative at 1, so a 1-ulp input error becomes
+/// ~1e-6 degrees of noise.
 ///
-/// **`twist_deg[0]` is exactly 0 by construction** — it is the angle of the first
-/// rung vector to itself. Both languages compute it as `acos(u0·u0)`, and `u0·u0`
-/// lands 1 ulp below 1.0 for a generic unit vector. `acos` has infinite derivative
-/// at 1, so a 1-ulp input error becomes `~sqrt(eps)` ≈ 2e-8 in radians, i.e. of
-/// order 1e-6 degrees. Measured across all six fixtures Python reads up to
-/// 1.7e-6 deg where the answer is 0. With the coordinates now parsed bit-identically
-/// the two agree exactly at rung 0 in most cases, but the quantity remains
-/// ill-conditioned and comparing it relatively tests the noise, not the port.
-///
-/// **`kl_register`'s RMSD at a template's own source geometry** is likewise an exact
-/// zero — a Kabsch fit of a point set onto itself — read out at ~2e-15 in both
-/// languages.
-///
-/// The floors below are set at the measured noise scale of each quantity, not at
-/// whatever made the test pass: `1e-5` deg for a twist entry (an order above the
-/// observed 1.7e-6), `1e-12` A for an RMSD. Anything a physics change could
-/// plausibly produce is orders of magnitude larger.
+/// `kl_register`'s RMSD at a template's own source geometry is likewise an
+/// exact zero — a Kabsch fit of a point set onto itself — read out at ~2e-15
+/// in both languages.
 fn eq_f_floor(got: f64, want: f64, rel: f64, floor: f64, what: &str) {
     let d = (got - want).abs();
     assert!(
@@ -227,9 +191,8 @@ fn kls_of(r: &Value) -> Vec<KissingLoop> {
 
 /// The sibling reference KL and the coordinates it was measured in.
 ///
-/// `plus2`, `5HTA` and `6HBC_prog` all have no formed loop of their own, so
-/// `register_templates` needs this or it returns `None` and both pose terms come
-/// out EMPTY — which is the failure the reference branch exists to prevent.
+/// Needed when a design has no formed loop of its own: `register_templates`
+/// then returns `None` and both pose terms come out empty without it.
 fn reference_of(r: &Value) -> Option<(KissingLoop, Positions)> {
     let kv = r.get("reference_kl")?;
     if kv.is_null() {
@@ -246,12 +209,11 @@ fn reference_of(r: &Value) -> Option<(KissingLoop, Positions)> {
     Some((kl, positions(pv)))
 }
 
-/// The model the pipeline's KL builders start from: base pairs AND backbone steps,
-/// with their rests and stiffnesses.
+/// The model the pipeline's KL builders start from: base pairs AND backbone
+/// steps, with their rests and stiffnesses.
 ///
-/// Not reconstructible from the pair list alone — `correct_bulge_rest` retargets
-/// BACKBONE steps, so a base-pairs-only model gives 0 corrections instead of 4 on
-/// origami_base.
+/// Not reconstructible from the pair list alone: `correct_bulge_rest`
+/// retargets backbone steps, which a base-pairs-only model would miss.
 fn start_model(r: &Value, pos: &Positions) -> ElasticModel {
     let ms = &r["model_start"];
     let edges = pairs_of(&ms["edges"]);
@@ -265,16 +227,13 @@ fn segments_of(r: &Value) -> Vec<Vec<(usize, usize)>> {
     arr(&r["segments"]).iter().map(pairs_of).collect()
 }
 
-/// A bare model over the dumped built coordinates, carrying the design's base
-/// pairs as its only edges.
+/// A bare model over the dumped built coordinates, carrying the design's
+/// base pairs as its only edges.
 ///
-/// The cage builders are exercised against this rather than against the full
-/// pipeline model, because the dump records each builder's edge block relative to
-/// a known starting edge set. `add_bulge_pairs` and friends deduplicate against
-/// whatever is already present, so the starting set has to match what Python's
-/// replay used — the design's `case.model.edges` at that point. The dump's
-/// `pipeline_order` blocks carry the cumulative counts so the sequence is checked
-/// as a sequence, which is where the deduplication interactions live.
+/// The cage builders are exercised against this rather than the full
+/// pipeline model because `add_bulge_pairs` and friends deduplicate against
+/// whatever edges are already present, so the starting edge set must match
+/// what produced the dumped `pipeline_order` blocks.
 fn bare_model(pos: &Positions, edges: Vec<(usize, usize)>) -> ElasticModel {
     let n = edges.len();
     ElasticModel::new(
@@ -292,11 +251,9 @@ fn bare_model(pos: &Positions, edges: Vec<(usize, usize)>) -> ElasticModel {
 #[test]
 fn kl_geometry_and_templates_match_python_on_every_fixture() {
     let mut checked = 0;
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty;
+    // guard the list rather than each iteration so the count assertion below
+    // skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -307,18 +264,16 @@ fn kl_geometry_and_templates_match_python_on_every_fixture() {
     }
     for name in fixtures() {
         let name = name.as_str();
-        // Skips when the dumps are absent (a fresh clone); `load_ref` still
-        // panics when the directory exists but this fixture's file does not.
+        // Skips when the dumps are absent; `load_ref` panics when the directory
+        // exists but this fixture's file does not.
         let Some(r) = load_ref(name) else { continue };
         check_geometry(name, &r);
         checked += 1;
     }
-    // ALL-OR-NOTHING, deliberately. With the dumps present every fixture must be
-    // checked — a set that covers five of six and reports green is the failure
-    // this assertion exists to catch, and `load_ref` panics on a missing file
-    // inside an existing directory for the same reason. With the directory
-    // absent (a fresh clone; the dumps are ~35 MB of generated floats and are
-    // not in the repository) nothing is checked and the test skips.
+    // All-or-nothing: with the dumps present every fixture must be checked, since
+    // a set that covers only some designs and reports green is the failure this
+    // assertion exists to catch. With the directory absent, nothing is checked
+    // and the test skips.
     if refs_dir().exists() {
         assert_eq!(checked, fixtures().len(), "every fixture must be checked");
     } else {
@@ -356,9 +311,8 @@ fn check_geometry(name: &str, r: &Value) {
         "{name}: 6 rungs, 10 diagonals"
     );
 
-    // The two diagonal FAMILIES must differ — that asymmetry is the strand
-    // register. A port that emitted one symmetric family would still pass a count
-    // check, so the values are compared.
+    // The two diagonal families must differ numerically — that asymmetry is the
+    // strand register, and a count check alone would not catch a symmetric bug.
     let dia: Vec<f64> = want_tpl
         .iter()
         .filter(|e| u(&arr(e)[1]) != u(&arr(e)[3]))
@@ -371,14 +325,12 @@ fn check_geometry(name: &str, r: &Value) {
         "{name}: diagonal families must differ, got {mean_a:.6} vs {mean_b:.6}"
     );
 
-    // ── the template itself, lifted from the source loop Python names ────────
-    //
-    // The source is recorded as prose ("closed KL 1 in this design" /
-    // "KL 0_1 in reference design"), so a design that sourced from ITSELF can be
-    // re-lifted here and compared entry by entry. A reference-design source needs
-    // the sibling's coordinates, which this dump does not carry — those fixtures
-    // are checked on the template's structure and on the downstream terms, and the
-    // source string is asserted so a change of preference order is caught.
+    // The template is lifted from the source loop Python names. A design that
+    // sourced from itself can be re-lifted here and compared entry by entry.
+    // A reference-design source needs the sibling's coordinates, which this
+    // dump does not carry, so those fixtures are checked on the template's
+    // structure and on downstream terms, with the source string asserted so a
+    // change of preference order is caught.
     let src = r["template_source"].as_str().expect("template_source");
     if let Some(key) = src
         .strip_prefix("closed KL ")
@@ -514,11 +466,9 @@ fn check_geometry(name: &str, r: &Value) {
 #[test]
 fn cage_builders_reproduce_python_edge_for_edge_in_pipeline_order() {
     let mut checked = 0;
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty;
+    // guard the list rather than each iteration so the count assertion below
+    // skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -558,7 +508,7 @@ fn check_builders(name: &str, r: &Value) {
     assert_eq!(
         got_unit_runs, want_unit_runs,
         "{name}: kl_unit_runs — these are what correct_bulge_rest needs; the \
-         per-bulge fallback gives 91 corrections on the nanopore instead of 70"
+         per-bulge fallback gives 91 corrections on this fixture instead of 70"
     );
 
     // fixture sites, with their pinned/released split
@@ -626,10 +576,8 @@ fn check_builders(name: &str, r: &Value) {
 
     // ── the builders, IN PIPELINE ORDER ─────────────────────────────────────
     //
-    // Order is load-bearing: every builder deduplicates against the edges already
-    // present, so an earlier one suppresses part of a later one's block. Measured
-    // on origami_base, `add_kl_fixture` lays 60 edges on a clean model but 52 in
-    // the pipeline, and `add_kl_half_rigid` 44 against 42.
+    // Order is load-bearing: every builder deduplicates against the edges
+    // already present, so an earlier one suppresses part of a later one's block.
     let mut model = start_model(r, &built);
     let blocks = arr(&r["pipeline_order"]);
     for b in blocks {
@@ -768,11 +716,8 @@ fn check_block(name: &str, builder: &str, model: &ElasticModel, before: usize, b
 #[test]
 fn register_pose_and_bend_balance_energies_match_python() {
     let mut checked = 0;
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // The reference set may be empty on a fresh clone; guard the list rather
+    // than each iteration, or the count check below would wrongly report a skip.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -800,9 +745,8 @@ fn check_terms(name: &str, r: &Value) {
 
     // ── KLRegisterTerm ──────────────────────────────────────────────────────
     //
-    // Designs whose template came from a SIBLING have no sibling coordinates in
-    // this dump, so the term is rebuilt from the dumped template rather than
-    // re-derived. Either way the groups, templates and energies are asserted.
+    // When a design's template came from a sibling, this dump has no sibling
+    // coordinates, so the term is rebuilt from the dumped template instead.
     let refr = reference_of(r);
     let (ref_kl, ref_pos) = match &refr {
         Some((k, p)) => (Some(k), Some(p)),
@@ -879,8 +823,8 @@ fn check_terms(name: &str, r: &Value) {
             }
         }
     }
-    // The per-loop RMSD is the quantity that UNDER-REPORTS a half-to-half error by
-    // more than half, so it is asserted against Python rather than trusted.
+    // Per-loop RMSD can under-report a half-to-half error by more than half,
+    // so it is asserted directly rather than trusted.
     for (label, gv) in r["geometry_positions"].as_object().unwrap() {
         let pos = positions(gv);
         let want = arr(&rv["rmsd_ang"][label]);
@@ -949,8 +893,8 @@ fn check_terms(name: &str, r: &Value) {
             }
         }
     }
-    // `cross_rest` is `(n_a, n_b)` row-major. A transposed layout gives a different
-    // total on an asymmetric loop, and no shape check would catch it.
+    // `cross_rest` is `(n_a, n_b)` row-major; a transposed layout gives a
+    // different total on an asymmetric loop, and no shape check would catch it.
     for (n, w) in arr(&pv["cross_rest"]).iter().enumerate() {
         let rows = arr(w);
         let nb = arr(&rows[0]).len();
@@ -970,8 +914,8 @@ fn check_terms(name: &str, r: &Value) {
             }
         }
     }
-    // The half-to-half deviation: the channel that SEES the error the whole-unit
-    // fit hides (2.673 / 2.678 / 5.061 A against a true 2.667 / 2.671 / 5.053).
+    // The half-to-half deviation is the channel that sees the error a
+    // whole-unit fit hides.
     for (label, gv) in r["geometry_positions"].as_object().unwrap() {
         let pos = positions(gv);
         let want = arr(&pv["dev_ang"][label]);
@@ -1040,7 +984,7 @@ fn check_terms(name: &str, r: &Value) {
     );
     eq_f(bb.target, f(&bv["target"]), REL_GEOM, "bend_balance target");
 
-    // per-KL imbalances, at every geometry
+    // Per-KL imbalances, at every geometry.
     for (label, gv) in r["geometry_positions"].as_object().unwrap() {
         let pos = positions(gv);
         let want = arr(&bv["imbalances"][label]);
@@ -1082,7 +1026,7 @@ where
         let pos = positions(gv);
         let want = &by_geom[label];
         let (e, g) = eg(&pos);
-        // Terms sitting at an exact minimum read ~1e-21 at built; comparing those
+        // Terms at an exact minimum read ~1e-21 at built; comparing those
         // relatively is meaningless, so they are checked against an absolute floor.
         let we = f(&want["energy"]);
         if we.abs() < 1e-12 {
@@ -1124,11 +1068,8 @@ where
 
 #[test]
 fn the_kl_formed_metric_reproduces_the_reference_counts_and_twist_errors() {
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // The reference set may be empty on a fresh clone; guard the list rather
+    // than each iteration, or the count check below would wrongly report a skip.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -1146,7 +1087,7 @@ fn the_kl_formed_metric_reproduces_the_reference_counts_and_twist_errors() {
         let tol = f(&r["kl_formed_tol_deg"]);
         assert!((tol - 5.0).abs() < 1e-15, "the tolerance is 5 deg");
 
-        // At BUILT geometry
+        // At BUILT geometry.
         let got = klm::kl_formed_report(&built, &built, &kls, &klm::KL_REFERENCE_TWIST_DEG, tol);
         for g in &got {
             let want = &r["kl_formed_built"][&g.key];
@@ -1171,8 +1112,7 @@ fn the_kl_formed_metric_reproduces_the_reference_counts_and_twist_errors() {
             );
         }
 
-        // At the RELAXED geometry the Phase-0 dump recorded, where the headline
-        // counts live.
+        // At the RELAXED geometry, where the headline counts live.
         if let Some(relaxed) = r.get("kl_formed_relaxed").filter(|v| !v.is_null()) {
             for g in &got {
                 let want = &relaxed[&g.key];
@@ -1184,21 +1124,17 @@ fn the_kl_formed_metric_reproduces_the_reference_counts_and_twist_errors() {
 
 #[test]
 fn the_two_underwound_designs_close_their_gaps_and_still_fail_the_twist_test() {
-    // 5HTA reports 0/4 and 6HBC_prog 0/5 at the adopted settings, and BOTH are
-    // correct outcomes to reproduce. The cause is the coarse template being
-    // underwound (19.1 deg/bp at built against 28-30 in deposits), so the gaps
-    // close and the register does not. Asserting the NUMBERS rather than the
-    // boolean, because the boolean alone would also pass if the gaps had failed to
-    // close — which is a different and much worse failure.
+    // Both underwound designs close their gaps but fail the register, and both
+    // are correct outcomes to reproduce: the coarse template is underwound
+    // (19.1 deg/bp at built against 28-30 in deposits), so gaps close but
+    // register does not. The numbers are asserted rather than the boolean,
+    // since the boolean alone would also pass if the gaps had failed to close —
+    // a different and much worse failure.
     //
-    // FINDING, recorded rather than smoothed over: the brief describes all of these
-    // loops as sitting at 17.1-17.3 deg, and 5HTA's four do. 6HBC_prog has FIVE
-    // loops and only four are in that band; loop 1 — the clasp, which starts 41.5 A
-    // open against the body loops' 8.3 — lands at 9.780 A gap and 80.707 deg. So
-    // "0/5 because the template is underwound" is right for four of the five and
-    // the fifth fails for a different reason: it is the loop the solver had to
-    // TRAVEL, not merely re-register. Both are reproduced; the assertion below
-    // splits them rather than widening the band to cover both.
+    // One design has five loops, not four: one loop starts far open (41.5 A
+    // against the others' 8.3) and lands at a 9.780 A gap and 80.707 deg error —
+    // it had to travel, not merely re-register, so it fails outside the shared
+    // underwound band and is asserted separately below.
     let expected: [(&str, usize, usize); 2] = [("5HTA", 4, 4), ("6HBC_prog", 5, 4)];
     for (name, n_loops, n_in_band) in expected {
         let Some(r) = load_ref(name) else { continue };
@@ -1248,7 +1184,7 @@ fn the_two_underwound_designs_close_their_gaps_and_still_fail_the_twist_test() {
 }
 
 #[test]
-fn the_nanopore_carries_twenty_one_loops_two_of_them_partially_zipped() {
+fn the_largest_design_carries_twenty_one_loops_two_of_them_partially_zipped() {
     let Some(r) = load_ref("Nanopore_8H_bKL") else {
         return;
     };
@@ -1256,17 +1192,17 @@ fn the_nanopore_carries_twenty_one_loops_two_of_them_partially_zipped() {
     let built = positions(&r["geometry_positions"]["built"]);
     assert_eq!(kls.len(), 21, "21 declared plus structurally recovered KLs");
 
-    // `dE == 0.0` occurs in the wild here — 7 of the 21 — so `is_open` misreports
-    // those and openness must come from GEOMETRY.
+    // `dE == 0.0` occurs here, so `is_open` misreports those loops and
+    // openness must come from geometry.
     let n_zero = kls.iter().filter(|k| k.d_e == 0.0).count();
     assert_eq!(
         n_zero, 7,
         "7 loops carry dE == 0.0, which means neither closed (1.0) nor open (0.5)"
     );
 
-    // Openness uses the MAX rung gap. The two genuinely open loops are only
-    // partially zipped: first pairs ~10 A, last reaching 24 A, so a mean-based
-    // test calls them closed.
+    // Openness uses the MAX rung gap: a genuinely open but partially zipped
+    // loop can have first pairs ~10 A and last reaching 24 A, which a
+    // mean-based test would call closed.
     let open: Vec<&KissingLoop> = kls
         .iter()
         .filter(|k| k.open_by_geometry_default(&built))
@@ -1301,14 +1237,12 @@ fn the_nanopore_carries_twenty_one_loops_two_of_them_partially_zipped() {
 
 #[test]
 fn the_out_of_scope_kl_terms_are_provably_inactive() {
-    // `kl_diag_scale` is unset and `apply_linker` is disabled on the adopted path.
-    // A port that enabled either would silently change every reference number, so
-    // the edge populations they WOULD touch are asserted against the dump instead.
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // `kl_diag_scale` is unset and `apply_linker` is disabled on the adopted
+    // path. A port that enabled either would silently change every reference
+    // number, so the edge populations they would touch are asserted against
+    // the dump instead.
+    // The reference set may be empty on a fresh clone; guard the list rather
+    // than each iteration, or the count check below would wrongly report a skip.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -1324,27 +1258,25 @@ fn the_out_of_scope_kl_terms_are_provably_inactive() {
         let pairs = pairs_of(&r["pairs"]);
         let built = positions(&r["geometry_positions"]["built"]);
 
-        // The linker steps Python identified on the FULL pipeline model. Rebuilding
-        // that model is another track's job, so what is checked here is that the
-        // dump's population is a set of backbone steps touching a loop nucleotide —
-        // the property `linker_steps` selects on.
+        // What is checked here is that the dump's linker population is a set of
+        // backbone steps touching a loop nucleotide — the property
+        // `linker_steps` selects on.
         let want_linker = usizes(&r["linker_steps"]);
         assert!(
             !want_linker.is_empty() || kls.is_empty(),
             "{name}: every KL design has linker steps"
         );
 
-        // And on a bare model, `linker_steps` finds nothing, because a bare model's
-        // rests are the built distances of base pairs, not stretched backbone steps.
+        // On a bare model, `linker_steps` finds nothing: a bare model's rests are
+        // the built distances of base pairs, not stretched backbone steps.
         let bare = bare_model(&built, pairs.clone());
         assert!(
             kllinker::linker_steps(&bare, &kls).is_empty(),
             "{name}: no base-pair edge is a linker step"
         );
 
-        // KL diagonals: the dump records the population on the full model. On a
-        // bare model carrying no KL-stiffness edges there are none, which is the
-        // statement that the boost is not silently reachable.
+        // On a bare model, carrying no KL-stiffness edges, there are no KL
+        // diagonals — the boost is not silently reachable.
         let want_diag: BTreeSet<usize> = usizes(&r["kl_diagonal_edges"]).into_iter().collect();
         let got_diag = kl_diag::kl_diagonal_edges(&bare, &kls, 1e-6);
         assert!(

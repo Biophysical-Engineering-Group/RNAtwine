@@ -1,33 +1,16 @@
 //! Scanning a **folder** for designs, so the app can be pointed at a directory
 //! instead of at one file of a triple.
 //!
-//! Pure path-and-parse logic. Nothing here touches egui or wgpu, so the whole
-//! module is exercised by unit tests and by `rnatwine discover` on the real
-//! registry — which matters, because the machine this was written on has no GPU
-//! and the browser this feeds cannot be launched here.
+//! Pure path-and-parse logic; nothing here touches egui or wgpu.
 //!
 //! # The one rule this module exists to enforce
 //!
-//! **A design listed as loadable must actually load.** Four designs across the
-//! two real layouts — `5HTA`, `5HTB_3X`, `6HBC_prog` and `origami_plus2` — fail
-//! [`build_case`](rnatwine_core::model::build::build_case) with
-//!
-//! ```text
-//! no formed KL available for a template: this design has no dE=1.0 entry and
-//! no closed pseudoknot helix in its dot-bracket structure, so pass
-//! reference_dat and reference_txt from an undeformed sibling design
-//! ```
-//!
-//! unless a reference is supplied. A browser that lists them next to the ones
-//! that do load, and only discovers the difference when the user clicks, is
-//! worse than no browser. [`Design::loadability`] answers the question **before**
-//! the row is drawn.
-//!
-//! `5HTB_3X` is in that list because the predicate is **computed**, not looked
-//! up: it is not one of the six parity fixtures, had never been passed to
-//! `build_case` before this module existed, and would have been listed as
-//! loadable by any name-based rule. See `examples/discover_check.rs` for the
-//! construction that confirms all four.
+//! **A design listed as loadable must actually load.** A design with no dE=1.0
+//! entry and no closed pseudoknot helix in its dot-bracket structure fails
+//! [`build_case`](rnatwine_core::model::build::build_case) unless a reference is
+//! supplied, and [`Design::loadability`] answers that **before** the row is drawn.
+//! The predicate is computed, not a name list, so a design nobody has tried before
+//! is classified correctly.
 //!
 //! # How the reference question is answered
 //!
@@ -54,9 +37,8 @@
 //!
 //! A scan reads each design's `.dat` (coordinates) and `.txt` (pseudoknot
 //! block). It does **not** call `build_case`, build an elastic model, or fold
-//! anything. Measured on the nine-design registry including the 2960-nt
-//! `interlinked_longer_stem_ss_assembly`: see PORT_LOG Phase 6. The nucleotide
-//! count comes from the parsed configuration rather than a line count, because
+//! anything. Measured on the nine-design registry including its 2960-nt largest
+//! member. The nucleotide count comes from the parsed configuration rather than a line count, because
 //! the parse has already happened and `.dat` line counting would be a second,
 //! independently-wrong way to compute the same number.
 
@@ -72,16 +54,13 @@ use crate::session::DesignFiles;
 
 /// Tolerance on a formed kissing-loop pair distance, nm.
 ///
-/// The `build_case` default, restated rather than imported because
-/// `KissingLoop::open_by_geometry_default` hard-codes it privately. Kept as a
-/// named constant here so the dot-bracket branch below and the closed-KL branch
-/// cannot drift apart — `build_case` uses the same 0.15 for both.
+/// Matches the `build_case` default; kept as a named constant here so the
+/// dot-bracket branch and the closed-KL branch below cannot drift apart.
 pub const KL_TOL_NM: f64 = 0.15;
 
 /// Minimum base pairs for a dot-bracket helix to be a template candidate.
-/// `build_case` passes 6 to `pk_helices_from_structure` in its last-resort
-/// branch; a different value here would classify designs the browser and the
-/// builder disagree about.
+/// Must match the value `build_case` passes to `pk_helices_from_structure`,
+/// or this module and the builder will classify designs differently.
 pub const TEMPLATE_MIN_BP: usize = 6;
 
 /// Where a design's KL template will come from when it is built.
@@ -101,23 +80,13 @@ pub enum TemplateSource {
         n_total: usize,
     },
     /// Neither self-sourcing branch yields a template, so the design falls back to
-    /// the **baked 3HT motif** — `build_case`'s terminal step.
-    ///
-    /// Renamed from `Reference` in Phase 9. It used to mean "this design cannot
-    /// build without `--reference`"; it now means "this design will use the
-    /// built-in default", which is a statement about provenance rather than a
-    /// requirement on the user.
+    /// the baked 3HT motif, `build_case`'s terminal step.
     Baked3ht,
 }
 
 impl TemplateSource {
     /// Whether the design will fall back to the baked default rather than a motif
     /// measured from geometry.
-    ///
-    /// This replaced `needs_reference`, which no longer has a true case: with the
-    /// baked motif as `build_case`'s terminal fallback, **no design requires a
-    /// reference design**. A predicate that always returned false would be a
-    /// question with one answer.
     #[must_use]
     pub fn is_baked_default(&self) -> bool {
         matches!(self, Self::Baked3ht)
@@ -131,8 +100,8 @@ impl TemplateSource {
             Self::DotBracket { n_closed, n_total } => {
                 format!("dot-bracket ({n_closed}/{n_total} helices closed)")
             }
-            // NOT "NEEDS A REFERENCE" — it does not, and printing that would be
-            // false. See the variant docs.
+            // Must not print "needs a reference" here — it does not; see the
+            // variant docs.
             Self::Baked3ht => "baked 3HT motif (built-in default)".into(),
         }
     }
@@ -146,9 +115,8 @@ pub enum Loadability {
     Ready(TemplateSource),
     /// It will not build regardless of a reference, and this is why.
     ///
-    /// The scanner never hides one of these. A half-declared pseudoknot entry
-    /// or an unreadable `.dat` is a real defect in the export and the user needs
-    /// to see it in the list, not as a dialog after a click.
+    /// Always reported: a half-declared pseudoknot entry or an unreadable
+    /// `.dat` is a real defect that the user must see in the list.
     Blocked {
         /// What went wrong, in the words the builder or the parser used.
         reason: String,
@@ -158,12 +126,8 @@ pub enum Loadability {
 impl Loadability {
     /// Whether a click will produce a structure rather than an error.
     ///
-    /// Only [`Self::Blocked`] is not loadable, and it is blocked by a defect in the
-    /// export rather than by a missing template. Phase 9 removed the third variant
-    /// (`NoClosedLoop`, which carried two routes for the user to choose between):
-    /// with the baked 3HT motif as `build_case`'s terminal fallback there is no
-    /// design that needs a choice made before it will fold, so a variant
-    /// representing that state had nothing behind it.
+    /// Only [`Self::Blocked`] is not loadable; a design with no closed loop of its
+    /// own still builds via the baked 3HT motif.
     #[must_use]
     pub fn is_loadable(&self) -> bool {
         match self {
@@ -174,9 +138,6 @@ impl Loadability {
 }
 
 /// A sibling design that could supply a coarse KL template.
-///
-/// Renamed from `ReferenceOffer`: it is a candidate the user may pick, not an
-/// offer the app has made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceCandidate {
     /// The sibling's name.
@@ -226,34 +187,21 @@ pub struct Design {
     /// Siblings in this scan that could donate a coarse template, for a design
     /// that would otherwise fall back to the baked 3HT motif.
     ///
-    /// **An override list, not a requirement.** Empty for a design with its own
-    /// closed loop (it needs none) and legitimately empty for one without, since
-    /// the baked motif covers that case. Ordered deterministically (a closed
-    /// declared KL before a bracket-inferred helix, then smaller first, then by
-    /// name) for a stable listing across filesystems, and the first entry carries
-    /// no endorsement — nothing measured says which sibling is the right donor.
+    /// An override list, not a requirement: empty for a design with its own
+    /// closed loop, and legitimately empty for one without, since the baked
+    /// motif covers that case. Ordered deterministically (closed declared KL
+    /// before bracket-inferred helix, then smaller first, then by name) for a
+    /// stable listing; the first entry carries no endorsement.
     pub references: Vec<ReferenceCandidate>,
 }
 
 impl Design {
     /// Whether this design can supply a KL template to another.
     ///
-    /// Three conditions. Two come from `build_case`'s reference branch: it must
-    /// declare at least one kissing loop (the branch errors with "reference design
-    /// declares no kissing loops" otherwise), and it must not itself be the design
-    /// in trouble. The third is Phase 9's:
-    ///
-    /// **it must have a motif of its OWN.** `Loadability::Ready` used to mean
-    /// "self-sufficient", so a bare `Ready(_)` test was equivalent. Every readable
-    /// design is now `Ready` — a design with no closed loop is `Ready` on the baked
-    /// default — so without the extra clause `5HTA` would qualify as a donor and be
-    /// listed as a candidate for itself. A design whose own template is the baked
-    /// motif has nothing to lend: borrowing from it would deliver exactly the
-    /// default the borrower already has, dressed as a choice.
-    ///
-    /// Caught by `every_reference_candidate_is_itself_buildable_and_declares_a_loop`
-    /// when the `Ready` variant's meaning widened, which is why that test asserts
-    /// `assert_ne!(c.name, d.name)` rather than trusting the filter.
+    /// Requires: it declares at least one kissing loop, it is not the design in
+    /// trouble, and it has a template of its own (not the baked default) —
+    /// otherwise borrowing from it would just deliver the default the borrower
+    /// already has.
     #[must_use]
     fn can_be_a_reference(&self) -> bool {
         self.n_declared_kl > 0
@@ -270,8 +218,7 @@ impl Design {
             ""
         };
         let state = match &self.loadability {
-            // "ready" for every readable design now, with the resolved motif named.
-            // No row asks a question: see `Loadability::is_loadable`.
+            // Names the resolved motif; see `Loadability::is_loadable`.
             Loadability::Ready(t) => format!("ready — template from {}", t.label()),
             Loadability::Blocked { reason } => format!("WILL NOT BUILD — {reason}"),
         };
@@ -284,9 +231,8 @@ impl Design {
 
 /// A `<stem>.*` group that is missing at least one member of the triple.
 ///
-/// Reported, never silently dropped: a user who exported two of three files
-/// needs to be told which one is absent, and an empty browser over a folder that
-/// visibly contains designs is the least useful possible answer.
+/// Always reported, never silently dropped, so a user who exported two of
+/// three files is told which is absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Incomplete {
     /// The stem the fragments share.
@@ -330,13 +276,10 @@ pub struct Scan {
 
 impl Scan {
     /// Designs with no closed loop of their own, which therefore resolve to the
-    /// **baked 3HT motif**.
+    /// baked 3HT motif.
     ///
-    /// Reporting, not gating. The name has now been through three revisions and the
-    /// trajectory is the point: `needing_reference` (a requirement that a heuristic
-    /// then guessed at), `needing_template_choice` (a question put to the user), and
-    /// now this — a statement of which motif these designs will use. Nothing about
-    /// being in this list stops a design folding.
+    /// Reporting, not gating: nothing about being in this list stops a design
+    /// folding.
     #[must_use]
     pub fn on_baked_default(&self) -> Vec<&Design> {
         self.designs
@@ -354,9 +297,8 @@ impl Scan {
 
 /// The three members of a design triple, as suffix patterns.
 ///
-/// `<stem>_forces.txt` is listed before `<stem>.txt` deliberately: both end in
-/// `.txt`, and grouping must test the longer, more specific suffix first or
-/// every forces file becomes a design named `<stem>_forces`.
+/// `_forces.txt` must be tested before `.txt`, since both end in `.txt` and
+/// testing the shorter suffix first would misname every forces file.
 const TRIPLE: [(&str, &str); 3] = [
     ("_forces.txt", "<stem>_forces.txt"),
     (".dat", "<stem>.dat"),
@@ -384,9 +326,8 @@ fn group_by_stem(dir: &Path) -> BTreeMap<String, [bool; 4]> {
         } else if let Some(stem) = name.strip_suffix(".txt") {
             out.entry(stem.to_string()).or_default()[2] = true;
         } else if let Some(stem) = name.strip_suffix(".top") {
-            // A `.top` alone never creates a design — it is optional, and a
-            // stray one would otherwise appear as an incomplete triple that was
-            // never a design.
+            // A `.top` alone never creates a design: it is optional, and a stray
+            // one would otherwise appear as an incomplete triple.
             if let Some(e) = out.get_mut(stem) {
                 e[3] = true;
             } else {
@@ -397,17 +338,14 @@ fn group_by_stem(dir: &Path) -> BTreeMap<String, [bool; 4]> {
     out
 }
 
-/// Scan a folder for designs: this directory, plus **one level** of
+/// Scan a folder for designs: this directory, plus one level of
 /// subdirectories.
 ///
-/// One level, not a full walk. The registry layout is exactly one deep
-/// (`<root>/<name>/<name>.dat`) and the flat layout is zero deep;
-/// recursing further would pull `target/`, `renders/` and `cli_run/` into a scan
-/// of the workspace root and turn a folder pick into a filesystem crawl.
+/// One level, not a full walk, so a scan of the workspace root does not
+/// recurse into `target/`, `renders/`, etc.
 ///
 /// Never fails: a design that cannot be read becomes a
-/// [`Loadability::Blocked`] row carrying the reason. A browser that returns
-/// `Err` for a folder with one bad file shows the user nothing.
+/// [`Loadability::Blocked`] row carrying the reason.
 #[must_use]
 pub fn scan(root: impl AsRef<Path>) -> Scan {
     let t0 = std::time::Instant::now();
@@ -421,8 +359,7 @@ pub fn scan(root: impl AsRef<Path>) -> Scan {
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())
             .filter(|p| {
-                // Skip the directories a scan has no business entering. These
-                // are cheap name tests, not a heuristic about content.
+                // Cheap name tests for directories a scan has no business entering.
                 let n = p
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -504,15 +441,15 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         files,
     };
 
-    // Coordinates. `build_case` reads these through the same function, so a
-    // `.dat` this rejects is one the builder would reject too.
+    // `build_case` reads coordinates through the same function, so a `.dat`
+    // this rejects is one the builder would reject too.
     let conf = match eb::read_configuration(&files.dat) {
         Ok(c) => c,
         Err(e) => return blocked(files, format!("{e}")),
     };
     let n_nt = conf.n();
-    // nm, matching `build_elastic`'s `conf.pos_nm()` — the coordinates every
-    // KL-distance predicate below is calibrated in.
+    // nm, matching `build_elastic`'s `conf.pos_nm()`, the units every KL-distance
+    // predicate below is calibrated in.
     let pos: Positions = conf.com.scaled(OXU_TO_NM);
 
     let pkf = match pk::read_pseudoknots(&files.txt) {
@@ -520,8 +457,8 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         Err(e) => return blocked(files, format!("{e}")),
     };
 
-    // `build_case` refuses a half-declared entry outright, before it ever
-    // reaches the template chain. Reproduce that here so the row says so.
+    // `build_case` refuses a half-declared entry before it reaches the template
+    // chain; reproduced here so the row reports it.
     if !pkf.incomplete.is_empty() {
         let keys: Vec<&str> = pkf.incomplete.iter().map(|(k, _)| k.as_str()).collect();
         return blocked(
@@ -535,8 +472,7 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
     }
 
     // A pair index past the end of the configuration would panic inside
-    // `Positions::row`. `build_case` would hit the same panic; the browser must
-    // not, so it is caught and reported.
+    // `Positions::row`; caught here and reported instead.
     let out_of_range = pkf
         .kissing_loops
         .iter()
@@ -557,8 +493,8 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         .collect();
     let n_closed_kl = closed.len();
 
-    // THE TEMPLATE CHAIN, steps 2 and 4. Step 1 is never used by the browser and
-    // step 3 is the outcome being tested for.
+    // Template chain steps 2 and 4. Step 1 is never set by the browser and step 3
+    // is the outcome being tested for.
     let template = if let Some(c) = closed.first() {
         TemplateSource::ClosedKl { key: c.key.clone() }
     } else {
@@ -575,19 +511,11 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         has_placeholders,
         n_declared_kl,
         n_closed_kl,
-        // EVERY design with a readable triple is Ready — Phase 9. The
-        // `NoClosedLoop` branch that used to be taken here presented two routes and
-        // asked the user to choose one before the design would fold. There is
-        // nothing to choose now: `build_case`'s terminal fallback is the baked 3HT
-        // motif, so a design with no closed loop of its own is `Ready` carrying
-        // `TemplateSource::Baked3ht`, and the row states which motif it resolved to
-        // instead of asking a question.
-        //
-        // `Blocked` is unaffected and still the only non-loadable state: an
-        // unreadable `.dat` or a half-declared pseudoknot entry is a real defect
-        // and a template default does not fix it.
+        // Every design with a readable triple is Ready: a design with no closed
+        // loop of its own carries `TemplateSource::Baked3ht` rather than an error.
+        // `Blocked` is the only non-loadable state.
         loadability: Loadability::Ready(template),
-        // Filled in by `attach_offers` once every sibling in the scan is known, and
+        // Filled in by `attach_offers` once every sibling in the scan is known,
         // only for designs that resolve to the baked default.
         references: Vec::new(),
         files,
@@ -626,27 +554,14 @@ fn dot_bracket_template(pkf: &pk::PseudoknotFile, pos: &Positions, n_nt: usize) 
     }
 }
 
-/// Offer each reference-needing design a sibling from the same scan.
+/// Offer each design that needs a reference a sibling from the same scan to
+/// borrow a template from.
 ///
-/// # Which sibling, and why
-///
-/// Candidates are designs in this scan that build on their own and declare at
-/// least one kissing loop — both conditions come straight from `build_case`'s
-/// reference branch, which templates from the reference's first closed loop and
-/// errors out when the reference declares none.
-///
-/// Among candidates, the **smallest** wins, then alphabetical order to break a
-/// tie. Smallest is not arbitrary: the reference exists to supply an
-/// *undeformed* KL geometry, a small design has less accumulated strain to
-/// distort it, and PORT_LOG's hand-assigned mapping — `origami_base` (194 nt)
-/// for the two flat fixtures, `3HT` (262 nt) for 5HTA and 6HBC_prog — is what
-/// this rule reproduces on both real layouts. Preferring a closed-KL template
-/// over a dot-bracket one comes first, because a declared closed loop is a
-/// stronger statement about the geometry than a bracket-inferred helix.
-///
-/// The offer is a **default the user can override**, not a silent substitution:
-/// the browser shows the chosen sibling's name and the rationale, and the
-/// reference stays visible in the design panel.
+/// A candidate is a design in this scan that builds on its own and declares
+/// at least one kissing loop. Among candidates, the smallest wins, then
+/// alphabetical order to break ties; a closed declared loop outranks a
+/// dot-bracket-inferred one. This is a default the user can override: the
+/// browser shows the chosen sibling's name and the reference stays visible.
 fn attach_offers(designs: &mut [Design]) {
     let mut cands: Vec<(usize, String, usize, bool)> = designs
         .iter()
@@ -660,12 +575,10 @@ fn attach_offers(designs: &mut [Design]) {
             (i, d.name.clone(), d.n_nt, from_closed_kl)
         })
         .collect();
-    // ORDERING ONLY, not a ranking. A closed declared KL before a
-    // bracket-inferred helix (that IS a real difference — a declared loop's
-    // register is authoritative), then smaller first, then name, so a listing is
-    // stable across filesystems whose readdir order differs. The first entry
-    // carries no endorsement: the smallest-self-sufficient-design rule that used
-    // to pick from this list was invented rather than measured, and it is gone.
+    // Order only, not a ranking: closed declared KL before bracket-inferred
+    // (a declared loop's register is authoritative), then smaller, then name,
+    // for a listing stable across filesystems. The first entry carries no
+    // endorsement.
     cands.sort_by(|a, b| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.1.cmp(&b.1)));
 
     let references: Vec<ReferenceCandidate> = cands
@@ -684,10 +597,8 @@ fn attach_offers(designs: &mut [Design]) {
         })
         .collect();
 
-    // Attached to designs that resolve to the BAKED default — those are the only
-    // ones for which a sibling motif is a meaningful override. A design with its own
-    // closed loop already has the better source, and offering it a substitute would
-    // invite exactly the silent re-baselining the precedence order prevents.
+    // Attached only to designs resolving to the baked default: a design with
+    // its own closed loop already has the better source.
     for d in designs.iter_mut() {
         if matches!(&d.loadability, Loadability::Ready(t) if t.is_baked_default()) {
             d.references = references.clone();
@@ -701,10 +612,7 @@ mod tests {
 
     /// The roots `RNATWINE_DESIGNS` resolves, or empty when it names none.
     ///
-    /// Every test below that wants real design data goes through here. This
-    /// crate ships no design data and names no design, so there is nothing to
-    /// hard-code a path to; a checkout with no registry configured skips these
-    /// and runs green. See [`rnatwine_core::registry`].
+    /// See [`rnatwine_core::registry`].
     fn real_roots() -> Vec<PathBuf> {
         rnatwine_core::registry::from_env().map_or_else(Vec::new, |r| r.roots.clone())
     }
@@ -720,9 +628,8 @@ mod tests {
 
     #[test]
     fn a_scan_of_every_configured_root_finds_the_designs_the_registry_resolves() {
-        // The scan and the registry resolver walk the same two layouts by two
-        // different code paths, so agreeing is a real check rather than a
-        // tautology: the scan is `discover`'s, the resolver is core's.
+        // The scan and the registry resolver walk the same layouts by
+        // different code paths, so agreement is a real check.
         if skip_no_designs("the root-scan census") {
             return;
         }
@@ -741,16 +648,16 @@ mod tests {
             "the folder scan and the registry resolver must agree on which \
              designs exist under the configured roots"
         );
-        assert!(!scanned.is_empty(), "a configured registry must hold designs");
+        assert!(
+            !scanned.is_empty(),
+            "a configured registry must hold designs"
+        );
     }
 
     #[test]
     fn a_scanned_nucleotide_count_matches_the_configuration_it_was_read_from() {
-        // The transcribed per-design table this replaces named designs and
-        // their sizes, which is exactly the disclosure Phase 11 removed. The
-        // property it was really checking survives: a scan must not mis-count
-        // the three-line oxDNA header, so the reported size is compared against
-        // an independent count of the same file.
+        // A scan must not mis-count the three-line oxDNA header; compare the
+        // reported size against an independent count of the same file.
         if skip_no_designs("the scanned nucleotide counts") {
             return;
         }
@@ -765,29 +672,21 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked > 0, "a configured registry must yield readable designs");
+        assert!(
+            checked > 0,
+            "a configured registry must yield readable designs"
+        );
     }
 
     #[test]
     fn exactly_the_four_designs_that_fail_build_case_are_flagged() {
-        // THE test this module exists for.
-        //
-        // FOUR designs, not three. The Phase 6 brief named `origami_plus2`,
-        // `5HTA` and `6HBC_prog` — the three known from the parity fixture set.
-        // `5HTB_3X` fails identically and had never been built before this
-        // track, because it is not a parity fixture: it appears in PORT_LOG
-        // only in the bKL census, which reads the dot-paren and never calls
-        // `build_case`. Confirmed by direct construction — see
-        // `examples/discover_check.rs`, which builds every design in a folder
-        // with and without a reference and reports 0 mismatches against this
-        // predicate on both real layouts. All four fail with the same message:
+        // Designs are flagged by computing the predicate rather than by a
+        // hard-coded name list: a design is flagged exactly when it has no
+        // dE=1.0 entry and no closed pseudoknot helix in its dot-bracket
+        // structure, and fails `build_case` with:
         //
         //   no formed KL available for a template: this design has no dE=1.0
         //   entry and no closed pseudoknot helix in its dot-bracket structure
-        //
-        // This is exactly the class of surprise the browser exists to prevent,
-        // and it was found by computing the predicate instead of hard-coding
-        // the three known names.
         if skip_no_designs("the baked-default predicate") {
             return;
         }
@@ -797,19 +696,15 @@ mod tests {
             let s = scan(&f);
             total += s.designs.len();
             for d in s.on_baked_default() {
-                // The predicate is COMPUTED, so what is asserted is its
-                // definition rather than a transcribed list of names: a design
-                // reaches the baked default exactly when it declares no closed
-                // loop of its own.
+                // The predicate is computed: a design reaches the baked
+                // default exactly when it declares no closed loop of its own.
                 assert_eq!(
                     d.n_closed_kl, 0,
                     "{} was flagged for the baked default but has a closed loop",
                     d.name
                 );
-                // AND THEY ALL LOAD. That is the Phase 9 change: the same
-                // designs are still identified, but being in this list no
-                // longer gates anything — it reports which motif they resolve
-                // to.
+                // All flagged designs load; being on this list reports which
+                // motif they resolve to and gates nothing.
                 assert!(d.loadability.is_loadable(), "{} must be loadable", d.name);
                 flagged += 1;
             }
@@ -829,13 +724,8 @@ mod tests {
 
     #[test]
     fn a_design_with_no_closed_loop_is_ready_on_the_baked_motif_and_asks_nothing() {
-        // THE CHOOSER IS GONE, as the heuristic before it went. The Phase 8 version
-        // of this test asserted that BOTH routes were presented and NEITHER picked;
-        // that was an improvement on the invented "smallest self-sufficient sibling"
-        // rule it replaced, but it still made folding a design conditional on the
-        // user answering a question. The baked 3HT motif is the answer, so what is
-        // asserted now is that the design is Ready, names the motif it resolved to,
-        // and that no surface asks anything.
+        // A design with no closed loop is Ready on the baked 3HT motif; it
+        // names the motif it resolved to and no surface asks anything.
         if skip_no_designs("the baked-default reporting surface") {
             return;
         }
@@ -846,7 +736,7 @@ mod tests {
                     panic!("{} should be Ready on the baked motif", d.name);
                 };
                 assert!(t.is_baked_default(), "{}", d.name);
-                // The label REPORTS provenance and never demands anything.
+                // The label reports provenance and never demands anything.
                 let label = t.label();
                 assert!(label.contains("3HT"), "{}: {label:?}", d.name);
                 for forbidden in ["NEEDS", "needs a reference", "CHOOSE", "pick a"] {
@@ -860,11 +750,8 @@ mod tests {
                 let line = d.line();
                 assert!(line.contains("ready"), "{}: {line:?}", d.name);
                 assert!(!line.contains("NEEDS A REFERENCE"), "{}: {line:?}", d.name);
-                // Siblings are still LISTED as overrides — the designs that can
-                // donate are named, with no field electing one. Which ones they
-                // are depends on the folder in front of the scan, so what is
-                // asserted is that a candidate is described without being
-                // ranked, not which candidate appears.
+                // Siblings are listed as overrides, described without being
+                // ranked; which ones appear depends on the folder scanned.
                 for r in &d.references {
                     assert!(r.what.contains("nt"), "{}: {:?}", d.name, r.what);
                     assert!(
@@ -880,11 +767,8 @@ mod tests {
 
     #[test]
     fn a_design_with_its_own_closed_loop_keeps_it_rather_than_the_baked_motif() {
-        // THE PRECEDENCE TEST, browser side. Five registry designs have their own
-        // closed loop whose motif differs from 3HT's by up to 3.4e-03 nm, so a
-        // default that displaced them would silently change five designs' numbers.
-        // `rnatwine-core/tests/phase9_baked_motif.rs` pins the same ordering at the
-        // level that decides the physics; this pins what the browser reports.
+        // A design with its own closed loop must keep it rather than fall
+        // back to the baked motif, even when the two differ only slightly.
         if skip_no_designs("the closed-loop precedence check") {
             return;
         }
@@ -912,16 +796,14 @@ mod tests {
 
     #[test]
     fn a_design_with_no_closed_loop_is_loadable_without_any_sibling() {
-        // The substantive consequence, unchanged in intent since Phase 8 but now
-        // true by construction rather than by a variant's own rule: loadability
-        // does not depend on the folder containing a donor.
+        // Loadability does not depend on the folder containing a donor.
         assert!(Loadability::Ready(TemplateSource::Baked3ht).is_loadable());
     }
 
     #[test]
     fn every_reference_candidate_is_itself_buildable_and_declares_a_loop() {
-        // A candidate pointing at a design that cannot supply a template would
-        // turn one click-time failure into another.
+        // A candidate pointing at a design that cannot supply a
+        // template would turn one click-time failure into another.
         if skip_no_designs("reference-candidate validity") {
             return;
         }
@@ -932,7 +814,7 @@ mod tests {
                     let r = s.get(&c.name).expect("a candidate names a scanned design");
                     assert!(matches!(r.loadability, Loadability::Ready(_)), "{}", c.name);
                     assert!(r.n_declared_kl > 0, "{} declares no KL", c.name);
-                    // And never itself.
+                    // A design cannot be its own reference candidate.
                     assert_ne!(c.name, d.name, "a design cannot be its own reference");
                 }
             }
@@ -974,8 +856,7 @@ mod tests {
 
     #[test]
     fn every_listed_design_is_loadable_one_way_or_another() {
-        // The headline guarantee: no row in either real folder is listed
-        // without a way to load it.
+        // No listed row is without a way to load it.
         if skip_no_designs("the loadability sweep") {
             return;
         }
@@ -1015,7 +896,7 @@ mod tests {
 
     #[test]
     fn a_forces_file_does_not_become_a_design_called_stem_forces() {
-        // `<stem>_forces.txt` and `<stem>.txt` both end in `.txt`. Test the
+        // `<stem>_forces.txt` and `<stem>.txt` both end in `.txt`; test the
         // longer suffix first or every design gains a phantom sibling.
         let d = scratch("suffix");
         for n in ["demo.dat", "demo_forces.txt", "demo.txt"] {
@@ -1081,10 +962,8 @@ mod tests {
 
     #[test]
     fn placeholders_and_top_presence_are_reported_per_design() {
-        // Which designs ship a `.top` is a property of the folder in front of
-        // the scan — an absent `.top` is normal, not a defect — so what is
-        // asserted is the CONSISTENCY of the two fields with the filesystem
-        // rather than a transcribed per-design table.
+        // An absent `.top` is normal, not a defect; check consistency of the
+        // reported fields with the filesystem.
         if skip_no_designs("the .top reporting fields") {
             return;
         }
@@ -1092,7 +971,11 @@ mod tests {
         for f in real_roots() {
             for d in &scan(&f).designs {
                 let on_disk = d.dir.join(format!("{}.top", d.name)).is_file();
-                assert_eq!(d.has_top, on_disk, "{}: has_top disagrees with disk", d.name);
+                assert_eq!(
+                    d.has_top, on_disk,
+                    "{}: has_top disagrees with disk",
+                    d.name
+                );
                 assert!(
                     !(d.has_placeholders && !d.has_top),
                     "{}: placeholders reported with no .top to read them from",
@@ -1106,8 +989,7 @@ mod tests {
 
     #[test]
     fn a_scan_does_not_descend_two_levels() {
-        // One level, by design: a full walk of a workspace root would pull in
-        // target/ and renders/.
+        // One level only: a full walk would pull in target/ and renders/.
         let d = scratch("depth");
         let deep = d.join("a").join("b");
         std::fs::create_dir_all(&deep).expect("mk");

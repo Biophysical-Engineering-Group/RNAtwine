@@ -1,26 +1,10 @@
-//! The wgpu layer: pipelines, instance buffers, the offscreen target and the
-//! GPU pick buffer.
+//! GPU layer: pipelines, instance buffers, offscreen target, pick buffer.
 //!
-//! Everything here is representation-agnostic — it knows about spheres,
-//! cylinders and ids. What a sphere *means* is [`rnatwine_run::scene`]'s business.
+//! Representation-agnostic: knows spheres, cylinders and ids; meaning lives in `rnatwine_run::scene`.
 //!
-//! # Why impostors
+//! Sphere rendering defaults to ray-traced impostors (4 verts/sphere, 14/bond, analytic intersection in the fragment shader); an instanced mesh path is available via [`SphereMode`].
 //!
-//! Two instanced paths are implemented and measured (`bench_instancing`):
-//! ray-traced impostors (4 vertices per sphere, 14 per bond, analytic
-//! intersection in the fragment shader) and instanced low-poly meshes. The
-//! measurement is in PORT_LOG.md; the impostor path is the default because it
-//! carries two orders of magnitude fewer vertices at the sizes that matter here
-//! and, unlike a mesh, does not facet at close zoom. The mesh path is kept
-//! rather than deleted so the comparison can be re-run when the hardware
-//! changes.
-//!
-//! # Depth format
-//!
-//! `Depth32Float`. `Depth24Plus` is the more common choice, but the impostor
-//! shaders write `frag_depth` explicitly and a 24-bit fixed-point target
-//! quantises those writes visibly at the sphere-cylinder joints on the larger
-//! designs, where the depth range spans ~36 nm.
+//! Depth target is `Depth32Float`: impostor shaders write `frag_depth` explicitly, and a 24-bit fixed-point target visibly quantises those writes at sphere-cylinder joints.
 
 use std::borrow::Cow;
 
@@ -38,14 +22,10 @@ pub const PICK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
 /// Colour format for offscreen (headless) rendering.
 ///
-/// `Rgba8UnormSrgb` so the shader's linear output is encoded on write, matching
-/// what the interactive surface does. Reading back a non-sRGB target and writing
-/// it into a PNG (which is sRGB by convention) is the classic way to produce a
-/// render that is visibly darker than the one on screen.
+/// `Rgba8UnormSrgb`, matching the interactive surface's sRGB encoding; reading a non-sRGB target into an sRGB PNG renders darker than on screen.
 pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Camera and lighting block. **Layout must match `shaders/common.wgsl`'s
-/// `Uniforms`** — see the contract comment there.
+/// Camera and lighting block. Layout must match `shaders/common.wgsl`'s `Uniforms` (see contract comment there).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct Uniforms {
@@ -72,9 +52,9 @@ impl Uniforms {
             proj: proj.cols,
             view_proj: proj.mul(view).cols,
             viewport: [width, height, 1.0 / width.max(1.0), 1.0 / height.max(1.0)],
-            // Fixed in VIEW space, so the lighting does not swing around as the
-            // camera orbits. A world-fixed light makes a rotating structure look
-            // like it is changing colour, which competes with the ramp.
+            // Fixed in VIEW space so the lighting does not swing as the camera
+            // orbits; a world-fixed light would make a rotating structure appear
+            // to change colour.
             light_dir: [0.35, 0.55, 0.76, 0.0],
             params: [0.28, 0.0, 0.0, 0.0],
         }
@@ -182,11 +162,7 @@ impl SphereMode {
 
 /// A growable GPU buffer that reallocates only when it needs to grow.
 ///
-/// Recreating the buffer every frame is the obvious implementation and it is
-/// what makes an interactive recolour stutter at 2960 nucleotides: the colour is
-/// in the instance data, so a recolour rewrites the whole buffer. Growing
-/// geometrically and then only writing means a recolour is a `write_buffer` into
-/// existing storage.
+/// Recolouring rewrites the whole buffer via `write_buffer` in place, avoiding a reallocation.
 struct GrowBuffer {
     buffer: wgpu::Buffer,
     capacity: u64,
@@ -276,7 +252,7 @@ pub struct Renderer {
 fn shader_source(body: &str) -> Cow<'static, str> {
     // One definition of the uniform block, prepended to every shader. A second
     // copy that drifted from the Rust struct would produce a wrong picture
-    // rather than a compile error, which is the worst kind of bug to have here.
+    // rather than a compile error.
     Cow::Owned(format!("{}\n{}", include_str!("shaders/common.wgsl"), body))
 }
 
@@ -348,10 +324,7 @@ impl Renderer {
             bias: wgpu::DepthBiasState::default(),
         });
 
-        // Culling is OFF for the impostor paths. The billboard quad and the
-        // cylinder hull box are proxy geometry whose winding depends on the view
-        // direction; back-face culling silently removes bonds seen from one
-        // side, which looks like a topology bug and is not one.
+        // Culling is OFF: impostor proxy geometry (billboard quad, cylinder hull box) has view-dependent winding, so back-face culling would drop bonds seen from one side.
         let primitive_strip = wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleStrip,
             cull_mode: None,
@@ -528,20 +501,13 @@ impl Renderer {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(u));
     }
 
-    /// Record the colour pass. The render pass, its target and its depth buffer
-    /// belong to the caller — the interactive path draws into egui's pass, the
-    /// headless path into its own.
-    // wgpu 30's `RenderPass<'encoder>` lifetime protects the CommandEncoder
-    // only; the resource setters take independent lifetimes, so the pass does
-    // not need to borrow the Renderer for its whole life. That matters here:
-    // egui hands the paint callback a `RenderPass<'static>`, and a `&'a self`
-    // binding would demand `'static` resources.
+    /// Records the colour pass. The pass, its target and depth buffer belong to the caller (interactive: egui's pass; headless: its own).
+    ///
+    /// Borrows resources independently rather than `&self`, since callers may hand it a `'static` pass.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.bind_group, &[]);
 
-        // Cylinders first. They are the bulk of the picture and mostly opaque to
-        // each other; drawing the spheres after lets the joints resolve by depth
-        // rather than by draw order.
+        // Cylinders draw first so joints resolve by depth rather than draw order.
         if self.n_cylinders > 0 {
             pass.set_pipeline(&self.cylinder);
             pass.set_vertex_buffer(0, self.cylinder_instances.buffer.slice(..));
@@ -657,9 +623,7 @@ pub fn depth_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassDepthStenci
 
 /// Unit icosphere at a subdivision level, as `(positions, indices)`.
 ///
-/// Level 0 is the 20-face icosahedron; each level quadruples the face count.
-/// Level 2 (320 faces, 960 indices) is the mesh path's default — below that a
-/// sphere is visibly faceted at the radii used here.
+/// Level 0 is the 20-face icosahedron; each level quadruples face count. Mesh path default is level 2 (320 faces).
 #[must_use]
 pub fn icosphere(subdivisions: u32) -> (Vec<[f32; 3]>, Vec<u32>) {
     let t = (1.0 + 5.0f32.sqrt()) / 2.0;
@@ -855,7 +819,7 @@ mod tests {
 
     #[test]
     fn the_mesh_path_costs_orders_of_magnitude_more_vertices_than_the_impostor() {
-        // The number behind the default. At 2960 nucleotides:
+        // Cost comparison at a representative nucleotide count:
         let n = 2960u64;
         let impostor = n * 4;
         let (_, idx) = icosphere(2);

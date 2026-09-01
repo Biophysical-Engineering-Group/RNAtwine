@@ -30,7 +30,6 @@ pub enum Error {
 
     /// The `Pseudoknots info:` block was missing or would not parse.
     ///
-    /// Python raises `ValueError("no 'Pseudoknots info:' section found")` here.
     #[error("{path}: {msg}")]
     Pseudoknots {
         /// The offending `.txt`.
@@ -40,10 +39,7 @@ pub enum Error {
     },
 
     /// A kissing loop's two halves were not antiparallel.
-    ///
-    /// This is shared rule 2 of the port brief and it fails **quietly** if not
-    /// checked: a parallel pairing gives a plausible mean distance on an open
-    /// loop and only surfaces later as a scrambled twist profile.
+    /// Parallel pairing gives a plausible mean distance but a scrambled twist profile; must be checked explicitly.
     #[error("kissing loop {key}: pairing is not antiparallel ({detail})")]
     ParallelPairing {
         /// The KL's assignment key.

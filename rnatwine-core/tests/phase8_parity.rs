@@ -9,28 +9,21 @@
 //!     python porting/dump_phase8.py --all \
 //!     --out ../rnatwine-rs/rnatwine-core/tests/refs/phase8
 //! ```
-//!
 //! # What each part is FOR
 //!
-//! * **`coax_chain`** — the claim under test is not that a term matches, it is
-//!   that a term is UNNECESSARY. Python with `coax_chain=False` is compared
-//!   against Python with the kwarg absent, and the assertion is identity: same
-//!   edge count, same rest and stiffness sums, same energy at three geometries.
-//!   Passing means "never implementing it is faithful to what coax_off.toml
-//!   asks", which is a documentation claim backed by numbers rather than a port.
-//! * **`kl_diag_scale`** — the DELIVERED stiffness, read back off the model.
-//!   Python's own note insists on the read-back because the pipeline rescales edge
-//!   stiffness by matching on VALUE and `K_KL_PHYSICAL` collides with a match
-//!   value. The approved record's `diag_k = 120000.0` is the target.
+//! * **`coax_chain`** — the claim under test is that the term is UNNECESSARY:
+//!   `coax_chain=False` against the kwarg being absent, asserted as identity
+//!   (same edge count, rest and stiffness sums, energy at three geometries).
+//! * **`kl_diag_scale`** — the DELIVERED stiffness, read back off the model,
+//!   because the pipeline rescales edge stiffness by matching on VALUE and
+//!   `K_KL_PHYSICAL` collides with a match value.
 //! * **`kl_formed_rest`** — rest lengths and the two reports. The pose relaxation
-//!   is iterative and the two L-BFGS-B-free row-sum solvers need not take the same
-//!   path, so the ITERATION COUNT is not asserted; the converged pose and the
-//!   resulting rests are.
+//!   is iterative and two row-sum solvers need not take the same path, so the
+//!   ITERATION COUNT is not asserted; the converged pose and the rests are.
 //! * **`kl_stem_k`** — that a config's `[constants]` softening actually reaches
-//!   the brace construction, rather than being accepted and dropped.
+//!   the brace construction rather than being accepted and dropped.
 //! * **templates** — that the four variants produce FOUR DIFFERENT models on a
-//!   design that uses the template, which is exactly what Python's
-//!   unreachable-branch defect made false.
+//!   design that uses the template.
 //!
 //! # Tolerances
 //!
@@ -55,11 +48,8 @@ const REL_ENERGY: f64 = 1e-10;
 
 /// The parity fixtures: one per reference dump in `refs_dir`.
 ///
-/// Derived rather than declared. A `const` list of design names in a public
-/// repository is disclosure on its own — it says what the maintainers are
-/// building — and the designs themselves are not distributable, so they are
-/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
-/// reference set yields an empty list and every test here skips.
+/// Designs are resolved from `RNATWINE_DESIGNS` at runtime rather than named
+/// here; an absent reference set yields an empty list and every test skips.
 fn fixtures() -> Vec<String> {
     common::fixtures_from_refs(&refs_dir(), &[])
 }
@@ -86,30 +76,23 @@ fn load_ref(part: &str) -> Option<Value> {
 
 /// The triple for a fixture, from `RNATWINE_DESIGNS`.
 ///
-/// `None` only when no registry is configured; a configured registry that is
-/// missing a fixture the reference set names panics inside `require_design`.
+/// `None` only when no registry is configured; a configured registry missing
+/// a fixture the reference set names panics inside `require_design`.
 fn design_files(name: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
     common::require_design(name).map(|d| (d.dat, d.forces, d.txt))
 }
 
 /// The reference assignment the goldens were generated under.
 ///
-/// `dump_reference.design_entry` gave designs with no closed loop of their own
-/// an undeformed sibling, and a golden is only comparable to a Rust run that
-/// saw the SAME template. That pairing is a property of the design set, so it
-/// now travels with the design set — the registry's `[references]` table — and
-/// is not transcribed here. A registry that declares none reproduces the
-/// no-reference arm, and `build_case` reports which template it used.
+/// A golden is only comparable to a run that saw the same template as designs
+/// with no closed loop of their own. That pairing is a property of the design
+/// set and travels with it via the registry's `[references]` table.
 fn reference_for(name: &str) -> Option<(PathBuf, PathBuf)> {
     common::require_design(name).and_then(|d| d.reference)
 }
 
-/// `coax_off.toml`'s flags, read from the shipped file.
-///
-/// Read rather than transcribed, exactly as the dumper does, so the two cannot
-/// drift. The dumper strips the coax-chain family before calling
-/// `build_solve_model`; here the reader has already refused `true` and mapped
-/// `false` onto a field the assembly ignores, so nothing needs stripping.
+/// `coax_off.toml`'s flags, read from the shipped file rather than
+/// transcribed, so the two cannot drift.
 fn coax_off_flags() -> Flags {
     let p = repo_root().join("configs").join("coax_off.toml");
     rnatwine_core::config::Config::load(&p)
@@ -126,8 +109,7 @@ fn f(v: &Value) -> f64 {
 }
 
 /// Build a case and a solve model at `flags`, with the golden's reference and
-/// template choice. Returns the case AND the assembly state, since several
-/// assertions read the state's `_n_*` records.
+/// template choice. Returns the assembly state too, for tests reading `_n_*`.
 fn built_with_state(
     name: &str,
     flags: &Flags,
@@ -149,7 +131,7 @@ fn built(name: &str, flags: &Flags) -> Option<rnatwine_core::model::build::Relax
     built_with_state(name, flags).map(|(c, _)| c)
 }
 
-// ── coax_chain: the term is unnecessary, and that is measured ───────────────
+// ── coax_chain ──────────────────────────────────────────────────────────────
 
 #[test]
 fn coax_chain_false_is_identical_to_the_flag_being_absent() {
@@ -164,9 +146,8 @@ fn coax_chain_false_is_identical_to_the_flag_being_absent() {
     );
 
     for (name, d) in designs {
-        // PYTHON'S OWN TWO ARMS, compared against each other. This is the whole
-        // claim: if these differ, `coax_chain=False` does something and the port
-        // is unfaithful for not having the term.
+        // The claim under test: `coax_chain=False` must be identical to the flag
+        // being absent.
         let a = &d["flag_present_false"];
         let b = &d["flag_absent"];
         assert_eq!(
@@ -190,8 +171,8 @@ fn coax_chain_false_is_identical_to_the_flag_being_absent() {
 #[test]
 fn a_config_may_set_coax_chain_false_but_not_true() {
     use rnatwine_core::config::Config;
-    // The asymmetry is earned by the measurement above: `false` builds exactly
-    // the model the config describes, `true` asks for a term that is not here.
+    // `false` builds exactly the model the config describes; `true` asks for a
+    // term that is not implemented.
     assert!(Config::from_toml("[flags]\ncoax_chain = false\n").is_ok());
     let e = Config::from_toml("[flags]\ncoax_chain = true\n")
         .unwrap_err()
@@ -211,11 +192,9 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
         return;
     };
     let mut checked = 0;
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Guard the fixture LIST rather than each iteration: an empty loop would
+    // never hit the per-iteration skip, and the count assertion below must
+    // still not fire on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -230,8 +209,8 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
         if d.is_null() {
             continue;
         }
-        // The golden is taken at coax_off's flags WITH kl_formed_rest, and the
-        // boost applied after — which is where the port applies it too.
+        // The boost is applied by hand here, after coax_off's flags including
+        // kl_formed_rest, so before/after can both be read.
         let mut flags = coax_off_flags();
         flags.kl_diag_scale = None; // apply by hand, to read before and after
         let Some(mut case) = built(name, &flags) else {
@@ -242,8 +221,8 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
         let idx = kl_diag::kl_diagonal_edges(&case.model, &case.kissing_loops, 1e-6);
         assert_eq!(idx.len(), want_n, "{name}: KL-diagonal edge count");
 
-        // The EDGE LIST, not just its length: a term pricing the right physics on
-        // the wrong edges can still land on a plausible total.
+        // Check the edge LIST, not just its length: a correct total can still
+        // land on the wrong edges.
         let want_edges: Vec<(usize, usize)> = d["diag_edges"]
             .as_array()
             .expect("diag_edges")
@@ -259,8 +238,7 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
         assert_eq!(got, want_edges, "{name}: the boosted edge set differs");
 
         if want_n == 0 {
-            // No diagonals: the boost must be a no-op rather than an error, and
-            // three of the six fixtures are in this state.
+            // A boost over zero diagonals must be a no-op, not an error.
             let before = case.model.energy_gradient(&case.pos_built).0;
             kl_diag::boost_kl_diagonals(&mut case.model, &case.kissing_loops, 4.0);
             let after = case.model.energy_gradient(&case.pos_built).0;
@@ -273,8 +251,8 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
         }
 
         let rep = kl_diag::boost_kl_diagonals(&mut case.model, &case.kissing_loops, 4.0);
-        // THE DELIVERED STIFFNESS, read back off the model — never
-        // `K_KL_PHYSICAL * 4` asserted. 6HBC_prog's is the record's diag_k.
+        // The delivered stiffness, read back off the model, not
+        // `K_KL_PHYSICAL * 4` asserted directly.
         let want_k = f(&d["k_delivered"]);
         let got_k = case.model.stretch.k_edge[idx[0]];
         assert!(
@@ -308,10 +286,9 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
 #[test]
 fn the_boost_target_is_the_approved_records_diag_k() {
     let Some(r) = load_ref("kl_diag") else { return };
-    // 30000 x 4 = 120000, and the approved run record for 6HBC_prog carries
-    // exactly that. Asserted as a NUMBER against the record rather than as an
-    // arithmetic identity, because the point is that what arrives at the edge is
-    // what was asked for.
+    // diag_k = 30000 x 4 = 120000. Asserted as a number against the record
+    // rather than as an arithmetic identity, since the point is that what
+    // arrives at the edge is what was asked for.
     let k = f(&r["designs"]["6HBC_prog"]["k_delivered"]);
     assert!(
         (k - 120_000.0).abs() < 1e-9,
@@ -328,11 +305,9 @@ fn the_formed_rest_retarget_matches_python_on_every_fixture() {
         return;
     };
     let mut checked = 0;
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Guard the fixture LIST rather than each iteration: an empty loop would
+    // never hit the per-iteration skip, and the count assertion below must
+    // still not fire on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -384,10 +359,9 @@ fn the_formed_rest_retarget_matches_python_on_every_fixture() {
             &case.segments,
         );
 
-        // The WELD COUNT, and the median rest before and after. The pose
-        // relaxation is iterative, so its iteration count is deliberately not
-        // asserted (two row-sum solvers need not take the same path); the
-        // CONVERGED result is what parity means here.
+        // The pose relaxation is iterative and need not converge via the same
+        // path as Python, so the iteration count is not asserted — only the
+        // weld count and the converged rest lengths.
         assert_eq!(
             weld.n_weld,
             d["report"]["n_weld"].as_u64().unwrap() as usize,
@@ -400,8 +374,7 @@ fn the_formed_rest_retarget_matches_python_on_every_fixture() {
             f(&d["report"]["med_before_ang"])
         );
         // 1e-6 relative on the AFTER median: it is downstream of the iterative
-        // pose, whose stopping point differs in the last digits between the two
-        // implementations. Five orders tighter than any physical difference.
+        // pose, whose stopping point can differ in the last digits.
         assert!(
             eq_rel(weld.med_after_ang, f(&d["report"]["med_after_ang"]), 1e-6),
             "{name}: median weld rest AFTER, {} against {}",
@@ -409,8 +382,8 @@ fn the_formed_rest_retarget_matches_python_on_every_fixture() {
             f(&d["report"]["med_after_ang"])
         );
 
-        // IDEMPOTENCE, which is why the assembly needs no state guard for this
-        // term. Python has no guard either.
+        // Applying the retarget twice must be idempotent; the assembly relies
+        // on this and carries no state guard for it.
         let rest_once = case.model.stretch.rest_len.clone();
         klformed::apply_formed_rest(
             &mut case.model,
@@ -439,19 +412,16 @@ fn the_formed_rest_retarget_matches_python_on_every_fixture() {
 
 #[test]
 fn the_formed_rest_flag_reaches_the_assembly() {
-    // The defect this guards is the one Python's own comments record twice: a
-    // block nested inside another flag's conditional, so the flag is accepted and
-    // the term never built. The tell there was byte-identical energy with the flag
-    // on and off, so that is exactly what is asserted against.
+    // Guards against the flag being accepted but never reaching the model
+    // build — the tell is byte-identical energy with the flag on and off.
     let mut off = coax_off_flags();
     off.kl_formed_rest = false;
     off.kl_diag_scale = None;
     let mut on = off.clone();
     on.kl_formed_rest = true;
 
-    // Any design with more than one kissing loop exercises this; the flag
-    // retargets KL rest lengths, so a design with none would show no change for
-    // the right reason and read as a failure for the wrong one.
+    // Any design with two or more kissing loops exercises this flag; one with
+    // none would show no change for the wrong reason.
     let Some(name) = common::all_names().into_iter().find(|n| {
         common::optional_design(n).is_some_and(|d| {
             rnatwine_core::io::pyfurnace_pk::read_pseudoknots(&d.txt)
@@ -474,7 +444,7 @@ fn the_formed_rest_flag_reaches_the_assembly() {
         (ea - eb).abs() > 1.0,
         "kl_formed_rest changed nothing: {ea} vs {eb} — the flag is not reaching the assembly"
     );
-    // And the state record is populated, so a caller can report the pose.
+    // The state record must be populated, so a caller can report the pose.
     let (_, st) = built_with_state("6HBC_prog", &on).expect("on");
     assert!(
         st.kl_formed_rest.is_some(),
@@ -498,10 +468,9 @@ fn the_stem_brace_stiffness_flag_reaches_the_construction() {
             "{name}: the library constant moved — golden {lib}, compiled {}",
             klm::KL_STEM_K
         );
-        // Both arms, both explicit. Python's `[constants]` rebind is
-        // process-global, so a golden that let one arm read the module attribute
-        // would record both at the config's value — which is what the first
-        // version of the dumper did.
+        // Both arms must be built explicitly: the `[constants]` rebind is
+        // process-global, so reading the module attribute for one arm would
+        // record both at the same value.
         for (arm, want_k) in [("library_default", lib), ("coax_off_3e3", 3.0e3)] {
             let a = &d["arms"][arm];
             let mut flags = coax_off_flags();
@@ -525,8 +494,8 @@ fn the_stem_brace_stiffness_flag_reaches_the_construction() {
             );
             checked += 1;
         }
-        // AND THE TWO ARMS MUST DIFFER. A flag that is accepted and dropped would
-        // give the same sum for both, which is the failure mode being excluded.
+        // The two arms must differ: a flag accepted but dropped would give the
+        // same sum for both.
         let s1 = f(&d["arms"]["library_default"]["sum_k"]);
         let s2 = f(&d["arms"]["coax_off_3e3"]["sum_k"]);
         assert!(
@@ -545,8 +514,8 @@ fn all_four_template_sources_build_and_they_differ() {
         eprintln!("SKIP: no templates reference");
         return;
     };
-    // 6HBC_prog is the design the brief is about, and the one where every KL is
-    // open so the template is genuinely load-bearing.
+    // Both fixtures have every kissing loop open, so the template choice is
+    // load-bearing.
     for name in ["6HBC_prog", "5HTA"] {
         let d = &r["designs"][name];
         if d.is_null() {
@@ -562,8 +531,8 @@ fn all_four_template_sources_build_and_they_differ() {
             let Some(mut case) = built(name, &flags) else {
                 panic!("{name}/{}: build failed", c.as_str());
             };
-            // The template ENTRY COUNT: 16 for a cross-half-only family, 46 once
-            // the intra-half entries are appended.
+            // Template entry count: 16 for a cross-half-only family, 46 once
+            // intra-half entries are appended.
             assert_eq!(
                 case.template.len(),
                 v["template_n_entries"].as_u64().unwrap() as usize,
@@ -580,11 +549,9 @@ fn all_four_template_sources_build_and_they_differ() {
             );
             energies.push((c, got_e));
         }
-        // THE UNREACHABLE-BRANCH ASSERTION. Python's own defect made three of
-        // these arms attach to the handedness block instead of the chain, so every
-        // setting produced a byte-identical model — the tell was identical built
-        // energy for every source. On a design whose loops are all open, four
-        // sources must give four different energies.
+        // Every template source must produce a different built energy on a
+        // design whose loops are all open; three sources giving the same
+        // energy indicates the branch is unreachable.
         for i in 0..energies.len() {
             for j in (i + 1)..energies.len() {
                 let (a, ea) = energies[i];
@@ -603,8 +570,8 @@ fn all_four_template_sources_build_and_they_differ() {
 
 #[test]
 fn the_intra_template_matches_pythons_entries_and_order() {
-    // Float summation is not associative, so the APPEND ORDER is part of parity:
-    // Python iterates strand i then j, then ascending step d, then position.
+    // Float summation is not associative; entry order matters and must match
+    // strand i, then j, then ascending step d, then position.
     let want_n = 6 + 2 * 5; // 6 rungs + 5 diagA + 5 diagB
     let dep = klm::kl_template_deposited(6);
     assert_eq!(dep.len(), want_n);
@@ -612,12 +579,10 @@ fn the_intra_template_matches_pythons_entries_and_order() {
     // Two halves x (5+4+3+2+1) = 30 intra entries on top.
     assert_eq!(intra.len(), want_n + 30, "intra entry count");
     // The base is preserved verbatim at the head, so a coarse base keeps its
-    // cross-half rests untouched — which is what separates `coarse+intra` from
-    // `deposited+intra`.
+    // cross-half rests untouched.
     assert_eq!(&intra[..want_n], &dep[..]);
-    // Every appended entry joins two sites on the SAME strand, which is what
-    // "intra-half" means and what makes `split_template` still classify the six
-    // rungs — and only those — as rungs.
+    // Every appended entry joins two sites on the same strand; `split_template`
+    // must still classify only the six rungs as rungs.
     for e in &intra[want_n..] {
         assert_eq!(e.a.0, e.b.0, "an intra entry must stay on one half");
         assert!(e.a.1 < e.b.1, "an intra entry must run forwards");
@@ -630,14 +595,10 @@ fn the_intra_template_matches_pythons_entries_and_order() {
     );
 }
 
-// ── no reference at all: the user's request ─────────────────────────────────
-
-/// Everything Python can build with no reference, Rust builds identically — and
-/// where Rust builds MORE, it is via the Phase 9 baked motif and nothing else.
+/// Everything Python can build with no reference, Rust builds identically; where
+/// Rust builds more, it is only via the baked motif fallback.
 ///
-/// Renamed from `..._under_a_deposited_template`: the deposited family is no longer
-/// the only route that needs no reference, so a name naming it would understate what
-/// is asserted. See the comment at the branch for the one-way contract.
+/// See the comment at the branch for the one-way contract.
 #[test]
 fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_baked_motif() {
     let Some(r) = load_ref("no_reference") else {
@@ -654,7 +615,7 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
             if g.is_null() {
                 continue;
             }
-            // NO REFERENCE AT ALL, which is the whole point.
+            // No reference is supplied for this build.
             let opts = CaseOptions {
                 kl_template_source: c,
                 ..CaseOptions::new()
@@ -662,19 +623,10 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
             let got = build_case(&dat, &forces, &txt, &opts);
             let py_built = g["built"].as_bool().unwrap_or(false);
 
-            // PHASE 9 CHANGED THIS ASSERTION, DELIBERATELY.
-            //
-            // It used to be a two-way equality: Rust must build exactly when Python
-            // builds. That is no longer the contract. `build_case`'s terminal
-            // fallback is the baked 3HT motif, so a coarse-family build with no
-            // reference SUCCEEDS here where Python raises "no formed KL available
-            // for a template". The user asked for precisely that.
-            //
-            // So the surviving assertion is ONE-WAY: everything Python can build,
-            // Rust must build, with the same template. Rust building MORE is the
-            // recorded divergence and is checked to be exactly the case the baked
-            // motif was added for — a coarse-family source resolving to the
-            // fallback — rather than a silently wider tolerance.
+            // This assertion is one-way: everything Python can build, Rust must
+            // build with the same template. Rust may build more — a coarse-family
+            // source with no reference falls back to the baked motif, which
+            // Python refuses — and that is the only allowed divergence.
             if py_built {
                 assert!(
                     got.is_ok(),
@@ -711,8 +663,8 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
                 "{name}/{}: template entries with no reference",
                 c.as_str()
             );
-            // The two deposited families are exactly the ones that get here, and
-            // `is_self_contained` must agree with what actually built.
+            // The two deposited families are exactly the ones that get here; must
+            // agree with what actually built.
             assert!(
                 c.is_self_contained(),
                 "{name}: {} built with no reference but is not marked self-contained",
@@ -726,13 +678,10 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
 
 #[test]
 fn every_design_that_needs_a_reference_folds_without_one() {
-    // The user's request stated as a test: a design that cannot source its own
-    // kissing-loop template must still build AND assemble a solve model with no
-    // sibling design anywhere in play.
+    // A design that cannot source its own kissing-loop template must still build
+    // and assemble a solve model with no sibling design anywhere in play.
     //
-    // The designs are those the registry declares a reference FOR — that is
-    // exactly the set that would otherwise need one — rather than a list of
-    // names, which this repository does not carry.
+    // The designs checked are those the registry declares a reference for.
     let Some(reg) = common::designs() else {
         eprintln!(
             "{}",
@@ -785,8 +734,7 @@ fn every_design_that_needs_a_reference_folds_without_one() {
 #[test]
 fn the_coax_off_config_loads_and_carries_the_recipes_flags() {
     let f = coax_off_flags();
-    // Every flag the recipe needs, checked against the shipped file rather than
-    // against a transcription.
+    // Every flag the recipe needs, checked against the shipped file.
     assert!(f.kl_formed_rest, "coax_off must set kl_formed_rest");
     assert_eq!(
         f.kl_stem_k,
@@ -803,9 +751,7 @@ fn the_coax_off_config_loads_and_carries_the_recipes_flags() {
     assert_eq!(f.k_diagonal_bend, Some(3676.0));
     assert!(f.twist_term && (f.twist_scale - 16.0).abs() < 1e-12);
     assert!(f.kl_half_rigid && f.kl_stem_braces && f.capsules);
-    // The boost is NOT in the config — it was a script constant upstream, and it
-    // is supplied as a parameter. Recorded here so the recipe is not mistaken for
-    // "just load the config".
+    // The boost is not in the config; it is supplied as a parameter.
     assert_eq!(
         f.kl_diag_scale, None,
         "coax_off.toml does not carry the x4 boost; the recipe supplies it"
@@ -822,10 +768,8 @@ fn the_recipe_reproduces_the_approved_energy() {
     if d.is_null() {
         return;
     }
-    // BUILT energy, not solved: this test must stay fast, and the solved figure is
-    // measured through the CLI and recorded in PORT_LOG. What is asserted here is
-    // that the ASSEMBLY the solve starts from is the same one Python assembles —
-    // which is the part a unit test can pin.
+    // Built energy, not solved, so this test stays fast. Asserts that the
+    // assembly the solve starts from matches Python's.
     let mut flags = coax_off_flags();
     flags.kl_diag_scale = Some(4.0);
     let (mut case, st) = built_with_state("6HBC_prog", &flags).expect("build");
@@ -836,7 +780,7 @@ fn the_recipe_reproduces_the_approved_energy() {
         eq_rel(got, want, REL_ENERGY),
         "the recipe's BUILT energy {got} against Python's {want}"
     );
-    // And the delivered boost, from the state record rather than recomputed.
+    // The delivered boost, from the state record rather than recomputed.
     let rep = st.kl_diag.expect("the boost must be recorded");
     assert!(
         (rep.k_after.expect("k_after") - 120_000.0).abs() < 1e-9,

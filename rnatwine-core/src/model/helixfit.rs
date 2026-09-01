@@ -1,38 +1,13 @@
-//! Ported from Python `model/helixfit.py`.
+//! Fitting a helical stack to an ideal A-form duplex and rigidly aligning it to a design's coordinates.
 //!
-//! Owned by the **Structural terms** track.
+//! [`calibrate`]'s least-squares refinement of the five shape parameters is not
+//! ported; [`fit_segment`] uses fixed parameters instead.
 //!
-//! Fitting a helical stack to an **ideal A-form duplex**: the shape parameters, the
-//! canonical duplex they generate, and the rigid alignment that maps one onto a
-//! design's coordinates.
-//!
-//! # Scope — NOT on the adopted path
-//!
-//! `pipeline.fold(route="plain")` never calls this module: measured 0 calls, and
-//! `ADOPTED_TERMS.md` records the same for `least_squares` at `helixfit.py` line
-//! 170, which is `calibrate`'s optimiser. It is reached only through the
-//! bendable/staged routes and the viewer.
-//!
-//! It is ported anyway because the **PDB exporter** (`rnatwine-pdb`, a stated
-//! deliverable) needs `ideal_duplex` and `HelixFit` to place full-atom residues, and
-//! because the ideal-duplex parameters here are the reference geometry the rest of
-//! this track's tests are built on.
-//!
-//! What is **deliberately not ported**: [`calibrate`]'s least-squares refinement of
-//! the five shape parameters. It needs a nonlinear optimiser, has zero calls on the
-//! adopted path, and fitting shape parameters per design is a research operation
-//! rather than part of the solve. The fixed-parameter [`fit_segment`] is what the
-//! exporter and the viewer actually use.
-//!
-//! # These constants differ from the ones elsewhere in the crate
-//!
-//! `AFORM_RISE_NM` here is **0.2800**, while `model::stacking::AFORM_RISE_NM` and
-//! `solve::twist::RISE_NM` are **0.281**. Both values are in the live Python source,
-//! in modules that do not talk to each other. The 0.2800 is the ideal-duplex
-//! generator's rise (what `ideal_duplex` and therefore the PDB placement use); the
-//! 0.281 is the A-form step the energy terms are calibrated against. Reconciling
-//! them would change either the exporter's geometry or the solved energy, so both
-//! are carried with their own names and this note.
+//! `AFORM_RISE_NM` here (0.2800) is the ideal-duplex generator's rise for PDB
+//! placement, distinct from `model::stacking::AFORM_RISE_NM` and
+//! `solve::twist::RISE_NM` (0.281), the A-form step the energy terms are
+//! calibrated against. Must not be unified: doing so changes either the
+//! exporter's geometry or the solved energy.
 
 use crate::error::{Error, Result};
 use crate::geom::{norm, sub, Positions, Vec3};
@@ -83,7 +58,7 @@ impl Default for HelixParams {
 }
 
 impl HelixParams {
-    /// The five parameters as a vector, in Python's order. Python: `as_vector`.
+    /// The five parameters as a vector, in a fixed order.
     #[must_use]
     pub fn as_vector(&self) -> [f64; 5] {
         [
@@ -95,7 +70,7 @@ impl HelixParams {
         ]
     }
 
-    /// Rebuild from that vector. Python: `from_vector`.
+    /// Rebuild from that vector.
     #[must_use]
     pub fn from_vector(v: [f64; 5]) -> Self {
         Self {
@@ -111,7 +86,7 @@ impl HelixParams {
 /// One segment fitted to an ideal duplex.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HelixFit {
-    /// Which stack this is, or `None` for an unlabelled fit (Python uses -1).
+    /// Which stack this is, or `None` for an unlabelled fit.
     pub stack: Option<usize>,
     /// Base pairs fitted.
     pub n_bp: usize,
@@ -125,7 +100,7 @@ pub struct HelixFit {
 
 impl HelixFit {
     /// Unit helix axis in the design frame — the canonical axis is `+z`, so this is
-    /// the rotation's third **column**. Python: the `axis` property.
+    /// the rotation's third column.
     #[must_use]
     pub fn axis(&self) -> Vec3 {
         let c = [
@@ -137,19 +112,16 @@ impl HelixFit {
         crate::linalg::scale(c, 1.0 / n)
     }
 
-    /// Axis point at the first base pair. Python: `start`.
+    /// Axis point at the first base pair.
     #[must_use]
     pub fn start(&self) -> Vec3 {
         self.translation
     }
 
-    /// Axis point at the last base pair. Python: `end`.
+    /// Axis point at the last base pair.
     ///
-    /// Uses the module constant [`AFORM_RISE_NM`], **not** the fit's own `rise` —
-    /// Python does the same (`self.translation + self.axis * (self.n_bp - 1) *
-    /// AFORM_RISE_NM`), so a fit made with non-default parameters reports an `end`
-    /// inconsistent with its own geometry. Reproduced rather than corrected: a caller
-    /// comparing `end` against Python's would otherwise diverge.
+    /// Uses the module constant [`AFORM_RISE_NM`], not the fit's own `rise` — a fit
+    /// with non-default parameters reports an `end` inconsistent with its own geometry.
     #[must_use]
     pub fn end(&self) -> Vec3 {
         crate::linalg::add(
@@ -161,9 +133,8 @@ impl HelixFit {
 
 /// Canonical ideal A-form duplex, axis along `+z`, first base pair at the origin.
 ///
-/// Python: `ideal_duplex`. Returns `(strand_a, strand_b)` in base-pair order, so
-/// `a[k]` pairs with `b[k]`. Coordinates are **oxDNA backbone sites**, which is what
-/// a `.dat` file stores — not phosphate or C1' positions.
+/// Returns `(strand_a, strand_b)` in base-pair order, so `a[k]` pairs with `b[k]`.
+/// Coordinates are oxDNA backbone sites, not phosphate or C1' positions.
 ///
 /// # Errors
 ///
@@ -190,7 +161,6 @@ pub fn ideal_duplex(n_bp: usize, p: HelixParams) -> Result<(Vec<Vec3>, Vec<Vec3>
 }
 
 /// Split a segment's base-pair list into the two strands' coordinates.
-/// Python: `segment_coords`.
 #[must_use]
 pub fn segment_coords(pos: &Positions, seg: &[(usize, usize)]) -> (Vec<Vec3>, Vec<Vec3>) {
     (
@@ -201,14 +171,11 @@ pub fn segment_coords(pos: &Positions, seg: &[(usize, usize)]) -> (Vec<Vec3>, Ve
 
 /// Fit one segment to an ideal duplex of the same base-pair count.
 ///
-/// Python: `fit_segment`. The alignment is [`crate::linalg::rigid_align`], a
-/// **reflection-free** Kabsch fit — a mirrored fit would report a small RMSD on a
-/// duplex of the wrong handedness, which is the failure `solve::chirality` exists to
-/// price.
+/// Uses [`crate::linalg::rigid_align`], a reflection-free Kabsch fit — a mirrored
+/// fit would report a small RMSD on a duplex of the wrong handedness.
 ///
-/// The two strands are stacked (`[a; b]`) before alignment, so the fit uses both
-/// backbones rather than the midpoints, and the strand phase `delta` is part of what
-/// is being matched.
+/// The two strands are stacked (`[a; b]`) before alignment, so the fit matches
+/// both backbones and the strand phase `delta`, not just the midpoints.
 ///
 /// # Errors
 ///
@@ -243,10 +210,10 @@ pub fn fit_segment(
     })
 }
 
-/// Fit every segment of at least `min_bp` base pairs. Python: `fit_all`.
+/// Fit every segment of at least `min_bp` base pairs.
 ///
-/// Segments below the floor are **skipped**, so the returned fits carry their own
-/// stack index rather than being positionally aligned with `segments`.
+/// Segments below the floor are skipped, so returned fits carry their own stack
+/// index rather than being positionally aligned with `segments`.
 pub fn fit_all(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
@@ -263,10 +230,8 @@ pub fn fit_all(
 
 /// Helix axis direction from base-pair midpoints, from index `a` to index `b`.
 ///
-/// Python: `axis_direction`, which defaults to `a = 0, b = 11` — **one full helical
-/// turn**, and that is the point: base-pair midpoints spiral about the axis, so a
-/// chord over less than a turn measures the spiral rather than the axis. The Python
-/// source records four separate false measurements produced by unsmoothed fits.
+/// Defaults to a span of one full helical turn: midpoints spiral about the axis,
+/// so a shorter chord measures the spiral rather than the axis.
 ///
 /// Returns `None` when the midpoints are too few or the chord degenerate.
 #[must_use]
@@ -278,7 +243,7 @@ pub fn axis_direction(midpoints: &[Vec3], a: usize, b: usize) -> Option<Vec3> {
     crate::linalg::normalized(sub(midpoints[hi], midpoints[a]), 1e-9)
 }
 
-/// Map canonical coordinates into the design frame. Python: `place`.
+/// Map canonical coordinates into the design frame.
 #[must_use]
 pub fn place(fit: &HelixFit, coords: &[Vec3]) -> Vec<Vec3> {
     coords
@@ -287,10 +252,10 @@ pub fn place(fit: &HelixFit, coords: &[Vec3]) -> Vec<Vec3> {
         .collect()
 }
 
-/// Map design-frame coordinates back to canonical. Python: `unplace`.
+/// Map design-frame coordinates back to canonical.
 ///
-/// The inverse of [`place`]: since the rotation is proper orthogonal, the inverse is
-/// the transpose, so this needs no matrix inversion.
+/// Inverse of [`place`]; the rotation is proper orthogonal, so the inverse is
+/// just the transpose.
 #[must_use]
 pub fn unplace(fit: &HelixFit, coords: &[Vec3]) -> Vec<Vec3> {
     let rt = crate::linalg::transpose(&fit.rotation);
@@ -320,9 +285,8 @@ mod tests {
             assert!((a[k][2] - p.rise * k as f64).abs() < 1e-12);
             assert!((b[k][2] - (p.rise * k as f64 + p.stagger)).abs() < 1e-12);
         }
-        // Twist between consecutive base pairs on one strand. `atan2` returns
-        // (-pi, pi], so consecutive differences must be WRAPPED: at 32.73 deg/bp the
-        // 6th step crosses +180 and reads -327.27 unwrapped, which is the same angle.
+        // `atan2` returns (-pi, pi], so consecutive differences must be wrapped: at
+        // 32.73 deg/bp the 6th step crosses +180 and reads -327.27 unwrapped.
         let ang = |v: Vec3| v[1].atan2(v[0]);
         let wrap = crate::solve::curl::wrap180;
         for k in 0..10 {
@@ -337,9 +301,8 @@ mod tests {
 
     #[test]
     fn this_modules_rise_differs_from_the_energy_terms_rise() {
-        // Both are live in the Python source, in modules that do not talk to each
-        // other. Pinned so a later "cleanup" cannot silently unify them: one would
-        // change the exporter's geometry, the other the solved energy.
+        // Pinned so a later change cannot silently unify these: one affects
+        // the exporter's geometry, the other the solved energy.
         assert_eq!(AFORM_RISE_NM, 0.2800);
         assert_eq!(crate::model::stacking::AFORM_RISE_NM, 0.281);
         assert_eq!(crate::solve::twist::RISE_NM, 0.281);
@@ -373,8 +336,7 @@ mod tests {
         for k in 0..3 {
             assert!((got[k] - axis[k]).abs() < 1e-10, "{got:?} vs {axis:?}");
         }
-        // Proper rotation, no reflection — which is what keeps a mirrored duplex
-        // from fitting well.
+        // Proper rotation, no reflection — a mirrored duplex must not fit well.
         assert!((det(&fit.rotation) - 1.0).abs() < 1e-12);
     }
 

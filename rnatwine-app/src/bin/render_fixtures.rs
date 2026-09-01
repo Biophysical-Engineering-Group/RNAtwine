@@ -1,11 +1,5 @@
-//! Headless renders of every fixture, plus the topology cross-check that makes
-//! them evidence rather than decoration.
-//!
-//! For each design this renders four views — the default strain map, a KL-role
-//! view, a built-vs-relaxed overlay and a clash view — and prints a line stating
-//! what the *metrics* say should be visible, so a reader can check the picture
-//! against the numbers rather than against an impression.
-//!
+//! Renders every fixture (default strain map, KL-role view, built-vs-relaxed
+//! overlay, clash view) and prints the metrics each picture must match.
 //! ```text
 //! cargo run --release -p rnatwine-app --bin render-fixtures
 //! cargo run --release -p rnatwine-app --bin render-fixtures -- 3HT
@@ -87,13 +81,9 @@ fn topology_line(s: &Scene) -> String {
 
 fn main() -> Result<()> {
     let only: Vec<String> = std::env::args().skip(1).collect();
-    // GPU vs CPU. `offscreen::Headless` is the wgpu path and is what runs on a
-    // machine with a display; this sandbox has no Metal device
-    // (MTLCreateSystemDefaultDevice returns NULL), so the renders below go
-    // through `raster`, which consumes the SAME DrawData and uses the same
-    // analytic intersections as the impostor shaders. What is being verified
-    // here is the scene — where KL halves, crossovers and open loops are — and
-    // that lives in DrawData, identically on both paths.
+    // Falls back to `raster` (CPU) when no GPU adapter is available; both paths
+    // consume the same DrawData and analytic intersections, so scene content is
+    // identical either way.
     match rnatwine_app::offscreen::Headless::new() {
         Ok(hl) => println!("GPU adapter: {} ({})\n", hl.adapter_name, hl.backend),
         Err(e) => println!("no GPU adapter ({e}); rendering on the CPU rasteriser\n"),
@@ -119,9 +109,7 @@ fn main() -> Result<()> {
         let l = loader::load_and_solve(name)?;
         let s = &l.scene;
 
-        // One camera for all four views of a design, so the panels are directly
-        // comparable — the same argument the HTML viewer makes for its synced
-        // views. The canonical frame makes it reproducible across runs.
+        // One camera for all four views of a design, so the panels are directly comparable.
         let cam = Camera::framing(&s.bounds, 42_f32.to_radians());
 
         let views: [(&str, ViewOptions); 4] = [
@@ -190,11 +178,8 @@ fn main() -> Result<()> {
         );
         lines.push(line);
 
-        // Per-loop detail. The brief is explicit that the boolean alone is not
-        // reportable: 5HTA is 0/4 and 6HBC_prog 0/5 with every gap closed at
-        // 10.03 A, and 6HBC_prog's clasp loop fails differently from its body
-        // loops. Printing every loop's gap AND twist is what lets a reader see
-        // that rather than take it on trust.
+        // Per-loop gap and twist, not just the pass/fail boolean, so a reader can
+        // see how a loop failed rather than take it on trust.
         for u in &s.kl_units {
             println!("      {}", u.describe());
         }
@@ -215,8 +200,8 @@ fn main() -> Result<()> {
                 worst.d_nm
             );
         }
-        // The axis-sign record. If a future run reports different flips for the
-        // same design, the framing changed and the PNGs are not comparable.
+        // Axis-sign record: a different flip set for the same design on a later run
+        // means the framing changed and the PNGs are not comparable.
         println!(
             "      frame flips {:?} fixed by nt {:?}",
             s.frame_flips, s.frame_reference_nt
@@ -232,8 +217,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Compile-time reminder that the classification the renders assert on is the
-/// one the physics defines.
+/// Compile-time check that the classification the renders assert on matches
+/// the physics-defined failure modes.
 #[allow(dead_code)]
 fn _modes() -> [FailureMode; 4] {
     [

@@ -1,40 +1,24 @@
 //! Arcball camera, and the framing transform that makes a design's default view
 //! reproducible.
 //!
-//! # The axis-sign problem, and how this module fixes it
+//! # Axis-sign convention
 //!
-//! `rnatwine_core::analysis::report::principal_frame` projects a structure onto
-//! its principal axes so a flat origami lies in the xy plane — exactly the
-//! transform a default camera framing wants. But its doc comment records that
-//! **the axis signs are arbitrary and do not match numpy**: a singular vector is
-//! defined only up to sign, LAPACK and the port's Jacobi SVD resolve it
-//! differently, and here (unlike in `kabsch_rotation`, where the signs cancel)
-//! the ambiguity reaches the output.
-//!
-//! No metric reads it, so the physics is unaffected — but a viewer that framed
-//! straight off `principal_frame` would show the same design mirrored about a
-//! principal plane from one run to the next, and a screenshot could not be
-//! compared against an earlier one. PORT_LOG.md hands this to whoever needs a
-//! reproducible sign.
-//!
-//! [`canonical_frame`] fixes it with a rule that depends only on the structure,
-//! never on the SVD's internal tie-breaking:
+//! `rnatwine_core::analysis::report::principal_frame` projects onto principal
+//! axes, but a singular vector's sign is arbitrary and not reproducible across
+//! implementations. [`canonical_frame`] fixes it with a rule depending only on
+//! the structure:
 //!
 //! 1. Each axis is oriented so the **5' terminus** (nucleotide 0) has a
-//!    non-negative coordinate on it. Nucleotide 0 is a property of the design,
-//!    identical in both codebases.
-//! 2. If two axes are flipped the handedness is preserved; if one or three are,
-//!    the frame becomes left-handed and the structure renders mirrored. So after
-//!    step 1 the **third** axis is flipped again whenever the determinant is
-//!    negative, restoring a right-handed frame.
+//!    non-negative coordinate on it.
+//! 2. Flipping an axis an odd number of times mirrors the structure, which is
+//!    physically wrong (RNA is chiral). So after step 1 the **third** axis is
+//!    flipped again whenever the determinant is negative, restoring a
+//!    right-handed frame.
 //! 3. A coordinate within `SIGN_DEADBAND` of zero cannot be used as a sign
-//!    reference — the comparison would be decided by float noise. The rule then
-//!    falls through to the first nucleotide (scanning 5'->3') whose coordinate on
-//!    that axis clears the band, and to `+1` if the whole design is degenerate
-//!    on that axis.
-//!
-//! Rule 3 matters in practice: a symmetric design can place nucleotide 0 almost
-//! exactly on a principal plane, and there the raw rule would be a coin flip.
+//!    reference — the comparison would be decided by float noise. The rule
+//!    falls through to the first nucleotide (scanning 5'->3') whose coordinate
+//!    on that axis clears the band, and to `+1` if the whole design is
+//!    degenerate on that axis.
 
 use rnatwine_core::analysis::report::principal_frame;
 use rnatwine_core::geom::Positions;
@@ -109,8 +93,7 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
     let mut reference_nt: [Option<usize>; 3] = [None; 3];
 
     for (axis, flip) in flips.iter_mut().enumerate() {
-        // Scan 5'->3' for the first nucleotide that clears the deadband. On a
-        // well-formed design that is nucleotide 0 and the loop runs once.
+        // Scan 5'->3' for the first nucleotide that clears the deadband.
         for i in 0..n {
             let v = projected.row(i)[axis];
             if v.abs() > SIGN_DEADBAND {
@@ -121,11 +104,9 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
         }
     }
 
-    // Restoring handedness. An odd number of flips is a reflection, which would
-    // render the structure as its own mirror image — and RNA handedness is
-    // physical: the port has a whole `chirality` term about it. Flipping the
-    // third axis again costs the least (it is the least-extended direction, so
-    // the framing changes least) and always restores det = +1.
+    // An odd number of flips is a reflection, which mirrors the structure;
+    // RNA handedness is physical. Flipping the third axis again always
+    // restores det = +1.
     if flips[0] * flips[1] * flips[2] < 0.0 {
         flips[2] = -flips[2];
         reference_nt[2] = None;
@@ -138,11 +119,10 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
         })
         .collect();
 
-    // The transform itself, recomputed the same way `principal_frame` does so the
-    // two cannot drift: the centroid comes from the REFERENCE cloud when one was
-    // supplied (that is what makes a built/relaxed overlay share a frame), and the
-    // axes are the right singular vectors of the centred reference, with this
-    // frame's flips folded in.
+    // Recomputed the same way `principal_frame` does so the two cannot drift:
+    // the centroid comes from the REFERENCE cloud when one was supplied, and
+    // the axes are the right singular vectors of the centred reference, with
+    // this frame's flips folded in.
     let refp = reference.unwrap_or(pos);
     let rrows: Vec<rnatwine_core::geom::Vec3> = refp.rows().collect();
     let centre = rnatwine_core::linalg::mean(&rrows);
@@ -226,11 +206,10 @@ impl Bounds {
 /// A named camera orientation. See [`Camera::view_preset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewPreset {
-    /// Down the canonical normal — the default, and the frame every fixture PNG
-    /// was rendered in.
+    /// Down the canonical normal — the default.
     Canonical,
-    /// Along the longest principal axis. The readable view of a bundle whose
-    /// canonical frame is edge-on.
+    /// Along the longest principal axis. Readable when the canonical frame is
+    /// edge-on.
     DownLong,
     /// Along the second principal axis.
     DownSecond,
@@ -241,24 +220,10 @@ pub enum ViewPreset {
 /// The aspect ratio of each preset's view, so the UI can show the user what
 /// each button would give them.
 ///
-/// # Why this reports rather than recommends
-///
-/// The renderer track asked for a framing affordance because
-/// `Nanopore_8H_bKL`'s canonical view is an unreadable slab, and noted it as
-/// "~1400x120 px". **That figure overstates it.** Measured on the built
-/// geometry in the canonical frame (`examples/framing_probe`), the nanopore's
-/// extents are 39.4 x 19.3 x 17.2 nm — a 2.04:1 bounding box, rising to 4.29:1
-/// at a 10-90 percentile trim because two hairpins protrude perpendicular to
-/// the bundle and inflate the box. The ink in `renders/Nanopore_8H_bKL_kl.png`
-/// spans roughly 690x140 px, so about 4.9:1. The finding is real — the bundle
-/// interior genuinely cannot be read edge-on — but the number was not.
-///
-/// An automatic "you should reframe this" rule was written and then removed: on
-/// six designs it could not be made to fire on the nanopore without also firing
-/// on `origami_plus2`, a 198-nt rod where the alternative view shows less. Six
-/// designs is not enough to fit a threshold, and a recommendation that is wrong
-/// a third of the time is worse than a number the user can read. So this
-/// returns the measurements and the UI offers all the presets.
+/// Returns measurements rather than a recommendation: a fixed threshold for
+/// "reframe this" cannot be made to fire on a slab-like bundle without also
+/// firing on designs where the alternative view is worse, so the UI offers
+/// all the presets and lets the user read the numbers.
 #[must_use]
 pub fn framing_aspects(bounds: &Bounds) -> [(ViewPreset, f32); 3] {
     let e = [
@@ -287,9 +252,6 @@ pub fn framing_aspects(bounds: &Bounds) -> [(ViewPreset, f32); 3] {
 #[derive(Debug, Clone)]
 pub struct Camera {
     /// Point the camera orbits.
-    ///
-    /// See [`Camera::view_preset`] for the framing affordance the renderer track
-    /// asked for on edge-on designs.
     pub target: Vec3,
     /// Orientation of the camera basis relative to world axes.
     pub rotation: [f32; 4],
@@ -369,10 +331,10 @@ impl Camera {
 
     /// Near and far planes chosen from the current distance and scene radius.
     ///
-    /// Both are derived rather than constant because these designs span 23 to
-    /// 36 nm and a fixed near plane either clips the front of a large one or
-    /// wastes the whole depth range on a small one. The near plane is kept at
-    /// `distance/1000` at worst, which keeps 24-bit depth precision comfortable.
+    /// Both are derived rather than constant, since designs span a wide size
+    /// range and a fixed near plane either clips a large one or wastes depth
+    /// range on a small one. The near plane is kept at `distance/1000` at
+    /// worst, which keeps 24-bit depth precision comfortable.
     #[must_use]
     pub fn depth_range(&self, scene_radius: f32) -> (f32, f32) {
         let far = (self.distance + scene_radius * 2.0).max(1.0);
@@ -431,20 +393,13 @@ impl Camera {
 
     /// Snap to a named view.
     ///
-    /// The canonical frame is correct and stays the default. This exists because
-    /// correct is not always readable: `Nanopore_8H_bKL`'s principal axes put
-    /// its 8-helix bundle nearly **in-plane**, so the canonical view is a
-    /// ~1400x120 px slab whose interior cannot be read. [`ViewPreset::DownLong`]
-    /// looks along the long axis and turns that slab into a cross-section
-    /// through the bundle.
-    ///
-    /// A preset rotates the camera and nothing else. The geometry, the canonical
-    /// frame and every reported number are untouched — this is a framing
-    /// affordance, not a change of model.
+    /// A preset rotates the camera and nothing else. The geometry, the
+    /// canonical frame and every reported number are untouched — this is a
+    /// framing affordance, not a change of model.
     pub fn view_preset(&mut self, preset: ViewPreset) {
         // The canonical frame is x = longest principal axis, y = second,
         // z = normal, and identity looks down -Z.
-        let h = std::f32::consts::FRAC_PI_4; // half of 90 degrees
+        let h = std::f32::consts::FRAC_PI_4;
         self.rotation = match preset {
             ViewPreset::Canonical => [0.0, 0.0, 0.0, 1.0],
             // 90 deg about Y: the eye moves onto the X axis, so the view runs
@@ -514,8 +469,7 @@ mod tests {
 
     fn ring(n: usize, r: f64, z_wave: f64) -> Positions {
         // A closed ring with a slight out-of-plane wave: three distinct
-        // principal extents, so the axis ordering is unambiguous and only the
-        // signs are in question.
+        // principal extents, so only the signs are in question.
         let rows: Vec<[f64; 3]> = (0..n)
             .map(|i| {
                 let t = i as f64 / n as f64 * std::f64::consts::TAU;
@@ -527,10 +481,9 @@ mod tests {
 
     #[test]
     fn the_canonical_frame_is_invariant_to_flipping_the_input_axes() {
-        // This is the property the whole module exists for. `principal_frame`'s
-        // sign is arbitrary; simulate the SVD resolving it the other way by
-        // negating an input axis, and require the canonical frame to come out
-        // the same up to the deadband.
+        // `principal_frame`'s sign is arbitrary; simulate the SVD resolving it
+        // the other way by negating an input axis, and require the canonical
+        // frame to come out the same up to the deadband.
         let p = ring(64, 8.0, 1.5);
         let mirrored = Positions::from_rows(
             &(0..p.len())
@@ -554,9 +507,8 @@ mod tests {
 
     #[test]
     fn the_canonical_frame_stays_right_handed() {
-        // An odd number of sign flips is a reflection. RNA handedness is
-        // physical — the port has a chirality term — so a mirrored render is a
-        // wrong picture, not a different viewpoint.
+        // An odd number of sign flips is a reflection; RNA handedness is
+        // physical, so a mirrored render is a wrong picture.
         for wave in [0.0, 0.5, 1.5, 4.0] {
             let f = canonical_frame(&ring(48, 6.0, wave), None);
             assert!(frame_det(f.flips) > 0.0, "wave {wave}: flips {:?}", f.flips);
@@ -566,12 +518,10 @@ mod tests {
     #[test]
     fn the_sign_reference_skips_nucleotides_inside_the_deadband() {
         // `principal_frame` centres the cloud, so a nucleotide projects to zero
-        // on every axis exactly when it sits at the CENTROID — not when it sits
-        // at the origin. These six coordinates sum to zero, putting nucleotide 0
-        // on the centroid while leaving three well-separated principal extents
-        // (singular values 10.23 / 5.69 / 2.19, so the axis ORDER is unambiguous
-        // and only the signs are in question). Orienting toward nucleotide 0
-        // here would be decided by float noise.
+        // on every axis exactly when it sits at the centroid. These coordinates
+        // put nucleotide 0 on the centroid while leaving three well-separated
+        // principal extents, so only the signs are in question. Orienting
+        // toward nucleotide 0 here would be decided by float noise.
         let rows = vec![
             [0.0, 0.0, 0.0],
             [-6.0, -2.0, -1.3],
@@ -730,18 +680,16 @@ mod tests {
 
     #[test]
     fn the_reported_aspects_are_the_ones_each_preset_would_actually_show() {
-        // The nanopore's measured extents (examples/framing_probe, canonical
-        // frame, built geometry).
+        // Measured extents of an elongated design, canonical frame, built geometry.
         let b = Bounds::of(&[[0.0; 3], [39.4, 19.3, 17.2]]);
         let a: std::collections::HashMap<_, _> = framing_aspects(&b).into_iter().collect();
         // Canonical shows x against y.
         assert!((a[&ViewPreset::Canonical] - 39.4 / 19.3).abs() < 1e-4);
-        // DownLong shows the cross-section, y against z — much rounder, which is
-        // the whole reason the preset exists.
+        // DownLong shows the cross-section, y against z — much rounder.
         assert!((a[&ViewPreset::DownLong] - 19.3 / 17.2).abs() < 1e-4);
         assert!(
             a[&ViewPreset::DownLong] < a[&ViewPreset::Canonical],
-            "on the nanopore, looking down the long axis must be the rounder view"
+            "looking down the long axis must be the rounder view"
         );
         // DownSecond shows x against z.
         assert!((a[&ViewPreset::DownSecond] - 39.4 / 17.2).abs() < 1e-4);

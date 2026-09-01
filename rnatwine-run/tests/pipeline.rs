@@ -1,10 +1,7 @@
 //! The assembled pipeline, end to end, on the real fixtures:
 //! load -> solve -> report -> save run -> reload -> write `.dat` -> export PDB.
 //!
-//! This is the test the CLI's six-fixture run is the manual form of. It is the
-//! only place the *composition* is checked — every crate below is separately
-//! under parity, and composing them is where a unit mismatch or a stale
-//! coordinate array would surface.
+//! Checks the composition of the crates below, not their individual behaviour.
 //!
 //! `#[ignore]`d because it solves every design (about 7 s total, release). Run
 //! with `cargo test --release -p rnatwine-app --test pipeline -- --ignored
@@ -25,12 +22,8 @@ fn root() -> PathBuf {
 
 /// Every design `RNATWINE_DESIGNS` resolves, with its reference assignment.
 ///
-/// Empty when no registry is configured, which is the fresh-clone case: this
-/// repository ships no design data, so a table of fixture names and paths would
-/// point at nothing. The reference pairing comes from the registry's own
-/// `[references]` table — diverging from it changes the KL template and
-/// therefore the physics, which is why it travels with the designs rather than
-/// being transcribed here.
+/// Empty when no registry is configured, which is the fresh-clone case. The
+/// reference pairing comes from the registry's own `[references]` table.
 fn fixtures() -> Vec<(String, PathBuf, Option<PathBuf>)> {
     common::all_names()
         .into_iter()
@@ -44,11 +37,8 @@ fn fixtures() -> Vec<(String, PathBuf, Option<PathBuf>)> {
 /// The recorded fold result for a design, from the registry's `[goldens]`.
 ///
 /// `(energy, termination, kl_formed, kl_total, clashes, stacks_disturbed)`.
-/// `None` when the registry declares none — an energy and a formed-loop count
-/// describe a design as surely as its name does, so the port's table travels
-/// with the design set and is not transcribed into this public repository. A
-/// run without goldens still folds every design, prints all four solve metrics,
-/// and asserts the invariants; it just cannot compare against a recorded value.
+/// `None` when the registry declares none; the run still folds, prints all
+/// four solve metrics, and asserts the invariants without comparing.
 fn fold_golden(name: &str) -> Option<(f64, String, usize, usize, usize, usize)> {
     let r = common::designs()?;
     Some((
@@ -62,7 +52,7 @@ fn fold_golden(name: &str) -> Option<(f64, String, usize, usize, usize, usize)> 
 }
 
 /// The recorded **built**-geometry export figures: `(atoms, in_tolerance,
-/// defects)`. Same reasoning as [`fold_golden`].
+/// defects)`.
 fn export_golden(name: &str) -> Option<(usize, f64, usize)> {
     let r = common::designs()?;
     Some((
@@ -123,10 +113,12 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
             s.solve_s
         );
 
-        // Invariants first: these hold whatever the registry is, and they are
-        // the ones the standing rules name — all four metrics reported, a
-        // capped run never called success, formed never exceeding total.
-        assert!(r.kl_formed_n() <= r.kl_total(), "{name}: formed exceeds total");
+        // All four metrics reported, a capped run never called success,
+        // formed never exceeding total.
+        assert!(
+            r.kl_formed_n() <= r.kl_total(),
+            "{name}: formed exceeds total"
+        );
         assert!(r.energy_final.is_finite(), "{name}: non-finite energy");
 
         let Some((e_ref, t_ref, klf, klt, clash, stacks)) = fold_golden(name) else {
@@ -135,15 +127,14 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
         compared += 1;
         let t_ref = t_ref.as_str();
 
-        // Energy to 1e-6 relative: PORT_LOG records the table to six decimals.
+        // Energy compared to 1e-6 relative precision.
         let rel = (r.energy_final - e_ref).abs() / e_ref.abs().max(1.0);
         assert!(
             rel < 1e-6,
             "{name}: energy {} vs reference {e_ref} (rel {rel:.2e})",
             r.energy_final
         );
-        // Every integer count is asserted EXACTLY — they are counts, not
-        // measurements, so a tolerance on them would mean nothing.
+        // Integer counts are asserted EXACTLY, not with a tolerance.
         assert_eq!(r.termination.as_str(), t_ref, "{name}: termination");
         assert_eq!(
             (r.kl_formed_n(), r.kl_total()),
@@ -193,15 +184,18 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
         std::fs::remove_file(&rf).ok();
         std::fs::remove_file(&dat_out).ok();
     }
-    println!("compared {} of {} folded design(s) against a recorded golden", compared, fx.len());
+    println!(
+        "compared {} of {} folded design(s) against a recorded golden",
+        compared,
+        fx.len()
+    );
 }
 
 #[test]
 #[ignore = "exports every fixture; run with --ignored"]
 fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
-    // `pos_built` agrees between the two implementations to 1e-16, so there is
-    // no coordinate difference to hide behind: any disagreement here would be a
-    // defect in the assembled export path, not a solve-path divergence.
+    // `pos_built` agrees between implementations to 1e-16, so any disagreement
+    // here is a defect in the assembled export path, not the solve path.
     let dir = scratch();
     println!(
         "\n{:<17} {:>7} {:>14} {:>9} {:>8}",
@@ -234,8 +228,8 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
 
         let out = dir.join(format!("{name}.built.pdb"));
         let pos = case.pos_built.clone();
-        // Built coordinates that no solve touched: the geometry genuinely is
-        // the adopted path's input, so the REMARK records say so truthfully.
+        // Built coordinates that no solve touched: the REMARK records must say
+        // so truthfully.
         let e = session::export_pdb(&files, &case, &pos, &Flags::adopted(), &out)
             .unwrap_or_else(|err| panic!("{name}: {err:#}"));
         println!(
@@ -243,8 +237,7 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
             e.n_atoms, e.in_tolerance, e.median_o3p_ang, e.n_defects
         );
 
-        // The invariant, whatever the registry: the closure pass targets the
-        // ideal O3'-P and must reach it.
+        // The closure pass targets the ideal O3'-P distance and must reach it.
         assert!(
             (e.median_o3p_ang - 1.600).abs() < 1e-3,
             "{name}: median O3'-P is {:.4}, not 1.600",
@@ -255,8 +248,8 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
         };
         exported += 1;
         assert_eq!(e.n_atoms, atoms, "{name}: atom count");
-        // The in-tolerance fraction is a COUNT over steps, so it is asserted to
-        // the precision PORT_LOG records it at, not to a loose tolerance.
+        // The in-tolerance fraction is a count over steps, asserted to the
+        // precision the recorded goldens carry.
         assert!(
             (e.in_tolerance - in_tol).abs() < 5e-5,
             "{name}: in-tolerance {:.6} vs reference {in_tol}",
@@ -270,33 +263,25 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
         );
         std::fs::remove_file(&out).ok();
     }
-    println!("compared {} of {} exported design(s) against a recorded golden", exported, fx.len());
+    println!(
+        "compared {} of {} exported design(s) against a recorded golden",
+        exported,
+        fx.len()
+    );
 }
 
-/// The three fixtures whose relaxed export differs from PORT_LOG's Phase 3
-/// relaxed column, and the attribution.
-///
-/// PORT_LOG's relaxed column was produced by exporting **Python's** relaxed
-/// coordinates. This pipeline exports **Rust's**. Those two geometries are
-/// documented (Phase 2) to sit at different points of one basin on some
-/// fixtures — origami_plus2, 5HTA and Nanopore_8H_bKL — so their exports
-/// legitimately differ, and the difference is a property of the solve path, not
-/// of the exporter. The exporter itself is pinned by
-/// `rnatwine-pdb/tests/export_parity.rs`, which exports Python's coordinates and
-/// reproduces the table exactly.
-///
-/// This test measures the coordinate difference alongside the export difference
-/// so the attribution is a number rather than an assertion.
+/// Measures the relaxed-export difference against the coordinate difference so
+/// that a mismatch is attributed to the solve path or the exporter, not asserted
+/// blind. The exporter itself is pinned by
+/// `rnatwine-pdb/tests/export_parity.rs`.
 #[test]
 #[ignore = "solves and exports every fixture; run with --ignored"]
 fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defect() {
     let dir = scratch();
-    // The Python-side relaxed figures and the RMSD-from-built pair were
-    // transcribed here as two per-design tables. They are results OF designs
-    // this repository does not ship, so they now live in the registry's
-    // `[goldens]` alongside the designs they describe; a run without them still
-    // solves, exports and prints every column, and attributes the difference
-    // from the measurement rather than from an assertion.
+    // The relaxed figures and RMSD pairs used for comparison live in the
+    // registry's `[goldens]`. A run without them still solves, exports and
+    // prints every column, and attributes the difference from the measurement
+    // rather than from an assertion.
     let reg = common::designs();
     let py_relaxed = |n: &str| -> Option<(f64, usize)> {
         let r = reg?;
@@ -358,15 +343,15 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
             e.n_defects
         );
 
-        // The atom count must match regardless: it depends on the topology and
-        // the sequence, not on where the solver stopped.
+        // Atom count depends only on topology and sequence, not on where the
+        // solver stopped, so it must match regardless.
         if let Some((atoms, _, _)) = export_golden(name) {
             assert_eq!(
                 e.n_atoms, atoms,
                 "{name}: atom count must not depend on the geometry"
             );
         }
-        // And the median must stay at the ideal: the closure pass targets it.
+        // The median must stay at the ideal target of the closure pass.
         assert!(
             (e.median_o3p_ang - 1.600).abs() < 1e-3,
             "{name}: median moved"
@@ -379,10 +364,8 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
     }
 
     println!("\ndiffering from the Python-coordinate export: {differing:?}");
-    // Every fixture whose relaxed export differs must be one whose relaxed
-    // COORDINATES differ. A fixture that exports differently from coordinates
-    // that agree would be an export defect, and this is the assertion that
-    // separates the two explanations.
+    // A fixture whose relaxed export differs must be one whose relaxed
+    // coordinates differ; otherwise the difference is an export defect.
     for (name, d) in &differing {
         assert!(
             *d > 1e-4,
@@ -391,35 +374,21 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
         );
     }
 }
-/// The approved 5-of-5 fold on `6HBC_prog`, end to end through the real solve
+/// The approved 5-of-5 fold on this design, end to end through the real solve
 /// path — `configs/coax_off.toml` plus the x4 KL-diagonal boost.
 ///
-/// # Why this is a test and not only a PORT_LOG table
-///
-/// This is the result the user reported as broken, and the diagnosis was that the
-/// port reproduced `adopted.toml` faithfully while the approved run came from a
-/// different config. Once both configs are in scope, "5 of 5 under `coax_off`" is
-/// a claim the tree should keep proving rather than a number in a document.
-///
 /// Asserted: the KL count, the per-KL twist errors against the 5 deg threshold,
-/// the termination label, the DELIVERED diagonal stiffness, and the energy against
-/// Python's re-measured 924.893496. The ITERATION COUNT is deliberately not
-/// asserted — two L-BFGS-B implementations reach the same basin by different
-/// paths, which has been the standing rule since Phase 0 (Rust 9316 against
-/// Python 8387).
+/// the termination label, the DELIVERED diagonal stiffness, and the energy
+/// against 924.893496. The iteration count is not asserted: two L-BFGS-B
+/// implementations reach the same basin by different paths.
 ///
-/// The energy tolerance is 1e-4 RELATIVE, which is 0.09 absolute here. Measured
-/// agreement is 5.4e-6 relative, so the tolerance is ~20x looser than the
-/// observed difference and would still catch a term arriving wrong: dropping the
-/// boost alone moves the energy to 917.36, which is 8e-3 relative — eighty times
-/// the tolerance.
+/// The energy tolerance is 1e-4 relative, which is 0.09 absolute here.
 #[test]
 #[ignore = "solves one design under two configs; run with --ignored"]
 fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
-    // The design and the expected outcome both come from the registry: the
-    // recipe is `configs/coax_off.toml`, which ships, and the design it was
-    // approved on does not. A registry that records `coax_off_kl_formed` for a
-    // design elects it for this test.
+    // The design and expected outcome both come from the registry: the recipe
+    // is `configs/coax_off.toml`. A registry that records `coax_off_kl_formed`
+    // for a design elects it for this test.
     let Some(reg) = common::designs() else {
         eprintln!(
             "{}",
@@ -449,22 +418,22 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     let mut flags = rnatwine_core::config::Config::load(&cfg)
         .expect("configs/coax_off.toml must load")
         .flags;
-    // The x4 boost is NOT in the config — upstream it was a script constant, and
-    // the shipped file is the user's. Supplied here as the recipe supplies it.
+    // The x4 boost is not in the config; it is supplied here as the recipe
+    // supplies it.
     assert_eq!(
         flags.kl_diag_scale, None,
         "coax_off.toml must not carry the boost"
     );
     flags.kl_diag_scale = Some(4.0);
 
-    let files = DesignFiles::discover(&dat).expect("6HBC_prog");
+    let files = DesignFiles::discover(&dat).expect("this design");
     let rf = DesignFiles::discover(&reference).expect("3HT");
     let solved = session::solve_blocking(&files, &flags, Some(&(rf.dat, rf.txt)), None)
         .expect("solve")
         .expect("no observer, so it cannot cancel");
     let r = &solved.report;
 
-    // ALL FOUR METRICS, never energy alone.
+    // All four metrics, never energy alone.
     assert_eq!(
         r.termination.as_str(),
         "converged",
@@ -478,19 +447,18 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     assert_eq!(r.kl_formed_n(), 5, "the approved result is 5 of 5");
     assert_eq!(r.kl_total(), 5);
 
-    // Per-KL twist, not the formed boolean alone. The clasp (which had to TRAVEL
-    // 42.16 A) is checked separately from the four body loops, which only had to
-    // re-register from 8.35-8.39 A — a different failure mode.
+    // Per-KL twist is checked, not the formed boolean alone. The clasp and the
+    // four body loops have different failure modes and are checked separately.
     assert_eq!(r.kl.len(), 5);
-    // The clasp is the loop that was NOT already paired in the export — it had to
-    // travel 42.16 A. Selected on `was_closed` rather than by index, so a change
-    // in loop ordering cannot silently swap which loop each threshold applies to.
+    // The clasp is the loop that was not already paired in the export.
+    // Selected on `was_closed` rather than by index, so a change in loop
+    // ordering cannot silently swap which threshold applies to which loop.
     let clasp: Vec<&_> = r.kl.iter().filter(|k| !k.was_closed).collect();
     let body: Vec<&_> = r.kl.iter().filter(|k| k.was_closed).collect();
     assert_eq!(
         clasp.len(),
         1,
-        "6HBC_prog has one loop the solver had to close"
+        "this design has one loop the solver had to close"
     );
     assert_eq!(body.len(), 4, "and four that only had to re-register");
 
@@ -517,7 +485,7 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
             k.key,
             k.twist_error_deg
         );
-        // Gap AND twist together, never the boolean alone.
+        // Gap and twist together, never the boolean alone.
         assert!(
             (k.gap_ang - 10.20).abs() < 0.1,
             "body loop {} sits at {} A, expected ~10.20",
@@ -526,22 +494,20 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
         );
     }
 
-    // The DELIVERED diagonal stiffness, read back rather than assumed — the
-    // approved run record's `diag_k`.
+    // The delivered diagonal stiffness, read back rather than assumed.
     let dg = solved
         .state
         .kl_diag
         .as_ref()
         .expect("the boost must be recorded");
-    assert_eq!(dg.n_edges, 50, "6HBC_prog has 50 KL diagonal edges");
+    assert_eq!(dg.n_edges, 50, "this design has 50 KL diagonal edges");
     assert!(
         (dg.k_after.expect("k_after") - 120_000.0).abs() < 1e-6,
         "delivered diag_k {:?} against the record's 120000.0",
         dg.k_after
     );
 
-    // And the formed-rest pose converged, so the retargeted rests DO rest on
-    // formed geometry.
+    // The formed-rest pose converged, so the retargeted rests rest on formed geometry.
     let (pose, weld) = solved
         .state
         .kl_formed_rest
@@ -550,21 +516,15 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     assert!(pose.converged, "a capped pose is not the formed geometry");
     assert_eq!(weld.n_weld, 365, "welds retargeted, against Python's 365");
 
-    // THE CONTRAST THAT WAS THE WHOLE DIAGNOSIS: the same design under the
-    // adopted path gives 0 of 5, and that is correct rather than a defect. If this
-    // ever passes, the adopted reference tables are no longer what they claim.
-    let adopted = session::solve_blocking(
-        &files,
-        &Flags::adopted(),
-        d.reference.as_ref(),
-        None,
-    )
-    .expect("solve")
-    .expect("no observer");
+    // The same design under the adopted path must give 0 of 5. If this ever
+    // passes, the adopted reference tables are no longer what they claim.
+    let adopted = session::solve_blocking(&files, &Flags::adopted(), d.reference.as_ref(), None)
+        .expect("solve")
+        .expect("no observer");
     assert_eq!(
         adopted.report.kl_formed_n(),
         0,
-        "6HBC_prog closes 0 of 5 on the ADOPTED path — Python agrees, and the \
+        "this design closes 0 of 5 on the ADOPTED path, and the \
          reference tables were generated there"
     );
 }

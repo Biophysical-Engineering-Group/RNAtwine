@@ -1,23 +1,12 @@
 //! Helical stacks as rigid bodies: six degrees of freedom each, with compliance
 //! concentrated in junctions, crossovers and unpaired loops.
 //!
-//! Python: `solve/rigid.py`.
+//! [`helix_segments`] is used by the model builder and by seam segmentation.
+//! [`RigidModel`], [`build_rigid`] and [`relax_rigid`] are not on the default path.
 //!
-//! # What is on the adopted path and what is not
-//!
-//! [`helix_segments`] **is** on the adopted path — `model::build::build_case`
-//! calls it at `SEGMENT_MIN_BP`, and `pipeline::_seam_segments` calls it again at
-//! the stricter seam floor. Every other item here ([`RigidModel`],
-//! [`build_rigid`], [`relax_rigid`]) belongs to the staged route, which
-//! `fold(route = "plain")` never enters. They are ported because the brief asks
-//! for the rigid prestage, and they carry their own unit tests; no fixture
-//! exercises them.
-//!
-//! # Rigid moves rotate WHOLE STACKS
-//!
-//! The reduced parameter vector is six numbers per stack plus three per free
-//! nucleotide. Pre-aligning per nucleotide instead tears backbones — a rejected
-//! approach that raised energy roughly twentyfold.
+//! Rigid moves rotate whole stacks: the reduced parameter vector is six numbers
+//! per stack plus three per free nucleotide. Pre-aligning per nucleotide instead
+//! tears backbones.
 
 use crate::geom::{norm, Positions, Vec3};
 use crate::linalg::Mat3;
@@ -27,14 +16,13 @@ use std::collections::HashMap;
 
 // ─── SO(3) helpers ──────────────────────────────────────────────────────────
 
-/// Skew-symmetric matrix of a 3-vector. Python: `_skew`.
+/// Skew-symmetric matrix of a 3-vector.
 #[must_use]
 pub fn skew(v: Vec3) -> Mat3 {
     [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
-/// The 3x3 identity. Python caches `_I3` and copies it; Rust has no allocation to
-/// avoid, so this is a plain constant.
+/// The 3x3 identity.
 const I3: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 fn mat_add3(a: &Mat3, b: &Mat3, c: &Mat3) -> Mat3 {
@@ -57,11 +45,10 @@ fn mat_scale(a: &Mat3, s: f64) -> Mat3 {
     out
 }
 
-/// Rotation matrix from a rotation vector (Rodrigues). Python: `so3_exp`.
+/// Rotation matrix from a rotation vector (Rodrigues).
 ///
-/// The small-angle branch fires below `|w| = 1e-9` and uses the second-order
-/// truncation `I + K + K²/2`, exactly as Python does — not a normalised
-/// quaternion, which would give different last bits.
+/// Below `|w| = 1e-9` uses the second-order truncation `I + K + K²/2` instead of
+/// a normalised quaternion; callers must not swap in the quaternion form.
 #[must_use]
 pub fn so3_exp(w: Vec3) -> Mat3 {
     let th = norm(w);
@@ -77,8 +64,7 @@ pub fn so3_exp(w: Vec3) -> Mat3 {
     )
 }
 
-/// Right Jacobian of SO(3) at rotation vector `w`. Python:
-/// `so3_right_jacobian`.
+/// Right Jacobian of SO(3) at rotation vector `w`.
 #[must_use]
 pub fn so3_right_jacobian(w: Vec3) -> Mat3 {
     let th = norm(w);
@@ -99,19 +85,14 @@ pub fn so3_right_jacobian(w: Vec3) -> Mat3 {
 
 /// Group base pairs into stacked helical runs `(i, j), (i+1, j-1), ...`.
 ///
-/// Python: `helix_segments`. A run of `min_bp` or more consecutive pairs is one
-/// rigid stack; shorter runs are dropped, since a one- or two-pair stub is not
-/// stiff enough to justify a rigid body.
+/// A run of `min_bp` or more consecutive pairs is one rigid stack; shorter runs
+/// are dropped.
 ///
-/// # The `partner` map is one-directional, and that is load-bearing
-///
-/// Python builds `partner = dict(pairs)`, i.e. `i -> j` only, **not** the
-/// symmetric map. The run-start test `partner.get(i - 1) == j + 1` therefore asks
-/// "is `(i-1, j+1)` in the pair LIST", not "are those two nucleotides paired".
-/// Building a symmetric map here would additionally match a pair recorded in the
-/// other orientation and merge runs Python keeps separate.
-///
-/// Duplicated keys follow Python's dict semantics: the last entry wins.
+/// The `partner` map is one-directional (`i -> j` only, not symmetric): the
+/// run-start test `partner.get(i - 1) == j + 1` asks whether `(i-1, j+1)` is a
+/// pair in the list, not whether those two nucleotides are paired. A symmetric
+/// map would additionally match pairs recorded in the other orientation and
+/// merge runs that must stay separate. Duplicate keys: the last entry wins.
 #[must_use]
 pub fn helix_segments(pairs: &[(usize, usize)], min_bp: usize) -> Vec<Vec<(usize, usize)>> {
     let mut partner: HashMap<usize, usize> = HashMap::with_capacity(pairs.len());
@@ -124,10 +105,8 @@ pub fn helix_segments(pairs: &[(usize, usize)], min_bp: usize) -> Vec<Vec<(usize
         if used.contains(&(i, j)) {
             continue;
         }
-        // Python: `partner.get(i - 1) == j + 1`. At i == 0 the key is -1, which no
-        // index equals, so the pair IS a run start; `checked_sub` reproduces that
-        // rather than wrapping to usize::MAX (which could collide with nothing,
-        // but only by luck).
+        // At i == 0 the key is -1, which no index equals, so the pair is a run
+        // start; `checked_sub` must not be replaced by wrapping to usize::MAX.
         if let Some(im1) = i.checked_sub(1) {
             if partner.get(&im1) == Some(&(j + 1)) {
                 continue;
@@ -155,9 +134,7 @@ pub fn helix_segments(pairs: &[(usize, usize)], min_bp: usize) -> Vec<Vec<(usize
 
 // ─── the rigid model ────────────────────────────────────────────────────────
 
-/// An [`ElasticModel`] re-expressed with helical stacks as rigid bodies.
-///
-/// Python: `RigidModel`. Off the adopted path — see the module docs.
+/// An [`ElasticModel`] re-expressed with helical stacks as rigid bodies. Not on the default path.
 #[derive(Debug, Clone)]
 pub struct RigidModel {
     /// The underlying network.
@@ -173,9 +150,7 @@ pub struct RigidModel {
 }
 
 impl RigidModel {
-    /// Build from an elastic model and an explicit body list. Python:
-    /// `RigidModel.__post_init__` computes the centroids and body-local
-    /// coordinates.
+    /// Build from an elastic model and an explicit body list.
     #[must_use]
     pub fn new(
         elastic: ElasticModel,
@@ -237,7 +212,7 @@ impl RigidModel {
             let t = [q[6 * i + 3], q[6 * i + 4], q[6 * i + 5]];
             let r = so3_exp(w);
             for (m, &nt) in b.iter().enumerate() {
-                // Python: `local @ R.T + centroid + t`, i.e. R applied to the row.
+                // R applied to the row: local @ R.T + centroid + t.
                 let u = self.local[i][m];
                 let ru = crate::linalg::mat_vec(&r, u);
                 pos.set_row(
@@ -275,7 +250,7 @@ impl RigidModel {
                 for c in 0..3 {
                     fsum[c] += fk[c];
                 }
-                // Python: `rtf = fb @ R`, i.e. row_k · R = R^T f_k.
+                // rtf = R^T f_k.
                 let rtf = crate::linalg::vec_mat(fk, &r);
                 let cr = crate::linalg::cross(self.local[i][m], rtf);
                 for c in 0..3 {
@@ -300,9 +275,9 @@ impl RigidModel {
 
 /// Wrap an [`ElasticModel`] so every helical stack becomes a rigid body.
 ///
-/// Python: `build_rigid`. `merge_stacked` fuses helices joined by a coaxial stack
-/// (no unpaired nucleotide between them); `groups` merges stacks into DOMAINS,
-/// with stacks absent from `groups` left as their own body.
+/// `merge_stacked` fuses helices joined by a coaxial stack (no unpaired
+/// nucleotide between them); `groups` merges stacks into domains, with stacks
+/// absent from `groups` left as their own body.
 #[must_use]
 pub fn build_rigid(
     elastic: ElasticModel,
@@ -382,10 +357,8 @@ pub fn build_rigid(
     RigidModel::new(elastic, bodies, free, p0)
 }
 
-/// Minimise the elastic energy over rigid-body and free-nucleotide DOF.
-///
-/// Python: `relax_rigid`, which calls SciPy L-BFGS-B with
-/// `gtol / ftol=1e-16 / maxcor=30 / maxfun=2*maxiter`. Off the adopted path.
+/// Minimise the elastic energy over rigid-body and free-nucleotide DOF. Not on
+/// the default path.
 pub fn relax_rigid(
     model: &mut RigidModel,
     q_init: Option<&[f64]>,
@@ -417,9 +390,8 @@ pub fn relax_rigid(
     let msg = res.exit.message();
     let up = msg.to_uppercase();
     let hit_cap = up.contains("ITERATION") && up.contains("LIMIT");
-    // Python: `ok=bool(res.success)` here — NOT `isfinite(E)`, which is what
-    // `solve.elastic.relax` uses. The two entry points differ and the difference
-    // is preserved.
+    // Success is `res.success` here, not `isfinite(E)` as used by
+    // `solve.elastic.relax`; the two entry points use different success criteria.
     let ok = res.exit.success();
     RelaxResult {
         ok,
@@ -462,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_run_start_is_decided_by_the_one_directional_partner_map() {
-        // (5, 10) is a run start because (4, 11) is not a KEY of the pair list,
+        // (5, 10) is a run start because (4, 11) is not a key of the pair list,
         // even though nucleotide 4 is paired (recorded as (11, 4), reversed).
         let pairs = vec![(11, 4), (5, 10), (6, 9)];
         let segs = helix_segments(&pairs, 1);
@@ -484,8 +456,8 @@ mod tests {
             }
         }
         assert!((crate::linalg::det(&r) - 1.0).abs() < 1e-14);
-        // Below 1e-9 Python takes `I + K + KK/2` verbatim, which is NOT orthogonal
-        // to machine precision — reproduce the truncation rather than "fixing" it.
+        // Below 1e-9, `I + K + KK/2` is not orthogonal to machine precision;
+        // this truncation must not be replaced with an orthogonalizing fix.
         let tiny = [1e-12, 0.0, 0.0];
         let rs = so3_exp(tiny);
         assert!((rs[2][1] - 1e-12).abs() < 1e-24);
@@ -502,8 +474,8 @@ mod tests {
         }
     }
 
-    /// A rigid translation of the whole body must leave a self-consistent
-    /// gradient: the analytic reduced gradient against a central difference.
+    /// A rigid translation must leave the analytic reduced gradient matching a
+    /// central finite difference.
     #[test]
     fn the_reduced_gradient_matches_a_finite_difference() {
         let pos = Positions::from_rows(&[

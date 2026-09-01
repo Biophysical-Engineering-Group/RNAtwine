@@ -1,27 +1,13 @@
 //! The egui shell: the interactive viewer, its controls, and the panel that
 //! reports what the metrics say.
 //!
-//! # Where the 3D actually happens
+//! 3D rendering goes through [`egui_wgpu::CallbackTrait`]: `prepare` uploads the
+//! uniform block and instance buffers, `paint` records the draws into egui's
+//! render pass, keeping the molecular view inside the egui layout.
 //!
-//! egui composites the scene through [`egui_wgpu::CallbackTrait`]: `prepare`
-//! uploads the uniform block and any changed instance buffers, `paint` records
-//! the two instanced draws into egui's own render pass. This is the integration
-//! path that keeps the molecular view inside the egui layout — rather than
-//! rendering to an offscreen texture and blitting it, which costs a full-frame
-//! copy and puts the 3D view a frame behind the UI.
-//!
-//! # Reporting rules this panel is built around
-//!
-//! The side panel never shows a KL's `formed` boolean on its own. 5HTA reads
-//! 0/4 formed and 6HBC_prog 0/5 with every rung gap closed at 10.03 A, so a
-//! bare boolean says "nothing worked" about structures whose loops are all in
-//! contact. Every KL row shows **gap and twist error**, and the summary is
-//! grouped by [`FailureMode`] so 6HBC_prog's clasp loop (80.7 deg) is never
-//! averaged together with its four body loops (17.2-17.3 deg).
-//!
-//! Likewise the strain legend is captioned as **truss strain**, because the
-//! `per_vertex` split is not a partition of the total energy once object terms
-//! attach.
+//! The side panel reports gap and twist error per [`FailureMode`] rather than a
+//! bare `formed` boolean, and the strain legend is captioned **truss strain**
+//! since `per_vertex` is not a partition of total energy once object terms attach.
 
 use std::sync::Arc;
 
@@ -46,10 +32,7 @@ use rnatwine_run::scene::{ColourMode, FailureMode, Scene};
 use rnatwine_run::session::{self, DesignFiles, ExportSummary, SolveHandle, SolveOutcome, Solved};
 
 /// A one-line description of a selected nucleotide.
-///
-/// Everything here is a value the report or the model already computed; nothing
-/// is derived in the UI. A KL member names its loop and reports **gap and twist
-/// together**, never the boolean alone.
+/// A KL member reports gap and twist together, never a bare boolean.
 fn describe_nucleotide(scene: &Scene, i: u32) -> String {
     let mut parts = vec![format!("nt {i}")];
     if let Some(v) = scene.strain.get(i as usize) {
@@ -59,8 +42,7 @@ fn describe_nucleotide(scene: &Scene, i: u32) -> String {
         parts.push(format!("moved {d:.4} nm"));
     }
     // Unmeasured is stated, not shown as zero: a chain end or a nucleotide next
-    // to a strand break has no curvature triple, and reporting 0 there would
-    // claim a physical finding where no measurement was made.
+    // to a strand break has no curvature triple.
     if scene
         .bend_unmeasured
         .get(i as usize)
@@ -101,10 +83,8 @@ fn ui_hex(hex: u32) -> Color32 {
 /// resources so it survives across frames.
 struct GpuState {
     renderer: Renderer,
-    // No depth texture here: egui owns the render pass and its depth attachment,
-    // which is why `main.rs` asks eframe for `depth_buffer: 32`. The impostor
-    // shaders write `frag_depth` into that attachment. Allocating a second depth
-    // texture would be dead memory — the callback cannot swap egui's.
+    // No depth texture here: egui owns the render pass and its depth attachment.
+    // The impostor shaders write `frag_depth` into that attachment.
 }
 
 /// The paint callback. Carries the frame's data by value — egui may run
@@ -112,15 +92,8 @@ struct GpuState {
 struct SceneCallback {
     data: Arc<DrawData>,
     uniforms: Uniforms,
-    /// Whether the GPU still owes an upload of `data`.
-    ///
-    /// A **shared debt**, not a boolean snapshot. `prepare` below is the only code
-    /// that calls `renderer.upload(...)`, so it is the only code entitled to clear
-    /// it — and it clears it *after* the upload. The paint site used to consume the
-    /// flag where this struct is constructed, which silently lost the upload on any
-    /// frame that then failed to reach the upload (no `GpuState` yet, an early
-    /// return, a callback egui chose not to prepare). See [`crate::drawstate`] for
-    /// the defect and the tests that pin it.
+    /// Whether the GPU still owes an upload of `data`. Only `prepare` clears it,
+    /// after the upload completes.
     upload: UploadDebt,
 }
 
@@ -134,16 +107,15 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(state) = resources.get_mut::<GpuState>() else {
-            // No GPU state yet: nothing uploaded, so the debt is deliberately
-            // LEFT OWED. Clearing it here — or at the call site, as the code
-            // before Phase 10 did — is what left the viewport empty after a
-            // solve until the user clicked in it.
+            // No GPU state yet: nothing uploaded, so the debt is left owed.
+            // Clearing it here would leave the viewport empty until the
+            // user interacts with it.
             return Vec::new();
         };
         state.renderer.set_uniforms(queue, &self.uniforms);
         if self.upload.is_owed() {
             state.renderer.upload(device, queue, &self.data);
-            // Settled only now, on the far side of the upload that actually ran.
+            // Settled only after the upload it corresponds to has run.
             self.upload.settle();
         }
         Vec::new()
@@ -185,25 +157,14 @@ pub struct RnatwineApp {
     /// change, never on a camera move.
     draw: Arc<DrawData>,
     /// Whether the instance data is current, and whether the GPU has it.
-    ///
-    /// Two facts, deliberately not one boolean — see [`crate::drawstate`] for the
-    /// display-staleness defect that came of conflating them, and for the headless
-    /// tests that pin the rule (`RnatwineApp` needs a GPU to construct, so the rule
-    /// is tested through that seam rather than through this struct).
+    /// Two facts, deliberately not one boolean: whether the data is current and
+    /// whether the GPU has it. See [`crate::drawstate`].
     draw_state: DrawState,
-    /// The ball-and-stick structure for the current run, built once and cached.
-    ///
-    /// Switching representation is a DRAW change: it must not re-solve and must not
-    /// re-export. Cleared whenever a new solve or a different run replaces the
-    /// geometry this was built from, so it can never describe different coordinates
-    /// than the ones on screen.
+    /// The ball-and-stick structure for the current run, cached. Cleared on any new
+    /// solve or run; switching representation must not re-solve or re-export.
     atoms: Option<Arc<crate::atomistic::AtomicStructure>>,
-    /// How atoms are coloured: CPK by element, or by the coarse view's own ramp.
-    ///
-    /// Element is the default because it is what makes a ball-and-stick view
-    /// readable as chemistry. Residue carries whatever [`ColourMode`] is selected
-    /// into the atomistic view, which is how a strain or shift map survives the
-    /// representation switch.
+    /// How atoms are coloured: CPK by element (default), or by the coarse view's
+    /// [`ColourMode`] ramp, which lets a strain/shift map survive the switch.
     atom_colouring: crate::atomistic::AtomColouring,
     /// Multiplier on each element's van der Waals ball radius.
     atom_ball_scale: f32,
@@ -212,7 +173,6 @@ pub struct RnatwineApp {
     /// Status line.
     status: String,
 
-    // ── phase 4b: the shell ─────────────────────────────────────────────────
     /// The design triple discovered from a file-dialog pick.
     files: Option<DesignFiles>,
     /// The reference design supplying a KL template, when this design has none.
@@ -238,27 +198,17 @@ pub struct RnatwineApp {
     scan: Option<Scan>,
     /// Remembered across launches, so the app reopens where the user left off.
     prefs: Prefs,
-    /// Whether the browser row for a reference-needing design should use the
-    /// scanner's offered sibling. Off means the user supplies one, and the
-    /// design will not be solvable until they do.
-    // REMOVED in Phase 8: `use_offered_reference`, the checkbox that governed
-    // whether the browser's invented "smallest self-sufficient sibling" offer was
-    // applied on load. There is no offer to apply any more — the browser presents
-    // both routes and picks neither — so a switch over a pick that no longer
-    // happens would be a control with nothing behind it.
+    /// Whether the browser row for a reference-needing design uses the scanner's
+    /// offered sibling. Off means the user supplies one; unset, the design is not solvable.
 
-    // ── phase 7: editable parameters and re-solve ───────────────────────────
-    /// Every completed solve this session, bounded. A re-run **adds** to this;
-    /// it never overwrites, which is the whole point of editing parameters.
+    /// Every completed solve this session, bounded. A re-run adds to this; it never overwrites.
     history: History,
     /// The history entry the viewer is showing. Pinned against eviction.
     showing: Option<usize>,
-    /// The other side of the A/B. `None` compares against the run before the
-    /// one on screen.
+    /// The other side of the A/B. `None` compares against the run before the one on screen.
     compare_with: Option<usize>,
     /// The validated state of the live flags: `None` when they are a config the
-    /// reader would accept, `Some(reader's own message)` when not. Recomputed
-    /// whenever a widget changes a value, never guessed at.
+    /// reader would accept, `Some(reader's own message)` when not.
     flag_error: Option<String>,
     /// Which parameter groups are expanded.
     open_groups: std::collections::BTreeSet<knobs::Group>,
@@ -288,16 +238,15 @@ impl RnatwineApp {
     /// Construct, registering the GPU state with egui's callback resources.
     ///
     /// # Panics
-    /// If eframe was built without the wgpu backend, in which case there is no
-    /// render state to attach to and nothing this app can do.
+    /// If eframe was built without the wgpu backend.
     #[must_use]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let rs = cc
             .wgpu_render_state
             .as_ref()
             .expect("eframe must be built with the wgpu backend");
-        // The impostor path: see `render`'s module docs and `bench-instancing`
-        // for the 44x vertex-count measurement behind the default.
+        // The impostor path: see `render`'s module docs for the vertex-count
+        // rationale behind the default.
         let renderer = Renderer::new(&rs.device, rs.target_format, SphereMode::Impostor);
         rs.renderer
             .write()
@@ -317,16 +266,11 @@ impl RnatwineApp {
             draw: Arc::new(DrawData::default()),
             draw_state: DrawState::new(),
             atoms: None,
-            // The NUCLEOTIDE RAMP, not CPK — Phase 10, at the user's request.
-            // The rationale, the measurement and the renders behind the choice are
-            // on the constant itself; keeping it there rather than here means the
-            // default is testable without a GPU, which this struct is not.
+            // Default colouring is the nucleotide ramp, not CPK, kept on the constant so it's
+            // testable without a GPU.
             atom_colouring: crate::atomistic::ATOM_COLOURING_DEFAULT,
             atom_ball_scale: crate::atomistic::BALL_SCALE_DEFAULT,
-            // Whatever `RNATWINE_DESIGNS` resolved first, or nothing. The app
-            // used to default to a hard-coded fixture name; it ships none now,
-            // and a machine with no design registry opens on an empty picker
-            // rather than on a name that resolves to no file.
+            // Whatever `RNATWINE_DESIGNS` resolved first, or nothing.
             pick: loader::names().first().cloned().unwrap_or_default(),
             status: "no design loaded".into(),
             files: None,
@@ -343,19 +287,15 @@ impl RnatwineApp {
             showing: None,
             compare_with: None,
             flag_error: None,
-            // The KL groups open by default: closure is the primary objective,
-            // and a panel that opens with everything collapsed hides the knobs
-            // most users came for.
+            // The KL groups open by default: closure is the primary objective.
             open_groups: [knobs::Group::KlRegisterPose, knobs::Group::BendingCurl]
                 .into_iter()
                 .collect(),
             only_changed: false,
         };
 
-        // Reopen where the user left off. A folder that has since been deleted
-        // or unmounted is dropped silently and the app opens on an empty
-        // browser — the alternative, an error dialog on every launch after a
-        // removable disk is unplugged, is worse.
+        // A folder that has since been deleted or unmounted is dropped silently
+        // and the app opens on an empty browser.
         app.prefs = Prefs::load();
         if let Some(dir) = app.prefs.last_folder.clone() {
             if dir.is_dir() {
@@ -367,9 +307,7 @@ impl RnatwineApp {
 
     /// Scan a folder and adopt the result as the browser's contents.
     ///
-    /// `remember` is false when reopening a folder from the preferences file —
-    /// re-writing what was just read is pointless, and it keeps a launch from
-    /// touching the disk.
+    /// `remember` false skips rewriting the preferences file, e.g. when reopening a folder already read from it.
     fn scan_folder(&mut self, dir: &std::path::Path, remember: bool) {
         let scan = discover::scan(dir);
         let n = scan.designs.len();
@@ -420,9 +358,7 @@ impl RnatwineApp {
     }
 
     /// Adopt a design from the browser, wiring up its reference if it needs one.
-    ///
-    /// The reference decision is made HERE, from the scan, rather than left for
-    /// `build_case` to fail on.
+    /// The reference decision is made here, from the scan, rather than left for `build_case` to fail on.
     fn adopt_from_browser(&mut self, name: &str) {
         let Some(scan) = &self.scan else { return };
         let Some(d) = scan.get(name) else { return };
@@ -437,14 +373,9 @@ impl RnatwineApp {
                 self.status = format!("{name}: unusable");
                 return;
             }
-            // ONE ARM, NO QUESTION — Phase 9. The `NoClosedLoop` arm that used to sit
-            // here told the user to "CHOOSE a KL template" before the design would
-            // fold. Every design now resolves to a motif on its own: its closed
-            // loop, or the baked 3HT default. The status line REPORTS which, so the
-            // provenance is visible without being asked about.
-            //
-            // An explicit override still wins, and is stated when it does — that is
-            // the "until I provide a better one" case.
+            // Every design resolves to a motif on its own: its closed loop, or
+            // the baked default. The status line reports which. An explicit
+            // override still wins and is stated when it does.
             Loadability::Ready(t) => {
                 if t.is_baked_default() && self.flags.kl_template_source.is_self_contained() {
                     // A deposited family chosen in Parameters is an override the
@@ -479,10 +410,8 @@ impl RnatwineApp {
         self.prefs.save();
     }
 
-    /// The folder browser.
-    ///
-    /// Every row states size, declared KL count and whether a reference is
-    /// needed **before** the click, which is the reason this panel exists.
+    /// The folder browser. Every row states size, declared KL count, and whether a
+    /// reference is needed, before the click.
     fn browser_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
@@ -542,16 +471,14 @@ impl RnatwineApp {
             );
             ui.label(
                 RichText::new(
-                    "The choice changes the answer. On 6HBC_prog at adopted settings the KL \
-                     twist errors are 80.2/17.3/17.4/17.4/17.2 deg under coarse against \
-                     7.0/14.1/14.2/14.2/14.2 under deposited — both 0 of 5 formed. The \
-                     approved 5-of-5 fold used coarse with a reference.",
+                    "The choice changes the answer: coarse and deposited give materially \
+                     different KL twist errors on the same design, and neither is a \
+                     substitute for the other.",
                 )
                 .small()
                 .italics(),
             );
-            // The deposited route is one combo away, so the panel points at it
-            // rather than making the user find it.
+            // The deposited route is one combo away, so the panel points at it.
             ui.horizontal(|ui| {
                 ui.label(RichText::new("current:").small());
                 ui.label(
@@ -633,11 +560,8 @@ impl RnatwineApp {
                         });
                         ui.label(RichText::new(kl).small());
                         match load {
-                            // ONE READY ARM. The `NoClosedLoop` arm here used to colour
-                            // the row amber and say "pick a KL template", then list the
-                            // two routes. No row asks anything now: every design resolves
-                            // to a motif, and the row NAMES it. Blue for both, because a
-                            // design on the built-in default is not in a lesser state.
+                            // Every ready design resolves to a KL template and the row names it; a design
+                            // on the built-in default template is shown the same as any other.
                             Loadability::Ready(t) => {
                                 ui.colored_label(
                                     ui_hex(palette::BLUE),
@@ -694,16 +618,10 @@ impl RnatwineApp {
         }
     }
 
-    // The synchronous `loader::load_and_solve` is no longer the app's path: it
-    // blocks the UI thread for the whole fold. `session::SolveHandle` replaced
-    // it here. `loader` stays as the headless renderer's and the benchmark's
-    // entry point, where blocking is what is wanted.
-
+    // `loader::load_and_solve` blocks the calling thread for the whole fold; used by
+    // the headless renderer and benchmark, where blocking is acceptable.
     /// Open a file dialog and adopt whatever design the pick belongs to.
-    ///
-    /// Any one of the triple works — [`DesignFiles::discover`] finds the rest
-    /// from the stem. Nothing is solved here; loading and solving are separate
-    /// so a user can inspect a design's inventory before committing to a fold.
+    /// Any one file of the triple works; [`DesignFiles::discover`] finds the rest.
     fn open_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new()
             .add_filter("oxDNA configuration", &["dat"])
@@ -722,7 +640,7 @@ impl RnatwineApp {
                 let seq = f.sequence();
                 let mut s = format!("{}: loaded", f.name);
                 if f.top.is_none() {
-                    // Normal, not an error — origami_plus2 ships without one.
+                    // Normal, not an error — some designs ship without a .top.
                     s.push_str(" (no .top; the sequence comes from the .txt or a random draw)");
                 } else if f.has_placeholders() {
                     s.push_str(&format!(
@@ -736,9 +654,8 @@ impl RnatwineApp {
                 self.load_error = None;
                 self.solved = None;
                 self.last_export = None;
-                // Comparing arms across two designs is a category error. The
-                // design name is part of every history row precisely so it
-                // cannot happen silently — and here it cannot happen at all.
+                // The design name is part of every history row so comparing arms across
+                // two different designs cannot happen silently.
                 self.history.clear();
                 self.showing = None;
                 self.compare_with = None;
@@ -750,16 +667,9 @@ impl RnatwineApp {
         }
     }
 
-    /// Start the solve on a worker thread.
-    ///
-    /// **This is also the re-run path** — re-running is the same call with
-    /// different `self.flags`, because the previous result now lives in
-    /// [`Self::history`] rather than in the field the next one will overwrite.
-    /// The worker, the progress channel and Cancel are unchanged from phase 4b.
-    ///
-    /// Refuses to start when the live flags are not a config the reader would
-    /// accept. A run under an unsaveable configuration would produce a structure
-    /// whose provenance could not be written down.
+    /// Start the solve on a worker thread. Also the re-run path (same call with
+    /// different `self.flags`); the previous result lives in [`Self::history`].
+    /// Refuses to start when the live flags would not round-trip through the config reader.
     fn start_solve(&mut self) {
         let Some(f) = self.files.clone() else { return };
         if self.job.is_some() {
@@ -784,12 +694,9 @@ impl RnatwineApp {
 
     /// Show a recorded run in the viewer.
     ///
-    /// Rebuilds the scene from the stored coordinates and report. The case is
-    /// **not** stored — it is large and derived — so this reuses the one from
-    /// the current `solved`, which is correct as long as the design has not
-    /// changed; `History::clear` runs whenever it does. A run whose `min_bp`
-    /// differs built a different case and is refused here rather than drawn
-    /// against the wrong topology.
+    /// Rebuilds the scene from the stored coordinates and report, reusing the case
+    /// from the current `solved` (valid only until `History::clear` runs on design
+    /// change). A run whose `min_bp` differs built a different case and is refused.
     fn show_run(&mut self, id: usize) {
         let Some(e) = self.history.get(id).cloned() else {
             return;
@@ -806,11 +713,9 @@ impl RnatwineApp {
             ));
             return;
         }
-        // The per-vertex strain map belongs to a specific geometry, so it is
-        // re-evaluated at THIS run's coordinates rather than carried over from
-        // whichever run happened to be on screen. `energy_gradient_full` takes
-        // `&mut self` (it reuses scratch buffers) but is a pure function of the
-        // positions — the same call the solve path makes.
+        // Strain is re-evaluated at this run's coordinates, not carried over from the
+        // previous run on screen. `energy_gradient_full` takes `&mut self` for scratch
+        // buffers but is otherwise a pure function of the positions.
         let eg = s.case.model.energy_gradient_full(&e.pos, true, false);
         let per_vertex = eg.per_vertex.clone().unwrap_or_default();
         let scene = rnatwine_run::scene::build_scene(
@@ -831,18 +736,10 @@ impl RnatwineApp {
         self.showing = Some(id);
         self.selection = None;
         self.draw_state.mark_dirty();
-        // A different run's coordinates: the cached atoms describe the one that was
-        // on screen a moment ago, so they are dropped.
-        //
-        // NOT rebuilt here, and that is deliberate. `session::atomistic_for` places
-        // atoms against the coordinates it is handed, and the only ones reachable
-        // from this method are `solved.pos` — the CURRENT run's, not this history
-        // entry's `e.pos`. Building from those would draw the wrong geometry while
-        // the metrics panel described this one, which is the class of defect the
-        // topology check above exists to prevent. So the atomistic view is
-        // rebuilt lazily by `build_atomistic` from the live solve only, and a
-        // history run shown while it is active falls back to the coarse view until
-        // that run is re-solved.
+        // Cached atoms describe the previous run's geometry, so they are dropped.
+        // Not rebuilt here: atomistic geometry is only reachable against the current
+        // solve's `solved.pos`, not this history entry's `e.pos`. The atomistic view
+        // falls back to coarse until this run is re-solved.
         self.atoms = None;
         if self.representation == Representation::Atomistic {
             self.representation = Representation::Coarse;
@@ -881,10 +778,9 @@ impl RnatwineApp {
                 );
                 self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
 
-                // Record BEFORE adopting, so the previous run survives this one.
-                // The flags recorded are `s.flags` — the set this solve actually
-                // ran under, not the live ones, which the user may already have
-                // edited while it was running.
+                // Recorded before adopting, so the previous run survives this one. The
+                // flags recorded are `s.flags` — the set this solve actually ran under,
+                // not the live ones, which may have since been edited.
                 let entry = history::Entry {
                     id: 0,
                     design: s.files.name.clone(),
@@ -916,14 +812,12 @@ impl RnatwineApp {
                 });
                 self.solved = Some(s);
                 self.showing = Some(id);
-                // Default the comparison to the run before this one, which is
-                // what a user pressing Re-run almost always wants to see.
+                // Defaults the comparison to the run before this one.
                 self.compare_with = previous;
                 self.selection = None;
                 self.draw_state.mark_dirty();
-                // These atoms belong to the PREVIOUS coordinates. Dropping the cache
-                // is what stops the atomistic view showing the last run's geometry
-                // under this run's metrics.
+                // These atoms belong to the previous coordinates; dropping the cache stops
+                // the atomistic view showing the last run's geometry under this run's metrics.
                 self.atoms = None;
                 if self.representation == Representation::Atomistic {
                     self.build_atomistic();
@@ -936,8 +830,8 @@ impl RnatwineApp {
                 self.job = None;
             }
             Some(SolveOutcome::Cancelled { n_iter }) => {
-                // No geometry, and the panel says so rather than showing the
-                // previous result as though it were this run's.
+                // No geometry, and the panel says so rather than showing the previous
+                // result as though it were this run's.
                 self.status = format!(
                     "CANCELLED after {n_iter} iterations. No result: the iterate reached is \
                      not a minimum and has not been scored."
@@ -961,9 +855,8 @@ impl RnatwineApp {
             {
                 self.open_folder_dialog();
             }
-            // Kept, not replaced: opening one file of a triple still works, and
-            // is the quickest path for a design that is not in a folder of its
-            // peers.
+            // Opening one file of a triple works directly, without needing a folder
+            // of its peers.
             if ui
                 .button("Open single design...")
                 .on_hover_text("Pick any one file of a .dat / _forces.txt / .txt triple.")
@@ -972,10 +865,8 @@ impl RnatwineApp {
                 self.open_dialog();
             }
         });
-        // The registry picker. Empty unless `RNATWINE_DESIGNS` names a folder
-        // of designs — this application ships none, so on a fresh machine the
-        // row is a hint rather than a control, and the folder browser above is
-        // the way in.
+        // The registry picker. Empty unless `RNATWINE_DESIGNS` names a folder of
+        // designs; the folder browser above is the way in otherwise.
         let known = loader::names();
         ui.horizontal(|ui| {
             if known.is_empty() {
@@ -1041,9 +932,8 @@ impl RnatwineApp {
             );
         }
 
-        // The KL template source. Which design supplied it is a physics
-        // decision — it sets the rest geometry every open loop is closed
-        // against — so it is shown, never left implicit.
+        // Which design supplied the KL template is shown, never left implicit: it
+        // sets the rest geometry every open loop is closed against.
         ui.separator();
         ui.heading("KL template");
         match &self.reference {
@@ -1229,9 +1119,8 @@ impl RnatwineApp {
                 .set_file_name(format!("{}.pdb", solved.files.name))
                 .save_file()
             {
-                // The flags this structure was SOLVED under, not the live ones
-                // — the user may have edited them since. The REMARK records
-                // must describe the coordinates in the file.
+                // The flags this structure was solved under, not the live ones, since the
+                // REMARK records must describe the coordinates in the file.
                 match session::export_pdb(
                     &solved.files,
                     &solved.case,
@@ -1249,8 +1138,8 @@ impl RnatwineApp {
         }
         if let Some(e) = &self.last_export {
             ui.separator();
-            // All four numbers together. A torn backbone has the same atom count
-            // as a correct structure.
+            // All four numbers together: a torn backbone has the same atom count as a
+            // correct structure.
             egui::Grid::new("export").striped(true).show(ui, |ui| {
                 ui.label("atoms");
                 ui.label(e.n_atoms.to_string());
@@ -1285,22 +1174,11 @@ impl RnatwineApp {
         }
     }
 
-    /// The parameter panel: **editable** knobs bound to the flags the next solve
-    /// will use, plus the read-only compiled constants beneath them.
+    /// The parameter panel: editable knobs bound to the flags the next solve will
+    /// use, plus read-only compiled constants beneath them.
     ///
-    /// The content — which knobs exist, what each feeds, its range and its
-    /// provenance — lives in [`rnatwine_run::knobs`] and is unit-tested there. This
-    /// function is the widget glue and nothing else, which is what keeps the
-    /// claims checkable on a machine that cannot open a window.
-    ///
-    /// # Validity has one arbiter
-    ///
-    /// Every edit calls [`knobs::validate`], which round-trips the live flags
-    /// through `to_toml_table` -> `Flags::from_toml` — the real reader a config
-    /// file goes through — and shows the reader's own message inline. The widget
-    /// clamps are ergonomics; the round trip decides. Solve is disabled while an
-    /// error stands, so the GUI cannot start a run under a configuration it
-    /// could not save.
+    /// Every edit calls [`knobs::validate`], which round-trips the flags through
+    /// `to_toml_table` -> `Flags::from_toml`; solve is disabled while an error stands.
     fn parameter_panel(&mut self, ui: &mut egui::Ui) {
         let adopted_now = knobs::is_adopted(&self.flags);
 
@@ -1309,7 +1187,7 @@ impl RnatwineApp {
                 .add_enabled(!adopted_now, egui::Button::new("Reset to adopted"))
                 .on_hover_text(
                     "configs/adopted.toml's [flags] block — the standing baseline every \
-                     parity number in PORT_LOG was measured at.",
+                     parity number was measured at.",
                 )
                 .on_disabled_hover_text("Already on the adopted path.")
                 .clicked()
@@ -1330,8 +1208,8 @@ impl RnatwineApp {
                             self.status = format!("parameters loaded from {}", p.display());
                             self.load_error = None;
                         }
-                        // A config naming an out-of-scope term is an ERROR, and
-                        // the message names the term and the reason.
+                        // A config naming an out-of-scope term is an error; the
+                        // message names the term and the reason.
                         Err(e) => self.load_error = Some(format!("{e}")),
                     }
                 }
@@ -1357,7 +1235,7 @@ impl RnatwineApp {
             }
         });
 
-        // The validity line. One source of truth, shown as the reader words it.
+        // The validity line, shown as the reader words it.
         match &self.flag_error {
             Some(e) => {
                 ui.colored_label(
@@ -1522,16 +1400,11 @@ impl RnatwineApp {
         }
     }
 
-    /// One knob row. Returns true when the value changed.
-    ///
-    /// The widget is chosen from the knob's own `Kind`, and
-    /// `the_kind_of_every_knob_matches_the_type_of_its_field` pins that the
-    /// `Kind` agrees with the field type — so this cannot put a checkbox over a
-    /// float however the spec is edited.
+    /// One knob row. Returns true when the value changed. Widget is chosen from the
+    /// knob's own `Kind`, which must agree with the field type.
     fn knob_row(ui: &mut egui::Ui, flags: &mut Flags, k: &knobs::Knob) -> bool {
         let mut changed = false;
-        // The tooltip carries the term first, then the hazard. Both are
-        // unit-tested strings, not prose typed here.
+        // The tooltip carries the term first, then the hazard.
         let tip = if k.note.is_empty() {
             format!("feeds: {}", k.term)
         } else {
@@ -1564,9 +1437,8 @@ impl RnatwineApp {
                     ui.label(RichText::new(k.label).monospace());
                     let p = knobs::optnum_mut(flags, k.name).expect("accessor");
                     // A checkbox for "use the compiled default", and the number
-                    // beside it when overridden. Showing the default's VALUE
-                    // rather than the word "none" is the point: a user needs to
-                    // see what is actually in force.
+                    // beside it when overridden, showing the default's value
+                    // rather than the word "none".
                     let mut over = p.is_some();
                     let mut resp = ui.checkbox(&mut over, "override");
                     if resp.changed() {
@@ -1603,11 +1475,9 @@ impl RnatwineApp {
                     r
                 }
                 knobs::Kind::EnumChoice(opts) => {
-                    // An enum-backed combo. It cannot bind a `&mut String` the way
-                    // `Kind::Choice` does — the field is a `TemplateChoice` — so
-                    // the selection is written through the setter, which refuses a
-                    // name outside `opts` and leaves the standing choice in place.
-                    // The invalid state is unrepresentable rather than validated.
+                    // An enum-backed combo: writes through the setter rather than binding a `&mut
+                    // String`, since the setter refuses a name outside `opts` and leaves the
+                    // standing choice in place otherwise.
                     ui.label(RichText::new(k.label).monospace());
                     let cur = knobs::template_source(flags).to_string();
                     let mut pick = cur.clone();
@@ -1622,9 +1492,7 @@ impl RnatwineApp {
                     if pick != cur {
                         changed |= knobs::set_template_source(flags, &pick);
                     }
-                    // The two deposited variants are the ones that need no
-                    // reference design. Said on the row rather than only in the
-                    // tooltip, because it is the property a user is choosing for.
+                    // The two deposited variants need no reference design.
                     if let Ok(c) = rnatwine_core::model::build::TemplateChoice::parse(&pick) {
                         if c.is_self_contained() {
                             ui.label(
@@ -1658,8 +1526,7 @@ impl RnatwineApp {
             if !k.unit.is_empty() {
                 ui.label(RichText::new(k.unit).small().weak());
             }
-            // Provenance on every row. A user turning a measured constant
-            // should be able to see that is what they are doing.
+            // Provenance on every row, so turning a measured constant is visible.
             ui.label(
                 RichText::new(k.provenance.tag())
                     .small()
@@ -1710,16 +1577,9 @@ impl RnatwineApp {
         }
     }
 
-    /// Build the ball-and-stick structure through the wired `AtomSource`, and
-    /// CACHE it.
-    ///
-    /// Before Phase 9 the built structure was used only to format
-    /// [`Self::atomistic_note`] and was then dropped, so `Representation::Atomistic`
-    /// changed a text label and nothing on screen. It is now stored in
-    /// [`Self::atoms`], which `rebuild_if_needed` draws from.
-    ///
-    /// Called once per solved run. A representation toggle reuses the cache, so
-    /// switching coarse <-> full-atom re-solves nothing and re-exports nothing.
+    /// Build the ball-and-stick structure through the wired `AtomSource`, caching it
+    /// in [`Self::atoms`]. Called once per solved run; a representation toggle reuses
+    /// the cache without re-solving or re-exporting.
     fn build_atomistic(&mut self) {
         // Already built for these coordinates. The toggle must be a draw change.
         if self.atoms.is_some() {
@@ -1748,9 +1608,8 @@ impl RnatwineApp {
                         )
                     },
                     // A residue index past the coarse model would make per-residue
-                    // colouring read the wrong nucleotide. `draw_atoms` falls back to
-                    // the element colour rather than panicking, but silently — so it
-                    // is said here.
+                    // colouring read the wrong nucleotide. `draw_atoms` falls back
+                    // to the element colour rather than panicking, but silently.
                     if within {
                         ""
                     } else {
@@ -1793,10 +1652,10 @@ impl RnatwineApp {
             ui.separator();
             ui.colored_label(
                 ui_hex(palette::AMBER),
-                "0 crossovers classified. CROSSOVER_THRESHOLD_OXU = 1.2 oU; on \
-                 Nanopore_8H_bKL all 56 genuine crossovers sit at 1.1872 oU and are read \
-                 as backbone. This reproduces a documented upstream defect and is NOT a \
-                 statement about the design.",
+                "0 crossovers classified. CROSSOVER_THRESHOLD_OXU = 1.2 oU, and a design \
+                 whose crossover steps fall just under it has all of them read as backbone. \
+                 This reproduces a documented upstream defect and is NOT a statement about \
+                 the design.",
             );
         }
         if let Some(n) = &self.atomistic_note {
@@ -1807,14 +1666,8 @@ impl RnatwineApp {
     }
 
     /// The Compare panel: this session's runs, and the A/B between two of them.
-    ///
-    /// The comparison itself is [`rnatwine_run::history::compare`], which is the ported
-    /// `analysis::ab` machinery plus the termination and flag pairing. It is
-    /// unit-tested; this function only lays it out.
-    ///
-    /// Reports **all four metrics for both arms**, the termination label for
-    /// each, and the per-KL gap AND twist error. Never energy alone, and never
-    /// the `formed` boolean alone.
+    /// Reports all four metrics and termination label for both arms, plus per-KL
+    /// gap and twist error rather than energy or a bare `formed` boolean.
     #[allow(clippy::too_many_lines)]
     fn compare_panel(&mut self, ui: &mut egui::Ui) {
         if self.history.is_empty() {
@@ -1905,7 +1758,7 @@ impl RnatwineApp {
             self.compare_with = Some(id);
         }
 
-        // ── the A/B ─────────────────────────────────────────────────────────
+        // A/B comparison view.
         let Some(b_id) = self.showing.or_else(|| self.history.latest().map(|e| e.id)) else {
             return;
         };
@@ -1980,7 +1833,7 @@ impl RnatwineApp {
             );
         }
 
-        // ── per-KL detail: gap AND twist, never the boolean alone ───────────
+        // Per-KL detail: gap AND twist, never the boolean alone.
         if !c.kl.is_empty() {
             ui.separator();
             ui.heading("Kissing loops");
@@ -2016,10 +1869,10 @@ impl RnatwineApp {
                 });
             ui.label(
                 RichText::new(
-                    "`formed` is a 5-degree TWIST REGISTER test, not a distance test. 5HTA \
-                     reads 0/4 and 6HBC_prog 0/5 with every rung gap closed at 10.03 A, \
-                     because the coarse KL template is underwound at 19.1 deg/bp against \
-                     28-30 in the deposits. Read the gap and the twist, not the boolean.",
+                    "`formed` is a 5-degree TWIST REGISTER test, not a distance test. A design \
+                     can read 0 formed with every rung gap closed, because the coarse KL \
+                     template is underwound at 19.1 deg/bp against 28-30 in the deposits. \
+                     Read the gap and the twist, not the boolean.",
                 )
                 .small()
                 .italics(),
@@ -2061,8 +1914,8 @@ impl RnatwineApp {
                         .changed();
                 }
             });
-        // Each ramp states its own quantity, units and cap. The two are different
-        // measurements and a caption reused across them would be wrong for one.
+        // Each ramp states its own quantity, units and cap: a caption reused
+        // across them would be wrong for one.
         match self.view.colour_mode {
             ColourMode::Strain => {
                 ui.label(RichText::new(scene.strain_caveat()).small().italics());
@@ -2072,14 +1925,8 @@ impl RnatwineApp {
             }
             _ => {}
         }
-        // Which geometry that caption actually describes.
-        //
-        // The caption above is keyed on `colour_mode`, so it survives a switch to
-        // the full-atom view — that is the requirement, since the ramp encodes a
-        // RANK and not nanometres and the caveat must not silently vanish when the
-        // representation changes. But the converse also has to be honest: under CPK
-        // the atoms are coloured by ELEMENT and carry none of that map, so the
-        // caption would otherwise describe a colouring that is not on screen.
+        // Keyed on `colour_mode` so the caption survives a switch to full-atom view,
+        // since the ramp encodes a rank, not nanometres; CPK carries no such map.
         if self.representation == Representation::Atomistic {
             let note = match self.atom_colouring {
                 crate::atomistic::AtomColouring::Residue => {
@@ -2129,9 +1976,7 @@ impl RnatwineApp {
             self.draw_state.mark_dirty();
         }
 
-        // Ball-and-stick controls, shown only when that representation is active —
-        // knobs for a view that is not on screen would be controls with nothing
-        // behind them.
+        // Ball-and-stick controls, shown only when that representation is active.
         if self.representation == Representation::Atomistic {
             ui.separator();
             ui.heading("Ball-and-stick");
@@ -2215,15 +2060,11 @@ impl RnatwineApp {
 
     /// Turn the scene into instance data, if anything has invalidated it.
     ///
-    /// **Called once per frame from `ui`, before any panel draws, and NOT from the
-    /// viewport paint closure** — see [`crate::drawstate`] and the Phase 9
-    /// notes in PORT_LOG. A no-op when nothing is dirty: the guard below returns
-    /// before touching the scene, so the unconditional per-frame call costs a branch.
+    /// Must be called once per frame before any panel draws, not from the viewport
+    /// paint closure — see [`crate::drawstate`]. No-op when nothing is dirty.
     ///
-    /// The atomistic branch reads the CACHED [`Self::atoms`]; it never builds them,
-    /// because building 54,866 atoms is a solve-time cost and this runs every frame.
-    /// A representation switch with no cached structure falls back to the coarse
-    /// view rather than drawing nothing.
+    /// Reads the cached [`Self::atoms`] for the atomistic branch; never builds them,
+    /// since that is a solve-time cost. Falls back to coarse view if uncached.
     fn rebuild_if_needed(&mut self) {
         if !self.draw_state.is_dirty() {
             return;
@@ -2234,15 +2075,14 @@ impl RnatwineApp {
             let atomistic = self.representation == Representation::Atomistic;
             self.draw = Arc::new(match (atomistic, self.atoms.as_ref()) {
                 (true, Some(s)) => {
-                    // Residue colours come from the SAME ramp the coarse view uses,
+                    // Residue colours come from the same ramp the coarse view uses,
                     // so a strain- or displacement-coloured atomistic view agrees
-                    // with the nucleotide view it replaced rather than being a
-                    // second, independently-wrong colouring.
+                    // with the nucleotide view it replaced.
                     let cap = opts.strain_cap.unwrap_or_else(|| l.scene.strain_cap());
                     let cols = l.scene.colours(opts.colour_mode, cap);
-                    // The scene's frame, so the atoms land in the SAME space as
+                    // The scene's frame, so the atoms land in the same space as
                     // the coarse geometry. Omitting it draws the molecule in the
-                    // design's raw coordinates — see `atomistic::draw_atoms`.
+                    // design's raw coordinates.
                     crate::atomistic::draw_atoms(
                         s,
                         self.atom_colouring,
@@ -2255,8 +2095,7 @@ impl RnatwineApp {
                 _ => build_draw::build(&l.scene, &opts),
             });
         }
-        // Clears dirty AND raises the upload debt, in one place. That coupling is
-        // the fix: see `crate::drawstate`.
+        // Clears dirty and raises the upload debt together — see `crate::drawstate`.
         self.draw_state.rebuilt();
     }
 
@@ -2348,7 +2187,7 @@ impl RnatwineApp {
 
     fn metrics_panel(ui: &mut egui::Ui, scene: &Scene) {
         let r = &scene.report_summary;
-        // All four metrics, never energy alone. A low energy with 60 clashes is
+        // All four metrics, never energy alone: a low energy with many clashes is
         // not a good structure.
         egui::Grid::new("metrics").striped(true).show(ui, |ui| {
             ui.label("energy");
@@ -2398,9 +2237,9 @@ impl RnatwineApp {
 }
 
 impl eframe::App for RnatwineApp {
-    // egui 0.36 restructured the entry point: `App::ui` receives a `&mut Ui`
-    // (the whole-window one) and panels nest inside it, rather than `update`
-    // receiving a `Context` that panels attach themselves to.
+    // egui 0.36's entry point: `App::ui` receives a `&mut Ui` (the whole-window
+    // one) and panels nest inside it, rather than `update` receiving a
+    // `Context` that panels attach themselves to.
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // A solve runs on a worker thread; without this the window only
         // repaints on input and the progress readout appears frozen.
@@ -2409,28 +2248,12 @@ impl eframe::App for RnatwineApp {
             root.ctx().request_repaint();
         }
 
-        // THE GEOMETRY IS PREPARED HERE, BEFORE ANY PANEL DRAWS — Phase 9.
-        //
-        // This call used to live inside the viewport paint closure below. That
-        // closure runs every frame regardless of tab, so the geometry was in fact
-        // rebuilt; what it did NOT do was tell the GPU. The paint site inferred
-        // "the instance buffers changed" by reading the dirty flag immediately
-        // before invoking the rebuild that clears it, so the upload was only ever
-        // signalled on a frame that both entered the viewport AND found work.
-        // After a solve the app switches to Results/Compare, and until the user
-        // gave the window an input event that produced such a frame, the buffers
-        // held the previous run's data — or, on a first solve, nothing at all.
-        //
-        // Hoisted, the rebuild happens once per frame whichever tab is showing, and
-        // the upload is signalled by `DrawState::rebuilt`, which the paint site
-        // consumes rather than re-deriving. Cost when clean is one branch; Phase 4a
-        // measured a full CPU rebuild at 0.09 ms at 2960 nt.
+        // Geometry is rebuilt here, before any panel draws, so it happens once per frame
+        // regardless of tab. `DrawState::rebuilt` signals the upload to the paint site.
         let rebuilt = self.draw_state.is_dirty();
         self.rebuild_if_needed();
-        // A solve finishing, or a run being shown, arrives from a worker thread or
-        // a click in a side panel — not necessarily from an event that schedules
-        // another frame. Without this the rebuilt geometry would sit in the buffer
-        // until the user happened to move the mouse over the window.
+        // A solve finishing, or a run being shown, can arrive from a worker thread or a
+        // side-panel click, not necessarily an event that schedules another frame.
         if rebuilt {
             root.ctx().request_repaint();
         }
@@ -2448,11 +2271,9 @@ impl eframe::App for RnatwineApp {
                     ui.selectable_value(&mut self.tab, t, label);
                 }
                 ui.separator();
-                // Both directions are real selections now. Before Phase 9 "Coarse"
-                // set the field while "Ball-and-stick" was a one-way button, and
-                // neither changed the picture — the built structure was dropped
-                // after being counted. A switch is a DRAW change: it re-solves
-                // nothing and re-exports nothing, because the atoms are cached.
+                // Both directions are real selections: switching representation is a
+                // draw change only — it re-solves nothing and re-exports nothing,
+                // because the atoms are cached.
                 if ui
                     .selectable_value(&mut self.representation, Representation::Coarse, "Coarse")
                     .clicked()
@@ -2510,8 +2331,7 @@ impl eframe::App for RnatwineApp {
             }
 
             // Camera interaction. Left-drag orbits, right-drag or shift-drag
-            // pans, scroll zooms — the convention 3Dmol.js uses, so a user
-            // moving from the HTML viewer does not have to relearn it.
+            // pans, scroll zooms — matches the 3Dmol.js convention.
             let d = response.drag_delta();
             if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift)
             {
@@ -2527,17 +2347,15 @@ impl eframe::App for RnatwineApp {
             }
 
             // Picking on the CPU: an exact ray cast against the same spheres the
-            // GPU draws. At 2960 nucleotides this is a few thousand ray-sphere
-            // tests on a click, which is far below the cost of the GPU
-            // round-trip an ID-buffer readback would need.
+            // GPU draws. This is far cheaper than the GPU round-trip an
+            // ID-buffer readback would need.
             if response.clicked() {
                 if let (Some(pos), Some(l)) = (response.interact_pointer_pos(), &self.loaded) {
                     let nx = (pos.x - rect.center().x) / (rect.width() * 0.5);
                     let ny = -(pos.y - rect.center().y) / (rect.height() * 0.5);
                     let (o, dir) = self.camera.ray(nx, ny, rect.aspect_ratio());
                     // Tolerance scaled to the drawn sphere radius, so the hit
-                    // region matches what is on screen rather than a fixed
-                    // screen-space distance that would miss at zoom.
+                    // region matches what is on screen at any zoom level.
                     let tol = self.view.sphere_radius * 1.6;
                     self.selection =
                         crate::build_draw::pick_cpu(&l.scene, o, dir, tol).map(|(i, _)| i);
@@ -2546,15 +2364,11 @@ impl eframe::App for RnatwineApp {
             }
 
             // A click may have changed the selection since the hoisted rebuild ran
-            // this frame, so honour it here rather than making the user wait a
-            // frame for the highlight.
+            // this frame, so honour it here rather than delaying the highlight.
             self.rebuild_if_needed();
-            // A HANDLE on the upload debt, not a consumed boolean. The callback's
-            // `prepare` settles it after `renderer.upload(...)` has actually run,
-            // so an early return below — or a `prepare` that finds no `GpuState`,
-            // or a frame egui never prepares — leaves the debt owed for the next
-            // frame instead of spending it on an upload that did not happen.
-            // See `crate::drawstate` for the two defects this shape fixes.
+            // A handle on the upload debt, not a consumed boolean: the callback's `prepare`
+            // settles it after `renderer.upload(...)` actually runs, so a skipped or
+            // missing prepare leaves the debt owed for the next frame.
             let upload = self.draw_state.upload_debt();
 
             let Some(l) = &self.loaded else { return };
@@ -2571,9 +2385,9 @@ impl eframe::App for RnatwineApp {
                 SceneCallback {
                     data: Arc::clone(&self.draw),
                     uniforms,
-                    // Raised by `rebuild_if_needed`, which has just run: the
-                    // buffers are re-uploaded only when the instance data actually
-                    // changed, so orbiting costs one 240-byte uniform write.
+                    // Raised by `rebuild_if_needed`: buffers are re-uploaded only
+                    // when the instance data actually changed, so orbiting costs
+                    // one small uniform write.
                     upload,
                 },
             ));

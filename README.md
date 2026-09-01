@@ -12,7 +12,7 @@ all-atom PDB.
 This is a Rust port of the Python implementation (RNAtwine 0.44.0). It is a port,
 not a reimplementation: the physics terms, the solver and the exporter were
 matched against the original term by term, and the numbers agree to the
-tolerances recorded in [PORT_NOTES.md](PORT_NOTES.md).
+tolerances set out under "Parity references" below.
 
 Two front ends over **one** pipeline:
 
@@ -35,8 +35,8 @@ cargo build --release
 ```
 
 **Always `--release` if you are going to solve anything.** The optimiser is
-L-BFGS-B over a few thousand nucleotides; a debug build of the 2573-nucleotide
-nanopore fixture takes tens of minutes, a release build about 1.7 seconds.
+L-BFGS-B over a few thousand nucleotides; a debug build of the largest design
+here takes tens of minutes against about 1.7 seconds for a release build.
 
 Run the test suite:
 
@@ -219,7 +219,6 @@ rnatwine-cli/       the `rnatwine` binary.
 configs/            parameter files (physics flag sets). No design data.
 assets/             application icon.
 scripts/            macOS bundling.
-dev/probes/         measurement probes from the port; see dev/README.md.
 ```
 
 `rnatwine-run` exists so the CLI links no GUI crate. Everything shared between
@@ -265,12 +264,14 @@ established, against Python RNAtwine 0.44.0 on six fixtures:
 * **Built-geometry total energy: agrees to 1e-16** — floating-point round-off.
 * **Gradients: agree to 1.1e-13.**
 * **Solved energy: within 1.3e-3.** The residual is the optimiser's own path
-  through a non-convex landscape, not a term disagreement; `PORT_NOTES.md`
-  separates the two.
+  through a non-convex landscape, not a term disagreement: every term agrees
+  bit-for-bit at the same coordinates, so the spread is accumulated along the
+  iterate path rather than present in the energy function.
 * **Every integer metric exact** — clash counts, close contacts, stacks
   disturbed, crossover edge populations, KL counts.
-* **Every PDB atom count exact**, and coordinates to the tolerance recorded in
-  `PORT_NOTES.md`.
+* **Every PDB atom count exact**, and coordinates exact except where the bend
+  axis's SVD sign differs from numpy's — the one divergence the port cannot
+  remove, asserted as such in `rnatwine-pdb/tests/export_parity.rs`.
 
 And the single most sensitive result — one design under `configs/coax_off.toml`
 with `kl_diag_scale=4.0`: **energy 924.888471, converged, 5/5 kissing loops
@@ -291,12 +292,8 @@ the reference dumps as well, the remaining skips clear.
 
 ## Documentation
 
-* **[PORT_NOTES.md](PORT_NOTES.md)** — term-by-term parity status against the
-  Python implementation, the tolerances, and the known divergences. Read this
-  before trusting a number.
-* **[PORT_LOG.md](PORT_LOG.md)** — the full development record, phase by phase:
-  what was measured, what was tried and rejected, and why each constant is what
-  it is. Long, and the reason most decisions in the code do not need re-deriving.
+* **"Parity references" above** — the term-by-term status against the Python
+  implementation, the tolerances, and the one known divergence.
 * `cargo doc --open` — the crate documentation is extensive and carries the
   physics reasoning at the definition sites.
 

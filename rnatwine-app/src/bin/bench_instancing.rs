@@ -1,22 +1,20 @@
-//! The instancing measurement, and per-frame CPU cost at 194 / 720 / 2573 /
-//! 2960 nucleotides.
+//! Per-frame CPU cost of rebuilding instance buffers, and vertex counts for
+//! the impostor vs. mesh instancing strategies.
 //!
 //! # What can and cannot be measured here
 //!
-//! This sandbox has **no GPU** — `MTLCreateSystemDefaultDevice()` returns NULL
-//! and wgpu finds no adapter — so a GPU frame time cannot be measured on this
-//! machine, and this binary does not pretend otherwise. It reports:
+//! `MTLCreateSystemDefaultDevice()` returns NULL and wgpu finds no adapter on
+//! machines with no GPU, so wall-clock GPU frame time cannot be measured there;
+//! this binary reports what does not need a GPU instead:
 //!
-//! * **Vertex count per frame** for each instancing strategy. This is the
-//!   quantity the impostor-vs-mesh choice actually turns on, it is exact, and it
-//!   is hardware-independent.
-//! * **Per-frame CPU cost**: rebuilding the instance buffers, which is what an
-//!   interactive recolour or a selection change costs every frame. On the
-//!   impostor path this is the only per-frame CPU work; if it exceeds the frame
-//!   budget the GPU's speed is irrelevant.
-//! * **Instance and draw-call counts**, which bound the command-submission cost.
+//! * **Vertex count per frame** for each instancing strategy: exact and
+//!   hardware-independent.
+//! * **Per-frame CPU cost** of rebuilding the instance buffers, which is what
+//!   an interactive recolour or selection change costs every frame. On the
+//!   impostor path this is the only per-frame CPU work.
+//! * **Instance and draw-call counts**, which bound command-submission cost.
 //!
-//! Run it again on a machine with a display to get wall-clock frame times; the
+//! Run on a machine with a display to get wall-clock frame times; the
 //! `--gpu` flag takes that path when an adapter exists.
 //!
 //! ```text
@@ -33,10 +31,7 @@ use rnatwine_run::scene::{ColourMode, Scene};
 
 /// The designs to time, smallest first, from `RNATWINE_DESIGNS`.
 ///
-/// This benchmark measures frame time against structure SIZE, so what it wants
-/// is a spread of sizes rather than four particular designs — which is what the
-/// `const` list of names it replaces was really encoding. Empty when no
-/// registry is configured; the benchmark then says so and exits.
+/// Empty when no registry is configured; the benchmark then says so and exits.
 fn sizes() -> Vec<String> {
     let Some(reg) = rnatwine_core::registry::from_env() else {
         return Vec::new();
@@ -109,10 +104,9 @@ fn main() -> Result<()> {
     }
     for name in &all {
         let name = name.as_str();
-        // The benchmark measures RENDERING, so the built geometry is enough and
-        // the five large designs need not pay for a fold. `load_built_only`
-        // still runs the full adopted assembly, so the bond classification —
-        // which is what drives the instance count — is the real one.
+        // Rendering benchmark: built geometry is enough, no fold needed.
+        // `load_built_only` runs the full adopted assembly so the bond
+        // classification, which drives the instance count, is accurate.
         let l = match loader::load_built_only(name) {
             Ok(l) => l,
             Err(e) => {
@@ -132,8 +126,8 @@ fn main() -> Result<()> {
         let vtx_imp = n_sph * 4 + n_cyl * 14;
         let vtx_mesh = n_sph * mesh_indices + n_cyl * 14;
 
-        // Per-frame CPU cost: rebuilding the instance buffers. This is what a
-        // colour-mode change, a selection or a KL highlight costs, every frame.
+        // Per-frame CPU cost of rebuilding the instance buffers: what a
+        // colour-mode change, selection, or KL highlight costs every frame.
         let build_ms = time_ms(
             || {
                 std::hint::black_box(build_draw::build(s, &opts));
@@ -141,8 +135,8 @@ fn main() -> Result<()> {
             20,
         );
 
-        // The CPU rasteriser at a modest size, for reference only — it is the
-        // verification path, not the interactive one.
+        // CPU rasteriser at a modest size, for verification only, not the
+        // interactive path.
         let cam = Camera::framing(&s.bounds, 42_f32.to_radians());
         let u = Uniforms::new(
             &cam.view(),

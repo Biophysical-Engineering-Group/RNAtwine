@@ -1,22 +1,13 @@
-//! Validate every WGSL shader without a GPU.
+//! Validates WGSL shaders without a GPU by running naga's parse, validate, and
+//! Metal Shading Language lowering — the same front end wgpu uses internally.
 //!
-//! This machine has no Metal device (`MTLCreateSystemDefaultDevice` returns
-//! NULL), so `wgpu::Device::create_shader_module` — where a WGSL error would
-//! normally surface — cannot run here. naga is the *same* front end wgpu uses
-//! internally, so parsing, validating and translating to Metal Shading Language
-//! exercises the real compile path as far as this environment allows.
-//!
-//! What this proves: the WGSL parses, type-checks, has the entry points the
-//! pipelines name, and lowers to MSL. What it does not prove: that the pipelines
-//! execute correctly on a real device. That happens on first launch.
+//! This does not prove the pipelines execute correctly on a real device.
 
 use naga::back::msl;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
-/// Every shader, assembled exactly as `render.rs` assembles them — with
-/// `common.wgsl` prepended. Validating the pieces separately would miss a drift
-/// between a shader and the shared uniform block, which is the failure most
-/// likely to appear as the code changes.
+/// Every shader assembled with `common.wgsl` prepended, matching how `render.rs`
+/// assembles them, so drift between a shader and the shared uniform block is caught.
 fn sources() -> Vec<(&'static str, String)> {
     let common = include_str!("../src/shaders/common.wgsl");
     [
@@ -48,8 +39,7 @@ fn every_shader_parses_validates_and_lowers_to_metal() {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: validation failed: {e:?}"));
 
-        // Metal is the backend this app runs on. A shader that validates but
-        // does not lower is still broken on the target.
+        // A shader that validates but does not lower is still broken on the target.
         msl::write_string(
             &module,
             &info,
@@ -62,8 +52,8 @@ fn every_shader_parses_validates_and_lowers_to_metal() {
 
 #[test]
 fn the_entry_points_the_pipelines_name_all_exist() {
-    // `render.rs` names these by string, so a rename in the WGSL would otherwise
-    // fail at pipeline creation on the user's machine rather than here.
+    // Entry points are named by string in `render.rs`; a mismatch here would
+    // otherwise only fail at pipeline creation.
     let expected: &[(&str, &[&str])] = &[
         ("sphere_impostor", &["vs_main", "fs_main", "fs_pick"]),
         ("cylinder_impostor", &["vs_main", "fs_main", "fs_pick"]),
@@ -88,10 +78,8 @@ fn the_entry_points_the_pipelines_name_all_exist() {
 
 #[test]
 fn the_uniform_block_is_the_size_the_rust_side_uploads() {
-    // The layout contract stated in common.wgsl. A drift between the WGSL struct
-    // and `render::Uniforms` produces a plausible-looking wrong picture rather
-    // than an error, so it is asserted from both sides: `render.rs` checks the
-    // Rust size, and this checks the WGSL agrees.
+    // Layout contract from common.wgsl: the WGSL struct size must match
+    // `render::Uniforms`, or uploads silently produce a wrong picture.
     let (_, src) = sources().into_iter().next().unwrap();
     let module = naga::front::wgsl::parse_str(&src).unwrap();
     let (_, ty) = module

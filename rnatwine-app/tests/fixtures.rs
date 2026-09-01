@@ -1,36 +1,15 @@
 //! The renderer's topology, checked against the metrics it is supposed to draw.
 //!
-//! These are slow (they solve each design) but they are the assertion that the
-//! *picture* agrees with the *report* — the requirement step 4 of the renderer
-//! brief states. A render that draws KL bonds where the report says there are
-//! none, or that omits a design's undeclared bulged loops, fails here rather
-//! than being noticed by eye or not at all.
+//! Slow: each design is solved. Run with `cargo test --release -p rnatwine-app -- --ignored`.
+//! `#[ignore]`d by default; unit tests carry per-function coverage.
 //!
-//! Run with `cargo test --release -p rnatwine-app -- --ignored`. They are
-//! `#[ignore]`d by default because a multi-thousand-nucleotide fold is ~1.7 s
-//! and the whole set is several seconds; the fast unit tests carry the
-//! per-function coverage.
+//! Two kinds of assertion:
 //!
-//! # Where the designs come from, and what changed in Phase 11
+//! - **Invariants**, checked on every design `RNATWINE_DESIGNS` resolves.
+//! - **Recorded values**, checked only where the registry declares a
+//!   `[goldens.<design>]` entry.
 //!
-//! This file used to carry a `const EXPECTED` table of design names with their
-//! nucleotide counts, formed-loop counts, clash counts and solved energies,
-//! quoted from PORT_LOG, and to fold each by name out of a vendored `fixtures/`
-//! directory. Both are gone. The exports are research objects that are not
-//! distributable, and a table of names and sizes is disclosure on its own — it
-//! says what a group is building and how large.
-//!
-//! What is asserted now splits in two:
-//!
-//! - **Invariants**, on every design `RNATWINE_DESIGNS` resolves. These are the
-//!   scene-versus-report agreements the renderer brief is actually about, and
-//!   they hold for any design, so they need no table.
-//! - **Recorded values**, only where the registry declares a
-//!   `[goldens.<design>]` entry. A measured energy is a result OF a design and
-//!   travels with it. A run without goldens still folds everything and prints
-//!   what it measured; it just has nothing recorded to compare against.
-//!
-//! With no registry configured at all, every test here skips.
+//! With no registry configured, every test here skips.
 
 use rnatwine_app::build_draw::{self, ViewOptions};
 use rnatwine_run::loader;
@@ -38,9 +17,9 @@ use rnatwine_run::scene::{BondKind, FailureMode};
 
 mod common;
 
-/// Fold every design the registry resolves, or skip.
+/// Fold every design the registry resolves, or an empty vec if there is none.
 ///
-/// Returns `(name, Loaded)` pairs. Empty means "skip", and the caller says so.
+/// Empty means "skip", and the caller must check for it.
 fn solved_all() -> Vec<(String, loader::Loaded)> {
     common::all_names()
         .into_iter()
@@ -75,10 +54,8 @@ fn every_design_renders_the_topology_its_metrics_describe() {
         let s = &l.scene;
         let (formed, total) = s.report_summary.kl_formed;
 
-        // ── invariants: the picture must agree with the report ──────────────
-        //
-        // Every declared KL must be drawn. A loop the report scores but the
-        // renderer omits is the exact failure step 4 exists to catch.
+        // Every declared KL must be drawn: a loop the report scores but the
+        // renderer omits must fail here.
         assert_eq!(s.kl_units.len(), total, "{name}: KL units drawn");
         assert!(formed <= total, "{name}: formed exceeds total");
         let kl_bonds = s
@@ -91,7 +68,7 @@ fn every_design_renders_the_topology_its_metrics_describe() {
             "{name}: only {kl_bonds} KL bonds for {total} loops"
         );
 
-        // Every recovered bulged loop reaches the bond list as a bKL bond.
+        // Every recovered bulged loop must reach the bond list as a bKL bond.
         let bkl_bonds = s.bonds.iter().filter(|b| b.kind == BondKind::Bkl).count();
         assert_eq!(
             bkl_bonds,
@@ -99,7 +76,7 @@ fn every_design_renders_the_topology_its_metrics_describe() {
             "{name}: bKL pairs not all drawn as bKL bonds"
         );
 
-        // And they must reach the instance buffers, not just the scene.
+        // Drawn units must also reach the instance buffers, not just the scene.
         let data = build_draw::build(s, &ViewOptions::default());
         assert!(
             !data.spheres.is_empty() && !data.cylinders.is_empty(),
@@ -111,7 +88,7 @@ fn every_design_renders_the_topology_its_metrics_describe() {
             "{name}: sphere count"
         );
 
-        // ── recorded values, where the registry declares them ───────────────
+        // Recorded values, where the registry declares them.
         let Some(g) = reg.golden(name) else {
             println!(
                 "{name:<24} {:>6} nt  KL {formed}/{total}  clashes {}  bKL {}  E {:.6}  (no golden)",
@@ -159,14 +136,9 @@ fn every_design_renders_the_topology_its_metrics_describe() {
 #[test]
 #[ignore = "solves every design in the registry; run explicitly"]
 fn a_design_that_forms_no_loops_still_has_them_closed_by_gap() {
-    // Standing rule 5, at design level rather than on a synthetic scene: a
-    // design can read 0-of-N formed with every rung gap closed, because
-    // `formed` is a 5-degree TWIST REGISTER test and not a distance test. A UI
-    // showing the boolean alone would report total failure on loops that are
-    // all physically in contact.
-    //
-    // Stated over whatever the registry holds. A design set with no such design
-    // exercises nothing and says so; it does not silently pass.
+    // `formed` is a twist-register test, not a distance test: a design can read
+    // 0-of-N formed with every rung gap closed. A UI showing the boolean alone
+    // would report total failure on loops that are physically in contact.
     if skip("the zero-formed gap rule") {
         return;
     }
@@ -185,7 +157,11 @@ fn a_design_that_forms_no_loops_still_has_them_closed_by_gap() {
                 u.key,
                 u.gap_ang
             );
-            assert!(!u.formed, "{name} {}: formed in a 0-of-{total} design", u.key);
+            assert!(
+                !u.formed,
+                "{name} {}: formed in a 0-of-{total} design",
+                u.key
+            );
             assert!(
                 u.twist_error_deg > 5.0,
                 "{name} {}: twist under tolerance yet not formed",
@@ -199,11 +175,10 @@ fn a_design_that_forms_no_loops_still_has_them_closed_by_gap() {
 #[test]
 #[ignore = "solves every design in the registry; run explicitly"]
 fn distinct_failure_modes_are_never_pooled_into_one_population() {
-    // A loop that had to TRAVEL fails differently from one that merely
-    // mis-registered, and the panel groups by `FailureMode` so the two are
-    // never averaged together. Where a design carries both, their mean twist
-    // errors must be separated — a grouping that reported one number would
-    // hide the larger failure inside the smaller one.
+    // A loop that travelled fails differently from one that merely
+    // mis-registered; the panel groups by `FailureMode` so the two are never
+    // averaged together. Where a design carries both, their mean twist errors
+    // must be separated.
     if skip("the failure-mode split") {
         return;
     }
@@ -211,10 +186,9 @@ fn distinct_failure_modes_are_never_pooled_into_one_population() {
     for (name, l) in &solved_all() {
         let stats = l.scene.kl_stats();
         let get = |m: FailureMode| stats.by_mode.iter().find(|x| x.0 == m).copied();
-        let (Some(travelled), Some(misreg)) = (
-            get(FailureMode::Travelled),
-            get(FailureMode::MisRegistered),
-        ) else {
+        let (Some(travelled), Some(misreg)) =
+            (get(FailureMode::Travelled), get(FailureMode::MisRegistered))
+        else {
             continue;
         };
         exercised += 1;
@@ -236,25 +210,19 @@ fn distinct_failure_modes_are_never_pooled_into_one_population() {
 #[test]
 #[ignore = "solves every design in the registry; run explicitly"]
 fn a_loop_open_at_built_is_separated_from_the_formed_ones_by_twist_not_by_gap() {
-    // Openness at BUILT comes from the maximum rung gap, never the mean. But
-    // those maxima are a property of the built geometry: the relaxation closes
-    // them, and at relaxed they are indistinguishable BY GAP from the loops
-    // that formed. What still separates them is the twist register.
-    //
-    // That is the whole reason the UI shows gap AND twist rather than either
-    // alone, and this pins it: a viewer that flagged openness by relaxed gap
-    // would find nothing to flag.
+    // Openness at BUILT is determined by the maximum rung gap, never the mean.
+    // Relaxation closes that gap, so at relaxed the open loops are
+    // indistinguishable by gap from the ones that formed; twist register is
+    // what still separates them.
     if skip("the open-at-built separation") {
         return;
     }
     let mut exercised = 0usize;
     for (name, l) in &solved_all() {
         let s = &l.scene;
-        // Only the open loops that did NOT form. Relaxation legitimately brings
-        // some open-at-built loops into register — measured on a design outside
-        // the original six-fixture set, where a loop open at built forms after
-        // the solve. Asserting over ALL open loops would call that a defect; it
-        // is the solver working.
+        // Only open loops that did NOT form. Relaxation can legitimately bring
+        // an open-at-built loop into register, so asserting over all open loops
+        // would misreport the solver working as a defect.
         let open: Vec<&_> = s
             .kl_units
             .iter()
@@ -292,10 +260,9 @@ fn a_loop_open_at_built_is_separated_from_the_formed_ones_by_twist_not_by_gap() 
 #[test]
 #[ignore = "solves every design in the registry; run explicitly"]
 fn a_bulged_loop_is_told_from_a_standard_one_by_rise_asymmetry() {
-    // The rise asymmetry is the robust marker. A pair-distance window alone
-    // misclassifies designs whose standard KLs sit well below the bKL band, so
-    // the classification is asserted on the asymmetry and the distance is
-    // carried as corroboration.
+    // Rise asymmetry is the classification signal: a pair-distance window alone
+    // misclassifies designs whose standard KLs sit below the bKL band, so
+    // distance is carried only as corroboration.
     if skip("the bulged-loop signature") {
         return;
     }

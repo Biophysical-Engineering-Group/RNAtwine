@@ -1,9 +1,6 @@
-# ADOPTED settings as of RNAtwine 0.22.0. This file IS the run definition: a solo fold and a
-# batch driven by it get identical physics, which was not true when the batch carried its own
-# literals (it was found at curl_scale 0.25 / kdiagbend 600 / propeller 0.05 against adopted
-# values of 0.5 / 459.5 / 0.25).
-#
-# Copy this file to make a run variant; do not edit constants in the source to try a setting.
+# This file IS the run definition: a solo fold and a batch driven by it get identical
+# physics. Copy it to make a run variant; do not edit constants in the source to try
+# a setting.
 
 [run]
 designs = ""   # EMPTY ON PURPOSE: this repository ships no design data, and a hard-coded
@@ -21,17 +18,16 @@ kl_register       = true
 kl_fixture        = true
 kl_release_flank  = true        # frees the unpaired flank member; rungs stay pinned
 kl_bend_balance   = true        # bend split across a rigid KL
-kl_bend_balance_k = 8.0e4       # designer's pick from the ladder: first smooth backbones
+kl_bend_balance_k = 8.0e4       # lowest value on the ladder that leaves backbones smooth
 
 # --- barrel shape ------------------------------------------------------------------------
 curl_term        = true
-curl_scale       = 0.5          # "Curl .5 and bend 50% is a good compromise"
+curl_scale       = 0.5          # paired with k_diagonal_bend at 50%
 propeller_term   = true
 propeller_scale  = 0.25         # curl must outprice propeller, not silence it
 k_diagonal_bend  = 459.5        # bending at 50%
 
 [constants]
-# The closed-form helix axis made the one-turn floor unnecessary; 8 is where the deposited
-# error reaches its plateau. Setting this at runtime WITHOUT the config's rebind is inert,
-# because curl_pairs captures it as a default argument.
+# 8 is where the deposited error reaches its plateau. curl_pairs captures it as a
+# default argument, so setting it at runtime without this rebind is inert.
 "solve.curl.MIN_AXIS_BP" = 8

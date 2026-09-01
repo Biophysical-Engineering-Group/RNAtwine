@@ -1,38 +1,16 @@
 //! Headless RNAtwine driver: `inventory`, `relax`, `export-pdb`, `report`.
 //!
-//! Runs the same pipeline the GUI runs — `rnatwine_run::session` is the shared
-//! path, not a parallel implementation — so a batch run and a click produce the
-//! same numbers by construction rather than by agreement.
+//! Runs the same pipeline the GUI runs via `rnatwine_run::session`.
 //!
-//! # Reporting rules this binary is built around
+//! Always reports all four solve metrics together (energy, termination, KL,
+//! clashes, RMSD, stacks), never energy or `formed` alone: `termination` is a
+//! caveat (`iteration_cap`/`abnormal` vs clean `converged`), and KL `formed`
+//! is a 5-degree twist-register test that must be read with gap and twist
+//! error. `0 crossovers` may hide a genuine crossover just above the
+//! `CROSSOVER_THRESHOLD_OXU = 1.2` reproduced upstream threshold.
 //!
-//! Every one of these is a rule PORT_LOG records, and each is enforced here
-//! rather than left to the caller:
-//!
-//! * **All four solve metrics, never energy alone.** A low energy with 60
-//!   clashes is not a good structure. [`print_report`] prints energy,
-//!   termination, KL, clashes, RMSD and stacks together.
-//! * **All four export numbers, never the atom count alone.** A torn backbone
-//!   has the same atom count as a correct structure.
-//! * **`termination` is a caveat, not a success flag.** `iteration_cap` and
-//!   `abnormal` are marked; `converged` is the only value that reads clean.
-//! * **Never a KL's `formed` boolean alone.** It is a 5-degree twist-register
-//!   test, so 5HTA reads 0/4 with *every* rung gap closed at 10.03 A. Gap and
-//!   twist error are always printed together, and `kl_split` keeps the
-//!   pre-closed and travelled populations apart — 6HBC_prog's clasp loop fails
-//!   at 80.6 deg against its body loops' 17.2-17.3 and their mean describes
-//!   neither.
-//! * **`0 crossovers` carries its caveat.** `CROSSOVER_THRESHOLD_OXU = 1.2`
-//!   misses all 56 of `Nanopore_8H_bKL`'s genuine crossovers (they sit at
-//!   1.1872 oU). That is a reproduced upstream defect, and a bare "0" would read
-//!   as a structural fact about the design.
-//!
-//! # Not exposed, deliberately
-//!
-//! `ExportOptions::kl_relax_ends` (RETRACTED: measured in-tolerance 0.9638 ->
-//! 0.9416 and defects 26 -> 42 on 6HBC_prog) and `ExportOptions::stack_axis_flip`
-//! (a test hook for the coordinate-attribution test). Neither is a modelling
-//! choice, so neither is a flag.
+//! `ExportOptions::kl_relax_ends` and `ExportOptions::stack_axis_flip` are not
+//! exposed as flags: neither is a modelling choice.
 
 use std::path::{Path, PathBuf};
 
@@ -77,41 +55,24 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
         /// Override one flag: `--set key=value`, repeatable. Applied on top of
-        /// `--config`, or on top of the adopted flags when there is none.
-        ///
-        /// Goes through the **same validated reader** a config file does, so an
-        /// out-of-scope or misspelled key is refused by name here exactly as it
-        /// would be in a file. See `rnatwine relax --help` and the app's
-        /// Parameters tab, which offers the same set.
+        /// `--config`, or the adopted flags when there is none. Validated by
+        /// name the same way a config file is.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
-        /// Write the resolved parameter set here as a TOML file, in
-        /// `configs/adopted.toml`'s schema. Reloadable with `--config`, and by
-        /// the app.
+        /// Write the resolved parameter set here as a TOML file. Reloadable
+        /// with `--config`.
         #[arg(long)]
         save_config: Option<PathBuf>,
         /// Reference design stem for the KL template, when this design has no
-        /// formed loop of its own.
-        ///
-        /// NOT NEEDED under `--kl-template deposited` or `deposited+intra`: those
-        /// build the template from three baked constants, index-free, so they
-        /// apply to a design with no closed loop anywhere in it.
+        /// formed loop of its own. Not needed under `--kl-template deposited`
+        /// or `deposited+intra`, which build the template from baked constants.
         #[arg(long)]
         reference: Option<PathBuf>,
         /// Which KL template family to build: `coarse` (default),
-        /// `deposited`, `deposited+intra`, `coarse+intra`.
-        ///
-        /// `coarse` lifts the template off a formed loop — this design's own, or
-        /// `--reference`'s. The two `deposited*` families need NEITHER, so they
-        /// are the route for a design with no closed loop.
-        ///
-        /// **This changes the answer**, so it is a visible choice and not a
-        /// default: on 6HBC_prog at adopted settings the twist errors go from
-        /// 80.2/17.3x4 deg under `coarse` to 7.0/14.1x4 under `deposited` (both
-        /// 0 of 5 formed), and the approved 5-of-5 fold used `coarse`.
-        ///
-        /// Sugar for `--set kl_template_source=<v>`; both go through the same
-        /// validated reader.
+        /// `deposited`, `deposited+intra`, `coarse+intra`. No default: the
+        /// choice changes the answer. `coarse` needs a formed loop (this
+        /// design's own or `--reference`'s); the `deposited*` families do not.
+        /// Sugar for `--set kl_template_source=<v>`.
         #[arg(long = "kl-template", value_name = "SOURCE")]
         kl_template: Option<String>,
         /// Write a run file here, so the result can be redrawn or re-exported
@@ -150,11 +111,8 @@ enum Command {
         run: PathBuf,
     },
     /// Solve one design TWICE — baseline and changed — and print the A/B.
-    ///
-    /// The headless form of the app's re-run-and-compare. Reports **all four
-    /// metrics for both arms**, the termination label for each, and the per-KL
-    /// gap and twist error, through the ported `analysis::ab` machinery rather
-    /// than a second comparison written here.
+    /// Reports all four metrics and termination for both arms, plus per-KL
+    /// gap and twist error.
     Ab {
         /// Any file of the design.
         design: PathBuf,
@@ -170,21 +128,16 @@ enum Command {
         reference: Option<PathBuf>,
         /// What you expect the change to do, recorded beside what it did.
         ///
-        /// Optional, and printed verbatim. A prediction written down before the
-        /// run is worth more than one recalled after it — and a knob that moves
-        /// a metric the wrong way is a finding, not something to smooth over.
+        /// Optional, and printed verbatim.
         #[arg(long)]
         expect: Option<String>,
     },
     /// Scan a FOLDER for designs and report which will build.
     ///
-    /// The headless view of the app's folder browser: same
-    /// `rnatwine_run::discover::scan`, same reference-needed verdict, so what
-    /// this prints is what the browser will list.
+    /// Uses the same `rnatwine_run::discover::scan` and reference-needed
+    /// verdict as the app's folder browser.
     Discover {
-        /// The folder. Scanned at this level and one level of subdirectories,
-        /// which covers both the flat fixture layout and the registry's
-        /// one-design-per-subdirectory layout.
+        /// The folder. Scanned at this level and one level of subdirectories.
         folder: PathBuf,
         /// Also print the absolute paths of each design's files.
         #[arg(long)]
@@ -208,8 +161,7 @@ fn main() -> Result<()> {
             pdb,
         } => {
             // `--kl-template X` is exactly `--set kl_template_source=X`, appended
-            // so an explicit `--set` of the same key still wins by position rather
-            // than the two silently disagreeing.
+            // so an explicit `--set` of the same key wins by position.
             let mut set = set;
             if let Some(t) = &kl_template {
                 set.insert(0, format!("kl_template_source={t}"));
@@ -262,17 +214,9 @@ fn main() -> Result<()> {
     }
 }
 
-/// Scan a folder and print what is in it.
+/// Scan a folder and print each design with the KL template it resolves to.
 ///
-/// Every design in a folder, with the KL template each will actually resolve to.
-///
-/// **No design "needs a reference" any more (Phase 9).** This command used to
-/// carry a reference-needed column because three of the nine registry designs
-/// failed `build_case` with "no formed KL available for a template" unless
-/// `--reference` supplied an undeformed sibling. The baked 3HT motif is now the
-/// terminal fallback, so all three fold as they are and the column would be
-/// false. What replaces it is provenance: which motif each design resolves to,
-/// its own closed loop or the built-in default.
+/// No design needs a reference: the baked 3HT motif is the terminal fallback.
 fn discover(folder: &Path, show_paths: bool) -> Result<()> {
     let scan = rnatwine_run::discover::scan(folder);
     println!("folder            {}", scan.root.display());
@@ -301,11 +245,8 @@ fn discover(folder: &Path, show_paths: bool) -> Result<()> {
                 &d.loadability,
                 rnatwine_run::discover::Loadability::Ready(t) if t.is_baked_default()
             ) {
-                // NO ROUTES TO CHOOSE FROM — Phase 9. This used to print two
-                // alternatives (a deposited template, or a coarse one from a sibling
-                // the user picks) because neither was a default and the design would
-                // not otherwise build. It builds now: the baked 3HT motif is the
-                // fallback, so the ordinary command needs no flags at all.
+                // The baked 3HT motif is the fallback here, so the ordinary command
+                // needs no flags at all.
                 println!(
                     "      -> no closed loop of its own, so it uses the BAKED 3HT MOTIF \
                      (built-in default). Folds as-is:"
@@ -342,10 +283,8 @@ fn discover(folder: &Path, show_paths: bool) -> Result<()> {
     println!(
         "\nsummary           {} with a motif of their own, {} on the baked 3HT default, \
          {} will not build",
-        // "a motif of their own" is NOT the same as `Ready` any more. Every readable
-        // design is `Ready`; the ones on the baked default have no motif of their
-        // own, and counting them here would have said "9 with a motif of their own,
-        // 3 on the baked default" out of nine designs.
+        // "a motif of their own" is not the same as `Ready`: every readable design
+        // is `Ready`, but only some have a closed loop of their own.
         scan.designs
             .iter()
             .filter(|d| {
@@ -379,9 +318,8 @@ fn discover(folder: &Path, show_paths: bool) -> Result<()> {
         );
     }
     println!(
-        "                  A design's OWN closed loop always wins over the baked default: \
-         five registry designs have one, and their motifs differ from 3HT's by up to \
-         3.4e-03 nm."
+        "                  A design's OWN closed loop always wins over the baked default; \
+         measured motif differences from 3HT reach 3.4e-03 nm."
     );
     Ok(())
 }
@@ -394,29 +332,18 @@ fn load_flags(config: Option<&Path>, set: &[String]) -> Result<Flags> {
             let c = Config::load(p).with_context(|| format!("reading {}", p.display()))?;
             c.flags
         }
-        // `Flags::adopted()` is `configs/adopted.toml`'s [flags] block, and a
-        // test in `rnatwine-core` asserts the shipped file parses to exactly
-        // this. `Flags::default()` alone is NOT the adopted physics.
+        // `Flags::adopted()` is `configs/adopted.toml`'s [flags] block; a test
+        // asserts the shipped file parses to exactly this. `Flags::default()`
+        // alone is not the adopted physics.
         None => Flags::adopted(),
     };
     apply_overrides(base, set)
 }
 
-/// Apply `key=value` overrides through the **real validated reader**.
-///
-/// Not by matching on the key here. `Flags::from_toml` is the one place that
-/// knows which keys exist, which are out of scope, and what type each takes; a
-/// second `match` in the CLI would be a second answer to that question, and the
-/// two would drift. So each override is parsed into a `toml::Value`, merged into
-/// the base flags' own serialised table, and the whole table is read back —
-/// which means `--set dovetail_braces=true` produces the same by-name refusal a
-/// config file would, and `--set contact_mode=linear` the same out-of-scope
-/// message.
-///
-/// The value is parsed as TOML, so `true`, `6`, `0.25`, `"quadratic"` and `none`
-/// all mean what they mean in a config file. A bare word that is not valid TOML
-/// is retried as a string, which is what makes `--set contact_mode=quadratic`
-/// work without shell quoting.
+/// Apply `key=value` overrides through `Flags::from_toml`, the same validated
+/// reader a config file goes through, so an out-of-scope or misspelled key is
+/// refused by name identically. Values are parsed as TOML (`true`, `6`,
+/// `"quadratic"`, ...); a bare word invalid as TOML is retried as a string.
 fn apply_overrides(base: Flags, set: &[String]) -> Result<Flags> {
     if set.is_empty() {
         return Ok(base);
@@ -440,9 +367,8 @@ fn apply_overrides(base: Flags, set: &[String]) -> Result<Flags> {
     }
     let flags = Flags::from_toml(&table).map_err(|e| anyhow::anyhow!("{e}"))?;
     // The same non-finite screen the GUI applies. TOML carries `nan` and `inf`
-    // and the reader type-checks rather than range-checks, so `--set
-    // k_stack_scale=nan` would otherwise be accepted and poison every energy in
-    // the run silently. Measured: `cargo run --example nonfinite_probe`.
+    // and the reader type-checks rather than range-checks, so a non-finite value
+    // would otherwise be accepted and poison every energy in the run silently.
     let bad = rnatwine_run::knobs::non_finite(&flags);
     if !bad.is_empty() {
         bail!(
@@ -454,10 +380,8 @@ fn apply_overrides(base: Flags, set: &[String]) -> Result<Flags> {
     Ok(flags)
 }
 
-/// One line naming the parameter set a run is using.
-///
-/// Printed by every subcommand that solves, so a report can never be mistaken
-/// for an adopted-path result when it is not one.
+/// One line naming the parameter set a run is using, printed by every
+/// solving subcommand so a report is never mistaken for an adopted-path result.
 fn print_arm(flags: &Flags) {
     println!(
         "parameters        {}",
@@ -492,8 +416,8 @@ fn inventory(design: &Path) -> Result<()> {
     let pk = read_pseudoknots(&f.txt)?;
     let pos = cfg.pos_nm();
     let es = classify_edges_default(&cfg.com, &pairs);
-    // The placeholder-aware reader: every design in this registry carries N/K
-    // placeholders, and the plain reader returns [] for all of them silently.
+    // The placeholder-aware reader: a design's topology file can carry N/K
+    // placeholders, and the plain reader returns [] for those silently.
     let seq = f
         .top
         .as_ref()
@@ -517,8 +441,8 @@ fn inventory(design: &Path) -> Result<()> {
         // Never a bare 0 — see the module docs.
         println!(
             "crossovers        0   [CAVEAT: CROSSOVER_THRESHOLD_OXU = 1.2 oU classifies none. \
-             On Nanopore_8H_bKL its 56 genuine crossovers sit at 1.1872 oU and are all read as \
-             backbone — a reproduced upstream defect, not a property of the design.]"
+             Crossover steps just under it are all read as backbone — a reproduced upstream \
+             defect, not a property of the design.]"
         );
     } else {
         println!("crossovers        {n_cx}");
@@ -566,8 +490,6 @@ fn inventory(design: &Path) -> Result<()> {
     Ok(())
 }
 
-// ── relax ────────────────────────────────────────────────────────────────────
-
 #[allow(clippy::too_many_arguments)]
 fn relax(
     design: &Path,
@@ -613,15 +535,9 @@ fn relax(
     Ok(())
 }
 
-// ── ab ───────────────────────────────────────────────────────────────────────
-
 /// Solve one design under two parameter sets and print the comparison.
 ///
-/// Both arms are solved in this process, from the same `DesignFiles` and the
-/// same reference, so the only difference between them is the flags. The
-/// comparison itself is `rnatwine_run::history::compare`, which is
-/// `analysis::ab` plus the termination and flag pairing — the same code the app
-/// shows, so a table printed here and a table on screen cannot disagree.
+/// Both arms use the same `DesignFiles` and reference; only the flags differ.
 fn ab(
     design: &Path,
     config: Option<&Path>,
@@ -691,9 +607,8 @@ fn export_pdb(
     reference: Option<&Path>,
     geometry: Geometry,
 ) -> Result<()> {
-    // A run file short-circuits the solve entirely: rebuild the case from the
-    // recorded paths, re-attach the recorded coordinates, export. This is the
-    // whole point of the format — a picture must not cost a fold.
+    // A run file short-circuits the solve: rebuild the case from the recorded
+    // paths, re-attach the recorded coordinates, export.
     if is_run_file(design) {
         let run = RunFile::load(design)?;
         let files = DesignFiles::discover(&run.dat)?;
@@ -710,9 +625,8 @@ fn export_pdb(
             Geometry::Built => &case.pos_built,
             Geometry::Relaxed => &run.pos,
         };
-        // The run file records the flags the run was solved under; the export's
-        // REMARK records come from those, not from whatever is on the command
-        // line now.
+        // The exported REMARK records use the flags stored in the run file, not
+        // any flags given on the command line.
         let e = session::export_pdb(&files, &case, pos, &run.flags, out)?;
         println!(
             "{} ({:?}, from a saved run — not re-solved)",
@@ -730,8 +644,8 @@ fn export_pdb(
 
     match geometry {
         Geometry::Built => {
-            // No solve. `export_pdb` refuses a mismatched coordinate array, so
-            // built and relaxed share one entry point safely.
+            // `export_pdb` refuses a mismatched coordinate array, so built and
+            // relaxed share one entry point safely.
             let case = rebuild_case(&files, &flags, refs.as_ref())?;
             let pos = case.pos_built.clone();
             let e = session::export_pdb(&files, &case, &pos, &flags, out)?;
@@ -821,23 +735,16 @@ fn termination_caveat(t: &str) -> &'static str {
 }
 
 /// The four metrics plus termination, together. Never energy alone.
-/// The two Phase 8 terms' delivered facts, printed only when they ran.
+/// Prints the KL-diagonal boost and `kl_formed_rest` facts, when present.
 ///
-/// # Why the DELIVERED stiffness and not the requested one
+/// The boost is read back off the model (matched by edge stiffness value)
+/// rather than the requested scale, because `K_KL_PHYSICAL` can collide with
+/// a value the pipeline's own rescale already matches, understating the
+/// boost while the flag still shows the requested scale.
 ///
-/// The KL-diagonal boost is applied by matching edges on their stiffness VALUE,
-/// and `K_KL_PHYSICAL` collides with a value one of the pipeline's own rescales
-/// matches on. A boost applied in the wrong place therefore lands an order of
-/// magnitude low while the flag still reads `4.0` — so a report that echoed the
-/// request would show a healthy run either way. This reads back what arrived.
-///
-/// # Why the pose's convergence
-///
-/// `kl_formed_rest` derives the new weld rests from an iteratively relaxed FORMED
-/// pose. A capped pose is not the formed geometry, so the rests then encode
-/// something else; Python warns and continues at that point. Printed here for the
-/// same reason `termination` is: a number produced from a capped intermediate must
-/// not be read as one produced from a converged one.
+/// `kl_formed_rest` derives weld rests from an iteratively relaxed formed
+/// pose; if that pose does not converge, treat the run's KL numbers as
+/// suspect.
 fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
     if let Some(d) = &st.kl_diag {
         match d.k_after {
@@ -905,9 +812,9 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
     );
     if r.crossover_min_ang.is_nan() {
         println!(
-            "crossover edges   none classified   [CROSSOVER_THRESHOLD_OXU = 1.2 oU; on \
-             Nanopore_8H_bKL all 56 genuine crossovers sit at 1.1872 oU and are read as \
-             backbone. Reproduced upstream defect.]"
+            "crossover edges   none classified   [CROSSOVER_THRESHOLD_OXU = 1.2 oU; \
+             crossover steps just under it are read as backbone. Reproduced upstream \
+             defect.]"
         );
     } else {
         println!(
@@ -922,9 +829,9 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
         r.kl_formed_n(),
         r.kl_total()
     );
-    // The split is printed rather than a single mean: 6HBC_prog's clasp loop
-    // fails at 80.6 deg against its body loops' 17.2-17.3, and one mean over the
-    // two describes neither.
+    // Printed as a pre-closed/travelled split rather than one mean: the two
+    // populations' formation rates differ enough that a single mean over both
+    // would describe neither.
     let sp = r.kl_split();
     if sp.pre_closed_total > 0 {
         println!(
@@ -961,8 +868,7 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
     }
 }
 
-/// Unused today but kept because it is the shape a batch driver wants: the
-/// report as one line.
+/// Formats a report as a single tab-separated line, for a batch driver.
 #[allow(dead_code)]
 fn one_line(name: &str, s: &Solved) -> String {
     let r = &s.report;

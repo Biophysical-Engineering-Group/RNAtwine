@@ -1,51 +1,13 @@
-//! A/B comparison across designs and parameter arms.
-//!
-//! Ported from Python `analysis/ab.py`.
-//!
-//! # What is ported, and what is deliberately not
-//!
-//! `ab.py` is two things stacked: one **measurement** ([`out_of_plane`]) and one
-//! **batch driver** (`ab_run`) that folds every design under every arm across a
-//! multiprocessing pool, writes `.dat`/`.npy`/HTML per arm, and appends to
-//! `summary.json` after each row.
-//!
-//! The measurement is ported. The driver is **not**, and the reason is not
-//! effort:
-//!
-//! * Its whole job is orchestration — process pool, directory layout, an optional
-//!   `make_viewer_data` import that is `None` when absent. A native app schedules
-//!   its own work and writes through the GUI's file dialogs; a transliterated
-//!   `os.makedirs` triple would be dead code.
-//! * Its one documented hazard does not survive the port. Python's `setup`
-//!   callback sets module globals that "do NOT reach worker processes in a
-//!   multiprocessing pool" — a trap that "silently produced three identical rows
-//!   in a radius sweep that was supposed to vary the radius". Rust has no
-//!   module-global rebinding of that kind and no fork-based pool; the equivalent
-//!   is passing the arm's flags by value, which is what [`AbRow`] records.
-//! * Zero fixtures exercise it; it is off the adopted path entirely.
-//!
-//! What IS kept is the row shape, as [`AbRow`], because it fixes what a
-//! comparison must report — and it reports the four metrics plus the clash counts
-//! and the KL gaps, never energy alone.
+//! A/B comparison of a design across parameter arms.
 
 use crate::analysis::report::RelaxationReport;
 use crate::geom::{sub, Positions};
 use crate::model::Termination;
 
-/// Out-of-plane extent: the third singular value of the centred coordinates,
-/// divided by `sqrt(N)`.
+/// Out-of-plane extent: third singular value of centred coordinates, divided by `sqrt(N)`.
 ///
-/// Python: `ab.py::_oop`.
-///
-/// # Read this as fidelity, never as realism
-///
-/// The Python source is explicit: `oop_nm` minus `oop_built_nm` is a **fidelity**
-/// measure, not a realism measure. Built structures are idealised — crossovers
-/// forced parallel, no strain — so this must not be used to rank physical
-/// plausibility, only to detect runaway deformation. For validated scoring use
-/// the gap and the twist register ([`crate::analysis::report::KlDetail`]).
-///
-/// Returns 0.0 for an empty input, where numpy's SVD would raise.
+/// Fidelity measure only (built structures are idealised) — do not use to rank physical
+/// plausibility; use the KL gap and twist register instead. Returns 0.0 for an empty input.
 #[must_use]
 pub fn out_of_plane(pos: &Positions) -> f64 {
     let rows: Vec<crate::geom::Vec3> = pos.rows().collect();
@@ -55,16 +17,14 @@ pub fn out_of_plane(pos: &Positions) -> f64 {
     let c = crate::linalg::mean(&rows);
     let centred: Vec<crate::geom::Vec3> = rows.iter().map(|&r| sub(r, c)).collect();
     let (_vt, sig) = crate::linalg::svd_right(&centred);
-    // `sig` is descending, so `sig[2]` is numpy's `s[2]`.
+    // `sig` is descending, so `sig[2]` is the smallest singular value.
     sig[2] / (rows.len() as f64).sqrt()
 }
 
 /// One row of an A/B comparison: a design under an arm.
 ///
-/// Python: the `dict` appended to `rows` in `ab_run`. **All four report metrics
-/// are present**, and the per-KL gaps alongside them — a formed/total boolean
-/// without its gaps is unreadable on `5HTA` and `6HBC_prog`, which close every
-/// gap to 10.03 A and still read 0 formed.
+/// Carries all four report metrics plus per-KL gaps, since formed/total alone can't
+/// distinguish a closed loop from one that fails the twist check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AbRow {
     /// Design label.
@@ -100,9 +60,7 @@ pub struct AbRow {
 impl AbRow {
     /// Build a row from a scored report.
     ///
-    /// The clash counts, KL gaps, RMSD, stack counts and termination all come off
-    /// the one [`RelaxationReport`], so a row cannot report a metric from one
-    /// geometry beside a metric from another.
+    /// All fields come from one `RelaxationReport`, so a row can't mix metrics from different geometries.
     #[must_use]
     pub fn from_report(
         design: impl Into<String>,
@@ -173,8 +131,8 @@ mod tests {
 
     #[test]
     fn out_of_plane_scales_with_the_thickness_and_not_with_the_count() {
-        // Two slabs of the same thickness but different point counts must read the
-        // same, which is what dividing by sqrt(N) is for.
+        // Two slabs of the same thickness but different point counts must read
+        // the same, which is what dividing by sqrt(N) is for.
         let slab = |n: usize, half: f64| -> Positions {
             let rows: Vec<[f64; 3]> = (0..n)
                 .map(|k| {

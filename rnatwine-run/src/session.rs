@@ -1,11 +1,8 @@
 //! What the shell does when you press a button: find a design's files, solve it
 //! off the UI thread, save the run, write a relaxed `.dat`, export a PDB.
 //!
-//! Every piece here is headless and unit-tested. The egui layer in `rnatwine_app::app`
-//! calls into this module and renders what it returns; nothing in this file
-//! knows about egui, which is why the whole load/solve/export path can be
-//! exercised without a window — the machine this was built on has no GPU.
-//!
+//! Everything here is headless and unit-tested: nothing in this file knows about
+//! egui, so the whole load/solve/export path can be exercised without a window.
 //! # The worker thread and the cancel button
 //!
 //! [`SolveHandle::spawn`] runs the fold on a `std::thread` and streams
@@ -20,36 +17,18 @@
 //!
 //! # Why not rayon
 //!
-//! Measured before deciding, as the brief asked. Per-iteration cost across the
-//! fixture set, from the CLI's own wall times and iteration counts:
-//!
-//! ```text
-//! origami_base     194 nt    2861 it   0.12 s     42 us/iter
-//! origami_plus2    198 nt   18986 it   0.77 s     41 us/iter
-//! 3HT              262 nt    5120 it   0.28 s     55 us/iter
-//! 5HTA             544 nt   22916 it   2.68 s    117 us/iter
-//! 6HBC_prog        720 nt    6609 it   1.22 s    185 us/iter
-//! Nanopore_8H_bKL 2573 nt    1544 it   1.56 s   1010 us/iter
-//! ```
-//!
-//! On the five small designs an iterate is 41-185 us, close enough to a rayon
-//! fork-join that the overhead would eat the gain. **On the nanopore it is
-//! 1010 us, which is large enough that intra-iterate parallelism could pay** —
-//! so the reason not to do it there is not cost, and saying otherwise would be
-//! wrong.
+//! Not cost: a small design's iterate is tens of microseconds, close enough to a
+//! rayon fork-join that the overhead would eat the gain, but a large one's is
+//! ~1 ms, where intra-iterate parallelism could pay.
 //!
 //! The reason is determinism. Parallelising the gradient reduction changes the
 //! summation order, and floating-point addition is not associative: every energy
-//! in PORT_LOG is the output of one specific sequence of iterates, and the whole
-//! parity suite is written against them. A parallel reduction would move the
-//! last digits, and there would then be no way to tell a real regression from
-//! reassociation. It is also not this track's code — the gradient lives in
-//! `rnatwine-core`, and the working agreement is additive changes only.
+//! recorded is the output of one specific sequence of iterates, and the parity
+//! suite is written against them. A parallel reduction would move the last digits,
+//! leaving no way to tell a real regression from reassociation.
 //!
-//! Recorded as a candidate for a future physics track, with the caveat that it
-//! would need its own reference table. The parallelism that is free of this
-//! problem is across *designs* — each solve is independent — and that belongs in
-//! a batch driver, not in the solver.
+//! The parallelism free of this problem is across *designs* — each solve is
+//! independent — which belongs in a batch driver, not in the solver.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -142,7 +121,7 @@ impl DesignFiles {
             dat,
             forces,
             txt,
-            // Absent is normal, not an error: origami_plus2 ships without one.
+            // Absent is normal, not an error.
             top: top.exists().then_some(top),
         })
     }
@@ -150,10 +129,8 @@ impl DesignFiles {
     /// The sequence recovered from the `.top`, or empty when there is none.
     ///
     /// Uses [`rnatwine_core::io::top::read_sequence_with_placeholders`], **not**
-    /// the plain reader. Every design in this registry carries `N`/`K`
-    /// placeholders, and the plain reader — reproducing Python — returns `[]`
-    /// for all of them **silently**. A UI built on the plain reader would report
-    /// "no sequence" on every design it can actually read.
+    /// the plain reader: designs here carry `N`/`K` placeholders, and the plain
+    /// reader returns `[]` for them silently.
     #[must_use]
     pub fn sequence(&self) -> Vec<char> {
         self.top.as_ref().map_or_else(Vec::new, |p| {
@@ -233,14 +210,9 @@ pub struct Solved {
     pub build_s: f64,
     /// Fold wall time, seconds.
     pub solve_s: f64,
-    /// What the assembly actually built — every `n_*` count, plus the two Phase 8
-    /// records.
-    ///
-    /// Carried so a report can state the DELIVERED KL-diagonal stiffness and
-    /// whether the formed-rest pose converged. Both are facts about the model this
-    /// structure was solved under, and neither is recoverable from the coordinates
-    /// or the flags alone: a boost that was requested and did not arrive looks
-    /// exactly like one that did, unless the delivered value is read back.
+    /// What the assembly actually built, including the delivered KL-diagonal
+    /// stiffness and whether the formed-rest pose converged. Neither fact is
+    /// recoverable from the coordinates or flags alone.
     pub state: AssemblyState,
 }
 
@@ -283,8 +255,8 @@ impl Observer for WorkerObserver {
             return Control::Stop;
         }
         if p.n_iter.is_multiple_of(self.report_every) {
-            // A closed channel means the UI is gone; that is not a reason to
-            // stop the solve, so the send result is deliberately ignored.
+            // A closed channel means the UI is gone; the send result is
+            // deliberately ignored rather than treated as a reason to stop.
             let _ = self.tx.send(Progress {
                 n_iter: p.n_iter,
                 n_fev: p.n_fev,
@@ -368,8 +340,7 @@ impl SolveHandle {
     /// Returns `Some` exactly once, when the worker finishes.
     pub fn poll(&mut self) -> Option<SolveOutcome> {
         // Drain every queued progress message, keeping only the newest. A
-        // disconnected channel ends the drain the same way an empty one does:
-        // the worker is gone, so there is nothing further to read.
+        // disconnected channel ends the drain like an empty one.
         while let Ok(p) = self.progress.try_recv() {
             self.last = Some(p);
         }
@@ -408,10 +379,8 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
         opts = opts.with_reference(rd.clone(), rt.clone());
     }
     opts.min_kl_bp = Some(flags.min_bp);
-    // The KL template family. A `build_case` argument in Python, carried on
-    // `Flags` here because that is what the CLI, the app and the run file all pass
-    // around — a template choice that did not reach this call would silently fall
-    // back to `coarse` and reload as different physics.
+    // Carried on `Flags` since the CLI, app and run file all pass it around; if
+    // it did not reach this call it would silently fall back to `coarse`.
     opts.kl_template_source = flags.kl_template_source;
     opts
 }
@@ -447,10 +416,8 @@ type Wiring<'a> = (
 
 /// Build, assemble, fold and score a design, on the calling thread.
 ///
-/// This is the single solve path — the worker thread, the CLI and the tests all
-/// go through it, so there is no second pipeline that could drift.
-///
-/// Returns `Ok(None)` when the observer cancelled.
+/// This is the single solve path shared by the worker thread, the CLI and the
+/// tests. Returns `Ok(None)` when the observer cancelled.
 ///
 /// # Errors
 ///
@@ -514,12 +481,9 @@ pub fn solve_blocking(
         energy: eg.energy,
         build_s,
         solve_s,
-        // The assembly record travels WITH the result, not as a side channel. The
-        // two Phase 8 terms are the reason: `kl_diag_scale`'s delivered stiffness
-        // and `kl_formed_rest`'s pose convergence are both facts about the model
-        // this structure was solved under, and a reader who cannot see them cannot
-        // tell a boost that arrived from one that silently did not — which is
-        // exactly the failure mode the read-back rule exists to catch.
+        // The assembly record travels with the result: it carries the delivered
+        // KL-diagonal stiffness and formed-rest pose convergence, both facts
+        // about the model this structure was solved under.
         state,
     }))
 }
@@ -528,31 +492,21 @@ pub fn solve_blocking(
 ///
 /// The design's own `.dat` is the template — its header and box line are copied
 /// verbatim and the orientation vectors are rotated to follow the relaxed
-/// geometry. Verified to round-trip through the **Python** reader (PORT_LOG,
-/// Phase 2 analysis track: worst coordinate 4.26e-7 nm, which is half the
-/// format's own `%.6f` step).
-///
-/// # The provenance stamp (phase 7)
+/// geometry.
 ///
 /// The written file carries a one-line stamp on its `E =` header line naming the
-/// run as adopted-path or listing its deviations — see [`crate::provenance`],
-/// which records the measurement behind that placement. The flags come from
-/// `solved.flags`, the set this structure was actually solved under, so a stamp
-/// cannot describe a different run from the coordinates beneath it.
-///
-/// The stamp is verified not to disturb the coordinates
-/// (`stamping_a_dat_leaves_the_header_and_every_body_row_untouched`) and the
-/// annotated file is verified to re-read through both this port's reader and the
-/// Python one.
+/// run as adopted-path or listing its deviations — see [`crate::provenance`].
+/// The flags come from `solved.flags`, the set this structure was actually
+/// solved under, so a stamp cannot describe a different run from the
+/// coordinates beneath it.
 ///
 /// # Errors
 /// Propagates the writer, including a particle-count mismatch, and the write
 /// itself.
 pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
     let out = out.as_ref();
-    // Render, stamp, write — rather than write-then-rewrite. `render_configuration`
-    // is the parity-tested path and is left untouched; the stamp is applied to
-    // its output, so a failure to stamp cannot leave a half-written file behind.
+    // Render, stamp, write — not write-then-rewrite — so a failure to stamp
+    // cannot leave a half-written file behind.
     let text = rnatwine_core::io::write_config::render_configuration(
         &solved.pos,
         &solved.files.dat,
@@ -625,16 +579,13 @@ pub enum Geometry {
 /// "export before solving" and "export after solving" safely share this one
 /// entry point.
 ///
-/// # `flags` is required, not optional (phase 7)
+/// # `flags` is required, not optional
 ///
-/// The written file gets `REMARK 250` records naming the parameter set it came
-/// from — adopted-path, or the deviations. Taking the flags as a **parameter**
-/// rather than reading them from an ambient default is deliberate: a caller can
-/// forget to stamp an export, but it cannot forget to say which flags it is
-/// exporting under, because the compiler asks. Pass
-/// `&rnatwine_core::config::Flags::adopted()` when exporting from built
-/// coordinates that no solve touched — the geometry genuinely is the adopted
-/// path's input, and the record then says so truthfully.
+/// The written file gets `REMARK 250` records naming the parameter set it
+/// came from. Taking the flags as a parameter rather than an ambient
+/// default means a caller cannot forget to say which flags it exported
+/// under. Pass `&rnatwine_core::config::Flags::adopted()` when exporting
+/// from built coordinates that no solve touched.
 ///
 /// # Errors
 /// Propagates the exporter, and the re-write that adds the records.
@@ -647,10 +598,9 @@ pub fn export_pdb(
 ) -> Result<ExportSummary> {
     let pos_ang = to_angstrom(pos_nm);
     let (top, txt) = files.texts();
-    // Options are DEFAULTS and are not configurable from the UI:
-    // `kl_relax_ends` is RETRACTED (measured 0.9638 -> 0.9416 in-tolerance and
-    // 26 -> 42 defects on 6HBC_prog) and `stack_axis_flip` is a test hook for
-    // the coordinate-attribution test. Neither is a modelling choice.
+    // Options are DEFAULTS, not configurable from the UI: `kl_relax_ends` is
+    // RETRACTED, and `stack_axis_flip` is a test hook for the
+    // coordinate-attribution test. Neither is a modelling choice.
     let opts = rnatwine_pdb::ExportOptions::default();
     let rep = rnatwine_pdb::export_pdb(
         case,
@@ -664,11 +614,9 @@ pub fn export_pdb(
     .with_context(|| format!("exporting {}", out.as_ref().display()))?;
 
     // Added AFTER the writer, not inside it: `rnatwine_pdb::write::render_pdb`'s
-    // output is asserted byte-identical against Python's in `writer_parity.rs`,
-    // and inserting records there would invalidate that test for a reason that
-    // has nothing to do with the writer. The measurements below
-    // (`rep.n_atoms`, in-tolerance, defects) are taken from the exporter's own
-    // report and are unaffected — REMARK records are not atoms.
+    // output is asserted byte-identical against a reference in
+    // `writer_parity.rs`, and inserting records there would break that test.
+    // REMARK records are not atoms and do not affect the measurements below.
     crate::provenance::stamp_pdb_file(out.as_ref(), flags)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
 
@@ -748,8 +696,8 @@ mod tests {
 
     #[test]
     fn a_forces_pick_is_not_mistaken_for_the_structure_txt() {
-        // Both end in `.txt`; the `_forces` suffix is what disambiguates. Get
-        // this wrong and the stem becomes "demo_forces", which finds nothing.
+        // Both end in `.txt`; the `_forces` suffix disambiguates. Get this
+        // wrong and the stem becomes "demo_forces", which finds nothing.
         let d = scratch("forcespick");
         touch(&d, "demo.dat");
         let forces = touch(&d, "demo_forces.txt");
@@ -765,7 +713,7 @@ mod tests {
         let dat = touch(&d, "plus2.dat");
         touch(&d, "plus2_forces.txt");
         touch(&d, "plus2.txt");
-        // origami_plus2 ships without a .top and must load anyway.
+        // A design without a .top must load anyway.
         let f = DesignFiles::discover(&dat).expect("a missing .top is not an error");
         assert!(f.top.is_none());
         assert!(f.sequence().is_empty());

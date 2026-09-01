@@ -1,13 +1,8 @@
 //! Atomistic (all-atom PDB) export of a relaxed RNAtwine coarse-grained model.
 //!
-//! Python: `rnatwine/io/pdb.py` (2351 lines), plus `model/aform.py`'s duplex
-//! generator and `data/residues.py`'s monomer table, which it depends on.
-//!
-//! # What the exporter does
-//!
 //! The elastic solver produces one coordinate per nucleotide. This crate turns
-//! that into atoms, by generating geometry that is correct by construction and
-//! then placing it onto the coarse trace:
+//! that into atoms by generating geometry that is correct by construction and
+//! placing it onto the coarse trace:
 //!
 //! 1. **Helical stacks** ([`place::stack_atoms`]) — generate an ideal A-form
 //!    duplex per stack, bend it onto the relaxed centreline, superpose on C1'.
@@ -27,13 +22,12 @@
 //!    [`repair::repair_crossover_linkage`]) — rigid refit of each KL body, then
 //!    backbone rotation to close junction bonds without moving any base.
 //!
-//! The order is the algorithm: each pass may claim only nucleotides no earlier
-//! pass took.
+//! Each pass may claim only nucleotides no earlier pass took.
 //!
 //! # No filesystem dependency
 //!
-//! Both residue libraries are `include_str!`'d — see [`residues`] for the
-//! packaging failure that removes. A built binary carries its own geometry.
+//! Both residue libraries are `include_str!`'d — see [`residues`]. A built
+//! binary carries its own geometry.
 //!
 //! # Judging an export
 //!
@@ -41,27 +35,6 @@
 //! be 1.60 A, and the fraction inside 1.45-1.75 A is the headline number. Never
 //! read the atom count alone — a file with every atom present and a torn
 //! backbone has the same count as a correct one.
-//!
-//! # Reading the numbers in these docs
-//!
-//! **Provenance convention, and it matters.** Two kinds of measurement appear in
-//! this crate's documentation and they are not interchangeable:
-//!
-//! * **Upstream findings**, phrased *"Python records"* / *"measured upstream"* /
-//!   *"recorded in `io/pdb.py`"*. These are transcribed from the Python source's
-//!   own comments — the deposited-structure surveys (7ptk, 7ptl, 7ptq, 7pts,
-//!   7qdu), the per-design counts, the rejected-approach post-mortems. They are
-//!   quoted because they are the *reasons* the algorithm is shaped the way it
-//!   is, and losing them would make the port's odd-looking branches
-//!   unmaintainable. **This port has NOT independently reproduced them**; they
-//!   are as trustworthy as the upstream repo and no more.
-//! * **This port's own measurements**, phrased *"measured here"* and always
-//!   backed by a test in `tests/` or a number recorded in `PORT_LOG.md` with the
-//!   command that produced it.
-//!
-//! When a doc comment quotes a figure without saying which kind it is, treat it
-//! as upstream. Do not cite either kind as a property of the Rust exporter
-//! without re-running the measurement.
 
 #![forbid(unsafe_code)]
 

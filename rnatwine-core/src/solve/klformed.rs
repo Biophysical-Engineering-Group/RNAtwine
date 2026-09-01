@@ -1,26 +1,14 @@
 //! Open/closed loop classification, and the formed-pose local relaxation.
 //!
-//! Ported from Python `solve/klformed.py`. Owned by the **KL terms** track.
+//! `apply_formed_rest` and `retarget_welds` are not on the adopted path; `closed_loops`
+//! / `open_loops` are, deciding which loops the KL cage terms treat as travelling.
 //!
-//! # What is and is not on the adopted path
+//! The KL-formed metric itself lives in
+//! [`crate::model::kissing_loop::kl_formed_report`]. It is a twist-register test, not
+//! a distance test — do not confuse it with the classification here.
 //!
-//! `kl_formed_rest` is **`False`** in `build_solve_model`'s signature and
-//! `configs/adopted.toml` does not set it, so [`apply_formed_rest`] and
-//! [`retarget_welds`] are NOT on the adopted path — no reference number depends on
-//! them. [`closed_loops`] / [`open_loops`] are, because the same 20 A openness
-//! classification decides which loops the KL cage terms treat as travelling.
-//!
-//! The **KL-formed metric** itself lives in
-//! [`crate::model::kissing_loop::kl_formed_report`], ported from
-//! `analysis/report.py::check`. It is a twist-register test, not a distance test —
-//! do not confuse it with the classification here.
-//!
-//! # Why the classification threshold is 20 A and not the target
-//!
-//! [`OPEN_LOOP_MAX_ANG`] is measured rather than guessed: 6HBC's clasp sits at
-//! 41.5 A at built while its body loops sit at 8.3, so the gap between the two
-//! populations is a factor of five and any threshold in between separates them.
-//! Judged on the **worst** rung, so a partially zipped loop classifies as open.
+//! [`OPEN_LOOP_MAX_ANG`] separates two well-separated populations of rung distances,
+//! judged on the worst rung, so a partially zipped loop classifies as open.
 
 use std::collections::BTreeSet;
 
@@ -30,30 +18,24 @@ use crate::model::kissing_loop::{kl_fixture_sites, KL_CONTROL_RUNG_NM, KL_FIXTUR
 use crate::solve::elastic::ElasticModel;
 
 /// A loop whose worst rung exceeds this is OPEN, in **Angstrom**.
-///
-/// Python: `OPEN_LOOP_MAX_ANG`. See the module docs for the two populations this
-/// separates.
 pub const OPEN_LOOP_MAX_ANG: f64 = 20.0;
 
-/// Iterations for the local formed-pose relaxation. Python: `POSE_MAX_ITER`.
+/// Iterations for the local formed-pose relaxation.
 ///
-/// The measured true fixed point is **65563** iterations on 6HBC; caps below that
-/// yield unconverged, misleadingly plausible geometry. 200000 gives ~3x headroom
-/// and **must not be reduced below the observed fixed point**.
+/// Must not be reduced below the true fixed point of the relaxation; a lower cap
+/// yields unconverged, misleadingly plausible geometry.
 pub const POSE_MAX_ITER: usize = 200_000;
 
 /// Convergence: max coordinate move per step, nm. Python: `POSE_TOL_NM`.
 pub const POSE_TOL_NM: f64 = 1.0e-7;
 
-/// Treat clasp welds like body-loop welds. Python: `OPEN_AS_CLOSED`, **default OFF**.
+/// Treat clasp welds like body-loop welds. **Default OFF.**
 ///
 /// Must not be enabled: resting clasp welds on the contracted/formed pose worsens
-/// weld deviation (median 7.52 / max 23.57 A against the shipped 0.01 / 30.30) and
-/// causes abnormal solve termination.
+/// weld deviation and causes abnormal solve termination.
 pub const OPEN_AS_CLOSED: bool = false;
 
-/// Admit open loops by rigid placement of a formed reference. Python:
-/// `SEED_OPEN_LOOPS`, **default OFF**.
+/// Admit open loops by rigid placement of a formed reference. **Default OFF.**
 pub const SEED_OPEN_LOOPS: bool = false;
 
 /// How close to bring an open loop's halves before relaxing, as a fraction of the
@@ -70,18 +52,14 @@ pub const REFERENCE_RUNG_TOL_ANG: f64 = 0.3;
 
 /// The control construct's rung separation, read from the model constants.
 ///
-/// Python: `K_CONTROL_RUNG_NM()`, which is a function precisely so the value is
-/// **never hardcoded here** — it reads `model.kissing_loop`'s constant, falling back
-/// to `KL_TARGET_NM`.
+/// A function so the value is never hardcoded here — reads `model.kissing_loop`'s
+/// constant, falling back to `KL_TARGET_NM`.
 #[must_use]
 pub fn k_control_rung_nm() -> f64 {
     KL_CONTROL_RUNG_NM
 }
 
 /// Indices of loops whose interface already exists at `pos`.
-///
-/// Python: `closed_loops`, returning `(kl, pairs)`; the port returns indices so the
-/// caller keeps ownership of the loop list.
 #[must_use]
 pub fn closed_loops(pos: &Positions, kissing_loops: &[KissingLoop]) -> Vec<usize> {
     kissing_loops
@@ -94,8 +72,7 @@ pub fn closed_loops(pos: &Positions, kissing_loops: &[KissingLoop]) -> Vec<usize
         .collect()
 }
 
-/// Indices of loops whose interface does NOT yet exist at `pos`. Python:
-/// `open_loops`.
+/// Indices of loops whose interface does NOT yet exist at `pos`.
 #[must_use]
 pub fn open_loops(pos: &Positions, kissing_loops: &[KissingLoop]) -> Vec<usize> {
     kissing_loops
@@ -110,9 +87,7 @@ pub fn open_loops(pos: &Positions, kissing_loops: &[KissingLoop]) -> Vec<usize> 
 
 /// Worst rung separation of a loop, in **Angstrom**.
 ///
-/// The max, never the mean — a partially zipped loop (first pairs ~10 A, last
-/// reaching 24 A, which is the nanopore's two genuinely open loops) reads closed on
-/// the mean.
+/// The max, never the mean — a partially zipped loop reads closed on the mean.
 #[must_use]
 pub fn worst_rung_ang(pos: &Positions, pairs: &[(usize, usize)]) -> f64 {
     pairs
@@ -124,8 +99,7 @@ pub fn worst_rung_ang(pos: &Positions, pairs: &[(usize, usize)]) -> f64 {
 
 /// A loop's own nucleotides, plus whatever the fixture treats as its unit.
 ///
-/// Python: `_unit_members`. Falls back to the rung members alone when the fixture
-/// site search fails, as Python's bare `except` does.
+/// Falls back to the rung members alone when the fixture site search fails.
 #[must_use]
 pub fn unit_members(
     pos_built: &Positions,
@@ -152,7 +126,7 @@ pub fn unit_members(
     out
 }
 
-/// What a local relaxation did. Python: `_relax_units`'s report dict.
+/// What a local relaxation did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PoseReport {
     /// Loops whose units were freed.
@@ -168,8 +142,6 @@ pub struct PoseReport {
     /// Whether the max step fell below [`POSE_TOL_NM`].
     ///
     /// **A capped pose is not the formed geometry and must not be read as one.**
-    /// Python reports rather than raises, because a caller sweeping stiffnesses may
-    /// legitimately hit the cap.
     pub converged: bool,
     /// The last step's max move, nm.
     pub last_move_nm: f64,
@@ -177,30 +149,20 @@ pub struct PoseReport {
 
 /// Relax the given loops' units against their INTRA-UNIT edges only; stems fixed.
 ///
-/// Python: `_relax_units`. The subsystem is deliberately small and local — only
-/// edges with BOTH endpoints in the unit, whose rests are already the control's
-/// formed-loop values. Nothing outside a loop moves, so the result is a statement
-/// about loop shape alone and cannot smuggle in a global rearrangement.
+/// Only edges with both endpoints in the unit move, whose rests are already the
+/// control's formed-loop values, so the result is a statement about loop shape
+/// alone and cannot smuggle in a global rearrangement.
 ///
-/// # The step size comes from the stiffest NODE, not the stiffest edge
+/// # Step size comes from the stiffest NODE, not the stiffest edge
 ///
 /// Explicit gradient descent on a spring network is stable only for
-/// `step < 2 / L`, where `L` is the largest eigenvalue of the stiffness matrix —
-/// and `L` is bounded by the largest ROW SUM, i.e. the sum of `k` over the edges
-/// meeting one node, not the single largest `k`. A node joined by 20 welds at
-/// k = 50000 is 20x stiffer than any one of them.
+/// `step < 2 / L`, where `L` is the largest eigenvalue of the stiffness matrix,
+/// bounded by the largest ROW SUM (sum of `k` over edges meeting one node), not
+/// the single largest `k`. A node joined by many welds is far stiffer than any
+/// one of them.
 ///
-/// **The failure mode this fixes is the opposite of what intuition suggests: with a
-/// SOFTER `k_max` the old edge-based rule took a LARGER step and blew up.** Measured
-/// on 6HBC, one design, two term configurations:
-///
-/// | config | edges | k_max | old step | result |
-/// |---|---|---|---|---|
-/// | + kl_stem_braces (k=3e5) | 304 | 300000 | 8.3e-07 | converged, 65563 iters |
-/// | no stem_braces (k=5e4) | 352 | 50000 | 5.0e-06 | **DIVERGED**, moves grew to 0.9 nm |
-///
-/// So the earlier "converged" run was luck: the stiffest term happened to force a
-/// small enough step. Row sums make the bound correct for any term combination.
+/// **A softer `k_max` can make an edge-based step rule take a LARGER step and
+/// diverge; row sums bound the step correctly for any term combination.**
 pub fn relax_units(
     model: &ElasticModel,
     pos: &Positions,
@@ -210,13 +172,8 @@ pub fn relax_units(
     relax_units_with(model, pos, free, n_loops, POSE_MAX_ITER, POSE_TOL_NM)
 }
 
-/// [`relax_units`] with the iteration cap and tolerance exposed.
-///
-/// Python hardcodes `POSE_MAX_ITER` / `POSE_TOL_NM` at the call site. They are
-/// parameters here so the capped-run branch is reachable in a test without
-/// weakening the production constants — the cap is 200000 against a measured
-/// 65563-iteration fixed point, so a test that genuinely exhausted it would have to
-/// run the real thing. Production callers use [`relax_units`].
+/// [`relax_units`] with the iteration cap and tolerance exposed, for tests that
+/// need to exercise the capped-run branch. Production callers use [`relax_units`].
 pub fn relax_units_with(
     model: &ElasticModel,
     pos: &Positions,
@@ -314,8 +271,7 @@ pub fn relax_units_with(
 
 /// Relax each closed loop's unit against the intra-loop edges only.
 ///
-/// Python: `formed_pose`. The returned positions differ from `pos` only at unit
-/// members of CLOSED loops.
+/// The returned positions differ from `pos` only at unit members of CLOSED loops.
 pub fn formed_pose(
     model: &ElasticModel,
     pos: &Positions,
@@ -337,7 +293,7 @@ pub fn formed_pose(
     relax_units(model, pos, &free, closed.len())
 }
 
-/// What [`retarget_welds`] changed. Python: `retarget_welds`'s report dict.
+/// What [`retarget_welds`] changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WeldReport {
     /// Welds retargeted.
@@ -350,19 +306,15 @@ pub struct WeldReport {
     pub max_change_ang: f64,
 }
 
-/// Recompute the loop-to-stem welds' rests from a FORMED pose.
-///
-/// Python: `retarget_welds`. **Not on the adopted path** — see the module docs.
+/// Recompute the loop-to-stem welds' rests from a FORMED pose. Not on the adopted
+/// path.
 ///
 /// A weld is an edge with exactly ONE endpoint inside a loop's unit. Edges inside
-/// the unit keep their rests (already the control's) and edges outside are
-/// untouched.
+/// the unit keep their rests and edges outside are untouched.
 ///
-/// **Idempotent by construction**: the new rest is read from `pos_formed`, which is
-/// derived from the built coordinates and does not depend on the current rest
-/// values, so applying twice is applying once. Deliberately unlike the first version
-/// of the `kllinker` fix, which classified edges by rest length and mis-classified
-/// on a second pass.
+/// **Idempotent by construction**: the new rest is read from `pos_formed`, which
+/// is derived from the built coordinates and does not depend on the current rest
+/// values, so applying twice is applying once.
 pub fn retarget_welds(
     model: &mut ElasticModel,
     pos_formed: &Positions,
@@ -418,17 +370,10 @@ pub fn retarget_welds(
     rep
 }
 
-/// Derive the formed pose and retarget the welds on it.
+/// Derive the formed pose and retarget the welds on it. Not on the adopted path.
 ///
-/// Python: `apply_formed_rest`. **Not on the adopted path** (`kl_formed_rest` is
-/// `False`), so this contributes to no reference number.
-///
-/// Only the closed-loop route is ported: both optional branches are default-OFF and
-/// documented as harmful — `SEED_OPEN_LOOPS` because relaxing a seeded open loop
-/// degrades it (rung 10.222 -> 10.430, twist error 0.02 -> 69.22, as its unit's
-/// flanking nucleotides rest on built geometry with the halves 41 A apart and pull
-/// them back open), and `OPEN_AS_CLOSED` for the weld deviation and abnormal
-/// termination recorded on [`OPEN_AS_CLOSED`].
+/// Only the closed-loop route is ported: `SEED_OPEN_LOOPS` and `OPEN_AS_CLOSED`
+/// are default-OFF and must not be enabled — see their doc comments.
 pub fn apply_formed_rest(
     model: &mut ElasticModel,
     pos_built: &Positions,
@@ -494,9 +439,8 @@ mod tests {
     #[test]
     fn classification_is_by_worst_rung_so_a_partially_zipped_loop_is_open() {
         let (pos, kls) = two_loops();
-        // Loop 1's MEAN rung is ~1.7 nm = 17 A, under the 20 A threshold; its worst
-        // is 24 A, over it. The nanopore's two genuinely open loops are exactly this
-        // shape, so mean-based classification would call them closed.
+        // Loop 1's MEAN rung is under the 20 A threshold; its worst is over it, so
+        // mean-based classification would wrongly call it closed.
         let mean1 = kls[1]
             .pairs
             .iter()
@@ -532,9 +476,9 @@ mod tests {
 
     #[test]
     fn relax_units_step_size_comes_from_the_node_not_the_edge() {
-        // The divergence regression, as a test. A hub node joined by many SOFT
-        // springs: the edge-based rule `1/(4*k_max)` gives a step that diverges,
-        // the row-sum rule converges. Build a star of 20 springs at k=5e4.
+        // A hub node joined by many SOFT springs: the edge-based rule
+        // `1/(4*k_max)` gives a step that diverges, the row-sum rule converges.
+        // Build a star of 20 springs at k=5e4.
         let n = 21;
         let mut rows: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0]];
         for i in 0..n - 1 {
@@ -603,11 +547,10 @@ mod tests {
 
     #[test]
     fn a_single_spring_is_critically_damped_by_the_row_sum_step() {
-        // Worth recording because it makes the one-edge case USELESS as a
-        // convergence test. For a lone edge each node's row sum is `k`, so
-        // `step = 1/(2k)` and one iteration moves each end by half the error —
-        // removing all of it. The pair lands on its rest length in ONE step from any
-        // starting gap, so a capped run on one spring looks converged.
+        // For a lone edge each node's row sum is `k`, so `step = 1/(2k)` and one
+        // iteration moves each end by half the error, removing all of it. The pair
+        // lands on its rest length in ONE step, so a capped run on one spring looks
+        // converged.
         let pos = Positions::from_rows(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
         let m = ElasticModel::new(
             pos.clone(),
@@ -632,13 +575,10 @@ mod tests {
     #[test]
     fn a_capped_relaxation_reports_unconverged_rather_than_claiming_success() {
         // A capped pose is NOT the formed geometry and must not be read as one.
-        // Python reports rather than raises, so the flag is the only signal — and
-        // `apply_formed_rest` propagates it.
-        //
-        // Needs a genuinely iterative subsystem: see
-        // `a_single_spring_is_critically_damped_by_the_row_sum_step` for why one edge
-        // cannot show this. A hub joined to 20 neighbours takes many steps, because
-        // the row sum at the hub bounds the step for the whole system.
+        // Needs a genuinely iterative subsystem: a single edge converges in one
+        // step (see the test above) and cannot show this. A hub joined to 20
+        // neighbours takes many steps, because the row sum at the hub bounds the
+        // step for the whole system.
         let n = 21;
         let mut rows: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0]];
         for i in 0..n - 1 {
@@ -670,8 +610,7 @@ mod tests {
         );
 
         // The capped geometry is plausible — finite, moved the right way — yet
-        // measurably different from the fixed point. That is exactly the
-        // "misleadingly plausible" case `POSE_MAX_ITER`'s docstring warns about.
+        // measurably different from the fixed point.
         let (settled, rs) = relax_units(&m, &pos, &free, 1);
         assert!(rs.converged);
         let drift = (1..n)
@@ -685,8 +624,8 @@ mod tests {
 
     #[test]
     fn out_of_scope_flags_are_all_off() {
-        // These four are default-OFF in Python and unset in adopted.toml. A port
-        // that flipped one would silently change every reference number.
+        // These four must stay default-OFF: flipping one would silently change
+        // every reference number.
         assert!(!OPEN_AS_CLOSED);
         assert!(!SEED_OPEN_LOOPS);
         assert_eq!(

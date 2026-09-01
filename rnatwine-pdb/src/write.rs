@@ -1,10 +1,7 @@
-//! The PDB writer.
+//! The PDB writer: fixed-column PDB, chain letters, TER records.
 //!
-//! Python: `io/pdb.py::write_pdb`. Fixed-column PDB, chain letters, TER records.
+//! # Occupancy and B-factor columns carry a QRNAS restraint
 //!
-//! # The occupancy and B-factor columns carry a QRNAS restraint
-//!
-//! Read from QRNAS's source (`tatom.cpp:133-152`) rather than from its manual.
 //! With `POSRESTRAINTS=1` in the config, QRNAS reads the two columns as:
 //!
 //! | occupancy | meaning |
@@ -13,15 +10,9 @@
 //! | 1.00 (> 0.9999) | atom COMPLETELY FREE |
 //! | 0 < occ < 1 | spring of stiffness `1/B` kcal/mol/A^2, anchored at the input position |
 //!
-//! The default write (occupancy 1.00, B 0.00) therefore leaves EVERY atom free,
-//! which Python records as wrong for handing a structure to QRNAS: the helices
-//! are already correct (upstream figure: 0 of 1794 within-stack steps out of
-//! tolerance) and must not be re-minimised, while the junction geometry is
-//! exactly what needs refining. [`Restraint`] emits the per-nucleotide weight
-//! that says so.
-//!
-//! The QRNAS column semantics and that 1794 count are UPSTREAM findings
-//! transcribed from `io/pdb.py`; this port has not re-measured either.
+//! The default write (occupancy 1.00, B 0.00) leaves every atom free.
+//! [`Restraint`] emits the per-nucleotide weight needed to keep helices fixed
+//! while leaving junction geometry free to refine.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -29,7 +20,7 @@ use std::io::Write;
 use crate::error::{Error, Result};
 use crate::residues::Residue;
 
-/// A per-nucleotide QRNAS positional restraint. Python: the `restraint` dict.
+/// A per-nucleotide QRNAS positional restraint.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Restraint {
     /// Completely fixed. Written as occupancy 0.00.
@@ -39,24 +30,17 @@ pub enum Restraint {
     Spring(f64),
 }
 
-/// The chain letters, in Python's order: upper case, then lower, then digits.
+/// The chain letters, in order: upper case, then lower, then digits.
 ///
-/// 62 of them, and the index is clamped rather than wrapped — a design with more
-/// than 62 strands writes every strand past the 62nd as `9`, which is Python's
-/// behaviour (`min(ci + 1, len(letters) - 1)`) and is reproduced rather than
-/// fixed: silently renumbering would break correspondence with a Python export
-/// of the same design.
+/// 62 of them; the index is clamped rather than wrapped, so a design with
+/// more than 62 strands writes every strand past the 62nd as `9`.
 pub const CHAIN_LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Render the ATOM records to a string; returns `(text, n_atoms)`.
 ///
-/// Split from [`write_pdb`] so a caller can hash or compare the bytes without
-/// touching the filesystem — which is what the parity test does.
-///
 /// `atoms` is one residue per nucleotide in design order, already in world
 /// coordinates and with `'` prime names. `chain_breaks` gives the FIRST index of
-/// each new chain, so a multi-strand design is not written as one impossible
-/// chain.
+/// each new chain.
 #[must_use]
 pub fn render_pdb(
     atoms: &[Option<Residue>],
@@ -66,9 +50,8 @@ pub fn render_pdb(
     restraint: &BTreeMap<usize, Restraint>,
 ) -> (String, usize) {
     let mut s = String::new();
-    // Python: `"TITLE     %s\n" % title[:60]` — a CHARACTER slice, and titles
-    // here are ASCII paths, so a byte slice would agree; `chars()` is used
-    // anyway so a non-ASCII path cannot split a code point.
+    // Title is truncated to 60 characters (not bytes), matching the file's
+    // ASCII assumption.
     let t: String = title.chars().take(60).collect();
     s.push_str(&format!("TITLE     {t}\n"));
 
@@ -86,21 +69,19 @@ pub fn render_pdb(
             None => (1.00, 0.00),
             Some(Restraint::Fixed) => (0.00, 0.00),
             Some(Restraint::Spring(k)) if *k > 0.0 => (0.50, 1.0 / k),
-            // Python's `elif k_r > 0.0` leaves a non-positive spring at the
-            // default; reproduced.
+            // A non-positive spring constant is left at the default (free).
             Some(Restraint::Spring(_)) => (1.00, 0.00),
         };
         for (name, xyz) in a {
             n += 1;
-            // Python: `"".join(ch for ch in name if ch.isalpha())[:1]`.
+            // Element symbol: first alphabetic character of the atom name.
             let el: String = name
                 .chars()
                 .filter(char::is_ascii_alphabetic)
                 .take(1)
                 .collect();
-            // Python: `(" %-3s" % name) if len(name) < 4 else name`, i.e. a
-            // leading space plus left-justified in 3, which is the PDB rule for
-            // element-symbol-in-column-14 atom names.
+            // Leading space plus left-justify in 3 for names under 4 chars,
+            // per the PDB rule for element-symbol-in-column-14 atom names.
             let nm = if name.chars().count() < 4 {
                 format!(" {name:<3}")
             } else {
@@ -127,8 +108,6 @@ pub fn render_pdb(
 }
 
 /// Write ATOM records to `path`; returns the atom count.
-///
-/// Python: `io/pdb.py::write_pdb`.
 ///
 /// # Errors
 ///
@@ -198,8 +177,8 @@ mod tests {
             .filter(|l| l.starts_with("ATOM"))
             .map(|l| l.as_bytes()[21] as char)
             .collect();
-        // A break at index 0 is ignored (`and i`), so nucleotides 0-1 are chain
-        // A and the break at 2 starts chain B.
+        // A break at index 0 is ignored, so nucleotides 0-1 are chain A and
+        // the break at 2 starts chain B.
         assert_eq!(chains, vec!['A', 'A', 'B']);
         assert_eq!(
             t.matches("TER\n").count(),

@@ -1,32 +1,20 @@
 //! Colour ramps and the palette.
 //!
-//! The scales here are taken from `RNAtwine/viewer/multistart_3d.html` rather
-//! than invented, because that file's comments record *calibrations* — which cap
-//! makes 17-25% of a 2523-nt design read as red, why the displacement ramp is a
-//! percentile rank and the bend ramp an absolute clipped scale. Reproducing them
-//! means a user moving between the two viewers reads the same colour as the same
-//! number.
-//!
-//! # The one rule that is not aesthetic
-//!
-//! **A fixed cap, not a per-panel percentile, for any quantity compared across
-//! panels.** The HTML viewer states the reason directly: a per-panel cap
-//! renormalises every structure to its own worst value, which makes two panels
-//! look alike however differently they deformed. Strain and bend therefore use
-//! absolute caps; displacement uses a rank ramp *within* one panel, where the
-//! question is which part of this structure moved most, and carries a
-//! flat-colour guard so a structure that did not move is not painted as a
-//! spurious rainbow.
+//! A fixed cap, not a per-panel percentile, is used for any quantity compared
+//! across panels: a per-panel cap renormalises every structure to its own
+//! worst value, making two panels look alike however differently they
+//! deformed. Strain and bend therefore use absolute caps; displacement uses a
+//! rank ramp within one panel, with a flat-colour guard so a structure that
+//! did not move is not painted as a spurious rainbow.
 
 /// Linear RGB triple, as uploaded to the GPU.
 pub type Rgb = [f32; 3];
 
 /// sRGB hex to linear RGB.
 ///
-/// The swatches below are quoted as sRGB hex so they can be compared against
-/// the HTML viewer's literals by eye. The surface is an sRGB format, so the
-/// shader writes **linear** values and the hardware encodes them; passing the
-/// sRGB byte straight through would wash every colour out.
+/// The surface is an sRGB format, so the shader must write linear values and
+/// let the hardware encode them; passing the sRGB byte straight through
+/// washes every colour out.
 #[must_use]
 pub fn srgb_hex(hex: u32) -> Rgb {
     let f = |b: u32| {
@@ -73,8 +61,7 @@ fn ramp_stops(stops: &[u32], t: f32) -> Rgb {
     lerp(srgb_hex(stops[seg]), srgb_hex(stops[seg + 1]), u)
 }
 
-/// The named palette. Values match the HTML viewer's CSS variables so the two
-/// tools agree on what "a KL the solver had to close" looks like.
+/// The named palette.
 pub mod palette {
     /// Backbone default / "already formed" blue.
     pub const BLUE: u32 = 0x1f_6f_8b;
@@ -99,32 +86,31 @@ pub mod palette {
     pub const SELECT: u32 = 0xff_d0_2e;
     /// Background.
     pub const BACKGROUND: u32 = 0x12_14_18;
-    /// Per-stack cycle, from the HTML viewer's `STACKC`.
+    /// Per-stack cycle.
     pub const STACKS: [u32; 12] = [
         0x1f_6f_8b, 0xc1_44_2e, 0xc9_8a_2e, 0x4f_7a_3a, 0x7a_4f_8b, 0x2f_8b_7a, 0x8b_5a_2f,
         0x3a_5f_9a, 0x9a_3a_6a, 0x5a_8b_2f, 0x2f_5a_8b, 0x8b_2f_4f,
     ];
 }
 
-/// Diverging blue - grey - brick ramp, the HTML viewer's `ramp()`.
+/// Diverging blue - grey - brick ramp.
 ///
-/// Used for displacement, where mid values *should* read as neutral.
+/// Used for displacement, where mid values should read as neutral.
 #[must_use]
 pub fn diverging(t: f32) -> Rgb {
     ramp_stops(&[0x1f_6f_8b, 0xbe_be_be, 0xc1_44_2e], t)
 }
 
-/// Cap for the bend/strain ramp. From the HTML viewer's `BEND_CAP_DEG`.
+/// Cap for the bend/strain ramp, in degrees.
 pub const BEND_CAP_DEG: f32 = 8.0;
 /// Gamma < 1 lifts small values up the scale, so moderate bending is visible.
 pub const BEND_GAMMA: f32 = 0.6;
 
-/// Four-stop blue - straw - orange - red ramp, the viewer's `bendRamp()`.
+/// Four-stop blue - straw - orange - red ramp.
 ///
-/// Separate from [`diverging`] on purpose, and the HTML file explains why: a
-/// bend map has to make moderate bending obvious, so the middle of the range
-/// carries visible hue instead of washing out to grey, and the endpoint is a
-/// vivid red rather than the muted brick.
+/// Separate from [`diverging`]: the middle of the range carries visible hue
+/// instead of washing out to grey, and the endpoint is a vivid red rather
+/// than the muted brick, so moderate bending stays visible.
 #[must_use]
 pub fn thermal(t: f32) -> Rgb {
     ramp_stops(
@@ -142,15 +128,14 @@ pub fn thermal_capped(value: f32, cap: f32) -> Rgb {
 /// Rank-normalise a slice to `0..1` by sort position, returning the ranks and
 /// the observed spread.
 ///
-/// The HTML viewer's reasoning, reproduced: linear normalisation against the
-/// maximum wastes contrast whenever the quantity has a high floor, which a
-/// global fold does — the bulk crowds into a narrow band that reads as one flat
-/// colour. Ranking spreads the same data uniformly by construction.
+/// Linear normalisation against the maximum wastes contrast when the
+/// quantity has a high floor: the bulk crowds into a narrow band that reads
+/// as one flat colour. Ranking spreads the same data uniformly by
+/// construction.
 ///
-/// The returned spread exists for the flat-colour guard: when nothing actually
-/// moved, the *ranking* of near-identical values is pure float noise and a
-/// percentile ramp would paint a full spurious rainbow. Callers must test the
-/// spread, not the maximum.
+/// When nothing moved, the ranking of near-identical values is pure float
+/// noise and a percentile ramp would paint a spurious rainbow. Callers must
+/// test the returned spread, not the maximum.
 #[must_use]
 pub fn percentile_ranks(values: &[f32]) -> (Vec<f32>, f32) {
     let n = values.len();
@@ -173,7 +158,6 @@ pub fn percentile_ranks(values: &[f32]) -> (Vec<f32>, f32) {
 }
 
 /// Below this spread a rank ramp is noise, so the caller should paint flat.
-/// The HTML viewer's guard value.
 pub const FLAT_SPREAD_EPS: f32 = 1e-4;
 
 #[cfg(test)]
@@ -202,9 +186,8 @@ mod tests {
 
     #[test]
     fn the_srgb_transfer_is_actually_applied() {
-        // Mid grey is the case that catches a pass-through: sRGB 0x80 is linear
-        // 0.216, not 0.502. Getting this wrong makes every render look washed
-        // out and is invisible unless something asserts the number.
+        // Mid grey catches a pass-through: sRGB 0x80 is linear 0.216, not
+        // 0.502.
         let lin = srgb_hex(0x80_80_80);
         assert!((lin[0] - 0.215_86).abs() < 1e-4, "{}", lin[0]);
     }
@@ -233,10 +216,7 @@ mod tests {
 
     #[test]
     fn the_bend_gamma_lifts_small_values_as_calibrated() {
-        // The HTML viewer states the calibration against BEND_CAP_DEG = 8:
-        // 2 deg lands at 0.44, 3 at 0.56, 5 at 0.75. Those are the gamma-mapped
-        // positions along the ramp, and they are what makes moderate bending
-        // visible rather than washed out.
+        // At BEND_CAP_DEG = 8: 2 deg lands at 0.44, 3 at 0.56, 5 at 0.75.
         for (deg, want) in [(2.0f32, 0.44f32), (3.0, 0.56), (5.0, 0.75)] {
             let t = (deg / BEND_CAP_DEG).powf(BEND_GAMMA);
             assert!(
@@ -248,8 +228,7 @@ mod tests {
 
     #[test]
     fn percentile_ranks_spread_a_clustered_distribution_uniformly() {
-        // The failure the rank ramp exists to prevent: values with a high floor
-        // crowd into a narrow band of a linear ramp.
+        // Values with a high floor crowd into a narrow band of a linear ramp.
         let v: Vec<f32> = (0..1000).map(|i| 1.2 + 0.001 * (i as f32).sin()).collect();
         let (r, spread) = percentile_ranks(&v);
         assert!(spread < 0.01, "test fixture should be clustered");
@@ -263,15 +242,15 @@ mod tests {
     #[test]
     fn the_flat_guard_fires_when_nothing_moved() {
         // All-equal values: their ranking is pure float noise and would paint a
-        // full rainbow. The spread, not the max, is what must be tested.
+        // full rainbow. The spread, not the max, must be tested.
         let v = vec![0.5f32; 500];
         let (ranks, spread) = percentile_ranks(&v);
         assert!(
             spread <= FLAT_SPREAD_EPS,
             "spread {spread} should trip the guard"
         );
-        // The ranks themselves DO span the full range — which is exactly why the
-        // guard cannot be omitted.
+        // The ranks themselves span the full range, which is why the guard
+        // cannot be omitted.
         assert!(ranks.iter().cloned().fold(0.0f32, f32::max) > 0.99);
     }
 

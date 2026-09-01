@@ -1,103 +1,52 @@
 //! The **term interface**: what an optional physics term on
 //! [`crate::solve::ElasticModel`] must provide.
 //!
-//! Owned by the **Elastic core** track. The KL and Structural tracks implement
-//! this trait; they do not change it. If a term cannot be expressed through this
-//! interface, say so in `PORT_LOG.md` rather than widening the trait silently —
-//! the accumulation contract below is what keeps the Rust total bit-comparable
-//! with Python's.
+//! Two properties of the accumulation are load-bearing, because floating-point
+//! addition is not associative:
 //!
-//! # Python origin
-//!
-//! `solve/elastic.py::ElasticModel.energy_gradient` consults each optional slot
-//! as
-//!
-//! ```python
-//! if self.twist is not None:
-//!     E_t, g_t = self.twist.energy_gradient(pos)
-//!     E += E_t
-//!     g += g_t
-//! ```
-//!
-//! so a term is anything with `energy_gradient(pos) -> (E, grad)`. Two properties
-//! of that Python line are load-bearing and are what this trait's contract
-//! encodes:
-//!
-//! 1. **Each term builds its own gradient array and it is added whole.** The
-//!    total is `g[k] = (((0 + stretch[k]) + bend[k]) + propeller[k]) + ...`, one
-//!    addition per term per component. A term that accumulated directly into the
-//!    shared buffer would instead fold its *internal* contributions into that
-//!    running total one at a time, and floating-point addition is not
-//!    associative, so the two differ in the last bits. Hence
+//! 1. **Each term builds its own gradient and it is added whole.**
 //!    [`Term::energy_gradient`] receives a **zeroed scratch buffer**, writes its
-//!    own gradient into it, and the caller adds it in.
-//! 2. **Term order is fixed.** `ElasticModel::energy_gradient` accumulates in the
-//!    order the Python source consults the slots, which
-//!    `porting/dump_reference.py::TERM_SLOTS` records for exactly this reason:
-//!    *"the order is load-bearing for the itemised decomposition: floating-point
-//!    summation is not associative, so an itemisation that sums in a different
-//!    order does not reproduce the total bit-for-bit."* The adopted-path subset of
-//!    that order lives in [`crate::solve::elastic::TERM_ORDER`].
+//!    own gradient into it, and the caller adds it in. A term accumulating
+//!    directly into the shared buffer would fold its internal contributions into
+//!    the running total one at a time, changing the last bits of the result.
+//! 2. **Term order is fixed** — [`crate::solve::elastic::TERM_ORDER`]. An
+//!    itemisation summed in a different order does not reproduce the total
+//!    bit-for-bit.
 //!
-//! # Why `&mut self`
-//!
-//! Some terms are genuinely stateful: `solve/contact.py` maintains a Verlet list
-//! across calls and counts evaluations, and `solve/capsule.py` caches its
-//! eligibility groups. Python mutates `self` inside `energy_gradient` and calls
-//! that state "a pure optimisation" — [`Term::energy_gradient`] therefore takes
-//! `&mut self` so the mutation is visible in the signature rather than hidden
-//! behind interior mutability. The consequence for the minimiser is that the
-//! objective closure is `FnMut`, which [`crate::solve::lbfgs`] accepts.
-//!
-//! # What a term must NOT do
-//!
-//! Change its answer as a function of its own cache. Python's
-//! `ContactTerm.verify_cache` is the test for this and the port keeps it: a
-//! cached neighbour list is an optimisation, not a different physics.
+//! `energy_gradient` takes `&mut self` because some terms are stateful (a Verlet
+//! list, cached eligibility groups), which makes the objective closure `FnMut`.
+//! Such a cache is an optimisation, not different physics: a term must never
+//! change its answer as a function of its own cache.
 
 use crate::geom::Positions;
 
 /// One optional physics term of the adopted set.
 ///
-/// See the module docs for the accumulation contract. Implementors live in the
-/// KL and Structural tracks' modules; this trait is the only thing they share
-/// with the solver.
+/// See the module docs for the accumulation contract.
 pub trait Term: std::fmt::Debug + Send {
-    /// The Python attribute name of this term's slot on `ElasticModel`
-    /// (`"twist"`, `"curl"`, `"kl_register"`, ...).
-    ///
-    /// Used by [`crate::solve::ElasticModel::energy_terms`] to label the itemised
-    /// energy, which is what the golden references are keyed by
-    /// (`geometries[i].per_term`). Return the Python name, not a Rust one.
+    /// This term's slot name on `ElasticModel` (`"twist"`, `"curl"`,
+    /// `"kl_register"`, ...), used to label itemised energy output.
     fn name(&self) -> &'static str;
 
     /// This term's energy at `pos`, writing its gradient into `grad`.
     ///
     /// `grad` is a flat `3N` buffer, **zeroed on entry**. Write into it; do not
-    /// read it, and do not assume anything about what the other terms have
-    /// contributed — the caller adds your buffer into the total afterwards, which
-    /// is what reproduces Python's `g += g_t`.
-    ///
-    /// Python: `energy_gradient(pos) -> (E, grad)`.
+    /// read it or assume anything about other terms' contributions.
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64;
 
     /// Optional per-vertex energy split, for strain-density colouring.
     ///
-    /// Accumulate into `ev` (length `N`, **not** zeroed — it is the shared
-    /// accumulator, matching Python's `ev[a_] += e_`). Default: contribute
-    /// nothing.
+    /// Accumulate into `ev` (length `N`, **not** zeroed — it is a shared
+    /// accumulator). Default: contribute nothing.
     ///
-    /// Faithful to Python, which splits **only** stretch, bending and the point
-    /// contact term per vertex; every other term is absent from `e_vertex`. A
-    /// term that adds a split Python does not have would make the colouring
-    /// disagree with the reference, so leave this alone unless the Python term
-    /// has a `per_vertex` branch.
+    /// Only stretch, bending and the point contact term split per vertex;
+    /// every other term must leave `ev` untouched.
     fn per_vertex_energy(&mut self, pos: &Positions, ev: &mut [f64]) {
         let _ = (pos, ev);
     }
 
-    /// Clone into a fresh box, so [`Box<dyn Term>`] can be `Clone` and therefore
-    /// `ElasticModel` can be too. Implement as `Box::new(self.clone())`.
+    /// Clone into a fresh box, so [`Box<dyn Term>`] can be `Clone`. Implement
+    /// as `Box::new(self.clone())`.
     fn box_clone(&self) -> Box<dyn Term>;
 }
 

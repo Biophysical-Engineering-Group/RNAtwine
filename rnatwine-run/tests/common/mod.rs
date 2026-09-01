@@ -1,30 +1,19 @@
 //! Fixture resolution shared by the parity tests.
 //!
-//! Two things can be missing, and they are missing for different reasons:
+//! Two inputs can be missing: the reference dumps under `tests/refs/`
+//! (regenerable with `./scripts/fetch_references.sh`) and the design inputs
+//! pointed to by `RNATWINE_DESIGNS` (not regenerable or distributable; see
+//! [`rnatwine_core::registry`]).
 //!
-//! - the **reference dumps** under `tests/refs/`, ~35 MB of floats generated
-//!   from the Python implementation. Regenerable with
-//!   `./scripts/fetch_references.sh`, and not in the repository.
-//! - the **design inputs** — the PyfuRNAce exports the port folds. Not
-//!   regenerable and not distributable; they live wherever `RNATWINE_DESIGNS`
-//!   points. See [`rnatwine_core::registry`].
+//! A checkout with neither runs the suite green, with every affected test
+//! printing a `SKIP:` line.
 //!
-//! A checkout that has neither runs the suite green, with every affected test
-//! printing a `SKIP:` line. That is deliberate, and the README states the
-//! honest asserting-versus-skipping split rather than the flattering pass
-//! count.
-//!
-//! # The all-or-nothing rule
-//!
-//! What must NOT happen is a *partial* set reading green. So:
-//!
-//! - The fixture list is **derived from the reference set** — one fixture per
-//!   `<name>.json` — rather than written out as a `const`. A `const` list of
-//!   the maintainers' design names is disclosure in a public repository, and a
-//!   derived list cannot drift from the data it describes.
-//! - [`require_design`] **panics** when a registry is configured but does not
-//!   hold a fixture the reference set names. Half a registry is a broken
-//!   environment, not a reason to skip.
+//! The fixture list is derived from the reference set — one fixture per
+//! `<name>.json` — rather than a hardcoded list, so it cannot drift from the
+//! data it describes and does not disclose design names in the repository.
+//! [`require_design`] panics when a registry is configured but does not hold
+//! a fixture the reference set names, since a partially populated registry
+//! must not read green.
 
 #![allow(dead_code)]
 
@@ -89,12 +78,9 @@ pub fn skip_without_designs(what: &str) -> bool {
 
 /// Resolve a fixture the reference set names.
 ///
-/// `None` when no registry is configured at all — the caller has already
-/// skipped on the references, and this keeps a bare clone quiet.
-///
-/// **Panics** when a registry IS configured and does not hold this design: a
-/// half-populated registry that quietly folds four of six fixtures and reports
-/// green is the failure this exists to prevent.
+/// Returns `None` when no registry is configured. Panics when a registry IS
+/// configured and does not hold this design, since a partially populated
+/// registry must not silently read green.
 #[must_use]
 pub fn require_design(name: &str) -> Option<DesignPaths> {
     let r = designs()?;
@@ -118,8 +104,7 @@ pub fn require_design(name: &str) -> Option<DesignPaths> {
     })
 }
 
-/// As [`require_design`], but for a design NOT named by a reference set — a
-/// test that wants some design to exercise a code path with.
+/// As [`require_design`], but for a design not named by a reference set.
 #[must_use]
 pub fn optional_design(name: &str) -> Option<DesignPaths> {
     let r = designs()?;

@@ -1,13 +1,9 @@
 //! Physics terms and the solver.
 //!
-//! Phase 0 lands [`elastic::ElasticModel`] — the network's data — but **not**
-//! `energy_gradient`; a later track owns that.
+//! [`elastic::ElasticModel`] holds the network's data; energy gradient computation lives elsewhere.
 
 pub mod elastic;
 
-// Declared up front so three concurrent porting tracks never contend over this
-// file. Each module names its owning track in its own header; see the ownership
-// table in PORT_LOG.md.
 pub mod bendbalance;
 pub mod capsule;
 pub mod chirality;

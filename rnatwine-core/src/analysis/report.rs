@@ -1,42 +1,9 @@
-//! Post-relaxation assessment. Ported from Python `analysis/report.py`.
+//! Post-relaxation assessment: reports KL formation, clashes, RMSD, and disturbed stacks together.
 //!
-//! # The four metrics, and why all four always surface
+//! `kl_formed` is a twist-register test at [`TWIST_TOL_DEG`], not a distance test: a loop can close every rung gap and still read unformed if underwound.
+//! [`RelaxationReport::kl_split`] separates loops already paired in the export from loops the solver had to close.
 //!
-//! [`check`] returns a [`RelaxationReport`] carrying **KLs formed / total,
-//! clashes, RMSD (nm) and stacks disturbed**. These are four *independent*
-//! failure modes and the repo's own discipline is that they are reported
-//! together, never energy alone: a low energy with 60 clashes is not a good
-//! structure. `ADOPTED_TERMS.md` §6.5 states the rule; this module is where it
-//! is enforced, by there being no way to obtain one metric without the others.
-//!
-//! # Two measurements from Phase 1 that shape this API
-//!
-//! 1. **`kl_formed` is a twist-REGISTER test at 5 deg, not a distance test.**
-//!    `5HTA` and `6HBC_prog` close every rung gap to 10.03 A and still read 0/4
-//!    and 0/5 formed, because the coarse KL template is underwound (19.1 deg/bp
-//!    at built against 28-30 in the deposits). A bare boolean is therefore
-//!    unreadable. Every [`KlDetail`] carries its gap and twist error alongside
-//!    the boolean, and [`RelaxationReport::summary`] prints the aggregate with
-//!    the split — see point 2.
-//!
-//! 2. **A loop that had to TRAVEL fails differently from one that merely had to
-//!    re-register.** On `6HBC_prog` the clasp loop lands at gap 9.780 A / twist
-//!    80.707 deg while the four body loops land at 10.031 A / 17.2-17.3 deg. A
-//!    mean over those two populations describes neither, so
-//!    [`RelaxationReport::kl_split`] reports them separately (Python's
-//!    `kl_split`), keyed on whether the loop was already paired in the export.
-//!
-//! # Deviation from Python: per-loop detail is a Vec, not four parallel dicts
-//!
-//! Python returns `kl_distance_ang`, `kl_twist_error_deg`, `kl_formed` and
-//! `kl_was_closed` as four separate `Dict[str, ...]`. Here they are one
-//! `Vec<KlDetail>` in `case.kissing_loops` order, with map accessors
-//! ([`RelaxationReport::kl_formed_map`] and friends) for callers that want the
-//! Python shape. Four parallel maps can disagree about which keys exist; one
-//! record per loop cannot, and the GUI track wants the per-loop rows anyway.
-//! Insertion order is preserved, which a `BTreeMap` would not do — Python
-//! iterates `case.kissing_loops`, so `"0_10"` follows `"0_9"` rather than
-//! sorting between `"0_1"` and `"0_2"`.
+//! Per-loop detail is a `Vec<KlDetail>` in `case.kissing_loops` order, not parallel maps; [`RelaxationReport::kl_formed_map`] recovers a key-to-value view.
 
 use std::collections::HashMap;
 
@@ -58,9 +25,7 @@ pub const CLASH_CUTOFF_NM: f64 = 0.60;
 
 /// Distance below which a non-bonded contact is interpenetration, nm.
 ///
-/// Python: the `c[2] < 0.45` filter inside `check`. The Python docstring records
-/// the measurement behind it: on a 2523-nt rectangle these went from 18 in the
-/// built structure to 48 after relaxation, closest 0.225 nm.
+/// Python: the `c[2] < 0.45` filter inside `check`.
 pub const CLASH_HARD_NM: f64 = 0.45;
 
 /// Twist-register tolerance for [`KlDetail::formed`], degrees.
@@ -68,32 +33,20 @@ pub const CLASH_HARD_NM: f64 = 0.45;
 pub const TWIST_TOL_DEG: f64 = 5.0;
 
 /// Per-stack rise change above which a stack counts as disturbed, nm.
-///
-/// Python: `check(..., rise_tol_nm=0.02)`. A-form rise is 0.281 nm/bp, so 0.02 nm
-/// is ~7%; zero means the stack moved as a unit, which is what a real helix does.
 pub const RISE_TOL_NM: f64 = 0.02;
 
-/// Worst built rung distance at or below which a loop was ALREADY paired in the
-/// export, nm. Python: the `worst <= 1.5` test inside `check`.
+/// Worst built rung distance at or below which a loop was already paired in the export, nm.
 ///
-/// **Max, not mean** — the nanopore's two open loops read mean rung gaps of 15.80
-/// and 16.06 A against maxima of 24.18 and 24.63, so a mean-based test calls both
-/// closed and the KL cage then braces them at their splayed as-built lengths.
+/// Max, not mean: a mean-based test can call a loop closed while its cage is still braced open.
 pub const KL_WAS_CLOSED_MAX_NM: f64 = 1.5;
 
-/// Kabsch superposition: `mobile` rotated and translated onto `target`.
+/// Kabsch superposition: `mobile` rotated and translated onto `target`. No scaling; reflection is corrected, so this is a proper rotation.
 ///
-/// Python: `kabsch_align`. No scaling, and the reflection is corrected, so this is
-/// a proper rotation. Returns the moved copy of `mobile`, not the transform.
-///
-/// The arithmetic follows Python's expression order exactly —
-/// `(R @ mc.T).T + target.mean(0)`, i.e. centre the mobile set, rotate, then add
-/// the *target*'s centroid — rather than the algebraically equal
-/// `mobile @ R.T + t`. The two differ in the last bits.
+/// Centres `mobile`, rotates, then adds `target`'s centroid, rather than the algebraically equal but numerically different `mobile @ R.T + t`.
 ///
 /// # Panics
 ///
-/// Debug-asserts equal lengths. Python broadcasts or fails inside numpy.
+/// Debug-asserts equal lengths.
 #[must_use]
 pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
     debug_assert_eq!(
@@ -124,27 +77,11 @@ pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
 
 /// The rotation carrying already-centred `src` onto already-centred `dst`.
 ///
-/// `R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of
-/// `H = srcᵀ dst`. Apply as `R @ v` for a column vector, equivalently `v @ Rᵀ`
-/// for a row.
+/// `R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of `H = srcᵀ dst`. Apply as `R @ v`.
 ///
-/// Both Python call sites reduce to this: `kabsch_align` writes
-/// `Vt.T @ diag(1,1,d) @ U.T`, and `local_rotations` writes
-/// `(U @ diag(1,1,d) @ Vt).T`, which is the same matrix — the transpose of a
-/// product reverses it, and `diag` is symmetric. One code path, so the two cannot
-/// drift apart.
+/// Singular-vector signs are arbitrary but cancel in the result.
 ///
-/// The singular-vector SIGNS are arbitrary (in LAPACK and in this port's Jacobi
-/// SVD alike), but they cancel: `u_k` is computed from `v_k` as `H v_k / σ_k`, so
-/// flipping `v_k` flips `u_k` and `R` is unchanged. That is why this function can
-/// match numpy without matching numpy's sign convention.
-/// [`kabsch_rotation`], for [`crate::analysis::helixfit::kabsch`].
-///
-/// The same routine, exposed within the crate rather than copied: this port has
-/// three Kabsch call sites (`kabsch_align`, `local_rotations`, `helixfit::kabsch`)
-/// and Python has three separate implementations of it. One shared core means the
-/// rank-deficiency handling documented on [`kabsch_rotation`] cannot be present in
-/// one and absent from another.
+/// Shared by [`kabsch_align`], `local_rotations`, and [`crate::analysis::helixfit::kabsch`].
 #[must_use]
 pub(crate) fn kabsch_rotation_pub(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
     kabsch_rotation(src_centred, dst_centred)
@@ -161,29 +98,15 @@ fn kabsch_rotation(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
             }
         }
     }
-    // V from the SVD of H, U from the SVD of Hᵀ — the left singular vectors of a
-    // matrix ARE the right singular vectors of its transpose, and both come out
-    // orthonormal by construction.
+    // V from the SVD of H, U from the SVD of Hᵀ.
     //
-    // **The obvious shortcut `u_k = H v_k / sigma_k` is not usable here.** It is
-    // what [`crate::linalg::rigid_align`] does, and it is fine when `H` is well
-    // conditioned — but `local_rotations` fits over neighbourhoods of three to
-    // five nucleotides, and a short arc of a helix is very nearly *planar*, so
-    // `sigma_3 / sigma_1` reaches the noise floor. Dividing rounding noise by a
-    // tiny `sigma_3` then produces a `u_3` that is not orthogonal to the others,
-    // `U` stops being orthonormal, and the result is not a rotation. Measured on
-    // a 12-nt helical probe: the shortcut gives 1.3e-13 worst deviation from the
-    // exact rotation against numpy's 1.4e-15, and on an exactly collinear
-    // neighbourhood it degrades to 0.13. This route matches numpy's ~1e-15.
+    // The obvious shortcut `u_k = H v_k / sigma_k` is not usable here: when `H` is near-singular, dividing noise by a tiny `sigma_3` produces a `u_3` not orthogonal to the others, so `U` stops being orthonormal.
     let hrows: [Vec3; 3] = [h[0], h[1], h[2]];
     let ht = transpose(&h);
     let htrows: [Vec3; 3] = [ht[0], ht[1], ht[2]];
     let (vt, _sig) = crate::linalg::svd_right(&hrows);
     let (ut_rows, _sig_t) = crate::linalg::svd_right(&htrows);
-    // Singular-vector signs are independent between the two decompositions, so
-    // pair them: `u_kᵀ H v_k` must be `+sigma_k`. A degenerate direction leaves
-    // this at ~0 and its sign genuinely free — that is the underdetermined case,
-    // not an error.
+    // Singular-vector signs are independent between the two decompositions, so pair them: `u_kᵀ H v_k` must be `+sigma_k`. A degenerate direction leaves this near 0, which is the underdetermined case, not an error.
     let mut u: Mat3 = [[0.0; 3]; 3];
     for k in 0..3 {
         let hv = mat_vec(&h, vt[k]);
@@ -212,19 +135,9 @@ fn kabsch_rotation(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
     }
 }
 
-/// Project onto principal axes, so a flat origami lies in the xy plane.
+/// Project onto principal axes, so a flat origami lies in the xy plane. `reference` supplies the frame when given; otherwise `pos` is its own reference.
 ///
-/// Python: `principal_frame`. `reference` supplies the frame when given;
-/// otherwise `pos` is its own reference.
-///
-/// **The axis SIGNS are arbitrary and do not match numpy.** A singular vector is
-/// defined only up to sign, LAPACK and this port's one-sided Jacobi resolve it
-/// differently, and — unlike [`kabsch_rotation`], where the signs cancel — here
-/// they reach the output. Two runs therefore agree up to a per-axis sign flip,
-/// which is a reflection of the returned coordinates about a principal plane.
-/// This is a **viewing transform**: no metric in [`check`] reads it, so the
-/// ambiguity has no numerical consequence. A caller that needs a reproducible
-/// sign must fix one itself (e.g. by orienting each axis toward a chosen atom).
+/// Axis signs are arbitrary and not reproducible between runs; this is a viewing transform only, and no metric in [`check`] reads it. A caller needing a reproducible sign must fix one itself.
 #[must_use]
 pub fn principal_frame(pos: &Positions, reference: Option<&Positions>) -> Positions {
     let refp = reference.unwrap_or(pos);
@@ -254,24 +167,9 @@ pub struct Clash {
     pub d_nm: f64,
 }
 
-/// Non-bonded nucleotide pairs closer than `cutoff_nm`, sorted by distance.
+/// Non-bonded nucleotide pairs closer than `cutoff_nm`, sorted by distance. Excludes chain neighbours within `min_chain_sep`, base-paired partners, and the immediate neighbourhood of a pair, which are legitimately close inside a duplex.
 ///
-/// Python: `clashes`. Excludes chain neighbours within `min_chain_sep`,
-/// base-paired partners, and the immediate neighbourhood of a pair — the `d`,`e`
-/// in `(-1, 0, 1)` double loop — which are legitimately close inside a duplex.
-///
-/// # Two implementation notes
-///
-/// * **`i + d` can be negative.** Python indexes a dict, so `bp.get(-1)` is a
-///   miss; here the arithmetic is done in `isize` and an out-of-range key simply
-///   fails to match. Reaching for `usize` would panic on `i = 0`.
-/// * **Pair ORDER differs from SciPy and it does not matter here.**
-///   `cKDTree.query_pairs(r, output_type="ndarray")` returns pairs in the tree's
-///   own traversal order; [`crate::solve::neighbor::pairs_within`] returns them
-///   sorted. Both are re-sorted by distance before returning, and every quantity
-///   `check` reads from this list — the count under 0.45 nm and the minimum
-///   distance — is order-independent. Only the tie-break between two contacts at
-///   *exactly* equal distance could differ, since both sides sort stably.
+/// `i + d` can be negative; arithmetic is done in `isize` so an out-of-range key fails to match rather than panicking.
 #[must_use]
 pub fn clashes_with(
     pos: &Positions,
@@ -317,16 +215,11 @@ pub fn clashes(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Clash> {
     clashes_with(pos, pairs, MIN_CHAIN_SEP, CLASH_CUTOFF_NM)
 }
 
-/// Per-stack change in rise per base pair, nm.
+/// Per-stack change in rise per base pair, nm. Zero means the stack moved as a unit; nonzero means it stretched or compressed along its own axis.
 ///
-/// Python: `stack_rise_change`. Zero means the stack moved as a unit; nonzero
-/// means it stretched or compressed along its own axis, which a real helix does
-/// not do. Segments shorter than two base pairs contribute an exact 0.0, as
-/// Python does — not a NaN, so they never count as disturbed.
+/// Segments shorter than two base pairs contribute an exact 0.0, never NaN, so they never count as disturbed.
 ///
-/// The axis is [`crate::solve::junction::stack_axis`], **refitted separately in
-/// each geometry**, which is what makes the quantity a change in rise rather than
-/// a projection onto a stale direction.
+/// The axis is [`crate::solve::junction::stack_axis`], refitted separately in each geometry.
 #[must_use]
 pub fn stack_rise_change(
     pos_built: &Positions,
@@ -359,11 +252,8 @@ pub fn stack_rise_change(
 }
 
 /// Everything measured about one kissing loop.
-///
-/// Python spreads these across four parallel dicts; see the module docs for why
-/// they are one record here. **Read `formed` together with `gap_ang` and
-/// `twist_error_deg`** — `formed` is a register test, and a loop can close every
-/// rung to 10.03 A and still read `false`.
+/// **Read `formed` together with `gap_ang` and `twist_error_deg`** — `formed`
+/// is a register test, and a loop can close every rung and still read `false`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlDetail {
     /// The loop's assignment key, e.g. `"0_3"`.
@@ -395,9 +285,6 @@ pub struct KlSplit {
 }
 
 /// The outcome of one relaxation, scored against the as-built structure.
-///
-/// Python: `RelaxationReport`. All four headline metrics are fields, and there is
-/// no constructor that produces a subset.
 #[derive(Debug, Clone)]
 pub struct RelaxationReport {
     /// Nucleotide count.
@@ -415,12 +302,7 @@ pub struct RelaxationReport {
     pub rmsd_nm: f64,
     /// Largest single-nucleotide displacement after superposition, nm.
     pub max_disp_nm: f64,
-    /// Shortest crossover edge at the scored geometry, Angstrom; NaN when the
-    /// design has no `crossov`-class edge.
-    ///
-    /// NaN is the expected value on `Nanopore_8H_bKL`, whose 56 genuine
-    /// crossovers all fall just under `CROSSOVER_THRESHOLD_OXU` — a reproduced
-    /// upstream defect, not a porting gap (PORT_LOG.md, finding 1).
+    /// Shortest crossover edge at the scored geometry, Angstrom; NaN when the design has no `crossov`-class edge, or when every crossover falls just under `CROSSOVER_THRESHOLD_OXU` — a reproduced upstream defect, not a bug here.
     pub crossover_min_ang: f64,
     /// Longest crossover edge, Angstrom; NaN under the same condition.
     pub crossover_max_ang: f64,
@@ -432,17 +314,15 @@ pub struct RelaxationReport {
     pub stacks_disturbed: usize,
     /// Largest per-stack rise change, nm; 0.0 when there are no segments.
     pub worst_rise_change_nm: f64,
-    /// Per-stack rise change, parallel to `case.segments`. Not in Python's
-    /// struct: an integer count that disagrees by one is a disagreement about a
-    /// specific stack, and without this vector there is no way to say which.
+    /// Per-stack rise change, parallel to `case.segments`; identifies which
+    /// stack an aggregate count disagreement is about.
     pub rise_change_nm: Vec<f64>,
     /// Non-bonded contacts closer than [`CLASH_HARD_NM`].
     pub n_clashes_045: usize,
     /// Closest non-bonded contact, nm; NaN when none is within
     /// [`CLASH_CUTOFF_NM`].
     pub closest_nonbonded_nm: f64,
-    /// Every contact within [`CLASH_CUTOFF_NM`], sorted by distance. Not in
-    /// Python's struct, for the same reason as `rise_change_nm`.
+    /// Every contact within [`CLASH_CUTOFF_NM`], sorted by distance.
     pub clash_pairs: Vec<Clash>,
 }
 
@@ -459,14 +339,9 @@ impl RelaxationReport {
         self.kl.len()
     }
 
-    /// Formed counts split by loop history.
-    ///
-    /// Python: `kl_split`, returning `(pre_ok, pre_n, trav_ok, trav_n)`. A loop
-    /// already paired in the export and one the solver had to travel are
-    /// different outcomes; reporting one number for both makes a good result read
-    /// as a bad one — and on `6HBC_prog` the travelled loop's twist error is
-    /// 80.707 deg against the body loops' 17.2-17.3, so their mean describes
-    /// neither.
+    /// Formed counts split by loop history: a loop already paired in the export
+    /// and one the solver had to travel are different outcomes, and reporting
+    /// one number for both can make a good result read as a bad one.
     #[must_use]
     pub fn kl_split(&self) -> KlSplit {
         let mut s = KlSplit {
@@ -517,11 +392,9 @@ impl RelaxationReport {
             .collect()
     }
 
-    /// One-line summary, in Python's `summary()` format.
+    /// One-line summary.
     ///
-    /// The label is spelled out — `PLATEAU AT CAP`, `ABNORMAL TERMINATION` —
-    /// because "capped" read as "converged" is the specific misreading this
-    /// module exists to prevent.
+    /// The label is spelled out — `PLATEAU AT CAP`, `ABNORMAL TERMINATION` — because "capped" read as "converged" is the misreading this module exists to prevent.
     #[must_use]
     pub fn summary(&self) -> String {
         let label = match self.termination {
@@ -574,17 +447,9 @@ impl Default for CheckOptions {
 
 /// Assess a relaxation result against the as-built structure.
 ///
-/// Python: `check`. `twist_reference` supplies a twist profile measured on a
-/// closed KL in this design when one is available; `None` uses
-/// [`KL_REFERENCE_TWIST_DEG`], as Python's default does.
+/// `twist_reference` supplies a measured twist profile when available; `None` uses [`KL_REFERENCE_TWIST_DEG`].
 ///
-/// The `termination` contract is the load-bearing part of the return value:
-/// `'converged' | 'iteration_cap' | 'abnormal'`, and `converged` is true only for
-/// the first. Two designs in the development series plateaued at the cap and
-/// 600000 further iterations moved their energy by under 0.01 — so a capped run
-/// is not necessarily unfinished, but it is not a gradient-converged minimum
-/// either and must not be compared against one as though it were. An `abnormal`
-/// result is suspect regardless of its energy.
+/// `termination` is `'converged' | 'iteration_cap' | 'abnormal'`; only the first counts as `converged`. A capped run is not a gradient-converged minimum and must not be compared against one as though it were.
 #[must_use]
 pub fn check(
     case: &RelaxationCase,
@@ -682,10 +547,7 @@ pub fn check(
 
 /// Did the solver stop because it ran out of iterations?
 ///
-/// Python: `hit_iteration_cap`. Read from L-BFGS-B's own termination message
-/// rather than by comparing `n_iter` against a cap the result does not record — a
-/// comparison against an *assumed* cap silently reports every run as converged,
-/// which is how a capped plateau got presented as a minimum during development.
+/// Read from L-BFGS-B's own termination message, not by comparing `n_iter` against an assumed cap.
 #[must_use]
 pub fn hit_iteration_cap(message: &str) -> bool {
     let m = message.to_uppercase();
@@ -693,12 +555,6 @@ pub fn hit_iteration_cap(message: &str) -> bool {
 }
 
 /// Classify how a solve ended: `converged`, `iteration_cap` or `abnormal`.
-///
-/// Python: `termination`. The decision logic lives in
-/// [`Termination::classify`] (ported by the Phase-0 track alongside
-/// [`RelaxationCase`]); this is the message-parsing front end Python's function
-/// wraps around it, so a caller holding only a raw L-BFGS-B message can classify
-/// without duplicating the cap grep.
 #[must_use]
 pub fn termination(message: &str, ok: bool, grad_norm: Option<f64>) -> Termination {
     Termination::classify(hit_iteration_cap(message), message, ok, grad_norm)
@@ -706,17 +562,9 @@ pub fn termination(message: &str, ok: bool, grad_norm: Option<f64>) -> Terminati
 
 /// Per-nucleotide rotation carrying the built neighbourhood onto the new one.
 ///
-/// Python: `local_rotations`. Each nucleotide's rotation is the Kabsch fit over a
-/// local neighbourhood — itself, `window` backbone neighbours either side, and
-/// its base-pair partner's equivalent window — so a nucleotide inside a body that
-/// merely rotated recovers that body's rotation exactly, while one inside a helix
-/// that bent recovers the local part of the bend. Fewer than three neighbours
-/// falls back to the identity.
+/// Each rotation is a Kabsch fit over a local neighbourhood: the nucleotide, `window` backbone neighbours either side, and its base-pair partner's equivalent window. Fewer than three neighbours falls back to the identity.
 ///
-/// This exists because the orientation vectors in an oxDNA configuration are not
-/// derivable from backbone-site positions alone, but they DO transform with the
-/// local frame; a solver that moves positions must rotate them to match.
-/// [`crate::io::write_config::write_configuration`] is the consumer.
+/// Orientation vectors are not derivable from backbone-site positions alone but do transform with the local frame, so a solver moving positions must rotate them to match.
 #[must_use]
 pub fn local_rotations(
     pos_built: &Positions,
@@ -739,7 +587,6 @@ pub fn local_rotations(
         if let Some(&q) = partner.get(&i) {
             idx.extend(q.saturating_sub(window)..n.min(q + window + 1));
         }
-        // Python: `sorted(set(idx))`.
         idx.sort_unstable();
         idx.dedup();
         if idx.len() < 3 {
@@ -751,26 +598,15 @@ pub fn local_rotations(
         let cb = crate::linalg::mean(&b);
         let ac: Vec<Vec3> = a.iter().map(|&v| sub(v, ca)).collect();
         let bc: Vec<Vec3> = b.iter().map(|&v| sub(v, cb)).collect();
-        // Python builds `(U diag(1,1,d) Vt).T` from `svd(A.T @ B)`, which is
-        // exactly the Kabsch rotation taking A onto B — see `kabsch_rotation`.
+        // The Kabsch rotation taking A onto B — see `kabsch_rotation`.
         out[i] = kabsch_rotation(&ac, &bc);
     }
     out
 }
 
-/// Signed volume of the first four domain centroids. **UNRELIABLE.**
+/// Signed volume of the first four domain centroids. UNRELIABLE: do not gate on the sign without checking the centroids are not coplanar.
 ///
-/// Python: `domain_chirality`, whose docstring withdraws the reading it was
-/// written to support. Do not gate anything on the sign without first checking
-/// that the centroids are not coplanar: on the triangle `s3/s1` of the centroid
-/// cloud is 0.055-0.145 and the determinant normalised by the edge lengths is
-/// 0.01-0.10, so the sign is dominated by noise. Superposing the centroids with
-/// and without reflection gave IDENTICAL RMSD (31.29 vs 31.29 nm), which cannot
-/// happen for a genuinely mirrored arrangement.
-///
-/// Use [`kl_antiparallel`] instead to detect a loop closed in the wrong
-/// orientation. Returns NaN with fewer than four domains; the magnitude is a
-/// volume in nm^3 and means nothing on its own.
+/// Use [`kl_antiparallel`] instead to detect a loop closed in the wrong orientation. Returns NaN with fewer than four domains.
 #[must_use]
 pub fn domain_chirality(pos: &Positions, domains: &[Vec<usize>]) -> f64 {
     if domains.len() < 4 {
@@ -787,29 +623,11 @@ pub fn domain_chirality(pos: &Positions, domains: &[Vec<usize>]) -> f64 {
     det(&m)
 }
 
-/// Dot product of the two loop halves' axes. A formed KL is near **-1**.
+/// Dot product of the two loop halves' axes. A formed KL is near -1.
 ///
-/// Python: `kl_antiparallel`. Distance alone cannot see a loop that has closed in
-/// the wrong orientation: on the triangle a KL sat at 10 A — on target — with its
-/// halves PARALLEL at +0.99. Pair this with the gap when scoring.
+/// Each vector is oriented along its own strand's 5'->3' nucleotide-index direction, not by position in the pair list, since a KL's pair list runs `(a, b)` with `a` ascending and `b` descending.
 ///
-/// # The sign convention, which had to be fixed once already
-///
-/// `np.linalg.svd(...)[2][0]` returns a singular vector whose sign is arbitrary,
-/// so the raw dot product of two of them is meaningless: on 6HBC it read -0.8044
-/// for KL `0_1` and +0.8044 for three geometrically identical loops, and merely
-/// reversing the point order flipped it. Each vector is therefore oriented along
-/// its own strand's **5'->3' index direction**, which is well defined — and that
-/// means increasing NUCLEOTIDE INDEX, not increasing position in the pair list. A
-/// KL's pair list runs `(a, b)` with `a` ascending and `b` DESCENDING, so
-/// orienting both by list position points them the same way by construction and
-/// every loop reads parallel (measured: +0.8044 on all five 6HBC loops).
-///
-/// This fits a line through ONE STRAND's backbone, which is **not** a helix axis —
-/// a single strand spirals around the duplex axis. Acceptable here and only here,
-/// because the quantity wanted is the two strands' *relative* orientation and both
-/// are fitted identically, so the spiral is common-mode. Do not reuse it to obtain
-/// an axis.
+/// Fits a line through one strand's backbone, not a helix axis; valid here only because both strands are fitted identically and the quantity wanted is their relative orientation.
 #[must_use]
 pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64 {
     let a: Vec<usize> = kl_pairs.iter().map(|&(i, _)| i).collect();
@@ -820,7 +638,7 @@ pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64 {
         let centred: Vec<Vec3> = rows.iter().map(|&r| sub(r, centre)).collect();
         let (vt, _) = crate::linalg::svd_right(&centred);
         let v = vt[0];
-        // `np.argsort` on the index list, then last-minus-first: the 5'->3' run.
+        // The 5'->3' run: sort by nucleotide index, then last minus first.
         let mut order: Vec<usize> = (0..idx.len()).collect();
         order.sort_by_key(|&k| idx[k]);
         let run = sub(rows[order[order.len() - 1]], rows[order[0]]);
@@ -862,8 +680,7 @@ mod tests {
     #[test]
     fn kabsch_align_never_reflects() {
         // A mirrored copy cannot be superposed by a proper rotation, so the fit
-        // must leave residual rather than silently flipping handedness. Without
-        // the determinant correction this returns RMSD 0.
+        // must leave residual rather than silently flipping handedness.
         let target = pos(&[
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],
@@ -883,9 +700,9 @@ mod tests {
 
     #[test]
     fn principal_frame_is_an_isometry_of_the_input() {
-        // The axis signs are arbitrary (see the doc comment), so what is asserted
-        // is the property that does not depend on them: every pairwise distance
-        // survives, and the output is centred.
+        // The axis signs are arbitrary, so what is asserted is the property
+        // that does not depend on them: every pairwise distance survives,
+        // and the output is centred.
         let p = pos(&[
             [1.0, 0.0, 0.2],
             [2.0, 0.1, -0.3],
@@ -933,9 +750,9 @@ mod tests {
 
     #[test]
     fn the_pair_neighbourhood_exclusion_reaches_one_step_either_side() {
-        // Python's `any(bp.get(i+d) == j+e for d in (-1,0,1) for e in (-1,0,1))`
-        // excludes (i+1, j-1) as well as (i, j): inside a duplex those are
-        // legitimately close. Vertex 0's pair is 20, so (1, 19) must be excluded.
+        // The exclusion also reaches (i+1, j-1), not just (i, j): inside a duplex
+        // those are legitimately close. Vertex 0's pair is 20, so (1, 19) must
+        // be excluded.
         let mut rows = vec![[0.0f64, 0.0, 0.0]; 30];
         for (k, r) in rows.iter_mut().enumerate() {
             *r = [k as f64 * 5.0, 0.0, 0.0];
@@ -952,8 +769,7 @@ mod tests {
 
     #[test]
     fn a_negative_neighbour_key_does_not_panic() {
-        // `i + d` with d = -1 at i = 0 is -1 in Python (a dict miss). usize would
-        // panic here; the port does the arithmetic in isize.
+        // `i + d` with d = -1 at i = 0 must not panic; the arithmetic is done in isize.
         let p = pos(&[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]]);
         let _ = clashes(&p, &[(0, 1)]);
     }
@@ -986,8 +802,8 @@ mod tests {
 
     #[test]
     fn a_short_segment_contributes_an_exact_zero_not_a_nan() {
-        // Python appends 0.0 for len(seg) < 2. A NaN here would make
-        // `stacks_disturbed` depend on the comparison's NaN semantics.
+        // A short segment contributes an exact 0.0, not a NaN, so
+        // `stacks_disturbed` does not depend on NaN comparison semantics.
         let p = pos(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
         let r = stack_rise_change(&p, &p, &[vec![(0, 1)]]);
         assert_eq!(r, vec![0.0]);
@@ -999,9 +815,8 @@ mod tests {
             "STOP: TOTAL NO. of ITERATIONS REACHED LIMIT"
         ));
         assert!(!hit_iteration_cap("ABNORMAL_TERMINATION_IN_LNSRCH"));
-        // The specific miss the Python docstring records: an abnormal exit after
-        // 0 iterations has no ITERATION LIMIT text, so a cap-only test called it
-        // converged.
+        // An abnormal exit after 0 iterations has no ITERATION LIMIT text, so a
+        // cap-only test would call it converged.
         assert!(!hit_iteration_cap("ABNORMAL: "));
         assert!(!hit_iteration_cap("CONVERGENCE: REL_REDUCTION_OF_F"));
     }
@@ -1016,7 +831,7 @@ mod tests {
             termination("ABNORMAL_TERMINATION_IN_LNSRCH", true, Some(1.0)),
             Termination::Abnormal
         );
-        // abnormal + stationary gradient = converged (the origami_plus2 case).
+        // abnormal + stationary gradient = converged.
         assert_eq!(
             termination("ABNORMAL: ", true, Some(2.2e-8)),
             Termination::Converged
@@ -1029,12 +844,7 @@ mod tests {
 
     #[test]
     fn local_rotations_recovers_a_rigid_bodys_rotation_everywhere() {
-        // A HELICAL backbone, not a straight one. On a straight neighbourhood the
-        // problem is genuinely underdetermined — `A.T @ B` has rank 1 (verified
-        // in numpy), so rotation about the line is a free parameter and Python
-        // and this port pick different members of the same valid family. Real
-        // input is never collinear; a nucleotide backbone spirals. Asserting the
-        // straight case would be asserting an arbitrary tie-break.
+        // A helical backbone, not straight: on a straight neighbourhood `A.T @ B` has rank 1, so rotation about the line is underdetermined.
         let n = 12;
         let rows: Vec<Vec3> = (0..n)
             .map(|k| {
@@ -1051,8 +861,6 @@ mod tests {
             .collect();
         let r = local_rotations(&built, &Positions::from_rows(&moved), &[], 2);
         let expect: Mat3 = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
-        // Python's worst deviation on this input is 1.43e-15; the port is held to
-        // the same order rather than to a comfortable margin.
         for (k, m) in r.iter().enumerate() {
             for i in 0..3 {
                 for j in 0..3 {
@@ -1069,11 +877,7 @@ mod tests {
 
     #[test]
     fn a_rank_deficient_neighbourhood_still_returns_a_proper_rotation() {
-        // Collinear points: `A.T @ B` is rank 1 and the rotation about the line is
-        // undetermined. Whatever is returned must at least be a proper rotation —
-        // `write_configuration` applies it to orientation vectors, and a
-        // reflection or a non-orthogonal matrix there produces a left-handed
-        // nucleotide frame that oxView draws wrong.
+        // Collinear points: `A.T @ B` is rank 1, rotation about the line is undetermined. Whatever is returned must still be a proper rotation, or write_configuration produces a left-handed frame.
         let n = 8;
         let rows: Vec<Vec3> = (0..n).map(|k| [k as f64 * 0.7, 0.0, 0.0]).collect();
         let built = Positions::from_rows(&rows);
@@ -1112,8 +916,8 @@ mod tests {
 
     #[test]
     fn local_rotations_falls_back_to_the_identity_with_too_few_neighbours() {
-        // Two vertices, window 2: the neighbourhood has 2 members, below Python's
-        // `len(idx) < 3` floor.
+        // Two vertices, window 2: the neighbourhood has 2 members, below the
+        // 3-neighbour floor.
         let p = pos(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
         let q = pos(&[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
         let r = local_rotations(&p, &q, &[], 2);
@@ -1150,9 +954,9 @@ mod tests {
 
     #[test]
     fn kl_antiparallel_orients_by_index_not_by_list_position() {
-        // The measured Python defect: orienting both halves by list position makes
-        // every loop read parallel. Reversing the PAIR LIST must not change the
-        // answer, because both halves are oriented by nucleotide index.
+        // Orienting both halves by list position instead of by nucleotide index
+        // would make every loop read parallel. Reversing the PAIR LIST must not
+        // change the answer.
         let mut rows = Vec::new();
         for k in 0..6 {
             rows.push([k as f64 * 0.6, 0.0, 0.0]);

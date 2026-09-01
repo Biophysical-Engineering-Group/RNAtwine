@@ -1,112 +1,82 @@
-//! Point steric repulsion over a maintained Verlet list — a port of
-//! `solve/contact.py`.
+//! Point steric repulsion over a maintained Verlet list.
 //!
-//! Owned by the **Elastic core** track.
+//! # Not part of the solved energy
 //!
-//! # NOT IN THE ADOPTED SOLVED ENERGY, and structurally so
-//!
-//! `ADOPTED_TERMS.md` §1.2 measures this precisely: `build_solve_model`
-//! **returns** a `BendableModel` with a `ContactTerm` attached, and **mutates**
-//! `case.model` — the `ElasticModel` the plain route actually relaxes — without
-//! one. The reference dump records it under `bendable_only_terms` for exactly this
-//! reason. Porting it as an attachable term would add a term the reference solve
-//! never evaluates, and every energy in `porting/reference/` would be wrong by
-//! whatever it contributes.
-//!
-//! So the exclusion is made **structural rather than documentary**:
 //! [`ContactTerm`] does **not** implement [`crate::solve::term::Term`], and
-//! [`crate::solve::elastic::OptionalTerms`] has no `contact` slot. There is no
-//! `model.terms.contact = Some(...)` to write by mistake; attaching it is a
-//! compile error, not a code-review catch. The type is public and fully
-//! functional — a future bendable-route port, a diagnostic, or a clash-analysis
-//! tool can use it via [`ContactTerm::energy_gradient`] directly — it simply
-//! cannot enter the solved energy.
+//! [`crate::solve::elastic::OptionalTerms`] has no `contact` slot: it cannot be
+//! attached to the solved [`ElasticModel`] energy. It remains public and
+//! functional via [`ContactTerm::energy_gradient`] for diagnostics or a future
+//! bendable-route port.
 //!
-//! The `ElasticModel` inline `contact_gap` / `k_rep` path is a **different**
-//! mechanism, lives inside `energy_gradient` in Python, and IS ported (dormant:
-//! `contact_gap = None` on all six fixtures).
+//! The `ElasticModel` inline `contact_gap` / `k_rep` path is a separate
+//! mechanism inside `energy_gradient` (dormant when `contact_gap = None`).
 //!
-//! # Two functional forms, and why the second exists
+//! # Two functional forms
 //!
-//! `mode="quadratic"` is the original and is what `for_model` defaults to. The
-//! Python source's own critique of it is worth preserving, since it explains the
-//! second form rather than merely offering it: the quadratic is **bounded**, so
-//! its worst case — total overlap — costs `0.5*k*gap^2` = 4.41 pN·nm = 1.03 kT at
-//! the default `k_rep`, while bending a stack 5 deg/bp costs 4.4 kT. *A clash is
-//! therefore cheaper than a bend, and the solver rationally interpenetrates.* That
-//! is a wrong functional form, not a wrong constant: no finite `k` makes overlap
-//! infeasible, it only makes it expensive.
+//! `Mode::Quadratic` is `0.5*k*(gap-d)^2`: bounded, so total overlap has a
+//! finite cost and no finite `k` makes overlap infeasible — it only makes it
+//! expensive.
 //!
-//! `mode="softcore"` is `eps*((sigma/d)^n - 1)`, which diverges as `d -> 0` so
+//! `Mode::Softcore` is `eps*((sigma/d)^n - 1)`, which diverges as `d -> 0` so
 //! overlap becomes unreachable rather than merely costly. `n = 2` rather than a
-//! Lennard-Jones-like 6, and the source records the comparison: at **equal contact
-//! energy** (both tuned to `E(0.30 nm) = 5 kT`, needing `eps = 3.277` at n=6
-//! against `eps = 22.3` at n=2) the capped force at `d_floor = 0.20 nm` is 8433 pN
-//! at n=6 against 983 pN at n=2, and a 6th-power wall aborts the L-BFGS-B line
-//! search.
+//! Lennard-Jones-like 6, chosen because a higher power produces forces steep
+//! enough near the floor to abort the L-BFGS-B line search.
 
 use crate::geom::{norm, sub, Positions};
 use crate::solve::neighbor::{pairs_within, VerletList};
 use crate::solve::ElasticModel;
 use std::collections::{BTreeMap, HashSet};
 
-/// Repulsion onset, nm. Python: `CONTACT_GAP_NM`.
+/// Repulsion onset, nm.
 ///
-/// Sits below the 0.426 nm designed-contact distance so correct geometry is never
-/// pushed apart; only closer approaches are penalised. Raise it only together with
-/// [`designed_contacts`].
+/// Sits below the designed-contact distance so correct geometry is never
+/// pushed apart; only closer approaches are penalised. Raise it only together
+/// with [`designed_contacts`].
 pub const CONTACT_GAP_NM: f64 = 0.42;
 
-/// Repulsion stiffness, pN/nm. Python: `K_REPULSION`.
+/// Repulsion stiffness, pN/nm.
 ///
-/// Deliberately soft — comparable to the kissing loop (30) rather than to a base
-/// pair (3e5) — so sterics bias the search between near-degenerate minima without
-/// overwhelming the structural terms.
+/// Deliberately soft — comparable to the kissing loop (30) rather than to a
+/// base pair (3e5) — so sterics bias the search between near-degenerate minima
+/// without overwhelming the structural terms.
 pub const K_REPULSION: f64 = 50.0;
 
-/// Verlet skin, nm. Python: `VERLET_SKIN_NM`. Pairs are listed out to
-/// `gap + skin` and the list is reused until something moves more than `skin/2`.
+/// Verlet skin, nm. Pairs are listed out to `gap + skin` and the list is
+/// reused until something moves more than `skin/2`.
 pub const VERLET_SKIN_NM: f64 = 0.30;
 
 /// Nucleotides closer than this in the built geometry are treated as designed
-/// contacts. Python: `DESIGNED_TOL_NM`.
+/// contacts.
 pub const DESIGNED_TOL_NM: f64 = 0.62;
 
-/// Lower edge of the designed-contact band, nm. Python: `DESIGNED_FLOOR_NM`.
+/// Lower edge of the designed-contact band, nm.
 ///
-/// **Load-bearing, not a formality.** A tol-only rule excludes everything closer
-/// than `tol_nm` in the input, which silently exempts genuine interpenetration the
-/// input already contains: on the 2573-nt nanopore bundle all 22 sub-0.45 nm pairs
-/// — down to 0.238 nm — fell inside the old exclusion set, so the steric term had
-/// exactly zero energy and zero gradient at every `k_rep` from 50 to 10000. A
-/// designed helix-packing contact sits near 0.43-0.51 nm; a pair at 0.24 nm is a
-/// defect to be pushed apart, not a feature to preserve.
+/// A tol-only rule would exclude everything closer than `tol_nm` in the input,
+/// silently exempting genuine interpenetration. Pairs below this floor are
+/// never excluded: a designed helix-packing contact sits near 0.43-0.51 nm; a
+/// closer pair is a defect to be pushed apart, not a feature to preserve.
 pub const DESIGNED_FLOOR_NM: f64 = 0.40;
 
-/// Softcore exponent. Python: `SOFTCORE_N`. See the module docs for why 2 and not
-/// 6.
+/// Softcore exponent. See the module docs for why 2 and not 6.
 pub const SOFTCORE_N: i32 = 2;
 
-/// Softcore well depth, pN·nm. Python: `SOFTCORE_EPS`.
+/// Softcore well depth, pN·nm.
 ///
-/// Solved rather than guessed: relieving a clash by bending must *pay*. A 5 deg/bp
-/// bend of an 11-bp stack costs 4.4 kT, so a contact at 0.30 nm must cost more.
-/// Solving `eps*((sigma/0.30)^n - 1) = 5 kT` at `n = 2`, `sigma = 0.42` gives 22.3,
-/// which leaves the designed-packing shell nearly free (0.53 kT at 0.40 nm) while
-/// making a 0.30 nm approach 5.0 kT and a 0.21 nm approach 15.6 kT.
+/// Chosen so that relieving a clash by bending must pay: a 5 deg/bp bend of an
+/// 11-bp stack costs 4.4 kT, so a contact at 0.30 nm must cost more. This value
+/// makes a 0.30 nm approach cost 5.0 kT and a 0.21 nm approach 15.6 kT, while
+/// leaving the designed-packing shell (0.40 nm) nearly free.
 pub const SOFTCORE_EPS: f64 = 22.3;
 
 /// Distance below which the softcore is linearly extrapolated inward, nm.
-/// Python: `ContactTerm.d_floor`.
 ///
-/// 0.20, not 0.05: with the shipped `n=2`/`eps=22.3` potential the capped force
-/// scales as `1/d_floor^3`, giving 62940 pN at 0.05 and 7867 pN at 0.10 against
-/// 983 pN at 0.20 — the last being the same order as the backbone spring
-/// (2631 pN/nm). A gradient step that lands on top of another nucleotide must give
-/// a large *finite* force, not an `inf` that aborts the line search.
+/// Below this the capped force scales as `1/d_floor^3`; 0.20 keeps the capped
+/// force at the same order as the backbone spring stiffness, so a gradient
+/// step landing on top of another nucleotide gives a large finite force rather
+/// than an `inf` that aborts the line search.
 pub const D_FLOOR_NM: f64 = 0.20;
 
-/// Which functional form the repulsion takes. Python: `ContactTerm.mode`.
+/// Which functional form the repulsion takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     /// `0.5 k (gap - d)^2`. Bounded, the original, and `for_model`'s default.
@@ -119,10 +89,8 @@ pub enum Mode {
 
 /// Close pairs present in the as-built structure, as an exclusion set.
 ///
-/// Python: `solve/contact.py::designed_contacts`. These are the contacts the
-/// designer put there. Measured on five PyfuRNAce designs, the built geometry
-/// always contains a group at 0.426 nm and a shell at 0.509 nm; excluding the band
-/// `[floor_nm, tol_nm]` captures both. Pairs **below** `floor_nm` are never
+/// The built geometry contains designed contact bands; excluding
+/// `[floor_nm, tol_nm]` captures them while pairs below `floor_nm` are never
 /// excluded — see [`DESIGNED_FLOOR_NM`].
 ///
 /// Returns `(i, j)` with `i < j`.
@@ -138,18 +106,13 @@ pub fn designed_contacts(
         .collect()
 }
 
-/// Designed close pairs with each one's **own** built separation as its onset.
+/// Designed close pairs with each one's own built separation as its onset.
 ///
-/// Python: `solve/contact.py::designed_onsets`. [`designed_contacts`] returns the
-/// same pairs as a permanent exemption, which is too generous: a pair excluded at
-/// 0.42 nm may then be driven to 0.05 nm over the course of a relaxation and never
-/// pay anything. Measured on the triangle, all 24 sub-0.45 nm contacts in the built
-/// structure were on the exclusion list and the steric energy at the built geometry
-/// was exactly 0.0, so every one of them was free to collapse.
-///
-/// Returning `(pair, onset)` instead lets the term treat a designed contact as a
-/// **floor** rather than a hole: zero energy at the separation the designer chose,
-/// rising only if the pair is squeezed tighter than that.
+/// [`designed_contacts`] treats each pair as a permanent exemption, which lets
+/// a pair excluded at its built separation later be driven arbitrarily closer
+/// and never pay anything. Returning `(pair, onset)` instead lets the term
+/// treat a designed contact as a floor: zero energy at the separation the
+/// designer chose, rising only if the pair is squeezed tighter than that.
 #[must_use]
 pub fn designed_onsets(
     pos_built: &Positions,
@@ -165,29 +128,26 @@ pub fn designed_onsets(
         .collect()
 }
 
-/// How designed contacts are handled. Python: `for_model(designed_mode=...)`.
+/// How designed contacts are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DesignedMode {
-    /// Add them to the exclusion set — the historical behaviour and Python's
-    /// default. Nothing in the set is ever repelled.
+    /// Add them to the exclusion set. Nothing in the set is ever repelled.
     #[default]
     Exclude,
-    /// Keep them repellable but give each its own onset, so a designed 0.42 nm
-    /// packing contact is free at 0.42 nm and pays if squeezed tighter.
+    /// Keep them repellable but give each its own onset, so a designed contact
+    /// is free at its built separation and pays if squeezed tighter.
     Floor,
 }
 
 /// Soft steric repulsion over a maintained neighbour list.
 ///
-/// Python: `solve/contact.py::ContactTerm`.
+/// Deliberately does not implement [`crate::solve::term::Term`] — see the
+/// module docs. It cannot be attached to an [`ElasticModel`].
 ///
-/// **Deliberately does not implement [`crate::solve::term::Term`]** — see the
-/// module docs. It cannot be attached to an [`ElasticModel`], which is the point.
-///
-/// The term is stateful: it caches a neighbour list and the positions it was built
-/// at. That state is a **pure optimisation** — [`Self::energy_gradient`] returns
-/// the same value whatever the cache contains, which [`Self::verify_cache`]
-/// checks.
+/// The term is stateful: it caches a neighbour list and the positions it was
+/// built at. That state is a pure optimisation — [`Self::energy_gradient`]
+/// returns the same value whatever the cache contains, which
+/// [`Self::verify_cache`] checks.
 #[derive(Debug, Clone)]
 pub struct ContactTerm {
     /// Repulsion onset, nm.
@@ -208,10 +168,8 @@ pub struct ContactTerm {
     /// Softcore inward linearisation distance.
     pub d_floor: f64,
     /// Designed pairs with their own onsets, in [`DesignedMode::Floor`].
-    ///
-    /// A `BTreeMap` rather than a hash map because Python materialises this as
-    /// `sorted(self.floors.items())` before summing, and the sum order affects the
-    /// last bits of the total.
+    /// A `BTreeMap` rather than a hash map: iteration order affects the last
+    /// bits of the summed total.
     pub floors: BTreeMap<(usize, usize), f64>,
     verlet: VerletList,
 }
@@ -236,12 +194,10 @@ impl ContactTerm {
 
     /// Assemble the exclusion set from a model and its built geometry.
     ///
-    /// Python: `ContactTerm.for_model`. In [`DesignedMode::Floor`] only pairs that
-    /// are **not already** structurally excluded get a floor: `model.exclusions()`
-    /// holds bonded neighbours, base-paired partners and the duplex neighbourhood,
-    /// which are close by construction rather than by design, and a floor on them
-    /// would fight the bonded terms. Measured on the triangle: 4170 designed pairs,
-    /// 4009 already structurally excluded, leaving 161 genuine non-bonded contacts.
+    /// In [`DesignedMode::Floor`] only pairs not already structurally excluded
+    /// get a floor: `model.exclusions()` holds bonded neighbours, base-paired
+    /// partners and the duplex neighbourhood, which are close by construction
+    /// rather than by design, and a floor on them would fight the bonded terms.
     #[must_use]
     pub fn for_model(
         model: &ElasticModel,
@@ -275,48 +231,43 @@ impl ContactTerm {
     }
 
     /// The current candidate pair list, rebuilt if the skin was breached.
-    /// Python: `ContactTerm.pairs`.
     pub fn pairs(&mut self, pos: &Positions) -> &[(usize, usize)] {
         self.verlet.pairs(pos, &self.exclude)
     }
 
-    /// Rebuild count. Python: `n_rebuild`.
+    /// Rebuild count.
     #[must_use]
     pub fn n_rebuild(&self) -> usize {
         self.verlet.n_rebuild
     }
 
-    /// Evaluation count. Python: `n_eval`.
+    /// Evaluation count.
     #[must_use]
     pub fn n_eval(&self) -> usize {
         self.verlet.n_eval
     }
 
-    /// Drop the cache. Python: `ContactTerm.reset` — call after moving atoms by
-    /// something other than an optimiser step.
+    /// Drop the cache. Call after moving atoms by something other than an
+    /// optimiser step.
     pub fn reset(&mut self) {
         self.verlet.reset();
     }
 
     /// Repulsion energy and its analytic gradient.
     ///
-    /// Python: `ContactTerm.energy_gradient`. Flat `3N` gradient, zeroed here
-    /// rather than by a caller since this is not a [`crate::solve::term::Term`] and
-    /// has no accumulation contract to honour.
+    /// Flat `3N` gradient, zeroed here rather than by a caller since this is
+    /// not a [`crate::solve::term::Term`] and has no accumulation contract to
+    /// honour.
     ///
-    /// Every return path goes through the designed-contact floor, and that is the
-    /// whole point: the floor governs pairs sitting **between** `gap` and their own
-    /// larger built separation, so in the regime it exists for the main term
-    /// contributes nothing and returns early. Adding the floor only at the final
-    /// return left it unreachable — a designed pair at 0.459 nm with a 0.5095 nm
-    /// onset scored exactly 0.00 instead of 2.92 pN·nm, and only began to register
-    /// once it had fallen below the 0.42 nm global gap, which is precisely the
-    /// collapse the floor is meant to prevent.
+    /// Every return path goes through the designed-contact floor: the floor
+    /// governs pairs between `gap` and their own larger built separation,
+    /// where the main term contributes nothing and returns early. The floor
+    /// must be applied on every path, not only the final return, or those
+    /// pairs go unpenalised until they fall below the global gap.
     pub fn energy_gradient(&mut self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
         if self.k_rep <= 0.0 && self.mode == Mode::Quadratic {
-            // Python returns early on `k_rep <= 0` before the floor, so a
-            // zero-stiffness term contributes nothing at all — including no floor.
+            // A zero-stiffness term contributes nothing at all, including no floor.
             return (0.0, g);
         }
         let mut e = 0.0;
@@ -337,12 +288,10 @@ impl ContactTerm {
             let mut dvv = dv;
             match mode {
                 Mode::Softcore => {
-                    // Exactly coincident nucleotides must NOT be dropped. Under a
-                    // divergent potential that would score the single worst
-                    // configuration — perfect superposition — as free, inverting
-                    // the term's purpose. Nudge them onto an arbitrary but definite
-                    // axis so they carry the floor penalty and a force that pushes
-                    // them apart.
+                    // Exactly coincident nucleotides must not be dropped: under a
+                    // divergent potential that would score the worst configuration
+                    // (perfect superposition) as free. Nudge onto an arbitrary but
+                    // definite axis so they carry the floor penalty and a pushing force.
                     if dd <= 1e-12 {
                         dvv = [1e-13, 0.0, 0.0];
                         dd = 1e-13;
@@ -390,18 +339,19 @@ impl ContactTerm {
         (e + ef, g)
     }
 
-    /// Quadratic penalty for a **designed** pair squeezed below its built
-    /// separation. Python: `ContactTerm._floor_energy`.
+    /// Quadratic penalty for a designed pair squeezed below its built
+    /// separation.
     ///
-    /// Always quadratic, even when the main term is softcore: these pairs start
-    /// exactly at their onset, where a divergent form would be poorly scaled.
+    /// Always quadratic, even when the main term is softcore: these pairs
+    /// start exactly at their onset, where a divergent form would be poorly
+    /// scaled.
     fn floor_energy(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
         if self.floors.is_empty() {
             return (0.0, g);
         }
         let mut e = 0.0;
-        // BTreeMap iteration is sorted, matching Python's `sorted(items)`.
+        // BTreeMap iteration is sorted, so summation order is deterministic.
         for (&(p, q), &onset) in &self.floors {
             let dv = sub(pos.row(q), pos.row(p));
             let dd = norm(dv);
@@ -420,7 +370,6 @@ impl ContactTerm {
     }
 
     /// Non-excluded pairs closer than `cutoff` (default the repulsion onset).
-    /// Python: `ContactTerm.count`.
     #[must_use]
     pub fn count(&self, pos: &Positions, cutoff: Option<f64>) -> usize {
         let cut = cutoff.unwrap_or(self.gap);
@@ -432,9 +381,8 @@ impl ContactTerm {
 
     /// Does the cached list give the same answer as a fresh one?
     ///
-    /// Python: `ContactTerm.verify_cache`. The Verlet guarantee is only as good as
-    /// the skin logic; this is the test that the optimisation is not silently
-    /// dropping contacts.
+    /// The Verlet guarantee is only as good as the skin logic; this checks
+    /// that the optimisation is not silently dropping contacts.
     #[must_use]
     pub fn verify_cache(&mut self, pos: &Positions, tol: f64) -> bool {
         let (e_cached, g_cached) = self.energy_gradient(pos);
@@ -472,12 +420,10 @@ mod tests {
         let (e, g) = t.energy_gradient(&p);
         let pen = CONTACT_GAP_NM - 0.30;
         assert!((e - 0.5 * K_REPULSION * pen * pen).abs() < 1e-12, "E = {e}");
-        // Repulsive, and note the SIGN CONVENTION: this is dE/dx, not the force.
-        // Vertex 1 sits at +x and must be pushed further +x, so its gradient is
-        // NEGATIVE (descent moves against the gradient). Python:
-        // `fv = (dEdd/dd)*dv` with `dEdd = -k_rep*pen < 0`, added at q and negated
-        // at p. Getting this backwards inverts the term into an attraction, so the
-        // test asserts the convention rather than "it is repulsive".
+        // SIGN CONVENTION: this is dE/dx, not the force. Vertex 1 sits at +x and
+        // must be pushed further +x, so its gradient is negative (descent moves
+        // against the gradient). Getting this backwards inverts the term into an
+        // attraction.
         assert!(
             g[3] < 0.0,
             "dE/dx at the outer vertex must be negative: {g:?}"
@@ -519,9 +465,8 @@ mod tests {
     #[test]
     fn the_quadratic_form_is_bounded_which_is_the_documented_defect() {
         // Total overlap costs 0.5*k*gap^2 = 4.41 pN.nm = 1.03 kT at k = 50, while a
-        // 5 deg/bp bend of an 11-bp stack costs 4.4 kT. So a clash is CHEAPER than
-        // a bend and the solver rationally interpenetrates. Asserted rather than
-        // commented, because it is the measured reason the softcore form exists.
+        // 5 deg/bp bend of an 11-bp stack costs 4.4 kT: a clash is cheaper than a
+        // bend and the solver rationally interpenetrates.
         let mut t = bare(CONTACT_GAP_NM);
         let worst = t.energy_gradient(&two_at(1e-9)).0;
         let bound = 0.5 * K_REPULSION * CONTACT_GAP_NM * CONTACT_GAP_NM;
@@ -546,8 +491,8 @@ mod tests {
 
     #[test]
     fn coincident_nucleotides_are_charged_under_the_softcore_not_dropped() {
-        // The inversion the Python comment warns about: dropping d == 0 would score
-        // perfect superposition as FREE under a divergent potential.
+        // Dropping d == 0 would score perfect superposition as free under a
+        // divergent potential.
         let mut soft = bare(CONTACT_GAP_NM);
         soft.mode = Mode::Softcore;
         let (e, g) = soft.energy_gradient(&Positions::from_rows(&[[0.0; 3], [0.0; 3]]));
@@ -558,13 +503,13 @@ mod tests {
 
     #[test]
     fn the_softcore_force_is_capped_at_the_floor_rather_than_infinite() {
-        // 983 pN at d_floor = 0.20 with the shipped n=2/eps=22.3, per the docs.
+        // The capped force at d_floor must stay well below the backbone spring.
         let mut soft = bare(CONTACT_GAP_NM);
         soft.mode = Mode::Softcore;
         let (_, g) = soft.energy_gradient(&two_at(0.02));
         let f = g[3].abs();
         assert!(f.is_finite() && f < 2000.0, "capped force {f} pN");
-        // And the cap is the value AT the floor, so pushing closer does not raise it.
+        // The cap is the value at the floor, so pushing closer does not raise it.
         soft.reset();
         let (_, g2) = soft.energy_gradient(&two_at(0.15));
         assert!((g2[3].abs() - f).abs() < 1e-6, "the force must saturate");
@@ -597,8 +542,8 @@ mod tests {
 
     #[test]
     fn designed_contacts_exclude_the_band_but_not_below_the_floor() {
-        // Three pairs at 0.24 (defect), 0.45 (designed), 0.70 (far). The 0.24 pair
-        // must NOT be excluded — that is the nanopore failure the floor fixes.
+        // A pair below the floor must NOT be excluded, even though it is closer
+        // than a designed contact.
         let p = Positions::from_rows(&[
             [0.0, 0.0, 0.0],
             [0.24, 0.0, 0.0],
@@ -618,19 +563,16 @@ mod tests {
 
     #[test]
     fn a_floor_charges_a_designed_pair_squeezed_below_its_own_onset() {
-        // The case the floor exists for, and the one an exclusion misses: a pair
-        // between `gap` and its built separation. At 0.459 nm with a 0.5095 nm
-        // onset the main term contributes nothing (0.459 > gap = 0.42), so only the
-        // floor can charge it.
+        // The case an exclusion misses: a pair between `gap` and its built
+        // separation. At 0.459 nm with a 0.5095 nm onset the main term
+        // contributes nothing (0.459 > gap = 0.42), so only the floor can charge it.
         let mut t = bare(CONTACT_GAP_NM);
         t.floors.insert((0, 1), 0.5095);
         let (e, g) = t.energy_gradient(&two_at(0.459));
         let pen = 0.5095 - 0.459;
         assert!((e - 0.5 * K_REPULSION * pen * pen).abs() < 1e-12, "E = {e}");
-        // The Python docstring quotes 2.92 pN.nm for this pair, but at whatever
-        // `k_rep` that measurement used — at the library `K_REPULSION = 50` the
-        // same geometry gives 0.0638. Recorded rather than asserted: importing the
-        // 2.92 here would be testing a different configuration's constant.
+        // Asserted only that the floor charges it, not a specific value: the
+        // energy scales with k_rep.
         assert!(e > 0.0, "the floor must charge it at all: {e}");
         assert!(g[3] < 0.0, "and push it apart, not merely score it: {g:?}");
     }
@@ -644,7 +586,7 @@ mod tests {
 
     #[test]
     fn the_verlet_cache_does_not_change_the_answer() {
-        // Python's `verify_cache`, on a cloud dense enough to have real pairs.
+        // A cloud dense enough to have real pairs.
         let pts: Vec<[f64; 3]> = (0..120)
             .map(|i| {
                 #[allow(clippy::cast_precision_loss)]
@@ -691,9 +633,8 @@ mod tests {
 
     #[test]
     fn floor_mode_skips_pairs_that_are_already_structurally_excluded() {
-        // A floor on a bonded pair would fight the bonded term. Python filters
-        // those out; measured on the triangle, 4009 of 4170 designed pairs were
-        // already excluded.
+        // A floor on an already-excluded (e.g. bonded) pair would fight the
+        // bonded term, so such pairs get no floor.
         let p = Positions::from_rows(&[[0.0, 0.0, 0.0], [0.45, 0.0, 0.0]]);
         let m = ElasticModel::new(p.clone(), vec![(0, 1)], &[1.0], None, Vec::new(), &[], None)
             .unwrap();
@@ -706,7 +647,7 @@ mod tests {
 
     #[test]
     fn zero_stiffness_contributes_nothing_including_no_floor() {
-        // Python returns before `_with_floor` when `k_rep <= 0`.
+        // A zero-stiffness term returns before the floor is applied.
         let mut t = ContactTerm::new(CONTACT_GAP_NM, 0.0, VERLET_SKIN_NM, HashSet::new());
         t.floors.insert((0, 1), 0.60);
         let (e, g) = t.energy_gradient(&two_at(0.10));

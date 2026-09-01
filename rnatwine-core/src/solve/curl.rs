@@ -1,46 +1,20 @@
-//! Ported from Python `solve/curl.py`.
+//! Curl restrains a helix's roll about its own axis — where on the
+//! circumference a crossover leaves — harmonically at the built azimuth,
+//! leaving propeller twist comparatively free.
 //!
-//! Owned by the **Structural terms** track.
-//!
-//! **Curl** is a helix's roll about its own axis — specifically, where on the
-//! circumference a crossover leaves. This term restrains it harmonically at the
-//! design's built azimuth, leaving propeller twist comparatively free.
-//!
-//! # The anisotropy, and the version that had it backwards
-//!
-//! An earlier revision restrained the wrong mode. Measured built to that revision:
-//! curl swung 105.4 -> 58.9 deg on one design while propeller was pinned 9.1 ->
-//! 2.4 — the mode that should be rigid ran free, and the mode that should be soft
-//! was flattened. A flat sheet already holds propeller tens of degrees from the ~25
-//! deg a free crossover prefers, so restraining propeller adds a second lever
-//! fighting the same deflection. Curl is what fixes where a crossover leaves the
-//! circumference, and it is what rolls a sheet or kinks a loop out of plane.
-//!
-//! Rest angle is the **built** azimuth, so designed curvature is free. Pair with
-//! `propeller_scale` well below 1 (the adopted path uses 0.25 against curl's 0.5).
-//!
-//! # THE GRADIENT IS A DELIBERATE APPROXIMATION — do not "fix" it
+//! Rest angle is the built azimuth, so designed curvature is free. Pair with
+//! `propeller_scale` well below 1 relative to curl's scale.
 //!
 //! [`CurlTerm::energy_gradient`] freezes the helix axis for the duration of one
 //! gradient call and central-differences only the four flanking nucleotides per
 //! record. It is therefore the exact derivative of the *frozen-axis* energy, and
 //! only an approximation of [`CurlTerm::energy`], which refits the axis on every
-//! evaluation.
-//!
-//! That approximation is **the entire full-model gradient residual** on the adopted
-//! path: 1.4e-10 at the built geometry, 1.7e-3 at 0.02 nm perturbation and 7.6e-2
-//! at 0.10 nm on `origami_base`, against every other term being exact to <=1e-9.
-//! An analytic axis-tracking gradient would be *more* correct and would follow a
-//! **different descent path**, so every reference number downstream would change.
-//! Reproduce the approximation.
-//!
-//! # Known failure, carried across
+//! evaluation. This approximation must not be "fixed": an analytic axis-tracking
+//! gradient would follow a different descent path and change every downstream result.
 //!
 //! `curl_term = true` stalls or fails to converge on box-type designs;
-//! `curl_term = false` converges normally there. The default stays on because it is
-//! the largest improvement on bundle designs — box runs set the flag off in their
-//! own config. **Do not change the default to work around it**: that silently
-//! changes every other design too.
+//! `curl_term = false` converges normally there. Do not change the default to work
+//! around it — that changes every other design too.
 
 use std::collections::BTreeMap;
 
@@ -49,46 +23,32 @@ use crate::linalg::{cross, normalized, scale, svd_right};
 
 /// Curl stiffness, pN*nm/rad^2.
 ///
-/// Calibrated from base stacking — the interaction that actually fixes where a
-/// crossover leaves the circumference: two GC stacks (2 x 3.4 kcal/mol = 47.2
-/// pN*nm) spent over a 15 deg roll gives `k = 2E/theta^2 = 1376`, rounded to 1400.
-///
-/// For scale, `propeller::K_PROPELLER` is 248: curl is ~5.6x stiffer, which is the
-/// anisotropy the designer describes. **Do not raise this** without re-checking
-/// that a kissing loop can still close — a loop pays ~7 kT per rung per nm, and a
-/// term that outprices loop closure reproduces an old failure in a new place.
+/// Calibrated from base stacking, the interaction that fixes where a crossover
+/// leaves the circumference. Substantially stiffer than `propeller::K_PROPELLER`
+/// by design. Do not raise this without checking that a kissing loop can still
+/// close — a term that outprices loop closure breaks it.
 pub const K_CURL: f64 = 1400.0;
 
 /// Adopted `curl_scale`.
 ///
-/// A compromise between the radius/eccentricity/separation fit (best near 0.5) and
-/// cross-section shape. KL rung separation and twist error are unaffected by it.
-/// Python: `CURL_SCALE_DEFAULT`.
+/// KL rung separation and twist error are unaffected by it.
 pub const CURL_SCALE_DEFAULT: f64 = 0.5;
 
-/// Stiffness ratio, curl to effective propeller, recorded so the intent survives a
-/// later change to either constant. Python: `CURL_TO_PROPELLER_RATIO`.
+/// Stiffness ratio, curl to effective propeller.
 pub const CURL_TO_PROPELLER_RATIO: f64 = 22.5;
 
 /// Minimum stack length, bp, for a trustworthy axis fit.
 ///
-/// Lowered from 11 to 8 once the axis was built exactly from second differences
-/// ([`exact_axis`]), which needs only 4 midpoints instead of a one-turn line fit.
-/// A floor is still needed: on a deposited structure a 4-bp window gives 11.71 deg
-/// mean and 25.16 deg worst error against the full fit; 8 bp is where this reaches
-/// the 10-12 bp plateau (3.45 against 2.97 deg).
-///
-/// The floor applies to **both** flanking stacks per crossover, which is why the
-/// value matters for coverage: at 11 only 2 of 12 crossovers qualified on one
-/// design (and stiffness cannot compensate for missing records); at 8 it reaches
-/// 12 of 12. Python: `MIN_AXIS_BP`.
+/// [`exact_axis`] needs only 4 midpoints, but a floor is still needed for accuracy
+/// on deformed structures: below it, mean and worst-case axis error against a
+/// full fit grow sharply. The floor applies to both flanking stacks per crossover.
 pub const MIN_AXIS_BP: usize = 8;
 
 /// Minimum midpoints for the exact axis construction (4 = two second differences).
 ///
 /// [`exact_axis`] is exact on ideal helices but on deformed structures needs >=8
-/// midpoints to stay within ~2 deg. Other modules' stack-length floors (6, 8, 3)
-/// must **not** all be collapsed to this value. Python: `MIN_EXACT_MIDPOINTS`.
+/// midpoints to stay within ~2 deg. Other modules' stack-length floors must not
+/// all be collapsed to this value.
 pub const MIN_EXACT_MIDPOINTS: usize = 4;
 
 /// Default finite-difference step for the frozen-axis gradient, nm.
@@ -99,11 +59,11 @@ pub const MAX_FACING_NM: f64 = 4.0;
 
 /// Helix axis from base-pair midpoints, in closed form rather than by line fitting.
 ///
-/// Python: `_exact_axis`. For an ideal helix the midpoint steps `d_i = m_{i+1} -
-/// m_i` share one axial component and differ only by a rotation about the axis, so
-/// every second difference `d_{i+1} - d_i` lies in the plane **perpendicular** to
-/// it. The axis is therefore the null direction of those second differences —
-/// exact from four midpoints, with no one-turn requirement.
+/// For an ideal helix the midpoint steps `d_i = m_{i+1} - m_i` share one axial
+/// component and differ only by a rotation about the axis, so every second
+/// difference `d_{i+1} - d_i` lies in the plane perpendicular to it. The axis is
+/// therefore the null direction of those second differences — exact from four
+/// midpoints, with no one-turn requirement.
 ///
 /// Taking the smallest singular vector of the whole set, rather than one cross
 /// product, averages real deformation instead of trusting a single pair.
@@ -131,7 +91,7 @@ pub fn exact_axis(m: &[Vec3]) -> Option<Vec3> {
         return Some(scale(md, 1.0 / nmd));
     }
     // Smallest right singular vector: `svd_right` orders by DESCENDING singular
-    // value, so numpy's `[2][-1]` is row 2 here.
+    // value, so index 2 is the smallest here.
     let (vt, _) = svd_right(&e);
     let u = vt[2];
     let n = norm(u);
@@ -145,12 +105,8 @@ pub fn exact_axis(m: &[Vec3]) -> Option<Vec3> {
 }
 
 /// Helix axis for one stack: the closed form, with a boxcar-smoothed chord as
-/// fallback.
-///
-/// Python: `_smoothed_axis`. The boxcar averages the midpoint spiral out, which is
-/// why it needed a full turn; the second-difference null direction is exact on an
-/// ideal helix from four midpoints. The smoothed form is kept for runs the exact
-/// one cannot resolve — too short, or second differences that vanish numerically.
+/// fallback for runs the exact form cannot resolve — too short, or second
+/// differences that vanish numerically.
 #[must_use]
 pub fn smoothed_axis(pos: &Positions, seg: &[(usize, usize)], turn_bp: usize) -> Option<Vec3> {
     if seg.len() < turn_bp {
@@ -183,9 +139,8 @@ pub fn smoothed_axis(pos: &Positions, seg: &[(usize, usize)], turn_bp: usize) ->
 /// Angle (rad) of the inter-helix direction about axis `u`, referenced to A's own
 /// base-pair vector.
 ///
-/// Python: `_azimuth`. Both vectors are projected perpendicular to `u`, so this is
-/// a **pure roll** — unaffected by propeller twist or by sliding along the axis.
-/// That separation is what lets curl and propeller be priced independently.
+/// Both vectors are projected perpendicular to `u`, so this is a pure roll —
+/// unaffected by propeller twist or by sliding along the axis.
 #[must_use]
 pub fn azimuth(pos: &Positions, pa: (usize, usize), pb: (usize, usize), u: Vec3) -> Option<f64> {
     let ma = scale(crate::linalg::add(pos.row(pa.0), pos.row(pa.1)), 0.5);
@@ -204,8 +159,6 @@ pub fn azimuth(pos: &Positions, pa: (usize, usize), pb: (usize, usize), u: Vec3)
 }
 
 /// One curl record: the defining nucleotides and the built curl azimuth.
-///
-/// Python: the record dicts from `curl_pairs`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurlRecord {
     /// Stack whose axis is fitted.
@@ -225,10 +178,10 @@ pub struct CurlRecord {
 
 /// One record per crossover: defining nucleotides plus the built curl azimuth.
 ///
-/// Python: `curl_pairs`. A record needs helix A long enough to fit an axis plus the
-/// two flanking base pairs. `axis_nt` stores the nucleotide indices whose midpoints
-/// define A's axis, **so the gradient knows every coordinate the observable depends
-/// on** — even though the frozen-axis gradient then chooses not to difference them.
+/// A record needs helix A long enough to fit an axis plus the two flanking base
+/// pairs. `axis_nt` stores the nucleotide indices whose midpoints define A's
+/// axis, so the gradient knows every coordinate the observable depends on — even
+/// though the frozen-axis gradient then chooses not to difference them.
 #[must_use]
 pub fn curl_pairs(
     pos_built: &Positions,
@@ -307,13 +260,12 @@ pub struct CurlTerm {
     pub min_bp: usize,
     /// Nucleotide count.
     pub n_nt: usize,
-    /// Rest azimuths in DEGREES, precomputed — Python keeps `_rest_deg` and does
-    /// the wrap arithmetic in degrees, so the conversion order is preserved.
+    /// Rest azimuths in degrees, precomputed.
     rest_deg: Vec<f64>,
 }
 
 impl CurlTerm {
-    /// Build from a built geometry and its junctions. Python: `CurlTerm.__init__`.
+    /// Build from a built geometry and its junctions.
     #[must_use]
     pub fn new(
         pos_built: &Positions,
@@ -351,8 +303,6 @@ impl CurlTerm {
 
     /// Nucleotides whose displacement can change the energy: the four flanking
     /// nucleotides plus all of helix A's, since the axis is fitted from them.
-    ///
-    /// Python: `_touched` / `_owner`.
     #[must_use]
     pub fn touched(&self) -> Vec<usize> {
         let mut m: BTreeMap<usize, ()> = BTreeMap::new();
@@ -367,8 +317,8 @@ impl CurlTerm {
         m.into_keys().collect()
     }
 
-    /// The four flanking nucleotides per record — the **only** ones the frozen-axis
-    /// gradient differences. Python: `_flank`.
+    /// The four flanking nucleotides per record — the only ones the frozen-axis
+    /// gradient differences.
     #[must_use]
     pub fn flank(&self) -> Vec<usize> {
         let mut m: BTreeMap<usize, ()> = BTreeMap::new();
@@ -380,7 +330,7 @@ impl CurlTerm {
         m.into_keys().collect()
     }
 
-    /// One refitted axis per record. Python: `_axes`.
+    /// One refitted axis per record.
     #[must_use]
     pub fn axes(&self, pos: &Positions) -> Vec<Option<Vec3>> {
         self.recs
@@ -390,7 +340,7 @@ impl CurlTerm {
     }
 
     /// Current azimuth per record, degrees; `NaN` where the axis or azimuth is
-    /// undefined. Python: `azimuths_deg`.
+    /// undefined.
     #[must_use]
     pub fn azimuths_deg(&self, pos: &Positions) -> Vec<f64> {
         self.recs
@@ -404,7 +354,6 @@ impl CurlTerm {
     }
 
     /// Signed departure from the built azimuth, wrapped to `(-180, 180]`.
-    /// Python: `deviation_deg`.
     #[must_use]
     pub fn deviation_deg(&self, pos: &Positions) -> Vec<f64> {
         self.azimuths_deg(pos)
@@ -414,10 +363,10 @@ impl CurlTerm {
             .collect()
     }
 
-    /// Per-record energy for all records at once, against **given** axes.
+    /// Per-record energy for all records at once, against given axes.
     ///
-    /// Python: `_e_batch`. This is the function the frozen-axis gradient
-    /// differences, and the one a per-term gradient check must difference too.
+    /// This is the function the frozen-axis gradient differences, and the one a
+    /// per-term gradient check must difference too.
     #[must_use]
     pub fn e_batch(&self, pos: &Positions, axes: &[Option<Vec3>]) -> Vec<f64> {
         let mut out = vec![0.0; self.recs.len()];
@@ -432,7 +381,7 @@ impl CurlTerm {
         out
     }
 
-    /// Energy with the axis **refitted** per evaluation. Python: `energy`.
+    /// Energy with the axis refitted per evaluation.
     ///
     /// This is the term's true energy. [`Self::energy_gradient`] does *not*
     /// differentiate it — see the module docs.
@@ -445,27 +394,18 @@ impl CurlTerm {
         self.e_batch(pos, &axes).iter().sum()
     }
 
-    /// Energy and gradient by the **frozen-axis finite difference**.
+    /// Energy and gradient by the frozen-axis finite difference.
     ///
-    /// Python: `CurlTerm.energy_gradient`. The mechanism, reproduced exactly:
+    /// Refits every record's axis once and freezes it, then for each of the 4
+    /// flanking slots and 3 coordinates perturbs every record's slot nucleotide
+    /// by `+/-h` simultaneously and central-differences the frozen-axis energy.
     ///
-    /// 1. Refit every record's axis **once** and freeze it.
-    /// 2. Energy is the frozen-axis energy at `pos`.
-    /// 3. For each of the 4 flanking slots and each of 3 coordinates, perturb every
-    ///    record's slot nucleotide by `+/-h` **simultaneously** and central-difference
-    ///    the frozen-axis energy. 24 batched evaluations plus the 1 at `pos` — the
-    ///    25 the contract names.
-    ///
-    /// Two details that are not free to change:
-    ///
-    /// - **Batching across records is observable.** Perturbing all records' slot-0
-    ///   nucleotides together is only equivalent to doing them one at a time if no
-    ///   nucleotide appears in two records' same slot. Where one does, the batched
-    ///   form differences their *sum*, and `np.add.at` accumulates the shared
-    ///   derivative twice. Python does this, so this port does.
-    /// - **`h = 1e-5`, not the 1e-6 used elsewhere.** The energy is a wrapped
-    ///   arctangent of projected vectors; at 1e-6 the cancellation is worse than the
-    ///   truncation error it saves.
+    /// Batching across records is observable: where the same nucleotide appears
+    /// in two records' same slot, the batched form differences their sum and
+    /// accumulates the shared derivative twice; this must be preserved.
+    /// `h = 1e-5`, not the 1e-6 used elsewhere — the energy is a wrapped
+    /// arctangent of projected vectors, and at 1e-6 cancellation is worse than
+    /// the truncation error it saves.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() {
             return 0.0;
@@ -499,8 +439,8 @@ impl CurlTerm {
                 for (n, &i) in idx.iter().enumerate() {
                     pw.as_mut_slice()[i * 3 + a] = sav[n];
                 }
-                // `np.add.at(g, (idx, a), ...)`: accumulate, so a nucleotide
-                // appearing twice in this slot gets its derivative added twice.
+                // Accumulate: a nucleotide appearing twice in this slot gets its
+                // derivative added twice.
                 for (n, &i) in idx.iter().enumerate() {
                     g[i * 3 + a] += (ep[n] - em[n]) / (2.0 * h);
                 }
@@ -532,11 +472,11 @@ impl crate::solve::Term for CurlTerm {
     }
 }
 
-/// Wrap a degree value to `(-180, 180]`. Python: `(d + 180.0) % 360.0 - 180.0`.
+/// Wrap a degree value to `(-180, 180]`.
 ///
-/// Rust's `%` is a remainder (sign follows the dividend) where Python's is a
-/// modulo (sign follows the divisor), so `rem_euclid` is the correct operator here.
-/// Using `%` would put negative deviations 360 deg out.
+/// Rust's `%` is a remainder (sign follows the dividend) where a modulo (sign
+/// follows the divisor) is needed here, so `rem_euclid` is the correct operator;
+/// using `%` would put negative deviations 360 deg out.
 #[must_use]
 pub fn wrap180(d: f64) -> f64 {
     (d + 180.0).rem_euclid(360.0) - 180.0
@@ -598,8 +538,7 @@ mod tests {
 
     #[test]
     fn the_exact_axis_recovers_an_ideal_helix_axis_from_four_midpoints() {
-        // The closed-form claim: exact on an ideal helix with no one-turn
-        // requirement. Four midpoints is the minimum (two second differences).
+        // Exact on an ideal helix with no one-turn requirement; four midpoints is the minimum (two second differences).
         for n in [4usize, 6, 11, 33] {
             let (pos, segs) = crossover_fixture(n, 2.3, 0.0);
             let m = crate::solve::junction::bp_midpoints(&pos, &segs[0]);
@@ -617,9 +556,7 @@ mod tests {
 
     #[test]
     fn a_straight_untwisted_run_falls_back_to_the_step_direction() {
-        // Second differences vanish, so the null direction is undefined and the
-        // mean step IS the axis. Without this branch the SVD would return an
-        // arbitrary direction from a zero matrix.
+        // Second differences vanish, so the null direction is undefined; the mean step is used as the axis instead of an arbitrary SVD direction.
         let m: Vec<Vec3> = (0..6).map(|k| [0.0, 0.0, 0.281 * k as f64]).collect();
         let u = exact_axis(&m).expect("straight run");
         assert!((u[2] - 1.0).abs() < 1e-15, "{u:?}");
@@ -627,13 +564,11 @@ mod tests {
 
     #[test]
     fn the_exact_axis_beats_a_boxcar_chord_on_a_short_stack() {
-        // Why the floor could drop from 11 to 8: the closed form does not need a
-        // full turn, where the boxcar chord does.
+        // The closed form does not need a full turn, unlike the boxcar chord.
         let (pos, segs) = crossover_fixture(8, 2.3, 0.0);
         let m = crate::solve::junction::bp_midpoints(&pos, &segs[0]);
         let exact = exact_axis(&m).expect("8 midpoints");
-        // The boxcar path with an 8-bp window over 8 midpoints yields ONE output,
-        // so it cannot form a chord at all — which is the fallback's limitation.
+        // A boxcar window equal to the midpoint count yields one output, so it cannot form a chord.
         let exact_tilt = exact[2].abs().clamp(-1.0, 1.0).acos().to_degrees();
         assert!(exact_tilt < 1e-5, "closed form is exact: {exact_tilt} deg");
         // A raw first/last midpoint chord, by contrast, reads the spiral as tilt.
@@ -647,8 +582,7 @@ mod tests {
 
     #[test]
     fn the_azimuth_is_a_pure_roll_unaffected_by_sliding_along_the_axis() {
-        // The projection perpendicular to `u` is what makes curl and propeller
-        // independent observables. Sliding stack B along the axis must not move it.
+        // The projection perpendicular to `u` makes curl and propeller independent observables: sliding stack B along the axis must not move the azimuth.
         let (pos, segs) = crossover_fixture(11, 2.3, 40.0);
         let u = [0.0, 0.0, 1.0];
         let (pa, pb) = (segs[0][5], segs[1][5]);
@@ -665,7 +599,7 @@ mod tests {
             (a0 - a1).abs() < 1e-12,
             "axial slide changed the azimuth: {a0} -> {a1}"
         );
-        // But ROLLING stack B about the axis does move it, by the roll angle.
+        // But rolling stack B about the axis does move it, by the roll angle.
         let mut rolled = pos.clone();
         let th = 20.0_f64.to_radians();
         for &(i, j) in &segs[1] {
@@ -683,20 +617,12 @@ mod tests {
         }
         let a2 = azimuth(&rolled, pa, pb, u).expect("defined");
         let shift = wrap180((a2 - a0).to_degrees());
-        // 15.3704 deg, NOT 20. Rotating stack B by 20 deg about the origin rotates
-        // its midpoint `mb` by 20 deg, but the azimuth is the angle of
-        // `sh = mb - ma`, and `ma` — stack A's own base-pair midpoint — is NOT at
-        // the origin (it sits on A's spiral at radius 0.755 nm). Rotating one end
-        // of a chord about a point off that chord turns the chord by less than the
-        // rotation. So the test asserts the MEASURED value: Python gives
-        // 15.370397070426643 on this fixture and this port gives
-        // 15.370397070426634 — agreement to 15 digits.
+        // The shift is less than the applied roll: rotating stack B by theta about the origin rotates its midpoint `mb` by theta, but the azimuth is the angle of `sh = mb - ma`, and `ma` is not at the origin (it sits on A's spiral at nonzero radius). Rotating one end of a chord about a point off that chord turns the chord by less than the rotation.
         assert!(
             (shift - 15.370_397_070_426_64).abs() < 1e-12,
             "azimuth shift {shift} vs Python's 15.370397070426643"
         );
-        // The sign and sense are still right: a positive roll gives a positive
-        // shift, and it is a large fraction of the roll.
+        // A positive roll gives a positive shift, and it is a large fraction of the roll.
         assert!(shift > 0.7 * 20.0 && shift < 20.0, "shift {shift}");
     }
 
@@ -711,14 +637,7 @@ mod tests {
             let (e, g) = t.energy_gradient(&pos);
             assert_eq!(e, 0.0, "azim {azim}: built energy should be identically 0");
             assert!(t.energy(&pos) < 1e-20, "refitting energy too");
-            // The FORCE is not identically zero, and that is the finite-difference
-            // gradient showing through rather than a bug. At the rest azimuth the
-            // energy is a quadratic minimum, so `(E(+h) - E(-h)) / 2h` cancels only
-            // to O(h^2) in the truncation and O(eps*E/h) in the rounding; with
-            // h = 1e-5 and k = 700 that floor is ~1e-8. Python measures 1.86e-8 to
-            // 3.61e-8 across these four fixtures, so this port must land in the same
-            // band — a port whose built gradient were EXACTLY zero would have
-            // written an analytic gradient and diverged.
+            // The force is not identically zero: at the rest azimuth the energy is a quadratic minimum, so the central-difference gradient cancels only to O(h^2) truncation and O(eps*E/h) rounding, leaving a small nonzero floor rather than an analytic zero.
             let ginf = g.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
             assert!(
                 ginf > 1e-10 && ginf < 1e-6,
@@ -751,17 +670,7 @@ mod tests {
         }
         let e = t.energy(&rolled);
         let dev = t.deviation_deg(&rolled);
-        // PARITY VALUES. Python gives E = 45.728872978344405 and a deviation of
-        // 20.710179318544192 deg on this fixture; this port reproduces the energy
-        // bit-for-bit.
-        //
-        // Note the deviation is 20.71 deg for a 15 deg roll, not 15 — the same
-        // lever-arm effect as in `the_azimuth_is_a_pure_roll_...`, in the other
-        // direction: rolling stack B about the ORIGIN also changes where its
-        // closest-facing midpoint is relative to stack A's, so the observable moves
-        // by more than the applied roll. `0.5 k (15 deg)^2 = 23.99` is therefore the
-        // wrong predictor; `0.5 k (20.7102 deg)^2 = 45.73` is the right one, which is
-        // what the assertion below checks.
+        // The measured deviation exceeds the applied roll: rolling stack B about the origin also changes where its closest-facing midpoint sits relative to stack A's, so the observable moves by more than the applied roll.
         assert!(
             (e - 45.728_872_978_344_405).abs() < 1e-9,
             "roll energy {e} vs Python's 45.728872978344405"
@@ -771,8 +680,7 @@ mod tests {
             "deviation {} vs Python's 20.710179318544192",
             dev[0]
         );
-        // And the energy IS the harmonic form evaluated at the measured deviation —
-        // so the discrepancy is entirely in the observable, not in the pricing.
+        // The energy is the harmonic form evaluated at the measured deviation, not the applied roll.
         let d = dev[0].to_radians();
         let harmonic = 0.5 * K_CURL * CURL_SCALE_DEFAULT * d * d;
         assert!(
@@ -784,16 +692,10 @@ mod tests {
 
     #[test]
     fn the_deviation_wraps_instead_of_reading_a_full_turn() {
-        // A roll of 350 deg is a roll of -10, and `wrap180` is what says so. Rust's
-        // `%` would get this wrong on the negative side, hence `rem_euclid`.
+        // A roll of 350 deg is a roll of -10; `wrap180` normalizes this. Rust's `%` gets the negative side wrong, hence `rem_euclid`.
         assert!((wrap180(350.0) + 10.0).abs() < 1e-12);
         assert!((wrap180(-350.0) - 10.0).abs() < 1e-12);
-        // BOTH boundaries give -180, not +180: Python's `(d + 180) % 360 - 180`
-        // maps 180 -> (360 % 360) - 180 = -180 and -180 -> (0 % 360) - 180 = -180.
-        // So the range is half-open [-180, 180), and the docstring's "(-180, 180]"
-        // describes the intent rather than the arithmetic. Verified against Python
-        // directly. `rem_euclid` reproduces it; Rust's `%` would give +180 for the
-        // first and -180 for the second, splitting a case Python treats alike.
+        // Both boundaries map to -180: the range is half-open [-180, 180). `rem_euclid` reproduces this; Rust's `%` would split +180 and -180 into different results.
         assert!((wrap180(180.0) + 180.0).abs() < 1e-12, "{}", wrap180(180.0));
         assert!(
             (wrap180(-180.0) + 180.0).abs() < 1e-12,
@@ -801,7 +703,7 @@ mod tests {
             wrap180(-180.0)
         );
         assert!((wrap180(0.0)).abs() < 1e-12);
-        // And it is idempotent on an already-wrapped value.
+        // Idempotent on an already-wrapped value.
         for d in [-179.0_f64, -90.0, 0.0, 90.0, 179.0] {
             assert!((wrap180(d) - d).abs() < 1e-12, "{d}");
         }
@@ -809,7 +711,6 @@ mod tests {
 
     #[test]
     fn the_gradient_is_exact_for_the_frozen_axis_energy_and_only_that() {
-        // THE defining property, as two measurements rather than a comment.
         let (pos, segs) = crossover_fixture(11, 2.3, 40.0);
         let t = term_for(&pos, &segs);
         assert!(!t.is_empty());
@@ -829,8 +730,7 @@ mod tests {
                 );
             }
         }
-        // Tilt stack A slightly, so its refitted axis actually moves under
-        // perturbation — otherwise frozen and refitting agree trivially.
+        // Tilt stack A slightly, so its refitted axis moves under perturbation; otherwise frozen and refitting agree trivially.
         for (n, &(i, j)) in segs[0].iter().enumerate() {
             for x in [i, j] {
                 let r = p.row(x);
@@ -857,16 +757,13 @@ mod tests {
                 worst_refit = worst_refit.max(((rp - rm) / (2.0 * h) - ana).abs());
             }
         }
-        // Against the FROZEN energy: exact, to finite-difference precision.
+        // Exact against the frozen energy, to finite-difference precision.
         assert!(
             worst_frozen < 1e-4,
             "the gradient must be exact for the frozen energy, residual {worst_frozen:e}"
         );
 
-        // Against the REFITTING energy, probing every touched coordinate: the
-        // approximation shows up, and it must NOT be small. The gradient assigns
-        // exactly zero to an axis-only nucleotide whose displacement does move the
-        // refitted axis and therefore the energy.
+        // Against the refitting energy the approximation must show up and must not be small: the gradient assigns zero to an axis-only nucleotide whose displacement moves the refitted axis and therefore the energy.
         let axis_only: Vec<usize> = t
             .touched()
             .into_iter()
@@ -900,8 +797,7 @@ mod tests {
 
     #[test]
     fn a_stack_shorter_than_the_axis_floor_yields_no_record() {
-        // MIN_AXIS_BP is about the AXIS being trustworthy, so the record is dropped
-        // rather than fitted from too little.
+        // MIN_AXIS_BP guards axis trustworthiness: below it the record is dropped rather than fitted from too little.
         let (pos, segs) = crossover_fixture(7, 2.3, 40.0);
         let t = term_for(&pos, &segs);
         assert!(t.is_empty(), "7 bp is below MIN_AXIS_BP = 8");

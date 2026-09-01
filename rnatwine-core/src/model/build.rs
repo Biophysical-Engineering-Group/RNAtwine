@@ -1,9 +1,5 @@
-//! Port of `rnatwine/model/build.py`: the `RelaxationCase` container,
-//! `build_elastic`, `build_case` and `correct_crossover_rest`, plus the
-//! `termination()` contract from `rnatwine/analysis/report.py`.
-//!
-//! Phase 0 landed the container; Phase 2 adds the builders, which needed the KL
-//! template machinery and `solve::rigid::helix_segments` to exist first.
+//! `RelaxationCase` container, `build_elastic`, `build_case` and
+//! `correct_crossover_rest`, plus the `termination()` classification.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -15,18 +11,11 @@ use crate::model::kissing_loop as klmod;
 use crate::solve::ElasticModel;
 use crate::units::OXU_TO_NM;
 
-/// One entry of a KL template: two `(strand, offset)` sites and a rest length in
-/// nm.
+/// One entry of a KL template: two `(strand, offset)` sites and a rest length in nm.
 ///
-/// Python: `model/kissing_loop.py::TemplateEntry`, a
-/// `Tuple[Tuple[str, int], Tuple[str, int], float]` with strand in `{'i', 'j'}`
-/// and offset counted from the start of the KL, so the template is index-free and
-/// maps onto any design.
+/// Strand is `{'i', 'j'}`, offset counted from the start of the KL, so the template is index-free.
 ///
-/// A 6-bp KL yields **16** entries: 6 rungs, then the two diagonal sets (5 + 5).
-/// The two diagonal sets DIFFER, and that asymmetry is what encodes handedness —
-/// a base pair as a single distance edge has exactly zero torsional and bending
-/// rigidity.
+/// A 6-bp KL yields 16 entries: 6 rungs, then two diagonal sets (5 + 5), asymmetric to encode handedness.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TemplateEntry {
     /// First site: `(strand, offset)`.
@@ -37,23 +26,19 @@ pub struct TemplateEntry {
     pub rest_nm: f64,
 }
 
-/// Which side of a kissing loop a template site sits on. Python uses the string
-/// literals `'i'` and `'j'`.
+/// Which side of a kissing loop a template site sits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strand {
-    /// Python `'i'` — the forward half.
+    /// The forward half.
     I,
-    /// Python `'j'` — the reverse half.
+    /// The reverse half.
     J,
 }
 
 /// Where a case's KL template came from.
 ///
-/// Python stores this as the free-form string `template_source`. The preference
-/// order in `build_case` is: an explicit `template_from` key, then the first
-/// CLOSED KL (`dE == 1.0`) in this design, then a reference sibling design.
-/// Python raises if none is available — a template cannot be built from an OPEN
-/// KL, because its register is undefined.
+/// Preference order in `build_case`: explicit `template_from`, then the first CLOSED KL
+/// (`dE == 1.0`) in this design, then a reference sibling. Never built from an OPEN KL (register undefined).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TemplateSource {
     /// Lifted from a CLOSED KL of this design.
@@ -69,8 +54,7 @@ pub enum TemplateSource {
     },
     /// Last resort: a closed 6-bp helix read off the dot-bracket string.
     ///
-    /// An export's `Pseudoknots info` block does not necessarily list every
-    /// kissing loop, and `dE` does not necessarily mark the formed ones.
+    /// An export's `Pseudoknots info` block does not necessarily list every kissing loop.
     DotBracket {
         /// Bracket helices that measured closed.
         n_closed: usize,
@@ -79,43 +63,23 @@ pub enum TemplateSource {
     },
     /// Built from the deposited-structure constants, with no design geometry.
     ///
-    /// Python's string: `"deposited structures (kl_template_deposited)"`.
     Deposited,
     /// Deposited cross-half plus deposited intra-half.
     ///
-    /// Python: `"deposited structures + intra-half (kl_template_intra)"`.
     DepositedIntra,
     /// Coarse cross-half plus deposited intra-half.
     ///
-    /// Python: `"coarse cross-half + deposited intra-half"`.
-    ///
-    /// `baked_base` records whether the coarse cross-half came from the BAKED 3HT
-    /// motif rather than from a lift off a real loop. Without it this variant
-    /// reported the same provenance in both cases, so a design silently using the
-    /// built-in default read identically to one templated off measured geometry —
-    /// exactly the inference the phase set out to replace with a report.
     CoarseIntra {
         /// The cross-half base was the baked 3HT motif, not a lift.
         baked_base: bool,
     },
     /// The BAKED 3HT motif — the terminal fallback, and never an error.
-    ///
-    /// Reached when nothing better is available: no explicit template family, no
-    /// reference design, no closed loop in this design, and no closed helix in its
-    /// dot-bracket. Before Phase 9 that combination RAISED
-    /// ("no formed KL available for a template"), which is what made a reference
-    /// design feel mandatory. See [`klmod::kl_template_3ht`].
-    ///
-    /// **This has no Python counterpart.** Python has no baked default and raises
-    /// instead, so a case reaching this variant is a deliberate port divergence
-    /// rather than a parity target. It cannot silently displace a Python-comparable
-    /// number: every path Python can also build resolves above it.
+    /// Reached when nothing better is available. See [`klmod::kl_template_3ht`].
     Baked3ht,
 }
 
 impl TemplateSource {
-    /// The exact Python `template_source` string, which the golden references
-    /// record verbatim.
+    /// The exact `template_source` string.
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
@@ -142,16 +106,10 @@ impl TemplateSource {
 
     /// Whether this source is the built-in fallback rather than measured geometry
     /// from the design at hand or a reference.
-    ///
-    /// The CLI, the run file and the GUI all report provenance, and this is what
-    /// lets them mark the fallback without matching on the variant in three places.
     #[must_use]
     pub fn is_baked_default(&self) -> bool {
         // `CoarseIntra { baked_base: true }` counts: its cross-half rests ARE the
-        // baked motif, so a caller asking "is this the built-in default?" must be
-        // told yes. Answering no because the variant has another name would make
-        // the reported provenance depend on which flag was set rather than on
-        // where the numbers came from.
+        // baked motif.
         matches!(
             self,
             Self::Baked3ht | Self::CoarseIntra { baked_base: true }
@@ -160,13 +118,11 @@ impl TemplateSource {
 }
 
 /// Everything needed to relax one design and check the outcome.
-///
-/// Python: `model/build.py::RelaxationCase`.
 #[derive(Debug, Clone)]
 pub struct RelaxationCase {
     /// The elastic network.
     pub model: ElasticModel,
-    /// The as-built coordinates, nm. Python: `pos_built`.
+    /// The as-built coordinates, nm.
     pub pos_built: Positions,
     /// The edge list.
     pub edges: Vec<(usize, usize)>,
@@ -178,64 +134,45 @@ pub struct RelaxationCase {
     pub kissing_loops: Vec<KissingLoop>,
     /// The subset judged open, and therefore needing a closing restraint.
     ///
-    /// Note this is decided by geometry, not by `dE` alone: see
-    /// [`KissingLoop::is_open`] for the export that annotates 5 closed loops as
-    /// `dE == 0.0`.
+    /// Decided by geometry, not by `dE` alone: see [`KissingLoop::is_open`].
     pub open_loops: Vec<KissingLoop>,
     /// The KL template, 16 entries per 6-bp loop.
     pub template: Vec<TemplateEntry>,
     /// Where the template came from.
     pub template_source: Option<TemplateSource>,
 
-    /// A formed KL taken from a sibling reference design, when this design has
-    /// none of its own (an `ss_assembly` export). `None` when the template came
-    /// from this design, in which case terms can self-source. Paired with
-    /// `reference_pos`, the coordinates that KL was measured in.
+    /// A formed KL taken from a sibling reference design, when this design has none of its own.
+    /// `None` when the template came from this design. Paired with `reference_pos`.
     pub reference_kl: Option<KissingLoop>,
     /// The coordinates `reference_kl` was measured in, nm.
     pub reference_pos: Option<Positions>,
 
     /// Helix segments, as lists of base pairs.
     ///
-    /// These must **not** include the base pairs of an OPEN kissing loop.
-    /// Otherwise both KL halves fuse into one rigid body, freezing their
-    /// separation permanently — and the solver's `converged`/`abnormal` status
-    /// does **not** detect that frozen degree of freedom.
+    /// Must **not** include the base pairs of an OPEN kissing loop, or both KL halves fuse into
+    /// one rigid body, freezing their separation permanently.
     ///
-    /// Python builds these with `helix_segments(..., min_bp=SEGMENT_MIN_BP)` at
-    /// `SEGMENT_MIN_BP = 1`, so paired runs of 1-2 bp become bendable-model bodies
-    /// rather than free points, preserving coaxial continuity with the helix they
-    /// abut. Required for correct base stacking in the exported PDB.
+    /// Built with `min_bp = SEGMENT_MIN_BP = 1`.
     pub segments: Vec<Vec<(usize, usize)>>,
 
-    /// Open loops deliberately left WITHOUT a closing restraint (via
-    /// `skip_kl_keys` / `min_kl_bp`), key -> `n_bp`.
-    ///
-    /// They must be excluded from any success test: they are open **by intent**,
-    /// not by failure.
+    /// Open loops deliberately left WITHOUT a closing restraint (via `skip_kl_keys` / `min_kl_bp`),
+    /// key -> `n_bp`. Must be excluded from any success test: open by intent, not by failure.
     pub unrestrained_loops: BTreeMap<String, usize>,
 
-    /// Open loops given RUNGS ONLY by the phase gate, key -> number of diagonals
-    /// dropped.
-    ///
-    /// Their halves can rotate into register; the diagonals — and with them phase
-    /// locking — engage once the rungs are satisfied.
+    /// Open loops given RUNGS ONLY by the phase gate, key -> number of diagonals dropped.
+    /// Their halves can rotate into register; the diagonals engage once the rungs are satisfied.
     pub phase_free_loops: BTreeMap<String, usize>,
 }
 
 impl RelaxationCase {
-    /// `N`, the nucleotide count. Python: the `n_nt` property.
+    /// `N`, the nucleotide count.
     #[must_use]
     pub fn n_nt(&self) -> usize {
         self.pos_built.len()
     }
 
-    /// Kissing loops that carry a closing restraint: the open ones minus those
-    /// deliberately left unrestrained.
-    ///
-    /// This is the denominator of the "KLs formed / total" metric. Reporting
-    /// against every declared loop would penalise a design for sites that bind a
-    /// tile absent from the simulation.
+    /// Kissing loops that carry a closing restraint: the open ones minus those deliberately
+    /// left unrestrained. Denominator of the "KLs formed / total" metric.
     #[must_use]
     pub fn restrained_open_loops(&self) -> Vec<&KissingLoop> {
         self.open_loops
@@ -245,51 +182,33 @@ impl RelaxationCase {
     }
 }
 
-/// How a solve ended.
-///
-/// Python: `analysis/report.py::termination`, which returns the strings
-/// `'converged' | 'iteration_cap' | 'abnormal'`. Three distinct outcomes, and
-/// only the first is a gradient-converged minimum. **"Capped" is not
-/// "converged"**, and an abnormal exit is suspect whatever its energy says.
+/// How a solve ended: `'converged' | 'iteration_cap' | 'abnormal'`. Only the
+/// first is a gradient-converged minimum. "Capped" is not "converged", and an
+/// abnormal exit is suspect whatever its energy says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Termination {
     /// L-BFGS-B reported normal convergence.
     Converged,
-    /// Stopped at the iteration limit. Not automatically a failure — two
-    /// development designs plateaued here and 600000 further iterations moved
-    /// their energy by under 0.01 — but not a minimum either.
+    /// Stopped at the iteration limit. Not automatically a failure, but not a
+    /// minimum either.
     IterationCap,
     /// The line search failed, or the run terminated for some other reason.
     ///
-    /// This is the case an earlier version of the Python function missed: a run
-    /// that ends `ABNORMAL:` after 0 iterations contains no ITERATION LIMIT text,
-    /// so a cap-only test classified it as converged.
+    /// A run that ends `ABNORMAL:` after 0 iterations contains no ITERATION LIMIT text.
     ///
-    /// **Check the gradient before acting on this.** L-BFGS-B reports an abnormal
-    /// line search when it is started AT a stationary point and cannot step, which
-    /// is a success wearing the wrong label — common in a staged solve, where on
-    /// a small design the rigid/ramp stages have nothing to do and the final stage
-    /// runs 0-1 iterations. Measured on `origami_plus2` (198 nt): `abnormal` with
-    /// `|g|_inf = 2.2e-08` and bit-identical energy, clash count and KL gap across
-    /// four seeds, while the bending stage that did the real work converged in
-    /// 7227 iterations. `abnormal` + small gradient = converged; `abnormal` +
-    /// large gradient = genuinely suspect. [`Termination::classify`] applies that
-    /// reclassification.
+    /// Check the gradient before acting on this: L-BFGS-B reports `abnormal` when started AT a
+    /// stationary point and cannot step, which is success wearing the wrong label. `abnormal` +
+    /// small gradient = converged; `abnormal` + large gradient = genuinely suspect.
+    /// [`Termination::classify`] applies that reclassification.
     Abnormal,
 }
 
 /// Gradient below which an `abnormal` L-BFGS-B exit is reclassified as converged.
-///
-/// Python: `analysis/report.py::STATIONARY_GRAD_TOL`. Derived from 34 recorded
-/// solves: CONVERGED spans `|g|` 1.84 to 6.6e+04 while ABNORMAL bottoms at
-/// 3.0e-04. An earlier attempt used 1e-5, which was below the fixture's own
-/// gradient and so failed to fix the case it was written for.
 pub const STATIONARY_GRAD_TOL: f64 = 1.0e-4;
 
 impl Termination {
-    /// Classify a solver outcome, reproducing the Python decision order:
-    /// iteration cap first, then the abnormal test with its stationary-point
-    /// reclassification, then converged.
+    /// Classify a solver outcome: iteration cap first, then the abnormal test
+    /// with its stationary-point reclassification, then converged.
     #[must_use]
     pub fn classify(
         hit_iteration_cap: bool,
@@ -312,7 +231,7 @@ impl Termination {
         Self::Converged
     }
 
-    /// The exact Python string.
+    /// The termination as its canonical string.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -329,50 +248,32 @@ pub use crate::units::{EI_SSRNA, EI_STRAND, K_BACKBONE, K_STACK};
 
 /// Bend-sensitive stack diagonal stiffness, pN/nm — the DEFAULT softening.
 ///
-/// Python: `model.build.K_DIAGONAL_BEND_SOFT`, `K_DIAGONAL_BEND` halved. The
-/// unsoftened 919.0 is [`crate::units::K_DIAGONAL_BEND_UNSOFTENED`]. Note the
-/// adopted config ALSO sets `k_diagonal_bend = 459.5`, so the rescale in
-/// `build_solve_model` matches the value the builder already emitted — which is
-/// exactly why that rescale's selector has to match both values.
+/// Half of [`crate::units::K_DIAGONAL_BEND_UNSOFTENED`]; the rescale in `build_solve_model` must match.
 pub const K_DIAGONAL_BEND_SOFT: f64 = 459.5;
 
 /// Segment floor for the SOLVER's segmentation, bp.
 ///
-/// Python: `SEGMENT_MIN_BP = 1`, so a paired run of 1-2 bp becomes a bendable
-/// body rather than a free point, preserving coaxial continuity with the helix it
-/// abuts.
+/// A paired run of 1-2 bp becomes a bendable body rather than a free point.
 pub const SEGMENT_MIN_BP: usize = 1;
 
-/// Segment floor used by the SEAM BRACE finder, bp — deliberately **not**
-/// [`SEGMENT_MIN_BP`].
+/// Segment floor used by the SEAM BRACE finder, bp — deliberately **not** [`SEGMENT_MIN_BP`].
 ///
-/// `stacking::seam_braces` skips any pair already inside a segment, because its
-/// job is to brace pairs that stack geometrically but are not part of a
-/// registered helix. At a floor of 1 every paired nucleotide is in a segment, so
-/// every seam candidate is skipped and the braces vanish (measured: 96 -> 0 on
-/// two rectangle designs, 60 -> 0 on the triangle). The two floors answer
-/// different questions and must stay separate.
+/// `stacking::seam_braces` skips any pair already inside a segment. At a floor of 1, every
+/// paired nucleotide is in a segment and no seam candidate would survive; the two floors must stay separate.
 pub const SEAM_SEGMENT_MIN_BP: usize = 3;
 
 /// Longest backbone step left alone by [`correct_crossover_rest`], nm.
 ///
-/// Python: `CROSSOVER_REST_MAX_NM`. Recalibrated against the 3HT control; the
-/// ceiling sits above its 11.15 A maximum step so nothing in range is retargeted.
+/// Set above the 3HT control's 11.15 A maximum step so nothing in range is retargeted.
 pub const CROSSOVER_REST_MAX_NM: f64 = 1.15;
 
 /// Rest length assigned to an over-long crossover step, nm.
 ///
-/// Python: `CROSSOVER_REST_NM`. **Not** the ordinary backbone length: in the
-/// deposited 6HB the O3'-P bond is 1.61 A across the whole C1'-C1' range, so a
-/// long crossover is a rotation of the sugar rather than a stretched chain, and
-/// retargeting to the intra-helix 0.509 nm stored ~10700 kT on 20 edges at built
-/// geometry. 1.111 nm is the 3HT control's own crossover step.
+/// Not the ordinary backbone length: the deposited 6HB's O3'-P bond is 1.61 A across the
+/// C1'-C1' range, so a long crossover is a rotation of the sugar, not a stretched chain.
 pub const CROSSOVER_REST_NM: f64 = 1.111;
 
-// ─── build_elastic ──────────────────────────────────────────────────────────
-
-/// What [`build_elastic`] returns: Python's
-/// `(model, positions_nm, edges, edge_class, pairs)` tuple.
+/// What [`build_elastic`] returns.
 #[derive(Debug, Clone)]
 pub struct BuiltElastic {
     /// The network.
@@ -387,9 +288,7 @@ pub struct BuiltElastic {
     pub pairs: Vec<(usize, usize)>,
 }
 
-/// Stiffness and rigidity inputs to [`build_elastic`], named rather than
-/// positional because Python passes them all by keyword and half of them are
-/// interchangeable `f64`s.
+/// Stiffness and rigidity inputs to [`build_elastic`].
 #[derive(Debug, Clone, Copy)]
 pub struct ElasticParams {
     /// Backbone and crossover stiffness, pN/nm.
@@ -401,11 +300,11 @@ pub struct ElasticParams {
     /// Stiffness of the twist-dominant diagonal, pN/nm.
     pub k_diagonal: f64,
     /// Stiffness of the bend-sensitive diagonal, pN/nm. `None` means "same as
-    /// `k_diagonal`", which reproduces the historical single-stiffness behaviour.
+    /// `k_diagonal`".
     pub k_diagonal_bend: Option<f64>,
     /// Bending rigidity for triples whose CENTRE nucleotide is unpaired,
     /// pN*nm^2. `None` applies `ei_strand` everywhere — a category error for a
-    /// designed single-stranded hinge, which is why the adopted path sets it.
+    /// designed single-stranded hinge.
     pub ei_ssrna: Option<f64>,
     /// Crossover rest length, nm. `None` infers it with
     /// [`eb::infer_crossover_rest`].
@@ -415,9 +314,9 @@ pub struct ElasticParams {
 }
 
 impl Default for ElasticParams {
-    /// `build_case`'s defaults: the calibrated backbone and strand values,
-    /// `k_bp = k_diagonal = K_STACK`, the softened bend diagonal, and the ssRNA
-    /// bending rigidity applied at unpaired centres.
+    /// The calibrated backbone and strand values, `k_bp = k_diagonal = K_STACK`,
+    /// the softened bend diagonal, and the ssRNA bending rigidity applied at
+    /// unpaired centres.
     fn default() -> Self {
         Self {
             k_backbone: K_BACKBONE,
@@ -434,20 +333,13 @@ impl Default for ElasticParams {
 
 /// Build an `ElasticModel` from a PyfuRNAce export.
 ///
-/// Python: `io/elastic_build.py::build_elastic`. Phase 0 deliberately left this
-/// unported because it needs the case machinery; it lands here with
-/// [`build_case`].
+/// Rest state (base pairs, diagonals, intra-helical bonds, bending angles) is taken from the
+/// built configuration, so a correctly-lengthed design starts at zero energy. Crossovers get
+/// `crossover_rest_nm`, so an over-stretched crossover is the only strain in the model.
 ///
-/// Rest state: base pairs, diagonals, intra-helical bonds and all bending angles
-/// are taken from the built configuration, so a design whose crossovers are the
-/// correct length starts at zero energy. Crossovers get `crossover_rest_nm`, so
-/// an over-stretched crossover is the **only** strain in the model and relaxation
-/// redistributes exactly that defect.
-///
-/// `skip_pairs` — annotated base pairs that must NOT become `rung`/`diagonal`
-/// stack edges. Pass the pairs of every OPEN kissing loop: their as-built distance
-/// is the splayed one, and a stack edge resting there at `K_STACK` holds the loop
-/// open against its own KL spring.
+/// `skip_pairs` — pairs that must NOT become `rung`/`diagonal` stack edges. Pass every OPEN
+/// kissing loop's pairs: their as-built distance is splayed, and a stack edge there would
+/// hold the loop closed against its own KL spring.
 ///
 /// # Errors
 ///
@@ -485,9 +377,7 @@ pub fn build_elastic(
         }
     }
 
-    // Python's `np.select`, whose `default=k_bp` catches nothing here because the
-    // five listed classes are exhaustive — the match below is total for the same
-    // reason.
+    // The five listed edge classes are exhaustive, so this match is total.
     let k_diag_b = params.k_diagonal_bend.unwrap_or(params.k_diagonal);
     let k_edge: Vec<f64> = es
         .class
@@ -536,70 +426,35 @@ pub fn build_elastic(
     })
 }
 
-// ─── build_case ─────────────────────────────────────────────────────────────
-
-/// Which family of KL template to build. Python: `kl_template_source`, a string.
+/// Which family of KL template to build.
 ///
-/// `Coarse` is `None` in Python and is the **default**, deliberately: the approved
-/// 5/5 fold used it, and `scripts/series_revised.py` moved its own default back to
-/// it after recording that `deposited` "could not reproduce the structures that
-/// were approved" (1/5 there). This is a choice the user makes visibly, never a
-/// silent default change.
+/// `Coarse` is the default: lifts a template off a formed loop in this design or a sibling.
 ///
-/// # The deposited family needs no design at all — and that is the point
+/// [`Self::Deposited`] and [`Self::DepositedIntra`] build distances from three baked constants
+/// ([`klmod::KL_DEPOSITED_RUNG_NM`] and the two diagonals), index-free, so they apply to any
+/// design with no formed loop and no sibling reference.
 ///
-/// [`Self::Deposited`] and [`Self::DepositedIntra`] build their distances from
-/// three baked constants ([`klmod::KL_DEPOSITED_RUNG_NM`] and the two diagonals),
-/// index-free, so they apply to any design **without a formed loop anywhere in
-/// it** and therefore without a sibling reference. The designs that most need a
-/// template are exactly the ones with no closed loop, so this is the route that
-/// removes the reference requirement.
-///
-/// # Chirality is a SEPARATE concern and is not solved by this
-///
-/// A deposited template carries distances but no handedness. Python's
-/// `ChiralityTerm::for_case` still needs a FORMED loop and raises without one —
-/// which is why `build_case` hoists a handedness source above the whole chain for
-/// every deposited-family variant (this design's own closed loop, else the
-/// reference design's). Two Python bugs are recorded at that hoist: the first
-/// version set the template and left the handedness source unset, and the second
-/// attached the fix to only the LAST of the three branches. Both are reproduced as
-/// tests here.
-///
-/// In this port `ChiralityTerm` is not attached to `case.model` at all
-/// (`pipeline.rs`: it attaches only to the bendable model Python's
-/// `build_solve_model` returns, which the adopted path does not relax), so a
-/// deposited-family build with no reference SUCCEEDS here where Python raises from
-/// its last statement. Measured: forcing that raise in Python leaves `case.model`
-/// byte-identical, so the two agree on every number the adopted path uses. The
-/// divergence is in what Python refuses, not in what either computes.
+/// A deposited template carries distances but no handedness: `ChiralityTerm` still needs a
+/// FORMED loop, so `build_case` hoists a handedness source above the whole chain for every
+/// deposited-family variant. `ChiralityTerm` attaches only to the bendable model, not
+/// `case.model`, so a deposited-family build with no reference still succeeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TemplateChoice {
-    /// Lift the template off a formed loop in this design's own layout, or a
-    /// sibling's. Python: `None`. **The default and the approved setting.**
+    /// Lift the template off a formed loop in this design's own layout, or a sibling's.
+    /// **The default and the approved setting.**
     #[default]
     Coarse,
-    /// Build it from the deposited-structure constants. Python: `"deposited"`.
+    /// Build it from the deposited-structure constants.
     ///
-    /// The coarse lift is UNDERWOUND: Python measures 19.1 deg/bp along the
-    /// interface at built against 28-30 in the deposits, and the tell is that the
-    /// twist-profile deviation is a monotonic RAMP rather than a constant offset —
-    /// a rigid phase error would give a constant. Twist rides on the two diagonal
-    /// families' asymmetry, and coarse can only ask for 0.164 nm of it against the
-    /// deposits' 0.579, so the coarse template cannot request the right twist
-    /// however hard it is pulled.
+    /// The coarse lift is UNDERWOUND relative to the deposits: twist rides on the two diagonal
+    /// families' asymmetry, and coarse can only request a fraction of the deposits' asymmetry.
     Deposited,
-    /// Deposited cross-half PLUS deposited intra-half rests. Python:
-    /// `"deposited+intra"`.
+    /// Deposited cross-half PLUS deposited intra-half rests.
     DepositedIntra,
-    /// Coarse cross-half PLUS deposited intra-half rests. Python:
-    /// `"coarse+intra"`.
+    /// Coarse cross-half PLUS deposited intra-half rests.
     ///
-    /// Separates the two effects: a change is attributable to a half's own length
-    /// rather than to retargeted rungs. Needs a formed loop here or in the
-    /// reference design, since its cross-half base is a coarse lift — so unlike
-    /// the two `Deposited*` variants this one does NOT remove the reference
-    /// requirement.
+    /// Needs a formed loop here or in the reference design, since its cross-half base is a
+    /// coarse lift — unlike the two `Deposited*` variants, this one does NOT remove that requirement.
     CoarseIntra,
 }
 
@@ -635,9 +490,7 @@ impl TemplateChoice {
 
     /// Whether this variant can build with NO formed loop and NO reference design.
     ///
-    /// True for the two `Deposited*` variants, whose distances are index-free.
-    /// False for `Coarse` (it lifts off a loop) and for `CoarseIntra` (its
-    /// cross-half base is a coarse lift).
+    /// True only for the two `Deposited*` variants, whose distances are index-free.
     #[must_use]
     pub fn is_self_contained(self) -> bool {
         matches!(self, Self::Deposited | Self::DepositedIntra)
@@ -675,11 +528,9 @@ pub struct CaseOptions {
     pub template_from: Option<String>,
     /// Which template family to build. Python: `kl_template_source`.
     ///
-    /// Default [`TemplateChoice::Coarse`], which is the approved setting. The
-    /// deposited variants need no reference design; see [`TemplateChoice`].
+    /// Default [`TemplateChoice::Coarse`]; the deposited variants need no reference design.
     pub kl_template_source: TemplateChoice,
-    /// An undeformed sibling design's `.dat`, used when this design has no formed
-    /// loop of its own.
+    /// An undeformed sibling design's `.dat`, used when this design has no formed loop of its own.
     pub reference_dat: Option<std::path::PathBuf>,
     /// The sibling's `.txt`.
     pub reference_txt: Option<std::path::PathBuf>,
@@ -713,53 +564,23 @@ impl CaseOptions {
     }
 }
 
-/// Build a model whose only defect is the open kissing loops.
+/// Build the model, running once to identify open kissing loops and again to omit
+/// their base pairs from the stack edge list.
 ///
-/// Python: `model/build.py::build_case`.
+/// Openness is judged on the maximum rung gap; `dE` and mean-gap tests can misclassify
+/// a splayed, partially zipped loop as closed.
 ///
-/// # The model is built TWICE, on purpose
-///
-/// Whether a KL is open is decided by GEOMETRY, which needs coordinates — but the
-/// open KLs must be known BEFORE the model is built, so their base pairs can be
-/// kept out of the stack edge list. The first pass is a throwaway used only to
-/// read `pos`; the second is the model that is returned. This one fix took a
-/// nanopore case from best energy 645.63 to 0.0136.
-///
-/// # Openness comes from the maximum rung gap, never from `dE`
-///
-/// The nanopore export marks 7 of 21 KLs `dE = 0.0` — a third value meaning
-/// neither closed (1.0) nor open (0.5). Five of those seven already sit at
-/// 10.24 A while two are open and partially zipped. Trusting `dE` there reports
-/// every KL closed and builds no constraints at all. And openness must be judged
-/// on the WORST rung, not the mean: the nanopore's two open loops read mean gaps
-/// of 15.80 / 16.06 A against maxima of 24.18 / 24.63, so a mean-based test calls
-/// both closed and lets the KL cage brace them at their splayed as-built lengths.
-///
-/// # The template chain
-///
-/// In order of preference: an explicit `kl_template_source` family, then
-/// `template_from`, then the first CLOSED KL in this design, then a KL from
-/// `reference_dat` + `reference_txt`, then a closed 6-bp helix read off the
-/// dot-bracket string, and finally the **baked 3HT motif**. A template cannot be
-/// built from an open KL, because its register is undefined.
-///
-/// # The reference design is an OVERRIDE, not a requirement (Phase 9)
-///
-/// The chain's last step is [`klmod::kl_template_3ht`] and it cannot fail, so no
-/// design errors for want of a template and `reference_dat` is optional
-/// everywhere. The ordering is measured, not stylistic: a design's OWN closed loop
-/// stays above the baked motif because five registry designs have one whose motif
-/// differs from 3HT's by up to 3.4e-03 nm, and letting the baked value displace
-/// them would silently change numbers that have goldens. Read the resolved
-/// provenance off `RelaxationCase::template_source` — it is reported rather than
-/// inferred.
+/// Template resolution order: `kl_template_source` family, `template_from`, first
+/// closed KL in this design, `reference_dat` + `reference_txt`, a closed 6-bp helix
+/// from the dot-bracket string, then the baked 3HT motif. Never built from an open KL
+/// (register undefined), so `reference_dat` is optional and template selection never
+/// fails; the choice is reported on `RelaxationCase::template_source`.
 ///
 /// # Errors
 ///
 /// [`Error::Inconsistent`] when the pseudoknot file half-declares an entry, or when
 /// `template_from` names a key that is absent or open. Also propagates read and
-/// parse failures. **No longer errors for a missing template source** — that case
-/// is the baked motif.
+/// parse failures.
 #[allow(clippy::too_many_lines)]
 pub fn build_case(
     dat_path: impl AsRef<std::path::Path>,
@@ -782,10 +603,8 @@ pub fn build_case(
     let pkf = pk::read_pseudoknots(txt_path)?;
     let kls = pkf.kissing_loops.clone();
     if !pkf.incomplete.is_empty() {
-        // `merge_incomplete` is unported: no fixture in the parity set has a
-        // half-declared entry (all six report 0), and Python's own merge is a
-        // key-arithmetic proposal with a reachability check. Refusing loudly beats
-        // a silent partial build.
+        // `merge_incomplete` is unported: refusing loudly beats a silent
+        // partial build.
         let keys: Vec<&str> = pkf.incomplete.iter().map(|(k, _)| k.as_str()).collect();
         return Err(Error::Inconsistent(format!(
             "{} pseudoknot entries declare only one half ({}); pairing them by key \
@@ -806,9 +625,8 @@ pub fn build_case(
         .collect();
 
     let mut unrestrained: BTreeMap<String, usize> = BTreeMap::new();
-    // Declared here, NOT inside the open-loop branch: a design whose every loop is
-    // already closed never enters that branch, and the case reads this
-    // unconditionally.
+    // Declared here, not inside the open-loop branch, so a design whose every
+    // loop is already closed still reads this unconditionally.
     let mut phase_free: BTreeMap<String, usize> = BTreeMap::new();
 
     // Pass two, now that the open KLs are known.
@@ -827,12 +645,7 @@ pub fn build_case(
     let mut reference_pos: Option<Positions> = None;
 
     /// A closed loop and the coordinates it was measured in, from the reference
-    /// design. Factored out because the deposited-family handedness hoist and the
-    /// `coarse+intra` base BOTH need it, and Python's two copies of this lookup
-    /// are exactly the shape that lets one drift from the other.
-    ///
-    /// Python: `pool = ref_closed or ref_kls` — falls back to EVERY reference
-    /// loop when none measures closed.
+    /// design. Falls back to every reference loop when none measures closed.
     fn reference_closed(
         rdat: &std::path::Path,
         rtxt: &std::path::Path,
@@ -852,18 +665,8 @@ pub fn build_case(
         Ok(pool.first().map(|k| (ref_pos, (*k).clone())))
     }
 
-    // ── HANDEDNESS, HOISTED ABOVE THE CHAIN ──
-    //
-    // A deposited template is index-free and carries NO handedness, while the
-    // coarse branches happen to supply both from the same loop. Python records two
-    // bugs here and both are guarded by tests in this crate: the first version set
-    // the template and left the handedness source unset (so `ChiralityTerm` raised
-    // "no formed KL to take a chirality reference from"), and the second attached
-    // the fix to the LAST of the three deposited-family branches only, so
-    // `deposited` and `deposited+intra` still raised while `coarse+intra` worked.
-    //
-    // Hoisted, so it cannot be attached to one branch. `CoarseIntra` is in the
-    // family because Python's `_dep_family` tuple includes it.
+    // Handedness is hoisted above the template chain: a deposited template carries no
+    // handedness, so it must be read from the coarse branches instead.
     if matches!(
         opts.kl_template_source,
         TemplateChoice::Deposited | TemplateChoice::DepositedIntra | TemplateChoice::CoarseIntra
@@ -879,17 +682,8 @@ pub fn build_case(
         }
     }
 
-    // THE TEMPLATE CHAIN.
-    //
-    // EACH DEPOSITED-FAMILY VARIANT GETS ITS OWN TEST, ahead of `template_from`
-    // and the coarse lift, exactly as Python orders them. Python's own defect here
-    // was using the family membership test as the HEAD of this chain, which made
-    // the three variant arms attach to the handedness block instead and left them
-    // unreachable — `deposited+intra` silently got the plain deposited template
-    // and all four sources produced byte-identical models. The tell was 230 KL
-    // edges and identical built energy for every setting, so
-    // `tests/phase8_parity.rs` asserts the four variants DIFFER on a design where
-    // the template is actually used.
+    // The template chain. Each deposited-family variant is tested ahead of
+    // `template_from` and the coarse lift.
     let (template, source) = if opts.kl_template_source == TemplateChoice::Deposited {
         (klmod::kl_template_deposited(6), TemplateSource::Deposited)
     } else if opts.kl_template_source == TemplateChoice::DepositedIntra {
@@ -898,9 +692,8 @@ pub fn build_case(
             TemplateSource::DepositedIntra,
         )
     } else if opts.kl_template_source == TemplateChoice::CoarseIntra {
-        // BORROW LIKE THE COARSE PATH DOES. 6HBC_prog has no formed KL of its own —
-        // all five are open — so requiring one here refused a design the plain
-        // coarse path handles by taking its template from the reference design.
+        // Borrows a template the same way the coarse path does, so a design
+        // with no formed KL of its own can still take one from the reference.
         let base = if let Some(c) = closed.first() {
             Some(klmod::kl_template(&pos, &c.pairs))
         } else if let (Some(rd), Some(rt)) = (&opts.reference_dat, &opts.reference_txt) {
@@ -908,13 +701,9 @@ pub fn build_case(
         } else {
             None
         };
-        // Phase 9: and when neither exists, the BAKED 3HT motif is the base rather
-        // than an error. `coarse+intra` used to refuse here — its cross-half base is
-        // a coarse lift, so with no loop anywhere there was nothing to lift. The
-        // baked motif IS a coarse lift (from 3HT), so it is exactly the right base,
-        // and this variant now needs no reference either.
-        //
-        // Which base was used is RECORDED on the source, not left to be inferred.
+        // When neither this design nor a reference supplies a base, the baked
+        // 3HT motif is used instead of erroring; which base was used is
+        // recorded on the source rather than left to be inferred.
         let baked_base = base.is_none();
         let base = base.unwrap_or_else(|| klmod::kl_template_3ht(6));
         (
@@ -947,20 +736,16 @@ pub fn build_case(
             Error::Inconsistent("reference design declares no kissing loops".into())
         })?;
         let t = klmod::kl_template(&ref_pos, &first_ref.pairs);
-        // Keep the reference LOOP, not just the distances: a design exported with
-        // `ss_assembly` has no formed KL anywhere, so a term needing one for a
-        // register or handedness reference cannot self-source either.
+        // Keeps the reference loop, not just the distances: a design with no
+        // formed KL anywhere cannot self-source a register or handedness reference.
         let key = first_ref.key.clone();
         reference_kl = Some(first_ref);
         reference_pos = Some(ref_pos);
         (t, TemplateSource::Reference { key })
     } else {
-        // Last resort: the dot-bracket string. The `Pseudoknots info` block does
+        // Last resort: the dot-bracket string. Its `Pseudoknots info` block does
         // not necessarily list every loop, and `dE` does not necessarily mark the
-        // formed ones — the triangle declares 31 entries at dE 0.75/0.0 yet its
-        // structure string carries 24 clean 6-bp pseudoknot helices, which ARE the
-        // closed loops. Keep only helices that measure closed here, so a
-        // designed-but-open interaction cannot be mistaken for a template.
+        // formed ones, so only helices that measure closed here are kept.
         let helices: Vec<pk::PkHelix> = pkf
             .structure
             .as_deref()
@@ -979,19 +764,8 @@ pub fn build_case(
             }
         }
         if cand.is_empty() {
-            // THE TERMINAL FALLBACK, added in Phase 9. This branch used to raise
-            // "no formed KL available for a template", which is what made a
-            // reference design feel compulsory: 5HTA, 5HTB_3X and 6HBC_prog have no
-            // closed loop of their own and no closed bracket helix either, so every
-            // run of them needed `--reference 3HT` or a template-family flag.
-            //
-            // The baked 3HT motif ends that. It is LAST deliberately — an explicit
-            // family, an explicit reference, this design's own closed loop and its
-            // dot-bracket all rank above, because five registry designs have their
-            // own closed loop whose motif differs from 3HT's by up to 3.4e-03 nm and
-            // displacing those would silently re-baseline their goldens.
-            //
-            // Never an error, so no design fails for want of a template.
+            // Terminal fallback: baked 3HT motif. Never an error; no design fails for
+            // want of a template.
             (klmod::kl_template_3ht(6), TemplateSource::Baked3ht)
         } else {
             cand.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -1022,10 +796,9 @@ pub fn build_case(
             } else {
                 template.clone()
             };
-            // PHASE GATE. A loop whose halves have not met yet gets RUNGS ONLY —
-            // distance restrained, relative phase free — so the two halves can
-            // rotate into register instead of being docked rigidly at a phase
-            // dictated from the splayed start.
+            // Phase gate: a loop whose halves have not met yet gets rungs
+            // only — distance restrained, relative phase free — so the two
+            // halves can rotate into register instead of being docked rigidly.
             if opts.phase_gate
                 && klmod::is_hinged(&pos, &loop_.pairs)
                 && !klmod::template_is_connected(&pos, &loop_.pairs, &tpl, opts.phase_lock_tol_nm)
@@ -1036,9 +809,8 @@ pub fn build_case(
             }
             new_edges.extend(klmod::apply_template(&loop_.pairs, &tpl, k_kl)?);
         }
-        // Python's `_extend` rebuilds the model with concatenated arrays and copies
-        // `rest_angle` across; appending in place is the same arrays in the same
-        // order, and no `max_dev` exists on this path.
+        // Appending in place preserves array order, matching the model's
+        // invariant that edge arrays stay index-aligned across extensions.
         klmod::append_edges(&mut model, &new_edges);
     }
 
@@ -1089,32 +861,16 @@ pub struct CrossoverRestRecord {
     pub after_nm: f64,
 }
 
-/// Retarget backbone steps at strand crossovers given an unphysical rest length.
+/// Retarget backbone steps at strand crossovers to a physical rest length.
 ///
-/// Python: `model/build.py::correct_crossover_rest`.
+/// Rest lengths come from built geometry; a crossover's backbone step can be held
+/// 2-3x too long (e.g. an O3'-P step near 1.60 A read as 3.65 A) through every
+/// relaxation at `K_BACKBONE`. Retargeted only when index-consecutive, longer than
+/// [`CROSSOVER_REST_MAX_NM`], and both ends paired (unlike a bulge step, which touches
+/// an unpaired nucleotide) — never by comparing to an expected length, since that
+/// length varies by design family.
 ///
-/// # The defect
-///
-/// The elastic model takes rest lengths from built geometry. PyfuRNAce places the
-/// two helices either side of a crossover about two helix diameters apart, so the
-/// backbone step that crosses between them arrives at 1.10-1.15 nm — and the model
-/// is then told that is the natural length of a covalent bond. At
-/// `K_BACKBONE = 2631 pN/nm` it holds it there through every relaxation. Read back
-/// off an exported PDB, such a step gives an O3'-P of 3.65 A against an ideal 1.60;
-/// no atomistic method can span it, so it has to be fixed in the MODEL.
-///
-/// # Bucket by the physical criterion, never by an expected value
-///
-/// An initial pass bucketed long edges as "at 1.147 nm" versus "other" and found
-/// 364 edges on 12 designs. That hid a second crossover population: 1.147 nm holds
-/// only on some families, while the multilayers and boxes place theirs at
-/// 1.01-1.11 nm — all equally unphysical, all silently filed under "other". The
-/// criterion here is instead: index-consecutive, longer than
-/// [`CROSSOVER_REST_MAX_NM`], and **both ends PAIRED** (a bulge step touches an
-/// unpaired nucleotide; a crossover joins two paired ones).
-///
-/// Returns the records. On all six adopted fixtures this retargets **zero** steps —
-/// their crossovers sit inside the observed range.
+/// Returns the records of steps retargeted.
 pub fn correct_crossover_rest(
     model: &mut ElasticModel,
     pairs: &[(usize, usize)],
@@ -1157,7 +913,7 @@ mod tests {
 
     #[test]
     fn abnormal_with_a_stationary_gradient_is_converged() {
-        // The measured origami_plus2 case: abnormal label, |g|_inf = 2.2e-08.
+        // Abnormal exit with a stationary gradient counts as converged.
         let t = Termination::classify(false, "ABNORMAL: ", true, Some(2.2e-8));
         assert_eq!(t, Termination::Converged);
     }

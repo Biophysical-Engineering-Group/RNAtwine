@@ -1,69 +1,32 @@
 //! Bend-imbalance restraint across a rigid kissing loop.
 //!
-//! Ported from Python `solve/bendbalance.py`. Owned by the **KL terms** track.
-//!
-//! # What it restrains, and what it deliberately leaves free
-//!
-//! Only the **DIFFERENCE** between the two flanking stems' angles to the
-//! through-motif chord. The total bend of the helix stays free, so a design whose
-//! layout genuinely curves is not fought — the term says "if this helix bends,
-//! bend it symmetrically about the loop", not "keep this helix straight".
+//! Restrains only the DIFFERENCE between the two flanking stems' angles to the
+//! through-motif chord, leaving the helix's total bend free — a design whose
+//! layout curves is not fought.
 //!
 //! The signal is `s = u1·c + u2·c`, where `u1` and `u2` are the two stems'
 //! directions at the seam and `c` is the chord between the two terminal pairs.
 //! `u2` points outward the other way, so a symmetric bend gives `s = 0` and the
 //! two terms cancel; an asymmetric one does not.
-//!
-//! # Target zero is measured, not assumed
-//!
-//! [`BEND_TARGET`] is **0.0**, measured over 14 KL sites in deposits 7ptl / 7ptk /
-//! 7ptq: per-structure means +0.014, +0.014, -0.050 with sd 0.064-0.081. So the
-//! deposits do hold this symmetric, and the residual spread is what sets how hard
-//! it is worth restraining — see [`K_BEND_BALANCE`].
-//!
-//! # It is a large energy contributor, by design
-//!
-//! At the adopted stiffness this term carries **18600 of origami_plus2's** built
-//! energy and **22522 of the nanopore's**. That is not a misconfiguration: both
-//! designs arrive from the exporter with markedly asymmetric seams, and pricing
-//! that is the term's whole purpose. A port that reads a small number here has
-//! built the wrong sites.
 
 use crate::geom::{dot, Positions, Vec3};
 use crate::io::pyfurnace_pk::KissingLoop;
 
 /// Base-pair steps inward from a stem's terminal pair used to define that stem's
-/// direction at the seam. Python: `NSTEP`.
+/// direction at the seam.
 ///
-/// 4 keeps the direction local to the junction while averaging out one step's
-/// noise. A stem shorter than this is **skipped rather than measured badly** — a
-/// direction from a 3-bp stem is noise, and omitting is honest where guessing is
-/// not.
+/// A stem shorter than this is skipped rather than measured: a direction from a
+/// too-short stem is noise.
 pub const NSTEP: usize = 4;
 
-/// Target signed imbalance. Python: `BEND_TARGET`.
-///
-/// **ZERO**, measured over 14 KL sites in 7ptl/7ptk/7ptq — see the module docs for
-/// the per-structure means and spread.
+/// Target signed imbalance.
 pub const BEND_TARGET: f64 = 0.0;
 
-/// Stiffness, pN·nm per unit of `s`. Python: `K_BEND_BALANCE`.
+/// Stiffness, pN·nm per unit of `s`.
 ///
 /// `s` is dimensionless and O(0.1) across the observed range, so this is calibrated
-/// by sweep rather than derived. **Adopted value 8.0e4**, on the designer's
-/// assessment across a 16x ladder:
-///
-/// | k | assessment |
-/// |---|---|
-/// | 2.0e4 | "stretched bonds at KL-stem interface" (same defect as term-off) |
-/// | **8.0e4** | "first smooth backbones" — adopted |
-/// | 3.2e5 | "also smooth, looks overly deformed though" |
-///
-/// The measured imbalance supports the same choice for an independent reason: mean
-/// `|s|` on 6HBC falls 0.0938 (off) -> 0.0018 (2e4) -> 0.0004 (8e4) -> 0.0000
-/// (3.2e5). So 8e4 already reaches the deposits' own spread (sd 0.064-0.081), and
-/// 3.2e5 buys a tighter zero at the cost of visible over-deformation. **Above 8e4
-/// the term is doing more than the data supports.**
+/// by sweep rather than derived. Values below this cause visible stretched bonds
+/// at the KL-stem interface; values well above it over-deform the backbone.
 pub const K_BEND_BALANCE: f64 = 8.0e4;
 
 /// Two nucleotides whose midpoint defines one end of a stem direction.
@@ -85,13 +48,8 @@ pub struct BendSite {
 
 /// Per KL, the two `(terminal pair, inward pair)` anchor pairs flanking the motif.
 ///
-/// Python: `bend_sites`.
-///
-/// **A KL whose flanking stem is shorter than `nstep` is OMITTED.** Python's
-/// comment is the rationale and the port keeps it verbatim in spirit: a direction
-/// from a 3-bp stem is noise, and omitting is honest where guessing is not. So a
-/// fixture with fewer sites than KLs is not a porting bug — check the omissions
-/// against the reference before assuming otherwise.
+/// A KL whose flanking stem is shorter than `nstep` is omitted: a direction from
+/// a too-short stem is noise, and omitting is honest where guessing is not.
 #[must_use]
 pub fn bend_sites(
     pos: &Positions,
@@ -121,8 +79,8 @@ pub fn bend_sites(
         }
         let mut anc: Vec<StemAnchor> = Vec::new();
         let mut ok = true;
-        // The two runs are the two strands of the loop. Python iterates
-        // `[a for a, b in pl]` then `[b for a, b in pl]`, and only uses `min(run)`.
+        // The two runs are the two strands of the loop; only the minimum index of
+        // each run is used.
         for run in [
             kl.pairs.iter().map(|&(a, _)| a).min(),
             kl.pairs.iter().map(|&(_, b)| b).min(),
@@ -132,9 +90,8 @@ pub fn bend_sites(
                 break;
             };
             // Walk outward (decreasing index) for the first nucleotide that is
-            // both paired AND inside a segment. Python's loop condition is
-            // `while i > 0 and ...`, so index 0 terminates the walk but is then
-            // still TESTED — reproduced exactly, including that asymmetry.
+            // both paired and inside a segment. Index 0 terminates the walk but
+            // is still tested.
             let mut i = start as i64 - 1;
             while i > 0 && (prs.get(&(i as usize)).is_none() || own.get(&(i as usize)).is_none()) {
                 i -= 1;
@@ -148,11 +105,9 @@ pub fn bend_sites(
                 ok = false;
                 break;
             };
-            // Order the segment's pairs by closeness to the seam, then take the
-            // `nstep`-th as the inward anchor. Python's key is
-            // `min(|bp[0] - i|, |bp[1] - i|)` — BOTH members, unlike
-            // `kl_fixture_sites`, which uses `bp[0]` alone. The asymmetry between
-            // those two functions is in the Python source; do not "tidy" it.
+            // Order the segment's pairs by closeness to the seam, using the closer
+            // of each pair's two members, then take the `nstep`-th as the inward
+            // anchor.
             let mut seg = segments[si].clone();
             seg.sort_by_key(|&(a, b)| a.abs_diff(iu).min(b.abs_diff(iu)));
             if seg.len() <= nstep {
@@ -174,8 +129,7 @@ pub fn bend_sites(
 
 /// Harmonic restraint on the signed bend imbalance across each KL.
 ///
-/// Python: `BendBalanceTerm`. The gradient is analytic and finite-difference exact
-/// — unlike `CurlTerm` and `PropellerTerm`, which are deliberate finite differences.
+/// The gradient is analytic and finite-difference exact.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BendBalanceTerm {
     /// The sites, in order.
@@ -205,7 +159,7 @@ impl BendBalanceTerm {
         Self { sites, k, target }
     }
 
-    /// Number of sites. Python: `__len__`.
+    /// Number of sites.
     #[must_use]
     pub fn len(&self) -> usize {
         self.sites.len()
@@ -217,7 +171,7 @@ impl BendBalanceTerm {
         self.sites.is_empty()
     }
 
-    /// `unit(v)` and `|v|`, with Python's `< 1e-12` zero guard.
+    /// `unit(v)` and `|v|`, zero for vectors shorter than 1e-12.
     fn unit(v: Vec3) -> (Vec3, f64) {
         let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         if n < 1e-12 {
@@ -228,8 +182,8 @@ impl BendBalanceTerm {
 
     /// The signed imbalance `s = u1·c + u2·c` and its intermediates.
     ///
-    /// Python: `signal`. Returns `None` when any of the three vectors is shorter
-    /// than 1e-9, which is Python's degenerate-geometry skip.
+    /// Returns `None` when any of the three vectors is shorter than 1e-9
+    /// (degenerate geometry).
     fn signal(&self, pos: &Positions, site: &BendSite) -> Option<Signal> {
         let mid = |a: usize, b: usize| -> Vec3 {
             let (x, y) = (pos.row(a), pos.row(b));
@@ -260,10 +214,10 @@ impl BendBalanceTerm {
         })
     }
 
-    /// Per-KL signed imbalance, for reporting. Python: `imbalances`.
+    /// Per-KL signed imbalance, for reporting.
     ///
-    /// A degenerate site reports `NaN`, as Python does — not zero, which would read
-    /// as "perfectly balanced".
+    /// A degenerate site reports `NaN`, not zero, which would read as
+    /// "perfectly balanced".
     #[must_use]
     pub fn imbalances(&self, pos: &Positions) -> Vec<(String, f64)> {
         self.sites
@@ -279,9 +233,8 @@ impl BendBalanceTerm {
 
     /// Energy and gradient.
     ///
-    /// Python: `energy_gradient`. Each midpoint receives **half** the vector
-    /// derivative, since a midpoint is the average of two nucleotides and
-    /// `d(midpoint)/d(member) = 1/2`.
+    /// Each midpoint receives half the vector derivative, since a midpoint is
+    /// the average of two nucleotides and `d(midpoint)/d(member) = 1/2`.
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
@@ -371,9 +324,8 @@ impl crate::solve::Term for BendBalanceTerm {
 }
 
 // The long bond at the KL-stem seam is caused by `kl_release_flank` plus the
-// linker rest length (backbone spring k = 2631, rest 8.30 A against a normal
-// 5.09 A step), NOT by this bend term. It must not be "fixed" here — it is a
-// separate defect, deliberately left alone. See `solve::kllinker`.
+// linker rest length, not by this bend term, and must not be "fixed" here.
+// See `solve::kllinker`.
 
 #[cfg(test)]
 mod tests {

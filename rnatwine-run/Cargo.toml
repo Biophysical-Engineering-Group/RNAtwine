@@ -8,24 +8,14 @@ license.workspace = true
 
 # WHY THIS CRATE EXISTS
 #
-# The load / solve / save / export path must have exactly ONE implementation:
-# the GUI and the CLI running different pipelines would mean the parity tables
-# describe whichever one happened to be measured. Until Phase 10 that shared
-# path lived in `rnatwine-app`, and `rnatwine-cli` depended on `rnatwine-app` to
-# reach it — which made the CLI link `eframe`/`wgpu`/`rfd` and dragged the whole
-# GPU stack into every headless build. On a bare Linux CI runner that needs
-# `libgtk-3-dev`, X11/Wayland and a Vulkan loader to build a binary that never
-# opens a window.
+# The load / solve / save / export path must have exactly ONE implementation, and
+# it must be reachable without a GUI: both `rnatwine-app` and `rnatwine-cli` depend
+# on this crate, and nothing here may name `eframe`, `wgpu`, `egui` or `rfd`, so a
+# headless build needs no GTK, X11/Wayland or Vulkan loader.
 #
-# So the shared path moved HERE, and the dependency edge reversed: `rnatwine-app`
-# depends on `rnatwine-run`, `rnatwine-cli` depends on `rnatwine-run`, and
-# nothing in this crate names a GUI crate. The single-pipeline property is
-# preserved — both front ends still call the same `session` and `runfile` — while
-# the CLI's dependency graph contains no `eframe`, `wgpu`, `egui` or `rfd`.
-#
-# The split is at the seam the renderer track already declared: `atomistic`'s
-# data types and the `AtomSource` trait are here, because they describe atoms;
-# `draw_atoms`, which emits GPU instance structs, stayed in `rnatwine-app`.
+# The split is at the `AtomSource` seam: `atomistic`'s data types and the trait are
+# here because they describe atoms; `draw_atoms`, which emits GPU instance structs,
+# is in `rnatwine-app`.
 
 [dependencies]
 rnatwine-core = { path = "../rnatwine-core" }

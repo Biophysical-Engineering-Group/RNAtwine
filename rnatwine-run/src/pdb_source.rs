@@ -1,47 +1,20 @@
-//! The join: `rnatwine-pdb`'s exporter as an [`AtomSource`] for the viewer.
+//! [`AtomSource`] implementation backed by `rnatwine-pdb`'s exporter.
 //!
-//! This is the one `impl AtomSource` the renderer track's [`crate::atomistic`]
-//! module was designed around. Nothing in the renderer, camera, picking or PNG
-//! path changes to accommodate it.
+//! Uses [`rnatwine_pdb::export`] (not `export_pdb`) because its `Placed` map is
+//! keyed by nucleotide index in the coarse model's numbering, which
+//! [`crate::atomistic::Atom::residue`] requires; going through the written PDB
+//! file would force reconstruction from residue serial numbers, which wrap
+//! `(i + 1) % 10000` and would alias above 9999 nucleotides.
 //!
-//! # Why this calls `export`, not `export_pdb`
+//! `rnatwine-pdb` works in Angstrom; the renderer and coarse model work in nm.
+//! The conversion happens once, in [`ATOMS_ANG_TO_NM`].
 //!
-//! [`rnatwine_pdb::export`] returns `Placed`, a `BTreeMap<usize, Residue>` keyed
-//! by **nucleotide index in the coarse model's numbering** — precisely the
-//! mapping [`crate::atomistic::Atom::residue`] requires, and the one thing
-//! `atomistic`'s module docs say an implementor must not invent. Going through
-//! `export_pdb` and re-parsing the written file would throw that key away and
-//! force it to be reconstructed from residue serial numbers, which are
-//! `(i + 1) % 10000` in the writer — so on any design above 9999 nucleotides the
-//! reconstruction would silently alias. Reading the map directly cannot.
-//!
-//! `export_pdb` remains the export path; this is the *view* path, and both call
-//! the same `export`.
-//!
-//! # Units
-//!
-//! `rnatwine-pdb` works in **Angstrom**; the renderer and the coarse model work
-//! in **nm**. The conversion happens here, once, in [`ATOMS_ANG_TO_NM`].
-//!
-//! # Bonds are inferred, and the inference is stated
-//!
-//! A PDB file carries no bond records here — the writer emits `ATOM` and `TER`
-//! only, no `CONECT`. Covalent connectivity is therefore reconstructed from
-//! **atom names** through [`BondTable`], which is exact for the four standard
-//! ribonucleotides this exporter places (the residue library has no hydrogens
-//! and no modified bases; a test asserts every table entry is a plausible
-//! covalent distance in the ideal monomer).
-//!
-//! The **inter-residue** O3'(i)-P(j) bond is the one that cannot come from a
-//! name table, because whether two residues are chain-consecutive is a property
-//! of the structure, not of the library. It is drawn only when the measured
-//! distance is under [`INTER_RESIDUE_MAX_ANG`]. That means **a torn backbone
-//! renders as a visible gap rather than as a long stick**, which is the
-//! behaviour this port wants: the export's headline metric is a count of
-//! in-tolerance O3'-P bonds, and a viewer that draws every step regardless would
-//! make a 26-defect structure look identical to a clean one.
-//! [`AtomisticBuild::n_backbone_gaps`] reports how many were left undrawn so the
-//! number is visible rather than merely depicted.
+//! The exported PDB carries no bond records (`ATOM`/`TER` only, no `CONECT`).
+//! Intra-residue bonds are reconstructed from atom names via [`BondTable`].
+//! The inter-residue O3'(i)-P(j) bond is drawn only when the measured distance
+//! is under [`INTER_RESIDUE_MAX_ANG`], so a torn backbone renders as a gap
+//! rather than a long stick; [`AtomisticBuild::n_backbone_gaps`] reports how
+//! many were left undrawn.
 
 use std::collections::BTreeMap;
 
@@ -132,9 +105,8 @@ impl BondTable {
         let ring: &[(&str, &str)] = match b {
             'A' | 'G' => &Self::PURINE,
             'C' | 'U' => &Self::PYRIMIDINE,
-            // An unrecognised base gets backbone only. Guessing a ring for a
-            // base whose geometry is not in the library would draw bonds
-            // between atoms that may not exist.
+            // An unrecognised base gets backbone only: guessing a ring would draw
+            // bonds between atoms that may not exist.
             _ => &[],
         };
         Self::BACKBONE
@@ -168,17 +140,16 @@ pub struct AtomisticBuild {
     pub structure: AtomicStructure,
     /// The sequence the exporter resolved.
     pub seq: Vec<char>,
-    /// Where that sequence came from — shown in the UI, because a
-    /// randomly-drawn sequence is a different molecule from a designed one.
+    /// Where that sequence came from.
     pub seq_source: SequenceSource,
     /// Nucleotides no placement pass claimed. Empty on a healthy export.
     pub n_unplaced: usize,
     /// Consecutive placed residues whose O3'-P step exceeded
     /// [`INTER_RESIDUE_MAX_ANG`] and were therefore left unbonded.
     ///
-    /// **Not the same number as the export's backbone-defect count**, which uses
-    /// the tighter 1.60 +- 0.15 A band. This one counts breaks so wide that no
-    /// bond is drawn at all, so it is a subset and is labelled as such.
+    /// Not the same as the export's backbone-defect count, which uses the
+    /// tighter 1.60 +- 0.15 A band; this counts only breaks wide enough that no
+    /// bond is drawn.
     pub n_backbone_gaps: usize,
 }
 
@@ -258,7 +229,7 @@ pub fn assemble(
             }
         }
 
-        // The inter-residue link, by measured distance — see the module docs.
+        // Inter-residue link, drawn only within INTER_RESIDUE_MAX_ANG.
         if let Some((pi, pidx)) = &prev {
             if let (Some(&o3), Some(&p)) = (pidx.get("O3'"), index.get("P")) {
                 let d = dist(atoms[o3 as usize].pos, atoms[p as usize].pos)
@@ -266,9 +237,9 @@ pub fn assemble(
                 if d <= INTER_RESIDUE_MAX_ANG {
                     bonds.push((o3, p));
                 } else if i == pi + 1 {
-                    // Only count a gap between nucleotides that are adjacent in
-                    // the design's numbering. A jump in the key sequence is a
-                    // strand boundary or an unplaced nucleotide, not a torn bond.
+                    // Only count a gap between nucleotides adjacent in the
+                    // design's numbering; a jump in the key is a strand
+                    // boundary or unplaced nucleotide, not a torn bond.
                     n_gaps += 1;
                 }
             }
@@ -445,10 +416,8 @@ mod tests {
         assert_eq!(b.n_backbone_gaps, 0);
     }
 
-    /// The atoms half of the seam check. `draw_atoms` moved to `rnatwine-app`
-    /// with the rest of the GPU instance building in Phase 10, so the
-    /// "...and they are drawable" half lives there, in
-    /// `rnatwine-app/tests/atom_seam.rs`, under the SAME test function name.
+    /// The atoms half of the seam check; the drawability half lives in
+    /// `rnatwine-app/tests/atom_seam.rs` under the same test function name.
     #[test]
     fn the_seam_the_renderer_declared_is_now_implemented() {
         let mut placed = BTreeMap::new();

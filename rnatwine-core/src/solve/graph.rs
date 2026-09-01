@@ -1,44 +1,10 @@
-//! Connected components — the `scipy.sparse.csgraph.connected_components`
-//! replacement.
+//! Connected components, matching `scipy.sparse.csgraph.connected_components`.
 //!
-//! Owned by the **Elastic core** track.
-//!
-//! # Where Python uses this, and how often
-//!
-//! One site: `solve/junction.py::domain_groups` (line 613), which builds a dense
-//! stack-adjacency matrix from `crossov` and inter-stack `backbone` edges plus
-//! coaxial junctions, then labels its components.
-//!
-//! `ADOPTED_TERMS.md` §8 measures that site at **0 calls** on the adopted path —
-//! `domain_groups` serves the staged route, not `fold(route="plain")`. So there is
-//! no reference number to match here and none is claimed. What is ported is the
-//! **label numbering convention**, because downstream code indexes by label and a
-//! union-find that numbers components differently would silently permute those
-//! indices.
-//!
-//! # SciPy's numbering, and matching it
-//!
-//! SciPy's undirected `connected_components` performs a breadth-first sweep over
-//! vertices in increasing index order, assigning label 0 to the component of the
-//! lowest-numbered vertex, label 1 to the component of the lowest vertex not yet
-//! labelled, and so on. So **labels are ordered by each component's minimum
-//! vertex**, not by discovery order over edges.
-//!
-//! That is not what a naive union-find gives. Union-find's representative is
-//! whichever root the union heuristic happened to leave on top, and numbering by
-//! first-seen root walks the *edge* list rather than the vertex list. Verified
-//! against SciPy on a graph built for the purpose (`two_blocks_reversed` in
-//! `porting/dump_elastic_core.py`, whose edges link 3-4 before 0-1): SciPy labels
-//! the `{0,1,2}` block 0 and the `{3,4,5}` block 1; numbering by discovery order
-//! reverses them. [`connected_components`] therefore relabels by minimum vertex as
-//! a final pass, and the parity test asserts against the SciPy dump.
+//! Labels are ordered by each component's minimum vertex index, not by
+//! discovery order, because downstream code indexes by label and depends on
+//! this numbering.
 
 /// Disjoint-set union with union-by-size and full path compression.
-///
-/// `O(n alpha(n))` for the whole build, against SciPy's `O(n + m)` BFS — the same
-/// complexity class in practice, and it accepts edges in any order without needing
-/// the adjacency structure materialised first, which is what the caller
-/// (`domain_groups`, building `A[sa, sb] = A[sb, sa] = 1`) has.
 #[derive(Debug, Clone)]
 pub struct UnionFind {
     parent: Vec<usize>,
@@ -99,8 +65,8 @@ impl UnionFind {
         if ra == rb {
             return false;
         }
-        // Union by size. Note this makes the ROOT arbitrary from the caller's
-        // point of view, which is exactly why `connected_components` relabels.
+        // Union by size; the resulting root is arbitrary, which is why
+        // `connected_components` relabels afterward.
         let (big, small) = if self.size[ra] >= self.size[rb] {
             (ra, rb)
         } else {
@@ -131,10 +97,8 @@ impl UnionFind {
 /// `(n_components, labels)` for an undirected graph on `n` vertices, matching
 /// `scipy.sparse.csgraph.connected_components(A, directed=False)`.
 ///
-/// Labels are ordered by each component's **minimum vertex index** — SciPy's
-/// convention, and not what a union-find gives on its own. See the module docs.
-/// Self-loops are ignored (they connect a vertex to itself); duplicate edges are
-/// harmless.
+/// Labels are ordered by each component's minimum vertex index, not by
+/// discovery order. Self-loops are ignored; duplicate edges are harmless.
 ///
 /// # Panics
 ///
@@ -151,8 +115,8 @@ pub fn connected_components(n: usize, edges: &[(usize, usize)]) -> (usize, Vec<u
             uf.union(a, b);
         }
     }
-    // Relabel by first appearance in increasing vertex order, which is the same
-    // thing as ordering by each component's minimum vertex.
+    // Relabel by first appearance in increasing vertex order, i.e. by each
+    // component's minimum vertex.
     let mut label_of_root: std::collections::HashMap<usize, usize> =
         std::collections::HashMap::new();
     let mut labels = vec![0usize; n];
@@ -169,11 +133,8 @@ pub fn connected_components(n: usize, edges: &[(usize, usize)]) -> (usize, Vec<u
     (next, labels)
 }
 
-/// The components as vertex lists, in label order.
-///
-/// Python: `[[k for k in range(ns) if lab[k] == c] for c in range(n_comp)]` — the
-/// return shape `solve/junction.py::domain_groups` actually produces. Each inner
-/// list is in increasing vertex order, as the comprehension gives.
+/// The components as vertex lists, in label order. Each inner list is in
+/// increasing vertex order.
 #[must_use]
 pub fn component_lists(n: usize, edges: &[(usize, usize)]) -> Vec<Vec<usize>> {
     let (n_comp, labels) = connected_components(n, edges);
@@ -204,11 +165,8 @@ mod tests {
 
     #[test]
     fn labels_are_ordered_by_minimum_vertex_not_by_discovery() {
-        // The case the numbering convention exists for: edges link {3,4,5} BEFORE
-        // {0,1,2}, so a union-find numbering by first-seen root would label the
-        // upper block 0. SciPy labels by minimum vertex. Dumped from scipy as
-        // `two_blocks_reversed` in porting/dump_elastic_core.py; the parity test
-        // asserts against that dump, and this is the unit-level statement of it.
+        // Edges link {3,4,5} before {0,1,2}; labels must still be ordered by
+        // minimum vertex, so the {0,1,2} block is label 0.
         let (n, lab) = connected_components(6, &[(3, 4), (4, 5), (0, 1), (1, 2)]);
         assert_eq!(n, 2);
         assert_eq!(
@@ -220,9 +178,8 @@ mod tests {
 
     #[test]
     fn an_isolated_vertex_between_two_components_keeps_its_place_in_the_numbering() {
-        // 0-4 and 1-3 are joined; 2 is alone. SciPy numbers by minimum vertex, so
-        // {0,4} is 0, {1,3} is 1, {2} is 2 — the singleton does NOT come last just
-        // because it has no edges.
+        // 0-4 and 1-3 are joined; 2 is alone. Labels order by minimum vertex, so
+        // the singleton does not sort last just because it has no edges.
         let (n, lab) = connected_components(5, &[(0, 4), (1, 3)]);
         assert_eq!(n, 3);
         assert_eq!(lab, vec![0, 1, 2, 1, 0]);

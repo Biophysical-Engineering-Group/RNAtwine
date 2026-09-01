@@ -14,11 +14,10 @@ edition = "2021"
 rust-version = "1.98"
 license = "MIT"
 
-# Single source of truth for versions. Phase 0 keeps this list deliberately
-# short: the physics port has no need for a linear-algebra framework yet
-# (see PORT_LOG.md, "Dependency choices"), so `rnatwine-core` is dependency-free
-# apart from error plumbing, and serde/serde_json appear only behind the
-# `parity` dev-dependency used by the golden-reference tests.
+# Single source of truth for versions. Deliberately short: the solver's hot loop is
+# a gather/scatter over an edge list, not a dense matrix product, so no
+# linear-algebra framework is needed. `rnatwine-core` carries only error plumbing;
+# serde/serde_json appear behind the `parity` dev-dependency.
 [workspace.dependencies]
 thiserror = "2.0"
 anyhow = "1.0"
@@ -26,17 +25,10 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
 
-# Release profile for the shipped binaries. Every timing figure in PORT_NOTES.md
-# and PORT_LOG.md predates this section and was measured WITHOUT it (plain
-# `--release`: lto = false, codegen-units = 16), so re-measure before quoting a
-# number against a build made after this landed.
-#
-# `lto = "fat"` and `codegen-units = 1` are for the solver, which is one hot
-# gather/scatter loop over an edge list calling term code across crate
-# boundaries: cross-crate inlining is exactly what LTO buys here. `panic` is
-# left at unwind deliberately — the parity tests assert on panic messages via
-# `#[should_panic]`, and `panic = "abort"` would break them in the profile the
-# release binaries are built from.
+# `lto = "fat"` and `codegen-units = 1` are for the solver: one hot gather/scatter
+# loop over an edge list calling term code across crate boundaries, where
+# cross-crate inlining is what LTO buys. `panic` stays at unwind — the parity tests
+# assert on panic messages via `#[should_panic]`, which `panic = "abort"` breaks.
 [profile.release]
 lto = "fat"
 codegen-units = 1

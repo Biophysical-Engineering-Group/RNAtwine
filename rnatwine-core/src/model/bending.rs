@@ -1,33 +1,7 @@
-//! Ported from Python `model/bending.py`.
+//! Anisotropic, isometric helix bending: redirects a duplex axis without stretching it.
 //!
-//! Owned by the **Structural terms** track.
-//!
-//! Anisotropic, **isometric** helix bending: the deformation the viewer applies to a
-//! duplex, redirecting the axis without ever stretching it.
-//!
-//! # Scope — NOT on the adopted path
-//!
-//! `pipeline.fold(route="plain")` never calls this module. Its importers are
-//! `solve/bendable.py` and `analysis/helixfit.py` — the staged/bendable routes and the
-//! reporting helpers. `ADOPTED_TERMS.md` records the same conclusion independently for
-//! the optimiser those routes use.
-//!
-//! Ported because the **viewer** (a stated deliverable) bends duplexes with exactly
-//! this map, and because the isometry property below is what makes a bent duplex
-//! comparable against a relaxed one.
-//!
-//! What is **not** ported: `batch_prepare` / `bend_batch` / `bend_batch_jac` and
-//! `bend_vector_jac`. Those are the vectorised inner loop and finite-difference
-//! Jacobian of the bendable route's objective — hundreds of lines of numpy batching
-//! whose only consumer is a route outside scope. [`apply_bend`] is the map they
-//! batch, and the port has it exactly, so that machinery can be added against a
-//! working reference if the bendable route is ever ported.
-//!
-//! # Units: ANGSTROM
-//!
-//! Like `model::aform`, this module works in Angstrom, not the crate's usual nm.
-//! [`bend_axis_only`] is the exception — it takes a rise in nm and returns nm,
-//! because its job is comparing against a relaxed model's axis.
+//! Units: Angstrom, matching `model::aform`. [`bend_axis_only`] is the exception —
+//! it takes and returns rise in nm, for comparing against a relaxed model's axis.
 
 use crate::error::{Error, Result};
 use crate::geom::{sub, Positions, Vec3};
@@ -39,23 +13,13 @@ pub const RISE_ANG: f64 = 2.81;
 /// Helical repeat used for the bend-weight period, base pairs.
 pub const BP_PER_TURN: f64 = 11.0;
 
-/// The `min_frac` range the viewer\'s coarse search covers.
-///
-/// 0.20 to 0.80, corresponding to a stiff:compliant anisotropy of 5:1 down to
-/// 1.25:1. Python: `MIN_FRAC_SEARCH`.
+/// The `min_frac` range covering a stiff:compliant anisotropy of 5:1 down to 1.25:1.
 pub const MIN_FRAC_SEARCH: (f64, f64) = (0.20, 0.80);
 
 /// Per-step bend compliance weights, normalised to sum to 1.
 ///
-/// Python: `bend_weights`. `min_frac = 1` gives uniform weights (isotropic bending);
-/// smaller values concentrate bending on **one helical face**, with period
-/// [`BP_PER_TURN`] — that anisotropy is the whole point of the term, since a duplex
-/// bends preferentially toward its grooves.
-///
-/// Python memoises this on `(n_bp, min_frac, minor_phase_deg)` because it is called
-/// thousands of times per second inside a relaxation and showed up in profiles. No
-/// cache here: the port computes it in a tight loop with no allocation beyond the
-/// output, and the bendable route that drove the profile is out of scope.
+/// `min_frac = 1` gives uniform (isotropic) weights; smaller values concentrate bending
+/// on one helical face, with period [`BP_PER_TURN`].
 ///
 /// # Errors
 ///
@@ -88,14 +52,8 @@ pub fn bend_weights(n_bp: usize, min_frac: f64, minor_phase_deg: f64) -> Result<
 
 /// The bent centreline: cumulative tangent angle and 2-D points in the bending plane.
 ///
-/// Python: `centreline`. Returns `(theta, c)` where `theta[k]` is the cumulative
-/// tangent angle at base pair `k` in radians and `c[k]` the centreline point in the
-/// bending plane.
-///
-/// **Arc length between consecutive points is exactly `rise`**, which is what makes
-/// the deformation isometric — bending redirects the axis and never stretches the
-/// duplex. Any implementation that let the spacing drift would be a different
-/// deformation with the same name.
+/// Returns `(theta, c)`, `theta[k]` in radians. Arc length between consecutive `c`
+/// points is exactly `rise`.
 ///
 /// # Errors
 ///
@@ -112,8 +70,8 @@ pub fn centreline(
         return Ok((Vec::new(), Vec::new()));
     }
     let tot = total_bend_deg.to_radians();
-    // Python: `theta = concatenate([[0], cumsum(d_theta[:-1])])` — the LAST weight is
-    // dropped, so theta has n_bp entries and the final step contributes no turn.
+    // The last weight is dropped, so `theta` has n_bp entries and the final step
+    // contributes no turn.
     let mut theta = Vec::with_capacity(n_bp);
     theta.push(0.0);
     let mut acc = 0.0;
@@ -134,11 +92,10 @@ pub fn centreline(
     Ok((theta, c))
 }
 
-/// Bent helix-axis points, nm, for comparing against a relaxed model\'s axis.
+/// Bent helix-axis points, nm, for comparing against a relaxed model's axis.
 ///
-/// Python: `bend_axis_only`. The centreline with no cross-section attached: points in
-/// the x-z plane starting at the origin along `+z`. Note the rise here is in **nm**
-/// (default 0.281), unlike the rest of this module.
+/// Points in the x-z plane starting at the origin along `+z`. Rise is in nm here,
+/// unlike the rest of this module.
 ///
 /// # Errors
 ///
@@ -154,38 +111,19 @@ pub fn bend_axis_only(
     Ok(c.into_iter().map(|p| [p[0], 0.0, p[1]]).collect())
 }
 
-/// Bend a point cloud the way the viewer bends a duplex.
+/// Bend a point cloud: estimate the helix axis by PCA, rotate it onto `+z`, apply
+/// `phase0_deg` about the axis to choose which face bends, then map each point by
+/// interpolating the local frame at its own `z`. Isometric: cross-sections rotate
+/// rigidly and rise is preserved.
 ///
-/// Python: `apply_bend`, a faithful port of the viewer\'s
-/// `bendPDBAtoms_phaseWeighted`: estimate the helix axis by PCA, rotate it onto `+z`,
-/// apply `phase0_deg` about the axis to choose which face bends, integrate the
-/// centreline, then map every point by interpolating the local frame at its own `z`.
-/// Cross-sections rotate rigidly, so the map is isometric in the cross-section and
-/// preserves rise.
-///
-/// # Two corrections that are load-bearing, both recorded in the Python source
-///
-/// 1. **The grid is `+2`, not `+1`.** With `+1` the last sample sits at
-///    `u = n_bp - 1`, and any point whose `u` exceeds that (measured: `u` reached
-///    43.909 against a grid of 44 on a 44-bp stack) is clamped with interpolation
-///    weight 0, snapping its `z` onto the grid and displacing it by ~2.55 A **even at
-///    zero bend**. One clamped point makes the map discontinuous at the origin and
-///    stalls a line search.
-/// 2. **`zmin` must be added back.** `c` is integrated from the origin, so its second
-///    component measures arc length from the *first* base pair, not absolute `z`.
-///    Without restoring `zmin` the whole stack is translated by it even at zero bend
-///    — and `zmin` is measured in the centred frame, so it is roughly half the stack
-///    length (-61.69 A on that 44-bp stack, which is exactly the 61.68 A zero-bend
-///    displacement that was measured). That discontinuity made the map unusable
-///    inside an optimiser: a line search saw the energy jump by +1.2e4 pN*nm for an
-///    infinitesimal step and quit after 0 iterations.
-///
-/// Zero bend returns the input unchanged, which is the property both corrections
-/// exist to guarantee.
+/// Sample grid must be sized `n_bp + 2`: `+1` clamps the last point's interpolation
+/// weight to 0, displacing it at zero bend. `zmin` must be added back after
+/// integrating `c`, which measures arc length from the first base pair, not absolute
+/// `z`. Zero bend must return the input unchanged.
 ///
 /// # Errors
 ///
-/// Propagates [`centreline`]; a degenerate point cloud whose PCA axis is undefined.
+/// Propagates [`centreline`]; errors on a degenerate point cloud whose PCA axis is undefined.
 pub fn apply_bend(
     points_ang: &Positions,
     total_bend_deg: f64,
@@ -208,10 +146,8 @@ pub fn apply_bend(
         Some(a) => crate::linalg::normalized(a, 1e-12)
             .ok_or_else(|| Error::Inconsistent("the supplied bend axis is degenerate".into()))?,
         None => {
-            // Python: `np.linalg.svd(Y)[2][0]` — the LEADING right singular vector of
-            // the already-centred Y. Note it centres by hand and does NOT centre
-            // again inside the SVD, which is what `svd_right_centred` would do; the
-            // rows are already mean-zero so the two agree.
+            // The leading right singular vector of the already-centred `y`. Rows are
+            // mean-zero here, so centring again inside the SVD would be redundant.
             let (vt, _) = svd_right_centred(&y);
             crate::linalg::normalized(vt[0], 1e-12)
                 .ok_or_else(|| Error::Inconsistent("point cloud has no principal axis".into()))?
@@ -219,7 +155,7 @@ pub fn apply_bend(
     };
 
     let r = rot_a_to_b(ax, [0.0, 0.0, 1.0]);
-    // Python: `Q = Y @ R.T`, the row-vector form of `R * y`.
+    // Row-vector form of `R * y`.
     let q: Vec<Vec3> = y.iter().map(|&v| mat_vec(&r, v)).collect();
 
     let (c0, s0) = (phase0_deg.to_radians().cos(), phase0_deg.to_radians().sin());
@@ -230,7 +166,7 @@ pub fn apply_bend(
 
     let zmin = q.iter().fold(f64::INFINITY, |m, v| m.min(v[2]));
     let zmax = q.iter().fold(f64::NEG_INFINITY, |m, v| m.max(v[2]));
-    // See correction 1: `+ 2`.
+    // Grid must be `n_bp + 2`; see the panic risk noted on `apply_bend`.
     let n_bp = 2.max(((zmax - zmin) / rise).floor() as usize + 2);
     let (theta, c) = centreline(n_bp, total_bend_deg, min_frac, minor_phase_deg, rise)?;
 
@@ -243,7 +179,7 @@ pub fn apply_bend(
         let th = (1.0 - a) * theta[k] + a * theta[k2];
         let cx = (1.0 - a) * c[k][0] + a * c[k2][0];
         let cz = (1.0 - a) * c[k][1] + a * c[k2][1];
-        // See correction 2: `zmin +` restores the input\'s own origin.
+        // `zmin +` restores the input's own origin.
         out.push([cx + v[0] * th.cos(), v[1], zmin + cz - v[0] * th.sin()]);
     }
     // Python: `bent @ R + centre`, i.e. R-transpose applied on the left, undoing the
@@ -300,12 +236,9 @@ mod tests {
         let (lo, hi) = w
             .iter()
             .fold((f64::MAX, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
-        // 4.918985947228996, NOT the nominal 5:1 the docstring quotes. The ideal
-        // ratio would be `1 / min_frac` if the samples hit the cosine's extremes, but
-        // at 11 bp per turn the sampling grid (32.727 deg/step) never lands exactly on
-        // the minor-groove minimum, so the realised anisotropy is ~1.6% short. Python
-        // gives the identical value on this fixture; parity, not the ideal, is what is
-        // asserted.
+        // Not the nominal 5:1 the docstring quotes: at 11 bp per turn the sampling
+        // grid never lands exactly on the minor-groove minimum, so the realised
+        // anisotropy is short of the ideal `1 / min_frac`.
         let ratio = hi / lo;
         assert!(
             (ratio - 4.918_985_947_228_996).abs() < 1e-12,
@@ -331,8 +264,8 @@ mod tests {
         let (lo2, hi2) = w2
             .iter()
             .fold((f64::MAX, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
-        // Nominally 1.25:1, realised 1.2449366217018123 for the same sampling reason.
-        // Extracted from Python with `repr(float(...))`, not from a rounded print.
+        // Nominally 1.25:1; realised value is short of the ideal for the same
+        // sampling reason.
         assert!(
             (hi2 / lo2 - 1.244_936_621_701_812_3).abs() < 1e-12,
             "{} vs Python's 1.2449366217018123",
@@ -366,9 +299,8 @@ mod tests {
 
     #[test]
     fn the_total_turn_is_the_requested_bend_less_the_dropped_last_step() {
-        // Python drops the LAST weight when integrating theta, so the accumulated
-        // turn is the requested bend times (1 - w_last), not the bend itself. Pinned
-        // because it looks like an off-by-one and is not.
+        // The last weight is dropped when integrating theta, so the accumulated turn
+        // is the requested bend times (1 - w_last), not the bend itself.
         let (theta, _) = centreline(22, 40.0, 0.35, 0.0, RISE_ANG).expect("valid");
         let w = bend_weights(22, 0.35, 0.0).expect("valid");
         let want = 40.0_f64.to_radians() * (1.0 - w[21]);
@@ -382,9 +314,7 @@ mod tests {
 
     #[test]
     fn zero_bend_is_exactly_the_identity() {
-        // The property both documented corrections exist to guarantee. Before the
-        // `zmin` fix this displaced a 44-bp stack by 61.68 A at zero bend, which made
-        // the map unusable inside an optimiser.
+        // Zero bend must be exactly the identity; the map is discontinuous otherwise.
         let p = stick(44);
         let out = apply_bend(&p, 0.0, 0.35, 0.0, 0.0, None, RISE_ANG).expect("valid");
         for (a, b) in p.rows().zip(out.rows()) {
@@ -408,16 +338,9 @@ mod tests {
 
     #[test]
     fn bending_nearly_preserves_cross_section_width_but_not_exactly() {
-        // The centreline is EXACTLY isometric (see the test above); the point map is
-        // only approximately so across a base pair, and the reason is worth stating:
-        // the two nucleotides of a pair sit at different `z` (the -2.732 A stagger),
-        // so they interpolate DIFFERENT local frames, and the pair is sheared slightly
-        // rather than rotated rigidly. The docstring's "cross-sections rotate rigidly"
-        // holds per constant-z slice, not per base pair.
-        //
-        // Measured: 0.084 A of drift on a 10.2 A width at 60 deg — 0.8%. Python gives
-        // 0.08404338879322637 on the identical fixture; this port gives
-        // 0.084043388793226.
+        // The centreline is exactly isometric; the point map is only approximate across a
+        // base pair, since the two nucleotides sit at different `z` and interpolate
+        // different local frames, shearing the pair slightly rather than rotating it rigidly.
         let p = stick(30);
         let out = apply_bend(&p, 60.0, 0.30, 0.0, 0.0, None, RISE_ANG).expect("valid");
         let mut moved = 0.0_f64;
@@ -463,13 +386,9 @@ mod tests {
             .acos()
             .to_degrees();
         let (theta, _) = centreline(23, bend, 0.35, 0.0, 0.281).expect("valid");
-        // `c[k] - c[k-1] = rise * (sin theta[k], cos theta[k])`, so the FIRST available
+        // `c[k] - c[k-1] = rise * (sin theta[k], cos theta[k])`, so the first available
         // tangent is the one at `theta[1]`, not `theta[0]` — there is no chord before
-        // the first point. The measured turn is therefore
-        // `theta[22] - theta[1]`, not `theta[22]`:
-        //   theta[22] = 48.848684210526 deg, theta[1] = 1.151315789474,
-        //   difference  = 47.697368421053, which is what both codebases report
-        //   (Python: 47.69736842105267).
+        // the first point. The measured turn is `theta[22] - theta[1]`, not `theta[22]`.
         let want = (theta[22] - theta[1]).to_degrees();
         assert!(
             (turned - want).abs() < 1e-9,
@@ -500,10 +419,7 @@ mod tests {
             .zip(b.rows())
             .fold(0.0_f64, |m, (x, y)| m.max(norm(sub(x, y))));
         assert!(worst > 1.0, "phase must change the result, got {worst} A");
-        // Both keep cross-section width to well under a percent — see
-        // `bending_nearly_preserves_cross_section_width_but_not_exactly` for why it is
-        // approximate rather than exact. Measured worst: 0.0762 A at 45 deg / phase 90
-        // in both codebases.
+        // Both keep cross-section width to well under a percent.
         for out in [&a, &b] {
             let worst = (0..30).fold(0.0_f64, |m, k| {
                 let d0 = norm(sub(p.row(2 * k), p.row(2 * k + 1)));
@@ -533,15 +449,8 @@ mod tests {
             .rows()
             .zip(given.rows())
             .fold(0.0_f64, |m, (a, b)| m.max(norm(sub(a, b))));
-        // The two DIFFER by 0.61 A, and this is the interesting finding rather than a
-        // bug: the fixture's true axis is +z, but PCA over the raw backbone sites
-        // returns (-0.0158, -0.1073, 0.9941) — 6.2 deg off — because the -2.732 A
-        // strand stagger makes the point cloud's principal axis tilt. Python's PCA
-        // returns the same vector to 15 digits.
-        //
-        // That is the same class of bias domain rule 7 is about, and it is why
-        // `apply_bend` takes an `axis` argument at all: a caller that knows the axis
-        // should pass it rather than let PCA guess from backbone sites.
+        // Strand stagger skews the raw backbone point cloud's PCA axis off the fixture's
+        // true +z; callers that know the axis should pass it explicitly rather than rely on PCA.
         assert!(
             d > 0.5 && d < 0.7,
             "PCA and +z should differ by ~0.61 A on a staggered duplex, got {d}"

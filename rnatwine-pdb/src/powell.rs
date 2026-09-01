@@ -1,35 +1,12 @@
-//! A faithful port of SciPy's `minimize(method="Powell")`, unbounded.
+//! Unbounded Powell minimisation, matching SciPy's `minimize(method="Powell")`.
 //!
-//! Python: `refit_kl_bodies` calls
-//! `minimize(cost, np.zeros(6), method="Powell", options={"maxiter": 4000,
-//! "xtol": 1e-3, "ftol": 1e-4})`.
+//! The objective in practice is non-convex, so the result depends on the exact
+//! descent path; this reproduces SciPy's driver, line search, Brent scalar
+//! minimiser and bracket routine in the same order with the same constants
+//! and tie-breaks so results match.
 //!
-//! # Why a faithful port, and not "an equivalent derivative-free minimiser"
-//!
-//! The refit's objective is `sum(bond error^2) + w * sum(site error^2)` over six
-//! rigid-body parameters, and it is **not** convex: the flanking-bond terms are
-//! distances to atoms that the same transform moves, so the surface has long
-//! shallow valleys and the minimiser's answer depends on the descent path. The
-//! exporter's headline metric is then a **count** — how many O3'-P bonds land
-//! inside `backbone_defects`' 0.15 A window — so two optimisers that reach
-//! near-equal objective values can still disagree on that integer. A different
-//! algorithm would therefore have to be argued equivalent structure by
-//! structure, which is more work than porting the one Python actually calls.
-//!
-//! So the algorithm is reproduced rather than replaced: SciPy's modified Powell
-//! driver, its `_linesearch_powell`, its `Brent` scalar minimiser and its
-//! `bracket` routine, in the same order with the same constants and the same
-//! tie-breaks. `tests/optimiser_parity.rs` compares this port against stored
-//! SciPy results on five objectives; the measured agreement is recorded in
-//! PORT_LOG.md rather than restated here, so the two cannot drift apart.
-//!
-//! # What is deliberately not ported
-//!
-//! Bounds. `refit_kl_bodies` passes none, so `_linesearch_powell`'s bounded
-//! branches, `_line_for_search` and the `arctan` reparameterisation are all
-//! unreachable on this path. Porting dead code would mean porting it untested.
-//! [`minimize_powell`] is therefore unbounded by construction rather than by a
-//! runtime `None`.
+//! Bounds are not implemented: callers pass none, so the bounded code paths
+//! are absent rather than dead.
 
 /// Outcome of a Powell minimisation.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,8 +43,8 @@ where
     F: FnMut(&[f64]) -> f64,
 {
     let n = x0.len();
-    // SciPy: if neither is set, both default to N*1000; if one is set, the
-    // other becomes infinite.
+    // If neither maxiter nor maxfev is set, both default to N*1000; if one is
+    // set, the other becomes infinite.
     let (maxiter, maxfun) = match (maxiter, maxfev) {
         (None, None) => (n * 1000, f64::INFINITY),
         (Some(i), None) => (i, f64::INFINITY),
@@ -76,11 +53,9 @@ where
     };
 
     let mut nfev = 0usize;
-    // SciPy wraps the objective with a call counter that raises
-    // `_MaxFuncCallError` past `maxfun`, breaking out of the driver mid-line-search.
-    // Modelled with a flag rather than an exception: the wrapper below stops
-    // counting down and the driver checks it at the same points SciPy's
-    // `except _MaxFuncCallError: break` would fire.
+    // Call counter: past `maxfun`, sets `blown` and returns NaN instead of
+    // evaluating, so the driver can stop mid-line-search at the same points
+    // SciPy's call-limit exception would.
     let mut blown = false;
     let call = |f: &mut F, x: &[f64], nfev: &mut usize, blown: &mut bool| -> f64 {
         if (*nfev as f64) >= maxfun {
@@ -256,10 +231,9 @@ where
     const MAXITER: usize = 500;
 
     let br = bracket(g, nfev, blown);
-    // SciPy's `_recover_from_bracket_error`: on an invalid bracket, return the
-    // best of the three probe points with nit = 0 rather than running Brent on
-    // garbage. Reproduced — it is reachable on a flat objective, which a KL body
-    // already at its optimum produces.
+    // On an invalid bracket, returns the best of the three probe points with
+    // nit = 0 instead of running Brent on it. Reachable when the objective is
+    // already at a flat optimum.
     let (xa, xb, xc, fa, fb, fc, valid) = br;
     if !valid {
         let xs = [xa, xb, xc];
@@ -404,10 +378,8 @@ where
         let mut w = xb - ((xb - xc) * tmp2 - (xb - xa) * tmp1) / denom;
         let wlim = xb + GROW_LIMIT * (xc - xb);
         if iter > MAXITER {
-            // SciPy raises RuntimeError here. Reaching it means the objective
-            // has no minimum along this direction, which for the refit cost
-            // (a sum of squares, bounded below) cannot happen; treated as an
-            // invalid bracket rather than a panic so a caller sees a result.
+            // SciPy raises RuntimeError here; treated as an invalid bracket
+            // instead of a panic so the caller still gets a result.
             return (xa, xb, xc, fa, fb, fc, false);
         }
         iter += 1;
@@ -474,10 +446,8 @@ mod tests {
 
     #[test]
     fn rosenbrock_in_six_dimensions_descends_far() {
-        // Not a convergence claim — Powell on Rosenbrock is slow. The point is
-        // that the driver, the line search and the bracket all cooperate over
-        // many iterations without stalling, which a broken direction-update
-        // fails.
+        // Not a convergence claim: checks that driver, line search and bracket
+        // cooperate over many iterations without stalling.
         let mut f = |x: &[f64]| {
             (0..x.len() - 1)
                 .map(|i| 100.0 * (x[i + 1] - x[i] * x[i]).powi(2) + (1.0 - x[i]).powi(2))
@@ -491,8 +461,8 @@ mod tests {
 
     #[test]
     fn a_flat_objective_returns_the_start_rather_than_wandering() {
-        // The bracket is invalid on a constant function; SciPy recovers by
-        // taking the best probe point. All three are equal, so nothing moves.
+        // The bracket is invalid on a constant function; recovery returns the
+        // best probe point, and all three are equal here, so nothing moves.
         let mut f = |_x: &[f64]| 7.0;
         let r = minimize_powell(&mut f, &[0.0; 6], 1e-3, 1e-4, Some(4000), None);
         assert!((r.fun - 7.0).abs() < 1e-15);

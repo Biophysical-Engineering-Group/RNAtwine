@@ -24,7 +24,7 @@ rnatwine-pdb = { path = "../rnatwine-pdb" }
 # a Vulkan loader. The path moved to `rnatwine-run`, which names no GUI crate, so
 # the single-pipeline property is kept and this binary's dependency graph now
 # contains none of `eframe`, `wgpu`, `egui` or `rfd`. A CI job asserts that with
-# `cargo tree`; `dev/check-headless.sh` is the local form.
+# `cargo tree`; `scripts/check-headless.sh` is the local form.
 rnatwine-run = { path = "../rnatwine-run" }
 anyhow.workspace = true
 # Subcommand parsing. Hand-rolled `std::env::args` matching was what phase 0

@@ -1,46 +1,22 @@
-//! Ported from Python `solve/chirality.py`.
-//!
-//! Owned by the **Structural terms** track.
-//!
-//! Kissing-loop **handedness**, as a harmonic restraint on the signed tetrahedron
-//! volume of each base-pair step. A formed KL has one handedness; a reflected step
-//! has the same bond lengths and angles but the opposite volume sign, so a
+//! Kissing-loop handedness, as a harmonic restraint on the signed tetrahedron
+//! volume of each base-pair step. A formed KL has one handedness; a reflected
+//! step has the same bond lengths and angles but the opposite volume sign, so a
 //! distance-and-angle network alone cannot tell them apart.
 //!
-//! # NOT IN THE SOLVED ENERGY
+//! This term is attached to the `BendableModel` returned by
+//! `pipeline.build_solve_model`, not to the model that the plain relaxation
+//! route solves, so it is never summed into the solved energy. Reference dumps
+//! label it `chirality_bendable_only` for this reason.
 //!
-//! `pipeline.build_solve_model` attaches this term to the **`BendableModel` it
-//! returns**, not to the `case.model` that `pipeline.fold(route="plain")` relaxes.
-//! The adopted path therefore never evaluates it. It is ported for completeness and
-//! because the KL track's construction machinery needs its geometry, but a port
-//! that summed it into the solved energy would diverge from every reference number.
+//! # Invariants
 //!
-//! The reference dumps label it `chirality_bendable_only` for exactly this reason.
-//!
-//! # The sign-disagreement note, and how this port handles it
-//!
-//! The Python source carries a warning that a bad reference silently poisons the
-//! term, with a measured case: on the nanopore export the `dE` annotation marks the
-//! open, partially-zipped loop `0_1` as though it were closed, and taking the
-//! reference from its splayed step gave `V_ref = +0.2106` while all 95 base-pair
-//! steps of that design's 19 genuinely formed KLs read `V = -0.197`. The term then
-//! fought every correct KL in the structure: 2626 of 2630 pN*nm of chirality energy
-//! sat in the **closed** loops, the solve converged after barely moving (RMSD 0.003
-//! nm), and no repulsion setting mattered because this term dominated everything.
-//!
-//! Two consequences are reproduced here, and they are the substance of the
-//! "chirality sign decision" this track was asked to record:
-//!
-//! 1. **"Closed" is decided by GEOMETRY, never by `dE`** — the same domain rule
-//!    that governs `RelaxationCase::open_loops`. [`ChiralityTerm::for_loops`] takes
-//!    an explicit `is_open` predicate rather than reading any annotation, so the
-//!    caller cannot accidentally supply the `dE`-derived answer.
-//! 2. **The sign check is an ERROR, not a warning.** If more than half the built
+//! 1. **"Closed" is decided by geometry, never by an annotation.**
+//!    [`ChiralityTerm::for_loops`] takes an explicit `is_open` predicate rather
+//!    than reading one, so a caller cannot supply an annotation-derived answer.
+//! 2. **The sign check is an error, not a warning.** If more than half the built
 //!    steps sit at the opposite sign to their reference, construction fails with
-//!    [`crate::Error`]. A sign disagreement of that kind is the signature of a bad
-//!    reference — a formed KL has one handedness, so if most steps read `-V_ref`,
-//!    the reference came from the wrong loop. Downgrading it to a warning would
-//!    reintroduce the failure the note describes.
+//!    [`crate::Error`] — a formed KL has one handedness, so a majority sign
+//!    disagreement means the reference came from the wrong loop.
 
 use crate::error::{Error, Result};
 use crate::geom::{dot, sub, Positions, Vec3};
@@ -48,28 +24,21 @@ use crate::linalg::cross;
 
 /// Stiffness on the signed step volume, pN/nm^5.
 ///
-/// **Calibrated, not chosen**: a formed 6-bp KL has `|V| = 0.196 nm^3` per step, so
-/// a reflected step is displaced by `2|V| = 0.392 nm^3` and costs `0.5 k (2V)^2`.
-/// Setting that to 10 kT (43 pN*nm) — the same thermal-inaccessibility argument used
-/// for steric overlap — gives `k = 557`; 550 is the rounded value in use, putting a
-/// flip at 9.9 kT against 0.6 kT for bending a stack 1 deg/bp.
-///
-/// `V` is a **volume**, so this constant is pN/nm^5. Do NOT read its magnitude by
+/// `V` is a volume, so this constant is pN/nm^5. Do not read its magnitude by
 /// analogy with a stretch constant, and do not transfer it to a KL of different
-/// geometry without re-running [`ChiralityTerm::flip_energy`] — the cost scales as
-/// `V^2`. Python: `K_CHIRALITY`.
+/// geometry without re-running [`ChiralityTerm::flip_energy`] — the cost scales
+/// as `V^2`.
 pub const K_CHIRALITY: f64 = 550.0;
 
 /// The 4-point index groups, one per base-pair step of a KL.
 ///
-/// Row `k` is `[i_k, j_k, i_{k+1}, j_{k+1}]`, matching the tetrahedron whose signed
-/// volume encodes that step's handedness.
+/// Row `k` is `[i_k, j_k, i_{k+1}, j_{k+1}]`, matching the tetrahedron whose
+/// signed volume encodes that step's handedness.
 ///
-/// `kl` must be the **antiparallel** pair list (`fwd[0]` with `rev[-1]`), which is
-/// what `io::pyfurnace_pk::KissingLoop::pairs` holds. A parallel pairing gives
-/// four points in a different cyclic order and therefore the opposite sign on every
-/// step — and it fails silently, since the volumes are still self-consistent.
-/// Python: `step_quads`.
+/// `kl` must be the antiparallel pair list (`fwd[0]` with `rev[-1]`). A parallel
+/// pairing gives four points in a different cyclic order and therefore the
+/// opposite sign on every step, and fails silently since the volumes stay
+/// self-consistent.
 #[must_use]
 pub fn step_quads(kl: &[(usize, usize)]) -> Vec<[usize; 4]> {
     if kl.len() < 2 {
@@ -82,11 +51,9 @@ pub fn step_quads(kl: &[(usize, usize)]) -> Vec<[usize; 4]> {
 
 /// Signed tetrahedron volume (nm^3, times 6) for each quad.
 ///
-/// Python: `signed_volumes`, which computes `u . (v x w)` — the scalar triple
-/// product, i.e. **six times** the tetrahedron volume. The docstring says "volume";
-/// the arithmetic says triple product. `K_CHIRALITY` was calibrated against
-/// whatever this function returns, so the factor of 6 is absorbed into the constant
-/// and must not be "corrected" here.
+/// Computes `u . (v x w)`, the scalar triple product — six times the
+/// tetrahedron volume. `K_CHIRALITY` is calibrated against this scaled value,
+/// so the factor of 6 must not be "corrected" here.
 #[must_use]
 pub fn signed_volumes(pos: &Positions, quads: &[[usize; 4]]) -> Vec<f64> {
     quads
@@ -116,8 +83,6 @@ pub struct ChiralityTerm {
 
 impl ChiralityTerm {
     /// Build from explicit quads and references.
-    ///
-    /// Python: `ChiralityTerm.__init__`, whose only validation is the length match.
     pub fn new(quads: Vec<[usize; 4]>, v_ref: Vec<f64>, k_chi: f64, n_nt: usize) -> Result<Self> {
         if quads.len() != v_ref.len() {
             return Err(Error::Inconsistent(format!(
@@ -147,10 +112,11 @@ impl ChiralityTerm {
     }
 
     /// Energy, writing the gradient into a zeroed `3N` buffer.
+    /// Energy, writing the gradient into a zeroed `3N` buffer.
     ///
-    /// Python: `ChiralityTerm.energy_gradient`. The gradient is analytic and exact:
-    /// for `V = u . (v x w)` with `u = b - a` etc., `dV/db = v x w`, `dV/dc = w x u`,
-    /// `dV/dd = u x v`, and `dV/da` is minus their sum. No finite difference.
+    /// The gradient is analytic and exact: for `V = u . (v x w)` with
+    /// `u = b - a` etc., `dV/db = v x w`, `dV/dc = w x u`, `dV/dd = u x v`, and
+    /// `dV/da` is minus their sum.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.quads.is_empty() {
             return 0.0;
@@ -174,7 +140,6 @@ impl ChiralityTerm {
             add(g, q[1], vw, f);
             add(g, q[2], wu, f);
             add(g, q[3], uv, f);
-            // Python: `np.add.at(g, ia, -f * (vw + wu + uv))`.
             let sum = [
                 vw[0] + wu[0] + uv[0],
                 vw[1] + wu[1] + uv[1],
@@ -194,10 +159,11 @@ impl ChiralityTerm {
     }
 
     /// Energy each step would cost if its handedness were reversed.
+    /// Energy each step would cost if its handedness were reversed.
     ///
-    /// Python: `flip_energy`. **This is the number to calibrate `k_chi` against**:
-    /// it should sit around 10 kT (43 pN*nm), so a flipped step is thermally
-    /// inaccessible without the term overwhelming bending.
+    /// This is the number to calibrate `k_chi` against: it should sit around
+    /// 10 kT (43 pN*nm), so a flipped step is thermally inaccessible without
+    /// the term overwhelming bending.
     #[must_use]
     pub fn flip_energy(&self, pos: &Positions) -> Vec<f64> {
         signed_volumes(pos, &self.quads)
@@ -213,31 +179,16 @@ impl ChiralityTerm {
     /// Build a term covering every KL, open and closed alike, with `v_ref` taken
     /// from a formed loop.
     ///
-    /// Python: `ChiralityTerm.for_case`. Differences, both deliberate:
-    ///
-    /// - `is_open` is a **caller-supplied predicate over geometry**, not an
-    ///   annotation lookup. Python calls `loop.open_by_geometry(P)`; this port takes
-    ///   the answer as an argument so the type system cannot be handed a `dE`-derived
-    ///   openness by mistake. Pass `RelaxationCase::open_loops`-style geometry
-    ///   openness — the **max** rung gap, not the mean.
-    /// - `reference` names the loop and positions explicitly when a sibling design
-    ///   supplies them, mirroring the `reference_kl` / `reference_pos` path that
-    ///   `pipeline` uses. When `None`, the first geometrically-closed loop of this
-    ///   design is used, measured on `pos`.
+    /// `is_open` is a caller-supplied predicate over geometry, not an annotation
+    /// lookup — pass geometry openness (the max rung gap, not the mean).
+    /// `reference` names the loop and positions explicitly when supplied; when
+    /// `None`, the first geometrically-closed loop of this design is used.
     ///
     /// # Errors
     ///
-    /// - no geometrically-formed loop to take a reference from (an open KL has no
-    ///   defined register to copy, the same reason `kl_template` refuses);
-    /// - the reference has the **opposite handedness** to more than half the built
-    ///   steps — see the module docs for the measured failure this prevents.
-    ///
-    /// Both surface as [`Error::Inconsistent`]. Python raises a bare `ValueError`
-    /// for each; `error.rs` belongs to the Elastic core track, so rather than add a
-    /// variant to another track's file this reuses the closest existing one. If that
-    /// track later adds a general `Invalid`, these two should move to it — the
-    /// distinction matters, because a wrong-handedness reference is a *caller* error
-    /// (wrong sibling design) rather than an internal inconsistency.
+    /// - no geometrically-formed loop to take a reference from;
+    /// - the reference has the opposite handedness to more than half the built
+    ///   steps.
     pub fn for_loops(
         pos: &Positions,
         loops: &[Vec<(usize, usize)>],
@@ -265,9 +216,9 @@ impl ChiralityTerm {
         let mut vrefs = Vec::new();
         for loop_pairs in loops {
             let q = step_quads(loop_pairs);
-            // Python truncates BOTH to the shorter length, so a KL longer than the
+            // Both are truncated to the shorter length, so a KL longer than the
             // reference is only partly restrained and a shorter one truncates the
-            // reference. Reproduced.
+            // reference.
             let n = q.len().min(v_src.len());
             if n == 0 {
                 continue;
@@ -290,10 +241,9 @@ impl ChiralityTerm {
         if wrong * 2 > v.len() {
             let mut sorted = v.clone();
             sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            // numpy's `np.median` AVERAGES the two central values on an even
-            // count; the upper-middle element would diverge there. Only a diagnostic
-            // in the error message, but a wrong number in a failure report is what
-            // sends the next reader to the wrong loop.
+            // The median averages the two central values on an even count; this
+            // value is only a diagnostic in the error message, but a wrong number
+            // there sends the next reader to the wrong loop.
             let n = sorted.len();
             let median = if n % 2 == 1 {
                 sorted[n / 2]
@@ -314,8 +264,8 @@ impl ChiralityTerm {
 }
 
 impl crate::solve::Term for ChiralityTerm {
-    /// Reports the reference dumps' own label, so a term accidentally added to the
-    /// solved energy is visible in a per-term breakdown rather than silent.
+    /// Reports the reference label, so a term accidentally added to the solved
+    /// energy is visible in a per-term breakdown rather than silent.
     fn name(&self) -> &'static str {
         "chirality_bendable_only"
     }
@@ -362,8 +312,8 @@ mod tests {
 
     #[test]
     fn a_reflection_flips_the_volume_sign_while_preserving_every_distance() {
-        // The reason this term exists: a mirror image has identical bond lengths
-        // and identical angles, so a distance-and-angle network cannot see it.
+        // A mirror image has identical bond lengths and identical angles, so a
+        // distance-and-angle network cannot see it.
         let (pos, pairs) = kl(1.0);
         let quads = step_quads(&pairs);
         let v = signed_volumes(&pos, &quads);
@@ -413,7 +363,7 @@ mod tests {
 
     #[test]
     fn the_gradient_is_analytic_and_matches_a_central_difference() {
-        // Unlike curl and propeller there is NO finite difference here: the triple
+        // Unlike curl and propeller there is no finite difference here: the triple
         // product's derivative is a cross product, exactly.
         let (pos, pairs) = kl(1.0);
         let mut perturbed = pos.clone();
@@ -430,15 +380,10 @@ mod tests {
 
     #[test]
     fn a_reference_of_the_wrong_handedness_is_refused_not_warned_about() {
-        // THE measured failure the Python note records: on the nanopore, `dE` marked
-        // an open partially-zipped loop as closed, its splayed step gave
-        // V_ref = +0.2106 while 95 steps of 19 formed loops read V = -0.197, and the
-        // term then fought every correct KL — 2626 of 2630 pN*nm of chirality energy
-        // sat in the CLOSED loops.
-        //
-        // Reproduced here by handing a LEFT-handed reference to a right-handed
-        // design. The check must ERROR: downgrading it to a warning is what let the
-        // original failure through.
+        // A reference of the wrong handedness must be refused, not warned about:
+        // a formed KL has one handedness, so a majority sign disagreement means
+        // the reference came from an open or mis-registered loop. Downgrading
+        // this check to a warning would let that failure through silently.
         let (pos, pairs) = kl(1.0);
         let (bad_pos, bad_pairs) = kl(-1.0);
         let err = ChiralityTerm::for_loops(
@@ -468,17 +413,15 @@ mod tests {
 
     #[test]
     fn openness_comes_from_geometry_and_an_all_open_design_is_refused() {
-        // Domain rule 1: `dE` misreports openness (dE == 0.0 occurs in the wild on 7
-        // of the nanopore's 21 loops). This signature takes openness as a geometric
-        // fact, and with every loop open there is no register to copy — the same
-        // reason `kl_template` refuses.
+        // Openness is a geometric fact, not read from an annotation; with every
+        // loop open there is no register to copy.
         let (pos, pairs) = kl(1.0);
         let err = ChiralityTerm::for_loops(&pos, &[pairs.clone()], &[true], None, K_CHIRALITY)
             .expect_err("all loops open");
         assert!(format!("{err}").contains("no formed KL"), "{err}");
-        // An OPEN loop is still restrained when some other loop is closed — the term
-        // covers every KL, open and closed alike, which is how an open one gets
-        // pulled toward the right handedness.
+        // An open loop is still restrained when some other loop is closed — the
+        // term covers every KL, open and closed alike, which is how an open one
+        // gets pulled toward the right handedness.
         let two = vec![pairs.clone(), pairs.clone()];
         let t = ChiralityTerm::for_loops(&pos, &two, &[true, false], None, K_CHIRALITY)
             .expect("the second loop supplies the reference");
@@ -487,16 +430,14 @@ mod tests {
 
     #[test]
     fn the_flip_cost_is_near_the_ten_kT_the_constant_was_calibrated_for() {
-        // K_CHIRALITY is calibrated, so the calibration is the test: a flipped step
-        // should sit near 10 kT (43 pN*nm) — thermally inaccessible without
-        // overwhelming bending.
+        // K_CHIRALITY is calibrated so that a flipped step sits near 10 kT
+        // (43 pN*nm) — thermally inaccessible without overwhelming bending.
         let (pos, pairs) = kl(1.0);
         let t =
             ChiralityTerm::for_loops(&pos, &[pairs], &[false], None, K_CHIRALITY).expect("closed");
         let flip = t.flip_energy(&pos);
         for f in &flip {
-            // Order-of-magnitude, not exact: the constant was calibrated on a real
-            // 6-bp KL geometry (|V| = 0.196), and this fixture is idealised.
+            // Order-of-magnitude, not exact: the fixture geometry is idealised.
             assert!(
                 *f > 4.0 && *f < 400.0,
                 "flip cost {f} pN*nm should be within an order of the 43 pN*nm target"

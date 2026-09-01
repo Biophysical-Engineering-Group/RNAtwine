@@ -1,32 +1,13 @@
 //! The residue libraries, embedded — no filesystem dependency of any kind.
 //!
-//! Python: `data/residues.py` (the C1'-centred monomer table) plus the two
-//! vendored PDB files `data/RNA_lib.pdb` and `data/RNA_lib_full.pdb`.
+//! Sources: the C1'-centred monomer table and the two vendored PDB files
+//! `RNA_lib.pdb` and `RNA_lib_full.pdb`. `include_str!` is used so the asset
+//! is always in the executable or the build fails, rather than being read at
+//! runtime and possibly missing.
 //!
-//! # Why embedding, not reading
-//!
-//! The Python `pyproject.toml` records the failure this removes: a missing
-//! `package-data` entry made the wheel install and import cleanly and then raise
-//! `FileNotFoundError` on the first `build_duplex()` call. That is invisible from
-//! a source checkout and shows up only from an installed wheel — exactly the
-//! configuration a shipped desktop binary is in. `include_str!` makes it
-//! unreproducible: the asset is in the executable or the build fails.
-//!
-//! # `RNALIB` is not a second copy of `RNA_lib.pdb`
-//!
-//! MEASURED before deciding: `data/residues.py`'s `_RNALIB_RAW` and the four
-//! residues of `data/RNA_lib.pdb` are **bit-identical**, atom for atom and in the
-//! same per-residue atom order (checked with `read_pdb_residues` against
-//! `RNALIB`; zero differing coordinates, zero differing orders). So the monomer
-//! table is *derived* here from
-//! [`rnatwine_core::analysis::helixfit::RNA_LIB_PDB`], the copy Phase 2 already
-//! embedded, rather than transcribed. Transcribing it would be a second copy
-//! that can drift, which the core's module docs explicitly ask this crate not to
-//! create.
-//!
-//! `RNA_lib_full.pdb` (788 KB) has no prior home, so it is added to the same
-//! `rnatwine-core/assets/` directory and embedded here — one directory, two
-//! assets, no filesystem reads.
+//! The monomer table is derived from
+//! [`rnatwine_core::analysis::helixfit::RNA_LIB_PDB`] rather than transcribed,
+//! to avoid a second copy that can drift out of sync.
 
 use std::collections::BTreeMap;
 
@@ -36,31 +17,22 @@ use rnatwine_core::geom::Vec3;
 use crate::error::{Error, Result};
 
 /// The full-atom motif library: hairpins, kissing loops, crossovers, aptamers.
-///
-/// Python: `data/RNA_lib_full.pdb`, reached by `library_chains` /
-/// `library_variants` through an `os.path.join` on `__file__`.
 pub const RNA_LIB_FULL_PDB: &str = include_str!("../../rnatwine-core/assets/RNA_lib_full.pdb");
 
 /// The monomer library, re-exported so a caller need not know it lives in core.
-///
-/// Python: `data/RNA_lib.pdb`.
 pub const RNA_LIB_PDB_TEXT: &str = RNA_LIB_PDB;
 
 /// One residue: atom name -> coordinate, **in insertion order**.
 ///
-/// Order is load-bearing rather than incidental. Python residues are dicts,
-/// `write_pdb` iterates `a.items()` directly, and the emitted ATOM records
-/// therefore follow insertion order — so a port keyed on a `BTreeMap` writes a
-/// correctly-shaped file with its atoms permuted, which no coordinate test
-/// catches but every diff does.
+/// Order is load-bearing: emitted ATOM records follow insertion order, so a
+/// map that reorders atoms writes a correctly-shaped file with atoms permuted.
 pub type Residue = Vec<(String, Vec3)>;
 
-/// Normalise `*` to `'` in an atom name. Python: `data/residues.py::prime`.
+/// Normalise `*` to `'` in an atom name.
 ///
 /// The monomer library uses the older `C1*` notation and deposited files use
 /// `C1'`. An exact-match atom filter on the wrong one returns nothing
-/// **silently**; the Python module docstring records that this has cost
-/// debugging time in that project more than once. Normalise at every boundary.
+/// silently. Normalise at every boundary.
 #[must_use]
 pub fn prime(name: &str) -> String {
     name.replace('*', "'")
@@ -75,9 +47,7 @@ pub fn unprime(name: &str) -> String {
     name.replace('\'', "*")
 }
 
-/// Map a sequence character to a library residue key.
-///
-/// Python: `data/residues.py::_lib_base`, including its default-to-`A` tail for
+/// Map a sequence character to a library residue key, defaulting to `A` for
 /// characters in neither the library nor the ambiguity table.
 #[must_use]
 pub fn lib_base(base: char) -> char {
@@ -91,12 +61,10 @@ pub fn lib_base(base: char) -> char {
     }
 }
 
-/// Watson-Crick complement. Python: `data/residues.py::RNA_COMP`.
+/// Watson-Crick complement.
 ///
-/// Note the Python table maps `N -> N` and `K -> K`, i.e. an ambiguity code is
-/// its own "complement". Reproduced: `build_duplex` calls this before
-/// `_lib_base`, so the identity mapping is what puts an `A` (via `_lib_base`) on
-/// the partner strand rather than raising.
+/// An ambiguity code maps to itself (`N -> N`, `K -> K`); combined with
+/// [`lib_base`] this puts an `A` on the partner strand rather than raising.
 #[must_use]
 pub fn rna_comp(base: char) -> Option<char> {
     match base.to_ascii_uppercase() {
@@ -112,9 +80,9 @@ pub fn rna_comp(base: char) -> Option<char> {
 
 /// Sugar and backbone atoms, shared by every base.
 ///
-/// Python: `io/pdb.py::SUGAR_ATOMS`. Anything **not** in this set is base ring,
-/// which is what [`crate::place::swap_base_ring`] replaces. Both notations are
-/// listed, as in Python, so a membership test is correct before normalisation.
+/// Anything not in this set is base ring, which is what
+/// [`crate::place::swap_base_ring`] replaces. Both prime notations are listed
+/// so a membership test is correct before normalisation.
 pub const SUGAR_ATOMS: [&str; 23] = [
     "P", "O1P", "O2P", "OP1", "OP2", "O5*", "C5*", "C4*", "O4*", "C3*", "O3*", "C2*", "O2*", "C1*",
     "O5'", "C5'", "C4'", "O4'", "C3'", "O3'", "C2'", "O2'", "C1'",
@@ -127,8 +95,6 @@ pub fn is_sugar(name: &str) -> bool {
 }
 
 /// Base ring atoms, for planarity checks and centroid comparisons.
-///
-/// Python: `io/pdb.py::RING`.
 #[must_use]
 pub fn ring(base: char) -> &'static [&'static str] {
     match base {
@@ -139,9 +105,6 @@ pub fn ring(base: char) -> &'static [&'static str] {
 }
 
 /// The C1'-centred monomer library, in `*` notation and library atom order.
-///
-/// Python: `data/residues.py::RNALIB`. Derived from the embedded
-/// `RNA_lib.pdb` — see the module docs for the measurement that licenses it.
 ///
 /// # Errors
 ///
@@ -166,9 +129,6 @@ pub fn rnalib() -> Result<BTreeMap<char, Residue>> {
 
 /// The monomer for `base`, with `'` prime names, as the placement passes want it.
 ///
-/// Python: `{prime(k): v for k, v in RNALIB[_lib_base(b)].items()}`, a pattern
-/// repeated verbatim in `place_linker` and `place_loop_outs`.
-///
 /// # Errors
 ///
 /// Propagates [`rnalib`].
@@ -185,10 +145,8 @@ pub fn atom<'a>(res: &'a [(String, Vec3)], name: &str) -> Option<&'a Vec3> {
     res.iter().find(|(a, _)| a == name).map(|(_, v)| v)
 }
 
-/// Look an atom up under either prime notation.
-///
-/// Python does this ad hoc (`ra.get("C1'", ra.get("C1*"))`); centralised so a
-/// missed site cannot silently read `None`.
+/// Look an atom up under either prime notation, so a missed site cannot
+/// silently read `None`.
 #[must_use]
 pub fn atom_either<'a>(res: &'a [(String, Vec3)], name: &str) -> Option<&'a Vec3> {
     atom(res, name)
@@ -212,24 +170,13 @@ pub fn uses_asterisk(res: &[(String, Vec3)]) -> bool {
 }
 
 // ── the full-atom motif library ─────────────────────────────────────────────
-
 /// Every threaded variant: `chain -> resnum -> base_type -> residue`.
 ///
-/// Python: `io/pdb.py::library_variants`.
-///
-/// # Sequence-threaded chains, and the corruption a naive reader produces
-///
-/// Several chains are not ordinary PDB strands but small libraries: the designer
-/// threaded A, U, C and G through every position with Rosetta so a KL can be
-/// placed with a specific connector sequence. Chain K, the 180KL, carries all
-/// four bases at residue numbers 2-12 — 85 ATOM lines per residue number instead
-/// of ~23 — with **identical** backbone coordinates and only the base differing.
-///
-/// A reader keyed on `(chain, resnum)` merges those four into one residue: the
-/// backbone overwrites harmlessly since it is identical, but base atoms from all
-/// four types coexist in one dict. That is a corrupt residue, and it is what an
-/// earlier Python version produced. Keying on `(chain, resnum, restype)` — as
-/// here — keeps them apart.
+/// Some chains thread all four bases through the same positions (e.g. a
+/// kissing-loop chain with identical backbone coordinates and only the base
+/// differing at each residue number). Keying on `(chain, resnum, restype)`,
+/// rather than just `(chain, resnum)`, keeps those variants from merging into
+/// one corrupt residue with atoms from multiple base types.
 ///
 /// # Errors
 ///
@@ -257,18 +204,10 @@ pub fn library_variants(
 
 /// `chain -> [residue]` in FILE ORDER, one residue per residue number.
 ///
-/// Python: `io/pdb.py::library_chains`. `base` selects which variant to return
-/// at multi-variant positions; the default keeps the **first type encountered**
-/// per position, which is only safe for single-variant chains and is reproduced
-/// exactly — Python's `next(iter(variants.values()))` over a dict built in file
-/// order.
-///
-/// Note this is where the port's data structure has to be careful: Python's
-/// `variants` dict is insertion-ordered by first appearance of the *residue
-/// type*, so "first type encountered" means first in the file, not first
-/// alphabetically. A `BTreeMap` keyed on the type string would silently answer
-/// `A` where the file's first record is `G`. The first-seen order is therefore
-/// tracked explicitly.
+/// `base` selects which variant to return at multi-variant positions; the
+/// default keeps the first type encountered in the file at that position
+/// (not alphabetical order), so first-seen order is tracked explicitly rather
+/// than via a sorted map.
 ///
 /// # Errors
 ///
@@ -313,10 +252,7 @@ pub fn library_chains(text: &str, base: Option<char>) -> Result<BTreeMap<char, V
 
 /// Residues in FILE ORDER as `(residues, base_types)`, filtered to `keep`.
 ///
-/// Python: `io/pdb.py::read_pdb_residues`. Order of appearance, **not** residue
-/// number: the Python docstring records that the 6HBC/7ptk correspondence lands
-/// only this way — offset 0 by appearance puts 301 of 315 pairs at canonical
-/// C1'-C1', while indexing by residue number and offsetting +1 gives 8 of 314.
+/// Order of appearance, not residue number.
 ///
 /// # Errors
 ///
@@ -329,10 +265,9 @@ pub fn read_pdb_residues(text: &str, keep: &str) -> Result<(Vec<Residue>, Vec<St
         let Some((ch, rn, rt, name, xyz)) = parse_atom_line(line, ln)? else {
             continue;
         };
-        // Python's `if keep and t not in keep`: a SUBSTRING test on the joined
-        // string, so a three-letter residue name like "ALA" is excluded from
-        // "ACGU" but so is any name that happens to be a substring. Reproduced
-        // as written rather than as intended.
+        // `keep` is matched as a substring of the joined type string, so a
+        // three-letter residue name can be excluded even if it happens to be
+        // a substring of `keep`.
         if !keep.is_empty() && !keep.contains(&rt) {
             continue;
         }
@@ -350,9 +285,8 @@ pub fn read_pdb_residues(text: &str, keep: &str) -> Result<(Vec<Residue>, Vec<St
 
 /// The residues of a named KL motif, in chain order.
 ///
-/// Python: `io/pdb.py::motif_residues`. Returns the FULL library chain — callers
-/// decide which residues are the anchor pair and which the motif body, using
-/// [`crate::kl::KL_MOTIFS`].
+/// Returns the FULL library chain — callers decide which residues are the
+/// anchor pair and which the motif body, using [`crate::kl::KL_MOTIFS`].
 #[must_use]
 pub fn motif_residues<'a>(
     name: &str,
@@ -365,9 +299,9 @@ pub fn motif_residues<'a>(
 /// Parse one PDB ATOM/HETATM record. `Ok(None)` for any other line.
 ///
 /// Fixed-column, as PDB is: chain 21, resnum 22..26, resname 17..20, atom name
-/// 12..16, coordinates 30..38 / 38..46 / 46..54. Byte-indexed rather than
-/// char-indexed because a PDB record is ASCII by specification and byte offsets
-/// are what the format defines.
+/// 12..16, coordinates 30..38 / 38..46 / 46..54. Byte-indexed since a PDB
+/// record is ASCII by specification and byte offsets are what the format
+/// defines.
 fn parse_atom_line(line: &str, ln: usize) -> Result<Option<(char, i32, String, String, Vec3)>> {
     if !(line.starts_with("ATOM") || line.starts_with("HETATM")) {
         return Ok(None);
@@ -418,7 +352,7 @@ mod tests {
                  recursion work; got {c1:?}"
             );
         }
-        // Atom counts, MEASURED against Python's `RNALIB`: A 22, C 20, G 23, U 20.
+        // Atom counts per base: A 22, C 20, G 23, U 20.
         assert_eq!(lib[&'A'].len(), 22);
         assert_eq!(lib[&'C'].len(), 20);
         assert_eq!(lib[&'G'].len(), 23);
@@ -456,8 +390,6 @@ mod tests {
     #[test]
     fn library_chains_keeps_file_order_and_the_first_variant() {
         let ch = library_chains(RNA_LIB_FULL_PDB, None).expect("parses");
-        // From the file: chain K is 13 residues, T and U are 6 (a tetraloop plus
-        // its closing pair), V is 11 and W is 4 (the bKL halves).
         assert_eq!(ch[&'K'].len(), 13);
         assert_eq!(ch[&'T'].len(), 6);
         assert_eq!(ch[&'U'].len(), 6);

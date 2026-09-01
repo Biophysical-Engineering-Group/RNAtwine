@@ -1,29 +1,10 @@
 //! Writing a relaxed structure back to an oxDNA `.dat`.
 //!
-//! Ported from Python `analysis/report.py::write_configuration`.
+//! The header, box line, and trailing columns are carried through unmodified.
 //!
-//! # The deliverable is round-trip, not output
-//!
-//! A `.dat` that PyfuRNAce, oxView and the Python tooling cannot read is a broken
-//! deliverable however clean the Rust side looks, so the parity test writes a
-//! relaxed structure here and reads it back with the **Python** reader, asserting
-//! the coordinates survive. The template's header (`t`, `b`, `E`) and every
-//! trailing column are carried through unmodified: the box line in particular is
-//! not ours to invent, and a viewer that reads it will place the structure in the
-//! wrong periodic cell if it changes.
-//!
-//! # Orientation vectors must be ROTATED, not copied
-//!
-//! Each row of a `.dat` is `com(3) a1(3) a3(3) [v(3) L(3)]`. `a1` and `a3` are the
-//! nucleotide's base-pointing and stacking directions; they are **not** derivable
-//! from backbone-site positions, but they DO transform with the local frame. With
-//! `pos_built` supplied, [`crate::analysis::report::local_rotations`] fits a
-//! rotation per nucleotide over its own neighbourhood and both vectors are turned
-//! by it. Without it they are copied unchanged, which is wrong for any structure
-//! whose parts rotated: a body that turns 90 degrees writes moved backbone sites
-//! but bases still pointing the way they did in the built structure, and oxView
-//! draws the base pairs visibly out of phase while the positions themselves are
-//! correct.
+//! `a1`/`a3` are not derivable from backbone positions alone; if `pos_built` is
+//! supplied, [`crate::analysis::report::local_rotations`] fits a per-nucleotide
+//! rotation and rotates both vectors, otherwise they are copied unchanged.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -35,33 +16,20 @@ use crate::linalg::mat_vec;
 use crate::units::OXU_TO_NM;
 
 /// Neighbourhood half-width the orientation rotations are fitted over.
-/// Python: `local_rotations(..., window=2)`, its signature default.
 pub const ROTATION_WINDOW: usize = 2;
 
 /// Write relaxed coordinates to an oxDNA `.dat`, reusing a template's header.
 ///
-/// Python: `write_configuration`. `pos_nm` is in **nm** and is divided by
-/// [`OXU_TO_NM`] on the way out, since a `.dat` is in oxDNA units.
-///
-/// Supply `pos_built` unless you know the motion was a pure translation — see the
-/// module docs. `pairs` joins each nucleotide's base-pair partner to the
-/// neighbourhood its rotation is fitted over, and is ignored when `pos_built` is
-/// `None`.
-///
-/// # Formatting, which is part of the contract
-///
-/// Positions are written `%.6f` and rotated orientation vectors `%.12f`, matching
-/// Python exactly. **Untouched columns are copied as their original TEXT**, not
-/// reparsed and reformatted — so a template carrying velocities or angular momenta
-/// round-trips them bit-for-bit rather than through a float. Rows are joined with
-/// single spaces and the file ends with one newline, as Python's
-/// `"\n".join(out) + "\n"` gives.
+/// `pos_nm` is in nm and divided by [`OXU_TO_NM`] on output. Supply `pos_built`
+/// unless the motion was a pure translation; `pairs` gives each nucleotide's
+/// base-pair partner for the rotation fit and is ignored when `pos_built` is
+/// `None`. Untouched columns are copied verbatim as text, not reparsed.
 ///
 /// # Errors
 ///
 /// [`Error::Format`] when the template has a different particle count from
-/// `pos_nm` (Python raises `ValueError` with the same two numbers), or fewer than
-/// three header lines; [`Error::Io`] on a read or write failure.
+/// `pos_nm`, or fewer than three header lines; [`Error::Io`] on a read or
+/// write failure.
 pub fn write_configuration(
     path: impl AsRef<Path>,
     pos_nm: &Positions,
@@ -75,9 +43,6 @@ pub fn write_configuration(
 }
 
 /// [`write_configuration`]'s output as a `String`, without touching the disk.
-///
-/// Exists so a test can assert the rendered text and so the GUI can hand a
-/// download a buffer; the file-writing wrapper is a one-liner over it.
 ///
 /// # Errors
 ///
@@ -105,10 +70,7 @@ pub fn render_configuration_from_str(
     pos_built: Option<&Positions>,
     pairs: &[(usize, usize)],
 ) -> std::result::Result<String, String> {
-    // Python: `open(...).read().split("\n")`, then `lines[:3]` as the header and
-    // the non-blank remainder as the body. `str::lines` additionally strips a
-    // trailing `\r`, which is strictly more forgiving on a CRLF file and cannot
-    // change the parse of a clean export.
+    // `str::lines` additionally strips a trailing `\r`, tolerating CRLF input.
     let lines: Vec<&str> = template.lines().collect();
     if lines.len() < 3 {
         return Err(format!(
@@ -154,17 +116,15 @@ pub fn render_configuration_from_str(
                 let a1 = mat_vec(&r[i], [parse(0), parse(1), parse(2)]);
                 let a3 = mat_vec(&r[i], [parse(3), parse(4), parse(5)]);
                 let a1 = unit(a1);
-                // Re-orthogonalise a3 against a1: the fitted rotation is
-                // orthogonal, but rounding in the TEMPLATE's own vectors can
-                // leave them a little off perpendicular, and oxView expects a
+                // Re-orthogonalise a3 against a1: rounding in the template's own
+                // vectors can leave them off perpendicular, and oxView expects a
                 // right-handed frame.
                 let d = dot(a3, a1);
                 let a3 = unit([a3[0] - d * a1[0], a3[1] - d * a1[1], a3[2] - d * a1[2]]);
                 for v in [a1[0], a1[1], a1[2], a3[0], a3[1], a3[2]] {
                     let _ = write!(out, " {v:.12}");
                 }
-                // Everything past a3 — velocities, angular momenta — is copied as
-                // TEXT, so it round-trips exactly.
+                // Everything past a3 is copied as TEXT so it round-trips exactly.
                 for tok in &rest[6..] {
                     out.push(' ');
                     out.push_str(tok);
@@ -239,8 +199,7 @@ mod tests {
 
     #[test]
     fn a_rotated_body_gets_rotated_orientation_vectors() {
-        // Rotate a straight run of nucleotides 90 deg about z. Every a1 in the
-        // template is +x, so every written a1 must be +y.
+        // Rotate a straight run of nucleotides 90 deg about z; every a1 must become +y.
         let n = 9;
         let built: Vec<Vec3> = (0..n).map(|k| [k as f64 * 0.5, 0.0, 0.0]).collect();
         let mut tmpl = String::from("t = 0\nb = 100.0 100.0 100.0\nE = 0 0 0\n");
@@ -254,9 +213,8 @@ mod tests {
             );
         }
         let pb = Positions::from_rows(&built);
-        // 90 deg about z is a rotation of a COLLINEAR set, so the fit is
-        // underdetermined about the line — but the image of the line itself, and
-        // hence of a1 = +x, is determined.
+        // The fit is underdetermined about the collinear line, but the image of
+        // a1 = +x under the rotation is determined.
         let moved: Vec<Vec3> = built.iter().map(|p| [-p[1], p[0], p[2]]).collect();
         let pn = Positions::from_rows(&moved);
         let s = render_configuration_from_str(&pn, &tmpl, Some(&pb), &[]).unwrap();
@@ -280,8 +238,7 @@ mod tests {
 
     #[test]
     fn a_non_orthogonal_template_frame_is_re_orthogonalised() {
-        // a3 deliberately 10 deg off perpendicular to a1. Python re-projects it;
-        // oxView expects a right-handed frame.
+        // a3 deliberately 10 deg off perpendicular to a1; must be re-projected.
         let t = "t = 0\nb = 1.0 1.0 1.0\nE = 0 0 0\n\
                  0.0 0.0 0.0 1.0 0.0 0.0 0.17364817766693 0.0 0.98480775301221\n\
                  1.0 0.0 0.0 1.0 0.0 0.0 0.17364817766693 0.0 0.98480775301221\n\
@@ -309,8 +266,7 @@ mod tests {
 
     #[test]
     fn trailing_velocity_columns_round_trip_as_text() {
-        // A template with the optional v/L columns. They must come back byte for
-        // byte, not through a float and a formatter.
+        // Optional v/L columns must round-trip byte for byte, not through a float.
         let t = "t = 0\nb = 1.0 1.0 1.0\nE = 0 0 0\n\
                  0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.0 1.0 0.123456789012345 -0.5 0.0 1e-7 2e-7 3e-7\n";
         let p = Positions::from_rows(&[[0.0, 0.0, 0.0]]);

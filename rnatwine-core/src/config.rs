@@ -1,56 +1,16 @@
-//! The run configuration: **the same TOML schema as `configs/adopted.toml`**, so
-//! a run definition transfers between the two codebases unchanged.
-//!
-//! Python: `rnatwine/config.py` plus the `configs/*.toml` files it loads.
-//!
-//! # Why the schema has to match exactly
-//!
-//! `adopted.toml`'s own header records the failure this prevents: a batch that
-//! carried its own literals silently diverged from the adopted values (it was
-//! found at `curl_scale 0.25 / k_diagonal_bend 600 / propeller_scale 0.05`
-//! against adopted `0.5 / 459.5 / 0.25`). A schema mismatch between the Rust and
-//! Python readers would reintroduce exactly that: the same file, two different
-//! physics.
-//!
-//! # Three sections, and unknown keys are errors
-//!
-//! `[run]`, `[flags]`, `[constants]`. Python's `config.SECTIONS` rejects any other
-//! section as a typo, and `config.resolve` validates every `[flags]` key against
-//! `fold`'s signature. This port keeps both refusals and adds a third:
-//!
-//! **A flag outside the adopted set is a hard error, not a silent no-op.** The
-//! Python codebase records why in `pipeline._forwarded_terms`: sixteen terms were
-//! once accepted as keywords, reported in the run record, and never built, so
-//! `fold` and `build_solve_model` returned different folds from identical
-//! keywords. Here the out-of-scope terms are not implemented at all, so accepting
-//! `dovetail_braces = true` and ignoring it would be that same defect with the
-//! same silence. [`Flags::from_toml`] names the flag and says it is out of scope.
-//!
-//! # `[constants]`
-//!
-//! Python's `apply_constants` rebinds module attributes **and** the function
-//! defaults that captured them, keyed on parameter name — a bare `setattr` would
-//! be inert for `solve.curl.MIN_AXIS_BP`, which `curl_pairs` and
-//! `CurlTerm.__init__` capture as a default argument. Rust has no such capture:
-//! constants are read at their use site. The one constant the adopted config sets
-//! is `solve.curl.MIN_AXIS_BP = 8`, which is already the code value
-//! ([`crate::units::MIN_AXIS_BP`]), so the rebind is a no-op there — but this
-//! reader still parses the section and refuses a value that would change
-//! behaviour, rather than dropping it.
+//! Run configuration: TOML schema with `[run]`, `[flags]`, `[constants]` sections.
+//! Unknown keys anywhere are errors; an unrecognised flag is a hard error, not a silent no-op.
+//! `[constants]` entries must match the compiled value; a config cannot rebind a constant at runtime.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::error::{Error, Result};
 
-/// The sections a config may declare. Anything else is a typo and raises.
-/// Python: `config.SECTIONS`.
+/// The sections a config may declare. Anything else raises.
 pub const SECTIONS: [&str; 3] = ["run", "flags", "constants"];
 
 /// The `[run]` block: what to fold and where to put it.
-///
-/// Python reads these in the batch runner, not in `fold`. They are carried here
-/// so a config round-trips.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunSection {
     /// Path to the design registry.
@@ -63,20 +23,13 @@ pub struct RunSection {
     pub workers: Option<i64>,
 }
 
-/// The adopted flag set: the 41 in-scope entries of `build_solve_model`'s 89.
-///
-/// Field names are the Python flag names verbatim, so a `[flags]` key maps to a
-/// field by name. Defaults are the **adopted-path effective values** from
-/// `ADOPTED_TERMS.md` §2 — that is, `build_solve_model`'s signature default,
-/// overridden by `fold`'s where the two disagree (§1.1: `k_rep` and
-/// `k_stack_scale`), before any config is read.
+/// The adopted flag set. Field names are the Python flag names verbatim, so a
+/// `[flags]` key maps to a field by name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flags {
-    // ── attaches or defines an ON term ──
     /// Rigid-body decomposition floor, bp. Also the capsule term's floor.
     pub min_bp: usize,
-    /// Point-repulsion stiffness. On `case.model` this reaches only the capsule
-    /// term; `fold`'s default of 6000.0 wins over `build_solve_model`'s `None`.
+    /// Point-repulsion stiffness. Reaches only the capsule term.
     pub k_rep: f64,
     /// Volumetric helix exclusion.
     pub capsules: bool,
@@ -117,34 +70,16 @@ pub struct Flags {
     /// Retarget over-long crossover backbone steps.
     pub crossover_rest: bool,
     /// Rest the loop-to-stem welds on a FORMED pose, not the compressed layout.
-    ///
-    /// Python default `False`; `configs/coax_off.toml` and `dovetail.toml` turn it
-    /// ON, and the approved 5/5 fold was produced with it. Rest lengths only — no
-    /// coordinate is moved. Python records body-loop twist error 15.6 -> 0.8 deg
-    /// and H-bond 4.53 -> 3.34 A.
+    /// Rest lengths only — no coordinate is moved.
     pub kl_formed_rest: bool,
     /// Multiplier on the KL DIAGONAL edge stiffnesses. `None` or `1.0` is off.
-    ///
-    /// The x4 boost the approved fold used, promoted upstream from `DIAG = 4.0`
-    /// inside `scripts/series_revised.py` to a real parameter. **Applied at the
-    /// very end of the assembly**, because the two match-by-value rescales key on
-    /// stiffness values and one of them collides with `K_KL_PHYSICAL`; boosting
-    /// during construction delivers edges an order of magnitude below what was
-    /// asked. See [`crate::model::kl_diag`].
+    /// Applied last, after assembly: applying it earlier would collide with
+    /// `K_KL_PHYSICAL` and understate the result by an order of magnitude.
     pub kl_diag_scale: Option<f64>,
-    /// Coaxial-chain bracing across stack boundaries. Python default `False`.
-    ///
-    /// **Accepted only as `false`.** The term is not implemented here, and this
-    /// port measured that `coax_chain = false` is byte-identical to the flag being
-    /// absent — edge digests, every counter, and the energy at built and both
-    /// perturbed geometries agree exactly on 6HBC_prog (E 2465917.7670658724) and
-    /// origami_plus2 (E 577343.4256971036). So accepting the false-valued form is
-    /// faithful rather than a silent no-op, and `true` is refused by name. The
-    /// header of `coax_off.toml` is the reason it matters: with the term ON the
-    /// clasp is held open (twist error 23.56 against 4.13 off).
+    /// Coaxial-chain bracing across stack boundaries.
+    /// **Accepted only as `false`**: the term is unimplemented, so `true` is refused by name.
     pub coax_chain: bool,
 
-    // ── parameters feeding an ON term ──
     /// Long-brace scale for the KL stem braces.
     pub brace_long_scale: f64,
     /// Capsule radius, nm. `None` uses `HELIX_RADIUS_NM`.
@@ -186,31 +121,17 @@ pub struct Flags {
     pub reference_dat: Option<String>,
     /// The sibling's `.txt`.
     pub reference_txt: Option<String>,
-    /// Which KL template family to build. Python: `kl_template_source`.
-    ///
-    /// **`coarse` stays the default.** The approved 5/5 uses it, and
-    /// `series_revised.py` moved its own default back to it after recording that
-    /// `deposited` could not reproduce the approved structures. The deposited
-    /// variants need no reference design — which is what makes a design with no
-    /// closed loop foldable on its own — but they change the answer, so the choice
-    /// is made visibly. See [`crate::model::build::TemplateChoice`].
-    ///
-    /// This is a `build_case` argument in Python, not a `build_solve_model` one,
-    /// so it reaches the case rather than the term assembly. It lives on `Flags`
-    /// anyway because that is the object the CLI, the app and the run file all
-    /// carry, and a template choice that did not round-trip through the run file
-    /// would reload as different physics.
+    /// Which KL template family to build.
+    /// Deposited variants need no reference design but change the result, so this must be set explicitly.
     pub kl_template_source: crate::model::build::TemplateChoice,
 }
 
 impl Default for Flags {
-    /// The adopted-path effective values BEFORE any config is applied — i.e.
-    /// column 3 of `ADOPTED_TERMS.md` §2 for the flags whose source is a code
-    /// default, and the code default for the rest.
+    /// The adopted-path effective values before any config is applied.
     fn default() -> Self {
         Self {
             min_bp: 6,
-            // §1.1: `fold`'s 6000.0 wins over `build_solve_model`'s None.
+            // `fold`'s 6000.0 wins over `build_solve_model`'s None.
             k_rep: 6000.0,
             capsules: true,
             kl_coaxial: true,
@@ -222,7 +143,7 @@ impl Default for Flags {
             k_diagonal_bend: None,
             crossover_natural: true,
             crossover_band: true,
-            // §1.1: `fold`'s plain route resolves None -> K_STACK_SCALE_DEFAULT.
+            // `fold`'s plain route resolves None -> K_STACK_SCALE_DEFAULT.
             k_stack_scale: crate::pipeline::K_STACK_SCALE_DEFAULT,
             seam_braces: true,
             kl_stem_braces: true,
@@ -232,8 +153,7 @@ impl Default for Flags {
             bulge_pairs: true,
             bulge_rest: true,
             crossover_rest: true,
-            // All three are Python's `build_solve_model` signature defaults: the
-            // term is OFF unless a config asks for it.
+            // Term is OFF unless a config asks for it.
             kl_formed_rest: false,
             kl_diag_scale: None,
             coax_chain: false,
@@ -265,19 +185,8 @@ impl Default for Flags {
 }
 
 impl Flags {
-    /// The **adopted-path** flag set: [`Flags::default`] with `configs/adopted.toml`'s
-    /// `[flags]` block applied.
-    ///
-    /// `Default` alone is NOT the adopted physics — it is the two signature
-    /// defaults composed, which is only mechanism 1 and 2 of the three in
-    /// `ADOPTED_TERMS.md` §1. The config is the third and it changes five values:
-    /// `kl_release_flank` false -> true, `k_diagonal_bend` None -> 459.5, and it
-    /// pins `curl_scale`, `propeller_scale` and `kl_bend_balance_k` at values that
-    /// happen to equal the code defaults (so those three are a no-op today and a
-    /// guard against a future drift in either codebase).
-    ///
-    /// Prefer [`Config::load`] on the real file where a path is available: this is
-    /// for tests and probes that must not depend on a path outside the crate.
+    /// The **adopted-path** flag set: [`Flags::default`] with `configs/adopted.toml`'s `[flags]` applied.
+    /// Prefer [`Config::load`] on a real path; this is for tests that must not depend on a path outside the crate.
     #[must_use]
     pub fn adopted() -> Self {
         Self {
@@ -291,15 +200,8 @@ impl Flags {
     }
 }
 
-/// Every flag `build_solve_model` accepts that is **out of scope**, with the
-/// reason. A config naming one of these is refused by name.
-///
-/// Python accepts all 48 and evaluates them to their default-OFF value; here the
-/// terms do not exist, so silence would be the defect `_forwarded_terms` was
-/// written to prevent.
-/// Phase 8 brought three of these into scope — `kl_formed_rest`, `kl_diag_scale`
-/// and `coax_chain` (the last as a false-only flag, measured byte-identical to
-/// absent) — so the list is 45 where it was 48.
+/// Every flag `build_solve_model` accepts that is out of scope. A config
+/// naming one of these is refused by name.
 pub const OUT_OF_SCOPE_FLAGS: [&str; 45] = [
     "bulge_steps",
     "bulge_step_scale",
@@ -356,7 +258,7 @@ pub struct Config {
     /// The resolved flag set.
     pub flags: Flags,
     /// The `[constants]` block, as dotted path -> value. Kept verbatim so a
-    /// config round-trips and so [`Config::check_constants`] can report on it.
+    /// config round-trips.
     pub constants: BTreeMap<String, f64>,
 }
 
@@ -423,26 +325,12 @@ impl Config {
         Ok(out)
     }
 
-    /// Route a `[constants]` entry that this port exposes as a FLAG onto that flag.
-    ///
-    /// Python's `apply_constants` rebinds a module attribute at runtime, so a
-    /// config can soften `model.kissing_loop.KL_STEM_K` from the library's 5.0e4
-    /// to the 3.0e3 the approved runs used. Rust reads its constants at the use
-    /// site and cannot rebind them — but `build_solve_model` already takes
-    /// `kl_stem_k`, whose `None` means "use the constant", so the config's intent
-    /// is expressible exactly. Measured on 3HT: at 3.0e3 the 32 stem braces sum to
-    /// `sum_k` 74533663.0 against 76037663.0 at 5.0e4, a difference of 32 x 47000
-    /// — so the flag genuinely reaches the brace construction and this is a
-    /// faithful translation rather than a value that is accepted and dropped.
-    ///
-    /// `KL_STEM_K` is the only such entry today. Anything else still goes through
-    /// [`Config::check_constants`], which refuses a value it cannot honour.
+    /// Routes a `[constants]` entry that is exposed as a flag onto that flag,
+    /// since constants are read at the use site in Rust and cannot be rebound at runtime.
     ///
     /// # Errors
     ///
-    /// [`Error::Inconsistent`] when the config sets BOTH the constant and the
-    /// corresponding flag to different values — two spellings of one setting
-    /// disagreeing is a config error, not something to resolve by precedence.
+    /// [`Error::Inconsistent`] when the config sets the constant and the flag to different values.
     fn apply_constants_to_flags(&mut self) -> Result<()> {
         if let Some(&want) = self.constants.get("model.kissing_loop.KL_STEM_K") {
             match self.flags.kl_stem_k {
@@ -459,25 +347,16 @@ impl Config {
         Ok(())
     }
 
-    /// Verify every `[constants]` entry against the value compiled in.
-    ///
-    /// Python rebinds the module attribute and the function defaults that captured
-    /// it. Rust reads its constants at the use site, so a config asking for a
-    /// DIFFERENT value cannot be honoured without a recompile — and honouring it
-    /// silently as a no-op is the failure mode this whole schema exists to
-    /// prevent. A matching value passes; a differing one is refused by name.
+    /// Verify every `[constants]` entry against the value compiled in; a differing value is refused by name.
     ///
     /// # Errors
     ///
-    /// [`Error::Inconsistent`] for an unrecognised dotted path or a value that
-    /// disagrees with the compiled constant.
+    /// [`Error::Inconsistent`] for an unrecognised dotted path or a mismatched value.
     pub fn check_constants(&self) -> Result<()> {
         for (path, want) in &self.constants {
             let have = match path.as_str() {
                 // Routed onto the `kl_stem_k` flag by `apply_constants_to_flags`,
-                // so ANY value is honourable here — the flag reaches the brace
-                // construction directly. Skipped rather than compared against the
-                // compiled 5.0e4, which would refuse the approved 3.0e3.
+                // so any value is honourable here.
                 "model.kissing_loop.KL_STEM_K" => continue,
                 "solve.curl.MIN_AXIS_BP" => crate::units::MIN_AXIS_BP as f64,
                 "model.build.K_DIAGONAL_BEND_SOFT" => crate::model::build::K_DIAGONAL_BEND_SOFT,
@@ -514,10 +393,7 @@ impl Flags {
     ///
     /// # Errors
     ///
-    /// [`Error::Inconsistent`] when a key is unknown, out of scope, or of the
-    /// wrong type. An out-of-scope key is named together with the reason, because
-    /// accepting it silently is the defect `pipeline._forwarded_terms` exists to
-    /// prevent.
+    /// [`Error::Inconsistent`] when a key is unknown, out of scope, or of the wrong type.
     #[allow(clippy::too_many_lines)]
     pub fn from_toml(t: &toml::Table) -> Result<Self> {
         let mut f = Self::default();
@@ -554,11 +430,9 @@ impl Flags {
                 "kl_formed_rest" => f.kl_formed_rest = req_bool(key, v)?,
                 "kl_diag_scale" => f.kl_diag_scale = opt_f64(key, v)?,
                 "coax_chain" => {
-                    // FALSE ONLY, and refused by name at `true`. The term is not
-                    // implemented; `false` is accepted because it was MEASURED
-                    // byte-identical to the flag being absent (see the field docs),
-                    // so accepting it is faithful rather than a silent no-op.
-                    // Accepting `true` would be the `_forwarded_terms` defect.
+                    // FALSE ONLY; refused by name at `true`. The term is not
+                    // implemented, but `false` is byte-identical to the flag
+                    // being absent, so accepting it is faithful.
                     if req_bool(key, v)? {
                         return Err(Error::Inconsistent(
                             "coax_chain = true is OUT OF SCOPE: the coaxial-chain term is not \
@@ -633,19 +507,8 @@ impl Flags {
 }
 
 impl Flags {
-    /// Render as a `[flags]` TOML table, the inverse of [`Flags::from_toml`].
-    ///
-    /// Added by the app-shell track so a saved run can record **the config it was
-    /// solved under** and reload it through the real validated reader rather than
-    /// through a second, unvalidated dialect. That matters more than it sounds:
-    /// the whole point of `from_toml`'s out-of-scope rejection is that a config
-    /// meaning different physics in two codebases is the failure the schema
-    /// exists to prevent, and a run file with its own serialisation format would
-    /// be exactly that second codebase.
-    ///
-    /// **Every** field is emitted, including ones equal to the default. A run
-    /// file recording only the differences would silently change meaning if a
-    /// default ever moved.
+    /// Renders as a `[flags]` TOML table, the inverse of [`Flags::from_toml`].
+    /// Emits every field, including defaults, so a saved run reloads with the exact config it was solved under.
     #[must_use]
     #[allow(clippy::too_many_lines)]
     pub fn to_toml_table(&self) -> toml::Table {
@@ -654,7 +517,7 @@ impl Flags {
             t.insert(k.to_string(), v);
         };
         // `opt_f64` reads the string "none" for a `None`, so that is what a
-        // `None` must render as — round-tripping through the real reader.
+        // `None` must render as.
         let optnum = |v: Option<f64>| {
             v.map_or_else(|| toml::Value::String("none".into()), toml::Value::Float)
         };
@@ -772,7 +635,7 @@ fn req_usize(key: &str, v: &toml::Value) -> Result<usize> {
 mod tests {
     use super::*;
 
-    /// The shipped `configs/adopted.toml`, byte for byte in the parts that matter.
+    /// The shipped `configs/adopted.toml`.
     const ADOPTED: &str = r#"
 [run]
 designs = "/somewhere/designs.py"
@@ -800,16 +663,14 @@ k_diagonal_bend  = 459.5
     #[test]
     fn the_adopted_config_parses_to_the_adopted_effective_values() {
         let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
-        // From the file.
         assert!(c.flags.kl_release_flank, "adopted.toml turns this ON");
         assert_eq!(c.flags.curl_scale, 0.5);
         assert_eq!(c.flags.propeller_scale, 0.25);
         assert_eq!(c.flags.k_diagonal_bend, Some(459.5));
         assert_eq!(c.flags.kl_bend_balance_k, 8.0e4);
-        // From the defaults, per ADOPTED_TERMS sec 1.1 — `fold` wins on both.
+        // From the defaults.
         assert_eq!(c.flags.k_rep, 6000.0);
         assert!((c.flags.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
-        // Code defaults.
         assert_eq!(c.flags.min_bp, 6);
         assert_eq!(c.flags.plain_maxiter, 400_000);
         assert_eq!(c.flags.crossover_scale, 8.0);
@@ -823,9 +684,8 @@ k_diagonal_bend  = 459.5
         let m = e.to_string();
         assert!(m.contains("dovetail_braces"), "{m}");
         assert!(m.contains("OUT OF SCOPE"), "{m}");
-        // Turning it OFF is refused too: a config that names the flag at all is
-        // written against a codebase that has the term, and accepting the
-        // false-valued form would make the schemas quietly asymmetric.
+        // A config that names an out-of-scope flag at all, even set to false, is
+        // rejected: accepting the false-valued form would make the schema asymmetric.
         assert!(Config::from_toml("[flags]\nkl_seam = false\n").is_err());
     }
 
@@ -839,25 +699,19 @@ k_diagonal_bend  = 459.5
         assert_eq!(
             OUT_OF_SCOPE_FLAGS.len(),
             45,
-            "the contract counts 45 after Phase 8"
+            "the out-of-scope contract counts 45"
         );
     }
 
     #[test]
     fn coax_chain_is_accepted_only_as_false() {
-        // The asymmetry `kl_seam` does NOT get, and the reason is a measurement
-        // rather than a preference. `coax_chain = false` was measured
-        // byte-identical to omitting the flag — edge digests, every `_n_*`
-        // counter, and the energy at built and both perturbed geometries agreed
-        // exactly on 6HBC_prog (E 2465917.7670658724) and origami_plus2
-        // (E 577343.4256971036) — so accepting it builds exactly the model the
-        // config describes. That makes coax_off.toml and dovetail.toml loadable
-        // without implementing a term neither of them switches on.
+        // `coax_chain = false` builds exactly the model the config describes, so it
+        // is accepted; this lets coax_off.toml and dovetail.toml load without
+        // implementing a term neither of them switches on.
         let c = Config::from_toml("[flags]\ncoax_chain = false\n").expect("false is accepted");
         assert!(!c.flags.coax_chain);
-        // `true` is refused BY NAME, because the term genuinely is not here and
-        // reporting a term that was never built is the defect the contract exists
-        // to prevent.
+        // `true` is refused by name: the term is not implemented, and reporting a
+        // term that was never built is what the contract prevents.
         let e = Config::from_toml("[flags]\ncoax_chain = true\n")
             .unwrap_err()
             .to_string();
@@ -867,10 +721,8 @@ k_diagonal_bend  = 459.5
 
     #[test]
     fn the_kl_stem_k_constant_is_routed_onto_the_flag() {
-        // coax_off.toml and dovetail.toml both soften the stem braces through
-        // `[constants]`, which Python implements as a runtime module rebind. Rust
-        // reads constants at the use site, so the value is routed onto the
-        // `kl_stem_k` flag instead — which `build_solve_model` already honours.
+        // `[constants]` overrides for the kissing-loop stem brace stiffness are
+        // routed onto the `kl_stem_k` flag, which `build_solve_model` honours.
         let c = Config::from_toml("[constants]\n\"model.kissing_loop.KL_STEM_K\" = 3.0e3\n")
             .expect("the approved 3.0e3 must load");
         assert_eq!(c.flags.kl_stem_k, Some(3.0e3));
@@ -909,22 +761,16 @@ k_diagonal_bend  = 459.5
 
     #[test]
     fn the_in_scope_flag_count_matches_the_contract() {
-        // Phase 8: 41 in scope + 48 out = 89 became 45 in scope + 45 out = 90.
-        //
-        // The total GREW BY ONE, and that is not an accounting slip:
-        // `kl_template_source` is a `build_case` argument, so it was never in the
-        // out-of-scope flag list to be moved off — it is a new key in the schema.
-        // The other three (`kl_formed_rest`, `kl_diag_scale`, `coax_chain`) moved
-        // from out to in, which is net-zero on the total.
+        // `kl_template_source` is a `build_case` argument, not a flag that moved
+        // between scopes, so the total in-scope-plus-out-of-scope count is 90.
         let n_in = 45;
         assert_eq!(n_in + OUT_OF_SCOPE_FLAGS.len(), 90);
     }
 
     #[test]
     fn flags_round_trip_through_the_real_reader() {
-        // The run file records config as TOML and reloads it through
-        // `from_toml`, so this is the guarantee that a reloaded run has the
-        // physics it was solved under — not a near-copy.
+        // The run file records config as TOML and reloads it through `from_toml`,
+        // so a reloaded run has exactly the physics it was solved under.
         for f in [Flags::default(), Flags::adopted()] {
             let back = Flags::from_toml(&f.to_toml_table()).expect("re-parses");
             assert_eq!(f, back, "a flag did not survive the round trip");
@@ -933,9 +779,8 @@ k_diagonal_bend  = 459.5
 
     #[test]
     fn a_none_valued_flag_round_trips_as_none_not_as_a_number() {
-        // `k_diagonal_bend: None` and `Some(459.5)` are different physics: the
-        // first leaves the builder's emitted value alone, the second rescales.
-        // Rendering `None` as 0.0 would be a silent third behaviour.
+        // `k_diagonal_bend: None` and `Some(459.5)` are different physics: `None`
+        // leaves the builder's emitted value alone, `Some` rescales it.
         let f = Flags {
             k_diagonal_bend: None,
             kl_stem_k: None,
@@ -949,8 +794,7 @@ k_diagonal_bend  = 459.5
     #[test]
     fn every_in_scope_flag_appears_in_the_rendered_table() {
         // A field added to `Flags` but forgotten in `to_toml_table` would make
-        // saved runs silently drop it. The two optional path fields are absent
-        // when None, so they are excluded from the count.
+        // saved runs silently drop it.
         let t = Flags::adopted().to_toml_table();
         assert_eq!(
             t.len(),

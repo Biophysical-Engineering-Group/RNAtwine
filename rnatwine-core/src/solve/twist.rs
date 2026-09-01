@@ -1,82 +1,54 @@
-//! Ported from Python `solve/twist.py`.
+//! Per-step twist restraint: each base-pair step rests at its built twist and
+//! pays a harmonic penalty for deviation.
 //!
-//! Owned by the **Structural terms** track.
-//!
-//! Per-step twist, priced rather than bounded: each base-pair step rests at the
-//! twist it was built with and pays for deviation.
-//!
-//! # Why this term is not optional
-//!
-//! The stack truss has **no torsional stiffness without it**. An `n`-bp stack
-//! built from rungs and cross-diagonals is a mechanism, not a rigid body: by the
-//! Maxwell count it retains `n - 2` internal zero-energy modes, and coherent
-//! over/under-twist is one of them. The measurement in `ElasticModel`'s docs is
-//! blunt — re-winding a stack costs **0.0000 kT** with this term off. Rescaling
-//! `k_diagonal` cannot fix it; the missing constraint is a penalty on base-pair
-//! azimuth, and no amount of stretch stiffness supplies one.
-//!
-//! Rest angles come from the built geometry, so the term contributes exactly zero
-//! at the input — which is why its absence is invisible until something twists.
+//! Without this term the stack truss has no torsional stiffness: an `n`-bp
+//! stack built from rungs and cross-diagonals retains `n - 2` internal
+//! zero-energy modes, one of which is coherent over/under-twist.
 
 use crate::geom::{norm, sub, Positions, Vec3};
 use crate::linalg::{cross, scale};
 
-/// Rise per base pair, nm — the A-form step used throughout the project.
+/// Rise per base pair, nm — the A-form step used throughout this crate.
 pub const RISE_NM: f64 = 0.281;
 
 /// dsRNA torsional modulus, pN*nm^2.
-///
-/// **Self-flagged as unsourced in the Python source**, like the other calibration
-/// targets in that project; the comment says to verify against a primary source
-/// before publishing. Carried across unchanged — this port reproduces the live
-/// constant, it does not adjudicate it.
 pub const C_TORSION: f64 = 428.0;
 
 /// Gain of the measured twist observable relative to true helical twist.
 ///
 /// Reading twist between midpoint-to-midpoint axes rather than about the true
-/// helical axis over-reads by a fixed factor: 1.4312 degrees observed per 1.000
-/// degree/bp of true twist. Only the *gain* affects energy, not the absolute
-/// offset, which is why a single multiplier suffices.
+/// helical axis over-reads by this fixed factor. Only the gain affects energy,
+/// not the absolute offset.
 pub const TWIST_OBS_GAIN: f64 = 1.4312;
 
-/// Per-step twist stiffness, pN*nm/rad^2. **Derived, not tuned.**
+/// Per-step twist stiffness, pN*nm/rad^2.
 ///
 /// A stack of `n` steps twisted by `dphi_true` per step costs `0.5 (C/h)
 /// dphi_true^2` per step. The observable moves by `GAIN * dphi_true`, so
-/// calibrating in the observable's own coordinate needs `k = (C/h) / GAIN^2`,
-/// which makes `0.5 k dphi_obs^2` equal the true cost exactly.
-///
-/// **Skipping the `GAIN^2` makes the term 2.05x too stiff** — verified in Python
-/// against the closed form `0.5 C Phi^2 / L` on a 33-bp stack. That is the one
-/// mistake available here, so it is stated rather than left to the formula.
+/// calibrating in the observable's own coordinate needs `k = (C/h) / GAIN^2`.
+/// Omitting `GAIN^2` makes the term too stiff by `GAIN^2`; it must not be
+/// dropped.
 pub const K_TWIST: f64 = (C_TORSION / RISE_NM) / (TWIST_OBS_GAIN * TWIST_OBS_GAIN);
 
 /// Minimum stack length to restrain, base pairs.
 ///
-/// A 1-bp "stack" has no step; 2 bp gives a single step whose local axis is poorly
-/// defined.
+/// A 1-bp "stack" has no step; 2 bp gives a single step whose local axis is
+/// poorly defined.
 pub const MIN_STACK_BP: usize = 3;
 
-/// Perpendicular rung length below which a step is DEGENERATE and exerts no force, nm.
+/// Perpendicular rung length below which a step is degenerate and exerts no force, nm.
 ///
-/// A base-pair rung's component perpendicular to the local helix axis is 0.871 nm
-/// in ideal A-form. Below this threshold the rung is effectively parallel to the
-/// axis, the twist angle about it is undefined, and the analytic gradient
-/// diverges. At 0.005 nm the threshold is 0.6% of the ideal value, so it fires
-/// only at a genuine singularity.
-///
-/// Measured in Python on `Box_straight_lids`: one step reached 0.00000 A and
-/// carried 2.9e7 pN against 555 pN at its neighbours, putting the whole-model
-/// gradient at 6.15e8 and making the design unfoldable.
+/// A base-pair rung's component perpendicular to the local helix axis is
+/// nonzero in ideal A-form geometry. Below this threshold the rung is
+/// effectively parallel to the axis, the twist angle about it is undefined,
+/// and the analytic gradient diverges.
 pub const TWIST_DEGENERATE_PERP_NM: f64 = 0.005;
 
 /// Asymmetry between under- and overtwist. `1.0` is the symmetric harmonic.
 ///
-/// A multiplier on the undertwist side only. Must be swept empirically rather than
-/// derived: undertwisting opens backbone separation while overtwisting merely
-/// shortens the helix, so the two sides are not physically equivalent. The adopted
-/// path runs at 1.0.
+/// A multiplier on the undertwist side only, set empirically: undertwisting
+/// opens backbone separation while overtwisting merely shortens the helix, so
+/// the two sides are not physically equivalent.
 pub const TWIST_UNDER_PENALTY: f64 = 1.0;
 
 /// One restrained base-pair step: `(a1, b1, a2, b2)` nucleotide indices.
@@ -84,10 +56,9 @@ pub type TwistStep = (usize, usize, usize, usize);
 
 /// Base-pair steps to restrain.
 ///
-/// Python: `twist_steps`. `exclude_pairs` drops any step touching a listed base
-/// pair — used for the pairs of a kissing loop that has **not** closed yet.
-/// Welding such a step at built geometry is the defect that kept a hinged clasp
-/// from closing (domain rule 3), so the exclusion is not optional in that case.
+/// `exclude_pairs` drops any step touching a listed base pair — used for the
+/// pairs of a kissing loop that has not closed yet, since welding such a step
+/// at built geometry would prevent it from closing.
 #[must_use]
 pub fn twist_steps(
     segments: &[Vec<(usize, usize)>],
@@ -117,17 +88,14 @@ pub fn twist_steps(
 
 /// Twist angle of one step, and `d(phi)/d(position)` for its four nucleotides.
 ///
-/// Python: `_phi_and_grad`, vectorised there over all steps; here one step at a
-/// time, since the Rust loop is the vectorisation.
-///
 /// The angle is `atan2(s, c)` with `s = uhat . (v1 x v2)` and
-/// `c = v1.v2 - (v1.uhat)(v2.uhat)` — i.e. the signed rotation of the rung vector
-/// about the local step axis `uhat`, which is the base-pair-midpoint direction.
+/// `c = v1.v2 - (v1.uhat)(v2.uhat)` — the signed rotation of the rung vector
+/// about the local step axis `uhat`, the base-pair-midpoint direction.
 ///
 /// Returns `(phi, grad)` with `grad` ordered `(a1, b1, a2, b2)`. `grad` is all
-/// zeros at a degenerate step; see [`TWIST_DEGENERATE_PERP_NM`] for why zeroing is
-/// correct there and a reciprocal floor on `1/den` is not — at a singularity the
-/// force *direction* is undefined, not merely large.
+/// zeros at a degenerate step (see [`TWIST_DEGENERATE_PERP_NM`]): at a
+/// singularity the force direction is undefined, not merely large, so a
+/// reciprocal floor on `1/den` must not be used instead.
 #[must_use]
 pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
     let (i_a1, i_b1, i_a2, i_b2) = step;
@@ -191,9 +159,8 @@ pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
 
 /// Restraint on per-step twist, resting at the built geometry.
 ///
-/// Python: `TwistTerm`. Harmonic by default; with `under_penalty > 1` the
-/// undertwist side is stiffer, so a stack that must absorb a phase error prefers
-/// to overwind.
+/// Harmonic by default; with `under_penalty > 1` the undertwist side is
+/// stiffer, so a stack that must absorb a phase error prefers to overwind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TwistTerm {
     /// The restrained steps, `(a1, b1, a2, b2)`.
@@ -209,7 +176,7 @@ pub struct TwistTerm {
 }
 
 impl TwistTerm {
-    /// Build from the built geometry. Python: `TwistTerm.__init__`.
+    /// Build from the built geometry.
     #[must_use]
     pub fn new(
         pos_built: &Positions,
@@ -234,7 +201,7 @@ impl TwistTerm {
         }
     }
 
-    /// Number of restrained steps. Python: `__len__`.
+    /// Number of restrained steps.
     #[must_use]
     pub fn len(&self) -> usize {
         self.steps.len()
@@ -246,7 +213,7 @@ impl TwistTerm {
         self.steps.is_empty()
     }
 
-    /// Per-step twist in degrees (absolute, not the deviation). Python: `twist_deg`.
+    /// Per-step twist in degrees (absolute, not the deviation).
     #[must_use]
     pub fn twist_deg(&self, pos: &Positions) -> Vec<f64> {
         self.steps
@@ -256,8 +223,6 @@ impl TwistTerm {
     }
 
     /// Per-step deviation from the built twist, wrapped to `(-180, 180]`, degrees.
-    ///
-    /// Python: `deviation_deg`.
     #[must_use]
     pub fn deviation_deg(&self, pos: &Positions) -> Vec<f64> {
         self.steps
@@ -270,11 +235,10 @@ impl TwistTerm {
             .collect()
     }
 
-    /// Energy and gradient, allocating the gradient. Python:
-    /// `TwistTerm.energy_gradient`.
+    /// Energy and gradient, allocating the gradient.
     ///
-    /// Convenience wrapper over [`Self::accumulate`] for tests and direct callers;
-    /// the solver goes through the [`Term`] trait, which passes a reused buffer.
+    /// Convenience wrapper over [`Self::accumulate`]; the solver goes through
+    /// the [`Term`] trait, which passes a reused buffer instead.
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; self.n_nt * 3];
@@ -284,12 +248,11 @@ impl TwistTerm {
 
     /// Energy, writing the gradient into a zeroed `3N` buffer.
     ///
-    /// The deviation is **wrapped** before it is squared, so a step whose twist
+    /// The deviation is wrapped before it is squared, so a step whose twist
     /// crosses `+/-pi` does not read as a full turn of error.
     ///
     /// The asymmetric branch stays C1 at `d = 0`: both sides are `0.5 k d^2` with
-    /// different `k`, so value and slope vanish there and the solver sees no kink.
-    /// Only the curvature jumps — which is what a direction preference is.
+    /// different `k`, so only the curvature differs, not the value or slope.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.steps.is_empty() {
             return 0.0;
@@ -353,7 +316,7 @@ mod tests {
 
     #[test]
     fn k_twist_carries_the_gain_squared_correction() {
-        // The documented mistake: dropping GAIN^2 makes the term 2.05x too stiff.
+        // Dropping GAIN^2 would make the term stiffer by a factor of GAIN^2.
         let naive = C_TORSION / RISE_NM;
         assert!(
             (naive / K_TWIST - 2.048).abs() < 0.01,
@@ -376,12 +339,12 @@ mod tests {
 
     #[test]
     fn excluding_an_unformed_kl_pair_drops_both_steps_that_touch_it() {
-        // Domain rule 3 in miniature: the excluded pair must not be welded at its
-        // as-built twist, so BOTH the step entering it and the step leaving it go.
+        // The excluded pair must not be welded at its as-built twist, so both
+        // the step entering it and the step leaving it must be dropped.
         let segs = vec![(0..5).map(|k| (k, 10 + k)).collect::<Vec<_>>()];
         let all = twist_steps(&segs, &[], MIN_STACK_BP);
-        // Exclude the middle pair (2, 12), written in the opposite order to check
-        // the min/max normalisation.
+        // Exclude the middle pair, written in the opposite order to check the
+        // min/max normalisation.
         let kept = twist_steps(&segs, &[(12, 2)], MIN_STACK_BP);
         assert_eq!(all.len(), 4);
         assert_eq!(kept.len(), 2, "steps 1-2 and 2-3 both touch the pair");
@@ -428,9 +391,7 @@ mod tests {
         }
         let t = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
         let worst = central_difference_max_rel(&probe, |p| t.energy_gradient(p), 1e-6, None);
-        // Python's own `check_gradient` uses h = 1e-6 and treats above ~1e-5 as a
-        // real bug; its docstring warns that this project's objective has eleven
-        // digits of cancellation, so a tighter h is not automatically better.
+        // Above ~1e-5 relative error indicates a real bug; this objective has
         assert!(worst < 1e-7, "max relative gradient error {worst:e}");
     }
 
@@ -462,8 +423,8 @@ mod tests {
 
     #[test]
     fn a_degenerate_rung_exerts_no_force_instead_of_diverging() {
-        // Collapse one rung onto the step axis: the twist angle about that axis is
-        // undefined, and the documented failure was 2.9e7 pN on one step.
+        // Collapse one rung onto the step axis: the twist angle about that axis
+        // is undefined.
         let (built, segs) = duplex(11, 32.73);
         let t = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
         let mut bad = built.clone();

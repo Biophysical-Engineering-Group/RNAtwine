@@ -1,32 +1,7 @@
-//! What the app remembers between launches.
+//! Persisted user preferences: last folder scanned and last design loaded.
 //!
-//! Currently one thing that matters: **the folder the user last pointed at**. A
-//! folder-pointing app that forgets the folder every launch has not solved the
-//! problem it was built for.
-//!
-//! # Why not `eframe`'s `cc.storage`
-//!
-//! eframe's persistence is behind its `persistence` feature, which pulls in
-//! `serde` derives across the egui tree and `ron`, and it stores under the OS
-//! app-data directory keyed by the app id. Two reasons that is the wrong trade
-//! here:
-//!
-//! 1. This crate is compiled with `eframe`'s `default-features = false` — the
-//!    exact feature set is load-bearing (see the crate's Cargo.toml on the wgpu
-//!    re-export), and turning `persistence` on changes the dependency graph for
-//!    a 1-field struct.
-//! 2. **It would not be testable on this machine.** `cc.storage` only exists
-//!    inside a live `eframe::CreationContext`, which needs a window, which needs
-//!    a GPU this sandbox does not have. A plain file read/write is exercised by
-//!    the unit tests below, so the persistence path ships verified rather than
-//!    compiled-and-hoped.
-//!
-//! The format is a two-line JSON object written by hand — the crate already
-//! depends on `toml` but not on `serde_json` outside dev-dependencies, and a
-//! preferences file is not worth a new dependency. It is read leniently: an
-//! unreadable, truncated or hand-mangled file yields
-//! [`Prefs::default`] rather than an error, because failing to launch over a
-//! corrupt preferences file is a far worse outcome than forgetting a folder.
+//! Stored as a hand-written two-line JSON file, read leniently: a missing,
+//! truncated, or corrupt file yields [`Prefs::default`] rather than an error.
 
 use std::path::{Path, PathBuf};
 
@@ -42,9 +17,7 @@ pub struct Prefs {
 impl Prefs {
     /// Where the preferences file lives.
     ///
-    /// `$XDG_CONFIG_HOME` or `~/.config` on Unix, `%APPDATA%` on Windows. On the
-    /// build machine `$HOME` is not writable, which is why every function here
-    /// treats a write failure as a non-event rather than an error to surface.
+    /// `$XDG_CONFIG_HOME` or `~/.config` on Unix, `%APPDATA%` on Windows.
     #[must_use]
     pub fn path() -> Option<PathBuf> {
         let base = if cfg!(windows) {
@@ -76,11 +49,8 @@ impl Prefs {
         Self::parse(&text)
     }
 
-    /// Write the preferences.
-    ///
-    /// Returns whether the write succeeded. The caller is not expected to care —
-    /// a read-only home directory means the folder is not remembered, which is a
-    /// degradation, not a failure worth a dialog.
+    /// Write the preferences. Returns whether the write succeeded; a failed
+    /// write (e.g. read-only home directory) is a degradation, not an error.
     pub fn save(&self) -> bool {
         Self::path().is_some_and(|p| self.save_to(&p))
     }
@@ -176,7 +146,6 @@ mod tests {
 
     #[test]
     fn a_folder_written_is_a_folder_read_back() {
-        // The whole point of the module: the app must reopen where it was.
         let d = scratch("roundtrip");
         let p = d.join("prefs.json");
         let want = Prefs {
@@ -198,8 +167,7 @@ mod tests {
 
     #[test]
     fn a_corrupt_file_does_not_stop_the_app_launching() {
-        // Failing to start over a mangled preferences file would be a far worse
-        // bug than forgetting the folder.
+        // A corrupt preferences file must not prevent the app from launching.
         let d = scratch("corrupt");
         let p = d.join("prefs.json");
         for junk in ["", "{", "not json at all", "{\"last_folder\": ", "\0\0\0"] {
@@ -212,8 +180,8 @@ mod tests {
 
     #[test]
     fn an_empty_field_reads_as_absent_not_as_an_empty_path() {
-        // An empty string would become PathBuf::from(""), which scans the
-        // current working directory — a surprising place to reopen.
+        // An empty string would become PathBuf::from(""), which resolves to the
+        // current working directory rather than no folder.
         let d = scratch("emptyfield");
         let p = d.join("prefs.json");
         Prefs::default().save_to(&p);
@@ -238,20 +206,7 @@ mod tests {
 
     #[test]
     fn saving_into_an_unwritable_location_reports_false_and_does_not_panic() {
-        // A save that cannot happen must return false rather than panicking:
-        // the build machine's $HOME is not writable, and a user can point the
-        // app at a read-only volume.
-        //
-        // The unwritable location is constructed by putting a regular FILE
-        // where `save_to` expects a directory, so `create_dir_all` fails with
-        // NotADirectory. The earlier version of this test used the absolute
-        // Unix path `/rnatwine_prefs_definitely_not_writable/prefs.json` and
-        // FAILED ON WINDOWS in CI: there that path resolves to
-        // `C:\rnatwine_prefs_definitely_not_writable\`, and the GitHub runner
-        // is administrator, so the directory was created and the save
-        // succeeded — the test asserted the opposite of what it measured.
-        // Do not reintroduce a hardcoded path whose writability depends on the
-        // platform's root permissions.
+        // A save that cannot happen must return false rather than panicking.
         let d = scratch("unwritable");
         let blocker = d.join("i_am_a_file_not_a_directory");
         std::fs::write(&blocker, b"x").expect("write blocker");

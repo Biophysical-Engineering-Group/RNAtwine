@@ -1,10 +1,5 @@
-//! The writer, checked against Python's bytes — and `export_pdb` end to end.
-//!
-//! `dump_pdb.py` stores the exact `write_pdb` output for the three small
-//! fixtures. Comparing formatted text rather than a description of the format
-//! catches column drift, chain-letter advance and TER placement in one assertion
-//! — and those are precisely the things a PDB reader is unforgiving about and a
-//! coordinate comparison is blind to.
+//! Byte-level comparison of the writer's output against Python's, and an
+//! `export_pdb` round trip through this crate's own reader.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,11 +29,7 @@ struct Geom {
 /// The triple and reference for a design, from `RNATWINE_DESIGNS`.
 ///
 /// `None` when no registry is configured, or when a configured one does not
-/// hold the design. This repository ships no design data and names none: the
-/// hard-coded `fixtures/` table this replaces both vendored the maintainers'
-/// exports and enumerated them. The reference pairing comes from the registry's
-/// `[references]` table, because which sibling supplies a design's undeformed
-/// reference is a property of the design set.
+/// hold the design.
 fn paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>)> {
     common::optional_design(name).map(|d| (d.dat, d.forces, d.txt, d.reference))
 }
@@ -73,15 +64,13 @@ fn load_ref(name: &str) -> Option<Ref> {
 /// Coordinates are compared with a tolerance because the export itself diverges
 /// on bend-grid ties (see `export_parity.rs`); everything else — record type,
 /// serial, atom name field, residue name, chain, residue number, occupancy,
-/// B-factor, element, TER placement, the trailing END — must match EXACTLY.
-/// Those are the fields a downstream PDB parser keys on.
+/// B-factor, element, TER placement, the trailing END — must match exactly.
 #[test]
 fn the_writer_reproduces_pythons_columns() {
     let mut checked = 0usize;
-    // Whichever designs have a reference dump AND are in the registry. Both
-    // sides are absent from a fresh clone, so this iterates nothing and the
-    // test skips; the count assertion below is what stops a partial set from
-    // reading green.
+    // Iterates designs that have both a reference dump and a registry entry;
+    // if either is absent nothing is checked, which the count assertion below
+    // catches.
     for name in common::fixtures_from_refs(&refs_dir(), &["rotvec", "powell"]) {
         let name = name.as_str();
         let Some(r) = load_ref(name) else {
@@ -110,7 +99,7 @@ fn the_writer_reproduces_pythons_columns() {
                 rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::default()).expect("export");
             let atoms: Vec<Option<Residue>> =
                 (0..pos.len()).map(|i| placed.get(&i).cloned()).collect();
-            // dump_pdb.py titles the file with the .dat's basename.
+            // Title matches the .dat's basename.
             let title = format!(
                 "RNAtwine {}",
                 dat.file_name().expect("filename").to_string_lossy()
@@ -161,9 +150,7 @@ fn the_writer_reproduces_pythons_columns() {
             checked += 1;
         }
     }
-    // Correct with the dumps present — a run that checked nothing must not read
-    // as a pass. Without them (a fresh clone) nothing is checked and the test
-    // skips; `./scripts/fetch_references.sh` regenerates them.
+    // A run that checked nothing must not read as a pass.
     if !refs_present() {
         eprintln!(
             "SKIP: {} does not exist; regenerate with\n  \
@@ -175,11 +162,11 @@ fn the_writer_reproduces_pythons_columns() {
     assert!(checked > 0, "no fixture was checked");
 }
 
-/// `export_pdb` writes a real, re-readable file — the app's actual entry point.
+/// `export_pdb` writes a real, re-readable file.
 #[test]
 fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
-    // Any design with a reference dump will do; this exercises the writer, not
-    // a particular structure.
+    // Any design with a reference dump exercises the writer; the structure
+    // itself does not matter here.
     let Some(name) = common::fixtures_from_refs(&refs_dir(), &["rotvec", "powell"])
         .into_iter()
         .next()
@@ -230,15 +217,15 @@ fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
         ));
         assert_eq!(rep.seq.len(), pos.len());
 
-        // Read it back with this crate's own PDB reader: a file the exporter
-        // cannot re-read is not a valid PDB, whatever the columns look like.
+        // A file the exporter cannot re-read is not a valid PDB, whatever the
+        // columns look like.
         let text = std::fs::read_to_string(&out).expect("written file is readable");
         let (res, typ) =
             rnatwine_pdb::residues::read_pdb_residues(&text, "ACGU").expect("re-parses");
         assert_eq!(
             res.len(),
             pos.len(),
-            "{label}: re-read {} residues from a {}-nt design",
+            "{label}: re-read {} residues from {} nt",
             res.len(),
             pos.len()
         );
@@ -258,11 +245,11 @@ fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
     }
 }
 
-/// A coordinate array of the wrong length is REFUSED, not exported.
+/// A coordinate array of the wrong length is refused, not exported.
 #[test]
 fn export_pdb_refuses_coordinates_from_a_different_design() {
-    // Any design at all: what is under test is that a coordinate array of the
-    // wrong length is refused, which is independent of the structure.
+    // Any design works: what is under test is that a mismatched coordinate
+    // array is refused, independent of the structure.
     let Some(d) = common::all_designs().into_iter().next() else {
         eprintln!(
             "{}",

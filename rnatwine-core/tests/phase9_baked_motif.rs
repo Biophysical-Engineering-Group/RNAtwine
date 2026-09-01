@@ -1,29 +1,15 @@
-//! Phase 9: the baked 3HT motif as the built-in default KL template.
+//! Tests for the baked 3HT motif as the built-in default kissing-loop template.
 //!
-//! The user's requirement, twice stated, was that the 3HT reference "should not
-//! need to be referred to all the time" and that the measured values should simply
-//! be hard-coded as the motif. So `--reference` becomes an OVERRIDE and
-//! `klm::kl_template_3ht` is `build_case`'s terminal fallback.
+//! `--reference` overrides the baked default; `klm::kl_template_3ht` is
+//! `build_case`'s terminal fallback.
 //!
-//! # What is asserted here, and why each assertion is the one that matters
+//! The baked constants are compared to a live `kl_template` lift to a few ULPs,
+//! not bitwise: `kl_template` computes each rest length from its own `norm`,
+//! so the values are not bitwise uniform even within one loop.
 //!
-//! * **The constants against a live lift.** The three baked values are compared
-//!   against `kl_template` on 3HT's two closed loops, `0_1` and `0_2`. The
-//!   comparison is to a few ULPs and NOT bitwise, which is a measurement rather
-//!   than a concession — see `the_baked_motif_matches_a_live_lift_to_a_few_ulps`
-//!   for the numbers that rule bit-identity out.
-//! * **Precedence.** A design with its own closed loop must keep using it. Five
-//!   registry designs have one, and their motifs differ from 3HT's by up to
-//!   3.4e-03 nm; if the baked default displaced them, five designs' goldens would
-//!   move. This is the test that stops a future change re-baselining them quietly.
-//! * **No design errors for want of a template.** Every design in both real
-//!   layouts builds with no reference and no template flag.
-//!
-//! # Tolerances
-//!
-//! `ULP_TOL_NM` is stated at its definition with the measurement behind it.
-//! Geometry elsewhere is compared exactly, because a template entry's slot pair is
-//! an integer pair and its order is an index.
+//! A design with its own closed loop must keep using it rather than the baked
+//! default. Geometry is compared exactly elsewhere, because a template entry's
+//! slot pair is an integer pair and its order is an index.
 
 use std::path::PathBuf;
 
@@ -36,16 +22,9 @@ mod common;
 
 /// Agreement bound between the baked constants and a live `kl_template` lift, nm.
 ///
-/// **Bit-identity is not available and this is the measurement that shows it.**
-/// `kl_template` computes each of the 16 rest lengths from its own `norm` over
-/// different coordinates, so within one loop a family is not internally uniform:
-/// on 3HT's `0_1` the six rungs occupy three distinct bit patterns spanning
-/// 4.44e-16 nm, and the two closed loops `0_1` and `0_2` differ by up to
-/// 1.33e-15 nm with **0 of 16** entries bitwise equal. The baked builder emits ONE
-/// value per family, so the honest assertion is a few-ULP bound. 4e-15 is three
-/// times the observed worst case — tight enough that a genuine change of geometry
-/// (the smallest real difference in the registry is 5.55e-07 nm, eight orders
-/// larger) could not hide under it.
+/// `kl_template` computes each rest length from its own `norm` over different
+/// coordinates, so entries within one loop are not bitwise uniform; the baked
+/// builder emits one value per family, so only a few-ULP bound holds.
 const ULP_TOL_NM: f64 = 4e-15;
 
 /// The triple for a design, from `RNATWINE_DESIGNS`.
@@ -54,26 +33,19 @@ fn design_files(name: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
 }
 
 /// Every design the configured registry holds; empty when there is none.
-///
-/// Discovered rather than declared: this crate ships no design data and names
-/// no design, so a test that wants "all of them" asks the registry.
 fn all_designs() -> Vec<String> {
     common::all_names()
 }
 
-/// The motif source design, by the one name this port is allowed to use.
+/// The motif source design, by name.
 ///
-/// `3HT` is the design the baked motif was measured from, and the three `f64`
-/// constants in `model::kissing_loop` are named after it. Numbers measured from
-/// a design are not the design, and those constants ship deliberately — so the
-/// name survives here as the identifier of a shipped constant's provenance,
-/// which is the only role any design name has in this repository.
+/// The three `f64` constants in `model::kissing_loop` are named after this
+/// design; the name is only the identifier of those constants' provenance.
 const MOTIF_SOURCE: &str = "3HT";
 
 /// The motif source's closed loops, with the coordinates they were measured in.
 ///
-/// `None` when the design is not available, so every test that measures the
-/// baked constants against their source skips rather than failing.
+/// `None` when the design is not available.
 fn three_ht_closed() -> Option<(rnatwine_core::geom::Positions, Vec<pk::KissingLoop>)> {
     let d = common::optional_design(MOTIF_SOURCE)?;
     let pos = eb::read_configuration(&d.dat)
@@ -94,7 +66,10 @@ fn three_ht_closed() -> Option<(rnatwine_core::geom::Positions, Vec<pk::KissingL
 #[test]
 fn three_ht_has_exactly_two_closed_loops_and_they_are_the_motif_source() {
     let Some((_, closed)) = three_ht_closed() else {
-        eprintln!("{}", rnatwine_core::registry::skip_notice("the motif source's closed loops"));
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the motif source's closed loops")
+        );
         return;
     };
     let keys: Vec<&str> = closed.iter().map(|k| k.key.as_str()).collect();
@@ -115,10 +90,13 @@ fn three_ht_has_exactly_two_closed_loops_and_they_are_the_motif_source() {
 
 #[test]
 fn the_baked_motif_matches_a_live_lift_to_a_few_ulps() {
-    // THE PROVENANCE ASSERTION. Both closed loops, every entry, against the baked
-    // builder — and the ORDER and SLOT PAIRS exactly, since those are integers.
+    // Both closed loops, every entry, against the baked builder, including the
+    // exact order and slot pairs.
     let Some((pos, closed)) = three_ht_closed() else {
-        eprintln!("{}", rnatwine_core::registry::skip_notice("the motif source's closed loops"));
+        eprintln!(
+            "{}",
+            rnatwine_core::registry::skip_notice("the motif source's closed loops")
+        );
         return;
     };
     let baked = klm::kl_template_3ht(6);
@@ -143,8 +121,7 @@ fn the_baked_motif_matches_a_live_lift_to_a_few_ulps() {
             );
         }
     }
-    // Non-zero, and said so rather than implied away. If this ever reads 0.0 the
-    // arithmetic has changed and the comment above needs re-measuring.
+    // Must be non-zero: bit-identity would contradict the ULP bound above.
     assert!(
         worst > 0.0,
         "bit-identity would contradict the recorded measurement"
@@ -154,9 +131,8 @@ fn the_baked_motif_matches_a_live_lift_to_a_few_ulps() {
 
 #[test]
 fn the_baked_motif_has_the_pythonic_entry_order() {
-    // Six rungs, then A,B,A,B... per k. Float summation is not associative, so a
-    // permuted list does not reproduce a total bit for bit — which is why the order
-    // is asserted independently of the values.
+    // Six rungs, then A,B,A,B... per k. Float summation is not associative, so
+    // order is asserted independently of the values.
     let t = klm::kl_template_3ht(6);
     use rnatwine_core::model::build::Strand::{I, J};
     let want: [((_, usize), (_, usize)); 16] = [
@@ -180,8 +156,8 @@ fn the_baked_motif_has_the_pythonic_entry_order() {
     for (i, (e, w)) in t.iter().zip(want.iter()).enumerate() {
         assert_eq!((e.a, e.b), *w, "entry {i}");
     }
-    // And the three families carry exactly three distinct values, with A longer
-    // than B — that asymmetry IS the handedness.
+    // The three families carry exactly three distinct values, with A longer
+    // than B; that asymmetry is the handedness.
     assert!(klm::KL_3HT_DIAG_A_NM > klm::KL_3HT_DIAG_B_NM);
     for k in 0..6 {
         assert_eq!(t[k].rest_nm, klm::KL_3HT_RUNG_NM);
@@ -194,9 +170,9 @@ fn the_baked_motif_has_the_pythonic_entry_order() {
 
 #[test]
 fn the_rung_constant_is_not_kl_target_nm() {
-    // `KL_TARGET_NM` is the rung rounded to five significant figures, and the two
-    // are used for different things: one is the formed-test target, the other a
-    // rest length. Interchanging them would be a 4e-5 nm error introduced silently.
+    // `KL_TARGET_NM` is the rung rounded to five significant figures; the two
+    // serve different roles (formed-test target vs. rest length) and must not
+    // be interchanged.
     let d = (klm::KL_3HT_RUNG_NM - KL_TARGET_NM).abs();
     assert!(
         d > 3.9e-5 && d < 4.1e-5,
@@ -207,9 +183,8 @@ fn the_rung_constant_is_not_kl_target_nm() {
 
 #[test]
 fn a_design_with_no_closed_loop_falls_back_to_the_baked_motif_with_no_error() {
-    // THE USER'S CASE. These three have no closed loop of their own and no closed
-    // bracket helix either; before Phase 9 each raised "no formed KL available for
-    // a template" unless given a reference.
+    // These designs have no closed loop of their own and no closed bracket
+    // helix either, so they must fall back to the baked motif with no error.
     for name in ["5HTA", "5HTB_3X", "6HBC_prog"] {
         let Some((dat, forces, txt)) = design_files(name) else {
             continue;
@@ -224,7 +199,7 @@ fn a_design_with_no_closed_loop_falls_back_to_the_baked_motif_with_no_error() {
             "{name} should resolve to the baked motif, got {:?}",
             case.template_source
         );
-        // And the template it received IS the baked one, entry for entry.
+        // The template it received IS the baked one, entry for entry.
         let baked = klm::kl_template_3ht(6);
         assert_eq!(case.template.len(), baked.len(), "{name}");
         for (i, (g, b)) in case.template.iter().zip(baked.iter()).enumerate() {
@@ -237,18 +212,10 @@ fn a_design_with_no_closed_loop_falls_back_to_the_baked_motif_with_no_error() {
 
 #[test]
 fn a_designs_own_closed_loop_wins_over_the_baked_default() {
-    // THE PRECEDENCE TEST — the one that stops a future change re-baselining five
-    // designs. Each of these has a closed loop of its own whose motif differs from
-    // 3HT's by a small but real amount, so "resolved to its own loop" is asserted
-    // AND the difference is asserted non-zero: a test that only checked the
-    // provenance label would still pass if the values were silently replaced.
-    //
-    // The deltas, measured at full precision against the baked motif:
-    //   Box_straight_lids                    3.425e-03 nm
-    //   Nanopore_8H_bKL                      3.044e-03 nm
-    //   origami_base                         2.242e-03 nm
-    //   interlinked_longer_stem_ss_assembly  5.441e-04 nm
-    //   multilayer_interlinked               5.552e-07 nm
+    // A design with its own closed loop must resolve to it, and that loop's
+    // motif must differ from the baked one by a nonzero amount: a test that
+    // only checked the provenance label would still pass if the values were
+    // silently replaced. The minimum expected deltas span 5.5e-7 to 3.4e-3 nm.
     let baked = klm::kl_template_3ht(6);
     for (name, want_min_delta) in [
         ("Box_straight_lids", 3.0e-3),
@@ -271,8 +238,8 @@ fn a_designs_own_closed_loop_wins_over_the_baked_default() {
             "{name} has its own closed loop and must use it, got {src:?}"
         );
         assert!(!src.is_baked_default(), "{name}");
-        // Its motif genuinely differs from the baked one. Compared on the leading
-        // entries the two templates share, since a design may declare longer loops.
+        // Compared on the leading entries the two templates share, since a
+        // design may declare longer loops.
         let n = case.template.len().min(baked.len());
         let worst = (0..n)
             .map(|i| (case.template[i].rest_nm - baked[i].rest_nm).abs())
@@ -288,9 +255,8 @@ fn a_designs_own_closed_loop_wins_over_the_baked_default() {
 
 #[test]
 fn three_ht_itself_resolves_to_its_own_loop_and_agrees_with_the_baked_motif() {
-    // 3HT is the special case that ties the two halves together: it uses its OWN
-    // loop (precedence), and that loop is where the baked constants came from, so
-    // the two agree to a few ULPs. A regression in either direction shows up here.
+    // This design uses its own loop (precedence), and that loop is where the
+    // baked constants came from, so the two must agree to a few ULPs.
     let Some((dat, forces, txt)) = design_files("3HT") else {
         return;
     };
@@ -309,8 +275,8 @@ fn three_ht_itself_resolves_to_its_own_loop_and_agrees_with_the_baked_motif() {
 
 #[test]
 fn every_design_builds_with_no_reference_and_no_template_flag() {
-    // The headline claim: no design fails for want of a template. Both real
-    // layouts, default options, nothing supplied.
+    // No design must fail for want of a template, in either real layout, with
+    // default options and nothing supplied.
     let mut seen = 0;
     for name in all_designs() {
         let name = name.as_str();
@@ -335,14 +301,11 @@ fn every_design_builds_with_no_reference_and_no_template_flag() {
 
 #[test]
 fn an_explicit_reference_still_overrides_the_baked_default() {
-    // The precedence that matters: a design whose registry entry names an
-    // undeformed sibling must take its template from that sibling, not from the
-    // baked motif. If the baked default displaced an explicit reference, every
-    // golden generated under one would move.
+    // A design whose registry entry names an undeformed sibling must take its
+    // template from that sibling, not from the baked motif.
     //
-    // The design is chosen by that PROPERTY — "the registry declares a
-    // reference for it" — rather than named here, because this repository ships
-    // and names no design. Any registry that declares one exercises the rule.
+    // The design is chosen by the property that the registry declares a
+    // reference for it, since this repository ships and names no design.
     let Some(reg) = common::designs() else {
         eprintln!(
             "{}",
@@ -365,8 +328,7 @@ fn an_explicit_reference_still_overrides_the_baked_default() {
     let d = common::optional_design(name).expect("the registry just named it");
     let (rd, rt) = d.reference.clone().expect("a declared reference");
 
-    let bare =
-        build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("bare build");
+    let bare = build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("bare build");
     let bare_src = bare.template_source.clone().expect("source");
 
     let opts = CaseOptions::new().with_reference(rd, rt);
@@ -378,8 +340,8 @@ fn an_explicit_reference_still_overrides_the_baked_default() {
         "{name}: an explicit reference must win, got {ref_src:?}"
     );
     assert!(!ref_src.is_baked_default(), "{name}");
-    // The two routes give DIFFERENT templates, which is why the precedence is
-    // load-bearing rather than cosmetic.
+    // The two routes must give different templates; otherwise the precedence
+    // is not load-bearing.
     assert!(
         bare_src != ref_src,
         "{name}: the bare and referenced routes must not resolve the same template"
@@ -388,9 +350,8 @@ fn an_explicit_reference_still_overrides_the_baked_default() {
 
 #[test]
 fn coarse_intra_no_longer_needs_a_reference_either() {
-    // `coarse+intra`'s cross-half base is a coarse lift, so it used to refuse a
-    // design with no formed loop anywhere. The baked motif IS a coarse lift, so it
-    // serves as that base and this variant builds unaided too.
+    // `coarse+intra`'s cross-half base is a coarse lift; the baked motif is a
+    // coarse lift, so it can serve as that base with no reference supplied.
     let Some((dat, forces, txt)) = design_files("6HBC_prog") else {
         return;
     };
@@ -400,9 +361,8 @@ fn coarse_intra_no_longer_needs_a_reference_either() {
     };
     let case =
         build_case(&dat, &forces, &txt, &opts).expect("coarse+intra must build with no reference");
-    // Intra-half entries are APPENDED to the 16 cross-half ones, so the template is
-    // longer than the baked motif — that is the evidence the base was used rather
-    // than substituted for.
+    // Intra-half entries are appended to the 16 cross-half ones, so the
+    // template is longer than the baked motif when the base was used.
     assert!(
         case.template.len() > 16,
         "expected intra-half entries appended, got {}",

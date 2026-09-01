@@ -1,38 +1,24 @@
-//! Port of the `ElasticModel` dataclass from `rnatwine/solve/elastic.py`.
-//!
 //! An elastic network: vertices, stretch edges, bending triples, and the
 //! optional physics terms, with [`ElasticModel::energy_gradient`] over them.
-//!
-//! Phase 0 landed the data and its defaulting rules; Phase 1 adds the energy,
-//! the analytic gradient, the `per_vertex` split and the itemisation the golden
-//! references are keyed by. The optional terms arrive through
-//! [`crate::solve::term::Term`] — read that module's docs before implementing
-//! one, since the accumulation order and the zeroed-scratch convention are what
-//! keep the Rust total comparable with Python's.
+//! Optional terms are provided through [`crate::solve::term::Term`]; the
+//! accumulation order and the zeroed-scratch convention determine the total.
 //!
 //! # Units
 //!
 //! `pos0` is whatever unit the caller built the model in. `io::elastic_build`
-//! builds in **nm** (it multiplies the `.dat` by `OXU_TO_NM` first), which is
-//! what all the tuned stiffnesses in [`crate::units`] are calibrated against;
-//! the Python module docstring's claim that positions are in oxDNA units
-//! describes an earlier revision. See `PORT_LOG.md`.
+//! builds in **nm**, which is what the tuned stiffnesses in [`crate::units`]
+//! are calibrated against.
 
 use crate::error::{Error, Result};
 use crate::geom::{dot, norm, sub, Positions};
 use crate::solve::term::Term;
 
 /// Stretch edges with per-edge stiffness and rest length.
-///
-/// Python: the `edges` / `k_edge` / `rest_len` fields, three parallel arrays.
-/// Grouping them makes the length invariant checkable in one place; Python
-/// re-derives it in `__post_init__` on every construction.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StretchEdges {
     /// `(M, 2)` vertex index pairs.
     pub edges: Vec<(usize, usize)>,
-    /// `(M,)` stretch stiffness. Python accepts a scalar and broadcasts; here
-    /// the constructor broadcasts so downstream code always sees per-edge values.
+    /// `(M,)` stretch stiffness, broadcast from a scalar if needed.
     pub k_edge: Vec<f64>,
     /// `(M,)` rest lengths. Defaults to the `pos0` distances.
     pub rest_len: Vec<f64>,
@@ -52,9 +38,6 @@ impl StretchEdges {
 }
 
 /// Bending triples `(i, j, k)` with the bend measured at `j`.
-///
-/// Python: the `triples` / `k_bend` / `rest_angle` fields plus the private
-/// `_l_avg`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BendTriples {
     /// `(T, 3)` triples, bend measured at the middle index.
@@ -63,20 +46,13 @@ pub struct BendTriples {
     pub k_bend: Vec<f64>,
     /// `(T,)` rest turning angles, radians. Defaults to the `pos0` angles.
     pub rest_angle: Vec<f64>,
-    /// Voronoi length per triple, taken from the **rest** configuration.
-    ///
-    /// This length is the integration weight that turns a per-triple angle
-    /// penalty into a discretised line integral of curvature, so it belongs to
-    /// the undeformed reference rod, not to the current configuration. Two
-    /// consequences, both verifiable rather than conventional:
-    ///
-    /// - the analytic gradient is then **exact** — a configuration-dependent
-    ///   `l_avg` would add a `dk/dx` term. `check_gradient` reports max relative
-    ///   error 6e-9 with this choice and 3e-1 without it;
-    /// - a uniformly stretched rod keeps its bending rigidity, instead of having
-    ///   it change as a side effect of the stretch.
-    ///
-    /// Python: `ElasticModel._l_avg`, with zero-length triples clamped to 1.0.
+    /// Voronoi length per triple, taken from the **rest** configuration, not
+    /// the current one. This is the integration weight turning the per-triple
+    /// angle penalty into a discretised line integral of curvature; keeping it
+    /// fixed to the rest configuration makes the analytic gradient exact (a
+    /// configuration-dependent length would add a `dk/dx` term) and keeps a
+    /// uniformly stretched rod's bending rigidity unchanged by the stretch.
+    /// Zero-length triples are clamped to 1.0.
     pub l_avg: Vec<f64>,
 }
 
@@ -96,30 +72,20 @@ impl BendTriples {
 /// Optional per-edge deviation cap, in the same length unit as `rest_len`.
 ///
 /// Beyond `|L - rest| > max_dev` the stretch energy becomes **linear**, so the
-/// force saturates at `k_edge * max_dev` instead of growing without bound. Set
-/// this when a restraint must span a distance far larger than the bonds that
-/// transmit it — cap the kissing-loop restraints while leaving covalent bonds
-/// harmonic.
+/// force saturates at `k_edge * max_dev` instead of growing without bound.
 ///
-/// # Why this is an enum and not `Vec<f64>` with infinities
-///
-/// Python encodes "uncapped" as `np.inf` and the gradient code carries an
-/// explicit warning about it: `np.where` **evaluates both branches**, so
-/// `inf` arithmetic on uncapped edges produces `NaN` even where the mask says the
-/// branch is unused. The Python fix is to index with the boolean mask
-/// (`e_edge[over] = ...`) rather than select over it.
-///
-/// Modelling the cap as `Option<f64>` per edge removes the failure mode at the
-/// type level: there is no infinity to arithmetic on, and the branch is a
-/// `match`, not a vectorised select. [`Self::get`] returns `None` for uncapped.
+/// Modelled as `Option<f64>` per edge rather than an uncapped value encoded as
+/// infinity: infinite values used in a vectorised select can propagate `NaN`
+/// even on branches the mask marks unused. [`Self::get`] returns `None` for
+/// uncapped.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum MaxDev {
-    /// No edge is capped — Python's `max_dev = None`.
+    /// No edge is capped.
     #[default]
     None,
-    /// Every edge shares one cap — Python's scalar `max_dev`.
+    /// Every edge shares one cap.
     Uniform(f64),
-    /// Per-edge caps; `None` entries are uncapped (Python's `np.inf`).
+    /// Per-edge caps; `None` entries are uncapped.
     PerEdge(Vec<Option<f64>>),
 }
 
@@ -130,14 +96,13 @@ impl MaxDev {
         match self {
             Self::None => None,
             Self::Uniform(v) => Some(*v),
-            // A non-finite stored cap is treated as uncapped, so a `MaxDev`
-            // round-tripped from a Python `np.inf` array behaves correctly.
+            // A non-finite stored cap is treated as uncapped.
             Self::PerEdge(v) => v.get(k).copied().flatten().filter(|x| x.is_finite()),
         }
     }
 
     /// True when no edge is capped, so the caller can take the plain harmonic
-    /// path — Python's `if cap is None` fast branch.
+    /// path.
     #[must_use]
     pub fn is_inactive(&self) -> bool {
         match self {
@@ -147,7 +112,7 @@ impl MaxDev {
         }
     }
 
-    /// Build from a Python-style array where `inf` means uncapped.
+    /// Build from an array where `inf` means uncapped.
     #[must_use]
     pub fn from_maybe_infinite(caps: &[f64]) -> Self {
         Self::PerEdge(caps.iter().map(|&c| c.is_finite().then_some(c)).collect())
@@ -156,135 +121,100 @@ impl MaxDev {
 
 /// The adopted path's nine optional physics terms, in nine named slots.
 ///
-/// Python declares each of these as an `Optional[object]` field on the
-/// `ElasticModel` dataclass with a long comment explaining why it exists. An
-/// explicit struct of named `Option` fields mirrors that one-to-one and keeps
-/// the term set readable, which a `Vec<Box<dyn Term>>` would not: with an
-/// anonymous vector the question "is the twist term on?" becomes a search, and
-/// the term set stops being greppable against the Python field list.
+/// An explicit struct of named `Option` fields keeps the term set greppable:
+/// with an anonymous `Vec<Box<dyn Term>>`, "is the twist term on?" becomes a
+/// search.
 ///
-/// The payloads are [`Box<dyn Term>`]; see [`crate::solve::term`] for what a term
-/// must provide and, more importantly, for the accumulation contract that keeps
-/// the total bit-comparable with Python's. Terms the Python repo documents as
-/// default-OFF or as rejected experiments (`smoothbend`, `junctwist`,
-/// `dxbalance`, `chain`, `stackjoin`, `cxlinker`, `coaxchain`, `kl_seam`, ...) are
-/// **absent by decision**, not by oversight.
+/// The payloads are [`Box<dyn Term>`]; see [`crate::solve::term`] for what a
+/// term must provide and for the accumulation contract that keeps the total
+/// reproducible.
 ///
-/// # No `contact` slot, deliberately
+/// # No `contact` slot
 ///
-/// Python has a tenth slot, `contact` (`solve.contact.ContactTerm`, point steric
-/// repulsion). `ADOPTED_TERMS.md` §1.2 measures that it is attached to the
-/// `BendableModel` that `build_solve_model` **returns** and *not* to `case.model`,
-/// which is the object the plain route actually relaxes — so it contributes
-/// nothing to any reference number. The slot is therefore removed rather than
-/// left present-but-empty, and [`crate::solve::contact::ContactTerm`] does not
-/// implement [`Term`], so it cannot be attached here by accident. That makes the
-/// exclusion a compile error instead of a comment someone has to notice.
-///
-/// The inline `contact_gap` / `k_rep` repulsion path below is a different
-/// mechanism and **is** ported: it lives inside `energy_gradient` in Python, and
-/// `case.model` carries `contact_gap = None`, `k_rep = 0.0` on every fixture, so
-/// it is reachable-but-dormant rather than absent.
+/// Point steric repulsion is intentionally absent: [`crate::solve::contact::ContactTerm`]
+/// does not implement [`Term`], so it cannot be attached here. The inline
+/// `contact_gap` / `k_rep` repulsion path below is a separate mechanism and
+/// is ported inside `energy_gradient`.
 #[derive(Debug, Clone, Default)]
 pub struct OptionalTerms {
     /// Inline soft self-repulsion onset distance; `None` disables repulsion.
-    ///
-    /// Python: `contact_gap`. Dormant on the adopted path (`None` on all six
-    /// fixtures), but part of `energy_gradient` and so ported. Superseded in
-    /// Python by the `contact` object, which is out of the solved energy — see the
-    /// struct docs.
     pub contact_gap: Option<f64>,
 
-    /// Volumetric exclusion between helices as capsule chains
-    /// (`solve.capsule.CapsuleContact`).
+    /// Volumetric exclusion between helices as capsule chains.
     ///
-    /// **The only steric term in the adopted solved energy.** Needed because the
-    /// point term is *non-monotone*: two parallel duplexes cost 78.8 kT at 1.8 nm
-    /// separation but 0.0 kT at 1.2 nm, where the backbone spirals interdigitate
-    /// and the cylinders overlap without any two points being close.
+    /// The only steric term in the adopted solved energy. A point-based term
+    /// is non-monotone for parallel duplexes — cost can drop back to zero at
+    /// close separation once backbones interdigitate without any two points
+    /// being close — so capsule (segment) exclusion is used instead.
     pub capsule: Option<Box<dyn Term>>,
 
-    /// Saturating three-point crossover angle restraint
-    /// (`solve.crossover.CrossoverAngle`), pulling every crossover toward its
-    /// natural out-of-plane angle
-    /// ([`crate::units::NATURAL_CROSSOVER_ANGLE_DEG`], measured from a full-atom
-    /// hairpin-ribozyme junction).
+    /// Saturating three-point crossover angle restraint, pulling every
+    /// crossover toward its natural out-of-plane angle
+    /// ([`crate::units::NATURAL_CROSSOVER_ANGLE_DEG`]).
     ///
-    /// Unlike every other term here this one is **not zero at the built
-    /// geometry**: an RNA origami forces its crossovers parallel, so the folded
-    /// state is strained, and representing that tension is the whole point.
+    /// Unlike the other terms here this one is not zero at the built
+    /// geometry: an RNA origami forces its crossovers parallel, so the folded
+    /// state is strained by construction.
     pub crossover: Option<Box<dyn Term>>,
 
-    /// KL coaxial-alignment restraint (`solve.crossover.kl_coaxial_term`).
+    /// KL coaxial-alignment restraint.
     ///
     /// Holds `stemA | KL | stemB` collinear so a formed loop and its flanking
-    /// helices behave as one unit. Rest angle is measured from the design's own
-    /// formed loops, so it adds ~0 energy at the built geometry.
+    /// helices behave as one unit.
     pub kl_coax: Option<Box<dyn Term>>,
 
-    /// Per-step twist restraint (`solve.twist.TwistTerm`).
+    /// Per-step twist restraint.
     ///
-    /// **Required** for the model to have any torsional stiffness at all. The
-    /// stack truss is a mechanism, not a rigid body: an isolated n-bp stack has
-    /// n-2 internal zero-energy modes (Maxwell count) and over/under-twist is one
-    /// of them, so it re-winds at ~0 kT without this term. Rescaling
-    /// `k_diagonal` **cannot** fix that — fixing it requires an explicit per-step
-    /// penalty on base-pair azimuth, not more or stiffer stretch edges and not
-    /// added diagonals. Rest angles come from the built geometry, so it adds 0
-    /// energy on the input.
+    /// Required for the model to have any torsional stiffness: the stack
+    /// truss is a mechanism with `n-2` internal zero-energy modes for an
+    /// n-bp stack, and over/under-twist is one of them, so without this term
+    /// it re-winds at ~0 kT. Stiffer stretch edges or added diagonals cannot
+    /// substitute for an explicit per-step penalty on base-pair azimuth.
     pub twist: Option<Box<dyn Term>>,
 
-    /// Crossover propeller restraint (`solve.propeller.PropellerTerm`).
+    /// Crossover propeller restraint.
     ///
-    /// Every crossover in every design measured is joined by exactly **one**
-    /// inter-stack edge — a ball joint — so relative rotation of the two stacks
-    /// costs ~0 kT in both propeller and pivot. This prices the propeller mode
-    /// only. Finite-difference gradient, like `curl`.
+    /// Prices relative rotation between the two stacks joined at a crossover
+    /// by a single inter-stack edge (a ball joint), which otherwise costs
+    /// ~0 kT. Uses a finite-difference gradient, like `curl`.
     pub propeller: Option<Box<dyn Term>>,
 
-    /// KL pose registration (`solve.klregister.KLRegisterTerm`): restrains a loop
-    /// pair's full relative pose against a formed loop, at any range.
+    /// KL pose registration: restrains a loop pair's full relative pose
+    /// against a formed loop, at any range.
     pub kl_register: Option<Box<dyn Term>>,
 
-    /// Half-to-half KL pose (`solve.klregister.KLPoseTerm`).
+    /// Half-to-half KL pose.
     ///
-    /// `kl_register` fits the whole 12-nt unit with one Kabsch fit, which absorbs
-    /// a wrong relative pose between the two halves into its own rigid-body
-    /// freedom and under-reports it by more than half (measured: 1.225 A reported
-    /// against a 2.667 A true error). This term anchors on one half and restrains
-    /// the other to the formed-loop template's ideal spacing.
+    /// `kl_register` fits the whole 12-nt unit with one Kabsch fit, which
+    /// absorbs a wrong relative pose between the two halves into its own
+    /// rigid-body freedom and under-reports it substantially. This term
+    /// anchors on one half and restrains the other to the formed-loop
+    /// template's ideal spacing.
     pub kl_pose: Option<Box<dyn Term>>,
 
-    /// Bend balance across a rigid KL (`solve.bendbalance.BendBalanceTerm`).
+    /// Bend balance across a rigid KL.
     ///
-    /// Restrains only the **difference** between the two flanking stems' angles
-    /// to the through-motif chord, leaving the total bend free. Without it, four
-    /// geometrically equivalent body KLs of `6HBC` split their bend 58/58/27/21
-    /// percent. **Not zero at the built geometry** — 0.0136 on `origami_base`,
-    /// 22521.6 on the nanopore — because the built layout is already asymmetric.
+    /// Restrains only the difference between the two flanking stems' angles
+    /// to the through-motif chord, leaving the total bend free. Not zero at
+    /// the built geometry when the built layout is already asymmetric.
     pub bend_balance: Option<Box<dyn Term>>,
 
-    /// Helix roll about a neighbour at a crossover (`solve.curl.CurlTerm`) — the
-    /// mode that rolls a sheet or kinks a loop out of plane.
+    /// Helix roll about a neighbour at a crossover — the mode that rolls a
+    /// sheet or kinks a loop out of plane.
     ///
-    /// Deliberately stiffer than the propeller term, which prices the crossing
-    /// angle a flat design already holds far from its free value. Its gradient is
-    /// a **deliberate frozen-axis finite difference** and must stay one: it is the
-    /// entire full-model gradient residual, and an analytic axis-tracking version
-    /// would follow a different descent path. Known failure recorded in the Python
-    /// source: `curl_term = true` stalls on box-type designs.
+    /// Deliberately stiffer than the propeller term, which prices the
+    /// crossing angle a flat design already holds far from its free value.
+    /// Its gradient is a deliberate frozen-axis finite difference and must
+    /// stay one; an analytic axis-tracking version would follow a different
+    /// descent path. Known to stall on box-type designs.
     pub curl: Option<Box<dyn Term>>,
 }
 
 /// The order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
 ///
-/// **Load-bearing, not cosmetic.** `porting/dump_reference.py` records why in its
-/// own `TERM_SLOTS` comment: floating-point addition is not associative, so a
-/// different accumulation order does not reproduce the reference total
-/// bit-for-bit. This is the adopted-path subset of Python's slot order in
-/// `solve/elastic.py::energy_gradient`, with the out-of-scope slots
-/// (`smoothbend`, `junctwist`, `dxbalance`, `chain`, `kl_seam`) removed — they are
-/// `None` on this path, so dropping them changes no addition that happens.
+/// Load-bearing, not cosmetic: floating-point addition is not associative, so
+/// a different accumulation order does not reproduce a given total
+/// bit-for-bit.
 ///
 /// `stretch` and `bend` come first and are not in this list; the inline
 /// `contact_gap` repulsion comes last, after `capsule`.
@@ -303,8 +233,8 @@ pub const TERM_ORDER: [&str; 9] = [
 impl OptionalTerms {
     /// Every attached term, in [`TERM_ORDER`].
     ///
-    /// `&mut` because [`Term::energy_gradient`] takes `&mut self` — stateful terms
-    /// (Verlet lists, cached eligibility groups) mutate as they evaluate.
+    /// `&mut` because [`Term::energy_gradient`] takes `&mut self` — stateful
+    /// terms (Verlet lists, cached eligibility groups) mutate as they evaluate.
     fn attached_mut(&mut self) -> Vec<&mut Box<dyn Term>> {
         // Written as an explicit list rather than a loop over names so the borrow
         // checker can see the nine disjoint field borrows. The order must match
@@ -340,8 +270,7 @@ impl OptionalTerms {
         out
     }
 
-    /// The slot names of the attached terms, in [`TERM_ORDER`]. Compare against a
-    /// reference's `terms_present` to catch a term the port forgot to attach.
+    /// The slot names of the attached terms, in [`TERM_ORDER`].
     #[must_use]
     pub fn attached_names(&self) -> Vec<&'static str> {
         let present = [
@@ -364,8 +293,6 @@ impl OptionalTerms {
 }
 
 /// An elastic network: vertices, stretch edges, bending triples, repulsion.
-///
-/// Python: `solve/elastic.py::ElasticModel`.
 #[derive(Debug, Clone)]
 pub struct ElasticModel {
     /// `(N, 3)` reference configuration. Rest lengths and rest angles are taken
@@ -375,7 +302,7 @@ pub struct ElasticModel {
     pub stretch: StretchEdges,
     /// Bending triples.
     pub bend: BendTriples,
-    /// Repulsion stiffness. Python: `k_rep`.
+    /// Repulsion stiffness.
     pub k_rep: f64,
     /// Optional deviation cap. See [`MaxDev`].
     pub max_dev: MaxDev,
@@ -385,11 +312,8 @@ pub struct ElasticModel {
 
 /// What [`ElasticModel::energy_gradient_full`] returns.
 ///
-/// Python returns a bare tuple — `(E, g)` or `(E, g, e_vertex)` — and has no
-/// itemisation inside the method at all (the reference dumper reimplements the
-/// stretch and bend branches to get one). A named struct keeps the three optional
-/// pieces from being positional, and makes `per_vertex: None` distinguishable
-/// from "an all-zero split".
+/// A named struct keeps the optional pieces from being positional, and makes
+/// `per_vertex: None` distinguishable from an all-zero split.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnergyGradient {
     /// Total energy.
@@ -400,40 +324,32 @@ pub struct EnergyGradient {
     /// vertices. Used for strain-density colouring in the GUI. `None` unless
     /// asked for.
     ///
-    /// **Not a partition of the total.** Python splits only stretch, bending and
-    /// the point contact term per vertex; every other term contributes nothing
-    /// here, so `per_vertex.sum() < energy` whenever an object term is attached.
-    /// That is faithful, not a bug — but it means the colouring shows *truss*
-    /// strain, not total strain.
+    /// Not a partition of the total: only stretch, bending and the point
+    /// contact term are split per vertex, so `per_vertex.sum() < energy`
+    /// whenever an object term is attached. The colouring shows truss strain,
+    /// not total strain.
     pub per_vertex: Option<Vec<f64>>,
-    /// Per-term energy in accumulation order, keyed by the Python slot name so it
-    /// can be compared directly against a reference's `per_term`. `None` unless
-    /// asked for.
+    /// Per-term energy in accumulation order, keyed by slot name. `None`
+    /// unless asked for.
     pub terms: Option<Vec<(&'static str, f64)>>,
 }
 
 impl EnergyGradient {
-    /// The L-infinity gradient norm, `max |g_i|`.
-    ///
-    /// This is the norm `solve/elastic.py::RelaxResult.grad_norm` reports — the
-    /// largest single-coordinate force. `solve/domain_bendable.py` reports the
-    /// **L2** norm over all parameters instead, and the Python source is emphatic
-    /// that the two are **not comparable** and that the difference grows with
-    /// problem size. Every reference `grad_inf` in `porting/reference/` is this
-    /// one.
+    /// The L-infinity gradient norm, `max |g_i|` — the largest single-
+    /// coordinate force. Not comparable to an L2 norm over all parameters;
+    /// the two diverge as problem size grows.
     #[must_use]
     pub fn grad_inf(&self) -> f64 {
         self.grad.iter().fold(0.0_f64, |m, x| m.max(x.abs()))
     }
 
-    /// The L2 gradient norm. Present because the references dump it
-    /// (`grad_l2`), not because the solver uses it.
+    /// The L2 gradient norm.
     #[must_use]
     pub fn grad_l2(&self) -> f64 {
         self.grad.iter().map(|x| x * x).sum::<f64>().sqrt()
     }
 
-    /// One term's energy, by Python slot name. `None` if not itemised or absent.
+    /// One term's energy, by slot name. `None` if not itemised or absent.
     #[must_use]
     pub fn term(&self, name: &str) -> Option<f64> {
         self.terms
@@ -445,19 +361,15 @@ impl EnergyGradient {
 }
 
 impl ElasticModel {
-    /// Build a model, defaulting rest lengths and rest angles from `pos0` exactly
-    /// as Python's `__post_init__` does.
+    /// Build a model, defaulting rest lengths and rest angles from `pos0`.
     ///
-    /// `k_edge` / `k_bend` accept either one value (broadcast, Python's scalar
-    /// case) or one per edge/triple. `rest_len` / `rest_angle` of `None` are
-    /// measured from `pos0`.
+    /// `k_edge` / `k_bend` accept either one value (broadcast) or one per
+    /// edge/triple. `rest_len` / `rest_angle` of `None` are measured from `pos0`.
     ///
     /// # Errors
     ///
     /// [`Error::Inconsistent`] when an array length does not match the edge or
-    /// triple count, or when an index is out of range for `pos0`. Python does not
-    /// check this and fails later inside numpy with a shape error, or silently
-    /// broadcasts.
+    /// triple count, or when an index is out of range for `pos0`.
     pub fn new(
         pos0: Positions,
         edges: Vec<(usize, usize)>,
@@ -497,7 +409,7 @@ impl ElasticModel {
                     v.len()
                 )))
             }
-            // Python: `np.linalg.norm(pos0[edges[:,1]] - pos0[edges[:,0]])`.
+            // Distance between the edge's two vertices in `pos0`.
             None => edges.iter().map(|&(a, b)| pos0.dist(a, b)).collect(),
         };
 
@@ -533,7 +445,7 @@ impl ElasticModel {
         })
     }
 
-    /// `N`, the vertex count. Python: the `n` property.
+    /// `N`, the vertex count.
     #[must_use]
     pub fn n(&self) -> usize {
         self.pos0.len()
@@ -541,17 +453,15 @@ impl ElasticModel {
 
     /// Turning angles at each triple's middle vertex, radians.
     ///
-    /// Python: `ElasticModel._angles`. The `1e-300` guard on the denominator and
-    /// the clip to `[-1, 1]` are both preserved: without the clip a rounding
-    /// excursion past 1.0 makes `arccos` return `NaN`.
+    /// The denominator is guarded against zero and the argument to `arccos`
+    /// is clipped to `[-1, 1]`; without the clip a rounding excursion past
+    /// 1.0 makes `arccos` return `NaN`.
     #[must_use]
     pub fn angles(&self, pos: &Positions) -> Vec<f64> {
         angles(pos, &self.bend.triples)
     }
 
     /// Bending triples for each chain of vertex indices.
-    ///
-    /// Python: `ElasticModel.chain_triples`.
     #[must_use]
     pub fn chain_triples(chains: &[Vec<usize>]) -> Vec<(usize, usize, usize)> {
         let mut out = Vec::new();
@@ -565,12 +475,11 @@ impl ElasticModel {
 
     /// Total energy and its analytic gradient at `pos`.
     ///
-    /// Python: `solve/elastic.py::ElasticModel.energy_gradient`, the `per_vertex
-    /// = False` return. See [`Self::energy_gradient_full`] for the split and the
+    /// See [`Self::energy_gradient_full`] for the per-vertex split and the
     /// itemisation.
     ///
-    /// The gradient is flat `3N`, row-major, matching [`Positions::as_slice`] so
-    /// it can be handed straight to the minimiser.
+    /// The gradient is flat `3N`, row-major, matching [`Positions::as_slice`]
+    /// so it can be handed straight to the minimiser.
     pub fn energy_gradient(&mut self, pos: &Positions) -> (f64, Vec<f64>) {
         let out = self.energy_gradient_full(pos, false, false);
         (out.energy, out.grad)
@@ -579,20 +488,15 @@ impl ElasticModel {
     /// Energy, gradient, and optionally the per-vertex split and the per-term
     /// itemisation.
     ///
-    /// Python: `energy_gradient(pos, per_vertex=True)` returns `(E, g, e_vertex)`.
-    /// The itemisation has no Python counterpart *inside* the method — the
-    /// reference dumper reimplements the stretch and bend branches in
-    /// `porting/dump_reference.py::itemise` to get it, and asserts that the
-    /// itemisation reproduces the total exactly. Computing it here instead means
-    /// there is only one implementation of the physics to keep in step, and the
-    /// same assertion (`itemisation_residual == 0`) is available as a test.
+    /// The itemisation is computed here rather than by re-deriving stretch and
+    /// bend separately, so there is only one implementation of the physics to
+    /// keep in step; the itemisation must reproduce the total exactly.
     ///
     /// # Accumulation order
     ///
     /// stretch, bend, then [`TERM_ORDER`], then the inline `contact_gap`
-    /// repulsion — Python's order. Not negotiable: floating-point addition is not
-    /// associative, so a different order does not reproduce the reference totals
-    /// bit-for-bit.
+    /// repulsion. Not negotiable: floating-point addition is not associative,
+    /// so a different order does not reproduce a given total bit-for-bit.
     #[allow(clippy::too_many_lines)]
     pub fn energy_gradient_full(
         &mut self,
@@ -620,12 +524,9 @@ impl ElasticModel {
             terms.push(("bend", e_bend));
         }
 
-        // ── the optional terms, in TERM_ORDER ────────────────────────────────
-        //
-        // Each term gets a ZEROED scratch buffer and its result is added in
-        // whole, reproducing Python's `g += g_t`. Accumulating directly into
-        // `grad` would fold each term's internal contributions into the running
-        // total one at a time and differ in the last bits. See `solve::term`.
+        // Each term gets a zeroed scratch buffer and its result is added in whole;
+        // accumulating directly into `grad` would change the summation order and
+        // differ in the last bits.
         let mut scratch = vec![0.0; n * 3];
         for t in self.terms.attached_mut() {
             scratch.iter_mut().for_each(|x| *x = 0.0);
@@ -642,12 +543,8 @@ impl ElasticModel {
             }
         }
 
-        // ── inline soft repulsion ────────────────────────────────────────────
-        //
-        // Python's `elif self.contact_gap and self.k_rep > 0.0` branch. The
-        // `contact` object takes precedence there; here it cannot be attached at
-        // all (see `OptionalTerms`), so this is the only repulsion path and there
-        // is no precedence to encode.
+        // Soft repulsion between non-excluded pairs closer than `contact_gap`, active
+        // only when `k_rep > 0`.
         if let Some(gap) = self.terms.contact_gap.filter(|g| *g != 0.0) {
             if self.k_rep > 0.0 {
                 let e = self.inline_repulsion(pos, gap, &mut grad, per_vertex.then_some(&mut ev));
@@ -683,18 +580,8 @@ impl ElasticModel {
     /// (`k cap`), which is the property [`crate::solve::gradcheck`] tests at the
     /// knee — the easy one to get wrong.
     ///
-    /// # The `np.where` hazard, and why it cannot arise here
-    ///
-    /// Python encodes "uncapped" as `np.inf` and its own comment warns that
-    /// `np.where` **evaluates both branches**, so `inf` arithmetic on an uncapped
-    /// edge yields `NaN` even where the mask says the branch is unused; the fix
-    /// there is boolean-mask *indexing*. [`MaxDev::get`] returns `Option<f64>` per
-    /// edge and this loop is a `match`, so there is no infinity to arithmetic on
-    /// and the failure mode is unreachable rather than avoided.
-    ///
-    /// **The adopted path produces no `max_dev` array on any of the six
-    /// fixtures**, so this branch has zero reference coverage and is tested
-    /// synthetically instead (`porting/dump_elastic_core.py`, `capped` cases).
+    /// `MaxDev::get` returns `Option<f64>` per edge and this loop is a `match`,
+    /// so an uncapped edge never touches an infinite value.
     fn stretch_energy_gradient(
         &self,
         pos: &Positions,
@@ -705,9 +592,8 @@ impl ElasticModel {
         for (k, &(i, j)) in self.stretch.edges.iter().enumerate() {
             let d = sub(pos.row(j), pos.row(i));
             let l = norm(d);
-            // Python: `Ls = np.where(L > 1e-12, L, 1.0)` — a coincident pair gets
-            // a unit divisor rather than dividing by zero. The energy still uses
-            // the true `L`, so a coincident pair at nonzero rest is still charged.
+            // A coincident pair (`l <= 1e-12`) gets a unit divisor rather than
+            // dividing by zero; the energy still uses the true `l`.
             let ls = if l > 1e-12 { l } else { 1.0 };
             let dev = l - self.stretch.rest_len[k];
             let ke = self.stretch.k_edge[k];
@@ -744,27 +630,23 @@ impl ElasticModel {
     /// turning angle at the middle vertex.
     ///
     /// `l_avg` is the Voronoi integration length taken from the **rest**
-    /// configuration, not the current one — see [`BendTriples::l_avg`]. Two
-    /// consequences the Python source verifies rather than asserts: the analytic
-    /// gradient is then exact (a configuration-dependent `l_avg` would add a
-    /// `dk/dx` term, and `check_gradient` reports 6e-9 with this choice against
-    /// 3e-1 without it), and a uniformly stretched rod keeps its bending rigidity
-    /// instead of having it change as a side effect of the stretch.
+    /// configuration, not the current one — see [`BendTriples::l_avg`]. This
+    /// keeps the analytic gradient exact (a configuration-dependent `l_avg`
+    /// would add a `dk/dx` term) and keeps a uniformly stretched rod's bending
+    /// rigidity unchanged by the stretch.
     ///
-    /// Python guards `sin` with `sqrt(max(1 - cos^2, 1e-12))` rather than
-    /// `sin(theta)`: at a straight or fully folded triple the derivative of
-    /// `arccos` is singular, and the floor bounds the resulting force instead of
-    /// returning `inf`. Kept exactly, floor value included.
+    /// `sin(theta)` is floored via `sqrt(max(1 - cos^2, 1e-12))`: at a straight
+    /// or fully folded triple the derivative of `arccos` is singular, and the
+    /// floor bounds the resulting force instead of returning `inf`.
     fn bend_energy_gradient(
         &self,
         pos: &Positions,
         grad: &mut [f64],
         mut ev: Option<&mut Vec<f64>>,
     ) -> f64 {
-        // Python: `if len(self.triples) and np.any(self.k_bend != 0.0)`. The
-        // all-zero-stiffness skip is not just an optimisation — it is observable,
-        // because a zero-stiffness triple still contributes a (zero) gradient that
-        // the singular `1/sin` factor could turn into NaN at a degenerate angle.
+        // A zero-stiffness triple still contributes a (zero) gradient that the
+        // singular `1/sin` factor could turn into NaN at a degenerate angle, so
+        // an all-zero-stiffness model skips the loop entirely.
         if self.bend.triples.is_empty() || self.bend.k_bend.iter().all(|&k| k == 0.0) {
             return 0.0;
         }
@@ -802,10 +684,9 @@ impl ElasticModel {
                 grad[c * 3 + k] += gc[k];
             }
             if let Some(v) = ev.as_deref_mut() {
-                // Python shares each triple's energy equally over its three
-                // vertices, adding the SAME third to each — including when two
-                // indices coincide, which `np.add.at` accumulates rather than
-                // overwrites.
+                // Each triple's energy is shared equally over its three vertices,
+                // adding the same third to each — including when two indices
+                // coincide, which accumulates rather than overwrites.
                 v[a] += e_tri / 3.0;
                 v[b] += e_tri / 3.0;
                 v[c] += e_tri / 3.0;
@@ -815,13 +696,6 @@ impl ElasticModel {
     }
 
     /// Inline soft repulsion over all non-excluded pairs closer than `gap`.
-    ///
-    /// Python: the `elif self.contact_gap and self.k_rep > 0.0` branch, which
-    /// rebuilds a `cKDTree` on every evaluation. Here the pair search goes through
-    /// [`crate::solve::neighbor::pairs_within`]; the exclusion set and the
-    /// `1e-12` degenerate-pair guard are Python's.
-    ///
-    /// Dormant on the adopted path (`contact_gap = None` on all six fixtures).
     fn inline_repulsion(
         &self,
         pos: &Positions,
@@ -837,11 +711,8 @@ impl ElasticModel {
             }
             let dv = sub(pos.row(q), pos.row(p));
             let dd = norm(dv);
-            // Python: `m = (dd > 1e-12) & (dd < gap)`. A coincident pair is
-            // DROPPED under the quadratic form, which is safe here because the
-            // energy is bounded — unlike the softcore form in `solve/contact.py`,
-            // whose own comment explains why dropping it there would score
-            // perfect superposition as free.
+            // A coincident pair (`dd <= 1e-12`) is dropped under this quadratic
+            // form, which is safe because the energy stays bounded.
             if !(dd > 1e-12 && dd < gap) {
                 continue;
             }
@@ -861,10 +732,8 @@ impl ElasticModel {
         e_total
     }
 
-    /// Bonded and shared-triple pairs, excluded from repulsion.
-    ///
-    /// Python: `ElasticModel._exclusions`, which also excludes the `(a, c)` pair
-    /// of every triple, not just the two bonded legs.
+    /// Bonded and shared-triple pairs, excluded from repulsion. Excludes the
+    /// `(a, c)` pair of every triple, not just the two bonded legs.
     #[must_use]
     pub fn exclusions(&self) -> std::collections::HashSet<(usize, usize)> {
         let mut ex = std::collections::HashSet::new();
@@ -880,12 +749,11 @@ impl ElasticModel {
     }
 }
 
-/// The outcome of a relaxation. Python: `solve/elastic.py::RelaxResult`.
+/// The outcome of a relaxation.
 #[derive(Debug, Clone)]
 pub struct RelaxResult {
-    /// Whether the final energy is finite. Python: `ok = bool(np.isfinite(E))` —
-    /// note this is **not** the minimiser's `success`, and Python's
-    /// `report.termination` reads both.
+    /// Whether the final energy is finite. This is **not** the minimiser's
+    /// `success` flag.
     pub ok: bool,
     /// The relaxed coordinates.
     pub pos: Positions,
@@ -894,30 +762,24 @@ pub struct RelaxResult {
     /// Energy at the starting configuration.
     pub energy0: f64,
     /// **L-infinity** gradient norm over the FREE vertices at the returned
-    /// structure — `np.abs(g[free]).max()`, the largest single-coordinate force.
-    ///
-    /// Python's own comment on this field is emphatic and worth repeating:
-    /// `elastic.py` reports the L-inf norm while `solve/domain_bendable.py`
-    /// reports the **L2** norm over all parameters, they are **not comparable**,
-    /// and the difference grows with problem size. To compare across routes or
-    /// designs, normalise by the norm at the STARTING structure (same norm, same
-    /// model) and quote the ratio — [`Self::grad_ratio`].
+    /// structure — the largest single-coordinate force. This is the L-inf norm,
+    /// not the L2 norm some other routes report; the two are not comparable, and
+    /// the difference grows with problem size. To compare across routes or
+    /// designs, normalise by the norm at the starting structure and quote the
+    /// ratio — [`Self::grad_ratio`].
     pub grad_norm: f64,
-    /// The same norm at the starting structure, so the ratio is available without
-    /// a second evaluation. Not in Python's struct; the reporting discipline the
-    /// Python docs demand needs it, and recomputing it invites using a different
-    /// norm by accident.
+    /// The same norm at the starting structure, so the ratio is available
+    /// without a second evaluation.
     pub grad_norm0: f64,
-    /// Iterations. Python: `res.nit`.
+    /// Iterations.
     pub n_iter: usize,
-    /// Objective evaluations. Python: `res.nfev`.
+    /// Objective evaluations.
     pub n_fev: usize,
-    /// The minimiser's message. Python: `str(res.message)` — and its **text** is
-    /// load-bearing, since `report.termination` classifies by grepping it.
+    /// The minimiser's message. Its **text** is load-bearing: `termination`
+    /// classifies by matching against it.
     pub message: &'static str,
-    /// The three-outcome classification. Python computes this separately via
-    /// `analysis/report.py::termination`; carrying it here means a caller cannot
-    /// read the energy without the label being at hand.
+    /// The three-outcome classification, carried here so a caller cannot read
+    /// the energy without the label being at hand.
     pub termination: crate::model::Termination,
     /// Per-vertex energy at the final structure, when asked for.
     pub per_vertex_energy: Option<Vec<f64>>,
@@ -925,13 +787,9 @@ pub struct RelaxResult {
 
 impl RelaxResult {
     /// `grad_norm / grad_norm0` — how far the solve drove the force down, as a
-    /// dimensionless number comparable across designs and routes.
-    ///
-    /// The Python docs require this to be quoted alongside a termination label:
-    /// *"Do not describe a capped run as unconverged without quoting the ratio —
-    /// and do not describe it as converged either, which is why the three-way
-    /// label exists."* Measured spread on a 19-design batch: 2.7 to 5.6 orders of
-    /// magnitude among runs that all hit the same iteration cap.
+    /// dimensionless number comparable across designs and routes. Do not
+    /// describe a capped run as unconverged, or as converged, without quoting
+    /// this ratio.
     #[must_use]
     pub fn grad_ratio(&self) -> f64 {
         if self.grad_norm0 > 0.0 {
@@ -941,9 +799,7 @@ impl RelaxResult {
         }
     }
 
-    /// A one-line report. Python: `RelaxResult.report`, with the termination label
-    /// and the gradient ratio added — the Python string quotes neither, and the
-    /// repo's own reading discipline asks for both.
+    /// A one-line report including the termination label and gradient ratio.
     #[must_use]
     pub fn report(&self) -> String {
         format!(
@@ -963,25 +819,21 @@ impl RelaxResult {
 
 /// Minimise the elastic energy under Dirichlet boundary conditions.
 ///
-/// Python: `solve/elastic.py::relax`. `pos_init` defaults to `model.pos0`;
-/// `fixed` names vertices held out of the free variables, and `fixed_targets`
-/// (parallel to `fixed`) the positions to hold them at — which is how a
-/// clamp-and-drive test applies a twist or a bend.
+/// `pos_init` defaults to `model.pos0`; `fixed` names vertices held out of the
+/// free variables, and `fixed_targets` (parallel to `fixed`) the positions to
+/// hold them at.
 ///
 /// # Fixed vertices are REMOVED, not bounded
 ///
-/// Python builds `free = setdiff1d(arange(n), fixed)` and minimises over
-/// `pos[free].ravel()` only, writing the fixed rows back in `unpack`. It does
-/// **not** pass bounds to L-BFGS-B. That is why [`crate::solve::lbfgs`] needs no
-/// bound handling to reproduce this path — and it is a better conditioned problem
-/// than bounding would give, since a bounded variable at its bound still occupies
+/// The free variables are `pos[free].ravel()` only, with fixed rows written
+/// back afterward; the minimiser never sees bounds. This is better conditioned
+/// than bounding would be, since a bounded variable at its bound still occupies
 /// a row of the limited-memory matrix.
 ///
 /// # Errors
 ///
 /// [`Error::Inconsistent`] when a fixed index is out of range, or when
-/// `fixed_targets` is present and its length does not match `fixed`. Python
-/// raises from inside numpy, or silently broadcasts a wrong-length target array.
+/// `fixed_targets` is present and its length does not match `fixed`.
 pub fn relax(
     model: &mut ElasticModel,
     pos_init: Option<&Positions>,
@@ -1075,10 +927,9 @@ where
         }
     }
 
-    // Python: `free = np.setdiff1d(arange(n), fixed)` — SORTED and DEDUPLICATED.
-    // The order matters: it fixes the layout of the parameter vector, and a
-    // different order gives the minimiser a permuted problem and a different
-    // iterate sequence.
+    // The free set is SORTED and DEDUPLICATED: the order fixes the layout of the
+    // parameter vector, and a different order gives the minimiser a permuted
+    // problem and a different iterate sequence.
     let fixed_set: std::collections::BTreeSet<usize> = fixed.iter().copied().collect();
     let free: Vec<usize> = (0..n).filter(|i| !fixed_set.contains(i)).collect();
 
@@ -1094,8 +945,8 @@ where
         .flat_map(|&i| (0..3).map(move |c| i * 3 + c))
         .fold(0.0_f64, |m, k| m.max(eg0.grad[k].abs()));
 
-    // Python's `unpack(x)`: scatter the free coordinates into a full position
-    // array, leaving the fixed rows at their held values.
+    // Scatter the free coordinates into a full position array, leaving the fixed
+    // rows at their held values.
     let mut work = pos.clone();
     let res = {
         let free_ref = &free;
@@ -1136,9 +987,8 @@ where
         .flat_map(|&i| (0..3).map(move |c| i * 3 + c))
         .fold(0.0_f64, |m, k| m.max(eg.grad[k].abs()));
 
-    // Python: `ok = bool(np.isfinite(E))`, which is NOT the minimiser's success
-    // flag. `report.termination` then reads the message and `ok` together, and its
-    // stationary-point reclassification needs both.
+    // `ok` is finiteness of the energy, NOT the minimiser's success flag;
+    // `termination`'s stationary-point reclassification needs both.
     let ok = eg.energy.is_finite();
     let msg = res.exit.message();
     let hit_cap = {
@@ -1162,7 +1012,7 @@ where
     })))
 }
 
-/// Python's scalar-or-array broadcast for `k_edge` / `k_bend`.
+/// Scalar-or-array broadcast for `k_edge` / `k_bend`.
 fn broadcast(v: &[f64], n: usize, what: &str) -> Result<Vec<f64>> {
     match v.len() {
         1 => Ok(vec![v[0]; n]),
@@ -1180,9 +1030,9 @@ fn angles(pos: &Positions, triples: &[(usize, usize, usize)]) -> Vec<f64> {
         .map(|&(i, j, k)| {
             let e1 = sub(pos.row(j), pos.row(i));
             let e2 = sub(pos.row(k), pos.row(j));
-            // Python: `cos = clip(dot / (n1*n2 + 1e-300), -1, 1)`. The additive
-            // guard keeps a zero-length leg from dividing by zero; the clip keeps
-            // a rounding excursion past 1.0 from making arccos NaN.
+            // The additive 1e-300 guard keeps a zero-length leg from dividing by
+            // zero; the clamp keeps a rounding excursion past 1.0 from making
+            // arccos NaN.
             let c = (dot(e1, e2) / (norm(e1) * norm(e2) + 1e-300)).clamp(-1.0, 1.0);
             c.acos()
         })
@@ -1195,8 +1045,8 @@ fn voronoi_lengths(pos0: &Positions, triples: &[(usize, usize, usize)]) -> Vec<f
         .iter()
         .map(|&(a, b, c)| {
             let l = 0.5 * (pos0.dist(b, a) + pos0.dist(c, b));
-            // Python: `np.where(l > 1e-12, l, 1.0)` — a degenerate triple gets
-            // weight 1.0 rather than dividing by zero downstream.
+            // A degenerate triple (l <= 1e-12) gets weight 1.0 rather than
+            // dividing by zero downstream.
             if l > 1e-12 {
                 l
             } else {
@@ -1331,8 +1181,7 @@ mod tests {
 
     #[test]
     fn max_dev_treats_infinity_as_uncapped_without_nan() {
-        // The Python failure mode: `np.inf` in the cap array, then `np.where`
-        // evaluating both branches and producing NaN. Here `get` returns None.
+        // An uncapped edge must not produce NaN; `get` returns None for it.
         let md = MaxDev::from_maybe_infinite(&[0.15, f64::INFINITY]);
         assert_eq!(md.get(0), Some(0.15));
         assert_eq!(md.get(1), None);

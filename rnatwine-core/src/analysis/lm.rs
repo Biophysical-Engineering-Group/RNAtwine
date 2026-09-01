@@ -1,65 +1,9 @@
-//! A small dense Levenberg-Marquardt, replacing `scipy.optimize.least_squares`.
+//! Dense Levenberg-Marquardt solver: solves `(JᵀJ + lambda diag(JᵀJ)) dx = -Jᵀ r`,
+//! accepting the step when the sum of squares falls and scaling `lambda` by 10 either way.
+//! Jacobian is forward-difference with per-parameter step `eps * max(|x_k|, 1)`.
 //!
-//! # Why hand-rolled, with the measurement
-//!
-//! The Python repo makes exactly ONE `least_squares` call —
-//! `model/helixfit.py::calibrate`, at `xtol = 1e-14, ftol = 1e-14` — over **five**
-//! parameters and a residual of a few hundred entries. The brief allowed the
-//! `levenberg-marquardt` crate or a hand-rolled solver, measured.
-//!
-//! `levenberg-marquardt` 0.15.0 resolves and builds here. It is a faithful MINPACK
-//! `lmder` port and would be the right choice for a large or ill-conditioned
-//! problem. It is not the right choice for this one:
-//!
-//! * **It requires `nalgebra`** — its `LeastSquaresProblem` trait is stated in
-//!   `nalgebra` types, so there is no way to use it without the dependency.
-//!   `cargo tree` on a probe crate shows `nalgebra 0.34.2` plus 14 transitive
-//!   crates (`simba`, `num-complex`, `num-rational`, `num-integer`, `typenum`,
-//!   `approx`, `paste`, `libm`, `autocfg`, `rustc_version`, ...) against
-//!   `rnatwine-core`'s current ONE runtime dependency. Phase 0 ruled `nalgebra`
-//!   out of core on the grounds that the hot loop is a gather/scatter over an edge
-//!   list; adding it for a 5-parameter fit that runs once per design would
-//!   reverse that decision for the smallest consumer in the crate.
-//! * **The problem is well conditioned.** Five parameters, a forward map smooth
-//!   in all five, 396 residual entries, and a starting point already close to the
-//!   answer (the `AFORM_*` constants came from running this fit). There is very
-//!   little accuracy left for a MINPACK port to recover.
-//!
-//! Recorded so the trade is visible rather than asserted. The agreement figures
-//! are the output of `cargo run --release -p rnatwine-core --example lm_measure`,
-//! which runs this solver on the real `calibrate(origami_base)` problem and diffs
-//! it against the SciPy answer in `tests/refs/report/calibrate.json`;
-//! `analysis_parity.rs::the_levenberg_marquardt_reaches_scipys_calibrate_answer`
-//! asserts a bound on the same comparison.
-//!
-//! | | `levenberg-marquardt` 0.15.0 | this module |
-//! |---|---|---|
-//! | new runtime deps in `rnatwine-core` | 15 (incl. `nalgebra`) | 0 |
-//! | worst parameter vs SciPy on `calibrate` | not measured (not adopted) | **1.436e-11** relative |
-//! | pooled RMSD vs SciPy | not measured | **2.957e-10** relative (4.049329333641e-7 vs 4.049329332444e-7 nm) |
-//! | iterations / residual evaluations | not measured | 3 / 18, exit `Gtol` |
-//! | lines | — | ~120 |
-//!
-//! The per-parameter relative disagreements are 9.8e-12 (`r_bb`), 9.7e-12
-//! (`delta`), 8.5e-12 (`rise`), 3.9e-12 (`twist_deg`) and 1.4e-11 (`stagger`) —
-//! i.e. the two solvers stop at slightly different points of the same basin,
-//! which is expected: SciPy's `trf` is a trust-region method and this is a
-//! Marquardt-damped Gauss-Newton. The RMSD agreeing to 3e-10 relative is the
-//! statement that the basin is the same one.
-//!
-//! # The algorithm
-//!
-//! Textbook LM on the normal equations with a Marquardt scaling: solve
-//! `(JᵀJ + lambda diag(JᵀJ)) dx = -Jᵀ r`, accept the step when the sum of squares
-//! falls, and scale `lambda` by 10 either way. The Jacobian is a forward
-//! difference with a per-parameter step `eps * max(|x_k|, 1)`, matching what
-//! `least_squares` does when no analytic Jacobian is supplied (SciPy's default
-//! `jac='2-point'`).
-//!
-//! **The convergence tests are SciPy's, at SciPy's tolerances**, so "equivalent
-//! tolerance" is a property of the code rather than a claim about it:
-//! `ftol` on the *relative* reduction in the cost, `xtol` on the *relative* step
-//! norm. Both default to 1e-14, the values `calibrate` passes.
+//! `ftol` bounds the relative reduction in cost; `xtol` bounds the relative step norm.
+//! Both default to 1e-14.
 
 use crate::error::{Error, Result};
 
@@ -183,8 +127,7 @@ where
             let mut xp = x;
             xp[k] += h;
             // The ACTUAL step taken, not the requested one: `x[k] + h` rounds, and
-            // dividing by the requested `h` biases the derivative. SciPy's
-            // `approx_derivative` does the same.
+            // dividing by the requested `h` biases the derivative.
             let hh = xp[k] - x[k];
             let rp = f(&xp)?;
             n_fev += 1;
@@ -220,8 +163,7 @@ where
             for p in 0..N {
                 // Marquardt scaling: damp by the diagonal, so the trust region is
                 // elliptical in the parameters' own units. A plain `+ lambda*I`
-                // makes the step depend on how each parameter is scaled — and here
-                // `twist_deg ~ 32.7` sits beside `rise ~ 0.28`, two orders apart.
+                // would size the step for the largest parameter and stall on the smallest.
                 damped[p][p] += lambda * a[p][p].max(1e-30);
             }
             let Some(dx) = solve_spd(&damped, &g.map(|v| -v)) else {
@@ -245,8 +187,8 @@ where
                 c = cn;
                 lambda = (lambda * 0.1).max(1e-12);
                 accepted = true;
-                // SciPy's two tests, in its order: `ftol` on the relative cost
-                // reduction, then `xtol` on the relative step.
+                // Two tests, in order: `ftol` on the relative cost reduction, then
+                // `xtol` on the relative step.
                 if rel_dc < opts.ftol {
                     status = LmStatus::Ftol;
                 } else if dx_norm < opts.xtol * (x_norm + opts.xtol) {
@@ -282,10 +224,8 @@ where
 
 /// Solve `A x = b` for a symmetric positive-definite `A` by Cholesky.
 ///
-/// Returns `None` when the factorisation encounters a non-positive pivot, which
-/// is the caller's signal to raise the damping rather than an error: `JᵀJ` is
-/// only positive *semi*-definite, and a rank-deficient Jacobian is a normal
-/// intermediate state, not a failure.
+/// Returns `None` on a non-positive pivot; caller must raise damping rather than treat
+/// this as an error, since `JᵀJ` is only positive semi-definite.
 fn solve_spd<const N: usize>(a: &[[f64; N]; N], b: &[f64; N]) -> Option<[f64; N]> {
     let mut l = [[0.0f64; N]; N];
     for i in 0..N {
@@ -359,8 +299,7 @@ mod tests {
     #[test]
     fn rosenbrock_converges_from_the_standard_hard_start() {
         // The residual form of Rosenbrock: r = [10(y - x^2), 1 - x], minimum at
-        // (1, 1) with cost 0. From (-1.2, 1) this is the textbook stress case for
-        // a damped Gauss-Newton.
+        // (1, 1) with cost 0.
         let r = least_squares(
             |p: &[f64; 2]| Ok(vec![10.0 * (p[1] - p[0] * p[0]), 1.0 - p[0]]),
             [-1.2, 1.0],
@@ -382,9 +321,8 @@ mod tests {
 
     #[test]
     fn the_marquardt_scaling_survives_badly_scaled_parameters() {
-        // Two parameters three orders apart, as `calibrate` has (twist_deg ~ 32.7
-        // beside rise ~ 0.28). A plain `+ lambda*I` damping takes steps sized for
-        // the large parameter and stalls on the small one.
+        // Two parameters three orders apart. A plain `+ lambda*I` damping takes
+        // steps sized for the large parameter and stalls on the small one.
         let target = [1234.5, 0.0031];
         let r = least_squares(
             |p: &[f64; 2]| {

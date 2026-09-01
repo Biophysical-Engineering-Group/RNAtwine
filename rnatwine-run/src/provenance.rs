@@ -1,50 +1,23 @@
 //! Stamping an exported artefact with the parameters it was produced under.
 //!
-//! **This is the part of the editable-parameter feature that matters
-//! scientifically.** A PDB or a relaxed `.dat` written from edited flags that
-//! looks like an adopted-path result is a trap: it will be read months later as
-//! if it came from the standing configuration, and nothing in the file would
-//! say otherwise. Run files already record their `Flags`; these two formats did
-//! not, because before this track there was no way to change the flags.
+//! A PDB or a relaxed `.dat` written from edited flags that looks like an
+//! adopted-path result will be read months later as if it came from the standing
+//! configuration. Both stamps carry the same text, from
+//! [`crate::knobs::provenance_lines`], so a PDB and a `.dat` from one run cannot
+//! disagree about what that run was.
 //!
-//! Both stamps carry the same text, from [`crate::knobs::provenance_lines`], so
-//! a PDB and a `.dat` from one run cannot disagree about what that run was.
+//! # The `.dat` stamp goes on the `E` line, and nowhere else
 //!
-//! # The `.dat` placement was chosen by measurement, not by preference
+//! An oxDNA `.dat` has **no comment syntax**: readers take the three-line header
+//! positionally and `float` every token of the body, so a line added anywhere in
+//! the body or the header shifts the body or fails to parse. Line index 2 — the
+//! `E` line — is read by neither this port's reader nor the Python one, so the
+//! stamp is appended there. That constrains it to **one line**, which is why
+//! [`dat_stamp`] flattens the deviation list; the PDB has real `REMARK` records
+//! and gets the full block.
 //!
-//! An oxDNA `.dat` has **no comment syntax**. Python's reader is
-//! `rows = [l.split() for l in lines[3:] if l.strip()]` and then `float` on
-//! every token, so any line added to the body is parsed as a particle and
-//! raises; the three-line header is `lines[:3]` positionally, so a line added
-//! above or inside it shifts the body and raises too. All five placements were
-//! tried against the real Python reader:
-//!
-//! ```text
-//! unmodified                            OK
-//! comment appended to the E line        OK
-//! comment line before the body          FAIL  could not convert string to float: '#'
-//! comment prepended above the header    FAIL  could not convert string to float: 'E'
-//! comment appended at end of file       FAIL  could not convert string to float: '#'
-//! extra header line                     FAIL  could not convert string to float: 'E'
-//! ```
-//!
-//! Exactly one placement survives. Python never looks at `lines[:3]` at all, and
-//! this port's `read_configuration` parses only the `t` and `b` lines — line
-//! index 2, the `E` line, is read by neither. So the stamp is appended there.
-//!
-//! That constrains the stamp to **one line**, which is why
-//! [`dat_stamp`] flattens the deviation list rather than emitting a block. The
-//! PDB has real `REMARK` records and gets the full block.
-//!
-//! # What this does not claim
-//!
-//! The `.dat` stamp is verified against the two readers that matter here — this
-//! port's and the Python implementation's — by
-//! `an_annotated_dat_still_round_trips_through_the_rust_reader` and by the
-//! Python round-trip in the phase report. **oxView and the oxDNA C++ binary are
-//! not tested**; they were not tested before this change either, but the header
-//! line is a place they may read more strictly than either reader here does.
-//! Recorded as a limitation rather than glossed.
+//! **oxView and the oxDNA C++ binary are not tested against the stamp.** The
+//! header line is a place they may read more strictly than either reader here.
 
 use rnatwine_core::config::Flags;
 
@@ -52,15 +25,12 @@ use crate::knobs;
 
 /// PDB `REMARK` records naming the run's parameter set.
 ///
-/// Emitted as `REMARK 250`, the wwPDB record for details of the experimental or
-/// computational treatment — which is what a solver configuration is. Every line
-/// is truncated to the 80-column PDB record width, since a reader that parses
-/// columns will mis-split a long one.
+/// Emitted as `REMARK 250`. Every line is truncated to the 80-column PDB record
+/// width; a reader that parses columns will mis-split a longer one.
 #[must_use]
 pub fn pdb_remarks(f: &Flags) -> Vec<String> {
     let mut out = Vec::new();
     for l in knobs::provenance_lines(f) {
-        // "REMARK 250 " is 11 characters; 80 - 11 = 69 available.
         for chunk in wrap(&l, 69) {
             out.push(format!("REMARK 250 {chunk}"));
         }
@@ -70,10 +40,8 @@ pub fn pdb_remarks(f: &Flags) -> Vec<String> {
 
 /// The single line appended to a `.dat`'s `E =` header line.
 ///
-/// One line by necessity — see the module docs. Deviations are joined with
-/// semicolons rather than dropped: a stamp that said "non-adopted" without
-/// saying *how* would tell a later reader that the file is suspect and give them
-/// no way to reproduce it.
+/// Deviations are joined with semicolons rather than dropped, so a non-adopted
+/// stamp always says how the run deviated, not just that it did.
 #[must_use]
 pub fn dat_stamp(f: &Flags) -> String {
     let d = knobs::diff_from_adopted(f);
@@ -94,21 +62,18 @@ pub fn dat_stamp(f: &Flags) -> String {
 
 /// Append the stamp to a rendered `.dat`'s `E =` line.
 ///
-/// Takes the rendered text rather than a path so it is testable without the
-/// filesystem, and so the writer in `rnatwine-core` stays untouched — this
-/// track's agreement is additive changes only, and the `.dat` renderer is
-/// parity-tested code.
+/// Takes rendered text rather than a path so it is testable without the
+/// filesystem and leaves the `.dat` writer untouched.
 ///
-/// A text with fewer than three lines is returned unchanged: it is not a
-/// configuration, and the writer will have failed on it already.
+/// A text with fewer than three lines is returned unchanged.
 #[must_use]
 pub fn stamp_dat(text: &str, f: &Flags) -> String {
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     if lines.len() < 3 {
         return text.to_string();
     }
-    // Idempotent: re-stamping a file that already carries one replaces it rather
-    // than accumulating.
+    // Idempotent: re-stamping a file that already carries a stamp replaces it
+    // rather than accumulating.
     let base = lines[2]
         .split("# RNAtwine ")
         .next()
@@ -124,9 +89,8 @@ pub fn stamp_dat(text: &str, f: &Flags) -> String {
 /// Insert `REMARK` records into a rendered PDB, directly after the `TITLE`.
 ///
 /// Post-processes the writer's output rather than changing
-/// `rnatwine_pdb::write::render_pdb`, whose output is asserted **byte-identical**
-/// against Python's in `writer_parity.rs`. Adding records inside it would
-/// invalidate that test for a reason that has nothing to do with the writer.
+/// `rnatwine_pdb::write::render_pdb`, whose output is asserted byte-identical
+/// against Python's.
 ///
 /// A text with no `TITLE` gets the remarks at the top, which is still legal —
 /// `REMARK` has no required predecessor.
@@ -137,7 +101,6 @@ pub fn stamp_pdb(text: &str, f: &Flags) -> String {
     let mut inserted = false;
     for line in text.lines() {
         if !inserted && !line.starts_with("TITLE") {
-            // Reached the first non-TITLE record without having inserted yet.
             for r in &remarks {
                 out.push_str(r);
                 out.push('\n');
@@ -187,7 +150,7 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
             cur = word.to_string();
         }
         // A single token longer than the width cannot be split without
-        // corrupting it; let it overrun and record that it did.
+        // corrupting it; let it overrun.
         while cur.len() > width {
             let cut = cur.char_indices().nth(width).map_or(cur.len(), |(i, _)| i);
             let head = cur[..cut].to_string();
@@ -223,20 +186,17 @@ mod tests {
         let s = dat_stamp(&edited());
         assert!(s.contains("NON-ADOPTED"), "{s}");
         assert!(s.contains("NOT an adopted-path result"), "{s}");
-        // And it names HOW, not just THAT.
         assert!(s.contains("curl_scale") && s.contains("capsules"), "{s}");
         assert!(s.contains("1.000000") && s.contains("false"), "{s}");
     }
 
     #[test]
     fn the_dat_stamp_is_exactly_one_line() {
-        // Constrained by the format: the only placement the Python reader
-        // tolerates is the E header line.
+        // The E header line is the only placement the Python reader tolerates.
         for f in [Flags::adopted(), edited()] {
             let s = dat_stamp(&f);
             assert_eq!(s.lines().count(), 1, "the dat stamp must be one line: {s}");
         }
-        // Even with every knob moved.
         let mut all = Flags::adopted();
         all.capsules = false;
         all.kl_coaxial = false;
@@ -250,8 +210,7 @@ mod tests {
 
     #[test]
     fn stamping_a_dat_leaves_the_header_and_every_body_row_untouched() {
-        // The stamp must be additive to line 2 and invisible everywhere else: a
-        // stamp that perturbed a coordinate would be worse than no stamp.
+        // The stamp must be additive to line 2 and invisible everywhere else.
         let src = "t = 0\nb = 1000.0 1000.0 1000.0\nE = 0 0 0\n1.0 2.0 3.0 0 0 1 1 0 0\n4.0 5.0 6.0 0 0 1 1 0 0\n";
         let out = stamp_dat(src, &edited());
         let a: Vec<&str> = src.lines().collect();
@@ -270,8 +229,6 @@ mod tests {
 
     #[test]
     fn an_annotated_dat_still_round_trips_through_the_rust_reader() {
-        // The reader this port ships. The Python round trip is exercised in the
-        // phase report, against the real implementation.
         let dir = std::env::temp_dir().join("rnatwine-provenance-test");
         std::fs::create_dir_all(&dir).expect("scratch");
         let p = dir.join("stamped.dat");
@@ -282,7 +239,6 @@ mod tests {
         assert_eq!(cfg.n(), 2, "the stamp was read as a particle");
         assert!((cfg.com.row(0)[0] - 1.5).abs() < 1e-15);
         assert!((cfg.com.row(1)[2] - 6.5).abs() < 1e-15);
-        // The box line still parses, which is the one header value that matters.
         assert!((cfg.box_size[0] - 1000.0).abs() < 1e-12);
         std::fs::remove_file(&p).ok();
     }
@@ -293,7 +249,6 @@ mod tests {
         let once = stamp_dat(src, &edited());
         let twice = stamp_dat(&once, &edited());
         assert_eq!(once, twice, "a second stamp accumulated");
-        // And a re-stamp under different flags reports the NEW flags.
         let re = stamp_dat(&once, &Flags::adopted());
         assert!(re.lines().nth(2).expect("E line").contains("ADOPTED-PATH"));
         assert!(!re.lines().nth(2).expect("E line").contains("NON-ADOPTED"));
@@ -319,7 +274,6 @@ mod tests {
             last_remark < first_atom,
             "a REMARK landed after the coordinates"
         );
-        // Every original record survives, in order.
         for orig in pdb.lines() {
             assert!(out.contains(orig), "the stamp dropped {orig:?}");
         }
@@ -347,8 +301,7 @@ mod tests {
 
     #[test]
     fn the_pdb_and_dat_stamps_cannot_disagree_about_the_run() {
-        // Both come from `knobs::provenance_lines`, so a run cannot be adopted in
-        // one artefact and not in the other.
+        // Both stamps come from the same provenance lines.
         for f in [Flags::adopted(), edited()] {
             let dat = dat_stamp(&f);
             let pdb = pdb_remarks(&f).join(" ");

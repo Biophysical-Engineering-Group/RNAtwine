@@ -1,43 +1,18 @@
-//! The small linear algebra this crate needs, on top of `rnatwine_core::linalg`.
-//!
-//! # The scipy substitutions, and how each was chosen
-//!
-//! Python's `io/pdb.py` reaches for SciPy in exactly two places, and the task
-//! brief asks for both to be measured rather than asserted:
-//!
-//! * **`scipy.spatial.transform.Rotation.from_rotvec`**, in `refit_kl_bodies`,
-//!   to turn three optimiser parameters into a rotation matrix. That is
-//!   Rodrigues' formula and nothing else — [`rotvec_to_matrix`] below. Checked
-//!   against SciPy's own output on stored reference vectors in
-//!   `tests/optimiser_parity.rs`; see PORT_LOG.md for the measured agreement.
-//!
-//! * **`scipy.optimize.minimize(method="Powell")`**, also in `refit_kl_bodies`.
-//!   Ported faithfully in [`crate::powell`] rather than replaced by a different
-//!   optimiser — see that module for why a "close enough" minimiser is not close
-//!   enough here.
-//!
-//! `numpy.linalg.svd` appears through `kabsch`, which
-//! [`rnatwine_core::analysis::helixfit::kabsch`] already provides with the same
-//! reflection guard, so this crate calls that rather than growing a third
-//! Kabsch. Core's `linalg` is public, so no dense-LA code is duplicated here;
-//! the module holds only what core does not already have.
+//! Small linear algebra helpers on top of `rnatwine_core::linalg`.
 
 use rnatwine_core::geom::{dot, norm, sub, Vec3};
 use rnatwine_core::linalg::{cross, mat_vec, normalized, Mat3};
 
 /// Rotation matrix of a rotation vector (axis * angle, radians).
 ///
-/// Python: `scipy.spatial.transform.Rotation.from_rotvec(v).as_matrix()`.
-/// Rodrigues' formula, with the small-angle branch SciPy also takes — for
-/// `|v| -> 0` the direct formula divides by the norm twice and loses precision,
-/// so the series is used below `1e-8`, where it is exact to double.
+/// Rodrigues' formula; below `|v| = 1e-8` uses the second-order series, which
+/// avoids dividing by the norm twice and is exact to double precision there.
 #[must_use]
 pub fn rotvec_to_matrix(v: Vec3) -> Mat3 {
     let th = norm(v);
     if th < 1e-8 {
-        // SciPy's own small-angle path: second-order in theta, which at
-        // theta < 1e-8 is already below the double-precision floor of the
-        // full formula.
+        // Second-order series: below theta = 1e-8 this is already below the
+        // double-precision floor of the full formula.
         let th2 = th * th;
         let a = 1.0 - th2 / 6.0;
         let b = 0.5 - th2 / 24.0;
@@ -70,8 +45,7 @@ pub fn skew(v: Vec3) -> Mat3 {
     [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
-/// Matrix product. Core has this, but only as `linalg::matmul` on its own
-/// `Mat3`; aliased here so this module reads without two import paths.
+/// Matrix product; alias of `linalg::matmul` for this module's `Mat3`.
 #[must_use]
 pub fn matmul3(a: &Mat3, b: &Mat3) -> Mat3 {
     rnatwine_core::linalg::matmul(a, b)
@@ -79,16 +53,11 @@ pub fn matmul3(a: &Mat3, b: &Mat3) -> Mat3 {
 
 /// Rotation taking direction `a` onto direction `b`.
 ///
-/// Python: `io/pdb.py::_rotation_between`. Note this is **not**
-/// `linalg::rot_a_to_b`, whose antiparallel branch differs: Python's
-/// `_rotation_between` returns `-I` for the antiparallel case, which is an
-/// improper transform (determinant -1) — a reflection, not a rotation.
-///
-/// Reproduced as written. It is reachable: `close_backbone` calls it with
-/// `B["P"] - pivot` and `newP - pivot`, and a phosphate that has to swing
-/// through 180 deg hits it. Substituting a proper rotation there would change
-/// the exported coordinates, so the divergence would be a silent one. Recorded
-/// in PORT_LOG.md as an upstream defect rather than fixed.
+/// Not the same as `linalg::rot_a_to_b`: for antiparallel `a`, `b` this
+/// returns `-I`, an improper transform (determinant -1), reachable via
+/// `close_backbone` when a phosphate must swing through 180 deg. Must not be
+/// replaced with a proper-rotation fix; that would silently change exported
+/// coordinates.
 #[must_use]
 pub fn rotation_between(a: Vec3, b: Vec3) -> Mat3 {
     let (na, nb) = (norm(a), norm(b));
@@ -104,7 +73,7 @@ pub fn rotation_between(a: Vec3, b: Vec3) -> Mat3 {
         if c > 0.0 {
             return eye();
         }
-        // Python: `-np.eye(3)`. An improper transform; see the doc comment.
+        // Improper transform; see the doc comment.
         return [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
     }
     let k = skew(v);
@@ -126,8 +95,6 @@ pub fn eye() -> Mat3 {
 }
 
 /// Rodrigues rotation of `v` about `axis` (through the origin) by `theta` radians.
-///
-/// Python: `io/pdb.py::_rotate_about`.
 #[must_use]
 pub fn rotate_about(v: Vec3, axis: Vec3, theta: f64) -> Vec3 {
     let Some(a) = normalized(axis, 1e-12) else {
@@ -145,18 +112,14 @@ pub fn rotate_about(v: Vec3, axis: Vec3, theta: f64) -> Vec3 {
 
 /// A point at `rad` from `pivot` and `bond` from `tgt`, and whether it is exact.
 ///
-/// Python: `io/pdb.py::_sphere_intersect`. Rotating an atom about a pivot moves
-/// it on a sphere of fixed radius, so closing a bond means intersecting that
-/// sphere with the sphere of radius `bond` about the partner atom. They meet in
-/// a circle when `|rad - bond| <= |pivot - tgt| <= rad + bond`; every point of it
-/// is equally valid, so one is chosen arbitrarily — **by the same rule Python
-/// uses**, since "arbitrary" still has to be the same arbitrary for the
-/// coordinates to match.
+/// Rotating an atom about a pivot moves it on a sphere of fixed radius, so
+/// closing a bond means intersecting that sphere with the sphere of radius
+/// `bond` about the partner atom. They meet in a circle when
+/// `|rad - bond| <= |pivot - tgt| <= rad + bond`; any point on the circle is
+/// valid, so the choice of point must match the caller's convention exactly.
 ///
-/// Outside that range no rotation can close the bond, and the closest reachable
-/// point on the line is returned with `exact = false`. The Python comment
-/// records what this replaced: a ray construction that systematically overshot,
-/// landing P at ~0.9 A from the target instead of 1.60.
+/// Outside that range no rotation can close the bond; the closest reachable
+/// point on the line is returned with `exact = false`.
 #[must_use]
 pub fn sphere_intersect(pivot: Vec3, tgt: Vec3, rad: f64, bond: f64) -> Option<(Vec3, bool)> {
     let dv = sub(tgt, pivot);
@@ -183,8 +146,8 @@ pub fn sphere_intersect(pivot: Vec3, tgt: Vec3, rad: f64, bond: f64) -> Option<(
         pivot[1] + u[1] * a,
         pivot[2] + u[2] * a,
     ];
-    // Python picks e = x-hat unless it is nearly parallel to the axis, then
-    // y-hat; the resulting circle point is deterministic, which is what matters.
+    // e is x-hat unless nearly parallel to the axis, then y-hat, so the
+    // resulting circle point is deterministic.
     let e = if dot([1.0, 0.0, 0.0], u).abs() > 0.9 {
         [0.0, 1.0, 0.0]
     } else {
@@ -203,7 +166,7 @@ pub fn sphere_intersect(pivot: Vec3, tgt: Vec3, rad: f64, bond: f64) -> Option<(
     ))
 }
 
-/// Apply `x @ R.T + t`, the Python convention throughout `io/pdb.py`.
+/// Apply `x @ R.T + t`.
 #[must_use]
 pub fn xform(r: &Mat3, t: Vec3, v: Vec3) -> Vec3 {
     let m = mat_vec(r, v);
@@ -261,7 +224,7 @@ mod tests {
 
     #[test]
     fn rotation_between_reproduces_pythons_improper_antiparallel_branch() {
-        // Recorded as an upstream defect and reproduced: -I has determinant -1.
+        // -I has determinant -1, an improper transform.
         let m = rotation_between([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
         assert!((rnatwine_core::linalg::det(&m) + 1.0).abs() < 1e-15);
         // The ordinary case is a proper rotation and does map a onto b.

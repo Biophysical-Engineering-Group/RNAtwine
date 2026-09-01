@@ -1,12 +1,7 @@
 //! Ball-and-stick instance building: [`AtomicStructure`] -> GPU instances.
 //!
-//! The atom data types and the `AtomSource` seam live in
-//! [`rnatwine_run::atomistic`]; this module is the part that emits the
-//! renderer's instance structs, which is why it stayed in the app crate when
-//! Phase 10 moved the headless pipeline into `rnatwine-run`.
-//!
 //! Re-exported here so `rnatwine_app::atomistic::{Atom, AtomicStructure, ...}`
-//! keeps resolving for callers and for PORT_LOG's citations.
+//! keeps resolving for callers.
 
 pub use rnatwine_run::atomistic::{
     Atom, AtomColouring, AtomSource, AtomicStructure, Element, ATOM_COLOURING_DEFAULT,
@@ -16,25 +11,12 @@ pub use rnatwine_run::atomistic::{
 use crate::render::{CylinderInstance, DrawData, SphereInstance};
 use rnatwine_run::colour::Rgb;
 
-/// Build ball-and-stick instances.
+/// Build ball-and-stick instances. `residue_colours` is indexed by residue for
+/// [`AtomColouring::Residue`]; an out-of-range index falls back to the element colour.
 ///
-/// `residue_colours` is indexed by residue and used when `mode` is
-/// [`AtomColouring::Residue`]; a residue index past its end falls back to the
-/// element colour rather than panicking, because a partially-mapped structure
-/// should degrade rather than crash.
-///
-/// # `frame` is not optional in practice
-///
-/// Atoms arrive in the DESIGN's own coordinates — `pdb_source` reads them straight
-/// out of the deposited file — while `Scene::pos` has been projected onto principal
-/// axes and recentred. `frame` is the transform between the two, and passing `None`
-/// draws the atoms in the raw input frame: on `Nanopore_8H_bKL` that put the atom
-/// cloud's centroid 16.822 nm from the coarse structure's, with the worst single
-/// atom 40.110 nm from where it belonged and the long axis rotated onto a different
-/// direction — a correct-looking molecule drawn in the wrong place. Measured by
-/// `examples/phase9_frame_offset.rs`.
-/// `None` exists only for a caller that genuinely holds atoms already in scene
-/// space (the synthetic fixtures in this module's tests).
+/// `frame` maps atoms from the source file's coordinates into the scene frame used
+/// by `Scene::pos`. `None` leaves atoms in the raw input frame, which will not line
+/// up with the coarse structure; only test fixtures already in scene space should pass it.
 #[must_use]
 pub fn draw_atoms(
     s: &AtomicStructure,
@@ -46,7 +28,7 @@ pub fn draw_atoms(
 ) -> DrawData {
     // Applied per atom rather than by pre-transforming the structure, so the cached
     // `AtomicStructure` stays in the design's coordinates and survives a re-solve
-    // (which changes the frame) without being rebuilt from the PDB.
+    // (which changes the frame) without being rebuilt from source.
     let place = |p: [f32; 3]| -> [f32; 3] {
         match frame {
             None => p,
@@ -72,9 +54,8 @@ pub fn draw_atoms(
             centre: place(a.pos),
             radius: a.element.ball_radius_nm() * ball_scale,
             colour: colour_of(a),
-            // Atoms pick as their RESIDUE, so a click in the atomistic view
-            // selects the same thing a click in the coarse view does. Selection
-            // is per-nucleotide everywhere else in the app.
+            // Atoms pick as their residue, so a click in the atomistic view
+            // selects the same thing a click in the coarse view does.
             id: a.residue,
         });
     }
@@ -116,14 +97,9 @@ mod tests {
 
     #[test]
     fn atoms_are_drawn_in_the_scene_frame_not_the_designs_own_coordinates() {
-        // THE REGRESSION TEST for the ball-and-stick framing bug. `Scene::pos` is
-        // principal-axis projected and recentred; PDB atoms arrive in the design's
-        // coordinates. Before the `frame` argument existed, `draw_atoms` emitted the
-        // raw atom positions, so the atomistic view drew a correct-looking molecule
-        // in the wrong place: measured on `Nanopore_8H_bKL`, the atom cloud's
-        // centroid sat 16.822 nm from the coarse structure's, the worst single atom
-        // 40.110 nm out, and the long axis came out vertical against the coarse
-        // view's horizontal (`examples/phase9_frame_offset.rs`).
+        // `Scene::pos` is principal-axis projected and recentred; atoms arrive in the
+        // design's own coordinates. `draw_atoms` must apply `frame` or the atomistic
+        // view will draw a correct-looking molecule in the wrong place.
         let s = synthetic();
         let f = twisting_frame();
         let framed = draw_atoms(&s, AtomColouring::Element, &[], 1.0, 0.02, Some(&f));
@@ -149,7 +125,7 @@ mod tests {
             assert_eq!(a.radius, b.radius);
             assert_eq!(a.id, b.id);
         }
-        // And it actually DID something — a test whose frame was a no-op would pass
+        // And it actually did something — a test whose frame was a no-op would pass
         // against the bug.
         assert_ne!(
             framed.spheres[0].centre, raw.spheres[0].centre,
@@ -184,7 +160,7 @@ mod tests {
 
     fn synthetic() -> AtomicStructure {
         // Two residues, four atoms each, chained — enough to exercise every
-        // branch of `draw_atoms` without a PDB.
+        // branch of `draw_atoms` without a source file.
         let mut atoms = Vec::new();
         for r in 0..2u32 {
             for (k, e) in [Element::P, Element::O, Element::C, Element::N]

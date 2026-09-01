@@ -1,15 +1,5 @@
-//! Phase 9 renders: coarse vs full-atom, and the new default colour mode.
-//!
-//! **This is the only way either of us can see whether full-atom actually draws.**
-//! There is no GPU on this machine (`MTLCreateSystemDefaultDevice()` returns NULL),
-//! so `offscreen::render_scene_to_png` — which needs a `Headless` device — cannot
-//! run and the GUI cannot be launched or screenshotted. The CPU rasteriser in
-//! `raster` takes the SAME `DrawData` and the SAME `Uniforms` struct the GPU path
-//! is handed, so what it draws is what the GPU would draw from the same instances.
-//!
-//! Timings are printed for both the one-off atom build and the per-frame instance
-//! build, because "switching representation must not re-solve" is a cost claim and
-//! costs are measured, not asserted.
+//! Renders coarse and full-atom representations for visual comparison, using the
+//! CPU rasteriser (`raster`) so this runs without a GPU.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -61,10 +51,9 @@ fn shot(scene: &Scene, data: &rnatwine_app::render::DrawData, name: &str) -> (f6
             f32::from(bg[2]) / 255.0,
         ],
     );
-    // Background sampled from a CORNER PIXEL, not from the palette constant. The
-    // clear colour goes through the rasteriser's own transfer, so comparing against
-    // the palette value counts every pixel as ink and reports 1.0000 for an empty
-    // frame — a measure that cannot fail is not a measure.
+    // Background is sampled from a corner pixel of the rendered image, not the
+    // palette constant, since the clear colour goes through the rasteriser's own
+    // transfer and comparing against the palette value would count every pixel as ink.
     let corner = [img.rgba[0], img.rgba[1], img.rgba[2]];
     let ink = img.ink_fraction(corner, 8);
     let p = out_dir().join(format!("{name}.png"));
@@ -73,10 +62,7 @@ fn shot(scene: &Scene, data: &rnatwine_app::render::DrawData, name: &str) -> (f6
 }
 
 fn main() {
-    // Whatever `RNATWINE_DESIGNS` resolves, smallest first so the cheap ones
-    // land before the multi-thousand-nucleotide ones. This example used to name
-    // three designs and their atom counts out of a vendored fixture tree; it
-    // ships and names none now.
+    // Sorted smallest first so cheap designs run before expensive ones.
     let Some(reg) = rnatwine_core::registry::from_env() else {
         println!(
             "{}",
@@ -98,7 +84,7 @@ fn main() {
 
     for (name, dat) in designs {
         let files = DesignFiles::discover(&dat).expect("triple");
-        // NO REFERENCE — Phase 9's point. Every design solves on defaults.
+        // Every design solves on defaults; there is no reference to compare against.
         let solved = session::solve_blocking(&files, &Flags::adopted(), None, None)
             .expect("solve")
             .expect("no observer");
@@ -113,8 +99,7 @@ fn main() {
             &[],
         );
 
-        // The NEW DEFAULT: shift-from-built. `ViewOptions::default()` now carries it,
-        // so this render IS what a user sees on first solve.
+        // `ViewOptions::default()` uses displacement colouring.
         let opts = ViewOptions::default();
         assert_eq!(
             opts.colour_mode,
@@ -126,7 +111,7 @@ fn main() {
         let coarse = build_draw::build(&scene, &opts);
         let coarse_ms = t.elapsed().as_secs_f64() * 1e3;
 
-        // Atoms, built ONCE — this is the cost the cache exists to pay only once.
+        // Atoms are built once and cached; rebuilding per frame is not required.
         let t = Instant::now();
         let built = session::atomistic_for(&solved.files, &solved.case, &solved.pos)
             .expect("atomistic build");
@@ -153,8 +138,8 @@ fn main() {
             &format!("phase9_{name}_atomistic_element"),
         );
 
-        // And the atomistic view carrying the coarse ramp, which is the setting that
-        // makes a shift map survive the representation switch.
+        // Atomistic view using the coarse colour ramp, so colouring is preserved across
+        // the representation switch.
         let atoms_res = draw_atoms(
             &s,
             AtomColouring::Residue,
@@ -169,7 +154,7 @@ fn main() {
             &format!("phase9_{name}_atomistic_shift"),
         );
 
-        // The old default, for comparison in the report.
+        // Strain colouring, rendered for comparison.
         let strain_opts = ViewOptions {
             colour_mode: ColourMode::Strain,
             ..ViewOptions::default()

@@ -12,10 +12,8 @@ pub enum Error {
 
     /// A template PDB does not correspond 1:1 with the design.
     ///
-    /// Fatal rather than a warning, and deliberately so: Python's
-    /// `template_atoms` raises here because a silent off-by-one would corrupt
-    /// every downstream placement, and correspondence is the whole value of
-    /// passing a template.
+    /// Fatal rather than a warning: a silent off-by-one here would corrupt
+    /// every downstream placement.
     #[error("template mismatch: {0}")]
     Template(String),
 

@@ -1,7 +1,4 @@
 //! Sequence resolution, including the pair-consistent random fallback.
-//!
-//! Python: `io/pdb.py::read_sequence` and `random_sequence`, plus the
-//! five-source preference order inlined in `export_pdb`.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +6,7 @@ use rnatwine_core::model::build::RelaxationCase;
 use rnatwine_core::model::kissing_loop as klm;
 
 /// Watson-Crick complement used when a random draw at one position fixes its
-/// partner. Python: `WC_COMPLEMENT`.
+/// partner.
 #[must_use]
 pub fn wc_complement(b: char) -> Option<char> {
     match b {
@@ -21,16 +18,14 @@ pub fn wc_complement(b: char) -> Option<char> {
     }
 }
 
-/// The base forced at a non-canonical same-base pair. Python:
-/// `NONCANONICAL_SAME_BASE`.
+/// The base forced at a non-canonical same-base pair.
 ///
 /// The A:A symmetric bulge that flanks every kissing loop in this design family
 /// has both members adenine, so complementing it would write A:U and destroy the
-/// motif's identity. MEASURED upstream: 4 such nucleotides on Origami_base, 20
-/// on 6HBC_revised, 108 on Rect_plus11.
+/// motif's identity.
 pub const NONCANONICAL_SAME_BASE: char = 'A';
 
-/// What [`random_sequence`] did, so the provenance is auditable.
+/// The outcome of a [`random_sequence`] draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RandomSequenceReport {
     /// Nucleotides.
@@ -51,23 +46,9 @@ pub struct RandomSequenceReport {
 
 /// numpy's PCG64 XSL-RR 128/64, seeded the way `default_rng(seed)` seeds it.
 ///
-/// # Why this is here at all
-///
-/// `random_sequence` draws from `numpy.random.default_rng(seed).choice(...)`, and
-/// a design with N/K placeholders gets its whole base assignment from that
-/// stream. If the Rust exporter drew from a different generator the two
-/// implementations would place *different molecules* and no coordinate
-/// comparison would mean anything — the parity test would be comparing a random
-/// structure to another random structure.
-///
-/// So the stream is reproduced. Verified against numpy 2.4.6 by
-/// `RNAtwine/porting/_pcg_probe.py`: the raw 64-bit outputs, the doubles
-/// (`(x >> 11) * 2^-53`), and `choice`'s cumulative-search mapping all agree
-/// exactly for seeds 0, 1, 7 and 20260830.
-///
-/// The alternative — refusing to export placeholder-bearing designs — would make
-/// three of the six parity fixtures unexportable, since `origami_base`,
-/// `origami_plus2` and `3HT` all carry placeholders.
+/// The stream must match numpy's bit-for-bit: this generator places bases for
+/// designs with N/K placeholders, and any divergence would export a different
+/// molecule than the reference.
 #[derive(Debug, Clone, Copy)]
 pub struct Pcg64 {
     state: u128,
@@ -80,8 +61,8 @@ impl Pcg64 {
 
     /// Seed exactly as `numpy.random.default_rng(seed)` does.
     ///
-    /// numpy runs the seed through `SeedSequence(seed).generate_state(4, uint64)`
-    /// to get a 128-bit state and a 128-bit sequence selector, then does one LCG
+    /// Runs the seed through `SeedSequence(seed).generate_state(4, uint64)` to
+    /// get a 128-bit state and a 128-bit sequence selector, then does one LCG
     /// step, adds the state, and steps again.
     #[must_use]
     pub fn new(seed: u64) -> Self {
@@ -112,9 +93,7 @@ impl Pcg64 {
 
     /// `numpy.random.Generator.choice(items, p=weights)`.
     ///
-    /// One uniform double, located in the cumulative sum by a right-side search
-    /// — verified against numpy's own output in `_pcg_probe.py` for both uniform
-    /// and non-uniform weights.
+    /// One uniform double, located in the cumulative sum by a right-side search.
     pub fn choice(&mut self, items: &[char], weights: &[f64]) -> char {
         let u = self.next_f64();
         let mut acc = 0.0;
@@ -134,8 +113,8 @@ impl Pcg64 {
 ///
 /// The SeedSequence hashing mix, as numpy implements it: a 32-bit entropy pool
 /// seeded from the entropy and the (empty) spawn key, then a hashmix-based
-/// generator. Reproduced in 32-bit words and packed into 64-bit pairs, which is
-/// how numpy's `generate_state(n, uint64)` assembles them (low word first).
+/// generator. Words are packed into 64-bit pairs low word first, matching how
+/// numpy's `generate_state(n, uint64)` assembles them.
 fn seed_sequence_state4(seed: u64) -> [u64; 4] {
     const POOL_SIZE: usize = 4;
     const INIT_A: u32 = 0x43b0_d7e5;
@@ -206,32 +185,17 @@ fn seed_sequence_state4(seed: u64) -> [u64; 4] {
     ]
 }
 
-/// A random sequence CONSISTENT WITH THE DESIGN'S PAIRING.
+/// A random sequence consistent with the design's pairing.
 ///
-/// Python: `io/pdb.py::random_sequence`.
+/// A pair is not two independent draws: drawing a base at the lower index of a
+/// pair fixes its partner via [`wc_complement`]; only the lower index and
+/// unpaired positions are drawn freely.
 ///
-/// # Why not a per-position draw
-///
-/// The obvious implementation — pick a base independently at every index —
-/// produces a structure whose "base pairs" are mismatched at roughly 3/4 of
-/// every paired site, because a pair is not two free choices: drawing at
-/// position `i` FIXES its partner. Measured share of pair-constrained positions:
-/// Origami_base 160 of 194 (83%), 6HBC_revised 630 of 720 (88%), Rect_plus11
-/// 2160 of 2523 (86%).
-///
-/// So the draw is per PAIR: choose the base at the lower index, set the partner
-/// from [`wc_complement`]. Unpaired nucleotides are drawn freely.
-///
-/// # The exception that makes this more than bookkeeping
-///
-/// The A:A symmetric bulge flanking each kissing loop is NON-CANONICAL, both
-/// members adenine. Complementing it would write A:U and the exporter would then
-/// place a Watson-Crick step where the library has a trans pair. Those positions
-/// are forced to A on both sides FIRST, from the design's own bulge annotation
-/// rather than from sequence, so the canonical pass cannot overwrite them.
-///
-/// This replaces an all-G fallback, which wrote a purine ring at every pyrimidine
-/// position and so gave every pyrimidine a wrong C1'-N1 glycosidic bond.
+/// The A:A symmetric bulge flanking each kissing loop is non-canonical, both
+/// members adenine. Those positions are forced to A on both sides from the
+/// design's own bulge annotation before the canonical draw runs, so the
+/// canonical pass cannot overwrite them with a Watson-Crick pair the
+/// structure library does not have.
 #[must_use]
 pub fn random_sequence(
     case: &RelaxationCase,
@@ -248,7 +212,7 @@ pub fn random_sequence(
         partner.insert(b, a);
     }
 
-    // Non-canonical same-base pairs FIRST.
+    // Non-canonical same-base pairs first.
     let mut n_nc = 0usize;
     for (a, b) in klm::bulge_pairs(&case.pos_built, &case.pairs, klm::NONCANONICAL_PAIR_TOL_NM) {
         if a < n && b < n {
@@ -259,7 +223,7 @@ pub fn random_sequence(
     }
 
     let gc = gc_fraction;
-    // Python: `weights = [(1-gc)/2, (1-gc)/2, gc/2, gc/2]` over `["A","U","G","C"]`.
+    // weights = [(1-gc)/2, (1-gc)/2, gc/2, gc/2] over [A, U, G, C].
     let items = ['A', 'U', 'G', 'C'];
     let weights = [(1.0 - gc) / 2.0, (1.0 - gc) / 2.0, gc / 2.0, gc / 2.0];
     let (mut n_pair, mut n_free) = (0usize, 0usize);
@@ -304,18 +268,13 @@ pub fn random_sequence(
 
 /// Bases from an oxDNA topology, handling both file formats.
 ///
-/// Python: `io/pdb.py::read_sequence`. Returns an empty vector when neither
-/// shape parses, so the caller falls through.
+/// Returns an empty vector when neither shape parses, so the caller falls
+/// through.
 ///
-/// # The `[]`-on-placeholders behaviour is reproduced, and it is a finding
-///
-/// A `.top` whose sequence line contains N or K placeholders fails the
-/// all-bases token test and this returns **nothing** — silently. PORT_LOG
-/// records it as Phase 0 finding 2. `rnatwine-core`'s
-/// `read_sequence_with_placeholders` is the reader that recovers one base per
-/// nucleotide, and [`crate::export::export_pdb`] uses this one only because
-/// Python does: changing it here would change which source the preference order
-/// selects and therefore which bases are exported.
+/// A sequence line containing N or K placeholders fails the all-bases token
+/// test and this returns nothing; [`crate::export::export_pdb`]'s source
+/// preference order depends on that to fall through to a placeholder-aware
+/// reader.
 #[must_use]
 pub fn read_sequence(text: &str) -> Vec<char> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -323,10 +282,8 @@ pub fn read_sequence(text: &str) -> Vec<char> {
         return Vec::new();
     }
     // New format: line 2 holds the sequence, but each strand is followed by
-    // key=value annotations — a real example reads
-    //     GGGACUCAUCC...GGGUUCC type=RNA circular=false
-    // so joining ALL whitespace-separated tokens drags those in and the base-set
-    // check then rejects the whole line. Keep only all-base tokens.
+    // key=value annotations, so joining all whitespace-separated tokens would
+    // drag those in and fail the base-set check. Keep only all-base tokens.
     let toks: Vec<&str> = lines[1]
         .split_whitespace()
         .filter(|t| {
@@ -363,14 +320,8 @@ pub fn read_sequence(text: &str) -> Vec<char> {
 
 /// The `Sequence:` block of a design `.txt`, when it is a complete ACGU string.
 ///
-/// Python inlines this in `export_pdb`. It matters: `nanopore` (2573 nt) and
-/// `Triangle` (4251 nt) both carry a complete sequence here and no `.top` at
-/// all, so before this source existed they fell through to the random fallback
-/// and were exported with arbitrary bases — 1894 of 2573 and 3139 of 4251
-/// residues differing from the design.
-///
-/// Degenerate sequences (N/K placeholders) fail the ACGU test and correctly fall
-/// through.
+/// Degenerate sequences (N/K placeholders) fail the ACGU test and correctly
+/// fall through.
 #[must_use]
 pub fn sequence_block(txt: &str, n_expected: usize) -> Option<Vec<char>> {
     let lines: Vec<&str> = txt.split('\n').collect();
@@ -431,29 +382,23 @@ mod tests {
 
     #[test]
     fn read_sequence_returns_nothing_for_placeholders_as_python_does() {
-        // The Phase 0 finding, reproduced deliberately: N/K fail the base test.
+        // N/K placeholders fail the base test and are dropped, not resolved.
         assert!(read_sequence("6 1\nGGNNKC type=RNA\n").is_empty());
     }
 
     #[test]
     fn the_legacy_format_is_shadowed_by_the_new_one_an_upstream_defect() {
-        // MEASURED against Python on the same text: it returns ['G'], not
-        // ['G', 'C', 'A'].
-        //
         // The legacy branch is unreachable whenever line 2's base column is
-        // itself a valid base token: the new-format filter matches the bare "G"
-        // on line 2, `toks` is non-empty, and the function returns that ONE
-        // character without ever reaching the per-line loop. Only a topology
-        // whose line 2 has no all-base token (e.g. a numeric base encoding)
-        // falls through — and then the loop's `f[1] in "ACGUT"` test rejects
-        // every line anyway, giving [].
+        // itself a valid base token: the new-format filter matches that bare
+        // token, `toks` is non-empty, and the function returns without ever
+        // reaching the per-line loop. Only a topology whose line 2 has no
+        // all-base token (e.g. a numeric base encoding) falls through — and
+        // then the loop's `f[1] in "ACGUT"` test rejects every line anyway.
         //
-        // So the legacy path returns a wrong-length sequence rather than
-        // nothing, which the caller's `len(seq) == len(pos)` gate then rejects,
-        // falling through to the next source. Harmless in the preference order
-        // and reproduced rather than fixed: "fixing" it would make legacy
-        // topologies resolve to a sequence Python never uses, changing the
-        // exported bases. Recorded in PORT_LOG.md.
+        // This must not be changed: a fix here would resolve legacy topologies
+        // to a different sequence than the reference, which is otherwise
+        // harmless because the caller's length check rejects the short result
+        // and falls through to the next source.
         let top = "3 1\n0 G -1 1\n0 C 0 2\n0 A 1 -1\n";
         assert_eq!(read_sequence(top), vec!['G']);
         // A numeric-base legacy file reaches the loop and is rejected there.

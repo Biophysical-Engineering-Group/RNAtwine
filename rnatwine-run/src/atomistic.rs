@@ -1,29 +1,14 @@
 //! The seam for the atomistic (ball-and-stick) representation.
 //!
-//! # Why this is a seam and not an implementation
+//! Defines an [`AtomSource`] trait plus a concrete [`AtomicStructure`] type that
+//! the renderer draws; an implementation supplies atoms without the renderer,
+//! camera, picking or PNG path needing to change.
 //!
-//! The PDB-export track owns `rnatwine-pdb` and is running concurrently with
-//! this one, so there is no atom-producing API to call yet. Rather than block,
-//! the atomistic path is defined here as a trait plus a concrete
-//! [`AtomicStructure`] type that the renderer can already draw. When
-//! `rnatwine-pdb` lands, wiring it up means writing one `impl AtomSource` — the
-//! renderer, the camera, the picking and the PNG path need no changes, because
-//! they consume [`AtomicStructure`], not a PDB.
-//!
-//! `rnatwine_app::atomistic::draw_atoms` turns an [`AtomicStructure`] into GPU
-//! instances. It lives in the app crate rather than here because it emits the
-//! renderer's instance structs; this module is the atom data and the seam, so it
-//! stays free of GUI dependencies and the CLI can reach it (Phase 10).
-//!
-//! # What the implementor has to supply
-//!
-//! Atoms with **element**, **position in nm**, and a **residue index**, plus a
-//! bond list. The residue index is load-bearing: it is what lets a click on an
-//! atom resolve to the nucleotide the rest of the UI is indexed by, and what
-//! lets the coarse model's per-nucleotide strain colour an atomistic view.
-//! An implementor that cannot supply it should say so rather than inventing one
-//! — a wrong residue mapping produces a viewer where selection silently points
-//! at the wrong nucleotide.
+//! An implementor must supply **element**, **position in nm**, and a **residue
+//! index** per atom, plus a bond list. The residue index must match the coarse
+//! model's nucleotide numbering: it is what lets a click on an atom resolve to a
+//! nucleotide, and what lets per-nucleotide strain colour the atomistic view. A
+//! wrong residue mapping makes selection silently point at the wrong nucleotide.
 
 use crate::colour::{self, Rgb};
 
@@ -102,18 +87,11 @@ pub const STICK_RADIUS_NM: f32 = 0.018;
 /// How the full-atom view is coloured on first solve.
 ///
 /// [`AtomColouring::Residue`] — the nucleotide ramp, which under the default
-/// `ColourMode::Displacement` is the "shift from start" map. **Not CPK**, which
-/// was the default until Phase 10 and which the user reported as unreadable at
-/// full-atom scale.
-///
-/// The reason is that element composition does not vary between RNA origami
-/// designs: CPK draws every fold in the same red/orange/blue speckle, and at the
-/// nanopore's 54,866 atoms it becomes a uniform pink-violet mass in which no
-/// helix, seam or pore neck is distinguishable. The displacement ramp instead
-/// localises where this run moved relative to its built coordinates, which is the
-/// question a relaxation viewer exists to answer. Measured side by side at 3HT,
-/// 6HBC_prog and Nanopore_8H_bKL (`examples/atomistic_renders.rs`, renders in
-/// `renders/`); PORT_LOG Phase 10 records the comparison.
+/// `ColourMode::Displacement` is the "shift from start" map — not CPK. Element
+/// composition does not vary between RNA origami designs, so CPK draws every
+/// fold in the same speckle and cannot distinguish helix, seam or pore neck at
+/// full-atom scale; the displacement ramp localises where this run moved
+/// relative to its built coordinates.
 ///
 /// A named constant rather than a literal at the app's construction site so the
 /// choice is testable without a GPU — `RnatwineApp` cannot be built in a test.
@@ -211,8 +189,7 @@ mod tests {
 
     #[test]
     fn the_full_atom_view_defaults_to_the_nucleotide_ramp_not_cpk() {
-        // Phase 10, at the user's request: "CPK coloring looks bad in full-atom,
-        // default to the shift from start coloring please."
+        // The full-atom view defaults to the nucleotide ramp, not CPK.
         //
         // `AtomColouring::Residue` takes its colours from the caller's
         // `residue_colours`, which `app.rs` fills from
@@ -234,10 +211,8 @@ mod tests {
 
     #[test]
     fn residue_colouring_uses_the_supplied_ramp_and_element_colouring_ignores_it() {
-        // The mechanism behind the default: under `Residue` the caller's ramp wins,
-        // which is what carries the coarse view's displacement map into the atoms.
-        // Under `Element` the same ramp is ignored. If these two ever agreed, the
-        // default would be cosmetic rather than a change of what is encoded.
+        // Under `Residue` the caller's ramp wins, carrying the coarse view's
+        // displacement map into the atoms. Under `Element` the ramp is ignored.
         let s = synthetic();
         let ramp: Vec<Rgb> = vec![[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         // Residue 0's atoms are P, O, C, N — four DIFFERENT CPK colours, but one
@@ -260,8 +235,8 @@ mod tests {
 
     #[test]
     fn element_colours_follow_the_cpk_convention() {
-        // Deviating from CPK makes a structure unreadable to anyone who has seen
-        // one before. Oxygen red, nitrogen blue, phosphorus orange.
+        // Deviating from CPK makes a structure unreadable. Oxygen red,
+        // nitrogen blue, phosphorus orange.
         assert!(Element::O.colour()[0] > Element::O.colour()[2]);
         assert!(Element::N.colour()[2] > Element::N.colour()[0]);
         assert!(Element::P.colour()[0] > Element::P.colour()[2]);

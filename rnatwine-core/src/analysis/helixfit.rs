@@ -1,31 +1,12 @@
 //! Build a bent A-form duplex atom by atom, and fit one to a target fragment.
 //!
-//! Ported from Python `analysis/helixfit.py`.
+//! Builds an all-atom duplex from the RNAbuild residue library and fits its
+//! bend, twist and groove phase against a target PDB fragment. Not the same as
+//! [`crate::model::helixfit`], which fits a coarse-grained duplex.
 //!
-//! # This is NOT [`crate::model::helixfit`]
-//!
-//! The Python package has two modules called `helixfit` and they do different
-//! jobs. `model/helixfit.py` (the Structural track's port) fits an idealised
-//! **coarse-grained** duplex — two backbone-site strands — to a `RelaxationCase`
-//! segment, and supplies the `AFORM_*` shape constants. This one builds an
-//! **all-atom** duplex from the RNAbuild residue library and fits its bend, twist
-//! and groove phase against a target PDB fragment. Both keep their original
-//! names, as the brief requires.
-//!
-//! # The residue library is EMBEDDED, deliberately
-//!
-//! Python reads `data/RNA_lib.pdb` from the installed package at first use, and
-//! the project's `pyproject.toml` carries a comment recording what that cost: a
-//! missing `package-data` entry made the wheel install and import cleanly and
-//! then raise `FileNotFoundError` on the first `build_duplex()` call — a failure
-//! invisible from a source checkout and visible only from an installed wheel.
-//! [`RNA_LIB_PDB`] is `include_str!`'d, so the Rust binary cannot reproduce that
-//! failure mode: the asset is in the executable or the build fails.
-//!
-//! **The asset lives at `rnatwine-core/assets/RNA_lib.pdb` and is embedded ONCE,
-//! here.** The Phase-3 PDB-exporter track needs the same residue geometry (plus
-//! the larger `RNA_lib_full.pdb`); it should re-export [`load_rnalib`] rather than
-//! embedding a second copy, so the two cannot drift.
+//! [`RNA_LIB_PDB`] is embedded once, here, from `rnatwine-core/assets/RNA_lib.pdb`;
+//! other code needing this geometry should re-export [`load_rnalib`] rather than
+//! embedding a second copy.
 
 use std::collections::BTreeMap;
 
@@ -33,27 +14,22 @@ use crate::error::{Error, Result};
 use crate::geom::{dot, sub, Positions, Vec3};
 use crate::linalg::{mat_vec, transpose, Mat3};
 
-/// The RNAbuild residue library, embedded at compile time. See the module docs.
-///
-/// Python: `analysis/helixfit.py::_lib_path()` -> `rnatwine/data/RNA_lib.pdb`.
+/// The RNAbuild residue library, embedded at compile time.
 pub const RNA_LIB_PDB: &str = include_str!("../../assets/RNA_lib.pdb");
 
-/// 5' padding length, then trimmed away.
+/// 5' padding length, trimmed away after bending so the arc-end taper is not
+/// part of the kept region.
 ///
-/// Load-bearing, from the viewer: the bend is applied to the PADDED duplex and
-/// the padding discarded, so the region that survives has the intended total bend
-/// without the arc-end taper. Changing this without [`PAD_5P_SEQ`] silently
-/// changes the fitted parameters.
+/// Changing this without [`PAD_5P_SEQ`] silently changes the fitted parameters.
 pub const PAD_5P_NT: usize = 4;
 
 /// The padding sequence. See [`PAD_5P_NT`].
 pub const PAD_5P_SEQ: &str = "GCGC";
 
-/// One A-form base-pair step: the translation of the exact Perl RNAbuild screw.
+/// One A-form base-pair step's translation.
 ///
-/// Applied as translate, then Rz, Ry, Rz in **ROW-VECTOR** order. Do not reorder:
-/// this project already had a bug where re-applying a recovered Euler triple in
-/// the wrong order gave a 1.60 A O3'-P bond as 3.74 A.
+/// Applied as translate, then Rz, Ry, Rz in ROW-VECTOR order; reordering gives
+/// a 1.60 A O3'-P bond as 3.74 A.
 pub const NT_STEP: Vec3 = [-5.0503, -0.6335, 2.2714];
 
 /// The Euler triple of one A-form base-pair step. See [`NT_STEP`].
@@ -65,10 +41,10 @@ pub const FLIP_STEP: Vec3 = [-2.2260, -2.0800, 10.4200];
 /// The Euler triple of the strand flip. See [`FLIP_STEP`].
 pub const FLIP_ANGLES: Vec3 = [2.0051, 2.9528, 1.1652];
 
-/// Per-bp bend range from 14 natural 23S ribosomal Watson-Crick helices, degrees.
+/// Per-bp bend range for natural RNA helices, degrees.
 ///
-/// A reference SCALE for relaxed RNA, not a target: engineered origami can
-/// legitimately exceed it, so it must **not** be used as a hard bound on a solver
+/// A reference scale for relaxed RNA, not a target: engineered origami can
+/// legitimately exceed it, so it must not be used as a hard bound on a solver
 /// degree of freedom.
 pub const BEND_OBSERVED_DEG_PER_BP: (f64, f64) = (1.50, 7.87);
 
@@ -77,10 +53,9 @@ pub const BEND_OBSERVED_P10_P90: (f64, f64) = (1.64, 6.66);
 
 /// Observed twist range as a delta from [`STEP_TWIST_DEG`], degrees per bp.
 ///
-/// Median +0.53. Twist is identifiable (recovered to 0.05 deg/bp) and is real
-/// signal, not fit slack. Bend and twist are **not** interchangeable: a bend-only
-/// fit absorbs apparent bend from real twist with a growing residual, while a
-/// twist-only fit absorbs no bend.
+/// Twist and bend are not interchangeable: a bend-only fit absorbs apparent
+/// bend from real twist with a growing residual, while a twist-only fit
+/// absorbs no bend.
 pub const TWIST_OBSERVED_DPB: (f64, f64) = (-1.85, 1.70);
 
 /// The 10th and 90th percentiles of [`TWIST_OBSERVED_DPB`]'s sample.
@@ -112,24 +87,20 @@ pub struct LibAtom {
 
 /// Residue templates keyed by base letter.
 ///
-/// Python: `load_rnalib`, returning `Dict[str, List[Tuple[str, ndarray]]]`. A
-/// `BTreeMap` here, since only keyed lookup is used and the four keys are
-/// single letters — but the per-base atom LISTS keep file order, which is
-/// load-bearing: [`build_duplex`] emits atoms in that order and the fit matches
-/// them by name, so a reordered list changes the output row order.
+/// Per-base atom lists keep file order: [`build_duplex`] emits atoms in that
+/// order and the fit matches them by name, so a reordered list changes output
+/// row order.
 pub type RnaLib = BTreeMap<char, Vec<LibAtom>>;
 
 /// Parse the embedded residue library.
 ///
-/// Python: `load_rnalib`. `C1'` is written `C1*` in some PDB dialects, so **every**
-/// atom name is normalised rather than one being special-cased — an exact-match
-/// filter over un-normalised names silently returns nothing.
+/// Every atom name is normalised (e.g. `C1*` -> `C1'`) rather than special-
+/// cased, since an exact-match filter over un-normalised names returns nothing.
 ///
 /// # Errors
 ///
 /// [`Error::Format`] when an `ATOM`/`HETATM` record is too short for the
-/// fixed-column coordinate fields or a coordinate does not parse. Python uses
-/// `errors="ignore"` on the open and would raise `ValueError` from `float()`.
+/// fixed-column coordinate fields or a coordinate does not parse.
 pub fn parse_rnalib(text: &str) -> Result<RnaLib> {
     let mut lib: RnaLib = BTreeMap::new();
     for (ln, line) in text.lines().enumerate() {
@@ -159,8 +130,8 @@ pub fn parse_rnalib(text: &str) -> Result<RnaLib> {
                 )
             })?;
         }
-        // Python keys on the raw residue-name field, whatever it is; the shipped
-        // library uses single letters.
+        // Keys on the raw residue-name field; the shipped library uses single
+        // letters.
         let key = base.chars().next().ok_or_else(|| {
             Error::format(
                 "RNA_lib.pdb",
@@ -172,11 +143,7 @@ pub fn parse_rnalib(text: &str) -> Result<RnaLib> {
     Ok(lib)
 }
 
-/// The embedded library, parsed.
-///
-/// Python memoises this in `_LIB_CACHE`; here the parse is ~90 lines of text and
-/// is cheap enough to redo, so there is no global mutable state to reason about.
-/// Callers in a hot loop should hoist it — [`fit_fragment`] does.
+/// The embedded library, parsed. Hoist this out of hot loops; [`fit_fragment`] does.
 ///
 /// # Errors
 ///
@@ -186,15 +153,10 @@ pub fn load_rnalib() -> Result<RnaLib> {
     parse_rnalib(RNA_LIB_PDB)
 }
 
-// ── the row-vector screw transforms ─────────────────────────────────────────
-//
-// ROW-VECTOR convention, from the viewer's `transform`: the 16-element matrix is
-// read column-major (m16[1] contributes to the Y output), so the map's own
-// rotation helper computes `p @ M`, not `M @ p`. Implementing these as
-// column-vector rotations transposes both and the duplex comes out with 2.37 A
-// backbone bonds and C1'-C1' running 10-26 A instead of a constant 10.4 —
-// measured, while porting the Python. Same class of error as the A-form frame bug
-// this project fixed by carrying frames as `F <- F.S` row-vector.
+// ROW-VECTOR convention: rotations are applied as `p @ M`, not `M @ p`.
+// Implementing these as column-vector rotations transposes both and the duplex
+// comes out with 2.37 A backbone bonds and C1'-C1' running 10-26 A instead of a
+// constant 10.4.
 
 fn rz(p: Vec3, t: f64) -> Vec3 {
     let (c, s) = (t.cos(), t.sin());
@@ -241,15 +203,12 @@ impl Duplex {
 
 /// Ideal A-form duplex for `seq`, by the exact Perl RNAbuild procedure.
 ///
-/// Python: `build_duplex`. Strand A is laid down 5'->3' with one [`NT_STEP`] screw
-/// applied to **everything built so far** after each residue; the stack is then
-/// turned over by [`FLIP_STEP`] and strand B is laid down the same way from the
-/// complement of `seq` reversed.
+/// Strand A is laid down 5'->3' with one [`NT_STEP`] screw applied to
+/// everything built so far after each residue; the stack is then turned over
+/// by [`FLIP_STEP`] and strand B laid down from the reversed complement of `seq`.
 ///
-/// The two quantities to check on a port are *predictions*, not inputs: the
-/// O3'-P backbone bond (1.60 A, sd < 0.01) and the cross-strand C1'-C1' distance
-/// (10.6 A, sd < 0.1). A transposed rotation still yields a helix-shaped object
-/// and reads 2.37 A / 10-26 A on those two.
+/// The O3'-P backbone bond must be 1.60 A (sd < 0.01) and cross-strand C1'-C1'
+/// 10.6 A (sd < 0.1); a transposed rotation reads 2.37 A / 10-26 A on those two.
 ///
 /// # Errors
 ///
@@ -307,9 +266,8 @@ pub fn build_duplex_with(seq: &str, lib: &RnaLib) -> Result<Duplex> {
             d.resnum.push(i + 1);
         }
         // Note: unlike the strand-A loop this screws after EVERY residue,
-        // including the last. Reproduced as-is — the final screw moves the whole
-        // duplex rigidly and so changes no internal geometry, but it does change
-        // the absolute coordinates the reference dump records.
+        // including the last. The final screw moves the whole duplex rigidly and
+        // so changes no internal geometry, only its absolute coordinates.
         for p in &mut d.xyz {
             *p = screw(*p, NT_STEP, NT_ANGLES);
         }
@@ -319,11 +277,8 @@ pub fn build_duplex_with(seq: &str, lib: &RnaLib) -> Result<Duplex> {
 
 /// Superpose `p` onto `q`. Returns `(R, t, rmsd)` with `q ~ p @ R.T + t`.
 ///
-/// Python: `analysis/helixfit.py::kabsch` — a third Kabsch in the package, and it
-/// returns the TRANSFORM plus the RMSD where
-/// [`crate::analysis::report::kabsch_align`] returns moved coordinates. Same
-/// algorithm; kept separate because the callers want different things and the
-/// RMSD here is the fit's objective.
+/// Duplicates [`crate::analysis::report::kabsch_align`], which returns moved
+/// coordinates instead of the transform and RMSD.
 #[must_use]
 pub fn kabsch(p: &[Vec3], q: &[Vec3]) -> (Mat3, Vec3, f64) {
     let pc = crate::linalg::mean(p);
@@ -343,24 +298,14 @@ pub fn kabsch(p: &[Vec3], q: &[Vec3]) -> (Mat3, Vec3, f64) {
 
 /// The exact screw axis of the builder's one base-pair step.
 ///
-/// Python: `_screw_axis`, returning `(axis, point_on_axis, twist_deg, rise_ang)`.
-/// Computed from the transforms themselves rather than assumed, and it recovers
-/// A-form: 32.7012 deg, 2.8105 A, 11.0088 bp/turn. Needed to impose over- or
-/// under-twist about the SAME axis the builder advances along — twisting about an
-/// SVD-fitted axis instead introduces a spurious bend.
+/// Recovers A-form: 32.7012 deg, 2.8105 A, 11.0088 bp/turn. Needed to impose
+/// over- or under-twist about the SAME axis the builder advances along;
+/// twisting about an SVD-fitted axis instead introduces a spurious bend.
 ///
-/// # Two numerical choices, and why
-///
-/// * **The axis is the null direction of `M - I`, not an eigenvector call.**
-///   Python takes `eig(M.T)`'s eigenvector nearest eigenvalue 1; for a rotation
-///   that is the rotation axis, which
-///   [`crate::linalg::rotation_axis`] reads off the skew part directly.
-/// * **`AXIS_PT` is the MINIMUM-NORM least-squares solution.** `(M - I).T` is
-///   rank 2 (verified: singular values 0.563, 0.563, 8.8e-17), so the system is
-///   underdetermined along the axis and `numpy.linalg.lstsq` returns the
-///   pseudoinverse solution — measured `p0 . axis = 4.2e-15`, i.e. exactly the
-///   component-free one. Solving with any other convention gives a different
-///   point on the same line and moves [`apply_twist`]'s rotation centre.
+/// The axis is read off the skew part of `M - I` directly rather than via an
+/// eigenvector call. `AXIS_PT` is the minimum-norm least-squares solution of
+/// the (rank-2, underdetermined-along-axis) system; any other convention gives
+/// a different point on the same line and moves [`apply_twist`]'s rotation centre.
 #[must_use]
 pub fn screw_axis() -> (Vec3, Vec3, f64, f64) {
     // M, the row-vector rotation: row k is the image of basis vector k.
@@ -380,9 +325,8 @@ pub fn screw_axis() -> (Vec3, Vec3, f64, f64) {
     ];
     let t = rz(ry(rz(NT_STEP, NT_ANGLES[0]), NT_ANGLES[1]), NT_ANGLES[2]);
 
-    // Rotation axis of M (`eig(M.T)`'s unit eigenvector in Python). The sign is
-    // arbitrary from an eigensolver; fix it so the rise is POSITIVE, which is the
-    // sign numpy happens to return here and the one `rise` is reported at.
+    // Rotation axis of M. The sign is arbitrary from an eigensolver; fix it so
+    // the rise is POSITIVE.
     let mut ax = crate::linalg::rotation_axis(&m).unwrap_or([0.0, 0.0, 1.0]);
     if dot(t, ax) < 0.0 {
         ax = [-ax[0], -ax[1], -ax[2]];
@@ -411,10 +355,8 @@ pub fn screw_axis() -> (Vec3, Vec3, f64, f64) {
 
 /// Solve `A p = b` for the component of `p` orthogonal to the null direction `n`.
 ///
-/// `A` is rank 2 with null space `span(n)`. Build an orthonormal basis `(e1, e2)`
-/// of `n`'s complement, restrict `A` to it — a well-conditioned 2x2 — and solve
-/// there. This is what `numpy.linalg.lstsq` returns for a rank-deficient system,
-/// and it is what [`screw_axis`] needs.
+/// `A` is rank 2 with null space `span(n)`; restricted to `n`'s orthogonal
+/// complement it is a well-conditioned 2x2, solved there.
 fn min_norm_solve(a: &Mat3, b: Vec3, n: Vec3) -> Vec3 {
     let seed = if n[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -450,14 +392,14 @@ fn min_norm_solve(a: &Mat3, b: Vec3, n: Vec3) -> Vec3 {
     ]
 }
 
-/// Twist of the builder's step, degrees. Python: `STEP_TWIST_DEG` — measured from
-/// the transforms, not assumed. 32.7012 deg, i.e. 11.0088 bp/turn.
+/// Twist of the builder's step, degrees, computed from the transforms.
+/// 32.7012 deg, i.e. 11.0088 bp/turn.
 #[must_use]
 pub fn step_twist_deg() -> f64 {
     screw_axis().2
 }
 
-/// Rise of the builder's step, Angstrom. Python: `STEP_RISE_ANG`. 2.8105 A.
+/// Rise of the builder's step, Angstrom, computed from the transforms. 2.8105 A.
 #[must_use]
 pub fn step_rise_ang() -> f64 {
     screw_axis().3
@@ -465,13 +407,11 @@ pub fn step_rise_ang() -> f64 {
 
 /// Over- or under-twist a built duplex by `delta_deg_per_bp`.
 ///
-/// Python: `apply_twist`. Base pair `i` is rotated about the helix axis by
-/// `(i - (N+1)/2) * delta`, so the duplex winds or unwinds about its own axis with
-/// the centre held. This is what changing bp/turn MEANS:
-/// `bp_per_turn = 360 / (STEP_TWIST_DEG + delta)`.
+/// Base pair `i` is rotated about the helix axis by `(i - (N+1)/2) * delta`,
+/// with the centre held: `bp_per_turn = 360 / (STEP_TWIST_DEG + delta)`.
 ///
 /// Strand A residue `i` pairs with strand B residue `n_bp + 1 - i`; both are
-/// rotated together, so a base pair stays a base pair.
+/// rotated together so a base pair stays a base pair.
 #[must_use]
 pub fn apply_twist(
     xyz: &[Vec3],
@@ -507,8 +447,7 @@ pub fn apply_twist(
             if !sel {
                 continue;
             }
-            // Python: `AXIS_PT + (X[m] - AXIS_PT) @ R.T`, i.e. `R @ v` on the
-            // offset from the axis point.
+            // Rotate the offset from the axis point: `R @ v`.
             let v = sub(xyz[j], ax_pt);
             let w = mat_vec(&r, v);
             y[j] = [w[0] + ax_pt[0], w[1] + ax_pt[1], w[2] + ax_pt[2]];
@@ -519,24 +458,11 @@ pub fn apply_twist(
 
 /// The duplex's principal axis, oriented along strand A's 5'->3' direction.
 ///
-/// # Why this exists: `apply_bend`'s output depends on the axis SIGN
-///
-/// [`crate::model::bending::apply_bend`] with `axis = None` estimates the axis as
-/// the leading right singular vector of the centred cloud. That vector's sign is
-/// arbitrary — LAPACK and this port's Jacobi SVD resolve it independently — and
-/// **the bend is not symmetric under flipping it**: measured in Python,
-/// `apply_bend(X, 56, 0.35, phase0=30, minor=60)` called with `+axis` and with
-/// `-axis` differ by **24.13 A** on the padded 10-mer used by the reference dump.
-/// The sign selects which end of the duplex the centreline integrates from and
-/// which face `phase0_deg` picks out, so it is not a convention — it changes the
-/// structure.
-///
-/// Python gets away with `axis = None` because it always receives numpy's choice.
-/// Measured across 9 sequences x 4 twists (36 cases), numpy's leading singular
-/// vector is **always aligned with strand A's 5'->3' direction**, with a margin of
-/// 17.5 to 64.8 A — nowhere near a sign flip. So orienting explicitly by that rule
-/// reproduces every measured Python result AND makes the answer independent of
-/// which SVD implementation is underneath, which the bare call is not.
+/// [`crate::model::bending::apply_bend`]'s auto-estimated axis is the leading
+/// right singular vector of the centred cloud, whose sign is SVD-implementation-
+/// dependent; the bend is not symmetric under flipping it (it selects which end
+/// the centreline integrates from and which face `phase0_deg` picks out). This
+/// orients the axis explicitly so the result is implementation-independent.
 ///
 /// Returns `None` when strand A has fewer than two residues or the cloud has no
 /// principal axis.
@@ -572,8 +498,7 @@ pub fn oriented_bend_axis(xyz: &[Vec3], strand: &[char], resnum: &[usize]) -> Op
 
 /// The padded sequence [`build_bent`] builds before trimming.
 ///
-/// Python: `_pad` — `PAD_5P_SEQ[:PAD_5P_NT]` right-padded with `G` to
-/// [`PAD_5P_NT`], then the sequence.
+/// `PAD_5P_SEQ[:PAD_5P_NT]` right-padded with `G` to [`PAD_5P_NT`], then the sequence.
 #[must_use]
 pub fn pad(seq: &str) -> String {
     let mut p: String = PAD_5P_SEQ.chars().take(PAD_5P_NT).collect();
@@ -585,14 +510,10 @@ pub fn pad(seq: &str) -> String {
 
 /// Duplex for `seq`, bent, with the 5' padding built and then trimmed.
 ///
-/// Python: `build_bent`. The bend total is scaled by padded/original length so the
-/// surviving region receives the intended bend — the viewer's `buildBentTrimmed`
-/// behaviour. Bending goes through [`crate::model::bending::apply_bend`], the
-/// Structural track's verified port of `bendPDBAtoms_phaseWeighted`, rather than a
-/// second copy of that code.
+/// The bend total is scaled by padded/original length so the surviving region
+/// receives the intended bend.
 ///
-/// Strand A is renumbered so the kept region starts at 1; strand B keeps
-/// `1..=len(seq)`.
+/// Strand A is renumbered so the kept region starts at 1; strand B keeps `1..=len(seq)`.
 ///
 /// # Errors
 ///
@@ -642,8 +563,8 @@ pub fn build_bent_with(
     let scale = n_pad as f64 / n_seq as f64;
     if bend_deg != 0.0 {
         let p = Positions::from_rows(&xyz);
-        // The axis is oriented EXPLICITLY, not left to the SVD's arbitrary sign —
-        // see `oriented_bend_axis`; the two signs differ by 24 A on this input.
+        // The axis is oriented explicitly, not left to the SVD's arbitrary sign;
+        // see `oriented_bend_axis`.
         let ax = oriented_bend_axis(&xyz, &d.strand, &d.resnum);
         let bent = crate::model::bending::apply_bend(
             &p,
@@ -679,10 +600,6 @@ pub fn build_bent_with(
 }
 
 /// The five shape parameters [`fit_fragment`] searches over.
-///
-/// Python carries them as an untyped 5-list indexed `0=bend 1=min_frac 2=phase0
-/// 3=minor_phase 4=twist`, and its `fix` argument holds one at its grid value by
-/// integer index. A struct here, with [`FitParam`] naming the same five.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FitParams {
     /// Total bend across the fragment, degrees.
@@ -713,29 +630,26 @@ pub enum FitParam {
     Twist,
 }
 
-/// The coarse grid and the refine settings. Python passes these as keywords.
+/// The coarse grid and the refine settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FitOptions {
-    /// Bend values, degrees. Python default `arange(0, 121, 5.0)`.
+    /// Bend values, degrees.
     pub bend_grid: Vec<f64>,
-    /// `min_frac` values. Python default `arange(0.20, 0.81, 0.10)`.
+    /// `min_frac` values.
     pub frac_grid: Vec<f64>,
-    /// `phase0` values, degrees. Python default `arange(0, 331, 30.0)`.
+    /// `phase0` values, degrees.
     pub phase_grid: Vec<f64>,
-    /// `minor_phase` values, degrees. Python default `arange(0, 331, 30.0)`.
+    /// `minor_phase` values, degrees.
     pub minor_grid: Vec<f64>,
-    /// Twist values, deg/bp. Python default `(0.0,)`.
+    /// Twist values, deg/bp.
     pub twist_grid: Vec<f64>,
-    /// Minimum shared atoms for a fit to be attempted. Python default 20.
+    /// Minimum shared atoms for a fit to be attempted.
     pub min_atoms: usize,
-    /// Run the coordinate-descent refine after the grid. Python default `True`.
+    /// Run the coordinate-descent refine after the grid.
     pub refine: bool,
     /// Parameters held at their grid value.
     ///
-    /// **Without this the refine walks every parameter, so pinning a grid to one
-    /// value does NOT fix it**: a bend-40 target fitted with `bend_grid = (0,)`
-    /// came back at bend 40.00 and RMSD 0.0000, which silently invalidates any
-    /// test of one mode against another.
+    /// Without this the refine walks every parameter; pinning a grid value alone does not fix it.
     pub fix: Vec<FitParam>,
 }
 
@@ -780,23 +694,18 @@ pub struct FitResult {
     pub duplex: Duplex,
 }
 
-/// Coarse grid then coordinate-descent refine, as the viewer does.
+/// Coarse grid then coordinate-descent refine.
 ///
-/// Python: `fit_fragment`. `target` maps `(chain, resnum) -> {atom_name: xyz}`;
-/// `strand_map` renames target keys onto the built duplex's `('A'|'B', 1..N)`.
+/// `target` maps `(chain, resnum) -> {atom_name: xyz}`; `strand_map` renames
+/// target keys onto the built duplex's `('A'|'B', 1..N)`.
 ///
-/// # The unbent duplex is built ONCE
-///
-/// It depends only on the sequence. Rebuilding it inside the loop cost 2.2 ms of
-/// the 3.2 ms per evaluation in Python — 81 s per helix against 26 s — and
-/// returned identical coordinates every time.
+/// The unbent duplex depends only on the sequence and is built once, not inside
+/// the search loop.
 ///
 /// # Errors
 ///
 /// [`Error::Inconsistent`] when fewer than `min_atoms` atoms are shared between
-/// the target and the built duplex (Python returns `{ok: False, reason: ...}`; an
-/// error is the same information in a form a caller cannot ignore), or from
-/// [`build_duplex`].
+/// the target and the built duplex, or from [`build_duplex`].
 pub fn fit_fragment(
     target: &[((char, usize), Vec<(String, Vec3)>)],
     seq: &str,
@@ -835,9 +744,8 @@ pub fn fit_fragment(
         km.insert(format!("{s}:{rk}:{}", d0.names[i]), i);
         kept_idx.push(i);
     }
-    // Python builds `_km` over the KEPT slice then indexes back through
-    // `_kept_idx`; the composition is the global index, which is what is stored
-    // directly here.
+    // The composition of the kept-slice map and `kept_idx` is the global index,
+    // which is what is stored directly here.
     let pairs: Vec<(usize, usize)> = tkeys
         .iter()
         .enumerate()
@@ -942,8 +850,7 @@ pub fn fit_fragment(
                         continue;
                     }
                     let (r, x) = score(cand)?;
-                    // Python: `s["rmsd"] < best["rmsd"] - 1e-9` — a strict
-                    // improvement margin, so the walk cannot cycle on noise.
+                    // A strict improvement margin, so the walk cannot cycle on noise.
                     if r < brmsd - 1e-9 {
                         brmsd = r;
                         bp = cand;
@@ -956,9 +863,8 @@ pub fn fit_fragment(
         }
     }
 
-    // Python returns the FULL padded duplex (`xyz`, `names`, `strand`, `resnum`
-    // with A renumbered), not the kept slice — `_rnk` is the renumbered array
-    // over every atom.
+    // The full padded duplex is returned (all atoms, with strand A renumbered),
+    // not the kept slice.
     let mut resnum = d0.resnum.clone();
     for i in 0..d0.len() {
         if d0.strand[i] == 'A' {
@@ -981,9 +887,8 @@ pub fn fit_fragment(
 
 /// Self-check: an UNBENT duplex must fit itself at RMSD ~0 with bend ~0.
 ///
-/// Python: `fit_ideal_is_exact`. Run this after any change to the transforms, the
-/// padding or the bend call. **A port that silently transposes a rotation still
-/// produces a plausible-looking helix; this catches it.** Python measures 5.6e-15.
+/// Run after any change to the transforms, the padding, or the bend call; a
+/// transposed rotation still produces a plausible-looking helix and this catches it.
 ///
 /// # Errors
 ///
@@ -1009,10 +914,7 @@ pub fn fit_ideal_is_exact(seq: &str) -> Result<FitResult> {
 }
 
 /// Reshape a [`Duplex`] into the `(strand, resnum) -> [(atom, xyz)]` form
-/// [`fit_fragment`] takes. Python builds this inline with `setdefault`.
-///
-/// Insertion order is preserved for both levels, so the atom order the library
-/// defines survives into the fit.
+/// [`fit_fragment`] takes. Preserves insertion order.
 #[must_use]
 pub fn duplex_as_target(d: &Duplex) -> Vec<((char, usize), Vec<(String, Vec3)>)> {
     let mut out: Vec<((char, usize), Vec<(String, Vec3)>)> = Vec::new();
@@ -1026,30 +928,10 @@ pub fn duplex_as_target(d: &Duplex) -> Vec<((char, usize), Vec<(String, Vec3)>)>
     out
 }
 
-// ── `model/helixfit.py::calibrate`, the repo's only least_squares call ──────
-//
-// It lives HERE rather than in `crate::model::helixfit` because that module is
-// the Structural track's and it deliberately left `calibrate` unported (its
-// module docs say so: "the least-squares refinement of the AFORM_* constants" is
-// named as not-ported). The five parameters and `ideal_duplex` are theirs and are
-// used unchanged; only the optimiser wrapper is new, and it belongs with the
-// track that owns the Levenberg-Marquardt.
-
-/// Recover ideal-duplex parameters from an UNSTRAINED design.
-///
-/// Python: `model/helixfit.py::calibrate`, at its signature defaults
-/// `min_bp = 11, n_use = 6`.
-///
 /// Fits all five shape parameters jointly across the `n_use` longest-eligible
 /// stacks, each with its own rigid placement solved in closed form. Returns the
-/// parameters and the pooled RMSD; on a PyfuRNAce export that RMSD should come out
-/// at ~1e-7 nm. Above ~1e-3 nm means the input is strained or the segments are
-/// mis-identified — note that `fit_all` with the rounded module constants
-/// legitimately reports ~1e-4 nm on a perfectly ideal design, so 1e-4 is not
-/// itself a warning sign.
-///
-/// The `AFORM_*` constants came from running this on `Test_baseline_plus22.dat`;
-/// run it again if a different exporter is suspected of different geometry.
+/// parameters and the pooled RMSD; RMSD much above ~1e-3 nm means the input
+/// is strained or the segments are mis-identified.
 ///
 /// # Errors
 ///
@@ -1074,7 +956,7 @@ pub fn calibrate(
         )));
     }
     // Per-segment target coordinates, hoisted: they do not depend on the
-    // parameters and the residual is evaluated ~6 * (5 + 1) times.
+    // parameters and the residual is evaluated many times.
     let dst: Vec<Vec<Vec3>> = use_
         .iter()
         .map(|s| {
@@ -1095,10 +977,8 @@ pub fn calibrate(
             let (r, t) = crate::linalg::rigid_align(&src, &dst[k]);
             for (a, b) in src.iter().zip(dst[k].iter()) {
                 let m = mat_vec(&r, *a);
-                // Python: `(src @ R.T + t - dst).ravel()` — the three components
-                // enter the residual separately, so the flattening order is part
-                // of the problem definition (it is not, for a sum of squares, but
-                // it is for a finite-difference Jacobian's rounding).
+                // The three components enter the residual separately, so the
+                // flattening order affects a finite-difference Jacobian's rounding.
                 out.push(m[0] + t[0] - b[0]);
                 out.push(m[1] + t[1] - b[1]);
                 out.push(m[2] + t[2] - b[2]);
@@ -1113,7 +993,7 @@ pub fn calibrate(
     Ok((mhf::HelixParams::from_vector(sol.x), sol.rms()))
 }
 
-/// [`calibrate`] at Python's signature defaults, `min_bp = 11, n_use = 6`.
+/// [`calibrate`] at default settings, `min_bp = 11, n_use = 6`.
 ///
 /// # Errors
 ///
@@ -1131,9 +1011,8 @@ mod tests {
 
     #[test]
     fn calibrate_recovers_the_parameters_of_a_synthetic_ideal_design() {
-        // Build three segments FROM known parameters, then ask calibrate to
-        // recover them. This tests the optimiser against ground truth, where the
-        // fixture test (`analysis_parity.rs`) tests it against SciPy.
+        // Build three segments from known parameters, then ask calibrate to
+        // recover them, testing the optimiser against ground truth.
         use crate::model::helixfit as mhf;
         let truth = mhf::HelixParams {
             r_bb: 0.76,
@@ -1190,7 +1069,6 @@ mod tests {
     #[test]
     fn the_embedded_library_parses_and_carries_all_four_bases() {
         let lib = load_rnalib().expect("the embedded RNA_lib.pdb must parse");
-        // Measured against Python's `load_rnalib()` on the same file.
         assert_eq!(lib.len(), 4);
         assert_eq!(lib[&'A'].len(), 22);
         assert_eq!(lib[&'C'].len(), 20);
@@ -1206,8 +1084,7 @@ mod tests {
 
     #[test]
     fn build_duplex_reproduces_a_form_bond_lengths_and_c1_spacing() {
-        // The two PREDICTIONS, not inputs. A transposed rotation still yields a
-        // helix-shaped object and reads 2.37 A / 10-26 A on these.
+        // Checks predictions, not inputs: bond lengths and C1' spacing on a helix.
         let seq = "GCGCAUGCGC";
         let d = build_duplex(seq).unwrap();
         let get = |s: char, i: usize, a: &str| -> Vec3 {
@@ -1236,16 +1113,15 @@ mod tests {
 
     #[test]
     fn the_screw_axis_recovers_a_form_twist_and_rise() {
-        // Python: 32.7012 deg, 2.8105 A, 11.0088 bp/turn — computed from the
-        // transforms, not assumed, so these are a check on the transforms.
+        // Twist and rise are derived from the transforms, not assumed.
         let (ax, p0, twist, rise) = screw_axis();
         assert!((twist - 32.70119379122403).abs() < 1e-11, "twist {twist}");
         assert!((rise - 2.810458188530501).abs() < 1e-12, "rise {rise}");
         assert!((360.0 / twist - 11.0088).abs() < 1e-3, "{}", 360.0 / twist);
         assert!((crate::geom::norm(ax) - 1.0).abs() < 1e-14);
-        // `AXIS_PT` is the minimum-norm solution, so it is orthogonal to the axis
-        // (Python measures 4.2e-15). A different convention picks another point
-        // on the same line and moves `apply_twist`'s rotation centre.
+        // `AXIS_PT` is the minimum-norm solution, so it is orthogonal to the axis.
+        // A different convention picks another point on the same line and moves
+        // `apply_twist`'s rotation centre.
         assert!(dot(p0, ax).abs() < 1e-12, "p0 . ax = {}", dot(p0, ax));
     }
 
@@ -1282,7 +1158,7 @@ mod tests {
             }
         }
         // The centre base pair is (n+1)/2 = 5.5, so pairs 1 and 10 move most and
-        // in opposite senses. Confirm SOMETHING moved.
+        // in opposite senses.
         let moved: f64 = (0..d.len())
             .map(|k| crate::geom::norm(sub(y[k], d.xyz[k])))
             .fold(0.0, f64::max);
@@ -1333,8 +1209,7 @@ mod tests {
 
     #[test]
     fn fit_ideal_is_exact_recovers_zero_bend_at_machine_precision() {
-        // The port's version of Python's own transpose detector. Python measures
-        // rmsd 5.6e-15 and bend exactly 0.0.
+        // Detects an accidental transpose: bend should recover at machine precision.
         let r = fit_ideal_is_exact("GCGCAUGCGC").unwrap();
         assert!(r.rmsd < 1e-9, "rmsd {}", r.rmsd);
         assert!(r.params.bend_deg.abs() < 1e-9, "bend {}", r.params.bend_deg);
@@ -1348,18 +1223,15 @@ mod tests {
 
     #[test]
     fn the_bend_axis_is_oriented_explicitly_because_the_bend_is_not_sign_symmetric() {
-        // Measured in Python: the same `apply_bend` call with `+axis` and `-axis`
-        // differs by 24.13 A on this input, so the SVD's arbitrary sign is not a
-        // convention — it changes the structure. This pins both halves: that the
-        // axis follows strand A 5'->3', and that flipping it really does matter.
+        // The SVD's sign is arbitrary but not a free convention: flipping the axis
+        // changes the resulting structure. The axis follows strand A 5'->3'.
         let seq = "GCGCAUGCGC";
         let ps = pad(seq);
         let d = build_duplex(&ps).unwrap();
         let x = apply_twist(&d.xyz, &d.strand, &d.resnum, ps.chars().count(), 0.5);
         let ax = oriented_bend_axis(&x, &d.strand, &d.resnum).unwrap();
 
-        // Aligned with strand A's 5'->3' run, by construction and by a wide margin
-        // (17.5-64.8 A across the 36 cases measured against numpy).
+        // Aligned with strand A's 5'->3' run, by construction.
         let ca = |r: usize| -> Vec3 {
             let rows: Vec<Vec3> = (0..x.len())
                 .filter(|&i| d.strand[i] == 'A' && d.resnum[i] == r)
@@ -1413,9 +1285,7 @@ mod tests {
 
     #[test]
     fn the_fix_list_actually_holds_a_parameter() {
-        // The measured Python defect this argument exists for: WITHOUT `fix`, a
-        // bend-40 target fitted with `bend_grid = (0,)` came back at bend 40.00
-        // and RMSD 0.0000, because the refine walked bend anyway.
+        // `fix` must actually hold the parameter constant during refine.
         let seq = "GCGCAUGCGC";
         let bent = build_bent(seq, 40.0, 0.35, 0.0, 0.0, 0.0).unwrap();
         let target = duplex_as_target(&bent);

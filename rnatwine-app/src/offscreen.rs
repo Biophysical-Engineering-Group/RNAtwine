@@ -1,18 +1,10 @@
 //! Headless rendering to a PNG, and GPU picking readback.
 //!
-//! This is the evidence path for step 4 of the renderer brief, and it doubles as
-//! the app's screenshot feature. It shares [`crate::render::Renderer`] and
-//! [`crate::build_draw::build`] with the interactive path, so a reference render
-//! is evidence about the app rather than about a second, parallel implementation
-//! that happens to draw something similar.
+//! Shares [`crate::render::Renderer`] and [`crate::build_draw::build`] with the
+//! interactive path.
 //!
-//! # The 256-byte row alignment
-//!
-//! `copy_texture_to_buffer` requires `bytes_per_row` to be a multiple of 256.
-//! For an RGBA8 target that means widths that are not multiples of 64 need a
-//! padded staging buffer and a per-row copy on readback. Getting this wrong
-//! produces an image that is progressively sheared — recognisable, which is why
-//! it is easy to ship by accident.
+//! `copy_texture_to_buffer` requires `bytes_per_row` to be a multiple of 256; widths not
+//! a multiple of 64 (RGBA8) need a padded staging buffer and per-row copy on readback.
 
 use anyhow::{Context, Result};
 
@@ -54,8 +46,7 @@ impl Headless {
     /// # Errors
     /// If no adapter or device can be acquired.
     pub fn new() -> Result<Self> {
-        // Metal on this machine; leaving it at PRIMARY rather than forcing
-        // METAL keeps the same code working on a Linux CI box.
+        // PRIMARY rather than METAL keeps the same code working on non-Metal backends.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
             flags: wgpu::InstanceFlags::default(),
@@ -221,8 +212,7 @@ impl OffscreenTarget {
             .context("map callback dropped")?
             .context("buffer map failed")?;
 
-        // Un-pad. Every row of the staging buffer is `padded_row` bytes; the
-        // image wants `width * 4`.
+        // Un-pad: each staging row is `padded_row` bytes, the image wants `width * 4`.
         let mapped = slice
             .get_mapped_range()
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -252,8 +242,7 @@ pub fn write_png(path: &std::path::Path, rgba: &[u8], width: u32, height: u32) -
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     // The offscreen target is Rgba8UnormSrgb, so the bytes read back are already
-    // sRGB-encoded. Tagging the PNG sRGB makes a viewer display exactly what the
-    // interactive window shows.
+    // sRGB-encoded; tagging the PNG sRGB matches what the window displays.
     enc.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
     let mut w = enc.write_header().context("png header")?;
     w.write_image_data(rgba).context("png data")?;
@@ -262,8 +251,7 @@ pub fn write_png(path: &std::path::Path, rgba: &[u8], width: u32, height: u32) -
 
 /// Render a scene to a PNG at the given path, framing it with a fresh camera.
 ///
-/// Returns the pixel data as well, so a caller can assert on it without
-/// re-reading the file.
+/// Returns the pixel data too, so callers can assert without re-reading the file.
 ///
 /// # Errors
 /// On device, render or IO failure.
@@ -310,10 +298,8 @@ pub fn render_scene_to_png(
 
 /// A single-pixel GPU pick.
 ///
-/// Renders the pick pass at full viewport size and reads back one pixel. Doing
-/// the whole viewport rather than a 1x1 scissor keeps the pick geometry exactly
-/// the geometry that was drawn — a scissored pass with a modified projection is
-/// where "the highlight is one nucleotide off" comes from.
+/// Renders the pick pass at full viewport size and reads back one pixel; a scissored
+/// pass with a modified projection would shift the pick geometry.
 pub struct PickTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -371,8 +357,8 @@ impl PickTarget {
 
     /// Render the id pass and read back the id at `(x, y)` in physical pixels.
     ///
-    /// Returns `None` where nothing was drawn. Ids are stored offset by one in
-    /// the shader so that zero can mean "nothing".
+    /// Returns `None` where nothing was drawn. Ids are offset by one in the shader
+    /// so zero can mean "nothing".
     ///
     /// # Errors
     /// On map or poll failure.
@@ -458,8 +444,7 @@ impl PickTarget {
     }
 }
 
-/// Projection helper for the headless renders: an orthographic camera framing
-/// the scene, which makes two designs directly comparable in scale.
+/// Orthographic camera framing the scene, so two scenes are directly comparable in scale.
 #[must_use]
 pub fn ortho_projection(scene: &Scene, aspect: f32) -> Mat4 {
     let r = scene.bounds.radius();
@@ -472,9 +457,8 @@ mod tests {
 
     #[test]
     fn row_padding_rounds_up_to_the_copy_alignment() {
-        // Getting this wrong shears the image progressively — a recognisable
-        // failure, and easy to ship because it only bites at widths that are not
-        // multiples of 64.
+        // Getting this wrong shears the image progressively; it only bites at widths
+        // that are not multiples of 64.
         assert_eq!(padded_bytes_per_row(64, 4), 256);
         assert_eq!(padded_bytes_per_row(65, 4), 512);
         assert_eq!(padded_bytes_per_row(100, 4), 512);

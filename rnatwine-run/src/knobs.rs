@@ -1,39 +1,31 @@
-//! The **editable** parameter specification, as data rather than as widget code.
+//! The editable parameter specification, as data rather than as widget code.
 //!
 //! [`crate::params`] describes the compile-time constants, which are not
-//! controls. This module describes the knobs that *are*: every in-scope field of
+//! controls. This module describes the knobs that are: every in-scope field of
 //! [`rnatwine_core::config::Flags`] except the two reference paths, with the
 //! widget kind it needs, the clamp range, the term it feeds, and where its
 //! standing value came from.
 //!
-//! Keeping it headless is the same decision Phase 4b took for `params`, for the
-//! same reason: the claims — *this knob feeds that term*, *this value is fitted
-//! against an untraced target*, *this one changes the case and not just the
-//! solve* — are the part that can be wrong, and here they are unit-tested rather
-//! than typed into a `ui.label` where nothing checks them.
 //!
 //! # One source of truth for validity
 //!
 //! The GUI must not be able to construct a config the TOML reader would reject.
-//! It is not enough for the widgets to clamp: a clamp is a *second* statement of
-//! what is legal, and a second statement is a second thing to keep in agreement.
-//! So [`validate`] round-trips the live flags through
-//! [`Flags::to_toml_table`] -> [`Flags::from_toml`] — **the real reader**, the
-//! one a config file and a run file go through — and returns the reader's own
-//! error text. The clamps exist only so a drag cannot reach an absurd value in
-//! one gesture; the round trip is what decides.
+//! Clamps alone are not enough: a clamp is a second statement of what is legal,
+//! and a second statement is a second thing to keep in agreement. So
+//! [`validate`] round-trips the live flags through [`Flags::to_toml_table`] ->
+//! [`Flags::from_toml`] — the real reader, the one a config file and a run file
+//! go through — and returns the reader's own error text. Clamps exist only so a
+//! drag cannot reach an absurd value in one gesture; the round trip decides.
 //!
 //! # What is deliberately not a knob
 //!
 //! * **Every out-of-scope flag** (`config::OUT_OF_SCOPE_FLAGS`, 48 of them).
 //!   Absent, not greyed out: the term does not exist in this port, and a config
 //!   naming one is an error rather than a no-op.
-//! * **`ExportOptions::kl_relax_ends`** — RETRACTED upstream and measured worse
-//!   on both implementations (6HBC_prog: in-tolerance 0.9638 -> 0.9416, defects
-//!   26 -> 42).
+//! * **`ExportOptions::kl_relax_ends`** — retracted; not exposed.
 //! * **`ExportOptions::stack_axis_flip`** — a test hook for the
 //!   coordinate-attribution test, not a modelling option.
-//! * **`multistart` / `trials`** — removed upstream; the approved route is one
+//! * **`multistart` / `trials`** — removed; the supported route is one
 //!   deterministic relax from the built geometry.
 //! * **`reference_dat` / `reference_txt`.** These ARE in-scope `Flags` fields and
 //!   they do change the physics, but they are paths, and the Design tab already
@@ -41,18 +33,15 @@
 //!   which design is supplying the template. A second, free-text way to set them
 //!   here would be a second way to get them wrong.
 //!
-//! # `k_rep` is a knob here, and Phase 4b said it was not
+//! # `k_rep` is exposed as capsule cylinder stiffness
 //!
-//! Phase 4b's position was that `k_rep` is not a control, enforced by a test that
-//! it is absent from `params::tuned_flags()`. That position was about the
-//! **label**, not the field: a slider called "repulsion strength" would promise
-//! something it does not do, because the point term `k_rep` also feeds is not
-//! attached to `case.model` and the only route by which it reaches the solved
-//! energy is [`rnatwine_core::solve::capsule::CapsuleContact`]'s cylinder
-//! stiffness. Under that name it is a real and useful knob. So it is exposed
-//! here as *capsule cylinder stiffness*, `params::tuned_flags()` is unchanged and
-//! its test still passes, and
-//! `no_knob_calls_k_rep_a_repulsion_strength` pins the label.
+//! `k_rep` is absent from `params::tuned_flags()`: as a label, "repulsion
+//! strength" would promise something it does not do, because the point term
+//! `k_rep` also feeds is not attached to `case.model`, and the only route by
+//! which it reaches the solved energy is
+//! [`rnatwine_core::solve::capsule::CapsuleContact`]'s cylinder stiffness. Under
+//! that name it is a real and useful knob, exposed here as capsule cylinder
+//! stiffness; `no_knob_calls_k_rep_a_repulsion_strength` pins the label.
 
 use rnatwine_core::config::Flags;
 
@@ -365,14 +354,11 @@ pub fn knobs() -> Vec<Knob> {
                    `loop.pairs.len() < min_bp` and files the loop under unrestrained_loops \
                    — while analysis::report::check goes on grading it, because check \
                    iterates case.kissing_loops unfiltered and never calls \
-                   restrained_open_loops(). MEASURED on 5HTA (4 loops, all 6 bp): at \
-                   min_bp 7 all four restraints vanish, the stretch term drops from \
-                   31628.69 to 283.22 at the built geometry, the solved energy falls 94% \
-                   from 3289.99 to 193.21 — and the report still shows 4 loops with \
-                   unchanged gaps. A LOW ENERGY HERE MEANS THE RESTRAINTS ARE GONE, NOT \
-                   THAT THE STRUCTURE IMPROVED. Faithful to Python, whose check has the \
-                   same gap. Also rebuilds the case, so an A/B across it compares two \
-                   topologies. See examples/minbp_unrestrained.",
+                   restrained_open_loops(). Past the loop bp count the stretch term \
+                   collapses and the solved energy drops by an order of magnitude while the \
+                   report still shows every loop with unchanged gaps: A LOW ENERGY HERE \
+                   MEANS THE RESTRAINTS ARE GONE, NOT THAT THE STRUCTURE IMPROVED. Also \
+                   rebuilds the case, so an A/B across it compares two topologies.",
             changes_the_case: true,
         },
         Knob {
@@ -401,7 +387,7 @@ pub fn knobs() -> Vec<Knob> {
             provenance: P::CodeDefault,
             term: "fixture-cage stiffness",
             note: "Unset uses the compiled KL_FIXTURE_K. Overriding it is a departure from \
-                   the value every parity number in PORT_LOG was measured at.",
+                   the value every parity number was measured at.",
             changes_the_case: false,
         },
         Knob {
@@ -498,11 +484,10 @@ pub fn knobs() -> Vec<Knob> {
             provenance: P::Measured,
             term: "solve::klformed::apply_formed_rest — retargets loop-to-stem weld RESTS",
             note: "Rests the welds on a FORMED pose instead of the layout's compressed \
-                   one. REST LENGTHS ONLY: no coordinate moves. Python measures body-loop \
-                   twist error 15.6 -> 0.8 deg. ON in coax_off.toml and dovetail.toml, and \
-                   the approved 5/5 6HBC_prog fold used it; OFF on the adopted path. \
-                   Raises built energy substantially (6HBC_prog 2382062 -> 2465918), which \
-                   is expected — the rests now ask for a geometry the layout does not have.",
+                   one. REST LENGTHS ONLY: no coordinate moves. ON in coax_off.toml and \
+                   dovetail.toml, OFF on the adopted path. Raises built energy \
+                   substantially, which is expected — the rests now ask for a geometry the \
+                   layout does not have.",
             changes_the_case: false,
         },
         Knob {
@@ -519,12 +504,10 @@ pub fn knobs() -> Vec<Knob> {
             unit: "x",
             provenance: P::Measured,
             term: "model::kl_diag::boost_kl_diagonals — multiplies the KL DIAGONAL stiffnesses",
-            note: "The x4 boost the approved 6HBC_prog fold (5/5) was produced with. \
-                   Applied at the END of the assembly: the two match-by-value rescales key \
+            note: "Applied at the END of the assembly: the two match-by-value rescales key \
                    on stiffness values and K_KL_PHYSICAL collides with one of them, so \
                    boosting during construction delivers edges an order of magnitude too \
-                   soft. Delivered stiffness is read back, not assumed — 6HBC_prog reports \
-                   120000.0 on 50 edges, which is the approved record's diag_k.",
+                   soft. Delivered stiffness is read back, not assumed.",
             changes_the_case: false,
         },
         Knob {
@@ -540,10 +523,8 @@ pub fn knobs() -> Vec<Knob> {
                    deposited+intra build it from three baked constants, index-free, so \
                    they need NO reference design — that is how a design with no closed \
                    loop folds on its own. coarse+intra still needs a formed loop. The \
-                   choice CHANGES THE ANSWER: on 6HBC_prog at adopted settings Python \
-                   measures twist 80.2/17.3x4 under coarse against 7.0/14.1x4 under \
-                   deposited, both 0/5. series_revised.py moved its default back to \
-                   coarse because deposited could not reproduce the approved structures.",
+                   choice CHANGES THE ANSWER: coarse and deposited give materially \
+                   different KL twist, so the two are not interchangeable.",
             changes_the_case: true,
         },
         Knob {
@@ -664,8 +645,8 @@ pub fn knobs() -> Vec<Knob> {
             term: "TwistTerm — the undertwist multiplier",
             note: "Prices undertwist differently from overtwist. Relevant to the KL twist \
                    register: the coarse KL template is UNDERwound at 19.1 deg/bp against \
-                   28-30 in the deposits, which is why 5HTA and 6HBC_prog read 0 formed with \
-                   every gap closed.",
+                   28-30 in the deposits, which is why a loop can read 0 formed with every \
+                   gap closed.",
             changes_the_case: false,
         },
         // ── crossovers ──────────────────────────────────────────────────────
@@ -706,9 +687,9 @@ pub fn knobs() -> Vec<Knob> {
             unit: "",
             provenance: P::CodeDefault,
             term: "CrossoverTerm scale",
-            note: "On Nanopore_8H_bKL this term is EMPTY whatever the scale: \
-                   CROSSOVER_THRESHOLD_OXU = 1.2 classifies none of its 56 genuine \
-                   crossovers, which sit at 1.1872 oU. A reproduced upstream defect.",
+            note: "This term is EMPTY, whatever the scale, for a design whose crossover \
+                   steps fall just under CROSSOVER_THRESHOLD_OXU = 1.2: none of them are \
+                   classified as crossovers. A reproduced upstream defect.",
             changes_the_case: false,
         },
         Knob {
@@ -924,8 +905,8 @@ pub fn knobs() -> Vec<Knob> {
             provenance: P::CodeDefault,
             term: "klmod::correct_bulge_rest — stretch rest lengths, not a new term",
             note: "Retargets bulge-flanking backbone rests to the measured library lengths. \
-                   Runs from the KL UNITS, not per-bulge windows: measured on the nanopore, \
-                   real runs give 70 corrections and fallback windows give 91.",
+                   Runs from the KL UNITS, not per-bulge windows; the per-bulge fallback \
+                   over-corrects.",
             changes_the_case: false,
         },
         Knob {
@@ -956,8 +937,8 @@ pub fn knobs() -> Vec<Knob> {
             term: "L-BFGS-B iteration cap on the plain route",
             note: "Not physics: this cannot move the minimum, only whether the run reaches \
                    it. A run that stops here is labelled iteration_cap and is NOT converged. \
-                   origami_plus2 needs about 19000 and 5HTA about 23000, so a cap below that \
-                   will silently return a non-minimum.",
+                   Designs of a few hundred nucleotides can need 20000+, so a low cap \
+                   silently returns a non-minimum.",
             changes_the_case: false,
         },
     ]
@@ -1100,10 +1081,8 @@ pub fn optnum_mut<'a>(f: &'a mut Flags, name: &str) -> Option<&'a mut Option<f64
 
 /// Mutable access to the template-family choice.
 ///
-/// A dedicated accessor rather than a `text_mut` entry: the field is a
-/// [`TemplateChoice`], not a `String`, so binding a combo to `&mut String` would
-/// need a parse on every frame and could hold an invalid value between frames.
-/// The combo writes through [`set_template_source`] instead.
+/// The field is a [`TemplateChoice`], not a `String`; the combo writes through
+/// [`set_template_source`] instead of binding directly.
 #[must_use]
 pub fn template_source(f: &Flags) -> &'static str {
     f.kl_template_source.as_str()
@@ -1111,10 +1090,8 @@ pub fn template_source(f: &Flags) -> &'static str {
 
 /// Set the template family from a combo selection.
 ///
-/// Ignores an unrecognised name rather than panicking — the combo only offers
-/// [`TEMPLATE_SOURCES`], so an unknown value means the caller is out of step, and
-/// leaving the previous valid choice in place is the safe outcome. Returns whether
-/// it changed.
+/// Ignores an unrecognised name and leaves the previous value in place, since the
+/// combo only offers [`TEMPLATE_SOURCES`]. Returns whether it changed.
 pub fn set_template_source(f: &mut Flags, name: &str) -> bool {
     match rnatwine_core::model::build::TemplateChoice::parse(name) {
         Ok(c) if c != f.kl_template_source => {
@@ -1147,12 +1124,9 @@ pub fn text_mut<'a>(f: &'a mut Flags, name: &str) -> Option<&'a mut String> {
 
 /// Every non-finite scalar in a flag set, named.
 ///
-/// This is checked BEFORE serialisation and it is not paranoia. TOML has
-/// literals for `nan` and `inf`, `toml::Value::Float` will carry either, and
-/// [`Flags::from_toml`] type-checks rather than range-checks — so a NaN dragged
-/// into a `DragValue` would round-trip cleanly through the "real validated path"
-/// and poison every energy in the run with no error anywhere. The round trip
-/// cannot catch this; only an explicit test can.
+/// Checked before serialisation: TOML can carry `nan`/`inf`, and [`Flags::from_toml`]
+/// type-checks rather than range-checks, so a NaN would otherwise round-trip cleanly
+/// and poison every energy in the run with no error anywhere.
 #[must_use]
 pub fn non_finite(f: &Flags) -> Vec<String> {
     let mut bad = Vec::new();
@@ -1168,19 +1142,15 @@ pub fn non_finite(f: &Flags) -> Vec<String> {
     bad
 }
 
-/// Round-trip a flag set through the **real** validated config path.
-///
-/// `to_toml_table` -> `from_toml` -> compare. This is the one arbiter of whether
-/// the GUI's live state is a config the reader would accept; the widget clamps
-/// are ergonomics. The returned string is the reader's own message, so the panel
-/// shows the same text a bad config file would produce.
+/// Round-trips a flag set through the validated config path (`to_toml_table` ->
+/// `from_toml` -> compare) to check whether the live state is a config the reader
+/// would accept.
 ///
 /// # Errors
 ///
 /// The reader's message for an unknown, out-of-scope or wrongly-typed key; a
 /// non-finite-value report; or a mismatch report if a field failed to survive
-/// the round trip, which would mean `to_toml_table` and `from_toml` had drifted
-/// apart.
+/// the round trip.
 pub fn validate(f: &Flags) -> std::result::Result<(), String> {
     let bad = non_finite(f);
     if !bad.is_empty() {
@@ -1254,9 +1224,7 @@ pub fn diff_from_adopted(f: &Flags) -> Vec<Diff> {
 /// A short label naming this parameter set, for an A/B row or a run history
 /// entry.
 ///
-/// `"adopted"` when nothing has moved, otherwise the deviations. This is the
-/// string that ends up in an export's provenance line, so it must never read as
-/// "adopted" for a run that was not.
+/// `"adopted"` when nothing has moved, otherwise the deviations.
 #[must_use]
 pub fn arm_label(f: &Flags) -> String {
     let d = diff_from_adopted(f);
@@ -1285,11 +1253,8 @@ pub fn is_adopted(f: &Flags) -> bool {
 
 /// The provenance block an exported artefact carries.
 ///
-/// **This is the scientifically load-bearing part of the feature.** A PDB or a
-/// relaxed `.dat` written from edited parameters that looks like an adopted-path
-/// result is a trap: it will be read months later as if it came from the
-/// standing configuration. Every writer that can be reached from the parameter
-/// panel emits these lines.
+/// A PDB or relaxed `.dat` written from edited parameters must carry these
+/// lines, or it can be mistaken later for an adopted-path result.
 #[must_use]
 pub fn provenance_lines(f: &Flags) -> Vec<String> {
     let d = diff_from_adopted(f);
@@ -1354,9 +1319,8 @@ mod tests {
 
     #[test]
     fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
-        // The accounting that stops a field added to `Flags` from quietly going
-        // unexposed. `to_toml_table` emits every field, so its key set IS the
-        // field set — derived, not a second hand-written list that could drift.
+        // `to_toml_table` emits every field, so its key set is the field set,
+        // checked here against the knob list and NOT_KNOBS.
         let emitted: Vec<String> = Flags {
             reference_dat: Some("x".into()),
             reference_txt: Some("y".into()),
@@ -1395,12 +1359,7 @@ mod tests {
 
     #[test]
     fn the_knob_count_is_the_number_this_track_reports() {
-        // Reported in PORT_LOG and in the structured output. If this changes, both
-        // must change with it.
-        //
-        // Phase 8: 39 -> 42. Three new knobs (`kl_formed_rest`, `kl_diag_scale`,
-        // `kl_template_source`) and one new excused field (`coax_chain`, which
-        // accepts only `false` and so has nothing to offer a checkbox).
+        // Reported in the CLI's structured output; must change with the count.
         assert_eq!(knobs().len(), 42, "the editable-knob count moved");
         assert_eq!(NOT_KNOBS.len(), 3);
     }
@@ -1417,8 +1376,7 @@ mod tests {
     #[test]
     fn no_out_of_scope_flag_is_a_knob() {
         // Absent, not greyed out: the term is not implemented, and a config
-        // naming one is refused. Offering it would promise what the reader
-        // rejects.
+        // naming one is refused.
         for bad in OUT_OF_SCOPE_FLAGS {
             assert!(
                 !names().contains(&bad),
@@ -1442,8 +1400,7 @@ mod tests {
 
     #[test]
     fn no_knob_calls_k_rep_a_repulsion_strength() {
-        // The whole reason k_rep was withheld in phase 4b was the label. It is a
-        // knob now, so the label is what this pins.
+        // k_rep's label must not promise a physical repulsion strength.
         let k = knobs()
             .into_iter()
             .find(|k| k.name == "k_rep")
@@ -1478,8 +1435,7 @@ mod tests {
     #[test]
     fn the_kind_of_every_knob_matches_the_type_of_its_field() {
         // A knob whose Kind disagrees with its field type would give the panel a
-        // checkbox over a float. The accessors are the ground truth: exactly one
-        // must resolve each name, and it must be the one the Kind implies.
+        // checkbox over a float. Exactly one accessor must resolve each name.
         let mut f = Flags::adopted();
         for k in knobs() {
             let hits = [
@@ -1489,9 +1445,7 @@ mod tests {
                 int_mut(&mut f, k.name).is_some(),
                 text_mut(&mut f, k.name).is_some(),
                 // An enum-backed combo has its own writer, since it cannot bind
-                // through `text_mut`. Counted here so the "exactly one accessor"
-                // accounting still holds mechanically; the writer itself is
-                // exercised by `the_template_source_combo_writes_through`.
+                // through `text_mut`.
                 matches!(k.kind, Kind::EnumChoice(_)),
             ];
             assert_eq!(
@@ -1531,8 +1485,8 @@ mod tests {
 
     #[test]
     fn contact_mode_offers_only_what_the_reader_accepts() {
-        // One source of truth: every offered value must parse, and the value the
-        // reader is documented to refuse must actually be refused.
+        // Every offered value must parse, and any value the reader refuses
+        // must actually be refused.
         let k = knobs()
             .into_iter()
             .find(|k| k.name == "contact_mode")
@@ -1573,10 +1527,8 @@ mod tests {
 
     #[test]
     fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
-        // The requirement in one test: edit every in-scope field, serialise it,
-        // read it back through `Flags::from_toml`, and require the value to come
-        // back unchanged. A field `to_toml_table` forgot, or read back into the
-        // wrong slot, fails here.
+        // Edit every in-scope field, serialise it, read it back through
+        // `Flags::from_toml`, and require the value to come back unchanged.
         for k in knobs() {
             let mut f = Flags::adopted();
             let before = get(&f, k.name).expect("getter");
@@ -1603,7 +1555,7 @@ mod tests {
                     ..
                 } => {
                     let p = optnum_mut(&mut f, k.name).expect("accessor");
-                    // Cover BOTH transitions: None -> Some and Some -> None are
+                    // Cover both transitions: None -> Some and Some -> None are
                     // different code paths in `opt_f64`.
                     *p = match *p {
                         None => Some((default_value * 1.5).clamp(*min, *max)),
@@ -1619,9 +1571,8 @@ mod tests {
                     *p = opts[0].to_string();
                 }
                 Kind::EnumChoice(opts) => {
-                    // The LAST option, not the first: the first is the standing
-                    // default, so selecting it would leave the value unchanged and
-                    // the `assert_ne!` below would have nothing to catch.
+                    // The last option, not the first: the first is the standing
+                    // default, so selecting it would leave the value unchanged.
                     assert!(
                         set_template_source(&mut f, opts[opts.len() - 1]),
                         "{}",
@@ -1658,8 +1609,7 @@ mod tests {
 
     #[test]
     fn the_optional_scalars_round_trip_in_both_directions() {
-        // `None` renders as the string "none" and `opt_f64` reads it back. That
-        // is a string standing in for a number and it is worth its own test.
+        // `None` renders as the string "none" and `opt_f64` reads it back.
         for k in knobs()
             .iter()
             .filter(|k| matches!(k.kind, Kind::OptNum { .. }))
@@ -1675,8 +1625,8 @@ mod tests {
 
     #[test]
     fn every_out_of_scope_key_is_rejected_by_name() {
-        // Not "rejected" — rejected *with the key named*, so the user can see
-        // which term the config asked for.
+        // Rejected with the key named, so the user can see which term the
+        // config asked for.
         for bad in OUT_OF_SCOPE_FLAGS {
             let mut t = Flags::adopted().to_toml_table();
             t.insert((*bad).to_string(), toml::Value::Boolean(true));
@@ -1717,10 +1667,8 @@ mod tests {
 
     #[test]
     fn a_non_finite_value_is_caught_before_it_reaches_the_reader() {
-        // The round trip CANNOT catch this: TOML carries nan and inf and the
-        // reader type-checks rather than range-checks. Demonstrated, not
-        // assumed — the second half of this test shows the reader accepting the
-        // NaN, which is why the explicit guard exists.
+        // The round trip cannot catch this: TOML carries nan and inf, and the
+        // reader type-checks rather than range-checks.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut f = Flags::adopted();
             f.k_stack_scale = bad;
@@ -1771,10 +1719,8 @@ mod tests {
 
     #[test]
     fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
-        // The measured finding (`examples/minbp_unrestrained`): above a loop's
-        // own bp count the closing restraint is removed and `check` keeps
-        // grading the loop anyway. A user who moved this knob and saw the energy
-        // fall 94% would read it as a huge improvement.
+        // Above a loop's own bp count the closing restraint is removed and
+        // `check` keeps grading the loop anyway.
         let k = knobs()
             .into_iter()
             .find(|k| k.name == "min_bp")
@@ -1785,8 +1731,7 @@ mod tests {
         for token in [
             "SILENTLY REMOVES",
             "unrestrained_loops",
-            "3289.99",
-            "193.21",
+            "THE RESTRAINTS ARE GONE",
         ] {
             assert!(k.note.contains(token), "the min_bp note omits {token}");
         }
@@ -1810,10 +1755,6 @@ mod tests {
         // `kl_template_source` through `CaseOptions::kl_template_source` — so an
         // A/B across either is two topologies rather than one under two parameter
         // sets. Every other knob touches only the solve.
-        //
-        // Phase 8 added the second. That is not a widening of a rule: it is the
-        // same rule applied to a second `build_case` argument, and the panel has
-        // to warn on it for the same reason.
         let c: Vec<&str> = knobs()
             .iter()
             .filter(|k| k.changes_the_case)
@@ -1864,7 +1805,7 @@ mod tests {
                 "{n} must be marked as a measured/fitted value"
             );
         }
-        // And the two the adopted config merely pins are not miscast as fits.
+        // And the values the adopted config merely pins are not miscast as fits.
         for n in ["curl_scale", "propeller_scale", "kl_release_flank"] {
             let k = knobs().into_iter().find(|k| k.name == n).expect(n);
             assert_eq!(
@@ -1878,8 +1819,7 @@ mod tests {
     #[test]
     fn the_adopted_values_are_the_ones_the_config_file_names() {
         // Independent of `Flags::adopted()`: these are the literals in
-        // configs/adopted.toml. If both drifted together nothing else would
-        // notice.
+        // configs/adopted.toml.
         let a = Flags::adopted();
         assert_eq!(get(&a, "curl_scale"), Some(Value::Num(0.5)));
         assert_eq!(get(&a, "propeller_scale"), Some(Value::Num(0.25)));
@@ -1921,8 +1861,8 @@ mod tests {
 
     #[test]
     fn a_saved_parameter_file_reloads_through_the_real_config_reader() {
-        // The interop requirement: what the app writes, the CLI's --config must
-        // read, and it must mean the same flags.
+        // What the app writes, the CLI's --config must read, and it must mean
+        // the same flags.
         let mut f = Flags::adopted();
         f.k_stack_scale = 0.2;
         f.capsules = false;
@@ -1957,8 +1897,7 @@ mod tests {
     #[test]
     fn a_saved_parameter_file_carries_no_run_or_constants_section() {
         // `[run]` would carry this machine's paths into a shared file, and
-        // `[constants]` can only restate a compiled value — the reader refuses a
-        // differing one.
+        // `[constants]` can only restate a compiled value.
         let text = to_config_toml(&Flags::adopted());
         let doc: toml::Table = text.parse().expect("valid TOML");
         let sections: Vec<&String> = doc.keys().collect();
@@ -1980,8 +1919,7 @@ mod tests {
     #[test]
     fn the_clamp_range_contains_the_adopted_value_for_every_knob() {
         // A range that excludes the standing value would make "reset to adopted"
-        // unreachable by dragging, and would silently rewrite the baseline the
-        // first time the widget clamped.
+        // unreachable by dragging.
         let a = Flags::adopted();
         for k in knobs() {
             match (&k.kind, get(&a, k.name)) {

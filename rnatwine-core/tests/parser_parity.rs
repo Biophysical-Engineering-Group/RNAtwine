@@ -1,20 +1,16 @@
-//! Parser parity against the Python reference dumps.
-//!
-//! The references in `tests/refs/*.json` are produced by
-//! `RNAtwine/porting/dump_parsers.py`. Regenerate with
+//! Parser parity against the Python reference dumps in `tests/refs/*.json`.
+//! Regenerate with:
 //!
 //! ```text
 //! cd RNAtwine && PYTHONPATH=src python porting/dump_parsers.py
 //! ```
 //!
-//! Positions are compared to **1e-12 relative** because both sides parse the same
-//! ASCII from the same `.dat`; in practice they agree bit-for-bit. Pair and
-//! crossover lists are compared as SORTED lists, not in iteration order.
+//! Positions are compared to **1e-12 relative** with an absolute floor. Pair and
+//! crossover lists are compared as sorted lists, not in iteration order.
 //!
-//! The `.dat`/`.txt`/`.top` inputs live outside this workspace (the Python repo
-//! and the design registry), so the test resolves them relative to the
-//! RNAmodeling root and SKIPS with a printed notice if they are absent — a
-//! checkout without the design registry must not report a false failure.
+//! The `.dat`/`.txt`/`.top` inputs live outside this workspace, so the test
+//! resolves them relative to the RNAmodeling root and skips with a printed
+//! notice if they are absent.
 
 use std::path::{Path, PathBuf};
 
@@ -35,10 +31,9 @@ mod common;
 
 /// The parity fixtures: one per reference dump in `tests/refs/`.
 ///
-/// Derived rather than declared. A `const` list of design names in a public
-/// repository is disclosure on its own, and the designs are not distributable,
-/// so they are resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An
-/// absent reference set yields an empty list and this file skips.
+/// Resolved from `RNATWINE_DESIGNS` at runtime rather than a compiled-in list,
+/// since the designs are not distributable. An absent reference set yields an
+/// empty list and this file skips.
 fn fixtures() -> Vec<String> {
     common::fixtures_from_refs(&refs_dir(), &[])
 }
@@ -98,12 +93,9 @@ fn parsers_match_the_python_reference_on_every_fixture() {
         checked += 1;
     }
 
-    // ALL-OR-NOTHING when the reference directory exists: a partial set that
-    // covers most fixtures and reports green is the failure this assertion
-    // catches. When the directory is absent — a fresh clone, since the dumps are
-    // ~35 MB of generated floats and are not in the repository — every fixture
-    // skips and so does the test. `./scripts/fetch_references.sh` regenerates
-    // them; see README.md, "Parity references".
+    // All-or-nothing when the reference directory exists: a partial pass that
+    // covers most fixtures but reports green must fail. When the directory is
+    // absent, every fixture skips and so does the test.
     if !refs_dir().exists() {
         eprintln!(
             "SKIP: {} does not exist; regenerate with\n  \
@@ -124,18 +116,18 @@ fn parsers_match_the_python_reference_on_every_fixture() {
 }
 
 fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
-    // `from_stem` rebuilds the triple by stem, which is the naming convention
-    // the registry resolves on, so the two agree by construction.
+    // `from_stem` rebuilds the triple by stem, the naming convention the
+    // registry resolves on.
     let p = DesignPaths::from_stem(&d.dat.with_extension(""));
     let cfg = read_configuration(&p.dat).unwrap_or_else(|e| panic!("{name}: {e}"));
     let pairs = read_mutual_traps(&p.forces).unwrap_or_else(|e| panic!("{name}: {e}"));
     let pk = read_pseudoknots(&p.txt).unwrap_or_else(|e| panic!("{name}: {e}"));
     let pos_nm = cfg.pos_nm();
 
-    // ── nucleotide count ─────────────────────────────────────────────────────
+    // -- nucleotide count --
     assert_eq!(cfg.n(), as_usize(&r["n_nt"]), "{name}: nucleotide count");
 
-    // ── box ──────────────────────────────────────────────────────────────────
+    // -- box --
     let bx = r["box"].as_array().unwrap();
     for k in 0..3 {
         let want = bx[k].as_f64().unwrap();
@@ -146,7 +138,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         );
     }
 
-    // ── positions and orientation vectors ────────────────────────────────────
+    // -- positions and orientation vectors --
     for (field, got) in [("com_oxu", &cfg.com), ("a1", &cfg.a1), ("a3", &cfg.a3)] {
         let want = r[field].as_array().unwrap();
         assert_eq!(want.len(), got.len(), "{name}: {field} row count");
@@ -164,7 +156,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         }
     }
 
-    // ── base pairs, as a sorted list ─────────────────────────────────────────
+    // -- base pairs, as a sorted list --
     let mut want_pairs = pair_list(&r["pairs"]);
     want_pairs.sort_unstable();
     let mut got_pairs = pairs.clone();
@@ -176,7 +168,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     );
     assert_eq!(got_pairs, want_pairs, "{name}: pair list");
 
-    // ── edge classification, diagonals OFF ───────────────────────────────────
+    // -- edge classification, diagonals off --
     let es_nd = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
     assert_eq!(
         es_nd.len(),
@@ -194,7 +186,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         "{name}: crossover count"
     );
 
-    // ── the crossover list, sorted, with lengths ─────────────────────────────
+    // -- crossover list, sorted, with lengths --
     let mut got_cx: Vec<(usize, usize, f64)> = es_nd
         .of_class(EdgeClass::Crossov)
         .into_iter()
@@ -229,7 +221,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         );
     }
 
-    // ── inferred crossover rest length ───────────────────────────────────────
+    // -- inferred crossover rest length --
     if let Some(w) = r["crossover_rest_inferred_nm"].as_f64() {
         let cx: Vec<f64> = got_cx.iter().map(|c| c.2).collect();
         let got = infer_crossover_rest(&cx, INFER_CROSSOVER_TOL_NM);
@@ -239,7 +231,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         );
     }
 
-    // ── edge classification, diagonals ON ────────────────────────────────────
+    // -- edge classification, diagonals on --
     let es_d = classify_edges_default(&cfg.com, &pairs);
     assert_eq!(
         es_d.len(),
@@ -262,7 +254,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         "{name}: diagonalB count"
     );
 
-    // ── degenerate backbone steps ────────────────────────────────────────────
+    // -- degenerate backbone steps --
     let got_deg = degenerate_backbone_default(&pos_nm, &es_nd);
     let want_deg = r["degenerate_backbone"].as_array().unwrap();
     assert_eq!(
@@ -271,14 +263,14 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         "{name}: degenerate backbone step count"
     );
 
-    // ── the dot-bracket structure line ───────────────────────────────────────
+    // -- dot-bracket structure line --
     assert_eq!(
         pk.structure.as_deref(),
         r["structure"].as_str(),
         "{name}: structure line"
     );
 
-    // ── kissing loops, positionally (Python iterates insertion order) ────────
+    // -- kissing loops, in insertion order --
     let want_kls = r["kissing_loops"].as_array().unwrap();
     assert_eq!(pk.kissing_loops.len(), want_kls.len(), "{name}: KL count");
     assert_eq!(pk.kissing_loops.len(), as_usize(&r["n_kl"]), "{name}: n_kl");
@@ -313,9 +305,8 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
             [as_usize(&w["rev_range"][0]), as_usize(&w["rev_range"][1])],
             "{name}/{key}: rev_range"
         );
-        // The pair list is compared IN ORDER here, not sorted: the antiparallel
-        // rule is precisely a statement about order, so sorting would hide a
-        // parallel pairing.
+        // Compared in order, not sorted: the antiparallel rule is a statement
+        // about order, and sorting would hide a parallel pairing.
         assert_eq!(
             kl.pairs,
             pair_list(&w["pairs"]),
@@ -332,7 +323,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         );
     }
 
-    // ── half-declared entries ────────────────────────────────────────────────
+    // -- half-declared entries --
     let mut got_inc: Vec<&str> = pk.incomplete.iter().map(|(k, _)| k.as_str()).collect();
     got_inc.sort_unstable();
     let want_inc: Vec<&str> = r["incomplete_keys"]
@@ -343,7 +334,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         .collect();
     assert_eq!(got_inc, want_inc, "{name}: half-declared keys");
 
-    // ── pseudoknot helices from the dot-bracket, at both min_bp ──────────────
+    // -- pseudoknot helices from the dot-bracket, at both min_bp --
     if let Some(s) = pk.structure.as_deref() {
         for (field, min_bp) in [("pk_helices_min4", 4usize), ("pk_helices_min6", 6usize)] {
             let got = rnatwine_core::io::pk_helices_from_structure(s, min_bp);
@@ -366,9 +357,8 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         }
     }
 
-    // ── the .top sequence reader ─────────────────────────────────────────────
-    // Python's `read_sequence` returns [] for every placeholder-bearing .top in
-    // this project; the parity assertion is against that exact behaviour.
+    // -- the .top sequence reader --
+    // Returns [] for any placeholder-bearing .top.
     let seq = read_sequence(&p.top);
     assert_eq!(
         seq.len(),
@@ -381,9 +371,8 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         "{name}: read_sequence content"
     );
 
-    // The widened reader must recover the full strand from the same file. Checked
-    // against the raw second line the dump recorded, not against a Python return
-    // value, since Python has no widened reader.
+    // The widened reader must recover the full strand from the same file,
+    // checked against the raw second line of the file.
     if let Some(line2) = r["top_line2"].as_str() {
         let want: String = line2
             .split_whitespace()
@@ -413,18 +402,12 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     }
 }
 
-/// The 1.2 oU crossover threshold misses a design's genuine crossovers.
+/// The 1.2 oxDNA-unit crossover threshold misses genuine crossovers on some
+/// designs; `units::CROSSOVER_THRESHOLD_OXU` must not be changed to "fix" this.
 ///
-/// This test PINS a Python-side defect so a later change cannot silently alter
-/// it: the default threshold must keep reproducing Python's answer, and a
-/// threshold below the real crossover population must find the steps it misses.
-/// See `units::CROSSOVER_THRESHOLD_OXU`, which must NOT be "fixed".
-///
-/// Stated as a property over the registry rather than as a transcribed count on
-/// a named design: which design has how many crossovers is a fact about design
-/// data this repository does not ship. The defect is that a design exists for
-/// which the default reports zero while the inclusive threshold reports a
-/// population of genuine inter-helical steps, and that is what is asserted.
+/// Asserted as a property over the registry: a design exists for which the
+/// default threshold reports zero crossovers while the inclusive threshold
+/// reports a population of genuine inter-helical steps.
 #[test]
 fn the_default_crossover_threshold_misses_genuine_crossovers() {
     if common::skip_without_designs("the crossover-threshold defect pin") {
@@ -460,9 +443,9 @@ fn the_default_crossover_threshold_misses_genuine_crossovers() {
             continue;
         }
 
-        // And the ones it finds are genuine: for each, the two nucleotides'
-        // base-pairing partners are non-adjacent — the topological signature of
-        // a jump between helices rather than a long step inside one duplex.
+        // Genuine crossovers found by the wider threshold have non-adjacent
+        // base-pairing partners: the topological signature of a jump between
+        // helices rather than a long step inside one duplex.
         let mut partner = std::collections::HashMap::new();
         for &(i, j) in &pairs {
             partner.insert(i, j);
@@ -495,14 +478,10 @@ fn the_default_crossover_threshold_misses_genuine_crossovers() {
     }
 }
 
-/// Every bulged kissing loop the detector returns carries the bKL signature.
-///
-/// What a per-design count would assert is a fact about designs this repository
-/// neither ships nor names, so the SIGNATURE is asserted instead: a bKL is a
-/// 6-bp pseudoknot helix the annotation does not declare, binding at
-/// 10.5-11.1 A with an asymmetric strand rise, against a standard KL's 10.2 A
-/// and symmetric. A detector that began returning ordinary KLs would fail on
-/// every one of those, on any registry.
+/// Every bulged kissing loop (bKL) the detector returns carries the bKL
+/// signature: a 6-bp pseudoknot helix the annotation does not declare,
+/// binding at 10.5-11.1 A with an asymmetric strand rise, unlike a standard
+/// KL's 10.2 A symmetric binding.
 #[test]
 fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
     if common::skip_without_designs("the bulged-KL detector census") {
@@ -526,8 +505,8 @@ fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
         census.push((name.clone(), found.len()));
 
         for b in &found {
-            // Undeclared is the reason bracket recovery exists at all: a loop
-            // the dict already carries needs no recovering.
+            // Undeclared is why bracket recovery exists: a loop the dict
+            // already carries needs no recovering.
             assert!(
                 !b.declared,
                 "{name}: bKL at {:?} was expected to be undeclared",
@@ -547,7 +526,7 @@ fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
         }
     }
     // Printed, not asserted: which designs carry bKLs is a property of the
-    // registry in front of the test, and the run should say what it measured.
+    // registry, and the run should report what it measured.
     let total: usize = census.iter().map(|c| c.1).sum();
     println!(
         "bKL census over {} design(s): {total} detected, {} carrying at least one",

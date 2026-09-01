@@ -13,6 +13,6 @@ thiserror.workspace = true
 [dev-dependencies]
 # `float_roundtrip` is NOT optional: without it 9.6% of the coordinate literals in
 # the Python reference dumps parse 1 ulp off, which turns an exact-agreement test
-# into a tolerance test. See PORT_LOG.md, Phase 1 elastic-core track.
+# into a tolerance test. Measured during the port's Phase 1 elastic-core track.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde = { workspace = true }

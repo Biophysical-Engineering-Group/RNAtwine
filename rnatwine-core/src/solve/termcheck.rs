@@ -1,22 +1,13 @@
 //! Finite-difference gradient checking for individual physics terms.
 //!
-//! Created by the **Structural terms** track. `solve/gradcheck.rs` is the Elastic
-//! core track's file and checks the FULL model; a track must not edit another
-//! track's file, and the two jobs differ anyway — a per-term check probes only the
-//! coordinates that term touches, which is what makes the residual attributable.
-//!
-//! Python has one of these per term module (`solve/twist.py::check_gradient`,
-//! `solve/propeller.py::check_gradient`, ...), each with the same body. One
-//! generic function replaces all of them.
+//! A per-term check probes only the coordinates that term touches, which is
+//! what makes the residual attributable.
 //!
 //! # Step size
 //!
-//! `h = 1e-6`, following the Python modules. Their comment is worth restating
-//! because the obvious instinct is wrong: this project's full objective has
-//! eleven digits of cancellation, and an `h = 1e-8` check *there* reported 12%
-//! error on a **correct** gradient. A per-term check is better conditioned, so
-//! `1e-6` is appropriate — but if one of these ever reports a large error, sweep
-//! `h` before concluding the gradient is wrong.
+//! `h = 1e-6`. A per-term check is well conditioned at this step; if one of
+//! these ever reports a large error, sweep `h` before concluding the gradient
+//! is wrong.
 
 use crate::geom::Positions;
 
@@ -26,13 +17,11 @@ use crate::geom::Positions;
 /// `(N, 3)` row-major order — the same layout as [`Positions`].
 ///
 /// `touched` restricts the probe to the nucleotides the term acts on. Pass `None`
-/// to probe every nucleotide. Probing untouched coordinates is not merely wasted
-/// work: their analytic gradient and their finite difference are both zero, and
-/// `max(|fd|, |analytic|, floor)` in the denominator then reports a *perfect*
-/// ratio, diluting the maximum and hiding a real error elsewhere.
+/// to probe every nucleotide: an untouched coordinate has both analytic and
+/// finite-difference gradient equal to zero, which reports a perfect ratio and
+/// dilutes the maximum, hiding a real error elsewhere.
 ///
-/// The relative error uses Python's denominator, `max(|fd|, |analytic|, 1e-9)`, so
-/// the numbers are comparable with the Python `check_gradient` output.
+/// The relative error uses denominator `max(|fd|, |analytic|, 1e-9)`.
 pub fn central_difference_max_rel<F>(
     pos: &Positions,
     energy_gradient: F,
@@ -67,13 +56,12 @@ where
 
 /// Worst **absolute** error between an analytic gradient and a central difference.
 ///
-/// The relative form in [`central_difference_max_rel`] is the right default, but it
-/// is misleading exactly where a term is deliberately approximate: a component
-/// whose analytic value is 0 and whose finite difference is 1e-3 scores a relative
-/// error of 1.0 regardless of whether 1e-3 matters. `CurlTerm` and `PropellerTerm`
-/// are both in that position, so their parity is asserted on the absolute residual
-/// scaled by the gradient's infinity norm — the same quantity
-/// `porting/dump_reference.py::gradient_probe` records as `max_scaled_err`.
+/// The relative form in [`central_difference_max_rel`] is misleading where a term
+/// is deliberately approximate: a component whose analytic value is 0 and whose
+/// finite difference is 1e-3 scores a relative error of 1.0 regardless of whether
+/// 1e-3 matters. `CurlTerm` and `PropellerTerm` are both in that position, so
+/// their parity is asserted on the absolute residual scaled by the gradient's
+/// infinity norm.
 ///
 /// Returns `(max_abs, max_scaled)` where `max_scaled` divides by
 /// `max(grad_inf, 1.0)`.
@@ -111,8 +99,7 @@ where
 mod tests {
     use super::*;
 
-    /// A quadratic whose gradient is exact, so the checker itself is verified
-    /// before any term relies on it: `E = sum_i |x_i|^2`, `dE/dx = 2x`.
+    /// A quadratic whose gradient is exact: `E = sum_i |x_i|^2`, `dE/dx = 2x`.
     fn quadratic(p: &Positions) -> (f64, Vec<f64>) {
         let e = p.as_slice().iter().map(|x| x * x).sum();
         (e, p.as_slice().iter().map(|x| 2.0 * x).collect())

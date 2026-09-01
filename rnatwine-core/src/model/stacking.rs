@@ -1,38 +1,18 @@
-//! Ported from Python `model/stacking.py`.
-//!
-//! Owned by the **Structural terms** track.
-//!
 //! Struts that keep a helical stack behaving like a helix, plus the geometric
 //! observables used to tell whether it still is.
 //!
-//! # Why a base pair needs more than a rung
+//! A base pair modelled as one distance edge has zero torsional and zero bending
+//! rigidity: a lone rung fixes backbone distance but leaves the pair free to
+//! shear. The cross-diagonals per base-pair step supply duplex twist
+//! resistance; [`seam_braces`] adds them for pairs `build_elastic` leaves
+//! without them.
 //!
-//! **A base pair modelled as one distance edge has zero torsional and zero bending
-//! rigidity.** A lone rung fixes the distance between the two backbones and nothing
-//! else, so the pair keeps its width exactly while shearing freely. Measured on a
-//! 2523-nt rectangle: 39 such pairs held width to within 1e-3 nm while their
-//! base-pair vector rotated by a median of 41.3 deg, against 11.5 deg for pairs
-//! that have diagonals. That is a seam visibly splitting open in a render while no
-//! bond is stretched — the structure scissors instead of stretching.
+//! [`K_AXIAL`] is set at the base-pair scale and must exceed the backbone
+//! stiffness (2.6e3) so a stack bends rather than telescopes.
 //!
-//! The cross-diagonals per base-pair step are what supply duplex twist resistance;
-//! [`seam_braces`] rescues the pairs `build_elastic` leaves without them.
-//!
-//! # `K_AXIAL = 3.0e5`
-//!
-//! Set at the base-pair scale, because resisting stretch is exactly what base-pair
-//! stacking does, and **it must beat the backbone (2.6e3)** so a stack bends rather
-//! than telescopes.
-//!
-//! # Scope note
-//!
-//! On the adopted path only [`seam_braces`] / [`add_seam_braces`] and the
-//! observables reach the solved model — `pipeline.build_solve_model` calls
-//! `add_seam_braces` and nothing else from this module. [`axial_struts`],
-//! [`radial_struts`] and [`coaxial_struts`] belong to `stack_constraints`, which the
-//! plain route does not call; they are ported because the observables' docstrings
-//! reference the distortion modes they prevent, and because the viewer and the
-//! staged route need them.
+//! Only [`seam_braces`] / [`add_seam_braces`] and the observables reach the
+//! solved model; [`axial_struts`], [`radial_struts`] and [`coaxial_struts`]
+//! belong to `stack_constraints`, used by the viewer and the staged route.
 
 use std::collections::BTreeSet;
 
@@ -41,33 +21,28 @@ use crate::geom::{dot, norm, sub, Positions, Vec3};
 use crate::linalg::scale;
 use crate::solve::junction::{bp_midpoints, stack_axis};
 
-/// A-form rise per base pair, nm — the value the viewer's model holds constant.
+/// A-form rise per base pair, nm.
 pub const AFORM_RISE_NM: f64 = 0.281;
 
 /// Stiffness for axial struts, pN/nm.
 ///
-/// See the module docs: at the base-pair scale, and above the backbone's 2.6e3 so a
-/// stack bends rather than telescopes. Python: `K_AXIAL`.
+/// Set at the base-pair scale, above the backbone's 2.6e3, so a stack bends
+/// rather than telescopes.
 pub const K_AXIAL: f64 = 3.0e5;
 
 /// Stiffness for coaxial-continuation struts, pN/nm.
 ///
-/// One order below [`K_AXIAL`]: a junction is stiff but is the legitimate place for
-/// the structure to flex, so it should not be as rigid as the interior of a stack.
-/// Python: `K_COAXIAL`.
+/// One order below [`K_AXIAL`]: a junction is the legitimate place for the
+/// structure to flex, so it should not be as rigid as a stack's interior.
 pub const K_COAXIAL: f64 = 3.0e4;
 
 /// Default midpoint-separation cut for a seam brace, nm.
 ///
-/// **Not the A-form rise.** This is the separation between rung *midpoints* of pairs
-/// on either side of a seam; the measured band is 0.427-0.432 nm and 0.45 was chosen
-/// to admit it, not derived from helical geometry. Reading it as a rise would be a
-/// mistake. Python: the `max_rise_nm` default.
+/// This is the separation between rung *midpoints* of pairs on either side
+/// of a seam, not the A-form rise; reading it as a rise is a mistake.
 pub const SEAM_MAX_RISE_NM: f64 = 0.45;
 
 /// Default rung-vector angle cut for a seam brace, degrees.
-///
-/// The measured band is 25.2-31.5 deg apart. Python: the `max_angle_deg` default.
 pub const SEAM_MAX_ANGLE_DEG: f64 = 35.0;
 
 /// A strut set: edges with rest lengths and stiffnesses.
@@ -83,11 +58,10 @@ pub struct Struts {
 
 /// Per-step rise along the helix axis, nm.
 ///
-/// Python: `stack_rise`. **oxDNA coordinates are BACKBONE sites**, so base-pair
-/// midpoints spiral about the axis and their raw spacing reads ~0.427 nm rather
-/// than 0.281. Rise must be measured as the *axial component*: project the
-/// midpoints onto the frame-derived axis and difference along it. Taking raw
-/// midpoint spacing as rise is a 50% error.
+/// oxDNA coordinates are backbone sites, so base-pair midpoints spiral about
+/// the axis and raw spacing between them is not the rise. Rise is the axial
+/// component: midpoints are projected onto the frame-derived axis and
+/// differenced along it.
 #[must_use]
 pub fn stack_rise(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
     let m = bp_midpoints(pos, seg);
@@ -102,10 +76,9 @@ pub fn stack_rise(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
 
 /// Distance of each base-pair midpoint from the stack's helix axis, nm.
 ///
-/// Python: `orbit_radius`. ~0.49-0.61 nm for A-form in oxDNA backbone-site
-/// coordinates. **Collapse toward zero is the distortion mode [`radial_struts`]
-/// exists to prevent** — measured collapsing 0.486 -> 0.131 nm while every
-/// strand-local distance stayed put, which is why no strand-local edge can detect it.
+/// Collapse toward zero is the distortion mode [`radial_struts`] exists to
+/// prevent; no strand-local edge can detect this collapse since strand-local
+/// distances stay put while it happens.
 #[must_use]
 pub fn orbit_radius(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
     let m = bp_midpoints(pos, seg);
@@ -124,10 +97,8 @@ pub fn orbit_radius(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
 
 /// Turning angle at consecutive base-pair-midpoint triples, degrees.
 ///
-/// Python: `turning_angle`. The **axis-free** companion to [`orbit_radius`]: ~24.6
-/// deg for A-form in these coordinates, falling as the helix flattens. Preferred for
-/// short stacks, where fitting an axis to 7 base pairs carries a bias of up to 12
-/// deg — the same bias domain rule 7 is about.
+/// The axis-free companion to [`orbit_radius`], preferred for short stacks:
+/// fitting an axis to few base pairs carries significant bias.
 #[must_use]
 pub fn turning_angle(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
     let m = bp_midpoints(pos, seg);
@@ -148,9 +119,9 @@ pub fn turning_angle(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
 
 /// End-versus-interior rise excess for one stack, nm.
 ///
-/// Python: `fraying`. Positive means the terminal steps are stretched relative to
-/// the interior, which is the fraying signature. `0.0` for stacks too short to have
-/// an interior.
+/// Positive means the terminal steps are stretched relative to the
+/// interior, which is the fraying signature. `0.0` for stacks too short to
+/// have an interior.
 #[must_use]
 pub fn fraying(pos: &Positions, seg: &[(usize, usize)]) -> f64 {
     let d = stack_rise(pos, seg);
@@ -171,17 +142,16 @@ pub fn fraying(pos: &Positions, seg: &[(usize, usize)]) -> f64 {
 
 /// Struts that hold stack rise constant while leaving bending free.
 ///
-/// Python: `axial_struts`. For each stack and each base pair `k`, connect both
-/// nucleotides of pair `k` to their counterparts `span` steps along.
+/// For each stack and each base pair `k`, connects both nucleotides of pair
+/// `k` to their counterparts `span` steps along.
 ///
-/// Rest lengths come from `pos`, so pass an **unstrained** configuration — normally
-/// the base design of a series (domain rule 7's undeformed sibling).
+/// Rest lengths come from `pos`, so pass an unstrained configuration.
 ///
 /// # Errors
 ///
-/// `span < 2`, which would make the strut bend-sensitive: a one-step chord shortens
-/// when the stack bends, so it would resist bending as well as stretch and the two
-/// modes could not be priced separately.
+/// `span < 2`: a one-step chord shortens when the stack bends, so it would
+/// resist bending as well as stretch, and the two modes could not be priced
+/// separately.
 pub fn axial_struts(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
@@ -210,16 +180,13 @@ pub fn axial_struts(
 
 /// Cross-strand struts that hold the base pair's radial standoff from the axis.
 ///
-/// Python: `radial_struts`. For pair `(i, j)` and pair `(p, q)` `span` steps along,
-/// connect `i -> q` and `j -> p`. Unlike the same-strand chords in [`axial_struts`]
-/// these cross the duplex **diagonally over two steps**, so their length depends on
-/// how far the base pairs sit from the helix axis — exactly the degree of freedom
-/// that collapsed (midpoint orbit 0.486 -> 0.131 nm) while every strand-local
-/// distance stayed put.
+/// For pair `(i, j)` and pair `(p, q)` `span` steps along, connects `i -> q`
+/// and `j -> p`. Unlike the same-strand chords in [`axial_struts`], these
+/// cross the duplex diagonally over two steps, so their length depends on
+/// how far the base pairs sit from the helix axis.
 ///
-/// Python deduplicates and **sorts** this edge set (`sorted({tuple(sorted(x))})`)
-/// where `axial_struts` does not, so the two have different edge orders; reproduced,
-/// since edge order determines summation order in the energy.
+/// The edge set is deduplicated and sorted, unlike `axial_struts`; edge order
+/// determines summation order in the energy.
 ///
 /// # Errors
 ///
@@ -252,25 +219,22 @@ pub fn radial_struts(
 
 /// Continuation struts across coaxial junctions, to stop end fraying.
 ///
-/// Python: `coaxial_struts`. Links the last `n_bp` base pairs of one stack to the
-/// first `n_bp` of its coaxial partner, so the terminal step is braced the way an
-/// interior step is. Only `coaxial` junctions are treated — **crossovers are genuine
-/// hinges and are left alone**, which is why this cannot simply run over every
-/// junction.
+/// Links the last `n_bp` base pairs of one stack to the first `n_bp` of its
+/// coaxial partner, so the terminal step is braced the way an interior step
+/// is. Only `coaxial` junctions are treated; crossovers are genuine hinges
+/// and are left alone.
 ///
-/// Three edges per paired step (`a0-b0`, `a1-b1`, `a0-b1`), not two: the third is
-/// the cross-diagonal, and without it the paired step is a rung-and-rails ladder with
-/// no shear resistance — the same argument as the module docs' cross-diagonal note.
-/// The set is then deduplicated and **sorted**, as Python's
-/// `sorted({tuple(sorted(x))})` does, so edge order (and therefore summation order)
-/// matches.
+/// Three edges per paired step (`a0-b0`, `a1-b1`, `a0-b1`), not two: the
+/// third is the cross-diagonal, without which the paired step is a
+/// rung-and-rails ladder with no shear resistance. The set is deduplicated
+/// and sorted so edge order (and summation order) is deterministic.
 ///
-/// The facing ends are chosen by comparing all four end-to-end midpoint distances and
-/// taking the nearest, then walking `n_bp` steps *inward* from each.
+/// The facing ends are chosen by comparing all four end-to-end midpoint
+/// distances and taking the nearest, then walking `n_bp` steps inward from
+/// each.
 ///
-/// `pos` must be an **unstrained reference** configuration. Taking rest lengths from
-/// a strained export would bake the defect in — the same trap documented for
-/// `io::elastic_build::infer_crossover_rest`.
+/// `pos` must be an unstrained reference configuration; rest lengths taken
+/// from a strained export would bake the defect in.
 #[must_use]
 pub fn coaxial_struts(
     pos: &Positions,
@@ -292,8 +256,8 @@ pub fn coaxial_struts(
         if sa.len() < n_bp || sb.len() < n_bp {
             continue;
         }
-        // Python's four candidate end pairings, in this order — `argmin` breaks ties
-        // toward the first, so the order is observable.
+        // Four candidate end pairings; ties break toward the first, so order is
+        // observable.
         let cands = [
             (sa[sa.len() - 1], sb[0]),
             (sa[0], sb[sb.len() - 1]),
@@ -322,8 +286,7 @@ pub fn coaxial_struts(
         let ia = sa.iter().position(|&x| x == ta).unwrap_or(0);
         let ib = sb.iter().position(|&x| x == tb).unwrap_or(0);
         for u in 0..n_bp {
-            // Python: `sa[ia - u] if ia >= len(sa) - 1 else sa[min(ia + u, len(sa) - 1)]`
-            // — walk inward from whichever end was chosen.
+            // Walk inward from whichever end was chosen.
             let pa = if ia + 1 >= sa.len() {
                 sa[ia.saturating_sub(u)]
             } else {
@@ -367,35 +330,23 @@ fn finish_struts(pos: &Positions, edges: Vec<(usize, usize)>, k: f64, dedupe: bo
 
 /// Cross-braces for base pairs that stack geometrically but not in register.
 ///
-/// Python: `seam_braces`.
+/// `build_elastic` places a base pair's two cross-diagonals only when the
+/// next step continues in antiparallel register. At a seam the helix hands
+/// off to a different partner strand, so that test fails and the pair gets a
+/// rung with no torsional or bending rigidity at all.
 ///
-/// # What this fixes
+/// Candidates are identified geometrically: a pair within `max_rise_nm` of a
+/// neighbouring base pair, with rung vectors within `max_angle_deg`, where
+/// that neighbour is already braced.
 ///
-/// `build_elastic` places a base pair's two cross-diagonals only when the *next*
-/// step continues in antiparallel register (`partner[i+1] == j-1`). At a dovetail
-/// seam the helix hands off to a different partner strand, so that test fails and
-/// the pair gets a rung and nothing else — which, per the module docs, has no
-/// torsional or bending rigidity at all.
+/// Pairs of an unformed kissing loop must be passed in `exclude_pairs`, or
+/// they get braced rigid at the as-built splayed distance.
 ///
-/// # A length floor does NOT fix it
-///
-/// 35 of the 39 measured cases are **single base pairs in their own register**, so
-/// admitting 2-bp stacks rescues only 4 of them. What identifies them is geometry:
-/// 34 of the 39 sit within 0.427-0.432 nm of a neighbouring base pair with their
-/// rung vectors 25.2-31.5 deg apart, and that neighbour is already braced. They are
-/// the terminal base pairs of real helices.
-///
-/// # Pairs of an unformed KL must be excluded
-///
-/// Seam braces use a pair's cross-diagonals, which the open-loop rung-exclusion
-/// guard never sees, so an unformed loop's pairs must be excluded here too or they
-/// get rigid at the as-built splayed distance — domain rule 3 in a second place.
-/// `pipeline` passes `_unformed_kl_pairs(case)`.
-///
-/// Returns the extra edges bracing each such pair to its stacking neighbour into a
-/// **rigid tetrahedron**: the two rungs plus four connecting edges fully determine
-/// four points. Edges already present are not filtered here (the builder dedupes),
-/// and rest lengths come from `pos`, so pass BUILT coordinates.
+/// Returns the extra edges bracing each such pair to its stacking neighbour
+/// into a rigid tetrahedron: the two rungs plus four connecting edges fully
+/// determine four points. Edges already present are not filtered here (the
+/// builder dedupes), and rest lengths come from `pos`, so pass BUILT
+/// coordinates.
 #[must_use]
 pub fn seam_braces(
     pos: &Positions,
@@ -428,8 +379,7 @@ pub fn seam_braces(
         .map(|&(i, j)| {
             let v = sub(pos.row(j), pos.row(i));
             let n = norm(v);
-            // Python: `n[n == 0.0] = 1.0`, i.e. a zero-length rung is left
-            // unnormalised rather than producing NaN.
+            // A zero-length rung is left unnormalised rather than producing NaN.
             scale(v, 1.0 / if n == 0.0 { 1.0 } else { n })
         })
         .collect();
@@ -455,16 +405,14 @@ pub fn seam_braces(
         if m == usize::MAX || d > max_rise_nm {
             continue;
         }
-        // Rung vectors near-parallel OR near-antiparallel: Python takes `abs` of
-        // the dot, so a pair whose neighbour lists its strands in the other order
-        // still qualifies.
+        // Rung vectors near-parallel or near-antiparallel both qualify (abs of the dot).
         if dot(vec_n[k], vec_n[m]).abs() < cos_tol {
             continue;
         }
         let (i, j) = p;
         let (a, b) = pl[m];
         // Orient by proximity so the "side" edges run along the two backbones
-        // rather than crossing, which would brace a TWISTED rest state.
+        // rather than crossing, which would brace a twisted rest state.
         let straight = norm(sub(pos.row(i), pos.row(a))) + norm(sub(pos.row(j), pos.row(b)));
         let crossed = norm(sub(pos.row(i), pos.row(b))) + norm(sub(pos.row(j), pos.row(a)));
         let quad = if straight <= crossed {
@@ -474,25 +422,22 @@ pub fn seam_braces(
         };
         out.extend(quad.into_iter().map(|(u, v)| (u.min(v), u.max(v))));
     }
-    // Deduplicate preserving first-seen order — Python builds a `seen` set and an
-    // ordered list, so the edge order is insertion order, not sorted.
+    // Deduplicate preserving first-seen (insertion) order, not sorted order.
     let mut seen = BTreeSet::new();
     out.into_iter().filter(|e| seen.insert(*e)).collect()
 }
 
 /// Seam braces appended to an existing edge set.
 ///
-/// Python: `add_seam_braces`, which mutates the model. This port returns the new
-/// edges plus their rest lengths and stiffness, leaving the mutation to the caller —
-/// `ElasticModel` belongs to the Elastic core track.
+/// Returns the new edges plus their rest lengths and stiffness; the caller
+/// applies the mutation.
 ///
-/// `k_brace = None` uses the **maximum existing edge stiffness**, which is the
-/// stiffness already used for this model's rung edges: a seam pair is as much a base
-/// pair as any other and should not be softer than its neighbours.
+/// `k_brace = None` uses the maximum existing edge stiffness, so a seam pair
+/// is not softer than its neighbours.
 ///
-/// Edges already in `existing_edges` are dropped, so calling twice adds nothing —
-/// but the caller must still guard, as `build_solve_model` does, because the
-/// idempotence here is by construction check rather than by design.
+/// Edges already in `existing_edges` are dropped, so calling twice adds
+/// nothing, but callers must still guard against re-invocation since this is
+/// idempotent by construction, not by design.
 #[must_use]
 pub fn add_seam_braces(
     pos_built: &Positions,
@@ -532,8 +477,8 @@ pub fn add_seam_braces(
 mod tests {
     use super::*;
 
-    /// An ideal A-form duplex in backbone-site coordinates: the midpoints spiral,
-    /// so raw spacing over-reads the rise.
+    /// An ideal A-form duplex in backbone-site coordinates: the midpoints
+    /// spiral, so raw spacing over-reads the rise.
     fn duplex(n_bp: usize) -> (Positions, Vec<(usize, usize)>) {
         let (r_bb, rise, delta, tw) = (0.7553_f64, AFORM_RISE_NM, 81.39_f64, 32.73_f64);
         let mut rows: Vec<Vec3> = Vec::new();
@@ -581,7 +526,7 @@ mod tests {
         }
         // Still much closer to the A-form rise than the raw spacing is.
         assert!((mean - AFORM_RISE_NM).abs() < 0.01);
-        // And the raw spacing over-reads by ~50%.
+        // And the raw spacing over-reads by roughly 50%.
         let m = bp_midpoints(&pos, &seg);
         let raw: f64 =
             m.windows(2).map(|w| norm(sub(w[1], w[0]))).sum::<f64>() / (m.len() - 1) as f64;
@@ -601,7 +546,7 @@ mod tests {
                 "A-form orbit radius {r} should be sub-nm"
             );
         }
-        // Collapse the midpoints toward the axis WITHOUT changing any rung length:
+        // Collapse the midpoints toward the axis without changing any rung length:
         // move both nucleotides of each pair inward together.
         let mut collapsed = pos.clone();
         for &(i, j) in &seg {
@@ -648,16 +593,11 @@ mod tests {
     #[test]
     fn fraying_is_zero_on_a_uniform_stack_and_positive_when_the_ends_stretch() {
         let (pos, seg) = duplex(11);
-        // NOT ~0 on this fixture, and the reason is the same axis bias as in
-        // `rise_is_the_axial_component_...`: the tilted axis makes the projected step
-        // vary periodically along the stack, so the terminal steps (0.291, 0.305)
-        // read higher than the interior median (0.270) and `fraying` reports a
-        // positive 0.0278 nm on a stack that is not frayed at all.
-        //
-        // Python gives 0.027799511081757322 here; this port gives
-        // 0.027799511081757378 — the same to 15 digits. That agreement is the test.
-        // It also means fraying should be read as a RELATIVE measure across designs
-        // rather than an absolute threshold, since ~0.028 nm of it is instrumental.
+        // Not ~0 on this fixture: axis tilt makes the projected step vary
+        // periodically along the stack, so the terminal steps read higher than the
+        // interior median and `fraying` reports a small positive value on a stack
+        // that is not frayed at all. Read fraying as a relative measure across
+        // designs rather than an absolute threshold.
         let f0 = fraying(&pos, &seg);
         assert!(
             (f0 - 0.027_799_511_081_757_32).abs() < 1e-15,
@@ -672,7 +612,7 @@ mod tests {
                 frayed.set_row(x, [p[0], p[1], p[2] + dz]);
             }
         }
-        // Stretching the ends must move it clearly ABOVE the instrumental floor.
+        // Stretching the ends must move it clearly above the instrumental floor.
         let f1 = fraying(&frayed, &seg);
         assert!(
             f1 > f0 + 0.05,
@@ -700,11 +640,11 @@ mod tests {
         for &(a, b) in &s.edges {
             assert_eq!(a < 11, b < 11, "edge ({a}, {b}) must stay on one strand");
         }
-        // And they ARE bend-insensitive relative to a span-1 chord: bending the
-        // stack changes a 2-step chord less, in relative terms, than a 1-step one.
+        // Bend-insensitive relative to a span-1 chord: bending the stack changes a
+        // 2-step chord less, in relative terms, than a 1-step one.
         assert!(radial_struts(&pos, &segs, K_AXIAL, 4, 0).is_err());
         let r = radial_struts(&pos, &segs, K_AXIAL, 4, 2).expect("span 2");
-        // Cross-strand and DEDUPED+SORTED, unlike the axial set.
+        // Cross-strand and deduped+sorted, unlike the axial set.
         let mut sorted = r.edges.clone();
         sorted.sort_unstable();
         assert_eq!(r.edges, sorted, "radial edges are sorted in Python");
@@ -715,9 +655,8 @@ mod tests {
 
     #[test]
     fn a_seam_pair_gets_a_rigid_tetrahedron_and_an_excluded_one_gets_nothing() {
-        // A pair NOT in any segment (so `build_elastic` gave it a rung and nothing
-        // else) sitting 0.43 nm from a braced neighbour with near-parallel rungs:
-        // the measured seam signature.
+        // A pair not in any segment sitting 0.43 nm from a braced neighbour with
+        // near-parallel rungs.
         let (pos, seg) = duplex(11);
         let mut rows: Vec<Vec3> = pos.rows().collect();
         // The orphan pair, offset 0.43 nm along +z from pair 5's midpoint, with a
@@ -751,8 +690,8 @@ mod tests {
             );
         }
 
-        // EXCLUDED (an unformed KL's pair): nothing, or it would be cemented rigid
-        // at the as-built splayed distance — domain rule 3.
+        // Excluded (an unformed KL's pair): nothing is braced, or it would be
+        // cemented rigid at the as-built splayed distance.
         let excluded = seam_braces(
             &pos2,
             &pairs,

@@ -1,15 +1,14 @@
-//! Port of `read_sequence` from `rnatwine/io/pdb.py`: the oxDNA topology reader.
+//! oxDNA topology reader.
 
 use std::fs;
 use std::path::Path;
 
-/// Bases from an oxDNA topology, handling both file formats.
+/// Reads bases from an oxDNA topology file, handling both file formats.
 ///
-/// Python: `io/pdb.py::read_sequence`. **New format**: line 1 is a header, line 2
-/// is the sequence, strands separated by whitespace. **Legacy format**: one
-/// nucleotide per line, base in column 2. Returns an empty vec when neither shape
-/// parses, so the caller can fall through — and, as in Python, an unreadable file
-/// is an empty vec rather than an error.
+/// **New format**: line 1 is a header, line 2 is the sequence, strands
+/// separated by whitespace. **Legacy format**: one nucleotide per line, base
+/// in column 2. Returns an empty vec when neither shape parses, so an
+/// unreadable file yields an empty vec rather than an error.
 ///
 /// The new-format line looks like
 ///
@@ -17,35 +16,30 @@ use std::path::Path;
 /// GGGACUCAUCC...GGGUUCC type=RNA circular=false
 /// ```
 ///
-/// so joining *all* whitespace-separated tokens drags `type=RNA` and
-/// `circular=false` into the sequence and the base-set check then rejects the
-/// whole line, returning nothing. Only tokens that are entirely bases are kept;
-/// multi-strand files repeat that pattern per strand and concatenate in file
-/// order.
+/// so joining *all* whitespace-separated tokens would drag `type=RNA` and
+/// `circular=false` into the sequence and fail the base-set check. Only
+/// tokens that are entirely bases are kept; multi-strand files repeat that
+/// pattern per strand and concatenate in file order.
 ///
-/// A PyfuRNAce design may carry `N`/`K` placeholders in the sequence. Those are
-/// **not** bases under this filter, so a placeholder-bearing token is dropped
-/// whole — see [`read_sequence_with_placeholders`] and `PORT_LOG.md`.
+/// A design's sequence may carry `N`/`K` placeholders. Those are **not**
+/// bases under this filter, so a placeholder-bearing token is dropped
+/// whole — see [`read_sequence_with_placeholders`].
 #[must_use]
 pub fn read_sequence(top_path: impl AsRef<Path>) -> Vec<char> {
     read_sequence_impl(top_path, "ACGUTacgut")
 }
 
 /// Bases accepted by [`read_sequence_with_placeholders`]: the four RNA bases,
-/// `T`, and the IUPAC-style degenerate codes PyfuRNAce emits for an
-/// unsequenced design (`N` any, `K` G/U).
+/// `T`, and the degenerate codes `N` (any) and `K` (G/U).
 pub const PLACEHOLDER_ALPHABET: &str = "ACGUTNKacgutnk";
 
-/// [`read_sequence`] widened to accept the `N`/`K` placeholders a PyfuRNAce
-/// export uses before sequence design.
+/// [`read_sequence`] widened to accept the `N`/`K` placeholders used before
+/// sequence design.
 ///
-/// Not in the Python source, and it matters: every fixture in this project's
-/// registry has a placeholder-bearing `.top` (`origami_base` is
-/// `NNNKNNN...UUCG...`), so the Python `read_sequence` returns `[]` for all of
-/// them — the new-format branch rejects the token as non-base, then the legacy
-/// branch finds no single-character column 2. Callers that only need `N` as
-/// "unknown base" should use this; callers that must reproduce Python's return
-/// value exactly should use [`read_sequence`]. See `PORT_LOG.md`.
+/// A placeholder-bearing `.top` (e.g. `NNNKNNN...UUCG...`) makes
+/// [`read_sequence`] return `[]`: the new-format branch rejects the token as
+/// non-base, then the legacy branch finds no single-character column 2.
+/// Callers that only need `N` as "unknown base" should use this.
 #[must_use]
 pub fn read_sequence_with_placeholders(top_path: impl AsRef<Path>) -> Vec<char> {
     read_sequence_impl(top_path, PLACEHOLDER_ALPHABET)
@@ -55,9 +49,8 @@ fn read_sequence_impl(top_path: impl AsRef<Path>, alphabet: &str) -> Vec<char> {
     let Ok(text) = fs::read_to_string(top_path) else {
         return Vec::new();
     };
-    // Python: `[l.rstrip("\n") for l in open(top_path) if l.strip()]` — blank
-    // lines are dropped before indexing, so `lines[1]` is the second NON-BLANK
-    // line.
+    // Blank lines are dropped before indexing, so `lines[1]` is the second
+    // non-blank line.
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.len() < 2 {
         return Vec::new();
@@ -127,38 +120,18 @@ mod tests {
 
     #[test]
     fn a_legacy_topology_returns_one_base_not_the_whole_strand() {
-        // FAITHFUL PORT OF A PYTHON BUG, verified by running the Python function
-        // on this exact input: it returns ['G'].
-        //
-        // The new-format branch runs first and keeps every whitespace token that
-        // is entirely bases. On the legacy line `0 G -1 1` the token `G` passes
-        // that filter, so `toks` is non-empty and the function returns from the
-        // new-format branch with a ONE-CHARACTER sequence — the base column of the
-        // first nucleotide row, mistaken for the whole strand. The legacy loop
-        // below it never runs.
+        // Reproduces an upstream bug: must not be fixed. The new-format branch
+        // keeps the base-only token `G` from the legacy line `0 G -1 1`, returning
+        // a one-character sequence instead of running the legacy loop.
         let p = write("legacy.top", "3 1\n0 G -1 1\n0 A 0 2\n0 U 1 -1\n");
         assert_eq!(read_sequence(&p), vec!['G']);
     }
 
     #[test]
     fn the_legacy_branch_is_reachable_only_when_line_2_has_no_base_token() {
-        // The legacy loop is reached only when line 2 has no all-base token — for
-        // instance when the first nucleotide's base column is not one of ACGUT.
-        // It then iterates `lines[1:]`, which still INCLUDES line 2; here that is
-        // the `X` row, and it is dropped not by the slice but by the loop's own
-        // `f[1].upper() in "ACGUT"` check, leaving ['A','U'].
-        //
-        // So the first nucleotide is lost either way, by a different mechanism in
-        // each branch: consumed by the new-format branch as a one-character
-        // sequence when its base is a real one (test above), or filtered by the
-        // base check here when it is not. A genuine legacy file therefore never
-        // yields a complete strand.
-        //
-        // Verified against Python on this exact input: returns ['A','U']. Note the
-        // sibling test above uses a DIFFERENT input (`0 G` rather than `0 X`) and
-        // Python returns ['G'] for it — the two values are not in conflict, they
-        // belong to different files. No fixture in this project uses the legacy
-        // format. See PORT_LOG.md.
+        // Legacy branch runs only when line 2 has no all-base token. It then
+        // iterates lines[1:], which still includes line 2, filtered by its own
+        // ACGUT check; the first nucleotide is lost either way.
         let p = write("legacy_x.top", "3 1\n0 X -1 1\n0 A 0 2\n0 U 1 -1\n");
         assert_eq!(read_sequence(&p), vec!['A', 'U']);
     }
@@ -170,7 +143,6 @@ mod tests {
 
     #[test]
     fn placeholders_are_rejected_by_the_python_reader_and_kept_by_the_widened_one() {
-        // Every fixture in the registry looks like this.
         let p = write(
             "placeholder.top",
             "8 1 5->3\nNNNKUUCG type=RNA circular=false \n",

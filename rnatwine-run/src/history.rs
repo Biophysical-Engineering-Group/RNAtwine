@@ -1,39 +1,20 @@
 //! A bounded history of solves in this session, and the A/B between two of them.
 //!
-//! Re-running under edited parameters is the point of an editable panel, and a
-//! re-run whose result overwrites the previous one makes parameter work
-//! guesswork: the user would be comparing a number on screen against a number
-//! they remember. So every completed solve is kept, labelled with its
-//! deviation from the adopted path, and any two can be put side by side.
+//! Every completed solve is kept, labelled with its deviation from the adopted
+//! path, and any two can be compared side by side.
 //!
-//! # The comparison is [`rnatwine_core::analysis::ab`], not a local one
-//!
-//! [`AbRow`] already fixes what a comparison must report — all four metrics plus
-//! the clash counts and the per-KL gaps, with the energy **last** in the reading
-//! order, because a low energy with sixty clashes is not a good structure. It is
-//! ported and tested. Writing a second comparison type here would be a second
-//! opinion about what a comparison is, and the one that got shown would be
-//! whichever the UI happened to call.
-//!
-//! What this module adds is the two things `AbRow` cannot know on its own: the
-//! **flags** each row was solved under (so a row can say what it was an arm
-//! *of*), and the **termination** pairing, since a converged row and a capped
-//! row are not comparable results however close their energies.
-//!
-//! # The memory bound, measured
+//! Comparisons use [`rnatwine_core::analysis::ab::AbRow`], which reports all
+//! four metrics plus clash counts and per-KL gaps, with energy last since a low
+//! energy with many clashes is not a good structure. This module adds the
+//! **flags** each row was solved under and the **termination** pairing, since a
+//! converged row and a capped row are not comparable results.
 //!
 //! An entry stores two `Positions` (relaxed and built) plus a `RelaxationReport`
-//! and a `Flags`. At 2960 nt — `interlinked_longer_stem_ss_assembly`, the largest
-//! design in the registry — that is 2960 * 3 * 8 = 71 KB per array, so ~142 KB of
-//! coordinates per entry. `entry_bytes` measures the rest; on the nanopore the
-//! total lands near 200 KB. [`CAPACITY`] is 10, so a full ring costs ~2 MB on the
-//! largest design in the registry and well under 1 MB on everything else. The
-//! `RelaxationCase` is deliberately **not** stored: it is large and derived, and
-//! `build_case` rebuilds it in under 0.09 s on every fixture.
+//! and a `Flags`; [`CAPACITY`] bounds total memory. The `RelaxationCase` is
+//! deliberately **not** stored: it is large and derived, and cheap to rebuild.
 //!
 //! The ring drops the OLDEST entry, never the current one, and the entry the
-//! viewer is showing is pinned — a history that could evict the structure on
-//! screen would be worse than no history.
+//! viewer is showing is pinned.
 
 use rnatwine_core::analysis::ab::AbRow;
 use rnatwine_core::analysis::report::RelaxationReport;
@@ -43,11 +24,9 @@ use rnatwine_core::model::Termination;
 
 use crate::knobs;
 
-/// How many runs the session keeps. See the module docs for the measurement.
+/// How many runs the session keeps.
 ///
-/// Ten is a working depth for a parameter sweep by hand — enough to step back
-/// through an afternoon's arms — at a cost of about 2 MB on the largest design
-/// in the registry.
+/// Ten is a working depth for a parameter sweep by hand.
 pub const CAPACITY: usize = 10;
 
 /// One completed solve, kept so a later run cannot destroy it.
@@ -103,8 +82,7 @@ impl Entry {
         format!("#{} {}", self.id, self.arm)
     }
 
-    /// Approximate heap cost of this entry, bytes. Used by the panel to state
-    /// what the history is costing rather than asserting it is cheap.
+    /// Approximate heap cost of this entry, bytes.
     #[must_use]
     pub fn entry_bytes(&self) -> usize {
         let coords = (self.pos.as_slice().len() + self.pos_built.as_slice().len()) * 8;
@@ -139,12 +117,9 @@ impl History {
     }
 
     /// Record a completed solve; returns its id.
-    ///
     /// `pinned` is the id the viewer is currently showing. It is never evicted:
     /// dropping the structure on screen to make room would be worse than
-    /// refusing the new entry, and refusing the new entry would be worse still.
-    /// With `CAPACITY` at 10 and one pin, the ring can always make room from the
-    /// remaining nine.
+    /// refusing the new entry.
     pub fn push(&mut self, mut e: Entry, pinned: Option<usize>) -> usize {
         self.next_id += 1;
         e.id = self.next_id;
@@ -208,8 +183,8 @@ impl History {
     }
 
     /// Drop everything. Used when a different design is loaded: comparing arms
-    /// across two designs is a category error, and the design name is part of
-    /// every row precisely so it cannot happen silently.
+    /// across two designs is a category error, and the design name is in every row
+    /// so it cannot happen silently.
     pub fn clear(&mut self) {
         self.runs.clear();
         self.evicted = 0;
@@ -233,11 +208,10 @@ pub struct MetricPair {
 }
 
 /// The A/B between two runs.
-///
-/// **All four solve metrics for both runs, the termination label for each, and
-/// the per-KL gap and twist detail.** Not energy alone, and not the `formed`
-/// boolean alone: `5HTA` reads 0/4 formed with every rung gap closed at 10.03 A,
-/// so a comparison that showed only the boolean would show two runs looking
+/// All four solve metrics for both runs, the termination label for each, and
+/// the per-KL gap and twist detail. Not energy alone, and not the `formed`
+/// boolean alone: a loop can read unformed with every rung gap closed, so a
+/// comparison that showed only the boolean could show two runs looking
 /// identically broken when one had moved every gap.
 #[derive(Debug, Clone)]
 pub struct Comparison {
@@ -264,29 +238,17 @@ pub struct Comparison {
 
 /// Why an energy delta between two parameter arms is not a quality ranking.
 ///
-/// **Measured, not asserted** (`examples/energy_comparability`). Changing a
-/// physics flag changes the objective function, so the two energies are minima
-/// of two different functions and their difference measures nothing about the
-/// structures. Scoring both relaxed geometries under one common objective — the
-/// baseline's — gives the comparison that does mean something, and on `5HTA` the
-/// two disagree in **sign**:
-///
-/// ```text
-/// design  change                       E(A) own    E(B) own  raw delta   E(A) base   E(B) base  true delta
-/// 5HTA    kl_register_scale 8 -> 0.5   3289.9887  3193.8033   -96.1854   3289.9887  3290.5246     +0.5359
-/// ```
-///
-/// The raw table says B is 96 units better. Under the adopted objective B is
-/// 0.54 units **worse**. A user reading the raw delta would have ranked the arms
-/// backwards — so the panel says so rather than leaving the number to be
-/// misread. The metrics above the energy row do not have this problem: a clash
-/// count and a rung gap are measurements of a geometry, not of an objective.
+/// Changing a physics flag changes the objective function, so the two energies are
+/// minima of two different functions and their difference measures nothing about
+/// the structures. Rescoring both relaxed geometries under one common objective can
+/// reverse the sign of the delta, so a user reading the raw number can rank the
+/// arms backwards. The metrics above the energy row do not have this problem: a
+/// clash count and a rung gap measure a geometry, not an objective.
 pub const ENERGY_NOT_COMPARABLE: &str =
     "The two arms were solved under DIFFERENT objective functions, so this energy delta is not \
-     a quality ranking — lowering a term's scale lowers the total by construction. Measured on \
-     5HTA: kl_register_scale 8 -> 0.5 reads -96.19 raw and +0.54 WORSE when both geometries are \
-     scored under the baseline objective, an opposite sign. Rank these arms by the four metrics \
-     above, not by the energy.";
+     a quality ranking — lowering a term's scale lowers the total by construction. Rescoring \
+     both geometries under the baseline objective can give an opposite sign. Rank these arms \
+     by the four metrics above, not by the energy.";
 
 /// One loop's gap and twist under both arms.
 #[derive(Debug, Clone, PartialEq)]
@@ -354,9 +316,9 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
         changed: x != y,
     };
 
-    // Reading order matters and is the same as `RelaxationReport::summary`: the
-    // four judgement metrics first, then the diagnostics, then the energy. The
-    // termination sits at the top because it qualifies everything under it.
+    // Reading order matches `RelaxationReport::summary`: the four judgement
+    // metrics first, then diagnostics, then energy. Termination sits at the
+    // top because it qualifies everything under it.
     let metrics = vec![
         text(
             "termination",
@@ -400,15 +362,14 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
         ),
         cnt("iterations", ra.n_iter, rb.n_iter),
         num("solve time, s", a.solve_s, b.solve_s, 2),
-        // Last, deliberately — and see `ENERGY_NOT_COMPARABLE`: across two
+        // Last, deliberately — see `ENERGY_NOT_COMPARABLE`: across two
         // parameter arms this delta is not a quality ranking at all.
         num("energy, pN*nm", a.energy, b.energy, 6),
     ];
 
-    // Loops are paired by KEY, not by index. Two arms of the same design give
-    // the same loop set in the same order today, but `min_bp` can change which
-    // loops are scored at all — and a positional pairing would then compare one
-    // loop's gap against a different loop's.
+    // Loops are paired by KEY, not by index: `min_bp` can change which loops
+    // are scored, and a positional pairing would then compare one loop's gap
+    // against a different loop's.
     let kl: Vec<KlPair> = ra
         .kl
         .iter()
@@ -428,11 +389,10 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
         .collect();
 
     let flag_changes = flag_diff(&a.flags, &b.flags);
-    // Any physics-flag difference changes the objective function, which makes
-    // the energy delta uninterpretable — see `ENERGY_NOT_COMPARABLE`.
-    // `plain_maxiter` is the one knob that cannot: it moves where the solver
-    // stops, not what it is minimising, so marking it would cry wolf on the one
-    // change whose energy delta is real.
+    // Any physics-flag difference changes the objective function, making the
+    // energy delta uninterpretable — see `ENERGY_NOT_COMPARABLE`. `plain_maxiter`
+    // is the one knob that cannot: it moves where the solver stops, not what it
+    // is minimising.
     let energy_incomparable = flag_changes
         .iter()
         .any(|c| !c.starts_with("plain_maxiter:"));
@@ -505,9 +465,9 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
 /// Flag-level differences between two arms, as `name: a -> b`.
 ///
 /// Goes through [`knobs::get`] so a field that is not an exposed knob cannot
-/// appear in a diff the user has no way to have caused — with the exception of
-/// the reference paths, which the Design tab owns and which absolutely do change
-/// the physics, so they are checked explicitly.
+/// appear in a diff the user has no way to have caused. The reference paths
+/// are checked explicitly since they change the physics but are owned by the
+/// Design tab, not the knob list.
 #[must_use]
 pub fn flag_diff(a: &Flags, b: &Flags) -> Vec<String> {
     let mut out: Vec<String> = knobs::knobs()
@@ -538,8 +498,8 @@ pub fn flag_diff(a: &Flags, b: &Flags) -> Vec<String> {
 impl Comparison {
     /// The comparison as plain text, for the CLI and for a copy-out.
     ///
-    /// Emits both `AbRow::summary()` lines — the ported one-liners that carry
-    /// all four metrics — then the paired table, then the KL detail.
+    /// Emits both `AbRow::summary()` lines, then the paired table, then the
+    /// KL detail.
     #[must_use]
     pub fn text(&self) -> String {
         let mut s = String::new();
@@ -675,8 +635,8 @@ mod tests {
 
     #[test]
     fn a_re_run_does_not_destroy_the_previous_result() {
-        // The requirement, as a test: after a second solve, the first is still
-        // retrievable with its own flags, coordinates and report.
+        // After a second solve, the first is still retrievable with its own
+        // flags, coordinates and report.
         let mut h = History::new();
         let a = h.push(
             entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged),
@@ -713,8 +673,7 @@ mod tests {
 
     #[test]
     fn the_pinned_entry_is_never_evicted() {
-        // The viewer is showing it. Dropping the structure on screen to make
-        // room would be worse than anything the history buys.
+        // The pinned entry is on screen and must never be evicted.
         let mut h = History::new();
         let pinned = h.push(
             entry("3HT", Flags::adopted(), 20, 1.0, Termination::Converged),
@@ -732,8 +691,6 @@ mod tests {
 
     #[test]
     fn a_full_history_of_the_largest_design_stays_inside_a_few_megabytes() {
-        // The measurement the module docs quote, asserted rather than asserted
-        // about. 2960 nt is `interlinked_longer_stem_ss_assembly`.
         let mut h = History::new();
         for _ in 0..CAPACITY {
             h.push(
@@ -754,7 +711,7 @@ mod tests {
 
     #[test]
     fn the_comparison_reports_all_four_metrics_for_both_runs() {
-        // Rule 4, as a test. Energy alone is not a comparison.
+        // Energy alone is not a comparison.
         let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
         let mut f = Flags::adopted();
         f.k_stack_scale = 0.2;
@@ -776,7 +733,7 @@ mod tests {
         }
         // Energy is LAST in the reading order.
         assert_eq!(names.last(), Some(&"energy, pN*nm"));
-        // And the parameter change is named.
+        // The parameter change is named.
         assert_eq!(c.flag_changes.len(), 1);
         assert!(
             c.flag_changes[0].starts_with("k_stack_scale:"),
@@ -787,11 +744,22 @@ mod tests {
 
     #[test]
     fn the_kl_table_shows_gap_and_twist_and_never_the_boolean_alone() {
-        // Rule 5. 5HTA reads 0/4 formed with every gap closed at 10.03 A, so a
-        // table showing only `formed` would show two runs looking identically
-        // broken when one had moved every gap.
-        let a = entry("5HTA", Flags::adopted(), 20, 3289.0, Termination::Converged);
-        let mut b = entry("5HTA", Flags::adopted(), 20, 3200.0, Termination::Converged);
+        // A table showing only `formed` would show two runs looking
+        // identically broken when one had moved every gap.
+        let a = entry(
+            "design_a",
+            Flags::adopted(),
+            20,
+            3289.0,
+            Termination::Converged,
+        );
+        let mut b = entry(
+            "design_a",
+            Flags::adopted(),
+            20,
+            3200.0,
+            Termination::Converged,
+        );
         b.report.kl = vec![kl_detail("0_3", 10.5, 40.0, false)];
         let c = compare(&a, &b);
         assert_eq!(c.kl.len(), 1);
@@ -799,7 +767,7 @@ mod tests {
         assert!((k.gap_a - 10.031).abs() < 1e-9 && (k.gap_b - 10.5).abs() < 1e-9);
         assert!((k.twist_a - 17.2).abs() < 1e-9 && (k.twist_b - 40.0).abs() < 1e-9);
         // Both read `not formed`, and the text must still show the two gaps
-        // differ — that is the whole point.
+        // differ.
         assert!(!k.formed_a && !k.formed_b);
         let t = c.text();
         assert!(t.contains("10.031") && t.contains("10.500"), "{t}");
@@ -812,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_capped_or_abnormal_run_is_flagged_as_not_a_minimum() {
-        // Rule 6. Capped is not converged.
+        // Capped is not converged.
         let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
         let mut f = Flags::adopted();
         f.plain_maxiter = 10;
@@ -821,7 +789,7 @@ mod tests {
         let caveat = c.caveat.expect("a capped arm must carry a caveat");
         assert!(caveat.contains("iteration_cap"), "{caveat}");
         assert!(caveat.contains("not a minimum"), "{caveat}");
-        // And the termination is in the metric table for both.
+        // Termination is in the metric table for both.
         let t = c
             .metrics
             .iter()
@@ -834,7 +802,13 @@ mod tests {
     #[test]
     fn comparing_two_designs_says_so_rather_than_producing_a_table() {
         let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
-        let b = entry("5HTA", Flags::adopted(), 30, 3289.0, Termination::Converged);
+        let b = entry(
+            "design_a",
+            Flags::adopted(),
+            30,
+            3289.0,
+            Termination::Converged,
+        );
         let c = compare(&a, &b);
         let caveat = c.caveat.expect("caveat");
         assert!(caveat.contains("DIFFERENT DESIGNS"), "{caveat}");
@@ -898,12 +872,11 @@ mod tests {
 
     #[test]
     fn an_energy_delta_across_two_objectives_is_labelled_as_not_a_ranking() {
-        // The measured finding (`examples/energy_comparability`): on 5HTA,
-        // kl_register_scale 8 -> 0.5 reads -96.19 raw and +0.54 WORSE under a
-        // common objective. Opposite signs. A comparison that showed the raw
-        // number unqualified would rank the arms backwards.
+        // A physics-flag change can flip the sign of the energy delta under a
+        // common objective versus the raw value. A comparison that shows the
+        // raw number unqualified would rank the arms backwards.
         let a = entry(
-            "5HTA",
+            "design_a",
             Flags::adopted(),
             20,
             3289.9887,
@@ -911,7 +884,7 @@ mod tests {
         );
         let mut f = Flags::adopted();
         f.kl_register_scale = 0.5;
-        let b = entry("5HTA", f, 20, 3193.8033, Termination::Converged);
+        let b = entry("design_a", f, 20, 3193.8033, Termination::Converged);
         let c = compare(&a, &b);
         assert!(
             c.energy_incomparable,
@@ -919,18 +892,18 @@ mod tests {
         );
         let t = c.text();
         assert!(t.contains("not a quality ranking"), "{t}");
+        // The caveat must name the mechanism, not just refuse the number: a
+        // rescore under one objective can reverse the sign of the delta.
         assert!(
-            t.contains("-96.19") && t.contains("+0.54"),
-            "the caveat must carry the numbers"
+            t.contains("baseline objective") && t.contains("opposite sign"),
+            "the caveat must name the mechanism: {t}"
         );
-        assert!(ENERGY_NOT_COMPARABLE.contains("opposite sign"));
     }
 
     #[test]
     fn an_iteration_cap_change_leaves_the_energy_comparable() {
         // `plain_maxiter` moves where the solver stops, not what it minimises,
-        // so the two energies ARE two values of one function. Marking it
-        // incomparable would cry wolf on the one knob where the delta is real.
+        // so the two energies are two values of one function.
         let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
         let mut f = Flags::adopted();
         f.plain_maxiter = 100;
@@ -945,9 +918,8 @@ mod tests {
 
     #[test]
     fn the_ab_row_comes_from_the_ported_machinery() {
-        // Not a local reimplementation: the row must be what
-        // `AbRow::from_report` produces, and its summary must carry the four
-        // metrics.
+        // The row must be what `AbRow::from_report` produces, and its summary
+        // must carry the four metrics.
         let e = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
         let row = e.ab_row();
         let want = AbRow::from_report("3HT", &e.arm, e.solve_s, &e.report, &e.pos_built, &e.pos);

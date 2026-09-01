@@ -1,53 +1,45 @@
 //! What the parameter panel shows, as data rather than as widget code.
 //!
-//! Keeping this headless is the point: the *claims* the panel makes about each
-//! constant — that it is measured, that it is fitted against an untraced target,
-//! that it is not a repulsion knob — are the part that can be wrong, and here
-//! they are unit-tested against `rnatwine_core::units` rather than typed into a
-//! `ui.label` where nothing checks them.
+//! Kept headless so the claims each constant carries — measured, fitted
+//! against an untraced target, or not a repulsion knob — are unit-tested
+//! against `rnatwine_core::units` rather than typed into a `ui.label`.
 //!
 //! # What is deliberately absent
 //!
-//! Absent, not greyed out. A greyed control says "this exists and is off"; these
-//! either do not exist in the port or are not modelling choices at all.
-//!
 //! * **Every out-of-scope flag.** `rnatwine_core::config::OUT_OF_SCOPE_FLAGS`
-//!   lists 48 terms Python accepts and this port does not implement. A config
-//!   naming one is an **error**, not a no-op, and the panel must not offer what
-//!   the config layer refuses.
-//! * **`ExportOptions::kl_relax_ends`** — RETRACTED upstream, and measured worse
-//!   on both implementations (6HBC_prog: in-tolerance 0.9638 -> 0.9416, defects
-//!   26 -> 42).
+//!   lists terms this port does not implement. A config naming one is an
+//!   error, not a no-op, and the panel must not offer what the config layer
+//!   refuses.
+//! * **`ExportOptions::kl_relax_ends`** — not offered as a control.
 //! * **`ExportOptions::stack_axis_flip`** — a test hook for the
 //!   coordinate-attribution test, not a modelling option.
-//! * **Perturbed starts / multistart.** REMOVED upstream; the approved route is
-//!   one deterministic relax from the built geometry.
+//! * **Perturbed starts / multistart.** Not offered; the run performs one
+//!   deterministic relax from the built geometry.
 
 /// How much a constant's value can be trusted, and why.
 ///
-/// Phase 7 added [`Provenance::AdoptedConfig`] and [`Provenance::CodeDefault`].
-/// The compiled constants this module describes are all measured or
-/// definitional, but the *editable* knobs [`crate::knobs`] describes are mostly
+/// The compiled constants this module describes are measured or
+/// definitional, but the editable knobs in [`crate::knobs`] are mostly
 /// neither: they are signature defaults nobody has tuned, or values
-/// `configs/adopted.toml` pins. Calling those "measured" would put a claim on
-/// them that nothing backs, which is the failure this enum exists to prevent.
+/// `configs/adopted.toml` pins. This enum keeps those distinct from
+/// genuinely measured or fitted values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
     /// Copied from the oxDNA/oxRNA model definition or a unit conversion.
     Definitional,
-    /// `build_solve_model`'s or `fold`'s own signature default. Reproduced
-    /// faithfully; **no measurement stands behind the number**.
+    /// `build_solve_model`'s or `fold`'s own signature default; no
+    /// measurement stands behind the number.
     CodeDefault,
-    /// Set by `configs/adopted.toml`'s `[flags]` block — the standing baseline
-    /// every parity number in PORT_LOG was measured at. A designer's decision,
-    /// which is not the same thing as a fit.
+    /// Set by `configs/adopted.toml`'s `[flags]` block — the standing
+    /// baseline every parity number is measured at. A designer's decision,
+    /// not a fit.
     AdoptedConfig,
     /// Tuned by measurement against a stated target, with the measurement
     /// recorded.
     Measured,
-    /// Fitted against a target **the repo itself records as not traced to a
-    /// primary source**. The number is reproducible; what it represents is not
-    /// independently established.
+    /// Fitted against a target the repo itself records as not traced to a
+    /// primary source. The number is reproducible; what it represents is
+    /// not independently established.
     FittedUntracedTarget,
     /// Reproduces an upstream defect on purpose.
     ReproducedDefect,
@@ -69,10 +61,8 @@ impl Provenance {
 
     /// Whether the panel should mark this constant for the user's attention.
     ///
-    /// `Measured` warns as of Phase 7. On a read-only panel a measured value is
-    /// reassuring; on an **editable** one it is the opposite — moving it means
-    /// departing from a number somebody fitted, and the brief requires the user
-    /// to be able to see that is what they are doing.
+    /// On an editable control, moving a measured value means departing from
+    /// a number somebody fitted, and the panel must make that visible.
     #[must_use]
     pub fn warns(self) -> bool {
         matches!(
@@ -109,12 +99,11 @@ pub struct Row {
 
 /// The tuned constants, with their provenance.
 ///
-/// These are **compile-time constants, not controls**. Rust reads its constants
-/// at the use site, so a runtime edit could not take effect — and
-/// `Config::check_constants` refuses a config that asks for a different value
-/// rather than accepting it as a silent no-op. The panel shows them so a user
-/// can see what the run is using, and says plainly that changing one needs a
-/// rebuild.
+/// These are compile-time constants, not controls: Rust reads them at the
+/// use site, so a runtime edit could not take effect, and
+/// `Config::check_constants` refuses a config that asks for a different
+/// value rather than accepting it as a silent no-op. The panel shows them
+/// so a user can see what the run is using.
 #[must_use]
 pub fn constants() -> Vec<Row> {
     use rnatwine_core::units as u;
@@ -183,10 +172,9 @@ pub fn constants() -> Vec<Row> {
             value: u::CROSSOVER_THRESHOLD_OXU,
             unit: "oU",
             provenance: Provenance::ReproducedDefect,
-            note: "Misses all 56 of Nanopore_8H_bKL's genuine crossovers, which sit at \
-                   1.1872 oU. With zero crossover edges that design's network starts at \
-                   exactly zero energy with no defect to redistribute. Ported unchanged \
-                   for parity; 1.15 would classify them.",
+            note: "Misses genuine crossovers whose steps fall just under 1.2 oU. With zero \
+                   crossover edges the network starts at exactly zero energy with no defect \
+                   to redistribute. Kept for parity; 1.15 classifies them.",
         },
         Row {
             name: "OXU_TO_ANG",
@@ -259,10 +247,10 @@ pub fn tuned_flags() -> Vec<Row> {
 
 /// Why `k_rep` is shown as a diagnostic and never as a "repulsion" slider.
 ///
-/// It reaches the solved energy **only** through the capsule term's cylinder
-/// stiffness. The point term it also feeds is not attached to `case.model`, so a
-/// user turning a control labelled "repulsion" would be changing something other
-/// than what the label promises. `CapsuleContact` is the only steric term in the
+/// It reaches the solved energy only through the capsule term's cylinder
+/// stiffness. The point term it also feeds is not attached to `case.model`,
+/// so a control labelled "repulsion" would change something other than
+/// what the label promises. `CapsuleContact` is the only steric term in the
 /// adopted solved energy.
 pub const K_REP_CAVEAT: &str =
     "k_rep is NOT a repulsion strength. It reaches the solved energy only through the \
@@ -274,7 +262,7 @@ pub const CONSTANTS_ARE_COMPILE_TIME: &str =
     "These are compile-time constants, not controls. Rust reads them at the use site, so \
      a runtime change could not take effect — and a config asking for a different value \
      is REFUSED rather than silently ignored. Changing one needs a rebuild, and \
-     invalidates every parity number in PORT_LOG.md.";
+     invalidates every parity number the port measured.";
 
 #[cfg(test)]
 mod tests {
@@ -283,8 +271,8 @@ mod tests {
 
     #[test]
     fn every_displayed_constant_is_the_compiled_one() {
-        // A panel that displays a hand-typed copy of a constant will eventually
-        // display a stale one. This pins each row to its source.
+        // Pins each row to its compiled source so a stale hand-typed copy
+        // cannot be displayed.
         let rows = constants();
         let get = |n: &str| rows.iter().find(|r| r.name == n).expect(n).value;
         assert!((get("K_KL_PHYSICAL") - u::K_KL_PHYSICAL).abs() < f64::EPSILON);
@@ -297,8 +285,8 @@ mod tests {
 
     #[test]
     fn the_values_are_the_ones_the_brief_names() {
-        // Independent of the constants module: if BOTH drifted together, the
-        // test above would still pass. These are the numbers in the task brief.
+        // Independent of the constants module, so a drift in both together
+        // is still caught.
         let rows = constants();
         let get = |n: &str| rows.iter().find(|r| r.name == n).expect(n).value;
         assert!((get("K_KL_PHYSICAL") - 3.0e4).abs() < 1e-9);
@@ -318,8 +306,7 @@ mod tests {
 
     #[test]
     fn the_two_untraced_constants_are_flagged_as_such() {
-        // The brief is explicit that the user should not discover this in a
-        // footnote. Both must carry a warning provenance.
+        // Both must carry a warning provenance.
         let rows = constants();
         for n in ["K_BACKBONE", "EI_STRAND"] {
             let r = rows.iter().find(|r| r.name == n).expect(n);
@@ -341,22 +328,24 @@ mod tests {
             .find(|r| r.name == "CROSSOVER_THRESHOLD_OXU")
             .expect("row");
         assert_eq!(r.provenance, Provenance::ReproducedDefect);
-        // The caveat must carry the measurement, not just the word "defect".
+        // The caveat must carry the consequence and the remedy, not just the
+        // word "defect".
         assert!(
-            r.note.contains("1.1872"),
-            "the note must carry the measured step: {}",
+            r.note.contains("zero energy"),
+            "the note must carry the consequence: {}",
             r.note
         );
         assert!(
-            r.note.contains("56"),
-            "the note must say how many are missed"
+            r.note.contains("1.15"),
+            "the note must carry the threshold that classifies them: {}",
+            r.note
         );
     }
 
     #[test]
     fn no_out_of_scope_flag_is_offered_as_a_control() {
-        // Absent, not greyed out. A config naming one of these is an error, so
-        // offering it in the UI would promise something the config layer refuses.
+        // A config naming one of these is an error, so offering it in the UI
+        // would promise something the config layer refuses.
         let names: Vec<&str> = tuned_flags().iter().map(|r| r.name).collect();
         for bad in rnatwine_core::config::OUT_OF_SCOPE_FLAGS {
             assert!(!names.contains(&bad), "out-of-scope flag {bad} is exposed");

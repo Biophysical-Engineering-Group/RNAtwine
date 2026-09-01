@@ -1,15 +1,11 @@
-# BOX-TYPE DESIGNS: curl OFF. Not a preference -- curl STALLS these. Measured A/B on
-# Box_straight_lids with curl the only difference: curl on stops at 122 iterations with
-# grad_norm 1.06e+06 and an ABNORMAL line search; curl off runs 113,267 iterations to
-# grad_norm 5.8e-05 and converges. Box_straight_flexible_lids fails the same way.
+# BOX-TYPE DESIGNS: curl OFF. Not a preference -- the curl term stalls these: the
+# line search goes abnormal within a few hundred iterations at a gradient norm of
+# ~1e6, where curl off converges.
 #
-# This file exists so the workaround is a config choice rather than a source edit -- editing
-# CURL_SCALE_DEFAULT or curl_term in the library would silently change every bundle design too,
-# where curl is the largest single improvement in the project.
+# A config rather than a source edit, because turning curl off in the library would
+# change every bundle design too, where curl is the largest single improvement.
 #
-# OPEN: whether the stall is the curl gradient on a sheet-like cross-section, or an interaction
-# with the x4 KL-diagonal boost the series applies. Until that is known this is a workaround,
-# not a fix.
+# The stall is not diagnosed, so this is a workaround, not a fix.
 
 [run]
 designs = ""   # EMPTY ON PURPOSE: this repository ships no design data, and a hard-coded

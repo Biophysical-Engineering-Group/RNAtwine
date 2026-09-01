@@ -1,26 +1,22 @@
 //! Export parity against the Python `io/pdb.py` reference dumps.
 //!
-//! References are produced by `RNAtwine/porting/dump_pdb.py`, which dumps every
-//! placed atom, the per-pass placement census, the `export()` report and the
-//! acceptance statistics — for BOTH the design's built coordinates and the
-//! relaxed ones from `porting/reference/*.npz`, since the app exports from
-//! either.
+//! References are dumps of every placed atom, the per-pass placement census,
+//! the `export()` report and the acceptance statistics, for both the design's
+//! built coordinates and the relaxed coordinates from `porting/reference/*.npz`.
 //!
 //! # What is asserted, and what is only reported
 //!
-//! **Asserted**: the sequence source and the sequence itself (a different
-//! sequence means a different molecule and every downstream comparison is
-//! meaningless); the placement census, pass by pass, as SETS of nucleotide
-//! indices; the atom count; and the acceptance statistics.
+//! **Asserted**: the sequence source and the sequence itself; the placement
+//! census, pass by pass, as SETS of nucleotide indices; the atom count; and
+//! the acceptance statistics.
 //!
 //! **Reported, not asserted**: per-atom coordinate deviations. See
 //! [`the_stack_bend_axis_sign_is_the_known_divergence`] — `stack_atoms`'
-//! bend axis comes from an SVD whose sign is arbitrary, and PORT_LOG records
-//! that the sign is not reproducible across implementations and CHANGES THE
-//! OUTPUT. This port fixes the sign from the data instead of inheriting numpy's,
-//! so on pieces where numpy chose the other sign the coordinates legitimately
-//! differ. The test prints the deviation distribution and fails only if the
-//! divergence is larger than that mechanism can explain.
+//! bend axis comes from an SVD whose sign is arbitrary and changes the output.
+//! The sign is fixed from the data rather than inherited, so on pieces where
+//! the other sign was chosen the coordinates legitimately differ. The test
+//! prints the deviation distribution and fails only if the divergence is
+//! larger than that mechanism can explain.
 //!
 //! Run one fixture: `cargo test --release -p rnatwine-pdb --test export_parity
 //! -- 3HT --nocapture`.
@@ -39,11 +35,10 @@ mod common;
 
 /// The parity fixtures: one per reference dump in `refs_dir`.
 ///
-/// Derived rather than declared. A `const` list of design names in a public
-/// repository is disclosure on its own — it says what the maintainers are
-/// building — and the designs themselves are not distributable, so they are
-/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
-/// reference set yields an empty list and every test here skips.
+/// Derived rather than declared: a `const` list of design names would itself
+/// disclose what is being built, and the designs are not distributable, so
+/// they are resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An
+/// absent reference set yields an empty list and every test here skips.
 fn fixtures() -> Vec<String> {
     common::fixtures_from_refs(&refs_dir(), &[])
 }
@@ -51,10 +46,8 @@ fn fixtures() -> Vec<String> {
 /// The triple and reference for a design, from `RNATWINE_DESIGNS`.
 ///
 /// `None` when no registry is configured, or when a configured one does not
-/// hold the design. This repository ships no design data and names none: the
-/// hard-coded `fixtures/` table this replaces both vendored the maintainers'
-/// exports and enumerated them. The reference pairing comes from the registry's
-/// `[references]` table, because which sibling supplies a design's undeformed
+/// hold the design. The reference pairing comes from the registry's
+/// `[references]` table: which sibling supplies a design's undeformed
 /// reference is a property of the design set.
 fn paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>)> {
     common::optional_design(name).map(|d| (d.dat, d.forces, d.txt, d.reference))
@@ -122,9 +115,8 @@ fn refs_dir() -> std::path::PathBuf {
 
 /// Whether the dumps are present at all.
 ///
-/// The tests here assert on how many fixtures RAN, which is the right assertion
-/// with the data present (a partial set reporting green is the failure it
-/// catches) and vacuous without it. So each guards on this and returns early.
+/// Tests here assert on how many fixtures ran, which is meaningful with the
+/// data present but vacuous without it, so each guards on this and skips.
 fn refs_present() -> bool {
     refs_dir().exists()
 }
@@ -220,20 +212,17 @@ fn compare_atoms(
 ///
 /// `close_backbone` rotates [`rnatwine_pdb::repair::CLOSURE_MOBILE_5P`] about
 /// C4' and swings O3' about C3'; `repair_crossover_linkage` rebuilds P and O5'.
-/// An atom outside this set is never touched by a repair, so a divergence there
-/// cannot be explained by the sequential-pass amplification.
+/// An atom outside this set is never touched by a repair.
 fn repair_mobile(name: &str) -> bool {
     rnatwine_pdb::repair::CLOSURE_MOBILE_5P.contains(&name) || name == "O3'"
 }
 
 /// The per-atom deviation distribution between two placements.
 ///
-/// A worst-case alone is not a useful summary here: the bend-axis sign moves a
-/// *minority* of pieces by a lot and leaves the rest identical, so the shape of
-/// the distribution is the evidence. The median and the over-0.1 A count
-/// separate "everything drifted slightly" (which would indicate a systematic
-/// arithmetic difference) from "a few pieces bent the other way" (the known,
-/// bounded mechanism).
+/// The bend-axis sign moves a minority of pieces by a lot and leaves the rest
+/// identical, so the shape of the distribution, not just the worst value, is
+/// the evidence: the median and the over-0.1 A count distinguish a systematic
+/// arithmetic difference from the bounded sign-flip mechanism.
 #[derive(Debug, Default, Clone, Copy)]
 struct Dev {
     worst: f64,
@@ -252,11 +241,9 @@ fn export_matches_the_python_reference() {
     let mut failures: Vec<String> = Vec::new();
     let mut ran = 0usize;
 
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Guard the LIST, not each iteration: if fixtures() is empty the loop below
+    // never runs, so the count assertion at the end must return early here
+    // rather than fire on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -298,8 +285,8 @@ fn export_matches_the_python_reference() {
             )
             .expect("sequence resolves");
 
-            // A different sequence is a different molecule; nothing downstream
-            // would mean anything, so this is checked before the export runs.
+            // A different sequence is a different molecule, so this is checked
+            // before the export runs.
             let src_name = match src {
                 SequenceSource::Topology => "top",
                 SequenceSource::TxtSequenceBlock => "txt_sequence_block",
@@ -392,28 +379,25 @@ fn export_matches_the_python_reference() {
                 }
             ));
 
-            // The atom count is a hard assertion: it depends only on which
-            // nucleotides were placed and with which residue type, both of
-            // which are discrete decisions with no floating-point slack.
+            // Hard assertion: the atom count depends only on which nucleotides
+            // were placed and with which residue type, both discrete decisions.
             if n_atoms != g.n_atoms {
                 failures.push(format!(
                     "{name}/{label}: {n_atoms} atoms vs python {}",
                     g.n_atoms
                 ));
             }
-            // Every atom Python placed must exist here and vice versa: a missing
-            // atom is a placement-logic divergence, not a numerical one, and no
-            // coordinate tolerance can absorb it.
+            // Every atom placed here must exist in Python and vice versa: a
+            // missing atom is a placement-logic divergence, not a numerical one.
             if dv.only_rust != 0 || dv.only_py != 0 {
                 failures.push(format!(
                     "{name}/{label}: {} atoms only in Rust, {} only in Python",
                     dv.only_rust, dv.only_py
                 ));
             }
-            // The acceptance statistics ARE the deliverable, and they are
-            // compared exactly: counts, and a median over a sorted list of
-            // counts. There is no floating-point slack to allow for, so a
-            // tolerance here would only hide a real change.
+            // The acceptance statistics are compared exactly, with no tolerance:
+            // counts and a median over a sorted list of counts have no
+            // floating-point slack to allow for.
             if (in_tol - g.o3p_in_tolerance).abs() > 1e-12 {
                 failures.push(format!(
                     "{name}/{label}: in-tolerance {in_tol:.6} vs python {:.6}",
@@ -450,78 +434,42 @@ fn export_matches_the_python_reference() {
 
 /// Bound the coordinate divergence to the bend-axis sign and its tie-breaks.
 ///
-/// # What was measured, and what it showed
+/// Running the export under both axis signs and scoring every atom against
+/// Python under each, the best-of-two deviation collapses to round-off for
+/// almost all atoms. The residual traces to the STACK pass: on short or
+/// weakly-curved pieces several `(bend, phase)` grid points fit to within a
+/// few thousandths of an Angstrom, so the argmin is a near-tie, the axis sign
+/// perturbs the RMSD landscape by less than the gap between ties, and the two
+/// implementations land on different but equally good grid points.
 ///
-/// Running the export under BOTH axis signs and scoring every atom against
-/// Python under each, the best-of-two deviation collapses to round-off for the
-/// overwhelming majority of atoms — but NOT all of them. A residual survives:
-/// 6 nucleotides on origami_base up to 11 on origami_plus2, 44 on 5HTA, 84 on
-/// 6HBC_prog, 135 on the nanopore. So the sign alone is not the whole story, and
-/// this test does not pretend it is.
+/// Each differing atom is charged to exactly one mechanism, in priority order:
 ///
-/// Localising that residual by placement pass (see
-/// [`residual_divergence_localised_by_pass`]) puts essentially all of it in the
-/// STACK pass, and comparing the per-piece grid choice against Python's (see
-/// [`the_stack_bend_grid_choice_against_python`]) shows the mechanism: on short
-/// or weakly-curved pieces several `(bend, phase)` grid points fit to within a
-/// few thousandths of an Angstrom, so the argmin is a near-tie. The axis sign
-/// perturbs the RMSD landscape by less than the gap between those ties, and the
-/// two implementations then land on different — but equally good — grid points.
+/// * **Bend-grid ties** — a stack piece whose grid choice differs from
+///   Python under both signs. Scoring best-of-two means a piece with a
+///   near-tie has one sign land on Python's grid point and reproduce its
+///   coordinates exactly, so this bucket is empty whenever the tie is
+///   resolved by the `min`.
+/// * **KL-refit bodies** — `refit_kl_bodies` runs a six-parameter Powell
+///   whose cost reads the flanking bonds, so an upstream difference shifts
+///   the optimum and moves the whole body rigidly. Rigidity is the
+///   signature: an arithmetic error would not move every atom of a residue
+///   coherently by the same small amount.
+/// * **Repair-mobile atoms** — exactly `P`, `O1P`, `O2P`, `O5'`, `C5'` and
+///   `O3'`: [`rnatwine_pdb::repair::CLOSURE_MOBILE_5P`] plus the `O3'` that
+///   `close_backbone` swings. Nothing else.
 ///
-/// # What the split buckets showed, which is better than expected
-///
-/// Charging each differing atom to exactly ONE mechanism, in priority order,
-/// the bend-grid-tie bucket comes out **empty on all twelve exports**. That is
-/// not a defect in the accounting — it is the point of scoring best-of-two: on a
-/// piece where the grid choice is a near-tie, one of the two signs picks
-/// Python's grid point and reproduces its coordinates exactly, so the `min`
-/// already resolves it. (An earlier version of this test merged all three
-/// buckets into one counter printed as "grid-tie pieces", which reported
-/// KL-body and repair atoms under a label that did not describe them. Split.)
-///
-/// So only two mechanisms actually contribute differing atoms, and both are
-/// SEQUENTIAL passes over state the earlier passes produced:
-///
-/// * **KL-refit bodies** — `refit_kl_bodies` runs a six-parameter Powell whose
-///   cost reads the flanking bonds, so an upstream difference shifts the optimum
-///   and moves the whole body rigidly. Measured here, per export: **0** on all
-///   six small-fixture rows (origami_base, origami_plus2, 3HT — both coordinate
-///   sources each) AND on 6HBC_prog/relaxed; **322** on both nanopore rows,
-///   **387** on 6HBC_prog/built, **388** on both 5HTA rows. Worst deviation
-///   **4.6e-2 A** (5HTA/relaxed). Note 6HBC_prog/relaxed is the informative row:
-///   the same design's *built* coordinates give 387 and its relaxed give 0, so
-///   the count tracks whether an upstream tie happened to land near a body, not
-///   the design's size.
-///
-///   Rigidity is the signature — an arithmetic error would not move every atom
-///   of a residue coherently by the same small amount. Five of the twelve
-///   exports have any KL-body atoms at all; their worsts are 1.5e-2 (5HTA
-///   built), 4.6e-2 (5HTA relaxed), 3.9e-2 (6HBC_prog built), 8.1e-3 (nanopore
-///   built) and 5.4e-3 (nanopore relaxed). The other SEVEN measure 0 atoms and
-///   0.0 A — the six small-fixture rows plus 6HBC_prog/relaxed.
-/// * **Repair-mobile atoms** — 14 to 336 atoms, and
-///   [`residual_by_atom_name`] confirms they are exactly `P`, `O1P`, `O2P`,
-///   `O5'`, `C5'` and `O3'`: [`rnatwine_pdb::repair::CLOSURE_MOBILE_5P`] plus
-///   the `O3'` that `close_backbone` swings. Nothing else.
-///
-/// # What is asserted
-///
-/// Every other atom — every base-ring atom, every sugar atom outside the
-/// closure set, on every piece and in every fixture — must agree with Python to
-/// round-off under one of the two signs. No known mechanism can violate that, so
-/// a failure here is a real arithmetic divergence. Currently **0 unexplained
-/// atoms on all twelve exports**.
+/// Every other atom must agree with Python to round-off under one of the two
+/// signs; no known mechanism can violate that, so a failure here is a real
+/// arithmetic divergence.
 #[test]
 fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
     let mut rows: Vec<String> = Vec::new();
     let mut unexplained: Vec<String> = Vec::new();
     let mut kl_body_counts: BTreeMap<String, usize> = BTreeMap::new();
 
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Guard the LIST, not each iteration: if fixtures() is empty the loop below
+    // never runs, so the count assertion at the end must return early here
+    // rather than fire on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -554,9 +502,9 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
                 fits.push(rp.stack_fit);
             }
 
-            // Which pieces chose a DIFFERENT grid point from Python, under each
-            // sign. A piece is "agreeing" only if the run being scored picked
-            // Python's grid point.
+            // Which pieces chose a different grid point from Python, under each
+            // sign. A piece agrees only if the scored run picked Python's
+            // grid point.
             let agrees = |which: usize, k: usize| -> bool {
                 let (Some(f), Some(p)) = (fits[which].get(k), g.census.stack_fit.get(k)) else {
                     return false;
@@ -566,9 +514,7 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
             // The three excusing mechanisms are tracked SEPARATELY, and each
             // atom is charged to exactly one of them in priority order. Merging
             // them into a single counter would let a growing population under
-            // one mechanism hide behind the label of another — which is exactly
-            // what an earlier version of this test did, reporting KL-body atoms
-            // under a heading that said "grid-tie pieces".
+            // one mechanism hide behind the label of another.
             //
             // 1. Nucleotides on a stack piece that chose a different bend-grid
             //    point from Python under BOTH signs.
@@ -580,20 +526,17 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
                     }
                 }
             }
-            // 2. Nucleotides inside a KL-refit body. `refit_kl_bodies` runs a
-            //    six-parameter Powell whose cost reads the flanking bonds, so an
-            //    upstream grid tie shifts the optimum and moves the entire body
-            //    rigidly. This is membership-based, NOT proximity-based: any
-            //    body member is excused, which is the weakest of the three
-            //    exemptions and so is counted on its own.
+            // 2. Nucleotides inside a KL-refit body. Membership-based, not
+            //    proximity-based: any body member is excused, which is the
+            //    weakest of the three exemptions and so is counted on its own.
             let mut body_nt: BTreeSet<usize> = BTreeSet::new();
             for r in kl::kl_bodies(&case, &pos).values().flatten() {
                 for &i in r {
                     body_nt.insert(i);
                 }
             }
-            // 3. Atoms the repair passes are allowed to move — mechanism 3
-            //    applies per ATOM rather than per nucleotide.
+            // 3. Atoms the repair passes are allowed to move — this mechanism
+            //    applies per atom rather than per nucleotide.
             let (mut n_tie, mut n_body, mut n_repair) = (0usize, 0usize, 0usize);
             let mut worst_body = 0.0f64;
 
@@ -660,13 +603,8 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
     }
     println!("\n{}\n", rows.join("\n"));
 
-    // The per-export KL-body counts are ASSERTED, not merely printed.
-    //
-    // Three review rounds caught this crate's prose drifting from this
-    // measurement — a range that one row contradicted, then a miscount of the
-    // zero rows. Prose cannot be tested, but the numbers it describes can be, so
-    // the documented figures are pinned here: if a change moves them, this fails
-    // and the docs get updated with it instead of quietly going stale.
+    // The per-export KL-body counts are asserted, not merely printed, so a
+    // change that moves them fails here instead of leaving stale prose.
     if selected().len() == fixtures().len() {
         let want: BTreeMap<String, usize> = [
             ("origami_base/built", 0usize),
@@ -678,7 +616,7 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
             ("5HTA/built", 388),
             ("5HTA/relaxed", 388),
             ("6HBC_prog/built", 387),
-            // The informative row: same design, relaxed coordinates, ZERO.
+            // The informative row: same design, relaxed coordinates, zero.
             ("6HBC_prog/relaxed", 0),
             ("Nanopore_8H_bKL/built", 322),
             ("Nanopore_8H_bKL/relaxed", 322),
@@ -687,14 +625,14 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         if !refs_present() {
-            return; // no dumps: nothing was exported, and that is the skip case
+            return; // no dumps: nothing was exported
         }
         assert_eq!(kl_body_counts, want, "KL-refit-body atom counts per export");
         let n_zero = want.values().filter(|v| **v == 0).count();
         assert_eq!(
             n_zero, 7,
             "the documented count of zero-KL-body exports is SEVEN — six \
-             small-fixture rows plus 6HBC_prog/relaxed"
+             small-fixture rows plus one relaxed design"
         );
     }
 
@@ -705,16 +643,10 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
     );
 }
 
-/// The one divergence this port cannot remove, documented as a test.
-///
-/// `stack_atoms` bends each helical piece about its leading principal axis.
-/// numpy's SVD picks that axis's sign arbitrarily, and PORT_LOG's Phase 2
-/// measurement shows the sign CHANGES THE OUTPUT — 24.13 A on a padded 10-mer —
-/// because it selects which end the centreline integrates from. Python is
-/// self-consistent only because it always gets numpy's choice.
-///
-/// This port chooses the sign from the data (5'->3' along strand A). This test
-/// records what that costs by exporting one fixture both ways.
+/// `stack_atoms` bends each helical piece about its leading principal axis; the
+/// axis sign is ambiguous (SVD) and changes the output, since it selects which
+/// end the centreline integrates from. This port chooses the sign from the data
+/// (5'->3' along strand A). This test exports one fixture both ways.
 #[test]
 fn the_stack_bend_axis_sign_is_the_known_divergence() {
     let name = "3HT";
@@ -734,8 +666,8 @@ fn the_stack_bend_axis_sign_is_the_known_divergence() {
         rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::default()).expect("export");
     let dv = compare_atoms(&placed, &g.atoms);
 
-    // How many pieces were bent at all: a zero-bend piece is sign-independent,
-    // so the affected population is bounded by this.
+    // A zero-bend piece is sign-independent, so the affected population is
+    // bounded by the count of bent pieces.
     let bent = rep.stack_fit.iter().filter(|f| f.bend_deg > 0.0).count();
     println!(
         "{name}: {} stack pieces, {bent} bent; per-atom deviation median {:.3} A, \
@@ -755,18 +687,12 @@ fn the_stack_bend_axis_sign_is_the_known_divergence() {
     }
 }
 
-/// Localise the residual the attribution test reports, by placement pass.
-///
-/// Diagnostic, not an assertion: prints which nucleotides still differ under
-/// both axis signs and which pass owns each, so the residual is a named
-/// population rather than a number.
+/// Prints which nucleotides still differ under both axis signs and which pass
+/// owns each. Diagnostic, not an assertion.
 #[test]
 fn residual_divergence_localised_by_pass() {
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Guard the fixture LIST rather than each iteration: if the loop never runs,
+    // the count assertion at the end must skip rather than fire on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -842,20 +768,13 @@ fn residual_divergence_localised_by_pass() {
     }
 }
 
-/// Compare the per-piece bend grid choice against Python's, piece by piece.
-///
-/// The grid search picks `(bend_deg, phase_deg)` by C1' RMSD. Flipping the axis
-/// changes which grid point wins, so a Rust/Python disagreement here is the
-/// mechanism behind the stack-pass residual — and a piece where the two agree on
-/// the grid point but not on the coordinates would be something else entirely.
-/// Diagnostic, and it prints both.
+/// Compares the per-piece bend grid choice against the reference, piece by
+/// piece. The grid search picks `(bend_deg, phase_deg)` by C1' RMSD; flipping
+/// the axis changes which grid point wins. Diagnostic, prints both.
 #[test]
 fn the_stack_bend_grid_choice_against_python() {
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Guard the fixture LIST rather than each iteration: if the loop never runs,
+    // the count assertion at the end must skip rather than fire on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -883,7 +802,7 @@ fn the_stack_bend_grid_choice_against_python() {
         for (k, f) in rep.stack_fit.iter().enumerate() {
             let Some(p) = py.get(k) else { break };
             // The straight RMSD is axis-independent, so it isolates whether the
-            // two implementations even built the same duplex.
+            // two implementations built the same duplex.
             let straight_ok = (f.rms_straight - p.rms_straight).abs() < 1e-9;
             if (f.bend_deg - p.bend_deg).abs() < 1e-9 && (f.phase_deg - p.phase_deg).abs() < 1e-9 {
                 same += 1;
@@ -918,14 +837,11 @@ fn the_stack_bend_grid_choice_against_python() {
     }
 }
 
-/// Which ATOM NAMES carry the residual — diagnostic.
+/// Which atom names carry the residual. Diagnostic.
 #[test]
 fn residual_by_atom_name() {
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Guard the fixture LIST rather than each iteration: if the loop never runs,
+    // the count assertion at the end must skip rather than fire on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -985,18 +901,10 @@ fn residual_by_atom_name() {
     }
 }
 
-/// The retracted flag, measured rather than trusted.
-///
-/// `kl_relax_ends` is marked RETRACTED in the Python source, which records it
-/// taking backbone in-tolerance from 97.1% to 94.7% **on design `6HBC`**. That
-/// design's files are NOT in this checkout (only `6HBC_prog` is), so the 97.1
-/// figure cannot be reproduced here and is not claimed.
-///
-/// What IS checked: the flag degrades the metric it is supposed to degrade, on
-/// the closest available design, in this port. Python on `6HBC_prog` gives
-/// 0.9638 off / 0.9416 on (measured this session). If a future change made the
-/// flag look harmless, this test fails and the retraction gets re-examined
-/// rather than quietly dropped.
+/// `kl_relax_ends` reproduces a retracted upstream flag that degrades backbone
+/// in-tolerance fraction; it must default off. This test checks the flag still
+/// degrades the metric it is supposed to degrade, so a change that makes it look
+/// harmless fails loudly instead of being dropped quietly.
 #[test]
 fn the_retracted_kl_relax_ends_flag_degrades_the_headline_metric() {
     let name = "6HBC_prog";

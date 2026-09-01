@@ -13,7 +13,7 @@ environment**: on the machine this port was developed on it fails with
 for *any* input, including a canonical ten-member iconset of solid-colour PNGs
 at exactly the required dimensions — so the failure is the tool, not the
 iconset. (Same machine, same class of finding as the absent Metal device
-recorded in PORT_LOG: a system service the sandbox does not reach.)
+seen on this machine: a system service the sandbox does not reach.)
 
 Rather than ship a bundle with no icon, this script writes the container
 directly. ICNS is a simple documented format: the 8-byte magic ``icns`` plus a

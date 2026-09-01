@@ -1,42 +1,12 @@
-//! A CPU rasteriser for the same [`DrawData`] the GPU pipelines consume.
-//!
-//! # Why this exists
-//!
-//! This sandbox has **no GPU**: `MTLCreateSystemDefaultDevice()` returns NULL,
-//! so wgpu finds no Metal adapter and no wgpu code can execute here — the
-//! `Headless` path in [`crate::offscreen`] is written and compiled but cannot
-//! be run until the app is launched on a machine with a display server. The
-//! renderer brief nevertheless requires headless PNGs of every fixture as the
-//! evidence that KL halves, crossovers and open loops appear where the metrics
-//! say they are.
-//!
-//! This module supplies that evidence without a GPU, and it is careful about
-//! what it is:
-//!
-//! * It consumes **the same [`DrawData`]** that
-//!   [`crate::build_draw::build`] hands to the GPU — the same instances, the
-//!   same colours, the same ids. So it verifies the *scene*, which is where
-//!   every topology decision lives.
-//! * It uses **the same analytic intersections** as the impostor shaders
-//!   (ray-sphere, ray-capped-cylinder) and the same 0..1 depth convention, so a
-//!   sphere occludes a bond here exactly as it would on the GPU.
-//! * It is **not** a claim that the wgpu pipelines execute correctly. Those are
-//!   verified as far as this machine allows — WGSL parsed, validated and
-//!   translated to Metal Shading Language by naga, the same front end wgpu uses
-//!   (see `tests/shaders.rs`) — and their first real execution will be on the
-//!   user's machine. PORT_LOG.md records this split honestly.
-//!
-//! The rasteriser is deliberately simple (no antialiasing beyond 2x2
-//! supersampling, one directional light plus fill matching `common.wgsl`),
-//! because its job is to answer "is the crossover drawn between those two
-//! helices" and not to be pretty.
+//! CPU rasteriser mirroring the GPU impostor path: same [`DrawData`], analytic
+//! intersections, and 0..1 depth convention, so results should match the GPU
+//! output. Does not verify the wgpu pipelines themselves run correctly.
 
 use crate::render::{CylinderInstance, DrawData, SphereInstance, Uniforms};
 use rnatwine_run::colour::{self, to_srgb8};
 use rnatwine_run::math::{add, dot, length, normalize_or, scale, sub, Mat4, Vec3};
 
-/// Supersampling factor per axis. 2 means each output pixel is the mean of 4
-/// samples — enough to keep a 0.03 nm rung from aliasing into invisibility at
+/// Supersampling factor per axis; N means each output pixel averages N^2 samples.
 /// the zoom where a whole design fits the frame.
 pub const SUPERSAMPLE: u32 = 2;
 
@@ -69,10 +39,6 @@ impl Image {
     }
 
     /// Count pixels whose colour is within `tol` of `want` in every channel.
-    ///
-    /// This is how a render test asserts that a *class* of geometry appears: KL
-    /// bonds are drawn in a specific red, crossovers in a specific green, so
-    /// counting those pixels asks whether that class was drawn at all.
     #[must_use]
     pub fn count_near(&self, want: [u8; 3], tol: u8) -> usize {
         self.rgba
@@ -219,9 +185,7 @@ fn to_view(m: &Mat4, p: Vec3) -> Vec3 {
 
 /// Render `data` under `uniforms` at the given size.
 ///
-/// The projection is read back out of the uniform block, so this rasteriser and
-/// the GPU path cannot disagree about the camera: they are handed the identical
-/// struct.
+/// The projection comes from `uniforms`, the same struct the GPU path uses.
 #[must_use]
 pub fn render(
     data: &DrawData,
@@ -273,21 +237,17 @@ pub fn render(
     let (sw, sh) = (width * ss, height * ss);
     let mut accum = vec![[0.0f32; 3]; (width * height) as usize];
 
-    // Screen-space tile binning. Testing every instance against every pixel is
-    // O(pixels x instances): at 2573 nt that is 1.4M pixels x ~9k instances,
-    // which measured 55 s for the 194-nt fixture alone and would be tens of
-    // minutes for the nanopore. Binning each instance into the tiles its
-    // screen-space bounding box covers makes the per-pixel loop proportional to
-    // local depth complexity instead of to the whole scene.
+    // Screen-space tile binning: each instance is binned into the tiles its
+    // screen-space bounding box covers, so the per-pixel loop is proportional
+    // to local depth complexity instead of to the whole scene.
     let tiles_x = sw.div_ceil(TILE);
     let tiles_y = sh.div_ceil(TILE);
     let mut sphere_bins: Vec<Vec<u32>> = vec![Vec::new(); (tiles_x * tiles_y) as usize];
     let mut cyl_bins: Vec<Vec<u32>> = vec![Vec::new(); (tiles_x * tiles_y) as usize];
 
-    // Project a view-space sphere to a screen-space AABB. The radius is inflated
-    // by the tangent-cone factor for the same reason the impostor quad is: the
-    // perspective silhouette is larger than the great circle, and a tight box
-    // clips the edge of every sphere near the camera.
+    // Project a view-space sphere to a screen-space AABB, inflating the radius
+    // by the tangent-cone factor: the perspective silhouette is larger than the
+    // great circle, and a tight box clips the edge of every sphere near the camera.
     let bin = |bins: &mut Vec<Vec<u32>>, centre: Vec3, radius: f32, idx: u32| {
         let d = length(centre).max(radius * 1.0001);
         let r = radius * d / (d * d - radius * radius).max(1e-8).sqrt();
@@ -530,9 +490,8 @@ mod tests {
 
     #[test]
     fn the_colour_gradient_runs_along_the_bond() {
-        // The HTML viewer gets a chain gradient free from 3Dmol's two-half
-        // sticks; the impostor reproduces it by interpolating endpoint colours,
-        // and this is the assertion that it actually varies.
+        // Endpoint colours are interpolated along the bond; this asserts that
+        // the gradient actually varies.
         let data = DrawData {
             spheres: vec![],
             cylinders: vec![CylinderInstance {

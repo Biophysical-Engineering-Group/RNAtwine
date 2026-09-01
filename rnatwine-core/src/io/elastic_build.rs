@@ -1,8 +1,7 @@
-//! Port of `rnatwine/io/elastic_build.py`: the oxDNA configuration reader, the
-//! mutual-trap (base pair) reader, and the edge classifier.
+//! oxDNA configuration reader, mutual-trap (base pair) reader, and edge classifier.
 //!
 //! Crossover rest lengths must **not** use the intra-helical bond length; they
-//! come from an unstrained reference design or from [`infer_crossover_rest`].
+//! come from an unstrained reference design or [`infer_crossover_rest`].
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -14,9 +13,7 @@ use crate::units::{CROSSOVER_THRESHOLD_OXU, DEGENERATE_STEP_NM, OXU_TO_NM};
 
 /// An oxDNA `.dat`/`.conf` configuration.
 ///
-/// Python `read_configuration` returns only `(com, a1, a3)`; the box line is
-/// parsed here as well because the app needs it for the viewport and throwing it
-/// away would mean re-reading the file.
+/// Includes the box line in addition to `(com, a1, a3)`.
 #[derive(Debug, Clone)]
 pub struct Configuration {
     /// Centre-of-mass positions, **oxDNA units** (as Python returns them).
@@ -48,20 +45,10 @@ impl Configuration {
 
 /// Read an oxDNA `.dat`/`.conf`.
 ///
-/// Python: `read_configuration`, which does
-/// `rows = [l.split() for l in lines[3:] if l.strip()]` then takes columns 0..9.
-/// The three skipped lines are `t = ...`, `b = ...`, `E = ...`. Blank lines
-/// anywhere in the body are dropped, matching the `if l.strip()` filter — an
-/// export with a trailing newline must not yield a phantom nucleotide.
-///
-/// Unlike Python this errors on a row with fewer than nine columns rather than
-/// raising an opaque `IndexError` from inside a list comprehension.
+/// Skips the 3-line header and any blank body line. Errors on a row with fewer than nine columns.
 pub fn read_configuration(path: impl AsRef<Path>) -> Result<Configuration> {
     let path = path.as_ref();
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
-    // Python splits on "\n" (not `splitlines`), so a lone "\r" would stay inside
-    // the token; `str::lines` additionally strips a trailing "\r", which is
-    // strictly more forgiving and cannot change the parse of a clean export.
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() < 3 {
         return Err(Error::format(
@@ -141,16 +128,8 @@ fn parse_header_scalars(line: &str, key: char) -> Vec<f64> {
 }
 
 /// Read base pairs from an oxDNA external-forces file, as sorted `(i, j)` with
-/// `i < j` and duplicates removed.
-///
-/// Python: `read_mutual_traps`. Each mutual trap is declared twice (once per
-/// direction), so the set-then-sort is what collapses `(i,j)` and `(j,i)`.
-///
-/// The Python regexes are `\{(.*?)\}` for the blocks and
-/// `(\w+)\s*=\s*([\-\d\.eE]+)` for the key/values; a block is used only when it
-/// carries both `particle` and `ref_particle`. This port keeps that contract but
-/// scans linearly instead of running a regex engine, and skips any block missing
-/// either key exactly as the Python `if` does.
+/// `i < j` and duplicates removed (each mutual trap is declared twice, once per direction).
+/// A block is used only when it carries both `particle` and `ref_particle`.
 pub fn read_mutual_traps(path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> {
     let path = path.as_ref();
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
@@ -163,8 +142,7 @@ pub fn read_mutual_traps(path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> 
             let mut kv = line.splitn(2, '=');
             let k = kv.next().unwrap_or("").trim();
             let Some(v) = kv.next() else { continue };
-            // Python's value pattern is [\-\d\.eE]+, so it matches the leading
-            // numeric run and ignores anything after it.
+            // Take the leading numeric run and ignore anything after it.
             let num: String = v
                 .trim()
                 .chars()
@@ -191,8 +169,7 @@ pub fn read_mutual_traps(path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> 
     Ok(pairs)
 }
 
-/// Yield the text inside each `{ ... }` block, non-greedy, as Python's
-/// `re.findall(r"\{(.*?)\}", txt, re.S)` does.
+/// Yield the text inside each `{ ... }` block, non-greedy.
 fn brace_blocks(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
@@ -213,18 +190,14 @@ fn brace_blocks(text: &str) -> Vec<&str> {
 
 /// Per-edge class label.
 ///
-/// Python stores these as a numpy `<U9` string array. The comment in the Python
-/// source is emphatic that a `<U8` dtype **silently** truncates both
-/// `"diagonalT"` and `"diagonalB"` to `"diagonal"`, collapsing the two edge sets
-/// into one and making any per-diagonal stiffness a no-op. An enum removes that
-/// failure mode by construction, which is the main reason this is not a `String`.
+/// Enum, not a `String`, so `"diagonalT"`/`"diagonalB"` cannot be truncated to a shared prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EdgeClass {
     /// Intra-helical covalent step.
     Backbone,
-    /// Covalent step that jumps between helices. Python label `"crossov"`.
+    /// Covalent step that jumps between helices. Label `"crossov"`.
     Crossov,
-    /// A base pair. Python label `"rung"`.
+    /// A base pair. Label `"rung"`.
     Rung,
     /// Twist-dominant cross-diagonal `i -> j-1` of a base-pair step.
     DiagonalT,
@@ -233,7 +206,7 @@ pub enum EdgeClass {
 }
 
 impl EdgeClass {
-    /// The exact Python string label, for reports and parity dumps.
+    /// String label, for reports and dumps.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -246,7 +219,7 @@ impl EdgeClass {
     }
 }
 
-/// The edge list plus its per-edge class labels — Python's `(edges, cls)` tuple.
+/// The edge list plus its per-edge class labels.
 #[derive(Debug, Clone, Default)]
 pub struct EdgeSet {
     /// `(M, 2)` vertex index pairs.
@@ -282,19 +255,11 @@ impl EdgeSet {
 
 /// Build the edge list and its per-edge class labels.
 ///
-/// Python: `classify_edges`. `com_oxu` must be in **oxDNA units**, because
-/// `crossover_threshold` is.
+/// `com_oxu` must be in oxDNA units, matching `crossover_threshold`.
 ///
-/// `skip_pairs` — annotated base pairs that must **not** become `rung`/`diagonal`
-/// stack edges. Pass the pairs of every OPEN kissing loop: their as-built
-/// distance is the splayed one, and a stack edge resting there at `K_STACK`
-/// (3e5 pN/nm) holds the loop open against its own KL spring at 60 pN/nm, so the
-/// loop can never close. This one fix took a nanopore case from best energy
-/// 645.63 to 0.0136.
-///
-/// A diagonal spans the *step* between pair `(i, j)` and pair `(i+1, j-1)`, so it
-/// is skipped when **either** of those pairs is excluded — otherwise its rest
-/// length cements the excluded pair's geometry anyway.
+/// `skip_pairs`: base pairs of every OPEN kissing loop, whose as-built distance is the
+/// splayed one — a stack edge there would hold the loop open against its own spring.
+/// A diagonal spans pair `(i, j)` to pair `(i+1, j-1)` and is skipped if either is excluded.
 #[must_use]
 pub fn classify_edges(
     com_oxu: &Positions,
@@ -322,7 +287,7 @@ pub fn classify_edges(
             skip.insert((a.min(b), a.max(b)));
         }
     }
-    // `partner` maps each paired index to its partner, as Python's dict does.
+    // Maps each paired index to its partner.
     let mut partner: HashMap<usize, usize> = HashMap::new();
     for &(i, j) in pairs {
         partner.insert(i, j);
@@ -339,10 +304,8 @@ pub fn classify_edges(
 
     if with_diagonals {
         for &(i, j) in pairs {
-            // Python: `if partner.get(i + 1) != j - 1: continue`. With j == 0 the
-            // Python expression `j - 1` is -1, which no partner index can equal,
-            // so the step is skipped; `checked_sub` reproduces that instead of
-            // wrapping to usize::MAX.
+            // With j == 0, j - 1 must not match any partner index, so the step
+            // is skipped; `checked_sub` avoids wrapping to usize::MAX here.
             let Some(jm1) = j.checked_sub(1) else {
                 continue;
             };
@@ -363,8 +326,8 @@ pub fn classify_edges(
     out
 }
 
-/// [`classify_edges`] with the Python defaults (`with_diagonals=True`,
-/// `crossover_threshold=CROSSOVER_THRESHOLD_OXU`, `skip_pairs=None`).
+/// [`classify_edges`] with `with_diagonals=true`,
+/// `crossover_threshold=CROSSOVER_THRESHOLD_OXU`, `skip_pairs=None`.
 #[must_use]
 pub fn classify_edges_default(com_oxu: &Positions, pairs: &[(usize, usize)]) -> EdgeSet {
     classify_edges(com_oxu, pairs, true, CROSSOVER_THRESHOLD_OXU, None)
@@ -378,10 +341,7 @@ pub fn edge_lengths(pos_nm: &Positions, edges: &[(usize, usize)]) -> Vec<f64> {
 
 /// Median crossover length (nm) in a design taken to be unstrained.
 ///
-/// Python: `crossover_rest_from`. Use the good member of a design pair as the
-/// reference for the strained one. Note this is the plain median — the
-/// single-design fallback is [`infer_crossover_rest`], which is deliberately not
-/// a median, for the reason documented there.
+/// Use the good member of a design pair as the reference for the strained one.
 pub fn crossover_rest_from(
     dat_path: impl AsRef<Path>,
     forces_path: impl AsRef<Path>,
@@ -398,7 +358,7 @@ pub fn crossover_rest_from(
     Ok(median(&mut cx))
 }
 
-/// `np.median`: mean of the two central values for an even-length sample.
+/// Median: mean of the two central values for an even-length sample.
 fn median(v: &mut [f64]) -> f64 {
     if v.is_empty() {
         return f64::NAN;
@@ -412,19 +372,12 @@ fn median(v: &mut [f64]) -> f64 {
     }
 }
 
-/// Infer the unstrained crossover length from a single design, excluding the
-/// over-stretched ones.
+/// Infer the unstrained crossover length from a single design, excluding the over-stretched ones.
 ///
-/// Python: `infer_crossover_rest`. A plain median fails here: with the four
-/// crossovers of `Origami_2` (1.147, 1.147, 1.402, 1.731 nm) it returns
-/// ~1.27 nm, which is **not the length of any actual bond** — it splits the
-/// difference between the good crossovers and the defective ones, so relaxation
-/// would then shorten the good ones and under-correct the bad ones.
-///
-/// Instead: take the shortest crossover as the reference (a designed crossover
-/// can be stretched by an unsatisfiable KL but not compressed below its natural
-/// length) and average over all crossovers within `tol_nm` of it. For
-/// `Origami_2` this returns 1.1469 nm — the value the unstrained `Origami` gives.
+/// Not a plain median: that would split the difference between good and defective crossovers,
+/// giving a value that is not the length of any actual bond. Instead take the shortest crossover
+/// as reference (stretched by an unsatisfiable KL but never compressed below natural length)
+/// and average all crossovers within `tol_nm` of it.
 #[must_use]
 pub fn infer_crossover_rest(cx_lengths: &[f64], tol_nm: f64) -> f64 {
     if cx_lengths.is_empty() {
@@ -455,9 +408,7 @@ pub struct DegenerateStep {
 
 /// Backbone steps in the input too short to define a direction.
 ///
-/// Python: `degenerate_backbone`. An empty list means the configuration is
-/// clean; see [`crate::units::DEGENERATE_STEP_NM`] for why these must not be
-/// used as rest lengths.
+/// Empty means clean; see [`crate::units::DEGENERATE_STEP_NM`] for why these must not be used as rest lengths.
 #[must_use]
 pub fn degenerate_backbone(pos_nm: &Positions, es: &EdgeSet, tol_nm: f64) -> Vec<DegenerateStep> {
     let n = es.edges.len().min(es.class.len());
@@ -475,7 +426,7 @@ pub fn degenerate_backbone(pos_nm: &Positions, es: &EdgeSet, tol_nm: f64) -> Vec
         .collect()
 }
 
-/// [`degenerate_backbone`] with the Python default tolerance.
+/// [`degenerate_backbone`] with the default tolerance.
 #[must_use]
 pub fn degenerate_backbone_default(pos_nm: &Positions, es: &EdgeSet) -> Vec<DegenerateStep> {
     degenerate_backbone(pos_nm, es, DEGENERATE_STEP_NM)
@@ -496,9 +447,8 @@ pub struct CrossoverRow {
     pub strain_nm: f64,
 }
 
-/// Python: `crossover_report`. When `crossover_rest_nm` is `None` the Python code
-/// uses the plain **median** here, not `infer_crossover_rest`; that asymmetry
-/// with `build_elastic` is preserved deliberately — see `PORT_LOG.md`.
+/// When `crossover_rest_nm` is `None`, the plain **median** is used here, not
+/// `infer_crossover_rest`; this asymmetry with `build_elastic` is deliberate.
 pub fn crossover_report(
     dat_path: impl AsRef<Path>,
     forces_path: impl AsRef<Path>,
@@ -536,10 +486,6 @@ pub fn crossover_report(
 }
 
 /// The three (four with `.top`) sibling files of a design, resolved from a stem.
-///
-/// Not in the Python source — there the caller passes each path. Added because
-/// every Rust entry point wants the same paths and the `_forces.txt` suffix is
-/// easy to get wrong.
 #[derive(Debug, Clone)]
 pub struct DesignPaths {
     /// `<stem>.dat`
@@ -627,10 +573,8 @@ mod tests {
 
     #[test]
     fn diagonals_come_in_distinct_t_and_b_sets() {
-        // Two stacked pairs: (0,3) and (1,2). Vertex-adjacent pairs like these
-        // exist only in a synthetic case (see the self-edge test below), so this
-        // exercises the intended path on a longer stack: pairs (0,5) / (1,4),
-        // where (1,4) has no stacked successor.
+        // Two stacked pairs: (0,3) and (1,2), exercised via a longer stack:
+        // pairs (0,5) / (1,4), where (1,4) has no stacked successor.
         let com = Positions::from_rows(&[
             [0.0; 3],
             [0.4, 0.0, 0.0],
@@ -641,8 +585,7 @@ mod tests {
         ]);
         let es = classify_edges_default(&com, &[(0, 5), (1, 4)]);
         assert_eq!(es.count(EdgeClass::Rung), 2);
-        // The two diagonal sets must stay separate — a `<U8` numpy dtype
-        // silently merged them on the Python side.
+        // The two diagonal sets must stay separate.
         assert_eq!(es.count(EdgeClass::DiagonalT), 1);
         assert_eq!(es.count(EdgeClass::DiagonalB), 1);
         assert!(es.edges.contains(&(0, 4)) && es.edges.contains(&(1, 5)));
@@ -650,18 +593,9 @@ mod tests {
 
     #[test]
     fn vertex_adjacent_pairs_produce_python_s_zero_length_self_diagonals() {
-        // FAITHFUL PORT OF A PYTHON BUG. With pairs (0,3) and (1,2), the step
-        // rooted at (1,2) satisfies `partner[2] == 1`, so Python emits the
-        // diagonals (1, 2-1) = (1,1) and (1+1, 2) = (2,2) — two ZERO-LENGTH
-        // edges at k_diagonal, whose rest length is 0 and whose direction is
-        // undefined. Verified against the Python function directly.
-        //
-        // It cannot fire on a real export: it needs two base pairs on
-        // consecutive indices, and every hairpin in the design registry has an
-        // unpaired loop between the strands. Measured over all six parity
-        // fixtures: 0 self-edges, minimum edge length 0.42 nm. Reproduced here
-        // rather than silently fixed, so a divergence would be a deliberate
-        // decision and not an accident. See PORT_LOG.md.
+        // Reproduced defect: adjacent pairs (0,3),(1,2) emit two ZERO-LENGTH diagonals
+        // (1,1) and (2,2) with undefined direction. Not fixable here: requires two base pairs
+        // on consecutive indices, which does not occur when every hairpin has an unpaired loop.
         let com =
             Positions::from_rows(&[[0.0; 3], [0.4, 0.0, 0.0], [0.4, 1.0, 0.0], [0.0, 1.0, 0.0]]);
         let es = classify_edges_default(&com, &[(0, 3), (1, 2)]);
@@ -694,7 +628,6 @@ mod tests {
 
     #[test]
     fn infer_crossover_rest_beats_the_median_on_origami_2() {
-        // The exact sample from the Python docstring.
         let cx = [1.147, 1.147, 1.402, 1.731];
         let inferred = infer_crossover_rest(&cx, INFER_CROSSOVER_TOL_NM);
         assert!((inferred - 1.147).abs() < 1e-12, "got {inferred}");

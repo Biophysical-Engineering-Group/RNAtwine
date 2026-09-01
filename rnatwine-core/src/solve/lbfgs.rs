@@ -1,27 +1,9 @@
-//! L-BFGS-B — the replacement for `scipy.optimize.minimize(method="L-BFGS-B")`.
+//! L-BFGS-B unbounded minimizer, following Nocedal and Zhu's `mainlb` control flow
+//! (as SciPy's `L-BFGS-B` calls it).
 //!
-//! Owned by the **Elastic core** track.
+//! # Fidelity
 //!
-//! `ADOPTED_TERMS.md` §8 measures this as the **only** solver on the adopted
-//! plain route, called once per relax at `gtol = 1e-10`, `ftol = 1e-16`,
-//! `maxcor = 30`, `maxiter = 400000`, `maxfun = 2 * maxiter`. Every converged
-//! energy in `porting/reference/` is the output of that call, so the port's
-//! agreement with the references is a property of this file more than of any
-//! other in the crate.
-//!
-//! # Why hand-rolled, and what "faithful" means here
-//!
-//! The choice was measured, not assumed; PORT_LOG.md records the comparison.
-//! The short version: **the reference numbers are the output of a specific
-//! sequence of iterates**, and only the *converged* energy and iteration count
-//! are recorded, so the agreement test is end-to-end. A generic L-BFGS with a
-//! different line search reaches a different point of the same basin — the energy
-//! agrees to a few significant figures, not to 1e-9 — because these problems have
-//! very flat minima (`ADOPTED_TERMS.md` §3.9 records a fixture where adding a
-//! restraint left the energy bit-identical and moved only the termination label).
-//!
-//! So this is a port of the **control flow of Nocedal and Zhu's `mainlb`** as
-//! SciPy calls it, not a fresh L-BFGS:
+//! This ports the control flow of `mainlb`, not a generic L-BFGS:
 //!
 //! - the More-Thuente line search `dcsrch`/`dcstep`, at `mainlb`'s own
 //!   `ftol = 1e-3`, `gtol = 0.9`, `xtol = 0.1`, `xtrapl = 1.1`, `xtrapu = 4.0`;
@@ -32,31 +14,24 @@
 //!   against `factr * epsmch`;
 //! - `matupd`'s curvature test `y's > epsmch * (-gdold * stp)`, which SKIPS the
 //!   update rather than taking it, and `theta = y'y / y's` as the scaling;
-//! - and the failure path that produces the `abnormal` label: line-search failure
-//!   with an EMPTY correction memory terminates
-//!   `ABNORMAL_TERMINATION_IN_LNSRCH`, while failure with a non-empty memory
-//!   *discards the memory and restarts*. Two fixtures terminate `abnormal`
-//!   (`origami_plus2`, `Nanopore_8H_bKL`) and reproducing them requires this
-//!   distinction, not just an error return.
+//! - the failure path that produces the `abnormal` label: line-search failure
+//!   with an EMPTY correction memory terminates `ABNORMAL_TERMINATION_IN_LNSRCH`,
+//!   while failure with a non-empty memory discards the memory and restarts.
 //!
-//! # What is NOT bit-faithful, stated plainly
+//! # What is NOT bit-faithful
 //!
 //! The search direction. `mainlb` computes it as `cauchy` (generalised Cauchy
-//! point) followed by `subsm` (subspace minimisation) using the **compact
-//! representation** `B = theta*I - W M W'`. With no bounds — and `relax` sets
-//! none; it removes fixed vertices from the variable vector instead of bounding
-//! them — every breakpoint in `cauchy` is at infinity, the free set is
-//! everything, and `subsm` returns exactly `d = -H g` for the same
-//! limited-memory matrix. [`two_loop`] computes that same vector by the standard
-//! recursion. The two are an **algebraic identity**, so they agree to rounding,
-//! but they do not agree bit-for-bit, and over thousands of iterations the
-//! iterates diverge. See PORT_LOG.md for the measured consequence.
+//! point) followed by `subsm` (subspace minimisation) using the compact
+//! representation `B = theta*I - W M W'`. With no bounds, every breakpoint in
+//! `cauchy` is at infinity, the free set is everything, and `subsm` reduces to
+//! `d = -H g` for the same limited-memory matrix. [`two_loop`] computes that
+//! same vector by the standard recursion; the two are algebraically identical
+//! but not bit-identical, so iterates diverge over many steps even though the
+//! converged energy agrees.
 //!
-//! Bounds are therefore **not implemented**: this is the "B" driver's control
-//! flow applied to an unbounded problem, which is exactly how the adopted path
-//! uses it. Adding real bound handling means porting `cauchy`/`subsm`; the API
-//! has no bounds argument so a caller cannot silently get wrong answers by
-//! passing some.
+//! Bounds are **not implemented**: this is the "B" driver's control flow
+//! applied to an unbounded problem. The API has no bounds argument so a caller
+//! cannot silently get wrong answers by passing some.
 
 /// Machine epsilon, `numpy.finfo(float).eps`. `mainlb`'s `epsmch`.
 const EPSMCH: f64 = f64::EPSILON;
@@ -64,76 +39,60 @@ const EPSMCH: f64 = f64::EPSILON;
 /// `mainlb`'s unbounded maximum step, `big`.
 const STPMAX_UNBOUNDED: f64 = 1.0e10;
 
-/// Line-search tolerances, from `mainlb`'s own declarations — not tunable
-/// options in SciPy, so not options here either.
+/// Line-search tolerances, fixed by `mainlb`'s own declarations; not exposed as
+/// tunable options.
 const LS_FTOL: f64 = 1.0e-3;
 const LS_GTOL: f64 = 0.9;
 const LS_XTOL: f64 = 0.1;
 const XTRAPL: f64 = 1.1;
 const XTRAPU: f64 = 4.0;
 
-/// SciPy's `minimize(method="L-BFGS-B", options=...)` surface, with the adopted
-/// path's values as the defaults.
+/// L-BFGS-B options.
 ///
 /// `ftol` is SciPy's, not the Fortran's: SciPy passes `factr = ftol / eps` to
-/// `setulb`, and the Fortran tests `fold - f <= factr * epsmch * max(...)`, which
-/// is `<= ftol * max(...)`. So the value here is the SciPy one and the conversion
-/// happens internally, matching what a caller reading `solve/elastic.py` expects.
+/// `setulb`, and the Fortran test `fold - f <= factr * epsmch * max(...)`
+/// reduces to `<= ftol * max(...)`. The conversion happens internally.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     /// Stop when the infinity norm of the projected gradient is `<= gtol`.
-    /// Python: `relax(gtol=1e-10)`.
     pub gtol: f64,
     /// Stop when `(f_k - f_{k+1}) / max(|f_k|, |f_{k+1}|, 1) <= ftol`.
-    /// Python: `options={"ftol": 1e-16}`.
     pub ftol: f64,
-    /// Correction-pair memory. Python: `options={"maxcor": 30}`.
+    /// Correction-pair memory size.
     pub maxcor: usize,
-    /// Iteration cap. Python: `relax(maxiter=20000)`, but the adopted path passes
-    /// `plain_maxiter = 400000`.
+    /// Iteration cap.
     pub maxiter: usize,
-    /// Function-evaluation cap. Python: `maxfun = maxiter * 2`.
+    /// Function-evaluation cap.
     pub maxfun: usize,
-    /// Line-search step cap per iteration. SciPy's `maxls`, default 20; the
-    /// Fortran's own `iback >= 20` bail-out.
+    /// Line-search step cap per iteration. The Fortran's own `iback >= 20`
+    /// bail-out.
     pub maxls: usize,
-    /// Which line search. [`LineSearch::MoreThuente`] is the Fortran's and the
-    /// default; the alternative exists to MEASURE the cost of using a generic one,
-    /// not to be used. See [`LineSearch`].
+    /// Which line search to use. [`LineSearch::MoreThuente`] is the Fortran's
+    /// and the default.
     pub line_search: LineSearch,
 }
 
 /// Which line search the driver uses.
 ///
-/// This enum exists because the brief asked for the optimiser choice to be
-/// measured rather than argued, and the crates that would have supplied the
-/// alternative could not be built here (no `gfortran`, and the binding
-/// generator's dependency tree does not unpack in this sandbox — see
-/// PORT_LOG.md). The substance of the choice is the **line search**: a generic
-/// L-BFGS such as `argmin`'s is the same two-loop recursion with a different
-/// step rule, so switching the step rule inside this driver measures the same
-/// difference the crate comparison would have, on the real fixtures, with
-/// everything else held fixed.
-///
-/// Results are in PORT_LOG.md. [`LineSearch::Backtracking`] is a measurement
-/// instrument; do not ship a solve on it.
+/// [`LineSearch::Backtracking`] enforces no curvature condition, so the
+/// correction pairs it feeds the memory are of much lower quality and the
+/// resulting limited-memory Hessian is worse; it exists to measure that
+/// difference and must not be used for production solves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineSearch {
     /// `dcsrch`/`dcstep`, the Fortran's own — strong Wolfe, two-stage modified
     /// function, cubic/quadratic safeguarded interpolation.
     #[default]
     MoreThuente,
-    /// Armijo backtracking at `rho = 0.5`, `c1 = 1e-4`: accept the first step that
-    /// gives sufficient decrease, halving until it does.
-    ///
-    /// Enforces **no curvature condition**, so the correction pairs it feeds the
-    /// memory are of much lower quality — which is the measurement's point.
+    /// Armijo backtracking at `rho = 0.5`, `c1 = 1e-4`: accept the first step
+    /// that gives sufficient decrease, halving until it does. Enforces no
+    /// curvature condition.
     Backtracking,
 }
 
 impl Default for Options {
-    /// The adopted path's options: `gtol = 1e-10`, `ftol = 1e-16`,
-    /// `maxcor = 30`, `maxiter = 400000`, `maxfun = 800000`, `maxls = 20`.
+    /// Default options: `gtol = 1e-10`, `ftol = 1e-16`, `maxcor = 30`,
+    /// `maxiter = 400000`, `maxfun = 800000`, `maxls = 20`.
     fn default() -> Self {
         Self {
             gtol: 1.0e-10,
@@ -149,25 +108,21 @@ impl Default for Options {
 
 /// Why the minimiser stopped, as SciPy's `warnflag` plus the message text.
 ///
-/// The **message text matters**: `analysis/report.py::termination` classifies a
-/// solve by grepping it for `"ABNORMAL"` and for `"ITERATION"` + `"LIMIT"`, and
-/// `model::build::Termination::classify` reproduces that. So these strings are
-/// part of the contract, not diagnostics — they are SciPy's
-/// `status_messages[task[0]] + ": " + task_messages[task[1]]`.
+/// The message text is part of the contract: callers classify a solve by
+/// grepping it for `"ABNORMAL"` and for `"ITERATION"` + `"LIMIT"`. These
+/// strings are SciPy's `status_messages[task[0]] + ": " + task_messages[task[1]]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// `sbgnrm <= pgtol`. SciPy: `"CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL"`.
+    /// `sbgnrm <= pgtol`.
     ConvergedGradient,
-    /// `fold - f <= factr*epsmch*max(...)`. SciPy:
-    /// `"CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH"`.
+    /// `fold - f <= factr*epsmch*max(...)`.
     ConvergedFunction,
-    /// Iteration cap. SciPy: `"STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT"`.
+    /// Iteration cap reached.
     IterationLimit,
-    /// Evaluation cap. SciPy:
-    /// `"STOP: TOTAL NO. OF F,G EVALUATIONS EXCEEDS LIMIT"`.
+    /// Evaluation cap reached.
     EvaluationLimit,
-    /// Line search failed with no correction pairs to discard. SciPy:
-    /// `"ABNORMAL: "`. **A reproduced outcome on two fixtures, not an error.**
+    /// Line search failed with no correction pairs to discard. A reproduced
+    /// outcome on real fixtures, not an error.
     AbnormalLineSearch,
 }
 
@@ -202,8 +157,7 @@ impl Exit {
     }
 }
 
-/// What [`minimize`] returns. SciPy's `OptimizeResult`, narrowed to the fields
-/// `solve/elastic.py::relax` reads (`x`, `nit`, `nfev`, `message`).
+/// Result of [`minimize`].
 #[derive(Debug, Clone)]
 pub struct Result_ {
     /// The final parameter vector.
@@ -212,19 +166,16 @@ pub struct Result_ {
     pub fun: f64,
     /// Its gradient.
     pub jac: Vec<f64>,
-    /// Iterations. SciPy: `nit`.
+    /// Iterations completed.
     pub n_iter: usize,
-    /// Objective evaluations. SciPy: `nfev`.
+    /// Objective evaluations.
     pub n_fev: usize,
     /// Why it stopped.
     pub exit: Exit,
-    /// Correction pairs held at exit. Not in SciPy's result; recorded because it
-    /// is what distinguishes an `abnormal` exit from a restart, and a diagnosis of
-    /// `abnormal` is unreadable without it.
+    /// Correction pairs held at exit — needed to distinguish an `abnormal`
+    /// exit from a restart.
     pub n_corrections: usize,
-    /// Times the memory was discarded and the iteration restarted
-    /// (`RESTART_FROM_LNSRCH`). Also not in SciPy's result, and also the thing you
-    /// want when a solve behaves oddly.
+    /// Times the memory was discarded and the iteration restarted.
     pub n_restarts: usize,
     /// Times the curvature test rejected an update. `mainlb`'s `nskip`.
     pub n_skipped_updates: usize,
@@ -232,11 +183,9 @@ pub struct Result_ {
 
 /// What an observer tells the driver to do after an iterate.
 ///
-/// Added by the app-shell track for the GUI's cancel button. The observer is
-/// **read-only with respect to the iteration**: it sees `x`, `f` and `|g|` and
-/// returns one of these, and nothing it does can change the sequence of iterates.
-/// `minimize` with a [`NoObserver`] therefore produces bit-identical output to
-/// [`minimize`], which the whole parity suite pins.
+/// The observer is read-only with respect to the iteration: it sees `x`, `f`
+/// and `|g|` and cannot change the sequence of iterates. A [`NoObserver`] solve
+/// therefore produces bit-identical output to a solve without an observer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     /// Keep going.
@@ -254,9 +203,7 @@ pub struct Progress<'a> {
     pub n_fev: usize,
     /// Objective at this iterate.
     pub energy: f64,
-    /// **Infinity** norm of the gradient at this iterate — the same norm
-    /// [`crate::solve::elastic::RelaxResult::grad_norm`] reports, so a progress
-    /// readout and the final report are on one scale. It is NOT the L2 norm.
+    /// Infinity norm of the gradient at this iterate. NOT the L2 norm.
     pub grad_inf: f64,
     /// The parameter vector at this iterate.
     pub x: &'a [f64],
@@ -266,9 +213,9 @@ pub struct Progress<'a> {
 pub trait Observer {
     /// Called once per accepted iterate, AFTER the convergence tests.
     ///
-    /// Returning [`Control::Stop`] ends the solve as [`Outcome::Cancelled`] —
-    /// note it cannot turn a converged run into a cancelled one, because a run
-    /// that satisfied a convergence test on this iterate has already broken out.
+    /// Returning [`Control::Stop`] ends the solve as [`Outcome::Cancelled`];
+    /// it cannot turn a converged run into a cancelled one, because a run that
+    /// satisfied a convergence test on this iterate has already broken out.
     fn on_iterate(&mut self, p: &Progress<'_>) -> Control;
 }
 
@@ -285,19 +232,15 @@ impl Observer for NoObserver {
 
 /// What [`minimize_observed`] returns.
 ///
-/// Cancellation is a **separate outcome, not an [`Exit`] variant and not a
-/// [`crate::model::Termination`]**. That is deliberate and it is the whole point
-/// of the type: `Termination` is the three-value contract
-/// `converged | iteration_cap | abnormal`, every one of which describes a run
-/// that finished, and `Termination::classify` reads a message string — a
-/// cancelled run carrying any message that does not say "ABNORMAL" would be
-/// classified `converged`. There is no partial result here to misreport.
+/// Cancellation is a separate outcome, not an [`Exit`] variant: [`Exit`]
+/// describes only runs that finished, and a cancelled run has no partial
+/// result to report.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    /// The solve ran to one of the five [`Exit`] conditions.
+    /// The solve ran to one of the [`Exit`] conditions.
     Completed(Box<Result_>),
-    /// The observer asked to stop. There is **no result**: the iterate reached
-    /// is not a minimum and must not be scored, written or exported.
+    /// The observer asked to stop. There is no result: the iterate reached is
+    /// not a minimum and must not be scored, written or exported.
     Cancelled {
         /// Iterations completed before the stop.
         n_iter: usize,
@@ -309,27 +252,22 @@ pub enum Outcome {
 /// Minimise `f` from `x0`.
 ///
 /// `f(x, grad) -> value` writes the gradient into `grad` and returns the
-/// objective — the `jac=True` convention of `scipy.optimize.minimize`, which
-/// `solve/elastic.py` uses (`return E, g[free].ravel()`). `FnMut` because a
-/// stateful term (a Verlet list) mutates as it evaluates.
+/// objective — the `jac=True` convention. `FnMut` because a stateful term
+/// (e.g. a Verlet list) may mutate as it evaluates.
 ///
-/// Unbounded. See the module docs for why that is the whole of the adopted path's
-/// requirement, and what would have to be ported to add bounds.
+/// Unbounded; see the module docs.
 ///
 /// # Panics
 ///
-/// Never on a finite problem. A non-finite objective at `x0` returns immediately
-/// with [`Exit::AbnormalLineSearch`] rather than looping — the Fortran has no such
-/// guard and spins.
+/// Never on a finite problem. A non-finite objective at `x0` returns
+/// immediately with [`Exit::AbnormalLineSearch`] rather than looping.
 pub fn minimize<F>(f: F, x0: &[f64], opt: &Options) -> Result_
 where
     F: FnMut(&[f64], &mut [f64]) -> f64,
 {
     match minimize_observed(f, x0, opt, &mut NoObserver) {
         Outcome::Completed(r) => *r,
-        // Unreachable: `NoObserver` never returns `Stop`. Stated as a panic
-        // rather than a silent default so a future observer wired in by mistake
-        // cannot make this path return a fabricated result.
+        // Unreachable: `NoObserver` never returns `Stop`.
         Outcome::Cancelled { .. } => {
             unreachable!("NoObserver cannot cancel; see lbfgs::Outcome")
         }
@@ -358,7 +296,7 @@ where
     let mut n_restarts = 0;
     let mut n_skipped = 0;
 
-    // `factr * epsmch` in the Fortran, which SciPy reaches by `factr = ftol/eps`.
+    // `factr * epsmch` in the Fortran, reached via SciPy's `factr = ftol/eps`.
     let f_tol = opt.ftol;
 
     if !fx.is_finite() {
@@ -375,10 +313,8 @@ where
         }));
     }
 
-    // `projgr`: with no bounds the projected gradient is the gradient, and its
-    // norm is the INFINITY norm. Not the L2 norm — `RelaxResult.grad_norm`'s own
-    // comment is emphatic that elastic.py reports L-inf while the bendable route
-    // reports L2 and that the two are not comparable.
+    // With no bounds the projected gradient is the gradient, and its norm is
+    // the INFINITY norm, not the L2 norm.
     let mut sbgnrm = inf_norm(&g);
     if sbgnrm <= opt.gtol {
         return Outcome::Completed(Box::new(Result_ {
@@ -421,8 +357,8 @@ where
         let mut gd: f64 = dot(&g, &d);
         // `lnsrlb`'s info = -4: the direction is not a descent direction. With a
         // positive-definite limited-memory matrix this cannot happen; with a
-        // skipped update it can, and the Fortran treats it as a line-search
-        // failure rather than continuing uphill.
+        // skipped update it can, and it is treated as a line-search failure
+        // rather than continuing uphill.
         let mut ls_failed = gd >= 0.0;
         let gd_old = gd;
 
@@ -456,17 +392,15 @@ where
                         }
                         DcsrchTask::Converged => break,
                         DcsrchTask::Warning => {
-                            // `dcsrch` returning WARNING is not itself a failure
-                            // in `mainlb` — the step it leaves behind is accepted.
-                            // Only `info != 0` (never set on this path) and
-                            // `iback >= 20` are.
+                            // `dcsrch` returning WARNING is not itself a
+                            // failure — the step it leaves behind is accepted.
                             break;
                         }
                     }
                 }
             }
             LineSearch::Backtracking => {
-                // Armijo only, no curvature condition. The measurement arm.
+                // Armijo only, no curvature condition.
                 const C1: f64 = 1e-4;
                 let armijo_target = |st: f64| f_old + C1 * st * gd_old;
                 loop {
@@ -499,9 +433,8 @@ where
             g.copy_from_slice(&g_old);
             fx = f_old;
             if mem.len() == 0 {
-                // Nothing left to try: this is the `abnormal` label the
-                // references carry on two fixtures. `iter` is incremented before
-                // the exit, as the Fortran does.
+                // Nothing left to try: the `abnormal` exit. `iter` is
+                // incremented before the exit, as the Fortran does.
                 n_iter += 1;
                 break Exit::AbnormalLineSearch;
             }
@@ -524,10 +457,9 @@ where
         if f_old - fx <= f_tol * ddum {
             break Exit::ConvergedFunction;
         }
-        // SciPy's driver applies these caps in the wrapper, after the Fortran
-        // reports a new iterate — so they are checked AFTER the convergence
-        // tests, and a run that converges on its last allowed iteration reports
-        // convergence rather than a cap.
+        // These caps are checked AFTER the convergence tests, so a run that
+        // converges on its last allowed iteration reports convergence rather
+        // than a cap.
         if n_iter >= opt.maxiter {
             break Exit::IterationLimit;
         }
@@ -538,9 +470,8 @@ where
         // ── the observer ────────────────────────────────────────────────────
         // Placed AFTER every break test, so an iterate that satisfied a
         // convergence test or a cap has already left the loop and cannot be
-        // relabelled `Cancelled`. `sbgnrm` is the infinity norm just computed
-        // for the gtol test — reused rather than recomputed, so the number the
-        // UI shows is the number the driver tested.
+        // relabelled `Cancelled`. `sbgnrm` is reused from the gtol test above
+        // rather than recomputed.
         if obs.on_iterate(&Progress {
             n_iter,
             n_fev,
@@ -553,8 +484,8 @@ where
         }
 
         // ── update the memory ───────────────────────────────────────────────
-        // `matupd`'s curvature test. Note it SKIPS the pair and keeps going,
-        // rather than restarting: `dr = y's`, `ddum = -gdold*stp`, skip when
+        // `matupd`'s curvature test. SKIPS the pair and keeps going, rather
+        // than restarting: `dr = y's`, `ddum = -gdold*stp`, skip when
         // `dr <= epsmch*ddum`.
         let mut s = vec![0.0; n];
         let mut y = vec![0.0; n];
@@ -697,9 +628,7 @@ enum DcsrchTask {
 /// with equality, so the bracket cannot collapse onto a point that satisfies
 /// decrease but not curvature.
 ///
-/// Ported faithfully because it is the largest determinant of which iterate
-/// sequence a run takes, and the reference energies are the end of one specific
-/// sequence.
+/// Ported faithfully because the exact iterate sequence depends on it.
 #[derive(Debug)]
 struct Dcsrch {
     brackt: bool,
@@ -877,8 +806,7 @@ fn dcstep(
     stpmax: f64,
 ) {
     let sgnd = dp * (*dx / dp.abs().max(f64::MIN_POSITIVE)).signum() * dp.abs();
-    // The Fortran writes `sgnd = dp*(dx/abs(dx))`; reproduce that directly rather
-    // than through a rearrangement that changes the rounding.
+    // Reproduces the Fortran's `sgnd = dp*(dx/abs(dx))` directly; a rearrangement would change rounding.
     let sgnd = if dx.abs() > 0.0 {
         dp * (*dx / dx.abs())
     } else {
@@ -1027,9 +955,7 @@ fn dcstep(
 mod tests {
     use super::*;
 
-    /// A quadratic in n dimensions with a known minimum. The point is that
-    /// L-BFGS-B on a quadratic with a good initial scaling should converge in a
-    /// handful of iterations; a wrong two-loop recursion takes many more.
+    /// A quadratic in n dimensions with a known minimum, used to check that L-BFGS-B converges quickly with good scaling.
     fn quadratic(x: &[f64], g: &mut [f64]) -> f64 {
         // f = sum_i i_scale * (x_i - i)^2
         let mut e = 0.0;
@@ -1056,8 +982,7 @@ mod tests {
             assert!((v - target).abs() < 1e-7, "x[{i}] = {v}");
         }
         assert!(r.fun < 1e-14, "f = {}", r.fun);
-        // A quadratic in 8 variables with maxcor 30 is solved by an exact
-        // limited-memory Hessian well before 60 iterations.
+        // A quadratic in 8 variables with maxcor 30 is solved by an exact limited-memory Hessian well before 60 iterations.
         assert!(r.n_iter < 60, "{} iterations on a quadratic", r.n_iter);
     }
 
@@ -1080,9 +1005,7 @@ mod tests {
 
     #[test]
     fn an_observer_that_never_stops_changes_nothing_about_the_result() {
-        // The whole parity suite rests on this: adding the observer hook must
-        // not perturb the iterate sequence by so much as one ulp, or every
-        // reference energy in PORT_LOG would have to be re-measured.
+        // Adding the observer hook must not perturb the iterate sequence by so much as one ulp.
         let x0 = vec![5.0; 8];
         let plain = minimize(quadratic, &x0, &Options::default());
         let mut rec = Recorder {
@@ -1117,10 +1040,7 @@ mod tests {
             panic!("must complete");
         };
         assert!(!rec.seen.is_empty(), "no iterate was reported");
-        // The last iterate the observer saw is the one before the run broke out
-        // of the loop, so the observer count is one short of the iteration count
-        // whenever the run ended on a convergence test — which is exactly what
-        // "the observer is placed after every break test" means.
+        // The observer does not fire on the iterate that terminated the loop, so its count is one short of the iteration count whenever the run ended on a convergence test.
         assert!(
             rec.seen.len() < r.n_iter || r.n_iter == 0,
             "observer saw {} of {} iterations — it must not fire on the \
@@ -1139,8 +1059,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_solve_returns_no_result_at_all() {
-        // Cancellation must not produce a `Result_` a caller could mistake for a
-        // finished solve. The type is the guarantee; this pins it.
+        // Cancellation must not produce a `Result_` a caller could mistake for a finished solve.
         let x0 = vec![5.0; 8];
         let mut rec = Recorder {
             seen: Vec::new(),
@@ -1155,8 +1074,7 @@ mod tests {
         }
     }
 
-    /// Rosenbrock, the standard non-quadratic check. Converges only if the line
-    /// search actually enforces the Wolfe conditions.
+    /// Rosenbrock, the standard non-quadratic check; converges only if the line search enforces the Wolfe conditions.
     fn rosenbrock(x: &[f64], g: &mut [f64]) -> f64 {
         let mut e = 0.0;
         g.iter_mut().for_each(|v| *v = 0.0);
@@ -1201,7 +1119,7 @@ mod tests {
         let r = minimize(rosenbrock, &[-1.2, 1.0, -5.0, 8.0], &opt);
         assert_eq!(r.exit, Exit::IterationLimit);
         assert_eq!(r.n_iter, 3);
-        // `analysis/report.py::hit_iteration_cap` greps for these two words.
+        // The message must contain both words for downstream parsing.
         let m = r.exit.message().to_uppercase();
         assert!(m.contains("ITERATION") && m.contains("LIMIT"));
         assert!(!r.exit.success(), "a cap is not a convergence");
@@ -1216,18 +1134,15 @@ mod tests {
         };
         let r = minimize(rosenbrock, &[-1.2, 1.0, -5.0, 8.0], &opt);
         assert_eq!(r.exit, Exit::EvaluationLimit);
-        // Must NOT read as an iteration cap: `hit_iteration_cap` would then
-        // mislabel it, and the two are different diagnoses.
+        // Must not read as an iteration cap: the two are different diagnoses.
         let m = r.exit.message().to_uppercase();
         assert!(!(m.contains("ITERATION") && m.contains("LIMIT")));
     }
 
     #[test]
     fn a_loose_ftol_converges_on_the_relative_reduction_test() {
-        // `RELATIVE REDUCTION OF F <= FACTR*EPSMCH` is the branch most reference
-        // `converged` labels come from, so it needs its own test. Verified against
-        // scipy at the same options (`quad_ftol` in the probe set): scipy reports
-        // this exit too.
+        // `RELATIVE REDUCTION OF F <= FACTR*EPSMCH` is the branch most `converged`
+        // exits come from.
         let opt = Options {
             ftol: 1e-2,
             ..Options::default()
@@ -1241,10 +1156,8 @@ mod tests {
     fn a_linear_objective_runs_out_of_evaluations_rather_than_converging() {
         // A linear f has no minimum: the curvature condition can never hold, every
         // curvature test skips its update, and the search extrapolates to stpmax
-        // forever. Scipy does exactly this (`linear4` in the probe set:
-        // `STOP: TOTAL NO. OF F,G EVALUATIONS EXCEEDS LIMIT`), which is why the
-        // expectation here is a cap and not an abnormal exit — the line search
-        // does not fail, it succeeds at a useless step.
+        // forever. The expectation here is a cap and not an abnormal exit — the line
+        // search does not fail, it succeeds at a useless step.
         let opt = Options {
             maxfun: 2000,
             ..Options::default()
@@ -1278,21 +1191,11 @@ mod tests {
     #[test]
     fn a_line_search_that_cannot_improve_stalls_where_scipy_stalls() {
         // A gradient that lies about the function: `g` says "go left", `f` rises
-        // whichever way you step. Verified against scipy (`uphill1` in the probe
-        // set): it takes ONE iteration, spends 19 evaluations inside the line
-        // search bisecting toward zero, and exits
-        // `CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH` — not abnormal.
-        //
-        // Worth stating why this test exists at all in this shape: the first
-        // version of it asserted `AbnormalLineSearch`, on the reasoning that a
-        // search which cannot find a Wolfe point with an empty memory must hit
-        // `mainlb`'s label 666. Scipy says otherwise — `dcsrch` returns WARNING on
-        // the `xtol` test, `mainlb` ACCEPTS the tiny step it leaves behind, and the
-        // relative-reduction test then fires on the next line. The Rust already
-        // agreed with scipy; only the expectation was wrong. Reproducing
-        // `abnormal` needs a genuine `iback >= 20` or a non-descent direction,
-        // which the fixtures reach through their term set and a synthetic scalar
-        // objective does not.
+        // whichever way you step. This takes one iteration, spends evaluations in
+        // the line search bisecting toward zero, and converges on relative
+        // reduction of f rather than exiting abnormally: `dcsrch` returns WARNING
+        // on the `xtol` test, `mainlb` accepts the tiny step, and the relative-
+        // reduction test fires on the next line.
         let r = minimize(
             |x: &[f64], g: &mut [f64]| {
                 g[0] = -1.0;
@@ -1308,12 +1211,9 @@ mod tests {
 
     #[test]
     fn an_abnormal_exit_is_reachable_and_carries_the_grepped_message() {
-        // The `abnormal` label two fixtures (`origami_plus2`, `Nanopore_8H_bKL`)
-        // terminate with. Driven here by `maxls = 1`: one line-search evaluation is
-        // not enough to satisfy Wolfe on a badly scaled valley, and with an empty
-        // memory there is nothing to discard, so `mainlb`'s label 666 exits
-        // ABNORMAL. Without a reachable path to this variant the mapping onto
-        // `Termination::Abnormal` would be untested.
+        // Driven by `maxls = 1`: one line-search evaluation is not enough to
+        // satisfy Wolfe on a badly scaled valley, and with an empty memory there
+        // is nothing to discard, so `mainlb`'s label 666 exits ABNORMAL.
         let opt = Options {
             maxls: 1,
             ..Options::default()
@@ -1355,7 +1255,7 @@ mod tests {
 
     #[test]
     fn agrees_with_a_finite_difference_of_its_own_objective() {
-        // Guard against a sign error in the two-loop recursion that a symmetric
+        // Guards against a sign error in the two-loop recursion that a symmetric
         // test objective would hide.
         let f = |x: &[f64], g: &mut [f64]| {
             let e = (x[0] - 3.0).powi(2) + 7.0 * (x[1] + 2.0).powi(4);
@@ -1391,8 +1291,7 @@ mod tests {
     #[test]
     fn two_loop_reproduces_the_exact_hessian_on_one_pair() {
         // With a single correction pair the L-BFGS matrix is the BFGS update of
-        // H0 = gamma*I, which can be formed densely and compared. Catches an
-        // alpha/beta transposition that the convergence tests would not.
+        // H0 = gamma*I, which can be formed densely and compared.
         let mut m = Memory::new(5);
         let s = vec![1.0, 2.0];
         let y = vec![3.0, 1.0];

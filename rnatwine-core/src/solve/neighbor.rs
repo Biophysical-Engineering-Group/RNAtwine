@@ -1,75 +1,18 @@
-//! Fixed-radius pair search — the `scipy.spatial.cKDTree` replacement.
+//! Fixed-radius pair search — a grid-based replacement for a k-d tree.
 //!
-//! Owned by the **Elastic core** track.
+//! A uniform grid of cell size `r` is used instead of a k-d tree: for a
+//! fixed-radius query the extent is known in advance, so a grid reduces the
+//! query to 27 cell visits with no tree descent. The structure is rebuilt on
+//! every call, which is a counting sort — `O(N)` with no allocation per node.
 //!
-//! # What Python uses this for, and how often
+//! # Pair-set equality, order divergence
 //!
-//! `ADOPTED_TERMS.md` §8 measures every scipy call site on the adopted path. Four
-//! use `cKDTree`, all of them through `query_pairs(r)` — a fixed-radius all-pairs
-//! query, never a k-nearest one:
-//!
-//! | site | calls in a 500-iteration run |
-//! |---|---|
-//! | `solve/capsule.py` capsule-pair enumeration | **515** — once per energy evaluation |
-//! | `analysis/report.py::clashes` | 2 |
-//! | `solve/contact.py` (construction only) | 2 |
-//! | `solve/elastic.py` inline `contact_gap` path | 0 (dormant) |
-//!
-//! So the hot path is one rebuild-and-query per energy evaluation, and the query
-//! is always `query_pairs`.
-//!
-//! # Grid, not a k-d tree
-//!
-//! A uniform grid is used instead of `kiddo` or another k-d tree. The reasoning,
-//! and it is specific to this workload rather than general:
-//!
-//! - **The query is fixed-radius, not k-nearest.** A k-d tree's advantage is
-//!   pruning a search whose extent is not known in advance. Here the extent is
-//!   `r`, known before the tree is built, so a grid of cell size `r` reduces the
-//!   query to 27 cell visits with no tree descent and no backtracking.
-//! - **The points are a nucleic-acid backbone: dense, compact, and roughly
-//!   uniform.** Occupancy is ~1-3 points per `r`-sized cell at the radii used
-//!   here (0.42-0.72 nm against a 0.6-0.7 nm backbone step). A grid's worst case
-//!   — clustered points in a large empty box — does not arise.
-//! - **The whole structure is rebuilt every call anyway** (Python re-trees per
-//!   energy evaluation, and the port must match its pair sets), so build cost is
-//!   paid 515 times per solve, not once. A grid build is a counting sort:
-//!   `O(N)` with no comparisons and no allocation per node.
-//! - It is a dependency the core does not take. `kiddo` pulls a transitive tree
-//!   into a crate that currently has one dependency.
-//!
-//! Measured on the nanopore (2573 nt) in `benches`-style timing inside the parity
-//! test: see PORT_LOG.md, "Neighbour search". Revisit if a future term needs
-//! k-nearest or a variable radius per point, where the grid's fixed cell size
-//! stops being the right structure.
-//!
-//! # Pair-set equality with `cKDTree`, and a MEASURED divergence in pair order
-//!
-//! `query_pairs(r)` returns pairs with `i < j` and `d <= r` — note the closed
-//! bound; a pair exactly at `r` is included. [`pairs_within`] matches both.
-//!
-//! It does **not** match scipy's pair ORDER, and this was measured rather than
-//! assumed. `query_pairs(r, output_type="ndarray")` returns pairs in the k-d
-//! tree's own traversal order, which is **not sorted**: on `origami_base` at
-//! `r = 0.62` nm its first pairs are `(24,25), (21,22), (25,26), ...`.
-//! [`pairs_within`] returns them sorted by `(i, j)`. Verified on that fixture:
-//! the two are **set-equal** (185 pairs, every one with `i < j`), so no pair is
-//! gained or lost — only the order differs.
-//!
-//! Why sorted was kept anyway: reproducing scipy's traversal order means
-//! reproducing `cKDTree`'s build heuristics (its median-split rule, leaf size and
-//! tie-breaking), which is a much larger and more fragile port than the grid, and
-//! it buys nothing on the adopted path. What the order can affect is the **last
-//! bits** of a sum over pairs, floating-point addition not being associative.
-//! Measured consequence on the adopted path: none — `ContactTerm` is not in the
-//! solved energy, the inline `contact_gap` path is dormant on all six fixtures,
-//! and at the built geometry `origami_base` has **zero** non-excluded pairs
-//! within the 0.42 nm onset, so both orders sum to exactly 0.
-//!
-//! The one place it could surface is `solve/capsule.py`, which IS in scope and
-//! re-trees once per energy evaluation. If capsule parity misses at the last-bit
-//! level, pair order is the first thing to suspect — see PORT_LOG.md, which
-//! records this as a Phase 2 watch item rather than leaving it to be rediscovered.
+//! [`pairs_within`] returns pairs `(i, j)` with `i < j` and `d <= r` (the
+//! bound is closed: a pair exactly at `r` is included), sorted by `(i, j)`.
+//! This is set-equal to `scipy.spatial.cKDTree.query_pairs(r)` but not
+//! order-equal — scipy returns its tree's traversal order, which is not
+//! sorted. Where pair order affects a floating-point sum over pairs, the two
+//! implementations can differ in the last bits.
 
 use crate::geom::{norm, sub, Positions};
 use std::collections::HashMap;
@@ -94,7 +37,7 @@ pub fn pairs_within(pos: &Positions, r: f64) -> Vec<(usize, usize)> {
     for i in 0..pos.len() {
         let pi = pos.row(i);
         grid.for_each_candidate(pi, |j| {
-            // `j > i` only: each pair is visited once, from its lower index.
+            // Each pair is visited once, from its lower index.
             if j > i {
                 let d = sub(pos.row(j), pi);
                 let d2 = d[0].mul_add(d[0], d[1].mul_add(d[1], d[2] * d[2]));
@@ -110,10 +53,6 @@ pub fn pairs_within(pos: &Positions, r: f64) -> Vec<(usize, usize)> {
 
 /// All index pairs within `r` of a point in `pos`, excluding any pair in
 /// `exclude` (which must be keyed `(min, max)`).
-///
-/// Python does this as a boolean-mask filter after `query_pairs`; filtering
-/// during the walk avoids materialising the rejected pairs, which matters on the
-/// nanopore where the capsule term's raw pair count reaches 147459.
 #[must_use]
 pub fn pairs_within_excluding(
     pos: &Positions,
@@ -129,10 +68,8 @@ pub fn pairs_within_excluding(
 /// A uniform spatial hash with cell size `r`, so a fixed-radius query touches at
 /// most the 27 cells around a point.
 ///
-/// Cells are keyed by integer coordinate in a `HashMap` rather than allocated as
-/// a dense array: the nanopore's bounding box at `r = 0.42` nm would be ~40x40x40
-/// cells (fine), but a design with one distant strand would blow that up, and a
-/// sparse map has no worst case. The map is built once per query.
+/// Cells are keyed by integer coordinate in a `HashMap` rather than a dense
+/// array, so a sparse or unevenly distributed point set has no worst case.
 #[derive(Debug)]
 pub struct Grid {
     cells: HashMap<(i64, i64, i64), Vec<usize>>,
@@ -144,11 +81,9 @@ impl Grid {
     ///
     /// # Panics
     ///
-    /// Never. Non-finite coordinates land in whatever cell `as i64` saturates to
-    /// and are then rejected by the distance test, which is the same outcome
-    /// `cKDTree` gives (it raises; this returns no pairs for that point). A NaN
-    /// coordinate cannot silently produce a *false* pair, which is the property
-    /// that matters.
+    /// Never. A non-finite coordinate lands in whatever cell `as i64`
+    /// saturates to and is then rejected by the distance test, so it cannot
+    /// silently produce a false pair.
     #[must_use]
     pub fn build(pos: &Positions, r: f64) -> Self {
         let inv_r = 1.0 / r;
@@ -179,9 +114,6 @@ impl Grid {
     }
 
     /// Occupancy statistics: `(n_cells, max_per_cell, mean_per_cell)`.
-    ///
-    /// The grid's performance argument rests on low occupancy; this is how it is
-    /// checked on a real design rather than assumed.
     #[must_use]
     pub fn occupancy(&self) -> (usize, usize, f64) {
         let n_cells = self.cells.len();
@@ -208,24 +140,15 @@ fn cell_of(p: [f64; 3], inv_r: f64) -> (i64, i64, i64) {
     )
 }
 
-/// A maintained neighbour list — the Verlet behaviour of `solve/contact.py`.
+/// A maintained neighbour list with Verlet-style deferred rebuilding.
 ///
-/// # Why this is not "rebuild every call"
+/// Pairs are listed out to `gap + skin` and the list is reused until some
+/// point moves more than `skin / 2` since the last rebuild — at which point
+/// no pair can have crossed `gap` without already being on the list, which is
+/// what makes the reuse exact rather than approximate.
 ///
-/// `solve/contact.py`'s module docstring states the rule: *"List rebuilds when
-/// the largest displacement since last rebuild exceeds `skin / 2`."* Pairs are
-/// listed out to `gap + skin` and the list is reused until something moves more
-/// than `skin/2` — at which point no pair can have crossed `gap` without being on
-/// the list, which is what makes the reuse exact rather than approximate.
-///
-/// The state is a **pure optimisation**: the energy is the same whatever the cache
-/// contains. Python asserts this with `ContactTerm.verify_cache`, and the port
-/// keeps that test ([`VerletList::verify_against_fresh`]).
-///
-/// Note this is `solve/contact.py`'s behaviour, and `ContactTerm` is **not** in
-/// the adopted solved energy. The list is here because the behaviour is the thing
-/// worth porting — `solve/capsule.py`, which *is* in scope, re-trees on every
-/// call and could use it.
+/// The cached state is a pure optimisation: the energy is the same whatever
+/// the cache contains ([`VerletList::verify_against_fresh`] checks this).
 #[derive(Debug, Clone)]
 pub struct VerletList {
     /// Pair-listing radius: `gap + skin`.
@@ -234,9 +157,9 @@ pub struct VerletList {
     half_skin: f64,
     pairs: Vec<(usize, usize)>,
     pos_at_build: Option<Positions>,
-    /// How many times the list has been rebuilt. Python: `n_rebuild`.
+    /// How many times the list has been rebuilt.
     pub n_rebuild: usize,
-    /// How many times it has been queried. Python: `n_eval`.
+    /// How many times it has been queried.
     pub n_eval: usize,
 }
 
@@ -256,8 +179,8 @@ impl VerletList {
 
     /// The current candidate pair list, rebuilt if the skin was breached.
     ///
-    /// Python: `ContactTerm.pairs`. The `exclude` set is applied at rebuild time,
-    /// as Python does, so an excluded pair never enters the list.
+    /// The `exclude` set is applied at rebuild time, so an excluded pair
+    /// never enters the list.
     pub fn pairs(
         &mut self,
         pos: &Positions,
@@ -272,13 +195,12 @@ impl VerletList {
         &self.pairs
     }
 
-    /// Python: `ContactTerm._needs_rebuild` — no cache, a changed vertex count, or
-    /// a per-vertex displacement past `skin / 2`.
+    /// True if there is no cache, the vertex count changed, or a per-vertex
+    /// displacement since the last rebuild exceeds `skin / 2`.
     ///
-    /// Note the displacement is the **per-vertex** norm's maximum, not the
-    /// per-coordinate maximum: `np.linalg.norm(pos - pos_at_build, axis=1).max()`.
-    /// A per-coordinate test would under-report by up to sqrt(3) and could reuse a
-    /// stale list.
+    /// The displacement is the per-vertex norm's maximum, not the
+    /// per-coordinate maximum; a per-coordinate test would under-report by up
+    /// to sqrt(3) and could reuse a stale list.
     fn needs_rebuild(&self, pos: &Positions) -> bool {
         let Some(p0) = self.pos_at_build.as_ref() else {
             return true;
@@ -292,8 +214,8 @@ impl VerletList {
             > self.half_skin
     }
 
-    /// Drop the cache. Python: `ContactTerm.reset` — call after moving atoms by
-    /// something other than an optimiser step.
+    /// Drop the cache. Call after moving atoms by something other than an
+    /// optimiser step.
     pub fn reset(&mut self) {
         self.pairs.clear();
         self.pos_at_build = None;
@@ -301,11 +223,9 @@ impl VerletList {
 
     /// Does the cached list give the same pairs a fresh one would?
     ///
-    /// Python: `ContactTerm.verify_cache`. The Verlet guarantee is only as good as
-    /// the skin logic; this is the test that the optimisation is not silently
-    /// dropping contacts. Compares the pairs **within `gap`** — the list itself
-    /// legitimately differs, since it was built at an earlier geometry and holds
-    /// the skin margin.
+    /// Compares the pairs within `gap` — the list itself legitimately
+    /// differs, since it was built at an earlier geometry and holds the skin
+    /// margin.
     #[must_use]
     pub fn verify_against_fresh(
         &mut self,
@@ -372,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_radius_bound_is_inclusive_like_ckdtree() {
-        // scipy's query_pairs(r) includes a pair at exactly r.
+        // A pair at exactly d == r must be included.
         let p = Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
         assert_eq!(
             pairs_within(&p, 1.0),
@@ -384,9 +304,8 @@ mod tests {
 
     #[test]
     fn pairs_are_sorted_and_lower_indexed_first() {
-        // Sorted by construction here. NOT what scipy returns (its order is the
-        // tree's traversal), which the module docs record as a measured, set-equal
-        // divergence rather than a claim of identity.
+        // Sorted by construction here; scipy's order is its tree's
+        // traversal, which is set-equal but not order-equal.
         let p = lcg_points(60, 1.0);
         let out = pairs_within(&p, 0.5);
         assert!(out.windows(2).all(|w| w[0] < w[1]), "sorted by (i, j)");
@@ -403,8 +322,7 @@ mod tests {
 
     #[test]
     fn coincident_points_pair_with_each_other() {
-        // Two nucleotides at the same coordinate: d = 0 <= r, so cKDTree lists
-        // them and so must this. The energy terms apply their own 1e-12 guard.
+        // Two points at the same coordinate: d = 0 <= r, so they must pair.
         let p = Positions::from_rows(&[[1.0; 3], [1.0; 3], [9.0; 3]]);
         assert_eq!(pairs_within(&p, 0.5), vec![(0, 1)]);
     }
@@ -420,8 +338,8 @@ mod tests {
 
     #[test]
     fn occupancy_is_low_on_a_backbone_like_chain() {
-        // A 0.7 nm-step chain queried at 0.42 nm: the grid's performance argument
-        // is that cells stay near-empty. Assert it rather than claim it.
+        // Assert the grid's low-occupancy performance argument rather than
+        // claim it.
         let pts: Vec<[f64; 3]> = (0..500).map(|i| [0.7 * f64::from(i), 0.0, 0.0]).collect();
         let p = Positions::from_rows(&pts);
         let (n_cells, max, mean) = Grid::build(&p, 0.42).occupancy();
@@ -463,7 +381,7 @@ mod tests {
     #[test]
     fn a_reused_list_still_gives_the_right_pairs() {
         // The property that makes the cache an optimisation rather than an
-        // approximation. Python's `verify_cache`.
+        // approximation.
         let p = lcg_points(300, 3.0);
         let ex = HashSet::new();
         let mut vl = VerletList::new(0.42, 0.30);

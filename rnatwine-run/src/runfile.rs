@@ -1,12 +1,4 @@
-//! A solved run on disk: the Rust equivalent of the Python `.npz` run file.
-//!
-//! # Why this exists
-//!
-//! Re-solving a design to look at it again is a repeated, avoidable cost. The
-//! fixture set is 0.1-2.9 s, which is tolerable; `build_case` plus the fold on a
-//! 2960-nt design is not something to pay twice for a screenshot, and the
-//! Python implementation takes ~10 min on a comparable design. A run file lets a
-//! result be redrawn, re-exported and re-reported without touching the solver.
+//! A solved run on disk.
 //!
 //! # Format: a TOML header and a binary coordinate block, in one file
 //!
@@ -18,34 +10,26 @@
 //! <3 * n_nt little-endian f64: built positions, nm>
 //! ```
 //!
-//! **The coordinates are raw IEEE-754 bytes, not decimal text, and that is the
-//! load-bearing choice.** A relaxed structure written as decimal and read back
-//! is not the structure that was solved: PORT_LOG's Phase 1 finding measured
-//! `serde_json`'s default float parser disagreeing with a correctly-rounded one
-//! on 9.6% of the reference literals, always by 1 ulp, and 1 ulp in a coordinate
-//! propagates through `acos` near 1.0 to ~sqrt(eps) in a twist angle. A run file
-//! that reloads to a *nearly* identical structure would report subtly different
-//! metrics from the solve that produced it, and the difference would look like a
-//! physics finding. Bytes round-trip exactly; [`RunFile::load`] asserts it.
+//! Coordinates are raw IEEE-754 bytes, not decimal text: a decimal round trip
+//! can shift a coordinate by 1 ulp, which propagates through `acos` near 1.0
+//! to ~sqrt(eps) in a twist angle. [`RunFile::load`] asserts an exact
+//! round trip.
 //!
 //! The header is TOML because the config block inside it is
-//! [`rnatwine_core::config::Flags`]'s own schema, reloaded through the real
-//! validated reader — see [`rnatwine_core::config::Flags::to_toml_table`].
+//! [`rnatwine_core::config::Flags`]'s own schema, reloaded through
+//! [`rnatwine_core::config::Flags::to_toml_table`].
 //!
 //! # What is NOT stored
 //!
-//! The `RelaxationCase` — the elastic model, the edges, the KL templates. It is
-//! large, it is derived, and `build_case` reproduces it from the design files in
-//! well under a second on every fixture (measured: 0.02-0.09 s). The run file
-//! stores the design's **paths** and the coordinates; loading rebuilds the case
-//! and re-attaches the stored positions. That also means a run file cannot go
-//! stale against a changed physics term while claiming otherwise: the case is
-//! always current, and only the coordinates are historical.
+//! The `RelaxationCase` — the elastic model, the edges, the KL templates.
+//! The run file stores the design's **paths** and the coordinates; loading
+//! rebuilds the case from the design files and re-attaches the stored
+//! positions, so the case is always current and only the coordinates are
+//! historical.
 //!
-//! The stored report is therefore a **record of what the solve found**, not a
-//! recomputation. [`RunFile::load`] does not re-score; a caller that wants the
-//! metrics recomputed against the rebuilt case calls `check` itself, and the two
-//! can then be compared — which is the useful thing to be able to do.
+//! The stored report is a record of what the solve found, not a
+//! recomputation. [`RunFile::load`] does not re-score; a caller that wants
+//! metrics recomputed against the rebuilt case calls `check` itself.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -85,9 +69,8 @@ pub struct RunFile {
 
 /// The metrics a run carries, as saved.
 ///
-/// **All four report metrics plus the termination label, never energy alone.**
-/// A low energy with 60 clashes is not a good structure, and a `RunFile` that
-/// stored only the energy would let a caller display exactly that.
+/// All four report metrics plus the termination label are stored, never
+/// energy alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     /// Nucleotides.
@@ -99,10 +82,9 @@ pub struct Summary {
     /// Iterations.
     pub n_iter: usize,
     /// Kissing loops that passed the 5-degree twist-register test, over the
-    /// total. **Never displayed alone** — see `kl_detail`.
+    /// total. Never displayed alone — see `kl_detail`.
     pub kl_formed: (usize, usize),
-    /// Per-loop gap and twist error, so the boolean is never the only thing
-    /// available to a reader of this file.
+    /// Per-loop gap and twist error.
     pub kl_detail: Vec<KlRow>,
     /// Contacts under 0.45 nm.
     pub n_clashes_045: usize,
@@ -366,7 +348,7 @@ impl RunFile {
             )),
             // A half-present reference pair is refused rather than dropped: a
             // design solved with a borrowed KL template and reloaded without one
-            // gets a DIFFERENT template and therefore different physics.
+            // gets a different template and therefore different physics.
             (None, None) => None,
             _ => bail!("run header names one of reference_dat/reference_txt but not the other"),
         };
@@ -490,9 +472,9 @@ mod tests {
 
     #[test]
     fn coordinates_round_trip_bit_for_bit() {
-        // The whole reason the block is binary. A decimal round trip that is
-        // "accurate to 1e-15" would make a reloaded run report slightly
-        // different metrics from the solve that produced it.
+        // The whole reason the block is binary: a decimal round trip "accurate to
+        // 1e-15" would make a reloaded run report slightly different metrics from
+        // the solve that produced it.
         let r = sample();
         let p = tmp("bits");
         r.save(&p).expect("save");
@@ -551,7 +533,7 @@ mod tests {
     #[test]
     fn a_half_present_reference_pair_is_refused() {
         // A design that borrowed a KL template and reloads without one gets a
-        // DIFFERENT template and therefore different physics — silently. So a
+        // different template and therefore different physics — silently. So a
         // header naming one half of the pair must be refused, not half-honoured.
         //
         // The header is manipulated as a `toml::Table` rather than by patching
@@ -593,7 +575,7 @@ mod tests {
     fn a_header_whose_flags_are_not_a_valid_config_is_refused() {
         // The run file reloads config through the real validated reader, so a
         // header carrying an out-of-scope flag must fail exactly as a config
-        // file would rather than being accepted as a near-miss.
+        // file would.
         let r = sample();
         let mut header = r.header_toml();
         header

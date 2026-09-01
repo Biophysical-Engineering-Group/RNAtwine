@@ -1,9 +1,6 @@
 //! Readers for a PyfuRNAce oxDNA export: the `.dat` configuration, the
 //! `_forces.txt` mutual traps, the `.txt` annotation block, and the `.top`
 //! topology.
-//!
-//! Python originals: `rnatwine/io/elastic_build.py`, `rnatwine/io/pyfurnace_pk.py`,
-//! and `read_sequence` from `rnatwine/io/pdb.py`.
 
 pub mod elastic_build;
 pub mod pyfurnace_pk;

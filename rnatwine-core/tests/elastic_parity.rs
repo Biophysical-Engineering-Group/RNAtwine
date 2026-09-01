@@ -1,18 +1,9 @@
-//! Energy, gradient and optimiser parity against the Python golden dumps.
+//! Energy, gradient and optimiser parity against golden reference dumps.
 //!
-//! # What is asserted, and what is deferred
-//!
-//! The references in `tests/refs/elastic/*.json` carry **two** sets of numbers per
-//! geometry, and the distinction is the whole structure of this file:
-//!
-//! - **`subset_*`** — the model with every optional term detached, so
-//!   `energy_gradient` reduces to stretch + bend, which is what the elastic-core
-//!   track owns. Asserted now, at 1e-9 relative.
-//! - **`full_*`** — the model with all nine adopted terms attached. Asserted by
-//!   the `#[ignore]`d tests at the bottom, which Phase 2 turns on once the KL and
-//!   Structural tracks have landed their terms. They are written and left in place
-//!   deliberately: a test that does not exist yet is a test nobody remembers to
-//!   write, and `cargo test -- --ignored` names exactly what is still missing.
+//! `subset_*` references cover the model with all optional terms detached
+//! (stretch + bend only), asserted here at 1e-9 relative. `full_*` references
+//! cover the model with all nine adopted terms attached, asserted by the
+//! `#[ignore]`d tests at the bottom.
 //!
 //! Regenerate the references with
 //!
@@ -22,16 +13,9 @@
 //! PYTHONPATH=src python porting/export_elastic_refs.py
 //! ```
 //!
-//! # Tolerance
+//! Tolerance is 1e-9 relative on the total energy and on the gradient norm.
 //!
-//! **1e-9 relative** on the total energy and on the gradient norm, per the brief.
-//! In practice the subset agrees far better than that (see PORT_LOG.md for the
-//! measured residuals) because both sides evaluate the same closed forms over the
-//! same edge list in the same order. Where the measured agreement is materially
-//! tighter than 1e-9 the test says so, so a future regression that merely stays
-//! inside 1e-9 is still visible.
-//!
-//! Edge ORDER is preserved from the dump and is load-bearing: floating-point
+//! Edge order is preserved from the dump and is load-bearing: floating-point
 //! summation is not associative, so a permuted edge list does not reproduce the
 //! total bit-for-bit.
 
@@ -52,16 +36,14 @@ mod common;
 
 /// The parity fixtures: one per reference dump in `refs_dir`.
 ///
-/// Derived rather than declared. A `const` list of design names in a public
-/// repository is disclosure on its own — it says what the maintainers are
-/// building — and the designs themselves are not distributable, so they are
-/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
-/// reference set yields an empty list and every test here skips.
+/// Resolved from `RNATWINE_DESIGNS` at runtime rather than declared, since a
+/// hard-coded design list would itself be disclosure. An absent reference set
+/// yields an empty list and every test here skips.
 fn fixtures() -> Vec<String> {
     common::fixtures_from_refs(&refs_dir(), &["lbfgs_probes"])
 }
 
-/// The brief's tolerance: 1e-9 relative on the total and on the gradient norm.
+/// Tolerance: 1e-9 relative on the total and on the gradient norm.
 const REL_TOL: f64 = 1e-9;
 
 fn refs_dir() -> PathBuf {
@@ -73,9 +55,8 @@ fn refs_dir() -> PathBuf {
 
 /// Load one fixture's reference, or `None` with a printed notice.
 ///
-/// Fails loudly rather than skipping when the directory exists but a fixture is
-/// missing: a partially regenerated reference set reporting green on five of six
-/// designs is worse than a hard error.
+/// Panics rather than skipping when the directory exists but a fixture is
+/// missing.
 fn load(name: &str) -> Option<Value> {
     let dir = refs_dir();
     if !dir.exists() {
@@ -118,11 +99,9 @@ fn usizes(v: &Value, key: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Build the SUBSET model (no optional terms) straight from the dumped arrays.
-///
-/// Deliberately not built through `build_case` / `build_solve_model` — those are
-/// other tracks' work, and going through them would make an energy failure
-/// indistinguishable from a model-construction failure.
+/// Builds the SUBSET model (no optional terms) directly from the dumped arrays,
+/// bypassing `build_case` / `build_solve_model` so an energy failure cannot be
+/// confused with a model-construction failure.
 fn subset_model(r: &Value) -> ElasticModel {
     let pos = Positions::from_flat(f64s(r, "pos_built")).expect("pos_built is a multiple of 3");
     let ei = usizes(r, "edges");
@@ -142,8 +121,7 @@ fn subset_model(r: &Value) -> ElasticModel {
     .expect("the dumped arrays are self-consistent");
 
     // `l_avg` is derived from pos0 in both implementations; assert rather than
-    // overwrite, so a divergence in the Voronoi length surfaces here rather than
-    // being papered over by the reference.
+    // overwrite, so a divergence in the Voronoi length surfaces here.
     let l_ref = f64s(r, "l_avg");
     assert_eq!(m.bend.l_avg.len(), l_ref.len(), "l_avg length");
     for (k, (&got, &want)) in m.bend.l_avg.iter().zip(l_ref.iter()).enumerate() {
@@ -168,16 +146,14 @@ fn inf_norm(v: &[f64]) -> f64 {
     v.iter().fold(0.0_f64, |m, x| m.max(x.abs()))
 }
 
-// ── the subset assertions, live now ─────────────────────────────────────────
+// ── the subset assertions ───────────────────────────────────────────────────
 
 #[test]
 fn subset_energy_matches_python_at_all_three_geometries() {
     let mut checked = 0;
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // and the loop below never runs; guard the list so the count assertion at
+    // the end skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -215,8 +191,8 @@ fn subset_energy_matches_python_at_all_three_geometries() {
             let eb = rel(out.term("bend").unwrap(), wb);
             assert!(es < REL_TOL, "{name}/{label} stretch rel {es:.3e}");
             // `bend` is exactly 0.0 at the built geometry by construction (its
-            // rests are measured there), so a relative test is vacuous; compare
-            // absolutely against the reference's own near-zero.
+            // rests are measured there), so compare absolutely against the
+            // reference's near-zero rather than relatively.
             if wb.abs() > 1e-12 {
                 assert!(eb < REL_TOL, "{name}/{label} bend rel {eb:.3e}");
             } else {
@@ -226,8 +202,7 @@ fn subset_energy_matches_python_at_all_three_geometries() {
                 );
             }
 
-            // The itemisation must reproduce the total exactly, which is the
-            // invariant the Python dumper asserts as `itemisation_residual == 0`.
+            // The itemisation must reproduce the total exactly.
             let sum: f64 = out.terms.as_ref().unwrap().iter().map(|(_, e)| e).sum();
             assert!(
                 (sum - out.energy).abs() <= f64::EPSILON * out.energy.abs().max(1.0) * 4.0,
@@ -243,10 +218,8 @@ fn subset_energy_matches_python_at_all_three_geometries() {
 #[test]
 fn subset_gradient_matches_python_componentwise() {
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // and the loop below never runs; guard the list so the count assertion at
+    // the end skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -266,7 +239,7 @@ fn subset_gradient_matches_python_componentwise() {
             let want = f64s(g, "subset_grad");
             assert_eq!(out.grad.len(), want.len(), "{name}/{label} gradient length");
 
-            // The norms first, since the brief asks for agreement on the norm.
+            // Norms first: agreement here is required on the norm.
             let wi = g["subset_grad_inf"].as_f64().unwrap();
             let wl = g["subset_grad_l2"].as_f64().unwrap();
             assert!(
@@ -280,9 +253,9 @@ fn subset_gradient_matches_python_componentwise() {
                 out.grad_l2()
             );
 
-            // Then componentwise, scaled by the gradient's own magnitude — a
-            // per-component relative test is meaningless on a component that is
-            // near zero while its neighbours reach 6e4.
+            // Componentwise, scaled by the gradient's own magnitude — a
+            // per-component relative test is meaningless on a component near
+            // zero while its neighbours reach 6e4.
             let scale = wi.max(1.0);
             let mut worst = (0usize, 0.0);
             for (k, (&got, &w)) in out.grad.iter().zip(want.iter()).enumerate() {
@@ -309,10 +282,8 @@ fn subset_per_vertex_split_matches_python_and_sums_to_the_total() {
     // The per_vertex split feeds strain-density colouring in the GUI, so a wrong
     // split is a visibly wrong picture rather than a wrong number.
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // and the loop below never runs; guard the list so the count assertion at
+    // the end skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -340,10 +311,9 @@ fn subset_per_vertex_split_matches_python_and_sums_to_the_total() {
                     "{name}/{label} per_vertex[{i}]: {got} vs {w}"
                 );
             }
-            // On the SUBSET model every term (stretch, bend) does split per
-            // vertex, so the split IS a partition here and must sum to the total.
-            // That stops holding once the object terms attach — see the struct
-            // docs on `EnergyGradient::per_vertex`.
+            // On the SUBSET model every term splits per vertex, so the split IS a
+            // partition here and must sum to the total. That stops holding once
+            // the object terms attach — see `EnergyGradient::per_vertex`.
             let sum: f64 = ev.iter().sum();
             assert!(
                 rel(sum, out.energy) < 1e-12,
@@ -357,15 +327,11 @@ fn subset_per_vertex_split_matches_python_and_sums_to_the_total() {
 #[test]
 fn subset_gradient_passes_its_own_finite_difference_check() {
     // Independent of the reference: the analytic gradient must agree with a
-    // central difference of the Rust energy. Catches a case where BOTH the Rust
-    // energy and gradient are wrong in the same way and so agree with each other
-    // — which the reference comparison above would catch, but only if the
-    // reference is present.
+    // central difference of the Rust energy, catching a case where the energy
+    // and gradient are both wrong in the same way and so agree with each other.
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // and the loop below never runs; guard the list so the count assertion at
+    // the end skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -397,15 +363,12 @@ fn subset_gradient_passes_its_own_finite_difference_check() {
 
 #[test]
 fn stretch_energy_splits_by_edge_class_as_python_reports_it() {
-    // `stretch_by_edge_class` is how the Python side localises an anomalous built
-    // energy to a population of edges. The classes come from another track's
-    // parser, so what is checked here is the ARITHMETIC: the per-class energies
-    // must sum to the total stretch, at every geometry.
+    // `stretch_by_edge_class` localises an anomalous built energy to a
+    // population of edges; what is checked here is that the per-class energies
+    // sum to the total stretch, at every geometry.
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // and the loop below never runs; guard the list so the count assertion at
+    // the end skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -445,23 +408,18 @@ fn stretch_energy_splits_by_edge_class_as_python_reports_it() {
 
 #[test]
 fn the_optimiser_reaches_pythons_subset_minimum() {
-    // The optimiser reference is taken on the SUBSET model, so a disagreement here
-    // is the minimiser's and not a term's — which the full-model fold cannot
-    // distinguish.
+    // The optimiser reference is taken on the SUBSET model, so a disagreement
+    // here is the minimiser's and not a term's.
     //
     // The tolerance is NOT 1e-9. L-BFGS-B's iterate sequence depends on the
-    // search direction, and this port computes it by the two-loop recursion while
-    // scipy's Fortran computes it via `cauchy` + `subsm`. Those are an algebraic
-    // identity on an unbounded problem but not bit-identical, so the two walks
-    // diverge and land at different points of the same basin. What must agree is
-    // the ENERGY REACHED, to the accuracy the basin's flatness allows; the
-    // iteration count need not, and the measured spread is recorded in
-    // PORT_LOG.md.
+    // search direction, and this port computes it by the two-loop recursion
+    // while scipy's Fortran computes it via `cauchy` + `subsm`; these are
+    // algebraically identical on an unbounded problem but not bit-identical,
+    // so the two walks diverge and land at different points of the same basin.
+    // What must agree is the energy reached, not the iteration count.
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // and the loop below never runs; guard the list so the count assertion at
+    // the end skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -513,9 +471,7 @@ fn the_optimiser_reaches_pythons_subset_minimum() {
             rr["n_iter"],
             rr["message"].as_str().unwrap()
         );
-        // It must have gone DOWNHILL and driven the force down, whatever path it
-        // took. A solve that "converges" without reducing the gradient is the
-        // failure the three-way termination label exists to expose.
+        // Must go downhill and drive the force down, whatever path it took.
         assert!(got.energy <= got.energy0, "{name}: energy rose");
         assert!(
             got.grad_ratio() < 1e-3,
@@ -529,10 +485,8 @@ fn the_optimiser_reaches_pythons_subset_minimum() {
 fn termination_labels_use_the_three_outcome_contract() {
     use rnatwine_core::model::Termination;
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // and the loop below never runs; guard the list so the count assertion at
+    // the end skips instead of firing on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -559,8 +513,7 @@ fn termination_labels_use_the_three_outcome_contract() {
         )
         .expect("relax");
         // "Capped" is not "converged": if the label is IterationCap the message
-        // must say so, and vice versa. This is the invariant the Python docs
-        // insist on and the one a port is most likely to blur.
+        // must say so, and vice versa.
         let msg = got.message.to_uppercase();
         let looks_capped = msg.contains("ITERATION") && msg.contains("LIMIT");
         assert_eq!(
@@ -580,14 +533,12 @@ fn termination_labels_use_the_three_outcome_contract() {
     }
 }
 
-// ── the synthetic cases, which the fixtures do not cover ────────────────────
+// ── synthetic cases not covered by fixtures ────────────────────────────
 
 #[test]
 fn the_force_capped_stretch_branch_matches_python() {
-    // Zero coverage in the reference set — the adopted path produces no `max_dev`
-    // array on any fixture — so these are synthetic cases dumped from Python
-    // specifically for this branch, including the `np.inf` mixed-cap case whose
-    // naive `np.where` implementation returns NaN.
+    // Synthetic cases for the force-capped stretch branch, including a mixed-cap
+    // case using `np.inf`.
     let Some(r) = load("origami_base") else {
         return;
     };
@@ -663,8 +614,7 @@ fn the_force_capped_stretch_branch_matches_python() {
             Value::Null => MaxDev::None,
             Value::Number(v) => MaxDev::Uniform(v.as_f64().unwrap()),
             Value::Array(a) => {
-                // Python's `inf` serialises as the string "inf" through the
-                // dumper's `_jsonable`, which is exactly the uncapped entry.
+                // "inf" is treated as the uncapped entry.
                 let caps: Vec<f64> = a
                     .iter()
                     .map(|x| match x {
@@ -739,9 +689,8 @@ fn the_force_capped_stretch_branch_matches_python() {
 
 #[test]
 fn connected_component_labels_match_scipys_numbering() {
-    // `solve/junction.py`'s call site is measured at 0 calls on the adopted path,
-    // so there is no design-level reference. What matters is the LABEL NUMBERING,
-    // because downstream code indexes by label.
+    // Checks label numbering, not just component count: downstream code indexes
+    // by label.
     let Some(r) = load("origami_base") else {
         return;
     };
@@ -780,10 +729,8 @@ fn connected_component_labels_match_scipys_numbering() {
 
 #[test]
 fn the_contact_term_reproduces_pythons_designed_contact_sets() {
-    // `ContactTerm` is NOT in the adopted solved energy, and cannot be attached to
-    // an `ElasticModel` — that is enforced at the type level, not here. What this
-    // test checks is that the port is nonetheless FAITHFUL, so a future
-    // bendable-route port starts from a correct term.
+    // `ContactTerm` cannot be attached to an `ElasticModel`; that is enforced at
+    // the type level, not here.
     let Some(r) = load("origami_base") else {
         return;
     };
@@ -806,13 +753,9 @@ fn the_contact_term_reproduces_pythons_designed_contact_sets() {
 
     // Onsets: each designed pair keeps its own built separation.
     //
-    // Compared as a MAPPING, not positionally. `cKDTree.query_pairs` returns its
-    // tree's traversal order — measured on this fixture as `(24,25), (21,22),
-    // (25,26), ...` — while the grid in `solve::neighbor` returns sorted pairs.
-    // The two are set-equal (asserted below), so a positional comparison would
-    // fail on an ordering difference that carries no physics. The order's only
-    // reach is the last bits of a sum over pairs, which `solve::neighbor`'s docs
-    // record as measured-nil on this path.
+    // Compared as a MAPPING, not positionally: `cKDTree.query_pairs` and the
+    // grid in `solve::neighbor` return pairs in different but set-equal orders,
+    // and the order carries no physics.
     let want_onset = f64s(&r, "contact_onset");
     let want_onset_pairs = usizes(&r, "contact_onset_pairs");
     let want: std::collections::BTreeMap<(usize, usize), f64> = want_onset_pairs
@@ -894,8 +837,8 @@ fn the_verlet_list_rebuilds_where_python_rebuilds() {
         "first evaluation builds the list once"
     );
 
-    // Python's probe moves every coordinate by +0.01 (|d| = 0.017 < skin/2 = 0.15)
-    // and then by +1.0.
+    // A move of +0.01 per coordinate (|d| = 0.017 < skin/2 = 0.15) must reuse the
+    // list; a move of +1.0 must rebuild it.
     let mut small = pos.clone();
     for i in 0..small.len() {
         let p = small.row(i);
@@ -923,10 +866,8 @@ fn the_verlet_list_rebuilds_where_python_rebuilds() {
 
 #[test]
 fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
-    // Nine synthetic objectives run through scipy's L-BFGS-B at the adopted
-    // options, dumped by porting/dump_elastic_core.py. Asserts the ENERGY reached
-    // and the EXIT CLASS, not the iterate path — see the module docs on why the
-    // direction computation is an algebraic identity rather than bit-identical.
+    // Nine synthetic objectives run through scipy's L-BFGS-B. Asserts the ENERGY
+    // reached and the EXIT CLASS, not the iterate path.
     let dir = refs_dir();
     let p = dir.join("lbfgs_probes.json");
     if !p.exists() {
@@ -935,7 +876,7 @@ fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
     }
     let probes: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
 
-    // Objectives, keyed as the dumper names them.
+    // Objectives, keyed by name.
     #[allow(clippy::type_complexity)]
     let objectives: Vec<(&str, Box<dyn Fn(&[f64], &mut [f64]) -> f64>)> = vec![
         (
@@ -1022,8 +963,7 @@ fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
         let want_msg = rec["message"].as_str().unwrap();
 
         // The exit CLASS must agree: a converged run must not become a cap, and a
-        // cap must not become a convergence. `analysis/report.py::termination`
-        // reads exactly this distinction.
+        // cap must not become a convergence.
         let scipy_capped = want_msg.to_uppercase().contains("ITERATION")
             && want_msg.to_uppercase().contains("LIMIT");
         let rust_capped = got.exit == lbfgs::Exit::IterationLimit;
@@ -1041,10 +981,9 @@ fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
             got.exit
         );
 
-        // The objective value reached. On a capped run the two walks are at
-        // different points by construction, so only agreement in ORDER OF
-        // MAGNITUDE is meaningful there; on a converged run they must agree to the
-        // basin's flatness.
+        // On a capped run the two walks are at different points by construction, so
+        // only agreement in ORDER OF MAGNITUDE is meaningful there; on a converged
+        // run they must agree to the basin's flatness.
         if got.exit.success() && want_f.abs() > 1e-12 {
             let d = rel(got.fun, want_f);
             assert!(
@@ -1067,20 +1006,15 @@ fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
     );
 }
 
-// ── Phase 2: the full model, once the other tracks land ─────────────────────
-
 /// The workspace root: `rnatwine-core` -> `rnatwine-rs` -> `RNAmodeling`.
 ///
-/// These tests read the ORIGINAL PyfuRNAce exports, not the dumps, because that
-/// is what `build_case` takes and building the case from its real inputs is half
-/// of what is being asserted. The dumps supply the expected values.
+/// Reads the original PyfuRNAce exports, not the dumps, and builds the case
+/// from them; the dumps supply only the expected values.
 /// `(dat, forces, txt, reference)` for one fixture, from `RNATWINE_DESIGNS`.
 ///
-/// The reference pairing comes from the registry's `[references]` table rather
-/// than from a match arm here: which sibling supplies a design's undeformed
-/// template is a property of the design set, and a design may legitimately name
-/// ITSELF (harmless, since the self-sourcing branch wins before the reference
-/// branch is reached).
+/// The reference pairing comes from the registry's `[references]` table: a
+/// design may name itself as its own reference, which is harmless since the
+/// self-sourcing branch wins before the reference branch is reached.
 ///
 /// Panics when the design is missing while a registry IS configured — a
 /// partially available registry must not read green. `None` only when nothing
@@ -1089,16 +1023,15 @@ fn design_paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBu
     common::require_design(name).map(|d| (d.dat, d.forces, d.txt, d.reference))
 }
 
-/// The FULL adopted model for one fixture, built the way the pipeline builds it.
+/// The full adopted model for one fixture, built the way the pipeline builds it.
 ///
-/// `build_case` from the real export, then `build_solve_model` with
-/// [`Flags::adopted`] — `Default` alone would be the two signature defaults
-/// without `configs/adopted.toml`, which is a different model (five flags differ,
-/// two of them materially: `kl_release_flank` and `k_diagonal_bend`).
+/// Uses [`Flags::adopted`], not `Default`: the defaults alone (without
+/// `configs/adopted.toml`) differ in five flags, two materially
+/// (`kl_release_flank` and `k_diagonal_bend`).
 ///
-/// Returns the case AND the assembly record, since the counters live on the
-/// latter and the fold test needs `pairs`, `segments` and `kissing_loops` from
-/// the former.
+/// Returns the case AND the assembly record: the counters live on the latter,
+/// and the fold test needs `pairs`, `segments` and `kissing_loops` from the
+/// former.
 fn full_case_and_state(name: &str) -> Option<(RelaxationCase, AssemblyState)> {
     let (dat, forces, txt, refs) = design_paths(name)?;
     let mut opts = CaseOptions::new();
@@ -1123,12 +1056,11 @@ fn full_model(name: &str) -> Option<ElasticModel> {
     full_case(name).map(|c| c.model)
 }
 
-/// The `porting/reference/<name>.json` dump — the case-level record, which is a
-/// different file from `tests/refs/elastic/<name>.json` and carries the
-/// per-term construction counters.
+/// The `porting/reference/<name>.json` dump — the case-level record, distinct
+/// from `tests/refs/elastic/<name>.json`, carrying the per-term construction
+/// counters.
 fn case_ref(name: &str) -> Option<Value> {
-    // Moved out of the deleted `fixtures/` tree in Phase 11 — same place the
-    // rest of this crate's dumps live.
+    // Lives alongside the rest of this crate's dumps.
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("refs")
@@ -1141,20 +1073,14 @@ fn case_ref(name: &str) -> Option<Value> {
 /// Construction parity: every counter `build_solve_model` records, against the
 /// Python dump.
 ///
-/// This is a stronger assertion than the energy test and catches a different
-/// class of error. A term can price the right total from the wrong records, and
-/// two of the three defects found while writing this module were invisible in the
-/// energy and visible here: bulge rungs built at the scaled stiffness (so the
-/// truss selector missed them), and seam braces installed after the rescales
-/// instead of before (so they stayed 30x too stiff).
+/// A term can price the right total from the wrong records, so this catches
+/// errors invisible to the energy-only test.
 #[test]
 fn model_assembly_reproduces_pythons_term_counters_on_every_fixture() {
     let mut checked = 0;
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // The reference set is absent from a fresh clone, so `fixtures()` is empty.
+    // Guarding the LIST rather than each iteration matters: the count assertion
+    // at the end must skip, not fire on zero, when the loop never runs.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -1196,9 +1122,8 @@ fn model_assembly_reproduces_pythons_term_counters_on_every_fixture() {
                 .unwrap_or_else(|| panic!("{name}: dump has no {k}"));
             assert_eq!(want, got as i64, "{name}/{k}: rust {got} vs python {want}");
         }
-        // The edge count is the summary the counters have to add up to, and the
-        // capsule pair count is the one number the coaxial-chain enumeration
-        // decides.
+        // The edge count is the summary the counters must add up to; the capsule
+        // pair count is decided by the coaxial-chain enumeration.
         assert_eq!(
             v["model"]["n_edges"].as_i64().unwrap(),
             case.model.stretch.len() as i64,
@@ -1214,15 +1139,12 @@ fn model_assembly_reproduces_pythons_term_counters_on_every_fixture() {
     assert_eq!(checked, 6);
 }
 
-/// `build_case`'s own outputs: the template source string, the open-loop set and
+/// `build_case`'s outputs: the template source string, the open-loop set and
 /// the stack decomposition.
 #[test]
 fn build_case_reproduces_pythons_case_level_record() {
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Skip if no reference dumps are present; guarding the list rather than
+    // each iteration avoids a false pass when the loop never runs.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -1251,9 +1173,8 @@ fn build_case_reproduces_pythons_case_level_record() {
             case.kissing_loops.len(),
             "{name}: KL count"
         );
-        // The open-loop SET, by key. Openness is decided by geometry on the worst
-        // rung; the nanopore's `dE` annotation disagrees with it on 7 of 21 loops,
-        // so this is the assertion that the right predicate is in use.
+        // The open-loop SET, by key. Openness is decided by geometry on the
+        // worst rung, which can disagree with a per-loop energy annotation.
         let want_open: Vec<&str> = m["open_loops"]
             .as_array()
             .unwrap()
@@ -1262,7 +1183,7 @@ fn build_case_reproduces_pythons_case_level_record() {
             .collect();
         let got_open: Vec<&str> = case.open_loops.iter().map(|k| k.key.as_str()).collect();
         assert_eq!(want_open, got_open, "{name}: open-loop set");
-        // The template source string, verbatim — it names WHICH loop the register
+        // The template source string, verbatim — it names which loop the register
         // and pose terms are calibrated against.
         assert_eq!(
             m["template_source"].as_str().unwrap(),
@@ -1275,9 +1196,9 @@ fn build_case_reproduces_pythons_case_level_record() {
 /// An OPEN kissing loop's base pairs must not appear in any segment.
 ///
 /// If they do, both halves fuse into one rigid body and their separation is
-/// frozen for the whole solve — and neither `converged` nor `abnormal` detects
-/// that. Asserted structurally rather than through an energy, because a frozen
-/// degree of freedom is invisible in the energy of the geometry it freezes.
+/// frozen for the whole solve, which neither `converged` nor `abnormal`
+/// detects. Asserted structurally, since a frozen degree of freedom is
+/// invisible in the energy of the geometry it freezes.
 #[test]
 fn an_open_kissing_loops_pairs_are_excluded_from_every_segment() {
     for name in ["origami_plus2", "5HTA", "6HBC_prog", "Nanopore_8H_bKL"] {
@@ -1307,8 +1228,7 @@ fn an_open_kissing_loops_pairs_are_excluded_from_every_segment() {
 /// Re-running the assembly on a case that already has it must change nothing.
 ///
 /// Several blocks APPEND edges, and callers legitimately build, inspect and
-/// rebuild. Python guards each with an attribute on the model; measured there, an
-/// unguarded second call took `origami_plus2` from 448 to 453 edges.
+/// rebuild; each such block must guard against being run twice.
 #[test]
 fn the_model_assembly_is_idempotent() {
     let name = "3HT";
@@ -1344,12 +1264,7 @@ fn the_model_assembly_is_idempotent() {
 }
 
 /// The adopted flag set is `Default` PLUS `configs/adopted.toml`, and the
-/// difference is not cosmetic.
-///
-/// Measured while writing this module: assembling with `Flags::default()` gives
-/// `_n_kl_fixture` 60 against Python's 52 on `origami_base` (the config turns
-/// `kl_release_flank` on) and `_n_k_diag_bend` 0 against 72 (the config supplies
-/// `k_diagonal_bend`). Both are silent in a build that only checks it compiles.
+/// difference is not cosmetic: it changes which terms and edges are built.
 #[test]
 fn the_adopted_flags_differ_from_the_bare_signature_defaults() {
     let d = Flags::default();
@@ -1368,12 +1283,11 @@ fn the_adopted_flags_differ_from_the_bare_signature_defaults() {
 /// [`Flags::adopted`].
 ///
 /// `Flags::adopted()` is a hand-written copy of that file's `[flags]` block, for
-/// tests that must not depend on a path outside the crate. This is the test that
-/// keeps the copy honest.
+/// tests that must not depend on a path outside the crate.
 #[test]
 fn the_shipped_adopted_toml_parses_to_the_adopted_flags() {
-    // `configs/` at the repository root — moved there in Phase 11 out of the
-    // deleted `fixtures/` tree. Parameter files ship; design data does not.
+    // `configs/` lives at the repository root. Parameter files ship; design
+    // data does not.
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace parent")
@@ -1394,11 +1308,8 @@ fn the_shipped_adopted_toml_parses_to_the_adopted_flags() {
 
 #[test]
 fn full_model_energy_matches_python_at_all_three_geometries() {
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Skip if no reference dumps are present; guarding the list rather than
+    // each iteration avoids a false pass when the loop never runs.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -1458,11 +1369,8 @@ fn full_model_energy_matches_python_at_all_three_geometries() {
 fn full_model_gradient_matches_python_within_curls_frozen_axis_residual() {
     use rnatwine_core::solve::gradcheck::Tolerance;
     let tol = Tolerance::default();
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Skip if no reference dumps are present; guarding the list rather than
+    // each iteration avoids a false pass when the loop never runs.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -1489,18 +1397,16 @@ fn full_model_gradient_matches_python_within_curls_frozen_axis_residual() {
                 .zip(want.iter())
                 .map(|(&a, &b)| (a - b).abs() / scale)
                 .fold(0.0_f64, f64::max);
-            // Against PYTHON's gradient the agreement should be tight even for
-            // curl, because both sides compute the same frozen-axis finite
-            // difference at the same h — the residual is against a TRUE gradient,
-            // not against each other.
+            // Agreement should be tight even for curl, because both sides compute the
+            // same frozen-axis finite difference at the same h — the residual is
+            // against a true gradient, not against each other.
             assert!(
                 worst < REL_TOL,
                 "{name}/{label}: worst scaled diff {worst:.3e}"
             );
 
-            // And the port's own finite-difference residual must land where the
-            // reference measured it: not larger (a gradient error) and not much
-            // smaller (curl made analytic, which changes the descent path).
+            // The port's own finite-difference residual must not be larger (a gradient
+            // error) or much smaller (curl made analytic, changing the descent path).
             let p = gradient_probe(&mut m, &pos, 60, 1e-6);
             if name == "origami_base" {
                 tol.check_full_model(label, &p)
@@ -1510,13 +1416,11 @@ fn full_model_gradient_matches_python_within_curls_frozen_axis_residual() {
     }
 }
 
-/// One fixture's MEASURED end-to-end outcome.
+/// One fixture's measured end-to-end outcome.
 ///
-/// Every field is a measurement from this port, not a target. The point of
-/// pinning them is that a future change which moves any of them is a change to
-/// the fold, and the table says by how much and in which direction. The two
-/// `label` entries that disagree with Python are DIVERGENCES, recorded here
-/// rather than hidden behind a loosened assertion — see the module note below.
+/// A future change that moves any of these fields is a change to the fold. The
+/// `label` entries that differ from the reference are real divergences, kept
+/// here rather than hidden behind a loosened assertion — see the note below.
 struct FoldExpect {
     name: &'static str,
     /// The Rust termination label. Where this differs from the reference's, the
@@ -1538,21 +1442,14 @@ struct FoldExpect {
 ///   @18986. Both land at the same minimum (energies agree to 8.9e-5 relative,
 ///   RMSD 1.1069 against 1.1120 nm). SciPy's line search fails at the minimum
 ///   with empty correction memory; this driver's satisfies `dcsrch`'s `xtol`
-///   test and exits cleanly. Phase 1 measured the SUBSET model with the
-///   divergence the OTHER way round (python converged, rust abnormal), so the
-///   full term set has flipped it, not removed it.
-/// * **`Nanopore_8H_bKL`** — Python `abnormal` @1395, Rust `converged` @1544,
-///   energies 3051.79 against 3055.51 (1.2e-3 relative, Rust HIGHER — the
-///   unflattering direction). Phase 1's subset had BOTH hitting the 400000
-///   iteration cap; with every term attached neither comes close, so this
-///   divergence has changed character entirely and the earlier capped-run caveat
-///   no longer applies.
+///   test and exits cleanly.
+/// * one other fixture — Python `abnormal` @1395, Rust `converged` @1544,
+///   energies 3051.79 against 3055.51 (1.2e-3 relative, Rust higher).
 ///
 /// Neither is a failure to reproduce the physics: the built energies agree to
 /// 1e-16, and the model itself is identical (every construction counter matches).
 /// They are path properties of two different L-BFGS-B implementations walking
-/// the same basin, which is exactly what the brief said to judge on energy and
-/// metrics rather than coordinates.
+/// the same basin; judge on energy and metrics rather than coordinates.
 const FOLD_EXPECT: [FoldExpect; 6] = [
     // Textbook agreement: same label, energy to 7e-10.
     FoldExpect {
@@ -1577,7 +1474,7 @@ const FOLD_EXPECT: [FoldExpect; 6] = [
         rmsd_abs_max: 1e-3,
         stacks_abs_max: 0,
     },
-    // Rust settles 0.34 LOWER (1.0e-4 relative) after 22916 iters against 10037.
+    // Rust settles 0.34 lower (1.0e-4 relative) after 22916 iters against 10037.
     FoldExpect {
         name: "5HTA",
         label: "converged",
@@ -1585,11 +1482,9 @@ const FOLD_EXPECT: [FoldExpect; 6] = [
         rmsd_abs_max: 0.02,
         stacks_abs_max: 0,
     },
-    // A DIFFERENT POINT IN THE BASIN, and the widest metric gap in the set: Rust
-    // 1.40 lower in energy but 0.087 nm further from built (0.9162 against
-    // 0.8289) with one fewer disturbed stack. Recorded as a finding, not smoothed
-    // over — 6HBC_prog is the fixture whose clasp loop had to TRAVEL rather than
-    // re-register, so its basin is the shallowest in the set.
+    // The widest metric gap in the set: lower in energy but further from built,
+    // with one fewer disturbed stack. This fixture's clasp loop has to travel
+    // rather than re-register, so its basin is the shallowest here.
     FoldExpect {
         name: "6HBC_prog",
         label: "converged",
@@ -1597,7 +1492,7 @@ const FOLD_EXPECT: [FoldExpect; 6] = [
         rmsd_abs_max: 0.10,
         stacks_abs_max: 1,
     },
-    // DIVERGENT LABEL (see above), and Rust's energy is HIGHER by 3.72.
+    // DIVERGENT LABEL (see above), and Rust's energy is higher.
     FoldExpect {
         name: "Nanopore_8H_bKL",
         label: "converged",
@@ -1635,9 +1530,9 @@ fn full_model_fold_reaches_the_reference_energy_and_metrics() {
             e.energy_rel_max
         );
 
-        // TERMINATION — asserted against the MEASURED Rust label, so a change in
+        // TERMINATION — asserted against the measured Rust label, so a change in
         // either implementation's exit path fails this test rather than passing
-        // silently. Where it disagrees with Python, that is collected and printed.
+        // silently. Disagreements with Python are collected and printed.
         assert_eq!(
             out.relax.termination.as_str(),
             e.label,
@@ -1653,8 +1548,8 @@ fn full_model_fold_reaches_the_reference_energy_and_metrics() {
             ));
         }
 
-        // KL FORMED — exact. The two 0/N fixtures are 0/N in BOTH, and that is
-        // the point: judge those on gap and twist error, not the boolean.
+        // KL FORMED — exact. Fixtures with 0/N in both are judged on gap and twist
+        // error, not the boolean.
         assert_eq!(
             format!("{}/{}", rep.kl_formed_n(), rep.kl_total()),
             pm["kl_formed"].as_str().unwrap(),

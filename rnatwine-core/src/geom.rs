@@ -1,10 +1,4 @@
 //! Coordinate storage: a flat `Vec<f64>` in row-major `(N, 3)` layout.
-//!
-//! The Python side is `np.ndarray` of shape `(N, 3)`. A flat `Vec<f64>` with
-//! accessors is chosen over `nalgebra` here — see `PORT_LOG.md`, "Dependency
-//! choices": the solver's hot loop is a gather/scatter over an edge list, not a
-//! dense matrix product, so a matrix type buys nothing and the flat buffer is
-//! what an L-BFGS-B parameter vector wants anyway (`x.as_slice()` with no copy).
 
 use crate::error::{Error, Result};
 

@@ -1,17 +1,13 @@
 //! The renderable model: a solved [`RelaxationCase`] plus its report, reduced to
 //! per-nucleotide scalars and a classified bond list.
 //!
-//! This module owns every decision about *what the picture means*. The renderer
+//! This module owns every decision about what the picture means; the renderer
 //! below it knows only about spheres and cylinders.
 //!
-//! # What is drawn distinctly, and why
+//! [`BondKind`] has five variants because base-pair rungs and kissing-loop
+//! outcomes must be visually distinct from ordinary backbone:
 //!
-//! The brief is explicit that base-pair rungs and crossovers must be visually
-//! separable from ordinary backbone, because what happens at KLs and crossovers
-//! is the point of the relaxation. [`BondKind`] therefore has five variants, not
-//! two, and the KL variants are split by *outcome*:
-//!
-//! | kind | colour | why it is its own class |
+//! | kind | colour | meaning |
 //! |---|---|---|
 //! | `Backbone` | ramp | the chain itself |
 //! | `Crossover` | green | a covalent step that jumps helices |
@@ -19,21 +15,11 @@
 //! | `KlFormed` | blue, thick | a KL that passes the twist-register test |
 //! | `KlUnformed` | red, thick | a KL whose gap closed but whose register did not |
 //!
-//! # The 0/4 and 0/5 rule
-//!
-//! `kl_formed` is a **5-degree twist-register test, not a distance test**. 5HTA
-//! reads 0/4 formed and 6HBC_prog 0/5 with *every rung gap closed at 10.03 A* —
-//! the coarse KL template is underwound, so twist errors land at 17.1-17.3 deg.
-//! A UI showing only the boolean would report five failures on a structure whose
-//! loops are all physically in contact. [`KlUnit`] therefore carries gap and
-//! twist error alongside `formed`, and [`KlUnit::failure_mode`] distinguishes
-//! them so the two populations are never collapsed.
-//!
-//! That last point has a second instance: **6HBC_prog's clasp loop fails
-//! differently from its four body loops** — gap 9.780 A / twist 80.707 deg
-//! against 10.031 A / 17.2-17.3 deg. It had to *travel* rather than
-//! re-register. [`FailureMode::Travelled`] is that population, and the summary
-//! statistics in [`KlStats`] are reported per mode rather than as one mean.
+//! `kl_formed` is a 5-degree twist-register test, not a distance test: a loop
+//! whose rung gap has closed can still fail on register. [`KlUnit`] therefore
+//! carries gap and twist error alongside `formed`, and [`KlUnit::failure_mode`]
+//! distinguishes registration failure from travel failure so the two
+//! populations are never collapsed or averaged together.
 
 use std::collections::HashMap;
 
@@ -64,15 +50,10 @@ pub enum BondKind {
     /// A bulged kissing loop recovered from the dot-paren by `detect_bkls`
     /// rather than declared in the pseudoknot dict.
     ///
-    /// This class exists because of a measurement, not for completeness. On
-    /// `Nanopore_8H_bKL` all 21 dict entries are declared, and `detect_bkls`
-    /// finds **7 further pseudoknot helices — 42 base pairs — that are not any
-    /// declared KL**. Those 42 pairs *are* in `case.pairs` and `case.edges`, so
-    /// the model restrains them as ordinary base pairs and they were being drawn
-    /// as ordinary rungs: 0.03 nm grey sticks, visually identical to the 1015
-    /// duplex rungs around them. The renderer brief requires the nanopore's
-    /// seven undeclared bKLs to be identifiable, and without this class they
-    /// are not.
+    /// A design can carry pseudoknot helices that belong to no declared KL. Their
+    /// pairs are in `case.pairs` and `case.edges`, so the model restrains them as
+    /// ordinary base pairs; without this class they also *draw* as ordinary rungs,
+    /// visually identical to the duplex rungs around them.
     Bkl,
 }
 
@@ -86,8 +67,7 @@ impl BondKind {
             Self::Crossover => 0.115,
             Self::Rung => 0.030,
             Self::KlFormed | Self::KlUnformed => 0.055,
-            // Thicker than a KL bond: a bKL is the rarer and more interesting
-            // motif, and on the nanopore it competes with 1015 ordinary rungs.
+            // Thicker than a KL bond: a bKL is the rarer, more interesting motif.
             Self::Bkl => 0.070,
         }
     }
@@ -135,20 +115,16 @@ pub struct Bond {
 
 /// How a kissing loop failed to form, when it did.
 ///
-/// The distinction is load-bearing and comes straight from the measurements:
-/// a loop at gap ~10 A with a ~17 deg twist error is in contact and merely
-/// mis-registered (the coarse template is underwound); a loop with a ~80 deg
-/// twist error had to travel across the structure. Averaging the two produces a
-/// number that describes neither.
+/// A loop with a small twist error is in contact and merely mis-registered; a
+/// loop with a large twist error had to travel across the structure. Averaging
+/// the two produces a number that describes neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FailureMode {
     /// Passes the twist-register test.
     Formed,
-    /// Gap closed, register off by less than [`TRAVELLED_TWIST_DEG`]. The
-    /// 5HTA / 6HBC_prog body-loop population.
+    /// Gap closed, register off by less than [`TRAVELLED_TWIST_DEG`].
     MisRegistered,
     /// Register off by more than [`TRAVELLED_TWIST_DEG`]: the loop travelled.
-    /// 6HBC_prog's clasp loop is the reference case at 80.707 deg.
     Travelled,
     /// The rung gap itself is still open. Distinguished from the two above
     /// because those have *closed* gaps.
@@ -170,15 +146,13 @@ impl FailureMode {
 
 /// Twist error above which a failure is classed as [`FailureMode::Travelled`].
 ///
-/// Set at 45 deg, midway between the two measured populations (17.2-17.3 and
-/// 80.7) on a log-free scale and far from both, so neither is near the boundary.
-/// It is a **reporting** split, not a physics threshold: `formed` remains
+/// This is a reporting split, not a physics threshold: `formed` remains
 /// `report::check`'s 5-degree test, untouched.
 pub const TRAVELLED_TWIST_DEG: f64 = 45.0;
 
-/// A rung gap above this (A) counts as still open. `report::check` closes loops
-/// to 10.03 A; the nanopore's two genuinely open loops read maxima of 24.18 and
-/// 24.63 A, so anything near 24 must not be reported as merely mis-registered.
+/// A rung gap above this (A) counts as still open. `report::check` closes
+/// loops to 10.03 A, so a gap near this threshold is a genuinely open loop,
+/// not a mis-registered one.
 pub const GAP_OPEN_ANG: f64 = 14.0;
 
 /// One kissing loop, as the UI needs it.
@@ -200,8 +174,8 @@ pub struct KlUnit {
     /// Whether the loop was already closed in the export (`dE == 1.0`).
     pub was_closed: bool,
     /// Whether the loop is in the case's *open* list — geometry-derived, from
-    /// the max rung gap. Domain rule 1: openness never comes from `dE`, and
-    /// `dE == 0.0` occurs in the wild (7 of the nanopore's 21).
+    /// the max rung gap. Openness never comes from `dE`; `dE == 0.0` occurs on
+    /// closed loops in the wild.
     pub declared_open: bool,
 }
 
@@ -239,7 +213,7 @@ impl KlUnit {
 }
 
 /// Per-population KL statistics. Reported per [`FailureMode`] rather than
-/// pooled, so 6HBC_prog's clasp loop cannot be averaged into its body loops.
+/// pooled, so registration failures and travel failures are never averaged together.
 #[derive(Debug, Clone, Default)]
 pub struct KlStats {
     /// `(mode, count, mean gap A, mean twist error deg)`.
@@ -250,22 +224,18 @@ pub struct KlStats {
 /// the pseudoknot dict.
 ///
 /// Distinct from [`KlUnit`]: a bKL is not in `case.kissing_loops`, carries no
-/// `KlDetail`, and therefore has no `formed` boolean and no twist-register test
-/// — `report::check` never scores it. What it does have is 6 base pairs that the
-/// model restrains as ordinary rungs. Reporting a `formed` field here would be
-/// inventing a measurement that was never made.
+/// `KlDetail`, and therefore has no `formed` boolean and no twist-register
+/// test — `report::check` never scores it.
 #[derive(Debug, Clone)]
 pub struct BklUnit {
     /// Its base pairs.
     pub pairs: Vec<(u32, u32)>,
     /// Mean pair distance, Angstrom, at the geometry `detect_bkls` was given.
-    /// The nanopore's seven read 10.79 A against 10.22-10.25 for its standard
-    /// KLs; `None` when the detector was called without coordinates.
+    /// `None` when the detector was called without coordinates.
     pub mean_pair_ang: Option<f64>,
-    /// Strand-rise asymmetry, Angstrom. PORT_LOG records this as the robust
-    /// geometric marker — 0.00 A on every standard KL measured in the registry,
-    /// 0.51 A on all seven nanopore bKLs — whereas a pair-distance window alone
-    /// misclassifies 5HTA and 6HBC_prog.
+    /// Strand-rise asymmetry, Angstrom. The robust geometric marker
+    /// distinguishing a bKL from a standard KL; a pair-distance window alone
+    /// is not sufficient to classify them.
     pub rise_asymmetry_ang: Option<f64>,
 }
 
@@ -346,15 +316,13 @@ impl ColourMode {
 
 /// Window half-width for the curvature map, in nucleotides.
 ///
-/// The HTML viewer measured this: at `W = 1` only 1% of nucleotides register any
-/// change, because the model moves whole base-pair steps and adjacent-triple
-/// angles are preserved almost exactly — the map comes out blank. `W = 3`
-/// resolves it.
+/// Below `W = 3` the map comes out blank: the model moves whole base-pair
+/// steps and adjacent-triple angles are preserved almost exactly, so a
+/// narrower window registers almost no change.
 pub const BEND_W: usize = 3;
 
-/// A consecutive-index step longer than this (nm) is a strand break, not a bond.
-/// From the HTML viewer, which notes consecutive indices in an oxDNA file are
-/// not necessarily bonded.
+/// A consecutive-index step longer than this (nm) is a strand break, not a
+/// bond: consecutive indices in an oxDNA file are not necessarily bonded.
 pub const BREAK_NM: f64 = 0.9;
 
 /// Everything the renderer and the UI read.
@@ -390,9 +358,8 @@ pub struct Scene {
     /// Curvature change, degrees, per nucleotide.
     pub bend_change_deg: Vec<f32>,
     /// Nucleotides whose curvature could not be measured (within `BEND_W` of a
-    /// strand break or an array end). These are **not** unbent — the HTML
-    /// viewer records that 17% of one design colours as cold for this reason —
-    /// so they are tracked and drawn in the neutral grey instead of ramp-cold.
+    /// strand break or an array end). These are **not** unbent, so they are
+    /// tracked and drawn in the neutral grey instead of ramp-cold.
     pub bend_unmeasured: Vec<bool>,
     /// Displacement from built, nm, per nucleotide.
     pub displacement_nm: Vec<f32>,
@@ -404,16 +371,12 @@ pub struct Scene {
     pub clashes: Vec<Clash>,
     /// The canonical frame the coarse coordinates were mapped into.
     ///
-    /// Carried so OTHER points in the design's own coordinates can be brought into
-    /// the same frame — the atomistic view is why it exists. PDB atoms arrive in the
-    /// design's coordinates while [`Self::pos`] is principal-axis projected, so
-    /// drawing the two together without this transform puts a correct-looking
-    /// molecule in the wrong place. Measured on `Nanopore_8H_bKL` before the fix:
-    /// the atom cloud's centroid sat 16.822 nm from the coarse structure's and the
-    /// worst single atom 40.110 nm from where it belonged. Measured by
-    /// `examples/phase9_frame_offset.rs`, which also reports 2.794 nm / 14.660 nm on
-    /// 3HT — the offset is not proportional to size, so a small design looking
-    /// roughly right was never evidence the transform was applied.
+    /// Carried so other points in the design's own coordinates (e.g. PDB atoms)
+    /// can be brought into the same frame: [`Self::pos`] is principal-axis
+    /// projected, so drawing untransformed coordinates alongside it puts a
+    /// correct-looking molecule in the wrong place. The offset is not
+    /// proportional to structure size, so a small design looking roughly right
+    /// is not evidence the transform was applied.
     pub frame: crate::camera::CanonicalFrame,
     /// The report itself, for the metrics panel.
     pub report_summary: ReportSummary,
@@ -438,14 +401,13 @@ pub struct ReportSummary {
     pub n_iter: usize,
     /// KLs formed / total.
     pub kl_formed: (usize, usize),
-    /// **Hard** clashes, under `CLASH_HARD_NM` = 0.45 nm. This is the number the
-    /// port's parity tables mean by "clashes"; it is `report.n_clashes_045`.
+    /// **Hard** clashes, under `CLASH_HARD_NM` = 0.45 nm; this is
+    /// `report.n_clashes_045`, not `clash_pairs.len()`.
     ///
-    /// It is NOT `clash_pairs.len()`, which counts every contact within the
-    /// wider `CLASH_CUTOFF_NM` = 0.60 nm reporting cutoff. Conflating them
-    /// overstates the problem badly: origami_base has **8 contacts under 0.60 nm
-    /// and 0 under 0.45** (its closest is 0.4594 nm), so the naive length would
-    /// report 8 hard clashes on a structure the parity table records as clean.
+    /// `clash_pairs.len()` counts every contact within the wider
+    /// `CLASH_CUTOFF_NM` = 0.60 nm reporting cutoff, and conflating the two
+    /// overstates the problem: a structure can have contacts under 0.60 nm and
+    /// zero under 0.45 nm.
     pub n_clashes: usize,
     /// Contacts between 0.45 and 0.60 nm — close, but not hard clashes. Reported
     /// separately rather than pooled, for the reason above.
@@ -461,12 +423,11 @@ pub struct ReportSummary {
 impl Scene {
     /// The label that must accompany any strain colouring.
     ///
-    /// Phase 1 established that once object terms attach, the `per_vertex` split
-    /// is **not** a partition of the total: Python splits only stretch, bending
-    /// and the point contact term per vertex, so every other term contributes
-    /// nothing there and `per_vertex.sum() < energy`. Faithful, but it means the
-    /// colouring shows *truss* strain, not total strain. The UI states this
-    /// rather than implying the colours sum to the energy.
+    /// The `per_vertex` split is **not** a partition of the total energy: only
+    /// stretch, bending and the point contact term are split per vertex, so
+    /// every other term contributes nothing there and `per_vertex.sum() <
+    /// energy`. The colouring shows *truss* strain, not total strain, and the
+    /// caption must state this rather than implying the colours sum to the energy.
     #[must_use]
     pub fn strain_caveat(&self) -> String {
         let pct = if self.energy_total.abs() > 0.0 {
@@ -483,20 +444,17 @@ impl Scene {
 
     /// What the shift-from-built ramp encodes, with its units and its cap.
     ///
-    /// This is the DEFAULT colour mode from Phase 9, so the caption matters: the
-    /// quantity is |pos_relaxed - pos_built| per nucleotide in nm, but the colour is
-    /// its **percentile rank**, not the distance. A rank ramp shows where a
-    /// structure moved most relative to the rest of itself, which is what makes it
-    /// readable across designs whose absolute shifts differ by orders of magnitude
-    /// — and it means two nucleotides a hue apart have not necessarily moved by
-    /// proportionally different amounts. The nm span is therefore stated.
+    /// The underlying quantity is |pos_relaxed - pos_built| per nucleotide in
+    /// nm, but the colour is its **percentile rank**, not the distance — this
+    /// makes it readable across designs whose absolute shifts differ by orders
+    /// of magnitude, but means two nucleotides a hue apart have not
+    /// necessarily moved by proportionally different amounts.
     ///
-    /// **A different quantity from [`Self::strain_caveat`]**, which is truss strain
-    /// (stretch + bend) and not a partition of the total energy. Neither caption is
-    /// reusable for the other mode.
+    /// A different quantity from [`Self::strain_caveat`] (truss strain); neither
+    /// caption is reusable for the other mode.
     ///
     /// Below `colour::FLAT_SPREAD_EPS` of spread the ramp is deliberately flat
-    /// rather than amplifying round-off into a false pattern; that case is named.
+    /// rather than amplifying round-off into a false pattern.
     #[must_use]
     pub fn displacement_caveat(&self) -> String {
         let (lo, hi) = self
@@ -628,10 +586,9 @@ impl Scene {
 
 /// Build a scene from a solved case.
 ///
-/// `pos_relaxed` is the solved geometry; `report` its assessment. `energy_total`
-/// and `per_vertex` come from one `energy_gradient_full` call at the relaxed
-/// geometry — passed in rather than recomputed so the strain map and the energy
-/// it is captioned with cannot come from two different evaluations.
+/// `energy_total` and `per_vertex` must come from one `energy_gradient_full`
+/// call at the relaxed geometry, so the strain map and its energy caption
+/// agree.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn build_scene(
@@ -645,14 +602,13 @@ pub fn build_scene(
 ) -> Scene {
     let n = pos_relaxed.len();
 
-    // One canonical frame, derived from the RELAXED structure and applied to
-    // both geometries. Framing them independently would make the overlay show a
-    // difference in viewpoint on top of the difference in structure.
+    // One canonical frame, derived from the relaxed structure, is applied to
+    // both geometries so the overlay shows only structural difference.
     let frame = canonical_frame(pos_relaxed, None);
     let built_framed = {
         let f = canonical_frame(&case.pos_built, Some(pos_relaxed));
-        // `canonical_frame` re-derives flips from the projected BUILT cloud;
-        // force the relaxed structure's flips so the two share one frame exactly.
+        // Force the relaxed structure's flips onto the built cloud so both share
+        // one frame exactly.
         let raw =
             rnatwine_core::analysis::report::principal_frame(&case.pos_built, Some(pos_relaxed));
         let _ = f;
@@ -674,16 +630,14 @@ pub fn build_scene(
         })
         .collect();
 
-    // ── kissing loops ────────────────────────────────────────────────────────
-    // Connectivity comes from the case's KL list, which came from the .txt —
-    // NEVER from geometry (domain rule 1). Openness comes from the case's
-    // open-loop list, which is geometry-derived via the MAX rung gap; `dE` is
-    // not consulted anywhere, because `dE == 0.0` occurs in the wild.
+    // Connectivity comes from the case's KL list, never from geometry. Openness
+    // comes from the geometry-derived open-loop list (max rung gap); `dE` is not
+    // consulted, since `dE == 0.0` occurs for genuine formed loops.
     let detail_by_key: HashMap<&str, &KlDetail> =
         report.kl.iter().map(|d| (d.key.as_str(), d)).collect();
     let open_keys: std::collections::HashSet<&str> =
         case.open_loops.iter().map(|k| k.key.as_str()).collect();
-    // bKL pairs, so a rung that is really an undeclared bKL is drawn as one.
+    // A rung that is really an undeclared bKL pair must be drawn as one.
     let mut bkl_pair_of: HashMap<(usize, usize), u32> = HashMap::new();
     for (idx, u) in bkls.iter().enumerate() {
         for &(a, b) in &u.pairs {
@@ -724,9 +678,8 @@ pub fn build_scene(
         });
     }
 
-    // ── bonds ────────────────────────────────────────────────────────────────
-    // Pairs that belong to a KL are drawn as KL bonds rather than rungs, so the
-    // thing the solve is for is not hidden inside the base-pair layer.
+    // Pairs belonging to a KL are drawn as KL bonds rather than rungs, so the
+    // solve target is not hidden inside the base-pair layer.
     let mut kl_bond_of: HashMap<(usize, usize), u32> = HashMap::new();
     for (idx, u) in kl_units.iter().enumerate() {
         for &(a, b) in &u.pairs {
@@ -739,10 +692,9 @@ pub fn build_scene(
     let mut backbone_bonds: Vec<Bond> = Vec::new();
     for (&(a, b), &cls) in case.edges.iter().zip(case.edge_class.iter()) {
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        // The two cross-diagonals per base-pair step supply torsional rigidity
-        // (domain rule 4) but are not physical bonds; drawing them turns every
-        // duplex into an opaque ladder of X's. They are omitted from the picture
-        // and their presence is reported in the stats panel instead.
+        // Cross-diagonals provide torsional rigidity but are not physical bonds;
+        // drawing them would turn every duplex into an opaque ladder. They are
+        // omitted here and reported in the stats panel instead.
         let kind = match cls {
             EdgeClass::Backbone => BondKind::Backbone,
             EdgeClass::Crossov => BondKind::Crossover,
@@ -759,7 +711,6 @@ pub fn build_scene(
             backbone_bonds.push(bond);
         }
         // A rung that is really an undeclared bKL pair becomes a bKL bond.
-        // Without this it is one of ~1000 visually identical grey sticks.
         if kind == BondKind::Rung && bkl_pair_of.contains_key(&(lo, hi)) {
             bonds.push(Bond {
                 i: lo as u32,
@@ -788,10 +739,8 @@ pub fn build_scene(
         }
         bonds.push(bond);
     }
-    // KL pairs with no corresponding edge — an OPEN KL carries no stack edges
-    // (domain rule 3), so its pairs are exactly the ones missing here. Drawing
-    // them is the whole point: an open loop must be visible as a gap that is
-    // spanned by a marker, not as nothing at all.
+    // An open KL carries no stack edges, so its pairs are exactly the ones
+    // missing here; they must still be drawn, as a gap spanned by a marker.
     let drawn: std::collections::HashSet<(u32, u32)> = bonds.iter().map(|b| (b.i, b.j)).collect();
     for (idx, u) in kl_units.iter().enumerate() {
         for &(a, b) in &u.pairs {
@@ -824,10 +773,9 @@ pub fn build_scene(
     let bend_change_deg: Vec<f32> = (0..n).map(|i| ((c1[i] - c0[i]).abs()) as f32).collect();
     let bend_unmeasured: Vec<bool> = m0.iter().map(|&m| !m).collect();
 
-    // Displacement is measured against the built geometry AFTER Kabsch
-    // alignment, matching `report::check`'s rmsd_nm. Without the alignment a
-    // structure that merely rotated as a rigid body reads as having moved
-    // everywhere.
+    // Displacement is measured against the built geometry after Kabsch
+    // alignment, matching `report::check`'s rmsd_nm; without alignment a rigid
+    // rotation would read as motion everywhere.
     let aligned = rnatwine_core::analysis::report::kabsch_align(pos_relaxed, &case.pos_built);
     let displacement_nm: Vec<f32> = (0..n)
         .map(|i| {
@@ -898,10 +846,8 @@ fn stack_assignment(n: usize, segments: &[Vec<(usize, usize)>]) -> Vec<i32> {
 
 /// Indices `i` where the step `i -> i+1` exceeds [`BREAK_NM`].
 ///
-/// Detected from the BUILT coordinates, and used for both geometries: a break is
-/// a property of the design's chain topology, not of one relaxation. Detecting
-/// it separately per geometry would let a relaxation that stretched a step past
-/// the threshold silently erase a backbone segment.
+/// Detected from the built coordinates and used for both geometries, since a
+/// break is a property of the design's topology, not of one relaxation.
 fn break_set(p: &[[f64; 3]]) -> Vec<bool> {
     let n = p.len();
     let mut b = vec![false; n];
@@ -916,11 +862,8 @@ fn break_set(p: &[[f64; 3]]) -> Vec<bool> {
 
 /// Turn angle across a +/-`w` window, degrees, and a per-index measured flag.
 ///
-/// Triples spanning a strand break are skipped: a break is not a bend. So are
-/// indices within `w` of either end. The flag exists because those unmeasured
-/// indices must not be painted as "unbent" — the HTML viewer records 17% of one
-/// design colouring cold for exactly this reason, and not one of them was a
-/// genuinely measured zero.
+/// Triples spanning a strand break are skipped, and so are indices within `w`
+/// of either end. Unmeasured indices must not be painted as "unbent".
 fn curvature(p: &[[f64; 3]], breaks: &[bool], w: usize) -> (Vec<f64>, Vec<bool>) {
     let n = p.len();
     let mut t = vec![0.0f64; n];
@@ -928,8 +871,8 @@ fn curvature(p: &[[f64; 3]], breaks: &[bool], w: usize) -> (Vec<f64>, Vec<bool>)
     if n < 2 * w + 1 {
         return (t, measured);
     }
-    // The window is `[i - w, i + w)` — half-open, matching the original index
-    // loop exactly. `i + w` is in bounds because `i < n - w`.
+    // The window is `[i - w, i + w)`, half-open; `i + w` is in bounds because
+    // `i < n - w`.
     'outer: for i in w..n - w {
         if breaks[i - w..i + w].iter().any(|&b| b) {
             continue 'outer;
@@ -951,15 +894,14 @@ fn to_f32(v: [f64; 3]) -> Vec3 {
     [v[0] as f32, v[1] as f32, v[2] as f32]
 }
 
-/// Orthonormal basis with `z` along `axis` — the cylinder orientation helper,
-/// exported because both the mesh and impostor paths need it.
+/// Orthonormal basis with `z` along `axis`, for cylinder orientation.
+/// Exported because both the mesh and impostor paths need it.
 #[must_use]
 pub fn basis_from_axis(axis: Vec3) -> (Vec3, Vec3) {
     let z = axis;
     // Choose the reference least aligned with z, so the cross product is never
-    // near-degenerate. The classic bug here is a fixed [0,1,0] reference, which
-    // produces NaNs for any perfectly vertical bond — and a duplex axis lying on
-    // a world axis is common, not exotic, after principal-axis framing.
+    // near-degenerate: a fixed [0,1,0] reference produces NaNs for a
+    // perfectly vertical bond.
     let r = if z[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
@@ -989,10 +931,8 @@ mod tests {
 
     #[test]
     fn the_5hta_and_6hbc_body_loops_classify_as_mis_registered_not_open() {
-        // The measured population: every rung gap closes to 10.03 A but twist
-        // errors land at 17.1-17.3 deg against the 5 deg tolerance. Reporting
-        // these as "open" or "failed" without the twist number is the misreading
-        // the brief forbids.
+        // Rung gaps closing near 10.03 A with twist errors of 17-18 deg against a
+        // 5 deg tolerance must classify as mis-registered, not open or failed.
         for twist in [17.1, 17.2, 17.3] {
             let u = unit("body", 10.031, twist, false);
             assert_eq!(
@@ -1007,9 +947,9 @@ mod tests {
 
     #[test]
     fn the_6hbc_clasp_loop_is_a_separate_population_from_its_body_loops() {
-        // Measured: clasp gap 9.780 A / twist 80.707 deg against the four body
-        // loops' 10.031 / 17.2-17.3. It had to TRAVEL rather than re-register,
-        // and collapsing the two into one mean describes neither.
+        // A clasp loop with a small gap but large twist error is a separate
+        // population from body loops with small gap and small twist error;
+        // pooling them into one mean describes neither.
         let clasp = unit("clasp", 9.780, 80.707, false);
         assert_eq!(clasp.failure_mode(), FailureMode::Travelled);
 
@@ -1026,18 +966,17 @@ mod tests {
         }
         assert_eq!(groups.get(&FailureMode::MisRegistered), Some(&4));
         assert_eq!(groups.get(&FailureMode::Travelled), Some(&1));
-        // And the pooled mean is the number that must never be reported alone:
-        // 29.9 deg describes neither the 17.2 population nor the 80.7 one.
+        // The pooled mean must never be reported alone: it describes neither
+        // population it was averaged from.
         let pooled: f64 =
             scene_kls.iter().map(|u| u.twist_error_deg).sum::<f64>() / scene_kls.len() as f64;
         assert!((29.0..31.0).contains(&pooled));
     }
 
     #[test]
-    fn a_genuinely_open_nanopore_loop_is_not_called_mis_registered() {
-        // The nanopore's two open loops read MAX rung gaps of 24.18 and 24.63 A.
-        // Their means (15.80 / 16.06) are what `is_open` would misjudge — but
-        // either way they must not land in the closed-gap population.
+    fn a_genuinely_open_bkl_loop_is_not_called_mis_registered() {
+        // A genuinely open loop's max rung gap can exceed what its mean gap would
+        // suggest; either way it must not land in the closed-gap population.
         for gap in [24.18, 24.63, 15.80, 16.06] {
             assert_eq!(
                 unit("open", gap, 60.0, false).failure_mode(),
@@ -1056,8 +995,8 @@ mod tests {
 
     #[test]
     fn curvature_skips_triples_that_span_a_strand_break() {
-        // A break is not a bend. Two straight segments meeting at a break would
-        // otherwise register as a sharp bend at the join.
+        // A break is not a bend: two straight segments meeting at a break must
+        // not register as a sharp bend at the join.
         let mut p: Vec<[f64; 3]> = (0..10).map(|i| [f64::from(i) * 0.34, 0.0, 0.0]).collect();
         p.extend((0..10).map(|i| [50.0, f64::from(i) * 0.34, 0.0]));
         let b = break_set(&p);
@@ -1101,8 +1040,8 @@ mod tests {
 
     #[test]
     fn a_cylinder_basis_is_orthonormal_even_for_a_world_axis_bond() {
-        // A duplex axis lying exactly on a world axis is common after
-        // principal-axis framing, and a fixed [0,1,0] reference NaNs there.
+        // A duplex axis lying exactly on a world axis must not NaN; a fixed
+        // [0,1,0] reference would fail here.
         for axis in [
             [0.0, 1.0, 0.0],
             [0.0, -1.0, 0.0],
@@ -1127,8 +1066,7 @@ mod tests {
 
     #[test]
     fn bond_classes_have_distinct_radii_and_colours() {
-        // The brief requires rungs and crossovers to be visually separable from
-        // backbone. Distinctness is the assertable part of that.
+        // Rungs and crossovers must be visually separable from backbone.
         let kinds = [
             BondKind::Backbone,
             BondKind::Crossover,

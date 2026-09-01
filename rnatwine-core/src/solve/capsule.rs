@@ -1,35 +1,17 @@
-//! Ported from Python `solve/capsule.py`.
-//!
-//! Owned by the **Structural terms** track.
-//!
 //! Volumetric exclusion between helices, modelled as chains of capsules
 //! (cylinders with hemispherical caps) along each helix centreline. The energy is
-//! `0.5 k (R - d)^2` in the segment-to-segment distance `d`, so it is **monotone**
+//! `0.5 k (R - d)^2` in the segment-to-segment distance `d`, so it is monotone
 //! in separation.
 //!
-//! # Why volumetric exclusion is needed at all
+//! This is the only steric term in the adopted solved energy; the point-repulsion
+//! contact term attaches to the `BendableModel` `build_solve_model` returns, not to
+//! the plain relaxed model. Point repulsion is non-monotone in separation and can
+//! reach zero cost when helices interpenetrate, so it cannot prevent that by itself.
 //!
-//! This is the only steric term in the adopted solved energy — `ContactTerm`, the
-//! point-repulsion term, attaches to the `BendableModel` that `build_solve_model`
-//! returns, not to the `case.model` the plain route relaxes.
-//!
-//! Capsules are **not an optimisation** of point repulsion. The point term is
-//! *non-monotone*: two parallel duplexes cost 78.8 kT at 1.8 nm axis separation
-//! but **0.0 kT at 1.2 nm**, where the backbone spirals interdigitate and the
-//! cylinders overlap without any two points being close. A term that vanishes as
-//! two helices pass through each other cannot prevent them doing so, whatever its
-//! stiffness. That is the entire argument for this module.
-//!
-//! # Full backbone coverage
-//!
-//! `build_capsules` covers helices only, which left 13-22% of the backbone with no
-//! exclusion volume on every design audited (see [`uncovered_runs`] for the
-//! per-design table). Those gaps are not merely uncovered — 34-386 uncovered
-//! nucleotides per design sit 4.5-5.1 A from an unrelated strand against a 1.0 nm
-//! helix radius, i.e. interpenetrating. Two mechanisms close the gap:
+//! [`uncovered_runs`] finds backbone not covered by any helix capsule.
 //! [`segments_with_closable_loops`] gives a kissing loop a pseudo-segment so a
 //! travelling clasp carries volume, and [`add_strand_capsules`] covers everything
-//! else at the measured single-strand radius.
+//! else at the single-strand radius.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -39,50 +21,48 @@ use crate::linalg::{add, scale};
 /// Nucleotides a strand-capsule parent search will walk before giving up.
 ///
 /// A linker emerging from a helix lies against that helix by construction, so it
-/// must inherit that helix's coaxial chain; 12 nt covers the unpaired runs
-/// measured. Python: `STRAND_PARENT_WINDOW`.
+/// must inherit that helix's coaxial chain.
 pub const STRAND_PARENT_WINDOW: usize = 12;
 
-/// Single-strand capsule radius, nm — a measured C1'-C1' bound, not a helix's
-/// half-width. Python: `SINGLE_STRAND_RADIUS_NM`.
+/// Single-strand capsule radius, nm — a C1'-C1' bound, not a helix's half-width.
 pub const SINGLE_STRAND_RADIUS_NM: f64 = 0.30;
 
 /// Nucleotides per single-strand capsule.
 ///
 /// A lone strand is flexible, so a capsule spanning many nucleotides would cut
 /// corners through space the strand does not occupy; 2 keeps each capsule to one
-/// backbone step. Python: `NT_PER_STRAND_CAPSULE`.
+/// backbone step.
 pub const NT_PER_STRAND_CAPSULE: usize = 2;
 
 /// Helix capsule radius, nm — the geometric A-form half-width.
 ///
-/// **Must not be tuned to experimental packing distances**: matured structures
-/// have attractive ribose-zipper packing this model lacks, so fitting to them
-/// would compensate for a missing attraction with a wrong exclusion.
+/// Must not be tuned to experimental packing distances: matured structures have
+/// attractive ribose-zipper packing this model lacks, so fitting to them would
+/// compensate for a missing attraction with a wrong exclusion.
 pub const HELIX_RADIUS_NM: f64 = 1.00;
 
 /// Base pairs per capsule along a helix.
 ///
 /// Short enough that a bent helix is tracked well by straight segments, long
-/// enough to keep the pair count down. Python: `BP_PER_CAPSULE`.
+/// enough to keep the pair count down.
 pub const BP_PER_CAPSULE: usize = 4;
 
 /// Smoothing window for centreline extraction, bp.
 ///
-/// One helical turn — which is exactly what cancels the base-pair-midpoint spiral
-/// that makes short-stem axis fits unreliable. Python: `TURN_BP`.
+/// One helical turn, which cancels the base-pair-midpoint spiral that makes short-stem
+/// axis fits unreliable.
 pub const TURN_BP: usize = 11;
 
 /// Capsule stiffness, pN/nm.
 ///
 /// Matched to `K_REP_DEFAULT` so a volume overlap and a point clash are priced
-/// comparably. Python: `K_CYL`.
+/// comparably.
 pub const K_CYL: f64 = 6000.0;
 
 /// Minimum backbone separation, in nucleotides, for two capsules to interact.
 ///
 /// Capsules on helices connected along the strand path are skipped: coaxial
-/// neighbours are **supposed** to touch end to end. Python: `MIN_NT_SEPARATION`.
+/// neighbours are supposed to touch end to end.
 pub const MIN_NT_SEPARATION: usize = 6;
 
 /// Default margin below the built separation for a floored rest distance, nm.
@@ -90,16 +70,12 @@ pub const FLOOR_MARGIN_NM: f64 = 0.02;
 
 /// A sparse row of the centreline map `W`: `(nucleotide, weight)` pairs.
 ///
-/// Python holds `W` as a dense `(n_node, n_nt)` array and converts it to
-/// `scipy.sparse.csr_matrix`, noting it is ~1.7% nonzero — each capsule node draws
-/// on one helical turn of base pairs out of every nucleotide in the design, so a
-/// dense matmul spends 98% of its work multiplying by zero. This port is sparse
-/// from the start; no dense intermediate is ever built.
+/// Each capsule node draws on one helical turn of base pairs out of every
+/// nucleotide in the design, so the map is kept sparse throughout; no dense
+/// intermediate is built.
 pub type WRow = Vec<(usize, f64)>;
 
 /// The capsule chain geometry: nodes, capsules, and which pairs may interact.
-///
-/// Python: the dict returned by `build_capsules`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CapsuleData {
     /// Centreline map, one sparse row per node: `node_k = sum_i W[k][i] * pos[i]`.
@@ -120,13 +96,11 @@ pub struct CapsuleData {
 
 /// Moving-average operator with edge clamping, as sparse rows.
 ///
-/// Python: `_smoothing_matrix`, which builds it dense. The window is forced odd
-/// (`n` if `n` is odd, else `n - 1`, capped at `window`) so the average is
-/// centred; indices are clamped to `[0, n-1]`, which means an edge node averages
-/// the boundary value multiple times. That clamping is deliberate — it keeps the
-/// centreline from bending outward at the ends — and is reproduced exactly,
-/// including the repeated-index accumulation (`M[k, j] += ...`, so a clamped index
-/// hit twice gets twice the weight).
+/// The window is forced odd (`n` if `n` is odd, else `n - 1`, capped at `window`) so
+/// the average is centred; indices are clamped to `[0, n-1]`, so an edge node
+/// averages the boundary value multiple times. This clamping is deliberate — it
+/// keeps the centreline from bending outward at the ends — including the
+/// repeated-index accumulation: a clamped index hit twice gets twice the weight.
 #[must_use]
 pub fn smoothing_matrix(n: usize, window: usize) -> Vec<WRow> {
     if n == 0 {
@@ -156,10 +130,9 @@ pub fn smoothing_matrix(n: usize, window: usize) -> Vec<WRow> {
 
 /// Build the capsule chain for every helix, plus the linear map that makes it.
 ///
-/// Python: `build_capsules`. Each node is a smoothed base-pair midpoint; capsules
-/// join consecutive sampled nodes. Stacks shorter than `min_bp` are skipped —
-/// a short stack has no reliable centreline — which is one of the two causes of
-/// the coverage gap [`uncovered_runs`] measures.
+/// Each node is a smoothed base-pair midpoint; capsules join consecutive sampled
+/// nodes. Stacks shorter than `min_bp` are skipped — a short stack has no reliable
+/// centreline.
 #[must_use]
 pub fn build_capsules(
     pos: &Positions,
@@ -233,26 +206,21 @@ pub fn build_capsules(
     data
 }
 
-/// Capsule pairs allowed to interact. **THE ONE eligibility rule**, used by every
+/// Capsule pairs allowed to interact. The one eligibility rule, used by every
 /// rebuild.
 ///
-/// Python: `eligible_pairs`, whose docstring records the regression that made it a
-/// single function. There are **three** tests, not one:
+/// Three tests, not one:
 ///
 /// 1. different helix,
 /// 2. no shared nucleotides,
 /// 3. more than [`MIN_NT_SEPARATION`] nucleotides apart along the backbone.
 ///
-/// Two rebuilds added by the full-coverage work re-derived `pairs` with only test
-/// 1, so every strand capsule was paired with the helix it is covalently
-/// *attached* to, one or two nucleotides away. Measured consequence: KL twist
-/// error went from 0.17 deg to 39-48 deg — the loop closed in distance (rung
-/// 10.23 -> 9.86-9.94 A) while its register was destroyed — and 177-667 of capsule
-/// energy was left at the minimum, because a linker cannot be pushed off the helix
-/// it emerges from and the term was applying an unresolvable torque at the loop.
+/// All three must be applied: a rebuild that only checks helix identity pairs each
+/// strand capsule with the helix it is covalently attached to, destroying loop
+/// register and leaving capsule energy stuck at a minimum from an unresolvable torque.
 ///
 /// `groups` additionally drops pairs within one coaxial chain. A capsule with an
-/// **empty** group is kept against everything: an unknown group must not silently
+/// empty group is kept against everything: an unknown group must not silently
 /// disable exclusion.
 #[must_use]
 pub fn eligible_pairs(
@@ -286,7 +254,7 @@ pub fn eligible_pairs(
     out
 }
 
-/// Whether two sorted index lists share an element. Python: `np.intersect1d(...).size`.
+/// Whether two sorted index lists share an element.
 fn shares_any(a: &[usize], b: &[usize]) -> bool {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -301,9 +269,8 @@ fn shares_any(a: &[usize], b: &[usize]) -> bool {
 
 /// Minimum `|x - y|` over two sorted index lists.
 ///
-/// Python: `np.abs(na[:, None] - nb[None, :]).min()`, an `O(n*m)` outer difference;
-/// a merge walk over the sorted lists gives the same answer in `O(n + m)`, which
-/// matters because this runs over every capsule pair (157335 on the nanopore).
+/// A merge walk over the sorted lists, `O(n + m)`, since this runs over every
+/// capsule pair.
 fn min_nt_gap(a: &[usize], b: &[usize]) -> usize {
     let (mut i, mut j, mut best) = (0, 0, usize::MAX);
     while i < a.len() && j < b.len() {
@@ -322,11 +289,8 @@ fn min_nt_gap(a: &[usize], b: &[usize]) -> usize {
 
 /// Eligible pairs, additionally dropping any pair whose capsules share a group.
 ///
-/// Python: `pairs_excluding_groups`, which delegates to `eligible_pairs` for
-/// exactly the reason its docstring gives — an earlier version re-derived the
-/// tests and silently dropped the last two, destroying the KL twist register.
-/// Delegation is the whole point of the function, so it is preserved rather than
-/// inlined.
+/// Delegates to [`eligible_pairs`] so all three eligibility tests are always
+/// applied together; re-deriving them independently risks silently dropping one.
 #[must_use]
 pub fn pairs_excluding_groups(
     data: &CapsuleData,
@@ -337,19 +301,14 @@ pub fn pairs_excluding_groups(
 
 /// Consecutive runs of nucleotides that no capsule covers.
 ///
-/// Python: `uncovered_runs`. Two causes, needing one fix each:
+/// Two causes:
 ///
 /// - **in no segment**: unpaired backbone (linkers, bulges, loop-outs) the
 ///   dot-bracket never pairs. [`segments_with_closable_loops`] rescues KL loops
 ///   specifically; this covers everything else.
-/// - **in a segment shorter than `min_bp`**: 3-bp stacks and dovetails, dropped by
+/// - **in a segment shorter than `min_bp`**: short stacks and dovetails, dropped by
 ///   [`build_capsules`] because a short stack has no reliable centreline. They
 ///   still occupy space.
-///
-/// Measured across the nine revised designs at shipped settings, 13-22% of the
-/// backbone was uncovered: 3HT 58/262, 5HTA 80/544, 6HBC_prog 126/720,
-/// Nanopore_8H_bKL 481/2573, with the split between the two causes running roughly
-/// 60/40 in favour of "in no segment".
 #[must_use]
 pub fn uncovered_runs(data: &CapsuleData, n_nt: usize) -> Vec<Vec<usize>> {
     let mut covered = HashSet::new();
@@ -375,15 +334,13 @@ pub fn uncovered_runs(data: &CapsuleData, n_nt: usize) -> Vec<Vec<usize>> {
 
 /// Append single-strand capsules over `runs`.
 ///
-/// Python: `add_strand_capsules`. A strand capsule's nodes **are** nucleotide
-/// positions (weight 1 on one nucleotide), not smoothed base-pair midpoints —
-/// there is no duplex to take a centreline through. That keeps `W` exact and the
-/// gradient unchanged in form, so the same machinery applies without modification.
+/// A strand capsule's nodes are nucleotide positions (weight 1 on one nucleotide),
+/// not smoothed base-pair midpoints — there is no duplex to take a centreline
+/// through. That keeps `W` exact and the gradient unchanged in form.
 ///
-/// A run of a single nucleotide still gets a capsule, **degenerate in length**
-/// (both endpoints the same node). [`seg_seg`] handles a zero-length segment as a
-/// point, so a lone bulged nucleotide carries exclusion volume rather than being
-/// skipped.
+/// A run of a single nucleotide still gets a capsule, degenerate in length (both
+/// endpoints the same node); [`seg_seg`] handles a zero-length segment as a point,
+/// so a lone bulged nucleotide carries exclusion volume rather than being skipped.
 ///
 /// Each run gets its own synthetic helix index, so strand capsules on different
 /// runs are eligible against one another.
@@ -430,15 +387,14 @@ pub fn add_strand_capsules(
 
 /// Closest approach between two segments: `(distance, s, t, delta)`.
 ///
-/// Python: `_seg_seg`. `s` and `t` are the clamped parameters along
-/// `P1 -> Q1` and `P2 -> Q2`; `delta` is the vector between the two closest points,
-/// pointing from segment 1 to segment 2.
+/// `s` and `t` are the clamped parameters along `P1 -> Q1` and `P2 -> Q2`; `delta`
+/// is the vector between the two closest points, pointing from segment 1 to
+/// segment 2.
 ///
 /// The three-step clamp (solve for `s`, clamp; recompute `t`, clamp; recompute `s`,
-/// clamp) is Ericson's routine and is reproduced in Python's exact order — the
-/// order determines which endpoint wins on a degenerate configuration, and a
-/// different order gives a different (still valid) closest pair with a different
-/// gradient.
+/// clamp) is Ericson's routine; its order determines which endpoint wins on a
+/// degenerate configuration, and a different order gives a different (still valid)
+/// closest pair with a different gradient.
 #[must_use]
 pub fn seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f64, f64, Vec3) {
     let d1 = sub(q1, p1);
@@ -461,7 +417,7 @@ pub fn seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f64, f64, Vec3) 
     (norm(delta), s, t, delta)
 }
 
-/// Volumetric exclusion term. Python: `CapsuleContact`.
+/// Volumetric exclusion term.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CapsuleContact {
     /// Capsule geometry and eligibility.
@@ -490,13 +446,11 @@ pub struct CapsuleContact {
 }
 
 impl CapsuleContact {
-    /// Build the term. Python: `CapsuleContact.__init__`.
+    /// Build the term.
     ///
-    /// `groups` is the coaxial-chain assignment from [`capsule_groups`]; pass
-    /// `None` to skip same-chain exclusion. Python computes it internally from
-    /// `case`, guarded by a bare `except` whose comment says "a grouping failure
-    /// must not silently disable exclusion; keep every pair" — that fallback is the
-    /// caller's job here, since this crate has no exceptions to swallow.
+    /// `groups` is the coaxial-chain assignment from [`capsule_groups`]; pass `None`
+    /// to skip same-chain exclusion. A grouping failure must not silently disable
+    /// exclusion — the fallback of keeping every pair is the caller's responsibility.
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn new(
@@ -517,8 +471,7 @@ impl CapsuleContact {
         if cover_all {
             let runs = uncovered_runs(&data, pos0.len());
             if !runs.is_empty() {
-                // Python's count, reproduced verbatim including its integer
-                // arithmetic: ceil over (nt_per - 1) steps, floored at 1 per run.
+                // Count of strand capsules per run: ceil over (nt_per - 1) steps, floored at 1 per run.
                 n_strand_caps = runs
                     .iter()
                     .map(|r| {
@@ -550,11 +503,9 @@ impl CapsuleContact {
             n_nt: pos0.len(),
         };
 
-        // Per-pair rest distance. Normally 2r, but FLOORED at the built separation
-        // wherever the design is already tighter -- otherwise the term fights
-        // PyfuRNAce's own packing (473 such pairs across six designs). A pair that
-        // starts at 1.26 nm is allowed to stay there and is penalised only if it
-        // closes further.
+        // Per-pair rest distance is normally 2r, but floored at the built separation
+        // wherever the design is already tighter, so the term does not fight existing
+        // packing: a pair that starts closer than 2r is penalised only if it closes further.
         let sum_radii: Vec<f64> = me
             .data
             .pairs
@@ -636,28 +587,21 @@ impl CapsuleContact {
 
     /// Energy, writing the gradient into a zeroed `3N` buffer.
     ///
-    /// Python: `CapsuleContact.energy_gradient`. Two things about the gradient:
+    /// The envelope theorem applies: `s` and `t` are optimal (or clamped at a boundary),
+    /// so only the explicit dependence through the four endpoints contributes — there is
+    /// no `ds/dx` term. The node gradient is mapped back to nucleotides by `W^T`, which
+    /// makes the smoothed centreline differentiable end to end.
     ///
-    /// - The **envelope theorem** applies: `s` and `t` are optimal (or clamped at a
-    ///   boundary), so only the explicit dependence through the four endpoints
-    ///   contributes. There is no `ds/dx` term, and adding one would be wrong.
-    /// - The node gradient is mapped back to nucleotides by `W^T`, which is what
-    ///   makes the smoothed centreline differentiable end to end.
-    ///
-    /// Python prefilters pairs through a k-d tree on capsule midpoints
-    /// (`_active_pairs`). That is an **optimisation with no effect on the answer** —
-    /// its own docstring says it "keeps the exact set of pairs that could possibly
-    /// interact" — so this port applies the same midpoint bound inline as a cheap
-    /// rejection test rather than building a spatial index. The `d < rest` test that
-    /// follows is exact either way.
+    /// Pairs are prefiltered by a midpoint distance bound before the exact `d < rest`
+    /// test; the bound is exact, not an approximation, so it changes performance and
+    /// not the result.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.data.pairs.is_empty() {
             return 0.0;
         }
         let nodes = self.nodes(pos);
-        // Midpoint prefilter, matching Python's `_active_pairs` bound: two capsules
-        // can only overlap if their midpoints are within half their lengths plus
-        // the rest distance.
+        // Midpoint prefilter: two capsules can only overlap if their midpoints are
+        // within half their lengths plus the rest distance.
         let mid: Vec<Vec3> = self
             .data
             .caps
@@ -685,9 +629,8 @@ impl CapsuleContact {
             if d >= r {
                 continue;
             }
-            // Python: `d_a = np.maximum(d[act], 1e-9)` — a floor on the distance
-            // used for both the gap and the normal, so two coincident capsules give
-            // a finite force in an arbitrary but finite direction rather than NaN.
+            // Floor on the distance used for both the gap and the normal, so two coincident
+            // capsules give a finite force in an arbitrary but finite direction rather than NaN.
             let d_a = d.max(1e-9);
             let gap = r - d_a;
             e += 0.5 * self.k * gap * gap;
@@ -745,19 +688,10 @@ impl crate::solve::Term for CapsuleContact {
 /// `case.segments` plus one pseudo-segment per kissing loop, so a **travelling**
 /// clasp carries exclusion volume.
 ///
-/// Python: `segments_with_closable_loops`. The defect this fixes: a kissing loop's
-/// nucleotides are unpaired in the input dot-bracket — the solver pairs them
-/// during the fold — so they belong to no segment and get no capsule. Measured on
-/// `multilayer_far_connect`, the 12 uncovered KL nucleotides were all in the clasp
-/// that travels 127.0 A to 12.4 A to close, and with no capsule it passed straight
-/// through a neighbouring helix: all 18 clasp nucleotides ended 0.39-0.89 nm from a
-/// stacked nucleotide against a 1.0 nm helix radius, fully interpenetrating.
-///
-/// **Lowering `min_bp` does not help** — these nucleotides are absent from
-/// `segments` at any threshold, because they are unpaired rather than in a short
-/// stack. A formed 6-bp loop *is* a duplex, so treating its rungs as base pairs is
-/// the same approximation the KL template, the stem braces and the pose term
-/// already make.
+/// A kissing loop's nucleotides are unpaired in the input dot-bracket, so they
+/// belong to no segment and get no capsule unless added here. Lowering `min_bp`
+/// does not help: these nucleotides are absent from `segments` at any threshold
+/// because they are unpaired rather than in a short stack.
 ///
 /// Pseudo-segments shorter than `min_bp` are still dropped by [`build_capsules`],
 /// so a 6-bp loop needs `min_bp <= 6` to be covered; that is the shipped default.
@@ -773,7 +707,7 @@ pub fn segments_with_closable_loops(
             continue;
         }
         // Pairs as given are already rung 0..n-1 of the interface, so consecutive
-        // entries are consecutive base-pair steps — which is what `build_capsules`
+        // entries are consecutive base-pair steps, matching what `build_capsules`
         // assumes of a segment.
         out.push(kp.clone());
     }
@@ -782,23 +716,9 @@ pub fn segments_with_closable_loops(
 
 /// Which coaxial chain each capsule belongs to. One entry per capsule; may be empty.
 ///
-/// Python: `capsule_groups`. The designer's rule is that capsules should cover the
-/// whole coax of each coaxial chain, and the consequence for *this* term is the
-/// pairing rule: [`build_capsules`] makes a pair eligible whenever two capsules sit
-/// on different **helices**, and two helices stacked end to end in one coaxial
-/// chain are different helices — so a straight bundle was repelling itself at every
-/// coaxial junction, where by design the two stacks nearly touch.
-///
-/// Classifying 6HBC's overlapping pairs at the folded state, 113 of 201 overlaps
-/// were same-chain under the broken rule — including the deepest single overlap
-/// (0.888 nm) — and with the rule correct every remaining overlap is a legitimate
-/// contact between different chains, at a tenth the penetration (19 overlaps,
-/// 0.005-0.104 nm).
-///
-/// Worth knowing before treating this as load-bearing: the grouping is kept because
-/// the pairs it removes are genuinely wrong to include, **not** because it changed
-/// a result. [`MIN_NT_SEPARATION`] already excludes almost everything it targets,
-/// and its effect on 6HBC's fold is nil to three decimals.
+/// A pair is eligible whenever two capsules sit on different helices, so two
+/// helices stacked end to end in one coaxial chain must be grouped together or
+/// they repel each other at the coaxial junction, where the two stacks nearly touch.
 ///
 /// A **strand** capsule's group is its *parent* chain — the chain of the nearest
 /// covalently adjacent helix — because a linker emerging from a helix lies against
@@ -872,9 +792,8 @@ mod tests {
 
     /// Two parallel ideal duplexes, axes `sep` nm apart along x.
     ///
-    /// Written to be the geometry the module docs describe: at `sep = 1.2` the
-    /// backbone spirals interdigitate, which is where point repulsion goes to zero
-    /// and volumetric exclusion must not.
+    /// At `sep = 1.2` the backbone spirals interdigitate, where point repulsion
+    /// goes to zero and volumetric exclusion must not.
     fn two_duplexes(n_bp: usize, sep: f64) -> (Positions, Vec<Vec<(usize, usize)>>) {
         let (r_bb, rise, delta) = (0.7553_f64, 0.281_f64, 81.39_f64.to_radians());
         let mut rows: Vec<Vec3> = Vec::new();
@@ -918,7 +837,7 @@ mod tests {
     #[test]
     fn the_smoothing_window_is_odd_clamped_and_normalised() {
         // Each row sums to 1 (it is an average), the window is capped at an odd
-        // value <= n, and edge rows clamp — so the first row's weight on index 0 is
+        // value <= n, and edge rows clamp, so the first row's weight on index 0 is
         // larger than 1/span.
         for n in [1usize, 4, 11, 12, 30] {
             let m = smoothing_matrix(n, TURN_BP);
@@ -968,7 +887,7 @@ mod tests {
             d.cap_helix.iter().all(|&h| h == 0),
             "helix 1 must be dropped"
         );
-        // And that is exactly the coverage gap `uncovered_runs` is for.
+        // That is exactly the coverage gap `uncovered_runs` is for.
         let runs = uncovered_runs(&d, pos.len());
         let uncovered: usize = runs.iter().map(Vec::len).sum();
         assert!(
@@ -979,8 +898,8 @@ mod tests {
 
     #[test]
     fn eligibility_applies_all_three_tests_not_just_different_helix() {
-        // The documented regression: with only the different-helix test, a strand
-        // capsule pairs with the helix it is covalently attached to.
+        // Eligibility must apply all three tests: with only the different-helix
+        // test, a strand capsule would pair with the helix it is covalently attached to.
         let (pos, segs) = two_duplexes(11, 3.0);
         let d = build_capsules(&pos, &segs, 6, BP_PER_CAPSULE, HELIX_RADIUS_NM, TURN_BP);
         // Add a strand capsule on nucleotides adjacent to helix 0's own indices.
@@ -1065,8 +984,8 @@ mod tests {
         let mut last = -1.0;
         for sep in [2.4_f64, 2.0, 1.8, 1.5, 1.2, 0.9, 0.6] {
             let (pos, segs) = two_duplexes(11, sep);
-            // No designed floor: the floor exists to accept the DESIGN's own
-            // packing, and here the built geometry is the geometry under test, so
+            // No designed floor here: the floor exists to accept a design's own
+            // packing, and this built geometry is the geometry under test, so
             // flooring would zero every energy by construction.
             let (e, _) = term(&pos, &segs, false).energy_gradient(&pos);
             assert!(
@@ -1080,8 +999,8 @@ mod tests {
 
     #[test]
     fn the_designed_floor_accepts_the_built_packing() {
-        // With the floor on, the built geometry costs ~0 however tight it is —
-        // that is the point: the term must not fight PyfuRNAce's own packing.
+        // With the floor on, the built geometry costs ~0 however tight it is:
+        // the term must not fight the caller's own packing.
         for sep in [1.2_f64, 0.9] {
             let (pos, segs) = two_duplexes(11, sep);
             let t = term(&pos, &segs, true);
@@ -1103,8 +1022,7 @@ mod tests {
     #[test]
     fn the_gradient_matches_a_central_difference_through_the_smoothed_centreline() {
         // The gradient goes through W^T, so this also tests that the smoothing
-        // operator is differentiated correctly — the part an analytic shortcut
-        // would get wrong.
+        // operator is differentiated correctly.
         let (pos, segs) = two_duplexes(11, 1.2);
         let t = term(&pos, &segs, false);
         let (e, _) = t.energy_gradient(&pos);
@@ -1118,38 +1036,17 @@ mod tests {
 
     #[test]
     fn the_finite_difference_residual_tracks_pythons_own_h_sweep() {
-        // WHY A SWEEP AND NOT A SINGLE TOLERANCE. This term's residual is
-        // NON-MONOTONE in h, and each regime has a different cause. Measured on the
-        // identical fixture (11-bp duplexes at 1.2 nm, no designed floor), Rust
-        // against Python:
+        // This term's finite-difference residual is non-monotone in h, so a single
+        // tolerance is wrong; each regime needs its own bound.
         //
-        //   h      Python     Rust       agreement
-        //   1e-5   9.6233e-1  9.6233e-1  5 digits
-        //   1e-6   2.8231e-7  8.8108e-8  3.2x apart
-        //   1e-7   3.4759e-6  3.4759e-6  5 digits
-        //   1e-8   2.6590e-5  2.7640e-5  4%
-        //
-        // The two ill-conditioned ends agree to 4-5 digits, and they are the
-        // informative ones:
-        //
-        //   - h = 1e-5 is large enough to move the closest-approach point across a
-        //     CLAMP boundary in `seg_seg`, so the central difference straddles two
-        //     branches of a piecewise-smooth function. Both implementations
-        //     reproduce 0.96 because they clamp in the same places — which is what
-        //     makes the three-step clamp order load-bearing.
-        //   - h = 1e-7 and 1e-8 are cancellation: E is ~1.1e4 here, so differencing
-        //     two nearly-equal energies loses digits as h shrinks. Python's own
-        //     docstring names this signature — error that GROWS as h shrinks is
-        //     floating-point cancellation, not a gradient fault.
-        //
-        // h = 1e-6 is the sweet spot and therefore the one point NOT pinned tightly.
-        // It is where the true residual is nearest zero, so what remains is
-        // last-bit noise whose size depends on summation order — and Rust's
-        // per-pair loop sums in a different order from numpy's vectorised
-        // reduction. Both are ~1e-7, about an ORDER below the h = 1e-7 value
-        // (measured ratios 39.5x in Rust, 12.3x in Python);
-        // asserting a 2x window on a noise floor would be asserting that two
-        // unrelated roundings agree.
+        // h = 1e-5 is large enough to move the closest-approach point across a
+        // CLAMP boundary in `seg_seg`, so the central difference straddles two
+        // branches of a piecewise-smooth function; consistent clamping is what
+        // makes the three-step clamp order load-bearing.
+        // h = 1e-7 and 1e-8 are floating-point cancellation: error that grows as h
+        // shrinks there is a cancellation signature, not a gradient fault.
+        // h = 1e-6 is the point where the true residual is nearest zero, so what
+        // remains is last-bit noise whose size depends on summation order.
         let (pos, segs) = two_duplexes(11, 1.2);
         let t = term(&pos, &segs, false);
         let probe = |h: f64| central_difference_max_rel(&pos, |p| t.energy_gradient(p), h, None);
@@ -1198,7 +1095,7 @@ mod tests {
         // Separate chains: nothing is removed.
         let g_two = capsule_groups(&d, &segs, &[vec![0], vec![1]]);
         assert_eq!(pairs_excluding_groups(&d, &g_two).len(), n_all);
-        // An EMPTY group must not disable exclusion — the documented rule.
+        // An EMPTY group must not disable exclusion.
         let empty = vec![BTreeSet::new(); d.caps.len()];
         assert_eq!(pairs_excluding_groups(&d, &empty).len(), n_all);
     }

@@ -3,18 +3,13 @@
 //!
 //! # What is asserted, and at what tolerance
 //!
-//! Per `ADOPTED_TERMS.md` §6.5 and the Phase-2 brief:
-//!
 //! * **The integer counts are EXACT** — KLs formed, clashes under 0.45 nm, stacks
-//!   disturbed. An integer off by one is a real disagreement about the structure
-//!   (which pair clashes, which stack stretched), not a tolerance question, and
-//!   the references carry the per-pair and per-stack detail so a disagreement can
-//!   be attributed rather than merely observed.
-//! * **RMSD to 1e-6**, the brief's figure.
-//! * Everything is asserted at **both** geometries — built and relaxed. The built
-//!   geometry alone is a weak test for the same reason it is for the energy
-//!   terms: `rmsd_nm` is exactly 0 there by construction, so a port that returned
-//!   a constant zero would pass.
+//!   disturbed. The references carry the per-pair and per-stack detail so a
+//!   disagreement can be attributed rather than merely observed.
+//! * **RMSD to 1e-6**.
+//! * Everything is asserted at **both** geometries — built and relaxed. At the
+//!   built geometry `rmsd_nm` is exactly 0 by construction, so a port that
+//!   returned a constant zero would pass that geometry alone.
 //!
 //! # Regenerating
 //!
@@ -47,16 +42,15 @@ mod common;
 
 /// The parity fixtures: one per reference dump in `refs_dir`.
 ///
-/// Derived rather than declared. A `const` list of design names in a public
-/// repository is disclosure on its own — it says what the maintainers are
-/// building — and the designs themselves are not distributable, so they are
-/// resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An absent
-/// reference set yields an empty list and every test here skips.
+/// Derived rather than declared: a `const` list of design names would itself
+/// disclose what is being built, and the designs are not distributable, so
+/// they are resolved from `RNATWINE_DESIGNS` at runtime (see `common`). An
+/// absent reference set yields an empty list and every test here skips.
 fn fixtures() -> Vec<String> {
     common::fixtures_from_refs(&refs_dir(), &[])
 }
 
-/// The brief's RMSD tolerance.
+/// RMSD tolerance.
 const RMSD_TOL: f64 = 1e-6;
 
 fn refs_dir() -> PathBuf {
@@ -68,8 +62,8 @@ fn refs_dir() -> PathBuf {
 
 /// Load one reference, or `None` with a printed notice.
 ///
-/// Fails loudly rather than skipping when the directory exists but a fixture is
-/// missing: a partially regenerated reference set reporting green on five of six
+/// Fails loudly rather than skipping when the directory exists but a fixture
+/// is missing: a partially regenerated reference set reporting green on some
 /// designs is worse than a hard error.
 fn load(name: &str) -> Option<Value> {
     let dir = refs_dir();
@@ -131,11 +125,7 @@ fn pair_list(v: &Value) -> Vec<(usize, usize)> {
 /// Rebuild the parts of a `RelaxationCase` that `check` reads.
 ///
 /// `check` touches `pos_built`, `edges`, `edge_class`, `pairs`, `kissing_loops`
-/// and `segments` — and nothing else. The rest is filled with an empty model, so
-/// this test cannot accidentally depend on the Solve-pipeline track's
-/// `build_case` while that is still landing. When it lands, the same assertions
-/// should be re-run against a real `build_case` result; the reference carries the
-/// inputs precisely so both routes can be checked against one target.
+/// and `segments` — and nothing else. The rest is filled with an empty model.
 fn case_from(v: &Value) -> RelaxationCase {
     let pos_built = positions(&v["pos_built"]);
     let edges = pair_list(&v["edges"]);
@@ -309,8 +299,8 @@ fn assert_metrics(name: &str, geom: &str, rep: &RelaxationReport, m: &Value) {
         rep.worst_rise_change_nm
     );
 
-    // The split, which is the whole point on 6HBC_prog: its clasp loop fails
-    // differently from its four body loops and a single number describes neither.
+    // The KL split matters because a clasp loop can fail differently from the
+    // body loops, and a single number describes neither.
     let s = rep.kl_split();
     let ws = &m["kl_split"];
     assert_eq!(
@@ -329,7 +319,7 @@ fn assert_metrics(name: &str, geom: &str, rep: &RelaxationReport, m: &Value) {
         "{name}/{geom}: KL split"
     );
 
-    // Crossover extremes; NaN on the nanopore, which has zero `crossov` edges by
+    // Crossover extremes are NaN when a design has zero `crossov` edges under
     // the reproduced threshold defect.
     for (got, key) in [
         (rep.crossover_min_ang, "crossover_min_ang"),
@@ -451,8 +441,8 @@ fn the_per_stack_rise_change_matches_so_a_stack_count_is_attributable() {
 
 #[test]
 fn the_clash_list_matches_pair_for_pair_not_merely_in_count() {
-    // Same argument: an integer count that disagrees by one is a disagreement
-    // about a specific pair of nucleotides, and this is what names it.
+    // An integer count that disagrees by one is a disagreement about a specific
+    // pair of nucleotides, and this is what names it.
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
     // and there is nothing to compare. Guarding the LIST rather than each
     // iteration matters: the `else { return }` inside the loop below never runs
@@ -514,10 +504,8 @@ fn the_clash_list_matches_pair_for_pair_not_merely_in_count() {
 
 #[test]
 fn kl_antiparallel_matches_python_on_every_loop() {
-    // The metric whose SIGN convention had to be fixed once already: orienting
-    // both halves by list position instead of by nucleotide index made every 6HBC
-    // loop read parallel. A per-loop assertion against Python is the check that a
-    // reintroduced version of that mistake cannot pass.
+    // Orienting both loop halves by list position instead of by nucleotide index
+    // makes every loop read parallel; this must not be reintroduced.
     // The reference set is absent from a fresh clone, so `fixtures()` is empty
     // and there is nothing to compare. Guarding the LIST rather than each
     // iteration matters: the `else { return }` inside the loop below never runs
@@ -590,8 +578,7 @@ fn the_report_helpers_match_python_on_real_coordinates() {
 
         // `principal_frame`'s AXIS SIGNS are arbitrary — a singular vector is
         // defined up to sign and LAPACK and this port resolve it differently, so
-        // the two agree up to a per-axis flip. What is asserted is the part that
-        // is determined: the magnitude of each coordinate.
+        // what is asserted is the magnitude of each coordinate, not its sign.
         for (probe_pos, want_key) in [
             (&built, "principal_frame_built"),
             (&probe, "principal_frame_probe_vs_built"),
@@ -677,8 +664,7 @@ fn the_report_helpers_match_python_on_real_coordinates() {
 
 #[test]
 fn the_summary_line_spells_out_a_capped_or_abnormal_label() {
-    // "Capped" read as "converged" is the specific misreading this contract
-    // exists to prevent, so the label must be unmistakable in the one-liner.
+    // The label must be unmistakable so "Capped" cannot be misread as "converged".
     let Some(v) = load("origami_base") else {
         return;
     };
@@ -696,7 +682,7 @@ fn the_summary_line_spells_out_a_capped_or_abnormal_label() {
         );
         let s = rep.summary();
         assert!(s.contains(needle), "{t:?}: {s}");
-        // And every one of the four metrics is in it, always.
+        // All four metrics are always present.
         for token in ["KLs formed", "clashes<0.45nm", "RMSD", "stacks disturbed"] {
             assert!(s.contains(token), "{token} missing from: {s}");
         }
@@ -712,15 +698,10 @@ fn design_dat(name: &str) -> Option<PathBuf> {
 
 #[test]
 fn a_relaxed_structure_round_trips_through_the_dat_format() {
-    // Write the relaxed geometry against the design's own template, then read it
-    // back with THIS crate's reader and confirm the coordinates survive. The
-    // Python reader is exercised by `dat_roundtrip_via_python.rs`'s companion
-    // script; this is the in-crate half, which runs without a Python interpreter.
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Writes the relaxed geometry against the design's own template and reads it
+    // back with this crate's reader, confirming coordinates survive.
+    // Skipped when no reference dumps are present: guarding the fixture list
+    // (rather than each iteration) avoids firing the count assertion on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -748,12 +729,9 @@ fn a_relaxed_structure_round_trips_through_the_dat_format() {
         let ol: Vec<&str> = text.lines().collect();
         assert_eq!(&ol[..3], &tl[..3], "{name}: the header changed");
 
-        // Read back and compare. `%.6f` in oxDNA units is a 1e-6 oU step, and
-        // 1 oU = 0.8518 nm, so the step is 8.518e-7 nm and the worst rounding
-        // error is half of it, 4.26e-7 nm. The 1e-6 nm bound below is therefore
-        // the FORMAT's quantisation with only ~2.3x headroom — a tight bound, not
-        // a loose one: a genuine disagreement would have to be smaller than one
-        // format step to pass it.
+        // `%.6f` in oxDNA units is a 1e-6 oU step (1 oU = 0.8518 nm), so the worst
+        // rounding error is 4.26e-7 nm; the 1e-6 nm bound is the format's
+        // quantisation with only ~2.3x headroom.
         let tmp = std::env::temp_dir().join(format!("rnatwine_roundtrip_{name}.dat"));
         std::fs::write(&tmp, &text).unwrap();
         let back = rnatwine_core::io::read_configuration(&tmp).unwrap();
@@ -768,9 +746,8 @@ fn a_relaxed_structure_round_trips_through_the_dat_format() {
         }
         assert!(worst < 1e-6, "{name}: worst coordinate drift {worst} nm");
 
-        // Orientation vectors: unit and orthogonal on every nucleotide. oxView
-        // draws a left-handed frame wrong, and a length that is not 1 shows up as
-        // a stretched base.
+        // Orientation vectors must be unit and orthogonal on every nucleotide, or
+        // oxView renders a stretched base or a left-handed frame.
         for i in 0..back.a1.len() {
             let (a1, a3) = (back.a1.row(i), back.a3.row(i));
             assert!(
@@ -794,15 +771,10 @@ fn a_relaxed_structure_round_trips_through_the_dat_format() {
 
 #[test]
 fn writing_the_built_geometry_back_reproduces_the_template_positions() {
-    // The identity case: writing the coordinates the template already holds must
-    // give back the same numbers to the format's precision, with the orientation
-    // rotations being the identity. This is what catches a unit-conversion error
-    // that a relaxed-only test would attribute to the solver.
-    // The reference set is absent from a fresh clone, so `fixtures()` is empty
-    // and there is nothing to compare. Guarding the LIST rather than each
-    // iteration matters: the `else { return }` inside the loop below never runs
-    // when the loop never runs, and the count assertion at the end would then
-    // fire on zero instead of skipping.
+    // Writing back the coordinates the template already holds must reproduce the
+    // same numbers to format precision, with identity orientation rotations.
+    // Skipped when no reference dumps are present: guarding the fixture list
+    // (rather than each iteration) avoids firing the count assertion on zero.
     if fixtures().is_empty() {
         eprintln!(
             "SKIP: no reference dumps in {}. Regenerate with \
@@ -840,18 +812,16 @@ fn writing_the_built_geometry_back_reproduces_the_template_positions() {
         assert!(worst_p < 1e-6, "{name}: position drift {worst_p} oU");
         // `a1` is only normalised, so it must come back at write precision.
         assert!(worst_a1 < 1e-9, "{name}: a1 drift {worst_a1}");
-        // `a3` is deliberately RE-ORTHOGONALISED against `a1` (Python does the
-        // same: `a3 -= (a3 @ a1) * a1`), so it moves by however far the template's
-        // own frame was off perpendicular — measured 3.794e-4 on origami_base's
-        // `.dat`, which is the template's own rounding, not a porting error. The
-        // bound is therefore the template's skew, not a fixed epsilon: asserting
-        // 1e-9 here would be asserting that the re-orthogonalisation does nothing.
+        // `a3` is re-orthogonalised against `a1` (`a3 -= (a3 @ a1) * a1`), so it moves
+        // by however far the template's own frame was off perpendicular. The bound
+        // is the template's own skew, not a fixed epsilon: asserting 1e-9 here would
+        // assert that the re-orthogonalisation does nothing.
         assert!(
             worst_a3 <= worst_skew * 1.5 + 1e-9,
             "{name}: a3 moved {worst_a3}, more than the template's own \
              non-orthogonality {worst_skew} explains"
         );
-        // What the re-orthogonalisation must GUARANTEE, in exchange:
+        // The re-orthogonalisation must guarantee an orthogonal written frame.
         for i in 0..back.a1.len() {
             assert!(
                 rnatwine_core::geom::dot(back.a1.row(i), back.a3.row(i)).abs() < 1e-9,
@@ -910,8 +880,7 @@ fn the_observed_geometry_constants_match_python_exactly() {
         }
     }
 
-    // STEP_TWIST_DEG / STEP_RISE_ANG are DERIVED from the transforms on both
-    // sides, so these are a check on the derivation, not on a transcription.
+    // STEP_TWIST_DEG / STEP_RISE_ANG are derived from the transforms on both sides.
     let (ax, pt, twist, rise) = ahf::screw_axis();
     let (wt, wr) = (
         c["STEP_TWIST_DEG"].as_f64().unwrap(),
@@ -993,8 +962,8 @@ fn build_duplex_matches_python_atom_for_atom() {
     let b = &v["build_duplex"];
     let seq = b["seq"].as_str().unwrap();
     let d = ahf::build_duplex(seq).unwrap();
-    // ~10 chained screws of ~10 A coordinates: 1e-11 A is ~1e-12 relative, which
-    // is the accumulated rounding of the transform chain, not a porting margin.
+    // ~10 chained screws of ~10 A coordinates: 1e-11 A is the accumulated rounding
+    // of the transform chain.
     assert_xyz("build_duplex", &d.xyz, &f64s(&b["xyz"]), 1e-11);
     let names: Vec<&str> = b["names"]
         .as_array()
@@ -1065,14 +1034,14 @@ fn build_bent_matches_python_with_bend_twist_and_both_phases_on() {
 
 #[test]
 fn fit_ideal_is_exact_agrees_with_python() {
-    // The transpose detector, on both sides. Python measures rmsd 5.6e-15.
+    // The transpose detector, on both sides.
     let Some(v) = load_named("helixfit") else {
         return;
     };
     let w = &v["fit_ideal_is_exact"];
     let r = ahf::fit_ideal_is_exact("GCGCAUGCGC").unwrap();
-    // `_jsonable` coerces this record's ints to floats (it writes 428.0, not 428),
-    // so it must be read as one — `as_i64` returns None on a JSON float.
+    // Record ints are coerced to floats, so this must be read as a float —
+    // `as_i64` returns None on a JSON float.
     let want_atoms = w["n_atoms"].as_f64().unwrap();
     assert!(
         want_atoms.fract() == 0.0,
@@ -1093,7 +1062,7 @@ fn fit_ideal_is_exact_agrees_with_python() {
         w["twist_dpb"].as_f64().unwrap(),
         "twist"
     );
-    // `_jsonable` coerces Python's bool to a float, so `ok` reads as 1.0.
+    // Bools are coerced to floats, so `ok` reads as 1.0.
     assert_eq!(
         w["ok"].as_f64().unwrap(),
         1.0,
@@ -1110,8 +1079,8 @@ fn fit_ideal_is_exact_agrees_with_python() {
 #[test]
 fn fit_fragment_recovers_pythons_parameters_on_a_bent_target() {
     // Grid then coordinate-descent refine, against a known bent/twisted target.
-    // The refine is the part most likely to diverge: it is a discrete walk, so a
-    // tiny difference in one RMSD can change which step is accepted.
+    // The refine is a discrete walk, so a tiny RMSD difference can change which
+    // step is accepted.
     let Some(v) = load_named("helixfit") else {
         return;
     };
@@ -1170,7 +1139,6 @@ fn fit_fragment_recovers_pythons_parameters_on_a_bent_target() {
 
 #[test]
 fn the_levenberg_marquardt_reaches_scipys_calibrate_answer() {
-    // The measurement behind the LM choice (see `analysis/lm.rs`'s module docs).
     // SciPy runs `least_squares(xtol=1e-14, ftol=1e-14)` on the same five
     // parameters over the same six segments.
     let Some(v) = load_named("calibrate") else {
@@ -1207,10 +1175,9 @@ fn the_levenberg_marquardt_reaches_scipys_calibrate_answer() {
     for k in 0..5 {
         worst_rel = worst_rel.max((got[k] - want[k]).abs() / want[k].abs().max(1e-3));
     }
-    // 1e-8 relative. The two solvers take different paths — SciPy's `trf` with a
-    // trust region against this Marquardt-damped Gauss-Newton — so they stop at
-    // different points of the same basin; what is asserted is that the basin is
-    // the same one and the residual agrees.
+    // 1e-8 relative. The two solvers — SciPy's `trf` trust region vs this
+    // Marquardt-damped Gauss-Newton — take different paths to the same basin;
+    // this asserts the basin and residual agree.
     assert!(
         worst_rel < 1e-8,
         "worst parameter disagreement {worst_rel} relative: {got:?} vs {want:?}"
@@ -1219,8 +1186,7 @@ fn the_levenberg_marquardt_reaches_scipys_calibrate_answer() {
         (rmsd - want_rmsd).abs() <= 1e-9 * want_rmsd,
         "pooled RMSD {rmsd} vs {want_rmsd}"
     );
-    // And the fit must be as good as SciPy's, not merely close to its parameters:
-    // a worse RMSD at similar parameters would mean the port stopped early.
+    // The fit must be as good as SciPy's, not merely close to its parameters.
     assert!(
         rmsd <= want_rmsd * (1.0 + 1e-9),
         "rust RMSD {rmsd} is worse than SciPy's {want_rmsd}"

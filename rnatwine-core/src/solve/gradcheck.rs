@@ -1,45 +1,23 @@
-//! Finite-difference gradient verification — a port of
-//! `solve/elastic.py::check_gradient` and of the reference dumper's
-//! `gradient_probe`.
+//! Finite-difference gradient verification for elastic model terms.
 //!
-//! Owned by the **Elastic core** track. Every ported term is required to have a
-//! finite-difference gradient test; this is the harness they share.
+//! [`check_gradient`] displaces the configuration by `scale` before probing, so
+//! no term sits at its rest value; use it to check that a term's gradient is
+//! correct anywhere.
 //!
-//! # Two entry points, because the Python side has two
+//! [`gradient_probe`] probes at the geometry given, adding no displacement, and
+//! reports the worst absolute error scaled by the gradient's own infinity norm.
 //!
-//! - [`check_gradient`] is `solve/elastic.py::check_gradient`: it **displaces**
-//!   the configuration by `scale` before probing, so no term sits at its rest
-//!   value. Right for asking "is this term's gradient correct anywhere", wrong for
-//!   comparing against a reference taken at a specific geometry.
-//! - [`gradient_probe`] is `porting/dump_reference.py::gradient_probe`: it probes
-//!   **at** the geometry given, adding no displacement, and reports the worst
-//!   absolute error scaled by the gradient's own infinity norm. That scaled figure
-//!   is what every `gradient_check` block in `porting/reference/` holds, so a
-//!   parity test must use this one.
-//!
-//! # Reading the residual: it is not all yours
-//!
-//! `ADOPTED_TERMS.md` §3.5 measures the full-model residual on `origami_base` as
-//! **1.4e-10 at built, 1.7e-3 at 0.02 nm and 7.6e-2 at 0.10 nm**, and attributes
-//! all of it to `CurlTerm`'s deliberate frozen-axis finite difference (detaching
-//! curl returns every geometry to <= 1e-9). So a full-model probe that reports
-//! 7.6e-2 at the large perturbation is **correct**; one that reports 1e-12 there
-//! means curl is not attached or has been "improved" into an analytic
-//! axis-tracking gradient, which would follow a different descent path and
-//! invalidate the references. [`Tolerance`] encodes those numbers rather than
-//! leaving them in a comment.
-//!
-//! `PropellerTerm` uses a finite-difference gradient too (§3.6), and is small
-//! enough on these fixtures not to dominate; if a future design makes it dominate,
-//! that is a finding, not a tolerance to loosen.
+//! On the full model, `CurlTerm` uses a deliberate frozen-axis finite-difference
+//! gradient, so the full-model residual does not shrink to the floor at large
+//! perturbations; [`Tolerance`] encodes the expected range and flags a residual
+//! that is either too large or suspiciously smaller than expected, since the
+//! latter would mean curl's gradient has been replaced by an analytic
+//! axis-tracking one that follows a different descent path.
 
 use crate::geom::Positions;
 use crate::solve::ElasticModel;
 
 /// What a probe measured.
-///
-/// Field names follow `porting/dump_reference.py::gradient_probe`'s dict keys so
-/// the two can be compared directly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
     /// How many coordinates were probed.
@@ -50,12 +28,10 @@ pub struct Probe {
     pub grad_inf: f64,
     /// Worst `|numeric - analytic|` over the probed coordinates.
     pub max_abs_err: f64,
-    /// `max_abs_err / max(grad_inf, 1)`. **This** is the figure the references
-    /// record, and the one to compare — a raw absolute error is meaningless when
-    /// the gradient itself reaches 6e4.
+    /// `max_abs_err / max(grad_inf, 1)`. Use this figure to compare probes — a
+    /// raw absolute error is meaningless when the gradient itself reaches 6e4.
     pub max_scaled_err: f64,
-    /// Worst `|num - ana| / max(|num|, |ana|, 1e-8)`, the relative form
-    /// `check_gradient` reports.
+    /// Worst `|num - ana| / max(|num|, |ana|, 1e-8)`.
     pub max_rel_err: f64,
     /// Mean of that relative error.
     pub mean_rel_err: f64,
@@ -75,14 +51,13 @@ impl Probe {
     }
 }
 
-/// Expected scaled residuals on the full adopted model, from
-/// `ADOPTED_TERMS.md` §3.5 (measured on `origami_base`).
+/// Expected scaled residuals on the full adopted model.
 ///
-/// These are **`CurlTerm`'s frozen-axis approximation**, not slack. A probe that
-/// beats them by orders of magnitude at the perturbed geometries is evidence that
-/// curl is missing or has been made analytic, either of which breaks parity — so
-/// [`Tolerance::check_full_model`] flags a suspiciously *small* residual as well
-/// as a large one.
+/// These come from `CurlTerm`'s frozen-axis approximation, not slack. A probe
+/// that beats them by orders of magnitude at the perturbed geometries means
+/// curl is missing or has been made analytic, either of which breaks parity —
+/// so [`Tolerance::check_full_model`] flags a suspiciously *small* residual as
+/// well as a large one.
 #[derive(Debug, Clone, Copy)]
 pub struct Tolerance {
     /// Residual expected at the built geometry: 1.4e-10.
@@ -120,11 +95,10 @@ impl Tolerance {
         }
     }
 
-    /// Judge a full-model probe: within an order of magnitude of the measured
+    /// Judge a full-model probe: within an order of magnitude of the expected
     /// curl residual, in **either** direction.
     ///
-    /// Returns `Err` with a message naming which side failed, so a test failure
-    /// says what it means rather than printing two numbers.
+    /// Returns `Err` naming which side failed.
     pub fn check_full_model(&self, label: &str, p: &Probe) -> std::result::Result<(), String> {
         let Some(expect) = self.for_label(label) else {
             return Err(format!(
@@ -141,7 +115,7 @@ impl Tolerance {
         }
         // The built geometry sits at 1.4e-10, already near the floor of what a
         // central difference can resolve, so a smaller value there carries no
-        // information. At the perturbed geometries it does.
+        // information; at the perturbed geometries it does.
         if label != "built" && e < expect / 100.0 {
             return Err(format!(
                 "{label}: scaled residual {e:.3e} is 100x SMALLER than the measured \
@@ -156,17 +130,13 @@ impl Tolerance {
     }
 }
 
-/// Central-difference the model **at** `pos`, adding no displacement.
+/// Central-difference the model **at** `pos`, adding no displacement, over
+/// `n_probe` coordinates chosen by the deterministic sampler below.
 ///
-/// Python: `porting/dump_reference.py::gradient_probe`. Probes `n_probe`
-/// coordinates chosen by the deterministic sampler below and reports the worst
-/// disagreement.
-///
-/// `eps = 1e-6` is Python's, and it is a compromise the numbers show: the
-/// truncation error of a central difference falls as `eps^2` while the
-/// cancellation error grows as `1/eps`, and at these stiffnesses (`k` up to 3e5)
-/// 1e-6 sits near the crossover. Do not "improve" it — the reference residuals
-/// were measured at this value and would not be reproduced at another.
+/// `eps = 1e-6` is a deliberate compromise: central-difference truncation error
+/// falls as `eps^2` while cancellation error grows as `1/eps`, and at these
+/// stiffnesses (`k` up to 3e5) 1e-6 sits near the crossover. Changing it changes
+/// the reported residuals.
 pub fn gradient_probe(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -235,20 +205,17 @@ pub fn gradient_probe(
     }
 }
 
-/// `solve/elastic.py::check_gradient`: **displace** by `scale`, then probe.
+/// Displace the configuration by `scale`, then probe.
 ///
-/// The displacement is the point — at the built geometry `bend`, `twist`,
+/// The displacement is the point: at the built geometry `bend`, `twist`,
 /// `propeller`, `curl`, `kl_register`, `kl_pose`, `kl_coax` and `capsule` are all
 /// exactly 0.0 by construction (their rests are measured there), so a probe at
-/// built cannot distinguish a correct term from a missing one. Python's default
-/// `scale = 0.05` nm is well past that.
+/// the built geometry cannot distinguish a correct term from a missing one; a
+/// `scale` on the order of 0.05 nm moves well past that.
 ///
-/// The displacement here is **not** numpy's — a Rust port cannot reproduce
-/// `default_rng(seed).normal` bit-for-bit without reimplementing the Ziggurat
-/// sampler and PCG64. So this function is for *testing a term*, and any comparison
-/// against a Python-dumped number goes through [`gradient_probe`] on coordinates
-/// read from the reference `.npz` instead. That split is deliberate; see
-/// PORT_LOG.md.
+/// The displacement uses a local RNG, not numpy's, so results here are not
+/// bit-comparable to any numpy-driven reference; compare against a reference by
+/// probing at coordinates read from it instead, via [`gradient_probe`].
 pub fn check_gradient(
     model: &mut ElasticModel,
     pos: Option<&Positions>,
@@ -276,22 +243,15 @@ pub fn check_gradient(
 
 /// Probe coordinates, deterministically and without replacement.
 ///
-/// Python uses `rng.choice(size, replace=False)`. A stride-based pick is used
-/// here instead of reproducing numpy's permutation: the probe set only has to be
-/// *spread over the structure*, and coupling it to numpy's PRNG would make the
-/// harness depend on a bit-exact reimplementation of PCG64 for no gain. Where a
-/// number must match Python exactly, the coordinates come from the reference
-/// `.npz`, not from a sampler.
-///
-/// A prime stride guarantees the walk visits every index before repeating, so the
-/// selection is genuinely without replacement.
+/// Uses a prime stride over the index space rather than a random permutation, so
+/// the probe set is reproducible without depending on a particular PRNG. The
+/// stride is coprime with `n`, so the walk visits every index before repeating.
 fn sample_indices(n: usize, want: usize) -> Vec<usize> {
     if n == 0 {
         return Vec::new();
     }
     let want = want.min(n);
     // The largest prime <= n/3 or so, coprime with n by construction when n is not
-    // a multiple of it; fall back to 1 for tiny n.
     let stride = (1..=n)
         .rev()
         .find(|&s| s < n && gcd(s, n) == 1)
@@ -317,9 +277,8 @@ fn gcd(a: usize, b: usize) -> usize {
 
 /// A small linear-congruential generator with a Box-Muller transform.
 ///
-/// Deliberately not a good PRNG and deliberately not numpy's: it exists so
-/// [`check_gradient`] can displace a structure reproducibly without a dependency.
-/// Nothing that must match a Python number goes through it.
+/// Not a high-quality PRNG; used only to displace coordinates reproducibly
+/// without an external dependency.
 struct Lcg {
     s: u64,
     spare: Option<f64>,
@@ -404,8 +363,8 @@ mod tests {
     #[test]
     fn check_gradient_displaces_before_probing() {
         // At pos0 the bend term is exactly zero by construction (its rests are
-        // measured there), so a probe AT pos0 cannot see it. Displacing makes it
-        // active, which is the whole reason the Python function has `scale`.
+        // measured there), so a probe AT pos0 cannot see it; displacing makes it
+        // active.
         let (mut m, _) = chain_model();
         let at_rest = m.energy_gradient_full(&m.pos0.clone(), false, true);
         assert_eq!(at_rest.term("bend"), Some(0.0), "bend is 0 at its own rest");
@@ -418,8 +377,7 @@ mod tests {
     #[test]
     fn the_capped_stretch_branch_is_differentiable_across_the_knee() {
         // Value AND slope must match at |dev| = cap, and the linear branch's
-        // gradient must be right beyond it. This is the branch with zero reference
-        // coverage, so the finite difference is the only check it gets.
+        // gradient must be right beyond it.
         let pos0 = Positions::from_rows(&[[0.0; 3], [1.0, 0.0, 0.0]]);
         let mut m = ElasticModel::new(
             pos0,
@@ -441,18 +399,14 @@ mod tests {
         // The knee itself. A central difference here straddles both branches, and
         // the energy is C1 but NOT C2 there — the second derivative drops from
         // `k` to 0 — so the finite difference carries an irreducible
-        // `O(k * eps / 2)` truncation error: 2.5e-6 at `k = 10`, `eps = 1e-6`.
-        // That is a property of differencing across a curvature discontinuity, not
-        // a gradient error, so the tolerance is set to admit it. The C1 property
-        // itself is asserted directly below, which is the sharper test.
+        // `O(k * eps / 2)` truncation error, so the tolerance here is looser.
         let knee = Positions::from_rows(&[[0.0; 3], [1.1, 0.0, 0.0]]);
         let pr = gradient_probe(&mut m, &knee, 6, 1e-6);
         assert!(pr.max_scaled_err < 1e-5, "at the knee: {pr:#?}");
 
         // Value and slope must match ACROSS the knee: approach `|dev| = cap` from
-        // both sides and compare. This is the property the force cap exists for —
-        // an unmatched slope would make the force jump discontinuously and abort
-        // the line search.
+        // both sides and compare. An unmatched slope would make the force jump
+        // discontinuously and abort the line search.
         let h = 1e-9;
         let below = Positions::from_rows(&[[0.0; 3], [1.1 - h, 0.0, 0.0]]);
         let above = Positions::from_rows(&[[0.0; 3], [1.1 + h, 0.0, 0.0]]);
@@ -470,8 +424,8 @@ mod tests {
             eb.grad[3],
             ea.grad[3]
         );
-        // And beyond the cap the force is CONSTANT: that is what "saturates at
-        // k*max_dev" means, and it is what a harmonic branch would not do.
+        // Beyond the cap the force is CONSTANT: it saturates at k*max_dev, which a
+        // harmonic branch would not do.
         let far = Positions::from_rows(&[[0.0; 3], [3.0, 0.0, 0.0]]);
         let ef = m.energy_gradient_full(&far, false, false);
         assert!(
@@ -521,7 +475,7 @@ mod tests {
 
     #[test]
     fn a_suspiciously_small_residual_fails_as_loudly_as_a_large_one() {
-        // The asymmetric check that catches "curl was made analytic".
+        // The asymmetric check that catches curl's gradient being made analytic.
         let t = Tolerance::default();
         let mut p = Probe {
             n_probe: 60,
