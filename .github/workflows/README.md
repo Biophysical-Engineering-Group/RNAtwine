@@ -19,24 +19,32 @@ split between what was checked locally and what only your first push can prove.
 These were run on macOS/arm64 and passed:
 
 * `cargo fmt --all --check` — **exit 0, 0 diff hunks**, with `rustfmt 1.9.0-stable`.
-  Read PORT_LOG 10.9 before trusting this line's history: an earlier run of this
+  Read the rest of this bullet before trusting the line: an earlier run of this
   phase reported "0 diffs" while rustfmt was **not installed**, because the check
   piped stderr into a grep for `Diff in` and counted zero lines in an error
   message. rustfmt was then installed and the real check found 918 hunks across
-  94 of 104 files; the workspace has since been formatted and re-verified (703
+  94 of 104 files; the workspace has since been formatted and re-verified (713
   tests passing, 0 clippy errors, fixture table unchanged). If you extend this
   workflow, gate on the EXIT STATUS, never on a grep count.
-* `cargo clippy --workspace --all-targets` — **exit 0, 0 errors, 137 warnings**
-  (twenty FEWER than the pre-refactor tree's 157, measured with its known error
-  allowed so the run completes rather than aborting at exit 101). The
-  `lint` job does *not* pass `-D warnings` (see below), so this passes.
+* `cargo clippy --workspace --all-targets` — **exit 0, 0 errors.** The `lint` job
+  does *not* pass `-D warnings` (see below), so remaining warnings do not fail it.
+
+  No warning COUNT is quoted here on purpose. Cargo reports warnings per build
+  target, so a lib and its test target each report the same lint and the totals
+  double-count; a cached run prints only the per-crate summaries and no individual
+  diagnostics at all. Two runs of the same tree can therefore give different
+  numbers without anything having changed. `exit 0` and `0 errors` are the stable
+  facts, and they are what this workflow gates on — consistent with the rule in
+  the bullet above: gate on the exit status, never on a count scraped from output.
 * `cargo build --workspace --release` — clean.
-* `cargo test --workspace --release` — **703 passing, 0 failed, 11 ignored**,
-  both with the parity reference dumps present and (after Phase 10 removed them
-  from the repo) without. **But without them 71 of the 703 assert nothing**: they
-  print `SKIP:` and return, which cargo counts as a pass. CI runs on a clean
-  checkout, so CI's green means 632 real assertions plus 71 skips. See
-  README.md, "Parity references".
+* `cargo test --workspace --release` — **713 passing, 0 failed, 12 ignored**,
+  both with the parity reference dumps and a design registry present and without
+  them. **But without them 103 of the 713 assert nothing**: they print `SKIP:` and
+  return, which cargo counts as a pass. CI runs on a clean checkout with no design
+  registry, so CI's green means 610 real assertions plus 103 skips. With
+  `RNATWINE_DESIGNS` set the split is 634 asserting / 79 skipping. Counts are
+  measured single-threaded; a parallel run miscounts the skips. See README.md,
+  "Parity references".
 * `cargo tree -p rnatwine-cli` — contains **no** `eframe`/`wgpu`/`egui`/`rfd`/
   `winit`. The `headless` job's guard step was checked both ways: the regex
   matches 10 lines of `cargo tree -p rnatwine-app` (so it can fail) and 0 lines
@@ -114,7 +122,7 @@ duplicated on purpose — see note below). A likely addition is
 
 **3. `cargo fmt --check` fails on a platform-dependent line.**
 Verified clean locally with rustfmt 1.9.0-stable (2026-08-18) AFTER formatting the
-whole workspace — see PORT_LOG 10.9. If CI's stable is newer, a changed
+whole workspace. If CI's stable is newer, a changed
 default could reformat something.
 *Fix:* run `cargo fmt --all` locally with the same toolchain and commit, or pin
 `rust-toolchain.toml` to an exact version instead of `stable`.
@@ -174,3 +182,21 @@ rather than factored into a composite action.** Two copies of eight lines is
 cheaper to read than an indirection, and the comment naming which crate needs
 which package is the thing worth having at the point of failure. If you change
 one, change both.
+
+---
+
+## The macOS Gatekeeper friction, and the only real fix
+
+The release notes walk a user through System Settings -> Privacy & Security to
+open the `.app` once, and recommend building from source instead. Both are
+workarounds. The actual remedy is **notarisation**, and it is not set up: it
+needs an Apple Developer Program membership and a Developer ID Application
+certificate, the certificate and its password held as repository secrets
+(together with an App Store Connect API key or an app-specific password for the
+notary service), and two more steps in the macOS GUI job after
+`bundle_macos.sh` — re-sign the bundle with the Developer ID identity rather
+than ad-hoc, then submit it to Apple's notary service and staple the returned
+ticket to the bundle before zipping. With that in place first open works with no
+dialog at all, and the System Settings sequence can come out of the release
+notes. Until someone does it, do not describe the artifacts as signed without
+"ad-hoc", and do not imply Apple has vouched for them.

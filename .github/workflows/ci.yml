@@ -13,8 +13,8 @@ name: CI
 #   bundle   — the macOS .app, so the packaging script cannot rot between
 #              releases.
 #
-# Splitting them means a red job localises the break: `headless` is the solver
-# or the CLI, `gui` is the renderer or its system deps.
+# The split localises a break: `headless` is the solver or the CLI, `gui` is the
+# renderer or its system deps.
 
 on:
   push:
@@ -46,7 +46,6 @@ jobs:
         with:
           key: lint
 
-      # Verified clean locally: `cargo fmt --all --check` reports 0 diffs.
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
@@ -124,29 +123,42 @@ jobs:
           if echo "$tree" | grep -Eiq '(^|[^a-z-])(eframe|wgpu|egui|rfd|winit)([^a-z-]|$)'; then
             echo "::error::rnatwine-cli's dependency graph contains a GUI crate."
             echo "The CLI must reach session/runfile through rnatwine-run, which has no GUI"
-            echo "dependencies. See rnatwine-run/src/lib.rs and PORT_LOG.md, Phase 10."
+            echo "dependencies. See rnatwine-run/src/lib.rs."
             exit 1
           fi
           echo "OK: no eframe/wgpu/egui/rfd/winit in rnatwine-cli's graph."
 
-      # Always --release. Debug L-BFGS-B on the 2573-nucleotide nanopore
-      # fixture takes tens of minutes; release solves it in ~1.7 s. A debug test
-      # run would time the job out rather than fail it, which is a worse signal.
+      # Always --release: a debug L-BFGS-B solve is orders of magnitude slower,
+      # so a debug test run times the job out rather than failing it.
       - name: Build (release)
         run: cargo build --release -p rnatwine-core -p rnatwine-pdb -p rnatwine-run -p rnatwine-cli
 
       - name: Test (release)
         run: cargo test --release -p rnatwine-core -p rnatwine-pdb -p rnatwine-run -p rnatwine-cli
 
-      # A smoke test on the real binary, not just the libraries: solve the
-      # small fixture end to end. Catches an argument-parsing or fixture-path
-      # break that the library tests would not see.
+      # A smoke test on the real binary, not just the libraries. Designs are not
+      # distributable and not in the repository, so this covers everything that
+      # needs no design data: argument parsing, the config reader on a shipped
+      # config, discover on an empty folder, and the registry's "no designs"
+      # behaviour.
       - name: CLI smoke test
         shell: bash
         run: |
           bin=./target/release/rnatwine
           [ "${{ runner.os }}" = "Windows" ] && bin=./target/release/rnatwine.exe
-          "$bin" relax fixtures/RNAtwine/tests/data/origami_base.dat
+          "$bin" --help
+          "$bin" relax --help
+          "$bin" discover --help
+          # An empty folder is an empty scan, not an error, and a missing folder
+          # is not a panic. Both are the "no designs available" contract the
+          # registry rests on, and both are reachable with no design data.
+          mkdir -p "$RUNNER_TEMP/no-designs"
+          "$bin" discover "$RUNNER_TEMP/no-designs"
+          "$bin" discover "$RUNNER_TEMP/does-not-exist"
+          # The shipped configs are read through the same validated reader the
+          # GUI uses, and `rnatwine-core`'s own tests assert their contents; a
+          # config that drifted out of the accepted set fails there. Nothing
+          # here needs a design.
 
   # ── The GUI crate: needs GTK/X11/Wayland/Vulkan headers on Linux ──────────
   gui:

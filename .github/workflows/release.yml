@@ -236,14 +236,56 @@ jobs:
           body: |
             RNAtwine — Rust port. Elastic relaxation of RNA origami designs.
 
+            ## On macOS, building from source is the easy route
+
+            Nothing here is notarised with an Apple Developer ID, so a
+            downloaded binary meets Gatekeeper. A binary you compile yourself
+            never does — it was not downloaded, so it is not quarantined, and
+            there is no dialog to get past:
+
+            ```sh
+            git clone https://github.com/Biophysical-Engineering-Group/RNAtwine_rust
+            cd RNAtwine_rust
+            cargo build --release          # the CLI -> target/release/rnatwine
+            ./scripts/bundle_macos.sh      # the app -> target/RNAtwine.app
+            ```
+
+            Rust stable 1.98 or newer; `rust-toolchain.toml` pins the channel.
+            Nothing else is needed on macOS.
+
+            ## The downloads
+
             **`rnatwine-<target>`** — the CLI. Headless, links no system
-            libraries; run `rnatwine --help`.
+            libraries; run `rnatwine --help`. On macOS a downloaded CLI is
+            quarantined like anything else: the first run is refused, and you
+            clear it in System Settings the same way as the app below. It is not
+            exempt — the terminal is just a smaller obstacle than the app
+            dialog.
 
             **`RNAtwine-<target>.app.zip`** — the macOS desktop app. Unzip and
-            drag to /Applications. AD-HOC SIGNED, not notarised: on first open
-            macOS will refuse it, so right-click the app and choose Open (then
-            Open again), or run
-            `xattr -d com.apple.quarantine /Applications/RNAtwine.app`.
+            drag to /Applications.
+
+            This build is **ad-hoc signed, not notarised.** That is a property
+            of how it is distributed, not a fault in the app: notarising
+            requires an Apple Developer Program membership and a Developer ID
+            certificate, which this project does not have. So macOS refuses the
+            first open, and you allow it once:
+
+            1. Double-click the app. macOS refuses it. The dialog offers only
+               **Move to Trash** and **Done** — there is no Open button, and
+               right-clicking the app does not produce one either on current
+               macOS. Click **Done**.
+            2. Open **Apple menu → System Settings → Privacy & Security**. The
+               entry is in the sidebar and you may have to scroll for it.
+            3. **Scroll to the bottom** of the Privacy & Security pane, past
+               everything else, to the **Security** section. The notice about
+               the blocked app is the last thing on a long page.
+            4. Click **Open Anyway**, enter your login password, then **OK**.
+
+            **Do step 1 first.** The Open Anyway button only appears after macOS
+            has refused the app, and it stays for about an hour. Going to System
+            Settings before trying to launch means there is nothing there to
+            click.
 
             **`rnatwine-app-<target>`** — the desktop app as a plain executable
             on Linux and Windows. No installer is provided.
