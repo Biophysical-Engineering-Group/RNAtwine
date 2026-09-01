@@ -51,13 +51,22 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
           # Cross-compiled with a GCC cross-linker; `cross` is not needed
-          # because there is nothing to link but libc. If this target is the
-          # one that fails on the first run, delete this entry — everything
-          # else is independent of it.
+          # because there is nothing to link but libc.
+          #
+          # BOTH apt packages are required and the second is easy to miss:
+          # `gcc-aarch64-linux-gnu` provides the compiler driver and `ld`, but
+          # NOT the target's libc startup objects. Without
+          # `libc6-dev-arm64-cross` the link fails with
+          #   ld: cannot find Scrt1.o: No such file or directory
+          #   ld: cannot find crti.o: No such file or directory
+          # which is what the v0.1.0 tag hit. `Scrt1.o`/`crti.o`/`crtn.o` are
+          # the PIE startup files, shipped by the target libc's -dev package,
+          # not by the cross-gcc. `--no-install-recommends` (below) means the
+          # dependency is not pulled in implicitly, so it is named here.
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             linker: aarch64-linux-gnu-gcc
-            apt: gcc-aarch64-linux-gnu
+            apt: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-apple-darwin

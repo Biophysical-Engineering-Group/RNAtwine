@@ -78,16 +78,32 @@ These were run on macOS/arm64 and passed:
 
 ## Predicted first-run failures, most to least likely
 
-**1. `aarch64-unknown-linux-gnu` CLI fails to link.**
-Cross-linking is the least certain step here. The job installs
-`gcc-aarch64-linux-gnu` and sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER`,
-which is sufficient for a pure-Rust binary over libc — and `rnatwine-cli` is
-exactly that after the Phase 10 split. If it still fails:
-*Fix:* delete that one `include:` entry from `release.yml`'s `cli` matrix. Nothing
-else depends on it (`fail-fast: false`), so the other four targets still ship.
-Or switch that entry to `cross`.
+**1. `aarch64-unknown-linux-gnu` CLI fails to link. — HAPPENED, AND IS FIXED.**
+This prediction was correct, but its stated cause was not. The `v0.1.0` tag failed
+with:
 
-**2. The Linux `apt` list is incomplete for the GUI.**
+    ld: cannot find Scrt1.o: No such file or directory
+    ld: cannot find crti.o: No such file or directory
+
+The linker itself was found and invoked, so the linker configuration was right.
+What was missing were the target's PIE startup objects
+(`Scrt1.o`, `crti.o`, `crtn.o`), which are shipped by the target libc's
+development package and **not** by the cross-gcc. `--no-install-recommends` meant
+it was not pulled in implicitly.
+
+*Fix, applied:* the matrix entry now installs
+`gcc-aarch64-linux-gnu libc6-dev-arm64-cross`. Note the apt step interpolates
+`${{ matrix.apt }}` unquoted, so a multi-package string is passed as separate
+arguments — do not add quotes around it.
+
+Deleting the matrix entry (`fail-fast: false` keeps the other four shipping) or
+switching to `cross` remain fallbacks, but neither is needed.
+
+**2. The Linux `apt` list is incomplete for the GUI. — DID NOT HAPPEN.**
+The Ubuntu GUI job passed on the first push after the `eframe` x11/wayland fix, so
+this list is now verified by execution rather than reasoned from what the crates
+link. Kept below in case a future dependency bump reopens it.
+
 `libgtk-3-dev` pulls in most of what `rfd` needs transitively, but
 `--no-install-recommends` is deliberate and could leave a gap. The failure is a
 missing header at build time.
