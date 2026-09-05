@@ -53,23 +53,13 @@ pub fn read_configuration(path: impl AsRef<Path>) -> Result<Configuration> {
     if lines.len() < 3 {
         return Err(Error::format(
             path,
-            format!(
-                "only {} lines; need at least the 3-line header",
-                lines.len()
-            ),
+            format!("only {} lines; need at least the 3-line header", lines.len()),
         ));
     }
 
-    let time = parse_header_scalars(lines[0], 't')
-        .first()
-        .copied()
-        .unwrap_or(0.0);
+    let time = parse_header_scalars(lines[0], 't').first().copied().unwrap_or(0.0);
     let bs = parse_header_scalars(lines[1], 'b');
-    let box_size: Vec3 = if bs.len() >= 3 {
-        [bs[0], bs[1], bs[2]]
-    } else {
-        [0.0, 0.0, 0.0]
-    };
+    let box_size: Vec3 = if bs.len() >= 3 { [bs[0], bs[1], bs[2]] } else { [0.0, 0.0, 0.0] };
 
     let mut com = Vec::new();
     let mut a1 = Vec::new();
@@ -82,20 +72,13 @@ pub fn read_configuration(path: impl AsRef<Path>) -> Result<Configuration> {
         if f.len() < 9 {
             return Err(Error::format(
                 path,
-                format!(
-                    "line {}: {} columns, need >= 9 (com x3, a1 x3, a3 x3)",
-                    ln + 1,
-                    f.len()
-                ),
+                format!("line {}: {} columns, need >= 9 (com x3, a1 x3, a3 x3)", ln + 1, f.len()),
             ));
         }
         let mut v = [0.0f64; 9];
         for (k, tok) in f[..9].iter().enumerate() {
             v[k] = tok.parse::<f64>().map_err(|_| {
-                Error::format(
-                    path,
-                    format!("line {}: column {k} is not a float: {tok:?}", ln + 1),
-                )
+                Error::format(path, format!("line {}: column {k} is not a float: {tok:?}", ln + 1))
             })?;
         }
         com.push([v[0], v[1], v[2]]);
@@ -120,11 +103,7 @@ fn parse_header_scalars(line: &str, key: char) -> Vec<f64> {
     if lhs.len() != 1 || !lhs.starts_with(key) {
         return Vec::new();
     }
-    it.next()
-        .unwrap_or("")
-        .split_whitespace()
-        .filter_map(|t| t.parse::<f64>().ok())
-        .collect()
+    it.next().unwrap_or("").split_whitespace().filter_map(|t| t.parse::<f64>().ok()).collect()
 }
 
 /// Read base pairs from an oxDNA external-forces file, as sorted `(i, j)` with
@@ -242,9 +221,7 @@ impl EdgeSet {
     /// Indices of edges of a given class.
     #[must_use]
     pub fn of_class(&self, c: EdgeClass) -> Vec<usize> {
-        (0..self.class.len())
-            .filter(|&k| self.class[k] == c)
-            .collect()
+        (0..self.class.len()).filter(|&k| self.class[k] == c).collect()
     }
     /// Count of edges of a given class.
     #[must_use]
@@ -255,11 +232,7 @@ impl EdgeSet {
 
 /// Build the edge list and its per-edge class labels.
 ///
-/// `com_oxu` must be in oxDNA units, matching `crossover_threshold`.
-///
-/// `skip_pairs`: base pairs of every OPEN kissing loop, whose as-built distance is the
-/// splayed one — a stack edge there would hold the loop open against its own spring.
-/// A diagonal spans pair `(i, j)` to pair `(i+1, j-1)` and is skipped if either is excluded.
+/// `com_oxu` must be in oxDNA units; `skip_pairs` excludes an open KL's pairs, whose as-built distance would hold the loop open against its own spring.
 #[must_use]
 pub fn classify_edges(
     com_oxu: &Positions,
@@ -372,23 +345,16 @@ fn median(v: &mut [f64]) -> f64 {
     }
 }
 
-/// Infer the unstrained crossover length from a single design, excluding the over-stretched ones.
+/// Infer the unstrained crossover length from a design, excluding over-stretched ones.
 ///
-/// Not a plain median: that would split the difference between good and defective crossovers,
-/// giving a value that is not the length of any actual bond. Instead take the shortest crossover
-/// as reference (stretched by an unsatisfiable KL but never compressed below natural length)
-/// and average all crossovers within `tol_nm` of it.
+/// Not a plain median — averages only crossovers near the shortest one, since a naive median mixes good and defective crossovers.
 #[must_use]
 pub fn infer_crossover_rest(cx_lengths: &[f64], tol_nm: f64) -> f64 {
     if cx_lengths.is_empty() {
         return 0.0;
     }
     let refv = cx_lengths.iter().copied().fold(f64::INFINITY, f64::min);
-    let sel: Vec<f64> = cx_lengths
-        .iter()
-        .copied()
-        .filter(|&x| x <= refv + tol_nm)
-        .collect();
+    let sel: Vec<f64> = cx_lengths.iter().copied().filter(|&x| x <= refv + tol_nm).collect();
     sel.iter().sum::<f64>() / sel.len() as f64
 }
 
@@ -417,11 +383,7 @@ pub fn degenerate_backbone(pos_nm: &Positions, es: &EdgeSet, tol_nm: f64) -> Vec
         .filter_map(|k| {
             let (a, b) = es.edges[k];
             let d = pos_nm.dist(a, b);
-            (d < tol_nm).then_some(DegenerateStep {
-                i: a,
-                j: b,
-                length_nm: d,
-            })
+            (d < tol_nm).then_some(DegenerateStep { i: a, j: b, length_nm: d })
         })
         .collect()
 }
@@ -462,10 +424,8 @@ pub fn crossover_report(
     let rest = match crossover_rest_nm {
         Some(v) => v,
         None => {
-            let mut l: Vec<f64> = cx
-                .iter()
-                .map(|&k| pos.dist(es.edges[k].0, es.edges[k].1))
-                .collect();
+            let mut l: Vec<f64> =
+                cx.iter().map(|&k| pos.dist(es.edges[k].0, es.edges[k].1)).collect();
             median(&mut l)
         }
     };
@@ -474,13 +434,7 @@ pub fn crossover_report(
         .map(|&k| {
             let (i, j) = es.edges[k];
             let l = pos.dist(i, j);
-            CrossoverRow {
-                i,
-                j,
-                length_nm: l,
-                length_ang: l * 10.0,
-                strain_nm: l - rest,
-            }
+            CrossoverRow { i, j, length_nm: l, length_ang: l * 10.0, strain_nm: l - rest }
         })
         .collect())
 }
@@ -503,9 +457,7 @@ impl DesignPaths {
     #[must_use]
     pub fn from_stem(stem: impl AsRef<Path>) -> Self {
         let s = stem.as_ref();
-        let file = s
-            .file_name()
-            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        let file = s.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
         let dir = s.parent().map_or_else(PathBuf::new, Path::to_path_buf);
         Self {
             dat: dir.join(format!("{file}.dat")),
@@ -517,144 +469,5 @@ impl DesignPaths {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    fn tmp(name: &str, body: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("rnatwine_test_{name}"));
-        let mut f = fs::File::create(&p).unwrap();
-        f.write_all(body.as_bytes()).unwrap();
-        p
-    }
-
-    #[test]
-    fn reads_a_minimal_configuration() {
-        let p = tmp(
-            "cfg.dat",
-            "t = 0\nb = 1000.0 1000.0 1000.0\nE = 0 0 0\n\
-             0 0 0 1 0 0 0 0 1\n1 0 0 1 0 0 0 0 1\n\n",
-        );
-        let c = read_configuration(&p).unwrap();
-        assert_eq!(
-            c.n(),
-            2,
-            "a trailing blank line must not become a nucleotide"
-        );
-        assert_eq!(c.box_size, [1000.0, 1000.0, 1000.0]);
-        assert_eq!(c.a3.row(0), [0.0, 0.0, 1.0]);
-        assert!((c.pos_nm().row(1)[0] - OXU_TO_NM).abs() < 1e-15);
-    }
-
-    #[test]
-    fn rejects_a_short_row() {
-        let p = tmp("short.dat", "t = 0\nb = 1 1 1\nE = 0 0 0\n0 0 0 1 0 0\n");
-        assert!(matches!(read_configuration(&p), Err(Error::Format { .. })));
-    }
-
-    #[test]
-    fn mutual_traps_dedupe_both_directions() {
-        let p = tmp(
-            "f.txt",
-            "{\ntype = mutual_trap\nparticle = 26\nref_particle = 21\nstiff = 0.09\n}\n\n\
-             {\ntype = mutual_trap\nparticle = 21\nref_particle = 26\nstiff = 0.09\n}\n\
-             {\ntype = repulsion_plane\nstiff = 1\n}\n",
-        );
-        assert_eq!(read_mutual_traps(&p).unwrap(), vec![(21, 26)]);
-    }
-
-    #[test]
-    fn classify_splits_backbone_from_crossover() {
-        // Step 0->1 is 1.0 oU (backbone), 1->2 is 1.5 oU (crossover).
-        let com = Positions::from_rows(&[[0.0; 3], [1.0, 0.0, 0.0], [2.5, 0.0, 0.0]]);
-        let es = classify_edges_default(&com, &[]);
-        assert_eq!(es.class, vec![EdgeClass::Backbone, EdgeClass::Crossov]);
-    }
-
-    #[test]
-    fn diagonals_come_in_distinct_t_and_b_sets() {
-        // Two stacked pairs: (0,3) and (1,2), exercised via a longer stack:
-        // pairs (0,5) / (1,4), where (1,4) has no stacked successor.
-        let com = Positions::from_rows(&[
-            [0.0; 3],
-            [0.4, 0.0, 0.0],
-            [0.8, 0.0, 0.0],
-            [0.8, 1.0, 0.0],
-            [0.4, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-        ]);
-        let es = classify_edges_default(&com, &[(0, 5), (1, 4)]);
-        assert_eq!(es.count(EdgeClass::Rung), 2);
-        // The two diagonal sets must stay separate.
-        assert_eq!(es.count(EdgeClass::DiagonalT), 1);
-        assert_eq!(es.count(EdgeClass::DiagonalB), 1);
-        assert!(es.edges.contains(&(0, 4)) && es.edges.contains(&(1, 5)));
-    }
-
-    #[test]
-    fn vertex_adjacent_pairs_produce_python_s_zero_length_self_diagonals() {
-        // Reproduced defect: adjacent pairs (0,3),(1,2) emit two ZERO-LENGTH diagonals
-        // (1,1) and (2,2) with undefined direction. Not fixable here: requires two base pairs
-        // on consecutive indices, which does not occur when every hairpin has an unpaired loop.
-        let com =
-            Positions::from_rows(&[[0.0; 3], [0.4, 0.0, 0.0], [0.4, 1.0, 0.0], [0.0, 1.0, 0.0]]);
-        let es = classify_edges_default(&com, &[(0, 3), (1, 2)]);
-        assert_eq!(es.count(EdgeClass::DiagonalT), 2);
-        assert_eq!(es.count(EdgeClass::DiagonalB), 2);
-        assert!(
-            es.edges.contains(&(1, 1)),
-            "Python emits this degenerate self-edge"
-        );
-        assert!(es.edges.contains(&(2, 2)));
-    }
-
-    #[test]
-    fn skip_pairs_drops_rungs_and_the_touching_diagonals() {
-        let com =
-            Positions::from_rows(&[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
-        let es = classify_edges(
-            &com,
-            &[(0, 3), (1, 2)],
-            true,
-            CROSSOVER_THRESHOLD_OXU,
-            Some(&[(1, 2)]),
-        );
-        assert_eq!(es.count(EdgeClass::Rung), 1);
-        assert_eq!(
-            es.count(EdgeClass::DiagonalT) + es.count(EdgeClass::DiagonalB),
-            0
-        );
-    }
-
-    #[test]
-    fn infer_crossover_rest_beats_the_median_on_origami_2() {
-        let cx = [1.147, 1.147, 1.402, 1.731];
-        let inferred = infer_crossover_rest(&cx, INFER_CROSSOVER_TOL_NM);
-        assert!((inferred - 1.147).abs() < 1e-12, "got {inferred}");
-        let mut m = cx.to_vec();
-        let med = median(&mut m);
-        assert!(
-            (med - 1.2745).abs() < 1e-12,
-            "median is the wrong answer: {med}"
-        );
-    }
-
-    #[test]
-    fn degenerate_steps_are_flagged() {
-        let pos = Positions::from_rows(&[[0.0; 3], [2e-6, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let es = EdgeSet {
-            edges: vec![(0, 1), (1, 2)],
-            class: vec![EdgeClass::Backbone, EdgeClass::Backbone],
-        };
-        let d = degenerate_backbone_default(&pos, &es);
-        assert_eq!(d.len(), 1);
-        assert_eq!((d[0].i, d[0].j), (0, 1));
-    }
-
-    #[test]
-    fn design_paths_get_the_forces_suffix_right() {
-        let p = DesignPaths::from_stem("/x/y/origami_base");
-        assert!(p.forces.ends_with("origami_base_forces.txt"));
-        assert!(p.txt.ends_with("origami_base.txt"));
-    }
-}
+#[path = "../tests/io_elastic_build.rs"]
+mod tests;

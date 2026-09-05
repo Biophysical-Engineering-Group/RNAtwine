@@ -1,13 +1,10 @@
-//! The export driver: the placement passes in order, then the repairs.
+//! Runs the PDB export placement passes in order, then the repairs.
 //!
-//! # The order is the algorithm
+//! Passes run stacks first, then neighbour-anchored passes, then coarse
+//! placements, then repairs; each pass claims only nucleotides no earlier
+//! pass took, so reordering passes changes ownership of contested nucleotides.
 //!
-//! Helical stacks first — they carry most of the structure and every other
-//! placement references them. Then the passes that need a placed neighbour to
-//! anchor against, then the ones that only need a coarse coordinate, then the
-//! repairs. Each pass may claim only nucleotides no earlier pass took, so
-//! reordering two passes silently changes which one owns a contested
-//! nucleotide.
+//! Long-form notes: docs/pdb_export.md
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,24 +25,17 @@ pub struct ExportOptions {
     pub close_bonds: bool,
     /// Rigidly refit each whole-KL body before closure.
     pub kl_refit: bool,
-    /// **RETRACTED — leave `false`.** See [`kl::place_kl_rigid`]: it fixes
-    /// overlaps by breaking flanking-nucleotide-to-rung bonds instead. Overlaps
-    /// are a cost of the junction correction, not a bug to relax away.
-    ///
-    /// Exposed only because it cannot default on if it is a field with a
-    /// `Default` of `false`; a GUI must not surface it as a checkbox.
+    /// **RETRACTED — leave `false`.** Overlaps are a cost of the junction
+    /// correction (see [`kl::place_kl_rigid`]), not a bug to relax away.
+    /// A GUI must not surface this as a checkbox.
     pub kl_relax_ends: bool,
     /// Invert the stack bend axis. **Not a modelling option — leave `false`.**
-    ///
-    /// `stack_atoms` bends each helical piece about its leading principal axis,
-    /// whose sign an SVD does not determine. This flag exists so a parity test
-    /// can attribute a coordinate deviation to that ambiguity by exporting under
-    /// both signs. A GUI must not surface it.
+    /// Exists so a parity test can attribute a coordinate deviation to the
+    /// bend-axis sign ambiguity; a GUI must not surface it.
     pub stack_axis_flip: bool,
-    /// Seed for the pair-consistent random sequence used when a design carries
-    /// N/K placeholders. `None` restores the all-G behaviour, which gives every
-    /// pyrimidine position a purine ring and a wrong C1'-N1 glycosidic bond —
-    /// wrong, kept only for bug-for-bug comparison.
+    /// Seed for the pair-consistent random sequence filling N/K placeholders.
+    /// `None` restores the all-G behaviour — every pyrimidine gets a purine
+    /// ring and a wrong C1'-N1 bond, kept only for bug-for-bug comparison.
     pub random_sequence_seed: Option<u64>,
 }
 
@@ -80,10 +70,9 @@ pub struct ExportReport {
     pub n_loop_outs: usize,
     /// Claimed by the hairpin-motif pass.
     pub n_from_loops: usize,
-    /// Claimed by the generic linker pass. **Nonzero is normal** — these are
-    /// unpaired nucleotides with no library motif. KL coverage must be checked
-    /// per design via `n_kl_units` against `kl_unit_runs`, never inferred from
-    /// this count.
+    /// Claimed by the generic linker pass. **Nonzero is normal.** KL coverage
+    /// must be checked via `n_kl_units` against `kl_unit_runs`, never inferred
+    /// from this count.
     pub n_from_linkers: usize,
     /// Placed in total.
     pub n_placed: usize,
@@ -113,11 +102,7 @@ pub struct ExportReport {
 
 /// Full-atom coordinates for a whole design, in one call.
 ///
-/// Python: `io/pdb.py::export`. Returns `(atoms_by_index, report)`.
-///
-/// # Errors
-///
-/// Propagates the residue library, the duplex builder and `apply_bend`.
+/// # Errors: propagates the residue library, duplex builder, and `apply_bend`.
 #[allow(clippy::too_many_lines)]
 pub fn export(
     case: &RelaxationCase,
@@ -134,10 +119,7 @@ pub fn export(
     let mut placed = Placed::new();
     let mut fit: Vec<StackFit> = Vec::new();
     for seg in &case.segments {
-        // A long stack must be split before fitting: a single circular arc
-        // cannot follow a helix that curves substantially, and the grid search
-        // fails SILENTLY. Pieces target ~11 bp (one helical turn) and are cut on
-        // base-pair-step boundaries.
+        // Long stacks are split before fitting - the grid search fails silently on one that curves too much; pieces target ~11 bp, cut on step boundaries.
         let mut pieces: Vec<&[(usize, usize)]> = vec![&seg[..]];
         if seg.len() > STACK_ARC_MAX_BP {
             let npc = seg.len().div_ceil(STACK_ARC_MAX_BP);
@@ -160,17 +142,12 @@ pub fn export(
     }
     let n_stack = placed.len();
 
-    // ── 2. short paired runs ────────────────────────────────────────────────
-    // Runs before the free/linker pass, so those nucleotides are claimed with
-    // an inherited helix frame instead of no frame at all.
+    // Runs before the free/linker pass so these nucleotides inherit a helix frame.
     let (short_at, n_short) = place::place_short_paired_runs(case, &placed, pos_ang, seq, &lib)?;
     let n_from_short = short_at.len();
     placed.extend(short_at);
 
-    // ── 3. kissing loops, as rigid library units ────────────────────────────
-    // Overwrites `stack_atoms` duplex atoms with real KL geometry where the
-    // two overlap — intended, and why the KL pass runs after the stacks rather
-    // than before them.
+    // Overwrites stack_atoms duplex atoms with real KL geometry where they overlap - intended, hence KL runs after stacks.
     let (ku, kl_rep) = kl::place_kl_rigid(case, pos_ang, seq, &variants, opts.kl_relax_ends);
     let n_klunit = ku.len();
     placed.extend(ku);
@@ -240,9 +217,7 @@ pub fn export(
         placed.extend(moved);
     }
 
-    // ── 7. backbone closure ─────────────────────────────────────────────────
-    // Bases are where the helix and the motifs put them; only the flexible
-    // backbone turns to reach across junctions.
+    // Bases stay where the helix/motifs put them; only the backbone bends to close junctions.
     let mut closure = ClosureReport {
         n_adjusted: 0,
         n_unreachable: 0,
@@ -323,13 +298,10 @@ pub struct ExportPdbReport {
     pub n_backbone_defects: usize,
 }
 
-/// Resolve the sequence by preference order: the `.top` beside the `.dat`,
-/// the design `.txt`'s `Sequence:` block, then a random pair-consistent draw.
+/// Resolves the sequence by preference: `.top` beside `.dat`, then the
+/// design's `Sequence:` block, then a random pair-consistent draw.
 ///
-/// # Errors
-///
-/// Never — the random fallback always succeeds. `Result` is kept so a future
-/// stricter policy (refusing to invent bases) has somewhere to report.
+/// # Errors: never - `Result` is kept for a future stricter policy.
 pub fn resolve_sequence(
     case: &RelaxationCase,
     top_text: Option<&str>,
@@ -359,22 +331,9 @@ pub fn resolve_sequence(
     }
 }
 
-/// Write an atomistic PDB for a design, WITHOUT running a relaxation.
+/// Writes an atomistic PDB for a design, without running a relaxation.
 ///
-/// The standalone path — hand it a built case and the coordinates to export,
-/// and it resolves the sequence, places every atom, writes the file and
-/// measures the result.
-///
-/// `pos_ang` may be the design's own built coordinates or a relaxed set; the
-/// topology comes from `case` either way. This must work from both, since the
-/// app can export before or after solving.
-///
-/// # Errors
-///
-/// [`Error::Inconsistent`] when the coordinate count disagrees with the
-/// topology's — that means `pos_ang` is a configuration of a DIFFERENT design,
-/// which would otherwise corrupt every placement silently. Otherwise propagates
-/// [`export`] and the writer.
+/// # Errors: [`Error::Inconsistent`] when `pos_ang`'s coordinate count disagrees with `case`'s topology (a different design); otherwise propagates [`export`] and the writer.
 pub fn export_pdb(
     case: &RelaxationCase,
     pos_ang: &[Vec3],
@@ -392,18 +351,11 @@ pub fn export_pdb(
             case.pos_built.len()
         )));
     }
-    let (seq, seq_source) = resolve_sequence(
-        case,
-        top_text,
-        txt_text,
-        pos_ang.len(),
-        opts.random_sequence_seed,
-    )?;
+    let (seq, seq_source) =
+        resolve_sequence(case, top_text, txt_text, pos_ang.len(), opts.random_sequence_seed)?;
     let (placed, rep) = export(case, pos_ang, &seq, opts)?;
 
-    let atoms: Vec<Option<Residue>> = (0..pos_ang.len())
-        .map(|i| placed.get(&i).cloned())
-        .collect();
+    let atoms: Vec<Option<Residue>> = (0..pos_ang.len()).map(|i| placed.get(&i).cloned()).collect();
     let n_atoms = crate::write::write_pdb(out_path, &atoms, &seq, &[], title, &BTreeMap::new())?;
     let (steps, bad) = repair::backbone_defects(&atoms, &[], 0.15);
     let (median, in_tol) = repair::o3p_statistics(&steps);

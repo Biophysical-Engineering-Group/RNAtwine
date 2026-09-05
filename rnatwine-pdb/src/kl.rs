@@ -1,13 +1,11 @@
 //! Kissing-loop and bulge placement, and the whole-body rigid refit.
 //!
-//! # A kissing loop is placed as ONE rigid unit, from the library
+//! A kissing loop is placed as one rigid unit from the library, never per half or as a
+//! generated duplex, so the library's two-fold interface geometry is kept exactly. Any
+//! discrepancy from the coarse trace appears only at the outer ends, where the KL meets
+//! its parent helix through a nicked junction.
 //!
-//! Not per half, and not as a generated duplex. The 6-bp interface pairs drive
-//! the superposition, so the loop keeps the library's own two-fold interface
-//! geometry exactly and any discrepancy from the coarse trace appears
-//! at the OUTER ends, where the KL meets its parent helix through a nicked
-//! junction. A whole-body rigid transform cannot distort the interface at all —
-//! by construction, which is what makes [`refit_kl_bodies`] safe to run afterwards.
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,11 +22,7 @@ use crate::residues::{atom, atom_either, prime, Residue};
 
 /// Kissing-loop motifs: `(library chain, first residue index, residue count)`.
 ///
-/// Internal backbone bonds are O3'-P 1.58-1.62 A; the first bond in some
-/// entries is an anchor superposition rather than a chain bond.
-///
-/// `stack_atoms` must **not** build these as ideal duplex stacks; the KL loop
-/// geometry is a different object.
+/// `stack_atoms` must not build these as ideal duplex stacks - the KL loop geometry differs.
 pub const KL_MOTIFS: [(&str, char, usize, usize); 10] = [
     ("180KL", 'K', 2, 11),     // add_KL,        13-residue chain
     ("120KL", 'L', 2, 7),      // add_KLbend,     9 residues
@@ -45,24 +39,17 @@ pub const KL_MOTIFS: [(&str, char, usize, usize); 10] = [
 /// Look a motif up by name.
 #[must_use]
 pub fn kl_motif(name: &str) -> Option<(char, usize, usize)> {
-    KL_MOTIFS
-        .iter()
-        .find(|(n, _, _, _)| *n == name)
-        .map(|&(_, c, i, k)| (c, i, k))
+    KL_MOTIFS.iter().find(|(n, _, _, _)| *n == name).map(|&(_, c, i, k)| (c, i, k))
 }
 
 /// Chain K is the sequence-threaded KL unit.
 ///
-/// All four bases at residues 2-12 with bit-identical backbone; residues 1 and
-/// 13 are single-type anchors. It must be placed as a whole continuous unit
-/// (O3'-P 1.60 A, residues 2..12), never assembled from separate pieces.
+/// Must be placed as one continuous unit (residues 2..12) - never assembled from separate pieces.
 pub const KL_UNIT_CHAIN: char = 'K';
 
-/// Chain K residue number of the first nucleotide of a design KL half — the
-/// outer A:A bulge member.
+/// Chain K residue number of the first nucleotide of a design KL half.
 ///
-/// **Must not be recalibrated** without also checking `kl_unit_runs`'
-/// boundaries, which depend on it.
+/// Must not be recalibrated without also checking `kl_unit_runs` boundaries.
 pub const KL_UNIT_FIRST_RES: i32 = 3;
 
 /// A KL counts as FORMED when its worst pair gap is at or below this.
@@ -71,28 +58,17 @@ pub const KL_UNIT_FIRST_RES: i32 = 3;
 pub const KL_FORMED_GAP_MAX_ANG: f64 = 15.0;
 
 /// Distance of an outer KL nucleotide from its coarse site above which
-/// `kl_relax_ends` would translate it onto that site. Python:
-/// `KL_END_RELAX_MIN_ANG`.
-///
-/// Threshold from the measured split: run centres sit 0.39-0.89 A from coarse
-/// sites, drifting ends 2.5-11.75 A.
+/// `kl_relax_ends` would translate it onto that site.
 pub const KL_END_RELAX_MIN_ANG: f64 = 2.0;
 
-/// Weight on coarse-site fidelity relative to flanking-bond closure in the
-/// refit cost. Python: `KL_REFIT_SITE_WEIGHT`.
-///
-/// `cost = sum(bond error^2) + w * sum(site error^2)`. Must be 1.0 — not 0.05,
-/// not 4.0. Calibrated upstream for stiffened junctions; other values increase
-/// clashes or over-freeze bodies.
+/// Weight on coarse-site fidelity relative to flanking-bond closure:
+/// `cost = sum(bond error^2) + w * sum(site error^2)`. Must be 1.0 - other
+/// values increase clashes or over-freeze bodies.
 pub const KL_REFIT_SITE_WEIGHT: f64 = 1.0;
 
 /// A:A pair separation from the library motif, Angstrom.
 ///
-/// The A:A pair must use the library values, **not** `build_duplex`'s
-/// Watson-Crick geometry: the generator gives this pair C1'-C1' 10.86 A at a
-/// 76.0 deg glycosidic angle, where the 180KL motif places it at 13.11 A and
-/// 19.2 deg. The coarse model's own 10.22 A convention is intentional and
-/// separate from both.
+/// Must use library values, not `build_duplex`'s Watson-Crick geometry.
 pub const AA_LIB_SEP_ANG: f64 = 13.11;
 
 /// A:A glycosidic angle from the library motif, degrees.
@@ -138,14 +114,10 @@ pub struct KlRefit {
 
 /// The contiguous nucleotide runs making up each kissing-loop half.
 ///
-/// Delegated to [`rnatwine_core::model::kissing_loop::kl_unit_runs`].
-///
-/// Note the unit conversion: core works in nm and this module in Angstrom.
+/// Unit conversion: core works in nm, this module in Angstrom.
 #[must_use]
 pub fn kl_unit_runs(case: &RelaxationCase, pos_ang: &[Vec3]) -> Vec<Vec<usize>> {
-    // Reads `case.pos_built`, NOT `pos_ang`. `pos_ang` is used only to clamp
-    // the index range; using export coordinates here would change which
-    // bulge pairs are detected and so which nucleotides each half claims.
+    // Uses `pos_built`, not `pos_ang` (index-range clamp only), so detected bulge claims match the built structure.
     let _ = pos_ang;
     klm::kl_unit_runs(&case.pos_built, &case.pairs, &case.kissing_loops)
 }
@@ -171,12 +143,7 @@ pub fn kl_halves(case: &RelaxationCase, pos_ang: &[Vec3]) -> BTreeMap<String, Ve
 
 /// `kl_key -> [half_run, ...]`, grouped into WHOLE kissing loops.
 ///
-/// A body is both halves of one KL. Transforming a body rigidly cannot change
-/// its two-fold interface, which is why [`refit_kl_bodies`] is safe.
-///
-/// Differs from [`kl_halves`] in one way that matters: a run touching more than
-/// one KL key is DROPPED here (`if len(keys) == 1`), where `kl_halves` takes the
-/// first key found.
+/// Unlike [`kl_halves`], a run touching more than one KL key is dropped here.
 #[must_use]
 pub fn kl_bodies(case: &RelaxationCase, pos_ang: &[Vec3]) -> BTreeMap<String, Vec<Vec<usize>>> {
     let mut kl_of: BTreeMap<usize, String> = BTreeMap::new();
@@ -197,11 +164,10 @@ pub fn kl_bodies(case: &RelaxationCase, pos_ang: &[Vec3]) -> BTreeMap<String, Ve
     bodies
 }
 
-/// Worst rung gap of one KL, Angstrom, measured on the structure BEING EXPORTED.
+/// Worst rung gap of one KL, Angstrom, on the structure BEING EXPORTED.
 ///
-/// Must use `pos_ang`, not built geometry: the formed/open gate in
-/// [`place_kl_rigid`] must judge a loop by the structure it is exporting, not
-/// by built geometry, since the two can disagree on whether a loop is closed.
+/// Must use `pos_ang`, not built geometry - the formed/open gate judges the
+/// structure being exported, not built geometry.
 #[must_use]
 pub fn kl_worst_gap(case: &RelaxationCase, key: &str, pos_ang: &[Vec3]) -> f64 {
     let mut worst = f64::NEG_INFINITY;
@@ -224,25 +190,15 @@ pub fn kl_worst_gap(case: &RelaxationCase, key: &str, pos_ang: &[Vec3]) -> f64 {
 
 /// C1' of a per-position variant dict.
 ///
-/// Backbone is variant-independent, so any variant works; the sorted order makes
-/// the choice deterministic.
+/// Backbone is variant-independent, so any variant works; sorted order makes it deterministic.
 fn ref_c1(by_base: &BTreeMap<String, Residue>) -> Option<Vec3> {
     by_base.values().find_map(|r| atom(r, "C1'").copied())
 }
 
 /// One rigid whole-KL reference object, in library geometry.
 ///
-/// Built by placing chain K on both halves of a reference KL, taken from
-/// whichever coordinates the caller passes.
-/// Returns `(atoms_by_reference_index, (half_a, half_b))`.
-///
-/// Every base variant is kept, transformed into the reference frame: they share
-/// backbone and sugar coordinates, so this costs 4 x 9 residues of storage and
-/// lets the placer honour each target loop's own sequence. Building one
-/// reference from a single loop's sequence and reusing it for all loops would
-/// stamp that sequence's bases onto every KL, producing a pyrimidine ring
-/// labelled A or G — a purine with no N9, which a viewer shows as a missing
-/// glycosidic bond.
+/// Every base variant is kept: reusing one loop's sequence for all would stamp
+/// wrong bases onto other loops.
 #[must_use]
 pub fn kl_reference_unit(
     case: &RelaxationCase,
@@ -279,13 +235,9 @@ pub fn kl_reference_unit(
         // backbone is variant-independent so the superposition is unaffected.
         let pick = |rn: i32, nt: usize| -> &Residue {
             let by_b = &k[&rn];
-            let want = seq
-                .get(nt)
-                .map_or('G', |c| c.to_ascii_uppercase())
-                .to_string();
+            let want = seq.get(nt).map_or('G', |c| c.to_ascii_uppercase()).to_string();
             let want = if want == "T" { "U".to_string() } else { want };
-            by_b.get(&want)
-                .unwrap_or_else(|| by_b.values().next().expect("a variant exists"))
+            by_b.get(&want).unwrap_or_else(|| by_b.values().next().expect("a variant exists"))
         };
 
         let mut src: Vec<Vec3> = Vec::new();
@@ -308,13 +260,7 @@ pub fn kl_reference_unit(
             let by_b: BTreeMap<String, Residue> = k[&rn]
                 .iter()
                 .map(|(b, atoms)| {
-                    (
-                        b.clone(),
-                        atoms
-                            .iter()
-                            .map(|(a, v)| (prime(a), xform(&r, t, *v)))
-                            .collect(),
-                    )
+                    (b.clone(), atoms.iter().map(|(a, v)| (prime(a), xform(&r, t, *v))).collect())
                 })
                 .collect();
             refu.insert(run[i], by_b);
@@ -325,30 +271,8 @@ pub fn kl_reference_unit(
 
 /// Place each formed KL as ONE rigid library unit, aligned on its interface.
 ///
-/// Returns `(atoms, per_kl_report)`.
-///
-/// Skips loops that are not formed: a formed-KL template does not apply to a
-/// loop the design leaves open, and forcing it there would invent an interface
-/// that is not there.
-///
-/// # The reference must come from geometry where the motif is actually FORMED
-///
-/// `kl_reference_unit` picks the tightest loop it can find; if all candidate
-/// loops are open, the tightest available is still splayed and using it as the
-/// "library reference" superposes an unformed pair onto a closed loop,
-/// producing a coherent whole-unit placement that is offset from where the
-/// coarse structure puts it, even though per-KL fit diagnostics report high
-/// error.
-///
-/// So `pos_ang` is tried first and built geometry is the fallback, with the
-/// candidate accepted only if some loop in it is actually formed.
-///
-/// # `kl_relax_ends` is RETRACTED and defaults off
-///
-/// It fixes overlaps by breaking flanking-nucleotide-to-rung bonds instead.
-/// Overlaps are a cost of the junction correction, not a bug to relax away.
-/// The parameter exists only because it cannot be removed without changing the
-/// signature; it must never default on.
+/// Skips loops that are not formed. `kl_relax_ends` is retracted and must
+/// never default on - it breaks flanking bonds instead of fixing overlaps.
 #[must_use]
 pub fn place_kl_rigid(
     case: &RelaxationCase,
@@ -359,11 +283,8 @@ pub fn place_kl_rigid(
 ) -> (Placed, Vec<KlPlacement>) {
     // Choose the reference source: the exported coordinates when they contain a
     // formed loop, else the built ones.
-    let built_ang: Vec<Vec3> = case
-        .pos_built
-        .rows()
-        .map(|v| [v[0] * 10.0, v[1] * 10.0, v[2] * 10.0])
-        .collect();
+    let built_ang: Vec<Vec3> =
+        case.pos_built.rows().map(|v| [v[0] * 10.0, v[1] * 10.0, v[2] * 10.0]).collect();
     let mut ref_src: &[Vec3] = pos_ang;
     for cand in [pos_ang, &built_ang[..]] {
         let Some((_r, h)) = kl_reference_unit(case, cand, seq, variants) else {
@@ -385,11 +306,8 @@ pub fn place_kl_rigid(
     };
 
     let groups = kl_halves(case, pos_ang);
-    let kl_pairs: BTreeMap<String, Vec<(usize, usize)>> = case
-        .kissing_loops
-        .iter()
-        .map(|kl| (kl.key.clone(), kl.pairs.clone()))
-        .collect();
+    let kl_pairs: BTreeMap<String, Vec<(usize, usize)>> =
+        case.kissing_loops.iter().map(|kl| (kl.key.clone(), kl.pairs.clone())).collect();
 
     let mut out = Placed::new();
     let mut rep: Vec<KlPlacement> = Vec::new();
@@ -424,19 +342,14 @@ pub fn place_kl_rigid(
             }
         }
 
-        // Fit each half INDEPENDENTLY on the solved coordinates. A KL must keep
-        // exact library geometry per half (it is a rigid motif) while the
-        // half-to-half interface the solver produced is preserved — a single
-        // whole-unit fit would overwrite that with the library's own.
+        // Fits each half independently on solved coordinates: a whole-unit fit would overwrite the half-to-half interface with library geometry.
         let mut fits: Vec<(rnatwine_core::linalg::Mat3, Vec3, f64)> = Vec::new();
         for th in [&hs[0], &hs[1]] {
             let tset: BTreeSet<usize> = th.iter().copied().collect();
             let sel: Vec<(usize, usize)> = refu
                 .keys()
                 .filter_map(|&r| {
-                    m.get(&r)
-                        .filter(|nt| core.contains(nt) && tset.contains(nt))
-                        .map(|&nt| (r, nt))
+                    m.get(&r).filter(|nt| core.contains(nt) && tset.contains(nt)).map(|&nt| (r, nt))
                 })
                 .collect();
             if sel.len() < 3 {
@@ -484,14 +397,10 @@ pub fn place_kl_rigid(
         for (&r, byb) in &refu {
             let Some(&nt) = m.get(&r) else { continue };
             // BASE PER TARGET, not per reference — see kl_reference_unit.
-            let want = seq
-                .get(nt)
-                .map_or('G', |c| c.to_ascii_uppercase())
-                .to_string();
+            let want = seq.get(nt).map_or('G', |c| c.to_ascii_uppercase()).to_string();
             let want = if want == "T" { "U".to_string() } else { want };
-            let src_atoms = byb
-                .get(&want)
-                .unwrap_or_else(|| byb.values().next().expect("a variant exists"));
+            let src_atoms =
+                byb.get(&want).unwrap_or_else(|| byb.values().next().expect("a variant exists"));
             // Each half gets ITS OWN transform when a per-half fit succeeded, so
             // the solved half-to-half pose survives into the PDB.
             let (rr, tt) = if fits.is_empty() {
@@ -501,10 +410,8 @@ pub fn place_kl_rigid(
             } else {
                 (r0, t0)
             };
-            let res: Residue = src_atoms
-                .iter()
-                .map(|(a, v)| (a.clone(), xform(&rr, tt, *v)))
-                .collect();
+            let res: Residue =
+                src_atoms.iter().map(|(a, v)| (a.clone(), xform(&rr, tt, *v))).collect();
             if let Some(c) = atom(&res, "C1'") {
                 devs.push((dist(*c, pos_ang[nt]), core.contains(&nt)));
             }
@@ -545,11 +452,7 @@ pub fn place_kl_rigid(
                 .collect();
         }
 
-        let outer: Vec<f64> = devs
-            .iter()
-            .filter(|(_, inc)| !inc)
-            .map(|(d, _)| *d)
-            .collect();
+        let outer: Vec<f64> = devs.iter().filter(|(_, inc)| !inc).map(|(d, _)| *d).collect();
         rep.push(KlPlacement {
             key: key.clone(),
             skipped_gap_ang: None,
@@ -571,11 +474,8 @@ pub fn place_kl_rigid(
 
 /// The A:A pair as the library builds it: two residues centred on their midpoint.
 ///
-/// The geometry comes from an in-run A:A in the design's own KL unit rather than
-/// an invented ideal. `None` when the design has no in-run A:A.
-///
-/// The A:A is a run endpoint pair; which endpoint pairs with which depends on
-/// strand direction and must come from the design's own bulge detection.
+/// `None` when the design has no in-run A:A; which endpoint pairs depends on
+/// strand direction from the design's own bulge detection.
 #[must_use]
 pub fn aa_pair_template(
     case: &RelaxationCase,
@@ -584,10 +484,7 @@ pub fn aa_pair_template(
     variants: &BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>,
 ) -> Option<(Residue, Residue)> {
     let p_nm = Positions::from_rows(
-        &pos_ang
-            .iter()
-            .map(|v| [v[0] / 10.0, v[1] / 10.0, v[2] / 10.0])
-            .collect::<Vec<_>>(),
+        &pos_ang.iter().map(|v| [v[0] / 10.0, v[1] / 10.0, v[2] / 10.0]).collect::<Vec<_>>(),
     );
     let (refu, halves) = kl_reference_unit(case, pos_ang, seq, variants)?;
     if refu.is_empty() {
@@ -607,10 +504,7 @@ pub fn aa_pair_template(
             ends.insert(l);
         }
     }
-    let (ia, ib) = bp
-        .iter()
-        .find(|(a, b)| ends.contains(a) && ends.contains(b))
-        .copied()?;
+    let (ia, ib) = bp.iter().find(|(a, b)| ends.contains(a) && ends.contains(b)).copied()?;
 
     // `refu[i]` is keyed by base variant, not by atom name. An A:A bulge wants
     // the "A" variant.
@@ -622,36 +516,17 @@ pub fn aa_pair_template(
     let rb = variant(ib)?;
     let ca = *atom_either(ra, "C1'")?;
     let cb = *atom_either(rb, "C1'")?;
-    let mid = [
-        0.5 * (ca[0] + cb[0]),
-        0.5 * (ca[1] + cb[1]),
-        0.5 * (ca[2] + cb[2]),
-    ];
+    let mid = [0.5 * (ca[0] + cb[0]), 0.5 * (ca[1] + cb[1]), 0.5 * (ca[2] + cb[2])];
     let centre = |r: &Residue| -> Residue {
-        r.iter()
-            .map(|(a, v)| (a.clone(), [v[0] - mid[0], v[1] - mid[1], v[2] - mid[2]]))
-            .collect()
+        r.iter().map(|(a, v)| (a.clone(), [v[0] - mid[0], v[1] - mid[1], v[2] - mid[2]])).collect()
     };
     Some((centre(ra), centre(rb)))
 }
 
 /// Place A:A symmetric bulges as one more A-form base pair.
 ///
-/// The A:A bulge is coaxially stacked (partner separation 10.2 A, flanking
-/// C1' at 9.9-10.1 A — a base-pair step), so it is generated as a 3-bp duplex
-/// (last stack pair, A:A, next stack pair) and superposed on the flanking pairs
-/// that are already placed, which forces the A:A into the helix's own register.
-///
-/// The pair's internal geometry is then replaced by the library template where
-/// both designed bases are adenine: the anchors still set the frame, so the
-/// bulge keeps the helix's register while carrying the motif's pair shape. The
-/// template fit uses residue A only — superposing both template residues onto
-/// both generated ones would let a least-squares fit reproduce the generated
-/// separation and angle exactly, defeating the template.
-///
-/// # Errors
-///
-/// Propagates the duplex builder.
+/// Generated as a 3-bp duplex superposed on flanking pairs; the pair's internal
+/// geometry is then replaced by the library template using residue A only.
 pub fn place_aa_bulges(
     case: &RelaxationCase,
     placed: &Placed,
@@ -681,10 +556,8 @@ pub fn place_aa_bulges(
         // Neighbours along each strand that are placed and paired to each other.
         let mut anchors: Vec<(usize, usize)> = Vec::new();
         for (da, db) in [(-1i64, 1i64), (1, -1)] {
-            let (Ok(ia), Ok(ib)) = (
-                usize::try_from(a as i64 + da),
-                usize::try_from(b as i64 + db),
-            ) else {
+            let (Ok(ia), Ok(ib)) = (usize::try_from(a as i64 + da), usize::try_from(b as i64 + db))
+            else {
                 continue;
             };
             if placed.contains_key(&ia) && placed.contains_key(&ib) && paired.get(&ia) == Some(&ib)
@@ -711,10 +584,7 @@ pub fn place_aa_bulges(
         let (ra, rb) = crate::duplex::build_duplex(lib, &sa)?;
         let rb: Vec<Residue> = rb.into_iter().rev().collect();
 
-        // Superpose on every atom the anchor pair shares with what is placed.
-        // An A:A bulge sits at a helix end, so typically only one anchor row is
-        // available — two C1' points, which fixes an axis but not a rotation
-        // about it.
+        // Superposes on every atom shared with what's already placed; typically only one anchor row (two C1' points) is available, fixing axis but not rotation.
         let mut src: Vec<Vec3> = Vec::new();
         let mut dst: Vec<Vec3> = Vec::new();
         for (k, &(i, j)) in rows.iter().enumerate() {
@@ -741,10 +611,7 @@ pub fn place_aa_bulges(
 
         let mut pair_res = (ra[k_aa].clone(), rb[k_aa].clone());
         let mut from_template = false;
-        // The template is an A:A pair, so it may only be used where both designed
-        // bases are adenine: `bulge_pairs` is geometric and also matches A:U /
-        // A:C steps, and applying the A:A template there would hand a pyrimidine
-        // an adenine ring.
+        // Template applies only where both designed bases are adenine - `bulge_pairs` also matches A:U/A:C geometrically.
         let wa = seq.get(a).copied();
         let wb = seq.get(b).copied();
         if let (Some((ta, tb)), Some('A'), Some('A')) = (&aa_tmpl, wa, wb) {
@@ -759,26 +626,17 @@ pub fn place_aa_bulges(
             if gsrc.len() >= 3 {
                 let (rt, tt, _) = kabsch(&gsrc, &gdst);
                 pair_res = (
-                    ta.iter()
-                        .map(|(at, v)| (at.clone(), xform(&rt, tt, *v)))
-                        .collect(),
-                    tb.iter()
-                        .map(|(at, v)| (at.clone(), xform(&rt, tt, *v)))
-                        .collect(),
+                    ta.iter().map(|(at, v)| (at.clone(), xform(&rt, tt, *v))).collect(),
+                    tb.iter().map(|(at, v)| (at.clone(), xform(&rt, tt, *v))).collect(),
                 );
                 from_template = true;
             }
         }
 
         for (res, nt) in [(&pair_res.0, a), (&pair_res.1, b)] {
-            let mut atoms: Residue = res
-                .iter()
-                .map(|(x, v)| (prime(x), xform(&r, t, *v)))
-                .collect();
-            // Skip the swap when the pair came from the library template: that
-            // residue already carries a correct adenine, and re-fitting a monomer
-            // ring onto it would degrade the bond. The swap repairs
-            // `build_duplex`'s complement, needed only on the generated path.
+            let mut atoms: Residue =
+                res.iter().map(|(x, v)| (prime(x), xform(&r, t, *v))).collect();
+            // Skip swap for library-template residues; the swap only repairs `build_duplex`'s generated complement.
             if let Some(&want) = seq.get(nt) {
                 if matches!(want, 'A' | 'C' | 'G' | 'U') && !from_template {
                     if let Some(fixed) = crate::place::swap_base_ring(&atoms, want, lib) {
@@ -794,11 +652,8 @@ pub fn place_aa_bulges(
 
 /// Rigidly refit each whole-KL body, then relax its six DOF.
 ///
-/// Returns `(atoms, report)`. Only nucleotides inside a body move; everything
-/// else is left exactly as placed. A whole-body rigid transform cannot distort
-/// the KL two-fold interface, by construction.
-///
-/// The optimiser is [`crate::powell::minimize_powell`], a port of SciPy's Powell.
+/// Only nucleotides inside a body move; the interface cannot distort by
+/// construction. Uses [`crate::powell::minimize_powell`], a Powell port.
 #[must_use]
 pub fn refit_kl_bodies(
     placed: &Placed,
@@ -818,10 +673,8 @@ pub fn refit_kl_bodies(
         if nts.len() < 3 {
             continue;
         }
-        let p0: Vec<Vec3> = nts
-            .iter()
-            .map(|nt| *atom(&placed[nt], "C1'").expect("filtered above"))
-            .collect();
+        let p0: Vec<Vec3> =
+            nts.iter().map(|nt| *atom(&placed[nt], "C1'").expect("filtered above")).collect();
         let t0v: Vec<Vec3> = nts.iter().map(|&nt| pos_ang[nt]).collect();
         let (r0, t0, _rms) = kabsch(&p0, &t0v);
         let pmean = rnatwine_core::linalg::mean(&p0);
@@ -844,11 +697,7 @@ pub fn refit_kl_bodies(
             let a = xform(&r0, t0, v);
             let b = rnatwine_core::geom::sub(a, anchor);
             let c = rnatwine_core::linalg::mat_vec(dr, b);
-            [
-                c[0] + anchor[0] + dt[0],
-                c[1] + anchor[1] + dt[1],
-                c[2] + anchor[2] + dt[2],
-            ]
+            [c[0] + anchor[0] + dt[0], c[1] + anchor[1] + dt[1], c[2] + anchor[2] + dt[2]]
         };
 
         let mut cost = |p: &[f64]| -> f64 {
@@ -862,16 +711,8 @@ pub fn refit_kl_bodies(
                 let (Some(o3), Some(pp)) = (atom(a, "O3'"), atom(b, "P")) else {
                     continue;
                 };
-                let pa = if inbody.contains(&i) {
-                    place_pt(*o3, &dr, dt)
-                } else {
-                    *o3
-                };
-                let pb = if inbody.contains(&j) {
-                    place_pt(*pp, &dr, dt)
-                } else {
-                    *pp
-                };
+                let pa = if inbody.contains(&i) { place_pt(*o3, &dr, dt) } else { *o3 };
+                let pb = if inbody.contains(&j) { place_pt(*pp, &dr, dt) } else { *pp };
                 c += (dist(pb, pa) - BOND_TARGET_ANG).powi(2);
             }
             for k in 0..nts.len() {
@@ -887,12 +728,7 @@ pub fn refit_kl_bodies(
         let dt = [res.x[3], res.x[4], res.x[5]];
         for &nt in &inbody {
             if let Some(r) = placed.get(&nt) {
-                out.insert(
-                    nt,
-                    r.iter()
-                        .map(|(a, v)| (a.clone(), place_pt(*v, &dr, dt)))
-                        .collect(),
-                );
+                out.insert(nt, r.iter().map(|(a, v)| (a.clone(), place_pt(*v, &dr, dt))).collect());
             }
         }
         let sq: Vec<f64> = nts
@@ -928,9 +764,8 @@ mod tests {
         let var = crate::residues::library_variants(crate::residues::RNA_LIB_FULL_PDB)
             .expect("library parses");
         for (name, ch, first, n) in KL_MOTIFS {
-            let c = var
-                .get(&ch)
-                .unwrap_or_else(|| panic!("{name}: chain {ch} is not in the library"));
+            let c =
+                var.get(&ch).unwrap_or_else(|| panic!("{name}: chain {ch} is not in the library"));
             let last = first + n - 1;
             for rn in first..=last {
                 assert!(
@@ -950,10 +785,7 @@ mod tests {
         // 9-nt halves start at residue 3 and must not run off the end of the
         // chain: `kl_unit_runs` boundaries depend on this.
         let rns: Vec<i32> = k.keys().copied().collect();
-        let k0 = rns
-            .iter()
-            .position(|&r| r == KL_UNIT_FIRST_RES)
-            .expect("found");
+        let k0 = rns.iter().position(|&r| r == KL_UNIT_FIRST_RES).expect("found");
         assert!(
             rns.len() - k0 >= 9,
             "chain K must hold a 9-nt half from residue {KL_UNIT_FIRST_RES}"

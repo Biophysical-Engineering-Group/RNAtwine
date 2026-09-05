@@ -1,24 +1,13 @@
-//! Junctions between helical stacks: how they are found, how they are classified
-//! (`coaxial` / `crossover` / `linker`), and where each rest angle comes from.
-//! [`crate::solve::curl`], [`crate::solve::propeller`] and
-//! [`crate::solve::crossover`] all enumerate their records over [`find_junctions`]'s
-//! `crossover` junctions.
+//! Junctions between helical stacks: how they are found, classified (`coaxial` /
+//! `crossover` / `linker`), and assigned a rest angle.
 //!
-//! # `COAXIAL_K_THETA` is reporting only
+//! `COAXIAL_K_THETA` is reporting only - it never enters the energy.
 //!
-//! `COAXIAL_K_THETA` does **not** enter the energy. `ElasticModel::energy_gradient`
-//! never reads a junction's `k_theta`; the only thing a coaxial junction contributes
-//! to the solved model is the *stretch* edge that [`coaxial_stack_edges`] emits at
-//! [`COAXIAL_K_SEP`]. The angular stiffness is carried on the [`Junction`] record
-//! for `junction_report` and for terms that choose to read it.
+//! A single design's coaxial angles must not be read as strain; pass
+//! `reference_angles` from an undeformed sibling, or rest angles fall back to
+//! the built angle (crossover/linker) or ideal 0/pi (coaxial).
 //!
-//! # Domain rule 7
-//!
-//! `stack_axis`'s own bias can exceed real junction deviations, so a single design's
-//! coaxial angles must not be read as strain. The correct path is
-//! [`junction_reference`] on an undeformed sibling, passed back in as
-//! `reference_angles`; without it, crossover and linker rest angles fall back to the
-//! built angle and coaxial ones to the ideal 0 or pi.
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -36,8 +25,7 @@ pub const NATURAL_CROSSOVER_ANGLE_DEG: f64 = crate::units::NATURAL_CROSSOVER_ANG
 
 /// Crossover torsional stiffness from stacking free energy, pN*nm/rad^2.
 ///
-/// Used by [`crate::solve::crossover::CrossoverAngle`] only when `crossover_band` is
-/// off; the adopted path has the band on, so it takes `CROSSOVER_K_BAND` instead.
+/// Only used when `crossover_band` is off; the default path uses `CROSSOVER_K_BAND` instead.
 pub const CROSSOVER_K_THETA_FROM_STACKING: f64 = 409.0;
 
 /// Coaxial-junction angular stiffness, pN*nm/rad^2.
@@ -47,30 +35,22 @@ pub const COAXIAL_K_THETA: f64 = 980.0;
 
 /// Maximum end-to-end separation for two stacks to count as coaxially stacked, nm.
 ///
-/// One base-pair rise is ~0.281 nm and a genuine coaxial stack has its terminal
-/// base pairs stacked directly, so the midpoint separation is about one rise; a
-/// crossover between adjacent helices puts them ~2.3 nm apart (one helix diameter).
+/// Roughly one base-pair rise; a crossover sits ~2.3 nm apart, by contrast.
 pub const COAXIAL_END_SEP_NM: f64 = 0.60;
 
 /// Terminal base-pair-midpoint separation of two coaxially stacked helices, nm.
 ///
-/// **This is a diagnostic, not the rest length of any restraint.**
-/// [`coaxial_stack_edges`] restrains the closest *nucleotide* pair, which sits
-/// further apart because a backbone site is offset from the base-pair midpoint.
-/// Passing this value as `rest_nm` would pre-strain every coaxial junction, which
-/// is why [`coaxial_stack_edges`] rejects exactly that argument.
+/// Diagnostic only; passing this as `rest_nm` to `coaxial_stack_edges` is rejected.
 pub const COAXIAL_MIDPOINT_SEP_NM: f64 = 0.427;
 
 /// Stiffness of the coaxial end-to-end distance restraint, pN/nm.
 ///
-/// Sits between the kissing loop and the backbone stiffness; must not exceed the
-/// ~409 pN/nm GC/GC upper bound.
+/// Must not exceed the ~409 pN/nm GC/GC stacking upper bound.
 pub const COAXIAL_K_SEP: f64 = 300.0;
 
 /// Angular stiffness of a 1-nt unpaired linker, pN*nm/rad^2.
 ///
-/// One nucleotide of ssRNA is already floppy (Lp ~ 2 nm), so this is small: it
-/// exists to stop free hinging, not to hold geometry.
+/// Small by design (ssRNA Lp ~ 2 nm): stops free hinging, not holding geometry.
 pub const LINKER_K_THETA_1NT: f64 = 40.0;
 
 /// Maximum sequence gap between two stacks' nucleotides for a junction to exist.
@@ -138,20 +118,14 @@ pub fn bp_midpoints(pos: &Positions, seg: &[(usize, usize)]) -> Vec<Vec3> {
     seg.iter()
         .map(|&(i, j)| {
             let (a, b) = (pos.row(i), pos.row(j));
-            [
-                0.5 * (a[0] + b[0]),
-                0.5 * (a[1] + b[1]),
-                0.5 * (a[2] + b[2]),
-            ]
+            [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])]
         })
         .collect()
 }
 
 /// Orthonormal frame per base pair: `x` across the pair, `z` along the helix.
 ///
-/// Rows of each returned matrix are `[x, y, z]` with `y = z x x`. Built from the
-/// pair geometry rather than from any single nucleotide, so it does not depend on
-/// which oxDNA site the coordinates refer to.
+/// Rows are `[x, y, z]` with `y = z x x`; built from pair geometry, not a nucleotide.
 #[must_use]
 pub fn bp_frames(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Mat3> {
     let mids = bp_midpoints(pos, pairs);
@@ -161,11 +135,8 @@ pub fn bp_frames(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Mat3> {
             // A zero-length pair vector yields a zero row rather than NaN.
             [0.0, 0.0, 0.0]
         });
-        let step = if k + 1 < pairs.len() {
-            sub(mids[k + 1], mids[k])
-        } else {
-            sub(mids[k], mids[k - 1])
-        };
+        let step =
+            if k + 1 < pairs.len() { sub(mids[k + 1], mids[k]) } else { sub(mids[k], mids[k - 1]) };
         let proj = dot(step, x);
         let mut z = sub(step, scale(x, proj));
         if crate::geom::norm(z) < 1e-12 {
@@ -179,23 +150,10 @@ pub fn bp_frames(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Mat3> {
     out
 }
 
-/// Unit helical axis of a stack, fitted as a **screw** axis.
+/// Unit helical axis of a stack, fitted as a screw axis (frame-to-frame rotation).
 ///
-/// A line (SVD) fit to base-pair midpoints does not work: an oxDNA coordinate is a
-/// *backbone site*, so a base-pair midpoint orbits the helix axis rather than lying
-/// on it, and a line fit reads that spiral as a bent rod, surfacing as spurious
-/// tens-of-degrees "deviation" at junctions that are in fact perfectly stacked.
-/// Averaging cross products of successive midpoint steps does not fix it either:
-/// those per-step estimates rotate steadily along the stack.
-///
-/// What works is the rotation axis of the frame-to-frame transform, averaged over
-/// the stack: `R = F_{k+1}^T F_k`, take its unit-eigenvalue eigenvector.
-///
-/// **Its accuracy on inter-stack ANGLES is much weaker than that suggests** — the
-/// method bias can exceed the real deviations it would be used to measure. See the
-/// module docs on domain rule 7.
-///
-/// Fewer than three pairs falls back to the end-to-end midpoint direction.
+/// Its accuracy on inter-stack angles is weaker than that suggests (domain rule 7);
+/// use `reference_angles` rather than reading this directly as strain.
 #[must_use]
 pub fn stack_axis(pos: &Positions, pairs: &[(usize, usize)]) -> Vec3 {
     let mids = bp_midpoints(pos, pairs);
@@ -255,13 +213,7 @@ pub fn stack_axis(pos: &Positions, pairs: &[(usize, usize)]) -> Vec3 {
 pub fn stack_end_points(pos: &Positions, pairs: &[(usize, usize)]) -> (Vec3, Vec3) {
     let (i0, j0) = pairs[0];
     let (i1, j1) = pairs[pairs.len() - 1];
-    let mid = |a: Vec3, b: Vec3| {
-        [
-            0.5 * (a[0] + b[0]),
-            0.5 * (a[1] + b[1]),
-            0.5 * (a[2] + b[2]),
-        ]
-    };
+    let mid = |a: Vec3, b: Vec3| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
     (mid(pos.row(i0), pos.row(j0)), mid(pos.row(i1), pos.row(j1)))
 }
 
@@ -279,16 +231,8 @@ pub fn linker_stiffness(n_nt: usize) -> f64 {
 
 /// Enumerate junctions between helical stacks and assign each a rest angle.
 ///
-/// `reference_angles` maps `(body_a, body_b)` to a rest angle measured on an
-/// undeformed sibling; without one, angles fall back to the built value (see the
-/// module docs).
-///
-/// Two stacks are joined when a nucleotide of one is within [`MAX_SEQ_GAP`]
-/// positions in sequence of a nucleotide of the other. The split into
-/// coaxial/crossover/linker is then **geometric**: in a raster-folded origami the
-/// strand leaves one helix and enters the next with the same index step, so
-/// sequence adjacency alone cannot tell a coaxial stack from a crossover or a
-/// hairpin turn.
+/// `reference_angles` maps `(body_a, body_b)` to a measured rest angle; without one,
+/// angles fall back to the built value. Joins stacks within `MAX_SEQ_GAP` in sequence.
 #[must_use]
 pub fn find_junctions(
     pos: &Positions,
@@ -328,25 +272,14 @@ pub fn find_junctions(
             let reference = reference_angles.and_then(|m| m.get(&(a, b)).copied());
 
             let (kind, k, rest) = if is_coaxial {
-                // Ideal collinear is the physical preference, used when no reference
-                // design is available. With a reference, prefer its measured angle:
-                // a coaxial junction in an undeformed design IS at its natural angle
-                // by definition, and the measurement cancels the short-stack
-                // axis-fit bias that would otherwise read as permanent strain.
-                let rest = reference.unwrap_or(if ang > PI / 2.0 {
-                    COAXIAL_REST_ANGLE_RAD
-                } else {
-                    0.0
-                });
+                // Reference angle preferred when available; it cancels axis-fit bias.
+                let rest =
+                    reference.unwrap_or(if ang > PI / 2.0 { COAXIAL_REST_ANGLE_RAD } else { 0.0 });
                 (JunctionKind::Coaxial, coaxial_k, rest)
             } else if n_link == 0 {
                 (JunctionKind::Crossover, coaxial_k, reference.unwrap_or(ang))
             } else {
-                (
-                    JunctionKind::Linker,
-                    linker_stiffness(n_link),
-                    reference.unwrap_or(ang),
-                )
+                (JunctionKind::Linker, linker_stiffness(n_link), reference.unwrap_or(ang))
             };
 
             out.push(Junction {
@@ -398,23 +331,8 @@ fn min_end_separation(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
 
 /// The stretch edges that hold coaxially stacked helix ends together.
 ///
-/// Returns `(edges, rest, k)` ready to append to an [`crate::solve::ElasticModel`]'s
-/// edge arrays.
-///
-/// Angular alignment alone is not enough: two stacks can stay collinear while
-/// drifting apart, because a crossover elsewhere absorbs the displacement.
-///
-/// The restraint is placed between the two *nucleotides* whose separation is
-/// smallest at the built geometry rather than between base-pair midpoints, so it
-/// is an ordinary stretch edge and picks up the already-verified analytic gradient.
-///
-/// # Errors
-///
-/// Rejects `rest_nm == COAXIAL_MIDPOINT_SEP_NM`: that constant is the base-pair
-/// *midpoint* separation, while this restraint acts between backbone sites which
-/// rest further apart, so passing it would pre-strain every coaxial junction.
-/// Leave `rest_nm` as `None` to read each junction's rest length from the built
-/// structure.
+/// Restrains the nearest nucleotide pair, not base-pair midpoints; rejects
+/// `rest_nm == COAXIAL_MIDPOINT_SEP_NM`, which would pre-strain every junction.
 pub fn coaxial_stack_edges(
     pos_built: &Positions,
     segments: &[Vec<(usize, usize)>],
@@ -465,12 +383,8 @@ pub fn coaxial_stack_edges(
 
 /// Measure junction angles on an undeformed design, for use as `reference_angles`.
 ///
-/// This is how a design *series* should be modelled: the base member's junction
-/// angles are trustworthy and become the rest state for every strained member,
-/// cancelling the systematic axis-fit bias documented on [`stack_axis`].
-///
-/// Requires the same segmentation (same body indices) across the series, so the
-/// caller must derive `segments` with identical `min_bp`.
+/// Requires identical segmentation (`segments` derived with the same `min_bp`)
+/// across the series being compared.
 #[must_use]
 pub fn junction_reference(
     pos_reference: &Positions,
@@ -492,10 +406,7 @@ pub fn junction_report(junctions: &[Junction]) -> Vec<JunctionReportRow> {
         .map(|j| {
             let built = j.built_angle.to_degrees();
             let rest = j.rest_angle.to_degrees();
-            // Deviation is measured against this junction's OWN rest angle,
-            // including for coaxial junctions where `rest` is the ideal 0 or 180.
-            // Comparing against a hardcoded 180 would reintroduce the short-stack
-            // axis-fit bias `reference_angles` exists to cancel.
+            // Deviation is vs this junction's own rest angle, not a hardcoded 180.
             let mut dev = (built - rest).abs();
             if j.kind == JunctionKind::Coaxial {
                 dev = dev.min((180.0 - (built - rest).abs()).abs());
@@ -537,8 +448,7 @@ pub struct JunctionReportRow {
 
 /// Disjoint-set forest over stack indices.
 ///
-/// Minimal path-halving union-find local to this module; callers only need
-/// `union` and `find`.
+/// Path-halving union-find local to this module; callers only need `union`/`find`.
 #[derive(Debug, Clone)]
 pub struct UnionFind {
     parent: Vec<usize>,
@@ -548,9 +458,7 @@ impl UnionFind {
     /// `n` singleton sets.
     #[must_use]
     pub fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-        }
+        Self { parent: (0..n).collect() }
     }
 
     /// Representative of `x`'s set, with path halving.
@@ -572,12 +480,8 @@ impl UnionFind {
     }
 }
 
-/// Group helical stacks into rigid domains by mechanical connectivity, using
-/// crossover and inter-stack backbone edges, plus coaxial junctions if
-/// `include_coaxial` is set.
-///
-/// The union-find is local to this module rather than reimplemented in
-/// `crate::solve::graph`.
+/// Group helical stacks into rigid domains by mechanical connectivity: crossover
+/// and backbone edges, plus coaxial junctions when `include_coaxial` is set.
 #[must_use]
 pub fn domain_groups(
     pos: &Positions,
@@ -638,298 +542,5 @@ pub fn centroid(rows: &[Vec3]) -> Vec3 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An ideal A-form-like duplex in oxDNA backbone-site coordinates: the pair
-    /// midpoints orbit the axis. `axis` is +z, first pair at the origin.
-    fn duplex(
-        n_bp: usize,
-        twist_deg: f64,
-        rise: f64,
-        r_bb: f64,
-        delta_deg: f64,
-    ) -> (Positions, Vec<(usize, usize)>) {
-        let mut rows = Vec::new();
-        let d = delta_deg.to_radians();
-        for k in 0..n_bp {
-            let om = twist_deg.to_radians() * k as f64;
-            rows.push([r_bb * om.cos(), r_bb * om.sin(), rise * k as f64]);
-        }
-        for k in 0..n_bp {
-            let om = twist_deg.to_radians() * k as f64 + d;
-            rows.push([r_bb * om.cos(), r_bb * om.sin(), rise * k as f64 - 0.2732]);
-        }
-        let pairs: Vec<(usize, usize)> = (0..n_bp).map(|k| (k, n_bp + k)).collect();
-        (Positions::from_rows(&rows), pairs)
-    }
-
-    /// `stack_axis` on the [`duplex`] fixture, computed by the Python
-    /// `solve.junction.stack_axis` this function ports, at `n_bp = 11` and
-    /// `n_bp = 7`.
-    ///
-    /// These are **parity values, not ideal values**: the fixture's true axis is
-    /// exactly `+z`, and Python's screw fit lands 4.47 deg off it at 11 bp and
-    /// 7.59 deg off at 7 bp. That gap is the documented `stack_axis` bias — the
-    /// reason domain rule 7 forbids reading junction angles from a single design —
-    /// and reproducing it is the requirement. A Rust implementation that returned
-    /// `+z` would be *more accurate* and would still be a port failure, because
-    /// every rest angle downstream is set from this function's output.
-    ///
-    /// # Provenance — read this before editing these numbers
-    ///
-    /// Extracted with `repr(float(v))` and cross-checked against `float.hex(v)`,
-    /// which round-trip every bit of an `f64`. **Do not copy them from a printed
-    /// numpy array**: numpy's default repr shows 8 significant digits, and a
-    /// constant transcribed from one diverges from the true value at the 8th digit
-    /// — enough to fail the 1e-15 assertion below while looking correct on
-    /// inspection. That mistake was made and caught here; the tolerance is what
-    /// caught it, which is the argument for keeping it tight.
-    ///
-    /// Regenerate with:
-    ///
-    /// ```text
-    /// cd RNAtwine && PYTHONPATH=src python -c "
-    /// import numpy as np; from rnatwine.solve import junction as JN
-    /// # ... build the duplex fixture, then:
-    /// print([repr(float(v)) for v in JN.stack_axis(P, pairs)])"
-    /// ```
-    const PY_STACK_AXIS_11: [f64; 3] = [
-        0.011_333_599_754_349_085,
-        0.077_030_055_058_721_7,
-        0.996_964_352_489_224_4,
-    ];
-    const PY_STACK_AXIS_7: [f64; 3] = [
-        0.086_193_069_851_564_62,
-        -0.100_173_318_441_033_39,
-        0.991_229_570_272_232_5,
-    ];
-
-    #[test]
-    fn stack_axis_reproduces_pythons_screw_fit_including_its_bias() {
-        for (n, want) in [(11usize, PY_STACK_AXIS_11), (7, PY_STACK_AXIS_7)] {
-            let (pos, pairs) = duplex(n, 32.73, 0.281, 0.7553, 81.39);
-            let ax = stack_axis(&pos, &pairs);
-            for k in 0..3 {
-                // 1e-15, not 1e-12: this is a different eigen-route to the same
-                // rotation axis (skew part vs `np.linalg.eig`), agreeing with numpy
-                // to the last couple of bits. A looser tolerance would hide a
-                // genuine method divergence.
-                assert!(
-                    (ax[k] - want[k]).abs() < 1e-15,
-                    "n={n} component {k}: got {ax:?}, Python {want:?}"
-                );
-            }
-            // It points along the stack's own progression, as the sign fix-up
-            // guarantees.
-            assert!(ax[2] > 0.0, "n={n}: {ax:?}");
-        }
-    }
-
-    #[test]
-    fn stack_axis_beats_a_midpoint_line_fit_on_the_same_duplex() {
-        // The leading right singular vector of the centred midpoints reads the
-        // base-pair spiral as a bent rod and is tilted an order of magnitude
-        // further off-axis than the screw fit. Neither is exact, but the screw
-        // fit is the better of the two by a wide margin.
-        let (pos, pairs) = duplex(7, 32.73, 0.281, 0.7553, 81.39);
-        let mids = bp_midpoints(&pos, &pairs);
-        let (vt, _) = crate::linalg::svd_right_centred(&mids);
-        let line_tilt = vt[0][2].abs().clamp(-1.0, 1.0).acos().to_degrees();
-        let screw_tilt = stack_axis(&pos, &pairs)[2]
-            .abs()
-            .clamp(-1.0, 1.0)
-            .acos()
-            .to_degrees();
-        assert!(
-            screw_tilt < 8.0 && line_tilt > 4.0 * screw_tilt,
-            "screw {screw_tilt:.2} deg should beat the line fit {line_tilt:.2} deg by 4x"
-        );
-    }
-
-    #[test]
-    fn a_two_pair_stack_falls_back_to_the_end_to_end_direction() {
-        let (pos, pairs) = duplex(2, 32.73, 0.281, 0.7553, 81.39);
-        let ax = stack_axis(&pos, &pairs);
-        let mids = bp_midpoints(&pos, &pairs);
-        let want = normalized(sub(mids[1], mids[0]), 0.0).unwrap();
-        for k in 0..3 {
-            assert!((ax[k] - want[k]).abs() < 1e-12);
-        }
-    }
-
-    /// One 12-bp duplex read as **two 6-bp stacks**, which is what a coaxial
-    /// junction actually is: the same helix, continuous in phase, with a nick.
-    ///
-    /// Building two separate duplexes and translating one along `+z` does not
-    /// give a coaxial junction: it leaves the halves out of phase, so the
-    /// terminal base-pair midpoints sit on opposite sides of the orbit.
-    fn split_duplex(n_bp: usize) -> (Positions, Vec<Vec<(usize, usize)>>) {
-        let (pos, pairs) = duplex(2 * n_bp, 32.73, 0.281, 0.7553, 81.39);
-        let segs = vec![pairs[..n_bp].to_vec(), pairs[n_bp..].to_vec()];
-        (pos, segs)
-    }
-
-    #[test]
-    fn two_collinear_touching_stacks_classify_as_coaxial() {
-        let (pos, segs) = split_duplex(6);
-        let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
-        assert_eq!(js.len(), 1, "one junction between two stacks");
-        assert_eq!(js[0].kind, JunctionKind::Coaxial, "{:?}", js[0]);
-        assert_eq!(js[0].n_linker, 0, "sequence-adjacent, no linker");
-        assert!(
-            js[0].end_sep_nm < COAXIAL_END_SEP_NM,
-            "end separation {} nm must be under the {} nm cut",
-            js[0].end_sep_nm,
-            COAXIAL_END_SEP_NM
-        );
-        // Ideal rest, since no reference was supplied. The axes are parallel so
-        // the built angle is near 0.
-        assert!(js[0].rest_angle.abs() < 1e-12, "rest {}", js[0].rest_angle);
-        assert_eq!(js[0].k_theta, COAXIAL_K_THETA);
-    }
-
-    #[test]
-    fn a_reference_angle_overrides_the_ideal_coaxial_rest() {
-        let (pos, segs) = split_duplex(6);
-        let mut refs = BTreeMap::new();
-        refs.insert((0usize, 1usize), 0.123_f64);
-        let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, Some(&refs));
-        assert_eq!(js[0].kind, JunctionKind::Coaxial);
-        assert!((js[0].rest_angle - 0.123).abs() < 1e-15);
-        // `junction_reference` round-trips: measuring a design and feeding the
-        // result back leaves every junction at zero deviation by construction.
-        let measured = junction_reference(&pos, &segs, COAXIAL_K_THETA);
-        let js2 = find_junctions(&pos, &segs, COAXIAL_K_THETA, Some(&measured));
-        for r in junction_report(&js2) {
-            assert!(r.deviation_deg < 1e-9, "{r:?}");
-        }
-    }
-
-    #[test]
-    fn a_sideways_displaced_stack_classifies_as_crossover_not_coaxial() {
-        // The same split duplex with the second half displaced by one helix
-        // diameter: still sequence-adjacent and collinear, but the ends are far
-        // apart, so end separation is what rejects `coaxial`.
-        let (pos, segs) = split_duplex(6);
-        let n1 = segs[0].len();
-        let moved: Vec<Vec3> = pos
-            .rows()
-            .enumerate()
-            .map(|(i, r)| {
-                let in_b = segs[1].iter().any(|&(a, b)| a == i || b == i);
-                if in_b {
-                    [r[0] + 2.3, r[1], r[2]]
-                } else {
-                    r
-                }
-            })
-            .collect();
-        let pos = Positions::from_rows(&moved);
-        let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
-        assert_eq!(js.len(), 1);
-        assert_eq!(js[0].kind, JunctionKind::Crossover, "{:?}", js[0]);
-        assert!(js[0].end_sep_nm > COAXIAL_END_SEP_NM);
-        // Crossover rest is the built angle when no reference is given: there is
-        // no ideal to fall back on.
-        assert!((js[0].rest_angle - js[0].built_angle).abs() < 1e-15);
-        assert_eq!(n1, 6);
-    }
-
-    #[test]
-    fn an_unpaired_gap_classifies_as_a_linker_with_length_scaled_stiffness() {
-        // A linker cannot be made by dropping pairs from the middle of
-        // `split_duplex`, since that fixture numbers its strands as contiguous
-        // blocks. Two separately-numbered duplexes with spare nucleotides between
-        // them is used instead.
-        let (a, apairs) = duplex(6, 32.73, 0.281, 0.7553, 81.39); // nts 0..11
-        let mut rows: Vec<Vec3> = a.rows().collect();
-        rows.push([0.0, 0.0, 2.0]); // 12: unpaired
-        rows.push([0.0, 0.0, 2.3]); // 13: unpaired
-        let base = rows.len(); // 14
-                               // Second duplex, collinear and further along +z, so only the gap decides.
-        for r in a.rows() {
-            rows.push([r[0], r[1], r[2] + 2.6]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let segs = vec![
-            apairs.clone(),
-            apairs.iter().map(|&(i, j)| (base + i, base + j)).collect(),
-        ];
-        let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
-        assert_eq!(js.len(), 1, "{js:?}");
-        assert_eq!(js[0].kind, JunctionKind::Linker, "{:?}", js[0]);
-        assert_eq!(js[0].seq_gap, 3, "nt 11 to nt 14");
-        assert_eq!(js[0].n_linker, 2);
-        assert!((js[0].k_theta - LINKER_K_THETA_1NT / 2.0).abs() < 1e-12);
-        // Linker rest is the built angle, like a crossover: an unpaired hinge has
-        // no ideal angle either.
-        assert!((js[0].rest_angle - js[0].built_angle).abs() < 1e-15);
-    }
-
-    #[test]
-    fn coaxial_stack_edges_restrain_the_closest_nucleotide_pair() {
-        let (pos, segs) = split_duplex(6);
-        let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
-        let (e, r, k) = coaxial_stack_edges(&pos, &segs, None, COAXIAL_K_SEP, &js).unwrap();
-        assert_eq!(e.len(), 1, "one coaxial junction, one edge");
-        assert_eq!(k, vec![COAXIAL_K_SEP]);
-        // The rest length is read off the built geometry and must equal the true
-        // minimum over the end-nucleotide combinations.
-        let mut want = f64::INFINITY;
-        for &u in &[segs[0][0].0, segs[0][0].1, segs[0][5].0, segs[0][5].1] {
-            for &v in &[segs[1][0].0, segs[1][0].1, segs[1][5].0, segs[1][5].1] {
-                want = want.min(dist(pos.row(u), pos.row(v)));
-            }
-        }
-        assert!((r[0] - want).abs() < 1e-15, "rest {} vs min {}", r[0], want);
-        // It is a backbone-site separation, not the base-pair midpoint constant.
-        assert!(
-            (r[0] - COAXIAL_MIDPOINT_SEP_NM).abs() > 0.02,
-            "rest {} should differ from the midpoint separation {}",
-            r[0],
-            COAXIAL_MIDPOINT_SEP_NM
-        );
-    }
-
-    #[test]
-    fn coaxial_stack_edges_refuse_the_midpoint_separation_as_a_rest_length() {
-        let (pos, pairs) = duplex(6, 32.73, 0.281, 0.7553, 81.39);
-        let segs = vec![pairs];
-        let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
-        let e = coaxial_stack_edges(
-            &pos,
-            &segs,
-            Some(COAXIAL_MIDPOINT_SEP_NM),
-            COAXIAL_K_SEP,
-            &js,
-        );
-        assert!(
-            e.is_err(),
-            "the documented pre-strain trap must be rejected"
-        );
-        // A different explicit rest length is fine.
-        assert!(coaxial_stack_edges(&pos, &segs, Some(0.509), COAXIAL_K_SEP, &js).is_ok());
-    }
-
-    #[test]
-    fn linker_stiffness_falls_off_with_length_and_zero_means_coaxial() {
-        assert_eq!(linker_stiffness(0), COAXIAL_K_THETA);
-        assert_eq!(linker_stiffness(1), LINKER_K_THETA_1NT);
-        assert!((linker_stiffness(4) - 10.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn min_abs_difference_matches_the_quadratic_form() {
-        let xs = [3usize, 9, 40];
-        let ys = [12usize, 41, 100];
-        let mut want = usize::MAX;
-        for &x in &xs {
-            for &y in &ys {
-                want = want.min(x.abs_diff(y));
-            }
-        }
-        assert_eq!(min_abs_difference(&xs, &ys), want);
-        assert_eq!(min_abs_difference(&[5], &[5]), 0);
-    }
-}
+#[path = "../tests/solve_junction.rs"]
+mod tests;

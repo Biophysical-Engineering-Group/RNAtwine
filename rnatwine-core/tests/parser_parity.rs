@@ -39,9 +39,7 @@ fn fixtures() -> Vec<String> {
 }
 
 fn refs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs")
 }
 
 fn load_ref(name: &str) -> Option<Value> {
@@ -161,20 +159,12 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     want_pairs.sort_unstable();
     let mut got_pairs = pairs.clone();
     got_pairs.sort_unstable();
-    assert_eq!(
-        got_pairs.len(),
-        as_usize(&r["n_pairs"]),
-        "{name}: pair count"
-    );
+    assert_eq!(got_pairs.len(), as_usize(&r["n_pairs"]), "{name}: pair count");
     assert_eq!(got_pairs, want_pairs, "{name}: pair list");
 
     // -- edge classification, diagonals off --
     let es_nd = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
-    assert_eq!(
-        es_nd.len(),
-        as_usize(&r["n_edges_nodiag"]),
-        "{name}: edge count (no diagonals)"
-    );
+    assert_eq!(es_nd.len(), as_usize(&r["n_edges_nodiag"]), "{name}: edge count (no diagonals)");
     assert_eq!(
         es_nd.count(EdgeClass::Backbone),
         as_usize(&r["n_backbone"]),
@@ -225,24 +215,13 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     if let Some(w) = r["crossover_rest_inferred_nm"].as_f64() {
         let cx: Vec<f64> = got_cx.iter().map(|c| c.2).collect();
         let got = infer_crossover_rest(&cx, INFER_CROSSOVER_TOL_NM);
-        assert!(
-            close(got, w, 1e-12),
-            "{name}: inferred crossover rest {got} != {w}"
-        );
+        assert!(close(got, w, 1e-12), "{name}: inferred crossover rest {got} != {w}");
     }
 
     // -- edge classification, diagonals on --
     let es_d = classify_edges_default(&cfg.com, &pairs);
-    assert_eq!(
-        es_d.len(),
-        as_usize(&r["n_edges_diag"]),
-        "{name}: edge count (with diagonals)"
-    );
-    assert_eq!(
-        es_d.count(EdgeClass::Rung),
-        as_usize(&r["n_rung"]),
-        "{name}: rung count"
-    );
+    assert_eq!(es_d.len(), as_usize(&r["n_edges_diag"]), "{name}: edge count (with diagonals)");
+    assert_eq!(es_d.count(EdgeClass::Rung), as_usize(&r["n_rung"]), "{name}: rung count");
     assert_eq!(
         es_d.count(EdgeClass::DiagonalT),
         as_usize(&r["n_diagonalT"]),
@@ -257,18 +236,10 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     // -- degenerate backbone steps --
     let got_deg = degenerate_backbone_default(&pos_nm, &es_nd);
     let want_deg = r["degenerate_backbone"].as_array().unwrap();
-    assert_eq!(
-        got_deg.len(),
-        want_deg.len(),
-        "{name}: degenerate backbone step count"
-    );
+    assert_eq!(got_deg.len(), want_deg.len(), "{name}: degenerate backbone step count");
 
     // -- dot-bracket structure line --
-    assert_eq!(
-        pk.structure.as_deref(),
-        r["structure"].as_str(),
-        "{name}: structure line"
-    );
+    assert_eq!(pk.structure.as_deref(), r["structure"].as_str(), "{name}: structure line");
 
     // -- kissing loops, in insertion order --
     let want_kls = r["kissing_loops"].as_array().unwrap();
@@ -278,23 +249,11 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         let key = w["key"].as_str().unwrap();
         assert_eq!(kl.key, key, "{name}: KL key order");
         assert_eq!(kl.n_bp(), as_usize(&w["n_bp"]), "{name}/{key}: n_bp");
-        assert_eq!(
-            kl.is_open(),
-            w["is_open"].as_bool().unwrap(),
-            "{name}/{key}: is_open"
-        );
+        assert_eq!(kl.is_open(), w["is_open"].as_bool().unwrap(), "{name}/{key}: is_open");
         let we = w["energy_kcal"].as_f64().unwrap();
-        assert!(
-            close(kl.energy_kcal, we, REL),
-            "{name}/{key}: energy {} != {we}",
-            kl.energy_kcal
-        );
+        assert!(close(kl.energy_kcal, we, REL), "{name}/{key}: energy {} != {we}", kl.energy_kcal);
         let wd = w["dE"].as_f64().unwrap();
-        assert!(
-            close(kl.d_e, wd, REL),
-            "{name}/{key}: dE {} != {wd}",
-            kl.d_e
-        );
+        assert!(close(kl.d_e, wd, REL), "{name}/{key}: dE {} != {wd}", kl.d_e);
         assert_eq!(
             [kl.fwd_range.0, kl.fwd_range.1],
             [as_usize(&w["fwd_range"][0]), as_usize(&w["fwd_range"][1])],
@@ -307,15 +266,8 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         );
         // Compared in order, not sorted: the antiparallel rule is a statement
         // about order, and sorting would hide a parallel pairing.
-        assert_eq!(
-            kl.pairs,
-            pair_list(&w["pairs"]),
-            "{name}/{key}: pair list (ordered)"
-        );
-        assert_eq!(
-            kl.pairs[0].1, kl.rev_range.1,
-            "{name}/{key}: fwd[0] must pair with rev[-1]"
-        );
+        assert_eq!(kl.pairs, pair_list(&w["pairs"]), "{name}/{key}: pair list (ordered)");
+        assert_eq!(kl.pairs[0].1, kl.rev_range.1, "{name}/{key}: fwd[0] must pair with rev[-1]");
         assert_eq!(
             kl.open_by_geometry_default(&pos_nm),
             w["open_by_geometry"].as_bool().unwrap(),
@@ -326,12 +278,8 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     // -- half-declared entries --
     let mut got_inc: Vec<&str> = pk.incomplete.iter().map(|(k, _)| k.as_str()).collect();
     got_inc.sort_unstable();
-    let want_inc: Vec<&str> = r["incomplete_keys"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
+    let want_inc: Vec<&str> =
+        r["incomplete_keys"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     assert_eq!(got_inc, want_inc, "{name}: half-declared keys");
 
     // -- pseudoknot helices from the dot-bracket, at both min_bp --
@@ -382,17 +330,9 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
             .collect::<Vec<_>>()
             .concat()
             .chars()
-            .map(|c| {
-                if c.to_ascii_uppercase() == 'T' {
-                    'U'
-                } else {
-                    c.to_ascii_uppercase()
-                }
-            })
+            .map(|c| if c.to_ascii_uppercase() == 'T' { 'U' } else { c.to_ascii_uppercase() })
             .collect();
-        let got: String = read_sequence_with_placeholders(&p.top)
-            .into_iter()
-            .collect();
+        let got: String = read_sequence_with_placeholders(&p.top).into_iter().collect();
         assert_eq!(got, want, "{name}: widened .top reader");
         assert_eq!(
             got.len(),
@@ -466,10 +406,7 @@ fn the_default_crossover_threshold_misses_genuine_crossovers() {
         );
         demonstrated += 1;
     }
-    assert!(
-        scanned > 0,
-        "a configured registry must yield at least one readable design"
-    );
+    assert!(scanned > 0, "a configured registry must yield at least one readable design");
     if demonstrated == 0 {
         println!(
             "the configured registry holds no design whose crossover population \
@@ -489,11 +426,7 @@ fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
     }
     let mut census: Vec<(String, usize)> = Vec::new();
     for d in common::all_designs() {
-        let name = d
-            .dat
-            .file_stem()
-            .map(|x| x.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = d.dat.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let cfg = read_configuration(&d.dat).unwrap_or_else(|e| panic!("{name}: {e}"));
         let pkf = read_pseudoknots(&d.txt).unwrap_or_else(|e| panic!("{name}: {e}"));
         let pos = cfg.pos_nm();
@@ -507,11 +440,7 @@ fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
         for b in &found {
             // Undeclared is why bracket recovery exists: a loop the dict
             // already carries needs no recovering.
-            assert!(
-                !b.declared,
-                "{name}: bKL at {:?} was expected to be undeclared",
-                b.fwd_range
-            );
+            assert!(!b.declared, "{name}: bKL at {:?} was expected to be undeclared", b.fwd_range);
             assert_eq!(b.helix.n_bp(), 6, "{name}: a bKL binds a 6-bp bulge");
             let dist = b.mean_pair_ang.unwrap();
             assert!(
@@ -519,10 +448,7 @@ fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
                 "{name}: bKL pair distance {dist} A outside 10.5-11.1"
             );
             let asym = b.rise_asymmetry_ang.unwrap();
-            assert!(
-                asym > 0.25,
-                "{name}: bKL strand rise asymmetry {asym} A is too symmetric"
-            );
+            assert!(asym > 0.25, "{name}: bKL strand rise asymmetry {asym} A is too symmetric");
         }
     }
     // Printed, not asserted: which designs carry bKLs is a property of the

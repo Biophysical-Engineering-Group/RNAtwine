@@ -15,22 +15,7 @@ pub const KCAL_PER_MOL_TO_PN_NM: f64 = 6.9477;
 
 /// A backbone step longer than this (oxDNA units) is a helix-to-helix crossover.
 ///
-/// # 1.2 is too high for some designs, and is kept anyway
-///
-/// The inter-helical step population does not sit at the same length in every
-/// design. Where crossover steps land just under 1.2 oU they are all labelled
-/// [`crate::io::EdgeClass::Backbone`], and the miss is silent.
-///
-/// The consequence is not small: crossover rest length is the **only** source of
-/// strain `build_elastic` introduces — every other rest state is measured from the
-/// built geometry — so a network with no crossover edges starts at exactly zero
-/// energy with no defect to redistribute. Downstream, `crossover_rest_from`
-/// returns `NaN` (median of an empty slice) and `infer_crossover_rest` returns
-/// `0.0`; neither raises.
-///
-/// Do not "fix" this constant; parity rests on it. The threshold is a
-/// caller-supplied parameter ([`crate::io::classify_edges`] takes it), so pass
-/// [`CROSSOVER_THRESHOLD_INCLUSIVE_OXU`] to pick those crossovers up.
+/// Deliberately too high for some designs and the miss is silent; must not be "fixed" - parity depends on it. Long-form notes: docs/physics.md.
 pub const CROSSOVER_THRESHOLD_OXU: f64 = 1.2;
 
 /// A crossover threshold (oxDNA units) that classifies inter-helical steps more
@@ -39,10 +24,7 @@ pub const CROSSOVER_THRESHOLD_INCLUSIVE_OXU: f64 = 1.15;
 
 /// Backbone steps shorter than this (nm) in the input are degenerate.
 ///
-/// A degenerate step (two consecutive nucleotides at the same coordinate)
-/// otherwise becomes a stiff zero-rest-length spring with a `1/d` steric
-/// singularity at `d = 0`; the solver can converge with the resulting large
-/// gradient concentrated at the degenerate site without any error.
+/// A degenerate step becomes a zero-rest-length spring with a `1/d` singularity at `d = 0`; the solver can converge silently with a large local gradient.
 pub const DEGENERATE_STEP_NM: f64 = 0.05;
 
 /// Rest length (nm) substituted for a degenerate backbone step: the A-form
@@ -56,10 +38,7 @@ pub const KL_TARGET_NM: f64 = 1.0222;
 
 /// Kissing-loop spring constant, pN/nm.
 ///
-/// A geometric restraint, not energy-derived: must not be used to read
-/// physical pull forces or for thermodynamics. Using the energy-derived value
-/// instead (see [`K_KL_ENERGY_DERIVED`]) makes flanking stems telescope rather
-/// than the arms bending.
+/// A geometric restraint, not energy-derived - do not read as a physical pull force; see [`K_KL_ENERGY_DERIVED`] for that.
 pub const K_KL_PHYSICAL: f64 = 3.0e4;
 
 /// The energy-derived kissing-loop stiffness, pN/nm, kept only for reference.
@@ -68,31 +47,22 @@ pub const K_KL_ENERGY_DERIVED: f64 = 30.0;
 
 /// Base-pair rung and cross-diagonal stiffness, pN/nm.
 ///
-/// Deliberately above [`K_BACKBONE`] so stacks bend rather than telescope.
-/// Must not be lowered without separate validation: doing so risks stack
-/// shear and telescoping artefacts.
+/// Deliberately above [`K_BACKBONE`] so stacks bend rather than telescope; do not lower without separate validation.
 pub const K_STACK: f64 = 3.0e5;
 /// Backbone and crossover stiffness, pN/nm.
 pub const K_BACKBONE: f64 = 2.631e3;
-/// Effective **duplex** bending rigidity, pN*nm^2.
+/// Effective duplex bending rigidity, pN*nm^2.
 ///
-/// Fitted so two strands plus stiff rungs and diagonals reproduce dsRNA
-/// `EI ~ 275 pN nm^2`, making it ~15x the ssRNA value. Applying it to
-/// genuinely unpaired nucleotides is a category error.
+/// ~15x [`EI_SSRNA`]; must not be applied to unpaired nucleotides - that's a category error.
 pub const EI_STRAND: f64 = 126.62;
-/// Bending rigidity of UNPAIRED RNA, pN*nm^2 — `EI = Lp*kT` with `Lp ~ 1.5 nm`
-/// and `kT = 4.28 pN*nm`.
+/// Bending rigidity of unpaired RNA, pN*nm^2 (`EI = Lp*kT`, `Lp ~ 1.5 nm`, `kT = 4.28 pN*nm`).
 ///
-/// Must **not** be replaced by [`EI_STRAND`] (duplex, ~15x stiffer) for ssRNA
-/// hinges: they would not bend.
+/// Must not be replaced by [`EI_STRAND`] (duplex, ~15x stiffer) for ssRNA hinges.
 pub const EI_SSRNA: f64 = 1.5 * 4.28;
 
-/// Stiffness of the BEND-SENSITIVE stack diagonal (`i+1 -> j`), pN/nm, from
-/// requiring a 10 deg bend on a long stack to match the dsRNA bending target
-/// `EI = 275 pN*nm^2`.
+/// Stiffness of the bend-sensitive stack diagonal (`i+1 -> j`), pN/nm.
 ///
-/// **Not** applied to `diagonalT`: twist is a zero-energy mode of this truss,
-/// so stiffening it changes nothing — twist needs an explicit term.
+/// Not applied to `diagonalT`: twist is a zero-energy mode of this truss, so stiffening it does nothing - twist needs an explicit term.
 pub const K_DIAGONAL_BEND_UNSOFTENED: f64 = 919.0;
 
 /// Shortest kissing loop that gets a closing restraint, base pairs.
@@ -116,11 +86,9 @@ pub const MIN_AXIS_BP: usize = 8;
 /// hairpin-ribozyme junction.
 pub const NATURAL_CROSSOVER_ANGLE_DEG: f64 = 24.1;
 
-/// Convert a bending rigidity `EI` in pN*nm^2 to the internal `k_bend`.
+/// Convert a bending rigidity `EI` (pN*nm^2) to the internal `k_bend`.
 ///
-/// Internal bending energy is `1/2 k_bend theta^2 / l` with `l` in oxDNA
-/// units; the continuum form is `1/2 EI theta^2 / l` with `l` in nm, so
-/// dividing by `OXU_TO_NM` puts both on the same pN*nm energy scale.
+/// Divides by `OXU_TO_NM` to match the continuum form (`l` in nm) to the internal energy form (`l` in oxDNA units).
 #[must_use]
 pub fn kappa_from_ei(ei_pn_nm2: f64) -> f64 {
     ei_pn_nm2 / OXU_TO_NM

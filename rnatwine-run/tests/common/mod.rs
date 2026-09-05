@@ -96,12 +96,7 @@ pub fn require_design(name: &str) -> Option<DesignPaths> {
         )
     });
     let (dat, forces, txt) = d.triple();
-    Some(DesignPaths {
-        dat,
-        forces,
-        txt,
-        reference: r.reference_for(name),
-    })
+    Some(DesignPaths { dat, forces, txt, reference: r.reference_for(name) })
 }
 
 /// As [`require_design`], but for a design not named by a reference set.
@@ -110,27 +105,17 @@ pub fn optional_design(name: &str) -> Option<DesignPaths> {
     let r = designs()?;
     let d = r.get(name)?;
     let (dat, forces, txt) = d.triple();
-    Some(DesignPaths {
-        dat,
-        forces,
-        txt,
-        reference: r.reference_for(name),
-    })
+    Some(DesignPaths { dat, forces, txt, reference: r.reference_for(name) })
 }
 
 /// Every design name in the registry, sorted. Empty when there is no registry.
 #[must_use]
 pub fn all_names() -> Vec<String> {
-    designs().map_or_else(Vec::new, |r| {
-        r.names().into_iter().map(str::to_string).collect()
-    })
+    designs().map_or_else(Vec::new, |r| r.names().into_iter().map(str::to_string).collect())
 }
 
 /// Every design in the registry, sorted. Empty when there is no registry.
 #[must_use]
 pub fn all_designs() -> Vec<DesignPaths> {
-    all_names()
-        .iter()
-        .filter_map(|n| optional_design(n))
-        .collect()
+    all_names().iter().filter_map(|n| optional_design(n)).collect()
 }

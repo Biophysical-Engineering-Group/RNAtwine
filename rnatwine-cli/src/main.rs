@@ -69,9 +69,10 @@ enum Command {
         #[arg(long)]
         reference: Option<PathBuf>,
         /// Which KL template family to build: `coarse` (default),
-        /// `deposited`, `deposited+intra`, `coarse+intra`. No default: the
-        /// choice changes the answer. `coarse` needs a formed loop (this
-        /// design's own or `--reference`'s); the `deposited*` families do not.
+        /// `deposited`, `deposited+intra`, `coarse+intra`, `motif`. No default:
+        /// the choice changes the answer. `coarse` needs a formed loop (this
+        /// design's own or `--reference`'s); the `deposited*` and `motif`
+        /// families do not.
         /// Sugar for `--set kl_template_source=<v>`.
         #[arg(long = "kl-template", value_name = "SOURCE")]
         kl_template: Option<String>,
@@ -177,39 +178,18 @@ fn main() -> Result<()> {
                 pdb.as_deref(),
             )
         }
-        Command::ExportPdb {
-            design,
-            out,
-            config,
-            set,
-            reference,
-            built,
-        } => export_pdb(
+        Command::ExportPdb { design, out, config, set, reference, built } => export_pdb(
             &design,
             &out,
             config.as_deref(),
             &set,
             reference.as_deref(),
-            if built {
-                Geometry::Built
-            } else {
-                Geometry::Relaxed
-            },
+            if built { Geometry::Built } else { Geometry::Relaxed },
         ),
         Command::Report { run } => report_from_run(&run),
-        Command::Ab {
-            design,
-            config,
-            set,
-            reference,
-            expect,
-        } => ab(
-            &design,
-            config.as_deref(),
-            &set,
-            reference.as_deref(),
-            expect.as_deref(),
-        ),
+        Command::Ab { design, config, set, reference, expect } => {
+            ab(&design, config.as_deref(), &set, reference.as_deref(), expect.as_deref())
+        }
         Command::Discover { folder, paths } => discover(&folder, paths),
     }
 }
@@ -220,10 +200,7 @@ fn main() -> Result<()> {
 fn discover(folder: &Path, show_paths: bool) -> Result<()> {
     let scan = rnatwine_run::discover::scan(folder);
     println!("folder            {}", scan.root.display());
-    println!(
-        "directories       {} (this one plus one level of subdirectories)",
-        scan.dirs_scanned
-    );
+    println!("directories       {} (this one plus one level of subdirectories)", scan.dirs_scanned);
     println!("designs found     {}", scan.designs.len());
     println!("incomplete        {}", scan.incomplete.len());
     println!("scan time         {:.3} s", scan.elapsed_s);
@@ -260,11 +237,7 @@ fn discover(folder: &Path, show_paths: bool) -> Result<()> {
                 if !d.references.is_empty() {
                     println!(
                         "         Siblings here that could donate one: {}",
-                        d.references
-                            .iter()
-                            .map(|c| c.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        d.references.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
                     );
                 }
             }
@@ -306,11 +279,7 @@ fn discover(folder: &Path, show_paths: bool) -> Result<()> {
     if !needing.is_empty() {
         println!(
             "                  no closed loop of their own: {}",
-            needing
-                .iter()
-                .map(|d| d.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            needing.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
         );
         println!(
             "                  every one folds as-is on the baked 3HT motif — no --reference \
@@ -350,9 +319,8 @@ fn apply_overrides(base: Flags, set: &[String]) -> Result<Flags> {
     }
     let mut table = base.to_toml_table();
     for item in set {
-        let (key, raw) = item
-            .split_once('=')
-            .with_context(|| format!("--set {item:?} is not key=value"))?;
+        let (key, raw) =
+            item.split_once('=').with_context(|| format!("--set {item:?} is not key=value"))?;
         let key = key.trim();
         let raw = raw.trim();
         // Parse as a TOML value. `x = <raw>` is the smallest document that
@@ -383,10 +351,7 @@ fn apply_overrides(base: Flags, set: &[String]) -> Result<Flags> {
 /// One line naming the parameter set a run is using, printed by every
 /// solving subcommand so a report is never mistaken for an adopted-path result.
 fn print_arm(flags: &Flags) {
-    println!(
-        "parameters        {}",
-        rnatwine_run::knobs::arm_label(flags)
-    );
+    println!("parameters        {}", rnatwine_run::knobs::arm_label(flags));
     for d in rnatwine_run::knobs::diff_from_adopted(flags) {
         let mut extra = String::new();
         if d.changes_the_case {
@@ -418,11 +383,7 @@ fn inventory(design: &Path) -> Result<()> {
     let es = classify_edges_default(&cfg.com, &pairs);
     // The placeholder-aware reader: a design's topology file can carry N/K
     // placeholders, and the plain reader returns [] for those silently.
-    let seq = f
-        .top
-        .as_ref()
-        .map(read_sequence_with_placeholders)
-        .unwrap_or_default();
+    let seq = f.top.as_ref().map(read_sequence_with_placeholders).unwrap_or_default();
 
     let bkls = pk
         .structure
@@ -512,6 +473,7 @@ fn relax(
 
     print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
     print_assembly_extras(&solved.state);
+    print_motif_extras(&solved.case, &solved.report);
 
     if let Some(p) = save_config {
         std::fs::write(p, rnatwine_run::knobs::to_config_toml(&flags))
@@ -628,10 +590,7 @@ fn export_pdb(
         // The exported REMARK records use the flags stored in the run file, not
         // any flags given on the command line.
         let e = session::export_pdb(&files, &case, pos, &run.flags, out)?;
-        println!(
-            "{} ({:?}, from a saved run — not re-solved)",
-            files.name, geometry
-        );
+        println!("{} ({:?}, from a saved run — not re-solved)", files.name, geometry);
         print_arm(&run.flags);
         println!("  {}", e.line());
         return Ok(());
@@ -692,11 +651,7 @@ fn report_from_run(run: &Path) -> Result<()> {
     println!("saved from        {}", r.dat.display());
     println!();
     println!("energy            {:.6}", s.energy);
-    println!(
-        "termination       {}{}",
-        s.termination,
-        termination_caveat(&s.termination)
-    );
+    println!("termination       {}{}", s.termination, termination_caveat(&s.termination));
     println!("iterations        {}", s.n_iter);
     println!("RMSD from built   {:.6} nm", s.rmsd_nm);
     println!("hard clashes      {} (< 0.45 nm)", s.n_clashes_045);
@@ -715,11 +670,7 @@ fn report_from_run(run: &Path) -> Result<()> {
             k.gap_ang,
             k.twist_error_deg,
             if k.formed { "formed " } else { "NOT reg" },
-            if k.was_closed {
-                "pre-closed"
-            } else {
-                "travelled"
-            }
+            if k.was_closed { "pre-closed" } else { "travelled" }
         );
     }
     Ok(())
@@ -742,6 +693,34 @@ fn termination_caveat(t: &str) -> &'static str {
 /// a value the pipeline's own rescale already matches, understating the
 /// boost while the flag still shows the requested scale.
 ///
+/// The motif path's own lines: which template, what the formed test was scored
+/// against, and what the weld cage did per loop. Silent on every other path, so
+/// the default report is unchanged.
+fn print_motif_extras(case: &rnatwine_core::model::RelaxationCase, r: &RelaxationReport) {
+    let Some(m) = &case.kl_motif else { return };
+    println!();
+    println!(
+        "KL template       {}   [{} loop pair(s) caged per restrained loop]",
+        case.template_source.as_ref().map_or_else(|| "?".to_string(), |t| t.describe()),
+        case.template.len()
+    );
+    println!(
+        "KL reference      {}: gap target {:.3} A, twist profile {}",
+        r.kl_reference_source,
+        r.kl_gap_target_ang,
+        m.twist_profile_deg.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join("/")
+    );
+    for w in &m.welds {
+        match &w.skipped {
+            Some(why) => println!("  weld {:<8} NOT caged: {why}", w.key),
+            None => println!(
+                "  weld {:<8} stem I {} pair(s), stem J {} pair(s), {} edge(s) appended",
+                w.key, w.n_stem_pairs_i, w.n_stem_pairs_j, w.n_edges
+            ),
+        }
+    }
+}
+
 /// `kl_formed_rest` derives weld rests from an iteratively relaxed formed
 /// pose; if that pose does not converge, treat the run's KL numbers as
 /// suspect.
@@ -797,10 +776,7 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
         termination_caveat(r.termination.as_str())
     );
     println!("iterations        {}", r.n_iter);
-    println!(
-        "RMSD from built   {:.6} nm  (max {:.6} nm)",
-        r.rmsd_nm, r.max_disp_nm
-    );
+    println!("RMSD from built   {:.6} nm  (max {:.6} nm)", r.rmsd_nm, r.max_disp_nm);
     println!("hard clashes      {} (< 0.45 nm)", r.n_clashes_045);
     println!(
         "close contacts    {} (0.45-0.60 nm)",
@@ -817,10 +793,7 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
              defect.]"
         );
     } else {
-        println!(
-            "crossover edges   {:.3} - {:.3} A",
-            r.crossover_min_ang, r.crossover_max_ang
-        );
+        println!("crossover edges   {:.3} - {:.3} A", r.crossover_min_ang, r.crossover_max_ang);
     }
 
     println!();
@@ -834,10 +807,7 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
     // would describe neither.
     let sp = r.kl_split();
     if sp.pre_closed_total > 0 {
-        println!(
-            "  pre-closed      {}/{} formed",
-            sp.pre_closed_formed, sp.pre_closed_total
-        );
+        println!("  pre-closed      {}/{} formed", sp.pre_closed_formed, sp.pre_closed_total);
     }
     if sp.travelled_total > 0 {
         println!(
@@ -853,11 +823,7 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
             k.gap_ang,
             k.twist_error_deg,
             if k.formed { "formed " } else { "NOT reg" },
-            if k.was_closed {
-                "pre-closed"
-            } else {
-                "travelled"
-            }
+            if k.was_closed { "pre-closed" } else { "travelled" }
         );
     }
     if r.kl_formed_n() < r.kl_total() {

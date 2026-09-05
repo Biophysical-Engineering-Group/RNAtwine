@@ -56,17 +56,11 @@ fn fixtures() -> Vec<String> {
 
 /// The repository root, for the shipped `configs/`.
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace parent")
-        .to_path_buf()
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("workspace parent").to_path_buf()
 }
 
 fn refs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
-        .join("phase8")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs").join("phase8")
 }
 
 fn load_ref(part: &str) -> Option<Value> {
@@ -95,9 +89,7 @@ fn reference_for(name: &str) -> Option<(PathBuf, PathBuf)> {
 /// transcribed, so the two cannot drift.
 fn coax_off_flags() -> Flags {
     let p = repo_root().join("configs").join("coax_off.toml");
-    rnatwine_core::config::Config::load(&p)
-        .expect("configs/coax_off.toml must load")
-        .flags
+    rnatwine_core::config::Config::load(&p).expect("configs/coax_off.toml must load").flags
 }
 
 fn eq_rel(a: f64, b: f64, rel: f64) -> bool {
@@ -140,20 +132,14 @@ fn coax_chain_false_is_identical_to_the_flag_being_absent() {
         return;
     };
     let designs = r["designs"].as_object().expect("designs");
-    assert!(
-        !designs.is_empty(),
-        "the reference must cover at least one design"
-    );
+    assert!(!designs.is_empty(), "the reference must cover at least one design");
 
     for (name, d) in designs {
         // The claim under test: `coax_chain=False` must be identical to the flag
         // being absent.
         let a = &d["flag_present_false"];
         let b = &d["flag_absent"];
-        assert_eq!(
-            a, b,
-            "{name}: coax_chain=False differs from the flag being absent"
-        );
+        assert_eq!(a, b, "{name}: coax_chain=False differs from the flag being absent");
         assert_eq!(
             d["counters_present_false"], d["counters_absent"],
             "{name}: a term count differs between the two arms"
@@ -174,13 +160,8 @@ fn a_config_may_set_coax_chain_false_but_not_true() {
     // `false` builds exactly the model the config describes; `true` asks for a
     // term that is not implemented.
     assert!(Config::from_toml("[flags]\ncoax_chain = false\n").is_ok());
-    let e = Config::from_toml("[flags]\ncoax_chain = true\n")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains("coax_chain") && e.contains("OUT OF SCOPE"),
-        "{e}"
-    );
+    let e = Config::from_toml("[flags]\ncoax_chain = true\n").unwrap_err().to_string();
+    assert!(e.contains("coax_chain") && e.contains("OUT OF SCOPE"), "{e}");
 }
 
 // ── kl_diag_scale ───────────────────────────────────────────────────────────
@@ -227,12 +208,7 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
             .as_array()
             .expect("diag_edges")
             .iter()
-            .map(|p| {
-                (
-                    p[0].as_u64().unwrap() as usize,
-                    p[1].as_u64().unwrap() as usize,
-                )
-            })
+            .map(|p| (p[0].as_u64().unwrap() as usize, p[1].as_u64().unwrap() as usize))
             .collect();
         let got: Vec<(usize, usize)> = idx.iter().map(|&i| case.model.stretch.edges[i]).collect();
         assert_eq!(got, want_edges, "{name}: the boosted edge set differs");
@@ -264,11 +240,7 @@ fn the_kl_diagonal_boost_delivers_the_stiffness_the_record_shows() {
             "{name}: the report's k_after disagrees with the model"
         );
         assert!(
-            eq_rel(
-                rep.k_before.expect("k_before"),
-                f(&d["k_before_all"]),
-                REL_GEOM
-            ),
+            eq_rel(rep.k_before.expect("k_before"), f(&d["k_before_all"]), REL_GEOM),
             "{name}: k_before"
         );
 
@@ -290,10 +262,7 @@ fn the_boost_target_is_the_approved_records_diag_k() {
     // rather than as an arithmetic identity, since the point is that what
     // arrives at the edge is what was asked for.
     let k = f(&r["designs"]["6HBC_prog"]["k_delivered"]);
-    assert!(
-        (k - 120_000.0).abs() < 1e-9,
-        "the record says diag_k = 120000.0, golden says {k}"
-    );
+    assert!((k - 120_000.0).abs() < 1e-9, "the record says diag_k = 120000.0, golden says {k}");
 }
 
 // ── kl_formed_rest ──────────────────────────────────────────────────────────
@@ -325,9 +294,7 @@ fn the_formed_rest_retarget_matches_python_on_every_fixture() {
         let mut flags = coax_off_flags();
         flags.kl_formed_rest = false; // apply by hand, to measure before and after
         flags.kl_diag_scale = None;
-        let Some(mut case) = built(name, &flags) else {
-            panic!("{name}: build failed")
-        };
+        let Some(mut case) = built(name, &flags) else { panic!("{name}: build failed") };
 
         let want_e_before = f(&d["energy_before"]["built"][0]);
         let got_e_before = case.model.energy_gradient(&case.pos_built).0;
@@ -446,10 +413,7 @@ fn the_formed_rest_flag_reaches_the_assembly() {
     );
     // The state record must be populated, so a caller can report the pose.
     let (_, st) = built_with_state("6HBC_prog", &on).expect("on");
-    assert!(
-        st.kl_formed_rest.is_some(),
-        "the assembly state must record the pose report"
-    );
+    assert!(st.kl_formed_rest.is_some(), "the assembly state must record the pose report");
 }
 
 // ── kl_stem_k ───────────────────────────────────────────────────────────────
@@ -480,13 +444,8 @@ fn the_stem_brace_stiffness_flag_reaches_the_construction() {
             let Some(case) = built(name, &flags) else {
                 continue;
             };
-            let n_at: usize = case
-                .model
-                .stretch
-                .k_edge
-                .iter()
-                .filter(|&&k| (k - want_k).abs() < 1e-9)
-                .count();
+            let n_at: usize =
+                case.model.stretch.k_edge.iter().filter(|&&k| (k - want_k).abs() < 1e-9).count();
             let want_n = a["n_edges_at_requested_k"].as_u64().unwrap() as usize;
             assert_eq!(
                 n_at, want_n,
@@ -523,6 +482,9 @@ fn all_four_template_sources_build_and_they_differ() {
         }
         let mut energies: Vec<(TemplateChoice, f64)> = Vec::new();
         for c in TemplateChoice::ALL {
+            if c == TemplateChoice::Motif {
+                continue; // no Python counterpart; covered by tests/motif_template.rs
+            }
             let v = &d["variants"][c.as_str()];
             assert!(!v.is_null(), "{name}: no golden for {}", c.as_str());
             let mut flags = coax_off_flags();
@@ -588,11 +550,7 @@ fn the_intra_template_matches_pythons_entries_and_order() {
         assert!(e.a.1 < e.b.1, "an intra entry must run forwards");
     }
     let (rungs, _diags) = klm::split_template(&intra);
-    assert_eq!(
-        rungs.len(),
-        6,
-        "the phase gate reads rungs; intra entries must not be rungs"
-    );
+    assert_eq!(rungs.len(), 6, "the phase gate reads rungs; intra entries must not be rungs");
 }
 
 /// Everything Python can build with no reference, Rust builds identically; where
@@ -616,10 +574,7 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
                 continue;
             }
             // No reference is supplied for this build.
-            let opts = CaseOptions {
-                kl_template_source: c,
-                ..CaseOptions::new()
-            };
+            let opts = CaseOptions { kl_template_source: c, ..CaseOptions::new() };
             let got = build_case(&dat, &forces, &txt, &opts);
             let py_built = g["built"].as_bool().unwrap_or(false);
 
@@ -635,10 +590,7 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
                     got.as_ref().err().map(std::string::ToString::to_string)
                 );
             } else if let Ok(extra) = &got {
-                let src = extra
-                    .template_source
-                    .as_ref()
-                    .expect("a source is recorded");
+                let src = extra.template_source.as_ref().expect("a source is recorded");
                 assert!(
                     src.is_baked_default(),
                     "{name}/{}: Rust built where Python refused, but NOT via the baked \
@@ -683,10 +635,7 @@ fn every_design_that_needs_a_reference_folds_without_one() {
     //
     // The designs checked are those the registry declares a reference for.
     let Some(reg) = common::designs() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the no-reference fold")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the no-reference fold"));
         return;
     };
     let needy: Vec<String> = reg
@@ -736,17 +685,9 @@ fn the_coax_off_config_loads_and_carries_the_recipes_flags() {
     let f = coax_off_flags();
     // Every flag the recipe needs, checked against the shipped file.
     assert!(f.kl_formed_rest, "coax_off must set kl_formed_rest");
-    assert_eq!(
-        f.kl_stem_k,
-        Some(3.0e3),
-        "the [constants] override must route onto the flag"
-    );
+    assert_eq!(f.kl_stem_k, Some(3.0e3), "the [constants] override must route onto the flag");
     assert!(!f.coax_chain, "coax_off sets coax_chain false");
-    assert_eq!(
-        f.kl_template_source,
-        TemplateChoice::Coarse,
-        "the approved fold used coarse"
-    );
+    assert_eq!(f.kl_template_source, TemplateChoice::Coarse, "the approved fold used coarse");
     assert!((f.k_stack_scale - 1.0).abs() < 1e-12);
     assert_eq!(f.k_diagonal_bend, Some(3676.0));
     assert!(f.twist_term && (f.twist_scale - 16.0).abs() < 1e-12);

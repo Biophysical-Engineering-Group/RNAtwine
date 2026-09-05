@@ -55,21 +55,12 @@ pub enum Error {
 
 impl Error {
     pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
-        Error::Io {
-            path: path.into(),
-            source,
-        }
+        Error::Io { path: path.into(), source }
     }
     pub(crate) fn format(path: impl Into<PathBuf>, msg: impl Into<String>) -> Self {
-        Error::Format {
-            path: path.into(),
-            msg: msg.into(),
-        }
+        Error::Format { path: path.into(), msg: msg.into() }
     }
     pub(crate) fn pk(path: impl Into<PathBuf>, msg: impl Into<String>) -> Self {
-        Error::Pseudoknots {
-            path: path.into(),
-            msg: msg.into(),
-        }
+        Error::Pseudoknots { path: path.into(), msg: msg.into() }
     }
 }

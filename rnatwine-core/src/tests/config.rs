@@ -1,0 +1,310 @@
+use super::*;
+
+/// The shipped `configs/adopted.toml`.
+const ADOPTED: &str = r#"
+[run]
+designs = "/somewhere/designs.py"
+out     = "runs/adopted"
+trials  = 1
+workers = 1
+
+[flags]
+kl_register       = true
+kl_fixture        = true
+kl_release_flank  = true
+kl_bend_balance   = true
+kl_bend_balance_k = 8.0e4
+
+curl_term        = true
+curl_scale       = 0.5
+propeller_term   = true
+propeller_scale  = 0.25
+k_diagonal_bend  = 459.5
+
+[constants]
+"solve.curl.MIN_AXIS_BP" = 8
+"#;
+
+#[test]
+fn the_adopted_config_parses_to_the_adopted_effective_values() {
+    let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
+    assert!(c.flags.kl_release_flank, "adopted.toml turns this ON");
+    assert_eq!(c.flags.curl_scale, 0.5);
+    assert_eq!(c.flags.propeller_scale, 0.25);
+    assert_eq!(c.flags.k_diagonal_bend, Some(459.5));
+    assert_eq!(c.flags.kl_bend_balance_k, 8.0e4);
+    // From the defaults.
+    assert_eq!(c.flags.k_rep, 6000.0);
+    assert!((c.flags.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
+    assert_eq!(c.flags.min_bp, 6);
+    assert_eq!(c.flags.plain_maxiter, 400_000);
+    assert_eq!(c.flags.crossover_scale, 8.0);
+    assert_eq!(c.flags.kl_coaxial_scale, 6.0);
+    assert_eq!(c.run.trials, Some(1));
+}
+
+#[test]
+fn an_out_of_scope_flag_is_a_hard_error_and_not_a_silent_no_op() {
+    let e = Config::from_toml("[flags]\ndovetail_braces = true\n").unwrap_err();
+    let m = e.to_string();
+    assert!(m.contains("dovetail_braces"), "{m}");
+    assert!(m.contains("OUT OF SCOPE"), "{m}");
+    // A config that names an out-of-scope flag at all, even set to false, is
+    // rejected: accepting the false-valued form would make the schema asymmetric.
+    assert!(Config::from_toml("[flags]\nkl_seam = false\n").is_err());
+}
+
+#[test]
+fn every_out_of_scope_flag_is_rejected_by_name() {
+    for f in OUT_OF_SCOPE_FLAGS {
+        let toml = format!("[flags]\n{f} = false\n");
+        let e = Config::from_toml(&toml).unwrap_err().to_string();
+        assert!(e.contains(f), "flag {f} was not rejected by name: {e}");
+    }
+    assert_eq!(OUT_OF_SCOPE_FLAGS.len(), 45, "the out-of-scope contract counts 45");
+}
+
+#[test]
+fn coax_chain_is_accepted_only_as_false() {
+    // `false` is accepted since it describes the built model exactly, letting configs load without implementing an unused term.
+    let c = Config::from_toml("[flags]\ncoax_chain = false\n").expect("false is accepted");
+    assert!(!c.flags.coax_chain);
+    // `true` is refused by name: the term is not implemented, and reporting a
+    // term that was never built is what the contract prevents.
+    let e = Config::from_toml("[flags]\ncoax_chain = true\n").unwrap_err().to_string();
+    assert!(e.contains("coax_chain"), "{e}");
+    assert!(e.contains("OUT OF SCOPE"), "{e}");
+}
+
+#[test]
+fn the_kl_stem_k_constant_is_routed_onto_the_flag() {
+    // `[constants]` overrides for the kissing-loop stem brace stiffness are
+    // routed onto the `kl_stem_k` flag, which `build_solve_model` honours.
+    let c = Config::from_toml("[constants]\n\"model.kissing_loop.KL_STEM_K\" = 3.0e3\n")
+        .expect("the approved 3.0e3 must load");
+    assert_eq!(c.flags.kl_stem_k, Some(3.0e3));
+    // Two spellings of one setting that disagree is a config error, not
+    // something to resolve by precedence.
+    let e = Config::from_toml(
+        "[flags]\nkl_stem_k = 5.0e4\n\
+             [constants]\n\"model.kissing_loop.KL_STEM_K\" = 3.0e3\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("disagree"), "{e}");
+    // Agreeing spellings are fine.
+    assert!(Config::from_toml(
+        "[flags]\nkl_stem_k = 3.0e3\n\
+             [constants]\n\"model.kissing_loop.KL_STEM_K\" = 3.0e3\n",
+    )
+    .is_ok());
+}
+
+#[test]
+fn an_unknown_section_or_key_is_a_typo_and_raises() {
+    assert!(Config::from_toml("[flagz]\n").is_err());
+    assert!(Config::from_toml("[flags]\nkl_registr = true\n").is_err());
+}
+
+#[test]
+fn a_constant_that_agrees_passes_and_one_that_would_change_behaviour_raises() {
+    assert!(Config::from_toml("[constants]\n\"solve.curl.MIN_AXIS_BP\" = 8\n").is_ok());
+    let e = Config::from_toml("[constants]\n\"solve.curl.MIN_AXIS_BP\" = 12\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("silently not take effect"), "{e}");
+    assert!(Config::from_toml("[constants]\n\"solve.curl.NO_SUCH\" = 1\n").is_err());
+}
+
+#[test]
+fn the_in_scope_flag_count_matches_the_contract() {
+    // `kl_template_source` is a `build_case` argument and `twist_axis` selects
+    // an observable that has no upstream counterpart; neither moved between
+    // scopes, so the total in-scope-plus-out-of-scope count is 91.
+    // `kl_weld_motif` (motif weld cage) has no upstream counterpart either: 92.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 92);
+}
+
+/// Every field of `Flags` and its rendered value, read off the derived `Debug`.
+///
+/// No `Flags` field is itself a struct with named fields, so the top-level
+/// `name: value` pairs are exactly the field set. This is the only field
+/// enumeration Rust offers without a macro, and the alternative — a
+/// hand-written list of 47 names — is the restatement [`FLAGS`] exists to
+/// remove. The parse is checked below, so a change to `Debug`'s format fails
+/// loudly rather than returning a short map that satisfies every assertion
+/// built on it.
+fn field_map(f: &Flags) -> BTreeMap<String, String> {
+    let s = format!("{f:?}");
+    let body = s
+        .strip_prefix("Flags { ")
+        .and_then(|b| b.strip_suffix(" }"))
+        .expect("the derived Debug for Flags renders as `Flags { name: value, ... }`");
+    let m: BTreeMap<String, String> = body
+        .split(", ")
+        .map(|part| {
+            let (k, v) = part.split_once(": ").expect("a Debug field renders as `name: value`");
+            (k.to_string(), v.to_string())
+        })
+        .collect();
+    assert!(m.contains_key("curl_scale"), "the Debug parse of Flags produced {m:?}");
+    m
+}
+
+#[test]
+fn no_field_of_flags_is_missing_from_the_table() {
+    // THE payoff of the one table. A field added to `Flags` and forgotten in
+    // `FLAGS` does not parse, does not serialise, and is invisible to the
+    // panel — so a saved run reloads it at its default and the run's recorded
+    // physics is not the physics it was solved under. Before the table that
+    // could happen in any one of four places independently.
+    let fields = field_map(&Flags::default());
+    for f in fields.keys() {
+        assert!(
+            flag_spec(f).is_some(),
+            "Flags field {f:?} has no FLAGS entry, so it does not parse, does not serialise, \
+             and a saved run reloads it at its default"
+        );
+    }
+    for s in FLAGS {
+        assert!(
+            fields.contains_key(s.name),
+            "FLAGS names {:?}, which is not a field of Flags",
+            s.name
+        );
+    }
+    assert_eq!(
+        FLAGS.len(),
+        fields.len(),
+        "FLAGS has {} entries against {} fields",
+        FLAGS.len(),
+        fields.len()
+    );
+    assert_eq!(fields.len(), 47, "the in-scope flag count moved");
+}
+
+#[test]
+fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
+    // Catches the copy-paste the seven hand-written sites invited: a `set`
+    // that assigns the neighbouring field silently parses one flag into
+    // another, and a `get` that reads the wrong one hides it again.
+    //
+    // `coax_chain` accepts only `false` and `contact_mode` only "quadratic",
+    // so those two cannot be moved at all — which is itself the assertion.
+    const IMMOVABLE: [&str; 2] = ["coax_chain", "contact_mode"];
+    let base = Flags::default();
+    let before = field_map(&base);
+    for s in FLAGS {
+        let mut f = base.clone();
+        let moved = match (s.get)(&base) {
+            FlagValue::Bool(b) => FlagValue::Bool(!b),
+            FlagValue::Float(x) => FlagValue::Float(x + 1.25),
+            FlagValue::OptFloat(x) => FlagValue::OptFloat(x.map_or(Some(1.25), |_| None)),
+            FlagValue::Uint(n) => FlagValue::Uint(n + 1),
+            FlagValue::Text(t) if s.name == "kl_template_source" => {
+                assert_ne!(t, "deposited");
+                FlagValue::Text("deposited".to_string())
+            }
+            FlagValue::Text(t) if s.name == "twist_axis" => {
+                assert_ne!(t, "one_turn");
+                FlagValue::Text("one_turn".to_string())
+            }
+            FlagValue::Text(t) => FlagValue::Text(t),
+            FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
+        };
+        if IMMOVABLE.contains(&s.name) {
+            // Refused, or accepted and identical — either way nothing moves.
+            drop((s.set)(&mut f, moved));
+            assert_eq!(f, base, "{}: it has one legal value and a field still moved", s.name);
+            continue;
+        }
+        (s.set)(&mut f, moved.clone()).unwrap_or_else(|e| panic!("{}: {e}", s.name));
+        assert_eq!((s.get)(&f), moved, "{}: get does not read back what set wrote", s.name);
+        let changed: Vec<&str> =
+            before.keys().filter(|k| before[*k] != field_map(&f)[*k]).map(String::as_str).collect();
+        assert_eq!(changed, vec![s.name], "{}: set moved {changed:?}", s.name);
+    }
+}
+
+#[test]
+fn flags_round_trip_through_the_real_reader() {
+    // The run file records config as TOML and reloads it through `from_toml`,
+    // so a reloaded run has exactly the physics it was solved under.
+    for f in [Flags::default(), Flags::adopted()] {
+        let back = Flags::from_toml(&f.to_toml_table()).expect("re-parses");
+        assert_eq!(f, back, "a flag did not survive the round trip");
+    }
+}
+
+#[test]
+fn a_none_valued_flag_round_trips_as_none_not_as_a_number() {
+    // `k_diagonal_bend: None` and `Some(459.5)` are different physics: `None`
+    // leaves the builder's emitted value alone, `Some` rescales it.
+    let f = Flags { k_diagonal_bend: None, kl_stem_k: None, ..Flags::adopted() };
+    let back = Flags::from_toml(&f.to_toml_table()).expect("re-parses");
+    assert_eq!(back.k_diagonal_bend, None);
+    assert_eq!(back.kl_stem_k, None);
+}
+
+#[test]
+fn every_in_scope_flag_appears_in_the_rendered_table() {
+    // A field added to `Flags` but forgotten in `to_toml_table` would make
+    // saved runs silently drop it.
+    let t = Flags::adopted().to_toml_table();
+    assert_eq!(
+        t.len(),
+        45,
+        "rendered {} keys; 45 in-scope flags render unconditionally \
+             (47 minus the two reference paths, which are None here)",
+        t.len()
+    );
+    let f = Flags {
+        reference_dat: Some("a.dat".into()),
+        reference_txt: Some("a.txt".into()),
+        ..Flags::adopted()
+    };
+    assert_eq!(f.to_toml_table().len(), 47);
+}
+
+#[test]
+fn the_weld_cage_flag_is_refused_without_the_motif_and_with_formed_rests() {
+    // Alone it would be a silent no-op: no motif to take rests from.
+    let e = Config::from_toml("[flags]\nkl_weld_motif = true\n").unwrap_err().to_string();
+    assert!(e.contains("kl_weld_motif") && e.contains("motif"), "{e}");
+    // Key order cannot matter: the check runs after the whole table.
+    for text in [
+        "[flags]\nkl_weld_motif = true\nkl_template_source = \"motif\"\n",
+        "[flags]\nkl_template_source = \"motif\"\nkl_weld_motif = true\n",
+    ] {
+        let c = Config::from_toml(text).expect("motif + weld is the intended pair");
+        assert!(c.flags.kl_weld_motif);
+        assert_eq!(c.flags.kl_template_source.as_str(), "motif");
+    }
+    // Two sources of weld rests never both win.
+    let e = Config::from_toml(
+        "[flags]\nkl_template_source = \"motif\"\nkl_weld_motif = true\nkl_formed_rest = true\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("kl_formed_rest"), "{e}");
+    // The motif template alone, and the motif with formed rests off, both load.
+    assert!(Config::from_toml("[flags]\nkl_template_source = \"motif\"\n").is_ok());
+    assert!(Flags::default().check_combinations().is_ok());
+    assert!(Flags::adopted().check_combinations().is_ok());
+}
+
+#[test]
+fn the_shipped_motif_config_loads_with_its_three_departures() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/motif.toml");
+    let c = Config::load(path).expect("configs/motif.toml loads");
+    assert_eq!(c.flags.kl_template_source.as_str(), "motif");
+    assert!(c.flags.kl_weld_motif);
+    assert_eq!(c.flags.twist_axis.as_str(), "one_turn");
+    assert!(!c.flags.kl_formed_rest);
+    // Everything else is the adopted path.
+    let mut want = Flags::adopted();
+    want.kl_template_source = crate::model::build::TemplateChoice::Motif;
+    want.kl_weld_motif = true;
+    want.twist_axis = crate::solve::twist::TwistAxis::OneTurn;
+    assert_eq!(c.flags, want);
+}

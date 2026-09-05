@@ -1,13 +1,12 @@
-//! Kissing-loop (pseudoknot) connectivity from a PyfuRNAce `.txt` export, plus
-//! the dot-bracket structure line and the pseudoknot helices read from it.
+//! Kissing-loop connectivity from a PyfuRNAce `.txt` export, plus the
+//! dot-bracket structure line and pseudoknot helices read from it.
 //!
-//! KL connectivity comes from the `.txt`, never from geometry: nearest-neighbour
-//! search on coordinates can pick the wrong base-pair register. The two halves
-//! pair ANTIPARALLEL (`ind_fwd[0]` with `ind_rev[-1]`); [`KissingLoop::from_ranges`]
-//! is the only constructor, so this cannot be bypassed.
+//! KL connectivity comes from the `.txt`, never geometry — nearest-neighbour
+//! search can pick the wrong base-pair register. Halves pair ANTIPARALLEL.
 //!
-//! `dE` marks role: 1.0 for closed KLs, 0.5 for open ones; `E` is free energy in
-//! kcal/mol. See [`KissingLoop::is_open`] for why `dE` alone is only a hint.
+//! `dE` marks role: 1.0 closed, 0.5 open; `E` is free energy in kcal/mol.
+//!
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::HashMap;
 use std::fs;
@@ -38,10 +37,8 @@ pub struct KissingLoop {
 
 impl KissingLoop {
     /// Build a KL from its two declared index ranges, pairing them
-    /// **antiparallel** — `fwd[0]` with `rev[last]`.
-    ///
-    /// Unequal-length ranges are truncated to the shorter one, dropping the 3'
-    /// tail of the forward side and the 5' tail of the reverse side.
+    /// **antiparallel** (`fwd[0]` with `rev[last]`); unequal-length ranges
+    /// are truncated to the shorter one.
     #[must_use]
     pub fn from_ranges(
         key: impl Into<String>,
@@ -53,14 +50,7 @@ impl KissingLoop {
         let fwd: Vec<usize> = (fwd_range.0..=fwd_range.1).collect();
         let rev: Vec<usize> = (rev_range.0..=rev_range.1).rev().collect();
         let pairs: Vec<(usize, usize)> = fwd.into_iter().zip(rev).collect();
-        Self {
-            key: key.into(),
-            pairs,
-            energy_kcal,
-            d_e,
-            fwd_range,
-            rev_range,
-        }
+        Self { key: key.into(), pairs, energy_kcal, d_e, fwd_range, rev_range }
     }
 
     /// Number of base pairs.
@@ -71,8 +61,7 @@ impl KissingLoop {
 
     /// True for the `dE == 0.5` entries — KLs left unclosed.
     ///
-    /// **WARNING**: some exports use `dE == 0.0` for KLs that may already be
-    /// closed; use [`Self::open_by_geometry`] when coordinates are available.
+    /// **WARNING**: `dE == 0.0` can also mean already closed — use [`Self::open_by_geometry`].
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.d_e == 0.5
@@ -80,8 +69,7 @@ impl KissingLoop {
 
     /// True when this KL's base pairs are NOT at the formed distance.
     ///
-    /// `pos_nm` is the `(N, 3)` nucleotide array in nm. Closed only if EVERY
-    /// pair is within `tol_nm` of `target_nm`; a partially zipped KL is open.
+    /// `pos_nm` is `(N, 3)` in nm; closed only if EVERY pair is within `tol_nm`.
     #[must_use]
     pub fn open_by_geometry(&self, pos_nm: &Positions, target_nm: f64, tol_nm: f64) -> bool {
         self.pairs
@@ -98,11 +86,9 @@ impl KissingLoop {
         self.open_by_geometry(pos_nm, KL_TARGET_NM, 0.15)
     }
 
-    /// Per-KL spring constant from the annotated free energy, `k = 2|E| / d^2`.
-    ///
-    /// This scale pulls hard enough that no bonded network resists it and the
-    /// nearest short stem telescopes instead of the arms bending; treat as an
-    /// upper bound. [`crate::units::K_KL_PHYSICAL`] (60 pN/nm) is used instead.
+    /// Per-KL spring constant from the annotated free energy, `k = 2|E| / d^2`
+    /// — an upper bound only; [`crate::units::K_KL_PHYSICAL`] (60 pN/nm) is
+    /// used instead.
     #[must_use]
     pub fn stiffness_pn_per_nm(&self, bond_range_nm: f64) -> f64 {
         let e = self.energy_kcal.abs() * KCAL_PER_MOL_TO_PN_NM;
@@ -136,18 +122,14 @@ pub struct RawPkEntry {
 }
 
 /// Parse a PyfuRNAce `.txt` export: kissing-loop connectivity plus the
-/// dot-bracket structure line.
-///
-/// Only `ind_fwd[0]` and `ind_rev[0]` are used; extra ranges per side are dropped.
+/// dot-bracket structure line. Only `ind_fwd[0]` and `ind_rev[0]` are used;
+/// extra ranges per side are dropped.
 pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile> {
     let path = txt_path.as_ref();
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
     let raw = parse_pk_dict(path, &text)?;
 
-    let mut out = PseudoknotFile {
-        structure: structure_from_text(&text),
-        ..Default::default()
-    };
+    let mut out = PseudoknotFile { structure: structure_from_text(&text), ..Default::default() };
     for (key, v) in raw {
         if v.ind_fwd.is_empty() || v.ind_rev.is_empty() {
             out.incomplete.push((key, v));
@@ -168,12 +150,9 @@ pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile> {
     Ok(out)
 }
 
-/// Assert that a KL's pair list runs antiparallel.
-///
-/// Antiparallel pairing has a strictly increasing forward column and strictly
-/// decreasing reverse column, with `pairs[0].1 == rev_range.1`; a parallel
-/// pairing must be rejected here, since on an open loop it still yields a
-/// plausible mean pair distance and would surface only as a scrambled twist.
+/// Assert that a KL's pair list runs antiparallel: strictly increasing
+/// forward column, strictly decreasing reverse column. A parallel pairing
+/// must be rejected here, or it can silently surface only as a scrambled twist.
 pub fn check_antiparallel(kl: &KissingLoop) -> Result<()> {
     if kl.pairs.is_empty() {
         return Ok(());
@@ -204,10 +183,7 @@ pub fn check_antiparallel(kl: &KissingLoop) -> Result<()> {
 /// Flatten to a single `(i, j)` list for use as relaxation targets.
 #[must_use]
 pub fn kl_pair_list(kls: &[KissingLoop], only_open: bool) -> Vec<(usize, usize)> {
-    kls.iter()
-        .filter(|k| k.is_open() || !only_open)
-        .flat_map(|k| k.pairs.iter().copied())
-        .collect()
+    kls.iter().filter(|k| k.is_open() || !only_open).flat_map(|k| k.pairs.iter().copied()).collect()
 }
 
 /// One row of [`verify_against_geometry`].
@@ -231,8 +207,8 @@ pub struct KlGeometryRow {
 
 /// Cross-check the annotation against coordinates.
 ///
-/// A `dE == 1.0` entry that reads far from `target_nm`, or a `dE == 0.5` entry
-/// that reads closed, means the annotation and the coordinates disagree.
+/// Disagreement: a `dE == 1.0` entry reading far from `target_nm`, or a
+/// `dE == 0.5` entry reading closed.
 #[must_use]
 pub fn verify_against_geometry(
     kls: &[KissingLoop],
@@ -244,11 +220,7 @@ pub fn verify_against_geometry(
         .map(|k| {
             let d: Vec<f64> = k.pairs.iter().map(|&(i, j)| pos_nm.dist(i, j)).collect();
             let n = d.len() as f64;
-            let mean = if d.is_empty() {
-                f64::NAN
-            } else {
-                d.iter().sum::<f64>() / n
-            };
+            let mean = if d.is_empty() { f64::NAN } else { d.iter().sum::<f64>() / n };
             let var = if d.is_empty() {
                 f64::NAN
             } else {
@@ -351,11 +323,7 @@ impl PkHelix {
 
 /// Kissing-loop helices read from the dot-bracket pseudoknot layers.
 ///
-/// The `Pseudoknots info` block does not necessarily list every kissing loop;
-/// reading the brackets recovers loops the annotation alone would miss.
-///
-/// Each bracket layer is paired independently as a stack, then consecutive
-/// `(i+1, j-1)` steps are grouped into helices.
+/// Recovers loops the `Pseudoknots info` annotation can miss.
 #[must_use]
 pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix> {
     let chars: Vec<char> = structure.chars().collect();
@@ -382,10 +350,7 @@ pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix>
             if a == last.0 + 1 && b + 1 == last.1 {
                 run.push((a, b));
             } else {
-                out.push(PkHelix {
-                    pairs: std::mem::replace(&mut run, vec![(a, b)]),
-                    layer,
-                });
+                out.push(PkHelix { pairs: std::mem::replace(&mut run, vec![(a, b)]), layer });
             }
         }
         out.push(PkHelix { pairs: run, layer });
@@ -396,10 +361,9 @@ pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix>
 
 // ── bKL detection ────────────────────────────────────────────────────────────
 
-/// A **bKL**: a kissing loop whose two halves are structurally asymmetric — one
-/// half is flanked by a stem, the other sits inside an unpaired loop/bulge.
-/// Frequently undeclared in the `Pseudoknots info` dict; recovered from the
-/// dot-bracket string instead.
+/// A **bKL**: a kissing loop whose two halves are structurally asymmetric —
+/// one half stem-flanked, the other in an unpaired loop/bulge. Often
+/// undeclared in the `Pseudoknots info` dict; recovered from dot-bracket.
 #[derive(Debug, Clone)]
 pub struct BklEvidence {
     /// The helix in question.
@@ -465,15 +429,8 @@ fn stem_flanked(chars: &[char], lo: usize, hi: usize, gap: usize) -> bool {
 }
 
 /// Detect bKLs from the dot-bracket structure, optionally corroborated by
-/// coordinates.
-///
-/// Discriminator is structural: for each pseudoknot helix, whether each half is
-/// stem-flanked (a nesting bracket within [`BKL_FLANK_GAP`] dots). A standard KL
-/// has both halves flanked; a bKL binds a bulge, so exactly one half is.
-///
-/// When `pos_nm` is supplied, each candidate also carries mean pair distance and
-/// strand-rise asymmetry. Pair-distance windows are not a reliable test across
-/// designs; rise asymmetry is (~0 A for a standard KL, nonzero for a bKL).
+/// coordinates (mean pair distance, strand-rise asymmetry) when `pos_nm` is
+/// supplied.
 #[must_use]
 pub fn detect_bkls(
     structure: &str,
@@ -498,10 +455,8 @@ pub fn detect_bkls(
         if ff == rf {
             continue; // symmetric flanking -> standard KL
         }
-        let is_declared = h
-            .pairs
-            .iter()
-            .any(|&(i, j)| declared.contains_key(&(i.min(j), i.max(j))));
+        let is_declared =
+            h.pairs.iter().any(|&(i, j)| declared.contains_key(&(i.min(j), i.max(j))));
         let (mean_ang, asym) = match pos_nm {
             None => (None, None),
             Some(p) => {
@@ -509,10 +464,7 @@ pub fn detect_bkls(
                 let mean = d.iter().sum::<f64>() / d.len() as f64;
                 let fwd: Vec<usize> = h.pairs.iter().map(|x| x.0).collect();
                 let rev: Vec<usize> = h.pairs.iter().map(|x| x.1).collect();
-                (
-                    Some(mean),
-                    Some((mean_rise(p, &fwd) - mean_rise(p, &rev)).abs() * 10.0),
-                )
+                (Some(mean), Some((mean_rise(p, &fwd) - mean_rise(p, &rev)).abs() * 10.0))
             }
         };
         out.push(BklEvidence {
@@ -540,20 +492,15 @@ fn mean_rise(pos_nm: &Positions, idx: &[usize]) -> f64 {
 
 /// Locate and parse the `Pseudoknots info:` dict.
 ///
-/// Parses the shape `{'key': {'ind_fwd': [(a, b)], 'ind_rev': [(c, d)], 'E':
-/// -8.5, 'dE': 0.5}, ...}`. Insertion order is preserved: KL list order is file order.
+/// Insertion order is preserved: KL list order matches file order.
 fn parse_pk_dict(path: &Path, text: &str) -> Result<Vec<(String, RawPkEntry)>> {
     let head = "Pseudoknots info:";
-    let at = text
-        .find(head)
-        .ok_or_else(|| Error::pk(path, "no 'Pseudoknots info:' section found"))?;
+    let at =
+        text.find(head).ok_or_else(|| Error::pk(path, "no 'Pseudoknots info:' section found"))?;
     let rest = &text[at + head.len()..];
-    let open = rest.find('{').ok_or_else(|| {
-        Error::pk(
-            path,
-            "'Pseudoknots info:' is not followed by a dict literal",
-        )
-    })?;
+    let open = rest
+        .find('{')
+        .ok_or_else(|| Error::pk(path, "'Pseudoknots info:' is not followed by a dict literal"))?;
     let body = balanced_braces(&rest[open..])
         .ok_or_else(|| Error::pk(path, "unbalanced braces in the pseudoknot dict"))?;
     parse_outer_dict(path, body)
@@ -658,10 +605,7 @@ fn parse_inner_entry(path: &Path, s: &str) -> Result<RawPkEntry> {
         let Some(colon) = field.find(':') else {
             continue;
         };
-        let k = field[..colon]
-            .trim()
-            .trim_matches(|c| c == '\'' || c == '"')
-            .to_string();
+        let k = field[..colon].trim().trim_matches(|c| c == '\'' || c == '"').to_string();
         let v = field[colon + 1..].trim();
         match k.as_str() {
             "ind_fwd" => e.ind_fwd = parse_range_list(path, v)?,
@@ -697,16 +641,9 @@ fn parse_range_list(path: &Path, v: &str) -> Result<Vec<(usize, usize)>> {
             continue;
         }
         let t = t.trim_start_matches('(').trim_end_matches(')');
-        let nums: Vec<&str> = t
-            .split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .collect();
+        let nums: Vec<&str> = t.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
         if nums.len() != 2 {
-            return Err(Error::pk(
-                path,
-                format!("expected a 2-tuple, found {tup:?}"),
-            ));
+            return Err(Error::pk(path, format!("expected a 2-tuple, found {tup:?}")));
         }
         let a = nums[0]
             .parse::<usize>()
@@ -750,150 +687,5 @@ fn split_top_level(s: &str, sep: char) -> Vec<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ORIGAMI_BASE_PK: &str = "Structure:\n((((..[[[[[[..))))\nPseudoknots info:\n\
-         {'1': {'ind_fwd': [(72, 77)], 'ind_rev': [(117, 122)], 'E': -8.5, 'dE': 0.5}}\n\n\
-         Blueprint:\n";
-
-    fn write(name: &str, body: &str) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("rnatwine_pk_{name}"));
-        std::fs::write(&p, body).unwrap();
-        p
-    }
-
-    #[test]
-    fn parses_the_origami_base_entry() {
-        let p = write("base.txt", ORIGAMI_BASE_PK);
-        let f = read_pseudoknots(&p).unwrap();
-        assert_eq!(f.kissing_loops.len(), 1);
-        assert!(f.incomplete.is_empty());
-        let k = &f.kissing_loops[0];
-        assert_eq!(k.key, "1");
-        assert_eq!(k.n_bp(), 6);
-        assert_eq!(k.energy_kcal, -8.5);
-        assert_eq!(k.d_e, 0.5);
-        assert!(k.is_open());
-        assert_eq!(f.structure.as_deref(), Some("((((..[[[[[[..))))"));
-    }
-
-    #[test]
-    fn pairs_antiparallel_fwd0_with_revlast() {
-        let k = KissingLoop::from_ranges("1", (72, 77), (117, 122), -8.5, 0.5);
-        // Shared rule 2: fwd[0] pairs with rev[-1].
-        assert_eq!(k.pairs[0], (72, 122));
-        assert_eq!(k.pairs[5], (77, 117));
-        check_antiparallel(&k).unwrap();
-    }
-
-    #[test]
-    fn a_parallel_pairing_is_rejected() {
-        // Hand-build the WRONG pairing the Python code would produce if the
-        // `[::-1]` were dropped: fwd[0] with rev[0].
-        let bad = KissingLoop {
-            key: "1".into(),
-            pairs: (72..=77).zip(117..=122).collect(),
-            energy_kcal: -8.5,
-            d_e: 0.5,
-            fwd_range: (72, 77),
-            rev_range: (117, 122),
-        };
-        let err = check_antiparallel(&bad).unwrap_err();
-        assert!(matches!(err, Error::ParallelPairing { .. }), "got {err:?}");
-        // The constructor cannot produce this pairing.
-        let good = KissingLoop::from_ranges("1", (72, 77), (117, 122), -8.5, 0.5);
-        assert_ne!(good.pairs, bad.pairs);
-    }
-
-    #[test]
-    fn half_declared_entries_land_in_incomplete() {
-        let p = write(
-            "half.txt",
-            "Pseudoknots info:\n{'1': {'ind_fwd': [(1, 6)], 'ind_rev': [], 'E': -7.0, 'dE': 0.5}}\n",
-        );
-        let f = read_pseudoknots(&p).unwrap();
-        assert!(f.kissing_loops.is_empty());
-        assert_eq!(f.incomplete.len(), 1);
-        assert_eq!(f.incomplete[0].0, "1");
-    }
-
-    #[test]
-    fn missing_section_is_an_error() {
-        let p = write("none.txt", "Structure:\n(((...)))\n");
-        assert!(matches!(
-            read_pseudoknots(&p),
-            Err(Error::Pseudoknots { .. })
-        ));
-    }
-
-    #[test]
-    fn dict_order_is_file_order() {
-        let p = write(
-            "order.txt",
-            "Pseudoknots info:\n{'0_2': {'ind_fwd': [(1, 6)], 'ind_rev': [(20, 25)], 'E': -7.0, 'dE': 1.0}, \
-             '0_1': {'ind_fwd': [(30, 35)], 'ind_rev': [(50, 55)], 'E': -7.0, 'dE': 1.0}}\n",
-        );
-        let f = read_pseudoknots(&p).unwrap();
-        let keys: Vec<&str> = f.kissing_loops.iter().map(|k| k.key.as_str()).collect();
-        assert_eq!(
-            keys,
-            vec!["0_2", "0_1"],
-            "must not sort — Python iterates insertion order"
-        );
-    }
-
-    #[test]
-    fn helices_group_consecutive_steps_per_layer() {
-        // Two independent 6-bp pseudoknot helices in the same `[]` layer.
-        let s = "[[[[[[......]]]]]][[[[[[......]]]]]]";
-        let h = pk_helices_from_structure(s, 4);
-        assert_eq!(h.len(), 2);
-        assert_eq!(h[0].n_bp(), 6);
-        assert_eq!(h[0].fwd_range(), (0, 5));
-        assert_eq!(h[0].rev_range(), (12, 17));
-        // min_bp filters short ones out.
-        assert!(pk_helices_from_structure("[[..]]", 4).is_empty());
-    }
-
-    #[test]
-    fn structure_line_is_read_after_the_header() {
-        let s = structure_from_text("Sequence:\nAAA\nStructure:\n(((...)))\nPseudoknots info:\n{}");
-        assert_eq!(s.as_deref(), Some("(((...)))"));
-    }
-
-    #[test]
-    fn detects_a_bkl_by_flanking_asymmetry() {
-        // Forward half sits against a stem, reverse half sits inside a loop — the
-        // bKL signature.
-        let s = "(((((..[[[[[[)))))......]]]]]].....";
-        let b = detect_bkls(s, &[], 4, None);
-        assert_eq!(b.len(), 1);
-        assert!(b[0].fwd_stem_flanked && !b[0].rev_stem_flanked);
-        assert!(!b[0].declared);
-    }
-
-    #[test]
-    fn a_symmetric_kl_is_not_a_bkl() {
-        // Both halves flanked by stems — the standard 180-degree KL motif.
-        let s = "((((((((((..[[[[[[.)))))))))) ((((((((((..]]]]]].))))))))))".replace(' ', "");
-        assert!(detect_bkls(&s, &[], 4, None).is_empty());
-    }
-
-    #[test]
-    fn stiffness_matches_the_documented_worked_example() {
-        let k = KissingLoop::from_ranges("1", (0, 5), (10, 15), -8.5, 0.5);
-        let got = k.stiffness_pn_per_nm(0.3);
-        // 2 * 8.5 * 6.9477 / 0.09 ~ 1312 pN/nm.
-        assert!((got - 1312.343_333_333_333_5).abs() < 1e-9, "got {got}");
-    }
-
-    #[test]
-    fn kl_pair_list_filters_by_openness() {
-        let open = KissingLoop::from_ranges("a", (0, 2), (10, 12), -8.5, 0.5);
-        let closed = KissingLoop::from_ranges("b", (20, 22), (30, 32), -7.0, 1.0);
-        let all = vec![open, closed];
-        assert_eq!(kl_pair_list(&all, false).len(), 6);
-        assert_eq!(kl_pair_list(&all, true).len(), 3);
-    }
-}
+#[path = "../tests/io_pyfurnace_pk.rs"]
+mod tests;

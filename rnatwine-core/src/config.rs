@@ -1,6 +1,10 @@
 //! Run configuration: TOML schema with `[run]`, `[flags]`, `[constants]` sections.
 //! Unknown keys anywhere are errors; an unrecognised flag is a hard error, not a silent no-op.
 //! `[constants]` entries must match the compiled value; a config cannot rebind a constant at runtime.
+//!
+//! A flag is written in three adjacent places and nowhere else: its [`Flags`]
+//! field, its [`Default`] line, and its [`FLAGS`] table entry. Reading TOML,
+//! writing TOML and the app's parameter panel all walk that one table.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -85,7 +89,7 @@ pub struct Flags {
     /// Capsule radius, nm. `None` uses `HELIX_RADIUS_NM`.
     pub capsule_radius_nm: Option<f64>,
     /// Point-repulsion mode. Only `"quadratic"` is in scope, and the term it
-    /// configures is not on `case.model` at all (ADOPTED_TERMS §1.2).
+    /// configures is not on `case.model` at all (docs/term_reference.md).
     pub contact_mode: String,
     /// Crossover-restraint scale.
     pub crossover_scale: f64,
@@ -117,6 +121,8 @@ pub struct Flags {
     pub twist_scale: f64,
     /// Undertwist multiplier.
     pub twist_under_penalty: f64,
+    /// Which chord the twist observable rotates about; `Midpoint` is the adopted one.
+    pub twist_axis: crate::solve::twist::TwistAxis,
     /// Sibling design's `.dat`, for a design with no formed loop of its own.
     pub reference_dat: Option<String>,
     /// The sibling's `.txt`.
@@ -124,6 +130,9 @@ pub struct Flags {
     /// Which KL template family to build.
     /// Deposited variants need no reference design but change the result, so this must be set explicitly.
     pub kl_template_source: crate::model::build::TemplateChoice,
+    /// Extend the motif cage to each abutting stem's two terminal base pairs.
+    /// Legal only with `kl_template_source = "motif"` and without `kl_formed_rest`.
+    pub kl_weld_motif: bool,
 }
 
 impl Default for Flags {
@@ -176,10 +185,12 @@ impl Default for Flags {
             propeller_scale: crate::units::PROPELLER_SCALE,
             twist_scale: 1.0,
             twist_under_penalty: 1.0,
+            twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             reference_dat: None,
             reference_txt: None,
             // Python's `build_case(kl_template_source=None)` — the coarse lift.
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
+            kl_weld_motif: false,
         }
     }
 }
@@ -198,6 +209,773 @@ impl Flags {
             ..Self::default()
         }
     }
+}
+
+/// One flag's value, type-tagged. One variant per field shape in [`Flags`]:
+/// the variant a flag's [`FlagSpec::get`] returns IS the declaration of its
+/// type, and the reader, the writer and the panel all follow it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlagValue {
+    /// A boolean flag.
+    Bool(bool),
+    /// A scalar.
+    Float(f64),
+    /// A scalar that may defer to a compiled default.
+    OptFloat(Option<f64>),
+    /// A count.
+    Uint(usize),
+    /// A mode or family name.
+    Text(String),
+    /// An optional path. Renders as no key at all when unset.
+    OptText(Option<String>),
+}
+
+impl std::fmt::Display for FlagValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Float(x) => write!(f, "{x:.6}"),
+            Self::OptFloat(None) => write!(f, "default"),
+            Self::OptFloat(Some(x)) => write!(f, "{x:.6}"),
+            Self::Uint(i) => write!(f, "{i}"),
+            Self::Text(s) => write!(f, "{s}"),
+            Self::OptText(None) => write!(f, "none"),
+            Self::OptText(Some(s)) => write!(f, "{s}"),
+        }
+    }
+}
+
+impl FlagValue {
+    /// The variant, named for a type-error message.
+    fn word(&self) -> &'static str {
+        match self {
+            Self::Bool(_) => "a boolean",
+            Self::Float(_) | Self::OptFloat(_) => "a number",
+            Self::Uint(_) => "an integer",
+            Self::Text(_) | Self::OptText(_) => "a string",
+        }
+    }
+
+    fn wrong(&self, want: &str) -> Error {
+        Error::Inconsistent(format!("expected {want} flag value, got {}", self.word()))
+    }
+
+    /// # Errors
+    /// [`Error::Inconsistent`] if this is not a [`FlagValue::Bool`].
+    pub fn boolean(self) -> Result<bool> {
+        match self {
+            Self::Bool(b) => Ok(b),
+            other => Err(other.wrong("a boolean")),
+        }
+    }
+
+    /// # Errors
+    /// [`Error::Inconsistent`] if this is not a [`FlagValue::Float`].
+    pub fn float(self) -> Result<f64> {
+        match self {
+            Self::Float(x) => Ok(x),
+            other => Err(other.wrong("a number")),
+        }
+    }
+
+    /// # Errors
+    /// [`Error::Inconsistent`] if this is not a [`FlagValue::OptFloat`].
+    pub fn opt_float(self) -> Result<Option<f64>> {
+        match self {
+            Self::OptFloat(x) => Ok(x),
+            other => Err(other.wrong("an optional number")),
+        }
+    }
+
+    /// # Errors
+    /// [`Error::Inconsistent`] if this is not a [`FlagValue::Uint`].
+    pub fn uint(self) -> Result<usize> {
+        match self {
+            Self::Uint(n) => Ok(n),
+            other => Err(other.wrong("an integer")),
+        }
+    }
+
+    /// # Errors
+    /// [`Error::Inconsistent`] if this is not a [`FlagValue::Text`].
+    pub fn text(self) -> Result<String> {
+        match self {
+            Self::Text(s) => Ok(s),
+            other => Err(other.wrong("a string")),
+        }
+    }
+
+    /// # Errors
+    /// [`Error::Inconsistent`] if this is not a [`FlagValue::OptText`].
+    pub fn opt_text(self) -> Result<Option<String>> {
+        match self {
+            Self::OptText(s) => Ok(s),
+            other => Err(other.wrong("an optional string")),
+        }
+    }
+
+    /// Reads a TOML value as *this* value's variant, so a flag's type is
+    /// written once — in its table entry's `get` — and the reader follows it.
+    fn coerce(&self, key: &str, v: &toml::Value) -> Result<Self> {
+        Ok(match self {
+            Self::Bool(_) => Self::Bool(req_bool(key, v)?),
+            Self::Float(_) => Self::Float(req_f64(key, v)?),
+            Self::OptFloat(_) => Self::OptFloat(opt_f64(key, v)?),
+            Self::Uint(_) => Self::Uint(req_usize(key, v)?),
+            Self::Text(_) => Self::Text(req_str(key, v)?),
+            Self::OptText(_) => Self::OptText(Some(req_str(key, v)?)),
+        })
+    }
+
+    /// The TOML rendering, or `None` when the key is omitted from the table
+    /// entirely — which is how an unset reference path renders.
+    fn to_toml(&self) -> Option<toml::Value> {
+        #[allow(clippy::cast_possible_wrap)]
+        Some(match self {
+            Self::Bool(b) => toml::Value::Boolean(*b),
+            Self::Float(x) => toml::Value::Float(*x),
+            // `opt_f64` reads the string "none" for a `None`, so that is what
+            // a `None` must render as.
+            Self::OptFloat(None) => toml::Value::String("none".into()),
+            Self::OptFloat(Some(x)) => toml::Value::Float(*x),
+            Self::Uint(n) => toml::Value::Integer(*n as i64),
+            Self::Text(s) => toml::Value::String(s.clone()),
+            Self::OptText(None) => return None,
+            Self::OptText(Some(s)) => toml::Value::String(s.clone()),
+        })
+    }
+}
+
+/// One flag, declared once: its TOML key, how to read and write it, and the
+/// prose the panel shows.
+///
+/// [`FLAGS`] is the only place a flag's type and accessors are written. The
+/// TOML reader, the TOML writer, the knob panel's getter and its setter all
+/// go through these two function pointers, so a flag cannot parse without
+/// serialising or be editable without round-tripping.
+#[derive(Debug)]
+pub struct FlagSpec {
+    /// The [`Flags`] field name, which is also the TOML key and the Python
+    /// flag name. One name, three places — that is what makes a config portable.
+    pub name: &'static str,
+    /// Reads the field. The variant returned is the flag's declared type.
+    pub get: fn(&Flags) -> FlagValue,
+    /// Writes the field, applying whatever the reader would refuse.
+    pub set: fn(&mut Flags, FlagValue) -> Result<()>,
+    /// The term this flag feeds, named as it appears in the source. This is
+    /// the tooltip's first line, and the claim most worth checking.
+    pub help: &'static str,
+    /// The rest of the tooltip: the hazard, the measurement, or the caveat.
+    pub note: Option<&'static str>,
+}
+
+impl FlagSpec {
+    /// [`FlagSpec::note`], or `""` where there is no caveat to give.
+    #[must_use]
+    pub fn note(&self) -> &'static str {
+        self.note.unwrap_or("")
+    }
+}
+
+/// Every in-scope flag, in [`Flags`] field order.
+///
+/// Sits beside the struct and its [`Default`] on purpose: those three lines
+/// are all there is to write per flag, and keeping them adjacent is what makes
+/// a flag greppable in one place.
+pub static FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: "min_bp",
+        get: |f| FlagValue::Uint(f.min_bp),
+        set: |f, v| v.uint().map(|x| f.min_bp = x),
+        help: "rigid-body decomposition floor; also CapsuleContact's floor AND \
+               CaseOptions::min_kl_bp",
+        note: Some(
+            "THE MOST DANGEROUS KNOB HERE. Raising it above a loop's own bp count SILENTLY \
+             REMOVES that loop's closing restraint — build_case gates on \
+             `loop.pairs.len() < min_bp` and files the loop under unrestrained_loops — while \
+             analysis::report::check goes on grading it, because check iterates \
+             case.kissing_loops unfiltered and never calls restrained_open_loops(). Past the \
+             loop bp count the stretch term collapses and the solved energy drops by an order \
+             of magnitude while the report still shows every loop with unchanged gaps: A LOW \
+             ENERGY HERE MEANS THE RESTRAINTS ARE GONE, NOT THAT THE STRUCTURE IMPROVED. Also \
+             rebuilds the case, so an A/B across it compares two topologies.",
+        ),
+    },
+    FlagSpec {
+        name: "k_rep",
+        get: |f| FlagValue::Float(f.k_rep),
+        set: |f, v| v.float().map(|x| f.k_rep = x),
+        help: "CapsuleContact cylinder stiffness — and nothing else on the solved model",
+        note: Some(
+            "This is NOT a general repulsion strength. It also feeds a point-repulsion term, \
+             but that term is not attached to case.model, so the capsule cylinder is the ONLY \
+             route by which this value reaches the solved energy. With capsules off it reaches \
+             nothing at all. The standing 6000.0 is fold's default winning over \
+             build_solve_model's None.",
+        ),
+    },
+    FlagSpec {
+        name: "capsules",
+        get: |f| FlagValue::Bool(f.capsules),
+        set: |f, v| v.boolean().map(|x| f.capsules = x),
+        help: "solve::capsule::CapsuleContact — volumetric helix exclusion",
+        note: Some(
+            "THE ONLY STERIC TERM IN THE ADOPTED SOLVED ENERGY. Turning it off removes \
+             exclusion entirely and the clash counts should rise. Uses pseudo-segments so a \
+             travelling clasp, whose nucleotides are unpaired in the input, still has an \
+             exclusion volume.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_coaxial",
+        get: |f| FlagValue::Bool(f.kl_coaxial),
+        set: |f, v| v.boolean().map(|x| f.kl_coaxial = x),
+        help: "solve::coaxstack — KL coaxial-alignment restraint",
+        note: Some(
+            "The rest angle is MEASURED from the design's own already-formed loops, so it adds \
+             about zero energy where the input is already right, and it is skipped entirely on \
+             a design with no formed loop to calibrate from.",
+        ),
+    },
+    FlagSpec {
+        name: "twist_term",
+        get: |f| FlagValue::Bool(f.twist_term),
+        set: |f, v| v.boolean().map(|x| f.twist_term = x),
+        help: "solve::twist — the per-step base-pair azimuth penalty",
+        note: Some(
+            "Load-bearing. An isolated n-bp stack truss has n-2 internal zero-energy modes and \
+             over/under-twist is one of them, so without this term torsion is a free sink and \
+             the duplex re-winds at about zero cost. Steps touching an UNFORMED loop are \
+             excluded — welding those at built geometry is the defect that kept a hinged clasp \
+             from closing.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_register",
+        get: |f| FlagValue::Bool(f.kl_register),
+        set: |f, v| v.boolean().map(|x| f.kl_register = x),
+        help: "attaches KLRegisterTerm AND KLPoseTerm (one flag, two terms)",
+        note: Some(
+            "Off removes the only restraint that closes an open loop to the reference register. \
+             On a design with no formed loop of its own the term is EMPTY unless a reference \
+             design supplies the template — set that in the Design tab, not here.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_half_rigid",
+        get: |f| FlagValue::Bool(f.kl_half_rigid),
+        set: |f, v| v.boolean().map(|x| f.kl_half_rigid = x),
+        help: "klmod::add_kl_half_rigid — intra-half rigid cages",
+        note: Some(
+            "Cages each KL half so it moves as a body. Unlike most terms this one is NOT \
+             state-guarded in Python — the flag alone gates it. Under kl_template_source = \
+             motif it is REDUNDANT for the 12 loop sites of a restrained loop (the motif cage \
+             already holds every intra-half pair, and this builder skips edges that exist) and \
+             stays active only for a unit's bulge and flank members, at their built distances.",
+        ),
+    },
+    FlagSpec {
+        name: "curl_term",
+        get: |f| FlagValue::Bool(f.curl_term),
+        set: |f, v| v.boolean().map(|x| f.curl_term = x),
+        help: "solve::curl::CurlTerm — crossover azimuth",
+        note: None,
+    },
+    FlagSpec {
+        name: "propeller_term",
+        get: |f| FlagValue::Bool(f.propeller_term),
+        set: |f, v| v.boolean().map(|x| f.propeller_term = x),
+        help: "solve::propeller::PropellerTerm — crossover propeller",
+        note: None,
+    },
+    FlagSpec {
+        name: "k_diagonal_bend",
+        get: |f| FlagValue::OptFloat(f.k_diagonal_bend),
+        set: |f, v| v.opt_float().map(|x| f.k_diagonal_bend = x),
+        help: "rescales the bend-sensitive stretch diagonal",
+        note: Some(
+            "MEASURED VALUE — the adopted config sets 459.5, softened from the unsoftened 919.0 \
+             (\"bending at 50%\"). Applied to the bend-sensitive diagonal only: twist is a \
+             zero-energy mode of this truss, so stiffening the other diagonal changes nothing. \
+             The selector matches EITHER build-time value, because a selector keyed only on \
+             919.0 finds nothing and the override silently no-ops.",
+        ),
+    },
+    FlagSpec {
+        name: "crossover_natural",
+        get: |f| FlagValue::Bool(f.crossover_natural),
+        set: |f, v| v.boolean().map(|x| f.crossover_natural = x),
+        help: "solve::crossover — the natural-angle restraint",
+        note: Some(
+            "NOT zero at the built geometry, by design: it injects the stored tension of the \
+             forced-parallel lattice. Any check expecting the energy to start near zero fires \
+             falsely here.",
+        ),
+    },
+    FlagSpec {
+        name: "crossover_band",
+        get: |f| FlagValue::Bool(f.crossover_band),
+        set: |f, v| v.boolean().map(|x| f.crossover_band = x),
+        help: "crossover restraint — zero-energy band instead of a single-valued harmonic",
+        note: Some(
+            "On, the restraint costs nothing between NATURAL_BEND_LO_DEG and \
+             NATURAL_BEND_HI_DEG. Off, it pulls to one angle.",
+        ),
+    },
+    FlagSpec {
+        name: "k_stack_scale",
+        get: |f| FlagValue::Float(f.k_stack_scale),
+        set: |f, v| v.float().map(|x| f.k_stack_scale = x),
+        help: "rescales stretch edges already built at units::K_STACK",
+        note: Some(
+            "The plain route's value is 1/30 = 0.033333 (pipeline::K_STACK_SCALE_DEFAULT). The \
+             staged route's 1.0 is not reachable here — multistart is removed upstream. Applied \
+             by RESCALING matched edges, never by rebuilding, and the selector matches on the \
+             unscaled K_STACK to 5%: a value that leaves an edge within 5% of K_STACK will be \
+             applied twice on a second pass.",
+        ),
+    },
+    FlagSpec {
+        name: "seam_braces",
+        get: |f| FlagValue::Bool(f.seam_braces),
+        set: |f, v| v.boolean().map(|x| f.seam_braces = x),
+        help: "stk::add_seam_braces",
+        note: Some(
+            "Cross-braces for pairs that stack geometrically but not in register. Added BEFORE \
+             the k_stack_scale rescale, deliberately: braces added after it land at the \
+             unscaled stiffness and stay there, a 30x error on exactly the edges meant to be \
+             the compliant ones.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_stem_braces",
+        get: |f| FlagValue::Bool(f.kl_stem_braces),
+        set: |f, v| v.boolean().map(|x| f.kl_stem_braces = x),
+        help: "klmod::add_kl_stem_braces",
+        note: Some(
+            "Braces on the stems flanking a formed loop, at the built stem-to-loop distances \
+             (KL_STEM_K). STILL ACTIVE under kl_template_source = motif, and SUPERSEDED where \
+             kl_weld_motif is also on: the motif welds are appended first, so a brace on a pair \
+             the weld cage already holds is skipped as an existing edge; braces reach only the \
+             pairs the weld cage does not cover.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_fixture",
+        get: |f| FlagValue::Bool(f.kl_fixture),
+        set: |f, v| v.boolean().map(|x| f.kl_fixture = x),
+        help: "klmod::add_kl_fixture — the KL fixture cage (stretch edges)",
+        note: Some(
+            "The cage that holds each loop's two halves in a fixed relative geometry, at the \
+             built distances (KL_FIXTURE_K). Under kl_template_source = motif the loop-to-loop \
+             part is REDUNDANT for a restrained loop (the motif cage holds all 66 pairs first); \
+             the loop-to-stem part is SUPERSEDED where kl_weld_motif is on, and otherwise still \
+             active at the built rests, which conflict with the motif's loop geometry - a \
+             comparison the flags leave to the user rather than refuse.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_release_flank",
+        get: |f| FlagValue::Bool(f.kl_release_flank),
+        set: |f, v| v.boolean().map(|x| f.kl_release_flank = x),
+        help: "add_kl_fixture and add_kl_half_rigid — flank release",
+        note: Some(
+            "ON in the adopted config, and one of only two flags the config changes from the \
+             code default. Leaves each KL unit's genuinely unpaired flank member out of the \
+             cages; the rungs stay pinned. This is a solver term and is unrelated to the \
+             RETRACTED export option kl_relax_ends, which is not exposed anywhere.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_bend_balance",
+        get: |f| FlagValue::Bool(f.kl_bend_balance),
+        set: |f, v| v.boolean().map(|x| f.kl_bend_balance = x),
+        help: "solve::bendbalance::BendBalanceTerm",
+        note: Some(
+            "Splits the bend across each rigid KL. Attached at TOP LEVEL — an early version sat \
+             inside a chain_term guard that defaults off, so the flag was accepted and the term \
+             was never built; the tell was byte-identical built energy with the flag on and off.",
+        ),
+    },
+    FlagSpec {
+        name: "bulge_pairs",
+        get: |f| FlagValue::Bool(f.bulge_pairs),
+        set: |f, v| v.boolean().map(|x| f.bulge_pairs = x),
+        help: "klmod::add_bulge_pairs — A:A rungs at the stem/KL boundary",
+        note: Some(
+            "Built at the UNSCALED K_STACK, which is load-bearing twice: a bulge rung is a base \
+             pair and must not be softer than one, and k_stack_scale's selector matches on that \
+             value — a rung built pre-scaled is invisible to it.",
+        ),
+    },
+    FlagSpec {
+        name: "bulge_rest",
+        get: |f| FlagValue::Bool(f.bulge_rest),
+        set: |f, v| v.boolean().map(|x| f.bulge_rest = x),
+        help: "klmod::correct_bulge_rest — stretch rest lengths, not a new term",
+        note: Some(
+            "Retargets bulge-flanking backbone rests to the measured library lengths. Runs from \
+             the KL UNITS, not per-bulge windows; the per-bulge fallback over-corrects.",
+        ),
+    },
+    FlagSpec {
+        name: "crossover_rest",
+        get: |f| FlagValue::Bool(f.crossover_rest),
+        set: |f, v| v.boolean().map(|x| f.crossover_rest = x),
+        help: "bld::correct_crossover_rest — stretch rest lengths, not a new term",
+        note: Some(
+            "Retargets over-long crossover backbone steps. Reads the edge list, so it runs \
+             after the bulge rungs are added.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_formed_rest",
+        get: |f| FlagValue::Bool(f.kl_formed_rest),
+        set: |f, v| v.boolean().map(|x| f.kl_formed_rest = x),
+        help: "solve::klformed::apply_formed_rest — retargets loop-to-stem weld RESTS",
+        note: Some(
+            "Rests the welds on a FORMED pose instead of the layout's compressed one. REST \
+             LENGTHS ONLY: no coordinate moves. ON in coax_off.toml, OFF on the adopted path. \
+             Raises built energy substantially, which is expected — the rests now ask for a \
+             geometry the layout does not have. REFUSED together with kl_weld_motif: both \
+             supply loop-to-stem weld rests, from different geometries, and neither may \
+             silently win.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_diag_scale",
+        get: |f| FlagValue::OptFloat(f.kl_diag_scale),
+        set: |f, v| v.opt_float().map(|x| f.kl_diag_scale = x),
+        help: "model::kl_diag::boost_kl_diagonals — multiplies the KL DIAGONAL stiffnesses",
+        note: Some(
+            "Applied at the END of the assembly: the two match-by-value rescales key on \
+             stiffness values and K_KL_PHYSICAL collides with one of them, so boosting during \
+             construction delivers edges an order of magnitude too soft. Delivered stiffness is \
+             read back, not assumed.",
+        ),
+    },
+    FlagSpec {
+        name: "coax_chain",
+        get: |f| FlagValue::Bool(f.coax_chain),
+        // False only — true is refused; false is identical to the flag being absent.
+        set: |f, v| {
+            if v.boolean()? {
+                return Err(Error::Inconsistent(
+                    "coax_chain = true is OUT OF SCOPE: the coaxial-chain term is not \
+                     implemented in this port. `false` IS accepted — it was measured \
+                     byte-identical to omitting the flag (edge digests, every counter, and the \
+                     energy at built and both perturbed geometries) — but accepting `true` \
+                     would report a term that was never built, which is the exact defect the \
+                     adopted-path contract forbids. configs/coax_off.toml sets it false."
+                        .into(),
+                ));
+            }
+            f.coax_chain = false;
+            Ok(())
+        },
+        help: "the coaxial-chain term — NOT IMPLEMENTED in this port",
+        note: Some(
+            "Accepted only as `false`, which is the only value it can take here. Not a control: \
+             a checkbox would offer a `true` the reader refuses.",
+        ),
+    },
+    FlagSpec {
+        name: "brace_long_scale",
+        get: |f| FlagValue::Float(f.brace_long_scale),
+        set: |f, v| v.float().map(|x| f.brace_long_scale = x),
+        help: "add_kl_stem_braces — the long-brace scale",
+        note: Some("Scales the longer of the two brace families relative to the short one."),
+    },
+    FlagSpec {
+        name: "capsule_radius_nm",
+        get: |f| FlagValue::OptFloat(f.capsule_radius_nm),
+        set: |f, v| v.opt_float().map(|x| f.capsule_radius_nm = x),
+        help: "CapsuleContact — cylinder radius",
+        note: Some("Unset uses HELIX_RADIUS_NM = 1.00 nm, the duplex radius."),
+    },
+    FlagSpec {
+        name: "contact_mode",
+        get: |f| FlagValue::Text(f.contact_mode.clone()),
+        set: |f, v| {
+            let s = v.text()?;
+            if s != "quadratic" {
+                return Err(Error::Inconsistent(format!(
+                    "contact_mode = {s:?} is out of scope; only \"quadratic\" is adopted, and \
+                     the term it configures is not on the solved model at all \
+                     (docs/term_reference.md)"
+                )));
+            }
+            f.contact_mode = s;
+            Ok(())
+        },
+        help: "the point-repulsion term — WHICH IS NOT ON case.model",
+        note: Some(
+            "Only \"quadratic\" is in scope and the reader refuses anything else by name. Kept \
+             as a control so the config round-trips, but changing it cannot change a result: \
+             the term it configures is not attached to the solved model \
+             (docs/term_reference.md).",
+        ),
+    },
+    FlagSpec {
+        name: "crossover_scale",
+        get: |f| FlagValue::Float(f.crossover_scale),
+        set: |f, v| v.float().map(|x| f.crossover_scale = x),
+        help: "CrossoverTerm scale",
+        note: Some(
+            "This term is EMPTY, whatever the scale, for a design whose crossover steps fall \
+             just under CROSSOVER_THRESHOLD_OXU = 1.2: none of them are classified as \
+             crossovers. A reproduced upstream defect.",
+        ),
+    },
+    FlagSpec {
+        name: "curl_scale",
+        get: |f| FlagValue::Float(f.curl_scale),
+        set: |f, v| v.float().map(|x| f.curl_scale = x),
+        help: "CurlTerm scale",
+        note: Some(
+            "HAZARD, not a preference: CurlTerm's frozen-axis finite-difference gradient is NOT \
+             conservative, so a line search assuming g.d < 0 implies descent can stall. Raising \
+             this makes an abnormal termination more likely — check the termination label, not \
+             only the energy. The adopted 0.5 is the designer's compromise, and curl must \
+             outprice propeller rather than silence it.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_bend_balance_k",
+        get: |f| FlagValue::Float(f.kl_bend_balance_k),
+        set: |f, v| v.float().map(|x| f.kl_bend_balance_k = x),
+        help: "BendBalanceTerm stiffness",
+        note: Some(
+            "MEASURED VALUE — the adopted config sets 8.0e4, the designer's pick from a ladder \
+             as the first value giving smooth backbones.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_coaxial_n_stem",
+        get: |f| FlagValue::Uint(f.kl_coaxial_n_stem),
+        set: |f, v| v.uint().map(|x| f.kl_coaxial_n_stem = x),
+        help: "coaxial restraint — stems included either side of a loop",
+        note: Some("How far along the flanking stems the alignment restraint reaches."),
+    },
+    FlagSpec {
+        name: "kl_coaxial_scale",
+        get: |f| FlagValue::Float(f.kl_coaxial_scale),
+        set: |f, v| v.float().map(|x| f.kl_coaxial_scale = x),
+        help: "coaxial restraint scale",
+        note: None,
+    },
+    FlagSpec {
+        name: "kl_fixture_k",
+        get: |f| FlagValue::OptFloat(f.kl_fixture_k),
+        set: |f, v| v.opt_float().map(|x| f.kl_fixture_k = x),
+        help: "fixture-cage stiffness",
+        note: Some(
+            "Unset uses the compiled KL_FIXTURE_K. Overriding it is a departure from the value \
+             every parity number was measured at.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_half_all",
+        get: |f| FlagValue::Bool(f.kl_half_all),
+        set: |f, v| v.boolean().map(|x| f.kl_half_all = x),
+        help: "add_kl_half_rigid — cage every half, not only the open ones",
+        note: Some("Off cages only halves belonging to loops the solver has to close."),
+    },
+    FlagSpec {
+        name: "kl_half_k",
+        get: |f| FlagValue::Float(f.kl_half_k),
+        set: |f, v| v.float().map(|x| f.kl_half_k = x),
+        help: "half-cage stiffness",
+        note: None,
+    },
+    FlagSpec {
+        name: "kl_register_scale",
+        get: |f| FlagValue::Float(f.kl_register_scale),
+        set: |f, v| v.float().map(|x| f.kl_register_scale = x),
+        help: "KLRegisterTerm scale",
+        note: Some(
+            "Lowering this weakens the register restraint, so the twist error the formed test \
+             measures should rise. The test is a 5-degree threshold on twist register, not on \
+             gap.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_pose_scale",
+        get: |f| FlagValue::Float(f.kl_pose_scale),
+        set: |f, v| v.float().map(|x| f.kl_pose_scale = x),
+        help: "KLPoseTerm scale",
+        note: Some(
+            "The pose term anchors on half A and restrains half B to the template. It is the \
+             relative-placement half of the same restraint kl_register_scale drives.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_stem_k",
+        get: |f| FlagValue::OptFloat(f.kl_stem_k),
+        set: |f, v| v.opt_float().map(|x| f.kl_stem_k = x),
+        help: "stem-brace stiffness",
+        note: Some(
+            "Unset uses the compiled KL_STEM_K (5.0e4). configs/coax_off.toml pins 3.0e3 — 17x \
+             softer — because that is what the approved runs used; it spells it as a \
+             [constants] override, which this port reads onto this flag. Measured on 3HT: the \
+             32 braces sum to 74533663 at 3.0e3 against 76037663 at 5.0e4, so the value does \
+             reach the construction.",
+        ),
+    },
+    FlagSpec {
+        name: "plain_maxiter",
+        get: |f| FlagValue::Uint(f.plain_maxiter),
+        set: |f, v| v.uint().map(|x| f.plain_maxiter = x),
+        help: "L-BFGS-B iteration cap on the plain route",
+        note: Some(
+            "Not physics: this cannot move the minimum, only whether the run reaches it. A run \
+             that stops here is labelled iteration_cap and is NOT converged. Designs of a few \
+             hundred nucleotides can need 20000+, so a low cap silently returns a non-minimum.",
+        ),
+    },
+    FlagSpec {
+        name: "propeller_scale",
+        get: |f| FlagValue::Float(f.propeller_scale),
+        set: |f, v| v.float().map(|x| f.propeller_scale = x),
+        help: "PropellerTerm scale",
+        note: Some(
+            "The adopted 0.25 sits below curl_scale on purpose: curl must outprice propeller, \
+             not silence it.",
+        ),
+    },
+    FlagSpec {
+        name: "twist_scale",
+        get: |f| FlagValue::Float(f.twist_scale),
+        set: |f, v| v.float().map(|x| f.twist_scale = x),
+        help: "TwistTerm scale",
+        note: None,
+    },
+    FlagSpec {
+        name: "twist_under_penalty",
+        get: |f| FlagValue::Float(f.twist_under_penalty),
+        set: |f, v| v.float().map(|x| f.twist_under_penalty = x),
+        help: "TwistTerm — the undertwist multiplier",
+        note: Some(
+            "Prices undertwist differently from overtwist. Relevant to the KL twist register: \
+             the coarse KL template is UNDERwound at 19.1 deg/bp against 28-30 in the deposits, \
+             which is why a loop can read 0 formed with every gap closed.",
+        ),
+    },
+    FlagSpec {
+        name: "twist_axis",
+        get: |f| FlagValue::Text(f.twist_axis.as_str().to_string()),
+        set: |f, v| {
+            f.twist_axis = crate::solve::twist::TwistAxis::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "solve::twist — which chord the per-step rung rotation is measured about",
+        note: Some(
+            "midpoint (the DEFAULT and the adopted setting) measures about the chord between the \
+             step's two rung midpoints, which sit 0.4-0.7 nm off the A-form axis, so it reads \
+             37.2 deg/step on a stem whose true twist is 32.3 and is calibrated through \
+             TWIST_OBS_GAIN. one_turn measures about the chord between midpoints eleven steps \
+             apart — one A-form turn, so the spiral cancels — reads true twist at unit gain, \
+             uses k = C/h, and restrains only stacks of 8 bp or more. The choice CHANGES THE \
+             ANSWER.",
+        ),
+    },
+    FlagSpec {
+        name: "reference_dat",
+        get: |f| FlagValue::OptText(f.reference_dat.clone()),
+        set: |f, v| v.opt_text().map(|x| f.reference_dat = x),
+        help: "the sibling design's `.dat`, supplying the KL template",
+        note: Some(
+            "A path, owned by the Design tab's reference chooser rather than the parameter \
+             panel. Renders as no key at all when unset.",
+        ),
+    },
+    FlagSpec {
+        name: "reference_txt",
+        get: |f| FlagValue::OptText(f.reference_txt.clone()),
+        set: |f, v| v.opt_text().map(|x| f.reference_txt = x),
+        help: "the sibling of reference_dat; the pair is set and cleared together",
+        note: Some("As reference_dat: a path, not a parameter."),
+    },
+    FlagSpec {
+        name: "kl_template_source",
+        get: |f| FlagValue::Text(f.kl_template_source.as_str().to_string()),
+        set: |f, v| {
+            f.kl_template_source = crate::model::build::TemplateChoice::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "model::build::build_case — which KL template family is built",
+        note: Some(
+            "coarse (the DEFAULT and the approved setting) lifts the template off a formed loop \
+             in this design or a sibling reference. deposited and deposited+intra build it from \
+             three baked constants, index-free, so they need NO reference design — that is how \
+             a design with no closed loop folds on its own. coarse+intra still needs a formed \
+             loop. The choice CHANGES THE ANSWER: coarse and deposited give materially \
+             different KL twist, so the two are not interchangeable. motif cages EVERY pair \
+             among a restrained loop's 12 sites at the deposited kissing-loop motif's \
+             centre-of-mass distances (model::kl_motif, from PDB 7PTQ), and makes the same \
+             coordinates the register/pose Kabsch template and the formed test's twist \
+             profile and gap target; it needs no reference and refuses a loop of more than 6 \
+             pairs. Pre-closed loops keep their built geometry under every choice.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_weld_motif",
+        get: |f| FlagValue::Bool(f.kl_weld_motif),
+        set: |f, v| v.boolean().map(|x| f.kl_weld_motif = x),
+        help: "model::kl_motif::weld_edges — extends the motif cage to the stem terminal pairs",
+        note: Some(
+            "OFF by default. With kl_template_source = motif, cages each restrained loop's 12 \
+             sites together with the two terminal base pairs of each abutting stem (20 sites, \
+             190 pairs) at the motif's centre-of-mass distances, so the loop is locked to the \
+             stem ends, weld twist included, without a twist-term weld step. The unpaired \
+             flank between loop and stem is not caged (kl_release_flank governs it). A stem \
+             with fewer than two pairs is caged as far as it exists and reported. Refused with \
+             any other template (it would be a silent no-op) and with kl_formed_rest.",
+        ),
+    },
+];
+
+impl Flags {
+    /// Refuse flag combinations in which one setting would silently defeat another.
+    ///
+    /// Run after a whole `[flags]` table (or override list) has been applied, never
+    /// per flag, so the order keys are written in cannot matter.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for `kl_weld_motif` without the motif template, or
+    /// together with `kl_formed_rest`.
+    pub fn check_combinations(&self) -> Result<()> {
+        if self.kl_weld_motif
+            && self.kl_template_source != crate::model::build::TemplateChoice::Motif
+        {
+            return Err(Error::Inconsistent(format!(
+                "kl_weld_motif = true needs kl_template_source = \"motif\" (this config has \
+                 {:?}); with any other template the weld cage has no motif to take its rests \
+                 from and the flag would be a silent no-op",
+                self.kl_template_source.as_str()
+            )));
+        }
+        if self.kl_weld_motif && self.kl_formed_rest {
+            return Err(Error::Inconsistent(
+                "kl_weld_motif and kl_formed_rest both supply loop-to-stem weld rests (the \
+                 motif's, and a relaxed formed pose's); set one, not both"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The table entry for a flag name, or `None` when the name is not a flag.
+#[must_use]
+pub fn flag_spec(name: &str) -> Option<&'static FlagSpec> {
+    FLAGS.iter().find(|s| s.name == name)
+}
+
+/// Every flag name, for an error message that has to enumerate them.
+#[must_use]
+pub fn flag_names() -> Vec<&'static str> {
+    FLAGS.iter().map(|s| s.name).collect()
 }
 
 /// Every flag `build_solve_model` accepts that is out of scope. A config
@@ -266,10 +1044,7 @@ impl Config {
     /// Parse a TOML config file.
     ///
     /// # Errors
-    ///
-    /// [`Error::Inconsistent`] on an unknown section, an unknown or out-of-scope
-    /// flag, a flag of the wrong type, or a constant whose value would change
-    /// behaviour. [`Error::Io`] when the file cannot be read.
+    /// [`Error::Inconsistent`] for a bad section/flag/constant; [`Error::Io`] if the file can't be read.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let p = path.as_ref();
         let text = std::fs::read_to_string(p).map_err(|e| Error::io(p, e))?;
@@ -279,7 +1054,6 @@ impl Config {
     /// Parse TOML text already in hand.
     ///
     /// # Errors
-    ///
     /// As [`Config::load`].
     pub fn from_toml(text: &str) -> Result<Self> {
         let doc: toml::Value = text
@@ -300,10 +1074,7 @@ impl Config {
         let mut out = Self::default();
         if let Some(r) = table.get("run").and_then(toml::Value::as_table) {
             out.run = RunSection {
-                designs: r
-                    .get("designs")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
+                designs: r.get("designs").and_then(|v| v.as_str()).map(str::to_string),
                 out: r.get("out").and_then(|v| v.as_str()).map(str::to_string),
                 trials: r.get("trials").and_then(toml::Value::as_integer),
                 workers: r.get("workers").and_then(toml::Value::as_integer),
@@ -325,12 +1096,10 @@ impl Config {
         Ok(out)
     }
 
-    /// Routes a `[constants]` entry that is exposed as a flag onto that flag,
-    /// since constants are read at the use site in Rust and cannot be rebound at runtime.
+    /// Routes a `[constants]` entry exposed as a flag onto that flag.
     ///
     /// # Errors
-    ///
-    /// [`Error::Inconsistent`] when the config sets the constant and the flag to different values.
+    /// [`Error::Inconsistent`] if constant and flag values differ.
     fn apply_constants_to_flags(&mut self) -> Result<()> {
         if let Some(&want) = self.constants.get("model.kissing_loop.KL_STEM_K") {
             match self.flags.kl_stem_k {
@@ -347,11 +1116,10 @@ impl Config {
         Ok(())
     }
 
-    /// Verify every `[constants]` entry against the value compiled in; a differing value is refused by name.
+    /// Verify every `[constants]` entry against the compiled value.
     ///
     /// # Errors
-    ///
-    /// [`Error::Inconsistent`] for an unrecognised dotted path or a mismatched value.
+    /// Unrecognised path or mismatched value.
     pub fn check_constants(&self) -> Result<()> {
         for (path, want) in &self.constants {
             let have = match path.as_str() {
@@ -391,217 +1159,52 @@ fn as_f64(v: &toml::Value) -> Option<f64> {
 impl Flags {
     /// Apply a `[flags]` table on top of the adopted-path defaults.
     ///
-    /// # Errors
+    /// Every key is looked up in [`FLAGS`]: the entry's `get` declares the
+    /// type the TOML value is read as, and its `set` applies whatever that
+    /// flag refuses. Nothing here is written per flag.
     ///
-    /// [`Error::Inconsistent`] when a key is unknown, out of scope, or of the wrong type.
-    #[allow(clippy::too_many_lines)]
+    /// # Errors
+    /// Unknown, out-of-scope, or wrong-typed key.
     pub fn from_toml(t: &toml::Table) -> Result<Self> {
         let mut f = Self::default();
         for (key, v) in t {
             if OUT_OF_SCOPE_FLAGS.contains(&key.as_str()) {
                 return Err(Error::Inconsistent(format!(
                     "flag {key:?} is OUT OF SCOPE for this port: the term it controls is not \
-                     implemented (ADOPTED_TERMS.md sec 2). Accepting it would be a silent \
+                     implemented (docs/term_reference.md). Accepting it would be a silent \
                      no-op, which is the exact defect the adopted-path contract forbids"
                 )));
             }
-            match key.as_str() {
-                "min_bp" => f.min_bp = req_usize(key, v)?,
-                "k_rep" => f.k_rep = req_f64(key, v)?,
-                "capsules" => f.capsules = req_bool(key, v)?,
-                "kl_coaxial" => f.kl_coaxial = req_bool(key, v)?,
-                "twist_term" => f.twist_term = req_bool(key, v)?,
-                "kl_register" => f.kl_register = req_bool(key, v)?,
-                "kl_half_rigid" => f.kl_half_rigid = req_bool(key, v)?,
-                "curl_term" => f.curl_term = req_bool(key, v)?,
-                "propeller_term" => f.propeller_term = req_bool(key, v)?,
-                "k_diagonal_bend" => f.k_diagonal_bend = opt_f64(key, v)?,
-                "crossover_natural" => f.crossover_natural = req_bool(key, v)?,
-                "crossover_band" => f.crossover_band = req_bool(key, v)?,
-                "k_stack_scale" => f.k_stack_scale = req_f64(key, v)?,
-                "seam_braces" => f.seam_braces = req_bool(key, v)?,
-                "kl_stem_braces" => f.kl_stem_braces = req_bool(key, v)?,
-                "kl_fixture" => f.kl_fixture = req_bool(key, v)?,
-                "kl_release_flank" => f.kl_release_flank = req_bool(key, v)?,
-                "kl_bend_balance" => f.kl_bend_balance = req_bool(key, v)?,
-                "bulge_pairs" => f.bulge_pairs = req_bool(key, v)?,
-                "bulge_rest" => f.bulge_rest = req_bool(key, v)?,
-                "crossover_rest" => f.crossover_rest = req_bool(key, v)?,
-                "kl_formed_rest" => f.kl_formed_rest = req_bool(key, v)?,
-                "kl_diag_scale" => f.kl_diag_scale = opt_f64(key, v)?,
-                "coax_chain" => {
-                    // FALSE ONLY; refused by name at `true`. The term is not
-                    // implemented, but `false` is byte-identical to the flag
-                    // being absent, so accepting it is faithful.
-                    if req_bool(key, v)? {
-                        return Err(Error::Inconsistent(
-                            "coax_chain = true is OUT OF SCOPE: the coaxial-chain term is not \
-                             implemented in this port. `false` IS accepted — it was measured \
-                             byte-identical to omitting the flag (edge digests, every counter, \
-                             and the energy at built and both perturbed geometries) — but \
-                             accepting `true` would report a term that was never built, which \
-                             is the exact defect the adopted-path contract forbids. \
-                             configs/coax_off.toml and dovetail.toml both set it false."
-                                .into(),
-                        ));
-                    }
-                    f.coax_chain = false;
-                }
-                "kl_template_source" => {
-                    let s = v.as_str().ok_or_else(|| type_err(key, "a string"))?;
-                    f.kl_template_source = crate::model::build::TemplateChoice::parse(s)?;
-                }
-                "brace_long_scale" => f.brace_long_scale = req_f64(key, v)?,
-                "capsule_radius_nm" => f.capsule_radius_nm = opt_f64(key, v)?,
-                "contact_mode" => {
-                    let s = v.as_str().ok_or_else(|| type_err(key, "a string"))?;
-                    if s != "quadratic" {
-                        return Err(Error::Inconsistent(format!(
-                            "contact_mode = {s:?} is out of scope; only \"quadratic\" is \
-                             adopted, and the term it configures is not on the solved model \
-                             at all (ADOPTED_TERMS.md sec 1.2)"
-                        )));
-                    }
-                    f.contact_mode = s.to_string();
-                }
-                "crossover_scale" => f.crossover_scale = req_f64(key, v)?,
-                "curl_scale" => f.curl_scale = req_f64(key, v)?,
-                "kl_bend_balance_k" => f.kl_bend_balance_k = req_f64(key, v)?,
-                "kl_coaxial_n_stem" => f.kl_coaxial_n_stem = req_usize(key, v)?,
-                "kl_coaxial_scale" => f.kl_coaxial_scale = req_f64(key, v)?,
-                "kl_fixture_k" => f.kl_fixture_k = opt_f64(key, v)?,
-                "kl_half_all" => f.kl_half_all = req_bool(key, v)?,
-                "kl_half_k" => f.kl_half_k = req_f64(key, v)?,
-                "kl_register_scale" => f.kl_register_scale = req_f64(key, v)?,
-                "kl_pose_scale" => f.kl_pose_scale = req_f64(key, v)?,
-                "kl_stem_k" => f.kl_stem_k = opt_f64(key, v)?,
-                "plain_maxiter" => f.plain_maxiter = req_usize(key, v)?,
-                "propeller_scale" => f.propeller_scale = req_f64(key, v)?,
-                "twist_scale" => f.twist_scale = req_f64(key, v)?,
-                "twist_under_penalty" => f.twist_under_penalty = req_f64(key, v)?,
-                "reference_dat" => {
-                    f.reference_dat = Some(
-                        v.as_str()
-                            .ok_or_else(|| type_err(key, "a string"))?
-                            .to_string(),
-                    );
-                }
-                "reference_txt" => {
-                    f.reference_txt = Some(
-                        v.as_str()
-                            .ok_or_else(|| type_err(key, "a string"))?
-                            .to_string(),
-                    );
-                }
-                other => {
-                    return Err(Error::Inconsistent(format!(
-                        "unknown flag {other:?}; it is not a parameter of build_solve_model. \
-                         Python's config.resolve validates against fold's signature and raises \
-                         the same way — an unknown key is a typo, never a hint"
-                    )))
-                }
-            }
+            let Some(spec) = flag_spec(key) else {
+                return Err(Error::Inconsistent(format!(
+                    "unknown flag {key:?}; it is not a parameter of build_solve_model. \
+                     Python's config.resolve validates against fold's signature and raises \
+                     the same way — an unknown key is a typo, never a hint. This port accepts: \
+                     {}",
+                    flag_names().join(", ")
+                )));
+            };
+            let read_as = (spec.get)(&f).coerce(key, v)?;
+            (spec.set)(&mut f, read_as)?;
         }
+        f.check_combinations()?;
         Ok(f)
     }
 }
 
 impl Flags {
     /// Renders as a `[flags]` TOML table, the inverse of [`Flags::from_toml`].
-    /// Emits every field, including defaults, so a saved run reloads with the exact config it was solved under.
+    ///
+    /// Emits every [`FLAGS`] entry, including defaults, so a saved run reloads
+    /// with the exact config it was solved under. Reading and writing walk the
+    /// one table, so a flag cannot parse without also serialising.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn to_toml_table(&self) -> toml::Table {
         let mut t = toml::Table::new();
-        let mut put = |k: &str, v: toml::Value| {
-            t.insert(k.to_string(), v);
-        };
-        // `opt_f64` reads the string "none" for a `None`, so that is what a
-        // `None` must render as.
-        let optnum = |v: Option<f64>| {
-            v.map_or_else(|| toml::Value::String("none".into()), toml::Value::Float)
-        };
-        #[allow(clippy::cast_possible_wrap)]
-        let int = |v: usize| toml::Value::Integer(v as i64);
-
-        put("min_bp", int(self.min_bp));
-        put("k_rep", toml::Value::Float(self.k_rep));
-        put("capsules", toml::Value::Boolean(self.capsules));
-        put("kl_coaxial", toml::Value::Boolean(self.kl_coaxial));
-        put("twist_term", toml::Value::Boolean(self.twist_term));
-        put("kl_register", toml::Value::Boolean(self.kl_register));
-        put("kl_half_rigid", toml::Value::Boolean(self.kl_half_rigid));
-        put("curl_term", toml::Value::Boolean(self.curl_term));
-        put("propeller_term", toml::Value::Boolean(self.propeller_term));
-        put("k_diagonal_bend", optnum(self.k_diagonal_bend));
-        put(
-            "crossover_natural",
-            toml::Value::Boolean(self.crossover_natural),
-        );
-        put("crossover_band", toml::Value::Boolean(self.crossover_band));
-        put("k_stack_scale", toml::Value::Float(self.k_stack_scale));
-        put("seam_braces", toml::Value::Boolean(self.seam_braces));
-        put("kl_stem_braces", toml::Value::Boolean(self.kl_stem_braces));
-        put("kl_fixture", toml::Value::Boolean(self.kl_fixture));
-        put(
-            "kl_release_flank",
-            toml::Value::Boolean(self.kl_release_flank),
-        );
-        put(
-            "kl_bend_balance",
-            toml::Value::Boolean(self.kl_bend_balance),
-        );
-        put("bulge_pairs", toml::Value::Boolean(self.bulge_pairs));
-        put("bulge_rest", toml::Value::Boolean(self.bulge_rest));
-        put("crossover_rest", toml::Value::Boolean(self.crossover_rest));
-        put("kl_formed_rest", toml::Value::Boolean(self.kl_formed_rest));
-        put("kl_diag_scale", optnum(self.kl_diag_scale));
-        put("coax_chain", toml::Value::Boolean(self.coax_chain));
-        put(
-            "kl_template_source",
-            toml::Value::String(self.kl_template_source.as_str().to_string()),
-        );
-        put(
-            "brace_long_scale",
-            toml::Value::Float(self.brace_long_scale),
-        );
-        put("capsule_radius_nm", optnum(self.capsule_radius_nm));
-        put(
-            "contact_mode",
-            toml::Value::String(self.contact_mode.clone()),
-        );
-        put("crossover_scale", toml::Value::Float(self.crossover_scale));
-        put("curl_scale", toml::Value::Float(self.curl_scale));
-        put(
-            "kl_bend_balance_k",
-            toml::Value::Float(self.kl_bend_balance_k),
-        );
-        put("kl_coaxial_n_stem", int(self.kl_coaxial_n_stem));
-        put(
-            "kl_coaxial_scale",
-            toml::Value::Float(self.kl_coaxial_scale),
-        );
-        put("kl_fixture_k", optnum(self.kl_fixture_k));
-        put("kl_half_all", toml::Value::Boolean(self.kl_half_all));
-        put("kl_half_k", toml::Value::Float(self.kl_half_k));
-        put(
-            "kl_register_scale",
-            toml::Value::Float(self.kl_register_scale),
-        );
-        put("kl_pose_scale", toml::Value::Float(self.kl_pose_scale));
-        put("kl_stem_k", optnum(self.kl_stem_k));
-        put("plain_maxiter", int(self.plain_maxiter));
-        put("propeller_scale", toml::Value::Float(self.propeller_scale));
-        put("twist_scale", toml::Value::Float(self.twist_scale));
-        put(
-            "twist_under_penalty",
-            toml::Value::Float(self.twist_under_penalty),
-        );
-        if let Some(s) = &self.reference_dat {
-            put("reference_dat", toml::Value::String(s.clone()));
-        }
-        if let Some(s) = &self.reference_txt {
-            put("reference_txt", toml::Value::String(s.clone()));
+        for spec in FLAGS {
+            if let Some(v) = (spec.get)(self).to_toml() {
+                t.insert(spec.name.to_string(), v);
+            }
         }
         t
     }
@@ -626,188 +1229,15 @@ fn opt_f64(key: &str, v: &toml::Value) -> Result<Option<f64>> {
     Ok(Some(req_f64(key, v)?))
 }
 
+fn req_str(key: &str, v: &toml::Value) -> Result<String> {
+    v.as_str().map(str::to_string).ok_or_else(|| type_err(key, "a string"))
+}
+
 fn req_usize(key: &str, v: &toml::Value) -> Result<usize> {
     let i = v.as_integer().ok_or_else(|| type_err(key, "an integer"))?;
     usize::try_from(i).map_err(|_| type_err(key, "a non-negative integer"))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The shipped `configs/adopted.toml`.
-    const ADOPTED: &str = r#"
-[run]
-designs = "/somewhere/designs.py"
-out     = "runs/adopted"
-trials  = 1
-workers = 1
-
-[flags]
-kl_register       = true
-kl_fixture        = true
-kl_release_flank  = true
-kl_bend_balance   = true
-kl_bend_balance_k = 8.0e4
-
-curl_term        = true
-curl_scale       = 0.5
-propeller_term   = true
-propeller_scale  = 0.25
-k_diagonal_bend  = 459.5
-
-[constants]
-"solve.curl.MIN_AXIS_BP" = 8
-"#;
-
-    #[test]
-    fn the_adopted_config_parses_to_the_adopted_effective_values() {
-        let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
-        assert!(c.flags.kl_release_flank, "adopted.toml turns this ON");
-        assert_eq!(c.flags.curl_scale, 0.5);
-        assert_eq!(c.flags.propeller_scale, 0.25);
-        assert_eq!(c.flags.k_diagonal_bend, Some(459.5));
-        assert_eq!(c.flags.kl_bend_balance_k, 8.0e4);
-        // From the defaults.
-        assert_eq!(c.flags.k_rep, 6000.0);
-        assert!((c.flags.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
-        assert_eq!(c.flags.min_bp, 6);
-        assert_eq!(c.flags.plain_maxiter, 400_000);
-        assert_eq!(c.flags.crossover_scale, 8.0);
-        assert_eq!(c.flags.kl_coaxial_scale, 6.0);
-        assert_eq!(c.run.trials, Some(1));
-    }
-
-    #[test]
-    fn an_out_of_scope_flag_is_a_hard_error_and_not_a_silent_no_op() {
-        let e = Config::from_toml("[flags]\ndovetail_braces = true\n").unwrap_err();
-        let m = e.to_string();
-        assert!(m.contains("dovetail_braces"), "{m}");
-        assert!(m.contains("OUT OF SCOPE"), "{m}");
-        // A config that names an out-of-scope flag at all, even set to false, is
-        // rejected: accepting the false-valued form would make the schema asymmetric.
-        assert!(Config::from_toml("[flags]\nkl_seam = false\n").is_err());
-    }
-
-    #[test]
-    fn every_out_of_scope_flag_is_rejected_by_name() {
-        for f in OUT_OF_SCOPE_FLAGS {
-            let toml = format!("[flags]\n{f} = false\n");
-            let e = Config::from_toml(&toml).unwrap_err().to_string();
-            assert!(e.contains(f), "flag {f} was not rejected by name: {e}");
-        }
-        assert_eq!(
-            OUT_OF_SCOPE_FLAGS.len(),
-            45,
-            "the out-of-scope contract counts 45"
-        );
-    }
-
-    #[test]
-    fn coax_chain_is_accepted_only_as_false() {
-        // `coax_chain = false` builds exactly the model the config describes, so it
-        // is accepted; this lets coax_off.toml and dovetail.toml load without
-        // implementing a term neither of them switches on.
-        let c = Config::from_toml("[flags]\ncoax_chain = false\n").expect("false is accepted");
-        assert!(!c.flags.coax_chain);
-        // `true` is refused by name: the term is not implemented, and reporting a
-        // term that was never built is what the contract prevents.
-        let e = Config::from_toml("[flags]\ncoax_chain = true\n")
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("coax_chain"), "{e}");
-        assert!(e.contains("OUT OF SCOPE"), "{e}");
-    }
-
-    #[test]
-    fn the_kl_stem_k_constant_is_routed_onto_the_flag() {
-        // `[constants]` overrides for the kissing-loop stem brace stiffness are
-        // routed onto the `kl_stem_k` flag, which `build_solve_model` honours.
-        let c = Config::from_toml("[constants]\n\"model.kissing_loop.KL_STEM_K\" = 3.0e3\n")
-            .expect("the approved 3.0e3 must load");
-        assert_eq!(c.flags.kl_stem_k, Some(3.0e3));
-        // Two spellings of one setting that disagree is a config error, not
-        // something to resolve by precedence.
-        let e = Config::from_toml(
-            "[flags]\nkl_stem_k = 5.0e4\n\
-             [constants]\n\"model.kissing_loop.KL_STEM_K\" = 3.0e3\n",
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("disagree"), "{e}");
-        // Agreeing spellings are fine.
-        assert!(Config::from_toml(
-            "[flags]\nkl_stem_k = 3.0e3\n\
-             [constants]\n\"model.kissing_loop.KL_STEM_K\" = 3.0e3\n",
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn an_unknown_section_or_key_is_a_typo_and_raises() {
-        assert!(Config::from_toml("[flagz]\n").is_err());
-        assert!(Config::from_toml("[flags]\nkl_registr = true\n").is_err());
-    }
-
-    #[test]
-    fn a_constant_that_agrees_passes_and_one_that_would_change_behaviour_raises() {
-        assert!(Config::from_toml("[constants]\n\"solve.curl.MIN_AXIS_BP\" = 8\n").is_ok());
-        let e = Config::from_toml("[constants]\n\"solve.curl.MIN_AXIS_BP\" = 12\n")
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("silently not take effect"), "{e}");
-        assert!(Config::from_toml("[constants]\n\"solve.curl.NO_SUCH\" = 1\n").is_err());
-    }
-
-    #[test]
-    fn the_in_scope_flag_count_matches_the_contract() {
-        // `kl_template_source` is a `build_case` argument, not a flag that moved
-        // between scopes, so the total in-scope-plus-out-of-scope count is 90.
-        let n_in = 45;
-        assert_eq!(n_in + OUT_OF_SCOPE_FLAGS.len(), 90);
-    }
-
-    #[test]
-    fn flags_round_trip_through_the_real_reader() {
-        // The run file records config as TOML and reloads it through `from_toml`,
-        // so a reloaded run has exactly the physics it was solved under.
-        for f in [Flags::default(), Flags::adopted()] {
-            let back = Flags::from_toml(&f.to_toml_table()).expect("re-parses");
-            assert_eq!(f, back, "a flag did not survive the round trip");
-        }
-    }
-
-    #[test]
-    fn a_none_valued_flag_round_trips_as_none_not_as_a_number() {
-        // `k_diagonal_bend: None` and `Some(459.5)` are different physics: `None`
-        // leaves the builder's emitted value alone, `Some` rescales it.
-        let f = Flags {
-            k_diagonal_bend: None,
-            kl_stem_k: None,
-            ..Flags::adopted()
-        };
-        let back = Flags::from_toml(&f.to_toml_table()).expect("re-parses");
-        assert_eq!(back.k_diagonal_bend, None);
-        assert_eq!(back.kl_stem_k, None);
-    }
-
-    #[test]
-    fn every_in_scope_flag_appears_in_the_rendered_table() {
-        // A field added to `Flags` but forgotten in `to_toml_table` would make
-        // saved runs silently drop it.
-        let t = Flags::adopted().to_toml_table();
-        assert_eq!(
-            t.len(),
-            43,
-            "rendered {} keys; 43 in-scope flags render unconditionally \
-             (45 minus the two reference paths, which are None here)",
-            t.len()
-        );
-        let f = Flags {
-            reference_dat: Some("a.dat".into()),
-            reference_txt: Some("a.txt".into()),
-            ..Flags::adopted()
-        };
-        assert_eq!(f.to_toml_table().len(), 45);
-    }
-}
+#[path = "tests/config.rs"]
+mod tests;

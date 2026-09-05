@@ -54,10 +54,7 @@ fn fixtures() -> Vec<String> {
 const RMSD_TOL: f64 = 1e-6;
 
 fn refs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
-        .join("report")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs").join("report")
 }
 
 /// Load one reference, or `None` with a printed notice.
@@ -77,10 +74,7 @@ fn load(name: &str) -> Option<Value> {
     }
     let p = dir.join(format!("{name}.json"));
     let txt = std::fs::read_to_string(&p).unwrap_or_else(|e| {
-        panic!(
-            "{} exists but {name}.json is missing or unreadable: {e}",
-            dir.display()
-        )
+        panic!("{} exists but {name}.json is missing or unreadable: {e}", dir.display())
     });
     Some(serde_json::from_str(&txt).expect("reference is valid JSON"))
 }
@@ -135,11 +129,7 @@ fn case_from(v: &Value) -> RelaxationCase {
         .iter()
         .map(|s| edge_class(s.as_str().unwrap()))
         .collect();
-    assert_eq!(
-        edges.len(),
-        edge_class.len(),
-        "edges and classes must be parallel"
-    );
+    assert_eq!(edges.len(), edge_class.len(), "edges and classes must be parallel");
     let pairs = pair_list(&v["pairs"]);
     let segments: Vec<Vec<(usize, usize)>> = v["segments"]
         .as_array()
@@ -218,6 +208,7 @@ fn case_from(v: &Value) -> RelaxationCase {
         segments,
         unrestrained_loops: BTreeMap::new(),
         phase_free_loops: BTreeMap::new(),
+        kl_motif: None,
     }
 }
 
@@ -241,11 +232,8 @@ fn result_at(pos: Positions, energy: f64, termination: Termination) -> RelaxResu
 fn score(v: &Value, key: &str) -> Option<(RelaxationCase, RelaxationReport, Value)> {
     let m = v.get(key)?.clone();
     let case = case_from(v);
-    let pos = if key == "metrics_built" {
-        case.pos_built.clone()
-    } else {
-        positions(&v["pos_relaxed"])
-    };
+    let pos =
+        if key == "metrics_built" { case.pos_built.clone() } else { positions(&v["pos_relaxed"]) };
     let rep = check(
         &case,
         &result_at(pos, m["energy"].as_f64().unwrap(), Termination::Converged),
@@ -270,10 +258,7 @@ fn assert_metrics(name: &str, geom: &str, rep: &RelaxationReport, m: &Value) {
         (want_formed, want_total),
         "{name}/{geom}: KLs formed"
     );
-    assert_eq!(
-        rep.n_clashes_045, want_clash,
-        "{name}/{geom}: clashes under 0.45 nm"
-    );
+    assert_eq!(rep.n_clashes_045, want_clash, "{name}/{geom}: clashes under 0.45 nm");
     assert_eq!(
         (rep.stacks_disturbed, rep.stacks_total),
         (want_stacks, want_total_stacks),
@@ -304,12 +289,7 @@ fn assert_metrics(name: &str, geom: &str, rep: &RelaxationReport, m: &Value) {
     let s = rep.kl_split();
     let ws = &m["kl_split"];
     assert_eq!(
-        (
-            s.pre_closed_formed,
-            s.pre_closed_total,
-            s.travelled_formed,
-            s.travelled_total
-        ),
+        (s.pre_closed_formed, s.pre_closed_total, s.travelled_formed, s.travelled_total),
         (
             usize::try_from(ws["pre_closed_formed"].as_i64().unwrap()).unwrap(),
             usize::try_from(ws["pre_closed_total"].as_i64().unwrap()).unwrap(),
@@ -321,10 +301,9 @@ fn assert_metrics(name: &str, geom: &str, rep: &RelaxationReport, m: &Value) {
 
     // Crossover extremes are NaN when a design has zero `crossov` edges under
     // the reproduced threshold defect.
-    for (got, key) in [
-        (rep.crossover_min_ang, "crossover_min_ang"),
-        (rep.crossover_max_ang, "crossover_max_ang"),
-    ] {
+    for (got, key) in
+        [(rep.crossover_min_ang, "crossover_min_ang"), (rep.crossover_max_ang, "crossover_max_ang")]
+    {
         match m[key].as_f64() {
             Some(w) => assert!(
                 (got - w).abs() <= 1e-9 * w.abs().max(1.0),
@@ -358,18 +337,8 @@ fn assert_per_kl(name: &str, geom: &str, kl: &[KlDetail], m: &Value) {
             d.key,
             d.twist_error_deg
         );
-        assert_eq!(
-            d.formed,
-            formed[&d.key].as_bool().unwrap(),
-            "{name}/{geom} KL {}",
-            d.key
-        );
-        assert_eq!(
-            d.was_closed,
-            was[&d.key].as_bool().unwrap(),
-            "{name}/{geom} KL {}",
-            d.key
-        );
+        assert_eq!(d.formed, formed[&d.key].as_bool().unwrap(), "{name}/{geom} KL {}", d.key);
+        assert_eq!(d.was_closed, was[&d.key].as_bool().unwrap(), "{name}/{geom} KL {}", d.key);
     }
 }
 
@@ -424,11 +393,7 @@ fn the_per_stack_rise_change_matches_so_a_stack_count_is_attributable() {
         for key in ["metrics_built", "metrics_relaxed"] {
             let (_case, rep, m) = score(&v, key).unwrap();
             let want = f64s(&m["rise_change_nm"]);
-            assert_eq!(
-                rep.rise_change_nm.len(),
-                want.len(),
-                "{name}/{key}: stack count"
-            );
+            assert_eq!(rep.rise_change_nm.len(), want.len(), "{name}/{key}: stack count");
             for (k, (&got, &w)) in rep.rise_change_nm.iter().zip(want.iter()).enumerate() {
                 assert!(
                     (got - w).abs() <= 1e-9 * w.abs().max(1e-9),
@@ -468,11 +433,7 @@ fn the_clash_list_matches_pair_for_pair_not_merely_in_count() {
             };
             let got = clashes(&pos, &case.pairs);
             let want = m["clash_pairs_060"].as_array().unwrap();
-            assert_eq!(
-                got.len(),
-                want.len(),
-                "{name}/{key}: clash count under 0.60 nm"
-            );
+            assert_eq!(got.len(), want.len(), "{name}/{key}: clash count under 0.60 nm");
             // Sorted by distance on both sides. Compare as SETS of (i, j) as well
             // as pairwise, so a tie-break difference between two contacts at equal
             // distance reads as an ordering note rather than a false failure.
@@ -579,15 +540,10 @@ fn the_report_helpers_match_python_on_real_coordinates() {
         // `principal_frame`'s AXIS SIGNS are arbitrary — a singular vector is
         // defined up to sign and LAPACK and this port resolve it differently, so
         // what is asserted is the magnitude of each coordinate, not its sign.
-        for (probe_pos, want_key) in [
-            (&built, "principal_frame_built"),
-            (&probe, "principal_frame_probe_vs_built"),
-        ] {
-            let reference = if want_key == "principal_frame_built" {
-                None
-            } else {
-                Some(&built)
-            };
+        for (probe_pos, want_key) in
+            [(&built, "principal_frame_built"), (&probe, "principal_frame_probe_vs_built")]
+        {
+            let reference = if want_key == "principal_frame_built" { None } else { Some(&built) };
             let g = report::principal_frame(probe_pos, reference);
             let w = positions(&h[want_key]);
             let mut flip = [0.0f64; 3];
@@ -598,11 +554,7 @@ fn the_report_helpers_match_python_on_real_coordinates() {
                 for i in 0..g.len() {
                     if w.row(i)[k].abs() > best {
                         best = w.row(i)[k].abs();
-                        s = if g.row(i)[k] * w.row(i)[k] < 0.0 {
-                            -1.0
-                        } else {
-                            1.0
-                        };
+                        s = if g.row(i)[k] * w.row(i)[k] < 0.0 { -1.0 } else { 1.0 };
                     }
                 }
                 flip[k] = s;
@@ -610,10 +562,7 @@ fn the_report_helpers_match_python_on_real_coordinates() {
             for i in 0..g.len() {
                 for k in 0..3 {
                     let d = (flip[k] * g.row(i)[k] - w.row(i)[k]).abs();
-                    assert!(
-                        d < 1e-9,
-                        "{name}: {want_key} vertex {i} axis {k} off by {d}"
-                    );
+                    assert!(d < 1e-9, "{name}: {want_key} vertex {i} axis {k} off by {d}");
                 }
             }
         }
@@ -633,10 +582,7 @@ fn the_report_helpers_match_python_on_real_coordinates() {
         // A local Kabsch over 5-10 near-planar points; 1e-9 is far inside the
         // conditioning and well above the ~1e-15 both sides reach on well-posed
         // neighbourhoods.
-        assert!(
-            worst < 1e-9,
-            "{name}: local_rotations worst entry off by {worst}"
-        );
+        assert!(worst < 1e-9, "{name}: local_rotations worst entry off by {worst}");
 
         if let Some(w) = h["domain_chirality_built"].as_f64() {
             let domains: Vec<Vec<usize>> = v["segments"]
@@ -674,12 +620,8 @@ fn the_summary_line_spells_out_a_capped_or_abnormal_label() {
         (Termination::IterationCap, "PLATEAU AT CAP"),
         (Termination::Abnormal, "ABNORMAL TERMINATION"),
     ] {
-        let rep = check(
-            &case,
-            &result_at(case.pos_built.clone(), 1.0, t),
-            None,
-            CheckOptions::default(),
-        );
+        let rep =
+            check(&case, &result_at(case.pos_built.clone(), 1.0, t), None, CheckOptions::default());
         let s = rep.summary();
         assert!(s.contains(needle), "{t:?}: {s}");
         // All four metrics are always present.
@@ -836,10 +778,7 @@ fn writing_the_built_geometry_back_reproduces_the_template_positions() {
 fn load_named(name: &str) -> Option<Value> {
     let p = refs_dir().join(format!("{name}.json"));
     if !p.exists() {
-        eprintln!(
-            "SKIP: {} is missing; regenerate the report references",
-            p.display()
-        );
+        eprintln!("SKIP: {} is missing; regenerate the report references", p.display());
         return None;
     }
     Some(serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap())
@@ -855,18 +794,12 @@ fn the_observed_geometry_constants_match_python_exactly() {
         let a = f64s(&c[k]);
         (a[0], a[1])
     };
-    assert_eq!(
-        pair("BEND_OBSERVED_DEG_PER_BP"),
-        ahf::BEND_OBSERVED_DEG_PER_BP
-    );
+    assert_eq!(pair("BEND_OBSERVED_DEG_PER_BP"), ahf::BEND_OBSERVED_DEG_PER_BP);
     assert_eq!(pair("BEND_OBSERVED_P10_P90"), ahf::BEND_OBSERVED_P10_P90);
     assert_eq!(pair("TWIST_OBSERVED_DPB"), ahf::TWIST_OBSERVED_DPB);
     assert_eq!(pair("TWIST_OBSERVED_P10_P90"), ahf::TWIST_OBSERVED_P10_P90);
     assert_eq!(pair("BP_PER_TURN_OBSERVED"), ahf::BP_PER_TURN_OBSERVED);
-    assert_eq!(
-        usize::try_from(c["PAD_5P_NT"].as_i64().unwrap()).unwrap(),
-        ahf::PAD_5P_NT
-    );
+    assert_eq!(usize::try_from(c["PAD_5P_NT"].as_i64().unwrap()).unwrap(), ahf::PAD_5P_NT);
     assert_eq!(c["PAD_5P_SEQ"].as_str().unwrap(), ahf::PAD_5P_SEQ);
     for (k, got) in [
         ("NT_STEP", ahf::NT_STEP),
@@ -882,26 +815,13 @@ fn the_observed_geometry_constants_match_python_exactly() {
 
     // STEP_TWIST_DEG / STEP_RISE_ANG are derived from the transforms on both sides.
     let (ax, pt, twist, rise) = ahf::screw_axis();
-    let (wt, wr) = (
-        c["STEP_TWIST_DEG"].as_f64().unwrap(),
-        c["STEP_RISE_ANG"].as_f64().unwrap(),
-    );
+    let (wt, wr) = (c["STEP_TWIST_DEG"].as_f64().unwrap(), c["STEP_RISE_ANG"].as_f64().unwrap());
     assert!((twist - wt).abs() < 1e-11, "STEP_TWIST_DEG {twist} vs {wt}");
     assert!((rise - wr).abs() < 1e-12, "STEP_RISE_ANG {rise} vs {wr}");
     let (wa, wp) = (f64s(&c["AXIS"]), f64s(&c["AXIS_PT"]));
     for i in 0..3 {
-        assert!(
-            (ax[i] - wa[i]).abs() < 1e-12,
-            "AXIS[{i}] {} vs {}",
-            ax[i],
-            wa[i]
-        );
-        assert!(
-            (pt[i] - wp[i]).abs() < 1e-9,
-            "AXIS_PT[{i}] {} vs {}",
-            pt[i],
-            wp[i]
-        );
+        assert!((ax[i] - wa[i]).abs() < 1e-12, "AXIS[{i}] {} vs {}", ax[i], wa[i]);
+        assert!((pt[i] - wp[i]).abs() < 1e-9, "AXIS_PT[{i}] {} vs {}", pt[i], wp[i]);
     }
 }
 
@@ -912,22 +832,14 @@ fn the_embedded_residue_library_matches_pythons_parse_atom_for_atom() {
     };
     let lib = ahf::load_rnalib().unwrap();
     let r = &v["rnalib"];
-    let bases: Vec<String> = r["bases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s.as_str().unwrap().into())
-        .collect();
+    let bases: Vec<String> =
+        r["bases"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().into()).collect();
     let got: Vec<String> = lib.keys().map(std::string::ToString::to_string).collect();
     assert_eq!(got, bases, "the base set differs");
     for b in &bases {
         let ch = b.chars().next().unwrap();
-        let names: Vec<&str> = r["atom_names"][b]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s.as_str().unwrap())
-            .collect();
+        let names: Vec<&str> =
+            r["atom_names"][b].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
         let xyz = f64s(&r["xyz"][b]);
         assert_eq!(lib[&ch].len(), names.len(), "base {b}: atom count");
         for (i, a) in lib[&ch].iter().enumerate() {
@@ -948,10 +860,7 @@ fn assert_xyz(name: &str, got: &[Vec3], want: &[f64], tol: f64) {
             worst = worst.max((p[k] - want[i * 3 + k]).abs());
         }
     }
-    assert!(
-        worst <= tol,
-        "{name}: worst coordinate off by {worst} A (tol {tol})"
-    );
+    assert!(worst <= tol, "{name}: worst coordinate off by {worst} A (tol {tol})");
 }
 
 #[test]
@@ -965,12 +874,8 @@ fn build_duplex_matches_python_atom_for_atom() {
     // ~10 chained screws of ~10 A coordinates: 1e-11 A is the accumulated rounding
     // of the transform chain.
     assert_xyz("build_duplex", &d.xyz, &f64s(&b["xyz"]), 1e-11);
-    let names: Vec<&str> = b["names"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s.as_str().unwrap())
-        .collect();
+    let names: Vec<&str> =
+        b["names"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
     assert_eq!(d.names, names, "atom names");
     let strand: Vec<char> = b["strand"]
         .as_array()
@@ -1043,37 +948,18 @@ fn fit_ideal_is_exact_agrees_with_python() {
     // Record ints are coerced to floats, so this must be read as a float —
     // `as_i64` returns None on a JSON float.
     let want_atoms = w["n_atoms"].as_f64().unwrap();
-    assert!(
-        want_atoms.fract() == 0.0,
-        "n_atoms is not integral: {want_atoms}"
-    );
+    assert!(want_atoms.fract() == 0.0, "n_atoms is not integral: {want_atoms}");
     assert_eq!(r.n_atoms, want_atoms as usize, "matched atom count");
     let wr = w["rmsd"].as_f64().unwrap();
     assert!(wr < 1e-13, "the reference itself should be exact, got {wr}");
     assert!(r.rmsd < 1e-9, "rust rmsd {} (python {wr})", r.rmsd);
     assert_eq!(r.params.bend_deg, w["bend_deg"].as_f64().unwrap(), "bend");
-    assert_eq!(
-        r.params.min_frac,
-        w["min_frac"].as_f64().unwrap(),
-        "min_frac"
-    );
-    assert_eq!(
-        r.params.twist_dpb,
-        w["twist_dpb"].as_f64().unwrap(),
-        "twist"
-    );
+    assert_eq!(r.params.min_frac, w["min_frac"].as_f64().unwrap(), "min_frac");
+    assert_eq!(r.params.twist_dpb, w["twist_dpb"].as_f64().unwrap(), "twist");
     // Bools are coerced to floats, so `ok` reads as 1.0.
-    assert_eq!(
-        w["ok"].as_f64().unwrap(),
-        1.0,
-        "the reference fit did not succeed"
-    );
+    assert_eq!(w["ok"].as_f64().unwrap(), 1.0, "the reference fit did not succeed");
     let wbp = w["bp_per_turn"].as_f64().unwrap();
-    assert!(
-        (r.bp_per_turn - wbp).abs() < 1e-11,
-        "bp_per_turn {} vs {wbp}",
-        r.bp_per_turn
-    );
+    assert!((r.bp_per_turn - wbp).abs() < 1e-11, "bp_per_turn {} vs {wbp}", r.bp_per_turn);
 }
 
 #[test]
@@ -1116,11 +1002,7 @@ fn fit_fragment_recovers_pythons_parameters_on_a_bent_target() {
         "matched atom count"
     );
     let wr = f["rmsd"].as_f64().unwrap();
-    assert!(
-        (r.rmsd - wr).abs() <= 1e-6 * wr.max(1e-6),
-        "rmsd {} vs {wr}",
-        r.rmsd
-    );
+    assert!((r.rmsd - wr).abs() <= 1e-6 * wr.max(1e-6), "rmsd {} vs {wr}", r.rmsd);
     for (got, key) in [
         (r.params.bend_deg, "bend_deg"),
         (r.params.min_frac, "min_frac"),
@@ -1130,10 +1012,7 @@ fn fit_fragment_recovers_pythons_parameters_on_a_bent_target() {
         (r.bp_per_turn, "bp_per_turn"),
     ] {
         let w = f[key].as_f64().unwrap();
-        assert!(
-            (got - w).abs() <= 1e-6 * w.abs().max(1e-6),
-            "{key}: {got} vs {w}"
-        );
+        assert!((got - w).abs() <= 1e-6 * w.abs().max(1e-6), "{key}: {got} vs {w}");
     }
 }
 
@@ -1182,13 +1061,7 @@ fn the_levenberg_marquardt_reaches_scipys_calibrate_answer() {
         worst_rel < 1e-8,
         "worst parameter disagreement {worst_rel} relative: {got:?} vs {want:?}"
     );
-    assert!(
-        (rmsd - want_rmsd).abs() <= 1e-9 * want_rmsd,
-        "pooled RMSD {rmsd} vs {want_rmsd}"
-    );
+    assert!((rmsd - want_rmsd).abs() <= 1e-9 * want_rmsd, "pooled RMSD {rmsd} vs {want_rmsd}");
     // The fit must be as good as SciPy's, not merely close to its parameters.
-    assert!(
-        rmsd <= want_rmsd * (1.0 + 1e-9),
-        "rust RMSD {rmsd} is worse than SciPy's {want_rmsd}"
-    );
+    assert!(rmsd <= want_rmsd * (1.0 + 1e-9), "rust RMSD {rmsd} is worse than SciPy's {want_rmsd}");
 }

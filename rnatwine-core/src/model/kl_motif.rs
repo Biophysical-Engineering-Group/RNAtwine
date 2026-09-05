@@ -1,0 +1,429 @@
+//! The deposited kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing: 20 coarse
+//! sites, the all-pairs cage templates built from them, and the scoring references a
+//! motif-templated case carries.
+//!
+//! Every rest length here is a distance between oxDNA centre-of-mass sites, which is
+//! what the physics consumes; the C1' coordinates are kept only as provenance.
+//!
+//! Long-form notes: docs/term_reference.md
+
+use std::collections::{BTreeMap, HashSet};
+
+use crate::error::{Error, Result};
+use crate::geom::Positions;
+use crate::model::build::{Strand, TemplateEntry};
+use crate::model::kissing_loop::{kl_geometry, KlEdge};
+
+/// Base pairs in the motif loop.
+pub const N_BP: usize = 6;
+/// Loop sites: both halves of the six pairs.
+pub const N_LOOP: usize = 12;
+/// Loop sites plus the two terminal base pairs of each abutting stem.
+pub const N_SITES: usize = 20;
+
+/// Cage edges among the loop sites (all pairs of 12).
+pub const N_LOOP_EDGES: usize = N_LOOP * (N_LOOP - 1) / 2;
+/// Cage edges among all 20 sites.
+pub const N_SITE_EDGES: usize = N_SITES * (N_SITES - 1) / 2;
+
+/// Site order: `I1..I6` (strand I, 5'->3', pair index ascending), `J1..J6` (`Jk` pairs
+/// `Ik`), then stem I closing pair (5'-strand site, 3'-strand site), stem I second pair,
+/// stem J closing pair, stem J second pair. Stem I is the hairpin stem of strand I and
+/// abuts rung 6; stem J abuts rung 1.
+pub const STEM_I_CLOSING: (usize, usize) = (12, 13);
+/// Stem I, one pair inward from the closing pair.
+pub const STEM_I_SECOND: (usize, usize) = (14, 15);
+/// Stem J closing pair, `(5' site, 3' site)`.
+pub const STEM_J_CLOSING: (usize, usize) = (16, 17);
+/// Stem J, one pair inward.
+pub const STEM_J_SECOND: (usize, usize) = (18, 19);
+
+/// C1' coordinates of the motif, nm, in its canonical frame.
+///
+/// Mean of the four 6-bp KLs of PDB 7PTQ chain C (4.08 A cryo-EM), Kabsch-superposed on
+/// their 12 loop C1' (pairwise loop RMSD 0.28-0.46 A). Residues (PDB numbering, loop I /
+/// loop J / stem I pairs / stem J pairs): 302-307 / 236-241 / (299,309),(298,310) /
+/// (233,243),(232,244); 329-334 / 197-202 / (326,336),(325,337) / (194,204),(193,205);
+/// 369-374 / 171-176 / (366,376),(365,377) / (168,178),(167,179); 402-407 / 138-143 /
+/// (399,409),(398,410) / (135,145),(134,146). Frame: z = least-squares cylinder axis of
+/// the 12 loop sites (radius 0.9048 nm), rung 1 -> rung 6; origin on the axis at the loop
+/// centroid's height; x = rung 1 projected perpendicular to z.
+pub const KL_MOTIF_C1_SITES_NM: [[f64; 3]; N_SITES] = [
+    [-0.49236, -0.74589, -0.43745],
+    [-0.04380, -0.90774, -0.18389],
+    [0.44093, -0.80058, 0.03512],
+    [0.78933, -0.44308, 0.26102],
+    [0.90753, 0.04162, 0.49932],
+    [0.75431, 0.49718, 0.73244],
+    [0.51017, -0.74589, -0.74997],
+    [0.82068, -0.39125, -0.51063],
+    [0.88554, 0.10338, -0.27225],
+    [0.70626, 0.56211, -0.03434],
+    [0.30086, 0.85313, 0.20445],
+    [-0.17936, 0.89470, 0.45618],
+    [-0.82211, 0.14692, 1.07119],
+    [-0.11230, 0.92823, 1.17264],
+    [-0.68446, -0.27541, 1.39803],
+    [-0.54540, 0.77011, 1.45219],
+    [-0.82136, 0.14985, -1.08053],
+    [-0.46452, -0.86031, -1.14788],
+    [-0.53041, 0.45993, -1.43911],
+    [-0.81913, -0.55630, -1.41938],
+];
+
+/// Radial scale of the C1' -> centre-of-mass footing map, about the helix axis.
+///
+/// Measured on 14 stems of >= 7 bp shared by 7PTQ and the same design's oxDNA export:
+/// each export stem Kabsch-superposed on the deposited stem, per-site cylindrical offsets
+/// averaged (both strand senses agree to 0.01). The mapped stems reproduce the export's
+/// rung, both diagonals and the d = 1..5 intra distances to <= 0.017 nm.
+pub const KL_MOTIF_COM_RADIAL_SCALE: f64 = 0.929_227;
+/// Azimuthal offset of the footing map, radians, applied with the site's strand sense.
+pub const KL_MOTIF_COM_AZIMUTH_RAD: f64 = -0.016_995;
+/// Axial offset of the footing map along the site's own 5'->3' direction, nm.
+pub const KL_MOTIF_COM_AXIAL_NM: f64 = 0.032_385;
+
+/// Strand sense per site: +1 when the site's strand runs 5'->3' along +z.
+pub const KL_MOTIF_SENSE: [f64; N_SITES] = [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 1.0, -1.0, 1.0, 1.0,
+    -1.0, 1.0, -1.0,
+];
+
+/// Centre-of-mass coordinates of the motif, nm: [`KL_MOTIF_C1_SITES_NM`] through
+/// [`com_from_c1`] in the motif frame. The working constant; all rest lengths come from here.
+pub const KL_MOTIF_COM_SITES_NM: [[f64; 3]; N_SITES] = [
+    [-0.46923, -0.68523, -0.40507],
+    [-0.05503, -0.84268, -0.15151],
+    [0.39702, -0.75078, 0.06750],
+    [0.72636, -0.42413, 0.29340],
+    [0.84384, 0.02434, 0.53170],
+    [0.70868, 0.45001, 0.76482],
+    [0.48577, -0.68494, -0.78235],
+    [0.76867, -0.35055, -0.54301],
+    [0.82112, 0.11003, -0.30463],
+    [0.64730, 0.53341, -0.06672],
+    [0.26605, 0.79739, 0.17207],
+    [-0.18077, 0.82843, 0.42380],
+    [-0.76614, 0.12352, 1.03881],
+    [-0.08968, 0.86419, 1.20502],
+    [-0.63158, -0.26669, 1.36565],
+    [-0.49457, 0.72412, 1.48457],
+    [-0.76075, 0.15220, -1.04815],
+    [-0.41800, -0.80664, -1.18026],
+    [-0.48554, 0.43569, -1.40673],
+    [-0.75226, -0.52979, -1.45176],
+];
+
+/// The footing map: a C1' site in a helix frame (z axis through the origin) to the
+/// centre-of-mass site of the same nucleotide.
+///
+/// `(r, phi, h) -> (scale * r, phi + sense * dphi, h + sense * dh)`; `sense` is +1 when
+/// the site's strand runs 5'->3' along +z.
+#[must_use]
+pub fn com_from_c1(site: [f64; 3], sense: f64) -> [f64; 3] {
+    let r = (site[0] * site[0] + site[1] * site[1]).sqrt();
+    let phi = site[1].atan2(site[0]) + sense * KL_MOTIF_COM_AZIMUTH_RAD;
+    let rn = KL_MOTIF_COM_RADIAL_SCALE * r;
+    [rn * phi.cos(), rn * phi.sin(), site[2] + sense * KL_MOTIF_COM_AXIAL_NM]
+}
+
+/// Distance between two motif sites on the centre-of-mass footing, nm.
+///
+/// Plain arithmetic (no fused multiply-add), so the value is the same wherever it is computed.
+#[must_use]
+pub fn site_dist(a: usize, b: usize) -> f64 {
+    let (p, q) = (KL_MOTIF_COM_SITES_NM[a], KL_MOTIF_COM_SITES_NM[b]);
+    let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Motif site index of loop site `(strand, k)`.
+#[inline]
+#[must_use]
+pub fn loop_site(strand: Strand, k: usize) -> usize {
+    match strand {
+        Strand::I => k,
+        Strand::J => N_BP + k,
+    }
+}
+
+/// The 66-entry all-pairs cage over the 12 loop sites.
+///
+/// Order fixes float summation: rungs, then per step the A and B diagonals (as the
+/// other builders), then the remaining cross-half pairs by `(k, l)`, then intra-half
+/// pairs by `(strand, d, k)` (as [`crate::model::kissing_loop::kl_template_intra`]).
+/// [`crate::model::kissing_loop::split_template`] still finds exactly six rungs.
+#[must_use]
+pub fn loop_template() -> Vec<TemplateEntry> {
+    let entry = |a: (Strand, usize), b: (Strand, usize)| TemplateEntry {
+        a,
+        b,
+        rest_nm: site_dist(loop_site(a.0, a.1), loop_site(b.0, b.1)),
+    };
+    let mut t = Vec::with_capacity(N_LOOP_EDGES);
+    for k in 0..N_BP {
+        t.push(entry((Strand::I, k), (Strand::J, k)));
+    }
+    for k in 0..N_BP - 1 {
+        t.push(entry((Strand::I, k), (Strand::J, k + 1)));
+        t.push(entry((Strand::I, k + 1), (Strand::J, k)));
+    }
+    for k in 0..N_BP {
+        for l in 0..N_BP {
+            if k.abs_diff(l) >= 2 {
+                t.push(entry((Strand::I, k), (Strand::J, l)));
+            }
+        }
+    }
+    for tag in [Strand::I, Strand::J] {
+        for d in 1..N_BP {
+            for k in 0..N_BP - d {
+                t.push(entry((tag, k), (tag, k + d)));
+            }
+        }
+    }
+    debug_assert_eq!(t.len(), N_LOOP_EDGES);
+    t
+}
+
+/// The 12 loop sites as a coordinate set, in pair order `(Ik, Jk)`.
+fn loop_positions() -> (Positions, Vec<(usize, usize)>) {
+    let rows: Vec<[f64; 3]> = KL_MOTIF_COM_SITES_NM[..N_LOOP].to_vec();
+    (Positions::from_rows(&rows), (0..N_BP).map(|k| (k, N_BP + k)).collect())
+}
+
+/// Cumulative twist profile of the motif under the formed test's own observable
+/// ([`kl_geometry`]'s unsigned rung angle), degrees.
+///
+/// This is the reference a loop caged to the motif can actually reach; the profile
+/// differs from the C1' one because the footing map tilts every rung by the same axial
+/// offset, while the twist about the axis is unchanged.
+#[must_use]
+pub fn rung_angle_profile() -> [f64; N_BP] {
+    let (pos, pairs) = loop_positions();
+    let tw = kl_geometry(&pos, &pairs).twist_deg;
+    let mut out = [0.0; N_BP];
+    out.copy_from_slice(&tw);
+    out
+}
+
+/// Mean rung of the motif, nm - the formed-gap target on the motif path.
+#[must_use]
+pub fn rung_nm() -> f64 {
+    (0..N_BP).map(|k| site_dist(k, N_BP + k)).sum::<f64>() / N_BP as f64
+}
+
+/// The 12 loop sites, centred, in the register term's row order (half I then half J).
+#[must_use]
+pub fn register_template() -> Vec<[f64; 3]> {
+    let mut rows: Vec<[f64; 3]> = KL_MOTIF_COM_SITES_NM[..N_LOOP].to_vec();
+    let mut m = [0.0; 3];
+    for r in &rows {
+        for d in 0..3 {
+            m[d] += r[d] / N_LOOP as f64;
+        }
+    }
+    for r in &mut rows {
+        for d in 0..3 {
+            r[d] -= m[d];
+        }
+    }
+    rows
+}
+
+/// The terminal base pairs of the two stems a 6-bp loop is welded to, as nucleotide
+/// indices in motif site order 12..20; `None` where the design has no such pair.
+///
+/// Found by sequence, never by distance: the 3' neighbour run of the loop's last I
+/// nucleotide reaches stem I's 3'-strand site, whose partner must lie 5' of the loop;
+/// likewise from the first J nucleotide for stem J. The unpaired flank between loop and
+/// stem is skipped, not caged.
+#[must_use]
+pub fn stem_terminal_sites(
+    pairs: &[(usize, usize)],
+    kl_pairs: &[(usize, usize)],
+    max_gap: usize,
+) -> [Option<usize>; N_SITES - N_LOOP] {
+    let mut out = [None; N_SITES - N_LOOP];
+    if kl_pairs.len() != N_BP {
+        return out;
+    }
+    let mut partner: BTreeMap<usize, usize> = BTreeMap::new();
+    for &(a, b) in pairs {
+        partner.insert(a, b);
+        partner.insert(b, a);
+    }
+    let kl_nt: HashSet<usize> = kl_pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    // Walk 3' from `from` to the first paired nucleotide outside the loop; its partner
+    // must sit 5' of `before`, within the same gap, to be this loop's own stem.
+    let closing = |from: usize, before: usize| -> Option<(usize, usize)> {
+        for step in 1..=max_gap {
+            let s3 = from + step;
+            if kl_nt.contains(&s3) {
+                return None;
+            }
+            if let Some(&s5) = partner.get(&s3) {
+                let ok = !kl_nt.contains(&s5) && s5 < before && before - s5 <= max_gap;
+                return ok.then_some((s5, s3));
+            }
+        }
+        None
+    };
+    let second = |(s5, s3): (usize, usize)| -> Option<(usize, usize)> {
+        let p5 = s5.checked_sub(1)?;
+        (partner.get(&(s3 + 1)) == Some(&p5)).then_some((p5, s3 + 1))
+    };
+    let i_last = kl_pairs[N_BP - 1].0;
+    let i_first = kl_pairs[0].0;
+    let j_first = kl_pairs[0].1;
+    let j_last = kl_pairs[N_BP - 1].1;
+    if let Some(c) = closing(i_last, i_first) {
+        out[0] = Some(c.0);
+        out[1] = Some(c.1);
+        if let Some(s) = second(c) {
+            out[2] = Some(s.0);
+            out[3] = Some(s.1);
+        }
+    }
+    if let Some(c) = closing(j_first, j_last) {
+        out[4] = Some(c.0);
+        out[5] = Some(c.1);
+        if let Some(s) = second(c) {
+            out[6] = Some(s.0);
+            out[7] = Some(s.1);
+        }
+    }
+    out
+}
+
+/// What the weld cage did for one loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeldCageReport {
+    /// The loop's assignment key.
+    pub key: String,
+    /// Stem I terminal pairs caged (0, 1 or 2).
+    pub n_stem_pairs_i: usize,
+    /// Stem J terminal pairs caged (0, 1 or 2).
+    pub n_stem_pairs_j: usize,
+    /// Edges appended for this loop.
+    pub n_edges: usize,
+    /// Why nothing was caged, when nothing was.
+    pub skipped: Option<String>,
+}
+
+/// Every edge of the 20-site cage that involves a stem site, for one loop.
+///
+/// Loop-to-loop edges are the loop template's and are not repeated. Edges already on
+/// the model (`have`, normalised `(min, max)`) are skipped, so a stem's own base pair
+/// and stack edges keep their built rests. Rest lengths are motif distances; `k` is the
+/// closing-restraint stiffness.
+#[must_use]
+pub fn weld_edges(
+    key: &str,
+    kl_pairs: &[(usize, usize)],
+    pairs: &[(usize, usize)],
+    have: &HashSet<(usize, usize)>,
+    k: f64,
+    max_gap: usize,
+) -> (Vec<KlEdge>, WeldCageReport) {
+    let mut rep = WeldCageReport {
+        key: key.to_string(),
+        n_stem_pairs_i: 0,
+        n_stem_pairs_j: 0,
+        n_edges: 0,
+        skipped: None,
+    };
+    if kl_pairs.len() != N_BP {
+        rep.skipped = Some(format!(
+            "loop has {} pairs, not {N_BP}; the motif's welds assume a full loop",
+            kl_pairs.len()
+        ));
+        return (Vec::new(), rep);
+    }
+    let stems = stem_terminal_sites(pairs, kl_pairs, max_gap);
+    rep.n_stem_pairs_i = stems[..4].iter().filter(|s| s.is_some()).count() / 2;
+    rep.n_stem_pairs_j = stems[4..].iter().filter(|s| s.is_some()).count() / 2;
+    // Motif site -> nucleotide, for the 12 loop sites and whichever stem sites exist.
+    let mut nt: Vec<Option<usize>> = Vec::with_capacity(N_SITES);
+    nt.extend(kl_pairs.iter().map(|&(a, _)| Some(a)));
+    nt.extend(kl_pairs.iter().map(|&(_, b)| Some(b)));
+    nt.extend(stems.iter().copied());
+    if nt[N_LOOP..].iter().all(Option::is_none) {
+        rep.skipped = Some("no stem terminal pair found on either side".to_string());
+        return (Vec::new(), rep);
+    }
+    let mut new: Vec<KlEdge> = Vec::new();
+    let mut seen = have.clone();
+    let mut push = |a: usize, b: usize, new: &mut Vec<KlEdge>| {
+        let (Some(u), Some(v)) = (nt[a], nt[b]) else { return };
+        let key = (u.min(v), u.max(v));
+        if u == v || !seen.insert(key) {
+            return;
+        }
+        new.push(KlEdge { u, v, rest_nm: site_dist(a, b), k });
+    };
+    for s in N_LOOP..N_SITES {
+        for l in 0..N_LOOP {
+            push(l, s, &mut new);
+        }
+    }
+    for s in N_LOOP..N_SITES {
+        for t in s + 1..N_SITES {
+            push(s, t, &mut new);
+        }
+    }
+    rep.n_edges = new.len();
+    (new, rep)
+}
+
+/// Scoring references a motif-templated case carries; `None` on every other path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KlMotifRefs {
+    /// [`rung_angle_profile`] - the formed test's twist reference.
+    pub twist_profile_deg: Vec<f64>,
+    /// [`rung_nm`] - the formed-gap target.
+    pub rung_nm: f64,
+    /// [`register_template`] - the register and pose terms' Kabsch template.
+    pub register_template: Vec<[f64; 3]>,
+    /// Per restrained loop, what the weld cage did; empty unless `kl_weld_motif`.
+    pub welds: Vec<WeldCageReport>,
+}
+
+impl KlMotifRefs {
+    /// The references, with no weld reports yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            twist_profile_deg: rung_angle_profile().to_vec(),
+            rung_nm: rung_nm(),
+            register_template: register_template(),
+            welds: Vec::new(),
+        }
+    }
+}
+
+impl Default for KlMotifRefs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Refuse a loop the 6-bp motif cannot describe.
+///
+/// # Errors
+/// [`Error::Inconsistent`] for more than [`N_BP`] pairs: caging the first six and leaving
+/// the rest free would silently change the loop's meaning. Fewer pairs are truncated by
+/// the caller, as every template is.
+pub fn check_loop_size(key: &str, n_pairs: usize) -> Result<()> {
+    if n_pairs > N_BP {
+        return Err(Error::Inconsistent(format!(
+            "KL {key:?} has {n_pairs} pairs; the motif template describes a {N_BP}-bp loop \
+             and refuses a longer one rather than cage part of it"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/model_kl_motif.rs"]
+mod tests;

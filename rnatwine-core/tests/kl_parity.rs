@@ -70,10 +70,7 @@ const RMSD_FLOOR_ANG: f64 = 1e-12;
 const IMBALANCE_FLOOR: f64 = 1e-12;
 
 fn refs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
-        .join("kl")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs").join("kl")
 }
 
 /// Load one fixture's KL reference, or `None` with a printed notice.
@@ -95,10 +92,7 @@ fn load_ref(name: &str) -> Option<Value> {
     }
     let p = dir.join(format!("{name}.json"));
     let txt = std::fs::read_to_string(&p).unwrap_or_else(|e| {
-        panic!(
-            "{} exists but {name}.json is missing or unreadable: {e}",
-            dir.display()
-        )
+        panic!("{} exists but {name}.json is missing or unreadable: {e}", dir.display())
     });
     Some(serde_json::from_str(&txt).expect("reference is valid JSON"))
 }
@@ -236,16 +230,8 @@ fn segments_of(r: &Value) -> Vec<Vec<(usize, usize)>> {
 /// what produced the dumped `pipeline_order` blocks.
 fn bare_model(pos: &Positions, edges: Vec<(usize, usize)>) -> ElasticModel {
     let n = edges.len();
-    ElasticModel::new(
-        pos.clone(),
-        edges,
-        &vec![2631.0; n.max(1)],
-        None,
-        Vec::new(),
-        &[0.0],
-        None,
-    )
-    .expect("bare model")
+    ElasticModel::new(pos.clone(), edges, &vec![2631.0; n.max(1)], None, Vec::new(), &[0.0], None)
+        .expect("bare model")
 }
 
 #[test]
@@ -287,11 +273,7 @@ fn check_geometry(name: &str, r: &Value) {
 
     // ── every fixture's template is 16 entries: 6 rungs + 5 + 5 ──────────────
     let want_tpl = arr(&r["template"]);
-    assert_eq!(
-        want_tpl.len(),
-        16,
-        "{name}: a 6-bp KL template must carry 16 constraints"
-    );
+    assert_eq!(want_tpl.len(), 16, "{name}: a 6-bp KL template must carry 16 constraints");
     let (want_rungs, want_diags) = {
         let mut ru = 0;
         let mut di = 0;
@@ -305,19 +287,12 @@ fn check_geometry(name: &str, r: &Value) {
         }
         (ru, di)
     };
-    assert_eq!(
-        (want_rungs, want_diags),
-        (6, 10),
-        "{name}: 6 rungs, 10 diagonals"
-    );
+    assert_eq!((want_rungs, want_diags), (6, 10), "{name}: 6 rungs, 10 diagonals");
 
     // The two diagonal families must differ numerically — that asymmetry is the
     // strand register, and a count check alone would not catch a symmetric bug.
-    let dia: Vec<f64> = want_tpl
-        .iter()
-        .filter(|e| u(&arr(e)[1]) != u(&arr(e)[3]))
-        .map(|e| f(&arr(e)[4]))
-        .collect();
+    let dia: Vec<f64> =
+        want_tpl.iter().filter(|e| u(&arr(e)[1]) != u(&arr(e)[3])).map(|e| f(&arr(e)[4])).collect();
     let mean_a: f64 = dia.iter().step_by(2).sum::<f64>() / 5.0;
     let mean_b: f64 = dia.iter().skip(1).step_by(2).sum::<f64>() / 5.0;
     assert!(
@@ -332,9 +307,8 @@ fn check_geometry(name: &str, r: &Value) {
     // structure and on downstream terms, with the source string asserted so a
     // change of preference order is caught.
     let src = r["template_source"].as_str().expect("template_source");
-    if let Some(key) = src
-        .strip_prefix("closed KL ")
-        .and_then(|s| s.strip_suffix(" in this design"))
+    if let Some(key) =
+        src.strip_prefix("closed KL ").and_then(|s| s.strip_suffix(" in this design"))
     {
         let kl = kls
             .iter()
@@ -344,39 +318,19 @@ fn check_geometry(name: &str, r: &Value) {
         assert_eq!(got.len(), want_tpl.len(), "{name}: template length");
         for (n, (g, w)) in got.iter().zip(want_tpl).enumerate() {
             let a = arr(w);
-            let (sa, ka, sb, kb) = (
-                a[0].as_str().unwrap(),
-                u(&a[1]),
-                a[2].as_str().unwrap(),
-                u(&a[3]),
-            );
-            let g_sa = if g.a.0 == rnatwine_core::model::build::Strand::I {
-                "i"
-            } else {
-                "j"
-            };
-            let g_sb = if g.b.0 == rnatwine_core::model::build::Strand::I {
-                "i"
-            } else {
-                "j"
-            };
+            let (sa, ka, sb, kb) =
+                (a[0].as_str().unwrap(), u(&a[1]), a[2].as_str().unwrap(), u(&a[3]));
+            let g_sa = if g.a.0 == rnatwine_core::model::build::Strand::I { "i" } else { "j" };
+            let g_sb = if g.b.0 == rnatwine_core::model::build::Strand::I { "i" } else { "j" };
             assert_eq!(
                 (g_sa, g.a.1, g_sb, g.b.1),
                 (sa, ka, sb, kb),
                 "{name}: template entry {n} sites"
             );
-            eq_f(
-                g.rest_nm,
-                f(&a[4]),
-                REL_GEOM,
-                &format!("{name}: template[{n}] rest"),
-            );
+            eq_f(g.rest_nm, f(&a[4]), REL_GEOM, &format!("{name}: template[{n}] rest"));
         }
     } else {
-        assert!(
-            src.ends_with("in reference design"),
-            "{name}: unexpected template source {src:?}"
-        );
+        assert!(src.ends_with("in reference design"), "{name}: unexpected template source {src:?}");
     }
 
     // ── per-KL geometry at all three dumped geometries ───────────────────────
@@ -394,27 +348,14 @@ fn check_geometry(name: &str, r: &Value) {
                 ("rise_j_nm", &g.rise_j),
             ] {
                 let w = arr(&want[arr_name]);
-                assert_eq!(
-                    got.len(),
-                    w.len(),
-                    "{name}/{key}/{label}: {arr_name} length"
-                );
+                assert_eq!(got.len(), w.len(), "{name}/{key}/{label}: {arr_name} length");
                 for (n, (a, b)) in got.iter().zip(w).enumerate() {
-                    eq_f(
-                        *a,
-                        f(b),
-                        REL_GEOM,
-                        &format!("{name}/{key}/{label}: {arr_name}[{n}]"),
-                    );
+                    eq_f(*a, f(b), REL_GEOM, &format!("{name}/{key}/{label}: {arr_name}[{n}]"));
                 }
             }
             // Twist entries carry the `acos`-near-1 noise floor; see `eq_f_floor`.
             let w = arr(&want["twist_deg"]);
-            assert_eq!(
-                g.twist_deg.len(),
-                w.len(),
-                "{name}/{key}/{label}: twist length"
-            );
+            assert_eq!(g.twist_deg.len(), w.len(), "{name}/{key}/{label}: twist length");
             for (n, (a, b)) in g.twist_deg.iter().zip(w).enumerate() {
                 eq_f_floor(
                     *a,
@@ -432,12 +373,7 @@ fn check_geometry(name: &str, r: &Value) {
                 &format!("{name}/{key}/{label}: twist_error"),
             );
             eq_f(g.max_gap_nm(), f(&want["max_gap_nm"]), REL_GEOM, "max_gap");
-            eq_f(
-                g.mean_gap_nm(),
-                f(&want["mean_gap_nm"]),
-                REL_GEOM,
-                "mean_gap",
-            );
+            eq_f(g.mean_gap_nm(), f(&want["mean_gap_nm"]), REL_GEOM, "mean_gap");
             eq_f(g.spread_nm(), f(&want["spread_nm"]), REL_GEOM, "spread");
         }
 
@@ -515,24 +451,12 @@ fn check_builders(name: &str, r: &Value) {
     let want_sites = arr(&r["kl_fixture_sites"]);
     let got_sites =
         klm::kl_fixture_sites(&built, &pairs, &kls, &segments, klm::KL_FIXTURE_TERMINAL_BP);
-    assert_eq!(
-        got_sites.len(),
-        want_sites.len(),
-        "{name}: fixture site count"
-    );
+    assert_eq!(got_sites.len(), want_sites.len(), "{name}: fixture site count");
     for (n, (g, w)) in got_sites.iter().zip(want_sites).enumerate() {
         assert_eq!(g.unit, usizes(&w["unit"]), "{name}: fixture site {n} unit");
-        assert_eq!(
-            g.term,
-            usizes(&w["term"]),
-            "{name}: fixture site {n} terminal pairs"
-        );
+        assert_eq!(g.term, usizes(&w["term"]), "{name}: fixture site {n} terminal pairs");
         let (pinned, released) = klm::kl_unit_pinned_members(&built, &pairs, &kls, &g.unit);
-        assert_eq!(
-            pinned,
-            usizes(&w["pinned"]),
-            "{name}: site {n} pinned members"
-        );
+        assert_eq!(pinned, usizes(&w["pinned"]), "{name}: site {n} pinned members");
         assert_eq!(
             released,
             usizes(&w["released"]),
@@ -563,12 +487,7 @@ fn check_builders(name: &str, r: &Value) {
         (v, Some(g)) => {
             let w = arr(v);
             for k in 0..4 {
-                eq_f(
-                    g[k],
-                    f(&w[k]),
-                    REL_GEOM,
-                    &format!("{name}: kl_stem_template[{k}]"),
-                );
+                eq_f(g[k], f(&w[k]), REL_GEOM, &format!("{name}: kl_stem_template[{k}]"));
             }
         }
         (v, None) => panic!("{name}: Python got a stem template {v:?}, Rust got None"),
@@ -634,11 +553,7 @@ fn check_builders(name: &str, r: &Value) {
                     klm::KL_FIXTURE_TERMINAL_BP,
                     true,
                 );
-                assert_eq!(
-                    rep.n_edges,
-                    u(&b["reported_n"]),
-                    "{name}: add_kl_fixture count"
-                );
+                assert_eq!(rep.n_edges, u(&b["reported_n"]), "{name}: add_kl_fixture count");
                 assert_eq!(
                     rep.n_flank_released,
                     u(&r["pipeline_flank_released"]["fixture"]),
@@ -658,11 +573,7 @@ fn check_builders(name: &str, r: &Value) {
                     true,
                     true,
                 );
-                assert_eq!(
-                    rep.n_edges,
-                    u(&b["reported_n"]),
-                    "{name}: add_kl_half_rigid count"
-                );
+                assert_eq!(rep.n_edges, u(&b["reported_n"]), "{name}: add_kl_half_rigid count");
                 assert_eq!(
                     rep.n_flank_released,
                     u(&r["pipeline_flank_released"]["half"]),
@@ -754,10 +665,7 @@ fn check_terms(name: &str, r: &Value) {
     };
 
     let rv = &r["kl_register"];
-    assert!(
-        !rv.is_null(),
-        "{name}: every fixture has kl_register attached"
-    );
+    assert!(!rv.is_null(), "{name}: every fixture has kl_register attached");
     let reg = KLRegisterTerm::new(
         &built,
         &kls,
@@ -769,23 +677,14 @@ fn check_terms(name: &str, r: &Value) {
         ref_pos,
     );
 
-    eq_f(
-        reg.k,
-        f(&rv["k"]),
-        REL_GEOM,
-        &format!("{name}: kl_register k"),
-    );
+    eq_f(reg.k, f(&rv["k"]), REL_GEOM, &format!("{name}: kl_register k"));
     assert_eq!(reg.len(), u(&rv["n"]), "{name}: kl_register site count");
     assert_eq!(
         reg.info.source_kl,
         rv["info_source_kl"].as_i64().unwrap(),
         "{name}: template source — -1 means a sibling design supplied it"
     );
-    assert_eq!(
-        reg.info.n_bp,
-        u(&rv["info_n_bp"]),
-        "{name}: template bp count"
-    );
+    assert_eq!(reg.info.n_bp, u(&rv["info_n_bp"]), "{name}: template bp count");
     assert_eq!(
         reg.info.closed,
         usizes(&rv["info_closed"]),
@@ -799,18 +698,10 @@ fn check_terms(name: &str, r: &Value) {
     for (n, (g, w)) in reg.groups.iter().zip(arr(&rv["groups"])).enumerate() {
         assert_eq!(*g, usizes(w), "{name}: kl_register group {n}");
     }
-    assert_eq!(
-        reg.kl_index,
-        usizes(&rv["kl_index"]),
-        "{name}: kl_register kl_index"
-    );
+    assert_eq!(reg.kl_index, usizes(&rv["kl_index"]), "{name}: kl_register kl_index");
     for (n, w) in arr(&rv["templates"]).iter().enumerate() {
         let rows = arr(w);
-        assert_eq!(
-            reg.templates[n].len(),
-            rows.len(),
-            "{name}: template {n} rows"
-        );
+        assert_eq!(reg.templates[n].len(), rows.len(), "{name}: template {n} rows");
         for (i, row) in rows.iter().enumerate() {
             let a = arr(row);
             for c in 0..3 {
@@ -840,18 +731,12 @@ fn check_terms(name: &str, r: &Value) {
             );
         }
     }
-    check_energies(name, "kl_register", r, &rv["by_geometry"], |pos| {
-        reg.energy_gradient(pos)
-    });
+    check_energies(name, "kl_register", r, &rv["by_geometry"], |pos| reg.energy_gradient(pos));
 
     // ── KLPoseTerm ──────────────────────────────────────────────────────────
     let pv = &r["kl_pose"];
     assert!(!pv.is_null(), "{name}: every fixture has kl_pose attached");
-    assert_eq!(
-        pv["symmetric"].as_bool(),
-        Some(true),
-        "{name}: the adopted pose form is symmetric"
-    );
+    assert_eq!(pv["symmetric"].as_bool(), Some(true), "{name}: the adopted pose form is symmetric");
     let pose = KLPoseTerm::new(
         &built,
         &kls,
@@ -865,11 +750,7 @@ fn check_terms(name: &str, r: &Value) {
     );
     eq_f(pose.k, f(&pv["k"]), REL_GEOM, &format!("{name}: kl_pose k"));
     assert_eq!(pose.len(), u(&pv["n"]), "{name}: kl_pose site count");
-    assert_eq!(
-        pose.kl_index,
-        usizes(&pv["kl_index"]),
-        "{name}: kl_pose kl_index"
-    );
+    assert_eq!(pose.kl_index, usizes(&pv["kl_index"]), "{name}: kl_pose kl_index");
     for (n, (g, w)) in pose.half_a.iter().zip(arr(&pv["half_a"])).enumerate() {
         assert_eq!(*g, usizes(w), "{name}: kl_pose half_a {n}");
     }
@@ -898,11 +779,7 @@ fn check_terms(name: &str, r: &Value) {
     for (n, w) in arr(&pv["cross_rest"]).iter().enumerate() {
         let rows = arr(w);
         let nb = arr(&rows[0]).len();
-        assert_eq!(
-            pose.cross_rest[n].len(),
-            rows.len() * nb,
-            "{name}: cross_rest {n} size"
-        );
+        assert_eq!(pose.cross_rest[n].len(), rows.len() * nb, "{name}: cross_rest {n} size");
         for (i, row) in rows.iter().enumerate() {
             for (j, v) in arr(row).iter().enumerate() {
                 eq_f(
@@ -931,16 +808,11 @@ fn check_terms(name: &str, r: &Value) {
             );
         }
     }
-    check_energies(name, "kl_pose", r, &pv["by_geometry"], |pos| {
-        pose.energy_gradient(pos)
-    });
+    check_energies(name, "kl_pose", r, &pv["by_geometry"], |pos| pose.energy_gradient(pos));
 
     // ── BendBalanceTerm ─────────────────────────────────────────────────────
     let bv = &r["bend_balance"];
-    assert!(
-        !bv.is_null(),
-        "{name}: every fixture has bend_balance attached"
-    );
+    assert!(!bv.is_null(), "{name}: every fixture has bend_balance attached");
     let got_sites = bendbalance::bend_sites(&built, &pairs, &kls, &segments, bendbalance::NSTEP);
     let want_sites = arr(&bv["sites"]);
     assert_eq!(
@@ -971,17 +843,9 @@ fn check_terms(name: &str, r: &Value) {
         assert_eq!(flat(&g.a2), w2, "{name}: bend site {n} anchor 2");
     }
     let want_bb_sites: Vec<BendSite> = got_sites.clone();
-    let mut bb = BendBalanceTerm::new(
-        want_bb_sites,
-        bendbalance::K_BEND_BALANCE,
-        bendbalance::BEND_TARGET,
-    );
-    eq_f(
-        bb.k,
-        f(&bv["k"]),
-        REL_GEOM,
-        &format!("{name}: bend_balance k"),
-    );
+    let mut bb =
+        BendBalanceTerm::new(want_bb_sites, bendbalance::K_BEND_BALANCE, bendbalance::BEND_TARGET);
+    eq_f(bb.k, f(&bv["k"]), REL_GEOM, &format!("{name}: bend_balance k"));
     eq_f(bb.target, f(&bv["target"]), REL_GEOM, "bend_balance target");
 
     // Per-KL imbalances, at every geometry.
@@ -992,11 +856,7 @@ fn check_terms(name: &str, r: &Value) {
         assert_eq!(got.len(), want.len(), "{name}/{label}: imbalance count");
         for (n, (g, w)) in got.iter().zip(want).enumerate() {
             let a = arr(w);
-            assert_eq!(
-                g.0,
-                a[0].as_str().unwrap(),
-                "{name}/{label}: imbalance {n} key"
-            );
+            assert_eq!(g.0, a[0].as_str().unwrap(), "{name}/{label}: imbalance {n} key");
             if f(&a[1]).is_nan() {
                 assert!(g.1.is_nan(), "{name}/{label}: imbalance {n} must be NaN");
             } else {
@@ -1010,9 +870,7 @@ fn check_terms(name: &str, r: &Value) {
             }
         }
     }
-    check_energies(name, "bend_balance", r, &bv["by_geometry"], |pos| {
-        bb.energy_gradient(pos)
-    });
+    check_energies(name, "bend_balance", r, &bv["by_geometry"], |pos| bb.energy_gradient(pos));
 }
 
 type StemAnchorRef = ((usize, usize), (usize, usize));
@@ -1041,27 +899,14 @@ where
         let g_inf = g.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
         let w_inf = f(&want["grad_inf"]);
         if w_inf.abs() < 1e-9 {
-            assert!(
-                g_inf < 1e-8,
-                "{name}/{term}/{label}: grad_inf {g_inf:e} vs {w_inf:e}"
-            );
+            assert!(g_inf < 1e-8, "{name}/{term}/{label}: grad_inf {g_inf:e} vs {w_inf:e}");
         } else {
-            eq_f(
-                g_inf,
-                w_inf,
-                REL_GRAD,
-                &format!("{name}/{term}/{label}: grad_inf"),
-            );
+            eq_f(g_inf, w_inf, REL_GRAD, &format!("{name}/{term}/{label}: grad_inf"));
         }
         let g_l2 = g.iter().map(|x| x * x).sum::<f64>().sqrt();
         let w_l2 = f(&want["grad_l2"]);
         if w_l2.abs() >= 1e-9 {
-            eq_f(
-                g_l2,
-                w_l2,
-                REL_GRAD,
-                &format!("{name}/{term}/{label}: grad_l2"),
-            );
+            eq_f(g_l2, w_l2, REL_GRAD, &format!("{name}/{term}/{label}: grad_l2"));
         }
     }
 }
@@ -1153,10 +998,7 @@ fn the_two_underwound_designs_close_their_gaps_and_still_fail_the_twist_test() {
             if v["formed"].as_bool().unwrap() {
                 formed += 1;
             }
-            assert!(
-                err > 5.0,
-                "{name}/{key}: must fail the 5 deg tolerance, got {err:.3}"
-            );
+            assert!(err > 5.0, "{name}/{key}: must fail the 5 deg tolerance, got {err:.3}");
             if (17.0..17.4).contains(&err) {
                 in_band += 1;
                 // Loops that failed on register alone closed their gaps.
@@ -1176,10 +1018,7 @@ fn the_two_underwound_designs_close_their_gaps_and_still_fail_the_twist_test() {
         }
         assert_eq!(formed, 0, "{name}: reproduces 0/{total} formed");
         assert_eq!(total, n_loops, "{name}: loop count");
-        assert_eq!(
-            in_band, n_in_band,
-            "{name}: loops in the 17.1-17.3 deg underwound band"
-        );
+        assert_eq!(in_band, n_in_band, "{name}: loops in the 17.1-17.3 deg underwound band");
     }
 }
 
@@ -1203,10 +1042,8 @@ fn the_largest_design_carries_twenty_one_loops_two_of_them_partially_zipped() {
     // Openness uses the MAX rung gap: a genuinely open but partially zipped
     // loop can have first pairs ~10 A and last reaching 24 A, which a
     // mean-based test would call closed.
-    let open: Vec<&KissingLoop> = kls
-        .iter()
-        .filter(|k| k.open_by_geometry_default(&built))
-        .collect();
+    let open: Vec<&KissingLoop> =
+        kls.iter().filter(|k| k.open_by_geometry_default(&built)).collect();
     assert_eq!(
         open.len(),
         2,
@@ -1217,11 +1054,7 @@ fn the_largest_design_carries_twenty_one_loops_two_of_them_partially_zipped() {
         let g = klm::kl_geometry(&built, &kl.pairs);
         let mean_ang = g.mean_gap_nm() * 10.0;
         let max_ang = g.max_gap_nm() * 10.0;
-        assert!(
-            max_ang > 20.0,
-            "{}: worst rung must reach past 20 A, got {max_ang:.2}",
-            kl.key
-        );
+        assert!(max_ang > 20.0, "{}: worst rung must reach past 20 A, got {max_ang:.2}", kl.key);
         assert!(
             mean_ang < max_ang - 3.0,
             "{}: partially zipped — mean {mean_ang:.2} A well below max {max_ang:.2}",

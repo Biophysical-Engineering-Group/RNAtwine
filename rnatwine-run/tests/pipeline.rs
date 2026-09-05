@@ -89,10 +89,7 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
     );
     let fx = fixtures();
     if fx.is_empty() {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the end-to-end pipeline table")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the end-to-end pipeline table"));
         return;
     }
     let mut compared = 0usize;
@@ -115,10 +112,7 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
 
         // All four metrics reported, a capped run never called success,
         // formed never exceeding total.
-        assert!(
-            r.kl_formed_n() <= r.kl_total(),
-            "{name}: formed exceeds total"
-        );
+        assert!(r.kl_formed_n() <= r.kl_total(), "{name}: formed exceeds total");
         assert!(r.energy_final.is_finite(), "{name}: non-finite energy");
 
         let Some((e_ref, t_ref, klf, klt, clash, stacks)) = fold_golden(name) else {
@@ -136,59 +130,33 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
         );
         // Integer counts are asserted EXACTLY, not with a tolerance.
         assert_eq!(r.termination.as_str(), t_ref, "{name}: termination");
-        assert_eq!(
-            (r.kl_formed_n(), r.kl_total()),
-            (klf, klt),
-            "{name}: KL formed"
-        );
+        assert_eq!((r.kl_formed_n(), r.kl_total()), (klf, klt), "{name}: KL formed");
         assert_eq!(r.n_clashes_045, clash, "{name}: hard clashes");
         assert_eq!(r.stacks_disturbed, stacks, "{name}: stacks disturbed");
 
         // ── the run file ────────────────────────────────────────────────────
         let rf = dir.join(format!("{name}.rtrun"));
         let saved = s.to_runfile(None);
-        saved
-            .save(&rf)
-            .unwrap_or_else(|e| panic!("{name}: save: {e:#}"));
+        saved.save(&rf).unwrap_or_else(|e| panic!("{name}: save: {e:#}"));
         let back = RunFile::load(&rf).unwrap_or_else(|e| panic!("{name}: load: {e:#}"));
         assert_eq!(back.summary, saved.summary, "{name}: run summary changed");
         for (a, b) in saved.pos.as_slice().iter().zip(back.pos.as_slice()) {
-            assert_eq!(
-                a.to_bits(),
-                b.to_bits(),
-                "{name}: a coordinate moved on reload"
-            );
+            assert_eq!(a.to_bits(), b.to_bits(), "{name}: a coordinate moved on reload");
         }
-        assert_eq!(
-            back.flags,
-            Flags::adopted(),
-            "{name}: flags changed on reload"
-        );
+        assert_eq!(back.flags, Flags::adopted(), "{name}: flags changed on reload");
 
         // ── the relaxed .dat ────────────────────────────────────────────────
         let dat_out = dir.join(format!("{name}.relaxed.dat"));
         session::write_relaxed_dat(&s, &dat_out)
             .unwrap_or_else(|e| panic!("{name}: write .dat: {e:#}"));
         let text = std::fs::read_to_string(&dat_out).expect("readable");
-        let n_body = text
-            .lines()
-            .skip(3)
-            .filter(|l| !l.trim().is_empty())
-            .count();
-        assert_eq!(
-            n_body, r.n_nt,
-            "{name}: .dat body has {n_body} rows for {} nt",
-            r.n_nt
-        );
+        let n_body = text.lines().skip(3).filter(|l| !l.trim().is_empty()).count();
+        assert_eq!(n_body, r.n_nt, "{name}: .dat body has {n_body} rows for {} nt", r.n_nt);
 
         std::fs::remove_file(&rf).ok();
         std::fs::remove_file(&dat_out).ok();
     }
-    println!(
-        "compared {} of {} folded design(s) against a recorded golden",
-        compared,
-        fx.len()
-    );
+    println!("compared {} of {} folded design(s) against a recorded golden", compared, fx.len());
 }
 
 #[test]
@@ -203,10 +171,7 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
     );
     let fx = fixtures();
     if fx.is_empty() {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the built-geometry export table")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the built-geometry export table"));
         return;
     }
     let mut exported = 0usize;
@@ -263,11 +228,7 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
         );
         std::fs::remove_file(&out).ok();
     }
-    println!(
-        "compared {} of {} exported design(s) against a recorded golden",
-        exported,
-        fx.len()
-    );
+    println!("compared {} of {} exported design(s) against a recorded golden", exported, fx.len());
 }
 
 /// Measures the relaxed-export difference against the coordinate difference so
@@ -292,10 +253,7 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
     };
     let rmsd_pair = |n: &str| -> Option<(f64, f64)> {
         let r = reg?;
-        Some((
-            r.golden_f64(n, "rmsd_rust")?,
-            r.golden_f64(n, "rmsd_python")?,
-        ))
+        Some((r.golden_f64(n, "rmsd_rust")?, r.golden_f64(n, "rmsd_python")?))
     };
 
     println!(
@@ -313,10 +271,7 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
     let mut differing = Vec::new();
     let fx = fixtures();
     if fx.is_empty() {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the relaxed-export attribution")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the relaxed-export attribution"));
         return;
     }
     for (name, dat, reference) in &fx {
@@ -346,16 +301,10 @@ fn the_relaxed_export_difference_is_the_solve_path_divergence_not_an_export_defe
         // Atom count depends only on topology and sequence, not on where the
         // solver stopped, so it must match regardless.
         if let Some((atoms, _, _)) = export_golden(name) {
-            assert_eq!(
-                e.n_atoms, atoms,
-                "{name}: atom count must not depend on the geometry"
-            );
+            assert_eq!(e.n_atoms, atoms, "{name}: atom count must not depend on the geometry");
         }
         // The median must stay at the ideal target of the closure pass.
-        assert!(
-            (e.median_o3p_ang - 1.600).abs() < 1e-3,
-            "{name}: median moved"
-        );
+        assert!((e.median_o3p_ang - 1.600).abs() < 1e-3, "{name}: median moved");
 
         if (e.in_tolerance - py_tol).abs() > 5e-5 || e.n_defects != py_def {
             differing.push((name, (r_rs - r_py).abs()));
@@ -390,10 +339,7 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     // is `configs/coax_off.toml`. A registry that records `coax_off_kl_formed`
     // for a design elects it for this test.
     let Some(reg) = common::designs() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the coax-off recipe check")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the coax-off recipe check"));
         return;
     };
     let Some(name) = common::all_names()
@@ -408,22 +354,14 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     };
     let d = common::optional_design(&name).expect("just named");
     let dat = d.dat.clone();
-    let reference = d
-        .reference
-        .clone()
-        .map(|(rd, _)| rd)
-        .unwrap_or_else(|| dat.clone());
+    let reference = d.reference.clone().map(|(rd, _)| rd).unwrap_or_else(|| dat.clone());
 
     let cfg = root().join("configs").join("coax_off.toml");
-    let mut flags = rnatwine_core::config::Config::load(&cfg)
-        .expect("configs/coax_off.toml must load")
-        .flags;
+    let mut flags =
+        rnatwine_core::config::Config::load(&cfg).expect("configs/coax_off.toml must load").flags;
     // The x4 boost is not in the config; it is supplied here as the recipe
     // supplies it.
-    assert_eq!(
-        flags.kl_diag_scale, None,
-        "coax_off.toml must not carry the boost"
-    );
+    assert_eq!(flags.kl_diag_scale, None, "coax_off.toml must not carry the boost");
     flags.kl_diag_scale = Some(4.0);
 
     let files = DesignFiles::discover(&dat).expect("this design");
@@ -455,30 +393,18 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     // ordering cannot silently swap which threshold applies to which loop.
     let clasp: Vec<&_> = r.kl.iter().filter(|k| !k.was_closed).collect();
     let body: Vec<&_> = r.kl.iter().filter(|k| k.was_closed).collect();
-    assert_eq!(
-        clasp.len(),
-        1,
-        "this design has one loop the solver had to close"
-    );
+    assert_eq!(clasp.len(), 1, "this design has one loop the solver had to close");
     assert_eq!(body.len(), 4, "and four that only had to re-register");
 
     let c = clasp[0];
-    assert!(
-        c.formed,
-        "the clasp must form: twist error {} deg",
-        c.twist_error_deg
-    );
+    assert!(c.formed, "the clasp must form: twist error {} deg", c.twist_error_deg);
     assert!(
         (c.twist_error_deg - 3.595).abs() < 0.5,
         "the clasp's twist error {} deg has moved away from Python's 3.595",
         c.twist_error_deg
     );
     for k in &body {
-        assert!(
-            k.formed,
-            "body loop {} must form: {} deg",
-            k.key, k.twist_error_deg
-        );
+        assert!(k.formed, "body loop {} must form: {} deg", k.key, k.twist_error_deg);
         assert!(
             (k.twist_error_deg - 0.765).abs() < 0.2,
             "body loop {}'s twist error {} deg has moved away from Python's ~0.765",
@@ -495,11 +421,7 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     }
 
     // The delivered diagonal stiffness, read back rather than assumed.
-    let dg = solved
-        .state
-        .kl_diag
-        .as_ref()
-        .expect("the boost must be recorded");
+    let dg = solved.state.kl_diag.as_ref().expect("the boost must be recorded");
     assert_eq!(dg.n_edges, 50, "this design has 50 KL diagonal edges");
     assert!(
         (dg.k_after.expect("k_after") - 120_000.0).abs() < 1e-6,
@@ -508,11 +430,7 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     );
 
     // The formed-rest pose converged, so the retargeted rests rest on formed geometry.
-    let (pose, weld) = solved
-        .state
-        .kl_formed_rest
-        .as_ref()
-        .expect("formed rest ran");
+    let (pose, weld) = solved.state.kl_formed_rest.as_ref().expect("formed rest ran");
     assert!(pose.converged, "a capped pose is not the formed geometry");
     assert_eq!(weld.n_weld, 365, "welds retargeted, against Python's 365");
 

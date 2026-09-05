@@ -1,34 +1,12 @@
 //! What the shell does when you press a button: find a design's files, solve it
 //! off the UI thread, save the run, write a relaxed `.dat`, export a PDB.
 //!
-//! Everything here is headless and unit-tested: nothing in this file knows about
-//! egui, so the whole load/solve/export path can be exercised without a window.
-//! # The worker thread and the cancel button
+//! Headless and unit-tested - nothing here depends on egui.
 //!
-//! [`SolveHandle::spawn`] runs the fold on a `std::thread` and streams
-//! [`Progress`] through an `mpsc` channel. Cancellation is a shared
-//! `AtomicBool` the observer polls once per iterate.
+//! Solving stays single-threaded across designs: parallel gradient reduction
+//! would change floating-point summation order that the parity suite depends on.
 //!
-//! A cancelled solve returns **no geometry**. That is
-//! [`rnatwine_core::solve::lbfgs::Outcome`]'s guarantee and this module keeps
-//! it: `SolveOutcome::Cancelled` has no positions field. The live preview is a
-//! separate thing — it is a *copy* taken at intervals and explicitly labelled
-//! mid-solve, never promoted to a result.
-//!
-//! # Why not rayon
-//!
-//! Not cost: a small design's iterate is tens of microseconds, close enough to a
-//! rayon fork-join that the overhead would eat the gain, but a large one's is
-//! ~1 ms, where intra-iterate parallelism could pay.
-//!
-//! The reason is determinism. Parallelising the gradient reduction changes the
-//! summation order, and floating-point addition is not associative: every energy
-//! recorded is the output of one specific sequence of iterates, and the parity
-//! suite is written against them. A parallel reduction would move the last digits,
-//! leaving no way to tell a real regression from reassociation.
-//!
-//! The parallelism free of this problem is across *designs* — each solve is
-//! independent — which belongs in a batch driver, not in the solver.
+//! Long-form notes: docs/app.md
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -66,27 +44,13 @@ pub struct DesignFiles {
 impl DesignFiles {
     /// Find a design's siblings from any one of its files.
     ///
-    /// The user picks `design.dat` (or the forces file, or the `.txt`) and the
-    /// rest are located from the stem. Both `<stem>_forces.txt` and `<stem>.txt`
-    /// end in `.txt`, so a picked `.txt` is disambiguated by whether its stem
-    /// ends in `_forces`.
-    ///
-    /// # Errors
-    ///
-    /// Names every required file that is missing, rather than the first — a user
-    /// who is short two files should learn that in one message.
+    /// Missing required files are all named at once, not just the first.
     pub fn discover(picked: &Path) -> Result<Self> {
         let dir = picked.parent().unwrap_or_else(|| Path::new("."));
-        let file = picked
-            .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let file = picked.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
 
         // Strip the extension, then `_forces` if the pick was the forces file.
-        let stem = file
-            .rsplit_once('.')
-            .map_or(file.as_str(), |(s, _)| s)
-            .to_string();
+        let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string();
         let stem = stem.strip_suffix("_forces").unwrap_or(&stem).to_string();
         if stem.is_empty() {
             bail!("{} has no filename stem to work from", picked.display());
@@ -98,11 +62,9 @@ impl DesignFiles {
         let top = dir.join(format!("{stem}.top"));
 
         let mut missing = Vec::new();
-        for (label, p) in [
-            ("<stem>.dat", &dat),
-            ("<stem>_forces.txt", &forces),
-            ("<stem>.txt", &txt),
-        ] {
+        for (label, p) in
+            [("<stem>.dat", &dat), ("<stem>_forces.txt", &forces), ("<stem>.txt", &txt)]
+        {
             if !p.exists() {
                 missing.push(format!("{label} ({})", p.display()));
             }
@@ -128,14 +90,12 @@ impl DesignFiles {
 
     /// The sequence recovered from the `.top`, or empty when there is none.
     ///
-    /// Uses [`rnatwine_core::io::top::read_sequence_with_placeholders`], **not**
-    /// the plain reader: designs here carry `N`/`K` placeholders, and the plain
-    /// reader returns `[]` for them silently.
+    /// Uses the placeholder-aware reader: the plain reader silently returns `[]` for N/K placeholders.
     #[must_use]
     pub fn sequence(&self) -> Vec<char> {
-        self.top.as_ref().map_or_else(Vec::new, |p| {
-            rnatwine_core::io::top::read_sequence_with_placeholders(p)
-        })
+        self.top
+            .as_ref()
+            .map_or_else(Vec::new, |p| rnatwine_core::io::top::read_sequence_with_placeholders(p))
     }
 
     /// Whether the recovered sequence carries N/K placeholders — meaning the
@@ -143,9 +103,7 @@ impl DesignFiles {
     /// pair-consistent sequence rather than use a designed one.
     #[must_use]
     pub fn has_placeholders(&self) -> bool {
-        self.sequence()
-            .iter()
-            .any(|c| matches!(c, 'N' | 'K' | 'n' | 'k'))
+        self.sequence().iter().any(|c| matches!(c, 'N' | 'K' | 'n' | 'k'))
     }
 
     /// Read the `.top` and `.txt` as text, for the exporter's sequence
@@ -153,9 +111,7 @@ impl DesignFiles {
     #[must_use]
     pub fn texts(&self) -> (Option<String>, Option<String>) {
         (
-            self.top
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok()),
+            self.top.as_ref().and_then(|p| std::fs::read_to_string(p).ok()),
             std::fs::read_to_string(&self.txt).ok(),
         )
     }
@@ -313,15 +269,7 @@ impl SolveHandle {
             let _ = rtx.send(out);
         });
 
-        Self {
-            progress: prx,
-            result: rrx,
-            cancel,
-            preview,
-            snapshots,
-            last: None,
-            finished: false,
-        }
+        Self { progress: prx, result: rrx, cancel, preview, snapshots, last: None, finished: false }
     }
 
     /// Ask the solve to stop at its next iterate.
@@ -358,9 +306,7 @@ impl SolveHandle {
 
     /// The most recent mid-solve geometry snapshot, if any.
     ///
-    /// **This is not a result.** It is the free-variable vector at some iterate,
-    /// which is not a minimum and has not been scored. A UI showing it must say
-    /// so; `rnatwine_app::app` labels it "mid-solve preview".
+    /// Not a result: an unscored free-variable vector from some iterate - callers must label it as a preview.
     #[must_use]
     pub fn preview(&self) -> Option<Vec<f64>> {
         self.preview.lock().ok().and_then(|g| g.clone())
@@ -382,6 +328,7 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     // Carried on `Flags` since the CLI, app and run file all pass it around; if
     // it did not reach this call it would silently fall back to `coarse`.
     opts.kl_template_source = flags.kl_template_source;
+    opts.kl_weld_motif = flags.kl_weld_motif;
     opts
 }
 
@@ -395,12 +342,7 @@ fn run_solve(
     preview: &Arc<Mutex<Option<Vec<f64>>>>,
     snapshots: &Arc<AtomicUsize>,
 ) -> SolveOutcome {
-    match solve_blocking(
-        files,
-        flags,
-        reference,
-        Some((tx, cancel, preview, snapshots)),
-    ) {
+    match solve_blocking(files, flags, reference, Some((tx, cancel, preview, snapshots))) {
         Ok(Some(s)) => SolveOutcome::Done(Box::new(s)),
         Ok(None) => SolveOutcome::Cancelled { n_iter: 0 },
         Err(e) => SolveOutcome::Failed(format!("{e:#}")),
@@ -416,12 +358,7 @@ type Wiring<'a> = (
 
 /// Build, assemble, fold and score a design, on the calling thread.
 ///
-/// This is the single solve path shared by the worker thread, the CLI and the
-/// tests. Returns `Ok(None)` when the observer cancelled.
-///
-/// # Errors
-///
-/// Propagates `build_case`, the assembly and the relaxation.
+/// Shared by the worker thread, CLI and tests. Returns `Ok(None)` if cancelled.
 pub fn solve_blocking(
     files: &DesignFiles,
     flags: &Flags,
@@ -429,13 +366,9 @@ pub fn solve_blocking(
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
     let t0 = std::time::Instant::now();
-    let mut case = build_case(
-        &files.dat,
-        &files.forces,
-        &files.txt,
-        &case_options(flags, reference),
-    )
-    .with_context(|| format!("build_case({})", files.name))?;
+    let mut case =
+        build_case(&files.dat, &files.forces, &files.txt, &case_options(flags, reference))
+            .with_context(|| format!("build_case({})", files.name))?;
     let build_s = t0.elapsed().as_secs_f64();
 
     let t1 = std::time::Instant::now();
@@ -481,28 +414,15 @@ pub fn solve_blocking(
         energy: eg.energy,
         build_s,
         solve_s,
-        // The assembly record travels with the result: it carries the delivered
-        // KL-diagonal stiffness and formed-rest pose convergence, both facts
-        // about the model this structure was solved under.
+        // Assembly record carries the delivered KL-diagonal stiffness and formed-rest convergence.
         state,
     }))
 }
 
-/// Write the relaxed structure as an oxDNA `.dat`.
+/// Write the relaxed structure as an oxDNA `.dat`, copying the header and box line
+/// from the design's own `.dat` verbatim.
 ///
-/// The design's own `.dat` is the template — its header and box line are copied
-/// verbatim and the orientation vectors are rotated to follow the relaxed
-/// geometry.
-///
-/// The written file carries a one-line stamp on its `E =` header line naming the
-/// run as adopted-path or listing its deviations — see [`crate::provenance`].
-/// The flags come from `solved.flags`, the set this structure was actually
-/// solved under, so a stamp cannot describe a different run from the
-/// coordinates beneath it.
-///
-/// # Errors
-/// Propagates the writer, including a particle-count mismatch, and the write
-/// itself.
+/// Stamps the `E =` header line with the flags this structure was solved under - see [`crate::provenance`].
 pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
     let out = out.as_ref();
     // Render, stamp, write — not write-then-rewrite — so a failure to stamp
@@ -521,9 +441,7 @@ pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
 
 /// The four numbers an export must be judged by.
 ///
-/// **Never the atom count alone.** A torn backbone has the same atom count as a
-/// correct structure; the in-tolerance fraction and the defect count are what
-/// separate them.
+/// Never the atom count alone: a torn backbone has the same atom count as a correct structure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportSummary {
     /// Atoms written.
@@ -573,22 +491,10 @@ pub enum Geometry {
     Relaxed,
 }
 
-/// Export an atomistic PDB.
+/// Export an atomistic PDB; refuses coordinates that don't match the topology.
 ///
-/// `export_pdb` refuses a coordinate array that does not match the topology, so
-/// "export before solving" and "export after solving" safely share this one
-/// entry point.
-///
-/// # `flags` is required, not optional
-///
-/// The written file gets `REMARK 250` records naming the parameter set it
-/// came from. Taking the flags as a parameter rather than an ambient
-/// default means a caller cannot forget to say which flags it exported
-/// under. Pass `&rnatwine_core::config::Flags::adopted()` when exporting
-/// from built coordinates that no solve touched.
-///
-/// # Errors
-/// Propagates the exporter, and the re-write that adds the records.
+/// `flags` is required - pass `Flags::adopted()` when exporting unsolved coordinates,
+/// since the written file's `REMARK 250` records name the parameter set used.
 pub fn export_pdb(
     files: &DesignFiles,
     case: &RelaxationCase,
@@ -598,9 +504,7 @@ pub fn export_pdb(
 ) -> Result<ExportSummary> {
     let pos_ang = to_angstrom(pos_nm);
     let (top, txt) = files.texts();
-    // Options are DEFAULTS, not configurable from the UI: `kl_relax_ends` is
-    // RETRACTED, and `stack_axis_flip` is a test hook for the
-    // coordinate-attribution test. Neither is a modelling choice.
+    // Defaults only: `kl_relax_ends` is RETRACTED, `stack_axis_flip` is test-only.
     let opts = rnatwine_pdb::ExportOptions::default();
     let rep = rnatwine_pdb::export_pdb(
         case,
@@ -613,10 +517,7 @@ pub fn export_pdb(
     )
     .with_context(|| format!("exporting {}", out.as_ref().display()))?;
 
-    // Added AFTER the writer, not inside it: `rnatwine_pdb::write::render_pdb`'s
-    // output is asserted byte-identical against a reference in
-    // `writer_parity.rs`, and inserting records there would break that test.
-    // REMARK records are not atoms and do not affect the measurements below.
+    // Added after the writer, not inside: `render_pdb` output is byte-parity tested.
     crate::provenance::stamp_pdb_file(out.as_ref(), flags)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
 
@@ -642,8 +543,7 @@ pub fn to_angstrom(pos_nm: &Positions) -> Vec<[f64; 3]> {
 
 /// Build the ball-and-stick structure for the viewer.
 ///
-/// # Errors
-/// Propagates the exporter.
+/// Propagates the exporter's errors.
 pub fn atomistic_for(
     files: &DesignFiles,
     case: &RelaxationCase,
@@ -660,104 +560,5 @@ pub fn atomistic_for(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rnatwine_session_{name}"));
-        std::fs::create_dir_all(&d).expect("scratch dir");
-        d
-    }
-
-    fn touch(dir: &Path, name: &str) -> PathBuf {
-        let p = dir.join(name);
-        std::fs::write(&p, b"x").expect("write");
-        p
-    }
-
-    #[test]
-    fn picking_any_sibling_finds_the_whole_triple() {
-        let d = scratch("siblings");
-        let dat = touch(&d, "demo.dat");
-        let forces = touch(&d, "demo_forces.txt");
-        let txt = touch(&d, "demo.txt");
-        let top = touch(&d, "demo.top");
-        // All four entry points must agree.
-        for pick in [&dat, &forces, &txt, &top] {
-            let f = DesignFiles::discover(pick).expect("discover");
-            assert_eq!(f.name, "demo");
-            assert_eq!(f.dat, dat);
-            assert_eq!(f.forces, forces);
-            assert_eq!(f.txt, txt, "picked {}", pick.display());
-            assert_eq!(f.top.as_ref(), Some(&top));
-        }
-        std::fs::remove_dir_all(&d).ok();
-    }
-
-    #[test]
-    fn a_forces_pick_is_not_mistaken_for_the_structure_txt() {
-        // Both end in `.txt`; the `_forces` suffix disambiguates. Get this
-        // wrong and the stem becomes "demo_forces", which finds nothing.
-        let d = scratch("forcespick");
-        touch(&d, "demo.dat");
-        let forces = touch(&d, "demo_forces.txt");
-        touch(&d, "demo.txt");
-        let f = DesignFiles::discover(&forces).expect("discover");
-        assert_eq!(f.name, "demo");
-        std::fs::remove_dir_all(&d).ok();
-    }
-
-    #[test]
-    fn a_missing_top_is_normal_and_a_missing_triple_member_is_not() {
-        let d = scratch("notop");
-        let dat = touch(&d, "plus2.dat");
-        touch(&d, "plus2_forces.txt");
-        touch(&d, "plus2.txt");
-        // A design without a .top must load anyway.
-        let f = DesignFiles::discover(&dat).expect("a missing .top is not an error");
-        assert!(f.top.is_none());
-        assert!(f.sequence().is_empty());
-
-        std::fs::remove_file(d.join("plus2_forces.txt")).expect("remove");
-        let e = DesignFiles::discover(&dat).expect_err("a missing forces file IS an error");
-        let m = format!("{e}");
-        assert!(m.contains("_forces.txt"), "{m}");
-        std::fs::remove_dir_all(&d).ok();
-    }
-
-    #[test]
-    fn every_missing_file_is_named_at_once_not_just_the_first() {
-        let d = scratch("allmissing");
-        let dat = d.join("ghost.dat");
-        let e = DesignFiles::discover(&dat).expect_err("nothing exists");
-        let m = format!("{e}");
-        assert!(
-            m.contains(".dat") && m.contains("_forces.txt") && m.contains(".txt"),
-            "{m}"
-        );
-        std::fs::remove_dir_all(&d).ok();
-    }
-
-    #[test]
-    fn the_export_summary_line_carries_all_four_numbers() {
-        // A torn backbone has the same atom count as a correct structure, so the
-        // atom count must never travel alone.
-        let s = ExportSummary {
-            n_atoms: 15337,
-            in_tolerance: 0.9638,
-            median_o3p_ang: 1.600,
-            n_defects: 26,
-            seq_source: "from the .top".into(),
-        };
-        let l = s.line();
-        for token in ["15337", "0.9638", "1.600", "26"] {
-            assert!(l.contains(token), "{token} missing from {l:?}");
-        }
-    }
-
-    #[test]
-    fn nanometres_become_angstrom_for_the_exporter() {
-        let p = Positions::from_rows(&[[1.0, -2.5, 0.0]]);
-        assert_eq!(to_angstrom(&p), vec![[10.0, -25.0, 0.0]]);
-    }
-}
+#[path = "tests/session.rs"]
+mod tests;

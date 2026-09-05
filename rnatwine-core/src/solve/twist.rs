@@ -1,12 +1,18 @@
-//! Per-step twist restraint: each base-pair step rests at its built twist and
-//! pays a harmonic penalty for deviation.
+//! Per-step twist restraint: rests at the built twist, pays a harmonic penalty for deviation.
 //!
-//! Without this term the stack truss has no torsional stiffness: an `n`-bp
-//! stack built from rungs and cross-diagonals retains `n - 2` internal
-//! zero-energy modes, one of which is coherent over/under-twist.
+//! Without this term an `n`-bp stack truss retains `n - 2` internal
+//! zero-energy modes, including coherent over/under-twist.
+//!
+//! Two observables, chosen by [`TwistAxis`]: the rung rotation about the chord
+//! between the step's two rung midpoints (`Midpoint`, the adopted one, stiffness
+//! [`K_TWIST`]), or about a chord spanning one A-form turn of midpoints
+//! (`OneTurn`, stiffness [`K_TWIST_ONE_TURN`], floor [`MIN_ONE_TURN_BP`]).
+//!
+//! Long-form notes: docs/term_reference.md
 
 use crate::geom::{norm, sub, Positions, Vec3};
 use crate::linalg::{cross, scale};
+use crate::{Error, Result};
 
 /// Rise per base pair, nm — the A-form step used throughout this crate.
 pub const RISE_NM: f64 = 0.281;
@@ -16,39 +22,79 @@ pub const C_TORSION: f64 = 428.0;
 
 /// Gain of the measured twist observable relative to true helical twist.
 ///
-/// Reading twist between midpoint-to-midpoint axes rather than about the true
-/// helical axis over-reads by this fixed factor. Only the gain affects energy,
-/// not the absolute offset.
+/// Only the gain affects energy, not the absolute offset - reading between midpoint axes over-reads by this fixed factor.
 pub const TWIST_OBS_GAIN: f64 = 1.4312;
 
 /// Per-step twist stiffness, pN*nm/rad^2.
 ///
-/// A stack of `n` steps twisted by `dphi_true` per step costs `0.5 (C/h)
-/// dphi_true^2` per step. The observable moves by `GAIN * dphi_true`, so
-/// calibrating in the observable's own coordinate needs `k = (C/h) / GAIN^2`.
-/// Omitting `GAIN^2` makes the term too stiff by `GAIN^2`; it must not be
-/// dropped.
+/// Calibrated in the observable's own coordinate: `k = (C/h) / GAIN^2`; omitting `GAIN^2` makes the term too stiff by that factor and must not be dropped.
 pub const K_TWIST: f64 = (C_TORSION / RISE_NM) / (TWIST_OBS_GAIN * TWIST_OBS_GAIN);
+
+/// Per-step twist stiffness for the one-turn-chord observable, pN*nm/rad^2.
+///
+/// That observable has unit gain against true helical twist, so `k = C/h` with no gain correction.
+pub const K_TWIST_ONE_TURN: f64 = C_TORSION / RISE_NM;
+
+/// Steps spanned by the one-turn axis chord: eleven A-form steps make one turn, so the midpoint spiral cancels along the chord.
+pub const ONE_TURN_STEPS: usize = 11;
+
+/// Shortest stack the one-turn observable restrains, base pairs.
+///
+/// Below this the chord is too short for the spiral to cancel and the axis error grows sharply, as in `curl::MIN_AXIS_BP`.
+pub const MIN_ONE_TURN_BP: usize = 8;
+
+/// Which chord a step's rung rotation is measured about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TwistAxis {
+    /// The chord between the step's two rung midpoints. The adopted observable.
+    #[default]
+    Midpoint,
+    /// The chord between rung midpoints [`ONE_TURN_STEPS`] steps apart, centred on the step.
+    OneTurn,
+}
+
+impl TwistAxis {
+    /// Every accepted name, in the order a panel offers them; the first is the default.
+    pub const NAMES: [&'static str; 2] = ["midpoint", "one_turn"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Midpoint => Self::NAMES[0],
+            Self::OneTurn => Self::NAMES[1],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "midpoint" => Ok(Self::Midpoint),
+            "one_turn" => Ok(Self::OneTurn),
+            other => Err(Error::Inconsistent(format!(
+                "twist_axis = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+}
 
 /// Minimum stack length to restrain, base pairs.
 ///
-/// A 1-bp "stack" has no step; 2 bp gives a single step whose local axis is
-/// poorly defined.
+/// A 1-bp "stack" has no step; 2 bp gives a step with a poorly defined axis.
 pub const MIN_STACK_BP: usize = 3;
 
 /// Perpendicular rung length below which a step is degenerate and exerts no force, nm.
 ///
-/// A base-pair rung's component perpendicular to the local helix axis is
-/// nonzero in ideal A-form geometry. Below this threshold the rung is
-/// effectively parallel to the axis, the twist angle about it is undefined,
-/// and the analytic gradient diverges.
+/// Below this the rung is effectively parallel to the axis, twist is undefined, and the analytic gradient diverges.
 pub const TWIST_DEGENERATE_PERP_NM: f64 = 0.005;
 
-/// Asymmetry between under- and overtwist. `1.0` is the symmetric harmonic.
+/// Asymmetry between under- and overtwist; `1.0` is the symmetric harmonic.
 ///
-/// A multiplier on the undertwist side only, set empirically: undertwisting
-/// opens backbone separation while overtwisting merely shortens the helix, so
-/// the two sides are not physically equivalent.
+/// Multiplies the undertwist side only - undertwisting opens backbone separation while overtwist merely shortens the helix, so the two are not equivalent.
 pub const TWIST_UNDER_PENALTY: f64 = 1.0;
 
 /// One restrained base-pair step: `(a1, b1, a2, b2)` nucleotide indices.
@@ -56,19 +102,15 @@ pub type TwistStep = (usize, usize, usize, usize);
 
 /// Base-pair steps to restrain.
 ///
-/// `exclude_pairs` drops any step touching a listed base pair — used for the
-/// pairs of a kissing loop that has not closed yet, since welding such a step
-/// at built geometry would prevent it from closing.
+/// `exclude_pairs` drops steps touching an unclosed kissing-loop pair, since welding one at built geometry would block it from closing.
 #[must_use]
 pub fn twist_steps(
     segments: &[Vec<(usize, usize)>],
     exclude_pairs: &[(usize, usize)],
     min_bp: usize,
 ) -> Vec<TwistStep> {
-    let ex: std::collections::HashSet<(usize, usize)> = exclude_pairs
-        .iter()
-        .map(|&(i, j)| (i.min(j), i.max(j)))
-        .collect();
+    let ex: std::collections::HashSet<(usize, usize)> =
+        exclude_pairs.iter().map(|&(i, j)| (i.min(j), i.max(j))).collect();
     let mut out = Vec::new();
     for seg in segments {
         if seg.len() < min_bp {
@@ -86,27 +128,10 @@ pub fn twist_steps(
     out
 }
 
-/// Twist angle of one step, and `d(phi)/d(position)` for its four nucleotides.
+/// Signed rotation from rung `v1` to rung `v2` about the chord `u`, and `d(phi)/d(v1, v2, u)`.
 ///
-/// The angle is `atan2(s, c)` with `s = uhat . (v1 x v2)` and
-/// `c = v1.v2 - (v1.uhat)(v2.uhat)` — the signed rotation of the rung vector
-/// about the local step axis `uhat`, the base-pair-midpoint direction.
-///
-/// Returns `(phi, grad)` with `grad` ordered `(a1, b1, a2, b2)`. `grad` is all
-/// zeros at a degenerate step (see [`TWIST_DEGENERATE_PERP_NM`]): at a
-/// singularity the force direction is undefined, not merely large, so a
-/// reciprocal floor on `1/den` must not be used instead.
-#[must_use]
-pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
-    let (i_a1, i_b1, i_a2, i_b2) = step;
-    let (a1, b1, a2, b2) = (pos.row(i_a1), pos.row(i_b1), pos.row(i_a2), pos.row(i_b2));
-    let v1 = sub(b1, a1);
-    let v2 = sub(b2, a2);
-    let u = [
-        0.5 * (a2[0] + b2[0]) - 0.5 * (a1[0] + b1[0]),
-        0.5 * (a2[1] + b2[1]) - 0.5 * (a1[1] + b1[1]),
-        0.5 * (a2[2] + b2[2]) - 0.5 * (a1[2] + b1[2]),
-    ];
+/// `None` gradient at a degenerate step (see [`TWIST_DEGENERATE_PERP_NM`]) - the force direction is undefined there, so do not use a reciprocal floor on `1/den` instead.
+fn rotation_about(v1: Vec3, v2: Vec3, u: Vec3) -> (f64, Option<[Vec3; 3]>) {
     let un = norm(u);
     let uh = scale(u, 1.0 / un);
     let cx = cross(v1, v2);
@@ -120,7 +145,7 @@ pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
     // `sqrt(den)` is the perpendicular rung length: the singular case.
     let perp = den.max(0.0).sqrt();
     if perp < TWIST_DEGENERATE_PERP_NM {
-        return (phi, [[0.0; 3]; 4]);
+        return (phi, None);
     }
     let w = 1.0 / den;
 
@@ -133,11 +158,7 @@ pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
     let kk = c * w;
     let ll = s * w;
     let comb = |dsx: Vec3, dcx: Vec3| -> Vec3 {
-        [
-            kk * dsx[0] - ll * dcx[0],
-            kk * dsx[1] - ll * dcx[1],
-            kk * dsx[2] - ll * dcx[2],
-        ]
+        [kk * dsx[0] - ll * dcx[0], kk * dsx[1] - ll * dcx[1], kk * dsx[2] - ll * dcx[2]]
     };
     let dphi_v1 = comb(ds_v1, dc_v1);
     let dphi_v2 = comb(ds_v2, dc_v2);
@@ -145,6 +166,32 @@ pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
     // uh = u/|u|  ->  d/du = (I - uh uh^T)/|u|
     let proj = crate::geom::dot(dphi_uh, uh);
     let dphi_u = scale(sub(dphi_uh, scale(uh, proj)), 1.0 / un);
+    (phi, Some([dphi_v1, dphi_v2, dphi_u]))
+}
+
+/// Half the difference of two pair midpoints, `mid(hi) - mid(lo)`, from four site rows.
+fn midpoint_chord(lo_a: Vec3, lo_b: Vec3, hi_a: Vec3, hi_b: Vec3) -> Vec3 {
+    [
+        0.5 * (hi_a[0] + hi_b[0]) - 0.5 * (lo_a[0] + lo_b[0]),
+        0.5 * (hi_a[1] + hi_b[1]) - 0.5 * (lo_a[1] + lo_b[1]),
+        0.5 * (hi_a[2] + hi_b[2]) - 0.5 * (lo_a[2] + lo_b[2]),
+    ]
+}
+
+/// Twist angle of one step about its midpoint chord, and `d(phi)/d(position)` for its four nucleotides.
+///
+/// `grad` is all zero at a degenerate step (see [`TWIST_DEGENERATE_PERP_NM`]).
+#[must_use]
+pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
+    let (i_a1, i_b1, i_a2, i_b2) = step;
+    let (a1, b1, a2, b2) = (pos.row(i_a1), pos.row(i_b1), pos.row(i_a2), pos.row(i_b2));
+    let v1 = sub(b1, a1);
+    let v2 = sub(b2, a2);
+    let u = midpoint_chord(a1, b1, a2, b2);
+    let (phi, d) = rotation_about(v1, v2, u);
+    let Some([dphi_v1, dphi_v2, dphi_u]) = d else {
+        return (phi, [[0.0; 3]; 4]);
+    };
 
     // v1 = b1 - a1, v2 = b2 - a2, u = (a2 + b2)/2 - (a1 + b1)/2
     let half = scale(dphi_u, 0.5);
@@ -157,10 +204,87 @@ pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
     (phi, g)
 }
 
+/// One step with its one-turn chord: the rung step, then the `lo` and `hi` pairs whose midpoints end the chord.
+pub type ChordStep = (TwistStep, (usize, usize), (usize, usize));
+
+/// Pair indices `(lo, hi)` ending the one-turn chord for step `k` of an `n`-bp stack.
+///
+/// Centred on the step, `hi - lo = ONE_TURN_STEPS`, shifted to stay inside the stack; a stack shorter than a turn uses its whole chord. Requires `n >= 2`.
+#[must_use]
+pub fn one_turn_chord(k: usize, n: usize) -> (usize, usize) {
+    let last = n - 1;
+    let lo = k.saturating_sub(ONE_TURN_STEPS / 2);
+    let hi = lo + ONE_TURN_STEPS;
+    if hi > last {
+        (last.saturating_sub(ONE_TURN_STEPS), last)
+    } else {
+        (lo, hi)
+    }
+}
+
+/// Base-pair steps to restrain about the one-turn chord.
+///
+/// As [`twist_steps`], with the stack floor raised to [`MIN_ONE_TURN_BP`]; `exclude_pairs` applies to the rung pairs, not the chord ends.
+#[must_use]
+pub fn one_turn_steps(
+    segments: &[Vec<(usize, usize)>],
+    exclude_pairs: &[(usize, usize)],
+    min_bp: usize,
+) -> Vec<ChordStep> {
+    let ex: std::collections::HashSet<(usize, usize)> =
+        exclude_pairs.iter().map(|&(i, j)| (i.min(j), i.max(j))).collect();
+    let mut out = Vec::new();
+    for seg in segments {
+        if seg.len() < min_bp.max(MIN_ONE_TURN_BP) {
+            continue;
+        }
+        for k in 0..seg.len() - 1 {
+            let (a1, b1) = seg[k];
+            let (a2, b2) = seg[k + 1];
+            if ex.contains(&(a1.min(b1), a1.max(b1))) || ex.contains(&(a2.min(b2), a2.max(b2))) {
+                continue;
+            }
+            let (lo, hi) = one_turn_chord(k, seg.len());
+            out.push(((a1, b1, a2, b2), seg[lo], seg[hi]));
+        }
+    }
+    out
+}
+
+/// Twist angle of one step about its one-turn chord, and `d(phi)/d(position)` for its eight sites.
+///
+/// `grad` is ordered `(a1, b1, a2, b2, lo_a, lo_b, hi_a, hi_b)`; a chord end may coincide with a rung pair, in which case the caller sums the two slots. All zero at a degenerate step.
+#[must_use]
+pub fn phi_and_grad_one_turn(pos: &Positions, step: ChordStep) -> (f64, [Vec3; 8]) {
+    let ((i_a1, i_b1, i_a2, i_b2), (i_la, i_lb), (i_ha, i_hb)) = step;
+    let (a1, b1, a2, b2) = (pos.row(i_a1), pos.row(i_b1), pos.row(i_a2), pos.row(i_b2));
+    let v1 = sub(b1, a1);
+    let v2 = sub(b2, a2);
+    let u = midpoint_chord(pos.row(i_la), pos.row(i_lb), pos.row(i_ha), pos.row(i_hb));
+    let (phi, d) = rotation_about(v1, v2, u);
+    let Some([dphi_v1, dphi_v2, dphi_u]) = d else {
+        return (phi, [[0.0; 3]; 8]);
+    };
+
+    // v1 = b1 - a1, v2 = b2 - a2, u = (hi_a + hi_b)/2 - (lo_a + lo_b)/2
+    let half = scale(dphi_u, 0.5);
+    let neg_half = scale(half, -1.0);
+    let g = [
+        scale(dphi_v1, -1.0), // a1
+        dphi_v1,              // b1
+        scale(dphi_v2, -1.0), // a2
+        dphi_v2,              // b2
+        neg_half,             // lo_a
+        neg_half,             // lo_b
+        half,                 // hi_a
+        half,                 // hi_b
+    ];
+    (phi, g)
+}
+
 /// Restraint on per-step twist, resting at the built geometry.
 ///
-/// Harmonic by default; with `under_penalty > 1` the undertwist side is
-/// stiffer, so a stack that must absorb a phase error prefers to overwind.
+/// Harmonic by default; `under_penalty > 1` stiffens the undertwist side, so a stack absorbing phase error prefers to overwind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TwistTerm {
     /// The restrained steps, `(a1, b1, a2, b2)`.
@@ -173,10 +297,14 @@ pub struct TwistTerm {
     pub n_nt: usize,
     /// Undertwist multiplier; see [`TWIST_UNDER_PENALTY`].
     pub under_penalty: f64,
+    /// Which chord the rung rotation is measured about.
+    pub axis: TwistAxis,
+    /// Chord end pairs `(lo, hi)` per step; empty under [`TwistAxis::Midpoint`].
+    pub chords: Vec<((usize, usize), (usize, usize))>,
 }
 
 impl TwistTerm {
-    /// Build from the built geometry.
+    /// Build from the built geometry, measuring about the midpoint chord.
     #[must_use]
     pub fn new(
         pos_built: &Positions,
@@ -188,16 +316,95 @@ impl TwistTerm {
         under_penalty: f64,
     ) -> Self {
         let steps = twist_steps(segments, exclude_pairs, min_bp);
-        let phi0 = steps
-            .iter()
-            .map(|&s| phi_and_grad(pos_built, s).0)
-            .collect();
+        let phi0 = steps.iter().map(|&s| phi_and_grad(pos_built, s).0).collect();
         Self {
             steps,
             k: k * scale_factor,
             phi0,
             n_nt: pos_built.len(),
             under_penalty,
+            axis: TwistAxis::Midpoint,
+            chords: Vec::new(),
+        }
+    }
+
+    /// Build from the built geometry about the chosen chord.
+    ///
+    /// `k` is the stiffness for that observable ([`K_TWIST`] or [`K_TWIST_ONE_TURN`]); the caller picks it, since the two are calibrated in different coordinates.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_axis(
+        pos_built: &Positions,
+        segments: &[Vec<(usize, usize)>],
+        k: f64,
+        exclude_pairs: &[(usize, usize)],
+        min_bp: usize,
+        scale_factor: f64,
+        under_penalty: f64,
+        axis: TwistAxis,
+    ) -> Self {
+        match axis {
+            TwistAxis::Midpoint => Self::new(
+                pos_built,
+                segments,
+                k,
+                exclude_pairs,
+                min_bp,
+                scale_factor,
+                under_penalty,
+            ),
+            TwistAxis::OneTurn => {
+                let chord_steps = one_turn_steps(segments, exclude_pairs, min_bp);
+                let phi0 =
+                    chord_steps.iter().map(|&s| phi_and_grad_one_turn(pos_built, s).0).collect();
+                let steps = chord_steps.iter().map(|&(s, _, _)| s).collect();
+                let chords = chord_steps.iter().map(|&(_, lo, hi)| (lo, hi)).collect();
+                Self {
+                    steps,
+                    k: k * scale_factor,
+                    phi0,
+                    n_nt: pos_built.len(),
+                    under_penalty,
+                    axis,
+                    chords,
+                }
+            }
+        }
+    }
+
+    /// Twist angle of step `idx` and its gradient as `(site, d(phi)/d(site))` slots; `n` slots are valid.
+    fn step_phi_grad(&self, pos: &Positions, idx: usize) -> (f64, [(usize, Vec3); 8], usize) {
+        let step = self.steps[idx];
+        let mut slots = [(0usize, [0.0; 3]); 8];
+        match self.axis {
+            TwistAxis::Midpoint => {
+                let (phi, g) = phi_and_grad(pos, step);
+                let nts = [step.0, step.1, step.2, step.3];
+                for (slot, (&nt, &gi)) in slots.iter_mut().zip(nts.iter().zip(g.iter())) {
+                    *slot = (nt, gi);
+                }
+                (phi, slots, 4)
+            }
+            TwistAxis::OneTurn => {
+                let (lo, hi) = self.chords[idx];
+                let (phi, g) = phi_and_grad_one_turn(pos, (step, lo, hi));
+                let nts = [step.0, step.1, step.2, step.3, lo.0, lo.1, hi.0, hi.1];
+                for (slot, (&nt, &gi)) in slots.iter_mut().zip(nts.iter().zip(g.iter())) {
+                    *slot = (nt, gi);
+                }
+                (phi, slots, 8)
+            }
+        }
+    }
+
+    /// Twist angle of step `idx`, radians.
+    fn step_phi(&self, pos: &Positions, idx: usize) -> f64 {
+        match self.axis {
+            TwistAxis::Midpoint => phi_and_grad(pos, self.steps[idx]).0,
+            TwistAxis::OneTurn => {
+                let (lo, hi) = self.chords[idx];
+                phi_and_grad_one_turn(pos, (self.steps[idx], lo, hi)).0
+            }
         }
     }
 
@@ -216,20 +423,17 @@ impl TwistTerm {
     /// Per-step twist in degrees (absolute, not the deviation).
     #[must_use]
     pub fn twist_deg(&self, pos: &Positions) -> Vec<f64> {
-        self.steps
-            .iter()
-            .map(|&s| phi_and_grad(pos, s).0.to_degrees())
-            .collect()
+        (0..self.steps.len()).map(|i| self.step_phi(pos, i).to_degrees()).collect()
     }
 
     /// Per-step deviation from the built twist, wrapped to `(-180, 180]`, degrees.
     #[must_use]
     pub fn deviation_deg(&self, pos: &Positions) -> Vec<f64> {
-        self.steps
+        self.phi0
             .iter()
-            .zip(self.phi0.iter())
-            .map(|(&s, &p0)| {
-                let d = phi_and_grad(pos, s).0 - p0;
+            .enumerate()
+            .map(|(i, &p0)| {
+                let d = self.step_phi(pos, i) - p0;
                 d.sin().atan2(d.cos()).to_degrees()
             })
             .collect()
@@ -237,8 +441,7 @@ impl TwistTerm {
 
     /// Energy and gradient, allocating the gradient.
     ///
-    /// Convenience wrapper over [`Self::accumulate`]; the solver goes through
-    /// the [`Term`] trait, which passes a reused buffer instead.
+    /// Convenience wrapper over [`Self::accumulate`]; the solver uses that directly with a reused buffer.
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; self.n_nt * 3];
@@ -248,31 +451,23 @@ impl TwistTerm {
 
     /// Energy, writing the gradient into a zeroed `3N` buffer.
     ///
-    /// The deviation is wrapped before it is squared, so a step whose twist
-    /// crosses `+/-pi` does not read as a full turn of error.
-    ///
-    /// The asymmetric branch stays C1 at `d = 0`: both sides are `0.5 k d^2` with
-    /// different `k`, so only the curvature differs, not the value or slope.
+    /// The deviation is wrapped before squaring, so crossing `+/-pi` doesn't read as a full turn; the asymmetric branch stays C1 at `d = 0` since only curvature differs between sides.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.steps.is_empty() {
             return 0.0;
         }
         let mut e = 0.0;
-        for (idx, &step) in self.steps.iter().enumerate() {
-            let (phi, dphi) = phi_and_grad(pos, step);
+        for idx in 0..self.steps.len() {
+            let (phi, slots, n) = self.step_phi_grad(pos, idx);
             let raw = phi - self.phi0[idx];
             let d = raw.sin().atan2(raw.cos());
-            let kk = if d < 0.0 {
-                self.k * self.under_penalty
-            } else {
-                self.k
-            };
+            let kk = if d < 0.0 { self.k * self.under_penalty } else { self.k };
             e += 0.5 * kk * d * d;
             let coef = kk * d;
-            let slots = [step.0, step.1, step.2, step.3];
-            for (slot, nt) in slots.iter().enumerate() {
+            // Slots sharing a site (a chord end on a rung pair) sum, as the chain rule requires.
+            for &(nt, dphi) in &slots[..n] {
                 for c in 0..3 {
-                    g[nt * 3 + c] += coef * dphi[slot][c];
+                    g[nt * 3 + c] += coef * dphi[c];
                 }
             }
         }
@@ -295,159 +490,5 @@ impl crate::solve::Term for TwistTerm {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::solve::termcheck::central_difference_max_rel;
-
-    fn duplex(n_bp: usize, twist_deg: f64) -> (Positions, Vec<Vec<(usize, usize)>>) {
-        let (r_bb, rise, delta) = (0.7553_f64, 0.281_f64, 81.39_f64.to_radians());
-        let mut rows = Vec::new();
-        for k in 0..n_bp {
-            let om = twist_deg.to_radians() * k as f64;
-            rows.push([r_bb * om.cos(), r_bb * om.sin(), rise * k as f64]);
-        }
-        for k in 0..n_bp {
-            let om = twist_deg.to_radians() * k as f64 + delta;
-            rows.push([r_bb * om.cos(), r_bb * om.sin(), rise * k as f64 - 0.2732]);
-        }
-        let seg: Vec<(usize, usize)> = (0..n_bp).map(|k| (k, n_bp + k)).collect();
-        (Positions::from_rows(&rows), vec![seg])
-    }
-
-    #[test]
-    fn k_twist_carries_the_gain_squared_correction() {
-        // Dropping GAIN^2 would make the term stiffer by a factor of GAIN^2.
-        let naive = C_TORSION / RISE_NM;
-        assert!(
-            (naive / K_TWIST - 2.048).abs() < 0.01,
-            "ratio {} should be ~2.05",
-            naive / K_TWIST
-        );
-        assert!((K_TWIST - 743.595_570_356_877_4).abs() < 1e-9, "{K_TWIST}");
-    }
-
-    #[test]
-    fn steps_are_one_per_base_pair_step_and_short_stacks_are_skipped() {
-        let segs = vec![
-            (0..5).map(|k| (k, 10 + k)).collect::<Vec<_>>(), // 5 bp -> 4 steps
-            vec![(20, 21), (22, 23)],                        // 2 bp -> skipped
-        ];
-        let st = twist_steps(&segs, &[], MIN_STACK_BP);
-        assert_eq!(st.len(), 4);
-        assert_eq!(st[0], (0, 10, 1, 11));
-    }
-
-    #[test]
-    fn excluding_an_unformed_kl_pair_drops_both_steps_that_touch_it() {
-        // The excluded pair must not be welded at its as-built twist, so both
-        // the step entering it and the step leaving it must be dropped.
-        let segs = vec![(0..5).map(|k| (k, 10 + k)).collect::<Vec<_>>()];
-        let all = twist_steps(&segs, &[], MIN_STACK_BP);
-        // Exclude the middle pair, written in the opposite order to check the
-        // min/max normalisation.
-        let kept = twist_steps(&segs, &[(12, 2)], MIN_STACK_BP);
-        assert_eq!(all.len(), 4);
-        assert_eq!(kept.len(), 2, "steps 1-2 and 2-3 both touch the pair");
-        assert!(kept.iter().all(|s| s.0 != 2 && s.2 != 2));
-    }
-
-    #[test]
-    fn built_geometry_costs_exactly_zero() {
-        let (pos, segs) = duplex(11, 32.73);
-        let t = TwistTerm::new(&pos, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
-        let (e, g) = t.energy_gradient(&pos);
-        assert_eq!(t.len(), 10);
-        assert_eq!(e, 0.0, "rest is the built twist, so E is identically 0");
-        assert!(g.iter().all(|&x| x == 0.0));
-    }
-
-    #[test]
-    fn overtwisting_a_stack_costs_the_closed_form_energy() {
-        // Build at 32.73 deg/bp, evaluate at 34.73: every step is 2 deg over, so
-        // the observable deviation is 2 deg and the cost is n * 0.5 * k * d^2.
-        let (built, segs) = duplex(11, 32.73);
-        let (over, _) = duplex(11, 34.73);
-        let t = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
-        let (e, _) = t.energy_gradient(&over);
-        let dev = t.deviation_deg(&over);
-        // Uniform: every step sees the same deviation.
-        let d0 = dev[0];
-        assert!(dev.iter().all(|d| (d - d0).abs() < 1e-9), "{dev:?}");
-        let want = 0.5 * K_TWIST * d0.to_radians().powi(2) * t.len() as f64;
-        assert!(
-            (e - want).abs() < 1e-9 * want.abs().max(1.0),
-            "E {e} vs closed form {want}"
-        );
-        assert!(e > 0.0);
-    }
-
-    #[test]
-    fn the_gradient_matches_a_central_difference() {
-        let (built, segs) = duplex(11, 32.73);
-        let (mut probe, _) = duplex(11, 33.9);
-        // Break the symmetry so no coordinate sits at a stationary point.
-        for (i, v) in probe.as_mut_slice().iter_mut().enumerate() {
-            *v += 0.004 * ((i % 7) as f64 - 3.0);
-        }
-        let t = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
-        let worst = central_difference_max_rel(&probe, |p| t.energy_gradient(p), 1e-6, None);
-        // Above ~1e-5 relative error indicates a real bug; this objective has
-        assert!(worst < 1e-7, "max relative gradient error {worst:e}");
-    }
-
-    #[test]
-    fn undertwist_penalty_prices_only_the_undertwist_side() {
-        let (built, segs) = duplex(11, 32.73);
-        let (under, _) = duplex(11, 30.73);
-        let (over, _) = duplex(11, 34.73);
-        let sym = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
-        let asym = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 3.0);
-        // Overtwist is untouched by the penalty; undertwist scales with it.
-        assert!(
-            (asym.energy_gradient(&over).0 - sym.energy_gradient(&over).0).abs() < 1e-12,
-            "the penalty must not touch the overtwist side"
-        );
-        let (eu_s, eu_a) = (
-            sym.energy_gradient(&under).0,
-            asym.energy_gradient(&under).0,
-        );
-        assert!(
-            (eu_a / eu_s - 3.0).abs() < 1e-9,
-            "undertwist should cost 3x, got {}",
-            eu_a / eu_s
-        );
-        // C1 at d = 0: both branches vanish there, so the built geometry has no
-        // kink regardless of the penalty.
-        assert_eq!(asym.energy_gradient(&built).0, 0.0);
-    }
-
-    #[test]
-    fn a_degenerate_rung_exerts_no_force_instead_of_diverging() {
-        // Collapse one rung onto the step axis: the twist angle about that axis
-        // is undefined.
-        let (built, segs) = duplex(11, 32.73);
-        let t = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
-        let mut bad = built.clone();
-        // Put nt 5 and nt 16 (a pair) at the same place, so v1 = 0 exactly.
-        let r = bad.row(5);
-        bad.set_row(16, r);
-        let (_e, g) = t.energy_gradient(&bad);
-        let ginf = g.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
-        assert!(
-            ginf.is_finite() && ginf < 1e5,
-            "degenerate step must be zeroed, not clamped; gradient inf-norm {ginf:e}"
-        );
-    }
-
-    #[test]
-    fn deviation_wraps_instead_of_reading_a_full_turn() {
-        // A step built near +pi and evaluated just past it: the unwrapped
-        // difference is ~2 pi, the wrapped one is small.
-        let (built, segs) = duplex(11, 179.0);
-        let (past, _) = duplex(11, 181.0);
-        let t = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
-        for d in t.deviation_deg(&past) {
-            assert!(d.abs() < 90.0, "wrapped deviation should be small, got {d}");
-        }
-    }
-}
+#[path = "../tests/solve_twist.rs"]
+mod tests;

@@ -44,16 +44,20 @@ Run the test suite:
 cargo test --workspace --release
 ```
 
-A fresh clone reports **703 passing, 0 failed, 11 ignored**. Note carefully what
-that number means: **71 of those 703 assert nothing** on a fresh clone. They are
-parity tests whose reference data is not in the repository, and they print a
-`SKIP:` line and return — which cargo counts as a pass, because cargo has no
-"skipped" state a test can enter at runtime. So the honest figure for a fresh
-clone is **632 tests actually asserting**, and 71 waiting for data.
+A fresh clone reports **713 passing, 0 failed, 12 ignored**. Note carefully what
+that number means: **103 of those 713 assert nothing** on a fresh clone. They are
+parity tests whose reference data and design inputs are not in the repository, and
+they print a `SKIP:` line and return — which cargo counts as a pass, because cargo
+has no "skipped" state a test can enter at runtime. So the honest figure for a
+fresh clone is **610 tests actually asserting**, and 103 waiting for data.
 
-Grep the output for `SKIP:` to see which. Regenerate the references (below) and
-all 703 assert; the 11 `ignored` are slow multi-fixture solves behind
+Grep the output for `SKIP:` to see which. Point `RNATWINE_DESIGNS` at a design set
+(below) and 634 assert with 79 still waiting on the reference dumps; regenerate
+those too and all 713 assert. The 12 `ignored` are slow multi-fixture solves behind
 `--ignored`, which also pass.
+
+Counts are measured single-threaded (`--test-threads=1`); a parallel run
+miscounts the skips because the notices interleave.
 
 ### Linux system packages
 
@@ -216,6 +220,7 @@ rnatwine-run/       the headless pipeline: discover, load, solve, save, export.
 rnatwine-app/       the desktop app: renderer, egui shell, GPU instance building.
 rnatwine-cli/       the `rnatwine` binary.
 
+docs/               long-form reference: terms, physics, numerics, export, registry.
 configs/            parameter files (physics flag sets). No design data.
 assets/             application icon.
 scripts/            macOS bundling.
@@ -281,21 +286,32 @@ config ships; the design does not, and the expected values live in the
 registry's `[goldens]` beside it.
 
 On a fresh clone with neither the dumps nor a design registry the suite is
-**713 passing / 0 failed / 12 ignored** — of which 611 assert and 102 skip. The
+**713 passing / 0 failed / 12 ignored** — of which 610 assert and 103 skip. The
 skip count is reported rather than hidden because cargo counts a test that
 prints a notice and returns early as a pass, and "713 passing" on its own would
-be a flattering way to describe a suite where 102 tests checked nothing. With a
-design registry configured the split moves to 635 asserting / 78 skipping; with
+be a flattering way to describe a suite where 103 tests checked nothing. With a
+design registry configured the split moves to 634 asserting / 79 skipping; with
 the reference dumps as well, the remaining skips clear.
 
 ---
 
 ## Documentation
 
+Each module carries a short header saying what it does and the facts a caller
+needs at that spot. The long form lives in `docs/`:
+
+| file | what is in it |
+|---|---|
+| [docs/term_reference.md](docs/term_reference.md) | every energy term: geometry, constants, gradient structure; model construction; kissing-loop templates and registers; the report checks |
+| [docs/physics.md](docs/physics.md) | unit conventions and where each boundary sits, the tuned constants and what they were fitted against, the upstream behaviours reproduced deliberately |
+| [docs/numerics.md](docs/numerics.md) | the L-BFGS-B fidelity specification, Levenberg-Marquardt, Powell, gradient checking, the neighbour grid |
+| [docs/pdb_export.md](docs/pdb_export.md) | helix construction, the placement pass ordering and its claim-once invariant, backbone repair, the residue library |
+| [docs/registry.md](docs/registry.md) | the `RNATWINE_DESIGNS` format: accepted layouts, the TOML file, the reference mapping, `[goldens]` |
+| [docs/app.md](docs/app.md) | the shared run layer — session and history, scene and camera, the knob specification, run files, discovery — and the viewer on top of it |
+
 * **"Parity references" above** — the term-by-term status against the Python
   implementation, the tolerances, and the one known divergence.
-* `cargo doc --open` — the crate documentation is extensive and carries the
-  physics reasoning at the definition sites.
+* `cargo doc --open` — per-item documentation at the definition sites.
 
 ---
 

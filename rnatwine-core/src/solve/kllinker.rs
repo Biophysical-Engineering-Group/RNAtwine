@@ -20,36 +20,29 @@ pub const DEPOSITED_SHORT_NM: f64 = 0.540;
 
 /// Stiffness multiplier on the linker steps.
 ///
-/// Takes k from 2631 to ~5.3e4 pN/nm, into the same decade as the cage terms
-/// it resists rather than a decade below them.
+/// Takes k from 2631 to ~5.3e4 pN/nm, matching the decade of the cage terms it resists.
 pub const LINKER_K_SCALE: f64 = 20.0;
 
 /// Rest length above which a backbone step at a KL junction counts as a linker, nm.
 ///
-/// Keyed on the rest length rather than index position, because linker length
-/// varies by design, and on a threshold rather than equality, because a rest
-/// may already have been retargeted by another term.
+/// Keyed on rest length (varies by design) and threshold, not equality (a rest may already be retargeted).
 pub const LINKER_REST_MIN_NM: f64 = 0.60;
 
 /// How far from a loop nucleotide a stretched step still counts as its linker.
 ///
-/// Must be 0: only the step that touches a loop nucleotide is retargeted.
-/// Widening this also retargets unrelated stretched steps and must not be done.
+/// Must be 0 - only the step touching a loop nucleotide is retargeted; widening also retargets unrelated stretched steps.
 pub const LINKER_MAX_INDEX_GAP: usize = 0;
 
 /// Edge indices of the KL-to-stem linker steps.
 ///
-/// Returns an empty list rather than guessing when the model exposes no rest
-/// lengths, so a caller can tell "applied nothing" from a fabricated result.
+/// Returns an empty list (not a guess) when the model exposes no rest lengths.
 #[must_use]
 pub fn linker_steps(model: &ElasticModel, kissing_loops: &[KissingLoop]) -> Vec<usize> {
     if model.stretch.rest_len.len() != model.stretch.edges.len() {
         return Vec::new();
     }
-    let kl_nt: std::collections::BTreeSet<usize> = kissing_loops
-        .iter()
-        .flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b]))
-        .collect();
+    let kl_nt: std::collections::BTreeSet<usize> =
+        kissing_loops.iter().flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b])).collect();
     if kl_nt.is_empty() {
         return Vec::new();
     }
@@ -67,15 +60,7 @@ pub fn linker_steps(model: &ElasticModel, kissing_loops: &[KissingLoop]) -> Vec<
                 .flat_map(|&x| kl_nt.iter().map(move |&y| x.abs_diff(y)))
                 .min()
                 .unwrap_or(usize::MAX);
-            // `<=` against a `usize` constant that is 0 is the same test as `==`,
-            // and clippy's `absurd_extreme_comparisons` is a deny-by-default
-            // correctness lint, so leaving it fails `cargo clippy` outright.
-            //
-            // Written as `<=` with the threshold named because the constant is a
-            // maximum: the predicate is "within LINKER_MAX_INDEX_GAP of a loop
-            // nucleotide". Rewriting as `gap == 0` would state the current value
-            // instead of the rule and would silently become wrong if the
-            // constant were ever widened, which its docs forbid.
+            // <= (not ==) against a constant of 0 states the general rule "within LINKER_MAX_INDEX_GAP", not the current value; needed to keep clippy's absurd_extreme_comparisons lint happy.
             #[allow(clippy::absurd_extreme_comparisons)]
             {
                 gap <= LINKER_MAX_INDEX_GAP
@@ -99,22 +84,11 @@ pub struct LinkerReport {
     pub rest_after_ang: Vec<f64>,
 }
 
-/// Retarget and stiffen the linker steps in place.
+/// Retarget and stiffen the linker steps in place. Not enabled on the adopted
+/// path.
 ///
-/// Not enabled on the adopted path; see the module docs.
-///
-/// Must run after model construction: edges are selected by matching on
-/// stiffness value, so setting a module constant to a value another
-/// population already uses would silently rescale that population too.
-///
-/// # Classification is by position, not by rest length
-///
-/// Which of the two stretched steps is which is decided by index position.
-/// Classifying on rest length is not idempotent: after one pass the long
-/// step's rest is below the threshold that identified it, so a second pass
-/// would reclassify it as the short step and collapse its length. Position
-/// does not drift this way: the step adjacent to a loop nucleotide is always
-/// the long one, by the same geometry that made it long.
+/// Must run after model construction; classifies steps by index position, not
+/// rest length, since rest-length classification is not idempotent across passes.
 pub fn apply_linker(
     model: &mut ElasticModel,
     kissing_loops: &[KissingLoop],
@@ -124,10 +98,8 @@ pub fn apply_linker(
     short_nm: f64,
 ) -> LinkerReport {
     let idx = linker_steps(model, kissing_loops);
-    let kl_nt: std::collections::BTreeSet<usize> = kissing_loops
-        .iter()
-        .flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b]))
-        .collect();
+    let kl_nt: std::collections::BTreeSet<usize> =
+        kissing_loops.iter().flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b])).collect();
 
     let round2 = |x: f64| (x * 10.0 * 100.0).round() / 100.0;
     let distinct = |v: Vec<f64>| -> Vec<f64> {
@@ -139,11 +111,7 @@ pub fn apply_linker(
 
     let mut rep = LinkerReport {
         n_steps: idx.len(),
-        rest_before_ang: distinct(
-            idx.iter()
-                .map(|&i| round2(model.stretch.rest_len[i]))
-                .collect(),
-        ),
+        rest_before_ang: distinct(idx.iter().map(|&i| round2(model.stretch.rest_len[i])).collect()),
         ..Default::default()
     };
 
@@ -159,11 +127,7 @@ pub fn apply_linker(
             rep.stiffened += 1;
         }
     }
-    rep.rest_after_ang = distinct(
-        idx.iter()
-            .map(|&i| round2(model.stretch.rest_len[i]))
-            .collect(),
-    );
+    rep.rest_after_ang = distinct(idx.iter().map(|&i| round2(model.stretch.rest_len[i])).collect());
     rep
 }
 
@@ -215,30 +179,15 @@ mod tests {
 
     #[test]
     fn applying_the_linker_twice_is_idempotent() {
-        // The regression that cost a set of arms. Classifying on rest length made
-        // the second pass collapse the long step to the short target; classifying
-        // on position cannot.
+        // Regression guard: classifying by rest length let a second pass collapse the long step; position-based classification cannot.
         let (mut m, kls) = linker_model();
-        let r1 = apply_linker(
-            &mut m,
-            &kls,
-            true,
-            LINKER_K_SCALE,
-            DEPOSITED_LONG_NM,
-            DEPOSITED_SHORT_NM,
-        );
+        let r1 =
+            apply_linker(&mut m, &kls, true, LINKER_K_SCALE, DEPOSITED_LONG_NM, DEPOSITED_SHORT_NM);
         assert_eq!(r1.retargeted, 1);
         let after_one = m.stretch.rest_len[2];
         assert!((after_one - DEPOSITED_LONG_NM).abs() < 1e-15);
 
-        let _r2 = apply_linker(
-            &mut m,
-            &kls,
-            true,
-            1.0,
-            DEPOSITED_LONG_NM,
-            DEPOSITED_SHORT_NM,
-        );
+        let _r2 = apply_linker(&mut m, &kls, true, 1.0, DEPOSITED_LONG_NM, DEPOSITED_SHORT_NM);
         assert!(
             (m.stretch.rest_len[2] - DEPOSITED_LONG_NM).abs() < 1e-15,
             "a second pass must not reclassify the long step as the short one: {}",
@@ -250,14 +199,7 @@ mod tests {
     fn a_k_scale_of_one_stiffens_nothing() {
         let (mut m, kls) = linker_model();
         let k0 = m.stretch.k_edge[2];
-        let r = apply_linker(
-            &mut m,
-            &kls,
-            false,
-            1.0,
-            DEPOSITED_LONG_NM,
-            DEPOSITED_SHORT_NM,
-        );
+        let r = apply_linker(&mut m, &kls, false, 1.0, DEPOSITED_LONG_NM, DEPOSITED_SHORT_NM);
         assert_eq!(r.stiffened, 0);
         assert_eq!(r.retargeted, 0, "deposited_rest=false retargets nothing");
         assert!((m.stretch.k_edge[2] - k0).abs() < 1e-15);

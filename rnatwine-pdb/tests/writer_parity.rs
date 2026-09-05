@@ -40,10 +40,7 @@ fn refs_dir() -> std::path::PathBuf {
     // Moved out of the deleted `fixtures/` tree in Phase 11. Same place every
     // other crate keeps its dumps, and `scripts/fetch_references.sh` writes
     // here.
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
-        .join("pdb")
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs").join("pdb")
 }
 
 /// Whether the dumps are present at all.
@@ -89,21 +86,15 @@ fn the_writer_reproduces_pythons_columns() {
 
         for (label, g) in &r.geometries {
             let Some(py_text) = &g.pdb_text else { continue };
-            let pos: Vec<Vec3> = g
-                .pos_ang
-                .chunks_exact(3)
-                .map(|c| [c[0], c[1], c[2]])
-                .collect();
+            let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             let seq: Vec<char> = r.sequence.chars().collect();
             let (placed, _) =
                 rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::default()).expect("export");
             let atoms: Vec<Option<Residue>> =
                 (0..pos.len()).map(|i| placed.get(&i).cloned()).collect();
             // Title matches the .dat's basename.
-            let title = format!(
-                "RNAtwine {}",
-                dat.file_name().expect("filename").to_string_lossy()
-            );
+            let title =
+                format!("RNAtwine {}", dat.file_name().expect("filename").to_string_lossy());
             let (text, n) =
                 rnatwine_pdb::write::render_pdb(&atoms, &seq, &[], &title, &BTreeMap::new());
             assert_eq!(n, g.n_atoms, "{name}/{label}: atom count");
@@ -167,9 +158,8 @@ fn the_writer_reproduces_pythons_columns() {
 fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
     // Any design with a reference dump exercises the writer; the structure
     // itself does not matter here.
-    let Some(name) = common::fixtures_from_refs(&refs_dir(), &["rotvec", "powell"])
-        .into_iter()
-        .next()
+    let Some(name) =
+        common::fixtures_from_refs(&refs_dir(), &["rotvec", "powell"]).into_iter().next()
     else {
         eprintln!("SKIP: no PDB reference dumps; run scripts/fetch_references.sh");
         return;
@@ -193,11 +183,7 @@ fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
 
     for label in ["built", "relaxed"] {
         let g = &r.geometries[label];
-        let pos: Vec<Vec3> = g
-            .pos_ang
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         let out = std::env::temp_dir().join(format!("rnatwine_{name}_{label}.pdb"));
         let rep = rnatwine_pdb::export_pdb(
             &case,
@@ -211,10 +197,7 @@ fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
         .expect("export_pdb");
 
         assert_eq!(rep.n_atoms, g.n_atoms, "{label}: atom count");
-        assert!(matches!(
-            rep.seq_source,
-            SequenceSource::RandomPairConsistent(_)
-        ));
+        assert!(matches!(rep.seq_source, SequenceSource::RandomPairConsistent(_)));
         assert_eq!(rep.seq.len(), pos.len());
 
         // A file the exporter cannot re-read is not a valid PDB, whatever the
@@ -261,19 +244,9 @@ fn export_pdb_refuses_coordinates_from_a_different_design() {
     let case = build_case(&dat, &forces, &txt, &CaseOptions::new()).expect("build_case");
     let wrong = vec![[0.0, 0.0, 0.0]; 7];
     let out = std::env::temp_dir().join("rnatwine_should_not_exist.pdb");
-    let e = rnatwine_pdb::export_pdb(
-        &case,
-        &wrong,
-        &out,
-        None,
-        None,
-        "t",
-        &ExportOptions::default(),
-    )
-    .expect_err("must refuse");
-    assert!(
-        matches!(e, rnatwine_pdb::Error::Inconsistent(_)),
-        "wrong error kind: {e}"
-    );
+    let e =
+        rnatwine_pdb::export_pdb(&case, &wrong, &out, None, None, "t", &ExportOptions::default())
+            .expect_err("must refuse");
+    assert!(matches!(e, rnatwine_pdb::Error::Inconsistent(_)), "wrong error kind: {e}");
     assert!(!out.exists(), "nothing may be written on a refused export");
 }

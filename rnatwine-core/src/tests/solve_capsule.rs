@@ -1,0 +1,257 @@
+use super::*;
+use crate::solve::termcheck::central_difference_max_rel;
+
+/// Two parallel ideal duplexes, axes `sep` nm apart along x.
+///
+/// At `sep = 1.2` the backbones interdigitate, where point repulsion goes to zero but volumetric exclusion must not.
+fn two_duplexes(n_bp: usize, sep: f64) -> (Positions, Vec<Vec<(usize, usize)>>) {
+    let (r_bb, rise, delta) = (0.7553_f64, 0.281_f64, 81.39_f64.to_radians());
+    let mut rows: Vec<Vec3> = Vec::new();
+    let mut segs = Vec::new();
+    for (h, dx) in [0.0, sep].into_iter().enumerate() {
+        let base = rows.len();
+        for k in 0..n_bp {
+            let om = 32.73_f64.to_radians() * k as f64;
+            rows.push([dx + r_bb * om.cos(), r_bb * om.sin(), rise * k as f64]);
+        }
+        for k in 0..n_bp {
+            let om = 32.73_f64.to_radians() * k as f64 + delta;
+            rows.push([dx + r_bb * om.cos(), r_bb * om.sin(), rise * k as f64 - 0.2732]);
+        }
+        let _ = h;
+        segs.push((0..n_bp).map(|k| (base + k, base + n_bp + k)).collect());
+    }
+    (Positions::from_rows(&rows), segs)
+}
+
+fn term(pos: &Positions, segs: &[Vec<(usize, usize)>], floor: bool) -> CapsuleContact {
+    CapsuleContact::new(
+        pos,
+        segs,
+        6,
+        HELIX_RADIUS_NM,
+        K_CYL,
+        BP_PER_CAPSULE,
+        floor,
+        FLOOR_MARGIN_NM,
+        false, // no strand capsules: this fixture is all duplex
+        SINGLE_STRAND_RADIUS_NM,
+        None,
+    )
+}
+
+#[test]
+fn the_smoothing_window_is_odd_clamped_and_normalised() {
+    // Each row sums to 1; window capped at odd <= n, so edge weight on index 0 exceeds 1/span.
+    for n in [1usize, 4, 11, 12, 30] {
+        let m = smoothing_matrix(n, TURN_BP);
+        assert_eq!(m.len(), n);
+        for row in &m {
+            let s: f64 = row.iter().map(|&(_, w)| w).sum();
+            assert!((s - 1.0).abs() < 1e-14, "n={n} row sum {s}");
+        }
+    }
+    let m = smoothing_matrix(30, 11);
+    let w0 = m[0].iter().find(|&&(j, _)| j == 0).unwrap().1;
+    assert!(w0 > 1.0 / 11.0, "edge clamping must pile weight on the boundary node, got {w0}");
+    // An interior row is a plain uniform average.
+    let interior = m[15].iter().find(|&&(j, _)| j == 15).unwrap().1;
+    assert!((interior - 1.0 / 11.0).abs() < 1e-14);
+}
+
+#[test]
+fn capsules_chain_along_each_helix_and_always_reach_the_last_base_pair() {
+    let (pos, segs) = two_duplexes(11, 3.0);
+    let d = build_capsules(&pos, &segs, 6, BP_PER_CAPSULE, HELIX_RADIUS_NM, TURN_BP);
+    // 11 bp sampled every 4 gives nodes at 0, 4, 8, 10 — the last appended
+    // because 8 != 10 — so 3 capsules per helix.
+    assert_eq!(d.caps.len(), 6, "3 capsules x 2 helices");
+    assert_eq!(d.cap_helix, vec![0, 0, 0, 1, 1, 1]);
+    // Chained: capsule a's far node is capsule a+1's near node.
+    assert_eq!(d.caps[0].1, d.caps[1].0);
+    // Every base pair of the helix is under some capsule.
+    let covered: HashSet<usize> = d.cap_nt[0..3].iter().flatten().copied().collect();
+    for &(i, j) in &segs[0] {
+        assert!(covered.contains(&i) && covered.contains(&j), "bp ({i}, {j})");
+    }
+}
+
+#[test]
+fn a_stack_shorter_than_min_bp_gets_no_capsule() {
+    let (pos, mut segs) = two_duplexes(11, 3.0);
+    segs[1].truncate(3); // a 3-bp stack: no reliable centreline
+    let d = build_capsules(&pos, &segs, 6, BP_PER_CAPSULE, HELIX_RADIUS_NM, TURN_BP);
+    assert!(d.cap_helix.iter().all(|&h| h == 0), "helix 1 must be dropped");
+    // That is exactly the coverage gap `uncovered_runs` is for.
+    let runs = uncovered_runs(&d, pos.len());
+    let uncovered: usize = runs.iter().map(Vec::len).sum();
+    assert!(uncovered > 0, "the dropped stack's nucleotides are uncovered");
+}
+
+#[test]
+fn eligibility_applies_all_three_tests_not_just_different_helix() {
+    // Eligibility must apply all three tests: with only the different-helix
+    // test, a strand capsule would pair with the helix it is covalently attached to.
+    let (pos, segs) = two_duplexes(11, 3.0);
+    let d = build_capsules(&pos, &segs, 6, BP_PER_CAPSULE, HELIX_RADIUS_NM, TURN_BP);
+    // Add a strand capsule on nucleotides adjacent to helix 0's own indices.
+    let mut with_strand = d.clone();
+    with_strand.w.push(vec![(5, 1.0)]);
+    with_strand.w.push(vec![(6, 1.0)]);
+    let base = with_strand.w.len() - 2;
+    with_strand.caps.push((base, base + 1));
+    with_strand.cap_helix.push(99);
+    with_strand.cap_nt.push(vec![5, 6]);
+    with_strand.radius.push(SINGLE_STRAND_RADIUS_NM);
+    let pairs = eligible_pairs(&with_strand, None);
+    let strand_idx = with_strand.caps.len() - 1;
+    // Nucleotides 5, 6 are IN helix 0, so both the shared-nucleotide test and
+    // the separation test reject those pairs; only helix 1 remains eligible.
+    for &(a, b) in &pairs {
+        if a == strand_idx || b == strand_idx {
+            let other = if a == strand_idx { b } else { a };
+            assert_eq!(
+                with_strand.cap_helix[other], 1,
+                "a strand capsule must not pair with its own helix"
+            );
+        }
+    }
+    assert!(pairs.iter().any(|&(a, b)| a == strand_idx || b == strand_idx));
+}
+
+#[test]
+fn a_lone_nucleotide_gets_a_degenerate_point_capsule() {
+    let (pos, segs) = two_duplexes(11, 3.0);
+    let d = build_capsules(&pos, &segs, 6, BP_PER_CAPSULE, HELIX_RADIUS_NM, TURN_BP);
+    let n = d.caps.len();
+    let out = add_strand_capsules(&d, &[vec![7]], SINGLE_STRAND_RADIUS_NM, 2);
+    assert_eq!(out.caps.len(), n + 1);
+    let last = out.caps[n];
+    assert_eq!(last.0, last.1, "a single nucleotide is a zero-length capsule");
+    // And `seg_seg` treats it as a point rather than dividing by zero.
+    let nodes_pos = pos.row(7);
+    let (dist, _, _, _) = seg_seg(nodes_pos, nodes_pos, [10.0, 0.0, 0.0], [10.0, 1.0, 0.0]);
+    assert!(dist.is_finite() && dist > 9.0);
+}
+
+#[test]
+fn seg_seg_matches_known_configurations() {
+    // Parallel offset segments: closest approach is the perpendicular gap.
+    let (d, _s, _t, _) =
+        seg_seg([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 2.0, 0.0]);
+    assert!((d - 2.0).abs() < 1e-12, "{d}");
+    // Crossing perpendicular segments touching at the origin.
+    let (d, _, _, _) =
+        seg_seg([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]);
+    assert!(d < 1e-12, "{d}");
+    // Endpoint-to-endpoint: clamping must pick the near ends.
+    let (d, s, t, _) = seg_seg([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+    assert!((d - 2.0).abs() < 1e-12, "{d}");
+    assert!((s - 1.0).abs() < 1e-12 && t.abs() < 1e-12, "s={s} t={t}");
+}
+
+#[test]
+fn exclusion_is_monotone_where_point_repulsion_is_not() {
+    // Module claim: point repulsion costs 78.8 kT at 1.8 nm but 0 at 1.2 nm; this term must stay MONOTONE, never passing through freely.
+    let mut last = -1.0;
+    for sep in [2.4_f64, 2.0, 1.8, 1.5, 1.2, 0.9, 0.6] {
+        let (pos, segs) = two_duplexes(11, sep);
+        // No floor here: this built geometry is the geometry under test, so flooring would zero it by construction.
+        let (e, _) = term(&pos, &segs, false).energy_gradient(&pos);
+        assert!(
+            e >= last,
+            "energy must not fall as helices approach: {e} at {sep} nm after {last}"
+        );
+        last = e;
+    }
+    assert!(last > 0.0, "the closest separation must cost something");
+}
+
+#[test]
+fn the_designed_floor_accepts_the_built_packing() {
+    // With the floor on, the built geometry costs ~0 however tight it is:
+    // the term must not fight the caller's own packing.
+    for sep in [1.2_f64, 0.9] {
+        let (pos, segs) = two_duplexes(11, sep);
+        let t = term(&pos, &segs, true);
+        let (e, _) = t.energy_gradient(&pos);
+        assert_eq!(e, 0.0, "built geometry must be free at sep {sep}");
+        assert!(t.n_floored > 0, "some pair must have been floored at {sep}");
+        // And closing further from there still costs.
+        let mut closer = pos.clone();
+        for i in 0..closer.len() {
+            let r = closer.row(i);
+            if r[0] > sep * 0.5 {
+                closer.set_row(i, [r[0] - 0.25, r[1], r[2]]);
+            }
+        }
+        assert!(t.energy_gradient(&closer).0 > 0.0, "closing must cost");
+    }
+}
+
+#[test]
+fn the_gradient_matches_a_central_difference_through_the_smoothed_centreline() {
+    // The gradient goes through W^T, so this also tests that the smoothing
+    // operator is differentiated correctly.
+    let (pos, segs) = two_duplexes(11, 1.2);
+    let t = term(&pos, &segs, false);
+    let (e, _) = t.energy_gradient(&pos);
+    assert!(e > 0.0, "the fixture must be in contact for this to test anything");
+    let worst = central_difference_max_rel(&pos, |p| t.energy_gradient(p), 1e-6, None);
+    assert!(worst < 1e-6, "max relative gradient error {worst:e}");
+}
+
+#[test]
+fn the_finite_difference_residual_tracks_pythons_own_h_sweep() {
+    // h regimes: 1e-5 crosses a clamp branch, 1e-7/1e-8 are float cancellation, 1e-6 is the residual's near-zero point.
+    let (pos, segs) = two_duplexes(11, 1.2);
+    let t = term(&pos, &segs, false);
+    let probe = |h: f64| central_difference_max_rel(&pos, |p| t.energy_gradient(p), h, None);
+
+    let (r5, r6, r7, r8) = (probe(1e-5), probe(1e-6), probe(1e-7), probe(1e-8));
+    // Clamp-crossing and cancellation ends held to 10%: dominated by real structure, not rounding.
+    for (name, got, want) in [("h=1e-5", r5, 9.6233e-1), ("h=1e-7", r7, 3.4759e-6)] {
+        assert!((got - want).abs() < 0.1 * want, "{name}: residual {got:e} vs Python's {want:e}");
+    }
+    assert!((r8 - 2.6590e-5).abs() < 0.2 * 2.6590e-5, "h=1e-8: {r8:e} vs Python's 2.6590e-5");
+    // The sweet spot: only that it IS a noise floor, orders below h = 1e-7.
+    assert!(r6 < 1e-6, "h=1e-6 should be a noise floor, got {r6:e}");
+    // And the cancellation ordering across the small-h tail.
+    assert!(r6 < r7 && r7 < r8, "{r6:e} < {r7:e} < {r8:e}");
+}
+
+#[test]
+fn a_pair_beyond_reach_contributes_nothing_and_costs_no_gradient() {
+    let (pos, segs) = two_duplexes(11, 8.0);
+    let t = term(&pos, &segs, false);
+    let (e, g) = t.energy_gradient(&pos);
+    assert_eq!(e, 0.0);
+    assert!(g.iter().all(|&x| x == 0.0));
+    assert!(!t.data.pairs.is_empty(), "pairs exist, they are just far apart");
+}
+
+#[test]
+fn same_chain_grouping_removes_pairs_and_an_empty_group_removes_none() {
+    let (pos, segs) = two_duplexes(11, 1.2);
+    let d = build_capsules(&pos, &segs, 6, BP_PER_CAPSULE, HELIX_RADIUS_NM, TURN_BP);
+    let n_all = d.pairs.len();
+    // Both helices in ONE coaxial chain: every cross-helix pair is same-chain.
+    let g_one = capsule_groups(&d, &segs, &[vec![0, 1]]);
+    assert_eq!(pairs_excluding_groups(&d, &g_one).len(), 0);
+    // Separate chains: nothing is removed.
+    let g_two = capsule_groups(&d, &segs, &[vec![0], vec![1]]);
+    assert_eq!(pairs_excluding_groups(&d, &g_two).len(), n_all);
+    // An EMPTY group must not disable exclusion.
+    let empty = vec![BTreeSet::new(); d.caps.len()];
+    assert_eq!(pairs_excluding_groups(&d, &empty).len(), n_all);
+}
+
+#[test]
+fn a_kissing_loop_gets_a_pseudo_segment_only_when_long_enough() {
+    let (_pos, segs) = two_duplexes(11, 3.0);
+    let kl6: Vec<(usize, usize)> = (0..6).map(|k| (100 + k, 200 + k)).collect();
+    let kl3: Vec<(usize, usize)> = (0..3).map(|k| (300 + k, 400 + k)).collect();
+    let out = segments_with_closable_loops(&segs, &[kl6.clone(), kl3], 6);
+    assert_eq!(out.len(), segs.len() + 1, "the 3-bp loop is below min_bp");
+    assert_eq!(out[out.len() - 1], kl6);
+}

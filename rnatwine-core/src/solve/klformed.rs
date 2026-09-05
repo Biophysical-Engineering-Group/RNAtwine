@@ -1,14 +1,11 @@
-//! Open/closed loop classification, and the formed-pose local relaxation.
+//! Classifies kissing loops as open or closed, and relaxes formed-pose loop geometry.
 //!
-//! `apply_formed_rest` and `retarget_welds` are not on the adopted path; `closed_loops`
-//! / `open_loops` are, deciding which loops the KL cage terms treat as travelling.
+//! `apply_formed_rest` and `retarget_welds` are not on the adopted path; `closed_loops` /
+//! `open_loops` decide which loops the KL cage terms treat as travelling.
 //!
-//! The KL-formed metric itself lives in
-//! [`crate::model::kissing_loop::kl_formed_report`]. It is a twist-register test, not
-//! a distance test — do not confuse it with the classification here.
+//! [`OPEN_LOOP_MAX_ANG`] classifies on the worst rung, so a partially zipped loop reads open.
 //!
-//! [`OPEN_LOOP_MAX_ANG`] separates two well-separated populations of rung distances,
-//! judged on the worst rung, so a partially zipped loop classifies as open.
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::BTreeSet;
 
@@ -22,8 +19,7 @@ pub const OPEN_LOOP_MAX_ANG: f64 = 20.0;
 
 /// Iterations for the local formed-pose relaxation.
 ///
-/// Must not be reduced below the true fixed point of the relaxation; a lower cap
-/// yields unconverged, misleadingly plausible geometry.
+/// Must not be reduced below the true fixed point; a lower cap yields unconverged geometry.
 pub const POSE_MAX_ITER: usize = 200_000;
 
 /// Convergence: max coordinate move per step, nm. Python: `POSE_TOL_NM`.
@@ -31,19 +27,15 @@ pub const POSE_TOL_NM: f64 = 1.0e-7;
 
 /// Treat clasp welds like body-loop welds. **Default OFF.**
 ///
-/// Must not be enabled: resting clasp welds on the contracted/formed pose worsens
-/// weld deviation and causes abnormal solve termination.
+/// Must not be enabled: worsens weld deviation and causes abnormal solve termination.
 pub const OPEN_AS_CLOSED: bool = false;
 
 /// Admit open loops by rigid placement of a formed reference. **Default OFF.**
 pub const SEED_OPEN_LOOPS: bool = false;
 
-/// How close to bring an open loop's halves before relaxing, as a fraction of the
-/// gap. Python: `OPEN_APPROACH_FRAC`.
+/// How close to bring an open loop's halves before relaxing, as a fraction of the gap.
 ///
-/// 1.0 means "all the way to the control rung separation". Below 1.0 leaves the
-/// loop partly open, which is the honest setting if the fold should do the last of
-/// the work.
+/// 1.0 means all the way to the control rung separation; below 1.0 leaves it partly open.
 pub const OPEN_APPROACH_FRAC: f64 = 1.0;
 
 /// A reference loop's rung must be within this of [`KL_CONTROL_RUNG_NM`] to count
@@ -52,8 +44,7 @@ pub const REFERENCE_RUNG_TOL_ANG: f64 = 0.3;
 
 /// The control construct's rung separation, read from the model constants.
 ///
-/// A function so the value is never hardcoded here — reads `model.kissing_loop`'s
-/// constant, falling back to `KL_TARGET_NM`.
+/// Falls back to `KL_TARGET_NM` if the model lacks the constant.
 #[must_use]
 pub fn k_control_rung_nm() -> f64 {
     KL_CONTROL_RUNG_NM
@@ -90,11 +81,7 @@ pub fn open_loops(pos: &Positions, kissing_loops: &[KissingLoop]) -> Vec<usize> 
 /// The max, never the mean — a partially zipped loop reads closed on the mean.
 #[must_use]
 pub fn worst_rung_ang(pos: &Positions, pairs: &[(usize, usize)]) -> f64 {
-    pairs
-        .iter()
-        .map(|&(a, b)| pos.dist(a, b))
-        .fold(0.0_f64, f64::max)
-        * 10.0
+    pairs.iter().map(|&(a, b)| pos.dist(a, b)).fold(0.0_f64, f64::max) * 10.0
 }
 
 /// A loop's own nucleotides, plus whatever the fixture treats as its unit.
@@ -109,13 +96,8 @@ pub fn unit_members(
     segments: &[Vec<(usize, usize)>],
 ) -> BTreeSet<usize> {
     let want: BTreeSet<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
-    let sites = kl_fixture_sites(
-        pos_built,
-        all_pairs,
-        kissing_loops,
-        segments,
-        KL_FIXTURE_TERMINAL_BP,
-    );
+    let sites =
+        kl_fixture_sites(pos_built, all_pairs, kissing_loops, segments, KL_FIXTURE_TERMINAL_BP);
     let mut out = want.clone();
     for s in &sites {
         let u: BTreeSet<usize> = s.unit.iter().copied().collect();
@@ -149,20 +131,8 @@ pub struct PoseReport {
 
 /// Relax the given loops' units against their INTRA-UNIT edges only; stems fixed.
 ///
-/// Only edges with both endpoints in the unit move, whose rests are already the
-/// control's formed-loop values, so the result is a statement about loop shape
-/// alone and cannot smuggle in a global rearrangement.
-///
-/// # Step size comes from the stiffest NODE, not the stiffest edge
-///
-/// Explicit gradient descent on a spring network is stable only for
-/// `step < 2 / L`, where `L` is the largest eigenvalue of the stiffness matrix,
-/// bounded by the largest ROW SUM (sum of `k` over edges meeting one node), not
-/// the single largest `k`. A node joined by many welds is far stiffer than any
-/// one of them.
-///
-/// **A softer `k_max` can make an edge-based step rule take a LARGER step and
-/// diverge; row sums bound the step correctly for any term combination.**
+/// Step size uses the stiffest NODE's row sum, not the single largest edge `k` —
+/// an edge-based rule can take a larger step and diverge.
 pub fn relax_units(
     model: &ElasticModel,
     pos: &Positions,
@@ -183,11 +153,7 @@ pub fn relax_units_with(
     tol_nm: f64,
 ) -> (Positions, PoseReport) {
     let mut out = pos.clone();
-    let mut rep = PoseReport {
-        loops: n_loops,
-        converged: true,
-        ..Default::default()
-    };
+    let mut rep = PoseReport { loops: n_loops, converged: true, ..Default::default() };
     if free.is_empty() {
         return (out, rep);
     }
@@ -207,14 +173,8 @@ pub fn relax_units_with(
     let idx: Vec<usize> = free.iter().copied().collect();
     let row: std::collections::BTreeMap<usize, usize> =
         idx.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-    let ii: Vec<usize> = sub
-        .iter()
-        .map(|&k| row[&model.stretch.edges[k].0])
-        .collect();
-    let jj: Vec<usize> = sub
-        .iter()
-        .map(|&k| row[&model.stretch.edges[k].1])
-        .collect();
+    let ii: Vec<usize> = sub.iter().map(|&k| row[&model.stretch.edges[k].0]).collect();
+    let jj: Vec<usize> = sub.iter().map(|&k| row[&model.stretch.edges[k].1]).collect();
     let r0: Vec<f64> = sub.iter().map(|&k| model.stretch.rest_len[k]).collect();
     let kk: Vec<f64> = sub.iter().map(|&k| model.stretch.k_edge[k]).collect();
 
@@ -282,13 +242,7 @@ pub fn formed_pose(
     let closed = closed_loops(pos, kissing_loops);
     let mut free: BTreeSet<usize> = BTreeSet::new();
     for &i in &closed {
-        free.extend(unit_members(
-            pos,
-            &kissing_loops[i].pairs,
-            all_pairs,
-            kissing_loops,
-            segments,
-        ));
+        free.extend(unit_members(pos, &kissing_loops[i].pairs, all_pairs, kissing_loops, segments));
     }
     relax_units(model, pos, &free, closed.len())
 }
@@ -306,15 +260,9 @@ pub struct WeldReport {
     pub max_change_ang: f64,
 }
 
-/// Recompute the loop-to-stem welds' rests from a FORMED pose. Not on the adopted
-/// path.
+/// Recompute the loop-to-stem welds' rests from a FORMED pose. Not on the adopted path.
 ///
-/// A weld is an edge with exactly ONE endpoint inside a loop's unit. Edges inside
-/// the unit keep their rests and edges outside are untouched.
-///
-/// **Idempotent by construction**: the new rest is read from `pos_formed`, which
-/// is derived from the built coordinates and does not depend on the current rest
-/// values, so applying twice is applying once.
+/// Idempotent: the new rest is read from `pos_formed`, not the current rest values.
 pub fn retarget_welds(
     model: &mut ElasticModel,
     pos_formed: &Positions,
@@ -333,9 +281,7 @@ pub fn retarget_welds(
             segments,
         ));
     }
-    // OPEN loops too: their rung members may have been seeded onto a formed
-    // reference, so their welds must be retargeted from that pose or the seed has
-    // no effect on the relaxation.
+    // Open loops too: their welds must be retargeted or the seed has no effect.
     for &i in &open_loops(pos_built, kissing_loops) {
         free.extend(kissing_loops[i].pairs.iter().flat_map(|&(a, b)| [a, b]));
     }
@@ -362,18 +308,14 @@ pub fn retarget_welds(
     rep.n_weld = before.len();
     rep.med_before_ang = median(&mut before.clone());
     rep.med_after_ang = median(&mut after.clone());
-    rep.max_change_ang = before
-        .iter()
-        .zip(&after)
-        .map(|(b, a)| (a - b).abs())
-        .fold(0.0_f64, f64::max);
+    rep.max_change_ang =
+        before.iter().zip(&after).map(|(b, a)| (a - b).abs()).fold(0.0_f64, f64::max);
     rep
 }
 
 /// Derive the formed pose and retarget the welds on it. Not on the adopted path.
 ///
-/// Only the closed-loop route is ported: `SEED_OPEN_LOOPS` and `OPEN_AS_CLOSED`
-/// are default-OFF and must not be enabled — see their doc comments.
+/// `SEED_OPEN_LOOPS` and `OPEN_AS_CLOSED` must stay default-OFF; only the closed-loop route is ported.
 pub fn apply_formed_rest(
     model: &mut ElasticModel,
     pos_built: &Positions,
@@ -382,14 +324,7 @@ pub fn apply_formed_rest(
     segments: &[Vec<(usize, usize)>],
 ) -> (PoseReport, WeldReport) {
     let (formed, rp) = formed_pose(model, pos_built, all_pairs, kissing_loops, segments);
-    let rw = retarget_welds(
-        model,
-        &formed,
-        pos_built,
-        all_pairs,
-        kissing_loops,
-        segments,
-    );
+    let rw = retarget_welds(model, &formed, pos_built, all_pairs, kissing_loops, segments);
     (rp, rw)
 }
 
@@ -408,230 +343,5 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::units::KL_TARGET_NM;
-
-    fn two_loops() -> (Positions, Vec<KissingLoop>) {
-        let mut rows: Vec<[f64; 3]> = Vec::new();
-        // loop 0: closed at target
-        for k in 0..6 {
-            rows.push([0.0, 0.0, 0.51 * k as f64]);
-        }
-        for k in 0..6 {
-            rows.push([KL_TARGET_NM, 0.0, 0.51 * k as f64]);
-        }
-        // loop 1: partially zipped — first pair 1.0 nm, last 2.4 nm
-        for k in 0..6 {
-            rows.push([10.0, 0.0, 0.51 * k as f64]);
-        }
-        for k in 0..6 {
-            rows.push([10.0 + 1.0 + 0.28 * k as f64, 0.0, 0.51 * k as f64]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let mut a = KissingLoop::from_ranges("closed", (0, 5), (6, 11), f64::NAN, 1.0);
-        a.pairs = (0..6).map(|k| (k, 6 + k)).collect();
-        let mut b = KissingLoop::from_ranges("partial", (12, 17), (18, 23), f64::NAN, 0.0);
-        b.pairs = (0..6).map(|k| (12 + k, 18 + k)).collect();
-        (pos, vec![a, b])
-    }
-
-    #[test]
-    fn classification_is_by_worst_rung_so_a_partially_zipped_loop_is_open() {
-        let (pos, kls) = two_loops();
-        // Loop 1's MEAN rung is under the 20 A threshold; its worst is over it, so
-        // mean-based classification would wrongly call it closed.
-        let mean1 = kls[1]
-            .pairs
-            .iter()
-            .map(|&(a, b)| pos.dist(a, b))
-            .sum::<f64>()
-            / 6.0
-            * 10.0;
-        assert!(
-            mean1 < OPEN_LOOP_MAX_ANG,
-            "the mean says closed: {mean1:.2} A"
-        );
-        assert!(worst_rung_ang(&pos, &kls[1].pairs) > OPEN_LOOP_MAX_ANG);
-        assert_eq!(closed_loops(&pos, &kls), vec![0]);
-        assert_eq!(open_loops(&pos, &kls), vec![1]);
-    }
-
-    #[test]
-    fn a_loop_with_no_pairs_is_neither_open_nor_closed() {
-        let (pos, mut kls) = two_loops();
-        kls[1].pairs.clear();
-        assert_eq!(closed_loops(&pos, &kls), vec![0]);
-        assert!(open_loops(&pos, &kls).is_empty());
-    }
-
-    #[test]
-    fn the_control_rung_is_read_from_the_model_constants_never_hardcoded() {
-        assert!((k_control_rung_nm() - KL_CONTROL_RUNG_NM).abs() < 1e-15);
-        // ...and it is close to but NOT equal to the mutual-trap target, which is
-        // why the two constants are separate.
-        assert!((k_control_rung_nm() - KL_TARGET_NM).abs() < 0.001);
-        assert_ne!(k_control_rung_nm(), KL_TARGET_NM);
-    }
-
-    #[test]
-    fn relax_units_step_size_comes_from_the_node_not_the_edge() {
-        // A hub node joined by many SOFT springs: the edge-based rule
-        // `1/(4*k_max)` gives a step that diverges, the row-sum rule converges.
-        // Build a star of 20 springs at k=5e4.
-        let n = 21;
-        let mut rows: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0]];
-        for i in 0..n - 1 {
-            let t = i as f64 * 0.31;
-            rows.push([t.cos(), t.sin(), 0.05 * i as f64]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let edges: Vec<(usize, usize)> = (1..n).map(|i| (0, i)).collect();
-        let k = vec![5.0e4; edges.len()];
-        // Rest lengths deliberately shorter than built, so there is work to do.
-        let rest: Vec<f64> = edges.iter().map(|&(a, b)| pos.dist(a, b) * 0.9).collect();
-        let m = ElasticModel::new(pos.clone(), edges, &k, Some(rest), Vec::new(), &[0.0], None)
-            .unwrap();
-        let free: BTreeSet<usize> = (0..n).collect();
-        let (out, rep) = relax_units(&m, &pos, &free, 1);
-        assert!(
-            rep.converged,
-            "row-sum step must converge, last move {:e}",
-            rep.last_move_nm
-        );
-        assert!(rep.last_move_nm < POSE_TOL_NM);
-        // The hub must have moved somewhere finite, not blown up.
-        assert!(out
-            .rows()
-            .all(|r| r.iter().all(|x| x.is_finite() && x.abs() < 100.0)));
-
-        // The rejected edge-based step, applied explicitly, DOES blow up here.
-        let bad_step = 1.0 / (4.0 * 5.0e4);
-        let row_sum_step = 1.0 / (2.0 * 20.0 * 5.0e4);
-        assert!(
-            bad_step > row_sum_step,
-            "the edge rule takes the larger step ({bad_step:e} vs {row_sum_step:e}) \
-             precisely when the springs are soft — which is the trap"
-        );
-    }
-
-    #[test]
-    fn the_relaxation_reaches_the_rest_lengths_it_is_given() {
-        // The pose relaxation's actual job: drive the freed subsystem onto its rest
-        // lengths. A single spring is the sharpest check — the fixed point is known
-        // in closed form, so a wrong step size or a sign error cannot hide.
-        let pos = Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let m = ElasticModel::new(
-            pos.clone(),
-            vec![(0, 1)],
-            &[2631.0],
-            Some(vec![0.5]),
-            Vec::new(),
-            &[0.0],
-            None,
-        )
-        .unwrap();
-        let free: BTreeSet<usize> = [0, 1].into_iter().collect();
-        let (out, rep) = relax_units(&m, &pos, &free, 1);
-        assert!(rep.converged, "last move {:e}", rep.last_move_nm);
-        assert!(
-            (out.dist(0, 1) - 0.5).abs() < 1e-6,
-            "must settle at the rest length, got {}",
-            out.dist(0, 1)
-        );
-        // Both ends move, symmetrically: nothing is pinned inside the free set.
-        assert!((out.row(0)[0] - 0.25).abs() < 1e-6);
-        assert!((out.row(1)[0] - 0.75).abs() < 1e-6);
-        assert!(rep.iters < POSE_MAX_ITER, "took {} iters", rep.iters);
-    }
-
-    #[test]
-    fn a_single_spring_is_critically_damped_by_the_row_sum_step() {
-        // For a lone edge each node's row sum is `k`, so `step = 1/(2k)` and one
-        // iteration moves each end by half the error, removing all of it. The pair
-        // lands on its rest length in ONE step, so a capped run on one spring looks
-        // converged.
-        let pos = Positions::from_rows(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
-        let m = ElasticModel::new(
-            pos.clone(),
-            vec![(0, 1)],
-            &[2631.0],
-            Some(vec![0.5]),
-            Vec::new(),
-            &[0.0],
-            None,
-        )
-        .unwrap();
-        let free: BTreeSet<usize> = [0, 1].into_iter().collect();
-        let (out, rep) = relax_units_with(&m, &pos, &free, 1, 1, POSE_TOL_NM);
-        assert_eq!(rep.iters, 1);
-        assert!(
-            (out.dist(0, 1) - 0.5).abs() < 1e-12,
-            "one step from a 40 nm gap lands on the rest length, got {}",
-            out.dist(0, 1)
-        );
-    }
-
-    #[test]
-    fn a_capped_relaxation_reports_unconverged_rather_than_claiming_success() {
-        // A capped pose is NOT the formed geometry and must not be read as one.
-        // Needs a genuinely iterative subsystem: a single edge converges in one
-        // step (see the test above) and cannot show this. A hub joined to 20
-        // neighbours takes many steps, because the row sum at the hub bounds the
-        // step for the whole system.
-        let n = 21;
-        let mut rows: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0]];
-        for i in 0..n - 1 {
-            let t = i as f64 * 0.31;
-            rows.push([t.cos(), t.sin(), 0.05 * i as f64]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let edges: Vec<(usize, usize)> = (1..n).map(|i| (0, i)).collect();
-        let rest: Vec<f64> = edges.iter().map(|&(a, b)| pos.dist(a, b) * 0.6).collect();
-        let m = ElasticModel::new(
-            pos.clone(),
-            edges,
-            &[5.0e4],
-            Some(rest),
-            Vec::new(),
-            &[0.0],
-            None,
-        )
-        .unwrap();
-        let free: BTreeSet<usize> = (0..n).collect();
-
-        let (capped, rc) = relax_units_with(&m, &pos, &free, 1, 5, POSE_TOL_NM);
-        assert_eq!(rc.iters, 5, "must run to the cap it was given");
-        assert!(!rc.converged, "and must NOT claim convergence");
-        assert!(
-            rc.last_move_nm >= POSE_TOL_NM,
-            "last move {:e}",
-            rc.last_move_nm
-        );
-
-        // The capped geometry is plausible — finite, moved the right way — yet
-        // measurably different from the fixed point.
-        let (settled, rs) = relax_units(&m, &pos, &free, 1);
-        assert!(rs.converged);
-        let drift = (1..n)
-            .map(|i| (capped.dist(0, i) - settled.dist(0, i)).abs())
-            .fold(0.0_f64, f64::max);
-        assert!(
-            drift > 1e-4,
-            "a capped pose must differ from the fixed point, drift {drift:e}"
-        );
-    }
-
-    #[test]
-    fn out_of_scope_flags_are_all_off() {
-        // These four must stay default-OFF: flipping one would silently change
-        // every reference number.
-        assert!(!OPEN_AS_CLOSED);
-        assert!(!SEED_OPEN_LOOPS);
-        assert_eq!(
-            POSE_MAX_ITER, 200_000,
-            "must not drop below the 65563 fixed point"
-        );
-        assert!((OPEN_APPROACH_FRAC - 1.0).abs() < f64::EPSILON);
-    }
-}
+#[path = "../tests/solve_klformed.rs"]
+mod tests;

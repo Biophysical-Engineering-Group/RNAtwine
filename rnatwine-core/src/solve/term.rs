@@ -1,22 +1,10 @@
-//! The **term interface**: what an optional physics term on
-//! [`crate::solve::ElasticModel`] must provide.
+//! The **term interface**: what an optional physics term on [`crate::solve::ElasticModel`] must provide.
 //!
-//! Two properties of the accumulation are load-bearing, because floating-point
-//! addition is not associative:
+//! Each term writes its gradient into a zeroed scratch buffer that the caller adds in, rather than accumulating into a shared buffer directly, since floating-point addition is not associative.
 //!
-//! 1. **Each term builds its own gradient and it is added whole.**
-//!    [`Term::energy_gradient`] receives a **zeroed scratch buffer**, writes its
-//!    own gradient into it, and the caller adds it in. A term accumulating
-//!    directly into the shared buffer would fold its internal contributions into
-//!    the running total one at a time, changing the last bits of the result.
-//! 2. **Term order is fixed** — [`crate::solve::elastic::TERM_ORDER`]. An
-//!    itemisation summed in a different order does not reproduce the total
-//!    bit-for-bit.
+//! Term order is fixed by [`crate::solve::elastic::TERM_ORDER`]; summing in a different order does not reproduce the same bit-for-bit total.
 //!
-//! `energy_gradient` takes `&mut self` because some terms are stateful (a Verlet
-//! list, cached eligibility groups), which makes the objective closure `FnMut`.
-//! Such a cache is an optimisation, not different physics: a term must never
-//! change its answer as a function of its own cache.
+//! Long-form notes: docs/term_reference.md
 
 use crate::geom::Positions;
 
@@ -30,17 +18,12 @@ pub trait Term: std::fmt::Debug + Send {
 
     /// This term's energy at `pos`, writing its gradient into `grad`.
     ///
-    /// `grad` is a flat `3N` buffer, **zeroed on entry**. Write into it; do not
-    /// read it or assume anything about other terms' contributions.
+    /// `grad` is a flat `3N` buffer, zeroed on entry — write into it, never read it.
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64;
 
     /// Optional per-vertex energy split, for strain-density colouring.
     ///
-    /// Accumulate into `ev` (length `N`, **not** zeroed — it is a shared
-    /// accumulator). Default: contribute nothing.
-    ///
-    /// Only stretch, bending and the point contact term split per vertex;
-    /// every other term must leave `ev` untouched.
+    /// Accumulate into `ev` (length `N`, **not** zeroed); only stretch, bending, and the point-contact term should write to it.
     fn per_vertex_energy(&mut self, pos: &Positions, ev: &mut [f64]) {
         let _ = (pos, ev);
     }

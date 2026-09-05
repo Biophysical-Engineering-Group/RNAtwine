@@ -8,6 +8,7 @@ pub mod bending;
 pub mod helixfit;
 pub mod kissing_loop;
 pub mod kl_diag;
+pub mod kl_motif;
 pub mod reference;
 pub mod stacking;
 

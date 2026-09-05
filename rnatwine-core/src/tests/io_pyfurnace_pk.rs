@@ -1,0 +1,138 @@
+use super::*;
+
+const ORIGAMI_BASE_PK: &str = "Structure:\n((((..[[[[[[..))))\nPseudoknots info:\n\
+         {'1': {'ind_fwd': [(72, 77)], 'ind_rev': [(117, 122)], 'E': -8.5, 'dE': 0.5}}\n\n\
+         Blueprint:\n";
+
+fn write(name: &str, body: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("rnatwine_pk_{name}"));
+    std::fs::write(&p, body).unwrap();
+    p
+}
+
+#[test]
+fn parses_the_origami_base_entry() {
+    let p = write("base.txt", ORIGAMI_BASE_PK);
+    let f = read_pseudoknots(&p).unwrap();
+    assert_eq!(f.kissing_loops.len(), 1);
+    assert!(f.incomplete.is_empty());
+    let k = &f.kissing_loops[0];
+    assert_eq!(k.key, "1");
+    assert_eq!(k.n_bp(), 6);
+    assert_eq!(k.energy_kcal, -8.5);
+    assert_eq!(k.d_e, 0.5);
+    assert!(k.is_open());
+    assert_eq!(f.structure.as_deref(), Some("((((..[[[[[[..))))"));
+}
+
+#[test]
+fn pairs_antiparallel_fwd0_with_revlast() {
+    let k = KissingLoop::from_ranges("1", (72, 77), (117, 122), -8.5, 0.5);
+    // Shared rule 2: fwd[0] pairs with rev[-1].
+    assert_eq!(k.pairs[0], (72, 122));
+    assert_eq!(k.pairs[5], (77, 117));
+    check_antiparallel(&k).unwrap();
+}
+
+#[test]
+fn a_parallel_pairing_is_rejected() {
+    // Hand-build the WRONG pairing the Python code would produce if the
+    // `[::-1]` were dropped: fwd[0] with rev[0].
+    let bad = KissingLoop {
+        key: "1".into(),
+        pairs: (72..=77).zip(117..=122).collect(),
+        energy_kcal: -8.5,
+        d_e: 0.5,
+        fwd_range: (72, 77),
+        rev_range: (117, 122),
+    };
+    let err = check_antiparallel(&bad).unwrap_err();
+    assert!(matches!(err, Error::ParallelPairing { .. }), "got {err:?}");
+    // The constructor cannot produce this pairing.
+    let good = KissingLoop::from_ranges("1", (72, 77), (117, 122), -8.5, 0.5);
+    assert_ne!(good.pairs, bad.pairs);
+}
+
+#[test]
+fn half_declared_entries_land_in_incomplete() {
+    let p = write(
+        "half.txt",
+        "Pseudoknots info:\n{'1': {'ind_fwd': [(1, 6)], 'ind_rev': [], 'E': -7.0, 'dE': 0.5}}\n",
+    );
+    let f = read_pseudoknots(&p).unwrap();
+    assert!(f.kissing_loops.is_empty());
+    assert_eq!(f.incomplete.len(), 1);
+    assert_eq!(f.incomplete[0].0, "1");
+}
+
+#[test]
+fn missing_section_is_an_error() {
+    let p = write("none.txt", "Structure:\n(((...)))\n");
+    assert!(matches!(read_pseudoknots(&p), Err(Error::Pseudoknots { .. })));
+}
+
+#[test]
+fn dict_order_is_file_order() {
+    let p = write(
+        "order.txt",
+        "Pseudoknots info:\n{'0_2': {'ind_fwd': [(1, 6)], 'ind_rev': [(20, 25)], 'E': -7.0, 'dE': 1.0}, \
+             '0_1': {'ind_fwd': [(30, 35)], 'ind_rev': [(50, 55)], 'E': -7.0, 'dE': 1.0}}\n",
+    );
+    let f = read_pseudoknots(&p).unwrap();
+    let keys: Vec<&str> = f.kissing_loops.iter().map(|k| k.key.as_str()).collect();
+    assert_eq!(keys, vec!["0_2", "0_1"], "must not sort — Python iterates insertion order");
+}
+
+#[test]
+fn helices_group_consecutive_steps_per_layer() {
+    // Two independent 6-bp pseudoknot helices in the same `[]` layer.
+    let s = "[[[[[[......]]]]]][[[[[[......]]]]]]";
+    let h = pk_helices_from_structure(s, 4);
+    assert_eq!(h.len(), 2);
+    assert_eq!(h[0].n_bp(), 6);
+    assert_eq!(h[0].fwd_range(), (0, 5));
+    assert_eq!(h[0].rev_range(), (12, 17));
+    // min_bp filters short ones out.
+    assert!(pk_helices_from_structure("[[..]]", 4).is_empty());
+}
+
+#[test]
+fn structure_line_is_read_after_the_header() {
+    let s = structure_from_text("Sequence:\nAAA\nStructure:\n(((...)))\nPseudoknots info:\n{}");
+    assert_eq!(s.as_deref(), Some("(((...)))"));
+}
+
+#[test]
+fn detects_a_bkl_by_flanking_asymmetry() {
+    // Forward half sits against a stem, reverse half sits inside a loop — the
+    // bKL signature.
+    let s = "(((((..[[[[[[)))))......]]]]]].....";
+    let b = detect_bkls(s, &[], 4, None);
+    assert_eq!(b.len(), 1);
+    assert!(b[0].fwd_stem_flanked && !b[0].rev_stem_flanked);
+    assert!(!b[0].declared);
+}
+
+#[test]
+fn a_symmetric_kl_is_not_a_bkl() {
+    // Both halves flanked by stems — the standard 180-degree KL motif.
+    let s = "((((((((((..[[[[[[.)))))))))) ((((((((((..]]]]]].))))))))))".replace(' ', "");
+    assert!(detect_bkls(&s, &[], 4, None).is_empty());
+}
+
+#[test]
+fn stiffness_matches_the_documented_worked_example() {
+    let k = KissingLoop::from_ranges("1", (0, 5), (10, 15), -8.5, 0.5);
+    let got = k.stiffness_pn_per_nm(0.3);
+    // 2 * 8.5 * 6.9477 / 0.09 ~ 1312 pN/nm.
+    assert!((got - 1312.343_333_333_333_5).abs() < 1e-9, "got {got}");
+}
+
+#[test]
+fn kl_pair_list_filters_by_openness() {
+    let open = KissingLoop::from_ranges("a", (0, 2), (10, 12), -8.5, 0.5);
+    let closed = KissingLoop::from_ranges("b", (20, 22), (30, 32), -7.0, 1.0);
+    let all = vec![open, closed];
+    assert_eq!(kl_pair_list(&all, false).len(), 6);
+    assert_eq!(kl_pair_list(&all, true).len(), 3);
+}

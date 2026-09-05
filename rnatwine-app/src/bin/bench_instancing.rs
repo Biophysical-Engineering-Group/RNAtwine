@@ -96,10 +96,7 @@ fn main() -> Result<()> {
 
     let all = sizes();
     if all.is_empty() {
-        println!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the instancing benchmark")
-        );
+        println!("{}", rnatwine_core::registry::skip_notice("the instancing benchmark"));
         return Ok(());
     }
     for name in &all {
@@ -115,10 +112,7 @@ fn main() -> Result<()> {
             }
         };
         let s: &Scene = &l.scene;
-        let opts = ViewOptions {
-            colour_mode: ColourMode::Strain,
-            ..Default::default()
-        };
+        let opts = ViewOptions { colour_mode: ColourMode::Strain, ..Default::default() };
         let data = build_draw::build(s, &opts);
 
         let n_sph = data.spheres.len() as u64;
@@ -138,12 +132,7 @@ fn main() -> Result<()> {
         // CPU rasteriser at a modest size, for verification only, not the
         // interactive path.
         let cam = Camera::framing(&s.bounds, 42_f32.to_radians());
-        let u = Uniforms::new(
-            &cam.view(),
-            &cam.projection(1.4, s.bounds.radius()),
-            560.0,
-            400.0,
-        );
+        let u = Uniforms::new(&cam.view(), &cam.projection(1.4, s.bounds.radius()), 560.0, 400.0);
         let bg = rnatwine_run::colour::srgb_hex(rnatwine_run::colour::palette::BACKGROUND);
         let raster_ms = time_ms(
             || {

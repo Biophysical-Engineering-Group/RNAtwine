@@ -21,11 +21,7 @@ mod common;
 /// a design then skips.
 fn smallest_design() -> Option<PathBuf> {
     let mut all = common::all_designs();
-    all.sort_by_key(|d| {
-        std::fs::metadata(&d.dat)
-            .map(|m| m.len())
-            .unwrap_or(u64::MAX)
-    });
+    all.sort_by_key(|d| std::fs::metadata(&d.dat).map(|m| m.len()).unwrap_or(u64::MAX));
     all.into_iter().next().map(|d| d.dat)
 }
 
@@ -79,17 +75,14 @@ fn an_edited_flag_reaches_the_solver_and_changes_the_result() {
     // A flag edited through the panel's own accessor must reach the solver and
     // change the result.
     let Some(dat) = smallest_design() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("this run-file test")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this run-file test"));
         return;
     };
     let base = Flags::adopted();
     let a = solve(&dat, &base, None);
 
     let mut changed = base.clone();
-    *knobs::num_mut(&mut changed, "curl_scale").expect("accessor") = 1.0;
+    knobs::set(&mut changed, "curl_scale", knobs::Value::Float(1.0)).expect("setter");
     assert_ne!(changed, base);
     let b = solve(&dat, &changed, None);
 
@@ -106,10 +99,7 @@ fn an_edited_flag_reaches_the_solver_and_changes_the_result() {
 #[test]
 fn a_re_run_keeps_the_previous_result_and_compares_the_two() {
     let Some(dat) = smallest_design() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("this run-file test")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this run-file test"));
         return;
     };
     let a = solve(&dat, &Flags::adopted(), None);
@@ -130,20 +120,12 @@ fn a_re_run_keeps_the_previous_result_and_compares_the_two() {
 
     let c = compare(first, h.get(id_b).expect("second"));
     assert_eq!(c.flag_changes.len(), 1);
-    assert!(
-        c.flag_changes[0].contains("curl_scale"),
-        "{:?}",
-        c.flag_changes
-    );
+    assert!(c.flag_changes[0].contains("curl_scale"), "{:?}", c.flag_changes);
     // All four metrics for both arms, and the termination.
     let text = c.text();
-    for token in [
-        "termination",
-        "KLs formed",
-        "hard clashes",
-        "RMSD from built",
-        "stacks disturbed",
-    ] {
+    for token in
+        ["termination", "KLs formed", "hard clashes", "RMSD from built", "stacks disturbed"]
+    {
         assert!(text.contains(token), "the comparison omits {token}");
     }
     // The energy is flagged as not a cross-arm ranking.
@@ -157,10 +139,7 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     // caller must not mistake it for an adopted-path result.
     let dir = scratch();
     let Some(dat) = smallest_design() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("this run-file test")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this run-file test"));
         return;
     };
     let mut changed = Flags::adopted();
@@ -173,24 +152,14 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     let text = std::fs::read_to_string(&out).expect("read");
 
     let e_line = text.lines().nth(2).expect("E line");
-    assert!(
-        e_line.contains("NON-ADOPTED"),
-        "the .dat does not declare itself: {e_line}"
-    );
-    assert!(
-        e_line.contains("curl_scale") && e_line.contains("capsules"),
-        "{e_line}"
-    );
+    assert!(e_line.contains("NON-ADOPTED"), "the .dat does not declare itself: {e_line}");
+    assert!(e_line.contains("curl_scale") && e_line.contains("capsules"), "{e_line}");
 
     // Still a valid configuration to this port's reader, with every particle.
     let cfg = rnatwine_core::io::read_configuration(&out).expect("the stamped .dat must parse");
     assert_eq!(cfg.n(), s.pos.len(), "the stamp was parsed as a particle");
     // The `.dat` format is a 3-line header and one body row per nucleotide.
-    let body = text
-        .lines()
-        .skip(3)
-        .filter(|l| !l.trim().is_empty())
-        .count();
+    let body = text.lines().skip(3).filter(|l| !l.trim().is_empty()).count();
     assert_eq!(body, s.pos.len());
 
     // An ADOPTED run says the opposite.
@@ -199,10 +168,7 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     session::write_relaxed_dat(&a, &out_a).expect("write");
     let e_a = std::fs::read_to_string(&out_a).expect("read");
     let l = e_a.lines().nth(2).expect("E line");
-    assert!(
-        l.contains("ADOPTED-PATH") && !l.contains("NON-ADOPTED"),
-        "{l}"
-    );
+    assert!(l.contains("ADOPTED-PATH") && !l.contains("NON-ADOPTED"), "{l}");
 
     std::fs::remove_file(&out).ok();
     std::fs::remove_file(&out_a).ok();
@@ -212,10 +178,7 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
 fn a_pdb_exported_from_edited_flags_carries_its_remarks_and_its_atoms() {
     let dir = scratch();
     let Some(dat) = smallest_design() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("this run-file test")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this run-file test"));
         return;
     };
     let mut changed = Flags::adopted();
@@ -229,14 +192,8 @@ fn a_pdb_exported_from_edited_flags_carries_its_remarks_and_its_atoms() {
     // REMARK records are present, before the coordinates, and name the
     // deviation.
     let lines: Vec<&str> = text.lines().collect();
-    let first_atom = lines
-        .iter()
-        .position(|l| l.starts_with("ATOM"))
-        .expect("atoms");
-    let last_remark = lines
-        .iter()
-        .rposition(|l| l.starts_with("REMARK"))
-        .expect("remarks");
+    let first_atom = lines.iter().position(|l| l.starts_with("ATOM")).expect("atoms");
+    let last_remark = lines.iter().rposition(|l| l.starts_with("REMARK")).expect("remarks");
     assert!(last_remark < first_atom);
     assert!(text.contains("NON-ADOPTED") && text.contains("k_stack_scale"));
 
@@ -252,10 +209,7 @@ fn a_pdb_exported_from_edited_flags_carries_its_remarks_and_its_atoms() {
 fn a_run_file_records_the_edited_flags_and_reloads_through_the_validated_reader() {
     let dir = scratch();
     let Some(dat) = smallest_design() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("this run-file test")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this run-file test"));
         return;
     };
     let mut changed = Flags::adopted();
@@ -268,10 +222,7 @@ fn a_run_file_records_the_edited_flags_and_reloads_through_the_validated_reader(
     s.to_runfile(None).save(&p).expect("save");
     let back = RunFile::load(&p).expect("the run file must reload through Flags::from_toml");
 
-    assert_eq!(
-        back.flags, changed,
-        "the run file did not record the edited flags"
-    );
+    assert_eq!(back.flags, changed, "the run file did not record the edited flags");
     assert!(!knobs::is_adopted(&back.flags));
     // Coordinates must be bit-identical regardless of which flags they carry.
     for (x, y) in s.pos.as_slice().iter().zip(back.pos.as_slice()) {
@@ -297,19 +248,12 @@ fn a_parameter_set_saved_by_the_app_is_one_the_cli_can_load() {
     // Solving under the loaded set must give the same result as solving under
     // the in-memory one.
     let Some(dat) = smallest_design() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("this run-file test")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("this run-file test"));
         return;
     };
     let a = solve(&dat, &f, None);
     let b = solve(&dat, &cfg.flags, None);
-    assert_eq!(
-        a.energy.to_bits(),
-        b.energy.to_bits(),
-        "the round trip changed the physics"
-    );
+    assert_eq!(a.energy.to_bits(), b.energy.to_bits(), "the round trip changed the physics");
     assert_eq!(a.report.n_iter, b.report.n_iter);
     std::fs::remove_file(&p).ok();
 }
@@ -318,10 +262,8 @@ fn a_parameter_set_saved_by_the_app_is_one_the_cli_can_load() {
 fn the_shipped_adopted_config_still_reads_as_the_adopted_path() {
     // The shipped file must keep matching `Flags::adopted()`, or provenance
     // stamps become wrong.
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("configs")
-        .join("adopted.toml");
+    let p =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("configs").join("adopted.toml");
     let cfg = Config::load(&p).expect("the shipped adopted.toml must load");
     assert_eq!(cfg.flags, Flags::adopted());
     assert!(knobs::is_adopted(&cfg.flags));
@@ -389,15 +331,8 @@ fn an_iteration_cap_below_what_the_design_needs_reports_iteration_cap() {
     };
 
     let a = solve(&dat, &Flags::adopted(), Some(&three));
-    assert_eq!(
-        a.report.termination,
-        rnatwine_core::model::Termination::Converged
-    );
-    assert!(
-        a.report.n_iter > 2000,
-        "this design converged in {} iterations",
-        a.report.n_iter
-    );
+    assert_eq!(a.report.termination, rnatwine_core::model::Termination::Converged);
+    assert!(a.report.n_iter > 2000, "this design converged in {} iterations", a.report.n_iter);
 
     let mut capped = Flags::adopted();
     capped.plain_maxiter = 2000;
@@ -413,10 +348,7 @@ fn an_iteration_cap_below_what_the_design_needs_reports_iteration_cap() {
     // The comparison carries the caveat.
     let c = compare(&entry_from(&a), &entry_from(&b));
     let cav = c.caveat.expect("a capped arm must carry a caveat");
-    assert!(
-        cav.contains("iteration_cap") && cav.contains("not a minimum"),
-        "{cav}"
-    );
+    assert!(cav.contains("iteration_cap") && cav.contains("not a minimum"), "{cav}");
     // This is the one knob whose energy delta is comparable: it does not change
     // the objective.
     assert!(!c.energy_incomparable);

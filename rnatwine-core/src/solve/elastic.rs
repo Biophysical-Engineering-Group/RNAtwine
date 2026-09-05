@@ -1,13 +1,10 @@
-//! An elastic network: vertices, stretch edges, bending triples, and the
-//! optional physics terms, with [`ElasticModel::energy_gradient`] over them.
-//! Optional terms are provided through [`crate::solve::term::Term`]; the
-//! accumulation order and the zeroed-scratch convention determine the total.
+//! Elastic network model: vertices, stretch edges, bending triples, and the
+//! optional physics terms, combined via [`ElasticModel::energy_gradient`].
 //!
-//! # Units
+//! `pos0` is whatever unit the caller built the model in; `io::elastic_build`
+//! builds in nm, matching the tuned stiffnesses in [`crate::units`].
 //!
-//! `pos0` is whatever unit the caller built the model in. `io::elastic_build`
-//! builds in **nm**, which is what the tuned stiffnesses in [`crate::units`]
-//! are calibrated against.
+//! Long-form notes: docs/term_reference.md
 
 use crate::error::{Error, Result};
 use crate::geom::{dot, norm, sub, Positions};
@@ -46,12 +43,8 @@ pub struct BendTriples {
     pub k_bend: Vec<f64>,
     /// `(T,)` rest turning angles, radians. Defaults to the `pos0` angles.
     pub rest_angle: Vec<f64>,
-    /// Voronoi length per triple, taken from the **rest** configuration, not
-    /// the current one. This is the integration weight turning the per-triple
-    /// angle penalty into a discretised line integral of curvature; keeping it
-    /// fixed to the rest configuration makes the analytic gradient exact (a
-    /// configuration-dependent length would add a `dk/dx` term) and keeps a
-    /// uniformly stretched rod's bending rigidity unchanged by the stretch.
+    /// Voronoi length per triple, from the **rest** configuration, not the
+    /// current one — keeps the analytic bending gradient exact.
     /// Zero-length triples are clamped to 1.0.
     pub l_avg: Vec<f64>,
 }
@@ -69,15 +62,9 @@ impl BendTriples {
     }
 }
 
-/// Optional per-edge deviation cap, in the same length unit as `rest_len`.
-///
-/// Beyond `|L - rest| > max_dev` the stretch energy becomes **linear**, so the
-/// force saturates at `k_edge * max_dev` instead of growing without bound.
-///
-/// Modelled as `Option<f64>` per edge rather than an uncapped value encoded as
-/// infinity: infinite values used in a vectorised select can propagate `NaN`
-/// even on branches the mask marks unused. [`Self::get`] returns `None` for
-/// uncapped.
+/// Optional per-edge deviation cap, in the same unit as `rest_len`.
+/// Beyond `|L - rest| > max_dev` the stretch energy becomes linear, so the
+/// force saturates at `k_edge * max_dev` instead of growing unbounded.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum MaxDev {
     /// No edge is capped.
@@ -119,105 +106,62 @@ impl MaxDev {
     }
 }
 
-/// The adopted path's nine optional physics terms, in nine named slots.
-///
-/// An explicit struct of named `Option` fields keeps the term set greppable:
-/// with an anonymous `Vec<Box<dyn Term>>`, "is the twist term on?" becomes a
-/// search.
-///
-/// The payloads are [`Box<dyn Term>`]; see [`crate::solve::term`] for what a
-/// term must provide and for the accumulation contract that keeps the total
-/// reproducible.
-///
-/// # No `contact` slot
-///
-/// Point steric repulsion is intentionally absent: [`crate::solve::contact::ContactTerm`]
-/// does not implement [`Term`], so it cannot be attached here. The inline
-/// `contact_gap` / `k_rep` repulsion path below is a separate mechanism and
-/// is ported inside `energy_gradient`.
+/// The adopted path's nine optional physics terms, in named slots.
+/// Point steric repulsion is intentionally absent — `ContactTerm` does not
+/// implement [`Term`], so it cannot be attached here.
 #[derive(Debug, Clone, Default)]
 pub struct OptionalTerms {
     /// Inline soft self-repulsion onset distance; `None` disables repulsion.
     pub contact_gap: Option<f64>,
 
     /// Volumetric exclusion between helices as capsule chains.
-    ///
-    /// The only steric term in the adopted solved energy. A point-based term
-    /// is non-monotone for parallel duplexes — cost can drop back to zero at
-    /// close separation once backbones interdigitate without any two points
-    /// being close — so capsule (segment) exclusion is used instead.
+    /// The only steric term in the solved energy; segment (not point)
+    /// exclusion avoids a point-based term going non-monotone for parallel duplexes.
     pub capsule: Option<Box<dyn Term>>,
 
-    /// Saturating three-point crossover angle restraint, pulling every
-    /// crossover toward its natural out-of-plane angle
-    /// ([`crate::units::NATURAL_CROSSOVER_ANGLE_DEG`]).
-    ///
-    /// Unlike the other terms here this one is not zero at the built
-    /// geometry: an RNA origami forces its crossovers parallel, so the folded
-    /// state is strained by construction.
+    /// Saturating three-point crossover angle restraint toward
+    /// [`crate::units::NATURAL_CROSSOVER_ANGLE_DEG`].
+    /// Not zero at the built geometry: crossovers are forced parallel by construction.
     pub crossover: Option<Box<dyn Term>>,
 
     /// KL coaxial-alignment restraint.
-    ///
-    /// Holds `stemA | KL | stemB` collinear so a formed loop and its flanking
-    /// helices behave as one unit.
+    /// Holds `stemA | KL | stemB` collinear so a formed loop and its
+    /// flanking helices behave as one unit.
     pub kl_coax: Option<Box<dyn Term>>,
 
     /// Per-step twist restraint.
-    ///
-    /// Required for the model to have any torsional stiffness: the stack
-    /// truss is a mechanism with `n-2` internal zero-energy modes for an
-    /// n-bp stack, and over/under-twist is one of them, so without this term
-    /// it re-winds at ~0 kT. Stiffer stretch edges or added diagonals cannot
-    /// substitute for an explicit per-step penalty on base-pair azimuth.
+    /// Required for torsional stiffness: without it the stack truss has a
+    /// zero-energy twist mode and re-winds at ~0 kT.
     pub twist: Option<Box<dyn Term>>,
 
     /// Crossover propeller restraint.
-    ///
-    /// Prices relative rotation between the two stacks joined at a crossover
-    /// by a single inter-stack edge (a ball joint), which otherwise costs
-    /// ~0 kT. Uses a finite-difference gradient, like `curl`.
+    /// Prices relative rotation at a crossover's ball-joint edge, which
+    /// otherwise costs ~0 kT; uses a finite-difference gradient, like `curl`.
     pub propeller: Option<Box<dyn Term>>,
 
     /// KL pose registration: restrains a loop pair's full relative pose
     /// against a formed loop, at any range.
     pub kl_register: Option<Box<dyn Term>>,
 
-    /// Half-to-half KL pose.
-    ///
-    /// `kl_register` fits the whole 12-nt unit with one Kabsch fit, which
-    /// absorbs a wrong relative pose between the two halves into its own
-    /// rigid-body freedom and under-reports it substantially. This term
-    /// anchors on one half and restrains the other to the formed-loop
-    /// template's ideal spacing.
+    /// Half-to-half KL pose restraint.
+    /// Anchors one half and restrains the other to the formed-loop template's
+    /// ideal spacing, catching pose error a whole-unit Kabsch fit hides.
     pub kl_pose: Option<Box<dyn Term>>,
 
     /// Bend balance across a rigid KL.
-    ///
-    /// Restrains only the difference between the two flanking stems' angles
-    /// to the through-motif chord, leaving the total bend free. Not zero at
-    /// the built geometry when the built layout is already asymmetric.
+    /// Restrains only the difference between the flanking stems' angles,
+    /// leaving total bend free; not zero at the built geometry if asymmetric.
     pub bend_balance: Option<Box<dyn Term>>,
 
-    /// Helix roll about a neighbour at a crossover — the mode that rolls a
+    /// Helix roll about a neighbour at a crossover, the mode that rolls a
     /// sheet or kinks a loop out of plane.
-    ///
-    /// Deliberately stiffer than the propeller term, which prices the
-    /// crossing angle a flat design already holds far from its free value.
-    /// Its gradient is a deliberate frozen-axis finite difference and must
-    /// stay one; an analytic axis-tracking version would follow a different
-    /// descent path. Known to stall on box-type designs.
+    /// Gradient is a deliberate frozen-axis finite difference; do not swap for an analytic axis-tracking version.
     pub curl: Option<Box<dyn Term>>,
 }
 
-/// The order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
-///
-/// Load-bearing, not cosmetic: floating-point addition is not associative, so
-/// a different accumulation order does not reproduce a given total
-/// bit-for-bit.
-///
-/// `stretch` and `bend` come first and are not in this list; the inline
-/// `contact_gap` repulsion comes last, after `capsule`.
+/// Order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
+/// Load-bearing, not cosmetic: a different order won't reproduce a given
+/// total bit-for-bit. `stretch`/`bend` precede this list; `contact_gap` is last.
 pub const TERM_ORDER: [&str; 9] = [
     "propeller",
     "curl",
@@ -232,13 +176,10 @@ pub const TERM_ORDER: [&str; 9] = [
 
 impl OptionalTerms {
     /// Every attached term, in [`TERM_ORDER`].
-    ///
-    /// `&mut` because [`Term::energy_gradient`] takes `&mut self` — stateful
-    /// terms (Verlet lists, cached eligibility groups) mutate as they evaluate.
+    /// `&mut` because [`Term::energy_gradient`] takes `&mut self`; stateful
+    /// terms mutate as they evaluate.
     fn attached_mut(&mut self) -> Vec<&mut Box<dyn Term>> {
-        // Written as an explicit list rather than a loop over names so the borrow
-        // checker can see the nine disjoint field borrows. The order must match
-        // TERM_ORDER; `slot_names` below is the test that it does.
+        // Explicit list (not a loop) so the borrow checker sees disjoint field borrows; order must match TERM_ORDER.
         let mut out: Vec<&mut Box<dyn Term>> = Vec::with_capacity(TERM_ORDER.len());
         if let Some(t) = self.propeller.as_mut() {
             out.push(t);
@@ -284,11 +225,7 @@ impl OptionalTerms {
             ("crossover", self.crossover.is_some()),
             ("capsule", self.capsule.is_some()),
         ];
-        present
-            .iter()
-            .filter(|(_, on)| *on)
-            .map(|(n, _)| *n)
-            .collect()
+        present.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect()
     }
 }
 
@@ -311,23 +248,17 @@ pub struct ElasticModel {
 }
 
 /// What [`ElasticModel::energy_gradient_full`] returns.
-///
-/// A named struct keeps the optional pieces from being positional, and makes
-/// `per_vertex: None` distinguishable from an all-zero split.
+/// A named struct keeps the optional pieces from being positional, and
+/// makes `per_vertex: None` distinguishable from an all-zero split.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnergyGradient {
     /// Total energy.
     pub energy: f64,
     /// Flat `3N` gradient, row-major.
     pub grad: Vec<f64>,
-    /// Per-vertex energy, each term's energy shared over its participating
-    /// vertices. Used for strain-density colouring in the GUI. `None` unless
-    /// asked for.
-    ///
-    /// Not a partition of the total: only stretch, bending and the point
-    /// contact term are split per vertex, so `per_vertex.sum() < energy`
-    /// whenever an object term is attached. The colouring shows truss strain,
-    /// not total strain.
+    /// Per-vertex energy share, for strain-density colouring in the GUI;
+    /// `None` unless asked for. Not a partition of the total: only stretch,
+    /// bending and point contact are split, so `per_vertex.sum() < energy` when an object term is attached.
     pub per_vertex: Option<Vec<f64>>,
     /// Per-term energy in accumulation order, keyed by slot name. `None`
     /// unless asked for.
@@ -352,24 +283,14 @@ impl EnergyGradient {
     /// One term's energy, by slot name. `None` if not itemised or absent.
     #[must_use]
     pub fn term(&self, name: &str) -> Option<f64> {
-        self.terms
-            .as_ref()?
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, e)| *e)
+        self.terms.as_ref()?.iter().find(|(n, _)| *n == name).map(|(_, e)| *e)
     }
 }
 
 impl ElasticModel {
-    /// Build a model, defaulting rest lengths and rest angles from `pos0`.
-    ///
-    /// `k_edge` / `k_bend` accept either one value (broadcast) or one per
-    /// edge/triple. `rest_len` / `rest_angle` of `None` are measured from `pos0`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Inconsistent`] when an array length does not match the edge or
-    /// triple count, or when an index is out of range for `pos0`.
+    /// Build a model, defaulting rest lengths/angles from `pos0`; `k_edge`/`k_bend`
+    /// accept one value (broadcast) or one per edge/triple.
+    /// Errors with [`Error::Inconsistent`] on a length/index mismatch with `pos0`.
     pub fn new(
         pos0: Positions,
         edges: Vec<(usize, usize)>,
@@ -428,17 +349,8 @@ impl ElasticModel {
 
         Ok(Self {
             pos0,
-            stretch: StretchEdges {
-                edges,
-                k_edge,
-                rest_len,
-            },
-            bend: BendTriples {
-                triples,
-                k_bend,
-                rest_angle,
-                l_avg,
-            },
+            stretch: StretchEdges { edges, k_edge, rest_len },
+            bend: BendTriples { triples, k_bend, rest_angle, l_avg },
             k_rep: 0.0,
             max_dev: MaxDev::None,
             terms: OptionalTerms::default(),
@@ -452,10 +364,8 @@ impl ElasticModel {
     }
 
     /// Turning angles at each triple's middle vertex, radians.
-    ///
-    /// The denominator is guarded against zero and the argument to `arccos`
-    /// is clipped to `[-1, 1]`; without the clip a rounding excursion past
-    /// 1.0 makes `arccos` return `NaN`.
+    /// Denominator is guarded against zero; the `arccos` argument is
+    /// clipped to `[-1, 1]` to avoid a rounding excursion returning NaN.
     #[must_use]
     pub fn angles(&self, pos: &Positions) -> Vec<f64> {
         angles(pos, &self.bend.triples)
@@ -474,29 +384,16 @@ impl ElasticModel {
     }
 
     /// Total energy and its analytic gradient at `pos`.
-    ///
-    /// See [`Self::energy_gradient_full`] for the per-vertex split and the
-    /// itemisation.
-    ///
-    /// The gradient is flat `3N`, row-major, matching [`Positions::as_slice`]
-    /// so it can be handed straight to the minimiser.
+    /// Gradient is flat `3N`, row-major, matching [`Positions::as_slice`],
+    /// ready for the minimiser; see [`Self::energy_gradient_full`] for the itemised split.
     pub fn energy_gradient(&mut self, pos: &Positions) -> (f64, Vec<f64>) {
         let out = self.energy_gradient_full(pos, false, false);
         (out.energy, out.grad)
     }
 
-    /// Energy, gradient, and optionally the per-vertex split and the per-term
-    /// itemisation.
-    ///
-    /// The itemisation is computed here rather than by re-deriving stretch and
-    /// bend separately, so there is only one implementation of the physics to
-    /// keep in step; the itemisation must reproduce the total exactly.
-    ///
-    /// # Accumulation order
-    ///
-    /// stretch, bend, then [`TERM_ORDER`], then the inline `contact_gap`
-    /// repulsion. Not negotiable: floating-point addition is not associative,
-    /// so a different order does not reproduce a given total bit-for-bit.
+    /// Energy, gradient, and optionally the per-vertex split and per-term
+    /// itemisation; the itemisation must reproduce the total exactly.
+    /// Accumulation order is stretch, bend, [`TERM_ORDER`], then `contact_gap` — not negotiable, float addition isn't associative.
     #[allow(clippy::too_many_lines)]
     pub fn energy_gradient_full(
         &mut self,
@@ -524,9 +421,7 @@ impl ElasticModel {
             terms.push(("bend", e_bend));
         }
 
-        // Each term gets a zeroed scratch buffer and its result is added in whole;
-        // accumulating directly into `grad` would change the summation order and
-        // differ in the last bits.
+        // Each term gets a zeroed scratch buffer added in whole, to keep summation order fixed.
         let mut scratch = vec![0.0; n * 3];
         for t in self.terms.attached_mut() {
             scratch.iter_mut().for_each(|x| *x = 0.0);
@@ -602,10 +497,7 @@ impl ElasticModel {
                 None => (0.5 * ke * dev * dev, ke * dev),
                 Some(cap) if dev.abs() > cap => {
                     let a = dev.abs();
-                    (
-                        0.5 * ke * cap * cap + ke * cap * (a - cap),
-                        ke * cap * dev.signum(),
-                    )
+                    (0.5 * ke * cap * cap + ke * cap * (a - cap), ke * cap * dev.signum())
                 }
                 Some(_) => (0.5 * ke * dev * dev, ke * dev),
             };
@@ -624,29 +516,16 @@ impl ElasticModel {
         e_total
     }
 
-    /// Bending energy, gradient and per-vertex split.
-    ///
-    /// `E = 1/2 (k_bend / l_avg) (theta - rest_angle)^2` per triple, `theta` the
-    /// turning angle at the middle vertex.
-    ///
-    /// `l_avg` is the Voronoi integration length taken from the **rest**
-    /// configuration, not the current one — see [`BendTriples::l_avg`]. This
-    /// keeps the analytic gradient exact (a configuration-dependent `l_avg`
-    /// would add a `dk/dx` term) and keeps a uniformly stretched rod's bending
-    /// rigidity unchanged by the stretch.
-    ///
-    /// `sin(theta)` is floored via `sqrt(max(1 - cos^2, 1e-12))`: at a straight
-    /// or fully folded triple the derivative of `arccos` is singular, and the
-    /// floor bounds the resulting force instead of returning `inf`.
+    /// Bending energy, gradient and per-vertex split:
+    /// `E = 1/2 (k_bend / l_avg) (theta - rest_angle)^2` per triple.
+    /// `sin(theta)` is floored via `sqrt(max(1 - cos^2, 1e-12))` to bound the force at a singular (straight/folded) triple.
     fn bend_energy_gradient(
         &self,
         pos: &Positions,
         grad: &mut [f64],
         mut ev: Option<&mut Vec<f64>>,
     ) -> f64 {
-        // A zero-stiffness triple still contributes a (zero) gradient that the
-        // singular `1/sin` factor could turn into NaN at a degenerate angle, so
-        // an all-zero-stiffness model skips the loop entirely.
+        // Skip entirely when all triples have zero stiffness, to avoid a NaN from the singular 1/sin factor.
         if self.bend.triples.is_empty() || self.bend.k_bend.iter().all(|&k| k == 0.0) {
             return 0.0;
         }
@@ -684,9 +563,7 @@ impl ElasticModel {
                 grad[c * 3 + k] += gc[k];
             }
             if let Some(v) = ev.as_deref_mut() {
-                // Each triple's energy is shared equally over its three vertices,
-                // adding the same third to each — including when two indices
-                // coincide, which accumulates rather than overwrites.
+                // Shares energy equally across the triple's three vertices; accumulates even if indices coincide.
                 v[a] += e_tri / 3.0;
                 v[b] += e_tri / 3.0;
                 v[c] += e_tri / 3.0;
@@ -761,12 +638,9 @@ pub struct RelaxResult {
     pub energy: f64,
     /// Energy at the starting configuration.
     pub energy0: f64,
-    /// **L-infinity** gradient norm over the FREE vertices at the returned
-    /// structure — the largest single-coordinate force. This is the L-inf norm,
-    /// not the L2 norm some other routes report; the two are not comparable, and
-    /// the difference grows with problem size. To compare across routes or
-    /// designs, normalise by the norm at the starting structure and quote the
-    /// ratio — [`Self::grad_ratio`].
+    /// L-infinity gradient norm over the FREE vertices — largest single-
+    /// coordinate force. Not comparable to an L2 norm reported elsewhere;
+    /// normalise by the starting norm and compare via [`Self::grad_ratio`].
     pub grad_norm: f64,
     /// The same norm at the starting structure, so the ratio is available
     /// without a second evaluation.
@@ -786,10 +660,9 @@ pub struct RelaxResult {
 }
 
 impl RelaxResult {
-    /// `grad_norm / grad_norm0` — how far the solve drove the force down, as a
-    /// dimensionless number comparable across designs and routes. Do not
-    /// describe a capped run as unconverged, or as converged, without quoting
-    /// this ratio.
+    /// `grad_norm / grad_norm0`: dimensionless progress, comparable across
+    /// designs and routes. Do not call a capped run converged or
+    /// unconverged without quoting this ratio.
     #[must_use]
     pub fn grad_ratio(&self) -> f64 {
         if self.grad_norm0 > 0.0 {
@@ -818,22 +691,8 @@ impl RelaxResult {
 }
 
 /// Minimise the elastic energy under Dirichlet boundary conditions.
-///
-/// `pos_init` defaults to `model.pos0`; `fixed` names vertices held out of the
-/// free variables, and `fixed_targets` (parallel to `fixed`) the positions to
-/// hold them at.
-///
-/// # Fixed vertices are REMOVED, not bounded
-///
-/// The free variables are `pos[free].ravel()` only, with fixed rows written
-/// back afterward; the minimiser never sees bounds. This is better conditioned
-/// than bounding would be, since a bounded variable at its bound still occupies
-/// a row of the limited-memory matrix.
-///
-/// # Errors
-///
-/// [`Error::Inconsistent`] when a fixed index is out of range, or when
-/// `fixed_targets` is present and its length does not match `fixed`.
+/// `fixed` names vertices held at `fixed_targets`; they are REMOVED from
+/// the free variables entirely, not bounded, for better conditioning.
 pub fn relax(
     model: &mut ElasticModel,
     pos_init: Option<&Positions>,
@@ -859,12 +718,8 @@ pub fn relax(
 }
 
 /// What [`relax_observed`] returns.
-///
-/// See [`crate::solve::lbfgs::Outcome`] for why a cancelled solve carries **no
-/// coordinates**: the iterate reached is not a minimum, `check` would score it
-/// as though it were, and `Termination` has no value that means "the user
-/// stopped it". A caller that wants to show the partial geometry must ask for it
-/// deliberately through the observer, which sees every iterate.
+/// A cancelled solve carries no coordinates: the reached iterate isn't a
+/// minimum. Get partial geometry via the observer, which sees every iterate.
 #[derive(Debug, Clone)]
 pub enum RelaxOutcome {
     /// The solve finished.
@@ -879,14 +734,8 @@ pub enum RelaxOutcome {
 }
 
 /// [`relax`] with an observer, for progress reporting and cancellation.
-///
-/// The observer sees the **free-variable vector**, not the full position array:
-/// the fixed rows are not in it. [`crate::solve::lbfgs::Progress::grad_inf`] is
-/// the same infinity norm [`RelaxResult::grad_norm`] reports.
-///
-/// # Errors
-///
-/// As [`relax`].
+/// The observer sees the free-variable vector only; fixed rows aren't in it.
+/// Errors: as [`relax`].
 pub fn relax_observed<O>(
     model: &mut ElasticModel,
     pos_init: Option<&Positions>,
@@ -927,9 +776,7 @@ where
         }
     }
 
-    // The free set is SORTED and DEDUPLICATED: the order fixes the layout of the
-    // parameter vector, and a different order gives the minimiser a permuted
-    // problem and a different iterate sequence.
+    // Free set is sorted and deduplicated; a different order gives the minimiser a permuted problem.
     let fixed_set: std::collections::BTreeSet<usize> = fixed.iter().copied().collect();
     let free: Vec<usize> = (0..n).filter(|i| !fixed_set.contains(i)).collect();
 
@@ -1017,9 +864,7 @@ fn broadcast(v: &[f64], n: usize, what: &str) -> Result<Vec<f64>> {
     match v.len() {
         1 => Ok(vec![v[0]; n]),
         l if l == n => Ok(v.to_vec()),
-        l => Err(Error::Inconsistent(format!(
-            "{what} has {l} entries; expected 1 or {n}"
-        ))),
+        l => Err(Error::Inconsistent(format!("{what} has {l} entries; expected 1 or {n}"))),
     }
 }
 
@@ -1030,9 +875,7 @@ fn angles(pos: &Positions, triples: &[(usize, usize, usize)]) -> Vec<f64> {
         .map(|&(i, j, k)| {
             let e1 = sub(pos.row(j), pos.row(i));
             let e2 = sub(pos.row(k), pos.row(j));
-            // The additive 1e-300 guard keeps a zero-length leg from dividing by
-            // zero; the clamp keeps a rounding excursion past 1.0 from making
-            // arccos NaN.
+            // 1e-300 guard avoids divide-by-zero on a zero-length leg; clamp avoids NaN from arccos.
             let c = (dot(e1, e2) / (norm(e1) * norm(e2) + 1e-300)).clamp(-1.0, 1.0);
             c.acos()
         })
@@ -1057,148 +900,5 @@ fn voronoi_lengths(pos0: &Positions, triples: &[(usize, usize, usize)]) -> Vec<f
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::f64::consts::PI;
-
-    fn line3() -> Positions {
-        Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]])
-    }
-
-    #[test]
-    fn rest_lengths_default_to_pos0_distances() {
-        let m = ElasticModel::new(
-            line3(),
-            vec![(0, 1), (1, 2)],
-            &[1.0],
-            None,
-            vec![],
-            &[],
-            None,
-        )
-        .unwrap();
-        assert_eq!(m.stretch.rest_len, vec![1.0, 1.0]);
-        assert_eq!(
-            m.stretch.k_edge,
-            vec![1.0, 1.0],
-            "a scalar stiffness broadcasts"
-        );
-    }
-
-    #[test]
-    fn rest_angles_default_to_pos0_angles() {
-        let m =
-            ElasticModel::new(line3(), vec![], &[], None, vec![(0, 1, 2)], &[2.0], None).unwrap();
-        // The chain turns through 90 degrees at vertex 1.
-        assert!((m.bend.rest_angle[0] - PI / 2.0).abs() < 1e-15);
-        assert_eq!(m.bend.l_avg, vec![1.0]);
-    }
-
-    #[test]
-    fn explicit_rest_state_overrides_the_measured_one() {
-        let m = ElasticModel::new(
-            line3(),
-            vec![(0, 1)],
-            &[1.0],
-            Some(vec![0.5]),
-            vec![(0, 1, 2)],
-            &[1.0],
-            Some(vec![0.0]),
-        )
-        .unwrap();
-        assert_eq!(m.stretch.rest_len, vec![0.5]);
-        assert_eq!(m.bend.rest_angle, vec![0.0]);
-    }
-
-    #[test]
-    fn degenerate_triple_gets_unit_voronoi_weight() {
-        // Two coincident vertices give l_avg = 0, which must be clamped to 1.0
-        // rather than dividing by zero in the bending term.
-        let p = Positions::from_rows(&[[0.0; 3], [0.0; 3], [0.0; 3]]);
-        let m = ElasticModel::new(p, vec![], &[], None, vec![(0, 1, 2)], &[1.0], None).unwrap();
-        assert_eq!(m.bend.l_avg, vec![1.0]);
-        // And the angle is defined (0), not NaN, thanks to the 1e-300 guard.
-        assert!(m.bend.rest_angle[0].is_finite());
-    }
-
-    #[test]
-    fn out_of_range_indices_are_rejected() {
-        assert!(matches!(
-            ElasticModel::new(line3(), vec![(0, 7)], &[1.0], None, vec![], &[], None),
-            Err(Error::Inconsistent(_))
-        ));
-        assert!(matches!(
-            ElasticModel::new(line3(), vec![], &[], None, vec![(0, 1, 9)], &[1.0], None),
-            Err(Error::Inconsistent(_))
-        ));
-    }
-
-    #[test]
-    fn wrong_length_stiffness_is_rejected_not_broadcast() {
-        assert!(matches!(
-            ElasticModel::new(
-                line3(),
-                vec![(0, 1), (1, 2)],
-                &[1.0, 2.0, 3.0],
-                None,
-                vec![],
-                &[],
-                None
-            ),
-            Err(Error::Inconsistent(_))
-        ));
-    }
-
-    #[test]
-    fn chain_triples_walks_each_chain() {
-        let t = ElasticModel::chain_triples(&[vec![0, 1, 2, 3], vec![7, 8]]);
-        assert_eq!(
-            t,
-            vec![(0, 1, 2), (1, 2, 3)],
-            "a 2-vertex chain yields no triple"
-        );
-    }
-
-    #[test]
-    fn exclusions_include_the_triple_end_pair() {
-        let m = ElasticModel::new(
-            line3(),
-            vec![(0, 1)],
-            &[1.0],
-            None,
-            vec![(0, 1, 2)],
-            &[1.0],
-            None,
-        )
-        .unwrap();
-        let ex = m.exclusions();
-        assert!(ex.contains(&(0, 1)) && ex.contains(&(1, 2)));
-        assert!(
-            ex.contains(&(0, 2)),
-            "the (a, c) pair of a triple is excluded too"
-        );
-    }
-
-    #[test]
-    fn max_dev_treats_infinity_as_uncapped_without_nan() {
-        // An uncapped edge must not produce NaN; `get` returns None for it.
-        let md = MaxDev::from_maybe_infinite(&[0.15, f64::INFINITY]);
-        assert_eq!(md.get(0), Some(0.15));
-        assert_eq!(md.get(1), None);
-        assert!(!md.is_inactive());
-        assert!(MaxDev::from_maybe_infinite(&[f64::INFINITY; 3]).is_inactive());
-        assert!(MaxDev::None.is_inactive());
-        assert_eq!(
-            MaxDev::Uniform(0.2).get(99),
-            Some(0.2),
-            "uniform applies to every edge"
-        );
-    }
-
-    #[test]
-    fn optional_terms_default_to_all_off() {
-        let t = OptionalTerms::default();
-        assert!(t.twist.is_none() && t.curl.is_none() && t.capsule.is_none());
-        assert!(t.contact_gap.is_none());
-    }
-}
+#[path = "../tests/solve_elastic.rs"]
+mod tests;

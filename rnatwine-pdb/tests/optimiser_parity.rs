@@ -9,9 +9,7 @@ use rnatwine_pdb::powell::minimize_powell;
 use serde::Deserialize;
 
 fn refs_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs")
 }
 /// Whether the reference dumps are present.
 ///
@@ -93,14 +91,8 @@ fn rotvec_to_matrix_reproduces_scipys_from_rotvec() {
             }
         }
     }
-    println!(
-        "rotvec_to_matrix vs SciPy: worst element {worst:.3e} over {} vectors",
-        cases.len()
-    );
-    assert!(
-        worst < 1e-15,
-        "Rodrigues must agree with SciPy to round-off; worst {worst:.3e}"
-    );
+    println!("rotvec_to_matrix vs SciPy: worst element {worst:.3e} over {} vectors", cases.len());
+    assert!(worst < 1e-15, "Rodrigues must agree with SciPy to round-off; worst {worst:.3e}");
 }
 
 #[test]
@@ -119,11 +111,7 @@ fn minimize_powell_reproduces_scipys_powell() {
         let mut f = objective(&c.name);
         // The exact call `refit_kl_bodies` makes.
         let r = minimize_powell(&mut f, &c.x0, 1e-3, 1e-4, Some(4000), None);
-        let dx =
-            r.x.iter()
-                .zip(&c.x)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f64, f64::max);
+        let dx = r.x.iter().zip(&c.x).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max);
         worst_x = worst_x.max(dx);
         rows.push(format!(
             "  {:8}  dx {:.3e}  f rust {:.6e} scipy {:.6e}  nit {}/{}  nfev {}/{}  status {}/{}",

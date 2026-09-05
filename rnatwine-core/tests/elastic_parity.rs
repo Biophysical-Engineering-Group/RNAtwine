@@ -47,10 +47,7 @@ fn fixtures() -> Vec<String> {
 const REL_TOL: f64 = 1e-9;
 
 fn refs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
-        .join("elastic")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs").join("elastic")
 }
 
 /// Load one fixture's reference, or `None` with a printed notice.
@@ -70,10 +67,7 @@ fn load(name: &str) -> Option<Value> {
     }
     let p = dir.join(format!("{name}.json"));
     let txt = std::fs::read_to_string(&p).unwrap_or_else(|e| {
-        panic!(
-            "{} exists but {name}.json is missing or unreadable: {e}",
-            dir.display()
-        )
+        panic!("{} exists but {name}.json is missing or unreadable: {e}", dir.display())
     });
     Some(serde_json::from_str(&txt).expect("reference is valid JSON"))
 }
@@ -386,10 +380,7 @@ fn stretch_energy_splits_by_edge_class_as_python_reports_it() {
             let pos = Positions::from_flat(f64s(g, "pos")).unwrap();
             let out = m.energy_gradient_full(&pos, false, true);
             let by_class = g["stretch_by_edge_class"].as_object().unwrap();
-            let sum: f64 = by_class
-                .values()
-                .map(|v| v["energy"].as_f64().unwrap())
-                .sum();
+            let sum: f64 = by_class.values().map(|v| v["energy"].as_f64().unwrap()).sum();
             let n: usize = by_class
                 .values()
                 .map(|v| usize::try_from(v["n_edges"].as_i64().unwrap()).unwrap())
@@ -549,11 +540,7 @@ fn the_force_capped_stretch_branch_matches_python() {
             .unwrap()
             .iter()
             .flat_map(|row| {
-                row.as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|x| x.as_f64().unwrap())
-                    .collect::<Vec<_>>()
+                row.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<_>>()
             })
             .collect(),
     )
@@ -564,11 +551,7 @@ fn the_force_capped_stretch_branch_matches_python() {
             .unwrap()
             .iter()
             .flat_map(|row| {
-                row.as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|x| x.as_f64().unwrap())
-                    .collect::<Vec<_>>()
+                row.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<_>>()
             })
             .collect(),
     )
@@ -585,18 +568,10 @@ fn the_force_capped_stretch_branch_matches_python() {
             )
         })
         .collect();
-    let k: Vec<f64> = cap["k_edge"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| x.as_f64().unwrap())
-        .collect();
-    let rest: Vec<f64> = cap["rest_len"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| x.as_f64().unwrap())
-        .collect();
+    let k: Vec<f64> =
+        cap["k_edge"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+    let rest: Vec<f64> =
+        cap["rest_len"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
 
     let mut n_cases = 0;
     for (case_name, case) in cap["cases"].as_object().unwrap() {
@@ -640,21 +615,13 @@ fn the_force_capped_stretch_branch_matches_python() {
         );
 
         let want_e = case["energy"].as_f64().unwrap();
-        assert!(
-            rel(out.energy, want_e) < 1e-12,
-            "{case_name} energy: {} vs {want_e}",
-            out.energy
-        );
+        assert!(rel(out.energy, want_e) < 1e-12, "{case_name} energy: {} vs {want_e}", out.energy);
         let want_g: Vec<f64> = case["grad"]
             .as_array()
             .unwrap()
             .iter()
             .flat_map(|row| {
-                row.as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|x| x.as_f64().unwrap())
-                    .collect::<Vec<_>>()
+                row.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<_>>()
             })
             .collect();
         for (i, (&got, &w)) in out.grad.iter().zip(want_g.iter()).enumerate() {
@@ -663,19 +630,10 @@ fn the_force_capped_stretch_branch_matches_python() {
                 "{case_name} grad[{i}]: {got} vs {w}"
             );
         }
-        let want_ev: Vec<f64> = case["per_vertex"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_f64().unwrap())
-            .collect();
-        for (i, (&got, &w)) in out
-            .per_vertex
-            .as_ref()
-            .unwrap()
-            .iter()
-            .zip(want_ev.iter())
-            .enumerate()
+        let want_ev: Vec<f64> =
+            case["per_vertex"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        for (i, (&got, &w)) in
+            out.per_vertex.as_ref().unwrap().iter().zip(want_ev.iter()).enumerate()
         {
             assert!(
                 (got - w).abs() <= 1e-12 * w.abs().max(1.0),
@@ -718,10 +676,7 @@ fn connected_component_labels_match_scipys_numbering() {
             .map(|x| usize::try_from(x.as_i64().unwrap()).unwrap())
             .collect();
         assert_eq!(n_comp, want_n, "{gname}: component count");
-        assert_eq!(
-            labels, want_l,
-            "{gname}: SciPy numbers components by minimum vertex"
-        );
+        assert_eq!(labels, want_l, "{gname}: SciPy numbers components by minimum vertex");
         n_graphs += 1;
     }
     assert!(n_graphs >= 5, "only {n_graphs} graphs in the reference");
@@ -744,11 +699,7 @@ fn the_contact_term_reproduces_pythons_designed_contact_sets() {
 
     let want_pairs = usizes(&r, "contact_designed_pairs");
     for c in want_pairs.chunks_exact(2) {
-        assert!(
-            got.contains(&(c[0], c[1])),
-            "missing designed pair {:?}",
-            (c[0], c[1])
-        );
+        assert!(got.contains(&(c[0], c[1])), "missing designed pair {:?}", (c[0], c[1]));
     }
 
     // Onsets: each designed pair keeps its own built separation.
@@ -803,15 +754,9 @@ fn the_contact_term_reproduces_pythons_designed_contact_sets() {
         let want_g = f64s(&r, &format!("contact_{mode_name}_grad"));
         let scale = inf_norm(&want_g).max(1.0);
         for (i, (&got, &w)) in g.iter().zip(want_g.iter()).enumerate() {
-            assert!(
-                (got - w).abs() / scale < 1e-9,
-                "{mode_name} grad[{i}]: {got} vs {w}"
-            );
+            assert!((got - w).abs() / scale < 1e-9, "{mode_name} grad[{i}]: {got} vs {w}");
         }
-        assert!(
-            t.verify_cache(&pos, 1e-10),
-            "{mode_name}: the Verlet cache changed the answer"
-        );
+        assert!(t.verify_cache(&pos, 1e-10), "{mode_name}: the Verlet cache changed the answer");
     }
 }
 
@@ -934,10 +879,8 @@ fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
 
     let mut n_checked = 0;
     for (case, rec) in probes.as_object().unwrap() {
-        let family = case
-            .split(['_', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
-            .next()
-            .unwrap();
+        let family =
+            case.split(['_', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']).next().unwrap();
         let Some((_, f)) = objectives.iter().find(|(n, _)| *n == family) else {
             continue;
         };
@@ -951,12 +894,8 @@ fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
             maxls: 20,
             ..Options::default()
         };
-        let x0: Vec<f64> = rec["x0"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect();
+        let x0: Vec<f64> =
+            rec["x0"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         let got = lbfgs::minimize(|x: &[f64], g: &mut [f64]| f(x, g), &x0, &opt);
 
         let want_f = rec["fun"].as_f64().unwrap();
@@ -986,24 +925,13 @@ fn the_lbfgsb_driver_agrees_with_scipy_on_the_probe_set() {
         // run they must agree to the basin's flatness.
         if got.exit.success() && want_f.abs() > 1e-12 {
             let d = rel(got.fun, want_f);
-            assert!(
-                d < 1e-3,
-                "{case}: f {} vs scipy {want_f}, rel {d:.3e}",
-                got.fun
-            );
+            assert!(d < 1e-3, "{case}: f {} vs scipy {want_f}, rel {d:.3e}", got.fun);
         } else if got.exit.success() {
-            assert!(
-                got.fun.abs() < 1e-9,
-                "{case}: f {} vs scipy {want_f}",
-                got.fun
-            );
+            assert!(got.fun.abs() < 1e-9, "{case}: f {} vs scipy {want_f}", got.fun);
         }
         n_checked += 1;
     }
-    assert!(
-        n_checked >= 8,
-        "only {n_checked} probe cases matched an objective"
-    );
+    assert!(n_checked >= 8, "only {n_checked} probe cases matched an objective");
 }
 
 /// The workspace root: `rnatwine-core` -> `rnatwine-rs` -> `RNAmodeling`.
@@ -1117,9 +1045,7 @@ fn model_assembly_reproduces_pythons_term_counters_on_every_fixture() {
             ("_n_twist", a.n_twist),
         ];
         for (k, got) in pairs {
-            let want = tc[k]
-                .as_i64()
-                .unwrap_or_else(|| panic!("{name}: dump has no {k}"));
+            let want = tc[k].as_i64().unwrap_or_else(|| panic!("{name}: dump has no {k}"));
             assert_eq!(want, got as i64, "{name}/{k}: rust {got} vs python {want}");
         }
         // The edge count is the summary the counters must add up to; the capsule
@@ -1158,11 +1084,7 @@ fn build_case_reproduces_pythons_case_level_record() {
         let Some(v) = case_ref(name) else { return };
         let Some(case) = full_case(name) else { return };
         let m = &v["model"];
-        assert_eq!(
-            m["n_nt"].as_i64().unwrap(),
-            case.n_nt() as i64,
-            "{name}: n_nt"
-        );
+        assert_eq!(m["n_nt"].as_i64().unwrap(), case.n_nt() as i64, "{name}: n_nt");
         assert_eq!(
             m["segments"].as_array().unwrap().len(),
             case.segments.len(),
@@ -1175,12 +1097,8 @@ fn build_case_reproduces_pythons_case_level_record() {
         );
         // The open-loop SET, by key. Openness is decided by geometry on the
         // worst rung, which can disagree with a per-loop energy annotation.
-        let want_open: Vec<&str> = m["open_loops"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_str().unwrap())
-            .collect();
+        let want_open: Vec<&str> =
+            m["open_loops"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
         let got_open: Vec<&str> = case.open_loops.iter().map(|k| k.key.as_str()).collect();
         assert_eq!(want_open, got_open, "{name}: open-loop set");
         // The template source string, verbatim — it names which loop the register
@@ -1203,16 +1121,9 @@ fn build_case_reproduces_pythons_case_level_record() {
 fn an_open_kissing_loops_pairs_are_excluded_from_every_segment() {
     for name in ["origami_plus2", "5HTA", "6HBC_prog", "Nanopore_8H_bKL"] {
         let Some(case) = full_case(name) else { return };
-        assert!(
-            !case.open_loops.is_empty(),
-            "{name} is meant to have open loops"
-        );
-        let in_seg: std::collections::HashSet<(usize, usize)> = case
-            .segments
-            .iter()
-            .flatten()
-            .map(|&(a, b)| (a.min(b), a.max(b)))
-            .collect();
+        assert!(!case.open_loops.is_empty(), "{name} is meant to have open loops");
+        let in_seg: std::collections::HashSet<(usize, usize)> =
+            case.segments.iter().flatten().map(|&(a, b)| (a.min(b), a.max(b))).collect();
         for kl in &case.open_loops {
             for &(a, b) in &kl.pairs {
                 assert!(
@@ -1252,10 +1163,7 @@ fn the_model_assembly_is_idempotent() {
 
     assert_eq!(case.model.stretch.len(), before_edges, "edge count changed");
     assert_eq!(case.model.stretch.k_edge, before_k, "stiffnesses changed");
-    assert_eq!(
-        case.model.stretch.rest_len, before_rest,
-        "rest lengths changed"
-    );
+    assert_eq!(case.model.stretch.rest_len, before_rest, "rest lengths changed");
     let after_energy = {
         let p = case.pos_built.clone();
         case.model.energy_gradient(&p).0
@@ -1299,11 +1207,7 @@ fn the_shipped_adopted_toml_parses_to_the_adopted_flags() {
     }
     let c = rnatwine_core::config::Config::load(&p)
         .unwrap_or_else(|e| panic!("adopted.toml does not parse: {e}"));
-    assert_eq!(
-        c.flags,
-        Flags::adopted(),
-        "adopted.toml has drifted from Flags::adopted()"
-    );
+    assert_eq!(c.flags, Flags::adopted(), "adopted.toml has drifted from Flags::adopted()");
 }
 
 #[test]
@@ -1343,11 +1247,7 @@ fn full_model_energy_matches_python_at_all_three_geometries() {
             let pos = Positions::from_flat(f64s(g, "pos")).unwrap();
             let out = m.energy_gradient_full(&pos, false, true);
             let want = g["full_energy"].as_f64().unwrap();
-            assert!(
-                rel(out.energy, want) < REL_TOL,
-                "{name}/{label}: {} vs {want}",
-                out.energy
-            );
+            assert!(rel(out.energy, want) < REL_TOL, "{name}/{label}: {} vs {want}", out.energy);
             // Per term, which is the real test — a term pricing the right physics
             // on the wrong records can still match a total.
             for (term, wv) in g["full_per_term"].as_object().unwrap() {
@@ -1400,17 +1300,13 @@ fn full_model_gradient_matches_python_within_curls_frozen_axis_residual() {
             // Agreement should be tight even for curl, because both sides compute the
             // same frozen-axis finite difference at the same h — the residual is
             // against a true gradient, not against each other.
-            assert!(
-                worst < REL_TOL,
-                "{name}/{label}: worst scaled diff {worst:.3e}"
-            );
+            assert!(worst < REL_TOL, "{name}/{label}: worst scaled diff {worst:.3e}");
 
             // The port's own finite-difference residual must not be larger (a gradient
             // error) or much smaller (curl made analytic, changing the descent path).
             let p = gradient_probe(&mut m, &pos, 60, 1e-6);
             if name == "origami_base" {
-                tol.check_full_model(label, &p)
-                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                tol.check_full_model(label, &p).unwrap_or_else(|e| panic!("{name}: {e}"));
             }
         }
     }

@@ -13,17 +13,14 @@ use crate::io::pyfurnace_pk::KissingLoop;
 /// jumping to the adjacent helix — not coaxial continuations.
 pub const CROSSOVER_STEP_ANG: f64 = 9.5;
 
-/// Unpaired nucleotides a walk may pass through and still call the two flanking
-/// helices stacked.
+/// Unpaired nucleotides a walk may cross and still call two helices stacked.
 ///
-/// A stem->KL junction carries 2; a hairpin turn carries 4 but returns to the SAME
-/// segment and is rejected on that basis rather than by this cap.
+/// A hairpin turn (4 nt) is rejected by segment identity, not this cap.
 pub const MAX_UNPAIRED_GAP: usize = 3;
 
-/// An unpaired run between two different helices is a MOTIF JUNCTION (walked
-/// through) if it is ADJACENT to a KL's declared fwd/rev range, else it is a HINGE
-/// (breaks the chain). Both are 2 nt long, so [`MAX_UNPAIRED_GAP`] alone cannot
-/// distinguish them — PK adjacency must.
+/// An unpaired run is a junction if adjacent to a KL's declared range, else a hinge (breaks the chain).
+///
+/// Both are 2 nt, so `MAX_UNPAIRED_GAP` alone cannot distinguish them.
 pub const HINGE_KL_ADJACENT_NT: usize = 2;
 
 /// A neighbour whose centre offset from a KL segment projects below this fraction
@@ -51,11 +48,7 @@ fn mids(pos: &Positions, seg: &[(usize, usize)]) -> Vec<Vec3> {
     seg.iter()
         .map(|&(a, b)| {
             let (pa, pb) = (pos.row(a), pos.row(b));
-            [
-                0.5 * (pa[0] + pb[0]),
-                0.5 * (pa[1] + pb[1]),
-                0.5 * (pa[2] + pb[2]),
-            ]
+            [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])]
         })
         .collect()
 }
@@ -64,10 +57,9 @@ fn centroid(rows: &[Vec3]) -> Vec3 {
     crate::linalg::mean(rows)
 }
 
-/// `(seg_i, seg_j)` for helices that stack end to end along the strand.
+/// `(seg_i, seg_j)` pairs for helices that stack end to end along the strand.
 ///
-/// Python: `coax_links`. `drop_branches` removes a bKL's projecting hairpin from
-/// a KL segment that would otherwise sit at degree 3.
+/// `drop_branches` removes a bKL's projecting hairpin from a segment that would sit at degree 3.
 #[must_use]
 pub fn coax_links(
     pos: &Positions,
@@ -121,10 +113,7 @@ pub fn coax_links(
         return raw.into_keys().collect();
     }
 
-    // ITERATE: dropping a branch edge can leave the OTHER end of that same branch
-    // still over degree 2, because the projecting hairpin attaches to a stem as
-    // well as to the KL segment. Each pass removes the worst-scoring edge at every
-    // offending node and recomputes.
+    // Iterate: dropping a branch can push its OTHER end over degree 2 too.
     let mut keep = raw;
     for _ in 0..8 {
         let mut deg: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -132,11 +121,8 @@ pub fn coax_links(
             deg.entry(a).or_default().push(b);
             deg.entry(b).or_default().push(a);
         }
-        let over: Vec<usize> = deg
-            .iter()
-            .filter(|(_, nbs)| nbs.len() > 2)
-            .map(|(k, _)| *k)
-            .collect();
+        let over: Vec<usize> =
+            deg.iter().filter(|(_, nbs)| nbs.len() > 2).map(|(k, _)| *k).collect();
         if over.is_empty() {
             break;
         }
@@ -162,23 +148,16 @@ pub fn coax_links(
             }
             let mut worst: Vec<usize> = nbs.clone();
             worst.sort_by(|a, b| {
-                score[a]
-                    .partial_cmp(&score[b])
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                score[a].partial_cmp(&score[b]).unwrap_or(std::cmp::Ordering::Equal)
             });
             for nb in worst {
-                let already: usize = nbs
-                    .iter()
-                    .filter(|&&x| drop.contains(&(k.min(x), k.max(x))))
-                    .count();
+                let already: usize =
+                    nbs.iter().filter(|&&x| drop.contains(&(k.min(x), k.max(x)))).count();
                 if score[&nb] < BRANCH_ALONG_MIN || nbs.len() - already > 2 {
                     drop.insert((k.min(nb), k.max(nb)));
                 }
                 let remaining = nbs.len()
-                    - nbs
-                        .iter()
-                        .filter(|&&x| drop.contains(&(k.min(x), k.max(x))))
-                        .count();
+                    - nbs.iter().filter(|&&x| drop.contains(&(k.min(x), k.max(x)))).count();
                 if remaining <= 2 {
                     break;
                 }
@@ -209,12 +188,7 @@ pub struct KlBridge {
 
 /// KLs that bridge two otherwise-separate coaxial runs.
 ///
-/// A clasp KL is a real chain link: it stacks the two halves it holds together,
-/// so without it a clasped bundle is enumerated as two chains instead of one.
-///
-/// This is a bridge test, not "add every KL": a loop already sitting inside a
-/// coax run needs no extra link, and adding one would close a triangle and push
-/// its segment to degree 3.
+/// A clasp KL is a real link, not "add every KL": one already inside a run needs no extra link.
 #[must_use]
 pub fn kl_bridges(
     pos: &Positions,
@@ -298,11 +272,9 @@ pub fn kl_bridges(
     add
 }
 
-/// Coaxial chains as lists of segment indices, largest first, plus the segments
-/// that stack with nothing.
+/// Coaxial chains as segment-index lists, largest first, plus segments that stack with nothing.
 ///
-/// `kl_join` adds clasp KLs as chain links; without it a clasped bundle is
-/// counted twice.
+/// `kl_join` adds clasp KLs as links, or a clasped bundle is counted twice.
 #[must_use]
 pub fn coax_chains(
     pos: &Positions,
@@ -346,17 +318,13 @@ pub fn coax_chains(
     }
     // Sort is stable, so ties keep discovery order.
     chains.sort_by_key(|c| std::cmp::Reverse(c.iter().map(|&j| segments[j].len()).sum::<usize>()));
-    let unstacked: Vec<usize> = (0..segments.len())
-        .filter(|si| !adj.contains_key(si))
-        .collect();
+    let unstacked: Vec<usize> = (0..segments.len()).filter(|si| !adj.contains_key(si)).collect();
     (chains, unstacked)
 }
 
 /// Chain links contributed by a clasp that is open at built geometry.
 ///
-/// `kl_bridges` reports topology: which helices the design intends to stack.
-/// A term taking rest lengths from built geometry across such a link does not
-/// hold the chain straight, it holds the clasp open.
+/// A rest length taken from built geometry across it holds the clasp open, not straight — never use it directly.
 #[must_use]
 pub fn unformed_bridges(
     pos: &Positions,
@@ -370,11 +338,7 @@ pub fn unformed_bridges(
             if kl.pairs.is_empty() {
                 continue;
             }
-            let gap = kl
-                .pairs
-                .iter()
-                .map(|&(x, y)| pos.dist(x, y))
-                .fold(0.0f64, f64::max);
+            let gap = kl.pairs.iter().map(|&(x, y)| pos.dist(x, y)).fold(0.0f64, f64::max);
             if gap > UNFORMED_CLASP_NM {
                 out.push((b.seg_a, b.seg_b));
             }
@@ -395,16 +359,10 @@ mod tests {
             rows.push([f64::from(i) * 0.1, 0.0, 0.0]);
         }
         let pos = Positions::from_rows(&rows);
-        let segs = vec![
-            vec![(0, 7), (1, 6), (2, 5), (3, 4)],
-            vec![(8, 15), (9, 14), (10, 13), (11, 12)],
-        ];
+        let segs =
+            vec![vec![(0, 7), (1, 6), (2, 5), (3, 4)], vec![(8, 15), (9, 14), (10, 13), (11, 12)]];
         let links = coax_links(&pos, &segs, &[], true);
-        assert_eq!(
-            links,
-            vec![(0, 1)],
-            "step 7->8 is short and paired both sides"
-        );
+        assert_eq!(links, vec![(0, 1)], "step 7->8 is short and paired both sides");
         let (chains, unstacked) = coax_chains(&pos, &segs, &[], true, true);
         assert_eq!(chains, vec![vec![0, 1]]);
         assert!(unstacked.is_empty());
@@ -422,10 +380,8 @@ mod tests {
             rows.push([f64::from(i) * 0.1, 1.6, 0.0]);
         }
         let pos = Positions::from_rows(&rows);
-        let segs = vec![
-            vec![(0, 7), (1, 6), (2, 5), (3, 4)],
-            vec![(8, 15), (9, 14), (10, 13), (11, 12)],
-        ];
+        let segs =
+            vec![vec![(0, 7), (1, 6), (2, 5), (3, 4)], vec![(8, 15), (9, 14), (10, 13), (11, 12)]];
         assert!(coax_links(&pos, &segs, &[], true).is_empty());
         let (chains, unstacked) = coax_chains(&pos, &segs, &[], true, true);
         assert!(chains.is_empty());

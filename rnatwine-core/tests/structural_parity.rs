@@ -90,10 +90,7 @@ impl Ref {
                     .iter()
                     .map(|p| {
                         let a = p.as_array().expect("pair");
-                        (
-                            a[0].as_u64().expect("i") as usize,
-                            a[1].as_u64().expect("j") as usize,
-                        )
+                        (a[0].as_u64().expect("i") as usize, a[1].as_u64().expect("j") as usize)
                     })
                     .collect()
             })
@@ -103,12 +100,8 @@ impl Ref {
     /// Positions at one geometry, by label.
     fn geometry(&self, label: &str) -> Positions {
         let g = self.geometry_value(label);
-        let flat: Vec<f64> = g["pos"]
-            .as_array()
-            .expect("pos")
-            .iter()
-            .map(|x| x.as_f64().expect("float"))
-            .collect();
+        let flat: Vec<f64> =
+            g["pos"].as_array().expect("pos").iter().map(|x| x.as_f64().expect("float")).collect();
         Positions::from_flat(flat).expect("pos is a multiple of 3")
     }
 
@@ -222,11 +215,7 @@ fn angle_close(got: f64, want: f64, n_ulp: f64) -> bool {
     let s = want.sin().abs();
     // At theta = 0 or pi exactly, acos is not differentiable; fall back to the
     // sqrt bound, since `1 - dot ~ theta^2/2` there.
-    let tol = if s > 1e-8 {
-        n_ulp * f64::EPSILON / s
-    } else {
-        (n_ulp * f64::EPSILON).sqrt()
-    };
+    let tol = if s > 1e-8 { n_ulp * f64::EPSILON / s } else { (n_ulp * f64::EPSILON).sqrt() };
     (got - want).abs() <= tol.max(1e-15)
 }
 
@@ -249,10 +238,7 @@ fn grad_close(got: &[f64], want: &[f64], abs_floor: f64, rel_tol: f64) -> (bool,
 fn grad_diff(got: &[f64], want: &[f64]) -> (f64, f64) {
     assert_eq!(got.len(), want.len(), "gradient length");
     let scale = want.iter().fold(0.0_f64, |m, &x| m.max(x.abs())).max(1e-12);
-    let max_abs = got
-        .iter()
-        .zip(want)
-        .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
+    let max_abs = got.iter().zip(want).fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
     (max_abs, max_abs / scale)
 }
 
@@ -277,11 +263,7 @@ fn junction_classification_matches_python_on_every_fixture() {
             let ctx = format!("{} junction ({}, {})", r.name, j.body_a, j.body_b);
             assert_eq!(j.body_a, w["body_a"].as_u64().unwrap() as usize, "{ctx}");
             assert_eq!(j.body_b, w["body_b"].as_u64().unwrap() as usize, "{ctx}");
-            assert_eq!(
-                j.kind.as_str(),
-                w["kind"].as_str().unwrap(),
-                "{ctx}: classification"
-            );
+            assert_eq!(j.kind.as_str(), w["kind"].as_str().unwrap(), "{ctx}: classification");
             assert_eq!(
                 j.n_linker,
                 w["n_linker"].as_u64().unwrap() as usize,
@@ -290,16 +272,8 @@ fn junction_classification_matches_python_on_every_fixture() {
             // ANGLES: bounded by `acos` conditioning, not by a relative tolerance —
             // see `angle_close`.
             for (name, g, wv) in [
-                (
-                    "rest_angle",
-                    j.rest_angle,
-                    w["rest_angle"].as_f64().unwrap(),
-                ),
-                (
-                    "built_angle",
-                    j.built_angle,
-                    w["built_angle"].as_f64().unwrap(),
-                ),
+                ("rest_angle", j.rest_angle, w["rest_angle"].as_f64().unwrap()),
+                ("built_angle", j.built_angle, w["built_angle"].as_f64().unwrap()),
             ] {
                 assert!(
                     angle_close(g, wv, 32.0),
@@ -311,11 +285,7 @@ fn junction_classification_matches_python_on_every_fixture() {
             // DISTANCES and STIFFNESSES are well conditioned: a plain relative
             // tolerance is right for them, and it is kept tight.
             for (name, g, wv) in [
-                (
-                    "end_sep_nm",
-                    j.end_sep_nm,
-                    w["end_sep_nm"].as_f64().unwrap(),
-                ),
+                ("end_sep_nm", j.end_sep_nm, w["end_sep_nm"].as_f64().unwrap()),
                 ("k_theta", j.k_theta, w["k_theta"].as_f64().unwrap()),
             ] {
                 assert!(
@@ -335,9 +305,7 @@ fn stack_axes_match_python_including_the_documented_fit_bias() {
     // is derived from it.
     for r in all_refs() {
         let pos = r.geometry("built");
-        let want = r.v["junction"]["stack_axis"]
-            .as_array()
-            .expect("stack_axis");
+        let want = r.v["junction"]["stack_axis"].as_array().expect("stack_axis");
         for (k, seg) in r.segments().iter().enumerate() {
             let got = stack_axis(&pos, seg);
             let w = want[k].as_array().expect("axis");
@@ -368,12 +336,8 @@ fn coaxial_stack_edges_match_python_on_every_fixture() {
         let (e, rest, k) =
             coaxial_stack_edges(&pos, &segs, None, COAXIAL_K_SEP, &js).expect("no rest_nm given");
         let w = &r.v["junction"]["coaxial_stack_edges"];
-        let we: Vec<usize> = w["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_u64().unwrap() as usize)
-            .collect();
+        let we: Vec<usize> =
+            w["edges"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
         let flat: Vec<usize> = e.iter().flat_map(|&(a, b)| [a, b]).collect();
         assert_eq!(
             flat,
@@ -383,26 +347,15 @@ fn coaxial_stack_edges_match_python_on_every_fixture() {
             e.len(),
             we.len() / 2
         );
-        let wr: Vec<f64> = w["rest"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_f64().unwrap())
-            .collect();
+        let wr: Vec<f64> =
+            w["rest"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
         for (i, (&g, &wv)) in rest.iter().zip(wr.iter()).enumerate() {
-            assert!(
-                (g - wv).abs() < 1e-12,
-                "{} coaxial edge {i}: rest {g} vs Python {wv}",
-                r.name
-            );
+            assert!((g - wv).abs() < 1e-12, "{} coaxial edge {i}: rest {g} vs Python {wv}", r.name);
         }
         assert!(k.iter().all(|&x| x == COAXIAL_K_SEP));
         // The coaxial junction census is what `add_coaxial_restraints` appends to
         // the model, so it is asserted to match the edge count directly.
-        let n_coax = js
-            .iter()
-            .filter(|j| j.kind == JunctionKind::Coaxial)
-            .count();
+        let n_coax = js.iter().filter(|j| j.kind == JunctionKind::Coaxial).count();
         assert_eq!(n_coax, e.len(), "{}: one edge per coaxial junction", r.name);
     }
 }
@@ -415,12 +368,8 @@ fn twist_steps_match_python_on_every_fixture() {
         let c = r
             .construction("twist")
             .unwrap_or_else(|| panic!("{}: twist is on for every adopted fixture", r.name));
-        let want: Vec<usize> = c["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_u64().unwrap() as usize)
-            .collect();
+        let want: Vec<usize> =
+            c["steps"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
         // `exclude_pairs` is empty on the adopted path: the pipeline passes the
         // unformed-KL pairs, taken here from the dump.
         let excl: Vec<(usize, usize)> = r.v["stacking"]["unformed_kl_pairs"]
@@ -429,10 +378,7 @@ fn twist_steps_match_python_on_every_fixture() {
             .iter()
             .map(|p| {
                 let a = p.as_array().unwrap();
-                (
-                    a[0].as_u64().unwrap() as usize,
-                    a[1].as_u64().unwrap() as usize,
-                )
+                (a[0].as_u64().unwrap() as usize, a[1].as_u64().unwrap() as usize)
             })
             .collect();
         let got = twist_steps(&r.segments(), &excl, MIN_STACK_BP);
@@ -461,19 +407,11 @@ fn twist_energy_and_gradient_match_python_at_all_three_geometries() {
         let term = TwistTerm::new(&built, &r.segments(), k, &excl, MIN_STACK_BP, 1.0, under);
 
         // Rest twist must match before energies are meaningful.
-        let want_phi0: Vec<f64> = c["phi0"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_f64().unwrap())
-            .collect();
+        let want_phi0: Vec<f64> =
+            c["phi0"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
         assert_eq!(term.phi0.len(), want_phi0.len(), "{}: phi0 length", r.name);
         for (i, (&g, &w)) in term.phi0.iter().zip(want_phi0.iter()).enumerate() {
-            assert!(
-                (g - w).abs() < 1e-13,
-                "{} step {i}: phi0 {g} vs Python {w}",
-                r.name
-            );
+            assert!((g - w).abs() < 1e-13, "{} step {i}: phi0 {g} vs Python {w}", r.name);
         }
 
         for label in LABELS {
@@ -519,10 +457,7 @@ fn build_capsule_term(r: &Ref) -> CapsuleContact {
                 .iter()
                 .map(|p| {
                     let a = p.as_array().unwrap();
-                    (
-                        a[0].as_u64().unwrap() as usize,
-                        a[1].as_u64().unwrap() as usize,
-                    )
+                    (a[0].as_u64().unwrap() as usize, a[1].as_u64().unwrap() as usize)
                 })
                 .collect()
         })
@@ -531,13 +466,7 @@ fn build_capsule_term(r: &Ref) -> CapsuleContact {
         .as_array()
         .unwrap()
         .iter()
-        .map(|ch| {
-            ch.as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_u64().unwrap() as usize)
-                .collect()
-        })
+        .map(|ch| ch.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect())
         .collect();
     let pos = r.geometry("built");
     // Groups are keyed to the capsule list, so they must be derived from the
@@ -579,12 +508,8 @@ fn capsule_construction_matches_python_on_every_fixture() {
         let name = &r.name;
 
         // Capsule node pairs and helix assignment.
-        let want_caps: Vec<usize> = c["caps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_u64().unwrap() as usize)
-            .collect();
+        let want_caps: Vec<usize> =
+            c["caps"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
         let got_caps: Vec<usize> = t.data.caps.iter().flat_map(|&(a, b)| [a, b]).collect();
         assert_eq!(
             got_caps.len() / 2,
@@ -621,12 +546,8 @@ fn capsule_construction_matches_python_on_every_fixture() {
             c["n_pairs_before_group"].as_u64().unwrap() as usize,
             "{name}: eligible pairs before grouping"
         );
-        let want_pairs: Vec<usize> = c["pairs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_u64().unwrap() as usize)
-            .collect();
+        let want_pairs: Vec<usize> =
+            c["pairs"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
         let got_pairs: Vec<usize> = t.data.pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
         assert_eq!(
             got_pairs.len() / 2,
@@ -638,22 +559,14 @@ fn capsule_construction_matches_python_on_every_fixture() {
         assert_eq!(got_pairs, want_pairs, "{name}: eligible pair list");
 
         // Rest distances and built separations, including the designed floor.
-        for (label, got, want_key) in [
-            ("rest", &t.rest, "rest"),
-            ("d_built", &t.d_built, "d_built"),
-        ] {
-            let want: Vec<f64> = c[want_key]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_f64().unwrap())
-                .collect();
+        for (label, got, want_key) in
+            [("rest", &t.rest, "rest"), ("d_built", &t.d_built, "d_built")]
+        {
+            let want: Vec<f64> =
+                c[want_key].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
             assert_eq!(got.len(), want.len(), "{name}: {label} length");
             for (i, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
-                assert!(
-                    (g - w).abs() < 1e-12,
-                    "{name} pair {i}: {label} {g} vs Python {w}"
-                );
+                assert!((g - w).abs() < 1e-12, "{name} pair {i}: {label} {g} vs Python {w}");
             }
         }
         assert_eq!(
@@ -672,30 +585,14 @@ fn capsule_smoothing_map_matches_pythons_sparse_triplets() {
     for r in all_refs() {
         let c = r.construction("capsule").expect("capsule present");
         let t = build_capsule_term(&r);
-        let rows: Vec<usize> = c["W_row"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_u64().unwrap() as usize)
-            .collect();
-        let cols: Vec<usize> = c["W_col"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_u64().unwrap() as usize)
-            .collect();
-        let vals: Vec<f64> = c["W_val"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_f64().unwrap())
-            .collect();
-        let shape: Vec<usize> = c["W_shape"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x.as_u64().unwrap() as usize)
-            .collect();
+        let rows: Vec<usize> =
+            c["W_row"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+        let cols: Vec<usize> =
+            c["W_col"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+        let vals: Vec<f64> =
+            c["W_val"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        let shape: Vec<usize> =
+            c["W_shape"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
         assert_eq!(
             t.data.w.len(),
             shape[0],
@@ -729,13 +626,7 @@ fn capsule_smoothing_map_matches_pythons_sparse_triplets() {
         );
         for (key, &w) in &want {
             let g = got.get(key).copied().unwrap_or(0.0);
-            assert!(
-                (g - w).abs() < 1e-14,
-                "{} W[{}, {}]: {g} vs Python {w}",
-                r.name,
-                key.0,
-                key.1
-            );
+            assert!((g - w).abs() < 1e-14, "{} W[{}, {}]: {g} vs Python {w}", r.name, key.0, key.1);
         }
     }
 }
@@ -795,20 +686,13 @@ fn pair_list(v: &Value) -> Vec<(usize, usize)> {
         .iter()
         .map(|p| {
             let a = p.as_array().expect("pair");
-            (
-                a[0].as_u64().expect("i") as usize,
-                a[1].as_u64().expect("j") as usize,
-            )
+            (a[0].as_u64().expect("i") as usize, a[1].as_u64().expect("j") as usize)
         })
         .collect()
 }
 
 fn usize_list(v: &Value) -> Vec<usize> {
-    v.as_array()
-        .expect("list")
-        .iter()
-        .map(|x| x.as_u64().expect("usize") as usize)
-        .collect()
+    v.as_array().expect("list").iter().map(|x| x.as_u64().expect("usize") as usize).collect()
 }
 
 /// The crossover term rebuilt from segments and junctions.
@@ -820,12 +704,9 @@ fn build_crossover_term(r: &Ref) -> CrossoverAngle {
     let pos = r.geometry("built");
     let segs = r.segments();
     let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
-    let band = c["band"].as_array().map(|b| {
-        (
-            b[0].as_f64().unwrap().to_degrees(),
-            b[1].as_f64().unwrap().to_degrees(),
-        )
-    });
+    let band = c["band"]
+        .as_array()
+        .map(|b| (b[0].as_f64().unwrap().to_degrees(), b[1].as_f64().unwrap().to_degrees()));
     // The dump stores `rest` as an angle in radians; the constructor takes a bend
     // in degrees.
     let rest_bend_deg = 180.0 - c["rest"].as_f64().unwrap().to_degrees();
@@ -856,13 +737,7 @@ fn crossover_records_match_python_on_every_fixture() {
         let name = &r.name;
 
         let want = c["records"].as_array().expect("records");
-        assert_eq!(
-            t.len(),
-            want.len(),
-            "{name}: {} records vs Python {}",
-            t.len(),
-            want.len()
-        );
+        assert_eq!(t.len(), want.len(), "{name}: {} records vs Python {}", t.len(), want.len());
         for (i, (got, w)) in t.recs.iter().zip(want.iter()).enumerate() {
             assert_eq!(got.far_a, usize_list(&w["far_a"]), "{name} rec {i}: far_a");
             assert_eq!(got.mid, usize_list(&w["mid"]), "{name} rec {i}: mid");
@@ -896,10 +771,7 @@ fn crossover_records_match_python_on_every_fixture() {
         for (i, (got, w)) in t.rejected.iter().zip(want_rej.iter()).enumerate() {
             assert_eq!(
                 got.bodies,
-                (
-                    w["body_a"].as_u64().unwrap() as usize,
-                    w["body_b"].as_u64().unwrap() as usize
-                ),
+                (w["body_a"].as_u64().unwrap() as usize, w["body_b"].as_u64().unwrap() as usize),
                 "{name} rejected {i}: source stacks"
             );
             let wa = w["built_angle_deg"].as_f64().unwrap();
@@ -963,11 +835,7 @@ fn crossover_is_the_one_term_that_is_strained_at_the_built_geometry() {
         .iter()
         .find(|(n, _)| n == "Nanopore_8H_bKL")
         .expect("this fixture is strained at built");
-    assert!(
-        nano.1 > 100.0,
-        "this fixture's built crossover energy is 401.13, got {}",
-        nano.1
-    );
+    assert!(nano.1 > 100.0, "this fixture's built crossover energy is 401.13, got {}", nano.1);
 }
 
 #[test]
@@ -984,11 +852,7 @@ fn the_largest_design_has_crossover_ANGLE_records_despite_zero_crossover_EDGES()
     };
     let t = build_crossover_term(&r);
     assert_eq!(t.len(), 7, "seven accepted crossover angle records");
-    assert_eq!(
-        t.rejected.len(),
-        8,
-        "eight rejected by the antiparallel test"
-    );
+    assert_eq!(t.rejected.len(), 8, "eight rejected by the antiparallel test");
     let (e, _) = t.energy_gradient(&r.geometry("built"));
     assert!(e > 100.0, "built crossover energy {e} should be ~401.13");
 }
@@ -1006,9 +870,7 @@ fn build_kl_coax_term(r: &Ref) -> Option<CrossoverAngle> {
         .as_array()
         .expect("kissing_loops")
         .iter()
-        .map(|k| KlSpec {
-            pairs: pair_list(&k["pairs"]),
-        })
+        .map(|k| KlSpec { pairs: pair_list(&k["pairs"]) })
         .collect();
     let (t, _info) = kl_coaxial_term(
         &pos,
@@ -1050,10 +912,7 @@ fn kl_coaxial_records_and_rest_match_python_on_every_fixture() {
                     assert_eq!(g.far_b, usize_list(&w["far_b"]), "{name} rec {i}: stem B");
                     assert_eq!(
                         g.kl,
-                        Some((
-                            w["kl"].as_u64().unwrap() as usize,
-                            w["formed"].as_bool().unwrap()
-                        )),
+                        Some((w["kl"].as_u64().unwrap() as usize, w["formed"].as_bool().unwrap())),
                         "{name} rec {i}: loop index and formed flag"
                     );
                 }
@@ -1146,11 +1005,7 @@ fn the_largest_design_kl_coaxial_energy_is_one_saturated_loop_not_fifteen_strain
         t.cap,
         per[0]
     );
-    assert!(
-        per[1] < 1e-4,
-        "the second-worst loop should be near zero, got {}",
-        per[1]
-    );
+    assert!(per[1] < 1e-4, "the second-worst loop should be near zero, got {}", per[1]);
     assert_eq!(
         per.iter().filter(|&&e| e > 0.99 * t.cap).count(),
         1,
@@ -1160,16 +1015,8 @@ fn the_largest_design_kl_coaxial_energy_is_one_saturated_loop_not_fifteen_strain
     // The total exceeds the cap, which is only possible because it is a sum of
     // per-record energies, not a single clamped value.
     let (e, _) = t.energy_gradient(&pos);
-    assert!(
-        e > t.cap,
-        "the total {e} exceeds the cap {} — proof it is a SUM, not a clamp",
-        t.cap
-    );
-    assert!(
-        rel(e, t.cap) < 1e-5,
-        "but only just: rel {:e}",
-        rel(e, t.cap)
-    );
+    assert!(e > t.cap, "the total {e} exceeds the cap {} — proof it is a SUM, not a clamp", t.cap);
+    assert!(rel(e, t.cap) < 1e-5, "but only just: rel {:e}", rel(e, t.cap));
 }
 
 // ── curl and propeller ──────────────────────────────────────────────────────
@@ -1223,40 +1070,22 @@ fn curl_records_match_python_on_every_fixture() {
             want.len()
         );
         for (i, (g, w)) in t.recs.iter().zip(want.iter()).enumerate() {
-            assert_eq!(
-                g.body_a,
-                w["body_a"].as_u64().unwrap() as usize,
-                "{name} {i}: body_a"
-            );
-            assert_eq!(
-                g.body_b,
-                w["body_b"].as_u64().unwrap() as usize,
-                "{name} {i}: body_b"
-            );
+            assert_eq!(g.body_a, w["body_a"].as_u64().unwrap() as usize, "{name} {i}: body_a");
+            assert_eq!(g.body_b, w["body_b"].as_u64().unwrap() as usize, "{name} {i}: body_b");
             let wpa = w["pair_a"].as_array().unwrap();
             let wpb = w["pair_b"].as_array().unwrap();
             assert_eq!(
                 g.pair_a,
-                (
-                    wpa[0].as_u64().unwrap() as usize,
-                    wpa[1].as_u64().unwrap() as usize
-                ),
+                (wpa[0].as_u64().unwrap() as usize, wpa[1].as_u64().unwrap() as usize),
                 "{name} {i}: flanking pair on A"
             );
             assert_eq!(
                 g.pair_b,
-                (
-                    wpb[0].as_u64().unwrap() as usize,
-                    wpb[1].as_u64().unwrap() as usize
-                ),
+                (wpb[0].as_u64().unwrap() as usize, wpb[1].as_u64().unwrap() as usize),
                 "{name} {i}: flanking pair on B"
             );
             // `axis_nt` is all of helix A: energy depends on the whole axis even though the frozen gradient differences none of it.
-            assert_eq!(
-                g.axis_nt,
-                usize_list(&w["axis_nt"]),
-                "{name} {i}: axis nucleotides"
-            );
+            assert_eq!(g.axis_nt, usize_list(&w["axis_nt"]), "{name} {i}: axis nucleotides");
             // Rest azimuth is an arctangent of projected vectors, well conditioned away from a degenerate projection, so a plain absolute bound applies.
             let wr = w["rest"].as_f64().unwrap();
             assert!(
@@ -1408,19 +1237,13 @@ fn propeller_records_match_python_on_every_fixture() {
             let wpb = w["pair_b"].as_array().unwrap();
             assert_eq!(
                 g.pair_a,
-                (
-                    wpa[0].as_u64().unwrap() as usize,
-                    wpa[1].as_u64().unwrap() as usize
-                ),
+                (wpa[0].as_u64().unwrap() as usize, wpa[1].as_u64().unwrap() as usize),
                 "{name} {i}: pair A — a different pick means the transversality \
                  filter diverged"
             );
             assert_eq!(
                 g.pair_b,
-                (
-                    wpb[0].as_u64().unwrap() as usize,
-                    wpb[1].as_u64().unwrap() as usize
-                ),
+                (wpb[0].as_u64().unwrap() as usize, wpb[1].as_u64().unwrap() as usize),
                 "{name} {i}: pair B"
             );
             // The shaft is fixed at construction; a divergence here changes the observable at every later geometry.
@@ -1490,11 +1313,7 @@ fn curl_outprices_propeller_without_silencing_it() {
             if ce <= 0.0 || pe <= 0.0 {
                 continue;
             }
-            assert!(
-                ce > pe,
-                "{} {label}: curl {ce} must outprice propeller {pe}",
-                r.name
-            );
+            assert!(ce > pe, "{} {label}: curl {ce} must outprice propeller {pe}", r.name);
             // Propeller is softened, not removed: it must still carry energy.
             assert!(pe > 0.0, "{} {label}: propeller must not be silent", r.name);
             compared += 1;
@@ -1503,10 +1322,7 @@ fn curl_outprices_propeller_without_silencing_it() {
     if !refs_present() {
         return; // no dumps: nothing was compared, and that is the skip case
     }
-    assert!(
-        compared >= 4,
-        "only {compared} curl/propeller comparisons ran"
-    );
+    assert!(compared >= 4, "only {compared} curl/propeller comparisons ran");
 }
 
 #[test]
@@ -1519,9 +1335,7 @@ fn coaxial_struts_match_python_on_every_fixture() {
         let segs = r.segments();
         let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
         assert_eq!(
-            js.iter()
-                .filter(|j| j.kind == JunctionKind::Coaxial)
-                .count(),
+            js.iter().filter(|j| j.kind == JunctionKind::Coaxial).count(),
             n_coax,
             "{name}: coaxial junction count"
         );
@@ -1534,27 +1348,9 @@ fn coaxial_struts_match_python_on_every_fixture() {
         assert_eq!(st.edges, sorted, "{name}: edges must be sorted and unique");
         let head: Vec<(usize, usize)> = st.edges.iter().take(8).copied().collect();
         let expect: Vec<(usize, usize)> = if name == "origami_base" {
-            vec![
-                (0, 97),
-                (0, 193),
-                (1, 98),
-                (1, 192),
-                (9, 12),
-                (9, 35),
-                (10, 11),
-                (10, 36),
-            ]
+            vec![(0, 97), (0, 193), (1, 98), (1, 192), (9, 12), (9, 35), (10, 11), (10, 36)]
         } else {
-            vec![
-                (0, 132),
-                (0, 261),
-                (1, 133),
-                (1, 260),
-                (9, 12),
-                (9, 29),
-                (10, 11),
-                (10, 30),
-            ]
+            vec![(0, 132), (0, 261), (1, 133), (1, 260), (9, 12), (9, 29), (10, 11), (10, 30)]
         };
         assert_eq!(head, expect, "{name}: leading edges");
         if name == "origami_base" {
@@ -1619,11 +1415,7 @@ fn the_crossover_band_explains_which_fixtures_are_strained_at_built() {
         );
         // The term evaluated normally must agree with the same total.
         let (e, _) = t.energy_gradient(&pos);
-        assert!(
-            (e - we).abs() < 1e-6 * we.abs().max(1.0),
-            "{}: term energy {e} vs {we}",
-            r.name
-        );
+        assert!((e - we).abs() < 1e-6 * we.abs().max(1.0), "{}: term energy {e} vs {we}", r.name);
         // Pin the in-band count per fixture so it cannot silently drift.
         let want_in = match r.name.as_str() {
             "origami_base" => 2,
@@ -1650,10 +1442,7 @@ fn the_crossover_band_explains_which_fixtures_are_strained_at_built() {
     if !refs_present() {
         return; // no dumps: nothing was examined, and that is the skip case
     }
-    assert!(
-        checked >= 5,
-        "only {checked} fixtures had crossover records"
-    );
+    assert!(checked >= 5, "only {checked} fixtures had crossover records");
 }
 
 #[test]
@@ -1661,11 +1450,7 @@ fn twist_is_exactly_zero_at_the_built_geometry_on_every_fixture() {
     // This is the property that makes the term invisible until something twists.
     for r in all_refs() {
         let (we, _) = r.term_at("built", "twist").expect("twist dumped");
-        assert_eq!(
-            we, 0.0,
-            "{}: Python's own built twist energy should be identically 0",
-            r.name
-        );
+        assert_eq!(we, 0.0, "{}: Python's own built twist energy should be identically 0", r.name);
         let c = r.construction("twist").unwrap();
         let built = r.geometry("built");
         let term = TwistTerm::new(
@@ -1679,10 +1464,6 @@ fn twist_is_exactly_zero_at_the_built_geometry_on_every_fixture() {
         );
         let (e, g) = term.energy_gradient(&built);
         assert_eq!(e, 0.0, "{}: rest is the built twist", r.name);
-        assert!(
-            g.iter().all(|&x| x == 0.0),
-            "{}: and so is the force",
-            r.name
-        );
+        assert!(g.iter().all(|&x| x == 0.0), "{}: and so is the force", r.name);
     }
 }

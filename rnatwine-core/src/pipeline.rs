@@ -1,30 +1,12 @@
 //! The adopted model assembly and the deterministic fold driver.
 //!
-//! # The object that is solved
+//! Mutates `case.model` in place; the plain fold relaxes that model, not this
+//! function's return value.
 //!
-//! [`build_solve_model`] mutates `case.model` (an `ElasticModel`) in place and
-//! returns nothing. The plain fold route relaxes `case.model`, not the return
-//! value of this function. `ContactTerm` and `ChiralityTerm` are not attached
-//! here: `ContactTerm` does not implement the term trait, and `CapsuleContact`
-//! is the only steric term in scope.
+//! Assembly is idempotent, guarded by build flags on `crate::solve::ElasticModel`,
+//! and term attachment order matters.
 //!
-//! # Attachment is idempotent
-//!
-//! Several blocks append edges to `case.model`. Calling the builder twice on
-//! one case would double-restrain it, so each edge-appending block is guarded
-//! by a flag recorded in [`crate::solve::ElasticModel::built`].
-//!
-//! # Ordering constraints
-//!
-//! 1. Seam braces must run before the two rescales: `add_seam_braces` defaults
-//!    `k_brace` to `max(existing k_edge)` (the rung stiffness `K_STACK`), and
-//!    the `k_stack_scale` rescale matches on that value and scales braces with
-//!    the truss. Running braces after leaves them 30x too stiff.
-//! 2. `kl_half_rigid` must run before any force-capped term creates `max_dev`,
-//!    or appending edges afterward leaves that array short.
-//! 3. `k_diagonal_bend`'s selector must match both build-time values: the
-//!    builder emits `K_DIAGONAL_BEND_SOFT` by default, so a selector keyed
-//!    only on the unsoftened `K_DIAGONAL_BEND` finds nothing and no-ops.
+//! Long-form notes: docs/term_reference.md
 
 use crate::analysis::report;
 use crate::config::Flags;
@@ -47,12 +29,7 @@ pub const K_STACK_SCALE_STAGED: f64 = 1.0;
 
 /// Idempotence flags and per-term counters for the adopted model assembly.
 ///
-/// The caller owns this record and passes it in: the elastic model belongs to
-/// another track and must not widen its struct, and an explicit parameter
-/// means a caller cannot silently re-assemble onto a fresh record and
-/// double-restrain the model. Several assembly blocks append edges, so
-/// re-running the builder on one case without reusing its state would
-/// double-restrain it.
+/// Caller-owned: passed in explicitly so re-assembling onto a fresh record can't double-restrain the model.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AssemblyState {
     /// Coaxial junction restraints appended.
@@ -128,11 +105,7 @@ pub struct AssemblyState {
 
 /// Segment list for the seam-brace finder, rebuilt at the seam floor.
 ///
-/// `seam_braces` skips any pair already inside a segment, so it must be given
-/// the strict helix segmentation ([`bld::SEAM_SEGMENT_MIN_BP`]), not
-/// `case.segments` ([`bld::SEGMENT_MIN_BP`], which exists so the solver gets a
-/// body for every paired run) — at the solver's floor every seam candidate is
-/// already in a segment and the braces vanish.
+/// Use the strict helix segmentation ([`bld::SEAM_SEGMENT_MIN_BP`]), not `case.segments` ([`bld::SEGMENT_MIN_BP`]) - by the solver's floor every seam candidate is already segmented and braces vanish.
 #[must_use]
 pub fn seam_segments(case: &RelaxationCase) -> Vec<Vec<(usize, usize)>> {
     crate::solve::rigid::helix_segments(&case.pairs, bld::SEAM_SEGMENT_MIN_BP)
@@ -140,9 +113,7 @@ pub fn seam_segments(case: &RelaxationCase) -> Vec<Vec<(usize, usize)>> {
 
 /// Base pairs of every kissing loop that is not closed at the built geometry.
 ///
-/// Terms whose rests come from built geometry must exclude these: welding a
-/// step that touches an unformed loop at its splayed as-built length keeps a
-/// hinged clasp from closing.
+/// Exclude these from terms whose rests come from built geometry, or a hinged clasp gets welded open at its splayed length.
 #[must_use]
 pub fn unformed_kl_pairs(case: &RelaxationCase, pos: &Positions) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
@@ -150,11 +121,7 @@ pub fn unformed_kl_pairs(case: &RelaxationCase, pos: &Positions) -> Vec<(usize, 
         if kl.pairs.is_empty() {
             continue;
         }
-        let worst = kl
-            .pairs
-            .iter()
-            .map(|&(a, b)| pos.dist(a, b))
-            .fold(0.0f64, f64::max);
+        let worst = kl.pairs.iter().map(|&(a, b)| pos.dist(a, b)).fold(0.0f64, f64::max);
         if worst > 2.0 * crate::units::KL_TARGET_NM {
             out.extend(kl.pairs.iter().copied());
         }
@@ -164,35 +131,22 @@ pub fn unformed_kl_pairs(case: &RelaxationCase, pos: &Positions) -> Vec<(usize, 
 
 /// Base pairs of every open kissing loop, as `build_case` judged openness.
 ///
-/// Distinct from [`unformed_kl_pairs`]: the two "not closed" predicates differ
-/// and must not be conflated.
+/// Distinct from [`unformed_kl_pairs`] - the two "not closed" predicates differ.
 #[must_use]
 pub fn open_kl_pairs(case: &RelaxationCase) -> Vec<(usize, usize)> {
-    case.open_loops
-        .iter()
-        .flat_map(|k| k.pairs.iter().copied())
-        .collect()
+    case.open_loops.iter().flat_map(|k| k.pairs.iter().copied()).collect()
 }
 
-/// Attach every adopted physical term to `case.model`, in place.
+/// Attaches every adopted physical term to `case.model`, in place.
 ///
-/// Mutates `case.model` and returns nothing; see the module docs for why the
-/// return value is not the solved object.
-///
-/// # Errors
-///
-/// Propagates [`crate::Error::Inconsistent`] from the coaxial-restraint
-/// builder, and from the truss rescale when its selector matches nothing at
-/// either the unscaled or the scaled value.
+/// Errors propagate from the coaxial-restraint builder and from a truss rescale whose selector matches nothing.
 #[allow(clippy::too_many_lines)]
 pub fn build_solve_model(
     case: &mut RelaxationCase,
     flags: &Flags,
     state: &mut AssemblyState,
 ) -> Result<()> {
-    // Built coordinates, bound unconditionally: several blocks below need
-    // them, and reading them only inside one gated block would make later
-    // blocks depend on that block having run.
+    // Bound unconditionally: later blocks depend on this regardless of which gated block ran.
     let p0 = case.pos_built.clone();
 
     // ── coaxial junction restraints ──
@@ -206,13 +160,7 @@ pub fn build_solve_model(
         state.n_coaxial = e.len();
     }
 
-    // ── seam braces ──
-    //
-    // Must run before both rescales: `add_seam_braces` defaults `k_brace` to
-    // `max(existing k_edge)`, which at this point is the rung stiffness
-    // `K_STACK`. The `k_stack_scale` block below matches on that value and
-    // rescales the braces along with the truss, so a seam brace ends up at
-    // `K_STACK * k_stack_scale` rather than at the unscaled value.
+    // Must run before the k_stack_scale rescale, which matches on k_edge == K_STACK and would rescale a later brace too.
     if flags.seam_braces && !state.seam_braced {
         let excl = unformed_kl_pairs(case, &p0);
         let s = stk::add_seam_braces(
@@ -234,16 +182,11 @@ pub fn build_solve_model(
     // ── A:A bulge rungs, and the two rest-length retargets ──
     // Bulge rungs come BEFORE the rest corrections, which read the edge list.
     if flags.bulge_pairs && !state.bulge_paired {
-        // At the unscaled `K_STACK`: a bulge rung is a base pair and must not
-        // be softer than one, and the `k_stack_scale` selector below matches
-        // on that value, so a bulge rung built pre-scaled would be invisible
-        // to it.
+        // Built at the unscaled K_STACK, so a bulge rung isn't softer than a base pair and the rescale below can match it.
         let (n_bulge, _bg) =
             klmod::add_bulge_pairs(&mut case.model, &p0, &case.pairs, crate::units::K_STACK);
         if flags.bulge_rest {
-            // Runs from the KL units, not per-bulge windows: within a run the
-            // two leading steps are distinguishable by position and the
-            // library assigns them different lengths.
+            // Runs from KL units, not per-bulge windows, so the two leading steps get distinct lengths.
             let runs = klmod::kl_unit_runs(&p0, &case.pairs, &case.kissing_loops);
             let recs = klmod::correct_bulge_rest(&mut case.model, &runs);
             state.n_bulge_rest = recs.len();
@@ -290,9 +233,7 @@ pub fn build_solve_model(
         state.n_kl_flank_released = rep.n_flank_released;
     }
 
-    // ── intra-half rigid cages ──
-    // Must run before any force-capped term creates `max_dev` (none does on
-    // this path); gated only by the flag, not by an assembly-state guard.
+    // Must run before any force-capped term creates max_dev.
     if flags.kl_half_rigid {
         let rep = klmod::add_kl_half_rigid(
             &mut case.model,
@@ -308,13 +249,9 @@ pub fn build_solve_model(
         state.n_kl_half_flank_released = rep.n_flank_released;
     }
 
-    // ── the two match-by-value rescales ──
-    // Applied by rescaling edges already at the build-time value, never by
-    // rebuilding, so the value reaches the model the caller already holds.
+    // Rescales edges already at their build-time value; never rebuilds.
     if let Some(kdb) = flags.k_diagonal_bend {
-        // Match either build-time value: the builder emits
-        // K_DIAGONAL_BEND_SOFT by default, so a selector keyed only on the
-        // unsoftened value finds nothing and the override silently no-ops.
+        // Matches either build-time value, since the builder emits the softened constant by default.
         let mut n = 0usize;
         for k in &mut case.model.stretch.k_edge {
             if close_rel(*k, crate::units::K_DIAGONAL_BEND_UNSOFTENED, 0.02)
@@ -335,10 +272,7 @@ pub fn build_solve_model(
             .filter(|&i| close_rel(case.model.stretch.k_edge[i], crate::units::K_STACK, 0.05))
             .collect();
         if sel.is_empty() {
-            // Idempotent: a second call legitimately finds nothing at the
-            // unscaled value. Guard on the recorded scale, not on edge
-            // counts, and error only if the model has neither scaled nor
-            // unscaled truss edges, which means the selector itself is wrong.
+            // Idempotent: guard on the recorded scale, not edge counts; error only if neither scaled nor unscaled edges exist.
             let done = state.k_stack_scale;
             let already = done.is_some_and(|d| (d - flags.k_stack_scale).abs() < 1e-12);
             let scaled_present = case
@@ -366,56 +300,68 @@ pub fn build_solve_model(
 
     // ── KL register and pose ──
     if flags.kl_register {
-        // `reference_kl`/`reference_pos` come from a sibling design and are the
-        // ONLY template available when this design has no formed loop of its own.
-        // Without them the term is EMPTY on exactly those designs, so their loops
-        // close on rung DISTANCE at the wrong orientation.
-        let rt = klr::KLRegisterTerm::new(
-            &p0,
-            &case.kissing_loops,
-            crate::units::KL_TARGET_NM,
-            klr::K_REGISTER,
-            flags.kl_register_scale,
-            klr::CLOSED_FACTOR,
-            case.reference_kl.as_ref(),
-            case.reference_pos.as_ref(),
-        );
+        // The motif path supplies the template; otherwise reference_kl/reference_pos borrow a
+        // sibling design's formed loop, the only template when this design has none of its own.
+        let fixed = case.kl_motif.as_ref().map(|m| {
+            klr::register_templates_fixed(
+                &p0,
+                &case.kissing_loops,
+                crate::units::KL_TARGET_NM,
+                klr::CLOSED_FACTOR,
+                &m.register_template,
+                "motif",
+            )
+        });
+        let rt = match &fixed {
+            Some(info) => klr::KLRegisterTerm::from_info(
+                info.clone(),
+                &case.kissing_loops,
+                klr::K_REGISTER,
+                flags.kl_register_scale,
+            ),
+            None => klr::KLRegisterTerm::new(
+                &p0,
+                &case.kissing_loops,
+                crate::units::KL_TARGET_NM,
+                klr::K_REGISTER,
+                flags.kl_register_scale,
+                klr::CLOSED_FACTOR,
+                case.reference_kl.as_ref(),
+                case.reference_pos.as_ref(),
+            ),
+        };
         if rt.len() > 0 {
             state.n_klreg = rt.len();
             case.model.terms.kl_register = Some(Box::new(rt));
         }
-        // Half-to-half pose at the ideal spacing, not the as-built one. The
-        // register term's whole-unit fit absorbs a wrong relative pose into
-        // its own rigid-body degrees of freedom and under-reports the defect;
-        // this anchors on half A and restrains half B to the template.
-        let pt = klr::KLPoseTerm::new(
-            &p0,
-            &case.kissing_loops,
-            crate::units::KL_TARGET_NM,
-            klr::K_POSE,
-            flags.kl_pose_scale,
-            klr::CLOSED_FACTOR,
-            case.reference_kl.as_ref(),
-            case.reference_pos.as_ref(),
-            true,
-        );
+        // Anchors half A and restrains half B to the template's ideal spacing, not the as-built pose.
+        let pt = match fixed {
+            Some(info) => klr::KLPoseTerm::from_info(
+                info,
+                &case.kissing_loops,
+                klr::K_POSE,
+                flags.kl_pose_scale,
+                true,
+            ),
+            None => klr::KLPoseTerm::new(
+                &p0,
+                &case.kissing_loops,
+                crate::units::KL_TARGET_NM,
+                klr::K_POSE,
+                flags.kl_pose_scale,
+                klr::CLOSED_FACTOR,
+                case.reference_kl.as_ref(),
+                case.reference_pos.as_ref(),
+                true,
+            ),
+        };
         if pt.len() > 0 {
             state.n_klpose = pt.len();
             case.model.terms.kl_pose = Some(Box::new(pt));
         }
     }
 
-    // ── rest the loop-to-stem welds on a formed pose ──
-    //
-    // Must run after every term that adds edges (fixture, half_rigid,
-    // stem_braces): it mutates `rest_len` on the loop-to-stem welds only, so
-    // running it earlier would miss the welds those terms create. Must not be
-    // nested inside another flag's block, or the term is never built while
-    // the flag reads as on.
-    //
-    // Idempotent by construction: the new rest is read from a pose derived
-    // from the built coordinates and does not depend on the current rests, so
-    // no assembly-state guard is needed.
+    // Must run after every edge-appending term, and at top level, not nested inside another flag's block.
     if flags.kl_formed_rest {
         let (pose, weld) = kfm::apply_formed_rest(
             &mut case.model,
@@ -424,22 +370,11 @@ pub fn build_solve_model(
             &case.kissing_loops,
             &case.segments,
         );
-        // A capped pose is not the formed geometry; callers must check
-        // `PoseReport::converged` before treating this as a formed-geometry
-        // rest rather than reading a capped pose as one.
+        // A capped pose is not formed geometry; callers must check PoseReport::converged.
         state.kl_formed_rest = Some((pose, weld));
     }
 
-    // ── the x4 KL-diagonal stiffness boost ──
-    //
-    // Runs at the end of the KL work: the two rescales above match edges by
-    // value, and `K_KL_PHYSICAL` collides with one of those match values.
-    // Applying the multiplier during construction would make the edges arrive
-    // an order of magnitude lower than asked for.
-    //
-    // The delivered stiffness is read back off the model into the report
-    // rather than computed as `K_KL_PHYSICAL * scale`, the standing rule for a
-    // stiffness arm on this project.
+    // Runs last, since K_KL_PHYSICAL collides with the rescales' match value; the delivered stiffness is read back off the model.
     if let Some(scale) = flags.kl_diag_scale {
         if (scale - 1.0).abs() > f64::EPSILON {
             let rep = kld::boost_kl_diagonals(&mut case.model, &case.kissing_loops, scale);
@@ -447,24 +382,14 @@ pub fn build_solve_model(
         }
     }
 
-    // ── bend balance across each rigid KL ──
-    // Must sit at top level, not inside another flag's block, or the flag is
-    // accepted while the term is never built.
+    // Must sit at top level, not nested in another flag's block, or the flag no-ops.
     if flags.kl_bend_balance {
-        let sites = bb::bend_sites(
-            &p0,
-            &case.pairs,
-            &case.kissing_loops,
-            &case.segments,
-            bb::NSTEP,
-        );
+        let sites =
+            bb::bend_sites(&p0, &case.pairs, &case.kissing_loops, &case.segments, bb::NSTEP);
         if !sites.is_empty() {
             state.n_bend_balance = sites.len();
-            case.model.terms.bend_balance = Some(Box::new(bb::BendBalanceTerm::new(
-                sites,
-                flags.kl_bend_balance_k,
-                0.0,
-            )));
+            case.model.terms.bend_balance =
+                Some(Box::new(bb::BendBalanceTerm::new(sites, flags.kl_bend_balance_k, 0.0)));
         }
     }
 
@@ -509,14 +434,21 @@ pub fn build_solve_model(
         // Steps touching an UNFORMED kissing loop are excluded: welding such a step
         // at built geometry is the defect that kept a hinged clasp from closing.
         let excl = unformed_kl_pairs(case, &p0);
-        let t = twm::TwistTerm::new(
+        // Each observable carries its own calibration: the midpoint chord is
+        // gain-corrected, the one-turn chord reads true twist at unit gain.
+        let k = match flags.twist_axis {
+            twm::TwistAxis::Midpoint => twm::K_TWIST,
+            twm::TwistAxis::OneTurn => twm::K_TWIST_ONE_TURN,
+        };
+        let t = twm::TwistTerm::with_axis(
             &p0,
             &case.segments,
-            twm::K_TWIST * flags.twist_scale,
+            k * flags.twist_scale,
             &excl,
             twm::MIN_STACK_BP,
             1.0,
             flags.twist_under_penalty,
+            flags.twist_axis,
         );
         if t.len() > 0 {
             state.n_twist = t.len();
@@ -524,18 +456,10 @@ pub fn build_solve_model(
         }
     }
 
-    // ── KL coaxial alignment ──
-    // The rest angle is measured from the design's own already-formed loops,
-    // so it adds ~0 energy where the input is already right. Skipped when a
-    // design has no formed loop to calibrate from.
+    // Rest angle comes from the design's own already-formed loops; skipped when none exist.
     if flags.kl_coaxial {
-        let specs: Vec<cx::KlSpec> = case
-            .kissing_loops
-            .iter()
-            .map(|k| cx::KlSpec {
-                pairs: k.pairs.clone(),
-            })
-            .collect();
+        let specs: Vec<cx::KlSpec> =
+            case.kissing_loops.iter().map(|k| cx::KlSpec { pairs: k.pairs.clone() }).collect();
         let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
         let (t, info) = cx::kl_coaxial_term(
             &p0,
@@ -552,9 +476,7 @@ pub fn build_solve_model(
         case.model.terms.kl_coax = t.map(|x| Box::new(x) as Box<dyn crate::solve::Term>);
     }
 
-    // ── the natural crossover angle ──
-    // Not zero at the built geometry, by design: it injects the stored
-    // tension of the forced-parallel lattice.
+    // Not zero at built geometry by design: it carries the lattice's stored tension.
     if flags.crossover_natural {
         let js = jnc::find_junctions(&p0, &case.segments, jnc::COAXIAL_K_THETA, None);
         let band = if flags.crossover_band {
@@ -586,9 +508,7 @@ pub fn build_solve_model(
 
     // ── volumetric helix exclusion ──
     if flags.capsules {
-        // The SAME pseudo-segments as the other attach site: a KL's nucleotides are
-        // unpaired in the input, so without this a travelling clasp has no exclusion
-        // volume. Grouping is by COAXIAL CHAIN, with same-chain pairs dropped.
+        // Same pseudo-segments as the other attach site, grouped by coaxial chain with same-chain pairs dropped.
         let kl_pairs: Vec<Vec<(usize, usize)>> =
             case.kissing_loops.iter().map(|k| k.pairs.clone()).collect();
         let pseudo = cap::segments_with_closable_loops(&case.segments, &kl_pairs, flags.min_bp);
@@ -612,9 +532,7 @@ pub fn build_solve_model(
                 groups,
             )
         };
-        // Groups are keyed to the capsule list, so they must be derived from
-        // the same data the term will hold: build once ungrouped to get that
-        // list, since this crate keeps the term free of the case type.
+        // Groups are keyed to the capsule list, so build once ungrouped first to get it.
         let ungrouped = build(None);
         let groups = cap::capsule_groups(&ungrouped.data, &pseudo, &chains);
         let t = build(Some(groups));
@@ -693,17 +611,9 @@ pub struct FoldResult {
     pub relax: RelaxResult,
 }
 
-/// `fold(case, route="plain")`: one deterministic relax from the built geometry.
+/// `fold(case, route="plain")`: the only route - one deterministic relax from the built geometry.
 ///
-/// This is the only route: there is no `route` parameter to get wrong.
-///
-/// The sequence is: resolve `k_stack_scale`'s sentinel, assemble the model, then
-/// relax `case.model` (not the assembly's return value) from `case.pos_built` at
-/// `plain_maxiter`.
-///
-/// # Errors
-///
-/// Propagates from [`build_solve_model`] and from the relaxation.
+/// Errors propagate from [`build_solve_model`] and from the relaxation.
 pub fn fold_plain(
     case: &mut RelaxationCase,
     flags: &Flags,
@@ -719,8 +629,7 @@ pub fn fold_plain(
 
 /// What [`fold_plain_observed`] returns.
 ///
-/// A cancelled fold carries no [`FoldResult`] — see
-/// [`crate::solve::elastic::RelaxOutcome`].
+/// A cancelled fold carries no [`FoldResult`] - see [`crate::solve::elastic::RelaxOutcome`].
 #[derive(Debug)]
 pub enum FoldOutcome {
     /// The fold finished.
@@ -734,15 +643,9 @@ pub enum FoldOutcome {
     },
 }
 
-/// [`fold_plain`] with an observer, for a GUI's progress readout and cancel
-/// button.
+/// [`fold_plain`] with an observer, for progress reporting and cancellation.
 ///
-/// The model assembly runs first and is **not** observable: it is construction,
-/// not iteration.
-///
-/// # Errors
-///
-/// As [`fold_plain`].
+/// The model assembly step runs first and is not observable.
 pub fn fold_plain_observed<O>(
     case: &mut RelaxationCase,
     flags: &Flags,

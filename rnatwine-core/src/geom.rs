@@ -104,9 +104,7 @@ impl Positions {
     /// Multiply every coordinate by `s`. Used for the oxDNA-unit -> nm change.
     #[must_use]
     pub fn scaled(&self, s: f64) -> Self {
-        Self {
-            data: self.data.iter().map(|x| x * s).collect(),
-        }
+        Self { data: self.data.iter().map(|x| x * s).collect() }
     }
 
     /// Distance between rows `i` and `j`.

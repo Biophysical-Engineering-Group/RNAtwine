@@ -14,9 +14,5 @@ fn main() -> eframe::Result<()> {
         depth_buffer: 32,
         ..Default::default()
     };
-    eframe::run_native(
-        "RNAtwine",
-        options,
-        Box::new(|cc| Ok(Box::new(RnatwineApp::new(cc)))),
-    )
+    eframe::run_native("RNAtwine", options, Box::new(|cc| Ok(Box::new(RnatwineApp::new(cc)))))
 }

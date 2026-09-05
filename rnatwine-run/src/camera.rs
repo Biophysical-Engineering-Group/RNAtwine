@@ -1,24 +1,10 @@
-//! Arcball camera, and the framing transform that makes a design's default view
-//! reproducible.
+//! Arcball camera, and the framing transform that makes a design's default view reproducible.
 //!
-//! # Axis-sign convention
+//! [`canonical_frame`] fixes `principal_frame`'s arbitrary axis signs: each axis is oriented so the 5' terminus is non-negative on it, then axis 3 is re-flipped if that leaves a mirrored frame.
 //!
-//! `rnatwine_core::analysis::report::principal_frame` projects onto principal
-//! axes, but a singular vector's sign is arbitrary and not reproducible across
-//! implementations. [`canonical_frame`] fixes it with a rule depending only on
-//! the structure:
+//! A near-zero coordinate falls back to the first nucleotide clearing the sign deadband.
 //!
-//! 1. Each axis is oriented so the **5' terminus** (nucleotide 0) has a
-//!    non-negative coordinate on it.
-//! 2. Flipping an axis an odd number of times mirrors the structure, which is
-//!    physically wrong (RNA is chiral). So after step 1 the **third** axis is
-//!    flipped again whenever the determinant is negative, restoring a
-//!    right-handed frame.
-//! 3. A coordinate within `SIGN_DEADBAND` of zero cannot be used as a sign
-//!    reference — the comparison would be decided by float noise. The rule
-//!    falls through to the first nucleotide (scanning 5'->3') whose coordinate
-//!    on that axis clears the band, and to `+1` if the whole design is
-//!    degenerate on that axis.
+//! Long-form notes: docs/app.md
 
 use rnatwine_core::analysis::report::principal_frame;
 use rnatwine_core::geom::Positions;
@@ -30,9 +16,7 @@ use crate::math::{
 
 /// A coordinate closer to zero than this (nm) is not a usable sign reference.
 ///
-/// 1e-6 nm is 1e-5 A: four orders below the 0.34 nm rise, so no real structural
-/// feature falls inside it, and far above the ~1e-13 nm noise of the projection
-/// itself.
+/// Well below real structural features and well above projection noise.
 pub const SIGN_DEADBAND: f64 = 1e-6;
 
 /// The result of [`canonical_frame`]: principal-axis coordinates with a
@@ -48,13 +32,9 @@ pub struct CanonicalFrame {
     /// Index of the nucleotide that decided each axis' sign. `None` when the
     /// design is degenerate on that axis and the sign defaulted to `+1`.
     pub reference_nt: [Option<usize>; 3],
-    /// The centroid that was subtracted before projection, in the input frame, nm.
+    /// The centroid subtracted before projection, in the input frame, nm.
     ///
-    /// Kept with `axes` so the transform itself — not only its result on the
-    /// nucleotide cloud — can be applied to OTHER points in the input frame. The
-    /// atomistic view needs exactly that: PDB atoms arrive in the design's own
-    /// coordinates, and drawing them beside a canonically framed coarse structure
-    /// without this transform puts a correct-looking molecule in the wrong place.
+    /// Kept with `axes` so the same transform applies to other points (e.g. PDB atoms) in the input frame.
     pub centre: [f64; 3],
     /// The sign-fixed principal axes as ROWS, so `y = axes * (x - centre)`.
     pub axes: [[f64; 3]; 3],
@@ -63,15 +43,10 @@ pub struct CanonicalFrame {
 impl CanonicalFrame {
     /// Map a point from the input frame into this canonical frame.
     ///
-    /// The same map `canonical_frame` applied to the nucleotide cloud, exposed for
-    /// callers holding other points in the same input frame (atoms, in practice).
+    /// Exposes the same map `canonical_frame` applied to the nucleotide cloud, for other points in that frame.
     #[must_use]
     pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
-        let d = [
-            p[0] - self.centre[0],
-            p[1] - self.centre[1],
-            p[2] - self.centre[2],
-        ];
+        let d = [p[0] - self.centre[0], p[1] - self.centre[1], p[2] - self.centre[2]];
         [
             self.axes[0][0] * d[0] + self.axes[0][1] * d[1] + self.axes[0][2] * d[2],
             self.axes[1][0] * d[0] + self.axes[1][1] * d[1] + self.axes[1][2] * d[2],
@@ -80,11 +55,9 @@ impl CanonicalFrame {
     }
 }
 
-/// Project onto principal axes with a **reproducible** sign convention.
+/// Project onto principal axes with a **reproducible** sign convention (see module docs).
 ///
-/// See the module docs for the rule. `reference` is passed through to
-/// `principal_frame` unchanged — supplying the built geometry there is what
-/// makes a built/relaxed overlay share one frame.
+/// `reference` passes through to `principal_frame` unchanged; supply built geometry to share a frame across an overlay.
 #[must_use]
 pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> CanonicalFrame {
     let projected = principal_frame(pos, reference);
@@ -104,9 +77,7 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
         }
     }
 
-    // An odd number of flips is a reflection, which mirrors the structure;
-    // RNA handedness is physical. Flipping the third axis again always
-    // restores det = +1.
+    // An odd number of flips mirrors the structure (RNA is chiral); reflip axis 3 to restore det = +1.
     if flips[0] * flips[1] * flips[2] < 0.0 {
         flips[2] = -flips[2];
         reference_nt[2] = None;
@@ -119,43 +90,20 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
         })
         .collect();
 
-    // Recomputed the same way `principal_frame` does so the two cannot drift:
-    // the centroid comes from the REFERENCE cloud when one was supplied, and
-    // the axes are the right singular vectors of the centred reference, with
-    // this frame's flips folded in.
+    // Recomputed exactly as `principal_frame` does (centroid/axes from `reference` when given) so the two can't drift.
     let refp = reference.unwrap_or(pos);
     let rrows: Vec<rnatwine_core::geom::Vec3> = refp.rows().collect();
     let centre = rnatwine_core::linalg::mean(&rrows);
-    let centred: Vec<rnatwine_core::geom::Vec3> = rrows
-        .iter()
-        .map(|&r| [r[0] - centre[0], r[1] - centre[1], r[2] - centre[2]])
-        .collect();
+    let centred: Vec<rnatwine_core::geom::Vec3> =
+        rrows.iter().map(|&r| [r[0] - centre[0], r[1] - centre[1], r[2] - centre[2]]).collect();
     let (vt, _sig) = rnatwine_core::linalg::svd_right(&centred);
     let axes = [
-        [
-            vt[0][0] * flips[0],
-            vt[0][1] * flips[0],
-            vt[0][2] * flips[0],
-        ],
-        [
-            vt[1][0] * flips[1],
-            vt[1][1] * flips[1],
-            vt[1][2] * flips[1],
-        ],
-        [
-            vt[2][0] * flips[2],
-            vt[2][1] * flips[2],
-            vt[2][2] * flips[2],
-        ],
+        [vt[0][0] * flips[0], vt[0][1] * flips[0], vt[0][2] * flips[0]],
+        [vt[1][0] * flips[1], vt[1][1] * flips[1], vt[1][2] * flips[1]],
+        [vt[2][0] * flips[2], vt[2][1] * flips[2], vt[2][2] * flips[2]],
     ];
 
-    CanonicalFrame {
-        pos: Positions::from_rows(&rows),
-        flips,
-        reference_nt,
-        centre,
-        axes,
-    }
+    CanonicalFrame { pos: Positions::from_rows(&rows), flips, reference_nt, centre, axes }
 }
 
 /// An axis-aligned bounding box in world space, with a centre and a radius.
@@ -173,10 +121,7 @@ impl Bounds {
     #[must_use]
     pub fn of(points: &[Vec3]) -> Self {
         if points.is_empty() {
-            return Self {
-                min: [-0.5; 3],
-                max: [0.5; 3],
-            };
+            return Self { min: [-0.5; 3], max: [0.5; 3] };
         }
         let mut min = points[0];
         let mut max = points[0];
@@ -217,13 +162,9 @@ pub enum ViewPreset {
     RollQuarter,
 }
 
-/// The aspect ratio of each preset's view, so the UI can show the user what
-/// each button would give them.
+/// Aspect ratio of each preset's view, so the UI can preview them.
 ///
-/// Returns measurements rather than a recommendation: a fixed threshold for
-/// "reframe this" cannot be made to fire on a slab-like bundle without also
-/// firing on designs where the alternative view is worse, so the UI offers
-/// all the presets and lets the user read the numbers.
+/// Returns measurements, not a recommendation — no fixed threshold works for every design shape.
 #[must_use]
 pub fn framing_aspects(bounds: &Bounds) -> [(ViewPreset, f32); 3] {
     let e = [
@@ -246,9 +187,7 @@ pub fn framing_aspects(bounds: &Bounds) -> [(ViewPreset, f32); 3] {
 
 /// Turntable/arcball camera orbiting a target point.
 ///
-/// The orientation is a quaternion rather than Euler angles: an Euler camera
-/// gimbal-locks looking straight down a design's normal, which for a flat
-/// origami is the single most useful view there is.
+/// Orientation is a quaternion, not Euler angles — Euler gimbal-locks looking straight down a flat structure's normal.
 #[derive(Debug, Clone)]
 pub struct Camera {
     /// Point the camera orbits.
@@ -296,10 +235,7 @@ impl Camera {
 
     /// Re-fit to new bounds, keeping the current orientation.
     pub fn refit(&mut self, bounds: &Bounds) {
-        self.home = (
-            bounds.centre(),
-            Self::fit_distance(bounds.radius(), self.fov_y),
-        );
+        self.home = (bounds.centre(), Self::fit_distance(bounds.radius(), self.fov_y));
         self.target = self.home.0;
         self.distance = self.home.1;
     }
@@ -329,18 +265,13 @@ impl Camera {
         Mat4::look_at(self.eye(), self.target, up)
     }
 
-    /// Near and far planes chosen from the current distance and scene radius.
+    /// Near and far planes derived from the current distance and scene radius.
     ///
-    /// Both are derived rather than constant, since designs span a wide size
-    /// range and a fixed near plane either clips a large one or wastes depth
-    /// range on a small one. The near plane is kept at `distance/1000` at
-    /// worst, which keeps 24-bit depth precision comfortable.
+    /// Near plane is kept at `distance/1000` at worst, for comfortable 24-bit depth precision.
     #[must_use]
     pub fn depth_range(&self, scene_radius: f32) -> (f32, f32) {
         let far = (self.distance + scene_radius * 2.0).max(1.0);
-        let near = (self.distance - scene_radius * 2.0)
-            .max(self.distance / 1000.0)
-            .max(1e-3);
+        let near = (self.distance - scene_radius * 2.0).max(self.distance / 1000.0).max(1e-3);
         (near, far)
     }
 
@@ -357,11 +288,9 @@ impl Camera {
         self.projection(aspect, scene_radius).mul(&self.view())
     }
 
-    /// Orbit by a screen drag of `(dx, dy)` in **fractions of viewport height**.
+    /// Orbit by a screen drag `(dx, dy)`, in fractions of viewport height.
     ///
-    /// Rotation happens about the camera's own right and up axes, not world
-    /// axes, which is what makes a drag feel attached to the object regardless
-    /// of the current orientation.
+    /// Rotates about the camera's own right/up axes, not world axes, so a drag stays attached to the object.
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         let (right, up, _) = self.basis();
         let qy = quat_axis_angle(up, -dx * std::f32::consts::PI);
@@ -369,19 +298,15 @@ impl Camera {
         self.rotation = quat_normalize(quat_mul(quat_mul(qy, qx), self.rotation));
     }
 
-    /// Pan by a screen drag in fractions of viewport height.
+    /// Pan by a screen drag, in fractions of viewport height.
     ///
-    /// Scaled by the world height visible at the target plane, so a drag moves
-    /// the structure by the distance under the cursor at any zoom level.
+    /// Scaled by the world height at the target plane, so a drag tracks the cursor at any zoom.
     pub fn pan(&mut self, dx: f32, dy: f32) {
         let (right, up, _) = self.basis();
         let world_per_frac = 2.0 * self.distance * (self.fov_y * 0.5).tan();
         self.target = add(
             self.target,
-            add(
-                scale(right, -dx * world_per_frac),
-                scale(up, dy * world_per_frac),
-            ),
+            add(scale(right, -dx * world_per_frac), scale(up, dy * world_per_frac)),
         );
     }
 
@@ -393,9 +318,7 @@ impl Camera {
 
     /// Snap to a named view.
     ///
-    /// A preset rotates the camera and nothing else. The geometry, the
-    /// canonical frame and every reported number are untouched — this is a
-    /// framing affordance, not a change of model.
+    /// Rotates the camera only — geometry, canonical frame, and reported numbers stay untouched.
     pub fn view_preset(&mut self, preset: ViewPreset) {
         // The canonical frame is x = longest principal axis, y = second,
         // z = normal, and identity looks down -Z.
@@ -419,25 +342,20 @@ impl Camera {
         self.rotation = quat_normalize(quat_mul(quat_axis_angle(fwd, angle), self.rotation));
     }
 
-    /// A world-space ray through a viewport point given in **normalised device
-    /// coordinates** (`x`, `y` each in `-1..1`, `y` up).
+    /// World-space ray through a viewport point in normalised device coordinates (`x`, `y` in `-1..1`, `y` up).
     ///
-    /// Returns `(origin, unit direction)`. Used by CPU picking.
+    /// Returns `(origin, unit direction)`, for CPU picking.
     #[must_use]
     pub fn ray(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> (Vec3, Vec3) {
         let (right, up, fwd) = self.basis();
         let t = (self.fov_y * 0.5).tan();
-        let dir = add(
-            fwd,
-            add(scale(right, ndc_x * t * aspect), scale(up, ndc_y * t)),
-        );
+        let dir = add(fwd, add(scale(right, ndc_x * t * aspect), scale(up, ndc_y * t)));
         (self.eye(), normalize_or(dir, fwd))
     }
 }
 
-/// Distance from a point to a ray, and the parameter along the ray at the
-/// closest approach. Returns `None` when the closest approach is behind the
-/// origin — a nucleotide behind the camera must not be pickable.
+/// Distance from a point to a ray, and the closest-approach parameter along it.
+/// Returns `None` when the closest approach is behind the origin — not pickable.
 #[must_use]
 pub fn ray_point_distance(origin: Vec3, dir: Vec3, p: Vec3) -> Option<(f32, f32)> {
     let w = sub(p, origin);
@@ -464,261 +382,5 @@ pub fn is_right_handed(a: Vec3, b: Vec3, c: Vec3) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ring(n: usize, r: f64, z_wave: f64) -> Positions {
-        // A closed ring with a slight out-of-plane wave: three distinct
-        // principal extents, so only the signs are in question.
-        let rows: Vec<[f64; 3]> = (0..n)
-            .map(|i| {
-                let t = i as f64 / n as f64 * std::f64::consts::TAU;
-                [r * t.cos(), 0.6 * r * t.sin(), z_wave * (2.0 * t).sin()]
-            })
-            .collect();
-        Positions::from_rows(&rows)
-    }
-
-    #[test]
-    fn the_canonical_frame_is_invariant_to_flipping_the_input_axes() {
-        // `principal_frame`'s sign is arbitrary; simulate the SVD resolving it
-        // the other way by negating an input axis, and require the canonical
-        // frame to come out the same up to the deadband.
-        let p = ring(64, 8.0, 1.5);
-        let mirrored = Positions::from_rows(
-            &(0..p.len())
-                .map(|i| {
-                    let r = p.row(i);
-                    [-r[0], r[1], -r[2]]
-                })
-                .collect::<Vec<_>>(),
-        );
-        let a = canonical_frame(&p, None);
-        let b = canonical_frame(&mirrored, None);
-        // A rigid reflection of the input about two axes is a rotation, so the
-        // canonical projections must agree coordinate for coordinate.
-        for i in 0..p.len() {
-            for k in 0..3 {
-                let (x, y) = (a.pos.row(i)[k], b.pos.row(i)[k]);
-                assert!((x - y).abs() < 1e-9, "nt {i} axis {k}: {x} vs {y}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_canonical_frame_stays_right_handed() {
-        // An odd number of sign flips is a reflection; RNA handedness is
-        // physical, so a mirrored render is a wrong picture.
-        for wave in [0.0, 0.5, 1.5, 4.0] {
-            let f = canonical_frame(&ring(48, 6.0, wave), None);
-            assert!(frame_det(f.flips) > 0.0, "wave {wave}: flips {:?}", f.flips);
-        }
-    }
-
-    #[test]
-    fn the_sign_reference_skips_nucleotides_inside_the_deadband() {
-        // `principal_frame` centres the cloud, so a nucleotide projects to zero
-        // on every axis exactly when it sits at the centroid. These coordinates
-        // put nucleotide 0 on the centroid while leaving three well-separated
-        // principal extents, so only the signs are in question. Orienting
-        // toward nucleotide 0 here would be decided by float noise.
-        let rows = vec![
-            [0.0, 0.0, 0.0],
-            [-6.0, -2.0, -1.3],
-            [6.5, 2.2, 0.4],
-            [-3.2, 2.5, 1.9],
-            [3.0, -2.9, -1.4],
-            [1.4, 0.6, 2.2],
-            [-1.7, -0.4, -1.8],
-        ];
-        let p = Positions::from_rows(&rows);
-        // The premise: nucleotide 0 really is inside the deadband on every axis.
-        let raw = rnatwine_core::analysis::report::principal_frame(&p, None);
-        for k in 0..3 {
-            assert!(
-                raw.row(0)[k].abs() <= SIGN_DEADBAND,
-                "fixture is wrong: nt 0 projects to {} on axis {k}",
-                raw.row(0)[k]
-            );
-        }
-
-        let f = canonical_frame(&p, None);
-        for k in 0..3 {
-            assert_ne!(
-                f.reference_nt[k],
-                Some(0),
-                "axis {k} picked a deadband nucleotide"
-            );
-        }
-        assert!(frame_det(f.flips) > 0.0);
-    }
-
-    #[test]
-    fn canonical_framing_is_bit_reproducible_across_repeated_calls() {
-        let p = ring(100, 12.0, 2.0);
-        let a = canonical_frame(&p, None);
-        let b = canonical_frame(&p, None);
-        assert_eq!(a.flips, b.flips);
-        assert_eq!(a.pos.as_slice(), b.pos.as_slice());
-    }
-
-    #[test]
-    fn bounds_of_an_empty_cloud_are_finite() {
-        let b = Bounds::of(&[]);
-        assert!(b.radius().is_finite() && b.radius() > 0.0);
-    }
-
-    #[test]
-    fn the_default_camera_frames_the_whole_bounding_sphere() {
-        let pts: Vec<Vec3> = (0..50)
-            .map(|i| {
-                let t = i as f32 * 0.3;
-                [t.cos() * 9.0, t.sin() * 5.0, (t * 0.5).sin()]
-            })
-            .collect();
-        let b = Bounds::of(&pts);
-        let cam = Camera::framing(&b, 45_f32.to_radians());
-        let vp = cam.view_projection(1.0, b.radius());
-        for p in &pts {
-            let c = vp.project_point(*p).expect("point behind eye");
-            assert!(
-                c[0].abs() <= 1.0 && c[1].abs() <= 1.0,
-                "outside frustum: {c:?}"
-            );
-            assert!((0.0..=1.0).contains(&c[2]), "outside depth range: {c:?}");
-        }
-    }
-
-    #[test]
-    fn orbit_preserves_the_eye_to_target_distance() {
-        let mut cam = Camera::framing(&Bounds::of(&[[-5.0; 3], [5.0; 3]]), 0.8);
-        let d0 = cam.distance;
-        for _ in 0..40 {
-            cam.orbit(0.13, -0.07);
-            assert!((length(sub(cam.eye(), cam.target)) - d0).abs() < 1e-3);
-        }
-        // And the quaternion must not drift off the unit sphere over a long
-        // interaction — this is why `orbit` renormalises.
-        let n: f32 = cam.rotation.iter().map(|x| x * x).sum();
-        assert!((n - 1.0).abs() < 1e-5, "quaternion norm drifted to {n}");
-    }
-
-    #[test]
-    fn a_ray_through_the_viewport_centre_hits_the_target() {
-        let cam = Camera::framing(&Bounds::of(&[[-3.0; 3], [3.0; 3]]), 0.9);
-        let (o, d) = cam.ray(0.0, 0.0, 1.6);
-        let hit = ray_point_distance(o, d, cam.target).expect("target behind camera");
-        assert!(hit.0 < 1e-4, "centre ray missed the target by {}", hit.0);
-    }
-
-    #[test]
-    fn zoom_is_multiplicative_and_reversible() {
-        let mut cam = Camera::framing(&Bounds::of(&[[-1.0; 3], [1.0; 3]]), 0.9);
-        let d0 = cam.distance;
-        cam.zoom(120.0);
-        cam.zoom(-120.0);
-        assert!((cam.distance - d0).abs() / d0 < 1e-5);
-    }
-
-    #[test]
-    fn a_point_behind_the_camera_is_not_pickable() {
-        let cam = Camera::framing(&Bounds::of(&[[-2.0; 3], [2.0; 3]]), 0.9);
-        let (o, d) = cam.ray(0.0, 0.0, 1.0);
-        let behind = add(o, scale(d, -5.0));
-        assert!(ray_point_distance(o, d, behind).is_none());
-    }
-
-    #[test]
-    fn looking_down_the_long_axis_actually_points_along_it() {
-        // The preset is only useful if it does what its name says. The canonical
-        // frame puts the long axis on X, so DownLong's forward must be +/-X.
-        let mut cam = Camera::framing(&Bounds::of(&[[0.0; 3], [10.0, 1.0, 1.0]]), 0.9);
-        cam.view_preset(ViewPreset::DownLong);
-        let (_, _, fwd) = cam.basis();
-        assert!(fwd[0].abs() > 0.999, "forward is {fwd:?}, not along X");
-
-        cam.view_preset(ViewPreset::DownSecond);
-        let (_, _, fwd) = cam.basis();
-        assert!(fwd[1].abs() > 0.999, "forward is {fwd:?}, not along Y");
-
-        cam.view_preset(ViewPreset::Canonical);
-        let (_, _, fwd) = cam.basis();
-        assert!(
-            fwd[2].abs() > 0.999,
-            "canonical must look down Z, got {fwd:?}"
-        );
-    }
-
-    #[test]
-    fn a_quarter_roll_keeps_the_view_direction_and_turns_the_up_vector() {
-        let mut cam = Camera::framing(&Bounds::of(&[[0.0; 3], [10.0, 1.0, 1.0]]), 0.9);
-        let (_, up0, fwd0) = cam.basis();
-        cam.view_preset(ViewPreset::RollQuarter);
-        let (_, up1, fwd1) = cam.basis();
-        for k in 0..3 {
-            assert!(
-                (fwd0[k] - fwd1[k]).abs() < 1e-5,
-                "a roll changed the view direction"
-            );
-        }
-        let dot: f32 = (0..3).map(|k| up0[k] * up1[k]).sum();
-        assert!(dot.abs() < 1e-5, "up did not turn a quarter: dot {dot}");
-    }
-
-    #[test]
-    fn a_preset_moves_the_camera_and_nothing_else() {
-        let b = Bounds::of(&[[0.0; 3], [10.0, 1.0, 1.0]]);
-        let mut cam = Camera::framing(&b, 0.9);
-        let (t, d) = (cam.target, cam.distance);
-        cam.view_preset(ViewPreset::DownLong);
-        assert_eq!(cam.target, t, "a preset moved the target");
-        assert!(
-            (cam.distance - d).abs() < 1e-9,
-            "a preset changed the distance"
-        );
-    }
-
-    #[test]
-    fn the_reported_aspects_are_the_ones_each_preset_would_actually_show() {
-        // Measured extents of an elongated design, canonical frame, built geometry.
-        let b = Bounds::of(&[[0.0; 3], [39.4, 19.3, 17.2]]);
-        let a: std::collections::HashMap<_, _> = framing_aspects(&b).into_iter().collect();
-        // Canonical shows x against y.
-        assert!((a[&ViewPreset::Canonical] - 39.4 / 19.3).abs() < 1e-4);
-        // DownLong shows the cross-section, y against z — much rounder.
-        assert!((a[&ViewPreset::DownLong] - 19.3 / 17.2).abs() < 1e-4);
-        assert!(
-            a[&ViewPreset::DownLong] < a[&ViewPreset::Canonical],
-            "looking down the long axis must be the rounder view"
-        );
-        // DownSecond shows x against z.
-        assert!((a[&ViewPreset::DownSecond] - 39.4 / 17.2).abs() < 1e-4);
-    }
-
-    #[test]
-    fn an_aspect_is_never_reported_below_one() {
-        // The ratio is longer-over-shorter, so a tall-narrow design reports the
-        // same number as the wide-flat one it is a rotation of.
-        for b in [
-            Bounds::of(&[[0.0; 3], [10.0, 2.0, 1.0]]),
-            Bounds::of(&[[0.0; 3], [2.0, 10.0, 1.0]]),
-        ] {
-            for (p, r) in framing_aspects(&b) {
-                assert!(r >= 1.0 - 1e-6, "{p:?} reported {r}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_degenerate_extent_does_not_divide_by_zero() {
-        // A single point, and a perfectly planar design.
-        for b in [
-            Bounds::of(&[[1.0; 3]]),
-            Bounds::of(&[[0.0; 3], [10.0, 5.0, 0.0]]),
-        ] {
-            for (_, r) in framing_aspects(&b) {
-                assert!(r.is_finite(), "aspect must stay finite, got {r}");
-            }
-        }
-    }
-}
+#[path = "tests/camera.rs"]
+mod tests;

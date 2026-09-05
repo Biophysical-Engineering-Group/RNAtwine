@@ -1,0 +1,5357 @@
+# Term reference
+
+The long form for the energy terms, the model they are built on, and the checks run over
+the result. Each module carries a short header saying what it does and the facts a caller
+must know at that spot; this file holds the geometry, the constants and the reasoning
+behind them.
+
+---
+
+## `rnatwine-core/src/analysis/ab.rs`
+
+### out_of_plane
+
+From `pub fn out_of_plane(pos: &Positions) -> f64`.
+
+Out-of-plane extent: third singular value of centred coordinates, divided by `sqrt(N)`.
+
+Fidelity measure only (built structures are idealised) — do not use to rank physical
+plausibility; use the KL gap and twist register instead. Returns 0.0 for an empty input.
+
+### AbRow
+
+From `pub struct AbRow`.
+
+One row of an A/B comparison: a design under an arm.
+
+Carries all four report metrics plus per-KL gaps, since formed/total alone can't
+distinguish a closed loop from one that fails the twist check.
+
+---
+
+## `rnatwine-core/src/analysis/helixfit.rs`
+
+### Perl RNAbuild duplex construction
+
+From `pub fn build_duplex(seq: &str) -> Result<Duplex>`.
+
+Ideal A-form duplex for `seq`, by the exact Perl RNAbuild procedure.
+
+Strand A is laid down 5'->3' with one `NT_STEP` screw applied to
+everything built so far after each residue; the stack is then turned over
+by `FLIP_STEP` and strand B laid down from the reversed complement of `seq`.
+
+The O3'-P backbone bond must be 1.60 A (sd < 0.01) and cross-strand C1'-C1'
+10.6 A (sd < 0.1); a transposed rotation reads 2.37 A / 10-26 A on those two.
+
+#### Errors
+
+`Error::Inconsistent` on a base absent from the library or with no
+Watson-Crick complement.
+
+### Screw axis geometry
+
+From `pub fn screw_axis() -> (Vec3, Vec3, f64, f64)`.
+
+The exact screw axis of the builder's one base-pair step.
+
+Recovers A-form: 32.7012 deg, 2.8105 A, 11.0088 bp/turn. Needed to impose
+over- or under-twist about the SAME axis the builder advances along;
+twisting about an SVD-fitted axis instead introduces a spurious bend.
+
+The axis is read off the skew part of `M - I` directly rather than via an
+eigenvector call. `AXIS_PT` is the minimum-norm least-squares solution of
+the (rank-2, underdetermined-along-axis) system; any other convention gives
+a different point on the same line and moves `apply_twist`'s rotation centre.
+
+### Twisting a built duplex about its screw axis
+
+From `pub fn apply_twist(`.
+
+Over- or under-twist a built duplex by `delta_deg_per_bp`.
+
+Base pair `i` is rotated about the helix axis by `(i - (N+1)/2) * delta`,
+with the centre held: `bp_per_turn = 360 / (STEP_TWIST_DEG + delta)`.
+
+Strand A residue `i` pairs with strand B residue `n_bp + 1 - i`; both are
+rotated together so a base pair stays a base pair.
+
+### Duplex principal axis orientation
+
+From `pub fn oriented_bend_axis(xyz: &[Vec3], strand: &[char], resnum: &[usize]) -> Option<Vec3>`.
+
+The duplex's principal axis, oriented along strand A's 5'->3' direction.
+
+`crate::model::bending::apply_bend`'s auto-estimated axis is the leading
+right singular vector of the centred cloud, whose sign is SVD-implementation-
+dependent; the bend is not symmetric under flipping it (it selects which end
+the centreline integrates from and which face `phase0_deg` picks out). This
+orients the axis explicitly so the result is implementation-independent.
+
+Returns `None` when strand A has fewer than two residues or the cloud has no
+principal axis.
+
+### Fragment fitting workflow (fit_fragment)
+
+From `pub fn fit_fragment(`.
+
+Coarse grid then coordinate-descent refine.
+
+`target` maps `(chain, resnum) -> {atom_name: xyz}`; `strand_map` renames
+target keys onto the built duplex's `('A'|'B', 1..N)`.
+
+The unbent duplex depends only on the sequence and is built once, not inside
+the search loop.
+
+#### Errors
+
+`Error::Inconsistent` when fewer than `min_atoms` atoms are shared between
+the target and the built duplex, or from `build_duplex`.
+
+### Joint calibration of shape parameters
+
+From `pub fn calibrate(`.
+
+Fits all five shape parameters jointly across the `n_use` longest-eligible
+stacks, each with its own rigid placement solved in closed form. Returns the
+parameters and the pooled RMSD; RMSD much above ~1e-3 nm means the input
+is strained or the segments are mis-identified.
+
+#### Errors
+
+`Error::Inconsistent` when no segment reaches `min_bp`; propagates
+`crate::model::helixfit::ideal_duplex` and `crate::analysis::lm::least_squares`.
+
+### Module notes
+
+Build a bent A-form duplex atom by atom, and fit one to a target fragment.
+
+Builds an all-atom duplex from the RNAbuild residue library and fits its
+bend, twist and groove phase against a target PDB fragment. Not the same as
+`crate::model::helixfit`, which fits a coarse-grained duplex.
+
+`RNA_LIB_PDB` is embedded once, here, from `rnatwine-core/assets/RNA_lib.pdb`;
+other code needing this geometry should re-export `load_rnalib` rather than
+embedding a second copy.
+
+### PAD_5P_NT
+
+From `pub const PAD_5P_NT: usize = 4;`.
+
+5' padding length, trimmed away after bending so the arc-end taper is not
+part of the kept region.
+
+Changing this without `PAD_5P_SEQ` silently changes the fitted parameters.
+
+### NT_STEP
+
+From `pub const NT_STEP: Vec3 = [-5.0503, -0.6335, 2.2714];`.
+
+One A-form base-pair step's translation.
+
+Applied as translate, then Rz, Ry, Rz in ROW-VECTOR order; reordering gives
+a 1.60 A O3'-P bond as 3.74 A.
+
+### BEND_OBSERVED_DEG_PER_BP
+
+From `pub const BEND_OBSERVED_DEG_PER_BP: (f64, f64) = (1.50, 7.87);`.
+
+Per-bp bend range for natural RNA helices, degrees.
+
+A reference scale for relaxed RNA, not a target: engineered origami can
+legitimately exceed it, so it must not be used as a hard bound on a solver
+degree of freedom.
+
+### TWIST_OBSERVED_DPB
+
+From `pub const TWIST_OBSERVED_DPB: (f64, f64) = (-1.85, 1.70);`.
+
+Observed twist range as a delta from `STEP_TWIST_DEG`, degrees per bp.
+
+Twist and bend are not interchangeable: a bend-only fit absorbs apparent
+bend from real twist with a growing residual, while a twist-only fit
+absorbs no bend.
+
+### RnaLib
+
+From `pub type RnaLib = BTreeMap<char, Vec<LibAtom>>;`.
+
+Residue templates keyed by base letter.
+
+Per-base atom lists keep file order: `build_duplex` emits atoms in that
+order and the fit matches them by name, so a reordered list changes output
+row order.
+
+### parse_rnalib
+
+From `pub fn parse_rnalib(text: &str) -> Result<RnaLib>`.
+
+Parse the embedded residue library.
+
+Every atom name is normalised (e.g. `C1*` -> `C1'`) rather than special-
+cased, since an exact-match filter over un-normalised names returns nothing.
+
+#### Errors
+
+`Error::Format` when an `ATOM`/`HETATM` record is too short for the
+fixed-column coordinate fields or a coordinate does not parse.
+
+### load_rnalib
+
+From `pub fn load_rnalib() -> Result<RnaLib>`.
+
+The embedded library, parsed. Hoist this out of hot loops; `fit_fragment` does.
+
+#### Errors
+
+Propagates `parse_rnalib`. Cannot fail for the shipped asset, which is
+asserted by a test.
+
+### rz
+
+From `fn rz(p: Vec3, t: f64) -> Vec3`.
+
+ROW-VECTOR convention: rotations are applied as `p @ M`, not `M @ p`.
+Implementing these as column-vector rotations transposes both and the duplex
+comes out with 2.37 A backbone bonds and C1'-C1' running 10-26 A instead of a
+constant 10.4.
+
+### build_duplex_with
+
+From `pub fn build_duplex_with(seq: &str, lib: &RnaLib) -> Result<Duplex>`.
+
+`build_duplex` against a caller-held library, so a loop parses once.
+
+#### Errors
+
+As `build_duplex`.
+
+### for p in &mut d.xyz
+
+From `for p in &mut d.xyz`.
+
+Note: unlike the strand-A loop this screws after EVERY residue,
+including the last. The final screw moves the whole duplex rigidly and
+so changes no internal geometry, only its absolute coordinates.
+
+### kabsch
+
+From `pub fn kabsch(p: &[Vec3], q: &[Vec3]) -> (Mat3, Vec3, f64)`.
+
+Superpose `p` onto `q`. Returns `(R, t, rmsd)` with `q ~ p @ R.T + t`.
+
+Duplicates `crate::analysis::report::kabsch_align`, which returns moved
+coordinates instead of the transform and RMSD.
+
+### let a: Mat3 = transpose(&[
+
+From `let a: Mat3 = transpose(&[`.
+
+Minimum-norm solution of `A p = rise*ax - t` with `A = (M - I).T`. A is
+rank 2 with null space spanned by `ax`, so the answer is the unique
+solution orthogonal to `ax`: solve in the plane, which is well conditioned.
+
+### min_norm_solve
+
+From `fn min_norm_solve(a: &Mat3, b: Vec3, n: Vec3) -> Vec3`.
+
+Solve `A p = b` for the component of `p` orthogonal to the null direction `n`.
+
+`A` is rank 2 with null space `span(n)`; restricted to `n`'s orthogonal
+complement it is a well-conditioned 2x2, solved there.
+
+### build_bent
+
+From `pub fn build_bent(`.
+
+Duplex for `seq`, bent, with the 5' padding built and then trimmed.
+
+The bend total is scaled by padded/original length so the surviving region
+receives the intended bend.
+
+Strand A is renumbered so the kept region starts at 1; strand B keeps `1..=len(seq)`.
+
+#### Errors
+
+Propagates `build_duplex` and `crate::model::bending::apply_bend`.
+
+### build_bent_with
+
+From `pub fn build_bent_with(`.
+
+`build_bent` against a caller-held library.
+
+#### Errors
+
+As `build_bent`.
+
+### fit_ideal_is_exact
+
+From `pub fn fit_ideal_is_exact(seq: &str) -> Result<FitResult>`.
+
+Self-check: an UNBENT duplex must fit itself at RMSD ~0 with bend ~0.
+
+Run after any change to the transforms, the padding, or the bend call; a
+transposed rotation still produces a plausible-looking helix and this catches it.
+
+#### Errors
+
+Propagates `fit_fragment` and `build_bent`.
+
+### calibrate_default
+
+From `pub fn calibrate_default(`.
+
+`calibrate` at default settings, `min_bp = 11, n_use = 6`.
+
+#### Errors
+
+As `calibrate`.
+
+### assert!(dot(p0, ax).abs() < 1e-12, "p0 . ax = {}", dot(p0, a
+
+From `assert!(dot(p0, ax).abs() < 1e-12, "p0 . ax = {}", dot(p0, ax));`.
+
+`AXIS_PT` is the minimum-norm solution, so it is orthogonal to the axis.
+A different convention picks another point on the same line and moves
+`apply_twist`'s rotation centre.
+
+---
+
+## `rnatwine-core/src/analysis/report.rs`
+
+### Kabsch superposition helper
+
+From `pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions`.
+
+Kabsch superposition: `mobile` rotated and translated onto `target`. No scaling; reflection is corrected, so this is a proper rotation.
+
+Centres `mobile`, rotates, then adds `target`'s centroid, rather than the algebraically equal but numerically different `mobile @ R.T + t`.
+
+#### Panics
+
+Debug-asserts equal lengths.
+
+### SVD rotation helper
+
+From `pub(crate) fn kabsch_rotation_pub(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3`.
+
+The rotation carrying already-centred `src` onto already-centred `dst`.
+
+`R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of `H = srcᵀ dst`. Apply as `R @ v`.
+
+Singular-vector signs are arbitrary but cancel in the result.
+
+Shared by `kabsch_align`, `local_rotations`, and `crate::analysis::helixfit::kabsch`.
+
+### Local rotation fitting
+
+From `pub fn local_rotations(`.
+
+Per-nucleotide rotation carrying the built neighbourhood onto the new one.
+
+Each rotation is a Kabsch fit over a local neighbourhood: the nucleotide, `window` backbone neighbours either side, and its base-pair partner's equivalent window. Fewer than three neighbours falls back to the identity.
+
+Orientation vectors are not derivable from backbone-site positions alone but do transform with the local frame, so a solver moving positions must rotate them to match.
+
+### Kissing-loop antiparallel check
+
+From `pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64`.
+
+Dot product of the two loop halves' axes. A formed KL is near -1.
+
+Each vector is oriented along its own strand's 5'->3' nucleotide-index direction, not by position in the pair list, since a KL's pair list runs `(a, b)` with `a` ascending and `b` descending.
+
+Fits a line through one strand's backbone, not a helix axis; valid here only because both strands are fitted identically and the quantity wanted is their relative orientation.
+
+### let hrows: [Vec3; 3] = [h[0], h[1], h[2]];
+
+From `let hrows: [Vec3; 3] = [h[0], h[1], h[2]];`.
+
+V from the SVD of H, U from the SVD of Hᵀ.
+
+The obvious shortcut `u_k = H v_k / sigma_k` is not usable here: when `H` is near-singular, dividing noise by a tiny `sigma_3` produces a `u_3` not orthogonal to the others, so `U` stops being orthonormal.
+
+### stack_rise_change
+
+From `pub fn stack_rise_change(`.
+
+Per-stack change in rise per base pair, nm. Zero means the stack moved as a unit; nonzero means it stretched or compressed along its own axis.
+
+Segments shorter than two base pairs contribute an exact 0.0, never NaN, so they never count as disturbed.
+
+The axis is `crate::solve::junction::stack_axis`, refitted separately in each geometry.
+
+### check
+
+From `pub fn check(`.
+
+Assess a relaxation result against the as-built structure.
+
+`twist_reference` supplies a measured twist profile when available; `None` uses `KL_REFERENCE_TWIST_DEG`.
+
+`termination` is `'converged' | 'iteration_cap' | 'abnormal'`; only the first counts as `converged`. A capped run is not a gradient-converged minimum and must not be compared against one as though it were.
+
+### let worst = loop_
+
+From `let worst = loop_`.
+
+Was this loop ALREADY paired in the export, or did the solver have
+to close it? The WORST rung, never the mean — see
+`KL_WAS_CLOSED_MAX_NM`.
+
+### let p = pos(&[
+
+From `let p = pos(&[`.
+
+The axis signs are arbitrary, so what is asserted is the property
+that does not depend on them: every pairwise distance survives,
+and the output is centred.
+
+### let mut rows = vec![[0.0f64, 0.0, 0.0]; 30];
+
+From `let mut rows = vec![[0.0f64, 0.0, 0.0]; 30];`.
+
+The exclusion also reaches (i+1, j-1), not just (i, j): inside a duplex
+those are legitimately close. Vertex 0's pair is 20, so (1, 19) must
+be excluded.
+
+### let mut rows = Vec::new();
+
+From `let mut rows = Vec::new();`.
+
+Orienting both halves by list position instead of by nucleotide index
+would make every loop read parallel. Reversing the PAIR LIST must not
+change the answer.
+
+---
+
+## `rnatwine-core/src/config.rs`
+
+### load
+
+From `pub fn load(path: impl AsRef<Path>) -> Result<Self>`.
+
+Parse a TOML config file.
+
+#### Errors
+
+`Error::Inconsistent` on an unknown section, an unknown or out-of-scope
+flag, a flag of the wrong type, or a constant whose value would change
+behaviour. `Error::Io` when the file cannot be read.
+
+### from_toml
+
+From `pub fn from_toml(text: &str) -> Result<Self>`.
+
+Parse TOML text already in hand.
+
+#### Errors
+
+As `Config::load`.
+
+### apply_constants_to_flags
+
+From `fn apply_constants_to_flags(&mut self) -> Result<()>`.
+
+Routes a `[constants]` entry that is exposed as a flag onto that flag,
+since constants are read at the use site in Rust and cannot be rebound at runtime.
+
+#### Errors
+
+`Error::Inconsistent` when the config sets the constant and the flag to different values.
+
+### check_constants
+
+From `pub fn check_constants(&self) -> Result<()>`.
+
+Verify every `[constants]` entry against the value compiled in; a differing value is refused by name.
+
+#### Errors
+
+`Error::Inconsistent` for an unrecognised dotted path or a mismatched value.
+
+### from_toml (2)
+
+From `pub fn from_toml(t: &toml::Table) -> Result<Self>`.
+
+Apply a `[flags]` table on top of the adopted-path defaults.
+
+#### Errors
+
+`Error::Inconsistent` when a key is unknown, out of scope, or of the wrong type.
+
+### if req_bool(key, v)?
+
+From `if req_bool(key, v)?`.
+
+FALSE ONLY; refused by name at `true`. The term is not
+implemented, but `false` is byte-identical to the flag
+being absent, so accepting it is faithful.
+
+### let c = Config::from_toml("[flags]\ncoax_chain = false\n").e
+
+From `let c = Config::from_toml("[flags]\ncoax_chain = false\n").expect("false is accepted");`.
+
+`coax_chain = false` builds exactly the model the config describes, so it
+is accepted; this lets coax_off.toml load without implementing a term it
+does not switch on.
+
+---
+
+## `rnatwine-core/src/io/elastic_build.rs`
+
+### Diagonal edge geometry and skip_pairs
+
+From `pub fn classify_edges(`.
+
+Build the edge list and its per-edge class labels.
+
+`com_oxu` must be in oxDNA units, matching `crossover_threshold`.
+
+`skip_pairs`: base pairs of every OPEN kissing loop, whose as-built distance is the
+splayed one — a stack edge there would hold the loop open against its own spring.
+A diagonal spans pair `(i, j)` to pair `(i+1, j-1)` and is skipped if either is excluded.
+
+### Crossover rest-length inference
+
+From `pub fn infer_crossover_rest(cx_lengths: &[f64], tol_nm: f64) -> f64`.
+
+Infer the unstrained crossover length from a single design, excluding the over-stretched ones.
+
+Not a plain median: that would split the difference between good and defective crossovers,
+giving a value that is not the length of any actual bond. Instead take the shortest crossover
+as reference (stretched by an unsatisfiable KL but never compressed below natural length)
+and average all crossovers within `tol_nm` of it.
+
+### let com =
+
+From `let com =`.
+
+Reproduced defect: adjacent pairs (0,3),(1,2) emit two ZERO-LENGTH diagonals
+(1,1) and (2,2) with undefined direction. Not fixable here: requires two base pairs
+on consecutive indices, which does not occur when every hairpin has an unpaired loop.
+
+---
+
+## `rnatwine-core/src/io/pyfurnace_pk.rs`
+
+### Kissing-loop connectivity and registers
+
+Kissing-loop (pseudoknot) connectivity from a PyfuRNAce `.txt` export, plus
+the dot-bracket structure line and the pseudoknot helices read from it.
+
+KL connectivity comes from the `.txt`, never from geometry: nearest-neighbour
+search on coordinates can pick the wrong base-pair register. The two halves
+pair ANTIPARALLEL (`ind_fwd[0]` with `ind_rev[-1]`); `KissingLoop::from_ranges`
+is the only constructor, so this cannot be bypassed.
+
+`dE` marks role: 1.0 for closed KLs, 0.5 for open ones; `E` is free energy in
+kcal/mol. See `KissingLoop::is_open` for why `dE` alone is only a hint.
+
+### Antiparallel pairing check
+
+From `pub fn check_antiparallel(kl: &KissingLoop) -> Result<()>`.
+
+Assert that a KL's pair list runs antiparallel.
+
+Antiparallel pairing has a strictly increasing forward column and strictly
+decreasing reverse column, with `pairs[0].1 == rev_range.1`; a parallel
+pairing must be rejected here, since on an open loop it still yields a
+plausible mean pair distance and would surface only as a scrambled twist.
+
+### Kissing-loop helices from dot-bracket layers
+
+From `pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix>`.
+
+Kissing-loop helices read from the dot-bracket pseudoknot layers.
+
+The `Pseudoknots info` block does not necessarily list every kissing loop;
+reading the brackets recovers loops the annotation alone would miss.
+
+Each bracket layer is paired independently as a stack, then consecutive
+`(i+1, j-1)` steps are grouped into helices.
+
+### bKL detection from dot-bracket structure
+
+From `pub fn detect_bkls(`.
+
+Detect bKLs from the dot-bracket structure, optionally corroborated by
+coordinates.
+
+Discriminator is structural: for each pseudoknot helix, whether each half is
+stem-flanked (a nesting bracket within `BKL_FLANK_GAP` dots). A standard KL
+has both halves flanked; a bKL binds a bulge, so exactly one half is.
+
+When `pos_nm` is supplied, each candidate also carries mean pair distance and
+strand-rise asymmetry. Pair-distance windows are not a reliable test across
+designs; rise asymmetry is (~0 A for a standard KL, nonzero for a bKL).
+
+### Pseudoknots info dict format
+
+From `fn parse_pk_dict(path: &Path, text: &str) -> Result<Vec<(String, RawPkEntry)>>`.
+
+Locate and parse the `Pseudoknots info:` dict.
+
+Parses the shape `{'key': {'ind_fwd': [(a, b)], 'ind_rev': [(c, d)], 'E':
+-8.5, 'dE': 0.5}, ...}`. Insertion order is preserved: KL list order is file order.
+
+### from_ranges
+
+From `pub fn from_ranges(`.
+
+Build a KL from its two declared index ranges, pairing them
+**antiparallel** — `fwd[0]` with `rev[last]`.
+
+Unequal-length ranges are truncated to the shorter one, dropping the 3'
+tail of the forward side and the 5' tail of the reverse side.
+
+### is_open
+
+From `pub fn is_open(&self) -> bool`.
+
+True for the `dE == 0.5` entries — KLs left unclosed.
+
+**WARNING**: some exports use `dE == 0.0` for KLs that may already be
+closed; use `Self::open_by_geometry` when coordinates are available.
+
+### open_by_geometry
+
+From `pub fn open_by_geometry(&self, pos_nm: &Positions, target_nm: f64, tol_nm: f64) -> bool`.
+
+True when this KL's base pairs are NOT at the formed distance.
+
+`pos_nm` is the `(N, 3)` nucleotide array in nm. Closed only if EVERY
+pair is within `tol_nm` of `target_nm`; a partially zipped KL is open.
+
+### read_pseudoknots
+
+From `pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile>`.
+
+Parse a PyfuRNAce `.txt` export: kissing-loop connectivity plus the
+dot-bracket structure line.
+
+Only `ind_fwd[0]` and `ind_rev[0]` are used; extra ranges per side are dropped.
+
+### verify_against_geometry
+
+From `pub fn verify_against_geometry(`.
+
+Cross-check the annotation against coordinates.
+
+A `dE == 1.0` entry that reads far from `target_nm`, or a `dE == 0.5` entry
+that reads closed, means the annotation and the coordinates disagree.
+
+### BklEvidence
+
+From `pub struct BklEvidence`.
+
+A **bKL**: a kissing loop whose two halves are structurally asymmetric — one
+half is flanked by a stem, the other sits inside an unpaired loop/bulge.
+Frequently undeclared in the `Pseudoknots info` dict; recovered from the
+dot-bracket string instead.
+
+---
+
+## `rnatwine-core/src/io/top.rs`
+
+### read_sequence_with_placeholders
+
+From `pub fn read_sequence_with_placeholders(top_path: impl AsRef<Path>) -> Vec<char>`.
+
+`read_sequence` widened to accept the `N`/`K` placeholders used before
+sequence design.
+
+A placeholder-bearing `.top` (e.g. `NNNKNNN...UUCG...`) makes
+`read_sequence` return `[]`: the new-format branch rejects the token as
+non-base, then the legacy branch finds no single-character column 2.
+Callers that only need `N` as "unknown base" should use this.
+
+---
+
+## `rnatwine-core/src/io/write_config.rs`
+
+### Module notes
+
+Writing a relaxed structure back to an oxDNA `.dat`.
+
+The header, box line, and trailing columns are carried through unmodified.
+
+`a1`/`a3` are not derivable from backbone positions alone; if `pos_built` is
+supplied, `crate::analysis::report::local_rotations` fits a per-nucleotide
+rotation and rotates both vectors, otherwise they are copied unchanged.
+
+### write_configuration
+
+From `pub fn write_configuration(`.
+
+Write relaxed coordinates to an oxDNA `.dat`, reusing a template's header.
+
+`pos_nm` is in nm and divided by `OXU_TO_NM` on output. Supply `pos_built`
+unless the motion was a pure translation; `pairs` gives each nucleotide's
+base-pair partner for the rotation fit and is ignored when `pos_built` is
+`None`. Untouched columns are copied verbatim as text, not reparsed.
+
+#### Errors
+
+`Error::Format` when the template has a different particle count from
+`pos_nm`, or fewer than three header lines; `Error::Io` on a read or
+write failure.
+
+### render_configuration
+
+From `pub fn render_configuration(`.
+
+`write_configuration`'s output as a `String`, without touching the disk.
+
+#### Errors
+
+As `write_configuration`.
+
+### render_configuration_from_str
+
+From `pub fn render_configuration_from_str(`.
+
+`render_configuration` on template text already in memory.
+
+#### Errors
+
+A message describing the mismatch, which the path-taking wrappers attach to
+the template path.
+
+### let d = dot(a3, a1);
+
+From `let d = dot(a3, a1);`.
+
+Re-orthogonalise a3 against a1: rounding in the template's own
+vectors can leave them off perpendicular, and oxView expects a
+right-handed frame.
+
+---
+
+## `rnatwine-core/src/model/aform.rs`
+
+### let seed = if axis[0].abs() < 0.9
+
+From `let seed = if axis[0].abs() < 0.9`.
+
+For a rotation about a known axis, the axis-point solve reduces to an exact
+2x2 system in the axis-perpendicular plane: build an orthonormal basis
+(e1, e2) of that plane and solve there.
+
+---
+
+## `rnatwine-core/src/model/bending.rs`
+
+### Bend weight anisotropy and BP_PER_TURN
+
+From `pub fn bend_weights(n_bp: usize, min_frac: f64, minor_phase_deg: f64) -> Result<Vec<f64>>`.
+
+Per-step bend compliance weights, normalised to sum to 1.
+
+`min_frac = 1` gives uniform (isotropic) weights; smaller values concentrate bending
+on one helical face, with period `BP_PER_TURN`.
+
+#### Errors
+
+`min_frac` outside `[0, 1]`.
+
+### Bent centreline arc length
+
+From `pub fn centreline(`.
+
+The bent centreline: cumulative tangent angle and 2-D points in the bending plane.
+
+Returns `(theta, c)`, `theta[k]` in radians. Arc length between consecutive `c`
+points is exactly `rise`.
+
+#### Errors
+
+Propagates `bend_weights`.
+
+### bend_axis_only geometry
+
+From `pub fn bend_axis_only(`.
+
+Bent helix-axis points, nm, for comparing against a relaxed model's axis.
+
+Points in the x-z plane starting at the origin along `+z`. Rise is in nm here,
+unlike the rest of this module.
+
+#### Errors
+
+Propagates `centreline`.
+
+### apply_bend algorithm and sample-grid sizing
+
+From `pub fn apply_bend(`.
+
+Bend a point cloud: estimate the helix axis by PCA, rotate it onto `+z`, apply
+`phase0_deg` about the axis to choose which face bends, then map each point by
+interpolating the local frame at its own `z`. Isometric: cross-sections rotate
+rigidly and rise is preserved.
+
+Sample grid must be sized `n_bp + 2`: `+1` clamps the last point's interpolation
+weight to 0, displacing it at zero bend. `zmin` must be added back after
+integrating `c`, which measures arc length from the first base pair, not absolute
+`z`. Zero bend must return the input unchanged.
+
+#### Errors
+
+Propagates `centreline`; errors on a degenerate point cloud whose PCA axis is undefined.
+
+### let ratio = hi / lo;
+
+From `let ratio = hi / lo;`.
+
+Not the nominal 5:1 the docstring quotes: at 11 bp per turn the sampling
+grid never lands exactly on the minor-groove minimum, so the realised
+anisotropy is short of the ideal `1 / min_frac`.
+
+### let p = stick(30);
+
+From `let p = stick(30);`.
+
+The centreline is exactly isometric; the point map is only approximate across a
+base pair, since the two nucleotides sit at different `z` and interpolate
+different local frames, shearing the pair slightly rather than rotating it rigidly.
+
+### let want = (theta[22] - theta[1]).to_degrees();
+
+From `let want = (theta[22] - theta[1]).to_degrees();`.
+
+`c[k] - c[k-1] = rise * (sin theta[k], cos theta[k])`, so the first available
+tangent is the one at `theta[1]`, not `theta[0]` — there is no chord before
+the first point. The measured turn is `theta[22] - theta[1]`, not `theta[22]`.
+
+### let p = stick(30); (2)
+
+From `let p = stick(30);`.
+
+`phase0_deg` rotates the cloud about the axis before bending, so the same
+bend applied at 0 and 90 deg of phase gives different geometry — that is how
+the caller selects the bend direction.
+
+---
+
+## `rnatwine-core/src/model/build.rs`
+
+### KL template entry geometry
+
+From `pub struct TemplateEntry`.
+
+One entry of a KL template: two `(strand, offset)` sites and a rest length in nm.
+
+Strand is `{'i', 'j'}`, offset counted from the start of the KL, so the template is index-free.
+
+A 6-bp KL yields 16 entries: 6 rungs, then two diagonal sets (5 + 5), asymmetric to encode handedness.
+
+### Template source preference order
+
+From `pub enum TemplateSource`.
+
+Where a case's KL template came from.
+
+Preference order in `build_case`: explicit `template_from`, then the first CLOSED KL
+(`dE == 1.0`) in this design, then a reference sibling. Never built from an OPEN KL (register undefined).
+
+### Abnormal termination reclassification
+
+From `Abnormal,`.
+
+The line search failed, or the run terminated for some other reason.
+
+A run that ends `ABNORMAL:` after 0 iterations contains no ITERATION LIMIT text.
+
+Check the gradient before acting on this: L-BFGS-B reports `abnormal` when started AT a
+stationary point and cannot step, which is success wearing the wrong label. `abnormal` +
+small gradient = converged; `abnormal` + large gradient = genuinely suspect.
+`Termination::classify` applies that reclassification.
+
+### Seam brace segment floor
+
+From `pub const SEAM_SEGMENT_MIN_BP: usize = 3;`.
+
+Segment floor used by the SEAM BRACE finder, bp — deliberately **not** `SEGMENT_MIN_BP`.
+
+`stacking::seam_braces` skips any pair already inside a segment. At a floor of 1, every
+paired nucleotide is in a segment and no seam candidate would survive; the two floors must stay separate.
+
+### Elastic model construction from export
+
+From `pub fn build_elastic(`.
+
+Build an `ElasticModel` from a PyfuRNAce export.
+
+Rest state (base pairs, diagonals, intra-helical bonds, bending angles) is taken from the
+built configuration, so a correctly-lengthed design starts at zero energy. Crossovers get
+`crossover_rest_nm`, so an over-stretched crossover is the only strain in the model.
+
+`skip_pairs` — pairs that must NOT become `rung`/`diagonal` stack edges. Pass every OPEN
+kissing loop's pairs: their as-built distance is splayed, and a stack edge there would
+hold the loop closed against its own KL spring.
+
+#### Errors
+
+Propagates a read or parse failure from the `.dat` or `_forces.txt` file, and
+`Error::Inconsistent` from `ElasticModel::new` on an out-of-range index.
+
+### KL template family selection
+
+From `pub enum TemplateChoice`.
+
+Which family of KL template to build.
+
+`Coarse` is the default: lifts a template off a formed loop in this design or a sibling.
+
+`Self::Deposited` and `Self::DepositedIntra` build distances from three baked constants
+(`klmod::KL_DEPOSITED_RUNG_NM` and the two diagonals), index-free, so they apply to any
+design with no formed loop and no sibling reference.
+
+A deposited template carries distances but no handedness: `ChiralityTerm` still needs a
+FORMED loop, so `build_case` hoists a handedness source above the whole chain for every
+deposited-family variant. `ChiralityTerm` attaches only to the bendable model, not
+`case.model`, so a deposited-family build with no reference still succeeds.
+
+### Deposited vs coarse KL twist
+
+From `Deposited,`.
+
+Build it from the deposited-structure constants.
+
+The coarse lift is UNDERWOUND relative to the deposits: twist rides on the two diagonal
+families' asymmetry, and coarse can only request a fraction of the deposits' asymmetry.
+
+### Model build template resolution order
+
+From `pub fn build_case(`.
+
+Build the model, running once to identify open kissing loops and again to omit
+their base pairs from the stack edge list.
+
+Openness is judged on the maximum rung gap; `dE` and mean-gap tests can misclassify
+a splayed, partially zipped loop as closed.
+
+Template resolution order: `kl_template_source` family, `template_from`, first
+closed KL in this design, `reference_dat` + `reference_txt`, a closed 6-bp helix
+from the dot-bracket string, then the baked 3HT motif. Never built from an open KL
+(register undefined), so `reference_dat` is optional and template selection never
+fails; the choice is reported on `RelaxationCase::template_source`.
+
+#### Errors
+
+`Error::Inconsistent` when the pseudoknot file half-declares an entry, or when
+`template_from` names a key that is absent or open. Also propagates read and
+parse failures.
+
+### Module notes
+
+`RelaxationCase` container, `build_elastic`, `build_case` and
+`correct_crossover_rest`, plus the `termination()` classification.
+
+### pub segments: Vec<Vec<(usize, usize)>>,
+
+From `pub segments: Vec<Vec<(usize, usize)>>,`.
+
+Helix segments, as lists of base pairs.
+
+Must **not** include the base pairs of an OPEN kissing loop, or both KL halves fuse into
+one rigid body, freezing their separation permanently.
+
+Built with `min_bp = SEGMENT_MIN_BP = 1`.
+
+### CoarseIntra,
+
+From `CoarseIntra,`.
+
+Coarse cross-half PLUS deposited intra-half rests.
+
+Needs a formed loop here or in the reference design, since its cross-half base is a
+coarse lift — unlike the two `Deposited*` variants, this one does NOT remove that requirement.
+
+### parse
+
+From `pub fn parse(s: &str) -> Result<Self>`.
+
+Parse the CLI/config spelling. Accepts Python's exact strings.
+
+#### Errors
+
+`Error::Inconsistent` for an unrecognised name, listing the four.
+
+### let baked_base = base.is_none();
+
+From `let baked_base = base.is_none();`.
+
+When neither this design nor a reference supplies a base, the baked
+3HT motif is used instead of erroring; which base was used is
+recorded on the source rather than left to be inferred.
+
+### let helices: Vec<pk::PkHelix> = pkf
+
+From `let helices: Vec<pk::PkHelix> = pkf`.
+
+Last resort: the dot-bracket string. Its `Pseudoknots info` block does
+not necessarily list every loop, and `dE` does not necessarily mark the
+formed ones, so only helices that measure closed here are kept.
+
+### if opts.phase_gate
+
+From `if opts.phase_gate`.
+
+Phase gate: a loop whose halves have not met yet gets rungs
+only — distance restrained, relative phase free — so the two
+halves can rotate into register instead of being docked rigidly.
+
+### let open_pair_set: BTreeSet<(usize, usize)> = open_loops
+
+From `let open_pair_set: BTreeSet<(usize, usize)> = open_loops`.
+
+Helix segments must NOT include base pairs of an OPEN kissing loop —
+otherwise both halves fuse into one rigid body, freezing their separation
+permanently. The solver's converged/abnormal status does not detect that.
+
+---
+
+## `rnatwine-core/src/model/helixfit.rs`
+
+### Ideal A-form duplex coordinates
+
+From `pub fn ideal_duplex(n_bp: usize, p: HelixParams) -> Result<(Vec<Vec3>, Vec<Vec3>)>`.
+
+Canonical ideal A-form duplex, axis along `+z`, first base pair at the origin.
+
+Returns `(strand_a, strand_b)` in base-pair order, so `a[k]` pairs with `b[k]`.
+Coordinates are oxDNA backbone sites, not phosphate or C1' positions.
+
+#### Errors
+
+`n_bp < 1`.
+
+### fit_segment alignment
+
+From `pub fn fit_segment(`.
+
+Fit one segment to an ideal duplex of the same base-pair count.
+
+Uses `crate::linalg::rigid_align`, a reflection-free Kabsch fit — a mirrored
+fit would report a small RMSD on a duplex of the wrong handedness.
+
+The two strands are stacked (`[a; b]`) before alignment, so the fit matches
+both backbones and the strand phase `delta`, not just the midpoints.
+
+#### Errors
+
+Empty segment (via `ideal_duplex`).
+
+### end
+
+From `pub fn end(&self) -> Vec3`.
+
+Axis point at the last base pair.
+
+Uses the module constant `AFORM_RISE_NM`, not the fit's own `rise` — a fit
+with non-default parameters reports an `end` inconsistent with its own geometry.
+
+### fit_all
+
+From `pub fn fit_all(`.
+
+Fit every segment of at least `min_bp` base pairs.
+
+Segments below the floor are skipped, so returned fits carry their own stack
+index rather than being positionally aligned with `segments`.
+
+### axis_direction
+
+From `pub fn axis_direction(midpoints: &[Vec3], a: usize, b: usize) -> Option<Vec3>`.
+
+Helix axis direction from base-pair midpoints, from index `a` to index `b`.
+
+Defaults to a span of one full helical turn: midpoints spiral about the axis,
+so a shorter chord measures the spiral rather than the axis.
+
+Returns `None` when the midpoints are too few or the chord degenerate.
+
+### unplace
+
+From `pub fn unplace(fit: &HelixFit, coords: &[Vec3]) -> Vec<Vec3>`.
+
+Map design-frame coordinates back to canonical.
+
+Inverse of `place`; the rotation is proper orthogonal, so the inverse is
+just the transpose.
+
+---
+
+## `rnatwine-core/src/model/kl_motif.rs`
+
+### The deposited kissing-loop motif on the centre-of-mass footing
+
+From `pub const KL_MOTIF_COM_SITES_NM: [[f64; 3]; N_SITES]`.
+
+Twenty coarse sites: the 12 loop sites of a 6-bp kissing loop plus the two terminal
+base pairs of each abutting stem. Provenance: PDB 7PTQ chain C (4.08 A cryo-EM),
+the mean of its four 6-bp loops after Kabsch superposition on the 12 loop C1'
+(pairwise loop RMSD 0.28-0.46 A). Residue ranges (PDB numbering) loop I / loop J /
+stem I pairs / stem J pairs: 302-307 / 236-241 / (299,309),(298,310) /
+(233,243),(232,244); 329-334 / 197-202 / (326,336),(325,337) / (194,204),(193,205);
+369-374 / 171-176 / (366,376),(365,377) / (168,178),(167,179); 402-407 / 138-143 /
+(399,409),(398,410) / (135,145),(134,146).
+
+The physics consumes oxDNA centre-of-mass sites, not C1', so the C1' motif is
+footing-converted through `com_from_c1`: in the helix frame, radius scaled by
+`KL_MOTIF_COM_RADIAL_SCALE` (0.9292), azimuth shifted by `KL_MOTIF_COM_AZIMUTH_RAD`
+(-0.97 deg) and height shifted by `KL_MOTIF_COM_AXIAL_NM` (0.032 nm), the last two
+signed by the site's strand sense (`KL_MOTIF_SENSE`, +1 when the strand runs 5'->3'
+along the loop axis). The map was measured on 14 stems of >= 7 bp shared by 7PTQ and
+the same design's export (each export stem Kabsch-superposed on the deposited one,
+per-site cylindrical offsets averaged; the two strand senses agree) and validated by
+reproducing the export stems' rung, both diagonals and the d = 1..5 intra distances to
+<= 0.017 nm. Applied to the motif it gives rung 1.029 nm (mean; `rung_nm`), diagonal A
+1.305, diagonal B 0.820, intra d = 1..5 0.513/0.999/1.425/1.774/2.029 nm, and the
+weld distances I6-SI1_3 1.001, J6-SI1_3 0.787, I6-SI1_5 1.535, J6-SI1_5 1.104 nm.
+`KL_MOTIF_C1_SITES_NM` keeps the C1' sites so the conversion is checkable in a test.
+
+The stem-terminal sites are mapped in the loop's frame although their stems tilt
+10-13 deg from the loop axis and sit 0.15-0.19 nm off it; that mis-places them by up
+to ~0.02 nm, below the deposit's own per-site uncertainty at the weld.
+
+### Motif templates and references
+
+From `pub fn loop_template() -> Vec<TemplateEntry>`.
+
+`kl_template_source = "motif"` selects `TemplateChoice::Motif`. The template is the
+all-pairs cage over the 12 loop sites (66 entries: rungs, then the A/B diagonals per
+step, then the remaining cross-half pairs, then the intra-half pairs), applied to every
+open loop that gets a closing restraint at the closing-restraint stiffness (`k_kl`,
+`K_KL_PHYSICAL`). Loops with fewer than 6 pairs are truncated as every template is;
+a loop with more than 6 pairs is refused (`check_loop_size`) rather than partly caged.
+Pre-closed loops are not re-caged: they keep their built geometry, as under every
+other template choice.
+
+The same coordinates supply, through `KlMotifRefs` on `RelaxationCase::kl_motif`:
+the register/pose Kabsch template (`register_template`, 12 centred rows, reported as
+`RegisterTemplates.source = "motif"` via `klregister::register_templates_fixed`), the
+formed test's twist reference (`rung_angle_profile`, the motif read through
+`kl_geometry`'s own unsigned rung angle: 0 / 28.6 / 58.9 / 86.7 / 113.2 / 133.2 deg)
+and the formed-gap target (`rung_nm`, 1.029 nm). `report::check` takes these from the
+case when present and the constants (`KL_REFERENCE_TWIST_DEG`, `KL_TARGET_NM`)
+otherwise, so the default path scores byte-for-byte as before; the report records
+which in `kl_reference_source` and `kl_gap_target_ang`.
+
+The rung-angle profile is lower than the C1' motif's (0 / 29.4 / 60.7 / 89.5 / 117.8 /
+140.3) because the footing map tilts every rung by the same 2 x 0.032 nm axial offset
+and the unsigned angle saturates earlier; the twist about the axis (0 / 30.8 / 63.8 /
+94.7 / 126.8 / 156.9 deg) is unchanged. A loop caged to the COM motif reads the COM
+profile, which is why the reference must be this one.
+
+### Weld cage
+
+From `pub fn weld_edges(`.
+
+`kl_weld_motif = true` (default false; legal only with the motif template) extends
+each restrained loop's cage to its stem-terminal pairs: every pair among the 12 loop
+sites and the up-to-8 stem sites (190 pairs over 20 sites), rests from the motif,
+stiffness `k_kl`. The stem pairs are found by sequence (`stem_terminal_sites`): from the
+loop's last I nucleotide 3'-ward to the first paired nucleotide, whose partner must lie
+5' of the loop (stem I, abutting rung 6); from the first J nucleotide likewise (stem J,
+abutting rung 1); then one pair inward. The unpaired flank between loop and stem is
+skipped, not caged - `kl_release_flank` governs it. A stem with fewer than two pairs is
+caged as far as it exists and reported in `WeldCageReport`; a loop with fewer than 6
+pairs is not welded and the report says why.
+
+Weld edges are appended in `build_case`, after the loop cage and before the pipeline's
+stem braces, fixture and half cages, all of which skip edges already present, so the
+motif's rests win wherever both would restrain the same pair. This is what locks the
+loop to the stem ends, weld twist included, without a twist-term weld step.
+
+Interactions when the motif is the template:
+
+* `kl_half_rigid`: redundant for a restrained loop's 12 sites (all intra-half pairs are
+  already caged); still active for a unit's bulge and flank members at built distances.
+* `kl_fixture`: loop-to-loop part redundant; loop-to-stem part superseded where
+  `kl_weld_motif` is on, otherwise still active at the built rests (which then disagree
+  with the motif's loop geometry - allowed, so the two can be compared).
+* `kl_stem_braces`: still active; superseded on any pair the weld cage already holds.
+* `kl_formed_rest`: refused together with `kl_weld_motif` by `Flags::check_combinations`
+  (two sources of loop-to-stem weld rests); allowed with the motif template alone.
+* `kl_weld_motif` with any other template: refused at config load (it would be a silent
+  no-op).
+
+---
+
+## `rnatwine-core/src/model/kissing_loop.rs`
+
+### Kissing-loop geometry, templates and cage builders
+
+Kissing-loop geometry, templates and cage builders.
+
+Two hairpin loops pair antiparallel (`fwd[0]` with `rev[last]`) across an
+interface; the types here express that pairing to the solver.
+
+`kl_template` lifts 16 distance constraints from a formed loop: 6 rungs,
+then 5 + 5 diagonals. A base pair held by a single distance edge has zero
+torsional and bending rigidity, so rungs alone leave the halves' relative
+twist a free mode. The two diagonal families differ in length, encoding handedness.
+
+KL connectivity must be read from the `Pseudoknots info:` block, never from
+geometry: a parallel pairing gives a plausible mean distance but a scrambled twist profile.
+An open KL must not carry stack edges, or its rungs and diagonals cement the loop open.
+
+### kl_geometry entry order
+
+From `pub fn kl_template(pos_ref: &Positions, kl_ref: &[(usize, usize)]) -> Vec<TemplateEntry>`.
+
+Lift the full intra-KL geometry from a design where the KL is formed.
+
+Returns 16 entries for a 6-bp KL: `n` rungs, then the two diagonal families
+interleaved (`(i,k)-(j,k+1)` then `(i,k+1)-(j,k)`, for each `k`). Order matters:
+floating-point summation is not associative, so a permuted list will not
+reproduce a total bit-for-bit.
+
+`kl_ref` must be the antiparallel pair list from `KissingLoop::pairs`, never
+from a distance search. Must not be lifted from an open KL: its register is undefined.
+
+### Baked 3HT motif template
+
+From `pub fn kl_template_3ht(n_bp: usize) -> Vec<TemplateEntry>`.
+
+The baked 3HT motif as a template — the built-in default, needing no design.
+
+Same shape, slot vocabulary and entry order as `kl_template`: `n_bp` rungs, then
+the two diagonal families interleaved A,B,A,B per `k`.
+
+Used as the terminal fallback when a design has no closed kissing loop of its own
+and no `--reference` is given. `build_case` must rank it below both an explicit
+reference and a self-sourced loop; `tests/phase9_baked_motif.rs` pins that ordering.
+
+Not bit-identical to `kl_template`: a live lift's 16 rest lengths are not all equal
+within a family, while this builder emits one value per family. A parity check must
+assert agreement to a few ULPs, not bitwise equality.
+
+### kl_template_intra ordering
+
+From `pub fn kl_template_intra(n_bp: usize, base: Option<&[TemplateEntry]>) -> Vec<TemplateEntry>`.
+
+A template with intra-half entries added, pinning each half's own length.
+
+`base` is the cross-half template to append to; `None` uses `kl_template_deposited`.
+`kl_template`/`kl_template_deposited` carry only cross-half distances, which pin the
+halves to each other but leave each free to compress along its own axis.
+
+Entries are appended per `tag in (i, j)`, then ascending `d`, then increasing offset;
+float summation is not associative, so a permuted list does not reproduce the same total.
+
+### Bulge pair detection (A:A coaxial stacks)
+
+From `pub fn bulge_pairs(pos: &Positions, pairs: &[(usize, usize)], tol_nm: f64) -> Vec<(usize, usize)>`.
+
+Find unpaired nucleotides that are geometrically base-paired anyway.
+
+Returns `(i, j)` with `i < j`, sorted, excluding pairs already in `pairs`.
+
+A 180-degree kissing loop is one continuous coaxial helix through the A:A bulge, but the
+dot-bracket calls the bulge nucleotides unpaired, so `build_elastic` gives them no rung/
+diagonals and severs the elastic network exactly where the stem meets the loop.
+
+Detection is geometric rather than by sequence, so any non-canonical pair holding a coaxial
+stack together is found the same way.
+
+#### Errors
+
+### correct_bulge_rest
+
+From `pub fn correct_bulge_rest(model: &mut ElasticModel, runs: &[Vec<usize>]) -> Vec<BulgeRestRecord>`.
+
+Retarget over-stretched backbone steps at A:A bulges to library geometry.
+
+Mutates `model.stretch.rest_len`; returns the records.
+
+The two backbone steps into a kissing loop are built far wider than a real backbone step;
+since rest lengths come from built geometry, `K_BACKBONE` pins the bulge there through every
+relaxation. Invisible in coarse metrics; shows up on atomistic rebuild as over-long O3'-P
+"bonds" on one side of every bKL.
+
+Operates on **KL-unit runs**, not isolated bulge nucleotides: within a run the two leading
+steps get different library lengths and a per-nucleotide scan can't distinguish them, since
+each bulge nucleotide borders only one of the two steps.
+
+`bend.l_avg` is untouched: it is computed from `pos0`, independent of `rest_len`.
+
+### Stem-cap stacking detection
+
+From `pub fn kl_stem_pairs(`.
+
+Find the stem base pair each end of a kissing loop is stacked on.
+
+Returns one entry per braced step, or empty when no stem is found within `max_gap`
+nucleotides.
+
+A kissing loop's terminal base pair continues the stem's helical axis as a base-pair step,
+but the model has no term for it, leaving the loop to hinge on single-strand bending
+stiffness where it should be rigid.
+
+**Matching is by sequence proximity along each strand, never by distance**: the two loops of
+a formed KL are coaxial and adjacent, so the nearest base pair to one loop's terminus is
+often from the other loop's stem.
+
+### KL-stem brace rest-length sourcing
+
+From `pub fn kl_stem_template(`.
+
+Lift the four KL-stem brace rest lengths from a FORMED loop in this design.
+
+Returns the 4-vector `(kl-sa, kl-sb, partner-sa, partner-sb)` of medians, or `None` when the
+design has no formed loop to learn from.
+
+Averages over the design's formed loops (all sharing the same A-form interface geometry) to
+give rest lengths for bracing loops closed by the solver.
+
+**Sourcing is gated on EVERY rung, not on rung 0** — gating on one rung would admit a merely
+wide or hinged loop as a template source.
+
+### add_kl_stem_braces geometry
+
+From `pub fn add_kl_stem_braces(`.
+
+Brace each kissing loop to the stem it caps, as a rigid A-form step.
+
+Adds both cross-diagonals and both same-strand rails per interface, fixing relative position
+AND orientation (an angle term alone would leave relative twist a zero-energy mode). Returns
+the number of edges added.
+
+An open loop (worst rung beyond `KL_TARGET_NM + SELF_REST_TOL_NM`) takes rest lengths from
+`template_geometry` instead of its own geometry, scaled by `1 / (1 + (dev / 0.02)^2)`; a
+brace exceeding `OPEN_BRACE_E_CAP` is skipped rather than deforming the input.
+
+Rest lengths come from as-built geometry, so any pre-existing KL-to-stem angle is frozen
+as-is, not corrected toward A-form.
+
+### add_kl_fixture weld invariant
+
+From `pub fn add_kl_fixture(`.
+
+Weld every KL unit to the terminal base pairs of the stem it caps.
+
+`release_flank` controls whether unpaired flank members are excluded from the
+weld set (see `kl_unit_pinned_members`).
+
+Every weld is satisfied at `pos` by construction, so this stores no strain in
+the built structure. Do not close the stem-to-loop register gap by re-resting
+these welds; that trades the junction fix for stem strain or clashes — the gap
+must be closed where the unit is posed, not where the stem is welded.
+
+### add_kl_half_rigid
+
+From `pub fn add_kl_half_rigid(`.
+
+Lock each KL half to its own built (motif) conformation.
+
+An open half is left internally floppy by `add_kl_stem_braces` (which uses
+`only_formed` so a travelling loop isn't welded shut across the interface); this
+adds all intra-half distances at their BUILT separation, keeping a half's shape
+while the two halves stay free to travel, rotate and register. Rest lengths come
+from `pos`, so the term reads exactly zero at built geometry and stores no strain.
+
+Locking the halves can push mis-registration into the pose, which `KLPoseTerm`
+is responsible for closing.
+
+Must run BEFORE any force-capped term: that sizes `max_dev` to the edge list, and
+appending edges after leaves it short, failing with a broadcast error.
+
+### KL_REFERENCE_TWIST_DEG
+
+From `pub const KL_REFERENCE_TWIST_DEG: [f64; 6] = [0.0, 31.5, 62.8, 93.5, 122.5, 145.0];`.
+
+Cumulative twist profile of a correctly formed 6-bp KL, degrees.
+
+Must be measured with `kl_geometry`'s fourth return (unsigned angle of each rung to rung 1);
+unsigned `arccos` saturates at 180 deg, so a replacement value must use the same convention.
+
+### PHASE_LOCK_TOL_NM
+
+From `pub const PHASE_LOCK_TOL_NM: f64 = 0.15;`.
+
+Phase gate tolerance, nm.
+
+An open loop gets rungs only until they are satisfied within this tolerance; diagonals,
+which lock relative rotation (phase), must not engage before the halves have met.
+
+### HINGE_SPREAD_NM
+
+From `pub const HINGE_SPREAD_NM: f64 = 0.70;`.
+
+Rung-distance spread above which a loop is HINGED.
+
+Gates on a hinge, not on openness: a hinged loop's diagonals encode the phase of the
+geometry it is stuck in, so imposing them prevents closure.
+
+### KL_FORMED_MAX_NM
+
+From `pub const KL_FORMED_MAX_NM: f64 = 1.15;`.
+
+Unused by this model; kept for parity with the constant's source.
+
+The solver threshold (`CLOSED_FACTOR * KL_TARGET_NM` = 1.636 nm) and the exporter
+threshold (1.500 nm) answer different questions and must stay separate.
+
+### OPEN_BRACE_E_CAP
+
+From `pub const OPEN_BRACE_E_CAP: f64 = 12.0;`.
+
+Energy an open-loop brace may store in the as-built geometry, pN·nm.
+
+4.28 pN·nm is 1 kT; storing more than a few kT before the solve starts means the
+brace has changed the input structure.
+
+### SELF_REST_TOL_NM
+
+From `pub const SELF_REST_TOL_NM: f64 = PHASE_LOCK_TOL_NM;`.
+
+Deviation from `KL_TARGET_NM` above which `add_kl_stem_braces` stops trusting a
+loop's own geometry for brace rest lengths.
+
+Equal to `PHASE_LOCK_TOL_NM`. A wider bar would let braces rest on splayed
+geometry, welding the interface open at zero stored energy.
+
+### KL_HALF_K
+
+From `pub const KL_HALF_K: f64 = 5.0e4;`.
+
+Stiffness for the intra-half braces of `add_kl_half_rigid`, pN/nm.
+
+Numerically equal to `KL_STEM_K`; code must select on the returned edge block,
+never on `k` alone, since identifying brace families by stiffness conflates the two.
+
+### KL_FIXTURE_TERMINAL_BP
+
+From `pub const KL_FIXTURE_TERMINAL_BP: usize = 2;`.
+
+Terminal base pairs of the abutting stem that a KL unit is welded to.
+
+Two is the minimum fixing all six relative degrees of freedom: one base pair
+gives a hinge line through its two nucleotides.
+
+### KL_FIXTURE_K
+
+From `pub const KL_FIXTURE_K: f64 = 4.8e4;`.
+
+Stiffness of the fixture welds, pN/nm.
+
+Deliberately off-round: edge families get rescaled by matching stiffness
+(`isclose(k, K_STACK, rtol=0.02)` or `K_DIAGONAL_BEND`), so this must stay outside
+the 2% match window of both or it will be silently rescaled.
+
+### BULGE_REST_MIN_NM
+
+From `pub const BULGE_REST_MIN_NM: f64 = 0.60;`.
+
+Only steps longer than this are corrected, nm.
+
+Above the reference duplex's 0.557 nm stacked step, far below the 0.861 nm the
+exporter produces at bulges, so a correctly spaced bulge is not perturbed.
+
+### KL_3HT_RUNG_NM
+
+From `pub const KL_3HT_RUNG_NM: f64 = 1.022_160_000_000_002;`.
+
+Rung separation of the baked 3HT motif, nm. The built-in default template.
+
+Not `crate::units::KL_TARGET_NM`: they differ by 4.0e-5 nm and are never
+interchangeable — `KL_TARGET_NM` is the formed-test target, this is a rest length.
+
+### KL_DEPOSITED_INTRA_NM
+
+From `pub const KL_DEPOSITED_INTRA_NM: [(usize, f64); 5] = [`.
+
+Intra-half separations along one loop half, nm, indexed by step `d`.
+
+Kept as an array indexed from `d = 1`: iteration order decides append order in
+`kl_template_intra`, which decides float summation.
+
+Units are nm, not Angstrom/10: a genuine half-length compression must read negative.
+
+### KL_TWIST_PER_STEP_MODEL_DEG
+
+From `pub const KL_TWIST_PER_STEP_MODEL_DEG: f64 = 22.5;`.
+
+Twist per step in the coarse model, degrees.
+
+The gap against `KL_TWIST_PER_STEP_DEPOSITED_DEG` is why the coarse template
+cannot reach the correct twist however hard it is pulled.
+
+### kl_template_deposited
+
+From `pub fn kl_template_deposited(n_bp: usize) -> Vec<TemplateEntry>`.
+
+A template from deposited-structure geometry rather than a coarse lift.
+
+Same shape and slot vocabulary as `kl_template`, so `apply_template` maps it
+unchanged. Selected via `crate::model::build::TemplateChoice::Deposited`.
+
+### truncate_template
+
+From `pub fn truncate_template(template: &[TemplateEntry], n_bp: usize) -> Result<Vec<TemplateEntry>>`.
+
+The first `n_bp` base pairs of a template, as a template.
+
+Keeps constraints whose endpoints both fall inside the first `n_bp` steps.
+#### Errors
+`Error::Inconsistent` when no constraint survives.
+
+### apply_template
+
+From `pub fn apply_template(`.
+
+Map a template onto one KL's nucleotide indices.
+
+Returns edges ready to append to an `ElasticModel`, in template order.
+
+#### Errors
+`Error::Inconsistent` when the KL has fewer pairs than the template spans.
+
+### pub twist_deg: Vec<f64>,
+
+From `pub twist_deg: Vec<f64>,`.
+
+Cumulative twist: the **unsigned** angle of each rung to rung 1, degrees.
+
+Compare only against `KL_REFERENCE_TWIST_DEG` — the unsigned `arccos` saturates at
+180 deg and cannot distinguish +170 from -170.
+
+### norm_np
+
+From `fn norm_np(v: Vec3) -> f64`.
+
+`|v|` with **plain** arithmetic, matching `numpy.linalg.norm`.
+
+`crate::geom::norm` uses a fused multiply-add and differs from this by up to 1 ulp; near an
+`acos` argument of 1.0 that is amplified to `~sqrt(eps)`, so `kl_geometry`'s twist
+computation uses this instead.
+
+### kl_geometry
+
+From `pub fn kl_geometry(pos: &Positions, kl: &[(usize, usize)]) -> KlGeometry`.
+
+Diagnose whether a KL is a proper antiparallel duplex.
+
+**Check both pair distances and twist** — rungs can sit at the target distance with tens of
+degrees of twist error.
+
+### let c = (u[0] * v0[0] + u[1] * v0[1] + u[2] * v0[2]).clamp(-
+
+From `let c = (u[0] * v0[0] + u[1] * v0[1] + u[2] * v0[2]).clamp(-1.0, 1.0);`.
+
+PLAIN arithmetic, deliberately not `geom::dot`: its fused multiply-add changes
+whether `acos` near rung 0 (true value 1.0) returns 0 or a small nonzero value,
+amplified by `acos` to a `sqrt(eps)`-sized output difference.
+
+### twist_error_with
+
+From `pub fn twist_error_with(pos: &Positions, kl: &[(usize, usize)], reference: &[f64]) -> f64`.
+
+RMS deviation of a KL's twist profile from a formed reference, degrees.
+
+Below ~5 deg the loop has formed correctly; above ~20 deg it has closed to the right distance
+in the wrong register.
+
+Compared over `min(len(twist), len(reference))` entries.
+
+### is_hinged_with
+
+From `pub fn is_hinged_with(pos: &Positions, kl_pairs: &[(usize, usize)], spread_nm: f64) -> bool`.
+
+True when a loop is HINGED — closed at one end, splayed at the other.
+
+Judged on the **spread** of rung distances (see `HINGE_SPREAD_NM`), not on openness.
+A loop with fewer than 3 pairs is never hinged.
+
+### template_is_connected
+
+From `pub fn template_is_connected(`.
+
+True when every RUNG of `template` is satisfied within `tol_nm`.
+
+"Connected" means the halves have met at the right distance; phase may still be wrong.
+Judged on rungs alone, deliberately, so the test isn't circular with what it gates.
+
+### let nb_i = nb(i);
+
+From `let nb_i = nb(i);`.
+
+Both must be flanked by real pairs: a genuine bulge pair sits
+INSIDE a helix. Two unpaired nucleotides that merely drift within
+1.02 nm of each other in a loop are not a base pair.
+
+### if !nb_i
+
+From `if !nb_i`.
+
+The flanking pairs must themselves be partners, i.e. the candidate
+continues an existing helix rather than bridging two unrelated
+strands. This is the test that makes the A:A a STACKED pair.
+
+### add_bulge_pairs
+
+From `pub fn add_bulge_pairs(`.
+
+Attach `bulge_pairs` to a model as rungs.
+
+Rest lengths come from `pos`, so the term is zero in the as-built structure. Idempotent.
+Returns `(n_added, all_detected_pairs)`.
+
+### let mut found = None;
+
+From `let mut found = None;`.
+
+Walk outward along the backbone for the first paired nucleotide that
+is NOT part of this kissing loop: that is the stem terminus,
+trying +1 first, then -1, keeping the first hit.
+
+### kl_unit_runs
+
+From `pub fn kl_unit_runs(`.
+
+The contiguous nucleotide runs making up each kissing loop half, unfiltered by
+length and clamped to the coordinate count.
+
+Differs from `half_runs`: keeps a half of any length >= 6, and is the run
+list `correct_bulge_rest` must use since per-bulge windows can't distinguish
+the short leading step from the long one.
+
+### let mut halves: Vec<Vec<usize>> = Vec::new();
+
+From `let mut halves: Vec<Vec<usize>> = Vec::new();`.
+
+Group by strand, not by contiguity. A half is contiguous except that
+its outer A:A member can be separated from the KL pairs by the
+loop-out, which is unpaired and so absent from both sets.
+
+### kl_fixture_sites
+
+From `pub fn kl_fixture_sites(`.
+
+Locate, per KL half, the unit nucleotides and the terminal base pairs they cap.
+
+The unit's own pairs must be excluded from the terminal-pair search, or the
+search returns a pair made of the loop's own nucleotides and welds it to itself.
+When a half is its own whole segment, the anchor is the next stack along the
+strand, found by walking outward in index to the first pair in a different segment.
+
+### let mut cand: Vec<usize> = Vec::new();
+
+From `let mut cand: Vec<usize> = Vec::new();`.
+
+The half is its own whole segment. Walk outward in index for the
+first pair in a different segment — the helix the loop actually
+caps. On a tie, the inward (`min - step`) side wins.
+
+### kl_unit_pinned_members
+
+From `pub fn kl_unit_pinned_members(`.
+
+Which members of a KL unit the rigid cage terms may pin, and which to release.
+
+Returns `(pinned, released)`, both sorted. Pins pseudoknot rung members and A:A
+bulge members; releases any remaining unpaired flank between the bulge and the
+first rung. A half with no detectable bulge stays fully pinned.
+
+### append_edges
+
+From `pub fn append_edges(model: &mut ElasticModel, new: &[KlEdge])`.
+
+Append edges, keeping **all four** per-edge arrays the same length.
+
+Forgetting to extend `max_dev` here surfaces as a broadcast error only once some
+other term has created a `max_dev` array.
+
+New edges are appended as **uncapped** (`inf`), so these braces are purely harmonic.
+
+### kl_formed_report
+
+From `pub fn kl_formed_report(`.
+
+The per-loop KL-formed metric.
+
+A twist-register test with a 5 deg tolerance, not a distance test: correct rung
+spacing can still show open. Judge on gap and twist error, never the boolean alone.
+
+Reporting uses the **mean** rung distance; openness elsewhere uses the max.
+
+### let scale = fds
+
+From `let scale = fds`.
+
+Scale on the larger of the analytic and finite-difference magnitudes:
+scaling on the analytic magnitude alone would let an all-zero analytic
+gradient score a perfect 0.0 relative error against any finite difference.
+
+---
+
+## `rnatwine-core/src/model/reference.rs`
+
+### Helix axis routines
+
+From `pub fn smoothed_axis(mids: &[Vec3], turn_bp: usize) -> Option<(Vec3, Vec3)>`.
+
+Helix axis from base-pair midpoints, smoothed over one helical turn.
+
+Returns `(axis, centre)`. Requires at least one full turn of midpoints, since a
+fit over less measures the spiral rather than the axis.
+
+Distinct from other axis routines in the crate (`solve::junction::stack_axis`,
+`solve::propeller::stack_axis`, `solve::curl::exact_axis`, `solve::curl::smoothed_axis`);
+each is calibrated independently and must not be unified.
+
+### Coaxial step rise and turn
+
+From `pub fn coaxial_steps(pos: &Positions, pairs: &[(usize, usize)]) -> (Vec<f64>, Vec<f64>)`.
+
+Coaxial step rise and turn measured along one chain of base pairs.
+
+Returns `(rises_nm, turns_deg)`. Rise is midpoint-to-midpoint spacing (~0.427 nm,
+not the 0.281 nm axial rise); turn is the angle between consecutive rung vectors.
+
+Callers must filter to closed loops (worst rung gap within `2 * KL_TARGET_NM`) first.
+
+---
+
+## `rnatwine-core/src/model/stacking.rs`
+
+### Stacking struts and helix observables
+
+Struts that keep a helical stack behaving like a helix, plus the geometric
+observables used to tell whether it still is.
+
+A base pair modelled as one distance edge has zero torsional and zero bending
+rigidity: a lone rung fixes backbone distance but leaves the pair free to
+shear. The cross-diagonals per base-pair step supply duplex twist
+resistance; `seam_braces` adds them for pairs `build_elastic` leaves
+without them.
+
+`K_AXIAL` is set at the base-pair scale and must exceed the backbone
+stiffness (2.6e3) so a stack bends rather than telescopes.
+
+Only `seam_braces` / `add_seam_braces` and the observables reach the
+solved model; `axial_struts`, `radial_struts` and `coaxial_struts`
+belong to `stack_constraints`, used by the viewer and the staged route.
+
+### Axial struts geometry and rest lengths
+
+From `pub fn axial_struts(`.
+
+Struts that hold stack rise constant while leaving bending free.
+
+For each stack and each base pair `k`, connects both nucleotides of pair
+`k` to their counterparts `span` steps along.
+
+Rest lengths come from `pos`, so pass an unstrained configuration.
+
+#### Errors
+
+`span < 2`: a one-step chord shortens when the stack bends, so it would
+resist bending as well as stretch, and the two modes could not be priced
+separately.
+
+### Radial struts geometry
+
+From `pub fn radial_struts(`.
+
+Cross-strand struts that hold the base pair's radial standoff from the axis.
+
+For pair `(i, j)` and pair `(p, q)` `span` steps along, connects `i -> q`
+and `j -> p`. Unlike the same-strand chords in `axial_struts`, these
+cross the duplex diagonally over two steps, so their length depends on
+how far the base pairs sit from the helix axis.
+
+The edge set is deduplicated and sorted, unlike `axial_struts`; edge order
+determines summation order in the energy.
+
+#### Errors
+
+`span < 1`.
+
+### Coaxial-junction continuation struts
+
+From `pub fn coaxial_struts(`.
+
+Continuation struts across coaxial junctions, to stop end fraying.
+
+Links the last `n_bp` base pairs of one stack to the first `n_bp` of its
+coaxial partner, so the terminal step is braced the way an interior step
+is. Only `coaxial` junctions are treated; crossovers are genuine hinges
+and are left alone.
+
+Three edges per paired step (`a0-b0`, `a1-b1`, `a0-b1`), not two: the
+third is the cross-diagonal, without which the paired step is a
+rung-and-rails ladder with no shear resistance. The set is deduplicated
+and sorted so edge order (and summation order) is deterministic.
+
+The facing ends are chosen by comparing all four end-to-end midpoint
+distances and taking the nearest, then walking `n_bp` steps inward from
+each.
+
+`pos` must be an unstrained reference configuration; rest lengths taken
+from a strained export would bake the defect in.
+
+### Seam-brace candidate geometry
+
+From `pub fn seam_braces(`.
+
+Cross-braces for base pairs that stack geometrically but not in register.
+
+`build_elastic` places a base pair's two cross-diagonals only when the
+next step continues in antiparallel register. At a seam the helix hands
+off to a different partner strand, so that test fails and the pair gets a
+rung with no torsional or bending rigidity at all.
+
+Candidates are identified geometrically: a pair within `max_rise_nm` of a
+neighbouring base pair, with rung vectors within `max_angle_deg`, where
+that neighbour is already braced.
+
+Pairs of an unformed kissing loop must be passed in `exclude_pairs`, or
+they get braced rigid at the as-built splayed distance.
+
+Returns the extra edges bracing each such pair to its stacking neighbour
+into a rigid tetrahedron: the two rungs plus four connecting edges fully
+determine four points. Edges already present are not filtered here (the
+builder dedupes), and rest lengths come from `pos`, so pass BUILT
+coordinates.
+
+### K_AXIAL
+
+From `pub const K_AXIAL: f64 = 3.0e5;`.
+
+Stiffness for axial struts, pN/nm.
+
+Set at the base-pair scale, above the backbone's 2.6e3, so a stack bends
+rather than telescopes.
+
+### K_COAXIAL
+
+From `pub const K_COAXIAL: f64 = 3.0e4;`.
+
+Stiffness for coaxial-continuation struts, pN/nm.
+
+One order below `K_AXIAL`: a junction is the legitimate place for the
+structure to flex, so it should not be as rigid as a stack's interior.
+
+### SEAM_MAX_RISE_NM
+
+From `pub const SEAM_MAX_RISE_NM: f64 = 0.45;`.
+
+Default midpoint-separation cut for a seam brace, nm.
+
+This is the separation between rung *midpoints* of pairs on either side
+of a seam, not the A-form rise; reading it as a rise is a mistake.
+
+### stack_rise
+
+From `pub fn stack_rise(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64>`.
+
+Per-step rise along the helix axis, nm.
+
+oxDNA coordinates are backbone sites, so base-pair midpoints spiral about
+the axis and raw spacing between them is not the rise. Rise is the axial
+component: midpoints are projected onto the frame-derived axis and
+differenced along it.
+
+### orbit_radius
+
+From `pub fn orbit_radius(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64>`.
+
+Distance of each base-pair midpoint from the stack's helix axis, nm.
+
+Collapse toward zero is the distortion mode `radial_struts` exists to
+prevent; no strand-local edge can detect this collapse since strand-local
+distances stay put while it happens.
+
+### turning_angle
+
+From `pub fn turning_angle(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64>`.
+
+Turning angle at consecutive base-pair-midpoint triples, degrees.
+
+The axis-free companion to `orbit_radius`, preferred for short stacks:
+fitting an axis to few base pairs carries significant bias.
+
+### fraying
+
+From `pub fn fraying(pos: &Positions, seg: &[(usize, usize)]) -> f64`.
+
+End-versus-interior rise excess for one stack, nm.
+
+Positive means the terminal steps are stretched relative to the
+interior, which is the fraying signature. `0.0` for stacks too short to
+have an interior.
+
+### add_seam_braces
+
+From `pub fn add_seam_braces(`.
+
+Seam braces appended to an existing edge set.
+
+Returns the new edges plus their rest lengths and stiffness; the caller
+applies the mutation.
+
+`k_brace = None` uses the maximum existing edge stiffness, so a seam pair
+is not softer than its neighbours.
+
+Edges already in `existing_edges` are dropped, so calling twice adds
+nothing, but callers must still guard against re-invocation since this is
+idempotent by construction, not by design.
+
+### let f0 = fraying(&pos, &seg);
+
+From `let f0 = fraying(&pos, &seg);`.
+
+Not ~0 on this fixture: axis tilt makes the projected step vary
+periodically along the stack, so the terminal steps read higher than the
+interior median and `fraying` reports a small positive value on a stack
+that is not frayed at all. Read fraying as a relative measure across
+designs rather than an absolute threshold.
+
+---
+
+## `rnatwine-core/src/pipeline.rs`
+
+### Model assembly ordering
+
+The adopted model assembly and the deterministic fold driver.
+
+#### The object that is solved
+
+`build_solve_model` mutates `case.model` (an `ElasticModel`) in place and
+returns nothing. The plain fold route relaxes `case.model`, not the return
+value of this function. `ContactTerm` and `ChiralityTerm` are not attached
+here: `ContactTerm` does not implement the term trait, and `CapsuleContact`
+is the only steric term in scope.
+
+#### Attachment is idempotent
+
+Several blocks append edges to `case.model`. Calling the builder twice on
+one case would double-restrain it, so each edge-appending block is guarded
+by a flag recorded in `crate::solve::ElasticModel::built`.
+
+#### Ordering constraints
+
+1. Seam braces must run before the two rescales: `add_seam_braces` defaults
+   `k_brace` to `max(existing k_edge)` (the rung stiffness `K_STACK`), and
+   the `k_stack_scale` rescale matches on that value and scales braces with
+   the truss. Running braces after leaves them 30x too stiff.
+2. `kl_half_rigid` must run before any force-capped term creates `max_dev`,
+   or appending edges afterward leaves that array short.
+3. `k_diagonal_bend`'s selector must match both build-time values: the
+   builder emits `K_DIAGONAL_BEND_SOFT` by default, so a selector keyed
+   only on the unsoftened `K_DIAGONAL_BEND` finds nothing and no-ops.
+
+### Seam brace stiffness ordering
+
+From `if flags.seam_braces && !state.seam_braced`.
+
+── seam braces ──
+
+Must run before both rescales: `add_seam_braces` defaults `k_brace` to
+`max(existing k_edge)`, which at this point is the rung stiffness
+`K_STACK`. The `k_stack_scale` block below matches on that value and
+rescales the braces along with the truss, so a seam brace ends up at
+`K_STACK * k_stack_scale` rather than at the unscaled value.
+
+### Bulge rung stiffness ordering
+
+From `let (n_bulge, _bg) =`.
+
+At the unscaled `K_STACK`: a bulge rung is a base pair and must not
+be softer than one, and the `k_stack_scale` selector below matches
+on that value, so a bulge rung built pre-scaled would be invisible
+to it.
+
+### Truss rescale idempotency guard
+
+From `let done = state.k_stack_scale;`.
+
+Idempotent: a second call legitimately finds nothing at the
+unscaled value. Guard on the recorded scale, not on edge
+counts, and error only if the model has neither scaled nor
+unscaled truss edges, which means the selector itself is wrong.
+
+### KL register term template source
+
+From `let rt = klr::KLRegisterTerm::new(`.
+
+`reference_kl`/`reference_pos` come from a sibling design and are the
+ONLY template available when this design has no formed loop of its own.
+Without them the term is EMPTY on exactly those designs, so their loops
+close on rung DISTANCE at the wrong orientation.
+
+### KL pose term anchor convention
+
+From `let pt = klr::KLPoseTerm::new(`.
+
+Half-to-half pose at the ideal spacing, not the as-built one. The
+register term's whole-unit fit absorbs a wrong relative pose into
+its own rigid-body degrees of freedom and under-reports the defect;
+this anchors on half A and restrains half B to the template.
+
+### Formed-pose weld retarget ordering
+
+From `if flags.kl_formed_rest`.
+
+── rest the loop-to-stem welds on a formed pose ──
+
+Must run after every term that adds edges (fixture, half_rigid,
+stem_braces): it mutates `rest_len` on the loop-to-stem welds only, so
+running it earlier would miss the welds those terms create. Must not be
+nested inside another flag's block, or the term is never built while
+the flag reads as on.
+
+Idempotent by construction: the new rest is read from a pose derived
+from the built coordinates and does not depend on the current rests, so
+no assembly-state guard is needed.
+
+### AssemblyState
+
+From `pub struct AssemblyState`.
+
+Idempotence flags and per-term counters for the adopted model assembly.
+
+The caller owns this record and passes it in: the elastic model belongs to
+another track and must not widen its struct, and an explicit parameter
+means a caller cannot silently re-assemble onto a fresh record and
+double-restrain the model. Several assembly blocks append edges, so
+re-running the builder on one case without reusing its state would
+double-restrain it.
+
+### seam_segments
+
+From `pub fn seam_segments(case: &RelaxationCase) -> Vec<Vec<(usize, usize)>>`.
+
+Segment list for the seam-brace finder, rebuilt at the seam floor.
+
+`seam_braces` skips any pair already inside a segment, so it must be given
+the strict helix segmentation (`bld::SEAM_SEGMENT_MIN_BP`), not
+`case.segments` (`bld::SEGMENT_MIN_BP`, which exists so the solver gets a
+body for every paired run) — at the solver's floor every seam candidate is
+already in a segment and the braces vanish.
+
+### unformed_kl_pairs
+
+From `pub fn unformed_kl_pairs(case: &RelaxationCase, pos: &Positions) -> Vec<(usize, usize)>`.
+
+Base pairs of every kissing loop that is not closed at the built geometry.
+
+Terms whose rests come from built geometry must exclude these: welding a
+step that touches an unformed loop at its splayed as-built length keeps a
+hinged clasp from closing.
+
+### open_kl_pairs
+
+From `pub fn open_kl_pairs(case: &RelaxationCase) -> Vec<(usize, usize)>`.
+
+Base pairs of every open kissing loop, as `build_case` judged openness.
+
+Distinct from `unformed_kl_pairs`: the two "not closed" predicates differ
+and must not be conflated.
+
+### build_solve_model
+
+From `pub fn build_solve_model(`.
+
+Attach every adopted physical term to `case.model`, in place.
+
+Mutates `case.model` and returns nothing; see the module docs for why the
+return value is not the solved object.
+
+#### Errors
+
+Propagates `crate::Error::Inconsistent` from the coaxial-restraint
+builder, and from the truss rescale when its selector matches nothing at
+either the unscaled or the scaled value.
+
+### let p0 = case.pos_built.clone();
+
+From `let p0 = case.pos_built.clone();`.
+
+Built coordinates, bound unconditionally: several blocks below need
+them, and reading them only inside one gated block would make later
+blocks depend on that block having run.
+
+### let runs = klmod::kl_unit_runs(&p0, &case.pairs, &case.kissi
+
+From `let runs = klmod::kl_unit_runs(&p0, &case.pairs, &case.kissing_loops);`.
+
+Runs from the KL units, not per-bulge windows: within a run the
+two leading steps are distinguishable by position and the
+library assigns them different lengths.
+
+### if flags.kl_half_rigid
+
+From `if flags.kl_half_rigid`.
+
+── intra-half rigid cages ──
+Must run before any force-capped term creates `max_dev` (none does on
+this path); gated only by the flag, not by an assembly-state guard.
+
+### if let Some(kdb) = flags.k_diagonal_bend
+
+From `if let Some(kdb) = flags.k_diagonal_bend`.
+
+── the two match-by-value rescales ──
+Applied by rescaling edges already at the build-time value, never by
+rebuilding, so the value reaches the model the caller already holds.
+
+### let mut n = 0usize;
+
+From `let mut n = 0usize;`.
+
+Match either build-time value: the builder emits
+K_DIAGONAL_BEND_SOFT by default, so a selector keyed only on the
+unsoftened value finds nothing and the override silently no-ops.
+
+### state.kl_formed_rest = Some((pose, weld));
+
+From `state.kl_formed_rest = Some((pose, weld));`.
+
+A capped pose is not the formed geometry; callers must check
+`PoseReport::converged` before treating this as a formed-geometry
+rest rather than reading a capped pose as one.
+
+### if flags.kl_bend_balance
+
+From `if flags.kl_bend_balance`.
+
+── bend balance across each rigid KL ──
+Must sit at top level, not inside another flag's block, or the flag is
+accepted while the term is never built.
+
+### if flags.kl_coaxial
+
+From `if flags.kl_coaxial`.
+
+── KL coaxial alignment ──
+The rest angle is measured from the design's own already-formed loops,
+so it adds ~0 energy where the input is already right. Skipped when a
+design has no formed loop to calibrate from.
+
+### if flags.crossover_natural
+
+From `if flags.crossover_natural`.
+
+── the natural crossover angle ──
+Not zero at the built geometry, by design: it injects the stored
+tension of the forced-parallel lattice.
+
+### let kl_pairs: Vec<Vec<(usize, usize)>> =
+
+From `let kl_pairs: Vec<Vec<(usize, usize)>> =`.
+
+The SAME pseudo-segments as the other attach site: a KL's nucleotides are
+unpaired in the input, so without this a travelling clasp has no exclusion
+volume. Grouping is by COAXIAL CHAIN, with same-chain pairs dropped.
+
+### let ungrouped = build(None);
+
+From `let ungrouped = build(None);`.
+
+Groups are keyed to the capsule list, so they must be derived from
+the same data the term will hold: build once ungrouped to get that
+list, since this crate keeps the term free of the case type.
+
+### fold_plain
+
+From `pub fn fold_plain(`.
+
+`fold(case, route="plain")`: one deterministic relax from the built geometry.
+
+This is the only route: there is no `route` parameter to get wrong.
+
+The sequence is: resolve `k_stack_scale`'s sentinel, assemble the model, then
+relax `case.model` (not the assembly's return value) from `case.pos_built` at
+`plain_maxiter`.
+
+#### Errors
+
+Propagates from `build_solve_model` and from the relaxation.
+
+### FoldOutcome
+
+From `pub enum FoldOutcome`.
+
+What `fold_plain_observed` returns.
+
+A cancelled fold carries no `FoldResult` — see
+`crate::solve::elastic::RelaxOutcome`.
+
+### fold_plain_observed
+
+From `pub fn fold_plain_observed<O>(`.
+
+`fold_plain` with an observer, for a GUI's progress readout and cancel
+button.
+
+The model assembly runs first and is **not** observable: it is construction,
+not iteration.
+
+#### Errors
+
+As `fold_plain`.
+
+---
+
+## `rnatwine-core/src/solve/bendbalance.rs`
+
+### Bend-imbalance restraint
+
+Bend-imbalance restraint across a rigid kissing loop.
+
+Restrains only the DIFFERENCE between the two flanking stems' angles to the
+through-motif chord, leaving the helix's total bend free — a design whose
+layout curves is not fought.
+
+The signal is `s = u1·c + u2·c`, where `u1` and `u2` are the two stems'
+directions at the seam and `c` is the chord between the two terminal pairs.
+`u2` points outward the other way, so a symmetric bend gives `s = 0` and the
+two terms cancel; an asymmetric one does not.
+
+### NSTEP
+
+From `pub const NSTEP: usize = 4;`.
+
+Base-pair steps inward from a stem's terminal pair used to define that stem's
+direction at the seam.
+
+A stem shorter than this is skipped rather than measured: a direction from a
+too-short stem is noise.
+
+### bend_sites
+
+From `pub fn bend_sites(`.
+
+Per KL, the two `(terminal pair, inward pair)` anchor pairs flanking the motif.
+
+A KL whose flanking stem is shorter than `nstep` is omitted: a direction from
+a too-short stem is noise, and omitting is honest where guessing is not.
+
+### let mut i = start as i64 - 1;
+
+From `let mut i = start as i64 - 1;`.
+
+Walk outward (decreasing index) for the first nucleotide that is
+both paired and inside a segment. Index 0 terminates the walk but
+is still tested.
+
+### let mut seg = segments[si].clone();
+
+From `let mut seg = segments[si].clone();`.
+
+Order the segment's pairs by closeness to the seam, using the closer
+of each pair's two members, then take the `nstep`-th as the inward
+anchor.
+
+### signal
+
+From `fn signal(&self, pos: &Positions, site: &BendSite) -> Option<Signal>`.
+
+The signed imbalance `s = u1·c + u2·c` and its intermediates.
+
+Returns `None` when any of the three vectors is shorter than 1e-9
+(degenerate geometry).
+
+### imbalances
+
+From `pub fn imbalances(&self, pos: &Positions) -> Vec<(String, f64)>`.
+
+Per-KL signed imbalance, for reporting.
+
+A degenerate site reports `NaN`, not zero, which would read as
+"perfectly balanced".
+
+### energy_gradient
+
+From `pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>)`.
+
+Energy and gradient.
+
+Each midpoint receives half the vector derivative, since a midpoint is
+the average of two nucleotides and `d(midpoint)/d(member) = 1/2`.
+
+### tests
+
+From `mod tests`.
+
+The long bond at the KL-stem seam is caused by `kl_release_flank` plus the
+linker rest length, not by this bend term, and must not be "fixed" here.
+See `solve::kllinker`.
+
+### bent_site
+
+From `fn bent_site(tilt1_deg: f64, tilt2_deg: f64) -> (Positions, Vec<BendSite>)`.
+
+A KL flanked by two stems, each long enough to give a direction, with a
+controllable bend angle on each side.
+
+Layout along z: stem 1 (indices 0..12 as 6 pairs), the KL, stem 2
+(indices 12..24). Each stem's pairs are laid out along its own direction so
+the two seam directions can be tilted independently.
+
+### let t0 = BendBalanceTerm::new(Vec::new(), K_BEND_BALANCE, BE
+
+From `let t0 = BendBalanceTerm::new(Vec::new(), K_BEND_BALANCE, BEND_TARGET);`.
+
+The distinguishing property: bend BOTH stems the same way by the same
+amount — a large total bend, perfectly balanced — and the term must not
+object. A term that restrained total bend would fight designed curvature.
+
+---
+
+## `rnatwine-core/src/solve/capsule.rs`
+
+### Capsule steric exclusion overview
+
+Volumetric exclusion between helices, modelled as chains of capsules
+(cylinders with hemispherical caps) along each helix centreline. The energy is
+`0.5 k (R - d)^2` in the segment-to-segment distance `d`, so it is monotone
+in separation.
+
+This is the only steric term in the adopted solved energy; the point-repulsion
+contact term attaches to the `BendableModel` `build_solve_model` returns, not to
+the plain relaxed model. Point repulsion is non-monotone in separation and can
+reach zero cost when helices interpenetrate, so it cannot prevent that by itself.
+
+`uncovered_runs` finds backbone not covered by any helix capsule.
+`segments_with_closable_loops` gives a kissing loop a pseudo-segment so a
+travelling clasp carries volume, and `add_strand_capsules` covers everything
+else at the single-strand radius.
+
+### Centreline smoothing operator
+
+From `pub fn smoothing_matrix(n: usize, window: usize) -> Vec<WRow>`.
+
+Moving-average operator with edge clamping, as sparse rows.
+
+The window is forced odd (`n` if `n` is odd, else `n - 1`, capped at `window`) so
+the average is centred; indices are clamped to `[0, n-1]`, so an edge node
+averages the boundary value multiple times. This clamping is deliberate — it
+keeps the centreline from bending outward at the ends — including the
+repeated-index accumulation: a clamped index hit twice gets twice the weight.
+
+### Capsule pair eligibility rules
+
+From `pub fn eligible_pairs(`.
+
+Capsule pairs allowed to interact. The one eligibility rule, used by every
+rebuild.
+
+Three tests, not one:
+
+1. different helix,
+2. no shared nucleotides,
+3. more than `MIN_NT_SEPARATION` nucleotides apart along the backbone.
+
+All three must be applied: a rebuild that only checks helix identity pairs each
+strand capsule with the helix it is covalently attached to, destroying loop
+register and leaving capsule energy stuck at a minimum from an unresolvable torque.
+
+`groups` additionally drops pairs within one coaxial chain. A capsule with an
+empty group is kept against everything: an unknown group must not silently
+disable exclusion.
+
+### Uncovered backbone runs
+
+From `pub fn uncovered_runs(data: &CapsuleData, n_nt: usize) -> Vec<Vec<usize>>`.
+
+Consecutive runs of nucleotides that no capsule covers.
+
+Two causes:
+
+- **in no segment**: unpaired backbone (linkers, bulges, loop-outs) the
+  dot-bracket never pairs. `segments_with_closable_loops` rescues KL loops
+  specifically; this covers everything else.
+- **in a segment shorter than `min_bp`**: short stacks and dovetails, dropped by
+  `build_capsules` because a short stack has no reliable centreline. They
+  still occupy space.
+
+### Strand capsules
+
+From `pub fn add_strand_capsules(`.
+
+Append single-strand capsules over `runs`.
+
+A strand capsule's nodes are nucleotide positions (weight 1 on one nucleotide),
+not smoothed base-pair midpoints — there is no duplex to take a centreline
+through. That keeps `W` exact and the gradient unchanged in form.
+
+A run of a single nucleotide still gets a capsule, degenerate in length (both
+endpoints the same node); `seg_seg` handles a zero-length segment as a point,
+so a lone bulged nucleotide carries exclusion volume rather than being skipped.
+
+Each run gets its own synthetic helix index, so strand capsules on different
+runs are eligible against one another.
+
+### Segment-segment closest approach
+
+From `pub fn seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f64, f64, Vec3)`.
+
+Closest approach between two segments: `(distance, s, t, delta)`.
+
+`s` and `t` are the clamped parameters along `P1 -> Q1` and `P2 -> Q2`; `delta`
+is the vector between the two closest points, pointing from segment 1 to
+segment 2.
+
+The three-step clamp (solve for `s`, clamp; recompute `t`, clamp; recompute `s`,
+clamp) is Ericson's routine; its order determines which endpoint wins on a
+degenerate configuration, and a different order gives a different (still valid)
+closest pair with a different gradient.
+
+### Capsule energy and gradient
+
+From `pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64`.
+
+Energy, writing the gradient into a zeroed `3N` buffer.
+
+The envelope theorem applies: `s` and `t` are optimal (or clamped at a boundary),
+so only the explicit dependence through the four endpoints contributes — there is
+no `ds/dx` term. The node gradient is mapped back to nucleotides by `W^T`, which
+makes the smoothed centreline differentiable end to end.
+
+Pairs are prefiltered by a midpoint distance bound before the exact `d < rest`
+test; the bound is exact, not an approximation, so it changes performance and
+not the result.
+
+### Kissing-loop pseudo-segments
+
+From `pub fn segments_with_closable_loops(`.
+
+`case.segments` plus one pseudo-segment per kissing loop, so a **travelling**
+clasp carries exclusion volume.
+
+A kissing loop's nucleotides are unpaired in the input dot-bracket, so they
+belong to no segment and get no capsule unless added here. Lowering `min_bp`
+does not help: these nucleotides are absent from `segments` at any threshold
+because they are unpaired rather than in a short stack.
+
+Pseudo-segments shorter than `min_bp` are still dropped by `build_capsules`,
+so a 6-bp loop needs `min_bp <= 6` to be covered; that is the shipped default.
+
+### Capsule coaxial groups
+
+From `pub fn capsule_groups(`.
+
+Which coaxial chain each capsule belongs to. One entry per capsule; may be empty.
+
+A pair is eligible whenever two capsules sit on different helices, so two
+helices stacked end to end in one coaxial chain must be grouped together or
+they repel each other at the coaxial junction, where the two stacks nearly touch.
+
+A **strand** capsule's group is its *parent* chain — the chain of the nearest
+covalently adjacent helix — because a linker emerging from a helix lies against
+that helix by construction.
+
+`chains` is the coaxial-chain enumeration (`solve::coaxstack::coax_chains`);
+a segment in no chain becomes its own group so it still repels everything else.
+
+### STRAND_PARENT_WINDOW
+
+From `pub const STRAND_PARENT_WINDOW: usize = 12;`.
+
+Nucleotides a strand-capsule parent search will walk before giving up.
+
+A linker emerging from a helix lies against that helix by construction, so it
+must inherit that helix's coaxial chain.
+
+### NT_PER_STRAND_CAPSULE
+
+From `pub const NT_PER_STRAND_CAPSULE: usize = 2;`.
+
+Nucleotides per single-strand capsule.
+
+A lone strand is flexible, so a capsule spanning many nucleotides would cut
+corners through space the strand does not occupy; 2 keeps each capsule to one
+backbone step.
+
+### HELIX_RADIUS_NM
+
+From `pub const HELIX_RADIUS_NM: f64 = 1.00;`.
+
+Helix capsule radius, nm — the geometric A-form half-width.
+
+Must not be tuned to experimental packing distances: matured structures have
+attractive ribose-zipper packing this model lacks, so fitting to them would
+compensate for a missing attraction with a wrong exclusion.
+
+### BP_PER_CAPSULE
+
+From `pub const BP_PER_CAPSULE: usize = 4;`.
+
+Base pairs per capsule along a helix.
+
+Short enough that a bent helix is tracked well by straight segments, long
+enough to keep the pair count down.
+
+### TURN_BP
+
+From `pub const TURN_BP: usize = 11;`.
+
+Smoothing window for centreline extraction, bp.
+
+One helical turn, which cancels the base-pair-midpoint spiral that makes short-stem
+axis fits unreliable.
+
+### K_CYL
+
+From `pub const K_CYL: f64 = 6000.0;`.
+
+Capsule stiffness, pN/nm.
+
+Matched to `K_REP_DEFAULT` so a volume overlap and a point clash are priced
+comparably.
+
+### MIN_NT_SEPARATION
+
+From `pub const MIN_NT_SEPARATION: usize = 6;`.
+
+Minimum backbone separation, in nucleotides, for two capsules to interact.
+
+Capsules on helices connected along the strand path are skipped: coaxial
+neighbours are supposed to touch end to end.
+
+### WRow
+
+From `pub type WRow = Vec<(usize, f64)>;`.
+
+A sparse row of the centreline map `W`: `(nucleotide, weight)` pairs.
+
+Each capsule node draws on one helical turn of base pairs out of every
+nucleotide in the design, so the map is kept sparse throughout; no dense
+intermediate is built.
+
+### build_capsules
+
+From `pub fn build_capsules(`.
+
+Build the capsule chain for every helix, plus the linear map that makes it.
+
+Each node is a smoothed base-pair midpoint; capsules join consecutive sampled
+nodes. Stacks shorter than `min_bp` are skipped — a short stack has no reliable
+centreline.
+
+### let sm = smoothing_matrix(n_bp, turn_bp);
+
+From `let sm = smoothing_matrix(n_bp, turn_bp);`.
+
+C = smoothing @ Mid, where Mid[k] puts 0.5 on each of pair k's two
+nucleotides. Composed sparsely: row k of C is the smoothing weights
+spread over the midpoint weights.
+
+### min_nt_gap
+
+From `fn min_nt_gap(a: &[usize], b: &[usize]) -> usize`.
+
+Minimum `|x - y|` over two sorted index lists.
+
+A merge walk over the sorted lists, `O(n + m)`, since this runs over every
+capsule pair.
+
+### pairs_excluding_groups
+
+From `pub fn pairs_excluding_groups(`.
+
+Eligible pairs, additionally dropping any pair whose capsules share a group.
+
+Delegates to `eligible_pairs` so all three eligibility tests are always
+applied together; re-deriving them independently risks silently dropping one.
+
+### new
+
+From `pub fn new(`.
+
+Build the term.
+
+`groups` is the coaxial-chain assignment from `capsule_groups`; pass `None`
+to skip same-chain exclusion. A grouping failure must not silently disable
+exclusion — the fallback of keeping every pair is the caller's responsibility.
+
+### let sum_radii: Vec<f64> = me
+
+From `let sum_radii: Vec<f64> = me`.
+
+Per-pair rest distance is normally 2r, but floored at the built separation
+wherever the design is already tighter, so the term does not fight existing
+packing: a pair that starts closer than 2r is penalised only if it closes further.
+
+### out.push(kp.clone());
+
+From `out.push(kp.clone());`.
+
+Pairs as given are already rung 0..n-1 of the interface, so consecutive
+entries are consecutive base-pair steps, matching what `build_capsules`
+assumes of a segment.
+
+### let mut par = BTreeSet::new();
+
+From `let mut par = BTreeSet::new();`.
+
+Strand capsule: inherit the parent chain by covalent adjacency. The
+search widens one nucleotide at a time and stops at the first
+distance that finds ANY segment, so a linker between two helices can
+inherit both.
+
+### two_duplexes
+
+From `fn two_duplexes(n_bp: usize, sep: f64) -> (Positions, Vec<Vec<(usize, usize)>>)`.
+
+Two parallel ideal duplexes, axes `sep` nm apart along x.
+
+At `sep = 1.2` the backbone spirals interdigitate, where point repulsion
+goes to zero and volumetric exclusion must not.
+
+### for n in [1usize, 4, 11, 12, 30]
+
+From `for n in [1usize, 4, 11, 12, 30]`.
+
+Each row sums to 1 (it is an average), the window is capped at an odd
+value <= n, and edge rows clamp, so the first row's weight on index 0 is
+larger than 1/span.
+
+### let mut last = -1.0;
+
+From `let mut last = -1.0;`.
+
+The module docs' central claim, as a test. Point repulsion costs 78.8 kT
+at 1.8 nm and 0.0 at 1.2 nm; this term must be MONOTONE — closer is
+always costlier, with no window where two helices pass through freely.
+
+### let (e, _) = term(&pos, &segs, false).energy_gradient(&pos);
+
+From `let (e, _) = term(&pos, &segs, false).energy_gradient(&pos);`.
+
+No designed floor here: the floor exists to accept a design's own
+packing, and this built geometry is the geometry under test, so
+flooring would zero every energy by construction.
+
+### for (name, got, want) in [("h=1e-5", r5, 9.6233e-1), ("h=1e-
+
+From `for (name, got, want) in [("h=1e-5", r5, 9.6233e-1), ("h=1e-7", r7, 3.4759e-6)]`.
+
+The clamp-crossing and cancellation ends, held to 10%: these are
+dominated by real structure (clamp geometry, energy magnitude), not by
+rounding.
+
+---
+
+## `rnatwine-core/src/solve/chirality.rs`
+
+### Chirality term (kissing-loop handedness)
+
+Kissing-loop handedness, as a harmonic restraint on the signed tetrahedron
+volume of each base-pair step. A formed KL has one handedness; a reflected
+step has the same bond lengths and angles but the opposite volume sign, so a
+distance-and-angle network alone cannot tell them apart.
+
+This term is attached to the `BendableModel` returned by
+`pipeline.build_solve_model`, not to the model that the plain relaxation
+route solves, so it is never summed into the solved energy. Reference dumps
+label it `chirality_bendable_only` for this reason.
+
+#### Invariants
+
+1. **"Closed" is decided by geometry, never by an annotation.**
+   `ChiralityTerm::for_loops` takes an explicit `is_open` predicate rather
+   than reading one, so a caller cannot supply an annotation-derived answer.
+2. **The sign check is an error, not a warning.** If more than half the built
+   steps sit at the opposite sign to their reference, construction fails with
+   `crate::Error` — a formed KL has one handedness, so a majority sign
+   disagreement means the reference came from the wrong loop.
+
+### Chirality index groups
+
+From `pub fn step_quads(kl: &[(usize, usize)]) -> Vec<[usize; 4]>`.
+
+The 4-point index groups, one per base-pair step of a KL.
+
+Row `k` is `[i_k, j_k, i_{k+1}, j_{k+1}]`, matching the tetrahedron whose
+signed volume encodes that step's handedness.
+
+`kl` must be the antiparallel pair list (`fwd[0]` with `rev[-1]`). A parallel
+pairing gives four points in a different cyclic order and therefore the
+opposite sign on every step, and fails silently since the volumes stay
+self-consistent.
+
+### K_CHIRALITY
+
+From `pub const K_CHIRALITY: f64 = 550.0;`.
+
+Stiffness on the signed step volume, pN/nm^5.
+
+`V` is a volume, so this constant is pN/nm^5. Do not read its magnitude by
+analogy with a stretch constant, and do not transfer it to a KL of different
+geometry without re-running `ChiralityTerm::flip_energy` — the cost scales
+as `V^2`.
+
+### signed_volumes
+
+From `pub fn signed_volumes(pos: &Positions, quads: &[[usize; 4]]) -> Vec<f64>`.
+
+Signed tetrahedron volume (nm^3, times 6) for each quad.
+
+Computes `u . (v x w)`, the scalar triple product — six times the
+tetrahedron volume. `K_CHIRALITY` is calibrated against this scaled value,
+so the factor of 6 must not be "corrected" here.
+
+### accumulate
+
+From `pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64`.
+
+Energy, writing the gradient into a zeroed `3N` buffer.
+Energy, writing the gradient into a zeroed `3N` buffer.
+
+The gradient is analytic and exact: for `V = u . (v x w)` with
+`u = b - a` etc., `dV/db = v x w`, `dV/dc = w x u`, `dV/dd = u x v`, and
+`dV/da` is minus their sum.
+
+### for_loops
+
+From `pub fn for_loops(`.
+
+Build a term covering every KL, open and closed alike, with `v_ref` taken
+from a formed loop.
+
+`is_open` is a caller-supplied predicate over geometry, not an annotation
+lookup — pass geometry openness (the max rung gap, not the mean).
+`reference` names the loop and positions explicitly when supplied; when
+`None`, the first geometrically-closed loop of this design is used.
+
+#### Errors
+
+- no geometrically-formed loop to take a reference from;
+- the reference has the opposite handedness to more than half the built
+  steps.
+
+### let n = q.len().min(v_src.len());
+
+From `let n = q.len().min(v_src.len());`.
+
+Both are truncated to the shorter length, so a KL longer than the
+reference is only partly restrained and a shorter one truncates the
+reference.
+
+### let n = sorted.len();
+
+From `let n = sorted.len();`.
+
+The median averages the two central values on an even count; this
+value is only a diagnostic in the error message, but a wrong number
+there sends the next reader to the wrong loop.
+
+### let (pos, pairs) = kl(1.0);
+
+From `let (pos, pairs) = kl(1.0);`.
+
+A reference of the wrong handedness must be refused, not warned about:
+a formed KL has one handedness, so a majority sign disagreement means
+the reference came from an open or mis-registered loop. Downgrading
+this check to a warning would let that failure through silently.
+
+### let two = vec![pairs.clone(), pairs.clone()];
+
+From `let two = vec![pairs.clone(), pairs.clone()];`.
+
+An open loop is still restrained when some other loop is closed — the
+term covers every KL, open and closed alike, which is how an open one
+gets pulled toward the right handedness.
+
+---
+
+## `rnatwine-core/src/solve/coaxstack.rs`
+
+### Clasp bridge detection in coaxial stacking
+
+From `pub fn kl_bridges(`.
+
+KLs that bridge two otherwise-separate coaxial runs.
+
+A clasp KL is a real chain link: it stacks the two halves it holds together,
+so without it a clasped bundle is enumerated as two chains instead of one.
+
+This is a bridge test, not "add every KL": a loop already sitting inside a
+coax run needs no extra link, and adding one would close a triangle and push
+its segment to degree 3.
+
+### MAX_UNPAIRED_GAP
+
+From `pub const MAX_UNPAIRED_GAP: usize = 3;`.
+
+Unpaired nucleotides a walk may pass through and still call the two flanking
+helices stacked.
+
+A stem->KL junction carries 2; a hairpin turn carries 4 but returns to the SAME
+segment and is rejected on that basis rather than by this cap.
+
+### HINGE_KL_ADJACENT_NT
+
+From `pub const HINGE_KL_ADJACENT_NT: usize = 2;`.
+
+An unpaired run between two different helices is a MOTIF JUNCTION (walked
+through) if it is ADJACENT to a KL's declared fwd/rev range, else it is a HINGE
+(breaks the chain). Both are 2 nt long, so `MAX_UNPAIRED_GAP` alone cannot
+distinguish them — PK adjacency must.
+
+### coax_links
+
+From `pub fn coax_links(`.
+
+`(seg_i, seg_j)` for helices that stack end to end along the strand.
+
+Python: `coax_links`. `drop_branches` removes a bKL's projecting hairpin from
+a KL segment that would otherwise sit at degree 3.
+
+### let mut keep = raw;
+
+From `let mut keep = raw;`.
+
+ITERATE: dropping a branch edge can leave the OTHER end of that same branch
+still over degree 2, because the projecting hairpin attaches to a stem as
+well as to the KL segment. Each pass removes the worst-scoring edge at every
+offending node and recomputes.
+
+### coax_chains
+
+From `pub fn coax_chains(`.
+
+Coaxial chains as lists of segment indices, largest first, plus the segments
+that stack with nothing.
+
+`kl_join` adds clasp KLs as chain links; without it a clasped bundle is
+counted twice.
+
+### unformed_bridges
+
+From `pub fn unformed_bridges(`.
+
+Chain links contributed by a clasp that is open at built geometry.
+
+`kl_bridges` reports topology: which helices the design intends to stack.
+A term taking rest lengths from built geometry across such a link does not
+hold the chain straight, it holds the clasp open.
+
+---
+
+## `rnatwine-core/src/solve/contact.rs`
+
+### Contact/steric repulsion term
+
+Point steric repulsion over a maintained Verlet list.
+
+#### Not part of the solved energy
+
+`ContactTerm` does **not** implement `crate::solve::term::Term`, and
+`crate::solve::elastic::OptionalTerms` has no `contact` slot: it cannot be
+attached to the solved `ElasticModel` energy. It remains public and
+functional via `ContactTerm::energy_gradient` for diagnostics or a future
+bendable route.
+
+The `ElasticModel` inline `contact_gap` / `k_rep` path is a separate
+mechanism inside `energy_gradient` (dormant when `contact_gap = None`).
+
+#### Two functional forms
+
+`Mode::Quadratic` is `0.5*k*(gap-d)^2`: bounded, so total overlap has a
+finite cost and no finite `k` makes overlap infeasible — it only makes it
+expensive.
+
+`Mode::Softcore` is `eps*((sigma/d)^n - 1)`, which diverges as `d -> 0` so
+overlap becomes unreachable rather than merely costly. `n = 2` rather than a
+Lennard-Jones-like 6, chosen because a higher power produces forces steep
+enough near the floor to abort the L-BFGS-B line search.
+
+### Designed-contact exclusion set
+
+From `pub fn designed_contacts(`.
+
+Close pairs present in the as-built structure, as an exclusion set.
+
+The built geometry contains designed contact bands; excluding
+`[floor_nm, tol_nm]` captures them while pairs below `floor_nm` are never
+excluded — see `DESIGNED_FLOOR_NM`.
+
+Returns `(i, j)` with `i < j`.
+
+### Designed-contact onset pairs
+
+From `pub fn designed_onsets(`.
+
+Designed close pairs with each one's own built separation as its onset.
+
+`designed_contacts` treats each pair as a permanent exemption, which lets
+a pair excluded at its built separation later be driven arbitrarily closer
+and never pay anything. Returning `(pair, onset)` instead lets the term
+treat a designed contact as a floor: zero energy at the separation the
+designer chose, rising only if the pair is squeezed tighter than that.
+
+### Exclusion-set assembly from model
+
+From `pub fn for_model(`.
+
+Assemble the exclusion set from a model and its built geometry.
+
+In `DesignedMode::Floor` only pairs not already structurally excluded
+get a floor: `model.exclusions()` holds bonded neighbours, base-paired
+partners and the duplex neighbourhood, which are close by construction
+rather than by design, and a floor on them would fight the bonded terms.
+
+### Contact energy/gradient invariants
+
+From `pub fn energy_gradient(&mut self, pos: &Positions) -> (f64, Vec<f64>)`.
+
+Repulsion energy and its analytic gradient.
+
+Flat `3N` gradient, zeroed here rather than by a caller since this is
+not a `crate::solve::term::Term` and has no accumulation contract to
+honour.
+
+Every return path goes through the designed-contact floor: the floor
+governs pairs between `gap` and their own larger built separation,
+where the main term contributes nothing and returns early. The floor
+must be applied on every path, not only the final return, or those
+pairs go unpenalised until they fall below the global gap.
+
+### ContactTerm
+
+From `pub struct ContactTerm`.
+
+Soft steric repulsion over a maintained neighbour list.
+
+Deliberately does not implement `crate::solve::term::Term` — see the
+module docs. It cannot be attached to an `ElasticModel`.
+
+The term is stateful: it caches a neighbour list and the positions it was
+built at. That state is a pure optimisation — `Self::energy_gradient`
+returns the same value whatever the cache contains, which
+`Self::verify_cache` checks.
+
+### if dd <= 1e-12
+
+From `if dd <= 1e-12`.
+
+Exactly coincident nucleotides must not be dropped: under a
+divergent potential that would score the worst configuration
+(perfect superposition) as free. Nudge onto an arbitrary but
+definite axis so they carry the floor penalty and a pushing force.
+
+### floor_energy
+
+From `fn floor_energy(&self, pos: &Positions) -> (f64, Vec<f64>)`.
+
+Quadratic penalty for a designed pair squeezed below its built
+separation.
+
+Always quadratic, even when the main term is softcore: these pairs
+start exactly at their onset, where a divergent form would be poorly
+scaled.
+
+### verify_cache
+
+From `pub fn verify_cache(&mut self, pos: &Positions, tol: f64) -> bool`.
+
+Does the cached list give the same answer as a fresh one?
+
+The Verlet guarantee is only as good as the skin logic; this checks
+that the optimisation is not silently dropping contacts.
+
+### assert!(
+
+From `assert!(`.
+
+SIGN CONVENTION: this is dE/dx, not the force. Vertex 1 sits at +x and
+must be pushed further +x, so its gradient is negative (descent moves
+against the gradient). Getting this backwards inverts the term into an
+attraction.
+
+### let mut t = bare(CONTACT_GAP_NM);
+
+From `let mut t = bare(CONTACT_GAP_NM);`.
+
+Total overlap costs 0.5*k*gap^2 = 4.41 pN.nm = 1.03 kT at k = 50, while a
+5 deg/bp bend of an 11-bp stack costs 4.4 kT: a clash is cheaper than a
+bend and the solver rationally interpenetrates.
+
+### let mut t = bare(CONTACT_GAP_NM); (2)
+
+From `let mut t = bare(CONTACT_GAP_NM);`.
+
+The case an exclusion misses: a pair between `gap` and its built
+separation. At 0.459 nm with a 0.5095 nm onset the main term
+contributes nothing (0.459 > gap = 0.42), so only the floor can charge it.
+
+---
+
+## `rnatwine-core/src/solve/crossover.rs`
+
+### Crossover angle restraint
+
+A saturating three-point angle restraint at every crossover, pulling each
+toward the natural out-of-plane angle a free crossover prefers.
+
+#### The one term that is NOT zero at the built geometry
+
+Every other term in the adopted set rests at the input geometry and therefore
+contributes nothing there. This one does not: an RNA origami forces its
+crossovers parallel, so the folded state is strained, and representing that
+stored tension is the entire point.
+
+Resting this term at the built angle would delete the only term that knows
+the input is strained.
+
+#### Two instances, one type
+
+`CrossoverAngle` is instantiated twice on the adopted path:
+
+1. as the **crossover** term, over junctions classified `crossover` by
+   `crate::solve::junction::find_junctions`, with the flat-bottom band on;
+2. as the **kl_coax** term via `kl_coaxial_term`, over `stemA | KL | stemB`
+   triples, with no band and a rest angle measured from the design's own
+   formed loops.
+
+The second is not a separate physics — it is the same restraint applied to a
+different triple set.
+
+### Crossover rejection criterion
+
+From `pub fn find_crossover_angles(`.
+
+Locate crossovers and build the three centroid groups for each.
+
+Returns `(accepted, rejected)`.
+
+#### The antiparallel test, and why it rejects rather than clamps
+
+A crossover joins two stacks running roughly antiparallel along the lattice, so
+the three-point angle `far_a - junction - far_b` should be near 180 deg (forced
+parallel) and never far below it. A large built bend is not the crossover
+bending: it means the two centroid arms point the same way, so the angle opens
+on the other side of the junction and the construction is invalid. Restraining
+that quantity would restrain something other than what the name says, so it is
+rejected.
+
+### Crossover saturation form
+
+From `pub struct CrossoverAngle`.
+
+Saturating three-point angle restraint.
+
+`rest` is the restrained three-point angle in radians (`pi - rest_bend`), so a
+rest *bend* of 24.1 deg means a rest angle of 155.9 deg.
+
+#### The saturation, and why it is not a plain harmonic
+
+`E = cap * (1 - exp(-x))` with `x = 0.5 k d^2 / cap`. For small `d` this is
+`0.5 k d^2` — an ordinary harmonic — and it saturates smoothly at `cap` for
+large `d`. An unbounded harmonic would invent strain no real stack could
+store; the cap is set at a stacking free energy (3.4 kcal/mol) because that is
+what a crossover can actually give up.
+
+The gradient inherits `exp(-x)`, so a fully saturated crossover exerts almost
+**no** force.
+
+### Flat-bottom band performance
+
+From `pub band: Option<(f64, f64)>,`.
+
+Flat-bottom band in **bend** radians, `(lo, hi)`, when active.
+
+Inside the band the energy is exactly zero and so is the gradient.
+
+**Measured worse than the single-angle form** on the one criterion tied to
+experiment, which is worth knowing before treating the band as an
+improvement: over 17 designs and 94 crossovers scored against the
+experimental band 9.2-26.7 deg, the single angle at 24.1 deg (k=409) hit
+64/94 (68%) while the flat band (k=1235) hit only 39/94 (41%). The flat
+bottom has zero gradient inside the band, so it only pushes crossovers to
+the nearest *edge*, and with the saturation cap far-outside crossovers feel
+almost no force — edge-parked crossovers then get pushed back out by the
+lattice. Clash and planarity do not separate the two forms, so the band
+criterion is the only discriminator and it favours the single angle.
+
+The band's premise (theta is per-site, 84% of variance between sites) is
+still correct, but acting on it needs per-crossover rest angles, which is
+unsolved. **The adopted path runs with the band ON**, which is the reproduced
+behaviour.
+
+### KL coaxial triple construction
+
+From `pub fn kl_coaxial_records(`.
+
+Build `stemA | KL | stemB` triples, one per kissing loop.
+
+Returns `(records, info)`.
+
+#### The physics
+
+When a KL forms, the KL-KL interface and both flanking helices become
+essentially **one unit**, so the phase at the interface has to match and any
+offset must be averaged out over the helix length by over/under-twisting rather
+than by kinking at the bulge.
+
+#### The rest angle is MEASURED, not assumed
+
+It is the median built angle over the design's already-formed loops. A nominal
+180 deg would fight whatever alignment the exporter's own formed loops have.
+Taking it from a formed loop in the same design makes the term add ~0 energy
+where the input is already correct, and drives an open loop toward the
+alignment its formed siblings have.
+
+#### Anchoring is per NUCLEOTIDE, not per base-pair midpoint
+
+For an **open** loop the two halves are far apart, so the pair midpoint lands
+in empty space and no bulge is within tolerance of it. A midpoint-anchored
+search would silently skip exactly the loop that needs to close, making the
+term a no-op on the case that matters most.
+
+`bulge_pairs` are the trans-WC non-canonical pairs from
+`model::kissing_loop::bulge_pairs`, passed in because that module belongs to the
+KL track.
+
+### Crossover test fixture geometry
+
+From `pub(super) fn crossover_pair(`.
+
+Two side-by-side stacks joined at one end — the geometry of a real
+lattice crossover.
+
+A crossover is two stacks one helix diameter apart (~2.3 nm) whose
+*proximal* ends are sequence-adjacent while their distal ends run away
+in opposite directions, so the three-point angle `far_a - junction - far_b`
+sits near 180 deg when the lattice forces the two helices parallel. Two
+arms radiating from a shared point instead builds a coaxial junction,
+not a crossover, and `find_junctions` classifies it accordingly.
+
+Stack A runs from `z = 0` down to `z = -L` at `x = 0`; stack B runs from
+`z = 0` up to `z = +L` at `x = sep`, tilted by `bend_deg` so the arms are
+`180 - bend_deg` apart. Indices interleave the two stacks' proximal ends so
+they are sequence-adjacent.
+
+### Collinear-fixture parity residual
+
+From `const PY_COLLINEAR_AT_REST: f64 = 1.234_971_826_762_354_5e-9;`.
+
+NOT zero, and the residual is a PARITY VALUE. The fixture is exactly
+collinear, and the cosine is clamped to `1 - 1e-12` rather than 1 to keep
+the `1/sin` gradient factor finite (see `accumulate`). So even at rest the
+term reads an angle of `acos(-1 + 1e-12)` instead of pi, off by
+-1.4141979196580223e-6 rad, and pays `0.5 k d^2` on it.
+
+The expected value is 1.2349718267623545e-09 (hex 0x1.53776aa2a1b5dp-30).
+Two mechanisms compose to make it that, and asserting it pins both:
+
+  1. The CLAMP. `d = acos(-1 + 1e-12) - pi = -1.4141979196580223e-6`,
+     not 0. Clamping at exactly 1.0 would give E = 0 here and NaN in
+     the gradient.
+  2. `1 - exp(-x)` CANCELLATION. `x = 0.5 k d^2 / cap = 5.228e-11`, so
+     `exp(-x) = 0.999999999947...` and the subtraction keeps only ~6
+     significant digits. The closed form `0.5 k d^2` gives
+     1.2349726793084357e-9 — different in the 7th digit. Both codebases
+     land on the same value because they do the same arithmetic in the
+     same order, which is the point of asserting the term's output
+     rather than a closed form.
+
+### N_REF_BP
+
+From `pub const N_REF_BP: usize = 6;`.
+
+Base pairs at each end used to define a centroid.
+
+One helical turn is 11 bp; 6 averages out most of the base-pair-midpoint spiral
+(the artefact that makes short-stem axis fits unreliable) while still leaving a
+usable lever arm on a 13-bp stem.
+
+### MIN_STACK_BP
+
+From `pub const MIN_STACK_BP: usize = 8;`.
+
+Skip stacks shorter than this.
+
+Below ~8 bp a centroid pair does not define a direction well enough to restrain
+an angle to a few degrees.
+
+### MAX_BUILT_BEND_DEG
+
+From `pub const MAX_BUILT_BEND_DEG: f64 = 75.0;`.
+
+Maximum built bend, degrees, before a crossover triple is rejected as invalid.
+
+Generous on purpose: forced-parallel crossovers bend only a few degrees, and
+even the loosest genuine ones stay well under this.
+
+### NATURAL_BEND_LO_DEG
+
+From `pub const NATURAL_BEND_LO_DEG: f64 = 8.2;`.
+
+Lower edge of the flat-bottom band, degrees of bend away from collinear.
+
+Band is the 10th-90th percentile bend over sheet/bundle RNA crossovers.
+**Must not include PX/aptamer tiles** — a different motif, non-parallel.
+
+### KL_COAX_CAP_KCAL
+
+From `pub const KL_COAX_CAP_KCAL: f64 = 3.4;`.
+
+Saturation cap for the KL coaxial term, kcal/mol.
+
+Same reasoning as the crossover term: an unbounded harmonic invents strain no
+real stack could store.
+
+### reason: format!(
+
+From `reason: format!(`.
+
+Python's "%.0f" rounds half to even; Rust's "{:.0}" rounds half
+away from zero. The strings can differ only on an exact .5, and
+the field is diagnostic.
+
+### accumulate
+
+From `pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64`.
+
+Energy, writing the gradient into a zeroed `3N` buffer.
+
+The gradient distributes each centroid's force evenly over that centroid's
+nucleotides — the derivative of the mean, not a per-nucleotide weighting.
+
+### let c = dot(uh, vh).clamp(-1.0 + 1e-12, 1.0 - 1e-12);
+
+From `let c = dot(uh, vh).clamp(-1.0 + 1e-12, 1.0 - 1e-12);`.
+
+Clamped to +/-(1 - 1e-12), NOT to +/-1: at exactly +/-1 the `1/sin`
+factor in the gradient is singular. Clamping to 1.0 would give a
+NaN gradient on a perfectly collinear triple.
+
+### let stem_run = |c: usize| -> Option<Vec<(usize, usize)>>
+
+From `let stem_run = |c: usize| -> Option<Vec<(usize, usize)>>`.
+
+`n_stem` base pairs walking away from bulge nucleotide `c`, on c's OWN
+strand. Tries -1 then +1 and takes the first direction yielding at least
+3 paired steps.
+
+### median
+
+From `fn median(v: &[f64]) -> Option<f64>`.
+
+Median, matching `numpy.median`: the mean of the two central values on an even
+count. `None` for an empty slice (numpy returns NaN with a warning; the caller
+here must skip instead).
+
+### kl_coaxial_term
+
+From `pub fn kl_coaxial_term(`.
+
+`CrossoverAngle` configured as a KL coaxial-alignment restraint.
+
+Returns `(term, info)`; `term` is `None` when the design has no formed loop
+to take the rest angle from — skip rather than guess.
+
+The rest is passed as a *bend* of `180 - rest_deg`, which
+`CrossoverAngle::from_records` converts back to an angle.
+
+### built_angle
+
+From `fn built_angle(t: &CrossoverAngle) -> f64`.
+
+The measured three-point angle of the fixture, degrees.
+
+NOT `180 - bend_deg`. The angle is between *centroid* arms: `far_a` is the
+mean of 6 distal base pairs and `mid` the mean of the 4 proximal ones from
+both stacks, so the arms start from a point offset toward stack B rather
+than from stack A's own axis.
+
+### let at_rest = CrossoverAngle::from_records(
+
+From `let at_rest = CrossoverAngle::from_records(`.
+
+And a crossover already AT its rest angle costs nothing. Rather than
+hunting a fixture bend that lands on 155.9 deg, set the rest to the
+fixture's own measured angle — same term, same code path.
+
+### let (pos, segs) = crossover_pair(11, 140.0, 2.3);
+
+From `let (pos, segs) = crossover_pair(11, 140.0, 2.3);`.
+
+When both centroid arms point the same way the angle opens on the
+wrong side of the junction, giving built bends beyond
+`MAX_BUILT_BEND_DEG` that are not crossovers bending at all.
+
+### for band in [None, Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_H
+
+From `for band in [None, Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG))]`.
+
+Single-angle form, and band form outside the band (inside it the
+gradient is identically zero and there is nothing to check).
+Off-collinear fixture, deliberately: at exactly collinear the angle is
+a cusp — `theta = acos(u.v)` has infinite slope there, so a central
+difference straddles the vertex and reports spurious relative error.
+
+---
+
+## `rnatwine-core/src/solve/curl.rs`
+
+### Curl term
+
+Curl restrains a helix's roll about its own axis — where on the
+circumference a crossover leaves — harmonically at the built azimuth,
+leaving propeller twist comparatively free.
+
+Rest angle is the built azimuth, so designed curvature is free. Pair with
+`propeller_scale` well below 1 relative to curl's scale.
+
+`CurlTerm::energy_gradient` freezes the helix axis for the duration of one
+gradient call and central-differences only the four flanking nucleotides per
+record. It is therefore the exact derivative of the *frozen-axis* energy, and
+only an approximation of `CurlTerm::energy`, which refits the axis on every
+evaluation. This approximation must not be "fixed": an analytic axis-tracking
+gradient would follow a different descent path and change every downstream result.
+
+`curl_term = true` stalls or fails to converge on box-type designs;
+`curl_term = false` converges normally there. Do not change the default to work
+around it — that changes every other design too.
+
+### Curl stiffness constant
+
+From `pub const K_CURL: f64 = 1400.0;`.
+
+Curl stiffness, pN*nm/rad^2.
+
+Calibrated from base stacking, the interaction that fixes where a crossover
+leaves the circumference. Substantially stiffer than `propeller::K_PROPELLER`
+by design. Do not raise this without checking that a kissing loop can still
+close — a term that outprices loop closure breaks it.
+
+### Axis-fit stack length floor
+
+From `pub const MIN_AXIS_BP: usize = 8;`.
+
+Minimum stack length, bp, for a trustworthy axis fit.
+
+`exact_axis` needs only 4 midpoints, but a floor is still needed for accuracy
+on deformed structures: below it, mean and worst-case axis error against a
+full fit grow sharply. The floor applies to both flanking stacks per crossover.
+
+### Exact axis midpoint floor
+
+From `pub const MIN_EXACT_MIDPOINTS: usize = 4;`.
+
+Minimum midpoints for the exact axis construction (4 = two second differences).
+
+`exact_axis` is exact on ideal helices but on deformed structures needs >=8
+midpoints to stay within ~2 deg. Other modules' stack-length floors must not
+all be collapsed to this value.
+
+### Exact axis construction
+
+From `pub fn exact_axis(m: &[Vec3]) -> Option<Vec3>`.
+
+Helix axis from base-pair midpoints, in closed form rather than by line fitting.
+
+For an ideal helix the midpoint steps `d_i = m_{i+1} - m_i` share one axial
+component and differ only by a rotation about the axis, so every second
+difference `d_{i+1} - d_i` lies in the plane perpendicular to it. The axis is
+therefore the null direction of those second differences — exact from four
+midpoints, with no one-turn requirement.
+
+Taking the smallest singular vector of the whole set, rather than one cross
+product, averages real deformation instead of trusting a single pair.
+
+Returns `None` when there is not enough stack to form two second differences,
+and falls back to the mean step for a straight run whose second differences
+vanish — for an untwisted run the step direction *is* the axis.
+
+### Curl frozen-axis gradient
+
+From `pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64`.
+
+Energy and gradient by the frozen-axis finite difference.
+
+Refits every record's axis once and freezes it, then for each of the 4
+flanking slots and 3 coordinates perturbs every record's slot nucleotide
+by `+/-h` simultaneously and central-differences the frozen-axis energy.
+
+Batching across records is observable: where the same nucleotide appears
+in two records' same slot, the batched form differences their sum and
+accumulates the shared derivative twice; this must be preserved.
+`h = 1e-5`, not the 1e-6 used elsewhere — the energy is a wrapped
+arctangent of projected vectors, and at 1e-6 cancellation is worse than
+the truncation error it saves.
+
+### azimuth
+
+From `pub fn azimuth(pos: &Positions, pa: (usize, usize), pb: (usize, usize), u: Vec3) -> Option<f64>`.
+
+Angle (rad) of the inter-helix direction about axis `u`, referenced to A's own
+base-pair vector.
+
+Both vectors are projected perpendicular to `u`, so this is a pure roll —
+unaffected by propeller twist or by sliding along the axis.
+
+### curl_pairs
+
+From `pub fn curl_pairs(`.
+
+One record per crossover: defining nucleotides plus the built curl azimuth.
+
+A record needs helix A long enough to fit an axis plus the two flanking base
+pairs. `axis_nt` stores the nucleotide indices whose midpoints define A's
+axis, so the gradient knows every coordinate the observable depends on — even
+though the frozen-axis gradient then chooses not to difference them.
+
+### e_batch
+
+From `pub fn e_batch(&self, pos: &Positions, axes: &[Option<Vec3>]) -> Vec<f64>`.
+
+Per-record energy for all records at once, against given axes.
+
+This is the function the frozen-axis gradient differences, and the one a
+per-term gradient check must difference too.
+
+### energy
+
+From `pub fn energy(&self, pos: &Positions) -> f64`.
+
+Energy with the axis refitted per evaluation.
+
+This is the term's true energy. `Self::energy_gradient` does *not*
+differentiate it — see the module docs.
+
+### wrap180
+
+From `pub fn wrap180(d: f64) -> f64`.
+
+Wrap a degree value to `(-180, 180]`.
+
+Rust's `%` is a remainder (sign follows the dividend) where a modulo (sign
+follows the divisor) is needed here, so `rem_euclid` is the correct operator;
+using `%` would put negative deviations 360 deg out.
+
+---
+
+## `rnatwine-core/src/solve/elastic.rs`
+
+### Elastic model construction
+
+An elastic network: vertices, stretch edges, bending triples, and the
+optional physics terms, with `ElasticModel::energy_gradient` over them.
+Optional terms are provided through `crate::solve::term::Term`; the
+accumulation order and the zeroed-scratch convention determine the total.
+
+#### Units
+
+`pos0` is whatever unit the caller built the model in. `io::elastic_build`
+builds in **nm**, which is what the tuned stiffnesses in `crate::units`
+are calibrated against.
+
+### Bend triple Voronoi length
+
+From `pub l_avg: Vec<f64>,`.
+
+Voronoi length per triple, taken from the **rest** configuration, not
+the current one. This is the integration weight turning the per-triple
+angle penalty into a discretised line integral of curvature; keeping it
+fixed to the rest configuration makes the analytic gradient exact (a
+configuration-dependent length would add a `dk/dx` term) and keeps a
+uniformly stretched rod's bending rigidity unchanged by the stretch.
+Zero-length triples are clamped to 1.0.
+
+### Edge deviation cap
+
+From `pub enum MaxDev`.
+
+Optional per-edge deviation cap, in the same length unit as `rest_len`.
+
+Beyond `|L - rest| > max_dev` the stretch energy becomes **linear**, so the
+force saturates at `k_edge * max_dev` instead of growing without bound.
+
+Modelled as `Option<f64>` per edge rather than an uncapped value encoded as
+infinity: infinite values used in a vectorised select can propagate `NaN`
+even on branches the mask marks unused. `Self::get` returns `None` for
+uncapped.
+
+### Optional term set
+
+From `pub struct OptionalTerms`.
+
+The adopted path's nine optional physics terms, in nine named slots.
+
+An explicit struct of named `Option` fields keeps the term set greppable:
+with an anonymous `Vec<Box<dyn Term>>`, "is the twist term on?" becomes a
+search.
+
+The payloads are `Box<dyn Term>`; see `crate::solve::term` for what a
+term must provide and for the accumulation contract that keeps the total
+reproducible.
+
+#### No `contact` slot
+
+Point steric repulsion is intentionally absent: `crate::solve::contact::ContactTerm`
+does not implement `Term`, so it cannot be attached here. The inline
+`contact_gap` / `k_rep` repulsion path below is a separate mechanism and
+is ported inside `energy_gradient`.
+
+### Capsule exclusion term
+
+From `pub capsule: Option<Box<dyn Term>>,`.
+
+Volumetric exclusion between helices as capsule chains.
+
+The only steric term in the adopted solved energy. A point-based term
+is non-monotone for parallel duplexes — cost can drop back to zero at
+close separation once backbones interdigitate without any two points
+being close — so capsule (segment) exclusion is used instead.
+
+### Crossover angle restraint
+
+From `pub crossover: Option<Box<dyn Term>>,`.
+
+Saturating three-point crossover angle restraint, pulling every
+crossover toward its natural out-of-plane angle
+(`crate::units::NATURAL_CROSSOVER_ANGLE_DEG`).
+
+Unlike the other terms here this one is not zero at the built
+geometry: an RNA origami forces its crossovers parallel, so the folded
+state is strained by construction.
+
+### Twist restraint necessity
+
+From `pub twist: Option<Box<dyn Term>>,`.
+
+Per-step twist restraint.
+
+Required for the model to have any torsional stiffness: the stack
+truss is a mechanism with `n-2` internal zero-energy modes for an
+n-bp stack, and over/under-twist is one of them, so without this term
+it re-winds at ~0 kT. Stiffer stretch edges or added diagonals cannot
+substitute for an explicit per-step penalty on base-pair azimuth.
+
+### KL half-pose restraint
+
+From `pub kl_pose: Option<Box<dyn Term>>,`.
+
+Half-to-half KL pose.
+
+`kl_register` fits the whole 12-nt unit with one Kabsch fit, which
+absorbs a wrong relative pose between the two halves into its own
+rigid-body freedom and under-reports it substantially. This term
+anchors on one half and restrains the other to the formed-loop
+template's ideal spacing.
+
+### Curl (helix roll) term
+
+From `pub curl: Option<Box<dyn Term>>,`.
+
+Helix roll about a neighbour at a crossover — the mode that rolls a
+sheet or kinks a loop out of plane.
+
+Deliberately stiffer than the propeller term, which prices the
+crossing angle a flat design already holds far from its free value.
+Its gradient is a deliberate frozen-axis finite difference and must
+stay one; an analytic axis-tracking version would follow a different
+descent path. Known to stall on box-type designs.
+
+### Bending energy formula and l_avg
+
+From `fn bend_energy_gradient(`.
+
+Bending energy, gradient and per-vertex split.
+
+`E = 1/2 (k_bend / l_avg) (theta - rest_angle)^2` per triple, `theta` the
+turning angle at the middle vertex.
+
+`l_avg` is the Voronoi integration length taken from the **rest**
+configuration, not the current one — see `BendTriples::l_avg`. This
+keeps the analytic gradient exact (a configuration-dependent `l_avg`
+would add a `dk/dx` term) and keeps a uniformly stretched rod's bending
+rigidity unchanged by the stretch.
+
+`sin(theta)` is floored via `sqrt(max(1 - cos^2, 1e-12))`: at a straight
+or fully folded triple the derivative of `arccos` is singular, and the
+floor bounds the resulting force instead of returning `inf`.
+
+### pub kl_coax: Option<Box<dyn Term>>,
+
+From `pub kl_coax: Option<Box<dyn Term>>,`.
+
+KL coaxial-alignment restraint.
+
+Holds `stemA | KL | stemB` collinear so a formed loop and its flanking
+helices behave as one unit.
+
+### pub propeller: Option<Box<dyn Term>>,
+
+From `pub propeller: Option<Box<dyn Term>>,`.
+
+Crossover propeller restraint.
+
+Prices relative rotation between the two stacks joined at a crossover
+by a single inter-stack edge (a ball joint), which otherwise costs
+~0 kT. Uses a finite-difference gradient, like `curl`.
+
+### pub bend_balance: Option<Box<dyn Term>>,
+
+From `pub bend_balance: Option<Box<dyn Term>>,`.
+
+Bend balance across a rigid KL.
+
+Restrains only the difference between the two flanking stems' angles
+to the through-motif chord, leaving the total bend free. Not zero at
+the built geometry when the built layout is already asymmetric.
+
+### TERM_ORDER
+
+From `pub const TERM_ORDER: [&str; 9] = [`.
+
+The order `ElasticModel::energy_gradient` accumulates the optional terms in.
+
+Load-bearing, not cosmetic: floating-point addition is not associative, so
+a different accumulation order does not reproduce a given total
+bit-for-bit.
+
+`stretch` and `bend` come first and are not in this list; the inline
+`contact_gap` repulsion comes last, after `capsule`.
+
+### attached_mut
+
+From `fn attached_mut(&mut self) -> Vec<&mut Box<dyn Term>>`.
+
+Every attached term, in `TERM_ORDER`.
+
+`&mut` because `Term::energy_gradient` takes `&mut self` — stateful
+terms (Verlet lists, cached eligibility groups) mutate as they evaluate.
+
+### let mut out: Vec<&mut Box<dyn Term>> = Vec::with_capacity(TE
+
+From `let mut out: Vec<&mut Box<dyn Term>> = Vec::with_capacity(TERM_ORDER.len());`.
+
+Written as an explicit list rather than a loop over names so the borrow
+checker can see the nine disjoint field borrows. The order must match
+TERM_ORDER; `slot_names` below is the test that it does.
+
+### EnergyGradient
+
+From `pub struct EnergyGradient`.
+
+What `ElasticModel::energy_gradient_full` returns.
+
+A named struct keeps the optional pieces from being positional, and makes
+`per_vertex: None` distinguishable from an all-zero split.
+
+### pub per_vertex: Option<Vec<f64>>,
+
+From `pub per_vertex: Option<Vec<f64>>,`.
+
+Per-vertex energy, each term's energy shared over its participating
+vertices. Used for strain-density colouring in the GUI. `None` unless
+asked for.
+
+Not a partition of the total: only stretch, bending and the point
+contact term are split per vertex, so `per_vertex.sum() < energy`
+whenever an object term is attached. The colouring shows truss strain,
+not total strain.
+
+### new
+
+From `pub fn new(`.
+
+Build a model, defaulting rest lengths and rest angles from `pos0`.
+
+`k_edge` / `k_bend` accept either one value (broadcast) or one per
+edge/triple. `rest_len` / `rest_angle` of `None` are measured from `pos0`.
+
+#### Errors
+
+`Error::Inconsistent` when an array length does not match the edge or
+triple count, or when an index is out of range for `pos0`.
+
+### angles
+
+From `pub fn angles(&self, pos: &Positions) -> Vec<f64>`.
+
+Turning angles at each triple's middle vertex, radians.
+
+The denominator is guarded against zero and the argument to `arccos`
+is clipped to `[-1, 1]`; without the clip a rounding excursion past
+1.0 makes `arccos` return `NaN`.
+
+### energy_gradient
+
+From `pub fn energy_gradient(&mut self, pos: &Positions) -> (f64, Vec<f64>)`.
+
+Total energy and its analytic gradient at `pos`.
+
+See `Self::energy_gradient_full` for the per-vertex split and the
+itemisation.
+
+The gradient is flat `3N`, row-major, matching `Positions::as_slice`
+so it can be handed straight to the minimiser.
+
+### energy_gradient_full
+
+From `pub fn energy_gradient_full(`.
+
+Energy, gradient, and optionally the per-vertex split and the per-term
+itemisation.
+
+The itemisation is computed here rather than by re-deriving stretch and
+bend separately, so there is only one implementation of the physics to
+keep in step; the itemisation must reproduce the total exactly.
+
+#### Accumulation order
+
+stretch, bend, then `TERM_ORDER`, then the inline `contact_gap`
+repulsion. Not negotiable: floating-point addition is not associative,
+so a different order does not reproduce a given total bit-for-bit.
+
+### let mut scratch = vec![0.0; n * 3];
+
+From `let mut scratch = vec![0.0; n * 3];`.
+
+Each term gets a zeroed scratch buffer and its result is added in whole;
+accumulating directly into `grad` would change the summation order and
+differ in the last bits.
+
+### if self.bend.triples.is_empty() || self.bend.k_bend.iter().a
+
+From `if self.bend.triples.is_empty() || self.bend.k_bend.iter().all(|&k| k == 0.0)`.
+
+A zero-stiffness triple still contributes a (zero) gradient that the
+singular `1/sin` factor could turn into NaN at a degenerate angle, so
+an all-zero-stiffness model skips the loop entirely.
+
+### v[a] += e_tri / 3.0;
+
+From `v[a] += e_tri / 3.0;`.
+
+Each triple's energy is shared equally over its three vertices,
+adding the same third to each — including when two indices
+coincide, which accumulates rather than overwrites.
+
+### pub grad_norm: f64,
+
+From `pub grad_norm: f64,`.
+
+**L-infinity** gradient norm over the FREE vertices at the returned
+structure — the largest single-coordinate force. This is the L-inf norm,
+not the L2 norm some other routes report; the two are not comparable, and
+the difference grows with problem size. To compare across routes or
+designs, normalise by the norm at the starting structure and quote the
+ratio — `Self::grad_ratio`.
+
+### grad_ratio
+
+From `pub fn grad_ratio(&self) -> f64`.
+
+`grad_norm / grad_norm0` — how far the solve drove the force down, as a
+dimensionless number comparable across designs and routes. Do not
+describe a capped run as unconverged, or as converged, without quoting
+this ratio.
+
+### relax_observed
+
+From `pub fn relax_observed<O>(`.
+
+`relax` with an observer, for progress reporting and cancellation.
+
+The observer sees the **free-variable vector**, not the full position array:
+the fixed rows are not in it. `crate::solve::lbfgs::Progress::grad_inf` is
+the same infinity norm `RelaxResult::grad_norm` reports.
+
+#### Errors
+
+As `relax`.
+
+### let fixed_set: std::collections::BTreeSet<usize> = fixed.ite
+
+From `let fixed_set: std::collections::BTreeSet<usize> = fixed.iter().copied().collect();`.
+
+The free set is SORTED and DEDUPLICATED: the order fixes the layout of the
+parameter vector, and a different order gives the minimiser a permuted
+problem and a different iterate sequence.
+
+### let c = (dot(e1, e2) / (norm(e1) * norm(e2) + 1e-300)).clamp
+
+From `let c = (dot(e1, e2) / (norm(e1) * norm(e2) + 1e-300)).clamp(-1.0, 1.0);`.
+
+The additive 1e-300 guard keeps a zero-length leg from dividing by
+zero; the clamp keeps a rounding excursion past 1.0 from making
+arccos NaN.
+
+---
+
+## `rnatwine-core/src/solve/graph.rs`
+
+### find
+
+From `pub fn find(&mut self, i: usize) -> usize`.
+
+The representative of `i`, compressing the path.
+
+#### Panics
+
+If `i >= len()`.
+
+### union
+
+From `pub fn union(&mut self, a: usize, b: usize) -> bool`.
+
+Merge the sets of `a` and `b`. Returns `true` if they were distinct.
+
+#### Panics
+
+If either index is out of range.
+
+### connected
+
+From `pub fn connected(&mut self, a: usize, b: usize) -> bool`.
+
+Are `a` and `b` in the same set?
+
+#### Panics
+
+If either index is out of range.
+
+---
+
+## `rnatwine-core/src/solve/junction.rs`
+
+### Junctions between helical stacks
+
+Junctions between helical stacks: how they are found, how they are classified
+(`coaxial` / `crossover` / `linker`), and where each rest angle comes from.
+`crate::solve::curl`, `crate::solve::propeller` and
+`crate::solve::crossover` all enumerate their records over `find_junctions`'s
+`crossover` junctions.
+
+#### `COAXIAL_K_THETA` is reporting only
+
+`COAXIAL_K_THETA` does **not** enter the energy. `ElasticModel::energy_gradient`
+never reads a junction's `k_theta`; the only thing a coaxial junction contributes
+to the solved model is the *stretch* edge that `coaxial_stack_edges` emits at
+`COAXIAL_K_SEP`. The angular stiffness is carried on the `Junction` record
+for `junction_report` and for terms that choose to read it.
+
+#### Domain rule 7
+
+`stack_axis`'s own bias can exceed real junction deviations, so a single design's
+coaxial angles must not be read as strain. The correct path is
+`junction_reference` on an undeformed sibling, passed back in as
+`reference_angles`; without it, crossover and linker rest angles fall back to the
+built angle and coaxial ones to the ideal 0 or pi.
+
+### Coaxial end separation threshold
+
+From `pub const COAXIAL_END_SEP_NM: f64 = 0.60;`.
+
+Maximum end-to-end separation for two stacks to count as coaxially stacked, nm.
+
+One base-pair rise is ~0.281 nm and a genuine coaxial stack has its terminal
+base pairs stacked directly, so the midpoint separation is about one rise; a
+crossover between adjacent helices puts them ~2.3 nm apart (one helix diameter).
+
+### Coaxial midpoint separation
+
+From `pub const COAXIAL_MIDPOINT_SEP_NM: f64 = 0.427;`.
+
+Terminal base-pair-midpoint separation of two coaxially stacked helices, nm.
+
+**This is a diagnostic, not the rest length of any restraint.**
+`coaxial_stack_edges` restrains the closest *nucleotide* pair, which sits
+further apart because a backbone site is offset from the base-pair midpoint.
+Passing this value as `rest_nm` would pre-strain every coaxial junction, which
+is why `coaxial_stack_edges` rejects exactly that argument.
+
+### Stack axis fitting
+
+From `pub fn stack_axis(pos: &Positions, pairs: &[(usize, usize)]) -> Vec3`.
+
+Unit helical axis of a stack, fitted as a **screw** axis.
+
+A line (SVD) fit to base-pair midpoints does not work: an oxDNA coordinate is a
+*backbone site*, so a base-pair midpoint orbits the helix axis rather than lying
+on it, and a line fit reads that spiral as a bent rod, surfacing as spurious
+tens-of-degrees "deviation" at junctions that are in fact perfectly stacked.
+Averaging cross products of successive midpoint steps does not fix it either:
+those per-step estimates rotate steadily along the stack.
+
+What works is the rotation axis of the frame-to-frame transform, averaged over
+the stack: `R = F_{k+1}^T F_k`, take its unit-eigenvalue eigenvector.
+
+**Its accuracy on inter-stack ANGLES is much weaker than that suggests** — the
+method bias can exceed the real deviations it would be used to measure. See the
+module docs on domain rule 7.
+
+Fewer than three pairs falls back to the end-to-end midpoint direction.
+
+### Junction enumeration and classification
+
+From `pub fn find_junctions(`.
+
+Enumerate junctions between helical stacks and assign each a rest angle.
+
+`reference_angles` maps `(body_a, body_b)` to a rest angle measured on an
+undeformed sibling; without one, angles fall back to the built value (see the
+module docs).
+
+Two stacks are joined when a nucleotide of one is within `MAX_SEQ_GAP`
+positions in sequence of a nucleotide of the other. The split into
+coaxial/crossover/linker is then **geometric**: in a raster-folded origami the
+strand leaves one helix and enters the next with the same index step, so
+sequence adjacency alone cannot tell a coaxial stack from a crossover or a
+hairpin turn.
+
+### Coaxial stack edges
+
+From `pub fn coaxial_stack_edges(`.
+
+The stretch edges that hold coaxially stacked helix ends together.
+
+Returns `(edges, rest, k)` ready to append to an `crate::solve::ElasticModel`'s
+edge arrays.
+
+Angular alignment alone is not enough: two stacks can stay collinear while
+drifting apart, because a crossover elsewhere absorbs the displacement.
+
+The restraint is placed between the two *nucleotides* whose separation is
+smallest at the built geometry rather than between base-pair midpoints, so it
+is an ordinary stretch edge and picks up the already-verified analytic gradient.
+
+#### Errors
+
+Rejects `rest_nm == COAXIAL_MIDPOINT_SEP_NM`: that constant is the base-pair
+*midpoint* separation, while this restraint acts between backbone sites which
+rest further apart, so passing it would pre-strain every coaxial junction.
+Leave `rest_nm` as `None` to read each junction's rest length from the built
+structure.
+
+### Reference angle measurement
+
+From `pub fn junction_reference(`.
+
+Measure junction angles on an undeformed design, for use as `reference_angles`.
+
+This is how a design *series* should be modelled: the base member's junction
+angles are trustworthy and become the rest state for every strained member,
+cancelling the systematic axis-fit bias documented on `stack_axis`.
+
+Requires the same segmentation (same body indices) across the series, so the
+caller must derive `segments` with identical `min_bp`.
+
+### CROSSOVER_K_THETA_FROM_STACKING
+
+From `pub const CROSSOVER_K_THETA_FROM_STACKING: f64 = 409.0;`.
+
+Crossover torsional stiffness from stacking free energy, pN*nm/rad^2.
+
+Used by `crate::solve::crossover::CrossoverAngle` only when `crossover_band` is
+off; the adopted path has the band on, so it takes `CROSSOVER_K_BAND` instead.
+
+### COAXIAL_K_SEP
+
+From `pub const COAXIAL_K_SEP: f64 = 300.0;`.
+
+Stiffness of the coaxial end-to-end distance restraint, pN/nm.
+
+Sits between the kissing loop and the backbone stiffness; must not exceed the
+~409 pN/nm GC/GC upper bound.
+
+### LINKER_K_THETA_1NT
+
+From `pub const LINKER_K_THETA_1NT: f64 = 40.0;`.
+
+Angular stiffness of a 1-nt unpaired linker, pN*nm/rad^2.
+
+One nucleotide of ssRNA is already floppy (Lp ~ 2 nm), so this is small: it
+exists to stop free hinging, not to hold geometry.
+
+### bp_frames
+
+From `pub fn bp_frames(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Mat3>`.
+
+Orthonormal frame per base pair: `x` across the pair, `z` along the helix.
+
+Rows of each returned matrix are `[x, y, z]` with `y = z x x`. Built from the
+pair geometry rather than from any single nucleotide, so it does not depend on
+which oxDNA site the coordinates refer to.
+
+### let rest = reference.unwrap_or(if ang > PI / 2.0
+
+From `let rest = reference.unwrap_or(if ang > PI / 2.0`.
+
+Ideal collinear is the physical preference, used when no reference
+design is available. With a reference, prefer its measured angle:
+a coaxial junction in an undeformed design IS at its natural angle
+by definition, and the measurement cancels the short-stack
+axis-fit bias that would otherwise read as permanent strain.
+
+### let mut dev = (built - rest).abs();
+
+From `let mut dev = (built - rest).abs();`.
+
+Deviation is measured against this junction's OWN rest angle,
+including for coaxial junctions where `rest` is the ideal 0 or 180.
+Comparing against a hardcoded 180 would reintroduce the short-stack
+axis-fit bias `reference_angles` exists to cancel.
+
+### UnionFind
+
+From `pub struct UnionFind`.
+
+Disjoint-set forest over stack indices.
+
+Minimal path-halving union-find local to this module; callers only need
+`union` and `find`.
+
+### domain_groups
+
+From `pub fn domain_groups(`.
+
+Group helical stacks into rigid domains by mechanical connectivity, using
+crossover and inter-stack backbone edges, plus coaxial junctions if
+`include_coaxial` is set.
+
+The union-find is local to this module rather than reimplemented in
+`crate::solve::graph`.
+
+### assert!(
+
+From `assert!(`.
+
+1e-15, not 1e-12: this is a different eigen-route to the same
+rotation axis (skew part vs `np.linalg.eig`), agreeing with numpy
+to the last couple of bits. A looser tolerance would hide a
+genuine method divergence.
+
+### let (pos, pairs) = duplex(7, 32.73, 0.281, 0.7553, 81.39);
+
+From `let (pos, pairs) = duplex(7, 32.73, 0.281, 0.7553, 81.39);`.
+
+The leading right singular vector of the centred midpoints reads the
+base-pair spiral as a bent rod and is tilted an order of magnitude
+further off-axis than the screw fit. Neither is exact, but the screw
+fit is the better of the two by a wide margin.
+
+### split_duplex
+
+From `fn split_duplex(n_bp: usize) -> (Positions, Vec<Vec<(usize, usize)>>)`.
+
+One 12-bp duplex read as **two 6-bp stacks**, which is what a coaxial
+junction actually is: the same helix, continuous in phase, with a nick.
+
+Building two separate duplexes and translating one along `+z` does not
+give a coaxial junction: it leaves the halves out of phase, so the
+terminal base-pair midpoints sit on opposite sides of the orbit.
+
+### let (pos, segs) = split_duplex(6);
+
+From `let (pos, segs) = split_duplex(6);`.
+
+The same split duplex with the second half displaced by one helix
+diameter: still sequence-adjacent and collinear, but the ends are far
+apart, so end separation is what rejects `coaxial`.
+
+### let (a, apairs) = duplex(6, 32.73, 0.281, 0.7553, 81.39); //
+
+From `let (a, apairs) = duplex(6, 32.73, 0.281, 0.7553, 81.39); // nts 0..11`.
+
+A linker cannot be made by dropping pairs from the middle of
+`split_duplex`, since that fixture numbers its strands as contiguous
+blocks. Two separately-numbered duplexes with spare nucleotides between
+them is used instead.
+
+---
+
+## `rnatwine-core/src/solve/klformed.rs`
+
+### KL open/closed classification and the formed metric
+
+Open/closed loop classification, and the formed-pose local relaxation.
+
+`apply_formed_rest` and `retarget_welds` are not on the adopted path; `closed_loops`
+/ `open_loops` are, deciding which loops the KL cage terms treat as travelling.
+
+The KL-formed metric itself lives in
+`crate::model::kissing_loop::kl_formed_report`. It is a twist-register test, not
+a distance test — do not confuse it with the classification here.
+
+`OPEN_LOOP_MAX_ANG` separates two well-separated populations of rung distances,
+judged on the worst rung, so a partially zipped loop classifies as open.
+
+### Weld retargeting
+
+From `pub fn retarget_welds(`.
+
+Recompute the loop-to-stem welds' rests from a FORMED pose. Not on the adopted
+path.
+
+A weld is an edge with exactly ONE endpoint inside a loop's unit. Edges inside
+the unit keep their rests and edges outside are untouched.
+
+**Idempotent by construction**: the new rest is read from `pos_formed`, which
+is derived from the built coordinates and does not depend on the current rest
+values, so applying twice is applying once.
+
+### POSE_MAX_ITER
+
+From `pub const POSE_MAX_ITER: usize = 200_000;`.
+
+Iterations for the local formed-pose relaxation.
+
+Must not be reduced below the true fixed point of the relaxation; a lower cap
+yields unconverged, misleadingly plausible geometry.
+
+### OPEN_AS_CLOSED
+
+From `pub const OPEN_AS_CLOSED: bool = false;`.
+
+Treat clasp welds like body-loop welds. **Default OFF.**
+
+Must not be enabled: resting clasp welds on the contracted/formed pose worsens
+weld deviation and causes abnormal solve termination.
+
+### OPEN_APPROACH_FRAC
+
+From `pub const OPEN_APPROACH_FRAC: f64 = 1.0;`.
+
+How close to bring an open loop's halves before relaxing, as a fraction of the
+gap. Python: `OPEN_APPROACH_FRAC`.
+
+1.0 means "all the way to the control rung separation". Below 1.0 leaves the
+loop partly open, which is the honest setting if the fold should do the last of
+the work.
+
+### k_control_rung_nm
+
+From `pub fn k_control_rung_nm() -> f64`.
+
+The control construct's rung separation, read from the model constants.
+
+A function so the value is never hardcoded here — reads `model.kissing_loop`'s
+constant, falling back to `KL_TARGET_NM`.
+
+### for &i in &open_loops(pos_built, kissing_loops)
+
+From `for &i in &open_loops(pos_built, kissing_loops)`.
+
+OPEN loops too: their rung members may have been seeded onto a formed
+reference, so their welds must be retargeted from that pose or the seed has
+no effect on the relaxation.
+
+### apply_formed_rest
+
+From `pub fn apply_formed_rest(`.
+
+Derive the formed pose and retarget the welds on it. Not on the adopted path.
+
+Only the closed-loop route is ported: `SEED_OPEN_LOOPS` and `OPEN_AS_CLOSED`
+are default-OFF and must not be enabled — see their doc comments.
+
+### let n = 21;
+
+From `let n = 21;`.
+
+A hub node joined by many SOFT springs: the edge-based rule
+`1/(4*k_max)` gives a step that diverges, the row-sum rule converges.
+Build a star of 20 springs at k=5e4.
+
+### let pos = Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 0.0,
+
+From `let pos = Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);`.
+
+The pose relaxation's actual job: drive the freed subsystem onto its rest
+lengths. A single spring is the sharpest check — the fixed point is known
+in closed form, so a wrong step size or a sign error cannot hide.
+
+### let pos = Positions::from_rows(&[[0.0, 0.0, 0.0], [40.0, 0.0
+
+From `let pos = Positions::from_rows(&[[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);`.
+
+For a lone edge each node's row sum is `k`, so `step = 1/(2k)` and one
+iteration moves each end by half the error, removing all of it. The pair
+lands on its rest length in ONE step, so a capped run on one spring looks
+converged.
+
+### let n = 21; (2)
+
+From `let n = 21;`.
+
+A capped pose is NOT the formed geometry and must not be read as one.
+Needs a genuinely iterative subsystem: a single edge converges in one
+step (see the test above) and cannot show this. A hub joined to 20
+neighbours takes many steps, because the row sum at the hub bounds the
+step for the whole system.
+
+---
+
+## `rnatwine-core/src/solve/kllinker.rs`
+
+### apply_linker: position-based classification invariant
+
+From `pub fn apply_linker(`.
+
+Retarget and stiffen the linker steps in place.
+
+Not enabled on the adopted path; see the module docs.
+
+Must run after model construction: edges are selected by matching on
+stiffness value, so setting a module constant to a value another
+population already uses would silently rescale that population too.
+
+#### Classification is by position, not by rest length
+
+Which of the two stretched steps is which is decided by index position.
+Classifying on rest length is not idempotent: after one pass the long
+step's rest is below the threshold that identified it, so a second pass
+would reclassify it as the short step and collapse its length. Position
+does not drift this way: the step adjacent to a loop nucleotide is always
+the long one, by the same geometry that made it long.
+
+### LINKER_K_SCALE
+
+From `pub const LINKER_K_SCALE: f64 = 20.0;`.
+
+Stiffness multiplier on the linker steps.
+
+Takes k from 2631 to ~5.3e4 pN/nm, into the same decade as the cage terms
+it resists rather than a decade below them.
+
+### LINKER_REST_MIN_NM
+
+From `pub const LINKER_REST_MIN_NM: f64 = 0.60;`.
+
+Rest length above which a backbone step at a KL junction counts as a linker, nm.
+
+Keyed on the rest length rather than index position, because linker length
+varies by design, and on a threshold rather than equality, because a rest
+may already have been retargeted by another term.
+
+### LINKER_MAX_INDEX_GAP
+
+From `pub const LINKER_MAX_INDEX_GAP: usize = 0;`.
+
+How far from a loop nucleotide a stretched step still counts as its linker.
+
+Must be 0: only the step that touches a loop nucleotide is retargeted.
+Widening this also retargets unrelated stretched steps and must not be done.
+
+### linker_steps
+
+From `pub fn linker_steps(model: &ElasticModel, kissing_loops: &[KissingLoop]) -> Vec<usize>`.
+
+Edge indices of the KL-to-stem linker steps.
+
+Returns an empty list rather than guessing when the model exposes no rest
+lengths, so a caller can tell "applied nothing" from a fabricated result.
+
+### Module notes
+
+From ``.
+
+`<=` against a `usize` constant that is 0 is the same test as `==`,
+and clippy's `absurd_extreme_comparisons` is a deny-by-default
+correctness lint, so leaving it fails `cargo clippy` outright.
+
+Written as `<=` with the threshold named because the constant is a
+maximum: the predicate is "within LINKER_MAX_INDEX_GAP of a loop
+nucleotide". Rewriting as `gap == 0` would state the current value
+instead of the rule and would silently become wrong if the
+constant were ever widened, which its docs forbid.
+
+### let (mut m, kls) = linker_model();
+
+From `let (mut m, kls) = linker_model();`.
+
+The regression that cost a set of arms. Classifying on rest length made
+the second pass collapse the long step to the short target; classifying
+on position cannot.
+
+---
+
+## `rnatwine-core/src/solve/klregister.rs`
+
+### Kissing-loop register and pose terms
+
+Kissing-loop pose restraints: whole-unit register and half-to-half pose.
+
+#### Why there are two terms and not one
+
+Six rungs are independent two-point springs that constrain distances only,
+not the two halves' relative orientation, so a hinged loop can sit closed
+at one end and open at the other with the rung restraint not objecting —
+twisting a half out of register can even lower rung energy.
+
+`KLRegisterTerm` fixes this at the level of the whole 12-nucleotide unit
+with one optimal Kabsch fit against a formed loop's pose. But a single
+optimal fit can absorb a wrong half-to-half pose into its own rigid-body
+degrees of freedom, so it under-reports exactly the defect it exists to
+fix. `KLPoseTerm` exists to see the half-to-half error directly. Both
+are on the adopted path, at `kl_register_scale = 8.0` and
+`kl_pose_scale = 2.0`.
+
+#### Rung gap cannot detect either term's failure mode
+
+A loop can read "closed" on max rung gap while the bases point away from
+each other rather than pairing. Judge these terms on twist and
+half-half rotation, never on gap.
+
+#### Do not average two half-anchored Kabsch fits, or weight interface points
+
+Averaging two half-anchored fits breaks the envelope theorem used in
+`KLRegisterTerm::energy_gradient`, producing wrong analytic gradients.
+Weighting the interface nucleotides keeps the fit optimal but recovers
+almost none of the hidden half-to-half error. See `KLRegisterTerm::targets`.
+
+### Kabsch fit: 3x3 SVD via Jacobi sweep
+
+From `pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3])`.
+
+A 3x3 SVD `A = U S V^T`, returning `(U, S, V^T)`.
+
+Implemented as a one-sided Jacobi sweep: orthogonalise the columns of `A`
+by Givens rotations accumulated into `V`; column norms are the singular
+values and the normalised columns are `U`. Chosen over eigendecomposition
+of `A^T A` because squaring halves working precision on small singular
+values, which is where a near-degenerate KL template lives.
+
+Singular values come back sorted descending with `U`/`V` columns permuted
+to match. A zero singular value leaves an arbitrary but orthonormal `U`
+column, filled by completing the basis, so `det(U)` stays meaningful for
+the reflection fix.
+
+### SVD zero-column completion via Gram-Schmidt
+
+From `for k in 0..3`.
+
+Complete any zero U column by Gram-Schmidt against the columns already
+fixed, so U stays orthonormal and `det(U)` is meaningful.
+
+A cross product of the other two columns is not enough: a rank-1 input
+leaves two zero columns, and crossing two zero vectors gives zero.
+Gram-Schmidt against a trial basis handles rank 3, 2, 1 and 0 uniformly.
+Leaving `det(U) = 0` would silently disable the reflection fix in
+`kabsch`.
+
+### Register template construction and reference loops
+
+From `pub fn register_templates(`.
+
+Build the register template and the restrained-loop list.
+
+`closed_factor` selects which loops are credible template SOURCES; it
+must not exclude any loop from restraint. Every loop with at least 4
+pairs is restrained regardless of separation — the pose claim holds at
+any range, and loops that start far apart are exactly the ones these
+terms reach.
+
+`reference_kl` / `reference_pos` supply the source loop from a sibling
+design when this one has no formed loop of its own; without them a
+design whose only loop is open gets no pose restraint at all. Since the
+template is only ever used as a rigid body, coordinates from another
+design are as valid as coordinates from this one.
+
+### One-sided pose fit gradient defect
+
+From `let (pos, kls) = two_loop_design();`.
+
+The one-sided form's analytic gradient on half A is not merely zero but
+wrong: half A's coordinates enter the energy through the Kabsch fit that
+produces `target_b`, and that fit is the argmin of the half-A residual,
+not of this term's energy — so the envelope theorem does not apply and
+`dtarget_b/d(half A)` cannot be dropped. The symmetric form has no Kabsch
+fit in its energy at all.
+
+### K_POSE
+
+From `pub const K_POSE: f64 = K_REGISTER;`.
+
+Base stiffness of the half-to-half pose restraint, pN/nm.
+
+Must stay the same scale as `K_REGISTER` so neither restraint dominates
+the other. The adopted `kl_pose_scale` is 2.0, giving `k = 60.0`.
+
+### CLOSED_FACTOR
+
+From `pub const CLOSED_FACTOR: f64 = 1.6;`.
+
+A loop counts as CLOSED, and is a credible template source, when its worst
+rung is within this multiple of the target width.
+
+Judged on the worst rung, not the first — that is what distinguishes a
+hinge from a formed loop.
+
+### kabsch
+
+From `pub fn kabsch(p: &[[f64; 3]], q: &[[f64; 3]]) -> ([[f64; 3]; 3], [f64; 3])`.
+
+Rotation `R` and translation `c` placing template `p` onto target `q`.
+
+The `sign(det)` reflection fix makes this a proper rotation: without it
+the SVD can return an improper orthogonal matrix and the fit would mirror
+the template.
+
+Returns `(R, c)` with `R` row-major `3x3`, such that a template row `p`
+maps to `p @ R.T + c`.
+
+### RegisterTemplates
+
+From `pub struct RegisterTemplates`.
+
+Template geometry from a CLOSED loop, plus the loops needing it.
+
+The template is the 12-nucleotide arrangement of a formed loop in this
+same design, so the pose imposed is the design's own, never an invented
+ideal.
+
+### targets
+
+From `pub fn targets(&self, pos: &Positions, n: usize) -> Vec<[f64; 3]>`.
+
+Template placed on the current loop by a single optimal Kabsch fit.
+
+Must remain a single optimal fit: `Self::energy_gradient` omits
+`dtarget/dpos` on envelope-theorem grounds, which holds only because
+the fit is optimal. An average of two half-anchored fits, or any
+other non-optimal target, breaks that and must not be used.
+
+### energy_gradient
+
+From `pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>)`.
+
+Energy and gradient.
+
+The gradient is the plain harmonic `k * (x - target)`; the derivative
+through the optimal `R` and `c` vanishes by the envelope theorem, which
+holds only because the fit in `Self::targets` is optimal.
+
+### KLPoseTerm
+
+From `pub struct KLPoseTerm`.
+
+Restrains the pose between a kissing loop's two halves toward the ideal spacing.
+
+Uses the symmetric form: both halves feel the restraint, applied as pairwise
+cross-half distances against the template's closed-loop geometry rather than
+two independently Kabsch-anchored fits. Anchoring one half and restraining the
+other puts zero gradient on the anchored half, so it cannot pull the halves
+together and the loop settles at the wrong separation.
+
+Twist is not restrained: closed-loop twist varies too widely to constrain.
+
+### energy_gradient (2)
+
+From `pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>)`.
+
+Energy and gradient.
+
+In the symmetric form this is a pairwise cross-half distance restraint with
+an elementary exact gradient — no Kabsch fit is involved. Each length has
+`1e-12` added as a guard against a zero-length pair.
+
+### let a = [[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.5, 1.0, 0.0]];
+
+From `let a = [[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.5, 1.0, 0.0]];`.
+
+Coplanar points give a rank-2 H, which a Kabsch fit on a flat loop hits.
+The zero U column must still be completed or det(U) is 0 and the
+reflection fix is meaningless.
+
+### let qm: Vec<[f64; 3]> = q.iter().map(|&x| [x[0], x[1], -x[2]
+
+From `let qm: Vec<[f64; 3]> = q.iter().map(|&x| [x[0], x[1], -x[2]]).collect();`.
+
+A mirrored target must NOT be fitted by a reflection: the sign(det) fix
+is what forbids it, and dropping it would let the term "satisfy" a
+mirror-image loop at zero energy.
+
+### let (pos, kls) = two_loop_design();
+
+From `let (pos, kls) = two_loop_design();`.
+
+Pinned energy value is an independent check on `cross_rest` ordering:
+a transposed (n_b, n_a) layout gives a different total on an asymmetric
+loop, and no shape assertion would catch it.
+
+---
+
+## `rnatwine-core/src/solve/propeller.rs`
+
+### Propeller term
+
+Signed relative propeller rotation of two helical stacks about a crossover
+shaft, restrained harmonically at the built value. Pivot and separation are
+left untouched; this term prices one rotational mode only.
+
+Propeller is deliberately soft: `propeller_scale = 0.25` against curl's 0.5,
+so curl outprices propeller without silencing it. See
+`crate::solve::curl::CURL_TO_PROPELLER_RATIO` for the comparison this pairing
+is checked against.
+
+The gradient is a finite difference over the four nucleotides defining the
+two base-pair vectors (12 partial derivatives per crossover). The axis is
+fixed at construction (`rec.axis`), so the finite difference and the analytic
+derivative of the same energy agree to truncation error.
+
+### Crossover minimum-stack-length constants
+
+From `pub const MIN_STACK_BP: usize = 6;`.
+
+Minimum stack length, bp, to restrain.
+
+A short stack has no reliable axis: the base-pair-midpoint spiral dominates
+any axis fit below about one helical turn.
+
+This is a different floor from the other two crossover-derived terms and must
+not be unified with them:
+
+| term | constant | value |
+|---|---|---|
+| propeller (this) | `MIN_STACK_BP` | **6** |
+| `crate::solve::curl::MIN_AXIS_BP` | axis fit floor | 8 |
+| `crate::solve::crossover::MIN_STACK_BP` | centroid-arm floor | 8 |
+
+### Propeller crossover record geometry
+
+From `pub fn propeller_pairs(`.
+
+One record per crossover: the two stacks, their reference vectors and rest angle.
+
+The observable is base-pair vectors, not midpoints: a midpoint sits on the
+axis, where azimuth is ill-defined. For each stack the base-pair vector
+nearest the junction is projected perpendicular to the crossover shaft, and
+the signed angle between the two projections is the relative propeller twist.
+
+The shaft is the vector between the two closest base pairs (the rung of the
+crossover itself, perpendicular to both helices by construction), not between
+stack centroids, which depends on where each stack happens to begin and end
+rather than on the junction.
+
+Both base-pair vectors must be transverse to the shaft
+(`TRANSVERSE_MIN_DEG`); among candidates that qualify, take the closest. If
+only one vector is transverse, the azimuth of the other is measured about an
+axis nearly parallel to it and is ill-conditioned. A crossover with no
+qualifying pair is left unrestrained rather than restrained on an
+ill-conditioned angle.
+
+### SHAFT_CANDIDATES
+
+From `pub const SHAFT_CANDIDATES: usize = 64;`.
+
+How many closest base-pair candidates to consider when picking the shaft.
+
+A cap rather than the full `n_a * n_b` grid: the transversality test below
+rarely needs more than a handful.
+
+### stack_axis
+
+From `pub fn stack_axis(pos: &Positions, seg: &[(usize, usize)]) -> Option<Vec3>`.
+
+Stack axis by a line fit to one-turn-smoothed base-pair midpoints.
+
+Smoothing before the fit is required: raw base-pair midpoints spiral around
+the axis. Averaging over 11 bp cancels the spiral.
+
+This is a different axis routine from `crate::solve::junction::stack_axis`
+(a screw fit) and from `crate::solve::curl::exact_axis` (a second-difference
+null direction); each term uses the one it was calibrated with, and they must
+not be unified.
+
+### phi
+
+From `pub fn phi(`.
+
+Signed relative propeller angle for one record, radians.
+
+A base-pair vector's sense depends on which strand the pair lists first, so
+an otherwise identical geometry can read `phi` or `phi +/- 180`. Folding onto
+`(-90, 90]` removes that split, making angles comparable across crossovers.
+
+### let ratio = crate::solve::curl::K_CURL / (K_PROPELLER * PROP
+
+From `let ratio = crate::solve::curl::K_CURL / (K_PROPELLER * PROPELLER_SCALE_WITH_CURL);`.
+
+The recorded 22.5:1 ratio is BARE curl against EFFECTIVE propeller:
+`K_CURL / (K_PROPELLER * PROPELLER_SCALE_WITH_CURL)` = 1400 / 62 = 22.57.
+`curl_scale` is NOT applied to the numerator; applying it to both gives
+11.28 and to neither gives 5.64.
+
+### let (pos, segs) = propeller_fixture(11, 2.3, 0.0);
+
+From `let (pos, segs) = propeller_fixture(11, 2.3, 0.0);`.
+
+Unlike curl there is no frozen-axis approximation: `rec.axis` is fixed at
+construction, so the finite-difference gradient and the exact derivative
+of `e_batch` agree to truncation error.
+
+---
+
+## `rnatwine-core/src/solve/rigid.rs`
+
+### Rigid-body stacks
+
+Helical stacks as rigid bodies: six degrees of freedom each, with compliance
+concentrated in junctions, crossovers and unpaired loops.
+
+`helix_segments` is used by the model builder and by seam segmentation.
+`RigidModel`, `build_rigid` and `relax_rigid` are not on the default path.
+
+Rigid moves rotate whole stacks: the reduced parameter vector is six numbers
+per stack plus three per free nucleotide. Pre-aligning per nucleotide instead
+tears backbones.
+
+### Helical stack grouping
+
+From `pub fn helix_segments(pairs: &[(usize, usize)], min_bp: usize) -> Vec<Vec<(usize, usize)>>`.
+
+Group base pairs into stacked helical runs `(i, j), (i+1, j-1), ...`.
+
+A run of `min_bp` or more consecutive pairs is one rigid stack; shorter runs
+are dropped.
+
+The `partner` map is one-directional (`i -> j` only, not symmetric): the
+run-start test `partner.get(i - 1) == j + 1` asks whether `(i-1, j+1)` is a
+pair in the list, not whether those two nucleotides are paired. A symmetric
+map would additionally match pairs recorded in the other orientation and
+merge runs that must stay separate. Duplicate keys: the last entry wins.
+
+### so3_exp
+
+From `pub fn so3_exp(w: Vec3) -> Mat3`.
+
+Rotation matrix from a rotation vector (Rodrigues).
+
+Below `|w| = 1e-9` uses the second-order truncation `I + K + K²/2` instead of
+a normalised quaternion; callers must not swap in the quaternion form.
+
+### build_rigid
+
+From `pub fn build_rigid(`.
+
+Wrap an `ElasticModel` so every helical stack becomes a rigid body.
+
+`merge_stacked` fuses helices joined by a coaxial stack (no unpaired
+nucleotide between them); `groups` merges stacks into domains, with stacks
+absent from `groups` left as their own body.
+
+---
+
+## `rnatwine-core/src/solve/term.rs`
+
+### Term accumulation contract
+
+The **term interface**: what an optional physics term on
+`crate::solve::ElasticModel` must provide.
+
+Two properties of the accumulation are load-bearing, because floating-point
+addition is not associative:
+
+1. **Each term builds its own gradient and it is added whole.**
+   `Term::energy_gradient` receives a **zeroed scratch buffer**, writes its
+   own gradient into it, and the caller adds it in. A term accumulating
+   directly into the shared buffer would fold its internal contributions into
+   the running total one at a time, changing the last bits of the result.
+2. **Term order is fixed** — `crate::solve::elastic::TERM_ORDER`. An
+   itemisation summed in a different order does not reproduce the total
+   bit-for-bit.
+
+`energy_gradient` takes `&mut self` because some terms are stateful (a Verlet
+list, cached eligibility groups), which makes the objective closure `FnMut`.
+Such a cache is an optimisation, not different physics: a term must never
+change its answer as a function of its own cache.
+
+### energy_gradient
+
+From `fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64;`.
+
+This term's energy at `pos`, writing its gradient into `grad`.
+
+`grad` is a flat `3N` buffer, **zeroed on entry**. Write into it; do not
+read it or assume anything about other terms' contributions.
+
+### per_vertex_energy
+
+From `fn per_vertex_energy(&mut self, pos: &Positions, ev: &mut [f64])`.
+
+Optional per-vertex energy split, for strain-density colouring.
+
+Accumulate into `ev` (length `N`, **not** zeroed — it is a shared
+accumulator). Default: contribute nothing.
+
+Only stretch, bending and the point contact term split per vertex;
+every other term must leave `ev` untouched.
+
+---
+
+## `rnatwine-core/src/solve/twist.rs`
+
+### Twist stiffness derivation
+
+From `pub const K_TWIST: f64 = (C_TORSION / RISE_NM) / (TWIST_OBS_GAIN * TWIST_OBS_GAIN);`.
+
+Per-step twist stiffness, pN*nm/rad^2.
+
+A stack of `n` steps twisted by `dphi_true` per step costs `0.5 (C/h)
+dphi_true^2` per step. The observable moves by `GAIN * dphi_true`, so
+calibrating in the observable's own coordinate needs `k = (C/h) / GAIN^2`.
+Omitting `GAIN^2` makes the term too stiff by `GAIN^2`; it must not be
+dropped.
+
+### The two twist observables
+
+From `pub enum TwistAxis`.
+
+Which chord a step's rung rotation is measured about. Both observables
+project the two rung vectors perpendicular to a unit chord `uhat` and read
+`phi = atan2(uhat . (v1 x v2), v1 . v2)`; they differ only in the chord.
+
+`midpoint` (the default, and the adopted path) uses the chord between the
+step's own two rung midpoints. A C1' rung midpoint sits 0.4-0.7 nm off the
+A-form axis, so consecutive midpoints spiral around the axis and their chord
+is tilted from it: on a built stem whose true twist is 32.3 deg/step this
+observable reads 37.2. Only the gain matters for the energy, hence
+`K_TWIST = (C/h) / TWIST_OBS_GAIN^2`.
+
+`one_turn` uses the chord between the midpoints `ONE_TURN_STEPS` = 11 steps
+apart, centred on the step (`k-5 .. k+6`) and slid to stay inside the stack
+(`one_turn_chord`). Eleven A-form steps are one turn, so the spiral cancels
+along the chord and the observable reads true twist at unit gain (32.3 on the
+same built stems; 32.73 on an ideal 32.73 deg/step helix). Its stiffness is
+`K_TWIST_ONE_TURN = C/h` with no gain correction. Stacks shorter than
+`MIN_ONE_TURN_BP` = 8 bp are not restrained in this mode — the chord is too
+short for the spiral to cancel — so a design with short stacks carries fewer
+restrained steps under `one_turn` than under `midpoint`. A stack of 8-11 bp
+uses its whole chord. `exclude_pairs` applies to the rung pairs, as in
+`midpoint`; a chord end may be an excluded pair.
+
+Selected by the `twist_axis` flag; `TwistTerm::new` builds the midpoint form,
+`TwistTerm::with_axis` either. `twist_deg` and `deviation_deg` read the
+term's own observable, so diagnostics and energy agree.
+
+### Per-step twist angle geometry
+
+From `pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4])`.
+
+Twist angle of one step, and `d(phi)/d(position)` for its four nucleotides.
+
+The angle is `atan2(s, c)` with `s = uhat . (v1 x v2)` and
+`c = v1.v2 - (v1.uhat)(v2.uhat)` — the signed rotation of the rung vector
+about the local step axis `uhat`, the base-pair-midpoint direction.
+
+Returns `(phi, grad)` with `grad` ordered `(a1, b1, a2, b2)`. `grad` is all
+zeros at a degenerate step (see `TWIST_DEGENERATE_PERP_NM`): at a
+singularity the force direction is undefined, not merely large, so a
+reciprocal floor on `1/den` must not be used instead.
+
+### Twist energy wrapping and C1 continuity
+
+From `pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64`.
+
+Energy, writing the gradient into a zeroed `3N` buffer.
+
+The deviation is wrapped before it is squared, so a step whose twist
+crosses `+/-pi` does not read as a full turn of error.
+
+The asymmetric branch stays C1 at `d = 0`: both sides are `0.5 k d^2` with
+different `k`, so only the curvature differs, not the value or slope.
+
+### Module notes
+
+Per-step twist restraint: each base-pair step rests at its built twist and
+pays a harmonic penalty for deviation.
+
+Without this term the stack truss has no torsional stiffness: an `n`-bp
+stack built from rungs and cross-diagonals retains `n - 2` internal
+zero-energy modes, one of which is coherent over/under-twist.
+
+### TWIST_OBS_GAIN
+
+From `pub const TWIST_OBS_GAIN: f64 = 1.4312;`.
+
+Gain of the measured twist observable relative to true helical twist.
+
+Reading twist between midpoint-to-midpoint axes rather than about the true
+helical axis over-reads by this fixed factor. Only the gain affects energy,
+not the absolute offset.
+
+### MIN_STACK_BP
+
+From `pub const MIN_STACK_BP: usize = 3;`.
+
+Minimum stack length to restrain, base pairs.
+
+A 1-bp "stack" has no step; 2 bp gives a single step whose local axis is
+poorly defined.
+
+### TWIST_DEGENERATE_PERP_NM
+
+From `pub const TWIST_DEGENERATE_PERP_NM: f64 = 0.005;`.
+
+Perpendicular rung length below which a step is degenerate and exerts no force, nm.
+
+A base-pair rung's component perpendicular to the local helix axis is
+nonzero in ideal A-form geometry. Below this threshold the rung is
+effectively parallel to the axis, the twist angle about it is undefined,
+and the analytic gradient diverges.
+
+### TWIST_UNDER_PENALTY
+
+From `pub const TWIST_UNDER_PENALTY: f64 = 1.0;`.
+
+Asymmetry between under- and overtwist. `1.0` is the symmetric harmonic.
+
+A multiplier on the undertwist side only, set empirically: undertwisting
+opens backbone separation while overtwisting merely shortens the helix, so
+the two sides are not physically equivalent.
+
+### twist_steps
+
+From `pub fn twist_steps(`.
+
+Base-pair steps to restrain.
+
+`exclude_pairs` drops any step touching a listed base pair — used for the
+pairs of a kissing loop that has not closed yet, since welding such a step
+at built geometry would prevent it from closing.
+
+### TwistTerm
+
+From `pub struct TwistTerm`.
+
+Restraint on per-step twist, resting at the built geometry.
+
+Harmonic by default; with `under_penalty > 1` the undertwist side is
+stiffer, so a stack that must absorb a phase error prefers to overwind.
+
+### energy_gradient
+
+From `pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>)`.
+
+Energy and gradient, allocating the gradient.
+
+Convenience wrapper over `Self::accumulate`; the solver goes through
+the `Term` trait, which passes a reused buffer instead.
+
+### phi_and_grad_one_turn
+
+From `pub fn phi_and_grad_one_turn(pos: &Positions, step: ChordStep) -> (f64, [Vec3; 8])`.
+
+Twist angle of one step about its one-turn chord, and `d(phi)/d(position)`
+for its eight sites, ordered `(a1, b1, a2, b2, lo_a, lo_b, hi_a, hi_b)`.
+The rung sites enter only through `v1`, `v2`; the chord ends only through
+`u = mid(hi) - mid(lo)`, each carrying `+/- d(phi)/du / 2`. On the edge
+steps of a stack a chord end coincides with a rung pair; `accumulate` sums
+the two slots into the shared site, as the chain rule requires. The gradient
+is analytic and checked against a central difference to a scaled error
+below 1e-9 of the gradient inf-norm.
+
+---
+
+## `rnatwine-pdb/src/kl.rs`
+
+### Kissing-loop rigid-unit placement
+
+Kissing-loop and bulge placement, and the whole-body rigid refit.
+
+#### A kissing loop is placed as ONE rigid unit, from the library
+
+Not per half, and not as a generated duplex. The 6-bp interface pairs drive
+the superposition, so the loop keeps the library's own two-fold interface
+geometry exactly and any discrepancy from the coarse trace appears
+at the OUTER ends, where the KL meets its parent helix through a nicked
+junction. A whole-body rigid transform cannot distort the interface at all —
+by construction, which is what makes `refit_kl_bodies` safe to run afterwards.
+
+### Kissing-loop motif backbone geometry
+
+From `pub const KL_MOTIFS: [(&str, char, usize, usize); 10] = [`.
+
+Kissing-loop motifs: `(library chain, first residue index, residue count)`.
+
+Internal backbone bonds are O3'-P 1.58-1.62 A; the first bond in some
+entries is an anchor superposition rather than a chain bond.
+
+`stack_atoms` must **not** build these as ideal duplex stacks; the KL loop
+geometry is a different object.
+
+### KL unit chain identity
+
+From `pub const KL_UNIT_CHAIN: char = 'K';`.
+
+Chain K is the sequence-threaded KL unit.
+
+All four bases at residues 2-12 with bit-identical backbone; residues 1 and
+13 are single-type anchors. It must be placed as a whole continuous unit
+(O3'-P 1.60 A, residues 2..12), never assembled from separate pieces.
+
+### Kissing-loop body grouping rationale
+
+From `pub fn kl_bodies(case: &RelaxationCase, pos_ang: &[Vec3]) -> BTreeMap<String, Vec<Vec<usize>>>`.
+
+`kl_key -> [half_run, ...]`, grouped into WHOLE kissing loops.
+
+A body is both halves of one KL. Transforming a body rigidly cannot change
+its two-fold interface, which is why `refit_kl_bodies` is safe.
+
+Differs from `kl_halves` in one way that matters: a run touching more than
+one KL key is DROPPED here (`if len(keys) == 1`), where `kl_halves` takes the
+first key found.
+
+### KL reference unit construction
+
+From `pub fn kl_reference_unit(`.
+
+One rigid whole-KL reference object, in library geometry.
+
+Built by placing chain K on both halves of a reference KL, taken from
+whichever coordinates the caller passes.
+Returns `(atoms_by_reference_index, (half_a, half_b))`.
+
+Every base variant is kept, transformed into the reference frame: they share
+backbone and sugar coordinates, so this costs 4 x 9 residues of storage and
+lets the placer honour each target loop's own sequence. Building one
+reference from a single loop's sequence and reusing it for all loops would
+stamp that sequence's bases onto every KL, producing a pyrimidine ring
+labelled A or G — a purine with no N9, which a viewer shows as a missing
+glycosidic bond.
+
+### KL rigid placement: formed-loop selection and relax_ends retraction
+
+From `pub fn place_kl_rigid(`.
+
+Place each formed KL as ONE rigid library unit, aligned on its interface.
+
+Returns `(atoms, per_kl_report)`.
+
+Skips loops that are not formed: a formed-KL template does not apply to a
+loop the design leaves open, and forcing it there would invent an interface
+that is not there.
+
+#### The reference must come from geometry where the motif is actually FORMED
+
+`kl_reference_unit` picks the tightest loop it can find; if all candidate
+loops are open, the tightest available is still splayed and using it as the
+"library reference" superposes an unformed pair onto a closed loop,
+producing a coherent whole-unit placement that is offset from where the
+coarse structure puts it, even though per-KL fit diagnostics report high
+error.
+
+So `pos_ang` is tried first and built geometry is the fallback, with the
+candidate accepted only if some loop in it is actually formed.
+
+#### `kl_relax_ends` is RETRACTED and defaults off
+
+It fixes overlaps by breaking flanking-nucleotide-to-rung bonds instead.
+Overlaps are a cost of the junction correction, not a bug to relax away.
+The parameter exists only because it cannot be removed without changing the
+signature; it must never default on.
+
+### A:A bulge placement geometry
+
+From `pub fn place_aa_bulges(`.
+
+Place A:A symmetric bulges as one more A-form base pair.
+
+The A:A bulge is coaxially stacked (partner separation 10.2 A, flanking
+C1' at 9.9-10.1 A — a base-pair step), so it is generated as a 3-bp duplex
+(last stack pair, A:A, next stack pair) and superposed on the flanking pairs
+that are already placed, which forces the A:A into the helix's own register.
+
+The pair's internal geometry is then replaced by the library template where
+both designed bases are adenine: the anchors still set the frame, so the
+bulge keeps the helix's register while carrying the motif's pair shape. The
+template fit uses residue A only — superposing both template residues onto
+both generated ones would let a least-squares fit reproduce the generated
+separation and angle exactly, defeating the template.
+
+#### Errors
+
+Propagates the duplex builder.
+
+---
+
+## `rnatwine-pdb/src/place.rs`
+
+### Stack arc length limit
+
+From `pub const STACK_ARC_MAX_BP: usize = 11;`.
+
+Longest stack, in base pairs, that `crate::export::export` fits as ONE bent
+arc.
+
+Above this the stack is cut into `ceil(len / 11)` pieces. 11 bp is one
+helical turn, the minimum for a bend direction to be defined; a single
+circular arc cannot follow a helix that curves substantially and the grid
+search fails **silently**, which is why the cut exists rather than a warning.
+
+### Hairpin motif chains
+
+From `pub fn loop_motif_chain(n: usize) -> Option<char>`.
+
+Hairpin-loop motif chain, by loop length.
+
+Chain T is `AGAAAU` (a GNRA tetraloop) and chain U is `AUUCGU` (UUCG); each
+is the loop PLUS its closing base pair, so superposing the closing pair onto
+a stack's terminal pair places the whole loop.
+
+### Base ring swap via glycosidic frame
+
+From `pub fn swap_base_ring(`.
+
+Replace a residue's base ring with `want`'s, keeping its sugar exactly.
+
+Returns `None` if the swap cannot be done, so the caller keeps what it had
+rather than emitting something broken.
+
+#### Why the glycosidic frame and not the whole sugar
+
+The monomer library is C1'-centred and every base is built on the same
+glycosidic frame, so superposing the library monomer's sugar onto this
+residue's and taking its base ring gives the right base in the right
+orientation. The fit uses C1' plus its ring neighbours only, which keeps the
+swap insensitive to pucker differences between the library monomer and a
+motif residue.
+
+Names are normalised to `'` before matching, then the caller's notation is
+restored on the way out: `stack_atoms` indexes atoms in `*` form downstream.
+
+### Stack atom placement and bend fitting
+
+From `pub fn stack_atoms(`.
+
+Full-atom coordinates for one helical stack, bent onto its relaxed trace.
+
+Generates an ideal duplex of the right length, bends it with the same
+bending machinery the elastic model uses, and superposes on C1'. Bend
+magnitude and phase come from a grid search against the relaxed C1'
+positions.
+
+#### The bend axis sign
+
+The bend axis direction is not determined by the SVD that finds it (its
+sign is arbitrary); it is fixed instead by a deterministic rule: the axis
+is oriented so that it points from the piece's first base pair toward its
+last, a property of the data rather than of an SVD implementation.
+
+Returns `(atoms_by_index, fit)` with atoms under `'` prime names.
+
+#### Errors
+
+Propagates the duplex builder and `apply_bend`.
+
+### Non-canonical pair base substitution
+
+From `let sa_chars: Vec<char> = sa.chars().collect();`.
+
+Substitute the designed base on strand b wherever it is not a's complement.
+
+`build_duplex` generates B as the Watson-Crick complement of A, which is
+wrong wherever a stack contains a non-canonical pair whose partner's
+designed base is not the complement: taking B wholesale would give it a
+ring mismatched to its own glycosidic atom (e.g. a purine ring on an atom
+set with no N9).
+
+### Hairpin loop placement and sanity gate
+
+From `pub fn place_hairpin(`.
+
+Place a hairpin loop by superposing a library motif on the closing pair.
+
+`loop_idx` are the unpaired nucleotides; `close` is the `(i, j)` pair that
+closes them, which must already be placed. Returns an empty map when no
+motif of that length exists, the closing pair is absent, or the sanity gate
+below rejects the placement.
+
+#### Every shared atom, not two C1'
+
+Two C1' points fix only an axis. Superposing on every atom the motif's
+closing pair shares with the placed pair (typically 20+) makes the fit well
+conditioned and tightens the stem->loop bond.
+
+#### The sanity gate
+
+The fit uses only the closing pair, so nothing stops a motif landing on the
+wrong SIDE of it — the loop is then internally perfect and in the wrong
+place, and no backbone rotation can close its bonds afterwards. If the motif
+contradicts the relaxed positions, decline and let the caller fall back to
+per-nucleotide placement.
+
+### Linker placement (no duplex, no torsion closing)
+
+From `pub fn place_linker(`.
+
+Place unpaired nucleotides between two placed neighbours.
+
+A short inter-stack linker has no library motif and no partner, so there is
+no duplex to generate. What IS known is the relaxed C1' position for each,
+which carries the fold's own geometry. So a single monomer is superposed
+per nucleotide: C1' onto its relaxed site, oriented so O3' points at the
+next residue's P and P back at the previous residue's O3'.
+
+This is deliberately **not** a torsion-closing backbone builder. The bond it
+leaves is reported by `crate::repair::backbone_defects`, and that residual
+is what decides whether more is needed.
+
+#### Errors
+
+Propagates the monomer lookup.
+
+### Short paired-run placement via frame inheritance
+
+From `pub fn place_short_paired_runs(`.
+
+Place 1-2 bp paired runs by INHERITING the base frame of the helix they abut.
+
+Returns `(placed, n_runs)`.
+
+#### The defect this fixes
+
+`stack_atoms` bails at `n < 2`, so a 1-bp run's nucleotides arrive here
+unplaced and would otherwise fall through to the linker path, which has no
+helical frame: the sugar lands roughly right and the base points anywhere.
+
+#### Why inherit rather than generate
+
+A 1-bp run has no axis — no second pair to define rise or twist — so it
+cannot be its own duplex. But a lone base pair in an origami is not
+free-floating; it stacks on one of the two helices it sits between. So the
+frame comes from the nearest already-placed pair and the run is built as a
+continuation: generate a 2-bp duplex, superpose pair 0 on the donor, carry
+pair 1 across.
+
+#### The donor must be chosen by DISTANCE, not by index
+
+These lone pairs sit next to a crossover, so one index-neighbour can be far
+away (across the crossover, a different helix) while the other is close
+(the helix this pair continues). Choosing by index alone can pick the far
+one and place the nucleotide too far from its coarse trace site. The 8.0 A
+cut separates an ordinary backbone step from a crossover.
+
+#### Errors
+
+Propagates the duplex builder.
+
+### Loop-out placement across the major groove
+
+From `pub fn place_loop_outs(`.
+
+Place single-A loop-outs that cross the major groove.
+
+Each loop-out has no partner and a 17.2 A flanking C1' separation, so the
+nucleotide is placed at its relaxed C1' with its base oriented to bridge
+its two anchors: the stack on one side and the A:A pair on the other.
+Consecutive loop-outs end up mutually aligned as a result, since they
+derive orientation from the same anchor pair.
+
+#### Errors
+
+Propagates the monomer lookup.
+
+---
+
+## `rnatwine-run/src/discover.rs`
+
+### Design loadability and template selection
+
+Scanning a **folder** for designs, so the app can be pointed at a directory
+instead of at one file of a triple.
+
+Pure path-and-parse logic; nothing here touches egui or wgpu.
+
+#### The one rule this module exists to enforce
+
+**A design listed as loadable must actually load.** A design with no dE=1.0
+entry and no closed pseudoknot helix in its dot-bracket structure fails
+`build_case` unless a reference is
+supplied, and `Design::loadability` answers that **before** the row is drawn.
+The predicate is computed, not a name list, so a design nobody has tried before
+is classified correctly.
+
+#### How the reference question is answered
+
+Not by a name list. `build_case` picks its KL template from a four-step
+chain, and this module reproduces steps 2 and 4 — the two that decide whether
+a *reference* is needed:
+
+| step | source | reproduced here |
+|---|---|---|
+| 1 | `opts.template_from`, an explicit key | n/a — the browser never sets it |
+| 2 | the first **closed** KL in this design | `TemplateSource::ClosedKl` |
+| 3 | a KL from the reference design | this is what "needs a reference" means |
+| 4 | a closed 6-bp helix off the dot-bracket string | `TemplateSource::DotBracket` |
+
+Steps 2 and 4 use the same predicates as `build_case`: a KL is closed when
+**every** pair is within 0.15 nm of `KL_TARGET_NM`, and a dot-bracket helix
+is a candidate when its **mean** pair distance is within 0.15 nm of the same
+target. If neither yields a template, step 3 is the only one left and the
+design needs a reference. The predicate is therefore a property of the
+design's own coordinates, and a design added to the registry tomorrow is
+classified correctly without editing this file.
+
+#### Cost
+
+A scan reads each design's `.dat` (coordinates) and `.txt` (pseudoknot
+block). It does **not** call `build_case`, build an elastic model, or fold
+anything. Measured on the nine-design registry including its 2960-nt largest
+member. The nucleotide count comes from the parsed configuration rather than a line count, because
+the parse has already happened and `.dat` line counting would be a second,
+independently-wrong way to compute the same number.
+
+### Reference candidate ordering
+
+From `pub references: Vec<ReferenceCandidate>,`.
+
+Siblings in this scan that could donate a coarse template, for a design
+that would otherwise fall back to the baked 3HT motif.
+
+An override list, not a requirement: empty for a design with its own
+closed loop, and legitimately empty for one without, since the baked
+motif covers that case. Ordered deterministically (closed declared KL
+before bracket-inferred helix, then smaller first, then by name) for a
+stable listing; the first entry carries no endorsement.
+
+### Reference candidate selection
+
+From `fn attach_offers(designs: &mut [Design])`.
+
+Offer each design that needs a reference a sibling from the same scan to
+borrow a template from.
+
+A candidate is a design in this scan that builds on its own and declares
+at least one kissing loop. Among candidates, the smallest wins, then
+alphabetical order to break ties; a closed declared loop outranks a
+dot-bracket-inferred one. This is a default the user can override: the
+browser shows the chosen sibling's name and the reference stays visible.
+
+---
+
+## `rnatwine-run/src/history.rs`
+
+### A/B comparison metrics rationale
+
+From `pub struct Comparison`.
+
+The A/B between two runs.
+All four solve metrics for both runs, the termination label for each, and
+the per-KL gap and twist detail. Not energy alone, and not the `formed`
+boolean alone: a loop can read unformed with every rung gap closed, so a
+comparison that showed only the boolean could show two runs looking
+identically broken when one had moved every gap.
+
+### Energy delta comparability across flag changes
+
+From `pub const ENERGY_NOT_COMPARABLE: &str =`.
+
+Why an energy delta between two parameter arms is not a quality ranking.
+
+Changing a physics flag changes the objective function, so the two energies are
+minima of two different functions and their difference measures nothing about
+the structures. Rescoring both relaxed geometries under one common objective can
+reverse the sign of the delta, so a user reading the raw number can rank the
+arms backwards. The metrics above the energy row do not have this problem: a
+clash count and a rung gap measure a geometry, not an objective.
+
+---
+
+## `rnatwine-run/src/loader.rs`
+
+### Bulged kissing-loop recovery
+
+From `pub fn detect_bkl_units(`.
+
+Recover undeclared bulged kissing loops from the design's dot-paren.
+
+Some pseudoknot helices in the structure string are not covered by any dict
+entry; their base pairs still reach `case.pairs` and `case.edges` as ordinary
+base pairs and are restrained as such, so they must be recovered separately
+or they render indistinguishably from ordinary rungs.
+
+The detector is structural (one half stem-flanked, the other not); the
+geometric quantities it returns are corroboration for display, not the
+classification criterion.
+
+Returns an empty vector when the structure line is absent or unparseable;
+this is the normal case for a design with no bKLs and must not be an error.
+
+---
+
+## `rnatwine-run/src/params.rs`
+
+### k_rep and CapsuleContact
+
+From `pub const K_REP_CAVEAT: &str =`.
+
+Why `k_rep` is shown as a diagnostic and never as a "repulsion" slider.
+
+It reaches the solved energy only through the capsule term's cylinder
+stiffness. The point term it also feeds is not attached to `case.model`,
+so a control labelled "repulsion" would change something other than
+what the label promises. `CapsuleContact` is the only steric term in the
+adopted solved energy.
+
+---
+
+## `rnatwine-run/src/scene.rs`
+
+### Bond classification and KL formed test
+
+The renderable model: a solved `RelaxationCase` plus its report, reduced to
+per-nucleotide scalars and a classified bond list.
+
+This module owns every decision about what the picture means; the renderer
+below it knows only about spheres and cylinders.
+
+`BondKind` has five variants because base-pair rungs and kissing-loop
+outcomes must be visually distinct from ordinary backbone:
+
+| kind | colour | meaning |
+|---|---|---|
+| `Backbone` | ramp | the chain itself |
+| `Crossover` | green | a covalent step that jumps helices |
+| `Rung` | grey, thin | a base pair — structure, not chain |
+| `KlFormed` | blue, thick | a KL that passes the twist-register test |
+| `KlUnformed` | red, thick | a KL whose gap closed but whose register did not |
+
+`kl_formed` is a 5-degree twist-register test, not a distance test: a loop
+whose rung gap has closed can still fail on register. `KlUnit` therefore
+carries gap and twist error alongside `formed`, and `KlUnit::failure_mode`
+distinguishes registration failure from travel failure so the two
+populations are never collapsed or averaged together.
+
+### Bulged kissing loops (undeclared pseudoknots)
+
+From `Bkl,`.
+
+A bulged kissing loop recovered from the dot-paren by `detect_bkls`
+rather than declared in the pseudoknot dict.
+
+A design can carry pseudoknot helices that belong to no declared KL. Their
+pairs are in `case.pairs` and `case.edges`, so the model restrains them as
+ordinary base pairs; without this class they also *draw* as ordinary rungs,
+visually identical to the duplex rungs around them.
+
+### Bulged kissing loop vs KlUnit
+
+From `pub struct BklUnit`.
+
+One bulged kissing loop recovered from the dot-paren rather than declared in
+the pseudoknot dict.
+
+Distinct from `KlUnit`: a bKL is not in `case.kissing_loops`, carries no
+`KlDetail`, and therefore has no `formed` boolean and no twist-register
+test — `report::check` never scores it.
+
+### Truss strain vs total energy (per_vertex split)
+
+From `pub fn strain_caveat(&self) -> String`.
+
+The label that must accompany any strain colouring.
+
+The `per_vertex` split is **not** a partition of the total energy: only
+stretch, bending and the point contact term are split per vertex, so
+every other term contributes nothing there and `per_vertex.sum() <
+energy`. The colouring shows *truss* strain, not total strain, and the
+caption must state this rather than implying the colours sum to the energy.

@@ -107,10 +107,7 @@ fn refs_dir() -> std::path::PathBuf {
     // Moved out of the deleted `fixtures/` tree in Phase 11. Same place every
     // other crate keeps its dumps, and `scripts/fetch_references.sh` writes
     // here.
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("refs")
-        .join("pdb")
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("refs").join("pdb")
 }
 
 /// Whether the dumps are present at all.
@@ -131,10 +128,7 @@ fn load_ref(name: &str) -> Option<Ref> {
 
 fn build(name: &str) -> RelaxationCase {
     let (dat, forces, txt, refs) = paths(name).unwrap_or_else(|| {
-        panic!(
-            "{}",
-            rnatwine_core::registry::skip_notice(&format!("building {name}"))
-        )
+        panic!("{}", rnatwine_core::registry::skip_notice(&format!("building {name}")))
     });
     let mut opts = CaseOptions::new();
     if let Some((rd, rt)) = refs {
@@ -157,10 +151,7 @@ fn selected() -> Vec<String> {
         return fixtures();
     };
     let want: Vec<String> = want.split(',').map(|x| x.trim().to_string()).collect();
-    fixtures()
-        .into_iter()
-        .filter(|f| want.iter().any(|w| w == f))
-        .collect()
+    fixtures().into_iter().filter(|f| want.iter().any(|w| w == f)).collect()
 }
 
 /// Worst and median per-atom deviation between two placements, over the atoms
@@ -175,10 +166,8 @@ fn compare_atoms(
     for (i, slot) in py.iter().enumerate() {
         match (rust.get(&i), slot) {
             (Some(r), Some(p)) => {
-                let pm: BTreeMap<&str, Vec3> = p
-                    .iter()
-                    .map(|(n, x, y, z)| (n.as_str(), [*x, *y, *z]))
-                    .collect();
+                let pm: BTreeMap<&str, Vec3> =
+                    p.iter().map(|(n, x, y, z)| (n.as_str(), [*x, *y, *z])).collect();
                 for (n, v) in r {
                     match pm.get(n.as_str()) {
                         Some(w) => devs.push(rnatwine_core::geom::dist(*v, *w)),
@@ -268,11 +257,7 @@ fn export_matches_the_python_reference() {
 
         for (label, g) in &r.geometries {
             ran += 1;
-            let pos: Vec<Vec3> = g
-                .pos_ang
-                .chunks_exact(3)
-                .map(|c| [c[0], c[1], c[2]])
-                .collect();
+            let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             assert_eq!(pos.len(), r.n_nt, "{name}/{label}: coordinate count");
 
             let opts = ExportOptions::default();
@@ -302,11 +287,8 @@ fn export_matches_the_python_reference() {
                 continue;
             }
             if seq_str != r.sequence {
-                let n_diff = seq_str
-                    .chars()
-                    .zip(r.sequence.chars())
-                    .filter(|(a, b)| a != b)
-                    .count();
+                let n_diff =
+                    seq_str.chars().zip(r.sequence.chars()).filter(|(a, b)| a != b).count();
                 failures.push(format!(
                     "{name}/{label}: sequence differs at {n_diff}/{} positions",
                     seq.len()
@@ -382,10 +364,7 @@ fn export_matches_the_python_reference() {
             // Hard assertion: the atom count depends only on which nucleotides
             // were placed and with which residue type, both discrete decisions.
             if n_atoms != g.n_atoms {
-                failures.push(format!(
-                    "{name}/{label}: {n_atoms} atoms vs python {}",
-                    g.n_atoms
-                ));
+                failures.push(format!("{name}/{label}: {n_atoms} atoms vs python {}", g.n_atoms));
             }
             // Every atom placed here must exist in Python and vice versa: a
             // missing atom is a placement-logic divergence, not a numerical one.
@@ -425,11 +404,7 @@ fn export_matches_the_python_reference() {
         return;
     }
     assert!(ran > 0, "no fixture ran — are the reference dumps present?");
-    assert!(
-        failures.is_empty(),
-        "export parity failures:\n  {}",
-        failures.join("\n  ")
-    );
+    assert!(failures.is_empty(), "export parity failures:\n  {}", failures.join("\n  "));
 }
 
 /// Bound the coordinate divergence to the bend-axis sign and its tie-breaks.
@@ -483,20 +458,13 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         for (label, g) in &r.geometries {
-            let pos: Vec<Vec3> = g
-                .pos_ang
-                .chunks_exact(3)
-                .map(|c| [c[0], c[1], c[2]])
-                .collect();
+            let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             let seq: Vec<char> = r.sequence.chars().collect();
 
             let mut runs = Vec::new();
             let mut fits = Vec::new();
             for flip in [false, true] {
-                let opts = ExportOptions {
-                    stack_axis_flip: flip,
-                    ..ExportOptions::default()
-                };
+                let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::default() };
                 let (p, rp) = rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export");
                 runs.push(p);
                 fits.push(rp.stack_fit);
@@ -584,11 +552,8 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
                 resid.len()
             ));
             if !resid.is_empty() {
-                let mut ex: Vec<String> = resid
-                    .iter()
-                    .take(6)
-                    .map(|(i, d)| format!("nt {i} {d:.3e} A"))
-                    .collect();
+                let mut ex: Vec<String> =
+                    resid.iter().take(6).map(|(i, d)| format!("nt {i} {d:.3e} A")).collect();
                 if resid.len() > 6 {
                     ex.push(format!("... {} more", resid.len() - 6));
                 }
@@ -656,11 +621,7 @@ fn the_stack_bend_axis_sign_is_the_known_divergence() {
     };
     let case = build(name);
     let g = &r.geometries["built"];
-    let pos: Vec<Vec3> = g
-        .pos_ang
-        .chunks_exact(3)
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
+    let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
     let seq: Vec<char> = r.sequence.chars().collect();
     let (placed, rep) =
         rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::default()).expect("export");
@@ -706,23 +667,12 @@ fn residual_divergence_localised_by_pass() {
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         let g = &r.geometries["built"];
-        let pos: Vec<Vec3> = g
-            .pos_ang
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         let seq: Vec<char> = r.sequence.chars().collect();
         let mut runs = Vec::new();
         for flip in [false, true] {
-            let opts = ExportOptions {
-                stack_axis_flip: flip,
-                ..ExportOptions::default()
-            };
-            runs.push(
-                rnatwine_pdb::export(&case, &pos, &seq, &opts)
-                    .expect("export")
-                    .0,
-            );
+            let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::default() };
+            runs.push(rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export").0);
         }
         let mut per_nt: BTreeMap<usize, f64> = BTreeMap::new();
         for (i, slot) in g.atoms.iter().enumerate() {
@@ -756,15 +706,9 @@ fn residual_divergence_localised_by_pass() {
             e.0 += 1;
             e.1 = e.1.max(*d);
         }
-        let parts: Vec<String> = by_pass
-            .iter()
-            .map(|(p, (n, d))| format!("{p} {n} (worst {d:.3} A)"))
-            .collect();
-        println!(
-            "{name:<17} {} nucleotides with residual: {}",
-            per_nt.len(),
-            parts.join(", ")
-        );
+        let parts: Vec<String> =
+            by_pass.iter().map(|(p, (n, d))| format!("{p} {n} (worst {d:.3} A)")).collect();
+        println!("{name:<17} {} nucleotides with residual: {}", per_nt.len(), parts.join(", "));
     }
 }
 
@@ -788,11 +732,7 @@ fn the_stack_bend_grid_choice_against_python() {
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         let g = &r.geometries["built"];
-        let pos: Vec<Vec3> = g
-            .pos_ang
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         let seq: Vec<char> = r.sequence.chars().collect();
         let (_, rep) =
             rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::default()).expect("export");
@@ -817,22 +757,14 @@ fn the_stack_bend_grid_choice_against_python() {
                     p.phase_deg,
                     f.rms_bent,
                     p.rms_bent,
-                    if straight_ok {
-                        ""
-                    } else {
-                        "  STRAIGHT RMSD DIFFERS"
-                    }
+                    if straight_ok { "" } else { "  STRAIGHT RMSD DIFFERS" }
                 ));
             }
         }
         println!(
             "{name:<17} {same}/{} pieces chose the same grid point{}",
             rep.stack_fit.len(),
-            if diff.is_empty() {
-                String::new()
-            } else {
-                format!("\n    {}", diff.join("\n    "))
-            }
+            if diff.is_empty() { String::new() } else { format!("\n    {}", diff.join("\n    ")) }
         );
     }
 }
@@ -855,23 +787,12 @@ fn residual_by_atom_name() {
         let Some(r) = load_ref(name) else { continue };
         let case = build(name);
         let g = &r.geometries["built"];
-        let pos: Vec<Vec3> = g
-            .pos_ang
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect();
+        let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         let seq: Vec<char> = r.sequence.chars().collect();
         let mut runs = Vec::new();
         for flip in [false, true] {
-            let opts = ExportOptions {
-                stack_axis_flip: flip,
-                ..ExportOptions::default()
-            };
-            runs.push(
-                rnatwine_pdb::export(&case, &pos, &seq, &opts)
-                    .expect("export")
-                    .0,
-            );
+            let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::default() };
+            runs.push(rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export").0);
         }
         let mut by_atom: BTreeMap<String, (usize, f64)> = BTreeMap::new();
         for (i, slot) in g.atoms.iter().enumerate() {
@@ -893,10 +814,8 @@ fn residual_by_atom_name() {
                 }
             }
         }
-        let parts: Vec<String> = by_atom
-            .iter()
-            .map(|(a, (n, d))| format!("{a}:{n}({d:.3})"))
-            .collect();
+        let parts: Vec<String> =
+            by_atom.iter().map(|(a, (n, d))| format!("{a}:{n}({d:.3})")).collect();
         println!("{name:<17} {}", parts.join(" "));
     }
 }
@@ -914,27 +833,17 @@ fn the_retracted_kl_relax_ends_flag_degrades_the_headline_metric() {
     };
     let case = build(name);
     let g = &r.geometries["built"];
-    let pos: Vec<Vec3> = g
-        .pos_ang
-        .chunks_exact(3)
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
+    let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
     let seq: Vec<char> = r.sequence.chars().collect();
 
     let mut got = Vec::new();
     for relax in [false, true] {
-        let opts = ExportOptions {
-            kl_relax_ends: relax,
-            ..ExportOptions::default()
-        };
+        let opts = ExportOptions { kl_relax_ends: relax, ..ExportOptions::default() };
         let (placed, _) = rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export");
         let atoms: Vec<Option<Residue>> = (0..pos.len()).map(|i| placed.get(&i).cloned()).collect();
         let (steps, bad) = repair::backbone_defects(&atoms, &[], 0.15);
         let (_, in_tol) = repair::o3p_statistics(&steps);
-        println!(
-            "{name} kl_relax_ends={relax:<5} in-tolerance {in_tol:.4}  defects {}",
-            bad.len()
-        );
+        println!("{name} kl_relax_ends={relax:<5} in-tolerance {in_tol:.4}  defects {}", bad.len());
         got.push(in_tol);
     }
     assert!(
@@ -944,8 +853,5 @@ fn the_retracted_kl_relax_ends_flag_degrades_the_headline_metric() {
         got[0],
         got[1]
     );
-    assert!(
-        !ExportOptions::default().kl_relax_ends,
-        "kl_relax_ends must never default on"
-    );
+    assert!(!ExportOptions::default().kl_relax_ends, "kl_relax_ends must never default on");
 }

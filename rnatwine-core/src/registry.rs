@@ -1,57 +1,11 @@
-//! Design inputs are located via **`RNATWINE_DESIGNS`**.
-//!
-//! This repository ships no design data: a PyfuRNAce export (the `.dat`/`.top`
-//! pair, forces file, and pseudoknot annotation) belongs to whoever designed
-//! it, so the registry lives with the data, not in the repo.
-//!
-//! # What `RNATWINE_DESIGNS` may be
+//! Locates design inputs named by the `RNATWINE_DESIGNS` environment variable.
 //!
 //! Unset or empty means no designs are available, which is not an error:
-//! [`from_env`] returns `None`, and callers are expected to skip.
+//! [`from_env`] returns `None` and callers skip. An entry is a directory of
+//! designs or a TOML registry file; a file this module cannot parse as TOML is
+//! used as a root rather than reported as an error.
 //!
-//! Otherwise it is one or more entries joined by the platform path separator
-//! (`:` on Unix, `;` on Windows). Each entry is one of:
-//!
-//! | entry | meaning |
-//! |---|---|
-//! | a directory of per-design subdirectories | `<root>/<name>/<name>.dat` and siblings |
-//! | a flat directory of designs | `<root>/<name>.dat` and siblings |
-//! | a registry **file** | see below |
-//!
-//! A single root is scanned for both directory layouts, one level deep. A
-//! folder holding some designs loose and others in subdirectories resolves
-//! all of them.
-//!
-//! A registry file is TOML with an optional `roots` list and an optional
-//! `[references]` table:
-//!
-//! ```toml
-//! # Paths are relative to this file unless absolute.
-//! roots = ["../my_designs", "../more_designs"]
-//!
-//! # Which sibling design supplies the undeformed reference for which design.
-//! # Omit a design and the fallback rule below decides.
-//! [references]
-//! some_variant = "some_base"
-//! ```
-//!
-//! If the file is not TOML this module can read, that is not an error: the
-//! file's own parent directory is used as a root instead.
-//!
-//! A registry file may also carry `[goldens.<design>]` tables recording what a
-//! design is expected to fold to. See [`Registry::golden`].
-//!
-//! # The reference mapping is data, not code
-//!
-//! Some designs cannot supply their own kissing-loop template, so
-//! [`build_case`](crate::model::build::build_case) wants an undeformed sibling as
-//! `reference_dat` / `reference_txt`. Which sibling is a property of the design
-//! set, so it lives with it, in a registry file's `[references]` table.
-//!
-//! There is no computed fallback: whether a design can source its own template
-//! depends on the maximum rung GAP in the built coordinates, not on `dE` and not
-//! on the dot-bracket. A design with no entry is built with no reference, and
-//! `build_case` reports which template it used.
+//! Long-form notes: docs/registry.md
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -103,10 +57,7 @@ pub struct Registry {
 impl Registry {
     /// Resolve a `RNATWINE_DESIGNS`-shaped specification.
     ///
-    /// Returns `None` when the specification is empty or resolves to no designs
-    /// at all. Entries that do not exist are reported on stderr and skipped
-    /// rather than failing the whole resolution: a path list with one stale
-    /// entry should still deliver the roots that are there.
+    /// Returns `None` when empty; missing entries are skipped, not fatal.
     #[must_use]
     pub fn resolve(spec: &str) -> Option<Self> {
         let spec = spec.trim();
@@ -146,18 +97,12 @@ impl Registry {
         if designs.is_empty() {
             return None;
         }
-        Some(Self {
-            roots,
-            designs,
-            explicit_refs,
-            goldens,
-        })
+        Some(Self { roots, designs, explicit_refs, goldens })
     }
 
     /// Resolve from the environment.
     ///
-    /// `None` when [`ENV_DESIGNS`] is unset, empty, or points at nothing that
-    /// holds a design. Callers skip on `None`; they do not fail.
+    /// `None` when [`ENV_DESIGNS`] is unset, empty, or resolves to no designs.
     #[must_use]
     pub fn from_env() -> Option<Self> {
         Self::resolve(&std::env::var(ENV_DESIGNS).unwrap_or_default())
@@ -190,10 +135,7 @@ impl Registry {
 
     /// The `(reference_dat, reference_txt)` pair for a design, if it takes one.
     ///
-    /// Explicit `[references]` first; then the computed fallback described in
-    /// the module docs. `None` means `build_case` is called without a
-    /// reference, which is correct for a design that carries its own closed
-    /// loop.
+    /// `None` means `build_case` runs without a reference — correct for a design with its own closed loop.
     #[must_use]
     pub fn reference_for(&self, name: &str) -> Option<(PathBuf, PathBuf)> {
         let d = self.designs.get(name)?;
@@ -205,11 +147,9 @@ impl Registry {
         None
     }
 
-    /// The recorded expectations for a design, from the registry file's
-    /// `[goldens.<design>]` table.
+    /// The recorded expectations for a design, from `[goldens.<design>]`.
     ///
-    /// `None` when no registry file declared one. Callers must treat that as
-    /// "assert the invariants, report the numbers", never as "pass".
+    /// `None` means no registry declared one; callers assert invariants, never treat it as "pass".
     #[must_use]
     pub fn golden(&self, name: &str) -> Option<&toml::value::Table> {
         self.goldens.get(name)
@@ -245,28 +185,22 @@ impl Registry {
     /// number that depends on a reference must be able to say which one.
     #[must_use]
     pub fn declared_references(&self) -> Vec<(&str, &str)> {
-        self.explicit_refs
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect()
+        self.explicit_refs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
     }
 }
 
 /// The process-wide registry, resolved once.
 ///
-/// `RNATWINE_DESIGNS` is read at first use and cached: a test binary's
-/// environment does not change under it, and re-scanning per design would turn
-/// a six-fixture loop into six directory walks.
+/// `RNATWINE_DESIGNS` is read once and cached, since a test binary's environment does not change mid-run.
 #[must_use]
 pub fn from_env() -> Option<&'static Registry> {
     static CACHE: std::sync::OnceLock<Option<Registry>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Registry::from_env).as_ref()
 }
 
-/// The line a caller prints when it has to skip for want of design inputs.
+/// The line a caller prints when it must skip for missing design inputs.
 ///
-/// One wording everywhere, so `grep SKIP` over a test run finds all of them and
-/// the reader is told how to fix it exactly once.
+/// One wording everywhere, so `grep SKIP` finds every occurrence.
 #[must_use]
 pub fn skip_notice(what: &str) -> String {
     format!(
@@ -295,16 +229,11 @@ fn push_unique(v: &mut Vec<PathBuf>, p: PathBuf) {
 
 /// Read a registry file's `roots` and `[references]`.
 ///
-/// A file this cannot parse contributes its own directory as a root, which is
-/// the `designs.py` case and is deliberately not an error.
+/// An unparsable file falls back to its own directory as a root, not an error.
 #[allow(clippy::type_complexity)]
 fn read_registry_file(
     p: &Path,
-) -> (
-    Vec<PathBuf>,
-    BTreeMap<String, String>,
-    BTreeMap<String, toml::value::Table>,
-) {
+) -> (Vec<PathBuf>, BTreeMap<String, String>, BTreeMap<String, toml::value::Table>) {
     let here = p.parent().unwrap_or(Path::new(".")).to_path_buf();
     let fallback = (vec![here.clone()], BTreeMap::new(), BTreeMap::new());
 
@@ -366,11 +295,9 @@ fn design_at(root: &Path, dir: &Path, stem: &str) -> Option<Design> {
     })
 }
 
-/// This directory plus one level of subdirectories, which covers both layouts.
+/// This directory plus one level of subdirectories.
 ///
-/// One level, not a walk: recursing further would pull `target/` and output
-/// folders into a scan of a working directory. Same depth rule as
-/// `rnatwine_run::discover::scan`, deliberately.
+/// One level only: recursing further would pull `target/` and output dirs into the scan.
 fn scan_root(root: &Path) -> Vec<Design> {
     let mut dirs = vec![root.to_path_buf()];
     if let Ok(rd) = std::fs::read_dir(root) {
@@ -379,10 +306,7 @@ fn scan_root(root: &Path) -> Vec<Design> {
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())
             .filter(|p| {
-                let n = p
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let n = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 !n.starts_with('.') && n != "__pycache__" && n != "target" && n != "node_modules"
             })
             .collect();
@@ -413,176 +337,5 @@ fn scan_root(root: &Path) -> Vec<Design> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A scratch directory this test owns, removed on the way in so a previous
-    /// run cannot make a stale file look like a result.
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rnatwine-registry-{tag}"));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("scratch dir");
-        d
-    }
-
-    /// The three files a design is, with a dot-bracket that decides whether it
-    /// can source its own template.
-    fn write_design(dir: &Path, name: &str, n: usize, closed: bool) {
-        std::fs::create_dir_all(dir).expect("design dir");
-        let mut dat = String::from("t = 0\nb = 100 100 100\nE = 0 0 0\n");
-        for _ in 0..n {
-            dat.push_str("0 0 0 1 0 0 0 0 1 0 0 0 0 0 0\n");
-        }
-        std::fs::write(dir.join(format!("{name}.dat")), dat).expect("dat");
-        std::fs::write(dir.join(format!("{name}_forces.txt")), "").expect("forces");
-        let structure = if closed {
-            "((((((......))))))[[[[[[......]]]]]]"
-        } else {
-            "((((((......))))))"
-        };
-        std::fs::write(
-            dir.join(format!("{name}.txt")),
-            format!(">{name}\nSequence:\nN\nStructure:\n{structure}\nPseudoknots info:\n{{}}\n"),
-        )
-        .expect("txt");
-    }
-
-    #[test]
-    fn unset_and_empty_resolve_to_no_designs_rather_than_an_error() {
-        assert!(Registry::resolve("").is_none());
-        assert!(Registry::resolve("   ").is_none());
-    }
-
-    #[test]
-    fn a_path_that_does_not_exist_is_ignored_not_fatal() {
-        let d = scratch("missing");
-        write_design(&d.join("alpha"), "alpha", 20, true);
-        let spec = format!("/no/such/path{SEP}{}", d.display());
-        let r = Registry::resolve(&spec).expect("the real root still resolves");
-        assert_eq!(r.names(), vec!["alpha"]);
-    }
-
-    #[test]
-    fn both_layouts_resolve_from_one_root() {
-        let d = scratch("layouts");
-        write_design(&d.join("nested"), "nested", 20, true);
-        write_design(&d, "flat", 20, true);
-        let r = Registry::resolve(&d.display().to_string()).expect("designs");
-        assert_eq!(r.names(), vec!["flat", "nested"]);
-    }
-
-    #[test]
-    fn an_incomplete_triple_is_not_a_design() {
-        let d = scratch("incomplete");
-        std::fs::write(d.join("half.dat"), "t = 0\nb = 1 1 1\nE = 0 0 0\n").expect("dat");
-        assert!(Registry::resolve(&d.display().to_string()).is_none());
-    }
-
-    #[test]
-    fn a_registry_file_supplies_roots_and_the_reference_mapping() {
-        let d = scratch("regfile");
-        write_design(&d.join("data").join("base"), "base", 20, true);
-        write_design(&d.join("data").join("variant"), "variant", 40, false);
-        let f = d.join("designs.toml");
-        std::fs::write(&f, "roots = [\"data\"]\n[references]\nvariant = \"base\"\n")
-            .expect("registry file");
-        let r = Registry::resolve(&f.display().to_string()).expect("designs");
-        assert_eq!(r.names(), vec!["base", "variant"]);
-        let (rd, _) = r
-            .reference_for("variant")
-            .expect("variant takes a reference");
-        assert!(rd.ends_with("base.dat"), "{}", rd.display());
-    }
-
-    #[test]
-    fn an_unparseable_registry_file_falls_back_to_its_own_directory() {
-        // Not TOML; must resolve to the file's own directory, not an error.
-        let d = scratch("pyfile");
-        write_design(&d.join("alpha"), "alpha", 20, true);
-        let f = d.join("designs.py");
-        std::fs::write(&f, "DESIGNS = [ ( 'alpha', ) ]\n").expect("py file");
-        let r = Registry::resolve(&f.display().to_string()).expect("designs");
-        assert_eq!(r.names(), vec!["alpha"]);
-    }
-
-    #[test]
-    fn a_folder_with_no_registry_file_declares_no_references() {
-        // Guessing a reference would change the physics silently, so none is
-        // computed; `build_case` runs its own chain and reports the template.
-        let d = scratch("nofile");
-        write_design(&d.join("small"), "small", 20, true);
-        write_design(&d.join("needy"), "needy", 50, false);
-        let r = Registry::resolve(&d.display().to_string()).expect("designs");
-        assert_eq!(r.len(), 2);
-        assert!(r.reference_for("needy").is_none());
-        assert!(r.reference_for("small").is_none());
-        assert!(r.declared_references().is_empty());
-    }
-
-    #[test]
-    fn a_design_may_be_declared_its_own_reference() {
-        // A design may declare itself as its own reference; that is not a
-        // mistake and must resolve.
-        let d = scratch("selfref");
-        write_design(&d.join("base"), "base", 20, true);
-        let f = d.join("designs.toml");
-        std::fs::write(
-            &f,
-            format!(
-                "roots = [\"{}\"]\n[references]\nbase = \"base\"\n",
-                d.display()
-            ),
-        )
-        .expect("registry file");
-        let r = Registry::resolve(&f.display().to_string()).expect("designs");
-        let (rd, rt) = r.reference_for("base").expect("self reference");
-        assert!(rd.ends_with("base.dat"), "{}", rd.display());
-        assert!(rt.ends_with("base.txt"), "{}", rt.display());
-        assert_eq!(r.declared_references(), vec![("base", "base")]);
-    }
-
-    #[test]
-    fn an_earlier_root_shadows_a_later_one() {
-        let a = scratch("shadow-a");
-        let b = scratch("shadow-b");
-        write_design(&a.join("dup"), "dup", 20, true);
-        write_design(&b.join("dup"), "dup", 99, true);
-        let r =
-            Registry::resolve(&format!("{}{SEP}{}", a.display(), b.display())).expect("designs");
-        assert_eq!(r.len(), 1);
-        assert!(r
-            .get("dup")
-            .expect("dup")
-            .dat
-            .starts_with(a.canonicalize().unwrap_or(a.clone())));
-    }
-
-    #[test]
-    fn a_registry_file_may_record_per_design_goldens() {
-        let d = scratch("goldens");
-        write_design(&d.join("alpha"), "alpha", 20, true);
-        let f = d.join("designs.toml");
-        std::fs::write(
-            &f,
-            format!(
-                "roots = [\"{}\"]\n[goldens.alpha]\nenergy = 48.015943\n\
-                 termination = \"converged\"\nkl_formed = 1\n",
-                d.display()
-            ),
-        )
-        .expect("registry file");
-        let r = Registry::resolve(&f.display().to_string()).expect("designs");
-        assert_eq!(r.n_goldens(), 1);
-        assert!((r.golden_f64("alpha", "energy").expect("energy") - 48.015_943).abs() < 1e-12);
-        assert_eq!(r.golden_str("alpha", "termination"), Some("converged"));
-        assert_eq!(r.golden_usize("alpha", "kl_formed"), Some(1));
-        assert!(r.golden("beta").is_none());
-    }
-
-    #[test]
-    fn the_skip_notice_names_the_variable_so_a_reader_can_act_on_it() {
-        let s = skip_notice("this test");
-        assert!(s.starts_with("SKIP:"), "{s}");
-        assert!(s.contains(ENV_DESIGNS), "{s}");
-    }
-}
+#[path = "tests/registry.rs"]
+mod tests;

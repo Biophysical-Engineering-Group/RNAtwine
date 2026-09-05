@@ -5,8 +5,7 @@ use rnatwine_core::linalg::{cross, mat_vec, normalized, Mat3};
 
 /// Rotation matrix of a rotation vector (axis * angle, radians).
 ///
-/// Rodrigues' formula; below `|v| = 1e-8` uses the second-order series, which
-/// avoids dividing by the norm twice and is exact to double precision there.
+/// Below `|v| = 1e-8` uses the second-order series instead of Rodrigues' formula.
 #[must_use]
 pub fn rotvec_to_matrix(v: Vec3) -> Mat3 {
     let th = norm(v);
@@ -53,11 +52,8 @@ pub fn matmul3(a: &Mat3, b: &Mat3) -> Mat3 {
 
 /// Rotation taking direction `a` onto direction `b`.
 ///
-/// Not the same as `linalg::rot_a_to_b`: for antiparallel `a`, `b` this
-/// returns `-I`, an improper transform (determinant -1), reachable via
-/// `close_backbone` when a phosphate must swing through 180 deg. Must not be
-/// replaced with a proper-rotation fix; that would silently change exported
-/// coordinates.
+/// For antiparallel `a`, `b` returns `-I` (determinant -1); required by
+/// `close_backbone` and must not be replaced with a proper-rotation fix.
 #[must_use]
 pub fn rotation_between(a: Vec3, b: Vec3) -> Mat3 {
     let (na, nb) = (norm(a), norm(b));
@@ -103,23 +99,13 @@ pub fn rotate_about(v: Vec3, axis: Vec3, theta: f64) -> Vec3 {
     let (c, s) = (theta.cos(), theta.sin());
     let x = cross(a, v);
     let d = dot(a, v) * (1.0 - c);
-    [
-        v[0] * c + x[0] * s + a[0] * d,
-        v[1] * c + x[1] * s + a[1] * d,
-        v[2] * c + x[2] * s + a[2] * d,
-    ]
+    [v[0] * c + x[0] * s + a[0] * d, v[1] * c + x[1] * s + a[1] * d, v[2] * c + x[2] * s + a[2] * d]
 }
 
 /// A point at `rad` from `pivot` and `bond` from `tgt`, and whether it is exact.
 ///
-/// Rotating an atom about a pivot moves it on a sphere of fixed radius, so
-/// closing a bond means intersecting that sphere with the sphere of radius
-/// `bond` about the partner atom. They meet in a circle when
-/// `|rad - bond| <= |pivot - tgt| <= rad + bond`; any point on the circle is
-/// valid, so the choice of point must match the caller's convention exactly.
-///
-/// Outside that range no rotation can close the bond; the closest reachable
-/// point on the line is returned with `exact = false`.
+/// Exact when `|rad - bond| <= |pivot - tgt| <= rad + bond`; otherwise returns
+/// the closest reachable point on the line with `exact = false`.
 #[must_use]
 pub fn sphere_intersect(pivot: Vec3, tgt: Vec3, rad: f64, bond: f64) -> Option<(Vec3, bool)> {
     let dv = sub(tgt, pivot);
@@ -130,40 +116,18 @@ pub fn sphere_intersect(pivot: Vec3, tgt: Vec3, rad: f64, bond: f64) -> Option<(
     let u = [dv[0] / dd, dv[1] / dd, dv[2] / dd];
     if dd > rad + bond || dd < (rad - bond).abs() {
         let t = if dd > rad + bond { rad } else { -rad };
-        return Some((
-            [
-                pivot[0] + u[0] * t,
-                pivot[1] + u[1] * t,
-                pivot[2] + u[2] * t,
-            ],
-            false,
-        ));
+        return Some(([pivot[0] + u[0] * t, pivot[1] + u[1] * t, pivot[2] + u[2] * t], false));
     }
     let a = (rad * rad - bond * bond + dd * dd) / (2.0 * dd);
     let h = (rad * rad - a * a).max(0.0).sqrt();
-    let centre = [
-        pivot[0] + u[0] * a,
-        pivot[1] + u[1] * a,
-        pivot[2] + u[2] * a,
-    ];
+    let centre = [pivot[0] + u[0] * a, pivot[1] + u[1] * a, pivot[2] + u[2] * a];
     // e is x-hat unless nearly parallel to the axis, then y-hat, so the
     // resulting circle point is deterministic.
-    let e = if dot([1.0, 0.0, 0.0], u).abs() > 0.9 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
+    let e = if dot([1.0, 0.0, 0.0], u).abs() > 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
     let w = cross(u, e);
     let nw = norm(w);
     let w = [w[0] / nw, w[1] / nw, w[2] / nw];
-    Some((
-        [
-            centre[0] + h * w[0],
-            centre[1] + h * w[1],
-            centre[2] + h * w[2],
-        ],
-        true,
-    ))
+    Some(([centre[0] + h * w[0], centre[1] + h * w[1], centre[2] + h * w[2]], true))
 }
 
 /// Apply `x @ R.T + t`.
@@ -207,10 +171,7 @@ mod tests {
         let (p, exact) = sphere_intersect(pivot, tgt, 2.0, 1.6).expect("meets");
         assert!(exact);
         assert!((norm(p) - 2.0).abs() < 1e-12, "on the pivot sphere");
-        assert!(
-            (rnatwine_core::geom::dist(p, tgt) - 1.6).abs() < 1e-12,
-            "at the bond length"
-        );
+        assert!((rnatwine_core::geom::dist(p, tgt) - 1.6).abs() < 1e-12, "at the bond length");
     }
 
     #[test]

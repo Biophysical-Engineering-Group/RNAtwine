@@ -71,12 +71,7 @@ impl Headless {
             trace: wgpu::Trace::Off,
         }))
         .context("could not create a wgpu device")?;
-        Ok(Self {
-            device,
-            queue,
-            backend: format!("{:?}", info.backend),
-            adapter_name: info.name,
-        })
+        Ok(Self { device, queue, backend: format!("{:?}", info.backend), adapter_name: info.name })
     }
 }
 
@@ -101,11 +96,7 @@ impl OffscreenTarget {
         let (width, height) = (width.max(1), height.max(1));
         let colour = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen.colour"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -189,11 +180,7 @@ impl OffscreenTarget {
                     rows_per_image: Some(self.height),
                 },
             },
-            wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
+            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
         );
         queue.submit([enc.finish()]);
 
@@ -203,19 +190,12 @@ impl OffscreenTarget {
             let _ = tx.send(r);
         });
         device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
+            .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
             .map_err(|e| anyhow::anyhow!("device poll failed: {e:?}"))?;
-        rx.recv()
-            .context("map callback dropped")?
-            .context("buffer map failed")?;
+        rx.recv().context("map callback dropped")?.context("buffer map failed")?;
 
         // Un-pad: each staging row is `padded_row` bytes, the image wants `width * 4`.
-        let mapped = slice
-            .get_mapped_range()
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let mapped = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let row = (self.width * 4) as usize;
         let mut out = Vec::with_capacity(row * self.height as usize);
         for y in 0..self.height as usize {
@@ -276,12 +256,8 @@ pub fn render_scene_to_png(
     };
     let aspect = width as f32 / height as f32;
     let radius = scene.bounds.radius();
-    let u = Uniforms::new(
-        &cam.view(),
-        &cam.projection(aspect, radius),
-        width as f32,
-        height as f32,
-    );
+    let u =
+        Uniforms::new(&cam.view(), &cam.projection(aspect, radius), width as f32, height as f32);
     let data = build_draw::build(scene, opts);
     let bg = rnatwine_run::colour::srgb_hex(rnatwine_run::colour::palette::BACKGROUND);
     let rgba = target.render(
@@ -317,11 +293,7 @@ impl PickTarget {
         let (width, height) = (width.max(1), height.max(1));
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("pick.id"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -373,9 +345,8 @@ impl PickTarget {
         if x >= self.width || y >= self.height {
             return Ok(None);
         }
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("pick"),
-        });
+        let mut enc =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pick") });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pick.pass"),
@@ -410,11 +381,7 @@ impl PickTarget {
                     rows_per_image: Some(self.height),
                 },
             },
-            wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
+            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
         );
         queue.submit([enc.finish()]);
 
@@ -424,18 +391,11 @@ impl PickTarget {
             let _ = tx.send(r);
         });
         device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
+            .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
             .map_err(|e| anyhow::anyhow!("device poll failed: {e:?}"))?;
-        rx.recv()
-            .context("map callback dropped")?
-            .context("buffer map failed")?;
+        rx.recv().context("map callback dropped")?.context("buffer map failed")?;
 
-        let mapped = slice
-            .get_mapped_range()
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let mapped = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let offset = y as usize * self.padded_row as usize + x as usize * 4;
         let id = u32::from_le_bytes(mapped[offset..offset + 4].try_into().unwrap());
         drop(mapped);

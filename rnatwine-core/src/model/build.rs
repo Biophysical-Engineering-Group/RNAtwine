@@ -1,5 +1,5 @@
-//! `RelaxationCase` container, `build_elastic`, `build_case` and
-//! `correct_crossover_rest`, plus the `termination()` classification.
+//! Builds `RelaxationCase`s — elastic models plus kissing-loop restraints — from a
+//! PyfuRNAce export, and classifies solver termination via `termination()`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -13,9 +13,7 @@ use crate::units::OXU_TO_NM;
 
 /// One entry of a KL template: two `(strand, offset)` sites and a rest length in nm.
 ///
-/// Strand is `{'i', 'j'}`, offset counted from the start of the KL, so the template is index-free.
-///
-/// A 6-bp KL yields 16 entries: 6 rungs, then two diagonal sets (5 + 5), asymmetric to encode handedness.
+/// Strand is `{'i', 'j'}`, offset from the KL start, so the template is index-free.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TemplateEntry {
     /// First site: `(strand, offset)`.
@@ -37,8 +35,7 @@ pub enum Strand {
 
 /// Where a case's KL template came from.
 ///
-/// Preference order in `build_case`: explicit `template_from`, then the first CLOSED KL
-/// (`dE == 1.0`) in this design, then a reference sibling. Never built from an OPEN KL (register undefined).
+/// Never built from an OPEN KL — its register is undefined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TemplateSource {
     /// Lifted from a CLOSED KL of this design.
@@ -76,6 +73,9 @@ pub enum TemplateSource {
     /// The BAKED 3HT motif — the terminal fallback, and never an error.
     /// Reached when nothing better is available. See [`klmod::kl_template_3ht`].
     Baked3ht,
+    /// The deposited kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing:
+    /// an all-pairs cage over the 12 loop sites. See [`crate::model::kl_motif`].
+    Motif,
 }
 
 impl TemplateSource {
@@ -101,6 +101,7 @@ impl TemplateSource {
             Self::Baked3ht => {
                 "baked 3HT motif (built-in default, no reference design needed)".to_string()
             }
+            Self::Motif => "motif".to_string(),
         }
     }
 
@@ -110,10 +111,7 @@ impl TemplateSource {
     pub fn is_baked_default(&self) -> bool {
         // `CoarseIntra { baked_base: true }` counts: its cross-half rests ARE the
         // baked motif.
-        matches!(
-            self,
-            Self::Baked3ht | Self::CoarseIntra { baked_base: true }
-        )
+        matches!(self, Self::Baked3ht | Self::CoarseIntra { baked_base: true })
     }
 }
 
@@ -149,10 +147,7 @@ pub struct RelaxationCase {
 
     /// Helix segments, as lists of base pairs.
     ///
-    /// Must **not** include the base pairs of an OPEN kissing loop, or both KL halves fuse into
-    /// one rigid body, freezing their separation permanently.
-    ///
-    /// Built with `min_bp = SEGMENT_MIN_BP = 1`.
+    /// Must **not** include base pairs of an OPEN kissing loop, or both halves fuse into one rigid body.
     pub segments: Vec<Vec<(usize, usize)>>,
 
     /// Open loops deliberately left WITHOUT a closing restraint (via `skip_kl_keys` / `min_kl_bp`),
@@ -162,6 +157,11 @@ pub struct RelaxationCase {
     /// Open loops given RUNGS ONLY by the phase gate, key -> number of diagonals dropped.
     /// Their halves can rotate into register; the diagonals engage once the rungs are satisfied.
     pub phase_free_loops: BTreeMap<String, usize>,
+
+    /// Motif-derived scoring references (twist profile, gap target, register template,
+    /// weld cage reports). `Some` only under `kl_template_source = "motif"`; every other
+    /// path scores against the constants.
+    pub kl_motif: Option<crate::model::kl_motif::KlMotifRefs>,
 }
 
 impl RelaxationCase {
@@ -175,10 +175,7 @@ impl RelaxationCase {
     /// left unrestrained. Denominator of the "KLs formed / total" metric.
     #[must_use]
     pub fn restrained_open_loops(&self) -> Vec<&KissingLoop> {
-        self.open_loops
-            .iter()
-            .filter(|k| !self.unrestrained_loops.contains_key(&k.key))
-            .collect()
+        self.open_loops.iter().filter(|k| !self.unrestrained_loops.contains_key(&k.key)).collect()
     }
 }
 
@@ -192,14 +189,9 @@ pub enum Termination {
     /// Stopped at the iteration limit. Not automatically a failure, but not a
     /// minimum either.
     IterationCap,
-    /// The line search failed, or the run terminated for some other reason.
+    /// The line search failed, or the run terminated for another reason.
     ///
-    /// A run that ends `ABNORMAL:` after 0 iterations contains no ITERATION LIMIT text.
-    ///
-    /// Check the gradient before acting on this: L-BFGS-B reports `abnormal` when started AT a
-    /// stationary point and cannot step, which is success wearing the wrong label. `abnormal` +
-    /// small gradient = converged; `abnormal` + large gradient = genuinely suspect.
-    /// [`Termination::classify`] applies that reclassification.
+    /// May be a converged run wearing the wrong label; see [`Termination::classify`].
     Abnormal,
 }
 
@@ -258,8 +250,7 @@ pub const SEGMENT_MIN_BP: usize = 1;
 
 /// Segment floor used by the SEAM BRACE finder, bp — deliberately **not** [`SEGMENT_MIN_BP`].
 ///
-/// `stacking::seam_braces` skips any pair already inside a segment. At a floor of 1, every
-/// paired nucleotide is in a segment and no seam candidate would survive; the two floors must stay separate.
+/// The two floors must stay separate, or no seam candidate survives.
 pub const SEAM_SEGMENT_MIN_BP: usize = 3;
 
 /// Longest backbone step left alone by [`correct_crossover_rest`], nm.
@@ -269,8 +260,7 @@ pub const CROSSOVER_REST_MAX_NM: f64 = 1.15;
 
 /// Rest length assigned to an over-long crossover step, nm.
 ///
-/// Not the ordinary backbone length: the deposited 6HB's O3'-P bond is 1.61 A across the
-/// C1'-C1' range, so a long crossover is a rotation of the sugar, not a stretched chain.
+/// Not the ordinary backbone length — a long crossover is a sugar rotation, not a stretched chain.
 pub const CROSSOVER_REST_NM: f64 = 1.111;
 
 /// What [`build_elastic`] returns.
@@ -333,18 +323,7 @@ impl Default for ElasticParams {
 
 /// Build an `ElasticModel` from a PyfuRNAce export.
 ///
-/// Rest state (base pairs, diagonals, intra-helical bonds, bending angles) is taken from the
-/// built configuration, so a correctly-lengthed design starts at zero energy. Crossovers get
-/// `crossover_rest_nm`, so an over-stretched crossover is the only strain in the model.
-///
-/// `skip_pairs` — pairs that must NOT become `rung`/`diagonal` stack edges. Pass every OPEN
-/// kissing loop's pairs: their as-built distance is splayed, and a stack edge there would
-/// hold the loop closed against its own KL spring.
-///
-/// # Errors
-///
-/// Propagates a read or parse failure from the `.dat` or `_forces.txt` file, and
-/// [`Error::Inconsistent`] from [`ElasticModel::new`] on an out-of-range index.
+/// `skip_pairs` must list every OPEN kissing loop's pairs, or a stack edge holds the loop closed against its own spring.
 pub fn build_elastic(
     dat_path: impl AsRef<std::path::Path>,
     forces_path: impl AsRef<std::path::Path>,
@@ -417,27 +396,12 @@ pub fn build_elastic(
         None, // rest_angle measured from pos0 — Python's `_angles(pos)`
     )?;
 
-    Ok(BuiltElastic {
-        model,
-        pos,
-        edges: es.edges,
-        edge_class: es.class,
-        pairs,
-    })
+    Ok(BuiltElastic { model, pos, edges: es.edges, edge_class: es.class, pairs })
 }
 
 /// Which family of KL template to build.
 ///
-/// `Coarse` is the default: lifts a template off a formed loop in this design or a sibling.
-///
-/// [`Self::Deposited`] and [`Self::DepositedIntra`] build distances from three baked constants
-/// ([`klmod::KL_DEPOSITED_RUNG_NM`] and the two diagonals), index-free, so they apply to any
-/// design with no formed loop and no sibling reference.
-///
-/// A deposited template carries distances but no handedness: `ChiralityTerm` still needs a
-/// FORMED loop, so `build_case` hoists a handedness source above the whole chain for every
-/// deposited-family variant. `ChiralityTerm` attaches only to the bendable model, not
-/// `case.model`, so a deposited-family build with no reference still succeeds.
+/// `Coarse` (default) lifts a template from a formed loop; the `Deposited*` variants use baked constants and need no reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TemplateChoice {
     /// Lift the template off a formed loop in this design's own layout, or a sibling's.
@@ -446,33 +410,34 @@ pub enum TemplateChoice {
     Coarse,
     /// Build it from the deposited-structure constants.
     ///
-    /// The coarse lift is UNDERWOUND relative to the deposits: twist rides on the two diagonal
-    /// families' asymmetry, and coarse can only request a fraction of the deposits' asymmetry.
+    /// Unlike `Coarse`, not underwound — `Coarse` can request only a fraction of this twist asymmetry.
     Deposited,
     /// Deposited cross-half PLUS deposited intra-half rests.
     DepositedIntra,
     /// Coarse cross-half PLUS deposited intra-half rests.
     ///
-    /// Needs a formed loop here or in the reference design, since its cross-half base is a
-    /// coarse lift — unlike the two `Deposited*` variants, this one does NOT remove that requirement.
+    /// Needs a formed loop here or in the reference — unlike the other `Deposited*` variants.
     CoarseIntra,
+    /// The deposited kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing: every
+    /// pair among the 12 loop sites is caged, and the register template, formed twist
+    /// profile and gap target come from the same coordinates. Needs no reference.
+    Motif,
 }
 
 impl TemplateChoice {
     /// Parse the CLI/config spelling. Accepts Python's exact strings.
     ///
-    /// # Errors
-    ///
-    /// [`Error::Inconsistent`] for an unrecognised name, listing the four.
+    /// # Errors: [`Error::Inconsistent`] for an unrecognised name.
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim() {
             "coarse" | "none" | "None" => Ok(Self::Coarse),
             "deposited" => Ok(Self::Deposited),
             "deposited+intra" => Ok(Self::DepositedIntra),
             "coarse+intra" => Ok(Self::CoarseIntra),
+            "motif" => Ok(Self::Motif),
             other => Err(Error::Inconsistent(format!(
                 "unknown kl_template_source {other:?}; expected one of coarse, deposited, \
-                 deposited+intra, coarse+intra"
+                 deposited+intra, coarse+intra, motif"
             ))),
         }
     }
@@ -485,24 +450,22 @@ impl TemplateChoice {
             Self::Deposited => "deposited",
             Self::DepositedIntra => "deposited+intra",
             Self::CoarseIntra => "coarse+intra",
+            Self::Motif => "motif",
         }
     }
 
     /// Whether this variant can build with NO formed loop and NO reference design.
     ///
-    /// True only for the two `Deposited*` variants, whose distances are index-free.
+    /// True for the two `Deposited*` variants and `Motif`, whose distances are index-free.
     #[must_use]
     pub fn is_self_contained(self) -> bool {
-        matches!(self, Self::Deposited | Self::DepositedIntra)
+        matches!(self, Self::Deposited | Self::DepositedIntra | Self::Motif)
     }
 
     /// Every variant, for a CLI listing and for the branch-coverage test.
-    pub const ALL: [Self; 4] = [
-        Self::Coarse,
-        Self::Deposited,
-        Self::DepositedIntra,
-        Self::CoarseIntra,
-    ];
+    /// `Motif` has no upstream counterpart, so parity tests skip it by name.
+    pub const ALL: [Self; 5] =
+        [Self::Coarse, Self::Deposited, Self::DepositedIntra, Self::CoarseIntra, Self::Motif];
 }
 
 /// Options for [`build_case`]. Python's keyword arguments, with the adopted
@@ -530,6 +493,10 @@ pub struct CaseOptions {
     ///
     /// Default [`TemplateChoice::Coarse`]; the deposited variants need no reference design.
     pub kl_template_source: TemplateChoice,
+    /// Extend the motif cage to the two terminal base pairs of each abutting stem
+    /// (`kl_weld_motif`). Only meaningful with [`TemplateChoice::Motif`]; the config
+    /// reader refuses the flag with any other template.
+    pub kl_weld_motif: bool,
     /// An undeformed sibling design's `.dat`, used when this design has no formed loop of its own.
     pub reference_dat: Option<std::path::PathBuf>,
     /// The sibling's `.txt`.
@@ -564,23 +531,10 @@ impl CaseOptions {
     }
 }
 
-/// Build the model, running once to identify open kissing loops and again to omit
-/// their base pairs from the stack edge list.
+/// Build the model, running twice: once to find open kissing loops, again to
+/// omit their base pairs from the stack edges.
 ///
-/// Openness is judged on the maximum rung gap; `dE` and mean-gap tests can misclassify
-/// a splayed, partially zipped loop as closed.
-///
-/// Template resolution order: `kl_template_source` family, `template_from`, first
-/// closed KL in this design, `reference_dat` + `reference_txt`, a closed 6-bp helix
-/// from the dot-bracket string, then the baked 3HT motif. Never built from an open KL
-/// (register undefined), so `reference_dat` is optional and template selection never
-/// fails; the choice is reported on `RelaxationCase::template_source`.
-///
-/// # Errors
-///
-/// [`Error::Inconsistent`] when the pseudoknot file half-declares an entry, or when
-/// `template_from` names a key that is absent or open. Also propagates read and
-/// parse failures.
+/// Template selection never fails; the chosen source is on `RelaxationCase::template_source`.
 #[allow(clippy::too_many_lines)]
 pub fn build_case(
     dat_path: impl AsRef<std::path::Path>,
@@ -614,15 +568,10 @@ pub fn build_case(
         )));
     }
 
-    let open_loops: Vec<KissingLoop> = kls
-        .iter()
-        .filter(|k| k.open_by_geometry_default(&pos))
-        .cloned()
-        .collect();
-    let closed: Vec<&KissingLoop> = kls
-        .iter()
-        .filter(|k| !k.open_by_geometry_default(&pos))
-        .collect();
+    let open_loops: Vec<KissingLoop> =
+        kls.iter().filter(|k| k.open_by_geometry_default(&pos)).cloned().collect();
+    let closed: Vec<&KissingLoop> =
+        kls.iter().filter(|k| !k.open_by_geometry_default(&pos)).collect();
 
     let mut unrestrained: BTreeMap<String, usize> = BTreeMap::new();
     // Declared here, not inside the open-loop branch, so a design whose every
@@ -630,10 +579,8 @@ pub fn build_case(
     let mut phase_free: BTreeMap<String, usize> = BTreeMap::new();
 
     // Pass two, now that the open KLs are known.
-    let open_pairs: Vec<(usize, usize)> = open_loops
-        .iter()
-        .flat_map(|k| k.pairs.iter().copied())
-        .collect();
+    let open_pairs: Vec<(usize, usize)> =
+        open_loops.iter().flat_map(|k| k.pairs.iter().copied()).collect();
     let built = build_elastic(dat_path, forces_path, &opts.elastic, Some(&open_pairs))?;
     let mut model = built.model;
     let pos = built.pos;
@@ -657,11 +604,8 @@ pub fn build_case(
             .iter()
             .filter(|k| !k.open_by_geometry_default(&ref_pos))
             .collect();
-        let pool: Vec<&KissingLoop> = if ref_closed.is_empty() {
-            ref_pkf.kissing_loops.iter().collect()
-        } else {
-            ref_closed
-        };
+        let pool: Vec<&KissingLoop> =
+            if ref_closed.is_empty() { ref_pkf.kissing_loops.iter().collect() } else { ref_closed };
         Ok(pool.first().map(|k| (ref_pos, (*k).clone())))
     }
 
@@ -684,13 +628,12 @@ pub fn build_case(
 
     // The template chain. Each deposited-family variant is tested ahead of
     // `template_from` and the coarse lift.
-    let (template, source) = if opts.kl_template_source == TemplateChoice::Deposited {
+    let (template, source) = if opts.kl_template_source == TemplateChoice::Motif {
+        (crate::model::kl_motif::loop_template(), TemplateSource::Motif)
+    } else if opts.kl_template_source == TemplateChoice::Deposited {
         (klmod::kl_template_deposited(6), TemplateSource::Deposited)
     } else if opts.kl_template_source == TemplateChoice::DepositedIntra {
-        (
-            klmod::kl_template_intra(6, None),
-            TemplateSource::DepositedIntra,
-        )
+        (klmod::kl_template_intra(6, None), TemplateSource::DepositedIntra)
     } else if opts.kl_template_source == TemplateChoice::CoarseIntra {
         // Borrows a template the same way the coarse path does, so a design
         // with no formed KL of its own can still take one from the reference.
@@ -701,15 +644,10 @@ pub fn build_case(
         } else {
             None
         };
-        // When neither this design nor a reference supplies a base, the baked
-        // 3HT motif is used instead of erroring; which base was used is
-        // recorded on the source rather than left to be inferred.
+        // No base supplied: falls back to the baked 3HT motif instead of erroring.
         let baked_base = base.is_none();
         let base = base.unwrap_or_else(|| klmod::kl_template_3ht(6));
-        (
-            klmod::kl_template_intra(6, Some(&base)),
-            TemplateSource::CoarseIntra { baked_base },
-        )
+        (klmod::kl_template_intra(6, Some(&base)), TemplateSource::CoarseIntra { baked_base })
     } else if let Some(key) = &opts.template_from {
         let m = kls
             .iter()
@@ -720,15 +658,9 @@ pub fn build_case(
                 "KL {key:?} is open; a template needs a formed KL"
             )));
         }
-        (
-            klmod::kl_template(&pos, &m.pairs),
-            TemplateSource::ThisDesign { key: key.clone() },
-        )
+        (klmod::kl_template(&pos, &m.pairs), TemplateSource::ThisDesign { key: key.clone() })
     } else if let Some(c) = closed.first() {
-        (
-            klmod::kl_template(&pos, &c.pairs),
-            TemplateSource::ThisDesign { key: c.key.clone() },
-        )
+        (klmod::kl_template(&pos, &c.pairs), TemplateSource::ThisDesign { key: c.key.clone() })
     } else if let (Some(rdat), Some(rtxt)) = (&opts.reference_dat, &opts.reference_txt) {
         // Same lookup the deposited-family handedness hoist uses — one function,
         // not two copies that could disagree about which reference loop is picked.
@@ -743,9 +675,7 @@ pub fn build_case(
         reference_pos = Some(ref_pos);
         (t, TemplateSource::Reference { key })
     } else {
-        // Last resort: the dot-bracket string. Its `Pseudoknots info` block does
-        // not necessarily list every loop, and `dE` does not necessarily mark the
-        // formed ones, so only helices that measure closed here are kept.
+        // Last resort: dot-bracket string; only helices that measure closed here are kept.
         let helices: Vec<pk::PkHelix> = pkf
             .structure
             .as_deref()
@@ -756,10 +686,8 @@ pub fn build_case(
             let d: Vec<f64> = h.pairs.iter().map(|&(a, b)| pos.dist(a, b)).collect();
             let mean = d.iter().sum::<f64>() / d.len() as f64;
             if (mean - crate::units::KL_TARGET_NM).abs() <= 0.15 {
-                let worst = d
-                    .iter()
-                    .map(|x| (x - crate::units::KL_TARGET_NM).abs())
-                    .fold(0.0f64, f64::max);
+                let worst =
+                    d.iter().map(|x| (x - crate::units::KL_TARGET_NM).abs()).fold(0.0f64, f64::max);
                 cand.push((worst, h.pairs.clone()));
             }
         }
@@ -772,13 +700,14 @@ pub fn build_case(
             let n_closed = cand.len();
             (
                 klmod::kl_template(&pos, &cand[0].1),
-                TemplateSource::DotBracket {
-                    n_closed,
-                    n_total: helices.len(),
-                },
+                TemplateSource::DotBracket { n_closed, n_total: helices.len() },
             )
         }
     };
+
+    let motif_on = opts.kl_template_source == TemplateChoice::Motif;
+    let mut kl_motif =
+        if motif_on { Some(crate::model::kl_motif::KlMotifRefs::new()) } else { None };
 
     // Closing restraints for the open loops.
     if !open_loops.is_empty() {
@@ -786,19 +715,22 @@ pub fn build_case(
         let min_bp_kl = opts.min_kl_bp.unwrap_or(0);
         let skip_keys: HashSet<&str> = opts.skip_kl_keys.iter().map(String::as_str).collect();
         let mut new_edges: Vec<klmod::KlEdge> = Vec::new();
+        let mut welded: Vec<&KissingLoop> = Vec::new();
         for loop_ in &open_loops {
             if skip_keys.contains(loop_.key.as_str()) || loop_.pairs.len() < min_bp_kl {
                 unrestrained.insert(loop_.key.clone(), loop_.pairs.len());
                 continue;
+            }
+            if motif_on {
+                crate::model::kl_motif::check_loop_size(&loop_.key, loop_.pairs.len())?;
+                welded.push(loop_);
             }
             let mut tpl = if loop_.pairs.len() < n_tpl {
                 klmod::truncate_template(&template, loop_.pairs.len())?
             } else {
                 template.clone()
             };
-            // Phase gate: a loop whose halves have not met yet gets rungs
-            // only — distance restrained, relative phase free — so the two
-            // halves can rotate into register instead of being docked rigidly.
+            // Phase gate: unmet halves get rungs only, so they can rotate into register.
             if opts.phase_gate
                 && klmod::is_hinged(&pos, &loop_.pairs)
                 && !klmod::template_is_connected(&pos, &loop_.pairs, &tpl, opts.phase_lock_tol_nm)
@@ -812,11 +744,30 @@ pub fn build_case(
         // Appending in place preserves array order, matching the model's
         // invariant that edge arrays stay index-aligned across extensions.
         klmod::append_edges(&mut model, &new_edges);
+
+        // The weld cage goes on after the loop cage and before the pipeline's stem
+        // braces, fixture and half cages, all of which skip edges already present.
+        if let (true, Some(refs)) = (opts.kl_weld_motif, kl_motif.as_mut()) {
+            let mut have = klmod::normalised_edge_set(&model);
+            let mut weld_edges: Vec<klmod::KlEdge> = Vec::new();
+            for loop_ in welded {
+                let (e, rep) = crate::model::kl_motif::weld_edges(
+                    &loop_.key,
+                    &loop_.pairs,
+                    &pairs,
+                    &have,
+                    k_kl,
+                    klmod::KL_STEM_MAX_GAP,
+                );
+                have.extend(e.iter().map(|x| (x.u.min(x.v), x.u.max(x.v))));
+                weld_edges.extend(e);
+                refs.welds.push(rep);
+            }
+            klmod::append_edges(&mut model, &weld_edges);
+        }
     }
 
-    // Helix segments must NOT include base pairs of an OPEN kissing loop —
-    // otherwise both halves fuse into one rigid body, freezing their separation
-    // permanently. The solver's converged/abnormal status does not detect that.
+    // Must exclude OPEN kissing-loop pairs, or both halves fuse into one rigid body.
     let open_pair_set: BTreeSet<(usize, usize)> = open_loops
         .iter()
         .flat_map(|k| k.pairs.iter().map(|&(i, j)| (i.min(j), i.max(j))))
@@ -843,6 +794,7 @@ pub fn build_case(
         segments,
         unrestrained_loops: unrestrained,
         phase_free_loops: phase_free,
+        kl_motif,
     })
 }
 
@@ -863,14 +815,7 @@ pub struct CrossoverRestRecord {
 
 /// Retarget backbone steps at strand crossovers to a physical rest length.
 ///
-/// Rest lengths come from built geometry; a crossover's backbone step can be held
-/// 2-3x too long (e.g. an O3'-P step near 1.60 A read as 3.65 A) through every
-/// relaxation at `K_BACKBONE`. Retargeted only when index-consecutive, longer than
-/// [`CROSSOVER_REST_MAX_NM`], and both ends paired (unlike a bulge step, which touches
-/// an unpaired nucleotide) — never by comparing to an expected length, since that
-/// length varies by design family.
-///
-/// Returns the records of steps retargeted.
+/// Retargeted only when index-consecutive, longer than [`CROSSOVER_REST_MAX_NM`], and both ends paired.
 pub fn correct_crossover_rest(
     model: &mut ElasticModel,
     pairs: &[(usize, usize)],
@@ -891,12 +836,7 @@ pub fn correct_crossover_rest(
             continue;
         }
         model.stretch.rest_len[n] = CROSSOVER_REST_NM;
-        recs.push(CrossoverRestRecord {
-            i,
-            j,
-            before_nm: before,
-            after_nm: CROSSOVER_REST_NM,
-        });
+        recs.push(CrossoverRestRecord { i, j, before_nm: before, after_nm: CROSSOVER_REST_NM });
     }
     recs
 }
@@ -923,10 +863,7 @@ mod tests {
         let t = Termination::classify(false, "ABNORMAL: ", true, Some(3.0e-4));
         assert_eq!(t, Termination::Abnormal);
         // ok=false is abnormal regardless of the message.
-        assert_eq!(
-            Termination::classify(false, "CONVERGENCE", false, None),
-            Termination::Abnormal
-        );
+        assert_eq!(Termination::classify(false, "CONVERGENCE", false, None), Termination::Abnormal);
     }
 
     #[test]

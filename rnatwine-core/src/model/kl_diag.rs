@@ -20,10 +20,8 @@ pub fn kl_diagonal_edges(
         .iter()
         .flat_map(|kl| kl.pairs.iter().map(|&(a, b)| (a.min(b), a.max(b))))
         .collect();
-    let nts: std::collections::BTreeSet<usize> = kissing_loops
-        .iter()
-        .flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b]))
-        .collect();
+    let nts: std::collections::BTreeSet<usize> =
+        kissing_loops.iter().flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b])).collect();
 
     (0..model.stretch.edges.len())
         .filter(|&i| {
@@ -65,12 +63,7 @@ pub fn boost_kl_diagonals(
         model.stretch.k_edge[i] *= scale;
     }
     let k_after = idx.first().map(|&i| model.stretch.k_edge[i]);
-    DiagReport {
-        n_edges: idx.len(),
-        scale,
-        k_before,
-        k_after,
-    }
+    DiagReport { n_edges: idx.len(), scale, k_before, k_after }
 }
 
 #[cfg(test)]
@@ -92,13 +85,7 @@ mod tests {
         // 0-2 and 1-3 are rungs; 0-3 is a diagonal; 1-2 is a cage edge at 5e4;
         // 0-4 leaves the unit entirely.
         let edges = vec![(0, 2), (1, 3), (0, 3), (1, 2), (0, 4)];
-        let k = vec![
-            K_KL_PHYSICAL,
-            K_KL_PHYSICAL,
-            K_KL_PHYSICAL,
-            KL_STEM_K,
-            K_KL_PHYSICAL,
-        ];
+        let k = vec![K_KL_PHYSICAL, K_KL_PHYSICAL, K_KL_PHYSICAL, KL_STEM_K, K_KL_PHYSICAL];
         let m = ElasticModel::new(pos, edges, &k, None, Vec::new(), &[0.0], None).unwrap();
         let mut kl = KissingLoop::from_ranges("k", (0, 1), (2, 3), f64::NAN, 1.0);
         kl.pairs = vec![(0, 2), (1, 3)];

@@ -43,12 +43,7 @@ fn describe_nucleotide(scene: &Scene, i: u32) -> String {
     }
     // Unmeasured is stated, not shown as zero: a chain end or a nucleotide next
     // to a strand break has no curvature triple.
-    if scene
-        .bend_unmeasured
-        .get(i as usize)
-        .copied()
-        .unwrap_or(true)
-    {
+    if scene.bend_unmeasured.get(i as usize).copied().unwrap_or(true) {
         parts.push("bend change unmeasured (chain end or strand break)".into());
     } else if let Some(b) = scene.bend_change_deg.get(i as usize) {
         parts.push(format!("bend change {b:.2} deg"));
@@ -58,11 +53,7 @@ fn describe_nucleotide(scene: &Scene, i: u32) -> String {
             parts.push(format!("in {}", u.describe()));
         }
     }
-    let n_clash = scene
-        .clashes
-        .iter()
-        .filter(|c| c.i == i as usize || c.j == i as usize)
-        .count();
+    let n_clash = scene.clashes.iter().filter(|c| c.i == i as usize || c.j == i as usize).count();
     if n_clash > 0 {
         parts.push(format!("{n_clash} contact(s)"));
     }
@@ -241,17 +232,11 @@ impl RnatwineApp {
     /// If eframe was built without the wgpu backend.
     #[must_use]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let rs = cc
-            .wgpu_render_state
-            .as_ref()
-            .expect("eframe must be built with the wgpu backend");
+        let rs = cc.wgpu_render_state.as_ref().expect("eframe must be built with the wgpu backend");
         // The impostor path: see `render`'s module docs for the vertex-count
         // rationale behind the default.
         let renderer = Renderer::new(&rs.device, rs.target_format, SphereMode::Impostor);
-        rs.renderer
-            .write()
-            .callback_resources
-            .insert(GpuState { renderer });
+        rs.renderer.write().callback_resources.insert(GpuState { renderer });
 
         let mut app = Self {
             loaded: None,
@@ -423,11 +408,7 @@ impl RnatwineApp {
             }
             if let Some(s) = &self.scan {
                 let root = s.root.clone();
-                if ui
-                    .button("Rescan")
-                    .on_hover_text("Re-read the folder from disk")
-                    .clicked()
-                {
+                if ui.button("Rescan").on_hover_text("Re-read the folder from disk").clicked() {
                     self.scan_folder(&root, false);
                 }
             }
@@ -444,11 +425,7 @@ impl RnatwineApp {
         };
 
         ui.separator();
-        ui.label(
-            RichText::new(scan.root.display().to_string())
-                .monospace()
-                .small(),
-        );
+        ui.label(RichText::new(scan.root.display().to_string()).monospace().small());
         ui.label(format!(
             "{} design(s), {} incomplete, {} director{} scanned in {:.3} s",
             scan.designs.len(),
@@ -517,100 +494,83 @@ impl RnatwineApp {
                     d.n_declared_kl,
                     d.n_closed_kl,
                     if d.has_top { "" } else { ", no .top" },
-                    if d.has_placeholders {
-                        ", N/K placeholders"
-                    } else {
-                        ""
-                    }
+                    if d.has_placeholders { ", N/K placeholders" } else { "" }
                 );
                 let current = self.prefs.last_design.as_deref() == Some(d.name.as_str());
                 // Override candidates, not requirements - non-empty only for a
                 // design resolving to the baked default.
-                let refs = d
-                    .references
-                    .iter()
-                    .map(|r| r.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (
-                    d.name.clone(),
-                    size,
-                    kl,
-                    d.loadability.clone(),
-                    current,
-                    refs,
-                )
+                let refs =
+                    d.references.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
+                (d.name.clone(), size, kl, d.loadability.clone(), current, refs)
             })
             .collect();
 
         let mut clicked: Option<String> = None;
-        egui::ScrollArea::vertical()
-            .max_height(420.0)
-            .show(ui, |ui| {
-                for (name, size, kl, load, current, refs) in &rows {
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            let label = if *current {
-                                RichText::new(format!("* {name}")).strong()
-                            } else {
-                                RichText::new(name).strong()
-                            };
-                            ui.label(label);
-                            ui.label(RichText::new(size).monospace());
-                        });
-                        ui.label(RichText::new(kl).small());
-                        match load {
-                            // Every ready design resolves to a KL template and the row names it; a design
-                            // on the built-in default template is shown the same as any other.
-                            Loadability::Ready(t) => {
-                                ui.colored_label(
-                                    ui_hex(palette::BLUE),
-                                    format!("ready — KL template from {}", t.label()),
-                                );
-                                if t.is_baked_default() && !refs.is_empty() {
-                                    ui.label(
-                                        RichText::new(format!("override available from: {refs}"))
-                                            .small()
-                                            .weak(),
-                                    )
-                                    .on_hover_text(
-                                        "The baked 3HT motif is the default and needs nothing. \
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            for (name, size, kl, load, current, refs) in &rows {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        let label = if *current {
+                            RichText::new(format!("* {name}")).strong()
+                        } else {
+                            RichText::new(name).strong()
+                        };
+                        ui.label(label);
+                        ui.label(RichText::new(size).monospace());
+                    });
+                    ui.label(RichText::new(kl).small());
+                    match load {
+                        // Every ready design resolves to a KL template and the row names it; a design
+                        // on the built-in default template is shown the same as any other.
+                        Loadability::Ready(t) => {
+                            ui.colored_label(
+                                ui_hex(palette::BLUE),
+                                format!("ready — KL template from {}", t.label()),
+                            );
+                            if t.is_baked_default() && !refs.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("override available from: {refs}"))
+                                        .small()
+                                        .weak(),
+                                )
+                                .on_hover_text(
+                                    "The baked 3HT motif is the default and needs nothing. \
                                      A sibling's formed loop is an alternative if you have \
                                      reason to prefer one — nothing measured says which \
                                      sibling is right, so none is picked for you.",
-                                    );
-                                }
-                            }
-                            Loadability::Blocked { reason } => {
-                                ui.colored_label(
-                                    ui_hex(palette::RED),
-                                    format!("WILL NOT BUILD — {reason}"),
                                 );
                             }
                         }
-                        let enabled = !matches!(load, Loadability::Blocked { .. });
-                        if ui
-                            .add_enabled(enabled, egui::Button::new("Load"))
-                            .on_disabled_hover_text("This export cannot be built at all.")
-                            .clicked()
-                        {
-                            clicked = Some(name.clone());
+                        Loadability::Blocked { reason } => {
+                            ui.colored_label(
+                                ui_hex(palette::RED),
+                                format!("WILL NOT BUILD — {reason}"),
+                            );
                         }
-                    });
-                }
-
-                if !scan.incomplete.is_empty() {
-                    ui.separator();
-                    ui.label(
-                        RichText::new("Incomplete — reported rather than skipped")
-                            .strong()
-                            .color(ui_hex(palette::AMBER)),
-                    );
-                    for i in &scan.incomplete {
-                        ui.label(RichText::new(i.line()).small().monospace());
                     }
+                    let enabled = !matches!(load, Loadability::Blocked { .. });
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Load"))
+                        .on_disabled_hover_text("This export cannot be built at all.")
+                        .clicked()
+                    {
+                        clicked = Some(name.clone());
+                    }
+                });
+            }
+
+            if !scan.incomplete.is_empty() {
+                ui.separator();
+                ui.label(
+                    RichText::new("Incomplete — reported rather than skipped")
+                        .strong()
+                        .color(ui_hex(palette::AMBER)),
+                );
+                for i in &scan.incomplete {
+                    ui.label(RichText::new(i.line()).small().monospace());
                 }
-            });
+            }
+        });
 
         if let Some(name) = clicked {
             self.adopt_from_browser(&name);
@@ -685,11 +645,7 @@ impl RnatwineApp {
         }
         self.status = format!("solving {} ({})...", f.name, knobs::arm_label(&self.flags));
         self.load_error = None;
-        self.job = Some(SolveHandle::spawn(
-            f,
-            self.flags.clone(),
-            self.reference.clone(),
-        ));
+        self.job = Some(SolveHandle::spawn(f, self.flags.clone(), self.reference.clone()));
     }
 
     /// Show a recorded run in the viewer.
@@ -728,11 +684,7 @@ impl RnatwineApp {
             &[],
         );
         self.status = format!("showing run #{} — {}", e.id, e.arm);
-        self.loaded = Some(Loaded {
-            scene,
-            build_s: e.build_s,
-            solve_s: e.solve_s,
-        });
+        self.loaded = Some(Loaded { scene, build_s: e.build_s, solve_s: e.solve_s });
         self.showing = Some(id);
         self.selection = None;
         self.draw_state.mark_dirty();
@@ -805,11 +757,7 @@ impl RnatwineApp {
                     s.solve_s,
                     self.history.len()
                 );
-                self.loaded = Some(Loaded {
-                    scene,
-                    build_s: s.build_s,
-                    solve_s: s.solve_s,
-                });
+                self.loaded = Some(Loaded { scene, build_s: s.build_s, solve_s: s.solve_s });
                 self.solved = Some(s);
                 self.showing = Some(id);
                 // Defaults the comparison to the run before this one.
@@ -822,11 +770,7 @@ impl RnatwineApp {
                 if self.representation == Representation::Atomistic {
                     self.build_atomistic();
                 }
-                self.tab = if previous.is_some() {
-                    Tab::Compare
-                } else {
-                    Tab::Results
-                };
+                self.tab = if previous.is_some() { Tab::Compare } else { Tab::Results };
                 self.job = None;
             }
             Some(SolveOutcome::Cancelled { n_iter }) => {
@@ -849,10 +793,7 @@ impl RnatwineApp {
     /// The design panel: pick files, see what was found, solve, save, export.
     fn design_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui
-                .button(RichText::new("Open folder...").strong())
-                .clicked()
-            {
+            if ui.button(RichText::new("Open folder...").strong()).clicked() {
                 self.open_folder_dialog();
             }
             // Opening one file of a triple works directly, without needing a folder
@@ -874,13 +815,11 @@ impl RnatwineApp {
                     .on_hover_text(rnatwine_core::registry::skip_notice("the fixture picker"));
                 return;
             }
-            egui::ComboBox::from_id_salt("fixture")
-                .selected_text(&self.pick)
-                .show_ui(ui, |ui| {
-                    for f in &known {
-                        ui.selectable_value(&mut self.pick, f.clone(), f);
-                    }
-                });
+            egui::ComboBox::from_id_salt("fixture").selected_text(&self.pick).show_ui(ui, |ui| {
+                for f in &known {
+                    ui.selectable_value(&mut self.pick, f.clone(), f);
+                }
+            });
             if ui.button("Open fixture").clicked() {
                 if let Some((dat, _, _, refs)) = loader::paths(&self.pick.clone()) {
                     self.reference = refs;
@@ -1009,11 +948,7 @@ impl RnatwineApp {
             let running = self.job.is_some();
             let ok = self.flag_error.is_none();
             let first = self.history.is_empty();
-            let label = if first {
-                "Solve"
-            } else {
-                "Re-run with these parameters"
-            };
+            let label = if first { "Solve" } else { "Re-run with these parameters" };
             if ui
                 .add_enabled(!running && ok, egui::Button::new(label))
                 .on_disabled_hover_text(if running {
@@ -1040,10 +975,7 @@ impl RnatwineApp {
                 );
             }
             if let Some(job) = &self.job {
-                if ui
-                    .add_enabled(!job.cancelling(), egui::Button::new("Cancel"))
-                    .clicked()
-                {
+                if ui.add_enabled(!job.cancelling(), egui::Button::new("Cancel")).clicked() {
                     job.cancel();
                 }
                 if job.cancelling() {
@@ -1086,9 +1018,8 @@ impl RnatwineApp {
             }
         }
         if ui.button("Load run (.rtrun)").clicked() {
-            if let Some(p) = rfd::FileDialog::new()
-                .add_filter("RNAtwine run", &["rtrun"])
-                .pick_file()
+            if let Some(p) =
+                rfd::FileDialog::new().add_filter("RNAtwine run", &["rtrun"]).pick_file()
             {
                 match RunFile::load(&p) {
                     Ok(r) => {
@@ -1197,10 +1128,7 @@ impl RnatwineApp {
                 self.status = "flags reset to the adopted path".into();
             }
             if ui.button("Load .toml...").clicked() {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("TOML", &["toml"])
-                    .pick_file()
-                {
+                if let Some(p) = rfd::FileDialog::new().add_filter("TOML", &["toml"]).pick_file() {
                     match Config::load(&p) {
                         Ok(c) => {
                             self.flags = c.flags;
@@ -1272,40 +1200,30 @@ impl RnatwineApp {
             );
         } else {
             ui.label(
-                RichText::new(format!(
-                    "{} knob(s) moved from the adopted path",
-                    diff.len()
-                ))
-                .strong()
-                .color(ui_hex(palette::AMBER)),
+                RichText::new(format!("{} knob(s) moved from the adopted path", diff.len()))
+                    .strong()
+                    .color(ui_hex(palette::AMBER)),
             );
-            egui::Grid::new("diff")
-                .striped(true)
-                .num_columns(4)
-                .show(ui, |ui| {
-                    for d in &diff {
-                        ui.label(RichText::new(d.name).monospace().strong());
-                        ui.label(RichText::new(d.adopted.to_string()).monospace());
-                        ui.label(
-                            RichText::new(format!("-> {}", d.current))
-                                .monospace()
-                                .strong(),
-                        );
-                        let mut marks = Vec::new();
-                        if d.changes_the_case {
-                            marks.push("rebuilds the case");
-                        }
-                        if d.departs_from_a_fit {
-                            marks.push("departs from a fit");
-                        }
-                        if marks.is_empty() {
-                            ui.label("");
-                        } else {
-                            ui.colored_label(ui_hex(palette::AMBER), marks.join(", "));
-                        }
-                        ui.end_row();
+            egui::Grid::new("diff").striped(true).num_columns(4).show(ui, |ui| {
+                for d in &diff {
+                    ui.label(RichText::new(d.name).monospace().strong());
+                    ui.label(RichText::new(d.adopted.to_string()).monospace());
+                    ui.label(RichText::new(format!("-> {}", d.current)).monospace().strong());
+                    let mut marks = Vec::new();
+                    if d.changes_the_case {
+                        marks.push("rebuilds the case");
                     }
-                });
+                    if d.departs_from_a_fit {
+                        marks.push("departs from a fit");
+                    }
+                    if marks.is_empty() {
+                        ui.label("");
+                    } else {
+                        ui.colored_label(ui_hex(palette::AMBER), marks.join(", "));
+                    }
+                    ui.end_row();
+                }
+            });
             ui.label(
                 RichText::new(
                     "Anything written from these flags — run file, PDB, relaxed .dat — says so \
@@ -1325,15 +1243,12 @@ impl RnatwineApp {
             let rows: Vec<knobs::Knob> = knobs::knobs()
                 .into_iter()
                 .filter(|k| k.group == g)
-                .filter(|k| !self.only_changed || diff.iter().any(|d| d.name == k.name))
+                .filter(|k| !self.only_changed || diff.iter().any(|d| d.name == k.name()))
                 .collect();
             if rows.is_empty() {
                 continue;
             }
-            let n_moved = rows
-                .iter()
-                .filter(|k| diff.iter().any(|d| d.name == k.name))
-                .count();
+            let n_moved = rows.iter().filter(|k| diff.iter().any(|d| d.name == k.name())).count();
             let title = if n_moved > 0 {
                 format!("{}  ({n_moved} changed)", g.title())
             } else {
@@ -1372,11 +1287,7 @@ impl RnatwineApp {
         // ── the compiled constants, unchanged: still not controls ───────────
         ui.separator();
         ui.heading("Compiled constants");
-        ui.label(
-            RichText::new(params::CONSTANTS_ARE_COMPILE_TIME)
-                .small()
-                .italics(),
-        );
+        ui.label(RichText::new(params::CONSTANTS_ARE_COMPILE_TIME).small().italics());
         Self::param_rows(ui, &params::constants());
 
         ui.separator();
@@ -1392,59 +1303,74 @@ impl RnatwineApp {
             .italics(),
         );
         for (name, why) in knobs::NOT_KNOBS {
-            ui.label(
-                RichText::new(format!("{name}: not here — {why}"))
-                    .small()
-                    .italics(),
-            );
+            ui.label(RichText::new(format!("{name}: not here — {why}")).small().italics());
         }
     }
 
     /// One knob row. Returns true when the value changed. Widget is chosen from the
     /// knob's own `Kind`, which must agree with the field type.
+    ///
+    /// Each widget binds to a local copy and writes back through
+    /// [`knobs::set`], the same setter the config reader uses, so the panel
+    /// cannot reach a field by a route the reader does not have. The
+    /// `expect`s are unreachable: `the_kind_of_every_knob_matches_the_type_of_its_field`
+    /// pins the variant, and the only flag whose setter refuses a value —
+    /// `coax_chain` — is not a knob.
     fn knob_row(ui: &mut egui::Ui, flags: &mut Flags, k: &knobs::Knob) -> bool {
         let mut changed = false;
         // The tooltip carries the term first, then the hazard.
-        let tip = if k.note.is_empty() {
-            format!("feeds: {}", k.term)
+        let tip = if k.note().is_empty() {
+            format!("feeds: {}", k.term())
         } else {
-            format!("feeds: {}\n\n{}", k.term, k.note)
+            format!("feeds: {}\n\n{}", k.term(), k.note())
+        };
+        let name = k.name();
+        let read = |flags: &Flags| knobs::get(flags, name).expect("every knob is a flag");
+        let write = |flags: &mut Flags, v: knobs::Value| {
+            knobs::set(flags, name, v).expect("no knob offers a value the reader refuses");
         };
 
         ui.horizontal(|ui| {
             let r = match &k.kind {
                 knobs::Kind::Bool => {
-                    let p = knobs::bool_mut(flags, k.name).expect("accessor");
-                    ui.checkbox(p, k.label)
+                    let mut b = read(flags).boolean().expect("a Bool knob reads as a boolean");
+                    let r = ui.checkbox(&mut b, k.label());
+                    if r.changed() {
+                        write(flags, knobs::Value::Bool(b));
+                    }
+                    r
                 }
                 knobs::Kind::Num { min, max, speed } => {
-                    ui.label(RichText::new(k.label).monospace());
-                    let p = knobs::num_mut(flags, k.name).expect("accessor");
-                    ui.add(egui::DragValue::new(p).speed(*speed).range(*min..=*max))
+                    ui.label(RichText::new(k.label()).monospace());
+                    let mut x = read(flags).float().expect("a Num knob reads as a number");
+                    let r = ui.add(egui::DragValue::new(&mut x).speed(*speed).range(*min..=*max));
+                    if r.changed() {
+                        write(flags, knobs::Value::Float(x));
+                    }
+                    r
                 }
                 knobs::Kind::Int { min, max } => {
-                    ui.label(RichText::new(k.label).monospace());
-                    let p = knobs::int_mut(flags, k.name).expect("accessor");
-                    ui.add(egui::DragValue::new(p).range(*min..=*max))
+                    ui.label(RichText::new(k.label()).monospace());
+                    let mut n = read(flags).uint().expect("an Int knob reads as a count");
+                    let r = ui.add(egui::DragValue::new(&mut n).range(*min..=*max));
+                    if r.changed() {
+                        write(flags, knobs::Value::Uint(n));
+                    }
+                    r
                 }
-                knobs::Kind::OptNum {
-                    min,
-                    max,
-                    speed,
-                    default_value,
-                    default_name,
-                } => {
-                    ui.label(RichText::new(k.label).monospace());
-                    let p = knobs::optnum_mut(flags, k.name).expect("accessor");
+                knobs::Kind::OptNum { min, max, speed, default_value, default_name } => {
+                    ui.label(RichText::new(k.label()).monospace());
+                    let mut cur =
+                        read(flags).opt_float().expect("an OptNum knob reads as an optional");
                     // A checkbox for "use the compiled default", and the number
                     // beside it when overridden, showing the default's value
                     // rather than the word "none".
-                    let mut over = p.is_some();
+                    let mut over = cur.is_some();
                     let mut resp = ui.checkbox(&mut over, "override");
                     if resp.changed() {
-                        *p = if over { Some(*default_value) } else { None };
+                        cur = if over { Some(*default_value) } else { None };
                     }
-                    match p {
+                    match &mut cur {
                         Some(v) => {
                             resp |=
                                 ui.add(egui::DragValue::new(v).speed(*speed).range(*min..=*max));
@@ -1459,36 +1385,45 @@ impl RnatwineApp {
                                 .on_hover_text(format!("from {default_name}"));
                         }
                     }
+                    if resp.changed() {
+                        write(flags, knobs::Value::OptFloat(cur));
+                    }
                     resp
                 }
                 knobs::Kind::Choice(opts) => {
-                    ui.label(RichText::new(k.label).monospace());
-                    let p = knobs::text_mut(flags, k.name).expect("accessor");
+                    ui.label(RichText::new(k.label()).monospace());
+                    let cur = read(flags).text().expect("a Choice knob reads as a string");
+                    let mut pick = cur.clone();
                     let mut r = ui.label("");
-                    egui::ComboBox::from_id_salt(k.name)
-                        .selected_text(p.as_str())
-                        .show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(name).selected_text(cur.as_str()).show_ui(
+                        ui,
+                        |ui| {
                             for o in *opts {
-                                r |= ui.selectable_value(p, (*o).to_string(), *o);
+                                r |= ui.selectable_value(&mut pick, (*o).to_string(), *o);
                             }
-                        });
+                        },
+                    );
+                    if pick != cur {
+                        write(flags, knobs::Value::Text(pick));
+                    }
                     r
                 }
                 knobs::Kind::EnumChoice(opts) => {
                     // An enum-backed combo: writes through the setter rather than binding a `&mut
                     // String`, since the setter refuses a name outside `opts` and leaves the
                     // standing choice in place otherwise.
-                    ui.label(RichText::new(k.label).monospace());
+                    ui.label(RichText::new(k.label()).monospace());
                     let cur = knobs::template_source(flags).to_string();
                     let mut pick = cur.clone();
                     let mut r = ui.label("");
-                    egui::ComboBox::from_id_salt(k.name)
-                        .selected_text(cur.as_str())
-                        .show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(name).selected_text(cur.as_str()).show_ui(
+                        ui,
+                        |ui| {
                             for o in *opts {
                                 r |= ui.selectable_value(&mut pick, (*o).to_string(), *o);
                             }
-                        });
+                        },
+                    );
                     if pick != cur {
                         changed |= knobs::set_template_source(flags, &pick);
                     }
@@ -1507,9 +1442,7 @@ impl RnatwineApp {
                             );
                         } else {
                             ui.label(
-                                RichText::new("needs a formed loop or a reference")
-                                    .small()
-                                    .weak(),
+                                RichText::new("needs a formed loop or a reference").small().weak(),
                             )
                             .on_hover_text(
                                 "Lifts its cross-half distances off a formed loop — this \
@@ -1527,23 +1460,18 @@ impl RnatwineApp {
                 ui.label(RichText::new(k.unit).small().weak());
             }
             // Provenance on every row, so turning a measured constant is visible.
-            ui.label(
-                RichText::new(k.provenance.tag())
-                    .small()
-                    .color(if k.provenance.warns() {
-                        ui_hex(palette::AMBER)
-                    } else {
-                        ui.visuals().weak_text_color()
-                    }),
-            )
+            ui.label(RichText::new(k.provenance.tag()).small().color(if k.provenance.warns() {
+                ui_hex(palette::AMBER)
+            } else {
+                ui.visuals().weak_text_color()
+            }))
             .on_hover_text(&tip);
             if k.changes_the_case {
-                ui.colored_label(ui_hex(palette::AMBER), "rebuilds the case")
-                    .on_hover_text(
-                        "This flag reaches build_case, so changing it gives a different \
+                ui.colored_label(ui_hex(palette::AMBER), "rebuilds the case").on_hover_text(
+                    "This flag reaches build_case, so changing it gives a different \
                          topology — an A/B across it compares two structures, not one \
                          structure under two parameter sets.",
-                    );
+                );
             }
         });
         changed
@@ -1563,16 +1491,11 @@ impl RnatwineApp {
                 ));
             });
             if !r.note.is_empty() {
-                ui.label(
-                    RichText::new(r.note)
-                        .small()
-                        .italics()
-                        .color(if r.provenance.warns() {
-                            ui_hex(palette::AMBER)
-                        } else {
-                            ui.visuals().weak_text_color()
-                        }),
-                );
+                ui.label(RichText::new(r.note).small().italics().color(if r.provenance.warns() {
+                    ui_hex(palette::AMBER)
+                } else {
+                    ui.visuals().weak_text_color()
+                }));
             }
         }
     }
@@ -1695,62 +1618,55 @@ impl RnatwineApp {
 
         let mut show: Option<usize> = None;
         let mut set_a: Option<usize> = None;
-        egui::Grid::new("runs")
-            .striped(true)
-            .num_columns(5)
-            .show(ui, |ui| {
-                ui.label(RichText::new("run").strong());
-                ui.label(RichText::new("parameters").strong());
-                ui.label(RichText::new("termination").strong());
-                ui.label(RichText::new("energy").strong());
-                ui.label("");
-                ui.end_row();
-                for e in self.history.entries() {
-                    let on_screen = self.showing == Some(e.id);
-                    let mut tag = RichText::new(format!("#{}", e.id)).monospace();
-                    if on_screen {
-                        tag = tag.strong();
-                    }
-                    ui.label(tag);
-                    ui.colored_label(
-                        if e.adopted {
-                            ui.visuals().text_color()
-                        } else {
-                            ui_hex(palette::AMBER)
-                        },
-                        &e.arm,
-                    );
-                    let t = e.report.termination;
-                    ui.colored_label(
-                        if t == rnatwine_core::model::Termination::Converged {
-                            ui.visuals().text_color()
-                        } else {
-                            ui_hex(palette::AMBER)
-                        },
-                        t.as_str(),
-                    );
-                    ui.label(RichText::new(format!("{:.4}", e.energy)).monospace());
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!on_screen, egui::Button::new("view").small())
-                            .on_hover_text("Draw this run's geometry in the viewer.")
-                            .clicked()
-                        {
-                            show = Some(e.id);
-                        }
-                        if ui
-                            .add_enabled(
-                                self.compare_with != Some(e.id),
-                                egui::Button::new("compare to").small(),
-                            )
-                            .clicked()
-                        {
-                            set_a = Some(e.id);
-                        }
-                    });
-                    ui.end_row();
+        egui::Grid::new("runs").striped(true).num_columns(5).show(ui, |ui| {
+            ui.label(RichText::new("run").strong());
+            ui.label(RichText::new("parameters").strong());
+            ui.label(RichText::new("termination").strong());
+            ui.label(RichText::new("energy").strong());
+            ui.label("");
+            ui.end_row();
+            for e in self.history.entries() {
+                let on_screen = self.showing == Some(e.id);
+                let mut tag = RichText::new(format!("#{}", e.id)).monospace();
+                if on_screen {
+                    tag = tag.strong();
                 }
-            });
+                ui.label(tag);
+                ui.colored_label(
+                    if e.adopted { ui.visuals().text_color() } else { ui_hex(palette::AMBER) },
+                    &e.arm,
+                );
+                let t = e.report.termination;
+                ui.colored_label(
+                    if t == rnatwine_core::model::Termination::Converged {
+                        ui.visuals().text_color()
+                    } else {
+                        ui_hex(palette::AMBER)
+                    },
+                    t.as_str(),
+                );
+                ui.label(RichText::new(format!("{:.4}", e.energy)).monospace());
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!on_screen, egui::Button::new("view").small())
+                        .on_hover_text("Draw this run's geometry in the viewer.")
+                        .clicked()
+                    {
+                        show = Some(e.id);
+                    }
+                    if ui
+                        .add_enabled(
+                            self.compare_with != Some(e.id),
+                            egui::Button::new("compare to").small(),
+                        )
+                        .clicked()
+                    {
+                        set_a = Some(e.id);
+                    }
+                });
+                ui.end_row();
+            }
+        });
         if let Some(id) = show {
             self.show_run(id);
         }
@@ -1794,30 +1710,24 @@ impl RnatwineApp {
         }
 
         ui.separator();
-        egui::Grid::new("ab")
-            .striped(true)
-            .num_columns(4)
-            .show(ui, |ui| {
-                ui.label(RichText::new("metric").strong());
-                ui.label(RichText::new("A").strong());
-                ui.label(RichText::new("B").strong());
-                ui.label(RichText::new("delta").strong());
-                ui.end_row();
-                for m in &c.metrics {
-                    ui.label(&m.name.to_string());
-                    ui.label(RichText::new(&m.a).monospace());
-                    ui.label(RichText::new(&m.b).monospace().strong());
-                    if m.changed {
-                        ui.colored_label(
-                            ui_hex(palette::AMBER),
-                            RichText::new(&m.delta).monospace(),
-                        );
-                    } else {
-                        ui.label(RichText::new("=").weak());
-                    }
-                    ui.end_row();
+        egui::Grid::new("ab").striped(true).num_columns(4).show(ui, |ui| {
+            ui.label(RichText::new("metric").strong());
+            ui.label(RichText::new("A").strong());
+            ui.label(RichText::new("B").strong());
+            ui.label(RichText::new("delta").strong());
+            ui.end_row();
+            for m in &c.metrics {
+                ui.label(&m.name.to_string());
+                ui.label(RichText::new(&m.a).monospace());
+                ui.label(RichText::new(&m.b).monospace().strong());
+                if m.changed {
+                    ui.colored_label(ui_hex(palette::AMBER), RichText::new(&m.delta).monospace());
+                } else {
+                    ui.label(RichText::new("=").weak());
                 }
-            });
+                ui.end_row();
+            }
+        });
         ui.label(
             RichText::new(
                 "Read all four together and read the termination first: a low energy with 60 \
@@ -1827,46 +1737,40 @@ impl RnatwineApp {
             .italics(),
         );
         if c.energy_incomparable {
-            ui.colored_label(
-                ui_hex(palette::RED),
-                rnatwine_run::history::ENERGY_NOT_COMPARABLE,
-            );
+            ui.colored_label(ui_hex(palette::RED), rnatwine_run::history::ENERGY_NOT_COMPARABLE);
         }
 
         // Per-KL detail: gap AND twist, never the boolean alone.
         if !c.kl.is_empty() {
             ui.separator();
             ui.heading("Kissing loops");
-            egui::Grid::new("abkl")
-                .striped(true)
-                .num_columns(6)
-                .show(ui, |ui| {
-                    for h in [
-                        "loop",
-                        "gap A (A)",
-                        "gap B (A)",
-                        "twist A (deg)",
-                        "twist B (deg)",
-                        "formed A/B",
-                    ] {
-                        ui.label(RichText::new(h).strong());
-                    }
+            egui::Grid::new("abkl").striped(true).num_columns(6).show(ui, |ui| {
+                for h in [
+                    "loop",
+                    "gap A (A)",
+                    "gap B (A)",
+                    "twist A (deg)",
+                    "twist B (deg)",
+                    "formed A/B",
+                ] {
+                    ui.label(RichText::new(h).strong());
+                }
+                ui.end_row();
+                for k in &c.kl {
+                    ui.label(RichText::new(&k.key).monospace());
+                    ui.label(RichText::new(format!("{:.3}", k.gap_a)).monospace());
+                    ui.label(RichText::new(format!("{:.3}", k.gap_b)).monospace());
+                    ui.label(RichText::new(format!("{:.2}", k.twist_a)).monospace());
+                    ui.label(RichText::new(format!("{:.2}", k.twist_b)).monospace());
+                    ui.label(format!(
+                        "{}/{}{}",
+                        if k.formed_a { "yes" } else { "no" },
+                        if k.formed_b { "yes" } else { "no" },
+                        if k.was_closed { "  (pre-closed)" } else { "" }
+                    ));
                     ui.end_row();
-                    for k in &c.kl {
-                        ui.label(RichText::new(&k.key).monospace());
-                        ui.label(RichText::new(format!("{:.3}", k.gap_a)).monospace());
-                        ui.label(RichText::new(format!("{:.3}", k.gap_b)).monospace());
-                        ui.label(RichText::new(format!("{:.2}", k.twist_a)).monospace());
-                        ui.label(RichText::new(format!("{:.2}", k.twist_b)).monospace());
-                        ui.label(format!(
-                            "{}/{}{}",
-                            if k.formed_a { "yes" } else { "no" },
-                            if k.formed_b { "yes" } else { "no" },
-                            if k.was_closed { "  (pre-closed)" } else { "" }
-                        ));
-                        ui.end_row();
-                    }
-                });
+                }
+            });
             ui.label(
                 RichText::new(
                     "`formed` is a 5-degree TWIST REGISTER test, not a distance test. A design \
@@ -1909,9 +1813,8 @@ impl RnatwineApp {
             .selected_text(self.view.colour_mode.label())
             .show_ui(ui, |ui| {
                 for m in ColourMode::all() {
-                    dirty |= ui
-                        .selectable_value(&mut self.view.colour_mode, m, m.label())
-                        .changed();
+                    dirty |=
+                        ui.selectable_value(&mut self.view.colour_mode, m, m.label()).changed();
                 }
             });
         // Each ramp states its own quantity, units and cap: a caption reused
@@ -1941,32 +1844,17 @@ impl RnatwineApp {
             };
             ui.label(RichText::new(note).small().italics());
         }
-        dirty |= ui
-            .checkbox(&mut self.view.show_relaxed, "relaxed")
-            .changed();
-        dirty |= ui
-            .checkbox(&mut self.view.show_built, "built overlay")
-            .changed();
-        dirty |= ui
-            .checkbox(&mut self.view.show_rungs, "base-pair rungs")
-            .changed();
+        dirty |= ui.checkbox(&mut self.view.show_relaxed, "relaxed").changed();
+        dirty |= ui.checkbox(&mut self.view.show_built, "built overlay").changed();
+        dirty |= ui.checkbox(&mut self.view.show_rungs, "base-pair rungs").changed();
         dirty |= ui.checkbox(&mut self.view.show_kl, "KL bonds").changed();
         if !scene.bkl_units.is_empty() {
-            dirty |= ui
-                .checkbox(&mut self.view.show_bkl, "undeclared bKLs")
-                .changed();
+            dirty |= ui.checkbox(&mut self.view.show_bkl, "undeclared bKLs").changed();
         }
+        dirty |= ui.checkbox(&mut self.view.show_crossovers, "crossovers").changed();
+        dirty |= ui.checkbox(&mut self.view.show_clashes, "clash markers").changed();
         dirty |= ui
-            .checkbox(&mut self.view.show_crossovers, "crossovers")
-            .changed();
-        dirty |= ui
-            .checkbox(&mut self.view.show_clashes, "clash markers")
-            .changed();
-        dirty |= ui
-            .checkbox(
-                &mut self.view.dim_unhighlighted,
-                "dim unhighlighted geometry",
-            )
+            .checkbox(&mut self.view.dim_unhighlighted, "dim unhighlighted geometry")
             .on_hover_text(
                 "At 2573 nt the neutral backbone is ~90% of the ink and competes with the \
                  callouts. Applies only while something is highlighted.",
@@ -2135,30 +2023,28 @@ impl RnatwineApp {
         }
 
         ui.separator();
-        egui::ScrollArea::vertical()
-            .max_height(220.0)
-            .show(ui, |ui| {
-                egui::Grid::new("kl_grid").striped(true).show(ui, |ui| {
-                    ui.label(RichText::new("KL").strong());
-                    ui.label(RichText::new("gap (A)").strong());
-                    ui.label(RichText::new("twist err (deg)").strong());
-                    ui.label(RichText::new("outcome").strong());
+        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+            egui::Grid::new("kl_grid").striped(true).show(ui, |ui| {
+                ui.label(RichText::new("KL").strong());
+                ui.label(RichText::new("gap (A)").strong());
+                ui.label(RichText::new("twist err (deg)").strong());
+                ui.label(RichText::new("outcome").strong());
+                ui.end_row();
+                for u in &scene.kl_units {
+                    ui.label(&u.key);
+                    ui.label(format!("{:.3}", u.gap_ang));
+                    ui.label(format!("{:.3}", u.twist_error_deg));
+                    let m = u.failure_mode();
+                    ui.label(RichText::new(m.label()).color(match m {
+                        FailureMode::Formed => ui_hex(palette::BLUE),
+                        FailureMode::MisRegistered => ui_hex(palette::AMBER),
+                        FailureMode::Travelled => ui_hex(palette::RED),
+                        FailureMode::GapOpen => ui_hex(palette::BKL),
+                    }));
                     ui.end_row();
-                    for u in &scene.kl_units {
-                        ui.label(&u.key);
-                        ui.label(format!("{:.3}", u.gap_ang));
-                        ui.label(format!("{:.3}", u.twist_error_deg));
-                        let m = u.failure_mode();
-                        ui.label(RichText::new(m.label()).color(match m {
-                            FailureMode::Formed => ui_hex(palette::BLUE),
-                            FailureMode::MisRegistered => ui_hex(palette::AMBER),
-                            FailureMode::Travelled => ui_hex(palette::RED),
-                            FailureMode::GapOpen => ui_hex(palette::BKL),
-                        }));
-                        ui.end_row();
-                    }
-                });
+                }
             });
+        });
 
         if !scene.bkl_units.is_empty() {
             ui.separator();
@@ -2211,13 +2097,11 @@ impl RnatwineApp {
             ui.label(format!("{}/{}", r.stacks.0, r.stacks.1));
             ui.end_row();
             ui.label("hard clashes (<0.45 nm)");
-            ui.label(
-                RichText::new(r.n_clashes.to_string()).color(if r.n_clashes > 0 {
-                    ui_hex(palette::RED)
-                } else {
-                    ui_hex(palette::BLUE)
-                }),
-            );
+            ui.label(RichText::new(r.n_clashes.to_string()).color(if r.n_clashes > 0 {
+                ui_hex(palette::RED)
+            } else {
+                ui_hex(palette::BLUE)
+            }));
             ui.end_row();
             ui.label("close contacts (0.45-0.60)");
             ui.label(r.n_contacts_soft.to_string());
@@ -2282,11 +2166,7 @@ impl eframe::App for RnatwineApp {
                 }
                 let have = self.solved.is_some();
                 let on = self.representation == Representation::Atomistic;
-                let label = if on {
-                    "* Ball-and-stick"
-                } else {
-                    "Ball-and-stick"
-                };
+                let label = if on { "* Ball-and-stick" } else { "Ball-and-stick" };
                 if ui
                     .add_enabled(have, egui::Button::new(label))
                     .on_disabled_hover_text("Solve a design first.")
@@ -2304,24 +2184,22 @@ impl eframe::App for RnatwineApp {
             });
         });
 
-        egui::containers::Panel::right("side")
-            .default_size(400.0)
-            .show(root, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if let Some(e) = &self.load_error {
-                        ui.colored_label(ui_hex(palette::RED), format!("FAILED:\n{e}"));
-                        ui.separator();
-                    }
-                    match self.tab {
-                        Tab::Browser => self.browser_panel(ui),
-                        Tab::Design => self.design_panel(ui),
-                        Tab::Parameters => self.parameter_panel(ui),
-                        Tab::Results => self.results_panel(ui),
-                        Tab::Compare => self.compare_panel(ui),
-                        Tab::View => self.view_panel(ui),
-                    }
-                });
+        egui::containers::Panel::right("side").default_size(400.0).show(root, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if let Some(e) = &self.load_error {
+                    ui.colored_label(ui_hex(palette::RED), format!("FAILED:\n{e}"));
+                    ui.separator();
+                }
+                match self.tab {
+                    Tab::Browser => self.browser_panel(ui),
+                    Tab::Design => self.design_panel(ui),
+                    Tab::Parameters => self.parameter_panel(ui),
+                    Tab::Results => self.results_panel(ui),
+                    Tab::Compare => self.compare_panel(ui),
+                    Tab::View => self.view_panel(ui),
+                }
             });
+        });
 
         egui::containers::CentralPanel::default().show(root, |ui| {
             let (rect, response) =
@@ -2374,9 +2252,7 @@ impl eframe::App for RnatwineApp {
             let Some(l) = &self.loaded else { return };
             let uniforms = Uniforms::new(
                 &self.camera.view(),
-                &self
-                    .camera
-                    .projection(rect.aspect_ratio(), l.scene.bounds.radius()),
+                &self.camera.projection(rect.aspect_ratio(), l.scene.bounds.radius()),
                 rect.width(),
                 rect.height(),
             );

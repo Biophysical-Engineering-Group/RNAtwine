@@ -40,20 +40,15 @@ pub const RISE_TOL_NM: f64 = 0.02;
 /// Max, not mean: a mean-based test can call a loop closed while its cage is still braced open.
 pub const KL_WAS_CLOSED_MAX_NM: f64 = 1.5;
 
-/// Kabsch superposition: `mobile` rotated and translated onto `target`. No scaling; reflection is corrected, so this is a proper rotation.
-///
-/// Centres `mobile`, rotates, then adds `target`'s centroid, rather than the algebraically equal but numerically different `mobile @ R.T + t`.
+/// Kabsch superposition: `mobile` rotated and translated onto `target`. No
+/// scaling; reflection is corrected, so this is a proper rotation.
 ///
 /// # Panics
 ///
 /// Debug-asserts equal lengths.
 #[must_use]
 pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
-    debug_assert_eq!(
-        mobile.len(),
-        target.len(),
-        "kabsch_align needs matched sets"
-    );
+    debug_assert_eq!(mobile.len(), target.len(), "kabsch_align needs matched sets");
     let mrows: Vec<Vec3> = mobile.rows().collect();
     let trows: Vec<Vec3> = target.rows().collect();
     let mc_centre = crate::linalg::mean(&mrows);
@@ -65,11 +60,7 @@ pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
         .iter()
         .map(|&v| {
             let w = mat_vec(&r, v);
-            [
-                w[0] + tc_centre[0],
-                w[1] + tc_centre[1],
-                w[2] + tc_centre[2],
-            ]
+            [w[0] + tc_centre[0], w[1] + tc_centre[1], w[2] + tc_centre[2]]
         })
         .collect();
     Positions::from_rows(&moved)
@@ -77,11 +68,7 @@ pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
 
 /// The rotation carrying already-centred `src` onto already-centred `dst`.
 ///
-/// `R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of `H = srcᵀ dst`. Apply as `R @ v`.
-///
-/// Singular-vector signs are arbitrary but cancel in the result.
-///
-/// Shared by [`kabsch_align`], `local_rotations`, and [`crate::analysis::helixfit::kabsch`].
+/// `R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of `H = srcᵀ dst`.
 #[must_use]
 pub(crate) fn kabsch_rotation_pub(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
     kabsch_rotation(src_centred, dst_centred)
@@ -98,9 +85,7 @@ fn kabsch_rotation(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
             }
         }
     }
-    // V from the SVD of H, U from the SVD of Hᵀ.
-    //
-    // The obvious shortcut `u_k = H v_k / sigma_k` is not usable here: when `H` is near-singular, dividing noise by a tiny `sigma_3` produces a `u_3` not orthogonal to the others, so `U` stops being orthonormal.
+    // V from SVD of H, U from SVD of Hᵀ - the `H v_k / sigma_k` shortcut is unstable when H is near-singular.
     let hrows: [Vec3; 3] = [h[0], h[1], h[2]];
     let ht = transpose(&h);
     let htrows: [Vec3; 3] = [ht[0], ht[1], ht[2]];
@@ -195,17 +180,9 @@ pub fn clashes_with(
             continue;
         }
         // Python: `np.linalg.norm(pos[j] - pos[i])`.
-        out.push(Clash {
-            i,
-            j,
-            d_nm: crate::geom::norm(sub(pos.row(j), pos.row(i))),
-        });
+        out.push(Clash { i, j, d_nm: crate::geom::norm(sub(pos.row(j), pos.row(i))) });
     }
-    out.sort_by(|a, b| {
-        a.d_nm
-            .partial_cmp(&b.d_nm)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| a.d_nm.partial_cmp(&b.d_nm).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
@@ -215,11 +192,9 @@ pub fn clashes(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Clash> {
     clashes_with(pos, pairs, MIN_CHAIN_SEP, CLASH_CUTOFF_NM)
 }
 
-/// Per-stack change in rise per base pair, nm. Zero means the stack moved as a unit; nonzero means it stretched or compressed along its own axis.
+/// Per-stack change in rise per base pair, nm. Zero means the stack moved as a unit; nonzero means it stretched along its own axis.
 ///
-/// Segments shorter than two base pairs contribute an exact 0.0, never NaN, so they never count as disturbed.
-///
-/// The axis is [`crate::solve::junction::stack_axis`], refitted separately in each geometry.
+/// Segments shorter than two base pairs return 0.0, never NaN.
 #[must_use]
 pub fn stack_rise_change(
     pos_built: &Positions,
@@ -237,11 +212,7 @@ pub fn stack_rise_change(
         let mid = |p: &Positions, k: usize| -> Vec3 {
             let (i, j) = seg[k];
             let (a, b) = (p.row(i), p.row(j));
-            [
-                0.5 * (a[0] + b[0]),
-                0.5 * (a[1] + b[1]),
-                0.5 * (a[2] + b[2]),
-            ]
+            [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])]
         };
         let n = seg.len();
         let r0 = dot(sub(mid(pos_built, n - 1), mid(pos_built, 0)), a0) / (n - 1) as f64;
@@ -324,6 +295,11 @@ pub struct RelaxationReport {
     pub closest_nonbonded_nm: f64,
     /// Every contact within [`CLASH_CUTOFF_NM`], sorted by distance.
     pub clash_pairs: Vec<Clash>,
+    /// The rung gap a formed loop is expected to close to, Angstrom: 10 x
+    /// `KL_TARGET_NM`, or the motif rung when the case carries motif references.
+    pub kl_gap_target_ang: f64,
+    /// Where the twist reference and gap target came from: `"constants"` or `"motif"`.
+    pub kl_reference_source: &'static str,
 }
 
 impl RelaxationReport {
@@ -377,19 +353,13 @@ impl RelaxationReport {
     /// Python's `kl_twist_error_deg` dict.
     #[must_use]
     pub fn kl_twist_error_deg_map(&self) -> HashMap<String, f64> {
-        self.kl
-            .iter()
-            .map(|k| (k.key.clone(), k.twist_error_deg))
-            .collect()
+        self.kl.iter().map(|k| (k.key.clone(), k.twist_error_deg)).collect()
     }
 
     /// Python's `kl_was_closed` dict.
     #[must_use]
     pub fn kl_was_closed_map(&self) -> HashMap<String, bool> {
-        self.kl
-            .iter()
-            .map(|k| (k.key.clone(), k.was_closed))
-            .collect()
+        self.kl.iter().map(|k| (k.key.clone(), k.was_closed)).collect()
     }
 
     /// One-line summary.
@@ -438,18 +408,13 @@ pub struct CheckOptions {
 
 impl Default for CheckOptions {
     fn default() -> Self {
-        Self {
-            twist_tol_deg: TWIST_TOL_DEG,
-            rise_tol_nm: RISE_TOL_NM,
-        }
+        Self { twist_tol_deg: TWIST_TOL_DEG, rise_tol_nm: RISE_TOL_NM }
     }
 }
 
 /// Assess a relaxation result against the as-built structure.
 ///
-/// `twist_reference` supplies a measured twist profile when available; `None` uses [`KL_REFERENCE_TWIST_DEG`].
-///
-/// `termination` is `'converged' | 'iteration_cap' | 'abnormal'`; only the first counts as `converged`. A capped run is not a gradient-converged minimum and must not be compared against one as though it were.
+/// `termination` must be `'converged' | 'iteration_cap' | 'abnormal'`; only `'converged'` counts - a capped run is not a gradient-converged minimum.
 #[must_use]
 pub fn check(
     case: &RelaxationCase,
@@ -461,9 +426,8 @@ pub fn check(
     let pos_r = &result.pos;
 
     let aligned = kabsch_align(pos_r, pos_b);
-    let disp: Vec<f64> = (0..pos_b.len())
-        .map(|i| crate::geom::norm(sub(aligned.row(i), pos_b.row(i))))
-        .collect();
+    let disp: Vec<f64> =
+        (0..pos_b.len()).map(|i| crate::geom::norm(sub(aligned.row(i), pos_b.row(i)))).collect();
 
     // Crossover edge lengths at the scored geometry, Angstrom.
     let mut cx_min = f64::INFINITY;
@@ -477,13 +441,17 @@ pub fn check(
             cx_max = cx_max.max(l);
         }
     }
-    let (cx_min, cx_max) = if any_cx {
-        (cx_min * 10.0, cx_max * 10.0)
-    } else {
-        (f64::NAN, f64::NAN)
-    };
+    let (cx_min, cx_max) =
+        if any_cx { (cx_min * 10.0, cx_max * 10.0) } else { (f64::NAN, f64::NAN) };
 
-    let reference = twist_reference.unwrap_or(&KL_REFERENCE_TWIST_DEG);
+    // An explicit reference wins; then the case's motif references; then the constants.
+    // The default path never reaches the motif branch, so it scores exactly as before.
+    let (reference, gap_target_nm, reference_source): (&[f64], f64, &'static str) =
+        match (twist_reference, case.kl_motif.as_ref()) {
+            (Some(r), _) => (r, crate::units::KL_TARGET_NM, "constants"),
+            (None, Some(m)) => (&m.twist_profile_deg, m.rung_nm, "motif"),
+            (None, None) => (&KL_REFERENCE_TWIST_DEG, crate::units::KL_TARGET_NM, "constants"),
+        };
     let kl: Vec<KlDetail> = case
         .kissing_loops
         .iter()
@@ -496,9 +464,7 @@ pub fn check(
                 .sum();
             let d = sum / loop_.pairs.len() as f64;
             let err = twist_error_with(pos_r, &loop_.pairs, reference);
-            // Was this loop ALREADY paired in the export, or did the solver have
-            // to close it? The WORST rung, never the mean — see
-            // `KL_WAS_CLOSED_MAX_NM`.
+            // Was this loop already closed? Judged by the WORST rung - see `KL_WAS_CLOSED_MAX_NM`.
             let worst = loop_
                 .pairs
                 .iter()
@@ -542,6 +508,8 @@ pub fn check(
         n_clashes_045: n_hard,
         closest_nonbonded_nm: cl.first().map_or(f64::NAN, |c| c.d_nm),
         clash_pairs: cl,
+        kl_gap_target_ang: gap_target_nm * 10.0,
+        kl_reference_source: reference_source,
     }
 }
 
@@ -562,9 +530,7 @@ pub fn termination(message: &str, ok: bool, grad_norm: Option<f64>) -> Terminati
 
 /// Per-nucleotide rotation carrying the built neighbourhood onto the new one.
 ///
-/// Each rotation is a Kabsch fit over a local neighbourhood: the nucleotide, `window` backbone neighbours either side, and its base-pair partner's equivalent window. Fewer than three neighbours falls back to the identity.
-///
-/// Orientation vectors are not derivable from backbone-site positions alone but do transform with the local frame, so a solver moving positions must rotate them to match.
+/// Kabsch fit over a local window; fewer than three neighbours falls back to the identity.
 #[must_use]
 pub fn local_rotations(
     pos_built: &Positions,
@@ -625,9 +591,7 @@ pub fn domain_chirality(pos: &Positions, domains: &[Vec<usize>]) -> f64 {
 
 /// Dot product of the two loop halves' axes. A formed KL is near -1.
 ///
-/// Each vector is oriented along its own strand's 5'->3' nucleotide-index direction, not by position in the pair list, since a KL's pair list runs `(a, b)` with `a` ascending and `b` descending.
-///
-/// Fits a line through one strand's backbone, not a helix axis; valid here only because both strands are fitted identically and the quantity wanted is their relative orientation.
+/// Each vector follows its own strand's 5'->3' direction, not pair-list position - the pair list runs `(a, b)` with `a` ascending, `b` descending.
 #[must_use]
 pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64 {
     let a: Vec<usize> = kl_pairs.iter().map(|&(i, _)| i).collect();
@@ -652,346 +616,5 @@ pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pos(rows: &[[f64; 3]]) -> Positions {
-        Positions::from_rows(rows)
-    }
-
-    #[test]
-    fn kabsch_align_recovers_a_pure_rotation_exactly() {
-        // A 90 deg rotation about z, applied to a non-symmetric point set.
-        let target = pos(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 2.0, 0.0],
-            [0.3, 0.4, 1.7],
-        ]);
-        let rot: Vec<Vec3> = target.rows().map(|p| [-p[1], p[0], p[2]]).collect();
-        let mobile = Positions::from_rows(&rot);
-        let back = kabsch_align(&mobile, &target);
-        for i in 0..target.len() {
-            let d = crate::geom::norm(sub(back.row(i), target.row(i)));
-            assert!(d < 1e-14, "vertex {i} off by {d}");
-        }
-    }
-
-    #[test]
-    fn kabsch_align_never_reflects() {
-        // A mirrored copy cannot be superposed by a proper rotation, so the fit
-        // must leave residual rather than silently flipping handedness.
-        let target = pos(&[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ]);
-        let mir: Vec<Vec3> = target.rows().map(|p| [p[0], p[1], -p[2]]).collect();
-        let back = kabsch_align(&Positions::from_rows(&mir), &target);
-        let worst = (0..target.len())
-            .map(|i| crate::geom::norm(sub(back.row(i), target.row(i))))
-            .fold(0.0, f64::max);
-        assert!(
-            worst > 0.1,
-            "a reflection was accepted as a rotation ({worst})"
-        );
-    }
-
-    #[test]
-    fn principal_frame_is_an_isometry_of_the_input() {
-        // The axis signs are arbitrary, so what is asserted is the property
-        // that does not depend on them: every pairwise distance survives,
-        // and the output is centred.
-        let p = pos(&[
-            [1.0, 0.0, 0.2],
-            [2.0, 0.1, -0.3],
-            [3.0, -0.2, 0.1],
-            [4.0, 0.3, 0.0],
-        ]);
-        let q = principal_frame(&p, None);
-        for i in 0..p.len() {
-            for j in 0..p.len() {
-                let a = crate::geom::norm(sub(p.row(i), p.row(j)));
-                let b = crate::geom::norm(sub(q.row(i), q.row(j)));
-                assert!((a - b).abs() < 1e-12, "distance {i}-{j}: {a} vs {b}");
-            }
-        }
-        let rows: Vec<Vec3> = q.rows().collect();
-        let c = crate::linalg::mean(&rows);
-        assert!(crate::geom::norm(c) < 1e-12);
-        // The spread must be ordered: the long axis first.
-        let var = |k: usize| rows.iter().map(|r| r[k] * r[k]).sum::<f64>();
-        assert!(var(0) >= var(1) && var(1) >= var(2));
-    }
-
-    #[test]
-    fn clashes_excludes_chain_neighbours_pairs_and_their_neighbourhood() {
-        // 0..3 sit on top of each other; 20 sits on 0. Chain separation excludes
-        // the first group, the pair map excludes (0, 20).
-        let mut rows = vec![[0.0f64, 0.0, 0.0]; 30];
-        for (k, r) in rows.iter_mut().enumerate() {
-            *r = [k as f64 * 5.0, 0.0, 0.0];
-        }
-        rows[1] = [0.1, 0.0, 0.0]; // within 12 of vertex 0 -> excluded
-        rows[20] = [0.2, 0.0, 0.0]; // paired with 0 -> excluded
-        rows[25] = [0.3, 0.0, 0.0]; // genuine clash with 0
-        let p = Positions::from_rows(&rows);
-        let cl = clashes(&p, &[(0, 20)]);
-        let keys: Vec<(usize, usize)> = cl.iter().map(|c| (c.i, c.j)).collect();
-        assert!(!keys.contains(&(0, 1)), "chain neighbour reported");
-        assert!(!keys.contains(&(0, 20)), "base pair reported");
-        assert!(keys.contains(&(0, 25)), "genuine clash missed: {keys:?}");
-        // Sorted by distance, ascending.
-        for w in cl.windows(2) {
-            assert!(w[0].d_nm <= w[1].d_nm);
-        }
-    }
-
-    #[test]
-    fn the_pair_neighbourhood_exclusion_reaches_one_step_either_side() {
-        // The exclusion also reaches (i+1, j-1), not just (i, j): inside a duplex
-        // those are legitimately close. Vertex 0's pair is 20, so (1, 19) must
-        // be excluded.
-        let mut rows = vec![[0.0f64, 0.0, 0.0]; 30];
-        for (k, r) in rows.iter_mut().enumerate() {
-            *r = [k as f64 * 5.0, 0.0, 0.0];
-        }
-        rows[1] = [0.0, 0.0, 0.0];
-        rows[19] = [0.2, 0.0, 0.0];
-        let p = Positions::from_rows(&rows);
-        let cl = clashes(&p, &[(0, 20)]);
-        assert!(
-            !cl.iter().any(|c| (c.i, c.j) == (1, 19)),
-            "the diagonal neighbour of a base pair was reported as a clash"
-        );
-    }
-
-    #[test]
-    fn a_negative_neighbour_key_does_not_panic() {
-        // `i + d` with d = -1 at i = 0 must not panic; the arithmetic is done in isize.
-        let p = pos(&[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]]);
-        let _ = clashes(&p, &[(0, 1)]);
-    }
-
-    #[test]
-    fn stack_rise_change_is_zero_for_a_rigid_motion() {
-        // A stack translated and rotated as a unit has not stretched.
-        let seg: Vec<(usize, usize)> = (0..8).map(|k| (k, 8 + k)).collect();
-        let mut rows = Vec::new();
-        for k in 0..8 {
-            rows.push([0.5, 0.0, 0.281 * k as f64]);
-        }
-        for k in 0..8 {
-            rows.push([-0.5, 0.0, 0.281 * k as f64]);
-        }
-        let built = Positions::from_rows(&rows);
-        // 90 deg about z, then translate.
-        let moved: Vec<Vec3> = built
-            .rows()
-            .map(|p| [-p[1] + 3.0, p[0] - 1.0, p[2] + 0.5])
-            .collect();
-        let r = stack_rise_change(&built, &Positions::from_rows(&moved), &[seg]);
-        assert_eq!(r.len(), 1);
-        assert!(
-            r[0] < 1e-12,
-            "rigid motion reported a rise change of {}",
-            r[0]
-        );
-    }
-
-    #[test]
-    fn a_short_segment_contributes_an_exact_zero_not_a_nan() {
-        // A short segment contributes an exact 0.0, not a NaN, so
-        // `stacks_disturbed` does not depend on NaN comparison semantics.
-        let p = pos(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let r = stack_rise_change(&p, &p, &[vec![(0, 1)]]);
-        assert_eq!(r, vec![0.0]);
-    }
-
-    #[test]
-    fn hit_iteration_cap_needs_both_words() {
-        assert!(hit_iteration_cap(
-            "STOP: TOTAL NO. of ITERATIONS REACHED LIMIT"
-        ));
-        assert!(!hit_iteration_cap("ABNORMAL_TERMINATION_IN_LNSRCH"));
-        // An abnormal exit after 0 iterations has no ITERATION LIMIT text, so a
-        // cap-only test would call it converged.
-        assert!(!hit_iteration_cap("ABNORMAL: "));
-        assert!(!hit_iteration_cap("CONVERGENCE: REL_REDUCTION_OF_F"));
-    }
-
-    #[test]
-    fn termination_routes_through_the_three_outcome_contract() {
-        assert_eq!(
-            termination("STOP: TOTAL NO. of ITERATIONS REACHED LIMIT", true, None),
-            Termination::IterationCap
-        );
-        assert_eq!(
-            termination("ABNORMAL_TERMINATION_IN_LNSRCH", true, Some(1.0)),
-            Termination::Abnormal
-        );
-        // abnormal + stationary gradient = converged.
-        assert_eq!(
-            termination("ABNORMAL: ", true, Some(2.2e-8)),
-            Termination::Converged
-        );
-        assert_eq!(
-            termination("CONVERGENCE: NORM_OF_PROJECTED_GRADIENT", true, Some(1.0)),
-            Termination::Converged
-        );
-    }
-
-    #[test]
-    fn local_rotations_recovers_a_rigid_bodys_rotation_everywhere() {
-        // A helical backbone, not straight: on a straight neighbourhood `A.T @ B` has rank 1, so rotation about the line is underdetermined.
-        let n = 12;
-        let rows: Vec<Vec3> = (0..n)
-            .map(|k| {
-                let t = k as f64 * 0.6;
-                [t.cos(), t.sin(), 0.281 * k as f64]
-            })
-            .collect();
-        let built = Positions::from_rows(&rows);
-        // 30 deg about z.
-        let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
-        let moved: Vec<Vec3> = rows
-            .iter()
-            .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]])
-            .collect();
-        let r = local_rotations(&built, &Positions::from_rows(&moved), &[], 2);
-        let expect: Mat3 = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
-        for (k, m) in r.iter().enumerate() {
-            for i in 0..3 {
-                for j in 0..3 {
-                    assert!(
-                        (m[i][j] - expect[i][j]).abs() < 1e-13,
-                        "vertex {k} entry ({i},{j}): {} vs {}",
-                        m[i][j],
-                        expect[i][j]
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_rank_deficient_neighbourhood_still_returns_a_proper_rotation() {
-        // Collinear points: `A.T @ B` is rank 1, rotation about the line is undetermined. Whatever is returned must still be a proper rotation, or write_configuration produces a left-handed frame.
-        let n = 8;
-        let rows: Vec<Vec3> = (0..n).map(|k| [k as f64 * 0.7, 0.0, 0.0]).collect();
-        let built = Positions::from_rows(&rows);
-        let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
-        let moved: Vec<Vec3> = rows
-            .iter()
-            .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]])
-            .collect();
-        for (k, m) in local_rotations(&built, &Positions::from_rows(&moved), &[], 2)
-            .iter()
-            .enumerate()
-        {
-            assert!(
-                (det(m) - 1.0).abs() < 1e-12,
-                "vertex {k} determinant {}",
-                det(m)
-            );
-            let mtm = matmul(&transpose(m), m);
-            for i in 0..3 {
-                for j in 0..3 {
-                    let want = if i == j { 1.0 } else { 0.0 };
-                    assert!(
-                        (mtm[i][j] - want).abs() < 1e-12,
-                        "vertex {k} not orthogonal"
-                    );
-                }
-            }
-            // And it must still carry the line onto its image, which IS determined.
-            let v = mat_vec(m, [1.0, 0.0, 0.0]);
-            assert!(
-                (v[0] - c).abs() < 1e-9 && (v[1] - s).abs() < 1e-9,
-                "vertex {k}: {v:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn local_rotations_falls_back_to_the_identity_with_too_few_neighbours() {
-        // Two vertices, window 2: the neighbourhood has 2 members, below the
-        // 3-neighbour floor.
-        let p = pos(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let q = pos(&[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-        let r = local_rotations(&p, &q, &[], 2);
-        for m in &r {
-            assert_eq!(*m, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-        }
-    }
-
-    #[test]
-    fn kl_antiparallel_reads_minus_one_for_two_opposed_strands() {
-        // Two straight strands running in opposite index directions, 1 nm apart.
-        // The pair list runs (a ascending, b descending), as a real KL's does.
-        let mut rows = Vec::new();
-        for k in 0..6 {
-            rows.push([k as f64 * 0.6, 0.0, 0.0]);
-        }
-        for k in 0..6 {
-            rows.push([k as f64 * 0.6, 1.0, 0.0]);
-        }
-        let p = Positions::from_rows(&rows);
-        let pairs: Vec<(usize, usize)> = (0..6).map(|k| (k, 11 - k)).collect();
-        let v = kl_antiparallel(&p, &pairs);
-        assert!((v - 1.0).abs() < 1e-9, "co-directional strands read {v}");
-
-        // Now reverse the second strand's coordinates so its 5'->3' run opposes
-        // the first: the metric must read -1.
-        let mut rows2 = rows.clone();
-        for k in 0..6 {
-            rows2[6 + k] = [(5 - k) as f64 * 0.6, 1.0, 0.0];
-        }
-        let v2 = kl_antiparallel(&Positions::from_rows(&rows2), &pairs);
-        assert!((v2 + 1.0).abs() < 1e-9, "opposed strands read {v2}");
-    }
-
-    #[test]
-    fn kl_antiparallel_orients_by_index_not_by_list_position() {
-        // Orienting both halves by list position instead of by nucleotide index
-        // would make every loop read parallel. Reversing the PAIR LIST must not
-        // change the answer.
-        let mut rows = Vec::new();
-        for k in 0..6 {
-            rows.push([k as f64 * 0.6, 0.0, 0.0]);
-        }
-        for k in 0..6 {
-            rows.push([(5 - k) as f64 * 0.6, 1.0, 0.0]);
-        }
-        let p = Positions::from_rows(&rows);
-        let pairs: Vec<(usize, usize)> = (0..6).map(|k| (k, 11 - k)).collect();
-        let mut rev = pairs.clone();
-        rev.reverse();
-        let a = kl_antiparallel(&p, &pairs);
-        let b = kl_antiparallel(&p, &rev);
-        assert!(
-            (a - b).abs() < 1e-12,
-            "list order changed the answer: {a} vs {b}"
-        );
-    }
-
-    #[test]
-    fn domain_chirality_is_nan_below_four_domains() {
-        let p = pos(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-        let d = domain_chirality(&p, &[vec![0], vec![1], vec![2]]);
-        assert!(d.is_nan());
-    }
-
-    #[test]
-    fn domain_chirality_is_the_signed_tetrahedron_volume() {
-        let p = pos(&[
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [0.0, 3.0, 0.0],
-            [0.0, 0.0, 4.0],
-        ]);
-        let d = domain_chirality(&p, &[vec![0], vec![1], vec![2], vec![3]]);
-        assert!((d - 24.0).abs() < 1e-12, "{d}");
-    }
-}
+#[path = "../tests/analysis_report.rs"]
+mod tests;

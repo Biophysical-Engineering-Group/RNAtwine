@@ -1,23 +1,10 @@
 //! The small amount of `f32` linear algebra the renderer needs.
 //!
-//! Hand-rolled for the same reason `rnatwine-core` has `linalg.rs` rather than
-//! `nalgebra`: this is four operations (perspective, look-at, quaternion
-//! rotation, matrix multiply) against a framework's worth of transitive
-//! dependencies. Every function here is unit-tested against a property that
-//! would catch a transposition or a sign error, because a silently transposed
-//! matrix produces a picture that is merely *wrong* rather than blank.
+//! Hand-rolled to avoid a heavy dependency; each function is unit-tested against a property that would catch a transposition or sign error.
 //!
-//! # Conventions, stated once
+//! Right-handed world/view space (camera looks down -Z), clip depth 0..1 (wgpu, not GL's -1..1), and matrices are column-major to upload directly to WGSL with no transpose.
 //!
-//! * **Right-handed** world and view space, camera looking down **-Z** in view
-//!   space. This is the OpenGL/glam convention and the one `look_at` implements.
-//! * **Clip depth 0..1**, not -1..1. wgpu (like Metal, D3D and Vulkan) uses a
-//!   `0..1` depth range; a GL-style perspective matrix mapping to `-1..1` puts
-//!   half the scene behind the near plane and clips it away. [`perspective`]
-//!   maps to `0..1`.
-//! * **Column-vector convention**: `m * v` transforms `v`. Matrices are stored
-//!   **column-major** in [`Mat4::cols`] so the byte layout can be handed to WGSL
-//!   `mat4x4<f32>` directly with no transpose at upload.
+//! Long-form notes: docs/app.md
 
 /// A 3-vector.
 pub type Vec3 = [f32; 3];
@@ -49,11 +36,7 @@ pub fn dot(a: Vec3, b: Vec3) -> f32 {
 /// Cross product.
 #[must_use]
 pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// Euclidean length.
@@ -75,9 +58,7 @@ pub fn normalize_or(a: Vec3, fallback: Vec3) -> Vec3 {
 
 /// A 4x4 matrix, stored **column-major**: `cols[c][r]`.
 ///
-/// That storage order is chosen so `bytemuck::cast_slice` of a `Mat4` is
-/// directly a WGSL `mat4x4<f32>` — WGSL matrices are column-major too, so an
-/// upload needs no transpose and there is no place for one to be forgotten.
+/// Matches WGSL's column-major layout, so `bytemuck::cast_slice` uploads directly with no transpose.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct Mat4 {
@@ -123,9 +104,7 @@ impl Mat4 {
 
     /// Transform a point (implicit `w = 1`), returning the perspective divide.
     ///
-    /// Returns `None` when `w <= 0`, i.e. the point is at or behind the eye —
-    /// dividing there produces a finite but meaningless screen position, which
-    /// is exactly the bug that puts a picked nucleotide behind the camera.
+    /// Returns `None` when `w <= 0` (point at or behind the eye) instead of dividing into a meaningless position.
     #[must_use]
     pub fn project_point(&self, p: Vec3) -> Option<[f32; 3]> {
         let mut o = [0.0f32; 4];
@@ -156,14 +135,8 @@ impl Mat4 {
         let f = normalize_or(sub(centre, eye), [0.0, 0.0, -1.0]);
         let mut s = cross(f, up);
         if length(s) < 1e-9 {
-            // `up` is parallel to the view direction. Pick any perpendicular
-            // rather than emitting NaNs — an arcball can be driven exactly to
-            // the pole, and a NaN view matrix blanks the whole frame silently.
-            let alt = if f[0].abs() < 0.9 {
-                [1.0, 0.0, 0.0]
-            } else {
-                [0.0, 1.0, 0.0]
-            };
+            // `up` is parallel to view direction; pick any perpendicular instead of emitting NaNs.
+            let alt = if f[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
             s = cross(f, alt);
         }
         let s = normalize_or(s, [1.0, 0.0, 0.0]);
@@ -266,100 +239,5 @@ pub fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn close(a: f32, b: f32) -> bool {
-        (a - b).abs() < 1e-5
-    }
-
-    #[test]
-    fn perspective_maps_near_to_zero_and_far_to_one() {
-        // Clip depth is 0..1; a GL-style matrix mapping near to -1 would clip
-        // away the near half of the scene.
-        let p = Mat4::perspective(60_f32.to_radians(), 1.0, 0.1, 100.0);
-        let at_near = p.project_point([0.0, 0.0, -0.1]).unwrap();
-        let at_far = p.project_point([0.0, 0.0, -100.0]).unwrap();
-        assert!(close(at_near[2], 0.0), "near -> {}", at_near[2]);
-        assert!(close(at_far[2], 1.0), "far -> {}", at_far[2]);
-    }
-
-    #[test]
-    fn perspective_rejects_points_at_or_behind_the_eye() {
-        let p = Mat4::perspective(60_f32.to_radians(), 1.0, 0.1, 100.0);
-        assert!(p.project_point([0.0, 0.0, 0.0]).is_none());
-        assert!(p.project_point([0.0, 0.0, 5.0]).is_none());
-    }
-
-    #[test]
-    fn look_at_puts_the_target_at_the_view_origin_axis() {
-        let v = Mat4::look_at([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let o = v.project_point([0.0, 0.0, 0.0]).unwrap();
-        assert!(close(o[0], 0.0) && close(o[1], 0.0));
-        // Camera looks down -Z: a target 10 in front sits at view z = -10.
-        assert!(close(o[2], -10.0), "z = {}", o[2]);
-    }
-
-    #[test]
-    fn look_at_survives_an_up_vector_parallel_to_the_view_direction() {
-        // Must not return NaN when up is parallel to the view direction.
-        let v = Mat4::look_at([0.0, 10.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        for c in v.cols {
-            for e in c {
-                assert!(e.is_finite(), "NaN in view matrix: {v:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn matrix_product_is_column_major_and_associates_with_point_transform() {
-        let a = Mat4::perspective(50_f32.to_radians(), 1.7, 0.5, 50.0);
-        let b = Mat4::look_at([3.0, 4.0, 5.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
-        let p = [1.0, -2.0, 0.5];
-        let via_product = a.mul(&b).project_point(p).unwrap();
-        // (A*B)p must equal A(Bp); go through the un-divided homogeneous form.
-        let mut bp = [0.0f32; 4];
-        for (r, e) in bp.iter_mut().enumerate() {
-            *e = b.at(r, 0) * p[0] + b.at(r, 1) * p[1] + b.at(r, 2) * p[2] + b.at(r, 3);
-        }
-        let mut abp = [0.0f32; 4];
-        for (r, e) in abp.iter_mut().enumerate() {
-            *e = (0..4).map(|k| a.at(r, k) * bp[k]).sum();
-        }
-        for i in 0..3 {
-            assert!(close(via_product[i], abp[i] / abp[3]), "{via_product:?}");
-        }
-    }
-
-    #[test]
-    fn quaternion_rotation_matches_the_axis_angle_it_came_from() {
-        let q = quat_axis_angle([0.0, 0.0, 1.0], std::f32::consts::FRAC_PI_2);
-        let m = Mat4::from_quat(q);
-        let r = m.transform_dir([1.0, 0.0, 0.0]);
-        assert!(
-            close(r[0], 0.0) && close(r[1], 1.0) && close(r[2], 0.0),
-            "{r:?}"
-        );
-    }
-
-    #[test]
-    fn composed_quaternions_compose_in_the_same_order_as_their_matrices() {
-        let a = quat_axis_angle([0.0, 1.0, 0.0], 0.7);
-        let b = quat_axis_angle([1.0, 0.0, 0.0], -0.4);
-        let m = Mat4::from_quat(quat_normalize(quat_mul(a, b)));
-        let mm = Mat4::from_quat(a).mul(&Mat4::from_quat(b));
-        for c in 0..4 {
-            for r in 0..4 {
-                assert!(close(m.at(r, c), mm.at(r, c)), "({r},{c})");
-            }
-        }
-    }
-
-    #[test]
-    fn orthographic_also_maps_near_to_zero_and_far_to_one() {
-        let p = Mat4::orthographic(5.0, 1.0, 1.0, 21.0);
-        let n = p.project_point([0.0, 0.0, -1.0]).unwrap();
-        let f = p.project_point([0.0, 0.0, -21.0]).unwrap();
-        assert!(close(n[2], 0.0) && close(f[2], 1.0), "{n:?} {f:?}");
-    }
-}
+#[path = "tests/math.rs"]
+mod tests;

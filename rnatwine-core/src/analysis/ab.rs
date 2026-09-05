@@ -6,8 +6,7 @@ use crate::model::Termination;
 
 /// Out-of-plane extent: third singular value of centred coordinates, divided by `sqrt(N)`.
 ///
-/// Fidelity measure only (built structures are idealised) — do not use to rank physical
-/// plausibility; use the KL gap and twist register instead. Returns 0.0 for an empty input.
+/// Fidelity measure only; not for ranking physical plausibility. Returns 0.0 for empty input.
 #[must_use]
 pub fn out_of_plane(pos: &Positions) -> f64 {
     let rows: Vec<crate::geom::Vec3> = pos.rows().collect();
@@ -23,8 +22,8 @@ pub fn out_of_plane(pos: &Positions) -> f64 {
 
 /// One row of an A/B comparison: a design under an arm.
 ///
-/// Carries all four report metrics plus per-KL gaps, since formed/total alone can't
-/// distinguish a closed loop from one that fails the twist check.
+/// Carries per-KL gaps too, since formed/total alone can't distinguish a closed
+/// loop from one that fails the twist check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AbRow {
     /// Design label.
@@ -137,11 +136,7 @@ mod tests {
             let rows: Vec<[f64; 3]> = (0..n)
                 .map(|k| {
                     let t = k as f64 * 0.37;
-                    [
-                        t.cos() * 5.0,
-                        t.sin() * 5.0,
-                        if k % 2 == 0 { half } else { -half },
-                    ]
+                    [t.cos() * 5.0, t.sin() * 5.0, if k % 2 == 0 { half } else { -half }]
                 })
                 .collect();
             Positions::from_rows(&rows)
@@ -163,10 +158,8 @@ mod tests {
             })
             .collect();
         let p = Positions::from_rows(&rows);
-        let moved: Vec<[f64; 3]> = rows
-            .iter()
-            .map(|r| [-r[1] + 10.0, r[2] - 4.0, r[0] + 1.0])
-            .collect();
+        let moved: Vec<[f64; 3]> =
+            rows.iter().map(|r| [-r[1] + 10.0, r[2] - 4.0, r[0] + 1.0]).collect();
         let a = out_of_plane(&p);
         let b = out_of_plane(&Positions::from_rows(&moved));
         assert!((a - b).abs() < 1e-12, "{a} vs {b}");

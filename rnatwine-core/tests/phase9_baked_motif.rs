@@ -54,37 +54,21 @@ fn three_ht_closed() -> Option<(rnatwine_core::geom::Positions, Vec<pk::KissingL
         .scaled(OXU_TO_NM);
     let pkf = pk::read_pseudoknots(&d.txt)
         .expect("the registry's motif source must have a readable .txt");
-    let closed: Vec<pk::KissingLoop> = pkf
-        .kissing_loops
-        .iter()
-        .filter(|k| !k.open_by_geometry_default(&pos))
-        .cloned()
-        .collect();
+    let closed: Vec<pk::KissingLoop> =
+        pkf.kissing_loops.iter().filter(|k| !k.open_by_geometry_default(&pos)).cloned().collect();
     Some((pos, closed))
 }
 
 #[test]
 fn three_ht_has_exactly_two_closed_loops_and_they_are_the_motif_source() {
     let Some((_, closed)) = three_ht_closed() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the motif source's closed loops")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the motif source's closed loops"));
         return;
     };
     let keys: Vec<&str> = closed.iter().map(|k| k.key.as_str()).collect();
-    assert_eq!(
-        keys,
-        vec!["0_1", "0_2"],
-        "the provenance names these two keys"
-    );
+    assert_eq!(keys, vec!["0_1", "0_2"], "the provenance names these two keys");
     for k in &closed {
-        assert_eq!(
-            k.pairs.len(),
-            6,
-            "KL {} must be 6 bp for a 16-entry template",
-            k.key
-        );
+        assert_eq!(k.pairs.len(), 6, "KL {} must be 6 bp for a 16-entry template", k.key);
     }
 }
 
@@ -93,10 +77,7 @@ fn the_baked_motif_matches_a_live_lift_to_a_few_ulps() {
     // Both closed loops, every entry, against the baked builder, including the
     // exact order and slot pairs.
     let Some((pos, closed)) = three_ht_closed() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the motif source's closed loops")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the motif source's closed loops"));
         return;
     };
     let baked = klm::kl_template_3ht(6);
@@ -122,10 +103,7 @@ fn the_baked_motif_matches_a_live_lift_to_a_few_ulps() {
         }
     }
     // Must be non-zero: bit-identity would contradict the ULP bound above.
-    assert!(
-        worst > 0.0,
-        "bit-identity would contradict the recorded measurement"
-    );
+    assert!(worst > 0.0, "bit-identity would contradict the recorded measurement");
     assert!(worst < ULP_TOL_NM);
 }
 
@@ -174,10 +152,7 @@ fn the_rung_constant_is_not_kl_target_nm() {
     // serve different roles (formed-test target vs. rest length) and must not
     // be interchanged.
     let d = (klm::KL_3HT_RUNG_NM - KL_TARGET_NM).abs();
-    assert!(
-        d > 3.9e-5 && d < 4.1e-5,
-        "expected the rounding gap, got {d:e}"
-    );
+    assert!(d > 3.9e-5 && d < 4.1e-5, "expected the rounding gap, got {d:e}");
     assert_ne!(klm::KL_3HT_RUNG_NM, KL_TARGET_NM);
 }
 
@@ -192,9 +167,7 @@ fn a_design_with_no_closed_loop_falls_back_to_the_baked_motif_with_no_error() {
         let case = build_case(&dat, &forces, &txt, &CaseOptions::new())
             .unwrap_or_else(|e| panic!("{name} must build with no reference: {e}"));
         assert_eq!(
-            case.template_source
-                .as_ref()
-                .map(TemplateSource::is_baked_default),
+            case.template_source.as_ref().map(TemplateSource::is_baked_default),
             Some(true),
             "{name} should resolve to the baked motif, got {:?}",
             case.template_source
@@ -229,10 +202,7 @@ fn a_designs_own_closed_loop_wins_over_the_baked_default() {
         };
         let case = build_case(&dat, &forces, &txt, &CaseOptions::new())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let src = case
-            .template_source
-            .as_ref()
-            .expect("a source is always recorded");
+        let src = case.template_source.as_ref().expect("a source is always recorded");
         assert!(
             matches!(src, TemplateSource::ThisDesign { .. }),
             "{name} has its own closed loop and must use it, got {src:?}"
@@ -307,10 +277,7 @@ fn an_explicit_reference_still_overrides_the_baked_default() {
     // The design is chosen by the property that the registry declares a
     // reference for it, since this repository ships and names no design.
     let Some(reg) = common::designs() else {
-        eprintln!(
-            "{}",
-            rnatwine_core::registry::skip_notice("explicit-reference precedence")
-        );
+        eprintln!("{}", rnatwine_core::registry::skip_notice("explicit-reference precedence"));
         return;
     };
     let Some((name, _)) = reg
@@ -355,10 +322,8 @@ fn coarse_intra_no_longer_needs_a_reference_either() {
     let Some((dat, forces, txt)) = design_files("6HBC_prog") else {
         return;
     };
-    let opts = CaseOptions {
-        kl_template_source: TemplateChoice::CoarseIntra,
-        ..CaseOptions::new()
-    };
+    let opts =
+        CaseOptions { kl_template_source: TemplateChoice::CoarseIntra, ..CaseOptions::new() };
     let case =
         build_case(&dat, &forces, &txt, &opts).expect("coarse+intra must build with no reference");
     // Intra-half entries are appended to the 16 cross-half ones, so the

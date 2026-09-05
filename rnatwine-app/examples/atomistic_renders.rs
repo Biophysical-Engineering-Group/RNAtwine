@@ -19,9 +19,7 @@ const W: u32 = 900;
 const H: u32 = 700;
 
 fn out_dir() -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("renders");
+    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("renders");
     std::fs::create_dir_all(&d).expect("renders dir");
     d
 }
@@ -45,11 +43,7 @@ fn shot(scene: &Scene, data: &rnatwine_app::render::DrawData, name: &str) -> (f6
         &u,
         W,
         H,
-        [
-            f32::from(bg[0]) / 255.0,
-            f32::from(bg[1]) / 255.0,
-            f32::from(bg[2]) / 255.0,
-        ],
+        [f32::from(bg[0]) / 255.0, f32::from(bg[1]) / 255.0, f32::from(bg[2]) / 255.0],
     );
     // Background is sampled from a corner pixel of the rendered image, not the
     // palette constant, since the clear colour goes through the rasteriser's own
@@ -62,20 +56,17 @@ fn shot(scene: &Scene, data: &rnatwine_app::render::DrawData, name: &str) -> (f6
 }
 
 fn main() {
-    // Sorted smallest first so cheap designs run before expensive ones.
     let Some(reg) = rnatwine_core::registry::from_env() else {
-        println!(
-            "{}",
-            rnatwine_core::registry::skip_notice("the atomistic render sweep")
-        );
+        println!("{}", rnatwine_core::registry::skip_notice("the atomistic render sweep"));
         return;
     };
-    let mut designs: Vec<(String, PathBuf)> = reg
+    // Registry order, which is `names()`'s sort — row order does not depend on
+    // filesystem metadata.
+    let designs: Vec<(String, PathBuf)> = reg
         .names()
         .into_iter()
         .filter_map(|n| Some((n.to_string(), reg.get(n)?.dat.clone())))
         .collect();
-    designs.sort_by_key(|(_, p)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(u64::MAX));
 
     println!(
         "{:<18} {:>7} {:>8} {:>10} {:>11} {:>11} {:>9} {:>9}",
@@ -101,11 +92,7 @@ fn main() {
 
         // `ViewOptions::default()` uses displacement colouring.
         let opts = ViewOptions::default();
-        assert_eq!(
-            opts.colour_mode,
-            ColourMode::Displacement,
-            "the default must be the new one"
-        );
+        assert_eq!(opts.colour_mode, ColourMode::Displacement, "the default must be the new one");
 
         let t = Instant::now();
         let coarse = build_draw::build(&scene, &opts);
@@ -132,11 +119,7 @@ fn main() {
         let atom_draw_ms = t.elapsed().as_secs_f64() * 1e3;
 
         let (ink_c, _) = shot(&scene, &coarse, &format!("phase9_{name}_coarse_shift"));
-        let (ink_a, _) = shot(
-            &scene,
-            &atoms_draw,
-            &format!("phase9_{name}_atomistic_element"),
-        );
+        let (ink_a, _) = shot(&scene, &atoms_draw, &format!("phase9_{name}_atomistic_element"));
 
         // Atomistic view using the coarse colour ramp, so colouring is preserved across
         // the representation switch.
@@ -148,17 +131,10 @@ fn main() {
             STICK_RADIUS_NM,
             Some(&scene.frame),
         );
-        let (_ink_r, _) = shot(
-            &scene,
-            &atoms_res,
-            &format!("phase9_{name}_atomistic_shift"),
-        );
+        let (_ink_r, _) = shot(&scene, &atoms_res, &format!("phase9_{name}_atomistic_shift"));
 
         // Strain colouring, rendered for comparison.
-        let strain_opts = ViewOptions {
-            colour_mode: ColourMode::Strain,
-            ..ViewOptions::default()
-        };
+        let strain_opts = ViewOptions { colour_mode: ColourMode::Strain, ..ViewOptions::default() };
         let strain = build_draw::build(&scene, &strain_opts);
         let (_ink_s, _) = shot(&scene, &strain, &format!("phase9_{name}_coarse_strain"));
 

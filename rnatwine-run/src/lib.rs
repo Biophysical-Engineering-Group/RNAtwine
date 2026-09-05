@@ -1,26 +1,12 @@
 //! Headless RNAtwine pipeline: discover designs, load, solve, save, export.
 //!
-//! Shared by the GUI (`rnatwine-app`) and the CLI (`rnatwine-cli`). This crate
-//! must not name `eframe`, `wgpu`, `egui` or `rfd`: `rnatwine-cli` builds with no
-//! GTK, X11/Wayland or Vulkan loader. Checked by `cargo tree -p rnatwine-cli` in
-//! CI and by `scripts/check-headless.sh` locally.
+//! Shared by the GUI and CLI; this crate must not depend on `eframe`, `wgpu`, `egui`
+//! or `rfd`, checked by CI and `scripts/check-headless.sh`.
 //!
-//! `math`, `camera`, `colour` and `scene` are here rather than in `rnatwine-app`
-//! because they compute geometry rather than pixels, and [`session`] and
-//! [`loader`] need them.
+//! Never show `kl_formed` alone - it is a twist-register test, not a distance test.
+//! The per-vertex split is truss strain only, not a partition of total energy.
 //!
-//! Nothing in this crate computes physics: every number reported comes from
-//! `rnatwine-core`, plus one `energy_gradient_full` at the relaxed geometry for
-//! the per-vertex strain map.
-//!
-//! # Three rules this crate is required to respect
-//!
-//! 1. **Never show `kl_formed` alone.** It is a 5-degree twist-register test, not
-//!    a distance test; [`scene::KlUnit::describe`] always prints gap and twist.
-//! 2. **Never pool distinct KL failure populations** — [`scene::FailureMode`].
-//! 3. **The per-vertex split is not a partition of the energy.** Object terms
-//!    contribute nothing to it, so it is truss strain, not total strain; the UI
-//!    label is [`scene::Scene::strain_caveat`].
+//! Long-form notes: docs/app.md
 
 #![forbid(unsafe_code)]
 

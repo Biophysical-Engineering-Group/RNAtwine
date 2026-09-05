@@ -1,12 +1,10 @@
 //! Unbounded Powell minimisation, matching SciPy's `minimize(method="Powell")`.
 //!
-//! The objective in practice is non-convex, so the result depends on the exact
-//! descent path; this reproduces SciPy's driver, line search, Brent scalar
-//! minimiser and bracket routine in the same order with the same constants
-//! and tie-breaks so results match.
+//! Reproduces SciPy's driver, line search, Brent scalar minimiser, and bracket routine in the same order with the same constants and tie-breaks, so results match bit-for-bit.
 //!
-//! Bounds are not implemented: callers pass none, so the bounded code paths
-//! are absent rather than dead.
+//! Bounds are not implemented: callers pass none, so bounded code paths are absent.
+//!
+//! Long-form notes: docs/numerics.md
 
 /// Outcome of a Powell minimisation.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,11 +23,7 @@ pub struct PowellResult {
 
 /// SciPy's `_minimize_powell`, unbounded.
 ///
-/// `maxiter` and `maxfev` both default to `N * 1000` when `None`, as SciPy does
-/// when neither is set. `refit_kl_bodies` passes `maxiter=4000` only, which in
-/// SciPy leaves `maxfun = inf` — reproduced by [`f64::INFINITY`] rather than by
-/// a large integer, since the difference is observable when a body's objective
-/// is flat.
+/// `maxiter`/`maxfev` default to `N * 1000` when unset; a `maxiter`-only call leaves `maxfun = f64::INFINITY`, matching SciPy.
 #[allow(clippy::too_many_lines)] // mirrors SciPy's driver block for block
 pub fn minimize_powell<F>(
     f: &mut F,
@@ -53,9 +47,7 @@ where
     };
 
     let mut nfev = 0usize;
-    // Call counter: past `maxfun`, sets `blown` and returns NaN instead of
-    // evaluating, so the driver can stop mid-line-search at the same points
-    // SciPy's call-limit exception would.
+    // Past `maxfun`, sets `blown` and returns NaN instead of evaluating, matching SciPy's call-limit exception.
     let mut blown = false;
     let call = |f: &mut F, x: &[f64], nfev: &mut usize, blown: &mut bool| -> f64 {
         if (*nfev as f64) >= maxfun {
@@ -67,9 +59,8 @@ where
     };
 
     let mut x: Vec<f64> = x0.to_vec();
-    let mut direc: Vec<Vec<f64>> = (0..n)
-        .map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect())
-        .collect();
+    let mut direc: Vec<Vec<f64>> =
+        (0..n).map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect()).collect();
 
     let mut fval = call(f, &x, &mut nfev, &mut blown);
     let mut x1 = x.clone();
@@ -82,16 +73,8 @@ where
         for i in 0..n {
             let d1 = direc[i].clone();
             let fx2 = fval;
-            let (nf, nx, _nd) = linesearch_powell(
-                f,
-                &x,
-                &d1,
-                xtol * 100.0,
-                fval,
-                &mut nfev,
-                &mut blown,
-                maxfun,
-            );
+            let (nf, nx, _nd) =
+                linesearch_powell(f, &x, &d1, xtol * 100.0, fval, &mut nfev, &mut blown, maxfun);
             fval = nf;
             x = nx;
             if (fx2 - fval) > delta {
@@ -172,19 +155,12 @@ where
     } else {
         0
     };
-    PowellResult {
-        x,
-        fun: fval,
-        nit: iter,
-        nfev,
-        status,
-    }
+    PowellResult { x, fun: fval, nit: iter, nfev, status }
 }
 
 /// SciPy's `_linesearch_powell`, unbounded branch.
 ///
-/// Returns `(fval, x, xi)` where `xi` is the *scaled* direction actually taken —
-/// which the driver reads to decide whether to replace a direction vector.
+/// Returns `(fval, x, xi)`, where `xi` is the *scaled* direction actually taken.
 #[allow(clippy::too_many_arguments)]
 fn linesearch_powell<F>(
     f: &mut F,
@@ -218,8 +194,7 @@ where
     (fret, np_, scaled)
 }
 
-/// SciPy's `Brent.optimize` with `_recover_from_bracket_error`, on a scalar
-/// function of `alpha` starting from the default `bracket(f, xa=0, xb=1)`.
+/// SciPy's `Brent.optimize` with `_recover_from_bracket_error`, on a scalar function of `alpha`.
 ///
 /// Returns `(x, f(x))`.
 fn brent_min<G>(g: &mut G, tol: f64, nfev: &mut usize, blown: &mut bool) -> (f64, f64)
@@ -231,9 +206,7 @@ where
     const MAXITER: usize = 500;
 
     let br = bracket(g, nfev, blown);
-    // On an invalid bracket, returns the best of the three probe points with
-    // nit = 0 instead of running Brent on it. Reachable when the objective is
-    // already at a flat optimum.
+    // On an invalid bracket, returns the best of the three probe points with nit = 0 instead of running Brent.
     let (xa, xb, xc, fa, fb, fc, valid) = br;
     if !valid {
         let xs = [xa, xb, xc];
@@ -339,9 +312,7 @@ where
 
 /// SciPy's `bracket(func, xa=0.0, xb=1.0)`.
 ///
-/// Returns `(xa, xb, xc, fa, fb, fc, valid)`. `valid` is SciPy's three-condition
-/// post-check; when false the caller takes the `_recover_from_bracket_error`
-/// path rather than running Brent on a non-bracket.
+/// Returns `(xa, xb, xc, fa, fb, fc, valid)`; when `valid` is false the caller skips Brent on a non-bracket.
 #[allow(clippy::similar_names)]
 fn bracket<G>(g: &mut G, nfev: &mut usize, blown: &mut bool) -> (f64, f64, f64, f64, f64, f64, bool)
 where
@@ -370,11 +341,7 @@ where
         let tmp1 = (xb - xa) * (fb - fc);
         let tmp2 = (xb - xc) * (fb - fa);
         let val = tmp2 - tmp1;
-        let denom = if val.abs() < VERYSMALL {
-            2.0 * VERYSMALL
-        } else {
-            2.0 * val
-        };
+        let denom = if val.abs() < VERYSMALL { 2.0 * VERYSMALL } else { 2.0 * val };
         let mut w = xb - ((xb - xc) * tmp2 - (xb - xa) * tmp1) / denom;
         let wlim = xb + GROW_LIMIT * (xc - xb);
         if iter > MAXITER {

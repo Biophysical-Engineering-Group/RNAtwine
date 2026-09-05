@@ -1,13 +1,10 @@
-//! The residue libraries, embedded — no filesystem dependency of any kind.
+//! The residue libraries, embedded — no filesystem dependency.
 //!
-//! Sources: the C1'-centred monomer table and the two vendored PDB files
-//! `RNA_lib.pdb` and `RNA_lib_full.pdb`. `include_str!` is used so the asset
-//! is always in the executable or the build fails, rather than being read at
-//! runtime and possibly missing.
+//! Sources: the C1'-centred monomer table and two vendored PDB files, pulled
+//! in via `include_str!` so a missing asset fails the build, not a lookup at
+//! runtime.
 //!
-//! The monomer table is derived from
-//! [`rnatwine_core::analysis::helixfit::RNA_LIB_PDB`] rather than transcribed,
-//! to avoid a second copy that can drift out of sync.
+//! Long-form notes: docs/pdb_export.md
 
 use std::collections::BTreeMap;
 
@@ -24,15 +21,13 @@ pub const RNA_LIB_PDB_TEXT: &str = RNA_LIB_PDB;
 
 /// One residue: atom name -> coordinate, **in insertion order**.
 ///
-/// Order is load-bearing: emitted ATOM records follow insertion order, so a
-/// map that reorders atoms writes a correctly-shaped file with atoms permuted.
+/// Order is load-bearing: ATOM records emit in insertion order.
 pub type Residue = Vec<(String, Vec3)>;
 
 /// Normalise `*` to `'` in an atom name.
 ///
-/// The monomer library uses the older `C1*` notation and deposited files use
-/// `C1'`. An exact-match atom filter on the wrong one returns nothing
-/// silently. Normalise at every boundary.
+/// Library uses `C1*`, deposited files use `C1'`; an exact-match filter on
+/// the wrong form returns nothing silently.
 #[must_use]
 pub fn prime(name: &str) -> String {
     name.replace('*', "'")
@@ -40,8 +35,7 @@ pub fn prime(name: &str) -> String {
 
 /// Inverse of [`prime`], for the one caller that needs it.
 ///
-/// `stack_atoms` works in the generator's `*` form and indexes `r["C1*"]`
-/// downstream, so `_swap_base_ring` converts back when its input used asterisks.
+/// Converts back to `*` form where a downstream index expects `C1*`.
 #[must_use]
 pub fn unprime(name: &str) -> String {
     name.replace('\'', "*")
@@ -63,8 +57,7 @@ pub fn lib_base(base: char) -> char {
 
 /// Watson-Crick complement.
 ///
-/// An ambiguity code maps to itself (`N -> N`, `K -> K`); combined with
-/// [`lib_base`] this puts an `A` on the partner strand rather than raising.
+/// Ambiguity codes map to themselves (`N -> N`), never raising.
 #[must_use]
 pub fn rna_comp(base: char) -> Option<char> {
     match base.to_ascii_uppercase() {
@@ -80,9 +73,8 @@ pub fn rna_comp(base: char) -> Option<char> {
 
 /// Sugar and backbone atoms, shared by every base.
 ///
-/// Anything not in this set is base ring, which is what
-/// [`crate::place::swap_base_ring`] replaces. Both prime notations are listed
-/// so a membership test is correct before normalisation.
+/// Everything else is base ring; both prime notations are listed so membership
+/// tests work pre-normalisation.
 pub const SUGAR_ATOMS: [&str; 23] = [
     "P", "O1P", "O2P", "OP1", "OP2", "O5*", "C5*", "C4*", "O4*", "C3*", "O3*", "C2*", "O2*", "C1*",
     "O5'", "C5'", "C4'", "O4'", "C3'", "O3'", "C2'", "O2'", "C1'",
@@ -106,32 +98,21 @@ pub fn ring(base: char) -> &'static [&'static str] {
 
 /// The C1'-centred monomer library, in `*` notation and library atom order.
 ///
-/// # Errors
-///
-/// Propagates the core parser; cannot fail for the shipped asset, which a test
-/// asserts.
+/// Cannot fail for the shipped asset (a test asserts this).
 pub fn rnalib() -> Result<BTreeMap<char, Residue>> {
     let lib = load_rnalib().map_err(Error::Core)?;
     let mut out: BTreeMap<char, Residue> = BTreeMap::new();
     for (b, atoms) in lib {
         // `load_rnalib` normalises names to `'`; the monomer table's own
         // notation is `*`, and `stack_atoms` indexes `C1*`, so restore it here.
-        out.insert(
-            b,
-            atoms
-                .into_iter()
-                .map(|a| (unprime(&a.name), a.xyz))
-                .collect(),
-        );
+        out.insert(b, atoms.into_iter().map(|a| (unprime(&a.name), a.xyz)).collect());
     }
     Ok(out)
 }
 
 /// The monomer for `base`, with `'` prime names, as the placement passes want it.
 ///
-/// # Errors
-///
-/// Propagates [`rnalib`].
+/// Propagates [`rnalib`]'s errors.
 pub fn monomer_primed(lib: &BTreeMap<char, Residue>, base: char) -> Result<Residue> {
     let b = lib_base(base);
     lib.get(&b)
@@ -149,9 +130,7 @@ pub fn atom<'a>(res: &'a [(String, Vec3)], name: &str) -> Option<&'a Vec3> {
 /// silently read `None`.
 #[must_use]
 pub fn atom_either<'a>(res: &'a [(String, Vec3)], name: &str) -> Option<&'a Vec3> {
-    atom(res, name)
-        .or_else(|| atom(res, &prime(name)))
-        .or_else(|| atom(res, &unprime(name)))
+    atom(res, name).or_else(|| atom(res, &prime(name))).or_else(|| atom(res, &unprime(name)))
 }
 
 /// Insert or overwrite an atom, preserving insertion order for new names.
@@ -172,16 +151,7 @@ pub fn uses_asterisk(res: &[(String, Vec3)]) -> bool {
 // ── the full-atom motif library ─────────────────────────────────────────────
 /// Every threaded variant: `chain -> resnum -> base_type -> residue`.
 ///
-/// Some chains thread all four bases through the same positions (e.g. a
-/// kissing-loop chain with identical backbone coordinates and only the base
-/// differing at each residue number). Keying on `(chain, resnum, restype)`,
-/// rather than just `(chain, resnum)`, keeps those variants from merging into
-/// one corrupt residue with atoms from multiple base types.
-///
-/// # Errors
-///
-/// [`Error::Library`] on an ATOM record too short for the fixed-column
-/// coordinate fields, or a coordinate that does not parse.
+/// Keyed by `(chain, resnum, restype)`, not `(chain, resnum)`, to avoid merging.
 pub fn library_variants(
     text: &str,
 ) -> Result<BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>> {
@@ -190,13 +160,7 @@ pub fn library_variants(
         let Some((ch, rn, rt, name, xyz)) = parse_atom_line(line, ln)? else {
             continue;
         };
-        let slot = per
-            .entry(ch)
-            .or_default()
-            .entry(rn)
-            .or_default()
-            .entry(rt)
-            .or_default();
+        let slot = per.entry(ch).or_default().entry(rn).or_default().entry(rt).or_default();
         set_atom(slot, &name, xyz);
     }
     Ok(per)
@@ -204,14 +168,8 @@ pub fn library_variants(
 
 /// `chain -> [residue]` in FILE ORDER, one residue per residue number.
 ///
-/// `base` selects which variant to return at multi-variant positions; the
-/// default keeps the first type encountered in the file at that position
-/// (not alphabetical order), so first-seen order is tracked explicitly rather
-/// than via a sorted map.
-///
-/// # Errors
-///
-/// As [`library_variants`].
+/// `base` picks the variant at multi-variant positions; default keeps the
+/// first type seen in the file, not alphabetical order.
 pub fn library_chains(text: &str, base: Option<char>) -> Result<BTreeMap<char, Vec<Residue>>> {
     // (chain, resnum) -> types in first-seen order; and the residues themselves.
     let mut per: BTreeMap<char, BTreeMap<i32, Vec<(String, Residue)>>> = BTreeMap::new();
@@ -253,10 +211,6 @@ pub fn library_chains(text: &str, base: Option<char>) -> Result<BTreeMap<char, V
 /// Residues in FILE ORDER as `(residues, base_types)`, filtered to `keep`.
 ///
 /// Order of appearance, not residue number.
-///
-/// # Errors
-///
-/// As [`library_variants`].
 pub fn read_pdb_residues(text: &str, keep: &str) -> Result<(Vec<Residue>, Vec<String>)> {
     let mut res: Vec<Residue> = Vec::new();
     let mut typ: Vec<String> = Vec::new();
@@ -265,9 +219,7 @@ pub fn read_pdb_residues(text: &str, keep: &str) -> Result<(Vec<Residue>, Vec<St
         let Some((ch, rn, rt, name, xyz)) = parse_atom_line(line, ln)? else {
             continue;
         };
-        // `keep` is matched as a substring of the joined type string, so a
-        // three-letter residue name can be excluded even if it happens to be
-        // a substring of `keep`.
+        // `keep` matches as a substring, so a residue name can be excluded if it's a substring of `keep`.
         if !keep.is_empty() && !keep.contains(&rt) {
             continue;
         }
@@ -285,8 +237,7 @@ pub fn read_pdb_residues(text: &str, keep: &str) -> Result<(Vec<Residue>, Vec<St
 
 /// The residues of a named KL motif, in chain order.
 ///
-/// Returns the FULL library chain — callers decide which residues are the
-/// anchor pair and which the motif body, using [`crate::kl::KL_MOTIFS`].
+/// Returns the FULL chain; callers split anchor pair vs motif body via [`crate::kl::KL_MOTIFS`].
 #[must_use]
 pub fn motif_residues<'a>(
     name: &str,
@@ -298,10 +249,7 @@ pub fn motif_residues<'a>(
 
 /// Parse one PDB ATOM/HETATM record. `Ok(None)` for any other line.
 ///
-/// Fixed-column, as PDB is: chain 21, resnum 22..26, resname 17..20, atom name
-/// 12..16, coordinates 30..38 / 38..46 / 46..54. Byte-indexed since a PDB
-/// record is ASCII by specification and byte offsets are what the format
-/// defines.
+/// Fixed-column per the PDB spec, byte-indexed since PDB is ASCII by definition.
 fn parse_atom_line(line: &str, ln: usize) -> Result<Option<(char, i32, String, String, Vec3)>> {
     if !(line.starts_with("ATOM") || line.starts_with("HETATM")) {
         return Ok(None);
@@ -327,103 +275,9 @@ fn parse_atom_line(line: &str, ln: usize) -> Result<Option<(char, i32, String, S
         .ok_or_else(|| Error::Library(format!("line {}: bad residue number", ln + 1)))?;
     let rt = String::from_utf8_lossy(&b[17..20]).trim().to_string();
     let name = prime(String::from_utf8_lossy(&b[12..16]).trim());
-    Ok(Some((
-        ch,
-        rn,
-        rt,
-        name,
-        [f(30, 38)?, f(38, 46)?, f(46, 54)?],
-    )))
+    Ok(Some((ch, rn, rt, name, [f(30, 38)?, f(38, 46)?, f(46, 54)?])))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_monomer_library_has_four_bases_and_c1_at_the_origin() {
-        let lib = rnalib().expect("shipped asset parses");
-        assert_eq!(lib.len(), 4, "A, C, G, U");
-        for (b, res) in &lib {
-            let c1 = atom(res, "C1*").unwrap_or_else(|| panic!("{b} has C1*"));
-            assert!(
-                rnatwine_core::geom::norm(*c1) < 1e-12,
-                "{b}: C1' must be AT the origin, that is what makes the helix \
-                 recursion work; got {c1:?}"
-            );
-        }
-        // Atom counts per base: A 22, C 20, G 23, U 20.
-        assert_eq!(lib[&'A'].len(), 22);
-        assert_eq!(lib[&'C'].len(), 20);
-        assert_eq!(lib[&'G'].len(), 23);
-        assert_eq!(lib[&'U'].len(), 20);
-    }
-
-    #[test]
-    fn the_full_library_parses_and_chain_k_is_sequence_threaded() {
-        let var = library_variants(RNA_LIB_FULL_PDB).expect("shipped asset parses");
-        let k = var.get(&'K').expect("chain K, the 180KL");
-        // Residues 2-12 carry all four bases; 1 and 13 are single-type anchors.
-        for rn in 2..=12 {
-            assert_eq!(
-                k[&rn].len(),
-                4,
-                "chain K residue {rn} must offer all four base variants"
-            );
-        }
-        assert_eq!(k[&1].len(), 1);
-        assert_eq!(k[&13].len(), 1);
-        // The backbone is bit-identical across variants — that is the property
-        // that lets one superposition serve every base choice.
-        for rn in 2..=12 {
-            let a = &k[&rn]["A"];
-            for b in ["C", "G", "U"] {
-                let o = &k[&rn][b];
-                for (name, v) in a.iter().filter(|(n, _)| is_sugar(n)) {
-                    let w = atom(o, name).expect("variant shares the backbone");
-                    assert_eq!(v, w, "chain K {rn} {name} differs between A and {b}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn library_chains_keeps_file_order_and_the_first_variant() {
-        let ch = library_chains(RNA_LIB_FULL_PDB, None).expect("parses");
-        assert_eq!(ch[&'K'].len(), 13);
-        assert_eq!(ch[&'T'].len(), 6);
-        assert_eq!(ch[&'U'].len(), 6);
-        assert_eq!(ch[&'V'].len(), 11);
-        assert_eq!(ch[&'W'].len(), 4);
-        // Selecting a base changes the ring at threaded positions and nothing else.
-        let ka = library_chains(RNA_LIB_FULL_PDB, Some('A')).expect("parses");
-        let kg = library_chains(RNA_LIB_FULL_PDB, Some('G')).expect("parses");
-        let (ra, rg) = (&ka[&'K'][2], &kg[&'K'][2]);
-        for (n, v) in ra.iter().filter(|(n, _)| is_sugar(n)) {
-            assert_eq!(
-                atom(rg, n),
-                Some(v),
-                "{n} must not move with the base choice"
-            );
-        }
-        assert!(atom(ra, "N9").is_some(), "an adenine has N9");
-    }
-
-    #[test]
-    fn prime_normalisation_is_an_involution_on_the_library() {
-        for (_, res) in rnalib().expect("parses") {
-            for (a, _) in res {
-                assert_eq!(unprime(&prime(&a)), a);
-            }
-        }
-    }
-
-    #[test]
-    fn lib_base_defaults_to_a_rather_than_failing() {
-        assert_eq!(lib_base('N'), 'A');
-        assert_eq!(lib_base('K'), 'G');
-        assert_eq!(lib_base('Y'), 'C');
-        assert_eq!(lib_base('a'), 'A');
-        assert_eq!(lib_base('?'), 'A');
-    }
-}
+#[path = "tests/residues.rs"]
+mod tests;

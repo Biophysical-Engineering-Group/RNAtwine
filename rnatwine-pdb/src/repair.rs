@@ -20,19 +20,15 @@ pub const BOND_TARGET_ANG: f64 = 1.60;
 /// Tolerance around the target bond length.
 pub const BOND_TOL_ANG: f64 = 0.15;
 
-/// Atoms the closure pass rotates: the 5'-phosphate group and the C5'/O5' it
-/// hangs from.
+/// Atoms the closure pass rotates: the 5'-phosphate group and the C5'/O5' it hangs from.
 ///
-/// The base ring, glycosidic bond and C1'-C4' sugar core are LEFT ALONE — those
-/// carry the helical alignment the export exists to preserve.
-pub const CLOSURE_MOBILE_5P: [&str; 10] = [
-    "P", "OP1", "OP2", "O1P", "O2P", "O5'", "C5'", "H5'", "H5''", "HO5'",
-];
+/// The base ring, glycosidic bond and sugar core are left alone to preserve helical alignment.
+pub const CLOSURE_MOBILE_5P: [&str; 10] =
+    ["P", "OP1", "OP2", "O1P", "O2P", "O5'", "C5'", "H5'", "H5''", "HO5'"];
 
-/// Linkage geometry targets used to rebuild a crossover phosphate so it
-/// reproduces real backbone geometry rather than an idealised guess:
-/// O3'-P 1.61 +- 0.01, P-O5' 1.60 +- 0.01, O5'-C5' 1.42 +- 0.01,
-/// O3'-C5' 3.29 +- 0.31 (the span a phosphate must bridge).
+/// Linkage geometry targets rebuild a crossover phosphate from real backbone data.
+///
+/// O3'-P target is 1.61 A +- 0.01; see docs for the full set of bond targets.
 pub const LINK_O3_P_ANG: f64 = 1.61;
 
 /// P-O5' bond length target, Angstrom.
@@ -43,10 +39,7 @@ pub const LINK_O5_C5_ANG: f64 = 1.42;
 
 /// Longest O3'-C5' a phosphate group can bridge.
 ///
-/// Fully extended O3'-P-O5'-C5' is 1.61 + 1.60 + 1.42 = 4.63 A, but bond
-/// angles cost some of that reach. A step wider than this cannot be repaired
-/// by rebuilding the linkage alone; it is REPORTED unrepaired rather than
-/// closed with invented geometry.
+/// A step wider than this is reported unrepaired rather than closed with invented geometry.
 pub const LINK_O3_C5_MAX_ANG: f64 = 4.20;
 
 /// What [`close_backbone`] did.
@@ -79,10 +72,6 @@ pub struct LinkageRecord {
 
 /// O3'(i)-P(i+1) per consecutive pair, and which fall outside tolerance.
 ///
-/// This is the acceptance test AND the defect map: a correct chain gives
-/// 1.60 A, and the residual failures decide whether motif geometry is
-/// needed anywhere.
-///
 /// Returns `(all_steps, out_of_tolerance)`, each as `(index, distance)`.
 #[must_use]
 pub fn backbone_defects(
@@ -113,9 +102,7 @@ pub fn backbone_defects(
 
 /// The in-tolerance fraction `export_pdb` reports, and the median.
 ///
-/// In-tolerance uses STRICT inequalities against the 1.45/1.75 window, which
-/// is `BOND_TARGET +- BOND_TOL` but written as literals so the two cannot
-/// drift apart if the tolerance is retuned.
+/// Uses strict inequalities against the 1.45/1.75 window (literals, not `BOND_TARGET +- BOND_TOL`).
 #[must_use]
 pub fn o3p_statistics(steps: &[(usize, f64)]) -> (f64, f64) {
     if steps.is_empty() {
@@ -125,26 +112,16 @@ pub fn o3p_statistics(steps: &[(usize, f64)]) -> (f64, f64) {
     v.sort_by(|a, b| a.partial_cmp(b).expect("finite distances"));
     // numpy's median: the MEAN of the two central values on an even count.
     let n = v.len();
-    let median = if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        0.5 * (v[n / 2 - 1] + v[n / 2])
-    };
+    let median = if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) };
     let in_tol = v.iter().filter(|&&d| d > 1.45 && d < 1.75).count() as f64 / n as f64;
     (median, in_tol)
 }
 
-/// Rotate flexible backbone groups to close O3'-P bonds at junctions.
+/// Rotate flexible backbone groups to close O3'-P bonds at junctions; bases stay put.
 ///
-/// Bases stay put: only the 5'-phosphate group (about its C4' pivot) and the
-/// 3' oxygen (about its C3' centre) turn. That preserves helical base
-/// alignment while letting the backbone reach.
+/// Steps whose gap exceeds what rotation can bridge are left untouched and counted, never forced.
 ///
-/// Steps whose gap exceeds what rotation can bridge are left untouched and
-/// counted, never forced.
-///
-/// Takes `atoms` by value and returns the modified list; the caller's input
-/// is not mutated.
+/// Takes `atoms` by value and returns the modified list.
 #[must_use]
 pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, ClosureReport) {
     let mut out = atoms;
@@ -209,9 +186,7 @@ pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, Clo
                 after.push(d0);
                 return false;
             }
-            // P must lie BOTH on the sphere of radius `rad` about its pivot
-            // (rotation preserves that) and at BOND_TARGET from the partner O3'.
-            // That is a sphere-sphere intersection, not a point on the ray.
+            // P must satisfy both the pivot-radius sphere and the BOND_TARGET sphere: sphere-sphere intersection.
             let Some((newp, exact)) = sphere_intersect(pivot, tgt, rad, BOND_TARGET_ANG) else {
                 after.push(d0);
                 return false;
@@ -226,11 +201,7 @@ pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, Clo
             for name in CLOSURE_MOBILE_5P {
                 if let Some(v) = atom(&b, name).copied() {
                     let d = rnatwine_core::linalg::mat_vec(&r, sub(v, pivot));
-                    set_atom(
-                        &mut b,
-                        name,
-                        [d[0] + pivot[0], d[1] + pivot[1], d[2] + pivot[2]],
-                    );
+                    set_atom(&mut b, name, [d[0] + pivot[0], d[1] + pivot[1], d[2] + pivot[2]]);
                 }
             }
             let np_ = *atom(&b, "P").expect("just written");
@@ -250,11 +221,7 @@ pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, Clo
         }
         v.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
         let n = v.len();
-        Some(if n % 2 == 1 {
-            v[n / 2]
-        } else {
-            0.5 * (v[n / 2 - 1] + v[n / 2])
-        })
+        Some(if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) })
     };
     let mut bf = before;
     let mut af = after;
@@ -268,27 +235,10 @@ pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, Clo
     (out, rep)
 }
 
-/// Close broken backbone bonds at stack interfaces, without moving the bases.
+/// Close broken backbone bonds at stack interfaces without moving the bases.
 ///
-/// Returns `(n_repaired, records)`.
-///
-/// # The defect
-///
-/// Each stack is generated as its own ideal helix and the two are placed
-/// independently, so at an interface the two sugars have no reason to present
-/// O3' and P to each other. The C1' trace stays an ordinary backbone
-/// distance; the bond is broken by sugar ORIENTATION, not by distance.
-///
-/// # What it does
-///
-/// It rebuilds only P and O5' of the downstream residue, on the target bond
-/// lengths: P at `LINK_O3_P_ANG` from O3' along the O3'->C5' direction, O5'
-/// beyond it. Each belongs to exactly one backbone step, so a repair cannot
-/// disturb a neighbouring bond.
-///
-/// Rotating the flanking sugars about their glycosidic axes is NOT used to
-/// close these bonds: a chi rotation carries the sugar's other O3'/P with
-/// it and can break previously-good neighbouring bonds.
+/// Rebuilds only P and O5' of the downstream residue; each belongs to exactly one
+/// backbone step, so a repair cannot disturb a neighbouring bond.
 #[must_use]
 pub fn repair_crossover_linkage(
     placed: &mut Placed,
@@ -355,11 +305,7 @@ pub fn repair_crossover_linkage(
             });
             continue;
         }
-        let u = [
-            (c5[0] - o3[0]) / span,
-            (c5[1] - o3[1]) / span,
-            (c5[2] - o3[2]) / span,
-        ];
+        let u = [(c5[0] - o3[0]) / span, (c5[1] - o3[1]) / span, (c5[2] - o3[2]) / span];
         let newp = [
             o3[0] + u[0] * LINK_O3_P_ANG,
             o3[1] + u[1] * LINK_O3_P_ANG,
@@ -401,21 +347,10 @@ pub fn glycosidic_axis(res: &[(String, Vec3)]) -> Option<Vec3> {
     }
 }
 
-/// Nucleotide index groups that move as rigid bodies.
+/// Nucleotide index groups that move as rigid bodies: `(kind, indices)`, kind in
+/// `"kl"`, `"stack"`, `"loop"`. KL units come first so a stack never claims their nucleotides.
 ///
-/// Returns `(kind, indices)` with kind in `"kl"`, `"stack"`, `"loop"`.
-/// **KL units come FIRST** so a stack overlapping a formed KL does not claim
-/// its nucleotides — the KL is the more constrained object and its interface
-/// geometry is the one to preserve.
-///
-/// # The 3-nucleotide floor is deliberate
-///
-/// A Kabsch fit on 2 points leaves rotation about the joining axis
-/// undetermined, so a 2-point rigid body is degenerate; a 1-bp dovetail is
-/// exactly 2 nucleotides and can never form a group. Every nucleotide is
-/// still PLACED regardless — group membership is an optimisation for moving
-/// rigid units, not a correctness condition — so do not lower this floor to
-/// force the leftover count to zero.
+/// The 3-nucleotide floor is deliberate: a 2-point rigid body is degenerate under Kabsch fit.
 #[must_use]
 pub fn rigid_groups(case: &RelaxationCase, pos_ang: &[Vec3]) -> Vec<(&'static str, Vec<usize>)> {
     let mut groups: Vec<(&'static str, Vec<usize>)> = Vec::new();
@@ -429,11 +364,8 @@ pub fn rigid_groups(case: &RelaxationCase, pos_ang: &[Vec3]) -> Vec<(&'static st
         }
     }
     for seg in &case.segments {
-        let mut idx: Vec<usize> = seg
-            .iter()
-            .flat_map(|&(a, b)| [a, b])
-            .filter(|i| !claimed.contains(i))
-            .collect();
+        let mut idx: Vec<usize> =
+            seg.iter().flat_map(|&(a, b)| [a, b]).filter(|i| !claimed.contains(i)).collect();
         idx.sort_unstable();
         idx.dedup();
         if idx.len() >= 3 {
@@ -446,9 +378,7 @@ pub fn rigid_groups(case: &RelaxationCase, pos_ang: &[Vec3]) -> Vec<(&'static st
         paired.insert(a, b);
         paired.insert(b, a);
     }
-    let free: Vec<usize> = (0..pos_ang.len())
-        .filter(|i| !claimed.contains(i))
-        .collect();
+    let free: Vec<usize> = (0..pos_ang.len()).filter(|i| !claimed.contains(i)).collect();
     for r in crate::place::contiguous_runs(&free) {
         let closes = r[0]
             .checked_sub(1)
@@ -481,10 +411,7 @@ mod tests {
         assert_eq!(d.len(), 2);
         assert!((d[0].1 - 1.60).abs() < 1e-12);
         assert_eq!(bad.len(), 1, "the 9 A step is the only defect");
-        // A chain break is the FIRST index of a new chain, so declaring one at 3
-        // drops the step 2->3 — the 9 A one, which is then not a defect but a
-        // strand boundary. Breaking at 2 would drop step 1->2, which has no
-        // O3'/P pair and was already absent.
+        // Chain break at 3 drops step 2->3 (the 9 A one) as a strand boundary, not a defect.
         let (d2, bad2) = backbone_defects(&atoms, &[3], 0.15);
         assert_eq!(d2.len(), 1);
         assert!(bad2.is_empty(), "a chain boundary is not a backbone defect");
@@ -505,11 +432,7 @@ mod tests {
     fn close_backbone_closes_a_reachable_gap_and_leaves_the_base_alone() {
         // A 3 A step: the phosphate can rotate about C4' to reach 1.60 A.
         let a = res(&[("C3'", [-1.0, 0.0, 0.0]), ("O3'", [0.0, 0.0, 0.0])]);
-        let b = res(&[
-            ("C4'", [3.0, 0.0, 0.0]),
-            ("P", [3.0, 1.5, 0.0]),
-            ("N9", [5.0, 0.0, 0.0]),
-        ]);
+        let b = res(&[("C4'", [3.0, 0.0, 0.0]), ("P", [3.0, 1.5, 0.0]), ("N9", [5.0, 0.0, 0.0])]);
         let (out, rep) = close_backbone(vec![Some(a), Some(b)]);
         assert_eq!(rep.n_adjusted, 1);
         assert_eq!(rep.n_unreachable, 0);
@@ -538,11 +461,7 @@ mod tests {
 
     #[test]
     fn the_glycosidic_axis_prefers_n9_and_declines_a_baseless_residue() {
-        let purine = res(&[
-            ("C1'", [0.0; 3]),
-            ("N9", [1.0, 0.0, 0.0]),
-            ("N1", [5.0, 0.0, 0.0]),
-        ]);
+        let purine = res(&[("C1'", [0.0; 3]), ("N9", [1.0, 0.0, 0.0]), ("N1", [5.0, 0.0, 0.0])]);
         assert_eq!(glycosidic_axis(&purine), Some([1.0, 0.0, 0.0]));
         let pyr = res(&[("C1'", [0.0; 3]), ("N1", [0.0, 1.4, 0.0])]);
         assert_eq!(glycosidic_axis(&pyr), Some([0.0, 1.4, 0.0]));

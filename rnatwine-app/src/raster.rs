@@ -120,10 +120,7 @@ fn hit_cylinder(dir: Vec3, a: Vec3, b: Vec3, radius: f32) -> Option<(f32, Vec3, 
                 let p = scale(dir, t);
                 let s = dot(sub(p, a), axis);
                 if (0.0..=len).contains(&s) {
-                    best = Some((
-                        t,
-                        normalize_or(sub(p, add(a, scale(axis, s))), [0.0, 0.0, 1.0]),
-                    ));
+                    best = Some((t, normalize_or(sub(p, add(a, scale(axis, s))), [0.0, 0.0, 1.0])));
                 }
             }
         }
@@ -194,17 +191,9 @@ pub fn render(
     height: u32,
     background: [f32; 3],
 ) -> Image {
-    let view = Mat4 {
-        cols: uniforms.view,
-    };
-    let proj = Mat4 {
-        cols: uniforms.proj,
-    };
-    let light = [
-        uniforms.light_dir[0],
-        uniforms.light_dir[1],
-        uniforms.light_dir[2],
-    ];
+    let view = Mat4 { cols: uniforms.view };
+    let proj = Mat4 { cols: uniforms.proj };
+    let light = [uniforms.light_dir[0], uniforms.light_dir[1], uniforms.light_dir[2]];
     let ambient = uniforms.params[0];
 
     // Recover the frustum from the projection matrix rather than passing the
@@ -309,11 +298,7 @@ pub fn render(
                             c.colour_a[1] + (c.colour_b[1] - c.colour_a[1]) * s,
                             c.colour_a[2] + (c.colour_b[2] - c.colour_a[2]) * s,
                         ];
-                        hit = Some(Hit {
-                            p: scale(dir, t),
-                            n,
-                            base,
-                        });
+                        hit = Some(Hit { p: scale(dir, t), n, base });
                     }
                 }
             }
@@ -349,11 +334,7 @@ pub fn render(
         let s = to_srgb8(*c);
         rgba.extend_from_slice(&[s[0], s[1], s[2], 255]);
     }
-    Image {
-        width,
-        height,
-        rgba,
-    }
+    Image { width, height, rgba }
 }
 
 /// The background colour the renders use, as an sRGB byte triple.
@@ -363,178 +344,5 @@ pub fn background_srgb8() -> [u8; 3] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rnatwine_run::camera::{Bounds, Camera};
-
-    fn uniforms_for(cam: &Camera, r: f32, w: u32, h: u32) -> Uniforms {
-        Uniforms::new(
-            &cam.view(),
-            &cam.projection(w as f32 / h as f32, r),
-            w as f32,
-            h as f32,
-        )
-    }
-
-    #[test]
-    fn a_single_sphere_renders_centred_and_round() {
-        let data = DrawData {
-            spheres: vec![SphereInstance {
-                centre: [0.0, 0.0, 0.0],
-                radius: 1.0,
-                colour: [1.0, 1.0, 1.0],
-                id: 0,
-            }],
-            cylinders: vec![],
-        };
-        let b = Bounds {
-            min: [-1.0; 3],
-            max: [1.0; 3],
-        };
-        let cam = Camera::framing(&b, 0.8);
-        let img = render(
-            &data,
-            &uniforms_for(&cam, b.radius(), 128, 128),
-            128,
-            128,
-            [0.0; 3],
-        );
-        let bounds = img.ink_bounds([0, 0, 0], 8).expect("nothing drawn");
-        let (x0, y0, x1, y1) = bounds;
-        // Round: the ink bounding box must be square to within a pixel.
-        assert!(
-            ((x1 - x0) as i32 - (y1 - y0) as i32).abs() <= 2,
-            "{bounds:?}"
-        );
-        // Centred: its midpoint is the image centre.
-        assert!((((x0 + x1) / 2) as i32 - 64).abs() <= 2, "{bounds:?}");
-        assert!((((y0 + y1) / 2) as i32 - 64).abs() <= 2, "{bounds:?}");
-    }
-
-    #[test]
-    fn a_nearer_sphere_occludes_a_farther_one() {
-        // Depth ordering is the property that makes the picture readable, and it
-        // is independent of draw order — the far sphere is submitted second.
-        let data = DrawData {
-            spheres: vec![
-                SphereInstance {
-                    centre: [0.0, 0.0, 2.0],
-                    radius: 1.0,
-                    colour: [1.0, 0.0, 0.0],
-                    id: 0,
-                },
-                SphereInstance {
-                    centre: [0.0, 0.0, -2.0],
-                    radius: 1.0,
-                    colour: [0.0, 1.0, 0.0],
-                    id: 1,
-                },
-            ],
-            cylinders: vec![],
-        };
-        let b = Bounds {
-            min: [-1.0, -1.0, -3.0],
-            max: [1.0, 1.0, 3.0],
-        };
-        let cam = Camera::framing(&b, 0.8);
-        let img = render(
-            &data,
-            &uniforms_for(&cam, b.radius(), 96, 96),
-            96,
-            96,
-            [0.0; 3],
-        );
-        let centre = ((48 * 96 + 48) * 4) as usize;
-        let px = &img.rgba[centre..centre + 3];
-        assert!(
-            px[0] > px[1],
-            "the near (red) sphere did not occlude the far one: {px:?}"
-        );
-    }
-
-    #[test]
-    fn a_cylinder_renders_as_a_bar_along_its_axis() {
-        let data = DrawData {
-            spheres: vec![],
-            cylinders: vec![CylinderInstance {
-                a: [-3.0, 0.0, 0.0],
-                radius: 0.2,
-                b: [3.0, 0.0, 0.0],
-                _pad: 0.0,
-                colour_a: [1.0, 1.0, 1.0],
-                id_a: 0,
-                colour_b: [1.0, 1.0, 1.0],
-                id_b: 1,
-            }],
-        };
-        let b = Bounds {
-            min: [-3.0, -0.2, -0.2],
-            max: [3.0, 0.2, 0.2],
-        };
-        let cam = Camera::framing(&b, 0.8);
-        let img = render(
-            &data,
-            &uniforms_for(&cam, b.radius(), 200, 200),
-            200,
-            200,
-            [0.0; 3],
-        );
-        let (x0, y0, x1, y1) = img.ink_bounds([0, 0, 0], 8).expect("nothing drawn");
-        // Much wider than tall: a 6 x 0.4 bar seen face-on.
-        assert!(
-            (x1 - x0) > 5 * (y1 - y0),
-            "not a bar: {:?}",
-            (x0, y0, x1, y1)
-        );
-    }
-
-    #[test]
-    fn the_colour_gradient_runs_along_the_bond() {
-        // Endpoint colours are interpolated along the bond; this asserts that
-        // the gradient actually varies.
-        let data = DrawData {
-            spheres: vec![],
-            cylinders: vec![CylinderInstance {
-                a: [-3.0, 0.0, 0.0],
-                radius: 0.4,
-                b: [3.0, 0.0, 0.0],
-                _pad: 0.0,
-                colour_a: [1.0, 0.0, 0.0],
-                id_a: 0,
-                colour_b: [0.0, 0.0, 1.0],
-                id_b: 1,
-            }],
-        };
-        let b = Bounds {
-            min: [-3.0, -0.4, -0.4],
-            max: [3.0, 0.4, 0.4],
-        };
-        let cam = Camera::framing(&b, 0.8);
-        let img = render(
-            &data,
-            &uniforms_for(&cam, b.radius(), 200, 200),
-            200,
-            200,
-            [0.0; 3],
-        );
-        let at = |x: u32| {
-            let i = ((100 * 200 + x) * 4) as usize;
-            [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]]
-        };
-        let (l, r) = (at(60), at(140));
-        assert!(l[0] > l[2], "left end should be red-dominant: {l:?}");
-        assert!(r[2] > r[0], "right end should be blue-dominant: {r:?}");
-    }
-
-    #[test]
-    fn an_empty_scene_renders_pure_background() {
-        let img = render(
-            &DrawData::default(),
-            &Uniforms::new(&Mat4::identity(), &Mat4::identity(), 32.0, 32.0),
-            32,
-            32,
-            [0.0; 3],
-        );
-        assert_eq!(img.ink_fraction([0, 0, 0], 2), 0.0);
-    }
-}
+#[path = "tests/raster.rs"]
+mod tests;

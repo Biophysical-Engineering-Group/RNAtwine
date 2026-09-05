@@ -1,0 +1,360 @@
+use super::*;
+use crate::solve::junction::{find_junctions, COAXIAL_K_THETA};
+use crate::solve::termcheck::central_difference_max_rel;
+
+/// Two side-by-side stacks joined at one end - the geometry of a real
+/// lattice crossover; `bend_deg` sets the angle between the two arms.
+pub(super) fn crossover_pair(
+    n_bp: usize,
+    bend_deg: f64,
+    sep: f64,
+) -> (Positions, Vec<Vec<(usize, usize)>>) {
+    let rise = 0.281_f64;
+    let th = bend_deg.to_radians();
+    let mut rows: Vec<Vec3> = vec![[0.0; 3]; 4 * n_bp];
+    let mut segs: Vec<Vec<(usize, usize)>> = Vec::new();
+    // Arm directions: A straight down -z, B up +z rotated by `bend_deg` in x-z,
+    // so the angle between (A - J) and (B - J) is 180 - bend_deg.
+    let dirs = [[0.0, 0.0, -1.0], [th.sin(), 0.0, th.cos()]];
+    let origins = [[0.0, 0.0, 0.0], [sep, 0.0, 0.0]];
+    for arm in 0..2 {
+        let (d, o) = (dirs[arm], origins[arm]);
+        // Rung offset perpendicular to the arm and to x-z, so each pair has
+        // width and `stack_axis` has a frame to work with.
+        let perp = [0.0, 1.0, 0.0];
+        let mut seg = Vec::with_capacity(n_bp);
+        for k in 0..n_bp {
+            // Interleave: proximal pairs of the two stacks get adjacent indices.
+            let i = 2 * (arm + 2 * k);
+            let t = rise * k as f64;
+            rows[i] = [
+                o[0] + d[0] * t - 0.51 * perp[0],
+                o[1] + d[1] * t - 0.51 * perp[1],
+                o[2] + d[2] * t - 0.51 * perp[2],
+            ];
+            rows[i + 1] = [
+                o[0] + d[0] * t + 0.51 * perp[0],
+                o[1] + d[1] * t + 0.51 * perp[1],
+                o[2] + d[2] * t + 0.51 * perp[2],
+            ];
+            seg.push((i, i + 1));
+        }
+        segs.push(seg);
+    }
+    (Positions::from_rows(&rows), segs)
+}
+
+fn term_for(
+    pos: &Positions,
+    segs: &[Vec<(usize, usize)>],
+    band: Option<(f64, f64)>,
+) -> CrossoverAngle {
+    let js = find_junctions(pos, segs, COAXIAL_K_THETA, None);
+    CrossoverAngle::new(
+        pos,
+        segs,
+        crate::units::NATURAL_CROSSOVER_ANGLE_DEG,
+        band,
+        CROSSOVER_K_BAND,
+        CROSSOVER_CAP_KCAL,
+        N_REF_BP,
+        MIN_STACK_BP,
+        &js,
+        MAX_BUILT_BEND_DEG,
+        1.0,
+    )
+}
+
+#[test]
+fn the_rest_angle_is_the_supplement_of_the_rest_bend() {
+    let (pos, segs) = crossover_pair(11, 0.0, 2.3);
+    let t = term_for(&pos, &segs, None);
+    // 24.1 deg of bend means a 155.9 deg three-point angle.
+    assert!(
+        (t.rest.to_degrees() - (180.0 - 24.1)).abs() < 1e-12,
+        "rest {} deg",
+        t.rest.to_degrees()
+    );
+}
+
+/// The measured three-point angle of the fixture, degrees.
+///
+/// NOT `180 - bend_deg`: centroid arms start from a point offset toward stack B, not stack A's axis.
+fn built_angle(t: &CrossoverAngle) -> f64 {
+    assert_eq!(t.len(), 1, "fixture should yield exactly one record");
+    t.recs[0].built_angle_deg
+}
+
+#[test]
+fn a_forced_parallel_crossover_is_strained_at_the_built_geometry() {
+    // Unlike other angle terms, this one is nonzero at the input: an origami
+    // holds its crossovers near collinear while a free one prefers to bend.
+    let (pos, segs) = crossover_pair(11, 0.0, 2.3);
+    let t = term_for(&pos, &segs, None);
+    assert!(
+        (built_angle(&t) - 180.0).abs() < 1e-9,
+        "the fixture at bend=0 is exactly collinear, got {}",
+        built_angle(&t)
+    );
+    let (e, g) = t.energy_gradient(&pos);
+    assert!(e > 0.0, "a forced-parallel crossover must cost energy, got {e}");
+    assert!(g.iter().any(|&x| x.abs() > 1e-9), "and must exert a restoring force");
+
+    // A crossover at its rest angle costs nothing; rest is set to the fixture's own measured angle.
+    let at_rest = CrossoverAngle::from_records(
+        t.recs.clone(),
+        Vec::new(),
+        180.0 - built_angle(&t),
+        None,
+        CROSSOVER_K_BAND,
+        CROSSOVER_CAP_KCAL,
+        1.0,
+        pos.len(),
+        "crossover",
+    );
+    let (e_rest, _) = at_rest.energy_gradient(&pos);
+    // NOT zero: clamp+cancellation give exactly 1.2349718267623545e-9 here - do not "fix" to 0.
+    const PY_COLLINEAR_AT_REST: f64 = 1.234_971_826_762_354_5e-9;
+    assert!(
+        (e_rest - PY_COLLINEAR_AT_REST).abs() < 1e-25,
+        "collinear-at-rest residual {e_rest:e} vs Python's {PY_COLLINEAR_AT_REST:e}"
+    );
+}
+
+#[test]
+fn the_energy_saturates_at_the_cap_instead_of_growing_quadratically() {
+    // A plain harmonic would invent unbounded strain; the exponential form
+    // cannot exceed `cap`, and its gradient goes to zero as it saturates.
+    let (pos, segs) = crossover_pair(11, 0.0, 2.3);
+    let t = term_for(&pos, &segs, None);
+    let (e, _) = t.energy_gradient(&pos);
+    assert!(e < t.cap, "energy {e} must stay under the cap {}", t.cap);
+    // Check the shape at both ends: near rest and near saturation.
+    let ang = built_angle(&t);
+    for (delta_deg, tol) in [(0.5_f64, 0.02), (2.0, 0.05)] {
+        let small = CrossoverAngle::from_records(
+            t.recs.clone(),
+            Vec::new(),
+            180.0 - (ang - delta_deg),
+            None,
+            CROSSOVER_K_BAND,
+            CROSSOVER_CAP_KCAL,
+            1.0,
+            pos.len(),
+            "crossover",
+        );
+        let (e_small, _) = small.energy_gradient(&pos);
+        let d = delta_deg.to_radians();
+        let harmonic = 0.5 * CROSSOVER_K_BAND * d * d;
+        assert!(
+            (e_small - harmonic).abs() < tol * harmonic,
+            "at {delta_deg} deg from rest: {e_small} should be harmonic {harmonic}"
+        );
+    }
+    // Far from rest: saturated, so the energy approaches the cap and the
+    // force dies away, leaving a far-outside crossover to feel almost nothing.
+    let far = CrossoverAngle::from_records(
+        t.recs.clone(),
+        Vec::new(),
+        180.0 - 60.0,
+        None,
+        CROSSOVER_K_BAND,
+        CROSSOVER_CAP_KCAL,
+        1.0,
+        pos.len(),
+        "crossover",
+    );
+    let (e_far, g_far) = far.energy_gradient(&pos);
+    assert!(e_far > 0.999 * far.cap, "energy {e_far} should be saturated at the cap {}", far.cap);
+    let ginf_far = g_far.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
+    let ginf_near = t.energy_gradient(&pos).1.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
+    assert!(
+        ginf_far < 0.01 * ginf_near,
+        "a saturated crossover exerts almost no force: {ginf_far:e} vs {ginf_near:e}"
+    );
+}
+
+#[test]
+fn the_band_is_free_inside_and_penalised_outside() {
+    let band = Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG));
+    // The band is on BEND (180 - angle). The fixture's bend is not the knob
+    // `bend_deg` (see `built_angle`), so classify by the measured bend.
+    let mut saw_inside = false;
+    let mut saw_outside = false;
+    for knob in [0.0_f64, 10.0, 20.0, 30.0, 40.0, 50.0] {
+        let (pos, segs) = crossover_pair(11, knob, 2.3);
+        let t = term_for(&pos, &segs, band);
+        let bend = 180.0 - built_angle(&t);
+        let (e, g) = t.energy_gradient(&pos);
+        if bend >= NATURAL_BEND_LO_DEG && bend <= NATURAL_BEND_HI_DEG {
+            saw_inside = true;
+            // Inside the band: exactly zero energy and exactly zero gradient.
+            assert_eq!(e, 0.0, "bend {bend} is inside the band");
+            assert!(g.iter().all(|&x| x == 0.0), "and exerts no force");
+        } else {
+            saw_outside = true;
+            assert!(e > 0.0, "bend {bend} is outside the band, E = {e}");
+            // The penalty is measured to the nearest edge, not to a single
+            // rest angle.
+            let edge =
+                if bend < NATURAL_BEND_LO_DEG { NATURAL_BEND_LO_DEG } else { NATURAL_BEND_HI_DEG };
+            let d = (bend - edge).to_radians();
+            let harmonic = 0.5 * CROSSOVER_K_BAND * d * d;
+            // Saturating, so at or below the harmonic and never above it.
+            assert!(
+                e <= harmonic * 1.000_001,
+                "bend {bend}: {e} must not exceed the harmonic {harmonic}"
+            );
+        }
+    }
+    assert!(saw_inside && saw_outside, "the sweep must cover both regimes");
+}
+
+#[test]
+fn arms_pointing_the_same_way_are_rejected_not_restrained() {
+    // Large built bend beyond MAX_BUILT_BEND_DEG means the arms point the same way, not a bending crossover.
+    let (pos, segs) = crossover_pair(11, 140.0, 2.3);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let (accepted, rejected) =
+        find_crossover_angles(&pos, &segs, N_REF_BP, MIN_STACK_BP, &js, MAX_BUILT_BEND_DEG);
+    assert!(accepted.is_empty(), "a 90 deg bend must not be restrained");
+    assert_eq!(rejected.len(), 1);
+    assert!(rejected[0].reason.starts_with("arms not antiparallel"), "{}", rejected[0].reason);
+    assert!(
+        180.0 - rejected[0].built_angle_deg > MAX_BUILT_BEND_DEG,
+        "bend {} should exceed {MAX_BUILT_BEND_DEG}",
+        180.0 - rejected[0].built_angle_deg
+    );
+    // Just inside the threshold is still accepted: the cut is a real
+    // boundary, not a blanket rejection of bent crossovers.
+    let (pos_ok, segs_ok) = crossover_pair(11, 100.0, 2.3);
+    let t_ok = term_for(&pos_ok, &segs_ok, None);
+    assert_eq!(t_ok.len(), 1, "a 64 deg bend is generous but genuine");
+    assert!(t_ok.rejected.is_empty());
+}
+
+#[test]
+fn a_stack_shorter_than_min_bp_yields_no_record() {
+    // The junction still exists — it is the angle that is unreliable below
+    // 8 bp, so the triple is skipped without being recorded as rejected.
+    let (pos, segs) = crossover_pair(7, 0.0, 2.3);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    assert_eq!(js.len(), 1, "the junction is found");
+    let t = term_for(&pos, &segs, None);
+    assert_eq!(t.len(), 0, "no reliable direction from a 7-bp stack");
+    assert!(t.rejected.is_empty(), "skipped, not rejected");
+    assert_eq!(t.energy_gradient(&pos).0, 0.0);
+}
+
+#[test]
+fn the_gradient_matches_a_central_difference_in_both_forms() {
+    // Off-collinear fixture: exact collinearity is a cusp (infinite slope) that breaks central-difference checks.
+    for band in [None, Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG))] {
+        let (pos, segs) = crossover_pair(11, 10.0, 2.3);
+        let t = term_for(&pos, &segs, band);
+        assert!(t.energy_gradient(&pos).0 > 0.0, "must be active to test");
+        let touched: Vec<usize> = t
+            .recs
+            .iter()
+            .flat_map(|r| r.far_a.iter().chain(r.mid.iter()).chain(r.far_b.iter()).copied())
+            .collect();
+        let worst =
+            central_difference_max_rel(&pos, |p| t.energy_gradient(p), 1e-6, Some(&touched));
+        assert!(worst < 1e-7, "band={band:?}: max relative error {worst:e}");
+    }
+}
+
+#[test]
+fn the_cosine_clamp_keeps_the_gradient_finite_on_a_collinear_triple() {
+    // At exactly collinear the 1/sin factor is singular. The cosine is
+    // clamped to 1 - 1e-12 rather than 1, which keeps this finite.
+    let (pos, segs) = crossover_pair(11, 0.0, 2.3);
+    let t = term_for(&pos, &segs, None);
+    assert!((built_angle(&t) - 180.0).abs() < 1e-9);
+    let (e, g) = t.energy_gradient(&pos);
+    assert!(e.is_finite() && e > 0.0, "E = {e}");
+    assert!(g.iter().all(|x| x.is_finite()), "a collinear triple must not produce a NaN gradient");
+}
+
+#[test]
+fn the_kl_coaxial_rest_is_the_median_of_the_formed_loops_and_absent_without_one() {
+    // A straight stem-KL-stem chain along +z: 6 bp of stem either side of a
+    // 6-rung KL, with an A-A bulge pair at each stem/KL boundary.
+    let rise = 0.281_f64;
+    let mut rows: Vec<Vec3> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut kl_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut bulges: Vec<(usize, usize)> = Vec::new();
+    for k in 0..18 {
+        let z = rise * k as f64;
+        let a = rows.len();
+        rows.push([-0.51, 0.0, z]);
+        rows.push([0.51, 0.0, z]);
+        match k {
+            6 | 13 => bulges.push((a, a + 1)),
+            7..=12 => {
+                kl_pairs.push((a, a + 1));
+                pairs.push((a, a + 1));
+            }
+            _ => pairs.push((a, a + 1)),
+        }
+    }
+    let pos = Positions::from_rows(&rows);
+    let kl = KlSpec { pairs: kl_pairs.clone() };
+    let (t, info) = kl_coaxial_term(
+        &pos,
+        &pairs,
+        std::slice::from_ref(&kl),
+        &bulges,
+        KL_COAX_K,
+        KL_COAX_CAP_KCAL,
+        6.0,
+        6,
+        1.02,
+    );
+    assert_eq!(info.n_recs, 1, "{info:?}");
+    assert_eq!(info.n_formed, 1, "the rung gap is at target, so formed");
+    let t = t.expect("a formed loop supplies the rest angle");
+    // The rest is the measured median, not a nominal 180 — the round trip
+    // through `180 - rest_deg` and back must be exact.
+    assert!(
+        (t.rest.to_degrees() - info.rest_deg.unwrap()).abs() < 1e-12,
+        "rest {} vs measured {:?}",
+        t.rest.to_degrees(),
+        info.rest_deg
+    );
+    // At the calibration design the term adds no meaningful energy — only
+    // the cosine-clamp floor, since this fixture is exactly collinear.
+    let (e_cal, _) = t.energy_gradient(&pos);
+    assert!(e_cal < 1e-8, "the calibrated design should sit at the clamp floor, got {e_cal:e}");
+    // No band on this instance: it is a single-angle restraint.
+    assert!(t.band.is_none());
+    assert_eq!(t.slot_name(), "kl_coax");
+
+    // No formed loop: skip. Widen the rung gap past the tolerance.
+    let mut open = pos.clone();
+    for &(_, b) in &kl_pairs {
+        let r = open.row(b);
+        open.set_row(b, [r[0] + 2.0, r[1], r[2]]);
+    }
+    let (t2, info2) = kl_coaxial_term(
+        &open,
+        &pairs,
+        std::slice::from_ref(&kl),
+        &bulges,
+        KL_COAX_K,
+        KL_COAX_CAP_KCAL,
+        6.0,
+        6,
+        1.02,
+    );
+    assert!(info2.rest_deg.is_none(), "no formed loop to calibrate on");
+    assert!(t2.is_none(), "the term must be SKIPPED, not guessed at 180");
+}
+
+#[test]
+fn median_matches_numpy_on_even_and_odd_counts() {
+    assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+    assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
+    assert_eq!(median(&[]), None);
+}

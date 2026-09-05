@@ -27,21 +27,14 @@ pub type Placed = BTreeMap<usize, Residue>;
 /// The acceptance test for any exported chain.
 pub const O3P_IDEAL_ANG: f64 = 1.60;
 
-/// Longest stack, in base pairs, that [`crate::export::export`] fits as ONE bent
-/// arc.
+/// Longest stack, in base pairs, that [`crate::export::export`] fits as ONE bent arc.
 ///
-/// Above this the stack is cut into `ceil(len / 11)` pieces. 11 bp is one
-/// helical turn, the minimum for a bend direction to be defined; a single
-/// circular arc cannot follow a helix that curves substantially and the grid
-/// search fails **silently**, which is why the cut exists rather than a warning.
+/// Above this it's cut into `ceil(len / 11)` pieces; a single arc can't follow a bend past that, and the grid search fails **silently** otherwise.
 pub const STACK_ARC_MAX_BP: usize = 11;
 
-/// A hairpin motif whose placed C1' sites land further than this from the
-/// relaxed coordinates is rejected.
+/// A hairpin motif whose placed C1' sites land further than this from the relaxed coordinates is rejected.
 ///
-/// 8.0 A, set to catch wrong-side-of-closing-pair placements ONLY. Good
-/// hairpins can sit 5-6 A from their coarse sites and must not be rejected —
-/// lowering this to "tighten" the export throws away correct motifs.
+/// 8.0 Å catches wrong-side-of-closing-pair placements only; good hairpins can sit 5-6 Å away, so don't lower this to "tighten" the export.
 pub const HAIRPIN_MAX_SITE_DEV_ANG: f64 = 8.0;
 
 /// How far, in nucleotide index, to look for a donor stack when orienting a
@@ -50,9 +43,7 @@ pub const SHORT_RUN_DONOR_WINDOW: usize = 4;
 
 /// Hairpin-loop motif chain, by loop length.
 ///
-/// Chain T is `AGAAAU` (a GNRA tetraloop) and chain U is `AUUCGU` (UUCG); each
-/// is the loop PLUS its closing base pair, so superposing the closing pair onto
-/// a stack's terminal pair places the whole loop.
+/// Chain T is `AGAAAU` (GNRA tetraloop), chain U is `AUUCGU` (UUCG); each includes its closing base pair.
 #[must_use]
 pub fn loop_motif_chain(n: usize) -> Option<char> {
     match n {
@@ -87,20 +78,7 @@ pub struct StackFit {
 
 /// Replace a residue's base ring with `want`'s, keeping its sugar exactly.
 ///
-/// Returns `None` if the swap cannot be done, so the caller keeps what it had
-/// rather than emitting something broken.
-///
-/// # Why the glycosidic frame and not the whole sugar
-///
-/// The monomer library is C1'-centred and every base is built on the same
-/// glycosidic frame, so superposing the library monomer's sugar onto this
-/// residue's and taking its base ring gives the right base in the right
-/// orientation. The fit uses C1' plus its ring neighbours only, which keeps the
-/// swap insensitive to pucker differences between the library monomer and a
-/// motif residue.
-///
-/// Names are normalised to `'` before matching, then the caller's notation is
-/// restored on the way out: `stack_atoms` indexes atoms in `*` form downstream.
+/// Returns `None` if the swap cannot be done, so the caller keeps what it had.
 #[must_use]
 pub fn swap_base_ring(
     residue: &[(String, Vec3)],
@@ -124,11 +102,8 @@ pub fn swap_base_ring(
 
     // The sugar keeps the RESIDUE's atom order and the ring follows in LIBRARY
     // order.
-    let mut out: Residue = resp
-        .iter()
-        .filter(|(a, _)| is_sugar(a))
-        .map(|(a, v)| (a.clone(), *v))
-        .collect();
+    let mut out: Residue =
+        resp.iter().filter(|(a, _)| is_sugar(a)).map(|(a, v)| (a.clone(), *v)).collect();
     for (a, v) in &libp {
         if !is_sugar(a) {
             out.push((a.clone(), xform(&r, t, *v)));
@@ -142,23 +117,7 @@ pub fn swap_base_ring(
 
 /// Full-atom coordinates for one helical stack, bent onto its relaxed trace.
 ///
-/// Generates an ideal duplex of the right length, bends it with the same
-/// bending machinery the elastic model uses, and superposes on C1'. Bend
-/// magnitude and phase come from a grid search against the relaxed C1'
-/// positions.
-///
-/// # The bend axis sign
-///
-/// The bend axis direction is not determined by the SVD that finds it (its
-/// sign is arbitrary); it is fixed instead by a deterministic rule: the axis
-/// is oriented so that it points from the piece's first base pair toward its
-/// last, a property of the data rather than of an SVD implementation.
-///
-/// Returns `(atoms_by_index, fit)` with atoms under `'` prime names.
-///
-/// # Errors
-///
-/// Propagates the duplex builder and `apply_bend`.
+/// Bend axis sign follows `oriented_axis`; propagates the duplex builder and `apply_bend` errors.
 pub fn stack_atoms(
     seg: &[(usize, usize)],
     pos_ang: &[Vec3],
@@ -184,13 +143,7 @@ pub fn stack_atoms(
     let (residues_a, residues_b) = build_duplex(lib, &sa)?;
     let mut resb: Vec<Residue> = residues_b.into_iter().rev().collect(); // index k == pair k
 
-    // Substitute the designed base on strand b wherever it is not a's complement.
-    //
-    // `build_duplex` generates B as the Watson-Crick complement of A, which is
-    // wrong wherever a stack contains a non-canonical pair whose partner's
-    // designed base is not the complement: taking B wholesale would give it a
-    // ring mismatched to its own glycosidic atom (e.g. a purine ring on an atom
-    // set with no N9).
+    // Substitute b's designed base where it isn't a's WC complement (non-canonical pairs).
     let sa_chars: Vec<char> = sa.chars().collect();
     for (k, &(_ia, ib)) in seg.iter().enumerate() {
         let Some(&want) = seq.get(ib) else { continue };
@@ -221,12 +174,8 @@ pub fn stack_atoms(
             owner.push((false, idx, a.clone()));
         }
     }
-    let c1_rows: Vec<usize> = owner
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, _, k))| k == "C1*")
-        .map(|(i, _)| i)
-        .collect();
+    let c1_rows: Vec<usize> =
+        owner.iter().enumerate().filter(|(_, (_, _, k))| k == "C1*").map(|(i, _)| i).collect();
     let tgt: Vec<Vec3> = c1_rows
         .iter()
         .map(|&i| {
@@ -236,11 +185,7 @@ pub fn stack_atoms(
         })
         .collect();
 
-    // The deterministic bend axis; see `stack_atoms`'s doc comment.
-    //
-    // `axis_flip` inverts it, for the parity test to attribute Rust/Python
-    // coordinate deviations to this mechanism. It is not a modelling option and
-    // no production path sets it.
+    // Deterministic bend axis (see `stack_atoms`); `axis_flip` inverts it for parity tests only, never in production.
     let mut axis = oriented_axis(&cloud, &residues_a);
     if axis_flip {
         axis = axis.map(|a| [-a[0], -a[1], -a[2]]);
@@ -273,31 +218,18 @@ pub fn stack_atoms(
         let w = xform(&r, t, moved.row(row));
         set_atom(out.entry(nt).or_default(), &prime(k), w);
     }
-    Ok((
-        out,
-        Some(StackFit {
-            n_bp: n,
-            rms_straight,
-            rms_bent,
-            bend_deg: deg,
-            phase_deg: ph,
-        }),
-    ))
+    Ok((out, Some(StackFit { n_bp: n, rms_straight, rms_bent, bend_deg: deg, phase_deg: ph })))
 }
 
 /// The bend axis for a stack's atom cloud, with a **reproducible sign**.
 ///
-/// The magnitude is the leading principal direction from the SVD; only the
-/// sign is decided here, by requiring the axis to point from the first
-/// strand-A residue's C1' toward the last. See [`stack_atoms`]'s doc comment
-/// for why the SVD's own sign cannot be used.
+/// Magnitude is the leading SVD direction; sign is fixed by pointing from the first strand-A C1' toward the last (the SVD's own sign is arbitrary).
 fn oriented_axis(cloud: &[Vec3], residues_a: &[Residue]) -> Option<Vec3> {
     let (vt, _) = rnatwine_core::linalg::svd_right_centred(cloud);
     let ax = normalized(vt[0], 1e-12)?;
-    let (Some(first), Some(last)) = (
-        atom(&residues_a[0], "C1*"),
-        atom(&residues_a[residues_a.len() - 1], "C1*"),
-    ) else {
+    let (Some(first), Some(last)) =
+        (atom(&residues_a[0], "C1*"), atom(&residues_a[residues_a.len() - 1], "C1*"))
+    else {
         return Some(ax);
     };
     let along = sub(*last, *first);
@@ -310,24 +242,7 @@ fn oriented_axis(cloud: &[Vec3], residues_a: &[Residue]) -> Option<Vec3> {
 
 /// Place a hairpin loop by superposing a library motif on the closing pair.
 ///
-/// `loop_idx` are the unpaired nucleotides; `close` is the `(i, j)` pair that
-/// closes them, which must already be placed. Returns an empty map when no
-/// motif of that length exists, the closing pair is absent, or the sanity gate
-/// below rejects the placement.
-///
-/// # Every shared atom, not two C1'
-///
-/// Two C1' points fix only an axis. Superposing on every atom the motif's
-/// closing pair shares with the placed pair (typically 20+) makes the fit well
-/// conditioned and tightens the stem->loop bond.
-///
-/// # The sanity gate
-///
-/// The fit uses only the closing pair, so nothing stops a motif landing on the
-/// wrong SIDE of it — the loop is then internally perfect and in the wrong
-/// place, and no backbone rotation can close its bonds afterwards. If the motif
-/// contradicts the relaxed positions, decline and let the caller fall back to
-/// per-nucleotide placement.
+/// Returns an empty map when no motif exists for the loop length, the closing pair is absent, or a sanity gate rejects a motif on the wrong side.
 #[must_use]
 pub fn place_hairpin(
     loop_idx: &[usize],
@@ -374,14 +289,9 @@ pub fn place_hairpin(
 
     let mut out = Placed::new();
     for (k, &nt) in loop_idx.iter().enumerate() {
-        let mut atoms: Residue = mot[k + 1]
-            .iter()
-            .map(|(a, v)| (a.clone(), xform(&r, t, *v)))
-            .collect();
-        // The motif carries ITS OWN sequence (chain T is a GNRA), which need not
-        // match the design's loop. Keep the borrowed backbone and substitute the
-        // designed base ring: without this a purine ring can end up where the
-        // design calls for a pyrimidine, leaving no glycosidic bond in a viewer.
+        let mut atoms: Residue =
+            mot[k + 1].iter().map(|(a, v)| (a.clone(), xform(&r, t, *v))).collect();
+        // Motif carries its own sequence; keep its backbone but substitute the designed base ring.
         if let Some(&want) = seq.get(nt) {
             let want = want.to_ascii_uppercase();
             if matches!(want, 'A' | 'C' | 'G' | 'U') {
@@ -406,19 +316,7 @@ pub fn place_hairpin(
 
 /// Place unpaired nucleotides between two placed neighbours.
 ///
-/// A short inter-stack linker has no library motif and no partner, so there is
-/// no duplex to generate. What IS known is the relaxed C1' position for each,
-/// which carries the fold's own geometry. So a single monomer is superposed
-/// per nucleotide: C1' onto its relaxed site, oriented so O3' points at the
-/// next residue's P and P back at the previous residue's O3'.
-///
-/// This is deliberately **not** a torsion-closing backbone builder. The bond it
-/// leaves is reported by [`crate::repair::backbone_defects`], and that residual
-/// is what decides whether more is needed.
-///
-/// # Errors
-///
-/// Propagates the monomer lookup.
+/// Superposes one monomer per nucleotide on its relaxed C1' site, oriented toward the neighbours' P/O3'; not a torsion-closing builder (see [`crate::repair::backbone_defects`]).
 pub fn place_linker(
     idx: &[usize],
     prev_nt: Option<usize>,
@@ -435,12 +333,8 @@ pub fn place_linker(
             _ => 'A',
         });
         let mono = monomer_primed(lib, base)?;
-        let aft = next_nt
-            .and_then(|k| placed.get(&k))
-            .and_then(|r| atom(r, "P"));
-        let bef = prev_nt
-            .and_then(|k| placed.get(&k))
-            .and_then(|r| atom(r, "O3'"));
+        let aft = next_nt.and_then(|k| placed.get(&k)).and_then(|r| atom(r, "P"));
+        let bef = prev_nt.and_then(|k| placed.get(&k)).and_then(|r| atom(r, "O3'"));
         let tgt = pos_ang[nt];
 
         // Local frame: x toward the downstream neighbour, z from the upstream one.
@@ -485,36 +379,9 @@ pub fn place_linker(
     Ok(out)
 }
 
-/// Place 1-2 bp paired runs by INHERITING the base frame of the helix they abut.
+/// Place 1-2 bp paired runs by inheriting the base frame of the helix they abut.
 ///
-/// Returns `(placed, n_runs)`.
-///
-/// # The defect this fixes
-///
-/// `stack_atoms` bails at `n < 2`, so a 1-bp run's nucleotides arrive here
-/// unplaced and would otherwise fall through to the linker path, which has no
-/// helical frame: the sugar lands roughly right and the base points anywhere.
-///
-/// # Why inherit rather than generate
-///
-/// A 1-bp run has no axis — no second pair to define rise or twist — so it
-/// cannot be its own duplex. But a lone base pair in an origami is not
-/// free-floating; it stacks on one of the two helices it sits between. So the
-/// frame comes from the nearest already-placed pair and the run is built as a
-/// continuation: generate a 2-bp duplex, superpose pair 0 on the donor, carry
-/// pair 1 across.
-///
-/// # The donor must be chosen by DISTANCE, not by index
-///
-/// These lone pairs sit next to a crossover, so one index-neighbour can be far
-/// away (across the crossover, a different helix) while the other is close
-/// (the helix this pair continues). Choosing by index alone can pick the far
-/// one and place the nucleotide too far from its coarse trace site. The 8.0 A
-/// cut separates an ordinary backbone step from a crossover.
-///
-/// # Errors
-///
-/// Propagates the duplex builder.
+/// A lone pair has no axis of its own, so the donor pair is chosen by distance (8.0 Å cutoff) from already-placed pairs, not by index, since the index-nearest pair can be across a crossover.
 pub fn place_short_paired_runs(
     case: &RelaxationCase,
     placed: &Placed,
@@ -564,10 +431,7 @@ pub fn place_short_paired_runs(
         let mut donor: Option<usize> = None;
         let mut best_d = 1e9f64;
         for d in 1..=SHORT_RUN_DONOR_WINDOW {
-            for j in [run[0].checked_sub(d), Some(run[run.len() - 1] + d)]
-                .into_iter()
-                .flatten()
-            {
+            for j in [run[0].checked_sub(d), Some(run[run.len() - 1] + d)].into_iter().flatten() {
                 if !placed.contains_key(&j) {
                     continue;
                 }
@@ -610,18 +474,12 @@ pub fn place_short_paired_runs(
         }
         // `tb[0]` is the 5'-most residue of strand b, which partners the LAST
         // residue of a. Not reversed; the superposition below indexes both at 0.
-        let ta: Vec<Residue> = da
-            .iter()
-            .map(|r| r.iter().map(|(a, v)| (prime(a), *v)).collect())
-            .collect();
-        let tb: Vec<Residue> = db
-            .iter()
-            .map(|r| r.iter().map(|(a, v)| (prime(a), *v)).collect())
-            .collect();
+        let ta: Vec<Residue> =
+            da.iter().map(|r| r.iter().map(|(a, v)| (prime(a), *v)).collect()).collect();
+        let tb: Vec<Residue> =
+            db.iter().map(|r| r.iter().map(|(a, v)| (prime(a), *v)).collect()).collect();
 
-        // Superpose template pair 0 (both strands) onto the donor pair. Atom order
-        // follows SUGAR_ATOMS, and src/dst are built with separate filters so a
-        // template atom absent from the placed residue is dropped, not zeroed.
+        // Superpose template pair 0 onto the donor pair; atoms missing in either are dropped, not zeroed.
         let mut src: Vec<Vec3> = Vec::new();
         let mut dst: Vec<Vec3> = Vec::new();
         for a in crate::residues::SUGAR_ATOMS {
@@ -690,15 +548,7 @@ pub fn place_short_paired_runs(
 
 /// Place single-A loop-outs that cross the major groove.
 ///
-/// Each loop-out has no partner and a 17.2 A flanking C1' separation, so the
-/// nucleotide is placed at its relaxed C1' with its base oriented to bridge
-/// its two anchors: the stack on one side and the A:A pair on the other.
-/// Consecutive loop-outs end up mutually aligned as a result, since they
-/// derive orientation from the same anchor pair.
-///
-/// # Errors
-///
-/// Propagates the monomer lookup.
+/// Each has no partner; it's placed at its relaxed C1' site, oriented to bridge its flanking stack and A:A pair anchors (17.2 Å apart).
 pub fn place_loop_outs(
     placed: &Placed,
     pos_ang: &[Vec3],
@@ -729,18 +579,12 @@ pub fn place_loop_outs(
         });
         let mono = monomer_primed(lib, base)?;
 
-        // Bridge frame: x along anchor-to-anchor, z away from their midpoint
-        // toward this nucleotide's own relaxed site, so the base leans out of
-        // the groove the way the fold puts it.
+        // Bridge frame: x along anchor-to-anchor, z toward this nucleotide's relaxed site (leans out of the groove).
         let xv = sub(*a1, *a0);
         let Some(x) = normalized(xv, 1e-9) else {
             continue;
         };
-        let mid = [
-            0.5 * (a0[0] + a1[0]),
-            0.5 * (a0[1] + a1[1]),
-            0.5 * (a0[2] + a1[2]),
-        ];
+        let mid = [0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1]), 0.5 * (a0[2] + a1[2])];
         let rad = sub(pos_ang[nt], mid);
         let zr = {
             let d = dot(rad, x);
@@ -756,11 +600,7 @@ pub fn place_loop_outs(
             *atom(&mono, "P").expect("monomer has P"),
         );
         let mx = normalized(o3, 1e-9).unwrap_or([1.0, 0.0, 0.0]);
-        let gl = if base == 'A' || base == 'G' {
-            "N9"
-        } else {
-            "N1"
-        };
+        let gl = if base == 'A' || base == 'G' { "N9" } else { "N1" };
         let c1 = *atom(&mono, "C1'").expect("monomer has C1'");
         let bz = sub(*atom(&mono, gl).expect("monomer has its glycosidic N"), c1);
         let mzr = {
@@ -813,104 +653,5 @@ pub fn dev(a: Vec3, b: Vec3) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::residues::rnalib;
-
-    #[test]
-    fn a_base_ring_swap_keeps_the_sugar_and_lands_the_glycosidic_bond() {
-        let lib = rnalib().expect("library");
-        // Take a G monomer in prime notation and ask for a U.
-        let g: Residue = lib[&'G'].iter().map(|(a, v)| (prime(a), *v)).collect();
-        let u = swap_base_ring(&g, 'U', &lib).expect("swap");
-        // Sugar untouched, bit for bit.
-        for (a, v) in g.iter().filter(|(a, _)| is_sugar(a)) {
-            assert_eq!(atom(&u, a), Some(v), "{a} moved");
-        }
-        // A uracil has N1 and no N9, and C1'-N1 is a real glycosidic bond.
-        assert!(atom(&u, "N9").is_none(), "a pyrimidine must not carry N9");
-        let b = dist(*atom(&u, "C1'").expect("C1'"), *atom(&u, "N1").expect("N1"));
-        assert!(
-            (b - 1.47).abs() < 0.05,
-            "C1'-N1 glycosidic bond {b:.3} A, want ~1.47"
-        );
-    }
-
-    #[test]
-    fn the_swap_preserves_the_callers_asterisk_notation() {
-        let lib = rnalib().expect("library");
-        let g = lib[&'G'].clone(); // asterisk form
-        let a = swap_base_ring(&g, 'A', &lib).expect("swap");
-        assert!(
-            uses_asterisk(&a),
-            "stack_atoms indexes C1* downstream; returning prime names raises there"
-        );
-    }
-
-    #[test]
-    fn the_hairpin_motifs_are_continuous_and_close_at_the_generators_separation() {
-        // Asserts continuity and closure of the hairpin motifs on both chains.
-        let ch = crate::residues::library_chains(crate::residues::RNA_LIB_FULL_PDB, None)
-            .expect("library parses");
-        for (c, hi) in [('T', 1.78), ('U', 1.88)] {
-            let rows = &ch[&c];
-            assert_eq!(
-                rows.len(),
-                6,
-                "chain {c}: a 4-nt loop plus its closing pair"
-            );
-            let mut lo_b = f64::INFINITY;
-            let mut hi_b: f64 = 0.0;
-            for w in rows.windows(2) {
-                let (Some(o3), Some(p)) = (atom(&w[0], "O3'"), atom(&w[1], "P")) else {
-                    panic!("chain {c}: the motif backbone must be continuous");
-                };
-                let d = dist(*o3, *p);
-                lo_b = lo_b.min(d);
-                hi_b = hi_b.max(d);
-            }
-            assert!(
-                (lo_b - 1.60).abs() < 0.02 && (hi_b - hi).abs() < 0.02,
-                "chain {c}: O3'-P {lo_b:.2}-{hi_b:.2} A"
-            );
-            let cp = dist(
-                *atom(&rows[0], "C1'").expect("C1'"),
-                *atom(&rows[5], "C1'").expect("C1'"),
-            );
-            assert!(
-                (cp - 10.84).abs() < 0.01,
-                "chain {c}: closing pair C1'-C1' {cp:.2} A, generator gives 10.856"
-            );
-        }
-    }
-
-    #[test]
-    fn contiguous_runs_splits_on_a_gap() {
-        assert_eq!(
-            contiguous_runs(&[3, 4, 5, 9, 10, 40]),
-            vec![vec![3, 4, 5], vec![9, 10], vec![40]]
-        );
-        assert!(contiguous_runs(&[]).is_empty());
-    }
-
-    #[test]
-    fn the_oriented_axis_sign_follows_the_strand_not_the_svd() {
-        let lib = rnalib().expect("library");
-        let (a, b) = build_duplex(&lib, "GCGCAUGCAUG").expect("duplex");
-        let cloud: Vec<Vec3> = a
-            .iter()
-            .chain(b.iter().rev())
-            .flat_map(|r| r.iter().map(|(_, v)| *v))
-            .collect();
-        let ax = oriented_axis(&cloud, &a).expect("axis");
-        let along = sub(
-            *atom(&a[a.len() - 1], "C1*").unwrap(),
-            *atom(&a[0], "C1*").unwrap(),
-        );
-        assert!(
-            dot(ax, along) > 0.0,
-            "the axis must point 5'->3' along strand A, whatever the SVD returns"
-        );
-        assert!((norm(ax) - 1.0).abs() < 1e-12);
-    }
-}
+#[path = "tests/place.rs"]
+mod tests;

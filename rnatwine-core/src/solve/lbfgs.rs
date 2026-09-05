@@ -1,37 +1,10 @@
-//! L-BFGS-B unbounded minimizer, following Nocedal and Zhu's `mainlb` control flow
-//! (as SciPy's `L-BFGS-B` calls it).
+//! L-BFGS-B unbounded minimizer, following Nocedal and Zhu's `mainlb` control flow (as SciPy's `L-BFGS-B` calls it).
 //!
-//! # Fidelity
+//! Bounds are not implemented: the API takes no bounds argument, so a caller cannot silently pass one.
 //!
-//! This ports the control flow of `mainlb`, not a generic L-BFGS:
+//! The search direction matches `mainlb`'s cauchy+subsm algebraically but not bit-for-bit, so iterates diverge over many steps even though converged energy agrees.
 //!
-//! - the More-Thuente line search `dcsrch`/`dcstep`, at `mainlb`'s own
-//!   `ftol = 1e-3`, `gtol = 0.9`, `xtol = 0.1`, `xtrapl = 1.1`, `xtrapu = 4.0`;
-//! - `lnsrlb`'s first-iteration step `stp = min(1/||d||, stpmax)` and `stp = 1`
-//!   thereafter;
-//! - the two convergence tests in `mainlb`'s order — projected-gradient
-//!   infinity norm against `pgtol` first, then the relative reduction of `f`
-//!   against `factr * epsmch`;
-//! - `matupd`'s curvature test `y's > epsmch * (-gdold * stp)`, which SKIPS the
-//!   update rather than taking it, and `theta = y'y / y's` as the scaling;
-//! - the failure path that produces the `abnormal` label: line-search failure
-//!   with an EMPTY correction memory terminates `ABNORMAL_TERMINATION_IN_LNSRCH`,
-//!   while failure with a non-empty memory discards the memory and restarts.
-//!
-//! # What is NOT bit-faithful
-//!
-//! The search direction. `mainlb` computes it as `cauchy` (generalised Cauchy
-//! point) followed by `subsm` (subspace minimisation) using the compact
-//! representation `B = theta*I - W M W'`. With no bounds, every breakpoint in
-//! `cauchy` is at infinity, the free set is everything, and `subsm` reduces to
-//! `d = -H g` for the same limited-memory matrix. [`two_loop`] computes that
-//! same vector by the standard recursion; the two are algebraically identical
-//! but not bit-identical, so iterates diverge over many steps even though the
-//! converged energy agrees.
-//!
-//! Bounds are **not implemented**: this is the "B" driver's control flow
-//! applied to an unbounded problem. The API has no bounds argument so a caller
-//! cannot silently get wrong answers by passing some.
+//! Long-form notes: docs/numerics.md
 
 /// Machine epsilon, `numpy.finfo(float).eps`. `mainlb`'s `epsmch`.
 const EPSMCH: f64 = f64::EPSILON;
@@ -49,9 +22,7 @@ const XTRAPU: f64 = 4.0;
 
 /// L-BFGS-B options.
 ///
-/// `ftol` is SciPy's, not the Fortran's: SciPy passes `factr = ftol / eps` to
-/// `setulb`, and the Fortran test `fold - f <= factr * epsmch * max(...)`
-/// reduces to `<= ftol * max(...)`. The conversion happens internally.
+/// `ftol` is SciPy's, not the Fortran's; internally converted to `factr = ftol / eps` to match `setulb`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     /// Stop when the infinity norm of the projected gradient is `<= gtol`.
@@ -74,10 +45,7 @@ pub struct Options {
 
 /// Which line search the driver uses.
 ///
-/// [`LineSearch::Backtracking`] enforces no curvature condition, so the
-/// correction pairs it feeds the memory are of much lower quality and the
-/// resulting limited-memory Hessian is worse; it exists to measure that
-/// difference and must not be used for production solves.
+/// [`LineSearch::Backtracking`] enforces no curvature condition and must not be used for production solves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineSearch {
     /// `dcsrch`/`dcstep`, the Fortran's own — strong Wolfe, two-stage modified
@@ -85,8 +53,7 @@ pub enum LineSearch {
     #[default]
     MoreThuente,
     /// Armijo backtracking at `rho = 0.5`, `c1 = 1e-4`: accept the first step
-    /// that gives sufficient decrease, halving until it does. Enforces no
-    /// curvature condition.
+    /// that gives sufficient decrease, halving until it does.
     Backtracking,
 }
 
@@ -108,9 +75,7 @@ impl Default for Options {
 
 /// Why the minimiser stopped, as SciPy's `warnflag` plus the message text.
 ///
-/// The message text is part of the contract: callers classify a solve by
-/// grepping it for `"ABNORMAL"` and for `"ITERATION"` + `"LIMIT"`. These
-/// strings are SciPy's `status_messages[task[0]] + ": " + task_messages[task[1]]`.
+/// Callers classify a solve by grepping the message for `"ABNORMAL"` and for `"ITERATION"` + `"LIMIT"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     /// `sbgnrm <= pgtol`.
@@ -183,9 +148,7 @@ pub struct Result_ {
 
 /// What an observer tells the driver to do after an iterate.
 ///
-/// The observer is read-only with respect to the iteration: it sees `x`, `f`
-/// and `|g|` and cannot change the sequence of iterates. A [`NoObserver`] solve
-/// therefore produces bit-identical output to a solve without an observer.
+/// The observer is read-only: a [`NoObserver`] solve produces bit-identical output to a solve without an observer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     /// Keep going.
@@ -213,9 +176,7 @@ pub struct Progress<'a> {
 pub trait Observer {
     /// Called once per accepted iterate, AFTER the convergence tests.
     ///
-    /// Returning [`Control::Stop`] ends the solve as [`Outcome::Cancelled`];
-    /// it cannot turn a converged run into a cancelled one, because a run that
-    /// satisfied a convergence test on this iterate has already broken out.
+    /// [`Control::Stop`] ends the solve as [`Outcome::Cancelled`]; it cannot cancel an iterate that already converged.
     fn on_iterate(&mut self, p: &Progress<'_>) -> Control;
 }
 
@@ -232,9 +193,7 @@ impl Observer for NoObserver {
 
 /// What [`minimize_observed`] returns.
 ///
-/// Cancellation is a separate outcome, not an [`Exit`] variant: [`Exit`]
-/// describes only runs that finished, and a cancelled run has no partial
-/// result to report.
+/// Cancellation is separate from [`Exit`]: a cancelled run has no partial result to report.
 #[derive(Debug, Clone)]
 pub enum Outcome {
     /// The solve ran to one of the [`Exit`] conditions.
@@ -249,18 +208,9 @@ pub enum Outcome {
     },
 }
 
-/// Minimise `f` from `x0`.
+/// Minimise `f` from `x0`. Unbounded; see the module docs for bounds.
 ///
-/// `f(x, grad) -> value` writes the gradient into `grad` and returns the
-/// objective — the `jac=True` convention. `FnMut` because a stateful term
-/// (e.g. a Verlet list) may mutate as it evaluates.
-///
-/// Unbounded; see the module docs.
-///
-/// # Panics
-///
-/// Never on a finite problem. A non-finite objective at `x0` returns
-/// immediately with [`Exit::AbnormalLineSearch`] rather than looping.
+/// `f(x, grad) -> value` writes the gradient into `grad` and returns the objective (`jac=True` convention). Never panics on a finite problem; a non-finite objective at `x0` returns [`Exit::AbnormalLineSearch`] immediately.
 pub fn minimize<F>(f: F, x0: &[f64], opt: &Options) -> Result_
 where
     F: FnMut(&[f64], &mut [f64]) -> f64,
@@ -276,11 +226,7 @@ where
 
 /// [`minimize`] with an [`Observer`] that can report progress and cancel.
 ///
-/// See [`Outcome`] for why cancellation is not a termination label.
-///
-/// # Panics
-///
-/// As [`minimize`].
+/// Panics as [`minimize`].
 #[allow(clippy::too_many_lines)]
 pub fn minimize_observed<F, O>(mut f: F, x0: &[f64], opt: &Options, obs: &mut O) -> Outcome
 where
@@ -344,32 +290,21 @@ where
         let dnorm = dtd.sqrt();
 
         // `lnsrlb`: first iteration takes a unit-length step, later ones stp = 1.
-        let mut stp = if n_iter == 0 {
-            (1.0 / dnorm).min(STPMAX_UNBOUNDED)
-        } else {
-            1.0
-        };
+        let mut stp = if n_iter == 0 { (1.0 / dnorm).min(STPMAX_UNBOUNDED) } else { 1.0 };
 
         x_old.copy_from_slice(&x);
         g_old.copy_from_slice(&g);
         let f_old = fx;
 
         let mut gd: f64 = dot(&g, &d);
-        // `lnsrlb`'s info = -4: the direction is not a descent direction. With a
-        // positive-definite limited-memory matrix this cannot happen; with a
-        // skipped update it can, and it is treated as a line-search failure
-        // rather than continuing uphill.
+        // `lnsrlb`'s info = -4: a non-descent direction is treated as a line-search failure rather than continuing uphill.
         let mut ls_failed = gd >= 0.0;
         let gd_old = gd;
 
         let mut iback = 0usize;
         match opt.line_search {
             LineSearch::MoreThuente => {
-                let mut ls = if ls_failed {
-                    None
-                } else {
-                    Some(Dcsrch::start(fx, gd, stp))
-                };
+                let mut ls = if ls_failed { None } else { Some(Dcsrch::start(fx, gd, stp)) };
                 while let Some(search) = ls.as_mut() {
                     match search.step(fx, gd, &mut stp) {
                         DcsrchTask::Fg => {
@@ -457,9 +392,7 @@ where
         if f_old - fx <= f_tol * ddum {
             break Exit::ConvergedFunction;
         }
-        // These caps are checked AFTER the convergence tests, so a run that
-        // converges on its last allowed iteration reports convergence rather
-        // than a cap.
+        // Checked AFTER the convergence tests, so a run converging on the last allowed iteration reports convergence, not a cap.
         if n_iter >= opt.maxiter {
             break Exit::IterationLimit;
         }
@@ -467,26 +400,14 @@ where
             break Exit::EvaluationLimit;
         }
 
-        // ── the observer ────────────────────────────────────────────────────
-        // Placed AFTER every break test, so an iterate that satisfied a
-        // convergence test or a cap has already left the loop and cannot be
-        // relabelled `Cancelled`. `sbgnrm` is reused from the gtol test above
-        // rather than recomputed.
-        if obs.on_iterate(&Progress {
-            n_iter,
-            n_fev,
-            energy: fx,
-            grad_inf: sbgnrm,
-            x: &x,
-        }) == Control::Stop
+        // Placed AFTER every break test, so a converged or capped iterate cannot be relabelled `Cancelled`.
+        if obs.on_iterate(&Progress { n_iter, n_fev, energy: fx, grad_inf: sbgnrm, x: &x })
+            == Control::Stop
         {
             return Outcome::Cancelled { n_iter, n_fev };
         }
 
-        // ── update the memory ───────────────────────────────────────────────
-        // `matupd`'s curvature test. SKIPS the pair and keeps going, rather
-        // than restarting: `dr = y's`, `ddum = -gdold*stp`, skip when
-        // `dr <= epsmch*ddum`.
+        // `matupd`'s curvature test: skip the pair (rather than restart) when `dr <= epsmch*ddum`, `dr = y's`, `ddum = -gdold*stp`.
         let mut s = vec![0.0; n];
         let mut y = vec![0.0; n];
         for i in 0..n {
@@ -576,8 +497,7 @@ impl Memory {
 
     /// `d = -H g` by the standard two-loop recursion, with `H0 = (1/theta) I`.
     ///
-    /// Algebraically identical to what `cauchy` + `subsm` produce on an unbounded
-    /// problem; see the module docs for what that does and does not buy.
+    /// Algebraically identical to `mainlb`'s cauchy+subsm on an unbounded problem; see module docs.
     fn two_loop(&self, g: &[f64], d: &mut [f64]) {
         d.copy_from_slice(g);
         let k = self.len();
@@ -620,15 +540,7 @@ enum DcsrchTask {
 
 /// More-Thuente line search — a port of `dcsrch.f` from Lbfgsb.3.0.
 ///
-/// Finds a step satisfying the strong Wolfe conditions
-/// `f(stp) <= f(0) + ftol*stp*f'(0)` and `|f'(stp)| <= gtol*|f'(0)|`, by
-/// maintaining an interval of uncertainty and a two-stage modified-function
-/// trick: while `stage == 1` the search works on `f(stp) - ftol*stp*f'(0)`, which
-/// has a zero derivative at a point satisfying the sufficient-decrease condition
-/// with equality, so the bracket cannot collapse onto a point that satisfies
-/// decrease but not curvature.
-///
-/// Ported faithfully because the exact iterate sequence depends on it.
+/// Finds a step satisfying the strong Wolfe conditions; ported faithfully because the exact iterate sequence depends on it.
 #[derive(Debug)]
 struct Dcsrch {
     brackt: bool,
@@ -782,14 +694,9 @@ impl Dcsrch {
     }
 }
 
-/// A port of `dcstep.f`: one safeguarded cubic/quadratic step of the
-/// More-Thuente search.
+/// A port of `dcstep.f`: one safeguarded cubic/quadratic step of the More-Thuente search.
 ///
-/// Computes a trial step in the interval bracketed by `stx` and `sty`, or
-/// extrapolates beyond `stp` when the interval is not yet bracketed. Four cases,
-/// which the Fortran's comments name: higher function value, lower function value
-/// with derivatives of opposite sign, lower value with same sign and decreasing
-/// magnitude, and lower value with same sign and non-decreasing magnitude.
+/// Computes a trial step in the bracketed interval, or extrapolates beyond `stp` when not yet bracketed.
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 fn dcstep(
     stx: &mut f64,
@@ -807,17 +714,11 @@ fn dcstep(
 ) {
     let sgnd = dp * (*dx / dp.abs().max(f64::MIN_POSITIVE)).signum() * dp.abs();
     // Reproduces the Fortran's `sgnd = dp*(dx/abs(dx))` directly; a rearrangement would change rounding.
-    let sgnd = if dx.abs() > 0.0 {
-        dp * (*dx / dx.abs())
-    } else {
-        sgnd
-    };
+    let sgnd = if dx.abs() > 0.0 { dp * (*dx / dx.abs()) } else { sgnd };
 
     let stpf;
     if fp > *fx {
-        // Case 1: a higher function value. The minimum is bracketed. If the cubic
-        // step is closer to stx than the quadratic step, the cubic step is taken,
-        // otherwise the average of the cubic and quadratic steps.
+        // Case 1: higher function value; minimum is bracketed.
         let theta = 3.0 * (*fx - fp) / (*stp - *stx) + *dx + dp;
         let s = theta.abs().max(dx.abs()).max(dp.abs());
         let mut gamma = s * (((theta / s) * (theta / s)) - (*dx / s) * (dp / s)).sqrt();
@@ -836,9 +737,7 @@ fn dcstep(
         };
         *brackt = true;
     } else if sgnd < 0.0 {
-        // Case 2: a lower function value and derivatives of opposite sign. The
-        // minimum is bracketed. If the cubic step is farther from stp than the
-        // secant step, the cubic step is taken, otherwise the secant step.
+        // Case 2: lower value, derivatives of opposite sign; minimum is bracketed.
         let theta = 3.0 * (*fx - fp) / (*stp - *stx) + *dx + dp;
         let s = theta.abs().max(dx.abs()).max(dp.abs());
         let mut gamma = s * (((theta / s) * (theta / s)) - (*dx / s) * (dp / s)).sqrt();
@@ -850,18 +749,10 @@ fn dcstep(
         let r = p / q;
         let stpc = *stp + r * (*stx - *stp);
         let stpq = *stp + (dp / (dp - *dx)) * (*stx - *stp);
-        stpf = if (stpc - *stp).abs() > (stpq - *stp).abs() {
-            stpc
-        } else {
-            stpq
-        };
+        stpf = if (stpc - *stp).abs() > (stpq - *stp).abs() { stpc } else { stpq };
         *brackt = true;
     } else if dp.abs() < dx.abs() {
-        // Case 3: a lower function value, derivatives of the same sign, and the
-        // magnitude of the derivative decreases. The cubic step is computed only
-        // if the cubic tends to infinity in the direction of the step or if the
-        // minimum of the cubic is beyond stp; otherwise the cubic step is defined
-        // to be the secant step.
+        // Case 3: lower value, derivatives of the same sign, magnitude decreasing.
         let theta = 3.0 * (*fx - fp) / (*stp - *stx) + *dx + dp;
         let s = theta.abs().max(dx.abs()).max(dp.abs());
         // The case gamma = 0 only arises if the cubic does not tend to infinity
@@ -884,25 +775,15 @@ fn dcstep(
         let mut cand = if *brackt {
             // A minimizer has been bracketed. If the cubic step is closer to stp
             // than the secant step, the cubic step is taken, otherwise the secant.
-            let c = if (stpc - *stp).abs() < (stpq - *stp).abs() {
-                stpc
-            } else {
-                stpq
-            };
+            let c = if (stpc - *stp).abs() < (stpq - *stp).abs() { stpc } else { stpq };
             if *stp > *stx {
                 c.min(*stp + 0.66 * (*sty - *stp))
             } else {
                 c.max(*stp + 0.66 * (*sty - *stp))
             }
         } else {
-            // A minimizer has not been bracketed. If the cubic step is farther
-            // from stp than the secant step, the cubic step is taken, otherwise
-            // the secant step.
-            let c = if (stpc - *stp).abs() > (stpq - *stp).abs() {
-                stpc
-            } else {
-                stpq
-            };
+            // Not yet bracketed: take whichever of cubic/secant is farther from stp.
+            let c = if (stpc - *stp).abs() > (stpq - *stp).abs() { stpc } else { stpq };
             c.clamp(stpmin, stpmax)
         };
         if !cand.is_finite() {
@@ -910,10 +791,7 @@ fn dcstep(
         }
         stpf = cand;
     } else {
-        // Case 4: a lower function value, derivatives of the same sign, and the
-        // magnitude of the derivative does not decrease. If the minimum is not
-        // bracketed, the step is either stpmin or stpmax, otherwise the cubic step
-        // is taken.
+        // Case 4: lower value, derivatives of the same sign, magnitude not decreasing.
         if *brackt {
             let theta = 3.0 * (fp - *fy) / (*sty - *stp) + *dy + dp;
             let s = theta.abs().max(dy.abs()).max(dp.abs());
@@ -952,390 +830,5 @@ fn dcstep(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A quadratic in n dimensions with a known minimum, used to check that L-BFGS-B converges quickly with good scaling.
-    fn quadratic(x: &[f64], g: &mut [f64]) -> f64 {
-        // f = sum_i i_scale * (x_i - i)^2
-        let mut e = 0.0;
-        for i in 0..x.len() {
-            #[allow(clippy::cast_precision_loss)]
-            let target = i as f64;
-            #[allow(clippy::cast_precision_loss)]
-            let k = 1.0 + i as f64;
-            let d = x[i] - target;
-            e += k * d * d;
-            g[i] = 2.0 * k * d;
-        }
-        e
-    }
-
-    #[test]
-    fn finds_a_quadratic_minimum() {
-        let x0 = vec![5.0; 8];
-        let r = minimize(quadratic, &x0, &Options::default());
-        assert!(r.exit.success(), "{:?} {}", r.exit, r.exit.message());
-        for (i, &v) in r.x.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let target = i as f64;
-            assert!((v - target).abs() < 1e-7, "x[{i}] = {v}");
-        }
-        assert!(r.fun < 1e-14, "f = {}", r.fun);
-        // A quadratic in 8 variables with maxcor 30 is solved by an exact limited-memory Hessian well before 60 iterations.
-        assert!(r.n_iter < 60, "{} iterations on a quadratic", r.n_iter);
-    }
-
-    /// Records every iterate it is shown, and optionally stops at one.
-    struct Recorder {
-        seen: Vec<(usize, f64, f64)>,
-        stop_at: Option<usize>,
-    }
-
-    impl Observer for Recorder {
-        fn on_iterate(&mut self, p: &Progress<'_>) -> Control {
-            self.seen.push((p.n_iter, p.energy, p.grad_inf));
-            if self.stop_at == Some(p.n_iter) {
-                Control::Stop
-            } else {
-                Control::Continue
-            }
-        }
-    }
-
-    #[test]
-    fn an_observer_that_never_stops_changes_nothing_about_the_result() {
-        // Adding the observer hook must not perturb the iterate sequence by so much as one ulp.
-        let x0 = vec![5.0; 8];
-        let plain = minimize(quadratic, &x0, &Options::default());
-        let mut rec = Recorder {
-            seen: Vec::new(),
-            stop_at: None,
-        };
-        let Outcome::Completed(obs) =
-            minimize_observed(quadratic, &x0, &Options::default(), &mut rec)
-        else {
-            panic!("an observer that never stops must not cancel");
-        };
-        assert_eq!(plain.n_iter, obs.n_iter);
-        assert_eq!(plain.n_fev, obs.n_fev);
-        assert_eq!(plain.exit, obs.exit);
-        // Bit-identical, not within a tolerance.
-        assert_eq!(plain.fun.to_bits(), obs.fun.to_bits(), "objective moved");
-        for (a, b) in plain.x.iter().zip(obs.x.iter()) {
-            assert_eq!(a.to_bits(), b.to_bits(), "iterate moved");
-        }
-    }
-
-    #[test]
-    fn the_observer_sees_the_same_infinity_norm_the_gtol_test_used() {
-        let x0 = vec![5.0; 8];
-        let mut rec = Recorder {
-            seen: Vec::new(),
-            stop_at: None,
-        };
-        let Outcome::Completed(r) =
-            minimize_observed(quadratic, &x0, &Options::default(), &mut rec)
-        else {
-            panic!("must complete");
-        };
-        assert!(!rec.seen.is_empty(), "no iterate was reported");
-        // The observer does not fire on the iterate that terminated the loop, so its count is one short of the iteration count whenever the run ended on a convergence test.
-        assert!(
-            rec.seen.len() < r.n_iter || r.n_iter == 0,
-            "observer saw {} of {} iterations — it must not fire on the \
-             iterate that terminated the loop",
-            rec.seen.len(),
-            r.n_iter
-        );
-        // Energy decreases monotonically across reported iterates: the line
-        // search accepts only sufficient-decrease steps.
-        for w in rec.seen.windows(2) {
-            assert!(w[1].1 <= w[0].1, "energy rose: {:?} -> {:?}", w[0], w[1]);
-        }
-        // The reported norm is the infinity norm, so it is >= 0 and finite.
-        assert!(rec.seen.iter().all(|s| s.2.is_finite() && s.2 >= 0.0));
-    }
-
-    #[test]
-    fn a_cancelled_solve_returns_no_result_at_all() {
-        // Cancellation must not produce a `Result_` a caller could mistake for a finished solve.
-        let x0 = vec![5.0; 8];
-        let mut rec = Recorder {
-            seen: Vec::new(),
-            stop_at: Some(2),
-        };
-        match minimize_observed(quadratic, &x0, &Options::default(), &mut rec) {
-            Outcome::Cancelled { n_iter, n_fev } => {
-                assert_eq!(n_iter, 2);
-                assert!(n_fev >= 2);
-            }
-            Outcome::Completed(_) => panic!("Stop must not yield a result"),
-        }
-    }
-
-    /// Rosenbrock, the standard non-quadratic check; converges only if the line search enforces the Wolfe conditions.
-    fn rosenbrock(x: &[f64], g: &mut [f64]) -> f64 {
-        let mut e = 0.0;
-        g.iter_mut().for_each(|v| *v = 0.0);
-        for i in 0..x.len() - 1 {
-            let a = x[i + 1] - x[i] * x[i];
-            let b = 1.0 - x[i];
-            e += 100.0 * a * a + b * b;
-            g[i] += -400.0 * x[i] * a - 2.0 * b;
-            g[i + 1] += 200.0 * a;
-        }
-        e
-    }
-
-    #[test]
-    fn solves_rosenbrock() {
-        let r = minimize(
-            rosenbrock,
-            &[-1.2, 1.0, -1.2, 1.0, -1.2],
-            &Options::default(),
-        );
-        assert!(r.exit.success(), "{:?}", r.exit);
-        assert!(r.fun < 1e-12, "f = {}", r.fun);
-        assert!(r.x.iter().all(|v| (v - 1.0).abs() < 1e-5), "{:?}", r.x);
-    }
-
-    #[test]
-    fn starting_at_the_minimum_converges_on_the_gradient_test() {
-        // Zero iterations, and the gradient test rather than the function test:
-        // `mainlb` runs `projgr` before entering the loop.
-        let r = minimize(quadratic, &[0.0, 1.0, 2.0, 3.0], &Options::default());
-        assert_eq!(r.exit, Exit::ConvergedGradient);
-        assert_eq!(r.n_iter, 0);
-        assert_eq!(r.n_fev, 1);
-    }
-
-    #[test]
-    fn the_iteration_cap_reports_the_scipy_message() {
-        let opt = Options {
-            maxiter: 3,
-            ..Options::default()
-        };
-        let r = minimize(rosenbrock, &[-1.2, 1.0, -5.0, 8.0], &opt);
-        assert_eq!(r.exit, Exit::IterationLimit);
-        assert_eq!(r.n_iter, 3);
-        // The message must contain both words for downstream parsing.
-        let m = r.exit.message().to_uppercase();
-        assert!(m.contains("ITERATION") && m.contains("LIMIT"));
-        assert!(!r.exit.success(), "a cap is not a convergence");
-    }
-
-    #[test]
-    fn the_evaluation_cap_is_distinct_from_the_iteration_cap() {
-        let opt = Options {
-            maxfun: 5,
-            maxiter: 100_000,
-            ..Options::default()
-        };
-        let r = minimize(rosenbrock, &[-1.2, 1.0, -5.0, 8.0], &opt);
-        assert_eq!(r.exit, Exit::EvaluationLimit);
-        // Must not read as an iteration cap: the two are different diagnoses.
-        let m = r.exit.message().to_uppercase();
-        assert!(!(m.contains("ITERATION") && m.contains("LIMIT")));
-    }
-
-    #[test]
-    fn a_loose_ftol_converges_on_the_relative_reduction_test() {
-        // `RELATIVE REDUCTION OF F <= FACTR*EPSMCH` is the branch most `converged`
-        // exits come from.
-        let opt = Options {
-            ftol: 1e-2,
-            ..Options::default()
-        };
-        let r = minimize(quadratic, &[5.0; 8], &opt);
-        assert_eq!(r.exit, Exit::ConvergedFunction);
-        assert!(r.exit.success());
-    }
-
-    #[test]
-    fn a_linear_objective_runs_out_of_evaluations_rather_than_converging() {
-        // A linear f has no minimum: the curvature condition can never hold, every
-        // curvature test skips its update, and the search extrapolates to stpmax
-        // forever. The expectation here is a cap and not an abnormal exit — the line
-        // search does not fail, it succeeds at a useless step.
-        let opt = Options {
-            maxfun: 2000,
-            ..Options::default()
-        };
-        let r = minimize(
-            |x: &[f64], g: &mut [f64]| {
-                g.iter_mut().for_each(|v| *v = 1e-8);
-                1.0 + 1e-8 * x.iter().sum::<f64>()
-            },
-            &[0.0; 4],
-            &opt,
-        );
-        assert_eq!(r.exit, Exit::EvaluationLimit);
-        assert!(r.n_skipped_updates > 0, "every curvature test must skip");
-    }
-
-    #[test]
-    fn a_non_finite_objective_at_the_start_is_abnormal_not_a_hang() {
-        let r = minimize(
-            |_x: &[f64], g: &mut [f64]| {
-                g.iter_mut().for_each(|v| *v = 1.0);
-                f64::NAN
-            },
-            &[0.0; 3],
-            &Options::default(),
-        );
-        assert_eq!(r.exit, Exit::AbnormalLineSearch);
-        assert!(r.exit.message().to_uppercase().contains("ABNORMAL"));
-    }
-
-    #[test]
-    fn a_line_search_that_cannot_improve_stalls_where_scipy_stalls() {
-        // A gradient that lies about the function: `g` says "go left", `f` rises
-        // whichever way you step. This takes one iteration, spends evaluations in
-        // the line search bisecting toward zero, and converges on relative
-        // reduction of f rather than exiting abnormally: `dcsrch` returns WARNING
-        // on the `xtol` test, `mainlb` accepts the tiny step, and the relative-
-        // reduction test fires on the next line.
-        let r = minimize(
-            |x: &[f64], g: &mut [f64]| {
-                g[0] = -1.0;
-                x[0].abs() * 1e3 + 1.0
-            },
-            &[0.0],
-            &Options::default(),
-        );
-        assert_eq!(r.exit, Exit::ConvergedFunction);
-        assert_eq!(r.n_iter, 1);
-        assert_eq!(r.n_corrections, 0, "the memory must still be empty");
-    }
-
-    #[test]
-    fn an_abnormal_exit_is_reachable_and_carries_the_grepped_message() {
-        // Driven by `maxls = 1`: one line-search evaluation is not enough to
-        // satisfy Wolfe on a badly scaled valley, and with an empty memory there
-        // is nothing to discard, so `mainlb`'s label 666 exits ABNORMAL.
-        let opt = Options {
-            maxls: 1,
-            ..Options::default()
-        };
-        let r = minimize(
-            |x: &[f64], g: &mut [f64]| {
-                g[0] = -1.0;
-                x[0].abs() * 1e6 + 1.0
-            },
-            &[0.0],
-            &opt,
-        );
-        assert_eq!(r.exit, Exit::AbnormalLineSearch);
-        assert_eq!(r.exit.warnflag(), 2);
-        assert!(!r.exit.success());
-        assert!(r.exit.message().to_uppercase().contains("ABNORMAL"));
-        assert_eq!(r.n_corrections, 0, "abnormal requires an empty memory");
-    }
-
-    #[test]
-    fn the_curvature_test_skips_rather_than_restarts() {
-        // A linear function has y = 0 for every step, so every update fails the
-        // curvature test and is skipped. `matupd` skips; it does not restart.
-        let r = minimize(
-            |x: &[f64], g: &mut [f64]| {
-                g[0] = 1.0;
-                g[1] = 1.0;
-                x[0] + x[1]
-            },
-            &[0.0, 0.0],
-            &Options {
-                maxiter: 20,
-                ..Options::default()
-            },
-        );
-        assert!(r.n_skipped_updates > 0, "a linear f must skip every update");
-        assert_eq!(r.n_corrections, 0);
-    }
-
-    #[test]
-    fn agrees_with_a_finite_difference_of_its_own_objective() {
-        // Guards against a sign error in the two-loop recursion that a symmetric
-        // test objective would hide.
-        let f = |x: &[f64], g: &mut [f64]| {
-            let e = (x[0] - 3.0).powi(2) + 7.0 * (x[1] + 2.0).powi(4);
-            g[0] = 2.0 * (x[0] - 3.0);
-            g[1] = 28.0 * (x[1] + 2.0).powi(3);
-            e
-        };
-        let r = minimize(f, &[0.0, 0.0], &Options::default());
-        assert!((r.x[0] - 3.0).abs() < 1e-6, "{:?}", r.x);
-        assert!((r.x[1] + 2.0).abs() < 1e-2, "quartic valley: {:?}", r.x);
-    }
-
-    #[test]
-    fn memory_is_capped_at_maxcor() {
-        let mut m = Memory::new(3);
-        for i in 1..10 {
-            #[allow(clippy::cast_precision_loss)]
-            let v = i as f64;
-            m.push(vec![v, 0.0], vec![v, 0.0]);
-        }
-        assert_eq!(m.len(), 3);
-    }
-
-    #[test]
-    fn two_loop_with_an_empty_memory_is_steepest_descent() {
-        let m = Memory::new(5);
-        let g = vec![2.0, -3.0, 0.5];
-        let mut d = vec![0.0; 3];
-        m.two_loop(&g, &mut d);
-        assert_eq!(d, vec![-2.0, 3.0, -0.5], "theta = 1, so d = -g exactly");
-    }
-
-    #[test]
-    fn two_loop_reproduces_the_exact_hessian_on_one_pair() {
-        // With a single correction pair the L-BFGS matrix is the BFGS update of
-        // H0 = gamma*I, which can be formed densely and compared.
-        let mut m = Memory::new(5);
-        let s = vec![1.0, 2.0];
-        let y = vec![3.0, 1.0];
-        m.push(s.clone(), y.clone());
-
-        let sy = dot(&y, &s);
-        let gamma = sy / dot(&y, &y);
-        let g = vec![0.7, -1.3];
-        // H = (I - rho s y') H0 (I - rho y s') + rho s s'
-        let rho = 1.0 / sy;
-        let mut h = [[0.0; 2]; 2];
-        for i in 0..2 {
-            for j in 0..2 {
-                let mut acc = 0.0;
-                for a in 0..2 {
-                    for b in 0..2 {
-                        let li = f64::from(u8::from(i == a)) - rho * s[i] * y[a];
-                        let rj = f64::from(u8::from(b == j)) - rho * y[b] * s[j];
-                        let h0 = if a == b { gamma } else { 0.0 };
-                        acc += li * h0 * rj;
-                    }
-                }
-                h[i][j] = acc + rho * s[i] * s[j];
-            }
-        }
-        let expect: Vec<f64> = (0..2).map(|i| -(h[i][0] * g[0] + h[i][1] * g[1])).collect();
-        let mut d = vec![0.0; 2];
-        m.two_loop(&g, &mut d);
-        for k in 0..2 {
-            assert!(
-                (d[k] - expect[k]).abs() < 1e-13,
-                "d = {d:?}, expected {expect:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_reset_memory_gives_steepest_descent_again() {
-        let mut m = Memory::new(5);
-        m.push(vec![1.0, 2.0], vec![3.0, 1.0]);
-        m.reset();
-        let g = vec![1.0, -1.0];
-        let mut d = vec![0.0; 2];
-        m.two_loop(&g, &mut d);
-        assert_eq!(d, vec![-1.0, 1.0], "theta must go back to 1");
-    }
-}
+#[path = "../tests/solve_lbfgs.rs"]
+mod tests;

@@ -1,22 +1,19 @@
-//! Bend-imbalance restraint across a rigid kissing loop.
+//! Restrains the bend imbalance between a kissing loop's two flanking stems.
 //!
-//! Restrains only the DIFFERENCE between the two flanking stems' angles to the
-//! through-motif chord, leaving the helix's total bend free — a design whose
-//! layout curves is not fought.
+//! Only the DIFFERENCE between the stems' angles to the through-motif chord is
+//! restrained, so a design whose overall layout curves is not fought.
 //!
-//! The signal is `s = u1·c + u2·c`, where `u1` and `u2` are the two stems'
-//! directions at the seam and `c` is the chord between the two terminal pairs.
-//! `u2` points outward the other way, so a symmetric bend gives `s = 0` and the
-//! two terms cancel; an asymmetric one does not.
+//! Signal: s = u1·c + u2·c, zero for a symmetric bend.
+//!
+//! Long-form notes: docs/term_reference.md
 
 use crate::geom::{dot, Positions, Vec3};
 use crate::io::pyfurnace_pk::KissingLoop;
 
-/// Base-pair steps inward from a stem's terminal pair used to define that stem's
-/// direction at the seam.
+/// Base-pair steps inward from a stem's terminal pair, used to define that
+/// stem's seam direction.
 ///
-/// A stem shorter than this is skipped rather than measured: a direction from a
-/// too-short stem is noise.
+/// A stem shorter than this is skipped rather than measured.
 pub const NSTEP: usize = 4;
 
 /// Target signed imbalance.
@@ -24,9 +21,8 @@ pub const BEND_TARGET: f64 = 0.0;
 
 /// Stiffness, pN·nm per unit of `s`.
 ///
-/// `s` is dimensionless and O(0.1) across the observed range, so this is calibrated
-/// by sweep rather than derived. Values below this cause visible stretched bonds
-/// at the KL-stem interface; values well above it over-deform the backbone.
+/// Calibrated by sweep, not derived — too low stretches bonds at the KL-stem
+/// interface, too high over-deforms the backbone.
 pub const K_BEND_BALANCE: f64 = 8.0e4;
 
 /// Two nucleotides whose midpoint defines one end of a stem direction.
@@ -48,8 +44,7 @@ pub struct BendSite {
 
 /// Per KL, the two `(terminal pair, inward pair)` anchor pairs flanking the motif.
 ///
-/// A KL whose flanking stem is shorter than `nstep` is omitted: a direction from
-/// a too-short stem is noise, and omitting is honest where guessing is not.
+/// A KL whose flanking stem is shorter than `nstep` is omitted rather than guessed.
 #[must_use]
 pub fn bend_sites(
     pos: &Positions,
@@ -81,17 +76,13 @@ pub fn bend_sites(
         let mut ok = true;
         // The two runs are the two strands of the loop; only the minimum index of
         // each run is used.
-        for run in [
-            kl.pairs.iter().map(|&(a, _)| a).min(),
-            kl.pairs.iter().map(|&(_, b)| b).min(),
-        ] {
+        for run in [kl.pairs.iter().map(|&(a, _)| a).min(), kl.pairs.iter().map(|&(_, b)| b).min()]
+        {
             let Some(start) = run else {
                 ok = false;
                 break;
             };
-            // Walk outward (decreasing index) for the first nucleotide that is
-            // both paired and inside a segment. Index 0 terminates the walk but
-            // is still tested.
+            // Walks outward (decreasing index) for a paired nucleotide inside a segment; index 0 terminates the walk but is still tested.
             let mut i = start as i64 - 1;
             while i > 0 && (prs.get(&(i as usize)).is_none() || own.get(&(i as usize)).is_none()) {
                 i -= 1;
@@ -105,9 +96,7 @@ pub fn bend_sites(
                 ok = false;
                 break;
             };
-            // Order the segment's pairs by closeness to the seam, using the closer
-            // of each pair's two members, then take the `nstep`-th as the inward
-            // anchor.
+            // Orders pairs by closeness to the seam (closer member of each pair), takes the nstep-th as the inward anchor.
             let mut seg = segments[si].clone();
             seg.sort_by_key(|&(a, b)| a.abs_diff(iu).min(b.abs_diff(iu)));
             if seg.len() <= nstep {
@@ -117,11 +106,7 @@ pub fn bend_sites(
             anc.push(((iu, pi), seg[nstep]));
         }
         if ok && anc.len() == 2 {
-            out.push(BendSite {
-                key: kl.key.clone(),
-                a1: anc[0],
-                a2: anc[1],
-            });
+            out.push(BendSite { key: kl.key.clone(), a1: anc[0], a2: anc[1] });
         }
     }
     out
@@ -182,16 +167,11 @@ impl BendBalanceTerm {
 
     /// The signed imbalance `s = u1·c + u2·c` and its intermediates.
     ///
-    /// Returns `None` when any of the three vectors is shorter than 1e-9
-    /// (degenerate geometry).
+    /// Returns `None` when any vector is shorter than 1e-9 (degenerate geometry).
     fn signal(&self, pos: &Positions, site: &BendSite) -> Option<Signal> {
         let mid = |a: usize, b: usize| -> Vec3 {
             let (x, y) = (pos.row(a), pos.row(b));
-            [
-                0.5 * (x[0] + y[0]),
-                0.5 * (x[1] + y[1]),
-                0.5 * (x[2] + y[2]),
-            ]
+            [0.5 * (x[0] + y[0]), 0.5 * (x[1] + y[1]), 0.5 * (x[2] + y[2])]
         };
         let p1 = mid(site.a1.0 .0, site.a1.0 .1);
         let q1 = mid(site.a1.1 .0, site.a1.1 .1);
@@ -203,38 +183,23 @@ impl BendBalanceTerm {
         if n1.min(n2).min(nc) < 1e-9 {
             return None;
         }
-        Some(Signal {
-            s: dot(u1, ch) + dot(u2, ch),
-            u1,
-            u2,
-            ch,
-            n1,
-            n2,
-            nc,
-        })
+        Some(Signal { s: dot(u1, ch) + dot(u2, ch), u1, u2, ch, n1, n2, nc })
     }
 
     /// Per-KL signed imbalance, for reporting.
     ///
-    /// A degenerate site reports `NaN`, not zero, which would read as
-    /// "perfectly balanced".
+    /// A degenerate site reports `NaN`, not zero (zero would read as balanced).
     #[must_use]
     pub fn imbalances(&self, pos: &Positions) -> Vec<(String, f64)> {
         self.sites
             .iter()
-            .map(|st| {
-                (
-                    st.key.clone(),
-                    self.signal(pos, st).map_or(f64::NAN, |g| g.s),
-                )
-            })
+            .map(|st| (st.key.clone(), self.signal(pos, st).map_or(f64::NAN, |g| g.s)))
             .collect()
     }
 
     /// Energy and gradient.
     ///
-    /// Each midpoint receives half the vector derivative, since a midpoint is
-    /// the average of two nucleotides and `d(midpoint)/d(member) = 1/2`.
+    /// Each midpoint gets half the vector derivative (d(midpoint)/d(member) = 1/2).
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
@@ -251,11 +216,7 @@ impl BendBalanceTerm {
             // matching term for the chord.
             let proj = |v: Vec3, along: Vec3, n: f64| -> Vec3 {
                 let d = dot(along, v);
-                [
-                    (along[0] - d * v[0]) / n,
-                    (along[1] - d * v[1]) / n,
-                    (along[2] - d * v[2]) / n,
-                ]
+                [(along[0] - d * v[0]) / n, (along[1] - d * v[1]) / n, (along[2] - d * v[2]) / n]
             };
             let du1 = proj(sig.u1, sig.ch, sig.n1);
             let du2 = proj(sig.u2, sig.ch, sig.n2);
@@ -323,143 +284,8 @@ impl crate::solve::Term for BendBalanceTerm {
     }
 }
 
-// The long bond at the KL-stem seam is caused by `kl_release_flank` plus the
-// linker rest length, not by this bend term, and must not be "fixed" here.
-// See `solve::kllinker`.
+// The long bond at the KL-stem seam comes from kl_release_flank plus linker rest length, not this term - do not "fix" it here; see solve::kllinker.
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::kissing_loop::max_rel_fd_error;
-
-    /// A KL flanked by two stems, each long enough to give a direction, with a
-    /// controllable bend angle on each side.
-    ///
-    /// Layout along z: stem 1 (indices 0..12 as 6 pairs), the KL, stem 2
-    /// (indices 12..24). Each stem's pairs are laid out along its own direction so
-    /// the two seam directions can be tilted independently.
-    fn bent_site(tilt1_deg: f64, tilt2_deg: f64) -> (Positions, Vec<BendSite>) {
-        let mut rows: Vec<Vec3> = Vec::new();
-        let dir = |deg: f64| -> Vec3 {
-            let t = deg.to_radians();
-            [t.sin(), 0.0, t.cos()]
-        };
-        let d1 = dir(tilt1_deg);
-        let d2 = dir(tilt2_deg);
-        // stem 1: 6 pairs marching in -d1 away from the seam at the origin
-        for k in 0..6 {
-            let s = 0.34 * k as f64;
-            rows.push([-s * d1[0] - 0.5, -1.0, -s * d1[2]]);
-            rows.push([-s * d1[0] + 0.5, -1.0, -s * d1[2]]);
-        }
-        // stem 2: 6 pairs marching in +d2 away from a seam 4 nm along z
-        for k in 0..6 {
-            let s = 0.34 * k as f64;
-            rows.push([s * d2[0] - 0.5, 1.0, 4.0 + s * d2[2]]);
-            rows.push([s * d2[0] + 0.5, 1.0, 4.0 + s * d2[2]]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let site = BendSite {
-            key: "t".to_string(),
-            a1: ((0, 1), (2 * NSTEP, 2 * NSTEP + 1)),
-            a2: ((12, 13), (12 + 2 * NSTEP, 13 + 2 * NSTEP)),
-        };
-        (pos, vec![site])
-    }
-
-    #[test]
-    fn a_symmetric_bend_reads_zero_and_an_asymmetric_one_does_not() {
-        let t = BendBalanceTerm::new(Vec::new(), K_BEND_BALANCE, BEND_TARGET);
-        // Equal and opposite tilts: the two stems bend symmetrically about the KL,
-        // so `u1·c` and `u2·c` cancel. That is the whole claim of the term.
-        let (pos, sites) = bent_site(20.0, -20.0);
-        let t_sym = BendBalanceTerm::new(sites, t.k, t.target);
-        let s_sym = t_sym.imbalances(&pos)[0].1;
-        assert!(
-            s_sym.abs() < 1e-12,
-            "symmetric bend must read 0, got {s_sym:e}"
-        );
-
-        // Same TOTAL bend, distributed asymmetrically: must read nonzero.
-        let (pos2, sites2) = bent_site(40.0, 0.0);
-        let t_asym = BendBalanceTerm::new(sites2, t.k, t.target);
-        let s_asym = t_asym.imbalances(&pos2)[0].1;
-        assert!(
-            s_asym.abs() > 1e-3,
-            "asymmetric bend must be priced, got {s_asym:e}"
-        );
-    }
-
-    #[test]
-    fn total_bend_is_left_free() {
-        // The distinguishing property: bend BOTH stems the same way by the same
-        // amount — a large total bend, perfectly balanced — and the term must not
-        // object. A term that restrained total bend would fight designed curvature.
-        let t0 = BendBalanceTerm::new(Vec::new(), K_BEND_BALANCE, BEND_TARGET);
-        for tilt in [5.0, 15.0, 30.0] {
-            let (pos, sites) = bent_site(tilt, -tilt);
-            let t = BendBalanceTerm::new(sites, t0.k, t0.target);
-            let (e, _g) = t.energy_gradient(&pos);
-            assert!(e < 1e-18, "balanced bend of {tilt} deg costs {e:e}");
-        }
-    }
-
-    #[test]
-    fn gradient_matches_finite_differences() {
-        let (pos, sites) = bent_site(35.0, -8.0);
-        let t = BendBalanceTerm::new(sites, K_BEND_BALANCE, BEND_TARGET);
-        let touched: Vec<usize> = t
-            .sites
-            .iter()
-            .flat_map(|s| {
-                [
-                    s.a1.0 .0, s.a1.0 .1, s.a1.1 .0, s.a1.1 .1, s.a2.0 .0, s.a2.0 .1, s.a2.1 .0,
-                    s.a2.1 .1,
-                ]
-            })
-            .collect();
-        let worst = max_rel_fd_error(&pos, &touched, 1e-6, |p| t.energy_gradient(p));
-        assert!(
-            worst < 1e-6,
-            "analytic gradient must be FD-exact: {worst:e}"
-        );
-    }
-
-    #[test]
-    fn a_degenerate_site_reports_nan_not_zero() {
-        // Collapsed anchors make `u1` undefined. Reporting 0.0 there would read as
-        // "perfectly balanced" and hide the defect; Python reports NaN.
-        let (pos, mut sites) = bent_site(10.0, -10.0);
-        sites[0].a1 = ((0, 1), (0, 1)); // P1 == Q1
-        let t = BendBalanceTerm::new(sites, K_BEND_BALANCE, BEND_TARGET);
-        assert!(t.imbalances(&pos)[0].1.is_nan());
-        // ...and it contributes no energy rather than a NaN total.
-        let (e, g) = t.energy_gradient(&pos);
-        assert_eq!(e, 0.0);
-        assert!(g.iter().all(|x| x.is_finite()));
-    }
-
-    #[test]
-    fn a_stem_shorter_than_nstep_is_omitted_rather_than_measured_badly() {
-        let mut rows: Vec<Vec3> = Vec::new();
-        for k in 0..3 {
-            rows.push([-0.5, 0.0, -0.34 * k as f64]);
-            rows.push([0.5, 0.0, -0.34 * k as f64]);
-        }
-        for k in 0..6 {
-            rows.push([-0.5, 0.0, 2.0 + 0.34 * k as f64]);
-            rows.push([0.5, 0.0, 2.0 + 0.34 * k as f64]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let short: Vec<(usize, usize)> = (0..3).map(|k| (2 * k, 2 * k + 1)).collect();
-        let long: Vec<(usize, usize)> = (0..6).map(|k| (6 + 2 * k, 7 + 2 * k)).collect();
-        let pairs: Vec<(usize, usize)> = short.iter().chain(&long).copied().collect();
-        let mut kl = KissingLoop::from_ranges("k", (0, 2), (6, 8), f64::NAN, 0.5);
-        kl.pairs = vec![(1, 7), (3, 9), (5, 11)];
-        let sites = bend_sites(&pos, &pairs, &[kl], &[short, long], NSTEP);
-        assert!(
-            sites.is_empty(),
-            "a 3-bp stem gives a noisy direction; omission is the honest answer"
-        );
-    }
-}
+#[path = "../tests/solve_bendbalance.rs"]
+mod tests;

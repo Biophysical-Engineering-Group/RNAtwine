@@ -11,18 +11,9 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 fn sources() -> Vec<(&'static str, String)> {
     let common = include_str!("../src/shaders/common.wgsl");
     [
-        (
-            "sphere_impostor",
-            include_str!("../src/shaders/sphere_impostor.wgsl"),
-        ),
-        (
-            "cylinder_impostor",
-            include_str!("../src/shaders/cylinder_impostor.wgsl"),
-        ),
-        (
-            "sphere_mesh",
-            include_str!("../src/shaders/sphere_mesh.wgsl"),
-        ),
+        ("sphere_impostor", include_str!("../src/shaders/sphere_impostor.wgsl")),
+        ("cylinder_impostor", include_str!("../src/shaders/cylinder_impostor.wgsl")),
+        ("sphere_mesh", include_str!("../src/shaders/sphere_mesh.wgsl")),
     ]
     .into_iter()
     .map(|(name, body)| (name, format!("{common}\n{body}")))
@@ -61,17 +52,10 @@ fn the_entry_points_the_pipelines_name_all_exist() {
     ];
     for (name, src) in sources() {
         let module = naga::front::wgsl::parse_str(&src).unwrap();
-        let have: Vec<&str> = module
-            .entry_points
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect();
+        let have: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
         let want = expected.iter().find(|(n, _)| *n == name).unwrap().1;
         for w in want {
-            assert!(
-                have.contains(w),
-                "{name}: entry point `{w}` is missing (have {have:?})"
-            );
+            assert!(have.contains(w), "{name}: entry point `{w}` is missing (have {have:?})");
         }
     }
 }
@@ -90,9 +74,6 @@ fn the_uniform_block_is_the_size_the_rust_side_uploads() {
     let naga::TypeInner::Struct { span, .. } = ty.inner else {
         panic!("Uniforms is not a struct");
     };
-    assert_eq!(
-        span as usize,
-        std::mem::size_of::<rnatwine_app::render::Uniforms>()
-    );
+    assert_eq!(span as usize, std::mem::size_of::<rnatwine_app::render::Uniforms>());
     assert_eq!(span, 240, "the documented layout contract is 240 bytes");
 }

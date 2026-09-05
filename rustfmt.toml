@@ -1,0 +1,17 @@
+# Formatting for the whole workspace. Stable-only options: CI runs `cargo fmt
+# --all --check` on stable, where an unrecognised key is a hard error.
+#
+# `use_small_heuristics = "Max"` raises the sub-width budgets (call, struct
+# literal, array, chain, single-line if/else) from 60% of `max_width` to
+# `max_width` itself, so a construct wraps only when it genuinely does not fit
+# in 100 columns. The default keeps short calls and literals broken across
+# lines, which is what made this tree tall and thin.
+#
+# `edition` is here for bare `rustfmt <file>` invocations, which otherwise
+# assume 2015 and misparse edition-2021 syntax; `cargo fmt` reads it from
+# Cargo.toml either way.
+
+max_width = 100
+use_small_heuristics = "Max"
+edition = "2021"
+newline_style = "Unix"

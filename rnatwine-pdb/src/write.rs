@@ -1,18 +1,10 @@
 //! The PDB writer: fixed-column PDB, chain letters, TER records.
 //!
-//! # Occupancy and B-factor columns carry a QRNAS restraint
+//! Occupancy/B-factor columns carry a QRNAS restraint: occupancy 0.00 fixes an
+//! atom, 1.00 (> 0.9999) frees it, and 0 < occ < 1 gives a spring of stiffness
+//! `1/B` kcal/mol/A^2. Default write (1.00, 0.00) leaves every atom free.
 //!
-//! With `POSRESTRAINTS=1` in the config, QRNAS reads the two columns as:
-//!
-//! | occupancy | meaning |
-//! |---|---|
-//! | 0.00 | atom COMPLETELY FIXED |
-//! | 1.00 (> 0.9999) | atom COMPLETELY FREE |
-//! | 0 < occ < 1 | spring of stiffness `1/B` kcal/mol/A^2, anchored at the input position |
-//!
-//! The default write (occupancy 1.00, B 0.00) leaves every atom free.
-//! [`Restraint`] emits the per-nucleotide weight needed to keep helices fixed
-//! while leaving junction geometry free to refine.
+//! Long-form notes: docs/pdb_export.md
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -32,15 +24,12 @@ pub enum Restraint {
 
 /// The chain letters, in order: upper case, then lower, then digits.
 ///
-/// 62 of them; the index is clamped rather than wrapped, so a design with
-/// more than 62 strands writes every strand past the 62nd as `9`.
+/// 62 entries; the index is clamped, not wrapped, so strand 63+ all write as `9`.
 pub const CHAIN_LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Render the ATOM records to a string; returns `(text, n_atoms)`.
 ///
-/// `atoms` is one residue per nucleotide in design order, already in world
-/// coordinates and with `'` prime names. `chain_breaks` gives the FIRST index of
-/// each new chain.
+/// `chain_breaks` gives the FIRST index of each new chain.
 #[must_use]
 pub fn render_pdb(
     atoms: &[Option<Residue>],
@@ -75,18 +64,10 @@ pub fn render_pdb(
         for (name, xyz) in a {
             n += 1;
             // Element symbol: first alphabetic character of the atom name.
-            let el: String = name
-                .chars()
-                .filter(char::is_ascii_alphabetic)
-                .take(1)
-                .collect();
+            let el: String = name.chars().filter(char::is_ascii_alphabetic).take(1).collect();
             // Leading space plus left-justify in 3 for names under 4 chars,
             // per the PDB rule for element-symbol-in-column-14 atom names.
-            let nm = if name.chars().count() < 4 {
-                format!(" {name:<3}")
-            } else {
-                name.clone()
-            };
+            let nm = if name.chars().count() < 4 { format!(" {name:<3}") } else { name.clone() };
             s.push_str(&format!(
                 "ATOM  {:5} {:<4} {:>3} {}{:4}    {:8.3}{:8.3}{:8.3}{:6.2}{:6.2}          {:>2}\n",
                 n % 100_000,
@@ -109,9 +90,7 @@ pub fn render_pdb(
 
 /// Write ATOM records to `path`; returns the atom count.
 ///
-/// # Errors
-///
-/// [`Error::Io`] when the file cannot be created or written.
+/// # Errors: [`Error::Io`] if the file cannot be created or written.
 pub fn write_pdb(
     path: impl AsRef<std::path::Path>,
     atoms: &[Option<Residue>],
@@ -122,14 +101,10 @@ pub fn write_pdb(
 ) -> Result<usize> {
     let path = path.as_ref();
     let (text, n) = render_pdb(atoms, seq, chain_breaks, title, restraint);
-    let mut fh = std::fs::File::create(path).map_err(|source| Error::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    fh.write_all(text.as_bytes()).map_err(|source| Error::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let mut fh = std::fs::File::create(path)
+        .map_err(|source| Error::Io { path: path.display().to_string(), source })?;
+    fh.write_all(text.as_bytes())
+        .map_err(|source| Error::Io { path: path.display().to_string(), source })?;
     Ok(n)
 }
 
@@ -172,28 +147,18 @@ mod tests {
         ];
         let (t, n) = render_pdb(&atoms, &['A'; 3], &[0, 2], "t", &BTreeMap::new());
         assert_eq!(n, 3);
-        let chains: Vec<char> = t
-            .lines()
-            .filter(|l| l.starts_with("ATOM"))
-            .map(|l| l.as_bytes()[21] as char)
-            .collect();
+        let chains: Vec<char> =
+            t.lines().filter(|l| l.starts_with("ATOM")).map(|l| l.as_bytes()[21] as char).collect();
         // A break at index 0 is ignored, so nucleotides 0-1 are chain A and
         // the break at 2 starts chain B.
         assert_eq!(chains, vec!['A', 'A', 'B']);
-        assert_eq!(
-            t.matches("TER\n").count(),
-            2,
-            "one break plus the final TER"
-        );
+        assert_eq!(t.matches("TER\n").count(), 2, "one break plus the final TER");
     }
 
     #[test]
     fn the_restraint_columns_encode_fixed_free_and_spring() {
-        let atoms = vec![
-            Some(one("P", [0.0; 3])),
-            Some(one("P", [0.0; 3])),
-            Some(one("P", [0.0; 3])),
-        ];
+        let atoms =
+            vec![Some(one("P", [0.0; 3])), Some(one("P", [0.0; 3])), Some(one("P", [0.0; 3]))];
         let mut r = BTreeMap::new();
         r.insert(0, Restraint::Fixed);
         r.insert(2, Restraint::Spring(4.0));
@@ -213,15 +178,8 @@ mod tests {
         let atoms = vec![Some(one("P", [0.0; 3])), None, Some(one("P", [0.0; 3]))];
         let (t, n) = render_pdb(&atoms, &['A'; 3], &[], "t", &BTreeMap::new());
         assert_eq!(n, 2);
-        let nums: Vec<&str> = t
-            .lines()
-            .filter(|l| l.starts_with("ATOM"))
-            .map(|l| &l[22..26])
-            .collect();
-        assert_eq!(
-            nums,
-            vec!["   1", "   3"],
-            "residue numbers follow the index"
-        );
+        let nums: Vec<&str> =
+            t.lines().filter(|l| l.starts_with("ATOM")).map(|l| &l[22..26]).collect();
+        assert_eq!(nums, vec!["   1", "   3"], "residue numbers follow the index");
     }
 }

@@ -18,8 +18,7 @@ use crate::scene::{build_scene, Scene};
 
 /// The design registry this process is running against, or `None`.
 ///
-/// Re-exported so a caller that already depends on this crate does not also
-/// have to name `rnatwine_core::registry`.
+/// Re-exported so callers need not also depend on `rnatwine_core::registry`.
 #[must_use]
 pub fn registry() -> Option<&'static Registry> {
     rnatwine_core::registry::from_env()
@@ -28,19 +27,12 @@ pub fn registry() -> Option<&'static Registry> {
 /// Every design name `RNATWINE_DESIGNS` resolves to, sorted; empty when none.
 #[must_use]
 pub fn names() -> Vec<String> {
-    registry().map_or_else(Vec::new, |r| {
-        r.names().into_iter().map(str::to_string).collect()
-    })
+    registry().map_or_else(Vec::new, |r| r.names().into_iter().map(str::to_string).collect())
 }
 
-/// The `.dat`, forces `.txt`, structure `.txt` and optional reference pair for a
-/// named design.
+/// The `.dat`, forces `.txt`, structure `.txt` and optional reference pair for a named design.
 ///
-/// `None` when no registry is configured or it holds no design of that name —
-/// the caller should skip, not panic.
-///
-/// The reference pair, when there is one, comes from the registry's own
-/// `[references]` table; see [`rnatwine_core::registry`].
+/// Returns `None` when unconfigured or unknown — the caller should skip, not panic.
 #[must_use]
 pub fn paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>)> {
     let r = registry()?;
@@ -57,17 +49,7 @@ pub fn skip_notice(what: &str) -> String {
 
 /// Recover undeclared bulged kissing loops from the design's dot-paren.
 ///
-/// Some pseudoknot helices in the structure string are not covered by any dict
-/// entry; their base pairs still reach `case.pairs` and `case.edges` as ordinary
-/// base pairs and are restrained as such, so they must be recovered separately
-/// or they render indistinguishably from ordinary rungs.
-///
-/// The detector is structural (one half stem-flanked, the other not); the
-/// geometric quantities it returns are corroboration for display, not the
-/// classification criterion.
-///
-/// Returns an empty vector when the structure line is absent or unparseable;
-/// this is the normal case for a design with no bKLs and must not be an error.
+/// Classification is structural, not geometric; an empty result (absent/unparseable structure) is normal, not an error.
 #[must_use]
 pub fn detect_bkl_units(
     txt: &Path,
@@ -90,12 +72,7 @@ pub fn detect_bkl_units(
     .into_iter()
     .filter(|e| !e.declared)
     .map(|e| crate::scene::BklUnit {
-        pairs: e
-            .helix
-            .pairs
-            .iter()
-            .map(|&(a, b)| (a as u32, b as u32))
-            .collect(),
+        pairs: e.helix.pairs.iter().map(|&(a, b)| (a as u32, b as u32)).collect(),
         mean_pair_ang: e.mean_pair_ang,
         rise_asymmetry_ang: e.rise_asymmetry_ang,
     })
@@ -117,8 +94,7 @@ pub struct Loaded {
 
 /// Build, fold and assess a design by name.
 ///
-/// # Errors
-/// Propagates from `build_case`, the assembly and the relaxation.
+/// Propagates errors from build, assembly and relaxation.
 pub fn load_and_solve(name: &str) -> Result<Loaded> {
     let (dat, forces, txt, refs) =
         paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
@@ -127,8 +103,7 @@ pub fn load_and_solve(name: &str) -> Result<Loaded> {
 
 /// As [`load_and_solve`], with explicit paths.
 ///
-/// # Errors
-/// Propagates from the pipeline.
+/// Propagates pipeline errors.
 pub fn load_and_solve_paths(
     name: &str,
     dat: &Path,
@@ -161,29 +136,13 @@ pub fn load_and_solve_paths(
     let eg = case.model.energy_gradient_full(&out.pos, true, false);
     let per_vertex = eg.per_vertex.clone().unwrap_or_default();
 
-    let scene = build_scene(
-        name,
-        &case,
-        &out.pos,
-        &report,
-        eg.energy,
-        &per_vertex,
-        &bkls,
-    );
-    Ok(Loaded {
-        scene,
-        build_s,
-        solve_s,
-    })
+    let scene = build_scene(name, &case, &out.pos, &report, eg.energy, &per_vertex, &bkls);
+    Ok(Loaded { scene, build_s, solve_s })
 }
 
 /// Build a design and return the scene at the BUILT geometry, without folding.
 ///
-/// Used by the app to show something immediately after a file is opened, and by
-/// the benchmark, which measures rendering rather than solving.
-///
-/// # Errors
-/// Propagates from `build_case` and the assembly.
+/// Propagates errors from build and assembly.
 pub fn load_built_only(name: &str) -> Result<Loaded> {
     let (dat, forces, txt, refs) =
         paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
@@ -199,9 +158,7 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
         .with_context(|| format!("build_solve_model({name})"))?;
     let build_s = t0.elapsed().as_secs_f64();
 
-    // A synthetic "relax result" at the built geometry: zero iterations, the
-    // built energy. RMSD comes out 0 and every metric describes the built
-    // structure.
+    // Synthetic "relax result" at built geometry: zero iterations, RMSD 0.
     let pos = case.pos_built.clone();
     let eg = case.model.energy_gradient_full(&pos, true, false);
     let relax = rnatwine_core::solve::elastic::RelaxResult {
@@ -227,9 +184,5 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
         &eg.per_vertex.clone().unwrap_or_default(),
         &[],
     );
-    Ok(Loaded {
-        scene,
-        build_s,
-        solve_s: 0.0,
-    })
+    Ok(Loaded { scene, build_s, solve_s: 0.0 })
 }

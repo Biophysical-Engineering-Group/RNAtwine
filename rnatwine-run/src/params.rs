@@ -1,28 +1,16 @@
 //! What the parameter panel shows, as data rather than as widget code.
 //!
-//! Kept headless so the claims each constant carries — measured, fitted
-//! against an untraced target, or not a repulsion knob — are unit-tested
-//! against `rnatwine_core::units` rather than typed into a `ui.label`.
+//! Kept headless so provenance claims are unit-tested against
+//! `rnatwine_core::units` rather than typed into a `ui.label`.
 //!
-//! # What is deliberately absent
+//! Out-of-scope flags, `kl_relax_ends`, `stack_axis_flip`, and multistart
+//! are deliberately not exposed here.
 //!
-//! * **Every out-of-scope flag.** `rnatwine_core::config::OUT_OF_SCOPE_FLAGS`
-//!   lists terms this port does not implement. A config naming one is an
-//!   error, not a no-op, and the panel must not offer what the config layer
-//!   refuses.
-//! * **`ExportOptions::kl_relax_ends`** — not offered as a control.
-//! * **`ExportOptions::stack_axis_flip`** — a test hook for the
-//!   coordinate-attribution test, not a modelling option.
-//! * **Perturbed starts / multistart.** Not offered; the run performs one
-//!   deterministic relax from the built geometry.
+//! Long-form notes: docs/app.md
 
 /// How much a constant's value can be trusted, and why.
 ///
-/// The compiled constants this module describes are measured or
-/// definitional, but the editable knobs in [`crate::knobs`] are mostly
-/// neither: they are signature defaults nobody has tuned, or values
-/// `configs/adopted.toml` pins. This enum keeps those distinct from
-/// genuinely measured or fitted values.
+/// Distinguishes measured/definitional constants from untuned knob defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
     /// Copied from the oxDNA/oxRNA model definition or a unit conversion.
@@ -61,31 +49,24 @@ impl Provenance {
 
     /// Whether the panel should mark this constant for the user's attention.
     ///
-    /// On an editable control, moving a measured value means departing from
-    /// a number somebody fitted, and the panel must make that visible.
+    /// Matters on editable controls, where moving a measured value departs from a fit.
     #[must_use]
     pub fn warns(self) -> bool {
-        matches!(
-            self,
-            Self::Measured | Self::FittedUntracedTarget | Self::ReproducedDefect
-        )
+        matches!(self, Self::Measured | Self::FittedUntracedTarget | Self::ReproducedDefect)
     }
 
     /// Whether editing this means leaving a value somebody established, as
     /// opposed to a default nobody tuned.
     #[must_use]
     pub fn is_a_fit(self) -> bool {
-        matches!(
-            self,
-            Self::Measured | Self::FittedUntracedTarget | Self::ReproducedDefect
-        )
+        matches!(self, Self::Measured | Self::FittedUntracedTarget | Self::ReproducedDefect)
     }
 }
 
 /// One row of the parameter panel.
 #[derive(Debug, Clone)]
 pub struct Row {
-    /// Name as it appears in the source and in `ADOPTED_TERMS.md`.
+    /// Name as it appears in the source.
     pub name: &'static str,
     /// The compiled value.
     pub value: f64,
@@ -99,11 +80,7 @@ pub struct Row {
 
 /// The tuned constants, with their provenance.
 ///
-/// These are compile-time constants, not controls: Rust reads them at the
-/// use site, so a runtime edit could not take effect, and
-/// `Config::check_constants` refuses a config that asks for a different
-/// value rather than accepting it as a silent no-op. The panel shows them
-/// so a user can see what the run is using.
+/// Compile-time only: `Config::check_constants` refuses a differing value rather than silently ignoring it.
 #[must_use]
 pub fn constants() -> Vec<Row> {
     use rnatwine_core::units as u;
@@ -188,8 +165,7 @@ pub fn constants() -> Vec<Row> {
 
 /// The adopted-config flags the panel exposes as editable, with their note.
 ///
-/// A flag not in this list is either out of scope (and refused by the config
-/// layer) or not a modelling choice.
+/// A flag missing here is out of scope (refused by the config layer) or not a modelling choice.
 #[must_use]
 pub fn tuned_flags() -> Vec<Row> {
     let f = rnatwine_core::config::Flags::adopted();
@@ -247,11 +223,7 @@ pub fn tuned_flags() -> Vec<Row> {
 
 /// Why `k_rep` is shown as a diagnostic and never as a "repulsion" slider.
 ///
-/// It reaches the solved energy only through the capsule term's cylinder
-/// stiffness. The point term it also feeds is not attached to `case.model`,
-/// so a control labelled "repulsion" would change something other than
-/// what the label promises. `CapsuleContact` is the only steric term in the
-/// adopted solved energy.
+/// It reaches the solved energy only through the capsule term's cylinder stiffness.
 pub const K_REP_CAVEAT: &str =
     "k_rep is NOT a repulsion strength. It reaches the solved energy only through the \
      capsule term's cylinder stiffness; the point term it also feeds is not attached to \
@@ -265,116 +237,5 @@ pub const CONSTANTS_ARE_COMPILE_TIME: &str =
      invalidates every parity number the port measured.";
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rnatwine_core::units as u;
-
-    #[test]
-    fn every_displayed_constant_is_the_compiled_one() {
-        // Pins each row to its compiled source so a stale hand-typed copy
-        // cannot be displayed.
-        let rows = constants();
-        let get = |n: &str| rows.iter().find(|r| r.name == n).expect(n).value;
-        assert!((get("K_KL_PHYSICAL") - u::K_KL_PHYSICAL).abs() < f64::EPSILON);
-        assert!((get("K_STACK") - u::K_STACK).abs() < f64::EPSILON);
-        assert!((get("K_BACKBONE") - u::K_BACKBONE).abs() < f64::EPSILON);
-        assert!((get("EI_STRAND") - u::EI_STRAND).abs() < f64::EPSILON);
-        assert!((get("KL_TARGET_NM") - u::KL_TARGET_NM).abs() < f64::EPSILON);
-        assert!((get("CROSSOVER_THRESHOLD_OXU") - u::CROSSOVER_THRESHOLD_OXU).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn the_values_are_the_ones_the_brief_names() {
-        // Independent of the constants module, so a drift in both together
-        // is still caught.
-        let rows = constants();
-        let get = |n: &str| rows.iter().find(|r| r.name == n).expect(n).value;
-        assert!((get("K_KL_PHYSICAL") - 3.0e4).abs() < 1e-9);
-        assert!((get("K_STACK") - 3.0e5).abs() < 1e-9);
-        assert!((get("K_BACKBONE") - 2.631e3).abs() < 1e-9);
-        assert!((get("EI_STRAND") - 126.62).abs() < 1e-9);
-        assert!((get("KL_TARGET_NM") - 1.0222).abs() < 1e-9);
-        assert!((get("MIN_BP") - 6.0).abs() < 1e-9);
-
-        let f = tuned_flags();
-        let g = |n: &str| f.iter().find(|r| r.name == n).expect(n).value;
-        assert!((g("curl_scale") - 0.5).abs() < 1e-9);
-        assert!((g("propeller_scale") - 0.25).abs() < 1e-9);
-        assert!((g("k_diagonal_bend") - 459.5).abs() < 1e-9);
-        assert!((g("kl_bend_balance_k") - 8.0e4).abs() < 1e-9);
-    }
-
-    #[test]
-    fn the_two_untraced_constants_are_flagged_as_such() {
-        // Both must carry a warning provenance.
-        let rows = constants();
-        for n in ["K_BACKBONE", "EI_STRAND"] {
-            let r = rows.iter().find(|r| r.name == n).expect(n);
-            assert_eq!(
-                r.provenance,
-                Provenance::FittedUntracedTarget,
-                "{n} must be marked as fitted against an untraced target"
-            );
-            assert!(r.provenance.warns(), "{n} must draw the user's attention");
-            assert!(!r.note.is_empty(), "{n} must say why");
-        }
-    }
-
-    #[test]
-    fn the_crossover_threshold_is_marked_as_a_reproduced_defect() {
-        let rows = constants();
-        let r = rows
-            .iter()
-            .find(|r| r.name == "CROSSOVER_THRESHOLD_OXU")
-            .expect("row");
-        assert_eq!(r.provenance, Provenance::ReproducedDefect);
-        // The caveat must carry the consequence and the remedy, not just the
-        // word "defect".
-        assert!(
-            r.note.contains("zero energy"),
-            "the note must carry the consequence: {}",
-            r.note
-        );
-        assert!(
-            r.note.contains("1.15"),
-            "the note must carry the threshold that classifies them: {}",
-            r.note
-        );
-    }
-
-    #[test]
-    fn no_out_of_scope_flag_is_offered_as_a_control() {
-        // A config naming one of these is an error, so offering it in the UI
-        // would promise something the config layer refuses.
-        let names: Vec<&str> = tuned_flags().iter().map(|r| r.name).collect();
-        for bad in rnatwine_core::config::OUT_OF_SCOPE_FLAGS {
-            assert!(!names.contains(&bad), "out-of-scope flag {bad} is exposed");
-        }
-    }
-
-    #[test]
-    fn the_retracted_and_test_only_export_options_are_not_offered() {
-        let names: Vec<&str> = constants()
-            .iter()
-            .chain(tuned_flags().iter())
-            .map(|r| r.name)
-            .collect();
-        for bad in ["kl_relax_ends", "stack_axis_flip", "multistart", "trials"] {
-            assert!(!names.contains(&bad), "{bad} must not be a control");
-        }
-    }
-
-    #[test]
-    fn k_rep_is_not_offered_and_its_caveat_says_what_it_actually_does() {
-        let names: Vec<&str> = tuned_flags().iter().map(|r| r.name).collect();
-        assert!(!names.contains(&"k_rep"), "k_rep must not be a tunable row");
-        assert!(
-            K_REP_CAVEAT.contains("capsule"),
-            "the caveat must name the real path"
-        );
-        assert!(
-            K_REP_CAVEAT.contains("NOT"),
-            "the caveat must be unambiguous"
-        );
-    }
-}
+#[path = "tests/params.rs"]
+mod tests;

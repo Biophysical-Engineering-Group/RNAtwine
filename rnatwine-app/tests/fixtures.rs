@@ -63,10 +63,7 @@ fn every_design_renders_the_topology_its_metrics_describe() {
             .iter()
             .filter(|b| matches!(b.kind, BondKind::KlFormed | BondKind::KlUnformed))
             .count();
-        assert!(
-            kl_bonds >= total * 6,
-            "{name}: only {kl_bonds} KL bonds for {total} loops"
-        );
+        assert!(kl_bonds >= total * 6, "{name}: only {kl_bonds} KL bonds for {total} loops");
 
         // Every recovered bulged loop must reach the bond list as a bKL bond.
         let bkl_bonds = s.bonds.iter().filter(|b| b.kind == BondKind::Bkl).count();
@@ -78,15 +75,8 @@ fn every_design_renders_the_topology_its_metrics_describe() {
 
         // Drawn units must also reach the instance buffers, not just the scene.
         let data = build_draw::build(s, &ViewOptions::default());
-        assert!(
-            !data.spheres.is_empty() && !data.cylinders.is_empty(),
-            "{name}: nothing drawn"
-        );
-        assert_eq!(
-            data.spheres.len(),
-            s.n_nt + 2 * s.clashes.len(),
-            "{name}: sphere count"
-        );
+        assert!(!data.spheres.is_empty() && !data.cylinders.is_empty(), "{name}: nothing drawn");
+        assert_eq!(data.spheres.len(), s.n_nt + 2 * s.clashes.len(), "{name}: sphere count");
 
         // Recorded values, where the registry declares them.
         let Some(g) = reg.golden(name) else {
@@ -104,10 +94,9 @@ fn every_design_renders_the_topology_its_metrics_describe() {
         if let Some(n) = reg.golden_usize(name, "n_nt") {
             assert_eq!(s.n_nt, n, "{name}: nucleotide count");
         }
-        if let (Some(f), Some(t)) = (
-            reg.golden_usize(name, "kl_formed"),
-            reg.golden_usize(name, "kl_total"),
-        ) {
+        if let (Some(f), Some(t)) =
+            (reg.golden_usize(name, "kl_formed"), reg.golden_usize(name, "kl_total"))
+        {
             assert_eq!((formed, total), (f, t), "{name}: KL formed");
         }
         if let Some(c) = reg.golden_usize(name, "clashes") {
@@ -127,10 +116,7 @@ fn every_design_renders_the_topology_its_metrics_describe() {
             );
         }
     }
-    println!(
-        "compared {compared} of {} design(s) against a recorded golden",
-        all.len()
-    );
+    println!("compared {compared} of {} design(s) against a recorded golden", all.len());
 }
 
 #[test]
@@ -157,11 +143,7 @@ fn a_design_that_forms_no_loops_still_has_them_closed_by_gap() {
                 u.key,
                 u.gap_ang
             );
-            assert!(
-                !u.formed,
-                "{name} {}: formed in a 0-of-{total} design",
-                u.key
-            );
+            assert!(!u.formed, "{name} {}: formed in a 0-of-{total} design", u.key);
             assert!(
                 u.twist_error_deg > 5.0,
                 "{name} {}: twist under tolerance yet not formed",
@@ -199,10 +181,7 @@ fn distinct_failure_modes_are_never_pooled_into_one_population() {
             travelled.3,
             misreg.3
         );
-        assert!(
-            travelled.1 > 0 && misreg.1 > 0,
-            "{name}: a mode present with an empty population"
-        );
+        assert!(travelled.1 > 0 && misreg.1 > 0, "{name}: a mode present with an empty population");
     }
     println!("{exercised} design(s) carry both failure modes");
 }
@@ -223,11 +202,7 @@ fn a_loop_open_at_built_is_separated_from_the_formed_ones_by_twist_not_by_gap() 
         // Only open loops that did NOT form. Relaxation can legitimately bring
         // an open-at-built loop into register, so asserting over all open loops
         // would misreport the solver working as a defect.
-        let open: Vec<&_> = s
-            .kl_units
-            .iter()
-            .filter(|u| u.declared_open && !u.formed)
-            .collect();
+        let open: Vec<&_> = s.kl_units.iter().filter(|u| u.declared_open && !u.formed).collect();
         if open.is_empty() || s.kl_units.iter().all(|u| !u.formed) {
             continue;
         }

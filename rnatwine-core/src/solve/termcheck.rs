@@ -1,27 +1,16 @@
 //! Finite-difference gradient checking for individual physics terms.
 //!
-//! A per-term check probes only the coordinates that term touches, which is
-//! what makes the residual attributable.
+//! A per-term check probes only the coordinates that term touches, keeping
+//! the residual attributable. Step size `h = 1e-6`; sweep `h` before
+//! concluding an analytic gradient is wrong.
 //!
-//! # Step size
-//!
-//! `h = 1e-6`. A per-term check is well conditioned at this step; if one of
-//! these ever reports a large error, sweep `h` before concluding the gradient
-//! is wrong.
+//! Long-form notes: docs/numerics.md
 
 use crate::geom::Positions;
 
 /// Worst relative error between an analytic gradient and a central difference.
 ///
-/// `energy_gradient` must return `(energy, gradient)` with the gradient flat in
-/// `(N, 3)` row-major order — the same layout as [`Positions`].
-///
-/// `touched` restricts the probe to the nucleotides the term acts on. Pass `None`
-/// to probe every nucleotide: an untouched coordinate has both analytic and
-/// finite-difference gradient equal to zero, which reports a perfect ratio and
-/// dilutes the maximum, hiding a real error elsewhere.
-///
-/// The relative error uses denominator `max(|fd|, |analytic|, 1e-9)`.
+/// `touched` restricts the probe to the affected coordinates; pass `None` to probe all.
 pub fn central_difference_max_rel<F>(
     pos: &Positions,
     energy_gradient: F,
@@ -56,15 +45,7 @@ where
 
 /// Worst **absolute** error between an analytic gradient and a central difference.
 ///
-/// The relative form in [`central_difference_max_rel`] is misleading where a term
-/// is deliberately approximate: a component whose analytic value is 0 and whose
-/// finite difference is 1e-3 scores a relative error of 1.0 regardless of whether
-/// 1e-3 matters. `CurlTerm` and `PropellerTerm` are both in that position, so
-/// their parity is asserted on the absolute residual scaled by the gradient's
-/// infinity norm.
-///
-/// Returns `(max_abs, max_scaled)` where `max_scaled` divides by
-/// `max(grad_inf, 1.0)`.
+/// Use this instead of the relative form when a term is deliberately approximate.
 pub fn central_difference_max_abs<F>(
     pos: &Positions,
     energy_gradient: F,
@@ -120,10 +101,7 @@ mod tests {
         let p = scatter();
         assert!(central_difference_max_rel(&p, quadratic, 1e-6, None) < 1e-9);
         let bad = central_difference_max_rel(&p, quadratic_wrong, 1e-6, None);
-        assert!(
-            bad > 0.15,
-            "a 25% gradient error must be visible, got {bad:e}"
-        );
+        assert!(bad > 0.15, "a 25% gradient error must be visible, got {bad:e}");
     }
 
     #[test]

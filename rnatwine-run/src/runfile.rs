@@ -1,35 +1,11 @@
-//! A solved run on disk.
+//! A solved run on disk: a TOML header, then two little-endian f64 coordinate blocks.
 //!
-//! # Format: a TOML header and a binary coordinate block, in one file
+//! Coordinates are raw IEEE-754 bytes, not decimal text: a decimal round trip can
+//! shift a coordinate by 1 ulp, which reaches ~sqrt(eps) in a twist angle.
+//! [`RunFile::load`] asserts an exact round trip, rebuilds the case from the design
+//! files, and does not re-score the stored report.
 //!
-//! ```text
-//! RNATWINE-RUN 1\n
-//! <header length in bytes, decimal>\n
-//! <header: TOML>
-//! <3 * n_nt little-endian f64: relaxed positions, nm>
-//! <3 * n_nt little-endian f64: built positions, nm>
-//! ```
-//!
-//! Coordinates are raw IEEE-754 bytes, not decimal text: a decimal round trip
-//! can shift a coordinate by 1 ulp, which propagates through `acos` near 1.0
-//! to ~sqrt(eps) in a twist angle. [`RunFile::load`] asserts an exact
-//! round trip.
-//!
-//! The header is TOML because the config block inside it is
-//! [`rnatwine_core::config::Flags`]'s own schema, reloaded through
-//! [`rnatwine_core::config::Flags::to_toml_table`].
-//!
-//! # What is NOT stored
-//!
-//! The `RelaxationCase` — the elastic model, the edges, the KL templates.
-//! The run file stores the design's **paths** and the coordinates; loading
-//! rebuilds the case from the design files and re-attaches the stored
-//! positions, so the case is always current and only the coordinates are
-//! historical.
-//!
-//! The stored report is a record of what the solve found, not a
-//! recomputation. [`RunFile::load`] does not re-score; a caller that wants
-//! metrics recomputed against the rebuilt case calls `check` itself.
+//! Long-form notes: docs/app.md
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -69,8 +45,7 @@ pub struct RunFile {
 
 /// The metrics a run carries, as saved.
 ///
-/// All four report metrics plus the termination label are stored, never
-/// energy alone.
+/// All four report metrics plus the termination label are stored, never energy alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     /// Nucleotides.
@@ -146,9 +121,7 @@ impl Summary {
 impl RunFile {
     /// Write to `path`.
     ///
-    /// # Errors
-    /// Filesystem failures, and a coordinate-count disagreement between the two
-    /// position arrays.
+    /// # Errors: filesystem failures, or a coordinate-count mismatch between the position arrays.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         if self.pos.len() != self.pos_built.len() {
@@ -177,10 +150,7 @@ impl RunFile {
 
     /// Read from `path`.
     ///
-    /// # Errors
-    /// Filesystem failures, an unrecognised magic or version, a truncated
-    /// coordinate block, or a header that does not parse against the real config
-    /// schema.
+    /// # Errors: filesystem failures, bad magic/version, truncated data, or an invalid config header.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let mut raw = Vec::new();
@@ -197,9 +167,7 @@ impl RunFile {
                 .ok_or_else(|| anyhow!("truncated run file: no newline after byte {start}"))?
                 + start;
             *cursor = end + 1;
-            Ok(String::from_utf8_lossy(&raw[start..end])
-                .trim_end()
-                .to_string())
+            Ok(String::from_utf8_lossy(&raw[start..end]).trim_end().to_string())
         };
 
         let magic = next_line(&mut cursor)?;
@@ -209,9 +177,8 @@ impl RunFile {
                  found {magic:?}, expected {MAGIC:?}"
             );
         }
-        let n_header: usize = next_line(&mut cursor)?
-            .parse()
-            .context("the header length line is not a number")?;
+        let n_header: usize =
+            next_line(&mut cursor)?.parse().context("the header length line is not a number")?;
         let header_end = cursor + n_header;
         if header_end > raw.len() {
             bail!(
@@ -248,11 +215,7 @@ impl RunFile {
         let pos = read_block(&mut cursor);
         let pos_built = read_block(&mut cursor);
 
-        Ok(Self {
-            pos,
-            pos_built,
-            ..this
-        })
+        Ok(Self { pos, pos_built, ..this })
     }
 
     fn header_toml(&self) -> toml::Table {
@@ -270,10 +233,7 @@ impl RunFile {
             design.insert("reference_txt".into(), p(rt));
         }
         t.insert("design".into(), toml::Value::Table(design));
-        t.insert(
-            "flags".into(),
-            toml::Value::Table(self.flags.to_toml_table()),
-        );
+        t.insert("flags".into(), toml::Value::Table(self.flags.to_toml_table()));
 
         let m = &self.summary;
         let mut sum = toml::Table::new();
@@ -298,10 +258,7 @@ impl RunFile {
                 let mut r = toml::Table::new();
                 r.insert("key".into(), s(&k.key));
                 r.insert("gap_ang".into(), toml::Value::Float(k.gap_ang));
-                r.insert(
-                    "twist_error_deg".into(),
-                    toml::Value::Float(k.twist_error_deg),
-                );
+                r.insert("twist_error_deg".into(), toml::Value::Float(k.twist_error_deg));
                 r.insert("formed".into(), toml::Value::Boolean(k.formed));
                 r.insert("was_closed".into(), toml::Value::Boolean(k.was_closed));
                 toml::Value::Table(r)
@@ -346,9 +303,7 @@ impl RunFile {
                 PathBuf::from(a.as_str().unwrap_or_default()),
                 PathBuf::from(b.as_str().unwrap_or_default()),
             )),
-            // A half-present reference pair is refused rather than dropped: a
-            // design solved with a borrowed KL template and reloaded without one
-            // gets a different template and therefore different physics.
+            // A half-present reference pair is refused, not dropped: reloading without a KL template used at solve time silently changes the physics.
             (None, None) => None,
             _ => bail!("run header names one of reference_dat/reference_txt but not the other"),
         };
@@ -370,10 +325,7 @@ impl RunFile {
                             key: get_str(r, "key")?,
                             gap_ang: get_f(r, "gap_ang")?,
                             twist_error_deg: get_f(r, "twist_error_deg")?,
-                            formed: r
-                                .get("formed")
-                                .and_then(toml::Value::as_bool)
-                                .unwrap_or(false),
+                            formed: r.get("formed").and_then(toml::Value::as_bool).unwrap_or(false),
                             was_closed: r
                                 .get("was_closed")
                                 .and_then(toml::Value::as_bool)
@@ -415,175 +367,5 @@ impl RunFile {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample() -> RunFile {
-        // Coordinates chosen to be hostile to a decimal round trip: values whose
-        // shortest decimal representation is long, and a subnormal-adjacent one.
-        let pos = Positions::from_rows(&[
-            [0.1 + 0.2, 1.0 / 3.0, std::f64::consts::PI],
-            [-1.234_567_890_123_456_7e-3, 9.876_543_210_987_654e2, 1e-300],
-        ]);
-        let built = Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]);
-        RunFile {
-            design: "sample".into(),
-            dat: PathBuf::from("/d/sample.dat"),
-            forces: PathBuf::from("/d/sample_forces.txt"),
-            txt: PathBuf::from("/d/sample.txt"),
-            reference: Some((PathBuf::from("/d/ref.dat"), PathBuf::from("/d/ref.txt"))),
-            flags: Flags::adopted(),
-            pos,
-            pos_built: built,
-            summary: Summary {
-                n_nt: 2,
-                energy: 4571.573_056,
-                termination: "abnormal".into(),
-                n_iter: 6609,
-                kl_formed: (0, 5),
-                kl_detail: vec![
-                    KlRow {
-                        key: "0_1".into(),
-                        gap_ang: 10.031,
-                        twist_error_deg: 17.283,
-                        formed: false,
-                        was_closed: true,
-                    },
-                    KlRow {
-                        key: "0_5".into(),
-                        gap_ang: 9.780,
-                        twist_error_deg: 80.612,
-                        formed: false,
-                        was_closed: false,
-                    },
-                ],
-                n_clashes_045: 1,
-                n_contacts_soft: 7,
-                rmsd_nm: 0.916_181,
-                stacks: (1, 32),
-                solve_s: 1.3,
-            },
-        }
-    }
-
-    fn tmp(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("rnatwine_runfile_{name}.rtrun"))
-    }
-
-    #[test]
-    fn coordinates_round_trip_bit_for_bit() {
-        // The whole reason the block is binary: a decimal round trip "accurate to
-        // 1e-15" would make a reloaded run report slightly different metrics from
-        // the solve that produced it.
-        let r = sample();
-        let p = tmp("bits");
-        r.save(&p).expect("save");
-        let back = RunFile::load(&p).expect("load");
-        for (a, b) in r.pos.as_slice().iter().zip(back.pos.as_slice()) {
-            assert_eq!(a.to_bits(), b.to_bits(), "{a} != {b}");
-        }
-        for (a, b) in r.pos_built.as_slice().iter().zip(back.pos_built.as_slice()) {
-            assert_eq!(a.to_bits(), b.to_bits());
-        }
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn the_config_and_every_metric_survive_the_round_trip() {
-        let r = sample();
-        let p = tmp("meta");
-        r.save(&p).expect("save");
-        let back = RunFile::load(&p).expect("load");
-        assert_eq!(back.design, r.design);
-        assert_eq!(back.dat, r.dat);
-        assert_eq!(back.reference, r.reference);
-        // The flags come back through the real validated reader.
-        assert_eq!(back.flags, r.flags);
-        assert_eq!(back.summary, r.summary);
-        // Termination is preserved as a caveat, not collapsed to a boolean.
-        assert_eq!(back.summary.termination, "abnormal");
-        // The two KL populations stay separate: 17.283 and 80.612, never a mean.
-        assert_eq!(back.summary.kl_detail.len(), 2);
-        assert!((back.summary.kl_detail[1].twist_error_deg - 80.612).abs() < 1e-12);
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn a_truncated_coordinate_block_is_refused_rather_than_read_short() {
-        let r = sample();
-        let p = tmp("trunc");
-        r.save(&p).expect("save");
-        let mut raw = std::fs::read(&p).expect("read");
-        raw.truncate(raw.len() - 8);
-        std::fs::write(&p, &raw).expect("write");
-        let e = RunFile::load(&p).expect_err("must refuse");
-        assert!(format!("{e}").contains("coordinate block"), "{e}");
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn a_foreign_file_is_refused_by_magic() {
-        let p = tmp("foreign");
-        std::fs::write(&p, b"NOT-A-RUN 9\n3\nabc").expect("write");
-        let e = RunFile::load(&p).expect_err("must refuse");
-        assert!(format!("{e}").contains("run file"), "{e}");
-        std::fs::remove_file(&p).ok();
-    }
-
-    #[test]
-    fn a_half_present_reference_pair_is_refused() {
-        // A design that borrowed a KL template and reloads without one gets a
-        // different template and therefore different physics — silently. So a
-        // header naming one half of the pair must be refused, not half-honoured.
-        //
-        // The header is manipulated as a `toml::Table` rather than by patching
-        // the written file: the file is part text and part raw f64 bytes, so a
-        // string edit on it is not a well-defined operation.
-        let r = sample();
-        let mut header = r.header_toml();
-        header
-            .get_mut("design")
-            .and_then(toml::Value::as_table_mut)
-            .expect("[design]")
-            .remove("reference_txt");
-        let e = RunFile::from_header(&header).expect_err("must refuse a half-present reference");
-        let m = format!("{e}");
-        assert!(m.contains("reference_dat"), "{m}");
-
-        // The other half, symmetrically.
-        let mut header = r.header_toml();
-        header
-            .get_mut("design")
-            .and_then(toml::Value::as_table_mut)
-            .expect("[design]")
-            .remove("reference_dat");
-        assert!(RunFile::from_header(&header).is_err());
-
-        // Both absent is the normal case for a design with its own template.
-        let mut header = r.header_toml();
-        let d = header
-            .get_mut("design")
-            .and_then(toml::Value::as_table_mut)
-            .expect("[design]");
-        d.remove("reference_dat");
-        d.remove("reference_txt");
-        let ok = RunFile::from_header(&header).expect("no reference at all is fine");
-        assert_eq!(ok.reference, None);
-    }
-
-    #[test]
-    fn a_header_whose_flags_are_not_a_valid_config_is_refused() {
-        // The run file reloads config through the real validated reader, so a
-        // header carrying an out-of-scope flag must fail exactly as a config
-        // file would.
-        let r = sample();
-        let mut header = r.header_toml();
-        header
-            .get_mut("flags")
-            .and_then(toml::Value::as_table_mut)
-            .expect("[flags]")
-            .insert("dovetail_braces".into(), toml::Value::Boolean(false));
-        let e = RunFile::from_header(&header).expect_err("must refuse");
-        assert!(format!("{e}").contains("dovetail_braces"), "{e}");
-    }
-}
+#[path = "tests/runfile.rs"]
+mod tests;

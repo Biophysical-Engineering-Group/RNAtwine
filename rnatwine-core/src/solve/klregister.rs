@@ -1,64 +1,34 @@
 //! Kissing-loop pose restraints: whole-unit register and half-to-half pose.
 //!
-//! # Why there are two terms and not one
+//! Rung distance restraints don't constrain relative orientation, so
+//! [`KLRegisterTerm`] Kabsch-fits the whole 12-nt unit while [`KLPoseTerm`]
+//! restrains half-to-half pose directly. Adopted scales: kl_register_scale =
+//! 8.0, kl_pose_scale = 2.0. Judge these terms on twist, never on rung gap.
 //!
-//! Six rungs are independent two-point springs that constrain distances only,
-//! not the two halves' relative orientation, so a hinged loop can sit closed
-//! at one end and open at the other with the rung restraint not objecting —
-//! twisting a half out of register can even lower rung energy.
-//!
-//! [`KLRegisterTerm`] fixes this at the level of the whole 12-nucleotide unit
-//! with one optimal Kabsch fit against a formed loop's pose. But a single
-//! optimal fit can absorb a wrong half-to-half pose into its own rigid-body
-//! degrees of freedom, so it under-reports exactly the defect it exists to
-//! fix. [`KLPoseTerm`] exists to see the half-to-half error directly. Both
-//! are on the adopted path, at `kl_register_scale = 8.0` and
-//! `kl_pose_scale = 2.0`.
-//!
-//! # Rung gap cannot detect either term's failure mode
-//!
-//! A loop can read "closed" on max rung gap while the bases point away from
-//! each other rather than pairing. Judge these terms on twist and
-//! half-half rotation, never on gap.
-//!
-//! # Do not average two half-anchored Kabsch fits, or weight interface points
-//!
-//! Averaging two half-anchored fits breaks the envelope theorem used in
-//! [`KLRegisterTerm::energy_gradient`], producing wrong analytic gradients.
-//! Weighting the interface nucleotides keeps the fit optimal but recovers
-//! almost none of the hidden half-to-half error. See [`KLRegisterTerm::targets`].
+//! Long-form notes: docs/term_reference.md
 
 use crate::geom::Positions;
 use crate::io::pyfurnace_pk::KissingLoop;
 
 /// Base stiffness of the whole-unit register restraint, pN/nm per nucleotide.
 ///
-/// Sized against the KL attraction it supplements so the term steers pose
-/// without overwhelming the elastic network. The adopted `kl_register_scale`
-/// is 8.0, giving `k = 240.0`.
+/// Adopted `kl_register_scale = 8.0` gives `k = 240.0`.
 pub const K_REGISTER: f64 = 30.0;
 
 /// Base stiffness of the half-to-half pose restraint, pN/nm.
 ///
-/// Must stay the same scale as [`K_REGISTER`] so neither restraint dominates
-/// the other. The adopted `kl_pose_scale` is 2.0, giving `k = 60.0`.
+/// Must stay the same scale as [`K_REGISTER`]. Adopted `kl_pose_scale = 2.0` gives `k = 60.0`.
 pub const K_POSE: f64 = K_REGISTER;
 
-/// A loop counts as CLOSED, and is a credible template source, when its worst
-/// rung is within this multiple of the target width.
-///
-/// Judged on the worst rung, not the first — that is what distinguishes a
-/// hinge from a formed loop.
+/// A loop counts CLOSED, and is a credible template source, when its worst
+/// rung is within this multiple of the target width — judged on the worst
+/// rung, not the first, to distinguish a hinge from a formed loop.
 pub const CLOSED_FACTOR: f64 = 1.6;
 
 /// Rotation `R` and translation `c` placing template `p` onto target `q`.
 ///
-/// The `sign(det)` reflection fix makes this a proper rotation: without it
-/// the SVD can return an improper orthogonal matrix and the fit would mirror
-/// the template.
-///
-/// Returns `(R, c)` with `R` row-major `3x3`, such that a template row `p`
-/// maps to `p @ R.T + c`.
+/// Applies a `sign(det)` reflection fix so the result is a proper rotation,
+/// not a mirror; returns row-major `R` such that `p @ R.T + c` matches `q`.
 #[must_use]
 pub fn kabsch(p: &[[f64; 3]], q: &[[f64; 3]]) -> ([[f64; 3]; 3], [f64; 3]) {
     let n = p.len() as f64;
@@ -140,16 +110,8 @@ fn det3(m: [[f64; 3]; 3]) -> f64 {
 
 /// A 3x3 SVD `A = U S V^T`, returning `(U, S, V^T)`.
 ///
-/// Implemented as a one-sided Jacobi sweep: orthogonalise the columns of `A`
-/// by Givens rotations accumulated into `V`; column norms are the singular
-/// values and the normalised columns are `U`. Chosen over eigendecomposition
-/// of `A^T A` because squaring halves working precision on small singular
-/// values, which is where a near-degenerate KL template lives.
-///
 /// Singular values come back sorted descending with `U`/`V` columns permuted
-/// to match. A zero singular value leaves an arbitrary but orthonormal `U`
-/// column, filled by completing the basis, so `det(U)` stays meaningful for
-/// the reflection fix.
+/// to match.
 #[must_use]
 pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
     // Work on columns of `w` (= A V), accumulating V.
@@ -198,11 +160,7 @@ pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
         col(&w, 1).iter().map(|x| x * x).sum::<f64>().sqrt(),
         col(&w, 2).iter().map(|x| x * x).sum::<f64>().sqrt(),
     ];
-    order.sort_by(|&i, &j| {
-        norms[j]
-            .partial_cmp(&norms[i])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    order.sort_by(|&i, &j| norms[j].partial_cmp(&norms[i]).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut s = [0.0; 3];
     let mut u = [[0.0; 3]; 3];
@@ -211,21 +169,10 @@ pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
         s[k] = norms[j];
         for row in 0..3 {
             vv[row][k] = v[row][j];
-            u[row][k] = if norms[j] > 1e-150 {
-                w[row][j] / norms[j]
-            } else {
-                0.0
-            };
+            u[row][k] = if norms[j] > 1e-150 { w[row][j] / norms[j] } else { 0.0 };
         }
     }
-    // Complete any zero U column by Gram-Schmidt against the columns already
-    // fixed, so U stays orthonormal and `det(U)` is meaningful.
-    //
-    // A cross product of the other two columns is not enough: a rank-1 input
-    // leaves two zero columns, and crossing two zero vectors gives zero.
-    // Gram-Schmidt against a trial basis handles rank 3, 2, 1 and 0 uniformly.
-    // Leaving `det(U) = 0` would silently disable the reflection fix in
-    // [`kabsch`].
+    // Complete zero U columns via Gram-Schmidt so det(U) stays meaningful for the reflection fix.
     for k in 0..3 {
         if s[k] > 1e-150 {
             continue;
@@ -235,9 +182,7 @@ pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
             .map(|j| [u[0][j], u[1][j], u[2][j]])
             .chain(
                 // columns already completed in an earlier iteration of this loop
-                (0..k)
-                    .filter(|&j| s[j] <= 1e-150)
-                    .map(|j| [u[0][j], u[1][j], u[2][j]]),
+                (0..k).filter(|&j| s[j] <= 1e-150).map(|j| [u[0][j], u[1][j], u[2][j]]),
             )
             .collect();
         let mut filled = false;
@@ -265,9 +210,8 @@ pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
 
 /// Template geometry from a CLOSED loop, plus the loops needing it.
 ///
-/// The template is the 12-nucleotide arrangement of a formed loop in this
-/// same design, so the pose imposed is the design's own, never an invented
-/// ideal.
+/// The template is a formed loop's own 12-nucleotide arrangement, never an
+/// invented ideal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegisterTemplates {
     /// The template, centred (mean subtracted), as `2 * n_bp` rows: half A's
@@ -287,17 +231,9 @@ pub struct RegisterTemplates {
 
 /// Build the register template and the restrained-loop list.
 ///
-/// `closed_factor` selects which loops are credible template SOURCES; it
-/// must not exclude any loop from restraint. Every loop with at least 4
-/// pairs is restrained regardless of separation — the pose claim holds at
-/// any range, and loops that start far apart are exactly the ones these
-/// terms reach.
-///
-/// `reference_kl` / `reference_pos` supply the source loop from a sibling
-/// design when this one has no formed loop of its own; without them a
-/// design whose only loop is open gets no pose restraint at all. Since the
-/// template is only ever used as a rigid body, coordinates from another
-/// design are as valid as coordinates from this one.
+/// `closed_factor` selects credible template SOURCES only; it must never
+/// exclude a loop from restraint — every loop with at least 4 pairs is
+/// restrained regardless of separation.
 #[must_use]
 pub fn register_templates(
     pos_built: &Positions,
@@ -313,11 +249,7 @@ pub fn register_templates(
         if kl.pairs.len() < 4 {
             continue;
         }
-        let worst = kl
-            .pairs
-            .iter()
-            .map(|&(a, b)| pos_built.dist(a, b))
-            .fold(0.0_f64, f64::max);
+        let worst = kl.pairs.iter().map(|&(a, b)| pos_built.dist(a, b)).fold(0.0_f64, f64::max);
         if worst <= closed_factor * target_nm {
             closed.push((idx, &kl.pairs)); // credible template source
         }
@@ -325,10 +257,7 @@ pub fn register_templates(
     }
 
     let gather = |p: &Positions, kp: &[(usize, usize)]| -> Vec<[f64; 3]> {
-        kp.iter()
-            .map(|&(a, _)| p.row(a))
-            .chain(kp.iter().map(|&(_, b)| p.row(b)))
-            .collect()
+        kp.iter().map(|&(a, _)| p.row(a)).chain(kp.iter().map(|&(_, b)| p.row(b))).collect()
     };
     let centre = |mut rows: Vec<[f64; 3]>| -> Vec<[f64; 3]> {
         let n = rows.len() as f64;
@@ -388,11 +317,7 @@ pub fn register_templates(
             want = len;
         }
     }
-    let (src_i, src) = closed
-        .iter()
-        .find(|(_, kp)| kp.len() == want)
-        .copied()
-        .unwrap_or(closed[0]);
+    let (src_i, src) = closed.iter().find(|(_, kp)| kp.len() == want).copied().unwrap_or(closed[0]);
 
     RegisterTemplates {
         template: Some(centre(gather(pos_built, src))),
@@ -401,6 +326,52 @@ pub fn register_templates(
         source: None,
         closed: closed.iter().map(|&(i, _)| i).collect(),
         open: openers.iter().map(|&(i, _)| i).collect(),
+    }
+}
+
+/// The restrained-loop list with a template supplied by the caller rather than
+/// gathered from a closed loop - the motif path.
+///
+/// `template` is `2 * n_bp` rows, half A then half B; it is centred here. The
+/// closed/open bookkeeping is the same as [`register_templates`]'s, so the record
+/// reads identically apart from `source` and `source_kl = -1`.
+#[must_use]
+pub fn register_templates_fixed(
+    pos_built: &Positions,
+    kissing_loops: &[KissingLoop],
+    target_nm: f64,
+    closed_factor: f64,
+    template: &[[f64; 3]],
+    source: &str,
+) -> RegisterTemplates {
+    let mut closed = Vec::new();
+    let mut open = Vec::new();
+    for (idx, kl) in kissing_loops.iter().enumerate() {
+        if kl.pairs.len() < 4 {
+            continue;
+        }
+        let worst = kl.pairs.iter().map(|&(a, b)| pos_built.dist(a, b)).fold(0.0_f64, f64::max);
+        if worst <= closed_factor * target_nm {
+            closed.push(idx);
+        }
+        open.push(idx);
+    }
+    let n = template.len() as f64;
+    let mut m = [0.0; 3];
+    for r in template {
+        for d in 0..3 {
+            m[d] += r[d] / n;
+        }
+    }
+    let centred: Vec<[f64; 3]> =
+        template.iter().map(|r| [r[0] - m[0], r[1] - m[1], r[2] - m[2]]).collect();
+    RegisterTemplates {
+        template: Some(centred),
+        source_kl: -1,
+        n_bp: template.len() / 2,
+        source: Some(source.to_string()),
+        closed,
+        open,
     }
 }
 
@@ -443,6 +414,17 @@ impl KLRegisterTerm {
             reference_kl,
             reference_pos,
         );
+        Self::from_info(info, kissing_loops, k, scale)
+    }
+
+    /// Build the term from an already-selected template record.
+    #[must_use]
+    pub fn from_info(
+        info: RegisterTemplates,
+        kissing_loops: &[KissingLoop],
+        k: f64,
+        scale: f64,
+    ) -> Self {
         let mut t = Self {
             k: k * scale,
             groups: Vec::new(),
@@ -458,12 +440,7 @@ impl KLRegisterTerm {
             if kp.len() != t.info.n_bp {
                 continue; // template is not the right size for this loop
             }
-            t.groups.push(
-                kp.iter()
-                    .map(|&(a, _)| a)
-                    .chain(kp.iter().map(|&(_, b)| b))
-                    .collect(),
-            );
+            t.groups.push(kp.iter().map(|&(a, _)| a).chain(kp.iter().map(|&(_, b)| b)).collect());
             t.templates.push(tmpl.clone());
             t.kl_index.push(idx);
         }
@@ -484,18 +461,13 @@ impl KLRegisterTerm {
 
     /// Template placed on the current loop by a single optimal Kabsch fit.
     ///
-    /// Must remain a single optimal fit: [`Self::energy_gradient`] omits
-    /// `dtarget/dpos` on envelope-theorem grounds, which holds only because
-    /// the fit is optimal. An average of two half-anchored fits, or any
-    /// other non-optimal target, breaks that and must not be used.
+    /// Must stay a single optimal fit: [`Self::energy_gradient`] drops
+    /// `dtarget/dpos` via the envelope theorem, which requires optimality.
     #[must_use]
     pub fn targets(&self, pos: &Positions, n: usize) -> Vec<[f64; 3]> {
         let x: Vec<[f64; 3]> = self.groups[n].iter().map(|&i| pos.row(i)).collect();
         let (r, c) = kabsch(&self.templates[n], &x);
-        self.templates[n]
-            .iter()
-            .map(|&p| apply_rc(&r, &c, p))
-            .collect()
+        self.templates[n].iter().map(|&p| apply_rc(&r, &c, p)).collect()
     }
 
     /// Per-loop pose deviation from the template, in Angstrom.
@@ -521,9 +493,8 @@ impl KLRegisterTerm {
 
     /// Energy and gradient.
     ///
-    /// The gradient is the plain harmonic `k * (x - target)`; the derivative
-    /// through the optimal `R` and `c` vanishes by the envelope theorem, which
-    /// holds only because the fit in [`Self::targets`] is optimal.
+    /// Gradient is the plain harmonic `k * (x - target)`; the `R`/`c` term
+    /// vanishes by the envelope theorem because [`Self::targets`]'s fit is optimal.
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
@@ -547,13 +518,8 @@ impl KLRegisterTerm {
 
 /// Restrains the pose between a kissing loop's two halves toward the ideal spacing.
 ///
-/// Uses the symmetric form: both halves feel the restraint, applied as pairwise
-/// cross-half distances against the template's closed-loop geometry rather than
-/// two independently Kabsch-anchored fits. Anchoring one half and restraining the
-/// other puts zero gradient on the anchored half, so it cannot pull the halves
-/// together and the loop settles at the wrong separation.
-///
-/// Twist is not restrained: closed-loop twist varies too widely to constrain.
+/// Uses the symmetric form so neither half gets zero gradient from anchoring;
+/// twist itself is not restrained, since closed-loop twist varies too widely.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KLPoseTerm {
     /// Stiffness after the scale is folded in, pN/nm.
@@ -600,6 +566,18 @@ impl KLPoseTerm {
             reference_kl,
             reference_pos,
         );
+        Self::from_info(info, kissing_loops, k, scale, symmetric)
+    }
+
+    /// Build the term from an already-selected template record.
+    #[must_use]
+    pub fn from_info(
+        info: RegisterTemplates,
+        kissing_loops: &[KissingLoop],
+        k: f64,
+        scale: f64,
+        symmetric: bool,
+    ) -> Self {
         let mut t = Self {
             k: k * scale,
             symmetric,
@@ -694,9 +672,8 @@ impl KLPoseTerm {
 
     /// Energy and gradient.
     ///
-    /// In the symmetric form this is a pairwise cross-half distance restraint with
-    /// an elementary exact gradient — no Kabsch fit is involved. Each length has
-    /// `1e-12` added as a guard against a zero-length pair.
+    /// Pairwise cross-half distance restraint with an exact gradient (no Kabsch
+    /// fit); each length gets `1e-12` added as a zero-length guard.
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
@@ -772,410 +749,5 @@ impl crate::solve::Term for KLPoseTerm {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::kissing_loop::max_rel_fd_error;
-    use crate::units::KL_TARGET_NM;
-
-    /// Two loops in one synthetic design: loop 0 closed at target, loop 1 open.
-    pub(super) fn two_loop_design() -> (Positions, Vec<KissingLoop>) {
-        let mut rows: Vec<[f64; 3]> = Vec::new();
-        // loop 0 (indices 0..12): closed, staggered so it has real register
-        for k in 0..6 {
-            let th = 0.35 * k as f64;
-            rows.push([
-                -0.5 * KL_TARGET_NM * th.cos(),
-                -0.5 * KL_TARGET_NM * th.sin(),
-                0.51 * k as f64,
-            ]);
-        }
-        for k in 0..6 {
-            let th = 0.35 * k as f64;
-            rows.push([
-                0.5 * KL_TARGET_NM * th.cos(),
-                0.5 * KL_TARGET_NM * th.sin(),
-                0.51 * k as f64 + 0.30,
-            ]);
-        }
-        // loop 1 (indices 12..24): open, halves 2.5 nm apart
-        for k in 0..6 {
-            rows.push([10.0, 0.0, 0.51 * k as f64]);
-        }
-        for k in 0..6 {
-            rows.push([12.5, 0.4, 0.51 * k as f64 + 0.1]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let mut a = KissingLoop::from_ranges("closed", (0, 5), (6, 11), f64::NAN, 1.0);
-        a.pairs = (0..6).map(|k| (k, 6 + k)).collect();
-        let mut b = KissingLoop::from_ranges("open", (12, 17), (18, 23), f64::NAN, 0.5);
-        b.pairs = (0..6).map(|k| (12 + k, 18 + k)).collect();
-        (pos, vec![a, b])
-    }
-
-    #[test]
-    fn svd3_reconstructs_and_is_orthonormal() {
-        let a = [[3.0, 1.0, -2.0], [0.5, 2.0, 4.0], [-1.0, 0.25, 1.5]];
-        let (u, s, vt) = svd3(a);
-        assert!(s[0] >= s[1] && s[1] >= s[2], "descending: {s:?}");
-        // U S V^T == A
-        let smat = [[s[0], 0.0, 0.0], [0.0, s[1], 0.0], [0.0, 0.0, s[2]]];
-        let rec = matmul3(matmul3(u, smat), vt);
-        for i in 0..3 {
-            for j in 0..3 {
-                assert!((rec[i][j] - a[i][j]).abs() < 1e-12, "{i},{j}");
-            }
-        }
-        // orthonormality
-        let uu = matmul3(transpose3(u), u);
-        let vv = matmul3(vt, transpose3(vt));
-        for i in 0..3 {
-            for j in 0..3 {
-                let want = f64::from(i == j);
-                assert!((uu[i][j] - want).abs() < 1e-12);
-                assert!((vv[i][j] - want).abs() < 1e-12);
-            }
-        }
-    }
-
-    #[test]
-    fn svd3_handles_a_rank_deficient_matrix() {
-        // Coplanar points give a rank-2 H, which a Kabsch fit on a flat loop hits.
-        // The zero U column must still be completed or det(U) is 0 and the
-        // reflection fix is meaningless.
-        let a = [[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.5, 1.0, 0.0]];
-        let (u, s, _vt) = svd3(a);
-        assert!(s[1] < 1e-12 && s[2] < 1e-12, "rank 1: {s:?}");
-        assert!((det3(u).abs() - 1.0).abs() < 1e-10, "U stays orthonormal");
-    }
-
-    #[test]
-    fn kabsch_recovers_a_known_rigid_motion_and_never_reflects() {
-        let p = [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ];
-        // 40 deg about z, then a translation
-        let (c40, s40) = (40.0_f64.to_radians().cos(), 40.0_f64.to_radians().sin());
-        let rot = [[c40, -s40, 0.0], [s40, c40, 0.0], [0.0, 0.0, 1.0]];
-        let t = [0.3, -1.2, 4.0];
-        let q: Vec<[f64; 3]> = p.iter().map(|&x| apply_rc(&rot, &t, x)).collect();
-        let (r, c) = kabsch(&p, &q);
-        for (a, b) in p.iter().zip(&q) {
-            let got = apply_rc(&r, &c, *a);
-            for d in 0..3 {
-                assert!((got[d] - b[d]).abs() < 1e-10);
-            }
-        }
-        assert!(
-            (det3(r) - 1.0).abs() < 1e-10,
-            "proper rotation, not a reflection"
-        );
-
-        // A mirrored target must NOT be fitted by a reflection: the sign(det) fix
-        // is what forbids it, and dropping it would let the term "satisfy" a
-        // mirror-image loop at zero energy.
-        let qm: Vec<[f64; 3]> = q.iter().map(|&x| [x[0], x[1], -x[2]]).collect();
-        let (rm, _cm) = kabsch(&p, &qm);
-        assert!((det3(rm) - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn every_loop_is_restrained_but_only_closed_ones_may_be_the_source() {
-        let (pos, kls) = two_loop_design();
-        let info = register_templates(&pos, &kls, KL_TARGET_NM, CLOSED_FACTOR, None, None);
-        assert_eq!(info.closed, vec![0], "only loop 0 is within the gate");
-        assert_eq!(info.open, vec![0, 1], "BOTH loops are restrained");
-        assert_eq!(info.source_kl, 0);
-        assert_eq!(info.n_bp, 6);
-        let t = info.template.unwrap();
-        assert_eq!(t.len(), 12);
-        // centred
-        let mut m = [0.0; 3];
-        for r in &t {
-            for d in 0..3 {
-                m[d] += r[d] / 12.0;
-            }
-        }
-        for d in 0..3 {
-            assert!(m[d].abs() < 1e-12);
-        }
-    }
-
-    #[test]
-    fn a_sibling_reference_supplies_the_template_when_no_loop_is_closed() {
-        // Without a reference the term is empty when no loop is closed; a sibling
-        // reference design must supply the template in that case.
-        let (pos, kls) = two_loop_design();
-        let open_only = vec![kls[1].clone()];
-        let bare = register_templates(&pos, &open_only, KL_TARGET_NM, CLOSED_FACTOR, None, None);
-        assert!(bare.template.is_none(), "no source, no restraint");
-
-        let withref = register_templates(
-            &pos,
-            &open_only,
-            KL_TARGET_NM,
-            CLOSED_FACTOR,
-            Some(&kls[0]),
-            Some(&pos),
-        );
-        assert!(withref.template.is_some());
-        assert_eq!(withref.source_kl, -1);
-        assert_eq!(withref.source.as_deref(), Some("reference design"));
-        assert_eq!(withref.open, vec![0]);
-        assert!(withref.closed.is_empty());
-    }
-
-    #[test]
-    fn register_is_zero_at_the_geometry_its_template_came_from() {
-        let (pos, kls) = two_loop_design();
-        let t = KLRegisterTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_REGISTER,
-            8.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-        );
-        assert_eq!(t.len(), 2);
-        assert!((t.k - 240.0).abs() < 1e-12, "30.0 * 8.0");
-        // Site 0 is the template source, so it sits exactly on its own target.
-        let r = t.rmsd_ang(&pos);
-        assert!(r[0] < 1e-9, "source loop reads zero: {}", r[0]);
-        assert!(r[1] > 1.0, "the open loop does not: {}", r[1]);
-    }
-
-    #[test]
-    fn register_gradient_matches_finite_differences() {
-        let (pos, kls) = two_loop_design();
-        let t = KLRegisterTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_REGISTER,
-            8.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-        );
-        let touched: Vec<usize> = t.groups.iter().flatten().copied().collect();
-        let worst = max_rel_fd_error(&pos, &touched, 1e-6, |p| t.energy_gradient(p));
-        assert!(
-            worst < 1e-6,
-            "envelope-theorem gradient must be exact: {worst:e}"
-        );
-    }
-
-    #[test]
-    fn pose_sees_a_half_to_half_error_the_whole_unit_fit_hides() {
-        // Build a loop whose two halves are individually rigid and correctly shaped
-        // but wrongly placed relative to each other, then compare what each term reports.
-        let (pos, kls) = two_loop_design();
-        let reg = KLRegisterTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_REGISTER,
-            8.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-        );
-        let pose = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            true,
-        );
-        assert_eq!(pose.len(), 2);
-        assert!((pose.k - 60.0).abs() < 1e-12, "30.0 * 2.0");
-
-        // Displace half B of loop 1 rigidly: intra-half geometry untouched, only
-        // the half-to-half pose is wrong.
-        let mut rows: Vec<[f64; 3]> = pos.rows().collect();
-        for i in 18..24 {
-            rows[i][1] += 0.25;
-        }
-        let moved = Positions::from_rows(&rows);
-        let d_reg = reg.rmsd_ang(&moved)[1];
-        let d_pose = pose.dev_ang(&moved)[1];
-        assert!(
-            d_pose > d_reg,
-            "the whole-unit fit absorbs the pose error into its own rigid-body \
-             freedom and under-reports it: register {d_reg:.3} A vs pose {d_pose:.3} A"
-        );
-    }
-
-    #[test]
-    fn the_adopted_symmetric_pose_gradient_matches_finite_differences() {
-        let (pos, kls) = two_loop_design();
-        let t = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            true,
-        );
-        let touched: Vec<usize> = t
-            .half_a
-            .iter()
-            .chain(&t.half_b)
-            .flatten()
-            .copied()
-            .collect();
-        let worst = max_rel_fd_error(&pos, &touched, 1e-6, |p| t.energy_gradient(p));
-        assert!(
-            worst < 1e-8,
-            "pairwise-distance gradient is exact: {worst:e}"
-        );
-    }
-
-    #[test]
-    fn the_one_sided_pose_gradient_is_wrong_on_half_a_not_merely_zero() {
-        // The one-sided form's analytic gradient on half A is not merely zero but
-        // wrong: half A's coordinates enter the energy through the Kabsch fit that
-        // produces `target_b`, and that fit is the argmin of the half-A residual,
-        // not of this term's energy — so the envelope theorem does not apply and
-        // `dtarget_b/d(half A)` cannot be dropped. The symmetric form has no Kabsch
-        // fit in its energy at all.
-        let (pos, kls) = two_loop_design();
-        let one = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            false,
-        );
-        let touched: Vec<usize> = one.half_a.iter().flatten().copied().collect();
-        let worst = max_rel_fd_error(&pos, &touched, 1e-6, |p| one.energy_gradient(p));
-        assert!(
-            worst > 0.5,
-            "the one-sided form's half-A gradient must be reproduced as WRONG, \
-             not silently corrected: relative FD error {worst:e}"
-        );
-
-        // The symmetric form, on the same nucleotides, is exact.
-        let sym = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            true,
-        );
-        let ok = max_rel_fd_error(&pos, &touched, 1e-6, |p| sym.energy_gradient(p));
-        assert!(ok < 1e-8, "symmetric form on the same coordinates: {ok:e}");
-    }
-
-    #[test]
-    fn the_symmetric_pose_energy_matches_python_on_a_synthetic_loop() {
-        // Pinned energy value is an independent check on `cross_rest` ordering:
-        // a transposed (n_b, n_a) layout gives a different total on an asymmetric
-        // loop, and no shape assertion would catch it.
-        let (pos, kls) = two_loop_design();
-        let t = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            true,
-        );
-        let (e, _g) = t.energy_gradient(&pos);
-        assert!(
-            (e - 1883.881_166_861_347_5).abs() < 1e-9,
-            "expected Python's 1883.8811668613475, got {e:.13}"
-        );
-    }
-
-    #[test]
-    fn the_one_sided_pose_form_puts_zero_force_on_half_a() {
-        // Reproduced as a test so a later "simplification" back to the one-sided
-        // form is caught: with zero force on A the term cannot pull the halves together.
-        let (pos, kls) = two_loop_design();
-        let one = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            false,
-        );
-        let (_e, g) = one.energy_gradient(&pos);
-        let inf_on = |g: &[f64], idx: &[usize]| -> f64 {
-            idx.iter()
-                .flat_map(|&i| (0..3).map(move |d| (i, d)))
-                .map(|(i, d)| g[i * 3 + d].abs())
-                .fold(0.0_f64, f64::max)
-        };
-        let ga = inf_on(&g, &one.half_a[1]);
-        let gb = inf_on(&g, &one.half_b[1]);
-        assert!(ga < 1e-14, "one-sided: A is a fixed anchor, |g| = {ga:e}");
-        assert!(gb > 1e-3, "...while B carries everything: {gb:e}");
-
-        let sym = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            true,
-        );
-        let (_e2, g2) = sym.energy_gradient(&pos);
-        let ga2 = inf_on(&g2, &sym.half_a[1]);
-        assert!(
-            ga2 > 1e-3,
-            "symmetric: both halves feel it, |g| on A = {ga2:e}"
-        );
-    }
-
-    #[test]
-    fn cross_rest_is_the_templates_own_geometry() {
-        let (pos, kls) = two_loop_design();
-        let t = KLPoseTerm::new(
-            &pos,
-            &kls,
-            KL_TARGET_NM,
-            K_POSE,
-            2.0,
-            CLOSED_FACTOR,
-            None,
-            None,
-            true,
-        );
-        assert_eq!(t.cross_rest[0].len(), 36, "6x6 cross-half distances");
-        // rest[k][k] is the template's own rung length
-        for k in 0..6 {
-            let want = pos.dist(kls[0].pairs[k].0, kls[0].pairs[k].1);
-            assert!((t.cross_rest[0][k * 6 + k] - want).abs() < 1e-12);
-        }
-    }
-}
+#[path = "../tests/solve_klregister.rs"]
+mod tests;

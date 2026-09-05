@@ -24,11 +24,7 @@ const H: u32 = 1000;
 /// `RNATWINE_RENDERS` overrides.
 fn out_dir() -> PathBuf {
     let d = std::env::var_os("RNATWINE_RENDERS").map_or_else(
-        || {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join("renders")
-        },
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("renders"),
         PathBuf::from,
     );
     std::fs::create_dir_all(&d).ok();
@@ -37,11 +33,7 @@ fn out_dir() -> PathBuf {
 
 /// The topology statement for one design: what the metrics say must be visible.
 fn topology_line(s: &Scene) -> String {
-    let n_cx = s
-        .bonds
-        .iter()
-        .filter(|b| b.kind == BondKind::Crossover)
-        .count();
+    let n_cx = s.bonds.iter().filter(|b| b.kind == BondKind::Crossover).count();
     let n_rung = s.bonds.iter().filter(|b| b.kind == BondKind::Rung).count();
     let n_kl_bonds = s
         .bonds
@@ -94,10 +86,7 @@ fn main() -> Result<()> {
 
     let names = loader::names();
     if names.is_empty() {
-        println!(
-            "{}",
-            rnatwine_core::registry::skip_notice("rendering the fixture set")
-        );
+        println!("{}", rnatwine_core::registry::skip_notice("rendering the fixture set"));
         return Ok(());
     }
     for name in &names {
@@ -113,13 +102,7 @@ fn main() -> Result<()> {
         let cam = Camera::framing(&s.bounds, 42_f32.to_radians());
 
         let views: [(&str, ViewOptions); 4] = [
-            (
-                "strain",
-                ViewOptions {
-                    colour_mode: ColourMode::Strain,
-                    ..Default::default()
-                },
-            ),
+            ("strain", ViewOptions { colour_mode: ColourMode::Strain, ..Default::default() }),
             (
                 "kl",
                 ViewOptions {
@@ -187,11 +170,8 @@ fn main() -> Result<()> {
             println!("      {}", b.describe(i));
         }
         if !s.clashes.is_empty() {
-            let worst = s
-                .clashes
-                .iter()
-                .min_by(|a, b| a.d_nm.partial_cmp(&b.d_nm).unwrap())
-                .unwrap();
+            let worst =
+                s.clashes.iter().min_by(|a, b| a.d_nm.partial_cmp(&b.d_nm).unwrap()).unwrap();
             println!(
                 "      clashes: {} pairs, closest {}-{} at {:.4} nm",
                 s.clashes.len(),
@@ -202,10 +182,7 @@ fn main() -> Result<()> {
         }
         // Axis-sign record: a different flip set for the same design on a later run
         // means the framing changed and the PNGs are not comparable.
-        println!(
-            "      frame flips {:?} fixed by nt {:?}",
-            s.frame_flips, s.frame_reference_nt
-        );
+        println!("      frame flips {:?} fixed by nt {:?}", s.frame_flips, s.frame_reference_nt);
         println!();
     }
 
@@ -221,10 +198,5 @@ fn main() -> Result<()> {
 /// the physics-defined failure modes.
 #[allow(dead_code)]
 fn _modes() -> [FailureMode; 4] {
-    [
-        FailureMode::Formed,
-        FailureMode::MisRegistered,
-        FailureMode::Travelled,
-        FailureMode::GapOpen,
-    ]
+    [FailureMode::Formed, FailureMode::MisRegistered, FailureMode::Travelled, FailureMode::GapOpen]
 }

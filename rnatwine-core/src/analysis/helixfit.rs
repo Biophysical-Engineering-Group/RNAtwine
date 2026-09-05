@@ -1,12 +1,12 @@
-//! Build a bent A-form duplex atom by atom, and fit one to a target fragment.
+//! Builds an all-atom A-form duplex from the RNAbuild residue library and fits its bend,
+//! twist and groove phase against a target PDB fragment.
 //!
-//! Builds an all-atom duplex from the RNAbuild residue library and fits its
-//! bend, twist and groove phase against a target PDB fragment. Not the same as
-//! [`crate::model::helixfit`], which fits a coarse-grained duplex.
+//! Distinct from [`crate::model::helixfit`], which fits a coarse-grained duplex.
 //!
-//! [`RNA_LIB_PDB`] is embedded once, here, from `rnatwine-core/assets/RNA_lib.pdb`;
-//! other code needing this geometry should re-export [`load_rnalib`] rather than
-//! embedding a second copy.
+//! [`RNA_LIB_PDB`] is embedded once here; other code should re-export [`load_rnalib`] rather
+//! than embedding a second copy.
+//!
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::BTreeMap;
 
@@ -17,10 +17,9 @@ use crate::linalg::{mat_vec, transpose, Mat3};
 /// The RNAbuild residue library, embedded at compile time.
 pub const RNA_LIB_PDB: &str = include_str!("../../assets/RNA_lib.pdb");
 
-/// 5' padding length, trimmed away after bending so the arc-end taper is not
-/// part of the kept region.
+/// 5' padding length, trimmed away after bending so the arc-end taper isn't kept.
 ///
-/// Changing this without [`PAD_5P_SEQ`] silently changes the fitted parameters.
+/// Must change together with [`PAD_5P_SEQ`], or fitted parameters silently change.
 pub const PAD_5P_NT: usize = 4;
 
 /// The padding sequence. See [`PAD_5P_NT`].
@@ -28,8 +27,7 @@ pub const PAD_5P_SEQ: &str = "GCGC";
 
 /// One A-form base-pair step's translation.
 ///
-/// Applied as translate, then Rz, Ry, Rz in ROW-VECTOR order; reordering gives
-/// a 1.60 A O3'-P bond as 3.74 A.
+/// Applied as translate, then Rz, Ry, Rz in ROW-VECTOR order; reordering breaks bond lengths.
 pub const NT_STEP: Vec3 = [-5.0503, -0.6335, 2.2714];
 
 /// The Euler triple of one A-form base-pair step. See [`NT_STEP`].
@@ -43,19 +41,15 @@ pub const FLIP_ANGLES: Vec3 = [2.0051, 2.9528, 1.1652];
 
 /// Per-bp bend range for natural RNA helices, degrees.
 ///
-/// A reference scale for relaxed RNA, not a target: engineered origami can
-/// legitimately exceed it, so it must not be used as a hard bound on a solver
-/// degree of freedom.
+/// A reference scale, not a target: engineered origami can exceed it, so don't use as a hard bound.
 pub const BEND_OBSERVED_DEG_PER_BP: (f64, f64) = (1.50, 7.87);
 
 /// The 10th and 90th percentiles of [`BEND_OBSERVED_DEG_PER_BP`]'s sample.
 pub const BEND_OBSERVED_P10_P90: (f64, f64) = (1.64, 6.66);
 
-/// Observed twist range as a delta from [`STEP_TWIST_DEG`], degrees per bp.
+/// Observed twist range as a delta from the ideal step twist, degrees per bp.
 ///
-/// Twist and bend are not interchangeable: a bend-only fit absorbs apparent
-/// bend from real twist with a growing residual, while a twist-only fit
-/// absorbs no bend.
+/// Twist and bend aren't interchangeable: a bend-only fit absorbs twist as a growing residual.
 pub const TWIST_OBSERVED_DPB: (f64, f64) = (-1.85, 1.70);
 
 /// The 10th and 90th percentiles of [`TWIST_OBSERVED_DPB`]'s sample.
@@ -87,20 +81,12 @@ pub struct LibAtom {
 
 /// Residue templates keyed by base letter.
 ///
-/// Per-base atom lists keep file order: [`build_duplex`] emits atoms in that
-/// order and the fit matches them by name, so a reordered list changes output
-/// row order.
+/// Atom lists keep file order: [`build_duplex`] matches by name, so reordering changes output rows.
 pub type RnaLib = BTreeMap<char, Vec<LibAtom>>;
 
 /// Parse the embedded residue library.
 ///
-/// Every atom name is normalised (e.g. `C1*` -> `C1'`) rather than special-
-/// cased, since an exact-match filter over un-normalised names returns nothing.
-///
-/// # Errors
-///
-/// [`Error::Format`] when an `ATOM`/`HETATM` record is too short for the
-/// fixed-column coordinate fields or a coordinate does not parse.
+/// Normalises every atom name (e.g. `C1*` -> `C1'`); returns [`Error::Format`] on a malformed record.
 pub fn parse_rnalib(text: &str) -> Result<RnaLib> {
     let mut lib: RnaLib = BTreeMap::new();
     for (ln, line) in text.lines().enumerate() {
@@ -122,41 +108,28 @@ pub fn parse_rnalib(text: &str) -> Result<RnaLib> {
             xyz[k] = slice(a, z).trim().parse::<f64>().map_err(|_| {
                 Error::format(
                     "RNA_lib.pdb",
-                    format!(
-                        "line {}: coordinate {k} is not a float: {:?}",
-                        ln + 1,
-                        slice(a, z)
-                    ),
+                    format!("line {}: coordinate {k} is not a float: {:?}", ln + 1, slice(a, z)),
                 )
             })?;
         }
         // Keys on the raw residue-name field; the shipped library uses single
         // letters.
         let key = base.chars().next().ok_or_else(|| {
-            Error::format(
-                "RNA_lib.pdb",
-                format!("line {}: empty residue name", ln + 1),
-            )
+            Error::format("RNA_lib.pdb", format!("line {}: empty residue name", ln + 1))
         })?;
         lib.entry(key).or_default().push(LibAtom { name, xyz });
     }
     Ok(lib)
 }
 
-/// The embedded library, parsed. Hoist this out of hot loops; [`fit_fragment`] does.
+/// The embedded library, parsed. Hoist out of hot loops; [`fit_fragment`] does.
 ///
-/// # Errors
-///
-/// Propagates [`parse_rnalib`]. Cannot fail for the shipped asset, which is
-/// asserted by a test.
+/// Propagates [`parse_rnalib`]; cannot fail for the shipped asset (asserted by a test).
 pub fn load_rnalib() -> Result<RnaLib> {
     parse_rnalib(RNA_LIB_PDB)
 }
 
-// ROW-VECTOR convention: rotations are applied as `p @ M`, not `M @ p`.
-// Implementing these as column-vector rotations transposes both and the duplex
-// comes out with 2.37 A backbone bonds and C1'-C1' running 10-26 A instead of a
-// constant 10.4.
+// ROW-VECTOR convention: rotations apply as `p @ M`, not `M @ p`; treating them as column-vector rotations breaks backbone bond lengths.
 
 fn rz(p: Vec3, t: f64) -> Vec3 {
     let (c, s) = (t.cos(), t.sin());
@@ -201,37 +174,21 @@ impl Duplex {
     }
 }
 
-/// Ideal A-form duplex for `seq`, by the exact Perl RNAbuild procedure.
+/// Ideal A-form duplex for `seq`, via the exact Perl RNAbuild procedure.
 ///
-/// Strand A is laid down 5'->3' with one [`NT_STEP`] screw applied to
-/// everything built so far after each residue; the stack is then turned over
-/// by [`FLIP_STEP`] and strand B laid down from the reversed complement of `seq`.
-///
-/// The O3'-P backbone bond must be 1.60 A (sd < 0.01) and cross-strand C1'-C1'
-/// 10.6 A (sd < 0.1); a transposed rotation reads 2.37 A / 10-26 A on those two.
-///
-/// # Errors
-///
-/// [`Error::Inconsistent`] on a base absent from the library or with no
-/// Watson-Crick complement.
+/// O3'-P bonds must read 1.60 A and cross-strand C1'-C1' 10.6 A; a transposed rotation gives 2.37 A / 10-26 A.
 pub fn build_duplex(seq: &str) -> Result<Duplex> {
     let lib = load_rnalib()?;
     build_duplex_with(seq, &lib)
 }
 
-/// [`build_duplex`] against a caller-held library, so a loop parses once.
+/// [`build_duplex`] against a caller-held library, so a loop parses it once.
 ///
-/// # Errors
-///
-/// As [`build_duplex`].
+/// Errors as in [`build_duplex`].
 pub fn build_duplex_with(seq: &str, lib: &RnaLib) -> Result<Duplex> {
     let chars: Vec<char> = seq.chars().collect();
-    let mut d = Duplex {
-        xyz: Vec::new(),
-        names: Vec::new(),
-        strand: Vec::new(),
-        resnum: Vec::new(),
-    };
+    let mut d =
+        Duplex { xyz: Vec::new(), names: Vec::new(), strand: Vec::new(), resnum: Vec::new() };
     for (i, &nt) in chars.iter().enumerate() {
         let res = lib.get(&nt).ok_or_else(|| {
             Error::Inconsistent(format!("base {nt:?} is not in the residue library"))
@@ -265,9 +222,7 @@ pub fn build_duplex_with(seq: &str, lib: &RnaLib) -> Result<Duplex> {
             d.strand.push('B');
             d.resnum.push(i + 1);
         }
-        // Note: unlike the strand-A loop this screws after EVERY residue,
-        // including the last. The final screw moves the whole duplex rigidly and
-        // so changes no internal geometry, only its absolute coordinates.
+        // Screws after every residue, including the last; the final screw only rigidly repositions the duplex.
         for p in &mut d.xyz {
             *p = screw(*p, NT_STEP, NT_ANGLES);
         }
@@ -277,8 +232,7 @@ pub fn build_duplex_with(seq: &str, lib: &RnaLib) -> Result<Duplex> {
 
 /// Superpose `p` onto `q`. Returns `(R, t, rmsd)` with `q ~ p @ R.T + t`.
 ///
-/// Duplicates [`crate::analysis::report::kabsch_align`], which returns moved
-/// coordinates instead of the transform and RMSD.
+/// Duplicates [`crate::analysis::report::kabsch_align`], which returns moved coordinates instead.
 #[must_use]
 pub fn kabsch(p: &[Vec3], q: &[Vec3]) -> (Mat3, Vec3, f64) {
     let pc = crate::linalg::mean(p);
@@ -296,32 +250,16 @@ pub fn kabsch(p: &[Vec3], q: &[Vec3]) -> (Mat3, Vec3, f64) {
     (r, t, (ss / p.len() as f64).sqrt())
 }
 
-/// The exact screw axis of the builder's one base-pair step.
+/// The exact screw axis of the builder's one base-pair step (32.7012 deg, 2.8105 A, 11.0088 bp/turn).
 ///
-/// Recovers A-form: 32.7012 deg, 2.8105 A, 11.0088 bp/turn. Needed to impose
-/// over- or under-twist about the SAME axis the builder advances along;
-/// twisting about an SVD-fitted axis instead introduces a spurious bend.
-///
-/// The axis is read off the skew part of `M - I` directly rather than via an
-/// eigenvector call. `AXIS_PT` is the minimum-norm least-squares solution of
-/// the (rank-2, underdetermined-along-axis) system; any other convention gives
-/// a different point on the same line and moves [`apply_twist`]'s rotation centre.
+/// Twisting about this axis, not an SVD-fitted one, avoids introducing a spurious bend.
 #[must_use]
 pub fn screw_axis() -> (Vec3, Vec3, f64, f64) {
     // M, the row-vector rotation: row k is the image of basis vector k.
     let m: Mat3 = [
-        rz(
-            ry(rz([1.0, 0.0, 0.0], NT_ANGLES[0]), NT_ANGLES[1]),
-            NT_ANGLES[2],
-        ),
-        rz(
-            ry(rz([0.0, 1.0, 0.0], NT_ANGLES[0]), NT_ANGLES[1]),
-            NT_ANGLES[2],
-        ),
-        rz(
-            ry(rz([0.0, 0.0, 1.0], NT_ANGLES[0]), NT_ANGLES[1]),
-            NT_ANGLES[2],
-        ),
+        rz(ry(rz([1.0, 0.0, 0.0], NT_ANGLES[0]), NT_ANGLES[1]), NT_ANGLES[2]),
+        rz(ry(rz([0.0, 1.0, 0.0], NT_ANGLES[0]), NT_ANGLES[1]), NT_ANGLES[2]),
+        rz(ry(rz([0.0, 0.0, 1.0], NT_ANGLES[0]), NT_ANGLES[1]), NT_ANGLES[2]),
     ];
     let t = rz(ry(rz(NT_STEP, NT_ANGLES[0]), NT_ANGLES[1]), NT_ANGLES[2]);
 
@@ -333,19 +271,13 @@ pub fn screw_axis() -> (Vec3, Vec3, f64, f64) {
     }
     let rise = dot(t, ax);
 
-    // Minimum-norm solution of `A p = rise*ax - t` with `A = (M - I).T`. A is
-    // rank 2 with null space spanned by `ax`, so the answer is the unique
-    // solution orthogonal to `ax`: solve in the plane, which is well conditioned.
+    // Minimum-norm solve: `A` is rank 2 with null space `ax`; solve in the plane orthogonal to `ax`.
     let a: Mat3 = transpose(&[
         [m[0][0] - 1.0, m[0][1], m[0][2]],
         [m[1][0], m[1][1] - 1.0, m[1][2]],
         [m[2][0], m[2][1], m[2][2] - 1.0],
     ]);
-    let b = [
-        rise * ax[0] - t[0],
-        rise * ax[1] - t[1],
-        rise * ax[2] - t[2],
-    ];
+    let b = [rise * ax[0] - t[0], rise * ax[1] - t[1], rise * ax[2] - t[2]];
     let p0 = min_norm_solve(&a, b, ax);
 
     let tr = m[0][0] + m[1][1] + m[2][2];
@@ -355,14 +287,9 @@ pub fn screw_axis() -> (Vec3, Vec3, f64, f64) {
 
 /// Solve `A p = b` for the component of `p` orthogonal to the null direction `n`.
 ///
-/// `A` is rank 2 with null space `span(n)`; restricted to `n`'s orthogonal
-/// complement it is a well-conditioned 2x2, solved there.
+/// `A` is rank 2 with null space `span(n)`; solved in n's orthogonal complement (a well-conditioned 2x2).
 fn min_norm_solve(a: &Mat3, b: Vec3, n: Vec3) -> Vec3 {
-    let seed = if n[0].abs() < 0.9 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 1.0, 0.0]
-    };
+    let seed = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let e1 = crate::linalg::normalized(
         {
             let d = dot(seed, n);
@@ -385,11 +312,7 @@ fn min_norm_solve(a: &Mat3, b: Vec3, n: Vec3) -> Vec3 {
     }
     let x1 = (r1 * g22 - r2 * g12) / d;
     let x2 = (g11 * r2 - g12 * r1) / d;
-    [
-        x1 * e1[0] + x2 * e2[0],
-        x1 * e1[1] + x2 * e2[1],
-        x1 * e1[2] + x2 * e2[2],
-    ]
+    [x1 * e1[0] + x2 * e2[0], x1 * e1[1] + x2 * e2[1], x1 * e1[2] + x2 * e2[2]]
 }
 
 /// Twist of the builder's step, degrees, computed from the transforms.
@@ -405,13 +328,9 @@ pub fn step_rise_ang() -> f64 {
     screw_axis().3
 }
 
-/// Over- or under-twist a built duplex by `delta_deg_per_bp`.
+/// Over- or under-twist a built duplex by `delta_deg_per_bp`, holding the centre fixed.
 ///
-/// Base pair `i` is rotated about the helix axis by `(i - (N+1)/2) * delta`,
-/// with the centre held: `bp_per_turn = 360 / (STEP_TWIST_DEG + delta)`.
-///
-/// Strand A residue `i` pairs with strand B residue `n_bp + 1 - i`; both are
-/// rotated together so a base pair stays a base pair.
+/// Strand A residue `i` pairs with strand B residue `n_bp + 1 - i`; both are rotated together.
 #[must_use]
 pub fn apply_twist(
     xyz: &[Vec3],
@@ -429,11 +348,7 @@ pub fn apply_twist(
         let th = (delta_deg_per_bp * (i as f64 - (n_bp as f64 + 1.0) / 2.0)).to_radians();
         // Rodrigues: R = I + sin(th) K + (1 - cos(th)) K^2.
         let (s, c) = (th.sin(), 1.0 - th.cos());
-        let k: Mat3 = [
-            [0.0, -ax[2], ax[1]],
-            [ax[2], 0.0, -ax[0]],
-            [-ax[1], ax[0], 0.0],
-        ];
+        let k: Mat3 = [[0.0, -ax[2], ax[1]], [ax[2], 0.0, -ax[0]], [-ax[1], ax[0], 0.0]];
         let kk = crate::linalg::matmul(&k, &k);
         let mut r: Mat3 = [[0.0; 3]; 3];
         for a in 0..3 {
@@ -458,14 +373,7 @@ pub fn apply_twist(
 
 /// The duplex's principal axis, oriented along strand A's 5'->3' direction.
 ///
-/// [`crate::model::bending::apply_bend`]'s auto-estimated axis is the leading
-/// right singular vector of the centred cloud, whose sign is SVD-implementation-
-/// dependent; the bend is not symmetric under flipping it (it selects which end
-/// the centreline integrates from and which face `phase0_deg` picks out). This
-/// orients the axis explicitly so the result is implementation-independent.
-///
-/// Returns `None` when strand A has fewer than two residues or the cloud has no
-/// principal axis.
+/// SVD gives an axis with implementation-dependent sign; this fixes it so bend results are reproducible.
 #[must_use]
 pub fn oriented_bend_axis(xyz: &[Vec3], strand: &[char], resnum: &[usize]) -> Option<Vec3> {
     let c = crate::linalg::mean(xyz);
@@ -475,9 +383,7 @@ pub fn oriented_bend_axis(xyz: &[Vec3], strand: &[char], resnum: &[usize]) -> Op
     // Centroid of strand A's first residue, and of its last.
     let (lo, hi) = (0..xyz.len())
         .filter(|&i| strand[i] == 'A')
-        .fold((usize::MAX, 0usize), |(lo, hi), i| {
-            (lo.min(resnum[i]), hi.max(resnum[i]))
-        });
+        .fold((usize::MAX, 0usize), |(lo, hi), i| (lo.min(resnum[i]), hi.max(resnum[i])));
     if lo == usize::MAX || hi <= lo {
         return None;
     }
@@ -489,11 +395,7 @@ pub fn oriented_bend_axis(xyz: &[Vec3], strand: &[char], resnum: &[usize]) -> Op
         (!rows.is_empty()).then(|| crate::linalg::mean(&rows))
     };
     let run = sub(centroid(hi)?, centroid(lo)?);
-    Some(if dot(ax, run) < 0.0 {
-        [-ax[0], -ax[1], -ax[2]]
-    } else {
-        ax
-    })
+    Some(if dot(ax, run) < 0.0 { [-ax[0], -ax[1], -ax[2]] } else { ax })
 }
 
 /// The padded sequence [`build_bent`] builds before trimming.
@@ -508,16 +410,10 @@ pub fn pad(seq: &str) -> String {
     p + seq
 }
 
-/// Duplex for `seq`, bent, with the 5' padding built and then trimmed.
+/// Duplex for `seq`, bent, with 5' padding built then trimmed; bend total is scaled by
+/// padded/original length so the kept region receives the intended bend.
 ///
-/// The bend total is scaled by padded/original length so the surviving region
-/// receives the intended bend.
-///
-/// Strand A is renumbered so the kept region starts at 1; strand B keeps `1..=len(seq)`.
-///
-/// # Errors
-///
-/// Propagates [`build_duplex`] and [`crate::model::bending::apply_bend`].
+/// Strand A is renumbered to start at 1; strand B keeps `1..=len(seq)`.
 pub fn build_bent(
     seq: &str,
     bend_deg: f64,
@@ -527,22 +423,12 @@ pub fn build_bent(
     twist_dpb: f64,
 ) -> Result<Duplex> {
     let lib = load_rnalib()?;
-    build_bent_with(
-        seq,
-        bend_deg,
-        min_frac,
-        phase0_deg,
-        minor_phase_deg,
-        twist_dpb,
-        &lib,
-    )
+    build_bent_with(seq, bend_deg, min_frac, phase0_deg, minor_phase_deg, twist_dpb, &lib)
 }
 
 /// [`build_bent`] against a caller-held library.
 ///
-/// # Errors
-///
-/// As [`build_bent`].
+/// Errors as in [`build_bent`].
 pub fn build_bent_with(
     seq: &str,
     bend_deg: f64,
@@ -578,12 +464,8 @@ pub fn build_bent_with(
         xyz = bent.rows().collect();
     }
     // Keep the middle of A and the first `len(seq)` of B, then renumber A to 1..N.
-    let mut out = Duplex {
-        xyz: Vec::new(),
-        names: Vec::new(),
-        strand: Vec::new(),
-        resnum: Vec::new(),
-    };
+    let mut out =
+        Duplex { xyz: Vec::new(), names: Vec::new(), strand: Vec::new(), resnum: Vec::new() };
     for i in 0..d.len() {
         let (s, r) = (d.strand[i], d.resnum[i]);
         let keep = (s == 'A' && r >= PAD_5P_NT + 1 && r <= PAD_5P_NT + n_seq)
@@ -696,16 +578,7 @@ pub struct FitResult {
 
 /// Coarse grid then coordinate-descent refine.
 ///
-/// `target` maps `(chain, resnum) -> {atom_name: xyz}`; `strand_map` renames
-/// target keys onto the built duplex's `('A'|'B', 1..N)`.
-///
-/// The unbent duplex depends only on the sequence and is built once, not inside
-/// the search loop.
-///
-/// # Errors
-///
-/// [`Error::Inconsistent`] when fewer than `min_atoms` atoms are shared between
-/// the target and the built duplex, or from [`build_duplex`].
+/// `target` maps `(chain, resnum) -> {atom_name: xyz}`; `strand_map` renames target keys onto the built duplex's `('A'|'B', 1..N)`.
 pub fn fit_fragment(
     target: &[((char, usize), Vec<(String, Vec3)>)],
     seq: &str,
@@ -746,11 +619,8 @@ pub fn fit_fragment(
     }
     // The composition of the kept-slice map and `kept_idx` is the global index,
     // which is what is stored directly here.
-    let pairs: Vec<(usize, usize)> = tkeys
-        .iter()
-        .enumerate()
-        .filter_map(|(j, k)| km.get(k).map(|&a| (a, j)))
-        .collect();
+    let pairs: Vec<(usize, usize)> =
+        tkeys.iter().enumerate().filter_map(|(j, k)| km.get(k).map(|&a| (a, j))).collect();
     if pairs.len() < opts.min_atoms {
         return Err(Error::Inconsistent(format!(
             "fewer than {} shared atoms ({} matched)",
@@ -876,23 +746,13 @@ pub fn fit_fragment(
         rmsd: brmsd,
         n_atoms: pi.len(),
         bp_per_turn: 360.0 / (step_twist_deg() + bp.twist_dpb),
-        duplex: Duplex {
-            xyz: bx,
-            names: d0.names.clone(),
-            strand: d0.strand.clone(),
-            resnum,
-        },
+        duplex: Duplex { xyz: bx, names: d0.names.clone(), strand: d0.strand.clone(), resnum },
     })
 }
 
 /// Self-check: an UNBENT duplex must fit itself at RMSD ~0 with bend ~0.
 ///
-/// Run after any change to the transforms, the padding, or the bend call; a
-/// transposed rotation still produces a plausible-looking helix and this catches it.
-///
-/// # Errors
-///
-/// Propagates [`fit_fragment`] and [`build_bent`].
+/// Run after any change to the transforms, padding, or bend call - a transposed rotation still looks plausible and only this catches it.
 pub fn fit_ideal_is_exact(seq: &str) -> Result<FitResult> {
     let d = build_bent(seq, 0.0, 0.5, 0.0, 0.0, 0.0)?;
     let target = duplex_as_target(&d);
@@ -928,15 +788,10 @@ pub fn duplex_as_target(d: &Duplex) -> Vec<((char, usize), Vec<(String, Vec3)>)>
     out
 }
 
-/// Fits all five shape parameters jointly across the `n_use` longest-eligible
-/// stacks, each with its own rigid placement solved in closed form. Returns the
-/// parameters and the pooled RMSD; RMSD much above ~1e-3 nm means the input
-/// is strained or the segments are mis-identified.
+/// Fits all five shape parameters jointly across the `n_use` longest-eligible stacks, each with
+/// its own rigid placement solved in closed form.
 ///
-/// # Errors
-///
-/// [`Error::Inconsistent`] when no segment reaches `min_bp`; propagates
-/// [`crate::model::helixfit::ideal_duplex`] and [`crate::analysis::lm::least_squares`].
+/// RMSD much above ~1e-3 nm means the input is strained or the segments are mis-identified.
 pub fn calibrate(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
@@ -945,15 +800,10 @@ pub fn calibrate(
 ) -> Result<(crate::model::helixfit::HelixParams, f64)> {
     use crate::model::helixfit as mhf;
 
-    let use_: Vec<&Vec<(usize, usize)>> = segments
-        .iter()
-        .filter(|s| s.len() >= min_bp)
-        .take(n_use)
-        .collect();
+    let use_: Vec<&Vec<(usize, usize)>> =
+        segments.iter().filter(|s| s.len() >= min_bp).take(n_use).collect();
     if use_.is_empty() {
-        return Err(Error::Inconsistent(format!(
-            "no segments with at least {min_bp} bp"
-        )));
+        return Err(Error::Inconsistent(format!("no segments with at least {min_bp} bp")));
     }
     // Per-segment target coordinates, hoisted: they do not depend on the
     // parameters and the residual is evaluated many times.
@@ -995,9 +845,7 @@ pub fn calibrate(
 
 /// [`calibrate`] at default settings, `min_bp = 11, n_use = 6`.
 ///
-/// # Errors
-///
-/// As [`calibrate`].
+/// Errors as in [`calibrate`].
 pub fn calibrate_default(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
@@ -1006,343 +854,5 @@ pub fn calibrate_default(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn calibrate_recovers_the_parameters_of_a_synthetic_ideal_design() {
-        // Build three segments from known parameters, then ask calibrate to
-        // recover them, testing the optimiser against ground truth.
-        use crate::model::helixfit as mhf;
-        let truth = mhf::HelixParams {
-            r_bb: 0.76,
-            delta: 1.43,
-            rise: 0.2795,
-            twist_deg: 32.9,
-            stagger: -0.271,
-        };
-        let n_bp = 12;
-        let mut rows: Vec<Vec3> = Vec::new();
-        let mut segments: Vec<Vec<(usize, usize)>> = Vec::new();
-        for s in 0..3 {
-            let (a, b) = mhf::ideal_duplex(n_bp, truth).unwrap();
-            let base = rows.len();
-            // Place each segment somewhere different, so the rigid fit has work.
-            let off = [s as f64 * 7.0, s as f64 * -3.0, s as f64 * 2.0];
-            let th = s as f64 * 0.7;
-            let (c, si) = (th.cos(), th.sin());
-            let place = |p: Vec3| -> Vec3 {
-                [
-                    c * p[0] - si * p[2] + off[0],
-                    p[1] + off[1],
-                    si * p[0] + c * p[2] + off[2],
-                ]
-            };
-            for v in &a {
-                rows.push(place(*v));
-            }
-            for v in &b {
-                rows.push(place(*v));
-            }
-            segments.push((0..n_bp).map(|k| (base + k, base + n_bp + k)).collect());
-        }
-        let (p, rmsd) = calibrate(&Positions::from_rows(&rows), &segments, 11, 6).unwrap();
-        assert!(rmsd < 1e-9, "rmsd {rmsd}");
-        let (g, t) = (p.as_vector(), truth.as_vector());
-        for k in 0..5 {
-            assert!(
-                (g[k] - t[k]).abs() <= 1e-6 * t[k].abs().max(1.0),
-                "parameter {k}: {} vs {}",
-                g[k],
-                t[k]
-            );
-        }
-    }
-
-    #[test]
-    fn calibrate_errors_when_no_segment_reaches_the_floor() {
-        let p = Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let e = calibrate(&p, &[vec![(0, 1)]], 11, 6).unwrap_err();
-        assert!(format!("{e}").contains("11"), "{e}");
-    }
-
-    #[test]
-    fn the_embedded_library_parses_and_carries_all_four_bases() {
-        let lib = load_rnalib().expect("the embedded RNA_lib.pdb must parse");
-        assert_eq!(lib.len(), 4);
-        assert_eq!(lib[&'A'].len(), 22);
-        assert_eq!(lib[&'C'].len(), 20);
-        assert_eq!(lib[&'G'].len(), 23);
-        assert_eq!(lib[&'U'].len(), 20);
-        // Atom-name normalisation: no `*` survives, and C1' is present.
-        for (b, atoms) in &lib {
-            assert!(!atoms.iter().any(|a| a.name.contains('*')), "base {b}");
-            assert!(atoms.iter().any(|a| a.name == "C1'"), "base {b} has no C1'");
-        }
-        assert_eq!(lib[&'A'][0].name, "P");
-    }
-
-    #[test]
-    fn build_duplex_reproduces_a_form_bond_lengths_and_c1_spacing() {
-        // Checks predictions, not inputs: bond lengths and C1' spacing on a helix.
-        let seq = "GCGCAUGCGC";
-        let d = build_duplex(seq).unwrap();
-        let get = |s: char, i: usize, a: &str| -> Vec3 {
-            for k in 0..d.len() {
-                if d.strand[k] == s && d.resnum[k] == i && d.names[k] == a {
-                    return d.xyz[k];
-                }
-            }
-            panic!("no atom {s}:{i}:{a}");
-        };
-        let bl: Vec<f64> = (1..10)
-            .map(|i| crate::geom::norm(sub(get('A', i + 1, "P"), get('A', i, "O3'"))))
-            .collect();
-        let mean = bl.iter().sum::<f64>() / bl.len() as f64;
-        let sd = (bl.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / bl.len() as f64).sqrt();
-        assert!((mean - 1.60).abs() < 0.02, "O3'-P bond {mean}");
-        assert!(sd < 0.01, "O3'-P bond sd {sd}");
-        let c: Vec<f64> = (1..=10)
-            .map(|i| crate::geom::norm(sub(get('A', i, "C1'"), get('B', 11 - i, "C1'"))))
-            .collect();
-        let cm = c.iter().sum::<f64>() / c.len() as f64;
-        let csd = (c.iter().map(|x| (x - cm).powi(2)).sum::<f64>() / c.len() as f64).sqrt();
-        assert!((cm - 10.6).abs() < 0.4, "C1'-C1' {cm}");
-        assert!(csd < 0.1, "C1'-C1' sd {csd}");
-    }
-
-    #[test]
-    fn the_screw_axis_recovers_a_form_twist_and_rise() {
-        // Twist and rise are derived from the transforms, not assumed.
-        let (ax, p0, twist, rise) = screw_axis();
-        assert!((twist - 32.70119379122403).abs() < 1e-11, "twist {twist}");
-        assert!((rise - 2.810458188530501).abs() < 1e-12, "rise {rise}");
-        assert!((360.0 / twist - 11.0088).abs() < 1e-3, "{}", 360.0 / twist);
-        assert!((crate::geom::norm(ax) - 1.0).abs() < 1e-14);
-        // `AXIS_PT` is the minimum-norm solution, so it is orthogonal to the axis.
-        // A different convention picks another point on the same line and moves
-        // `apply_twist`'s rotation centre.
-        assert!(dot(p0, ax).abs() < 1e-12, "p0 . ax = {}", dot(p0, ax));
-    }
-
-    #[test]
-    fn zero_twist_is_the_identity() {
-        let d = build_duplex("GCGC").unwrap();
-        let y = apply_twist(&d.xyz, &d.strand, &d.resnum, 4, 0.0);
-        assert_eq!(y, d.xyz);
-    }
-
-    #[test]
-    fn apply_twist_is_a_rigid_rotation_of_each_base_pair() {
-        // Every atom of one base pair moves by the same rotation, so intra-pair
-        // distances are preserved while inter-pair ones change.
-        let seq = "GCGCAUGCGC";
-        let d = build_duplex(seq).unwrap();
-        let y = apply_twist(&d.xyz, &d.strand, &d.resnum, seq.len(), 2.0);
-        let n = seq.len();
-        let members = |i: usize| -> Vec<usize> {
-            (0..d.len())
-                .filter(|&k| {
-                    (d.strand[k] == 'A' && d.resnum[k] == i)
-                        || (d.strand[k] == 'B' && d.resnum[k] + i == n + 1)
-                })
-                .collect()
-        };
-        let m = members(3);
-        assert!(m.len() > 20, "base pair 3 has {} atoms", m.len());
-        for a in 0..m.len().min(12) {
-            for b in 0..m.len().min(12) {
-                let d0 = crate::geom::norm(sub(d.xyz[m[a]], d.xyz[m[b]]));
-                let d1 = crate::geom::norm(sub(y[m[a]], y[m[b]]));
-                assert!((d0 - d1).abs() < 1e-10, "pair-internal distance changed");
-            }
-        }
-        // The centre base pair is (n+1)/2 = 5.5, so pairs 1 and 10 move most and
-        // in opposite senses.
-        let moved: f64 = (0..d.len())
-            .map(|k| crate::geom::norm(sub(y[k], d.xyz[k])))
-            .fold(0.0, f64::max);
-        assert!(moved > 0.1, "apply_twist moved nothing ({moved})");
-    }
-
-    #[test]
-    fn the_padding_is_four_gc_and_trimming_renumbers_strand_a() {
-        assert_eq!(pad("AAAA"), "GCGCAAAA");
-        assert_eq!(PAD_5P_NT, 4);
-        let seq = "GCGCAUGCGC";
-        let d = build_bent(seq, 0.0, 0.5, 0.0, 0.0, 0.0).unwrap();
-        // Both strands run 1..=len(seq) after the trim.
-        for k in 0..d.len() {
-            assert!(
-                (1..=seq.len()).contains(&d.resnum[k]),
-                "residue {} out of range on strand {}",
-                d.resnum[k],
-                d.strand[k]
-            );
-        }
-        let na = (1..=seq.len())
-            .filter(|&i| (0..d.len()).any(|k| d.strand[k] == 'A' && d.resnum[k] == i))
-            .count();
-        assert_eq!(na, seq.len());
-    }
-
-    #[test]
-    fn a_zero_bend_build_bent_equals_the_trimmed_unbent_duplex() {
-        // `apply_bend` returns the input unchanged at zero bend, so the only
-        // difference from `build_duplex` on the padded sequence is the trim.
-        let seq = "GCGCAUGCGC";
-        let d = build_bent(seq, 0.0, 0.5, 0.0, 0.0, 0.0).unwrap();
-        let full = build_duplex(&pad(seq)).unwrap();
-        let mut j = 0;
-        for i in 0..full.len() {
-            let (s, r) = (full.strand[i], full.resnum[i]);
-            let keep = (s == 'A' && r >= PAD_5P_NT + 1 && r <= PAD_5P_NT + seq.len())
-                || (s == 'B' && r >= 1 && r <= seq.len());
-            if !keep {
-                continue;
-            }
-            assert_eq!(d.xyz[j], full.xyz[i], "atom {j}");
-            j += 1;
-        }
-        assert_eq!(j, d.len());
-    }
-
-    #[test]
-    fn fit_ideal_is_exact_recovers_zero_bend_at_machine_precision() {
-        // Detects an accidental transpose: bend should recover at machine precision.
-        let r = fit_ideal_is_exact("GCGCAUGCGC").unwrap();
-        assert!(r.rmsd < 1e-9, "rmsd {}", r.rmsd);
-        assert!(r.params.bend_deg.abs() < 1e-9, "bend {}", r.params.bend_deg);
-        assert!(r.n_atoms > 400, "n_atoms {}", r.n_atoms);
-        assert!(
-            (r.bp_per_turn - 360.0 / step_twist_deg()).abs() < 1e-12,
-            "bp_per_turn {}",
-            r.bp_per_turn
-        );
-    }
-
-    #[test]
-    fn the_bend_axis_is_oriented_explicitly_because_the_bend_is_not_sign_symmetric() {
-        // The SVD's sign is arbitrary but not a free convention: flipping the axis
-        // changes the resulting structure. The axis follows strand A 5'->3'.
-        let seq = "GCGCAUGCGC";
-        let ps = pad(seq);
-        let d = build_duplex(&ps).unwrap();
-        let x = apply_twist(&d.xyz, &d.strand, &d.resnum, ps.chars().count(), 0.5);
-        let ax = oriented_bend_axis(&x, &d.strand, &d.resnum).unwrap();
-
-        // Aligned with strand A's 5'->3' run, by construction.
-        let ca = |r: usize| -> Vec3 {
-            let rows: Vec<Vec3> = (0..x.len())
-                .filter(|&i| d.strand[i] == 'A' && d.resnum[i] == r)
-                .map(|i| x[i])
-                .collect();
-            crate::linalg::mean(&rows)
-        };
-        let run = sub(ca(ps.chars().count()), ca(1));
-        assert!(
-            dot(ax, run) > 10.0,
-            "axis not oriented along strand A: {}",
-            dot(ax, run)
-        );
-
-        let bend = |a: Option<Vec3>| -> Vec<Vec3> {
-            crate::model::bending::apply_bend(
-                &Positions::from_rows(&x),
-                56.0,
-                0.35,
-                30.0,
-                60.0,
-                a,
-                crate::model::bending::RISE_ANG,
-            )
-            .unwrap()
-            .rows()
-            .collect()
-        };
-        let plus = bend(Some(ax));
-        let minus = bend(Some([-ax[0], -ax[1], -ax[2]]));
-        let worst = plus
-            .iter()
-            .zip(minus.iter())
-            .flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs()))
-            .fold(0.0, f64::max);
-        assert!(
-            (worst - 24.131_828_702_484_327).abs() < 1e-6,
-            "the +/- axis gap is {worst} A, python measured 24.1318"
-        );
-    }
-
-    #[test]
-    fn arange_matches_numpys_half_open_count() {
-        assert_eq!(arange(0.0, 121.0, 5.0).len(), 25);
-        assert_eq!(arange(0.0, 331.0, 30.0).len(), 12);
-        assert_eq!(arange(0.20, 0.81, 0.10).len(), 7);
-        assert_eq!(arange(0.0, 0.0, 1.0).len(), 0);
-        let a = arange(0.20, 0.81, 0.10);
-        assert!((a[0] - 0.20).abs() < 1e-15 && (a[6] - 0.80).abs() < 1e-12);
-    }
-
-    #[test]
-    fn the_fix_list_actually_holds_a_parameter() {
-        // `fix` must actually hold the parameter constant during refine.
-        let seq = "GCGCAUGCGC";
-        let bent = build_bent(seq, 40.0, 0.35, 0.0, 0.0, 0.0).unwrap();
-        let target = duplex_as_target(&bent);
-        let base = FitOptions {
-            bend_grid: vec![0.0],
-            frac_grid: vec![0.35],
-            phase_grid: vec![0.0],
-            minor_grid: vec![0.0],
-            twist_grid: vec![0.0],
-            min_atoms: 20,
-            refine: true,
-            fix: Vec::new(),
-        };
-        let free = fit_fragment(&target, seq, None, &base).unwrap();
-        let pinned = fit_fragment(
-            &target,
-            seq,
-            None,
-            &FitOptions {
-                fix: vec![FitParam::Bend],
-                ..base
-            },
-        )
-        .unwrap();
-        assert!(
-            free.params.bend_deg > 30.0,
-            "the refine did not find the bend: {:?}",
-            free.params
-        );
-        assert_eq!(pinned.params.bend_deg, 0.0, "`fix` did not hold bend");
-        assert!(
-            pinned.rmsd > free.rmsd,
-            "a pinned fit cannot beat a free one"
-        );
-    }
-
-    #[test]
-    fn too_few_shared_atoms_is_an_error_not_a_silent_bad_fit() {
-        let d = build_bent("GCGCAUGCGC", 0.0, 0.5, 0.0, 0.0, 0.0).unwrap();
-        let mut target = duplex_as_target(&d);
-        target.truncate(1); // ~22 atoms in one residue; ask for 500
-        let e = fit_fragment(
-            &target,
-            "GCGCAUGCGC",
-            None,
-            &FitOptions {
-                min_atoms: 500,
-                ..FitOptions::default()
-            },
-        )
-        .unwrap_err();
-        assert!(format!("{e}").contains("500"), "{e}");
-    }
-
-    #[test]
-    fn an_unknown_base_is_an_error() {
-        let e = build_duplex("GCGN").unwrap_err();
-        assert!(format!("{e}").contains('N'), "{e}");
-    }
-}
+#[path = "../tests/analysis_helixfit.rs"]
+mod tests;

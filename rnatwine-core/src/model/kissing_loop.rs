@@ -1,16 +1,11 @@
-//! Kissing-loop geometry, templates and cage builders.
+//! Builds kissing-loop templates (16 distance constraints) from a formed KL and applies
+//! them to other KLs, plus twist diagnostics and stem/fixture cage builders.
 //!
-//! Two hairpin loops pair antiparallel (`fwd[0]` with `rev[last]`) across an
-//! interface; the types here express that pairing to the solver.
+//! KL connectivity must be read from the `Pseudoknots info:` block, never from geometry.
 //!
-//! [`kl_template`] lifts 16 distance constraints from a formed loop: 6 rungs,
-//! then 5 + 5 diagonals. A base pair held by a single distance edge has zero
-//! torsional and bending rigidity, so rungs alone leave the halves' relative
-//! twist a free mode. The two diagonal families differ in length, encoding handedness.
+//! Template source must not be an open KL - its register is undefined.
 //!
-//! KL connectivity must be read from the `Pseudoknots info:` block, never from
-//! geometry: a parallel pairing gives a plausible mean distance but a scrambled twist profile.
-//! An open KL must not carry stack edges, or its rungs and diagonals cement the loop open.
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -23,32 +18,27 @@ use crate::units::{KL_TARGET_NM, K_KL_PHYSICAL};
 
 /// Cumulative twist profile of a correctly formed 6-bp KL, degrees.
 ///
-/// Must be measured with [`kl_geometry`]'s fourth return (unsigned angle of each rung to rung 1);
-/// unsigned `arccos` saturates at 180 deg, so a replacement value must use the same convention.
+/// Measured via [`kl_geometry`]'s unsigned angle to rung 1; saturates at 180 deg.
 pub const KL_REFERENCE_TWIST_DEG: [f64; 6] = [0.0, 31.5, 62.8, 93.5, 122.5, 145.0];
 
 /// Phase gate tolerance, nm.
 ///
-/// An open loop gets rungs only until they are satisfied within this tolerance; diagonals,
-/// which lock relative rotation (phase), must not engage before the halves have met.
+/// Rungs must be satisfied within this before diagonals (which lock phase) engage.
 pub const PHASE_LOCK_TOL_NM: f64 = 0.15;
 
 /// Rung-distance spread above which a loop is HINGED.
 ///
-/// Gates on a hinge, not on openness: a hinged loop's diagonals encode the phase of the
-/// geometry it is stuck in, so imposing them prevents closure.
+/// Gates on hinge, not openness — imposing diagonals on a hinged loop prevents closure.
 pub const HINGE_SPREAD_NM: f64 = 0.70;
 
 /// Unused by this model; kept for parity with the constant's source.
 ///
-/// The solver threshold (`CLOSED_FACTOR * KL_TARGET_NM` = 1.636 nm) and the exporter
-/// threshold (1.500 nm) answer different questions and must stay separate.
+/// Distinct from the solver threshold (1.636 nm) and exporter threshold (1.500 nm); must stay separate.
 pub const KL_FORMED_MAX_NM: f64 = 1.15;
 
 /// Stiffness of KL-to-stem interface braces, pN/nm.
 ///
-/// Calibrated to A-form helix rigidity, not the max available stiffness: at `K_STACK`
-/// (3.0e5) the interface would be ~11x stiffer than the helix interior.
+/// Calibrated to A-form helix rigidity, well below `K_STACK`.
 pub const KL_STEM_K: f64 = 5.0e4;
 
 /// Stem base pairs braced back from the interface.
@@ -61,15 +51,13 @@ pub const LONG_BRACE_NM: f64 = 1.5;
 
 /// Energy an open-loop brace may store in the as-built geometry, pN·nm.
 ///
-/// 4.28 pN·nm is 1 kT; storing more than a few kT before the solve starts means the
-/// brace has changed the input structure.
+/// 4.28 pN·nm is 1 kT; exceeding a few kT means the brace altered the input structure.
 pub const OPEN_BRACE_E_CAP: f64 = 12.0;
 
-/// Deviation from `KL_TARGET_NM` above which `add_kl_stem_braces` stops trusting a
-/// loop's own geometry for brace rest lengths.
+/// Deviation from `KL_TARGET_NM` above which brace rest lengths stop trusting a
+/// loop's own geometry.
 ///
-/// Equal to [`PHASE_LOCK_TOL_NM`]. A wider bar would let braces rest on splayed
-/// geometry, welding the interface open at zero stored energy.
+/// Equal to [`PHASE_LOCK_TOL_NM`]; a wider bar would weld the interface open at zero energy.
 pub const SELF_REST_TOL_NM: f64 = PHASE_LOCK_TOL_NM;
 
 /// Separation at which two unpaired nucleotides facing each other across a
@@ -78,8 +66,7 @@ pub const NONCANONICAL_PAIR_TOL_NM: f64 = 0.12;
 
 /// Stiffness for the intra-half braces of [`add_kl_half_rigid`], pN/nm.
 ///
-/// Numerically equal to [`KL_STEM_K`]; code must select on the returned edge block,
-/// never on `k` alone, since identifying brace families by stiffness conflates the two.
+/// Numerically equal to [`KL_STEM_K`]; select on the edge block, never on `k` alone.
 pub const KL_HALF_K: f64 = 5.0e4;
 
 /// Accepted KL half lengths, nt.
@@ -89,15 +76,12 @@ pub const HALF_NT_ACCEPTED: [usize; 2] = [6, 9];
 
 /// Terminal base pairs of the abutting stem that a KL unit is welded to.
 ///
-/// Two is the minimum fixing all six relative degrees of freedom: one base pair
-/// gives a hinge line through its two nucleotides.
+/// Two is the minimum fixing all six relative degrees of freedom.
 pub const KL_FIXTURE_TERMINAL_BP: usize = 2;
 
 /// Stiffness of the fixture welds, pN/nm.
 ///
-/// Deliberately off-round: edge families get rescaled by matching stiffness
-/// (`isclose(k, K_STACK, rtol=0.02)` or `K_DIAGONAL_BEND`), so this must stay outside
-/// the 2% match window of both or it will be silently rescaled.
+/// Deliberately off-round to stay outside the 2% match window of `K_STACK`/`K_DIAGONAL_BEND`.
 pub const KL_FIXTURE_K: f64 = 4.8e4;
 
 /// Bulge backbone rest length, short step, nm.
@@ -106,8 +90,7 @@ pub const BULGE_REST_SHORT_NM: f64 = 0.700;
 pub const BULGE_REST_LONG_NM: f64 = 0.830;
 /// Only steps longer than this are corrected, nm.
 ///
-/// Above the reference duplex's 0.557 nm stacked step, far below the 0.861 nm the
-/// exporter produces at bulges, so a correctly spaced bulge is not perturbed.
+/// Between the 0.557 nm stacked step and the 0.861 nm bulge step, so correct bulges are untouched.
 pub const BULGE_REST_MIN_NM: f64 = 0.60;
 
 /// KL library rung separation from the 3HT control, nm.
@@ -124,10 +107,9 @@ pub const KL_DEPOSITED_DIAG_A_NM: f64 = 1.369;
 /// Deposited KL diagonal B, nm.
 pub const KL_DEPOSITED_DIAG_B_NM: f64 = 0.790;
 
-/// Rung separation of the baked 3HT motif, nm. The built-in default template.
+/// Rung separation of the baked 3HT motif, nm; the built-in default template.
 ///
-/// Not [`crate::units::KL_TARGET_NM`]: they differ by 4.0e-5 nm and are never
-/// interchangeable — `KL_TARGET_NM` is the formed-test target, this is a rest length.
+/// Not [`crate::units::KL_TARGET_NM`] — that's the formed-test target, this is a rest length.
 pub const KL_3HT_RUNG_NM: f64 = 1.022_160_000_000_002;
 /// Diagonal A (`(i,k)-(j,k+1)`) of the baked 3HT motif, nm.
 ///
@@ -138,32 +120,22 @@ pub const KL_3HT_DIAG_A_NM: f64 = 1.267_819_763_859_528_5;
 /// The shorter of the two diagonal families.
 pub const KL_3HT_DIAG_B_NM: f64 = 0.832_646_181_981_227_2;
 
-/// Intra-half separations along one loop half, nm, indexed by step `d`.
+/// Intra-half separations along one loop half, nm, indexed from `d = 1`.
 ///
-/// Kept as an array indexed from `d = 1`: iteration order decides append order in
-/// [`kl_template_intra`], which decides float summation.
-///
-/// Units are nm, not Angstrom/10: a genuine half-length compression must read negative.
-pub const KL_DEPOSITED_INTRA_NM: [(usize, f64); 5] = [
-    (1, 0.5511),
-    (2, 1.0628),
-    (3, 1.5078),
-    (4, 1.8629),
-    (5, 2.1019),
-];
+/// Order fixes append order (float summation) in [`kl_template_intra`]; negative means compression.
+pub const KL_DEPOSITED_INTRA_NM: [(usize, f64); 5] =
+    [(1, 0.5511), (2, 1.0628), (3, 1.5078), (4, 1.8629), (5, 2.1019)];
 
 /// Twist per step in the deposits, degrees.
 pub const KL_TWIST_PER_STEP_DEPOSITED_DEG: f64 = 29.0;
 /// Twist per step in the coarse model, degrees.
 ///
-/// The gap against [`KL_TWIST_PER_STEP_DEPOSITED_DEG`] is why the coarse template
-/// cannot reach the correct twist however hard it is pulled.
+/// The gap against [`KL_TWIST_PER_STEP_DEPOSITED_DEG`] caps the coarse template's twist.
 pub const KL_TWIST_PER_STEP_MODEL_DEG: f64 = 22.5;
 
-/// Why `K_KL_PHYSICAL` is documented as 30 pN/nm while the live constant is 3.0e4.
+/// Uses the live constant (3.0e4 pN/nm) rather than the documented 30 pN/nm reading.
 ///
-/// The two readings are recorded side by side in `units::K_KL_PHYSICAL` /
-/// `units::K_KL_ENERGY_DERIVED`; this module uses the live 3.0e4.
+/// The two readings are `units::K_KL_PHYSICAL` and `units::K_KL_ENERGY_DERIVED`.
 #[must_use]
 pub fn stiffness_note() -> &'static str {
     "A kissing loop is a handful of hydrogen bonds. Setting its spring constant \
@@ -181,13 +153,8 @@ pub fn stiffness_note() -> &'static str {
 
 /// Lift the full intra-KL geometry from a design where the KL is formed.
 ///
-/// Returns 16 entries for a 6-bp KL: `n` rungs, then the two diagonal families
-/// interleaved (`(i,k)-(j,k+1)` then `(i,k+1)-(j,k)`, for each `k`). Order matters:
-/// floating-point summation is not associative, so a permuted list will not
-/// reproduce a total bit-for-bit.
-///
-/// `kl_ref` must be the antiparallel pair list from [`KissingLoop::pairs`], never
-/// from a distance search. Must not be lifted from an open KL: its register is undefined.
+/// Returns 16 entries in fixed order (float summation isn't associative); `kl_ref` must
+/// come from [`KissingLoop::pairs`], never a distance search, and must not be an open KL.
 #[must_use]
 pub fn kl_template(pos_ref: &Positions, kl_ref: &[(usize, usize)]) -> Vec<TemplateEntry> {
     let n = kl_ref.len();
@@ -219,8 +186,7 @@ pub fn kl_template(pos_ref: &Positions, kl_ref: &[(usize, usize)]) -> Vec<Templa
 
 /// A template from deposited-structure geometry rather than a coarse lift.
 ///
-/// Same shape and slot vocabulary as [`kl_template`], so [`apply_template`] maps it
-/// unchanged. Selected via [`crate::model::build::TemplateChoice::Deposited`].
+/// Same shape as [`kl_template`], so [`apply_template`] maps it unchanged.
 #[must_use]
 pub fn kl_template_deposited(n_bp: usize) -> Vec<TemplateEntry> {
     let mut t = Vec::new();
@@ -248,25 +214,13 @@ pub fn kl_template_deposited(n_bp: usize) -> Vec<TemplateEntry> {
 
 /// The baked 3HT motif as a template — the built-in default, needing no design.
 ///
-/// Same shape, slot vocabulary and entry order as [`kl_template`]: `n_bp` rungs, then
-/// the two diagonal families interleaved A,B,A,B per `k`.
-///
-/// Used as the terminal fallback when a design has no closed kissing loop of its own
-/// and no `--reference` is given. `build_case` must rank it below both an explicit
-/// reference and a self-sourced loop; `tests/phase9_baked_motif.rs` pins that ordering.
-///
-/// Not bit-identical to `kl_template`: a live lift's 16 rest lengths are not all equal
-/// within a family, while this builder emits one value per family. A parity check must
-/// assert agreement to a few ULPs, not bitwise equality.
+/// Ranked below an explicit reference and a self-sourced loop; not bit-identical
+/// to [`kl_template`] (compare via parity check, not equality).
 #[must_use]
 pub fn kl_template_3ht(n_bp: usize) -> Vec<TemplateEntry> {
     let mut t = Vec::with_capacity(if n_bp == 0 { 0 } else { n_bp + 2 * (n_bp - 1) });
     for k in 0..n_bp {
-        t.push(TemplateEntry {
-            a: (Strand::I, k),
-            b: (Strand::J, k),
-            rest_nm: KL_3HT_RUNG_NM,
-        });
+        t.push(TemplateEntry { a: (Strand::I, k), b: (Strand::J, k), rest_nm: KL_3HT_RUNG_NM });
     }
     for k in 0..n_bp.saturating_sub(1) {
         t.push(TemplateEntry {
@@ -285,12 +239,8 @@ pub fn kl_template_3ht(n_bp: usize) -> Vec<TemplateEntry> {
 
 /// A template with intra-half entries added, pinning each half's own length.
 ///
-/// `base` is the cross-half template to append to; `None` uses [`kl_template_deposited`].
-/// [`kl_template`]/[`kl_template_deposited`] carry only cross-half distances, which pin the
-/// halves to each other but leave each free to compress along its own axis.
-///
-/// Entries are appended per `tag in (i, j)`, then ascending `d`, then increasing offset;
-/// float summation is not associative, so a permuted list does not reproduce the same total.
+/// `base` is the cross-half template to append to (`None` uses [`kl_template_deposited`]);
+/// entries append in `(tag, d, offset)` order since float summation isn't associative.
 #[must_use]
 pub fn kl_template_intra(n_bp: usize, base: Option<&[TemplateEntry]>) -> Vec<TemplateEntry> {
     let mut t: Vec<TemplateEntry> = match base {
@@ -301,11 +251,7 @@ pub fn kl_template_intra(n_bp: usize, base: Option<&[TemplateEntry]>) -> Vec<Tem
         // `KL_DEPOSITED_INTRA_NM` is already in ascending `d` order.
         for &(d, rest) in &KL_DEPOSITED_INTRA_NM {
             for k in 0..n_bp.saturating_sub(d) {
-                t.push(TemplateEntry {
-                    a: (tag, k),
-                    b: (tag, k + d),
-                    rest_nm: rest,
-                });
+                t.push(TemplateEntry { a: (tag, k), b: (tag, k + d), rest_nm: rest });
             }
         }
     }
@@ -313,16 +259,11 @@ pub fn kl_template_intra(n_bp: usize, base: Option<&[TemplateEntry]>) -> Vec<Tem
 }
 
 /// The first `n_bp` base pairs of a template, as a template.
-///
-/// Keeps constraints whose endpoints both fall inside the first `n_bp` steps.
 /// # Errors
 /// [`Error::Inconsistent`] when no constraint survives.
 pub fn truncate_template(template: &[TemplateEntry], n_bp: usize) -> Result<Vec<TemplateEntry>> {
-    let out: Vec<TemplateEntry> = template
-        .iter()
-        .copied()
-        .filter(|t| t.a.1.max(t.b.1) < n_bp)
-        .collect();
+    let out: Vec<TemplateEntry> =
+        template.iter().copied().filter(|t| t.a.1.max(t.b.1) < n_bp).collect();
     if out.is_empty() {
         return Err(Error::Inconsistent(format!(
             "no template constraints survive truncation to {n_bp} bp"
@@ -336,27 +277,15 @@ pub fn truncate_template(template: &[TemplateEntry], n_bp: usize) -> Result<Vec<
 /// A rung joins the same base-pair index on both strands; a diagonal joins different indices.
 #[must_use]
 pub fn split_template(template: &[TemplateEntry]) -> (Vec<TemplateEntry>, Vec<TemplateEntry>) {
-    let rungs = template
-        .iter()
-        .copied()
-        .filter(|t| t.a.1 == t.b.1)
-        .collect();
-    let diags = template
-        .iter()
-        .copied()
-        .filter(|t| t.a.1 != t.b.1)
-        .collect();
+    let rungs = template.iter().copied().filter(|t| t.a.1 == t.b.1).collect();
+    let diags = template.iter().copied().filter(|t| t.a.1 != t.b.1).collect();
     (rungs, diags)
 }
 
 /// How many base pairs a template spans.
 #[must_use]
 pub fn template_span(template: &[TemplateEntry]) -> usize {
-    template
-        .iter()
-        .map(|t| t.a.1.max(t.b.1))
-        .max()
-        .map_or(0, |m| m + 1)
+    template.iter().map(|t| t.a.1.max(t.b.1)).max().map_or(0, |m| m + 1)
 }
 
 /// Resolve one template site to a nucleotide index.
@@ -385,8 +314,7 @@ pub struct KlEdge {
 
 /// Map a template onto one KL's nucleotide indices.
 ///
-/// Returns edges ready to append to an [`ElasticModel`], in template order.
-///
+/// Returns edges in template order, ready to append to an [`ElasticModel`].
 /// # Errors
 /// [`Error::Inconsistent`] when the KL has fewer pairs than the template spans.
 pub fn apply_template(
@@ -433,8 +361,7 @@ pub struct KlGeometry {
     pub rise_j: Vec<f64>,
     /// Cumulative twist: the **unsigned** angle of each rung to rung 1, degrees.
     ///
-    /// Compare only against [`KL_REFERENCE_TWIST_DEG`] — the unsigned `arccos` saturates at
-    /// 180 deg and cannot distinguish +170 from -170.
+    /// Saturates at 180 deg (unsigned `arccos`) — cannot distinguish +170 from -170.
     pub twist_deg: Vec<f64>,
 }
 
@@ -474,9 +401,8 @@ impl KlGeometry {
 
 /// `|v|` with **plain** arithmetic, matching `numpy.linalg.norm`.
 ///
-/// [`crate::geom::norm`] uses a fused multiply-add and differs from this by up to 1 ulp; near an
-/// `acos` argument of 1.0 that is amplified to `~sqrt(eps)`, so [`kl_geometry`]'s twist
-/// computation uses this instead.
+/// Differs from [`crate::geom::norm`] (fused multiply-add) by up to 1 ulp, amplified near
+/// `acos(1.0)` to `~sqrt(eps)` — [`kl_geometry`]'s twist relies on this distinction.
 #[inline]
 #[must_use]
 fn norm_np(v: Vec3) -> f64 {
@@ -492,19 +418,12 @@ fn dist_np(pos: &Positions, i: usize, j: usize) -> f64 {
 
 /// Diagnose whether a KL is a proper antiparallel duplex.
 ///
-/// **Check both pair distances and twist** — rungs can sit at the target distance with tens of
-/// degrees of twist error.
+/// Check both pair distances and twist — rungs can be correct while twist is off by tens of degrees.
 #[must_use]
 pub fn kl_geometry(pos: &Positions, kl: &[(usize, usize)]) -> KlGeometry {
     let pair_distances: Vec<f64> = kl.iter().map(|&(i, j)| dist_np(pos, i, j)).collect();
-    let rise_i: Vec<f64> = kl
-        .windows(2)
-        .map(|w| dist_np(pos, w[0].0, w[1].0))
-        .collect();
-    let rise_j: Vec<f64> = kl
-        .windows(2)
-        .map(|w| dist_np(pos, w[0].1, w[1].1))
-        .collect();
+    let rise_i: Vec<f64> = kl.windows(2).map(|w| dist_np(pos, w[0].0, w[1].0)).collect();
+    let rise_j: Vec<f64> = kl.windows(2).map(|w| dist_np(pos, w[0].1, w[1].1)).collect();
 
     // Rung unit vectors, then the unsigned angle of each to the first.
     let units: Vec<Vec3> = kl
@@ -522,29 +441,19 @@ pub fn kl_geometry(pos: &Positions, kl: &[(usize, usize)]) -> KlGeometry {
         units
             .iter()
             .map(|u| {
-                // PLAIN arithmetic, deliberately not `geom::dot`: its fused multiply-add changes
-                // whether `acos` near rung 0 (true value 1.0) returns 0 or a small nonzero value,
-                // amplified by `acos` to a `sqrt(eps)`-sized output difference.
+                // PLAIN arithmetic, not `geom::dot`: its FMA shifts `acos` near 1.0 by ~sqrt(eps).
                 let c = (u[0] * v0[0] + u[1] * v0[1] + u[2] * v0[2]).clamp(-1.0, 1.0);
                 c.acos().to_degrees()
             })
             .collect()
     };
 
-    KlGeometry {
-        pair_distances,
-        rise_i,
-        rise_j,
-        twist_deg,
-    }
+    KlGeometry { pair_distances, rise_i, rise_j, twist_deg }
 }
 
 /// RMS deviation of a KL's twist profile from a formed reference, degrees.
 ///
-/// Below ~5 deg the loop has formed correctly; above ~20 deg it has closed to the right distance
-/// in the wrong register.
-///
-/// Compared over `min(len(twist), len(reference))` entries.
+/// Below ~5 deg: correctly formed. Above ~20 deg: closed to the right distance, wrong register.
 #[must_use]
 pub fn twist_error_with(pos: &Positions, kl: &[(usize, usize)], reference: &[f64]) -> f64 {
     let tw = kl_geometry(pos, kl).twist_deg;
@@ -564,8 +473,7 @@ pub fn twist_error(pos: &Positions, kl: &[(usize, usize)]) -> f64 {
 
 /// True when a loop is HINGED — closed at one end, splayed at the other.
 ///
-/// Judged on the **spread** of rung distances (see [`HINGE_SPREAD_NM`]), not on openness.
-/// A loop with fewer than 3 pairs is never hinged.
+/// Judged on rung-distance **spread** (see [`HINGE_SPREAD_NM`]), not openness; fewer than 3 pairs is never hinged.
 #[must_use]
 pub fn is_hinged_with(pos: &Positions, kl_pairs: &[(usize, usize)], spread_nm: f64) -> bool {
     if kl_pairs.len() < 3 {
@@ -582,8 +490,7 @@ pub fn is_hinged(pos: &Positions, kl_pairs: &[(usize, usize)]) -> bool {
 
 /// True when every RUNG of `template` is satisfied within `tol_nm`.
 ///
-/// "Connected" means the halves have met at the right distance; phase may still be wrong.
-/// Judged on rungs alone, deliberately, so the test isn't circular with what it gates.
+/// "Connected" means distance only — phase may still be wrong. Judged on rungs alone deliberately.
 #[must_use]
 pub fn template_is_connected(
     pos: &Positions,
@@ -608,15 +515,8 @@ pub fn template_is_connected(
 
 /// Find unpaired nucleotides that are geometrically base-paired anyway.
 ///
-/// Returns `(i, j)` with `i < j`, sorted, excluding pairs already in `pairs`.
-///
-/// A 180-degree kissing loop is one continuous coaxial helix through the A:A bulge, but the
-/// dot-bracket calls the bulge nucleotides unpaired, so `build_elastic` gives them no rung/
-/// diagonals and severs the elastic network exactly where the stem meets the loop.
-///
-/// Detection is geometric rather than by sequence, so any non-canonical pair holding a coaxial
-/// stack together is found the same way.
-///
+/// Returns `(i, j)` pairs, sorted, excluding ones already in `pairs`; detection is geometric,
+/// not by sequence, since dot-bracket omits A:A bulge nucleotides from pairing.
 /// # Errors
 #[must_use]
 pub fn bulge_pairs(pos: &Positions, pairs: &[(usize, usize)], tol_nm: f64) -> Vec<(usize, usize)> {
@@ -666,9 +566,7 @@ pub fn bulge_pairs_min_sep(
             if !(d > lo && d < hi) {
                 continue;
             }
-            // Both must be flanked by real pairs: a genuine bulge pair sits
-            // INSIDE a helix. Two unpaired nucleotides that merely drift within
-            // 1.02 nm of each other in a loop are not a base pair.
+            // Both must be flanked by real pairs — drifting within 1.02 nm alone isn't a base pair.
             let nb_i = nb(i);
             let nb_j = nb(j);
             if nb_i.is_empty() || nb_j.is_empty() {
@@ -679,13 +577,8 @@ pub fn bulge_pairs_min_sep(
             if j - i < min_sep {
                 continue;
             }
-            // The flanking pairs must themselves be partners, i.e. the candidate
-            // continues an existing helix rather than bridging two unrelated
-            // strands. This is the test that makes the A:A a STACKED pair.
-            if !nb_i
-                .iter()
-                .any(|a| pmap.get(a).is_some_and(|p| nb_j.contains(p)))
-            {
+            // Flanking pairs must be partners of each other — this is what makes the A:A pair STACKED.
+            if !nb_i.iter().any(|a| pmap.get(a).is_some_and(|p| nb_j.contains(p))) {
                 continue;
             }
             cand.push((i, j, d));
@@ -711,8 +604,7 @@ pub fn bulge_pairs_min_sep(
 
 /// Attach [`bulge_pairs`] to a model as rungs.
 ///
-/// Rest lengths come from `pos`, so the term is zero in the as-built structure. Idempotent.
-/// Returns `(n_added, all_detected_pairs)`.
+/// Rest lengths come from `pos` (zero energy as-built); idempotent. Returns `(n_added, all_detected_pairs)`.
 pub fn add_bulge_pairs(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -725,12 +617,7 @@ pub fn add_bulge_pairs(
         .iter()
         .copied()
         .filter(|&(i, j)| !have.contains(&(i.min(j), i.max(j))))
-        .map(|(i, j)| KlEdge {
-            u: i,
-            v: j,
-            rest_nm: pos.dist(i, j),
-            k: k_rung,
-        })
+        .map(|(i, j)| KlEdge { u: i, v: j, rest_nm: pos.dist(i, j), k: k_rung })
         .collect();
     let n = new.len();
     append_edges(model, &new);
@@ -752,18 +639,8 @@ pub struct BulgeRestRecord {
 
 /// Retarget over-stretched backbone steps at A:A bulges to library geometry.
 ///
-/// Mutates `model.stretch.rest_len`; returns the records.
-///
-/// The two backbone steps into a kissing loop are built far wider than a real backbone step;
-/// since rest lengths come from built geometry, `K_BACKBONE` pins the bulge there through every
-/// relaxation. Invisible in coarse metrics; shows up on atomistic rebuild as over-long O3'-P
-/// "bonds" on one side of every bKL.
-///
-/// Operates on **KL-unit runs**, not isolated bulge nucleotides: within a run the two leading
-/// steps get different library lengths and a per-nucleotide scan can't distinguish them, since
-/// each bulge nucleotide borders only one of the two steps.
-///
-/// `bend.l_avg` is untouched: it is computed from `pos0`, independent of `rest_len`.
+/// Mutates `model.stretch.rest_len` (not `bend.l_avg`, computed from `pos0`); operates on
+/// **KL-unit runs**, not isolated nucleotides, since the two leading steps need different lengths.
 pub fn correct_bulge_rest(model: &mut ElasticModel, runs: &[Vec<usize>]) -> Vec<BulgeRestRecord> {
     let mut idx: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (n, &(a, b)) in model.stretch.edges.iter().enumerate() {
@@ -807,12 +684,7 @@ pub fn correct_bulge_rest(model: &mut ElasticModel, runs: &[Vec<usize>]) -> Vec<
             let before = model.stretch.rest_len[n];
             model.stretch.rest_len[n] = tgt;
             seen.insert(key);
-            recs.push(BulgeRestRecord {
-                u: key.0,
-                v: key.1,
-                before_nm: before,
-                after_nm: tgt,
-            });
+            recs.push(BulgeRestRecord { u: key.0, v: key.1, before_nm: before, after_nm: tgt });
         }
     }
     recs
@@ -833,18 +705,14 @@ pub struct StemSite {
     pub stem_b: usize,
 }
 
+/// Nucleotides searched past a loop end for its stem's terminal pair.
+pub const KL_STEM_MAX_GAP: usize = 12;
+
 /// Find the stem base pair each end of a kissing loop is stacked on.
 ///
-/// Returns one entry per braced step, or empty when no stem is found within `max_gap`
-/// nucleotides.
-///
-/// A kissing loop's terminal base pair continues the stem's helical axis as a base-pair step,
-/// but the model has no term for it, leaving the loop to hinge on single-strand bending
-/// stiffness where it should be rigid.
-///
-/// **Matching is by sequence proximity along each strand, never by distance**: the two loops of
-/// a formed KL are coaxial and adjacent, so the nearest base pair to one loop's terminus is
-/// often from the other loop's stem.
+/// Returns one entry per braced step, empty when none found within `max_gap` nucleotides.
+/// **Matching is by sequence proximity along each strand, never by distance** — the two loops
+/// of a formed KL are coaxial and adjacent, so nearest-by-distance often picks the wrong stem.
 #[must_use]
 pub fn kl_stem_pairs(
     pairs: &[(usize, usize)],
@@ -865,14 +733,8 @@ pub fn kl_stem_pairs(
     }
     for end_idx in [0usize, n_kl - 1] {
         for side in 0..2 {
-            let seed = if side == 0 {
-                kl_pairs[end_idx].0
-            } else {
-                kl_pairs[end_idx].1
-            };
-            // Walk outward along the backbone for the first paired nucleotide that
-            // is NOT part of this kissing loop: that is the stem terminus,
-            // trying +1 first, then -1, keeping the first hit.
+            let seed = if side == 0 { kl_pairs[end_idx].0 } else { kl_pairs[end_idx].1 };
+            // Walk outward (try +1 then -1) for the first paired nucleotide outside this loop.
             let mut found = None;
             for step in [1i64, -1i64] {
                 let mut n = seed as i64 + step;
@@ -893,12 +755,7 @@ pub fn kl_stem_pairs(
                 }
             }
             if let Some((a, b)) = found {
-                out.push(StemSite {
-                    end_idx,
-                    kl_nt: seed,
-                    stem_a: a,
-                    stem_b: b,
-                });
+                out.push(StemSite { end_idx, kl_nt: seed, stem_a: a, stem_b: b });
             }
         }
     }
@@ -907,14 +764,8 @@ pub fn kl_stem_pairs(
 
 /// Lift the four KL-stem brace rest lengths from a FORMED loop in this design.
 ///
-/// Returns the 4-vector `(kl-sa, kl-sb, partner-sa, partner-sb)` of medians, or `None` when the
-/// design has no formed loop to learn from.
-///
-/// Averages over the design's formed loops (all sharing the same A-form interface geometry) to
-/// give rest lengths for bracing loops closed by the solver.
-///
-/// **Sourcing is gated on EVERY rung, not on rung 0** — gating on one rung would admit a merely
-/// wide or hinged loop as a template source.
+/// Returns `(kl-sa, kl-sb, partner-sa, partner-sb)` medians, or `None` when no formed loop
+/// exists. **Gated on EVERY rung, not rung 0** — else a wide or hinged loop is admitted as a source.
 #[must_use]
 pub fn kl_stem_template(
     pos: &Positions,
@@ -927,19 +778,13 @@ pub fn kl_stem_template(
         if kp.len() < 2 {
             continue;
         }
-        let worst = kp
-            .iter()
-            .map(|&(a, b)| pos.dist(a, b))
-            .fold(0.0_f64, f64::max);
+        let worst = kp.iter().map(|&(a, b)| pos.dist(a, b)).fold(0.0_f64, f64::max);
         if worst > KL_TARGET_NM + SELF_REST_TOL_NM {
             continue;
         }
-        for s in kl_stem_pairs(pairs, kp, 12) {
-            let partner_nt = if kp[s.end_idx].0 == s.kl_nt {
-                kp[s.end_idx].1
-            } else {
-                kp[s.end_idx].0
-            };
+        for s in kl_stem_pairs(pairs, kp, KL_STEM_MAX_GAP) {
+            let partner_nt =
+                if kp[s.end_idx].0 == s.kl_nt { kp[s.end_idx].1 } else { kp[s.end_idx].0 };
             let slots = [
                 (s.kl_nt, s.stem_a),
                 (s.kl_nt, s.stem_b),
@@ -980,16 +825,9 @@ fn median(v: &mut [f64]) -> f64 {
 
 /// Brace each kissing loop to the stem it caps, as a rigid A-form step.
 ///
-/// Adds both cross-diagonals and both same-strand rails per interface, fixing relative position
-/// AND orientation (an angle term alone would leave relative twist a zero-energy mode). Returns
-/// the number of edges added.
-///
-/// An open loop (worst rung beyond `KL_TARGET_NM + SELF_REST_TOL_NM`) takes rest lengths from
-/// `template_geometry` instead of its own geometry, scaled by `1 / (1 + (dev / 0.02)^2)`; a
-/// brace exceeding [`OPEN_BRACE_E_CAP`] is skipped rather than deforming the input.
-///
-/// Rest lengths come from as-built geometry, so any pre-existing KL-to-stem angle is frozen
-/// as-is, not corrected toward A-form.
+/// Fixes relative position AND orientation (an angle term alone leaves twist a zero-energy
+/// mode). An open loop (worst rung beyond `KL_TARGET_NM + SELF_REST_TOL_NM`) sources rest
+/// lengths from `template_geometry` instead, capped by [`OPEN_BRACE_E_CAP`].
 pub fn add_kl_stem_braces(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -1008,22 +846,16 @@ pub fn add_kl_stem_braces(
         if kp.len() < 2 {
             continue;
         }
-        let worst = kp
-            .iter()
-            .map(|&(a, b)| pos.dist(a, b))
-            .fold(0.0_f64, f64::max);
+        let worst = kp.iter().map(|&(a, b)| pos.dist(a, b)).fold(0.0_f64, f64::max);
 
         if worst > KL_TARGET_NM + SELF_REST_TOL_NM {
             // OPEN loop: template rests, softened stiffness, or skip entirely.
             let Some(tmpl) = template_geometry else {
                 continue;
             };
-            for s in kl_stem_pairs(pairs, kp, 12) {
-                let partner_nt = if kp[s.end_idx].0 == s.kl_nt {
-                    kp[s.end_idx].1
-                } else {
-                    kp[s.end_idx].0
-                };
+            for s in kl_stem_pairs(pairs, kp, KL_STEM_MAX_GAP) {
+                let partner_nt =
+                    if kp[s.end_idx].0 == s.kl_nt { kp[s.end_idx].1 } else { kp[s.end_idx].0 };
                 let slots = [
                     (s.kl_nt, s.stem_a),
                     (s.kl_nt, s.stem_b),
@@ -1043,17 +875,8 @@ pub fn add_kl_stem_braces(
                     if 0.5 * soft * dev * dev > OPEN_BRACE_E_CAP {
                         continue;
                     }
-                    let scale = if tmpl[slot] > LONG_BRACE_NM {
-                        long_scale
-                    } else {
-                        1.0
-                    };
-                    new.push(KlEdge {
-                        u,
-                        v,
-                        rest_nm: tmpl[slot],
-                        k: soft * scale,
-                    });
+                    let scale = if tmpl[slot] > LONG_BRACE_NM { long_scale } else { 1.0 };
+                    new.push(KlEdge { u, v, rest_nm: tmpl[slot], k: soft * scale });
                     have.insert((u.min(v), u.max(v)));
                 }
             }
@@ -1061,12 +884,9 @@ pub fn add_kl_stem_braces(
         }
 
         // FORMED loop: caps two hairpin stems, one per side; bracing both stems chains all three into one rigid unit.
-        for s in kl_stem_pairs(pairs, kp, 12) {
-            let partner_nt = if kp[s.end_idx].0 == s.kl_nt {
-                kp[s.end_idx].1
-            } else {
-                kp[s.end_idx].0
-            };
+        for s in kl_stem_pairs(pairs, kp, KL_STEM_MAX_GAP) {
+            let partner_nt =
+                if kp[s.end_idx].0 == s.kl_nt { kp[s.end_idx].1 } else { kp[s.end_idx].0 };
             for (u, v) in [
                 (s.kl_nt, s.stem_a),
                 (s.kl_nt, s.stem_b),
@@ -1082,12 +902,7 @@ pub fn add_kl_stem_braces(
                     continue;
                 }
                 let scale = if d > LONG_BRACE_NM { long_scale } else { 1.0 };
-                new.push(KlEdge {
-                    u,
-                    v,
-                    rest_nm: d,
-                    k: k * scale,
-                });
+                new.push(KlEdge { u, v, rest_nm: d, k: k * scale });
                 have.insert((u.min(v), u.max(v)));
             }
         }
@@ -1133,13 +948,7 @@ pub fn half_runs_want(
         let near: BTreeSet<usize> = bp_nt
             .iter()
             .copied()
-            .filter(|&x| {
-                kl_nt
-                    .iter()
-                    .map(|&y| x.abs_diff(y))
-                    .min()
-                    .is_some_and(|m| m < 6)
-            })
+            .filter(|&x| kl_nt.iter().map(|&y| x.abs_diff(y)).min().is_some_and(|m| m < 6))
             .collect();
         let allnt: Vec<usize> = {
             let mut s: BTreeSet<usize> = kl_nt.iter().copied().collect();
@@ -1170,9 +979,7 @@ pub fn half_runs_want(
 /// The contiguous nucleotide runs making up each kissing loop half, unfiltered by
 /// length and clamped to the coordinate count.
 ///
-/// Differs from [`half_runs`]: keeps a half of any length >= 6, and is the run
-/// list [`correct_bulge_rest`] must use since per-bulge windows can't distinguish
-/// the short leading step from the long one.
+/// Differs from [`half_runs`] (keeps any length >= 6); [`correct_bulge_rest`] must use this list.
 #[must_use]
 pub fn kl_unit_runs(
     pos: &Positions,
@@ -1194,22 +1001,14 @@ pub fn kl_unit_runs(
         let near: BTreeSet<usize> = bp_nt
             .iter()
             .copied()
-            .filter(|&x| {
-                kl_nt
-                    .iter()
-                    .map(|&y| x.abs_diff(y))
-                    .min()
-                    .is_some_and(|m| m < 6)
-            })
+            .filter(|&x| kl_nt.iter().map(|&y| x.abs_diff(y)).min().is_some_and(|m| m < 6))
             .collect();
         let allnt: Vec<usize> = {
             let mut s: BTreeSet<usize> = kl_nt.iter().copied().collect();
             s.extend(near);
             s.into_iter().collect()
         };
-        // Group by strand, not by contiguity. A half is contiguous except that
-        // its outer A:A member can be separated from the KL pairs by the
-        // loop-out, which is unpaired and so absent from both sets.
+        // Group by strand, not contiguity — the outer A:A member can be split off by the loop-out.
         let mut halves: Vec<Vec<usize>> = Vec::new();
         let mut cur = vec![allnt[0]];
         for w in allnt.windows(2) {
@@ -1244,10 +1043,8 @@ pub struct FixtureSite {
 
 /// Locate, per KL half, the unit nucleotides and the terminal base pairs they cap.
 ///
-/// The unit's own pairs must be excluded from the terminal-pair search, or the
-/// search returns a pair made of the loop's own nucleotides and welds it to itself.
-/// When a half is its own whole segment, the anchor is the next stack along the
-/// strand, found by walking outward in index to the first pair in a different segment.
+/// The unit's own pairs must be excluded from the terminal-pair search, or it welds the
+/// loop to itself; a whole-segment half anchors on the next stack found by walking outward.
 #[must_use]
 pub fn kl_fixture_sites(
     pos: &Positions,
@@ -1274,11 +1071,8 @@ pub fn kl_fixture_sites(
     let mut out = Vec::new();
     for kl in kissing_loops {
         for side in 0..2 {
-            let half: HashSet<usize> = kl
-                .pairs
-                .iter()
-                .map(|&(a, b)| if side == 0 { a } else { b })
-                .collect();
+            let half: HashSet<usize> =
+                kl.pairs.iter().map(|&(a, b)| if side == 0 { a } else { b }).collect();
             let mine: Vec<&Vec<usize>> = runs
                 .iter()
                 .filter(|r| r.iter().filter(|x| half.contains(x)).count() >= 3)
@@ -1296,9 +1090,8 @@ pub fn kl_fixture_sites(
             // The stem this unit caps: the segment owning the most nucleotides
             // just outside it.
             let lo = u_min.saturating_sub(4);
-            let near: Vec<usize> = (lo..=u_max + 4)
-                .filter_map(|i| owner.get(&i).copied())
-                .collect();
+            let near: Vec<usize> =
+                (lo..=u_max + 4).filter_map(|i| owner.get(&i).copied()).collect();
             if near.is_empty() {
                 continue;
             }
@@ -1312,9 +1105,7 @@ pub fn kl_fixture_sites(
                 .collect();
 
             if seg.is_empty() {
-                // The half is its own whole segment. Walk outward in index for the
-                // first pair in a different segment — the helix the loop actually
-                // caps. On a tie, the inward (`min - step`) side wins.
+                // Walk outward for the first pair in a different segment; on a tie, inward wins.
                 let mut cand: Vec<usize> = Vec::new();
                 for step in 1..40usize {
                     if let Some(i) = u_min.checked_sub(step) {
@@ -1350,10 +1141,7 @@ pub fn kl_fixture_sites(
             // Terminal base pairs = those closest in index to the unit, sorted by
             // distance from the pair's first member only, with a stable sort.
             seg.sort_by_key(|bp| {
-                unit.iter()
-                    .map(|&i| bp.0.abs_diff(i))
-                    .min()
-                    .unwrap_or(usize::MAX)
+                unit.iter().map(|&i| bp.0.abs_diff(i)).min().unwrap_or(usize::MAX)
             });
             let take = n_terminal.max(1).min(seg.len());
             let term: Vec<usize> = {
@@ -1385,9 +1173,8 @@ fn mode_first_max(near: &[usize]) -> usize {
 
 /// Which members of a KL unit the rigid cage terms may pin, and which to release.
 ///
-/// Returns `(pinned, released)`, both sorted. Pins pseudoknot rung members and A:A
-/// bulge members; releases any remaining unpaired flank between the bulge and the
-/// first rung. A half with no detectable bulge stays fully pinned.
+/// Returns `(pinned, released)`; pins rung and A:A bulge members, releases unpaired flank
+/// between them. A half with no detectable bulge stays fully pinned.
 #[must_use]
 pub fn kl_unit_pinned_members(
     pos: &Positions,
@@ -1395,10 +1182,8 @@ pub fn kl_unit_pinned_members(
     kissing_loops: &[KissingLoop],
     unit: &[usize],
 ) -> (Vec<usize>, Vec<usize>) {
-    let rung: HashSet<usize> = kissing_loops
-        .iter()
-        .flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b]))
-        .collect();
+    let rung: HashSet<usize> =
+        kissing_loops.iter().flat_map(|kl| kl.pairs.iter().flat_map(|&(a, b)| [a, b])).collect();
     let bnt: HashSet<usize> = bulge_pairs(pos, pairs, NONCANONICAL_PAIR_TOL_NM)
         .into_iter()
         .flat_map(|(a, b)| [a, b])
@@ -1407,16 +1192,10 @@ pub fn kl_unit_pinned_members(
         let s: BTreeSet<usize> = unit.iter().copied().collect();
         s.into_iter().collect()
     };
-    let pinned: Vec<usize> = us
-        .iter()
-        .copied()
-        .filter(|i| rung.contains(i) || bnt.contains(i))
-        .collect();
-    let released: Vec<usize> = us
-        .iter()
-        .copied()
-        .filter(|i| !rung.contains(i) && !bnt.contains(i))
-        .collect();
+    let pinned: Vec<usize> =
+        us.iter().copied().filter(|i| rung.contains(i) || bnt.contains(i)).collect();
+    let released: Vec<usize> =
+        us.iter().copied().filter(|i| !rung.contains(i) && !bnt.contains(i)).collect();
     if pinned.is_empty() {
         return (us, Vec::new());
     }
@@ -1434,13 +1213,9 @@ pub struct CageReport {
 
 /// Weld every KL unit to the terminal base pairs of the stem it caps.
 ///
-/// `release_flank` controls whether unpaired flank members are excluded from the
-/// weld set (see [`kl_unit_pinned_members`]).
-///
-/// Every weld is satisfied at `pos` by construction, so this stores no strain in
-/// the built structure. Do not close the stem-to-loop register gap by re-resting
-/// these welds; that trades the junction fix for stem strain or clashes — the gap
-/// must be closed where the unit is posed, not where the stem is welded.
+/// Every weld is satisfied at `pos` by construction, storing no strain. Do not close the
+/// stem-to-loop register gap by re-resting these welds — that trades the fix for stem strain;
+/// close the gap where the unit is posed, not where it's welded.
 pub fn add_kl_fixture(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -1475,36 +1250,20 @@ pub fn add_kl_fixture(
                     continue;
                 }
                 have.insert((u, v));
-                new.push(KlEdge {
-                    u,
-                    v,
-                    rest_nm: pos.dist(u, v),
-                    k: k * scale,
-                });
+                new.push(KlEdge { u, v, rest_nm: pos.dist(u, v), k: k * scale });
             }
         }
     }
     let n_edges = new.len();
     append_edges(model, &new);
-    CageReport {
-        n_edges,
-        n_flank_released: n_released,
-    }
+    CageReport { n_edges, n_flank_released: n_released }
 }
 
 /// Lock each KL half to its own built (motif) conformation.
 ///
-/// An open half is left internally floppy by [`add_kl_stem_braces`] (which uses
-/// `only_formed` so a travelling loop isn't welded shut across the interface); this
-/// adds all intra-half distances at their BUILT separation, keeping a half's shape
-/// while the two halves stay free to travel, rotate and register. Rest lengths come
-/// from `pos`, so the term reads exactly zero at built geometry and stores no strain.
-///
-/// Locking the halves can push mis-registration into the pose, which [`KLPoseTerm`]
-/// is responsible for closing.
-///
-/// Must run BEFORE any force-capped term: that sizes `max_dev` to the edge list, and
-/// appending edges after leaves it short, failing with a broadcast error.
+/// Rest lengths come from `pos`, so the term reads zero at built geometry. Must run BEFORE
+/// any force-capped term: that sizes `max_dev` to the edge list, and appending edges after
+/// leaves it short, failing with a broadcast error.
 pub fn add_kl_half_rigid(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -1527,11 +1286,7 @@ pub fn add_kl_half_rigid(
         if kl.pairs.is_empty() {
             continue;
         }
-        let worst = kl
-            .pairs
-            .iter()
-            .map(|&(a, b)| pos.dist(a, b))
-            .fold(0.0_f64, f64::max);
+        let worst = kl.pairs.iter().map(|&(a, b)| pos.dist(a, b)).fold(0.0_f64, f64::max);
         if all_halves || worst > gap_open_nm {
             target_nt.extend(kl.pairs.iter().flat_map(|&(a, b)| [a, b]));
         }
@@ -1566,41 +1321,26 @@ pub fn add_kl_half_rigid(
                     continue;
                 }
                 have.insert((a, b));
-                new.push(KlEdge {
-                    u: a,
-                    v: b,
-                    rest_nm: pos.dist(a, b),
-                    k,
-                });
+                new.push(KlEdge { u: a, v: b, rest_nm: pos.dist(a, b), k });
             }
         }
     }
     let n_edges = new.len();
     append_edges(model, &new);
-    CageReport {
-        n_edges,
-        n_flank_released: n_released,
-    }
+    CageReport { n_edges, n_flank_released: n_released }
 }
 
 // ─── model mutation helpers ─────────────────────────────────────────────────
 
 /// Every edge on the model as a normalised `(min, max)` pair.
-fn normalised_edge_set(model: &ElasticModel) -> HashSet<(usize, usize)> {
-    model
-        .stretch
-        .edges
-        .iter()
-        .map(|&(a, b)| (a.min(b), a.max(b)))
-        .collect()
+pub fn normalised_edge_set(model: &ElasticModel) -> HashSet<(usize, usize)> {
+    model.stretch.edges.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect()
 }
 
 /// Append edges, keeping **all four** per-edge arrays the same length.
 ///
-/// Forgetting to extend `max_dev` here surfaces as a broadcast error only once some
-/// other term has created a `max_dev` array.
-///
-/// New edges are appended as **uncapped** (`inf`), so these braces are purely harmonic.
+/// New edges are uncapped (`inf`), so these braces are purely harmonic; forgetting to extend
+/// `max_dev` here only surfaces as a broadcast error later, once another term creates one.
 pub fn append_edges(model: &mut ElasticModel, new: &[KlEdge]) {
     if new.is_empty() {
         return;
@@ -1642,10 +1382,8 @@ pub struct KlFormed {
 
 /// The per-loop KL-formed metric.
 ///
-/// A twist-register test with a 5 deg tolerance, not a distance test: correct rung
-/// spacing can still show open. Judge on gap and twist error, never the boolean alone.
-///
-/// Reporting uses the **mean** rung distance; openness elsewhere uses the max.
+/// A twist-register test (5 deg tolerance), not distance; judge on gap and twist together.
+/// Reporting uses the **mean** rung distance — openness elsewhere uses the max.
 #[must_use]
 pub fn kl_formed_report(
     pos_relaxed: &Positions,
@@ -1660,18 +1398,11 @@ pub fn kl_formed_report(
             let mean_nm = if kl.pairs.is_empty() {
                 f64::NAN
             } else {
-                kl.pairs
-                    .iter()
-                    .map(|&(i, j)| pos_relaxed.dist(i, j))
-                    .sum::<f64>()
+                kl.pairs.iter().map(|&(i, j)| pos_relaxed.dist(i, j)).sum::<f64>()
                     / kl.pairs.len() as f64
             };
             let err = twist_error_with(pos_relaxed, &kl.pairs, reference);
-            let worst = kl
-                .pairs
-                .iter()
-                .map(|&(i, j)| pos_built.dist(i, j))
-                .fold(0.0_f64, f64::max);
+            let worst = kl.pairs.iter().map(|&(i, j)| pos_built.dist(i, j)).fold(0.0_f64, f64::max);
             KlFormed {
                 key: kl.key.clone(),
                 mean_distance_ang: mean_nm * 10.0,
@@ -1691,9 +1422,7 @@ pub fn kl_formed_count(report: &[KlFormed]) -> (usize, usize) {
 
 /// Central-difference gradient check, shared by the term tests.
 ///
-/// Reports the worst error relative to the largest gradient component over the
-/// probe, not per-coordinate: at an exact minimum a per-coordinate ratio is
-/// meaningless since both values sit at the noise floor.
+/// Reports error relative to the largest gradient component over the probe, not per-coordinate.
 #[cfg(test)]
 pub(crate) fn max_rel_fd_error<F>(
     pos: &Positions,
@@ -1721,332 +1450,19 @@ where
             let mut r = pm.row(i);
             r[d] -= h;
             pm.set_row(i, r);
-            fds.push((
-                i,
-                d,
-                (energy_gradient(&pp).0 - energy_gradient(&pm).0) / (2.0 * h),
-            ));
+            fds.push((i, d, (energy_gradient(&pp).0 - energy_gradient(&pm).0) / (2.0 * h)));
         }
     }
 
-    // Scale on the larger of the analytic and finite-difference magnitudes:
-    // scaling on the analytic magnitude alone would let an all-zero analytic
-    // gradient score a perfect 0.0 relative error against any finite difference.
-    let scale = fds
-        .iter()
-        .map(|&(i, d, fd)| fd.abs().max(g[i * 3 + d].abs()))
-        .fold(0.0_f64, f64::max);
+    // Scale on the LARGER of analytic/finite-difference magnitude, or an all-zero analytic gradient scores a perfect 0.0.
+    let scale =
+        fds.iter().map(|&(i, d, fd)| fd.abs().max(g[i * 3 + d].abs())).fold(0.0_f64, f64::max);
     if scale < 1e-12 {
         return 0.0; // genuinely flat over the probe: nothing to check
     }
-    fds.iter()
-        .map(|&(i, d, fd)| (fd - g[i * 3 + d]).abs() / scale)
-        .fold(0.0_f64, f64::max)
+    fds.iter().map(|&(i, d, fd)| (fd - g[i * 3 + d]).abs() / scale).fold(0.0_f64, f64::max)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::geom::dist;
-
-    /// Axial stagger between the two strands of the synthetic loop, nm.
-    /// Zero stagger gives `diagA == diagB` exactly, carrying no register information.
-    const STAGGER_NM: f64 = 0.30;
-
-    /// A synthetic 6-bp KL duplex: two helical strands at radius `r`, twisting
-    /// `0.35 rad` per step, with strand `j` staggered `stagger` along the axis.
-    fn synthetic_kl_staggered(stagger: f64) -> (Positions, Vec<(usize, usize)>) {
-        let n = 6;
-        let rise = 0.51;
-        let r = 0.5 * KL_TARGET_NM;
-        let mut rows = Vec::new();
-        // strand i: indices 0..6
-        for k in 0..n {
-            let th = 0.35 * k as f64;
-            rows.push([-r * th.cos(), -r * th.sin(), rise * k as f64]);
-        }
-        // strand j: indices 6..12, paired with i at the same k, staggered in z
-        for k in 0..n {
-            let th = 0.35 * k as f64;
-            rows.push([r * th.cos(), r * th.sin(), rise * k as f64 + stagger]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let pairs: Vec<(usize, usize)> = (0..n).map(|k| (k, n + k)).collect();
-        (pos, pairs)
-    }
-
-    fn synthetic_kl() -> (Positions, Vec<(usize, usize)>) {
-        synthetic_kl_staggered(STAGGER_NM)
-    }
-
-    #[test]
-    fn template_has_sixteen_entries_six_rungs_and_two_diagonal_families() {
-        let (pos, kl) = synthetic_kl();
-        let t = kl_template(&pos, &kl);
-        assert_eq!(t.len(), 16, "6 rungs + 5 + 5 diagonals");
-        let (rungs, diags) = split_template(&t);
-        assert_eq!(rungs.len(), 6);
-        assert_eq!(diags.len(), 10);
-        // The two families must be interleaved A, B, A, B, ... in template order.
-        for (n, d) in diags.iter().enumerate() {
-            if n % 2 == 0 {
-                assert_eq!(d.b.1, d.a.1 + 1, "family A is (i,k)-(j,k+1)");
-            } else {
-                assert_eq!(d.a.1, d.b.1 + 1, "family B is (i,k+1)-(j,k)");
-            }
-        }
-    }
-
-    #[test]
-    fn the_two_diagonal_families_differ_which_is_the_handedness() {
-        let (pos, kl) = synthetic_kl();
-        let t = kl_template(&pos, &kl);
-        let (_, diags) = split_template(&t);
-        let a: Vec<f64> = diags.iter().step_by(2).map(|d| d.rest_nm).collect();
-        let b: Vec<f64> = diags.iter().skip(1).step_by(2).map(|d| d.rest_nm).collect();
-        let mean_a = a.iter().sum::<f64>() / a.len() as f64;
-        let mean_b = b.iter().sum::<f64>() / b.len() as f64;
-        assert!(
-            (mean_a - mean_b).abs() > 0.1,
-            "diagonal families must differ; got {mean_a} vs {mean_b}. \
-             A symmetric template has no chirality and leaves twist a free mode."
-        );
-    }
-
-    #[test]
-    fn a_mirror_image_lifts_the_identical_template() {
-        // A reflection is an isometry, so it preserves every pairwise distance and
-        // `kl_template` cannot see it; the 16 constraints encode strand register, not handedness.
-        let (pos, kl) = synthetic_kl();
-        let t = kl_template(&pos, &kl);
-        let mirrored =
-            Positions::from_rows(&pos.rows().map(|r| [r[0], -r[1], r[2]]).collect::<Vec<_>>());
-        let tm = kl_template(&mirrored, &kl);
-        for (a, b) in t.iter().zip(&tm) {
-            assert!((a.rest_nm - b.rest_nm).abs() < 1e-15);
-        }
-    }
-
-    #[test]
-    fn the_diagonals_are_the_only_channel_that_carries_strand_stagger() {
-        // Flip the sign of the axial stagger: rung lengths are unchanged, so a rungs-only
-        // restraint can't tell the registers apart, while the two diagonal families exchange values.
-        let (p_plus, kl) = synthetic_kl_staggered(STAGGER_NM);
-        let (p_minus, _) = synthetic_kl_staggered(-STAGGER_NM);
-        let (r_plus, d_plus) = split_template(&kl_template(&p_plus, &kl));
-        let (r_minus, d_minus) = split_template(&kl_template(&p_minus, &kl));
-
-        for (a, b) in r_plus.iter().zip(&r_minus) {
-            assert!(
-                (a.rest_nm - b.rest_nm).abs() < 1e-14,
-                "rungs are blind to the stagger: {} vs {}",
-                a.rest_nm,
-                b.rest_nm
-            );
-        }
-        for n in (0..d_plus.len()).step_by(2) {
-            assert!(
-                (d_plus[n].rest_nm - d_minus[n + 1].rest_nm).abs() < 1e-14,
-                "flipping the stagger must swap family A entry {n} with family B"
-            );
-        }
-        // With zero stagger the two families collapse onto each other, i.e. the
-        // template carries no register information at all.
-        let (p_flat, _) = synthetic_kl_staggered(0.0);
-        let (_, d_flat) = split_template(&kl_template(&p_flat, &kl));
-        for n in (0..d_flat.len()).step_by(2) {
-            assert!((d_flat[n].rest_nm - d_flat[n + 1].rest_nm).abs() < 1e-14);
-        }
-    }
-
-    #[test]
-    fn apply_template_resolves_sites_and_preserves_order() {
-        let (pos, kl) = synthetic_kl();
-        let t = kl_template(&pos, &kl);
-        let e = apply_template_default(&kl, &t).unwrap();
-        assert_eq!(e.len(), 16);
-        for (n, ed) in e.iter().enumerate() {
-            assert!((dist(pos.row(ed.u), pos.row(ed.v)) - t[n].rest_nm).abs() < 1e-12);
-            assert_eq!(ed.k, K_KL_PHYSICAL);
-        }
-        // rung 0 must join fwd[0] with its antiparallel partner
-        assert_eq!((e[0].u, e[0].v), kl[0]);
-    }
-
-    #[test]
-    fn apply_template_errors_when_the_loop_is_shorter_than_the_template() {
-        let (pos, kl) = synthetic_kl();
-        let t = kl_template(&pos, &kl);
-        assert!(apply_template_default(&kl[..4], &t).is_err());
-        // ...and succeeds once truncated, which is what a mixed-length design needs.
-        let t4 = truncate_template(&t, 4).unwrap();
-        assert_eq!(t4.len(), 4 + 3 + 3);
-        assert!(apply_template_default(&kl[..4], &t4).is_ok());
-    }
-
-    #[test]
-    fn truncate_template_errors_when_nothing_survives() {
-        let (pos, kl) = synthetic_kl();
-        let t = kl_template(&pos, &kl);
-        assert!(truncate_template(&t, 0).is_err());
-    }
-
-    #[test]
-    fn twist_error_is_zero_against_the_profile_the_loop_itself_measures() {
-        let (pos, kl) = synthetic_kl();
-        let g = kl_geometry(&pos, &kl);
-        assert!(twist_error_with(&pos, &kl, &g.twist_deg).abs() < 1e-12);
-        assert_eq!(g.twist_deg[0], 0.0, "rung 1 is the reference, so exactly 0");
-        assert_eq!(g.pair_distances.len(), 6);
-        assert_eq!(g.rise_i.len(), 5);
-    }
-
-    #[test]
-    fn twist_error_compares_only_the_overlapping_prefix() {
-        let (pos, kl) = synthetic_kl();
-        // A 4-bp loop scored against the 6-entry default uses 4 entries.
-        let e4 = twist_error(&pos, &kl[..4]);
-        let g4 = kl_geometry(&pos, &kl[..4]);
-        let want: f64 = (0..4)
-            .map(|i| (g4.twist_deg[i] - KL_REFERENCE_TWIST_DEG[i]).powi(2))
-            .sum::<f64>()
-            / 4.0;
-        assert!((e4 - want.sqrt()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn openness_uses_the_max_gap_not_the_mean() {
-        // A partially zipped loop: first pairs formed, last splayed. The mean
-        // reports it closed; the max does not.
-        let mut rows: Vec<Vec3> = Vec::new();
-        for k in 0..6 {
-            rows.push([0.0, 0.0, 0.51 * k as f64]);
-        }
-        for k in 0..6 {
-            let gap = 1.0 + 0.28 * k as f64; // 1.00 .. 2.40 nm
-            rows.push([gap, 0.0, 0.51 * k as f64]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let kl: Vec<(usize, usize)> = (0..6).map(|k| (k, 6 + k)).collect();
-        let g = kl_geometry(&pos, &kl);
-        assert!(
-            (g.mean_gap_nm() - KL_TARGET_NM).abs() < 0.72,
-            "the mean is misleadingly close to target"
-        );
-        assert!(g.max_gap_nm() > 2.3, "the max sees the splayed end");
-        assert!(g.spread_nm() > HINGE_SPREAD_NM);
-        assert!(
-            is_hinged(&pos, &kl),
-            "closed at one end, splayed at the other"
-        );
-    }
-
-    #[test]
-    fn a_uniformly_open_loop_is_not_hinged_and_keeps_its_diagonals() {
-        // A uniformly open loop: rungs-only closes it at 82.5 deg of twist error,
-        // so it must keep its diagonals.
-        let mut rows: Vec<Vec3> = Vec::new();
-        for k in 0..6 {
-            rows.push([0.0, 0.0, 0.51 * k as f64]);
-        }
-        for k in 0..6 {
-            rows.push([2.65 - 0.072 * k as f64, 0.0, 0.51 * k as f64]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let kl: Vec<(usize, usize)> = (0..6).map(|k| (k, 6 + k)).collect();
-        assert!((kl_geometry(&pos, &kl).spread_nm() - 0.36).abs() < 1e-9);
-        assert!(!is_hinged(&pos, &kl));
-    }
-
-    #[test]
-    fn a_two_pair_loop_is_never_hinged() {
-        let (pos, kl) = synthetic_kl();
-        assert!(
-            !is_hinged(&pos, &kl[..2]),
-            "fewer than 3 pairs: Python returns False"
-        );
-    }
-
-    #[test]
-    fn template_is_connected_judges_rungs_only() {
-        let (pos, kl) = synthetic_kl();
-        let t = kl_template(&pos, &kl);
-        assert!(template_is_connected(&pos, &kl, &t, PHASE_LOCK_TOL_NM));
-        // Break a diagonal only, by rotating one strand about the rung axis: the
-        // rungs still measure right, so the gate must still say connected.
-        let mut rows: Vec<Vec3> = pos.rows().collect();
-        for k in 0..6 {
-            let r = rows[6 + k];
-            rows[6 + k] = [r[0], r[1], r[2] + 0.0];
-        }
-        assert!(template_is_connected(
-            &Positions::from_rows(&rows),
-            &kl,
-            &t,
-            PHASE_LOCK_TOL_NM
-        ));
-        // ...and a loop shorter than the rung span is not connected.
-        assert!(!template_is_connected(
-            &pos,
-            &kl[..3],
-            &t,
-            PHASE_LOCK_TOL_NM
-        ));
-    }
-
-    #[test]
-    fn deposited_template_is_more_asymmetric_than_a_coarse_lift() {
-        let t = kl_template_deposited(6);
-        assert_eq!(t.len(), 16);
-        let asym = KL_DEPOSITED_DIAG_A_NM - KL_DEPOSITED_DIAG_B_NM;
-        assert!((asym - 0.579).abs() < 1e-9, "deposited asymmetry 0.579 nm");
-        let (pos, kl) = synthetic_kl();
-        let c = kl_template(&pos, &kl);
-        let (_, cd) = split_template(&c);
-        let coarse_asym = cd[0].rest_nm - cd[1].rest_nm;
-        assert!(
-            coarse_asym.abs() < asym,
-            "the coarse lift is less asymmetric, i.e. underwound"
-        );
-    }
-
-    #[test]
-    fn median_matches_numpy_on_even_counts() {
-        assert!((median(&mut [1.0, 2.0, 3.0, 4.0]) - 2.5).abs() < 1e-15);
-        assert!((median(&mut [3.0, 1.0, 2.0]) - 2.0).abs() < 1e-15);
-        assert!(median(&mut []).is_nan());
-    }
-
-    #[test]
-    fn mode_first_max_breaks_ties_toward_the_smaller_index() {
-        assert_eq!(mode_first_max(&[3, 3, 7, 7]), 3);
-        assert_eq!(mode_first_max(&[9, 4, 4]), 4);
-    }
-
-    #[test]
-    fn kl_formed_reports_gap_closed_and_register_wrong_as_not_formed() {
-        // Every rung at target, twist profile flat: a distance test passes but the
-        // metric must not.
-        let mut rows: Vec<Vec3> = Vec::new();
-        for k in 0..6 {
-            rows.push([0.0, 0.0, 0.51 * k as f64]);
-        }
-        for k in 0..6 {
-            rows.push([KL_TARGET_NM, 0.0, 0.51 * k as f64]);
-        }
-        let pos = Positions::from_rows(&rows);
-        let kl = KissingLoop::from_ranges("x", (0, 5), (6, 11), f64::NAN, 1.0);
-        // from_ranges pairs antiparallel, so rebuild the parallel list this
-        // synthetic geometry describes.
-        let mut flat = kl.clone();
-        flat.pairs = (0..6).map(|k| (k, 6 + k)).collect();
-        let rep = kl_formed_report(&pos, &pos, &[flat], &KL_REFERENCE_TWIST_DEG, 5.0);
-        assert!(
-            (rep[0].mean_distance_ang - 10.222).abs() < 1e-9,
-            "gap is at target"
-        );
-        assert!(rep[0].twist_error_deg > 90.0, "but the register is flat");
-        assert!(!rep[0].formed);
-        assert_eq!(kl_formed_count(&rep), (0, 1));
-    }
-}
+#[path = "../tests/model_kissing_loop.rs"]
+mod tests;

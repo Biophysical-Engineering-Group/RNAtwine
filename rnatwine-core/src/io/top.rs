@@ -33,13 +33,9 @@ pub fn read_sequence(top_path: impl AsRef<Path>) -> Vec<char> {
 /// `T`, and the degenerate codes `N` (any) and `K` (G/U).
 pub const PLACEHOLDER_ALPHABET: &str = "ACGUTNKacgutnk";
 
-/// [`read_sequence`] widened to accept the `N`/`K` placeholders used before
-/// sequence design.
+/// [`read_sequence`] widened to accept `N`/`K` placeholders used before sequence design.
 ///
-/// A placeholder-bearing `.top` (e.g. `NNNKNNN...UUCG...`) makes
-/// [`read_sequence`] return `[]`: the new-format branch rejects the token as
-/// non-base, then the legacy branch finds no single-character column 2.
-/// Callers that only need `N` as "unknown base" should use this.
+/// Use this when [`read_sequence`] would return `[]` on a placeholder-bearing `.top`.
 #[must_use]
 pub fn read_sequence_with_placeholders(top_path: impl AsRef<Path>) -> Vec<char> {
     read_sequence_impl(top_path, PLACEHOLDER_ALPHABET)
@@ -57,10 +53,8 @@ fn read_sequence_impl(top_path: impl AsRef<Path>, alphabet: &str) -> Vec<char> {
     }
 
     let is_base = |t: &str| !t.is_empty() && t.chars().all(|c| alphabet.contains(c));
-    let toks: Vec<&str> = lines[1]
-        .split_whitespace()
-        .filter(|t| is_base(t) && !t.contains('='))
-        .collect();
+    let toks: Vec<&str> =
+        lines[1].split_whitespace().filter(|t| is_base(t) && !t.contains('=')).collect();
     if !toks.is_empty() {
         return toks
             .concat()
@@ -120,18 +114,14 @@ mod tests {
 
     #[test]
     fn a_legacy_topology_returns_one_base_not_the_whole_strand() {
-        // Reproduces an upstream bug: must not be fixed. The new-format branch
-        // keeps the base-only token `G` from the legacy line `0 G -1 1`, returning
-        // a one-character sequence instead of running the legacy loop.
+        // Reproduces an upstream bug, must not be fixed: returns a one-character sequence.
         let p = write("legacy.top", "3 1\n0 G -1 1\n0 A 0 2\n0 U 1 -1\n");
         assert_eq!(read_sequence(&p), vec!['G']);
     }
 
     #[test]
     fn the_legacy_branch_is_reachable_only_when_line_2_has_no_base_token() {
-        // Legacy branch runs only when line 2 has no all-base token. It then
-        // iterates lines[1:], which still includes line 2, filtered by its own
-        // ACGUT check; the first nucleotide is lost either way.
+        // Legacy branch also loses the first nucleotide (line 2 is re-filtered by its ACGUT check).
         let p = write("legacy_x.top", "3 1\n0 X -1 1\n0 A 0 2\n0 U 1 -1\n");
         assert_eq!(read_sequence(&p), vec!['A', 'U']);
     }
@@ -143,17 +133,11 @@ mod tests {
 
     #[test]
     fn placeholders_are_rejected_by_the_python_reader_and_kept_by_the_widened_one() {
-        let p = write(
-            "placeholder.top",
-            "8 1 5->3\nNNNKUUCG type=RNA circular=false \n",
-        );
+        let p = write("placeholder.top", "8 1 5->3\nNNNKUUCG type=RNA circular=false \n");
         assert!(
             read_sequence(&p).is_empty(),
             "Python's base-set check rejects an N/K token, so the sequence is empty"
         );
-        assert_eq!(
-            read_sequence_with_placeholders(&p),
-            "NNNKUUCG".chars().collect::<Vec<_>>()
-        );
+        assert_eq!(read_sequence_with_placeholders(&p), "NNNKUUCG".chars().collect::<Vec<_>>());
     }
 }

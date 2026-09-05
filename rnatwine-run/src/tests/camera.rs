@@ -1,0 +1,229 @@
+use super::*;
+
+fn ring(n: usize, r: f64, z_wave: f64) -> Positions {
+    // A closed ring with a slight out-of-plane wave: three distinct
+    // principal extents, so only the signs are in question.
+    let rows: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = i as f64 / n as f64 * std::f64::consts::TAU;
+            [r * t.cos(), 0.6 * r * t.sin(), z_wave * (2.0 * t).sin()]
+        })
+        .collect();
+    Positions::from_rows(&rows)
+}
+
+#[test]
+fn the_canonical_frame_is_invariant_to_flipping_the_input_axes() {
+    // Negate an input axis to simulate the SVD resolving sign the other way; canonical frame must match up to the deadband.
+    let p = ring(64, 8.0, 1.5);
+    let mirrored = Positions::from_rows(
+        &(0..p.len())
+            .map(|i| {
+                let r = p.row(i);
+                [-r[0], r[1], -r[2]]
+            })
+            .collect::<Vec<_>>(),
+    );
+    let a = canonical_frame(&p, None);
+    let b = canonical_frame(&mirrored, None);
+    // A rigid reflection of the input about two axes is a rotation, so the
+    // canonical projections must agree coordinate for coordinate.
+    for i in 0..p.len() {
+        for k in 0..3 {
+            let (x, y) = (a.pos.row(i)[k], b.pos.row(i)[k]);
+            assert!((x - y).abs() < 1e-9, "nt {i} axis {k}: {x} vs {y}");
+        }
+    }
+}
+
+#[test]
+fn the_canonical_frame_stays_right_handed() {
+    // An odd number of sign flips is a reflection; RNA handedness is
+    // physical, so a mirrored render is a wrong picture.
+    for wave in [0.0, 0.5, 1.5, 4.0] {
+        let f = canonical_frame(&ring(48, 6.0, wave), None);
+        assert!(frame_det(f.flips) > 0.0, "wave {wave}: flips {:?}", f.flips);
+    }
+}
+
+#[test]
+fn the_sign_reference_skips_nucleotides_inside_the_deadband() {
+    // Nucleotide 0 sits at the centroid (projects to zero), isolating sign as the only question that float noise could otherwise decide.
+    let rows = vec![
+        [0.0, 0.0, 0.0],
+        [-6.0, -2.0, -1.3],
+        [6.5, 2.2, 0.4],
+        [-3.2, 2.5, 1.9],
+        [3.0, -2.9, -1.4],
+        [1.4, 0.6, 2.2],
+        [-1.7, -0.4, -1.8],
+    ];
+    let p = Positions::from_rows(&rows);
+    // The premise: nucleotide 0 really is inside the deadband on every axis.
+    let raw = rnatwine_core::analysis::report::principal_frame(&p, None);
+    for k in 0..3 {
+        assert!(
+            raw.row(0)[k].abs() <= SIGN_DEADBAND,
+            "fixture is wrong: nt 0 projects to {} on axis {k}",
+            raw.row(0)[k]
+        );
+    }
+
+    let f = canonical_frame(&p, None);
+    for k in 0..3 {
+        assert_ne!(f.reference_nt[k], Some(0), "axis {k} picked a deadband nucleotide");
+    }
+    assert!(frame_det(f.flips) > 0.0);
+}
+
+#[test]
+fn canonical_framing_is_bit_reproducible_across_repeated_calls() {
+    let p = ring(100, 12.0, 2.0);
+    let a = canonical_frame(&p, None);
+    let b = canonical_frame(&p, None);
+    assert_eq!(a.flips, b.flips);
+    assert_eq!(a.pos.as_slice(), b.pos.as_slice());
+}
+
+#[test]
+fn bounds_of_an_empty_cloud_are_finite() {
+    let b = Bounds::of(&[]);
+    assert!(b.radius().is_finite() && b.radius() > 0.0);
+}
+
+#[test]
+fn the_default_camera_frames_the_whole_bounding_sphere() {
+    let pts: Vec<Vec3> = (0..50)
+        .map(|i| {
+            let t = i as f32 * 0.3;
+            [t.cos() * 9.0, t.sin() * 5.0, (t * 0.5).sin()]
+        })
+        .collect();
+    let b = Bounds::of(&pts);
+    let cam = Camera::framing(&b, 45_f32.to_radians());
+    let vp = cam.view_projection(1.0, b.radius());
+    for p in &pts {
+        let c = vp.project_point(*p).expect("point behind eye");
+        assert!(c[0].abs() <= 1.0 && c[1].abs() <= 1.0, "outside frustum: {c:?}");
+        assert!((0.0..=1.0).contains(&c[2]), "outside depth range: {c:?}");
+    }
+}
+
+#[test]
+fn orbit_preserves_the_eye_to_target_distance() {
+    let mut cam = Camera::framing(&Bounds::of(&[[-5.0; 3], [5.0; 3]]), 0.8);
+    let d0 = cam.distance;
+    for _ in 0..40 {
+        cam.orbit(0.13, -0.07);
+        assert!((length(sub(cam.eye(), cam.target)) - d0).abs() < 1e-3);
+    }
+    // And the quaternion must not drift off the unit sphere over a long
+    // interaction — this is why `orbit` renormalises.
+    let n: f32 = cam.rotation.iter().map(|x| x * x).sum();
+    assert!((n - 1.0).abs() < 1e-5, "quaternion norm drifted to {n}");
+}
+
+#[test]
+fn a_ray_through_the_viewport_centre_hits_the_target() {
+    let cam = Camera::framing(&Bounds::of(&[[-3.0; 3], [3.0; 3]]), 0.9);
+    let (o, d) = cam.ray(0.0, 0.0, 1.6);
+    let hit = ray_point_distance(o, d, cam.target).expect("target behind camera");
+    assert!(hit.0 < 1e-4, "centre ray missed the target by {}", hit.0);
+}
+
+#[test]
+fn zoom_is_multiplicative_and_reversible() {
+    let mut cam = Camera::framing(&Bounds::of(&[[-1.0; 3], [1.0; 3]]), 0.9);
+    let d0 = cam.distance;
+    cam.zoom(120.0);
+    cam.zoom(-120.0);
+    assert!((cam.distance - d0).abs() / d0 < 1e-5);
+}
+
+#[test]
+fn a_point_behind_the_camera_is_not_pickable() {
+    let cam = Camera::framing(&Bounds::of(&[[-2.0; 3], [2.0; 3]]), 0.9);
+    let (o, d) = cam.ray(0.0, 0.0, 1.0);
+    let behind = add(o, scale(d, -5.0));
+    assert!(ray_point_distance(o, d, behind).is_none());
+}
+
+#[test]
+fn looking_down_the_long_axis_actually_points_along_it() {
+    // The preset is only useful if it does what its name says. The canonical
+    // frame puts the long axis on X, so DownLong's forward must be +/-X.
+    let mut cam = Camera::framing(&Bounds::of(&[[0.0; 3], [10.0, 1.0, 1.0]]), 0.9);
+    cam.view_preset(ViewPreset::DownLong);
+    let (_, _, fwd) = cam.basis();
+    assert!(fwd[0].abs() > 0.999, "forward is {fwd:?}, not along X");
+
+    cam.view_preset(ViewPreset::DownSecond);
+    let (_, _, fwd) = cam.basis();
+    assert!(fwd[1].abs() > 0.999, "forward is {fwd:?}, not along Y");
+
+    cam.view_preset(ViewPreset::Canonical);
+    let (_, _, fwd) = cam.basis();
+    assert!(fwd[2].abs() > 0.999, "canonical must look down Z, got {fwd:?}");
+}
+
+#[test]
+fn a_quarter_roll_keeps_the_view_direction_and_turns_the_up_vector() {
+    let mut cam = Camera::framing(&Bounds::of(&[[0.0; 3], [10.0, 1.0, 1.0]]), 0.9);
+    let (_, up0, fwd0) = cam.basis();
+    cam.view_preset(ViewPreset::RollQuarter);
+    let (_, up1, fwd1) = cam.basis();
+    for k in 0..3 {
+        assert!((fwd0[k] - fwd1[k]).abs() < 1e-5, "a roll changed the view direction");
+    }
+    let dot: f32 = (0..3).map(|k| up0[k] * up1[k]).sum();
+    assert!(dot.abs() < 1e-5, "up did not turn a quarter: dot {dot}");
+}
+
+#[test]
+fn a_preset_moves_the_camera_and_nothing_else() {
+    let b = Bounds::of(&[[0.0; 3], [10.0, 1.0, 1.0]]);
+    let mut cam = Camera::framing(&b, 0.9);
+    let (t, d) = (cam.target, cam.distance);
+    cam.view_preset(ViewPreset::DownLong);
+    assert_eq!(cam.target, t, "a preset moved the target");
+    assert!((cam.distance - d).abs() < 1e-9, "a preset changed the distance");
+}
+
+#[test]
+fn the_reported_aspects_are_the_ones_each_preset_would_actually_show() {
+    // Measured extents of an elongated design, canonical frame, built geometry.
+    let b = Bounds::of(&[[0.0; 3], [39.4, 19.3, 17.2]]);
+    let a: std::collections::HashMap<_, _> = framing_aspects(&b).into_iter().collect();
+    // Canonical shows x against y.
+    assert!((a[&ViewPreset::Canonical] - 39.4 / 19.3).abs() < 1e-4);
+    // DownLong shows the cross-section, y against z — much rounder.
+    assert!((a[&ViewPreset::DownLong] - 19.3 / 17.2).abs() < 1e-4);
+    assert!(
+        a[&ViewPreset::DownLong] < a[&ViewPreset::Canonical],
+        "looking down the long axis must be the rounder view"
+    );
+    // DownSecond shows x against z.
+    assert!((a[&ViewPreset::DownSecond] - 39.4 / 17.2).abs() < 1e-4);
+}
+
+#[test]
+fn an_aspect_is_never_reported_below_one() {
+    // The ratio is longer-over-shorter, so a tall-narrow design reports the
+    // same number as the wide-flat one it is a rotation of.
+    for b in [Bounds::of(&[[0.0; 3], [10.0, 2.0, 1.0]]), Bounds::of(&[[0.0; 3], [2.0, 10.0, 1.0]])]
+    {
+        for (p, r) in framing_aspects(&b) {
+            assert!(r >= 1.0 - 1e-6, "{p:?} reported {r}");
+        }
+    }
+}
+
+#[test]
+fn a_degenerate_extent_does_not_divide_by_zero() {
+    // A single point, and a perfectly planar design.
+    for b in [Bounds::of(&[[1.0; 3]]), Bounds::of(&[[0.0; 3], [10.0, 5.0, 0.0]])] {
+        for (_, r) in framing_aspects(&b) {
+            assert!(r.is_finite(), "aspect must stay finite, got {r}");
+        }
+    }
+}

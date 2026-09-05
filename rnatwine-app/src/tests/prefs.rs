@@ -1,0 +1,88 @@
+use super::*;
+
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("rnatwine_prefs_{name}"));
+    std::fs::remove_dir_all(&d).ok();
+    std::fs::create_dir_all(&d).expect("scratch");
+    d
+}
+
+#[test]
+fn a_folder_written_is_a_folder_read_back() {
+    let d = scratch("roundtrip");
+    let p = d.join("prefs.json");
+    let want = Prefs {
+        last_folder: Some(PathBuf::from("/home/someone/rna/my_designs")),
+        last_design: Some("my_design".into()),
+    };
+    assert!(want.save_to(&p));
+    assert_eq!(Prefs::load_from(&p), want);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn no_preferences_file_yields_the_defaults_rather_than_an_error() {
+    let p = std::env::temp_dir().join("rnatwine_prefs_absent").join("prefs.json");
+    assert_eq!(Prefs::load_from(&p), Prefs::default());
+}
+
+#[test]
+fn a_corrupt_file_does_not_stop_the_app_launching() {
+    // A corrupt preferences file must not prevent the app from launching.
+    let d = scratch("corrupt");
+    let p = d.join("prefs.json");
+    for junk in ["", "{", "not json at all", "{\"last_folder\": ", "\0\0\0"] {
+        std::fs::write(&p, junk).expect("w");
+        let got = Prefs::load_from(&p);
+        assert_eq!(got.last_folder, None, "junk {junk:?}");
+    }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn an_empty_field_reads_as_absent_not_as_an_empty_path() {
+    // An empty string would become PathBuf::from(""), which resolves to the
+    // current working directory rather than no folder.
+    let d = scratch("emptyfield");
+    let p = d.join("prefs.json");
+    Prefs::default().save_to(&p);
+    let got = Prefs::load_from(&p);
+    assert_eq!(got.last_folder, None);
+    assert_eq!(got.last_design, None);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn a_path_with_a_quote_or_backslash_survives_the_round_trip() {
+    let d = scratch("escapes");
+    let p = d.join("prefs.json");
+    let want = Prefs {
+        last_folder: Some(PathBuf::from(r#"/tmp/we"ird\path"#)),
+        last_design: Some(r#"a"b"#.into()),
+    };
+    assert!(want.save_to(&p));
+    assert_eq!(Prefs::load_from(&p), want);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn saving_into_an_unwritable_location_reports_false_and_does_not_panic() {
+    // A save that cannot happen must return false rather than panicking.
+    let d = scratch("unwritable");
+    let blocker = d.join("i_am_a_file_not_a_directory");
+    std::fs::write(&blocker, b"x").expect("write blocker");
+    let p = blocker.join("prefs.json");
+    assert!(
+        !Prefs::default().save_to(&p),
+        "save_to({}) should fail: its parent is a file",
+        p.display()
+    );
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn the_default_location_is_under_a_config_directory() {
+    if let Some(p) = Prefs::path() {
+        assert!(p.ends_with("rnatwine/prefs.json"), "{}", p.display());
+    }
+}

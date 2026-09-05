@@ -35,8 +35,5 @@ fn the_seam_the_renderer_declared_is_now_implemented() {
         0.02,
         None,
     );
-    assert!(
-        !d.is_empty(),
-        "the wired source must produce drawable geometry"
-    );
+    assert!(!d.is_empty(), "the wired source must produce drawable geometry");
 }

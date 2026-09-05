@@ -20,9 +20,7 @@ pub fn wc_complement(b: char) -> Option<char> {
 
 /// The base forced at a non-canonical same-base pair.
 ///
-/// The A:A symmetric bulge that flanks every kissing loop in this design family
-/// has both members adenine, so complementing it would write A:U and destroy the
-/// motif's identity.
+/// The A:A bulge flanking each kissing loop has both members adenine; complementing it would write A:U and break the motif.
 pub const NONCANONICAL_SAME_BASE: char = 'A';
 
 /// The outcome of a [`random_sequence`] draw.
@@ -44,11 +42,9 @@ pub struct RandomSequenceReport {
     pub seed: u64,
 }
 
-/// numpy's PCG64 XSL-RR 128/64, seeded the way `default_rng(seed)` seeds it.
+/// numpy's PCG64 XSL-RR 128/64, seeded to match `default_rng(seed)`.
 ///
-/// The stream must match numpy's bit-for-bit: this generator places bases for
-/// designs with N/K placeholders, and any divergence would export a different
-/// molecule than the reference.
+/// Must match numpy bit-for-bit: this generator places bases at placeholder positions, and any divergence exports a different molecule.
 #[derive(Debug, Clone, Copy)]
 pub struct Pcg64 {
     state: u128,
@@ -61,9 +57,7 @@ impl Pcg64 {
 
     /// Seed exactly as `numpy.random.default_rng(seed)` does.
     ///
-    /// Runs the seed through `SeedSequence(seed).generate_state(4, uint64)` to
-    /// get a 128-bit state and a 128-bit sequence selector, then does one LCG
-    /// step, adds the state, and steps again.
+    /// Derives a 128-bit state and selector via `SeedSequence`, then advances the LCG twice.
     #[must_use]
     pub fn new(seed: u64) -> Self {
         let w = seed_sequence_state4(seed);
@@ -111,10 +105,7 @@ impl Pcg64 {
 
 /// numpy's `SeedSequence(seed).generate_state(4, dtype=uint64)`.
 ///
-/// The SeedSequence hashing mix, as numpy implements it: a 32-bit entropy pool
-/// seeded from the entropy and the (empty) spawn key, then a hashmix-based
-/// generator. Words are packed into 64-bit pairs low word first, matching how
-/// numpy's `generate_state(n, uint64)` assembles them.
+/// Words pack into 64-bit pairs low word first, matching numpy's assembly order.
 fn seed_sequence_state4(seed: u64) -> [u64; 4] {
     const POOL_SIZE: usize = 4;
     const INIT_A: u32 = 0x43b0_d7e5;
@@ -142,9 +133,7 @@ fn seed_sequence_state4(seed: u64) -> [u64; 4] {
         v
     };
     let mix = |x: u32, y: u32| -> u32 {
-        let mut r = MIX_MULT_L
-            .wrapping_mul(x)
-            .wrapping_sub(MIX_MULT_R.wrapping_mul(y));
+        let mut r = MIX_MULT_L.wrapping_mul(x).wrapping_sub(MIX_MULT_R.wrapping_mul(y));
         r ^= r >> XSHIFT;
         r
     };
@@ -187,15 +176,7 @@ fn seed_sequence_state4(seed: u64) -> [u64; 4] {
 
 /// A random sequence consistent with the design's pairing.
 ///
-/// A pair is not two independent draws: drawing a base at the lower index of a
-/// pair fixes its partner via [`wc_complement`]; only the lower index and
-/// unpaired positions are drawn freely.
-///
-/// The A:A symmetric bulge flanking each kissing loop is non-canonical, both
-/// members adenine. Those positions are forced to A on both sides from the
-/// design's own bulge annotation before the canonical draw runs, so the
-/// canonical pass cannot overwrite them with a Watson-Crick pair the
-/// structure library does not have.
+/// Drawing the lower index of a pair fixes its partner via [`wc_complement`]; A:A bulge positions are forced from the design's own annotation before the canonical draw runs, so they can't be overwritten.
 #[must_use]
 pub fn random_sequence(
     case: &RelaxationCase,
@@ -268,22 +249,14 @@ pub fn random_sequence(
 
 /// Bases from an oxDNA topology, handling both file formats.
 ///
-/// Returns an empty vector when neither shape parses, so the caller falls
-/// through.
-///
-/// A sequence line containing N or K placeholders fails the all-bases token
-/// test and this returns nothing; [`crate::export::export_pdb`]'s source
-/// preference order depends on that to fall through to a placeholder-aware
-/// reader.
+/// Returns empty when neither shape parses; a placeholder (N/K) sequence line fails the all-bases test and returns nothing so callers fall through to a placeholder-aware reader.
 #[must_use]
 pub fn read_sequence(text: &str) -> Vec<char> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.len() < 2 {
         return Vec::new();
     }
-    // New format: line 2 holds the sequence, but each strand is followed by
-    // key=value annotations, so joining all whitespace-separated tokens would
-    // drag those in and fail the base-set check. Keep only all-base tokens.
+    // Keep only all-base tokens - strand annotations after each sequence would otherwise be dragged in.
     let toks: Vec<&str> = lines[1]
         .split_whitespace()
         .filter(|t| {
@@ -318,10 +291,9 @@ pub fn read_sequence(text: &str) -> Vec<char> {
     out
 }
 
-/// The `Sequence:` block of a design `.txt`, when it is a complete ACGU string.
+/// The `Sequence:` block of a design file, when it is a complete ACGU string.
 ///
-/// Degenerate sequences (N/K placeholders) fail the ACGU test and correctly
-/// fall through.
+/// Degenerate (N/K) sequences fail the ACGU test and correctly fall through.
 #[must_use]
 pub fn sequence_block(txt: &str, n_expected: usize) -> Option<Vec<char>> {
     let lines: Vec<&str> = txt.split('\n').collect();
@@ -388,17 +360,7 @@ mod tests {
 
     #[test]
     fn the_legacy_format_is_shadowed_by_the_new_one_an_upstream_defect() {
-        // The legacy branch is unreachable whenever line 2's base column is
-        // itself a valid base token: the new-format filter matches that bare
-        // token, `toks` is non-empty, and the function returns without ever
-        // reaching the per-line loop. Only a topology whose line 2 has no
-        // all-base token (e.g. a numeric base encoding) falls through — and
-        // then the loop's `f[1] in "ACGUT"` test rejects every line anyway.
-        //
-        // This must not be changed: a fix here would resolve legacy topologies
-        // to a different sequence than the reference, which is otherwise
-        // harmless because the caller's length check rejects the short result
-        // and falls through to the next source.
+        // Must not be fixed - resolving legacy topologies differently is caught by the caller's length-check fallback.
         let top = "3 1\n0 G -1 1\n0 C 0 2\n0 A 1 -1\n";
         assert_eq!(read_sequence(top), vec!['G']);
         // A numeric-base legacy file reaches the loop and is rejected there.
@@ -408,15 +370,9 @@ mod tests {
     #[test]
     fn the_sequence_block_is_taken_only_when_complete_and_acgu() {
         let txt = "stuff\nSequence:\nACGUACGU\nmore\n";
-        assert_eq!(
-            sequence_block(txt, 8).map(String::from_iter).as_deref(),
-            Some("ACGUACGU")
-        );
+        assert_eq!(sequence_block(txt, 8).map(String::from_iter).as_deref(), Some("ACGUACGU"));
         assert!(sequence_block(txt, 7).is_none(), "length must match");
         let degen = "Sequence:\nACGNNKGU\n";
-        assert!(
-            sequence_block(degen, 8).is_none(),
-            "placeholders fall through"
-        );
+        assert!(sequence_block(degen, 8).is_none(), "placeholders fall through");
     }
 }
