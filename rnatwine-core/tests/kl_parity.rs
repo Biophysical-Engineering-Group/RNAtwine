@@ -504,7 +504,9 @@ fn check_builders(name: &str, r: &Value) {
         match builder {
             "add_bulge_pairs" => {
                 let before = model.stretch.edges.len();
-                let (n, _found) = klm::add_bulge_pairs(&mut model, &built, &pairs, 3.0e5);
+                let none = std::collections::BTreeSet::new();
+                let (n, _found, _dropped) =
+                    klm::add_bulge_pairs(&mut model, &built, &pairs, 3.0e5, &none);
                 assert_eq!(n, u(&b["reported_n"]), "{name}: add_bulge_pairs count");
                 check_block(name, builder, &model, before, b);
             }
@@ -528,7 +530,7 @@ fn check_builders(name: &str, r: &Value) {
             "add_kl_stem_braces" => {
                 let before = model.stretch.edges.len();
                 let tmpl = klm::kl_stem_template(&built, &pairs, &kls);
-                let n = klm::add_kl_stem_braces(
+                let rep = klm::add_kl_stem_braces(
                     &mut model,
                     &built,
                     &pairs,
@@ -536,8 +538,9 @@ fn check_builders(name: &str, r: &Value) {
                     klm::KL_STEM_K,
                     tmpl,
                     1.0,
+                    &std::collections::BTreeSet::new(),
                 );
-                assert_eq!(n, u(&b["reported_n"]), "{name}: add_kl_stem_braces count");
+                assert_eq!(rep.n_edges, u(&b["reported_n"]), "{name}: add_kl_stem_braces count");
                 check_block(name, builder, &model, before, b);
             }
             "add_kl_fixture" => {
@@ -552,6 +555,7 @@ fn check_builders(name: &str, r: &Value) {
                     1.0,
                     klm::KL_FIXTURE_TERMINAL_BP,
                     true,
+                    &std::collections::BTreeSet::new(),
                 );
                 assert_eq!(rep.n_edges, u(&b["reported_n"]), "{name}: add_kl_fixture count");
                 assert_eq!(
@@ -572,6 +576,7 @@ fn check_builders(name: &str, r: &Value) {
                     2.0 * KL_TARGET_NM,
                     true,
                     true,
+                    &std::collections::BTreeSet::new(),
                 );
                 assert_eq!(rep.n_edges, u(&b["reported_n"]), "{name}: add_kl_half_rigid count");
                 assert_eq!(

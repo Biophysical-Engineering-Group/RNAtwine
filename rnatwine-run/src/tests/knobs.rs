@@ -45,7 +45,7 @@ fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
 #[test]
 fn the_knob_count_is_the_number_this_track_reports() {
     // Reported in the CLI's structured output; must change with the count.
-    assert_eq!(knobs().len(), 44, "the editable-knob count moved");
+    assert_eq!(knobs().len(), 46, "the editable-knob count moved");
     assert_eq!(NOT_KNOBS.len(), 3);
 }
 
@@ -183,10 +183,13 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
     // back unchanged.
     for k in knobs() {
         let mut f = Flags::adopted();
-        // `kl_weld_motif` is legal only with the motif template; the reader refuses
-        // the lone toggle by design, so the round trip is exercised on the legal pair.
-        if k.name() == "kl_weld_motif" {
-            f.kl_template_source = rnatwine_core::model::build::TemplateChoice::Motif;
+        // The weld cage and the branched motif (both on by default) are legal only
+        // with the motif template, the cage also only without formed rests; the reader
+        // refuses either combination by design, so an edit that leaves the motif or
+        // turns formed rests on is exercised with both off.
+        if matches!(k.name(), "kl_template_source" | "kl_formed_rest") {
+            f.kl_weld_motif = false;
+            f.kl_bkl_motif = false;
         }
         let before = get(&f, k.name()).expect("getter");
         let edit = match (&k.kind, before.clone()) {
@@ -206,10 +209,9 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
                 })
             }
             (Kind::Int { min, max }, Value::Uint(n)) => Value::Uint((n + 1).clamp(*min, *max)),
-            // The last option, not the first: the first is the standing
-            // default, so selecting it would leave the value unchanged.
-            (Kind::Choice(opts) | Kind::EnumChoice(opts), Value::Text(_)) => {
-                Value::Text(opts[opts.len() - 1].to_string())
+            // Any option but the standing one, whichever position it holds.
+            (Kind::Choice(opts) | Kind::EnumChoice(opts), Value::Text(cur)) => {
+                Value::Text(opts.iter().find(|o| **o != cur).map_or(cur, |o| (*o).to_string()))
             }
             (kind, v) => panic!("{}: kind {kind:?} disagrees with {v:?}", k.name()),
         };
@@ -341,12 +343,13 @@ fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
 
 #[test]
 fn only_min_bp_and_the_template_source_rebuild_the_case() {
-    // `min_bp`, `kl_template_source` and `kl_weld_motif` rebuild the case; every other knob only affects the solve.
+    // `min_bp`, `kl_template_source`, `kl_weld_motif` and `kl_bkl_motif` rebuild the
+    // case; every other knob only affects the solve.
     let c: Vec<&str> = knobs().iter().filter(|k| k.changes_the_case).map(|k| k.name()).collect();
     // In `knobs()` declaration order, which is panel order — not sorted.
     assert_eq!(
         c,
-        vec!["min_bp", "kl_template_source", "kl_weld_motif"],
+        vec!["min_bp", "kl_template_source", "kl_weld_motif", "kl_bkl_motif"],
         "the case-rebuilding knob set changed"
     );
 }
@@ -356,7 +359,11 @@ fn the_template_source_combo_writes_through() {
     // The enum-backed combo's writer: a plain `Value::Text` cannot serve it,
     // since a name outside the offered set must leave the choice in place.
     let mut f = Flags::adopted();
-    assert_eq!(template_source(&f), "coarse", "coarse must stay the default");
+    assert_eq!(template_source(&f), "motif", "motif must stay the default");
+    // Every family but the motif is refused while the (default) weld cage or branched
+    // motif is on, so the walk over the combo runs with both off.
+    f.kl_weld_motif = false;
+    f.kl_bkl_motif = false;
     for want in TEMPLATE_SOURCES {
         set_template_source(&mut f, want);
         assert_eq!(template_source(&f), *want);

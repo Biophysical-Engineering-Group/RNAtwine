@@ -294,7 +294,7 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
 
     // Reading order matches `RelaxationReport::summary`; termination is first since it qualifies everything below it.
     let metrics = vec![
-        text("termination", ra.termination.as_str(), rb.termination.as_str()),
+        text("termination", &ra.termination_label(), &rb.termination_label()),
         frac(
             "KLs formed (twist register)",
             (ra.kl_formed_n(), ra.kl_total()),
@@ -309,6 +309,7 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
             (rb.stacks_disturbed, rb.stacks_total),
         ),
         num("worst rise change, nm", ra.worst_rise_change_nm, rb.worst_rise_change_nm, 6),
+        cnt("winding defects (|net twist| > 180 deg)", ra.winding_defects, rb.winding_defects),
         num("max displacement, nm", ra.max_disp_nm, rb.max_disp_nm, 6),
         num("out-of-plane, nm", a_row.oop_nm, b_row.oop_nm, 4),
         num("out-of-plane built, nm", a_row.oop_built_nm, b_row.oop_built_nm, 4),
@@ -379,6 +380,12 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
                 "{label} ended {} — that iterate is not a minimum, so its metrics describe \
                  wherever the solver stopped",
                 r.termination.as_str()
+            ));
+        } else if r.stalled {
+            caveats.push(format!(
+                "{label} ended {} — {}",
+                r.termination_label(),
+                Termination::STALL_CAVEAT
             ));
         }
     }

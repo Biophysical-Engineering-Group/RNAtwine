@@ -18,7 +18,7 @@ use rnatwine_core::io::elastic_build::{
     classify_edges, degenerate_backbone_default, infer_crossover_rest, DesignPaths,
     INFER_CROSSOVER_TOL_NM,
 };
-use rnatwine_core::io::pyfurnace_pk::detect_bkls;
+use rnatwine_core::io::pyfurnace_pk::{detect_bkls, HalfContext};
 use rnatwine_core::io::top::read_sequence_with_placeholders;
 use rnatwine_core::io::{
     classify_edges_default, read_configuration, read_mutual_traps, read_pseudoknots, read_sequence,
@@ -415,32 +415,48 @@ fn the_default_crossover_threshold_misses_genuine_crossovers() {
     }
 }
 
-/// Every bulged kissing loop (bKL) the detector returns carries the bKL
-/// signature: a 6-bp pseudoknot helix the annotation does not declare,
-/// binding at 10.5-11.1 A with an asymmetric strand rise, unlike a standard
-/// KL's 10.2 A symmetric binding.
+/// Every asymmetric pseudoknot helix the detector returns carries one of the two bKL
+/// signatures. Undeclared: a 6-bp helix the annotation does not declare, binding at
+/// 10.5-11.1 A with an asymmetric strand rise, unlike a standard KL's 10.2 A symmetric
+/// binding. Declared: a hairpin loop kissing a bulge in a continuous helix (the deposited
+/// branched motif's topology), which the bKL motif takes over from the KL motif.
 #[test]
 fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
     if common::skip_without_designs("the bulged-KL detector census") {
         return;
     }
     let mut census: Vec<(String, usize)> = Vec::new();
+    let mut declared_total = 0;
     for d in common::all_designs() {
         let name = d.dat.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let cfg = read_configuration(&d.dat).unwrap_or_else(|e| panic!("{name}: {e}"));
         let pkf = read_pseudoknots(&d.txt).unwrap_or_else(|e| panic!("{name}: {e}"));
         let pos = cfg.pos_nm();
-        let found = pkf
+        let all = pkf
             .structure
             .as_deref()
             .map(|st| detect_bkls(st, &pkf.kissing_loops, 6, Some(&pos)))
             .unwrap_or_default();
+        // A declared loop needs no recovering; it is evidence for the branched motif and
+        // must read as hairpin/bulge, in either order.
+        for b in all.iter().filter(|b| b.declared) {
+            let ctx = (b.fwd_context, b.rev_context);
+            assert!(
+                matches!(
+                    ctx,
+                    (HalfContext::Hairpin, HalfContext::Bulge)
+                        | (HalfContext::Bulge, HalfContext::Hairpin)
+                ),
+                "{name}: declared bKL at {:?} reads {ctx:?}, not hairpin/bulge",
+                b.fwd_range
+            );
+            assert_eq!(b.helix.n_bp(), 6, "{name}: a declared bKL is a 6-bp loop");
+            declared_total += 1;
+        }
+        let found: Vec<_> = all.into_iter().filter(|b| !b.declared).collect();
         census.push((name.clone(), found.len()));
 
         for b in &found {
-            // Undeclared is why bracket recovery exists: a loop the dict
-            // already carries needs no recovering.
-            assert!(!b.declared, "{name}: bKL at {:?} was expected to be undeclared", b.fwd_range);
             assert_eq!(b.helix.n_bp(), 6, "{name}: a bKL binds a 6-bp bulge");
             let dist = b.mean_pair_ang.unwrap();
             assert!(
@@ -455,7 +471,8 @@ fn every_detected_bkl_has_the_bulged_signature_that_defines_one() {
     // registry, and the run should report what it measured.
     let total: usize = census.iter().map(|c| c.1).sum();
     println!(
-        "bKL census over {} design(s): {total} detected, {} carrying at least one",
+        "bKL census over {} design(s): {total} undeclared detected, {} carrying at least one; \
+         {declared_total} declared branched loop(s) read as hairpin/bulge",
         census.len(),
         census.iter().filter(|c| c.1 > 0).count()
     );

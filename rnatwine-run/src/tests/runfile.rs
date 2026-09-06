@@ -21,6 +21,8 @@ fn sample() -> RunFile {
             n_nt: 2,
             energy: 4571.573_056,
             termination: "abnormal".into(),
+            stalled: false,
+            grad_ratio: 2.3e-4,
             n_iter: 6609,
             kl_formed: (0, 5),
             kl_detail: vec![
@@ -43,9 +45,49 @@ fn sample() -> RunFile {
             n_contacts_soft: 7,
             rmsd_nm: 0.916_181,
             stacks: (1, 32),
+            winding_defects: Some(2),
             solve_s: 1.3,
+            ramp: vec![
+                RampRow {
+                    scale: 1e-3,
+                    n_iter: 3000,
+                    energy: 1.464,
+                    termination: "iteration_cap".into(),
+                },
+                RampRow {
+                    scale: 1e-2,
+                    n_iter: 2517,
+                    energy: 3.132,
+                    termination: "converged".into(),
+                },
+            ],
         },
     }
+}
+
+#[test]
+fn ramp_stages_round_trip_and_an_old_header_without_them_reads_as_none_taken() {
+    let r = sample();
+    let p = tmp("ramp");
+    r.save(&p).expect("save");
+    let back = RunFile::load(&p).expect("load");
+    assert_eq!(back.summary.ramp, r.summary.ramp);
+    // A header written before the ramp existed carries no `ramp` array.
+    let mut header = r.header_toml();
+    let sum = header.get_mut("summary").and_then(toml::Value::as_table_mut).expect("summary");
+    assert!(sum.remove("ramp").is_some());
+    assert!(sum.remove("stalled").is_some() && sum.remove("grad_ratio").is_some());
+    assert!(sum.remove("winding_defects").is_some());
+    let old = RunFile::from_header(&header).expect("an old header still loads");
+    assert!(old.summary.ramp.is_empty());
+    assert!(!old.summary.stalled && old.summary.grad_ratio.is_nan());
+    assert_eq!(old.summary.winding_defects, None, "an old file does not claim zero defects");
+    assert_eq!(old.summary.termination_label(), "abnormal");
+    let mut stalled = r.summary.clone();
+    stalled.termination = "converged".into();
+    stalled.stalled = true;
+    assert_eq!(stalled.termination_label(), "converged (stalled: grad ratio 2.3e-4)");
+    let _ = std::fs::remove_file(&p);
 }
 
 fn tmp(name: &str) -> PathBuf {

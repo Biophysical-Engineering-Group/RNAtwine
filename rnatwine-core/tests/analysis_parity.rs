@@ -201,6 +201,7 @@ fn case_from(v: &Value) -> RelaxationCase {
         pairs,
         kissing_loops,
         open_loops: Vec::new(),
+        cage: Default::default(),
         template: Vec::new(),
         template_source: None,
         reference_kl: None,
@@ -225,6 +226,7 @@ fn result_at(pos: Positions, energy: f64, termination: Termination) -> RelaxResu
         n_fev: 1,
         message: "built geometry (no solve)",
         termination,
+        stalled: false,
         per_vertex_energy: None,
     }
 }

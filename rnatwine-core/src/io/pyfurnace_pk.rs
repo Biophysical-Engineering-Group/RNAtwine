@@ -361,9 +361,41 @@ pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix>
 
 // ── bKL detection ────────────────────────────────────────────────────────────
 
-/// A **bKL**: a kissing loop whose two halves are structurally asymmetric —
-/// one half stem-flanked, the other in an unpaired loop/bulge. Often
-/// undeclared in the `Pseudoknots info` dict; recovered from dot-bracket.
+/// What flanks one half of a pseudoknot helix in the dot-bracket, read outward from
+/// both ends past at most [`BKL_FLANK_GAP`] unpaired positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HalfContext {
+    /// The nearest paired positions on the two sides pair with each other: the half is a
+    /// hairpin loop, and that pair is the hairpin stem's closing pair.
+    Hairpin,
+    /// The nearest paired positions on the two sides pair with consecutive nucleotides of
+    /// the opposite strand: the half is a bulge in an otherwise continuous helix, the
+    /// helix 5' of it ending at the 5' neighbour and the helix 3' of it starting at the 3' one.
+    Bulge,
+    /// Paired positions within the gap on both sides, but neither of the above.
+    Flanked,
+    /// At least one side runs into more than the gap of unpaired positions, a bracket of
+    /// another pseudoknot layer, or the end of the string.
+    Open,
+}
+
+impl HalfContext {
+    /// The word the reports use.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hairpin => "hairpin",
+            Self::Bulge => "bulge",
+            Self::Flanked => "flanked",
+            Self::Open => "open",
+        }
+    }
+}
+
+/// A **bKL**: a kissing loop whose two halves sit in different contexts — one a
+/// hairpin loop, the other a bulge in a continuous helix (the deposited branched motif,
+/// see [`crate::model::bkl_motif`]) or an unpaired run. Often undeclared in the
+/// `Pseudoknots info` dict; recovered from the dot-bracket.
 #[derive(Debug, Clone)]
 pub struct BklEvidence {
     /// The helix in question.
@@ -372,11 +404,14 @@ pub struct BklEvidence {
     pub fwd_range: (usize, usize),
     /// Inclusive reverse-side span, ascending.
     pub rev_range: (usize, usize),
-    /// `true` when the forward side has a nesting bracket within
-    /// [`BKL_FLANK_GAP`] unpaired positions.
+    /// `true` when the forward half is not [`HalfContext::Open`].
     pub fwd_stem_flanked: bool,
     /// Likewise for the reverse side.
     pub rev_stem_flanked: bool,
+    /// What flanks the forward half.
+    pub fwd_context: HalfContext,
+    /// What flanks the reverse half.
+    pub rev_context: HalfContext,
     /// Whether the pairs of this helix appear in the `Pseudoknots info` dict.
     pub declared: bool,
     /// Mean pair distance in Angstrom, when coordinates were supplied.
@@ -386,51 +421,107 @@ pub struct BklEvidence {
     pub rise_asymmetry_ang: Option<f64>,
 }
 
+impl BklEvidence {
+    /// The contexts of `kl`'s declared forward and reverse halves, in that order.
+    ///
+    /// The evidence's own sides follow bracket order (the opening side is `fwd`), which
+    /// need not be the dict's `ind_fwd`; `None` when the ranges match neither way.
+    #[must_use]
+    pub fn contexts_for(&self, kl: &KissingLoop) -> Option<(HalfContext, HalfContext)> {
+        if self.fwd_range == kl.fwd_range && self.rev_range == kl.rev_range {
+            Some((self.fwd_context, self.rev_context))
+        } else if self.fwd_range == kl.rev_range && self.rev_range == kl.fwd_range {
+            Some((self.rev_context, self.fwd_context))
+        } else {
+            None
+        }
+    }
+
+    /// Whether this evidence describes `kl`: the same pair set, ends either way round.
+    #[must_use]
+    pub fn covers(&self, kl: &KissingLoop) -> bool {
+        if self.helix.pairs.len() != kl.pairs.len() {
+            return false;
+        }
+        let norm = |&(a, b): &(usize, usize)| (a.min(b), a.max(b));
+        let mut mine: Vec<(usize, usize)> = self.helix.pairs.iter().map(norm).collect();
+        let mut theirs: Vec<(usize, usize)> = kl.pairs.iter().map(norm).collect();
+        mine.sort_unstable();
+        theirs.sort_unstable();
+        mine == theirs
+    }
+}
+
 /// Largest run of unpaired positions still counted as "stem-flanked" when
 /// looking outward from a pseudoknot helix.
 pub const BKL_FLANK_GAP: usize = 2;
 
-/// True when a nesting bracket `(`/`)` lies within `gap` unpaired positions of
-/// either end of `[lo, hi]`.
-fn stem_flanked(chars: &[char], lo: usize, hi: usize, gap: usize) -> bool {
-    // 5' side
+/// Partner of every nesting-bracket position (`(`/`)`), `None` elsewhere.
+fn nested_partners(chars: &[char]) -> Vec<Option<usize>> {
+    let mut out = vec![None; chars.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, &c) in chars.iter().enumerate() {
+        match c {
+            '(' => stack.push(i),
+            ')' => {
+                if let Some(o) = stack.pop() {
+                    out[o] = Some(i);
+                    out[i] = Some(o);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The nearest nesting-bracket position outward from `from` in direction `dir`, past at
+/// most `gap` unpaired positions; `None` past the gap, at another layer's bracket, or at
+/// the string's end.
+fn nearest_nested(chars: &[char], from: usize, dir: isize, gap: usize) -> Option<usize> {
+    let mut k = from;
     let mut g = 0usize;
-    let mut k = lo;
-    while k > 0 {
-        k -= 1;
+    loop {
+        let next = k.checked_add_signed(dir)?;
+        if next >= chars.len() {
+            return None;
+        }
+        k = next;
         match chars[k] {
             '.' => {
                 g += 1;
                 if g > gap {
-                    break;
+                    return None;
                 }
             }
-            '(' | ')' => return true,
-            _ => break,
+            '(' | ')' => return Some(k),
+            _ => return None,
         }
     }
-    // 3' side
-    let mut g = 0usize;
-    let mut k = hi + 1;
-    while k < chars.len() {
-        match chars[k] {
-            '.' => {
-                g += 1;
-                if g > gap {
-                    return false;
-                }
-            }
-            '(' | ')' => return true,
-            _ => return false,
-        }
-        k += 1;
+}
+
+/// Classify the context of one pseudoknot half `[lo, hi]`.
+#[must_use]
+pub fn half_context(chars: &[char], lo: usize, hi: usize, gap: usize) -> HalfContext {
+    let partner = nested_partners(chars);
+    let (Some(p5), Some(p3)) =
+        (nearest_nested(chars, lo, -1, gap), nearest_nested(chars, hi, 1, gap))
+    else {
+        return HalfContext::Open;
+    };
+    match (partner[p5], partner[p3]) {
+        (Some(q5), _) if q5 == p3 => HalfContext::Hairpin,
+        // The opposite strand runs 5'->3' from the 3' neighbour's partner to the 5'
+        // neighbour's: consecutive means the helix is continuous across the bulge.
+        (Some(q5), Some(q3)) if q5 == q3 + 1 => HalfContext::Bulge,
+        _ => HalfContext::Flanked,
     }
-    false
 }
 
 /// Detect bKLs from the dot-bracket structure, optionally corroborated by
 /// coordinates (mean pair distance, strand-rise asymmetry) when `pos_nm` is
-/// supplied.
+/// supplied. A helix whose halves share a context (two hairpins: the standard KL) is
+/// not evidence; one whose halves differ is.
 #[must_use]
 pub fn detect_bkls(
     structure: &str,
@@ -450,10 +541,10 @@ pub fn detect_bkls(
     for h in pk_helices_from_structure(structure, min_bp) {
         let (f0, f1) = h.fwd_range();
         let (r0, r1) = h.rev_range();
-        let ff = stem_flanked(&chars, f0, f1, BKL_FLANK_GAP);
-        let rf = stem_flanked(&chars, r0, r1, BKL_FLANK_GAP);
-        if ff == rf {
-            continue; // symmetric flanking -> standard KL
+        let fc = half_context(&chars, f0, f1, BKL_FLANK_GAP);
+        let rc = half_context(&chars, r0, r1, BKL_FLANK_GAP);
+        if fc == rc {
+            continue; // symmetric contexts -> standard KL
         }
         let is_declared =
             h.pairs.iter().any(|&(i, j)| declared.contains_key(&(i.min(j), i.max(j))));
@@ -470,8 +561,10 @@ pub fn detect_bkls(
         out.push(BklEvidence {
             fwd_range: (f0, f1),
             rev_range: (r0, r1),
-            fwd_stem_flanked: ff,
-            rev_stem_flanked: rf,
+            fwd_stem_flanked: fc != HalfContext::Open,
+            rev_stem_flanked: rc != HalfContext::Open,
+            fwd_context: fc,
+            rev_context: rc,
             declared: is_declared,
             mean_pair_ang: mean_ang,
             rise_asymmetry_ang: asym,

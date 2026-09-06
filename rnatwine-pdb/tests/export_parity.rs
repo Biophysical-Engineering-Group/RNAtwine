@@ -130,7 +130,7 @@ fn build(name: &str) -> RelaxationCase {
     let (dat, forces, txt, refs) = paths(name).unwrap_or_else(|| {
         panic!("{}", rnatwine_core::registry::skip_notice(&format!("building {name}")))
     });
-    let mut opts = CaseOptions::new();
+    let mut opts = CaseOptions::legacy_python();
     if let Some((rd, rt)) = refs {
         opts = opts.with_reference(rd, rt);
     }

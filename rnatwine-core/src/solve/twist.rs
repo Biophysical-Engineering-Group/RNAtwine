@@ -3,10 +3,10 @@
 //! Without this term an `n`-bp stack truss retains `n - 2` internal
 //! zero-energy modes, including coherent over/under-twist.
 //!
-//! Two observables, chosen by [`TwistAxis`]: the rung rotation about the chord
-//! between the step's two rung midpoints (`Midpoint`, the adopted one, stiffness
-//! [`K_TWIST`]), or about a chord spanning one A-form turn of midpoints
-//! (`OneTurn`, stiffness [`K_TWIST_ONE_TURN`], floor [`MIN_ONE_TURN_BP`]).
+//! Two observables, chosen by [`TwistAxis`]: the rung rotation about a chord
+//! spanning one A-form turn of midpoints (`OneTurn`, the adopted one, stiffness
+//! [`K_TWIST_ONE_TURN`], floor [`MIN_ONE_TURN_BP`]), or about the chord between
+//! the step's two rung midpoints (`Midpoint`, the legacy one, stiffness [`K_TWIST`]).
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -38,23 +38,51 @@ pub const K_TWIST_ONE_TURN: f64 = C_TORSION / RISE_NM;
 /// Steps spanned by the one-turn axis chord: eleven A-form steps make one turn, so the midpoint spiral cancels along the chord.
 pub const ONE_TURN_STEPS: usize = 11;
 
-/// Shortest stack the one-turn observable restrains, base pairs.
+/// Shortest stack the one-turn observable restrains at unit gain, base pairs.
 ///
-/// Below this the chord is too short for the spiral to cancel and the axis error grows sharply, as in `curl::MIN_AXIS_BP`.
+/// Below this the chord is too short for the spiral to cancel and the axis error grows sharply, as in `curl::MIN_AXIS_BP`; such a stack is restrained about its whole-stack chord with the gain of [`short_stack_gain`] folded into its stiffness.
 pub const MIN_ONE_TURN_BP: usize = 8;
+
+/// Shortest stack the whole-stack chord restrains, base pairs.
+///
+/// A 3-bp stack's chord spans two steps and reads a rigid twist at gain 1.158; it is left to the midpoint mode's floor, unrestrained here.
+pub const MIN_SHORT_STACK_BP: usize = 4;
+
+/// Gain of the whole-stack-chord observable against true helical twist for stacks of
+/// 4, 5, 6 and 7 bp, in that order.
+///
+/// Mean over the stack's steps of the change read for a rigid 1 deg/step twist of an ideal
+/// A-form helix (radius 0.9 nm, 32.73 deg/step, the `off_axis_helix` of the twist tests):
+/// per-step spread 0.98-1.18 (4 bp), 0.87-1.08 (5), 0.88-1.06 (6), 0.94-1.00 (7); the same
+/// helix reads 34.24 / 33.43 / 32.89 / 32.64 deg/step against 32.73 at built. A stack of
+/// [`MIN_ONE_TURN_BP`] or more has gain 0.995-1.009 and is left at unit gain.
+pub const SHORT_STACK_GAIN: [f64; 4] = [1.045, 0.973, 0.953, 0.969];
+
+/// The observable's gain for an `n_bp` stack: [`SHORT_STACK_GAIN`] below
+/// [`MIN_ONE_TURN_BP`], 1.0 at or above it.
+#[must_use]
+pub fn short_stack_gain(n_bp: usize) -> f64 {
+    if n_bp >= MIN_ONE_TURN_BP {
+        1.0
+    } else {
+        SHORT_STACK_GAIN[n_bp.saturating_sub(MIN_SHORT_STACK_BP).min(SHORT_STACK_GAIN.len() - 1)]
+    }
+}
 
 /// Which chord a step's rung rotation is measured about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TwistAxis {
-    /// The chord between the step's two rung midpoints. The adopted observable.
-    #[default]
+    /// The chord between the step's two rung midpoints. The legacy observable, the one
+    /// the Python references were generated under.
     Midpoint,
     /// The chord between rung midpoints [`ONE_TURN_STEPS`] steps apart, centred on the step.
+    /// The adopted observable.
+    #[default]
     OneTurn,
 }
 
 impl TwistAxis {
-    /// Every accepted name, in the order a panel offers them; the first is the default.
+    /// Every accepted name, in the order a panel offers them.
     pub const NAMES: [&'static str; 2] = ["midpoint", "one_turn"];
 
     /// The config name.
@@ -224,18 +252,31 @@ pub fn one_turn_chord(k: usize, n: usize) -> (usize, usize) {
 
 /// Base-pair steps to restrain about the one-turn chord.
 ///
-/// As [`twist_steps`], with the stack floor raised to [`MIN_ONE_TURN_BP`]; `exclude_pairs` applies to the rung pairs, not the chord ends.
+/// As [`twist_steps`], with the stack floor raised to [`MIN_SHORT_STACK_BP`]: a stack of
+/// [`MIN_ONE_TURN_BP`] or more measures about the one-turn chord, a shorter one about its
+/// whole-stack chord ([`one_turn_chord`] clamps to the stack). `exclude_pairs` applies to
+/// the rung pairs, not the chord ends.
 #[must_use]
 pub fn one_turn_steps(
     segments: &[Vec<(usize, usize)>],
     exclude_pairs: &[(usize, usize)],
     min_bp: usize,
 ) -> Vec<ChordStep> {
+    one_turn_steps_with_len(segments, exclude_pairs, min_bp).into_iter().map(|(s, _)| s).collect()
+}
+
+/// [`one_turn_steps`] with each step's stack length in base pairs, for the gain.
+#[must_use]
+pub fn one_turn_steps_with_len(
+    segments: &[Vec<(usize, usize)>],
+    exclude_pairs: &[(usize, usize)],
+    min_bp: usize,
+) -> Vec<(ChordStep, usize)> {
     let ex: std::collections::HashSet<(usize, usize)> =
         exclude_pairs.iter().map(|&(i, j)| (i.min(j), i.max(j))).collect();
     let mut out = Vec::new();
     for seg in segments {
-        if seg.len() < min_bp.max(MIN_ONE_TURN_BP) {
+        if seg.len() < min_bp.max(MIN_SHORT_STACK_BP) {
             continue;
         }
         for k in 0..seg.len() - 1 {
@@ -245,7 +286,7 @@ pub fn one_turn_steps(
                 continue;
             }
             let (lo, hi) = one_turn_chord(k, seg.len());
-            out.push(((a1, b1, a2, b2), seg[lo], seg[hi]));
+            out.push((((a1, b1, a2, b2), seg[lo], seg[hi]), seg.len()));
         }
     }
     out
@@ -301,6 +342,9 @@ pub struct TwistTerm {
     pub axis: TwistAxis,
     /// Chord end pairs `(lo, hi)` per step; empty under [`TwistAxis::Midpoint`].
     pub chords: Vec<((usize, usize), (usize, usize))>,
+    /// Per-step stiffness factor: `1 / gain^2` of the observable for the step's stack
+    /// ([`short_stack_gain`]); all 1.0 under [`TwistAxis::Midpoint`].
+    pub k_scale: Vec<f64>,
 }
 
 impl TwistTerm {
@@ -325,6 +369,7 @@ impl TwistTerm {
             under_penalty,
             axis: TwistAxis::Midpoint,
             chords: Vec::new(),
+            k_scale: Vec::new(),
         }
     }
 
@@ -354,11 +399,12 @@ impl TwistTerm {
                 under_penalty,
             ),
             TwistAxis::OneTurn => {
-                let chord_steps = one_turn_steps(segments, exclude_pairs, min_bp);
+                let with_len = one_turn_steps_with_len(segments, exclude_pairs, min_bp);
                 let phi0 =
-                    chord_steps.iter().map(|&s| phi_and_grad_one_turn(pos_built, s).0).collect();
-                let steps = chord_steps.iter().map(|&(s, _, _)| s).collect();
-                let chords = chord_steps.iter().map(|&(_, lo, hi)| (lo, hi)).collect();
+                    with_len.iter().map(|&(s, _)| phi_and_grad_one_turn(pos_built, s).0).collect();
+                let steps = with_len.iter().map(|&((s, _, _), _)| s).collect();
+                let chords = with_len.iter().map(|&((_, lo, hi), _)| (lo, hi)).collect();
+                let k_scale = with_len.iter().map(|&(_, n)| short_stack_gain(n).powi(-2)).collect();
                 Self {
                     steps,
                     k: k * scale_factor,
@@ -367,6 +413,7 @@ impl TwistTerm {
                     under_penalty,
                     axis,
                     chords,
+                    k_scale,
                 }
             }
         }
@@ -461,7 +508,8 @@ impl TwistTerm {
             let (phi, slots, n) = self.step_phi_grad(pos, idx);
             let raw = phi - self.phi0[idx];
             let d = raw.sin().atan2(raw.cos());
-            let kk = if d < 0.0 { self.k * self.under_penalty } else { self.k };
+            let k_step = self.k * self.k_scale.get(idx).copied().unwrap_or(1.0);
+            let kk = if d < 0.0 { k_step * self.under_penalty } else { k_step };
             e += 0.5 * kk * d * d;
             let coef = kk * d;
             // Slots sharing a site (a chord end on a rung pair) sum, as the chain rule requires.

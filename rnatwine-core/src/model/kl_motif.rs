@@ -1,6 +1,8 @@
 //! The deposited kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing: 20 coarse
 //! sites, the all-pairs cage templates built from them, and the scoring references a
-//! motif-templated case carries.
+//! motif-templated case carries. This is the default KL geometry authority
+//! (`kl_template_source = "motif"`, `kl_weld_motif = true`); a loop classified as a bKL
+//! is scored by [`crate::model::bkl_motif`] instead, under `kl_bkl_motif`.
 //!
 //! Every rest length here is a distance between oxDNA centre-of-mass sites, which is
 //! what the physics consumes; the C1' coordinates are kept only as provenance.
@@ -155,10 +157,17 @@ pub fn loop_site(strand: Strand, k: usize) -> usize {
 /// [`crate::model::kissing_loop::split_template`] still finds exactly six rungs.
 #[must_use]
 pub fn loop_template() -> Vec<TemplateEntry> {
+    loop_template_from(site_dist)
+}
+
+/// [`loop_template`]'s entry order over any 12-site loop whose distances `dist` gives
+/// (motif site indices `0..12`); the bKL motif shares it.
+#[must_use]
+pub fn loop_template_from(dist: impl Fn(usize, usize) -> f64) -> Vec<TemplateEntry> {
     let entry = |a: (Strand, usize), b: (Strand, usize)| TemplateEntry {
         a,
         b,
-        rest_nm: site_dist(loop_site(a.0, a.1), loop_site(b.0, b.1)),
+        rest_nm: dist(loop_site(a.0, a.1), loop_site(b.0, b.1)),
     };
     let mut t = Vec::with_capacity(N_LOOP_EDGES);
     for k in 0..N_BP {
@@ -216,19 +225,20 @@ pub fn rung_nm() -> f64 {
 /// The 12 loop sites, centred, in the register term's row order (half I then half J).
 #[must_use]
 pub fn register_template() -> Vec<[f64; 3]> {
-    let mut rows: Vec<[f64; 3]> = KL_MOTIF_COM_SITES_NM[..N_LOOP].to_vec();
+    centred(&KL_MOTIF_COM_SITES_NM[..N_LOOP])
+}
+
+/// `rows` with their centroid subtracted; the register and pose terms' template form.
+#[must_use]
+pub fn centred(rows: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let n = rows.len() as f64;
     let mut m = [0.0; 3];
-    for r in &rows {
+    for r in rows {
         for d in 0..3 {
-            m[d] += r[d] / N_LOOP as f64;
+            m[d] += r[d] / n;
         }
     }
-    for r in &mut rows {
-        for d in 0..3 {
-            r[d] -= m[d];
-        }
-    }
-    rows
+    rows.iter().map(|r| [r[0] - m[0], r[1] - m[1], r[2] - m[2]]).collect()
 }
 
 /// The terminal base pairs of the two stems a 6-bp loop is welded to, as nucleotide
@@ -301,10 +311,14 @@ pub fn stem_terminal_sites(
 pub struct WeldCageReport {
     /// The loop's assignment key.
     pub key: String,
-    /// Stem I terminal pairs caged (0, 1 or 2).
+    /// Which motif supplied the rests: `"KL"` or `"bKL"`.
+    pub motif: &'static str,
+    /// Stem I terminal pairs caged (0, 1 or 2); the hairpin stem B for a bKL.
     pub n_stem_pairs_i: usize,
-    /// Stem J terminal pairs caged (0, 1 or 2).
+    /// Stem J terminal pairs caged (0, 1 or 2); the coaxial helix C3 for a bKL.
     pub n_stem_pairs_j: usize,
+    /// Branch helix (C5) terminal pairs caged at `K_BKL_BRANCH`; always 0 for a KL.
+    pub n_branch_pairs: usize,
     /// Edges appended for this loop.
     pub n_edges: usize,
     /// Why nothing was caged, when nothing was.
@@ -328,8 +342,10 @@ pub fn weld_edges(
 ) -> (Vec<KlEdge>, WeldCageReport) {
     let mut rep = WeldCageReport {
         key: key.to_string(),
+        motif: "KL",
         n_stem_pairs_i: 0,
         n_stem_pairs_j: 0,
+        n_branch_pairs: 0,
         n_edges: 0,
         skipped: None,
     };
@@ -377,6 +393,9 @@ pub fn weld_edges(
 }
 
 /// Scoring references a motif-templated case carries; `None` on every other path.
+///
+/// The top-level fields are the KL motif's and score every loop not in `bkl`; a loop
+/// classified and mapped as a bKL under `kl_bkl_motif` carries its own oriented set there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlMotifRefs {
     /// [`rung_angle_profile`] - the formed test's twist reference.
@@ -385,19 +404,69 @@ pub struct KlMotifRefs {
     pub rung_nm: f64,
     /// [`register_template`] - the register and pose terms' Kabsch template.
     pub register_template: Vec<[f64; 3]>,
+    /// Per bKL loop key, the branched motif's references, oriented to that loop.
+    pub bkl: BTreeMap<String, MotifRefs>,
     /// Per restrained loop, what the weld cage did; empty unless `kl_weld_motif`.
     pub welds: Vec<WeldCageReport>,
 }
 
+/// One motif's scoring references for one loop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MotifRefs {
+    /// `"KL motif"` or `"bKL motif"`.
+    pub source: &'static str,
+    /// Formed-test twist reference, degrees, from the loop's first pair.
+    pub twist_profile_deg: Vec<f64>,
+    /// Formed-gap target, nm.
+    pub rung_nm: f64,
+    /// The register and pose terms' Kabsch template, in the loop's row order.
+    pub register_template: Vec<[f64; 3]>,
+    /// Which of the loop's halves is the hairpin (bKL only; `None` for the KL motif).
+    pub hairpin: Option<Strand>,
+}
+
+/// Borrowed view of the references that score one loop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoopRefs<'a> {
+    /// `"KL motif"` or `"bKL motif"`.
+    pub source: &'static str,
+    /// Formed-test twist reference, degrees.
+    pub twist_profile_deg: &'a [f64],
+    /// Formed-gap target, nm.
+    pub rung_nm: f64,
+    /// Kabsch template rows.
+    pub register_template: &'a [[f64; 3]],
+}
+
 impl KlMotifRefs {
-    /// The references, with no weld reports yet.
+    /// The references, with no bKL loops and no weld reports yet.
     #[must_use]
     pub fn new() -> Self {
         Self {
             twist_profile_deg: rung_angle_profile().to_vec(),
             rung_nm: rung_nm(),
             register_template: register_template(),
+            bkl: BTreeMap::new(),
             welds: Vec::new(),
+        }
+    }
+
+    /// The references that score loop `key`: its bKL set when it has one, else the KL motif's.
+    #[must_use]
+    pub fn for_loop(&self, key: &str) -> LoopRefs<'_> {
+        match self.bkl.get(key) {
+            Some(b) => LoopRefs {
+                source: b.source,
+                twist_profile_deg: &b.twist_profile_deg,
+                rung_nm: b.rung_nm,
+                register_template: &b.register_template,
+            },
+            None => LoopRefs {
+                source: "KL motif",
+                twist_profile_deg: &self.twist_profile_deg,
+                rung_nm: self.rung_nm,
+                register_template: &self.register_template,
+            },
         }
     }
 }

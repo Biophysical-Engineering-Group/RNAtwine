@@ -626,6 +626,22 @@ impl ElasticModel {
     }
 }
 
+/// Gradient ratio above which a `ConvergedFunction` exit is a stall, not a minimum.
+///
+/// L-BFGS-B's function-reduction test (`factr * epsmch`) fires whenever one step gains
+/// less than ~2e-9 of |F|, which a stiff, non-smooth or gradient-inconsistent landscape
+/// can produce far from stationarity; the label still reads `converged` (SciPy parity).
+/// Chosen from the function-reduction exits of the eight-design panel under the adopted
+/// flags and three variants (ramp off; weld off; weld and ramp off) plus the legacy set:
+/// the twelve runs with no hard clash and every loop formed exited at ratios 2.0e-7 to
+/// 4.09e-5 (the largest on a two-loop design, both loops formed at 0.04 deg); the four
+/// that had stalled — 22 hard clashes with a loop unformed after 1115 iterations, 9
+/// clashes with 6 loops unformed, and two legacy-template runs left at 96 and 3056 pN nm
+/// — exited at 9.22e-5, 2.45e-3, 4.97e-4 and 1.55e-4. The threshold is the geometric
+/// midpoint of the gap between 4.09e-5 and 9.22e-5. A converged exit with hard clashes
+/// at a low ratio is a clash-laden minimum, not a stall; read the clash count for that.
+pub const STALL_GRAD_RATIO: f64 = 6.0e-5;
+
 /// The outcome of a relaxation.
 #[derive(Debug, Clone)]
 pub struct RelaxResult {
@@ -655,11 +671,34 @@ pub struct RelaxResult {
     /// The three-outcome classification, carried here so a caller cannot read
     /// the energy without the label being at hand.
     pub termination: crate::model::Termination,
+    /// A `converged` label that is not a minimum: the exit was the function-reduction
+    /// test and [`Self::grad_ratio`] is above [`STALL_GRAD_RATIO`]. Never true for any
+    /// other exit; the label itself is unchanged.
+    pub stalled: bool,
     /// Per-vertex energy at the final structure, when asked for.
     pub per_vertex_energy: Option<Vec<f64>>,
 }
 
 impl RelaxResult {
+    /// Whether this record is a stall by [`STALL_GRAD_RATIO`]. Recompute after
+    /// changing `grad_norm0`.
+    #[must_use]
+    pub fn stall_by_ratio(&self) -> bool {
+        self.termination == crate::model::Termination::Converged
+            && self.message == crate::solve::lbfgs::Exit::ConvergedFunction.message()
+            && self.grad_ratio() > STALL_GRAD_RATIO
+    }
+
+    /// The label with the stall qualifier: `converged (stalled: grad ratio 9.2e-5)`.
+    #[must_use]
+    pub fn termination_label(&self) -> String {
+        crate::model::Termination::label_with_stall(
+            self.termination,
+            self.stalled,
+            self.grad_ratio(),
+        )
+    }
+
     /// `grad_norm / grad_norm0`: dimensionless progress, comparable across
     /// designs and routes. Do not call a capped run converged or
     /// unconverged without quoting this ratio.
@@ -678,7 +717,7 @@ impl RelaxResult {
         format!(
             "elastic relax [{}]  E {:.6} -> {:.6}  |g|_inf {:.3e} (ratio {:.2e})  \
              {} iter / {} f-evals\n  {}",
-            self.termination.as_str(),
+            self.termination_label(),
             self.energy0,
             self.energy,
             self.grad_norm,
@@ -844,7 +883,7 @@ where
     };
     let termination = crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_norm));
 
-    Ok(RelaxOutcome::Completed(Box::new(RelaxResult {
+    let mut out = RelaxResult {
         ok,
         pos: final_pos,
         energy: eg.energy,
@@ -855,8 +894,11 @@ where
         n_fev: res.n_fev,
         message: msg,
         termination,
+        stalled: false,
         per_vertex_energy: eg.per_vertex,
-    })))
+    };
+    out.stalled = out.stall_by_ratio();
+    Ok(RelaxOutcome::Completed(Box::new(out)))
 }
 
 /// Scalar-or-array broadcast for `k_edge` / `k_bend`.

@@ -17,7 +17,7 @@ use crate::model::{kissing_loop as klmod, kl_diag as kld, stacking as stk};
 use crate::solve::elastic::RelaxResult;
 use crate::solve::lbfgs::Options;
 use crate::solve::{
-    bendbalance as bb, capsule as cap, coaxstack as cst, crossover as cx, curl as cu,
+    bendbalance as bb, cageramp, capsule as cap, coaxstack as cst, crossover as cx, curl as cu,
     junction as jnc, klformed as kfm, klregister as klr, propeller as prp, twist as twm,
 };
 
@@ -160,6 +160,10 @@ pub fn build_solve_model(
         state.n_coaxial = e.len();
     }
 
+    // Every built-rest brace below yields to the motif on a governed site; the set is
+    // empty under every other template, so those paths append exactly as before.
+    let governed = case.cage.governed.clone();
+
     // Must run before the k_stack_scale rescale, which matches on k_edge == K_STACK and would rescale a later brace too.
     if flags.seam_braces && !state.seam_braced {
         let excl = unformed_kl_pairs(case, &p0);
@@ -174,17 +178,30 @@ pub fn build_solve_model(
             stk::SEAM_MAX_ANGLE_DEG,
             &excl,
         );
-        append_struts(&mut case.model, &s.edges, &s.rest, &s.k);
+        let keep: Vec<usize> = (0..s.edges.len())
+            .filter(|&i| !(governed.contains(&s.edges[i].0) || governed.contains(&s.edges[i].1)))
+            .collect();
+        let edges: Vec<(usize, usize)> = keep.iter().map(|&i| s.edges[i]).collect();
+        let rest: Vec<f64> = keep.iter().map(|&i| s.rest[i]).collect();
+        let k: Vec<f64> = keep.iter().map(|&i| s.k[i]).collect();
+        append_struts(&mut case.model, &edges, &rest, &k);
+        note_dropped(&mut case.cage, "seam_braces", s.edges.len() - edges.len());
         state.seam_braced = true;
-        state.n_seam = s.edges.len();
+        state.n_seam = edges.len();
     }
 
     // ── A:A bulge rungs, and the two rest-length retargets ──
     // Bulge rungs come BEFORE the rest corrections, which read the edge list.
     if flags.bulge_pairs && !state.bulge_paired {
         // Built at the unscaled K_STACK, so a bulge rung isn't softer than a base pair and the rescale below can match it.
-        let (n_bulge, _bg) =
-            klmod::add_bulge_pairs(&mut case.model, &p0, &case.pairs, crate::units::K_STACK);
+        let (n_bulge, _bg, dropped) = klmod::add_bulge_pairs(
+            &mut case.model,
+            &p0,
+            &case.pairs,
+            crate::units::K_STACK,
+            &governed,
+        );
+        note_dropped(&mut case.cage, "bulge_pairs", dropped);
         if flags.bulge_rest {
             // Runs from KL units, not per-bulge windows, so the two leading steps get distinct lengths.
             let runs = klmod::kl_unit_runs(&p0, &case.pairs, &case.kissing_loops);
@@ -202,7 +219,7 @@ pub fn build_solve_model(
     // ── KL stem braces ──
     if flags.kl_stem_braces && !state.kl_stem_braced {
         let tmpl = klmod::kl_stem_template(&p0, &case.pairs, &case.kissing_loops);
-        let n = klmod::add_kl_stem_braces(
+        let rep = klmod::add_kl_stem_braces(
             &mut case.model,
             &p0,
             &case.pairs,
@@ -210,9 +227,11 @@ pub fn build_solve_model(
             flags.kl_stem_k.unwrap_or(klmod::KL_STEM_K),
             tmpl,
             flags.brace_long_scale,
+            &governed,
         );
+        note_dropped(&mut case.cage, "kl_stem_braces", rep.n_governed_dropped);
         state.kl_stem_braced = true;
-        state.n_kl_stem = n;
+        state.n_kl_stem = rep.n_edges;
     }
 
     // ── the KL fixture cage ──
@@ -227,7 +246,9 @@ pub fn build_solve_model(
             1.0,
             klmod::KL_FIXTURE_TERMINAL_BP,
             flags.kl_release_flank,
+            &governed,
         );
+        note_dropped(&mut case.cage, "kl_fixture", rep.n_governed_dropped);
         state.kl_fixtured = true;
         state.n_kl_fixture = rep.n_edges;
         state.n_kl_flank_released = rep.n_flank_released;
@@ -244,7 +265,9 @@ pub fn build_solve_model(
             crate::units::KL_TARGET_NM,
             flags.kl_half_all,
             flags.kl_release_flank,
+            &governed,
         );
+        note_dropped(&mut case.cage, "kl_half_rigid", rep.n_governed_dropped);
         state.n_kl_half = rep.n_edges;
         state.n_kl_half_flank_released = rep.n_flank_released;
     }
@@ -312,12 +335,28 @@ pub fn build_solve_model(
                 "motif",
             )
         });
+        // A loop on the bKL motif takes that motif's template, oriented to it; the
+        // record's template is the KL motif's for every other loop.
+        let bkl_templates: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = case
+            .kl_motif
+            .as_ref()
+            .map(|m| {
+                case.kissing_loops
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, k)| {
+                        m.bkl.get(&k.key).map(|b| (i, b.register_template.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let rt = match &fixed {
-            Some(info) => klr::KLRegisterTerm::from_info(
+            Some(info) => klr::KLRegisterTerm::from_info_with(
                 info.clone(),
                 &case.kissing_loops,
                 klr::K_REGISTER,
                 flags.kl_register_scale,
+                &bkl_templates,
             ),
             None => klr::KLRegisterTerm::new(
                 &p0,
@@ -336,12 +375,13 @@ pub fn build_solve_model(
         }
         // Anchors half A and restrains half B to the template's ideal spacing, not the as-built pose.
         let pt = match fixed {
-            Some(info) => klr::KLPoseTerm::from_info(
+            Some(info) => klr::KLPoseTerm::from_info_with(
                 info,
                 &case.kissing_loops,
                 klr::K_POSE,
                 flags.kl_pose_scale,
                 true,
+                &bkl_templates,
             ),
             None => klr::KLPoseTerm::new(
                 &p0,
@@ -543,6 +583,14 @@ pub fn build_solve_model(
     Ok(())
 }
 
+/// Record built-rest brace edges a family did not append because an endpoint is a
+/// motif-governed site. A family that dropped nothing leaves no entry.
+fn note_dropped(cage: &mut bld::CageCoverage, family: &'static str, n: usize) {
+    if n > 0 {
+        *cage.legacy_dropped.entry(family).or_insert(0) += n;
+    }
+}
+
 /// `np.isclose(a, b, rtol=r)` with `atol = 0`: relative-only comparison.
 fn close_rel(a: f64, b: f64, rtol: f64) -> bool {
     (a - b).abs() <= rtol * b.abs()
@@ -609,6 +657,8 @@ pub struct FoldResult {
     pub trials: Vec<Trial>,
     /// The full relax record, for callers that want the gradient and message.
     pub relax: RelaxResult,
+    /// What the stiffness ramp measured and did; `None` under `kl_cage_ramp = false`.
+    pub ramp: Option<cageramp::RampReport>,
 }
 
 /// `fold(case, route="plain")`: the only route - one deterministic relax from the built geometry.
@@ -660,14 +710,68 @@ where
     build_solve_model(case, flags, state)?;
 
     let p0 = case.pos_built.clone();
+
+    // ── stiffness continuation ──
+    // Only a loop built far from its cage rests changes anything here: without one the
+    // final relax below starts from the built geometry on the untouched model.
+    let mut start = p0.clone();
+    let mut ramp = flags.kl_cage_ramp.then(|| {
+        let plan = cageramp::plan(case, cageramp::CAGE_RAMP_TRIGGER_NM);
+        (cageramp::RampReport::new(&plan, cageramp::CAGE_RAMP_TRIGGER_NM), plan)
+    });
+    if let Some((report, plan)) = ramp.as_mut().filter(|(_, p)| p.runs()) {
+        // Stiffness is scaled and restored by copy, never divided back, so the final
+        // stage runs on exactly the assembled values.
+        let k0: Vec<f64> = plan.edges.iter().map(|&i| case.model.stretch.k_edge[i]).collect();
+        let stage_opt = Options {
+            maxiter: cageramp::CAGE_RAMP_STAGE_MAXITER,
+            maxfun: cageramp::CAGE_RAMP_STAGE_MAXITER * 2,
+            ..Options::default()
+        };
+        for &scale in &cageramp::CAGE_RAMP_STAGES {
+            for (j, &i) in plan.edges.iter().enumerate() {
+                case.model.stretch.k_edge[i] = k0[j] * scale;
+            }
+            let outcome = crate::solve::elastic::relax_observed(
+                &mut case.model,
+                Some(&start),
+                &[],
+                None,
+                &stage_opt,
+                false,
+                obs,
+            );
+            match outcome {
+                Ok(crate::solve::elastic::RelaxOutcome::Completed(r)) => {
+                    report.stages.push(cageramp::RampStage {
+                        scale,
+                        n_iter: r.n_iter,
+                        energy: r.energy,
+                        termination: r.termination,
+                    });
+                    start = r.pos;
+                }
+                Ok(crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev }) => {
+                    restore_stiffness(&mut case.model, &plan.edges, &k0);
+                    return Ok(FoldOutcome::Cancelled { n_iter, n_fev });
+                }
+                Err(e) => {
+                    restore_stiffness(&mut case.model, &plan.edges, &k0);
+                    return Err(e);
+                }
+            }
+        }
+        restore_stiffness(&mut case.model, &plan.edges, &k0);
+    }
+
     let opt = Options {
         maxiter: flags.plain_maxiter,
         maxfun: flags.plain_maxiter * 2,
         ..Options::default()
     };
-    let r = match crate::solve::elastic::relax_observed(
+    let mut r = match crate::solve::elastic::relax_observed(
         &mut case.model,
-        Some(&p0),
+        Some(&start),
         &[],
         None,
         &opt,
@@ -679,6 +783,14 @@ where
             return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
         }
     };
+    // After a ramp the record's starting values are the built geometry's under the full
+    // stiffness, so `grad_ratio` measures the whole solve, not the last stage.
+    if ramp.as_ref().is_some_and(|(rep, _)| rep.ran()) {
+        let eg0 = case.model.energy_gradient_full(&p0, false, false);
+        r.energy0 = eg0.energy;
+        r.grad_norm0 = eg0.grad_inf();
+        r.stalled = r.stall_by_ratio();
+    }
 
     let clash45 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.45).len();
     let clash60 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.60).len();
@@ -709,7 +821,15 @@ where
         best: 0,
         trials: vec![trial],
         relax: r,
+        ramp: ramp.map(|(rep, _)| rep),
     })))
+}
+
+/// Put the ramp's edges back at the stiffness they were assembled with.
+fn restore_stiffness(model: &mut crate::solve::ElasticModel, edges: &[usize], k0: &[f64]) {
+    for (j, &i) in edges.iter().enumerate() {
+        model.stretch.k_edge[i] = k0[j];
+    }
 }
 
 #[cfg(test)]

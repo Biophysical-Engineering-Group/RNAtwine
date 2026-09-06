@@ -115,6 +115,85 @@ impl TemplateSource {
     }
 }
 
+/// Which kissing loops the closing cage reached, and why the rest did not.
+///
+/// Under the motif template every loop that passes the `min_kl_bp` / `skip_kl_keys`
+/// gate is caged, closed at build or not, because the formed test scores every loop
+/// against the motif. Every other template cages the open loops only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CageCoverage {
+    /// Keys of the caged loops, in `kissing_loops` order.
+    pub caged: Vec<String>,
+    /// The subset of `caged` that measured closed at the built geometry. Their built
+    /// rung and diagonal stack edges are omitted; the cage supplies them at the motif's rests.
+    pub closed_at_build: Vec<String>,
+    /// Loops the cage did not reach, key -> why.
+    pub uncaged: BTreeMap<String, String>,
+    /// Caged loops on the branched motif ([`crate::model::bkl_motif`]): classified as a bKL
+    /// by the dot-bracket and with every helix role read off the pair list.
+    pub bkl_motif: Vec<String>,
+    /// Loops the dot-bracket classified as a bKL that stayed on the KL motif, key -> why
+    /// the roles could not be assigned. Never silent: the report names each.
+    pub bkl_fallback: BTreeMap<String, String>,
+    /// Why no bKL classification ran at all under `kl_bkl_motif`, when it did not.
+    pub bkl_note: Option<String>,
+    /// Nucleotides whose geometry the motif governs: every endpoint of a loop-cage or
+    /// weld-cage edge (loop sites, welded stem terminal sites, bKL branch sites). A
+    /// built-rest brace touching one of these is not added — one authority per member.
+    /// Empty under every template but the motif.
+    pub governed: BTreeSet<usize>,
+    /// Loop-cage template entries not appended because the pair is already a built
+    /// (covalent) edge, which keeps its built rest.
+    pub n_covalent_skipped: usize,
+    /// Built-rest brace edges dropped for touching a governed site, by family
+    /// (`"kl_half_rigid"`, `"kl_fixture"`, `"kl_stem_braces"`, `"seam_braces"`,
+    /// `"bulge_pairs"`). Filled by the pipeline's assembly, not by `build_case`.
+    pub legacy_dropped: BTreeMap<&'static str, usize>,
+    /// Model stretch-edge indices of each caged loop's cage: its loop-cage entries and,
+    /// under `kl_weld_motif`, its weld and branch edges. The assembly only appends and
+    /// rescales, so the indices stay valid on the assembled model. Empty under every
+    /// template but the motif, so the stiffness ramp has nothing to measure there.
+    pub cage_edges: BTreeMap<String, Vec<usize>>,
+}
+
+impl CageCoverage {
+    /// Whether a nucleotide's geometry belongs to the motif.
+    #[must_use]
+    pub fn governs(&self, nt: usize) -> bool {
+        self.governed.contains(&nt)
+    }
+
+    /// Total built-rest brace edges dropped across families.
+    #[must_use]
+    pub fn n_legacy_dropped(&self) -> usize {
+        self.legacy_dropped.values().sum()
+    }
+
+    /// Loops caged.
+    #[must_use]
+    pub fn n_caged(&self) -> usize {
+        self.caged.len()
+    }
+
+    /// Whether a loop was caged, by key.
+    #[must_use]
+    pub fn is_caged(&self, key: &str) -> bool {
+        self.caged.iter().any(|k| k == key)
+    }
+
+    /// Whether a caged loop is on the branched motif, by key.
+    #[must_use]
+    pub fn is_bkl(&self, key: &str) -> bool {
+        self.bkl_motif.iter().any(|k| k == key)
+    }
+
+    /// Caged loops on the KL motif: everything caged that is not on the bKL motif.
+    #[must_use]
+    pub fn n_kl_motif(&self) -> usize {
+        self.caged.len() - self.bkl_motif.len()
+    }
+}
+
 /// Everything needed to relax one design and check the outcome.
 #[derive(Debug, Clone)]
 pub struct RelaxationCase {
@@ -130,10 +209,13 @@ pub struct RelaxationCase {
     pub pairs: Vec<(usize, usize)>,
     /// Every declared kissing loop.
     pub kissing_loops: Vec<KissingLoop>,
-    /// The subset judged open, and therefore needing a closing restraint.
+    /// The subset judged open at build. Their pairs are kept out of the stack edges and
+    /// the segments; under every template but the motif they are the only loops caged.
     ///
     /// Decided by geometry, not by `dE` alone: see [`KissingLoop::is_open`].
     pub open_loops: Vec<KissingLoop>,
+    /// Which loops the cage reached; see [`CageCoverage`].
+    pub cage: CageCoverage,
     /// The KL template, 16 entries per 6-bp loop.
     pub template: Vec<TemplateEntry>,
     /// Where the template came from.
@@ -159,7 +241,8 @@ pub struct RelaxationCase {
     pub phase_free_loops: BTreeMap<String, usize>,
 
     /// Motif-derived scoring references (twist profile, gap target, register template,
-    /// weld cage reports). `Some` only under `kl_template_source = "motif"`; every other
+    /// weld cage reports), per loop: the KL motif's, or the bKL motif's for a loop in
+    /// `cage.bkl_motif`. `Some` only under `kl_template_source = "motif"`; every other
     /// path scores against the constants.
     pub kl_motif: Option<crate::model::kl_motif::KlMotifRefs>,
 }
@@ -232,6 +315,25 @@ impl Termination {
             Self::Abnormal => "abnormal",
         }
     }
+
+    /// The label with the stall qualifier appended when `stalled`:
+    /// `converged (stalled: grad ratio 9.2e-5)`. The three labels themselves are
+    /// unchanged; the qualifier says why a `converged` is not to be trusted.
+    #[must_use]
+    pub fn label_with_stall(self, stalled: bool, grad_ratio: f64) -> String {
+        if stalled {
+            format!("{} (stalled: grad ratio {grad_ratio:.1e})", self.as_str())
+        } else {
+            self.as_str().to_string()
+        }
+    }
+
+    /// What to suspect when a `converged` label carries the stall qualifier.
+    pub const STALL_CAVEAT: &'static str = "the function-reduction test fired while the \
+         gradient was still well above its converged range: suspect hard clashes that the \
+         capped contact term can no longer trade against, a term whose gradient disagrees \
+         with its energy, or a loop that never moved. Read clashes and KL formed before \
+         the energy.";
 }
 
 // ─── constants ──────────────────────────────────────────────────────────────
@@ -401,12 +503,12 @@ pub fn build_elastic(
 
 /// Which family of KL template to build.
 ///
-/// `Coarse` (default) lifts a template from a formed loop; the `Deposited*` variants use baked constants and need no reference.
+/// `Motif` (default) cages the loop at the deposited motif's distances and needs no reference;
+/// `Coarse` lifts a template from a formed loop; the `Deposited*` variants use baked constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TemplateChoice {
     /// Lift the template off a formed loop in this design's own layout, or a sibling's.
-    /// **The default and the approved setting.**
-    #[default]
+    /// The legacy setting: the Python references were generated under it.
     Coarse,
     /// Build it from the deposited-structure constants.
     ///
@@ -421,6 +523,8 @@ pub enum TemplateChoice {
     /// The deposited kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing: every
     /// pair among the 12 loop sites is caged, and the register template, formed twist
     /// profile and gap target come from the same coordinates. Needs no reference.
+    /// **The default and the adopted setting.**
+    #[default]
     Motif,
 }
 
@@ -491,12 +595,17 @@ pub struct CaseOptions {
     pub template_from: Option<String>,
     /// Which template family to build. Python: `kl_template_source`.
     ///
-    /// Default [`TemplateChoice::Coarse`]; the deposited variants need no reference design.
+    /// Default [`TemplateChoice::Motif`]; the motif and deposited variants need no reference design.
     pub kl_template_source: TemplateChoice,
     /// Extend the motif cage to the two terminal base pairs of each abutting stem
-    /// (`kl_weld_motif`). Only meaningful with [`TemplateChoice::Motif`]; the config
-    /// reader refuses the flag with any other template.
+    /// (`kl_weld_motif`). On under [`CaseOptions::new`]. Legal only with
+    /// [`TemplateChoice::Motif`]: `build_case` refuses it with any other template, as the
+    /// config reader does, rather than building a case the flag did not reach.
     pub kl_weld_motif: bool,
+    /// Score, cage and weld every loop the dot-bracket classifies as a branched kissing
+    /// loop against the bKL motif (`kl_bkl_motif`). On under [`CaseOptions::new`]. Legal
+    /// only with [`TemplateChoice::Motif`], refused otherwise as `kl_weld_motif` is.
+    pub kl_bkl_motif: bool,
     /// An undeformed sibling design's `.dat`, used when this design has no formed loop of its own.
     pub reference_dat: Option<std::path::PathBuf>,
     /// The sibling's `.txt`.
@@ -506,15 +615,34 @@ pub struct CaseOptions {
 }
 
 impl CaseOptions {
-    /// The Python signature defaults: `phase_gate=True`,
-    /// `phase_lock_tol_nm=PHASE_LOCK_TOL_NM`, everything else empty.
+    /// The adopted build: `phase_gate=True`, `phase_lock_tol_nm=PHASE_LOCK_TOL_NM`,
+    /// the motif template with its weld cage, everything else empty.
+    ///
+    /// Matches [`crate::config::Flags::default`]; the derived `Default` alone does not
+    /// (its `kl_weld_motif` is `false`).
     #[must_use]
     pub fn new() -> Self {
         Self {
             phase_gate: true,
             phase_lock_tol_nm: klmod::PHASE_LOCK_TOL_NM,
             elastic: ElasticParams::default(),
+            kl_template_source: TemplateChoice::Motif,
+            kl_weld_motif: true,
+            kl_bkl_motif: true,
             ..Self::default()
+        }
+    }
+
+    /// The Python `build_case` signature defaults: [`Self::new`] with the coarse
+    /// template, no weld cage and no bKL motif. The Python references were built under this set,
+    /// so parity tests build on it; it is not the adopted build.
+    #[must_use]
+    pub fn legacy_python() -> Self {
+        Self {
+            kl_template_source: TemplateChoice::Coarse,
+            kl_weld_motif: false,
+            kl_bkl_motif: false,
+            ..Self::new()
         }
     }
 
@@ -532,9 +660,15 @@ impl CaseOptions {
 }
 
 /// Build the model, running twice: once to find open kissing loops, again to
-/// omit their base pairs from the stack edges.
+/// omit their base pairs from the stack edges — and, under the motif template, the
+/// pairs of every closed loop the cage takes over (see [`CageCoverage`]).
 ///
 /// Template selection never fails; the chosen source is on `RelaxationCase::template_source`.
+///
+/// # Errors
+/// `kl_weld_motif` or `kl_bkl_motif` with any template but `Motif` is refused
+/// ([`Error::Inconsistent`]), as is a loop the dot-bracket classifies as a bKL with a pair
+/// count the branched motif cannot describe; read and index failures propagate.
 #[allow(clippy::too_many_lines)]
 pub fn build_case(
     dat_path: impl AsRef<std::path::Path>,
@@ -578,10 +712,58 @@ pub fn build_case(
     // loop is already closed still reads this unconditionally.
     let mut phase_free: BTreeMap<String, usize> = BTreeMap::new();
 
-    // Pass two, now that the open KLs are known.
-    let open_pairs: Vec<(usize, usize)> =
+    // Which loops the cage reaches. The motif cages every loop that passes the gate,
+    // closed at build or not — the formed test scores every loop against the motif, so
+    // every loop must be restrained to it. Every other template cages open loops only.
+    let motif_on = opts.kl_template_source == TemplateChoice::Motif;
+    let min_bp_kl = opts.min_kl_bp.unwrap_or(0);
+    let skip_keys: HashSet<&str> = opts.skip_kl_keys.iter().map(String::as_str).collect();
+    let gated = |k: &KissingLoop| skip_keys.contains(k.key.as_str()) || k.pairs.len() < min_bp_kl;
+    let mut cage = CageCoverage::default();
+    let mut caged: Vec<&KissingLoop> = Vec::new();
+    for k in &kls {
+        if k.open_by_geometry_default(&pos) {
+            if gated(k) {
+                unrestrained.insert(k.key.clone(), k.pairs.len());
+                cage.uncaged
+                    .insert(k.key.clone(), "open; in skip_kl_keys or below min_kl_bp".into());
+                continue;
+            }
+        } else if !motif_on {
+            cage.uncaged.insert(
+                k.key.clone(),
+                format!(
+                    "closed at build; the {} template cages open loops only",
+                    opts.kl_template_source.as_str()
+                ),
+            );
+            continue;
+        } else if gated(k) {
+            cage.uncaged.insert(
+                k.key.clone(),
+                "closed at build; in skip_kl_keys or below min_kl_bp".into(),
+            );
+            continue;
+        } else {
+            cage.closed_at_build.push(k.key.clone());
+        }
+        cage.caged.push(k.key.clone());
+        caged.push(k);
+    }
+
+    // Pass two, now that the open KLs are known. An open loop's pairs carry no stack
+    // edges (they would hold it open against its own spring); nor do a caged closed
+    // loop's, whose rungs and diagonals the cage supplies at the motif's rests — a
+    // built-geometry copy alongside would double the stiffness at the coarse geometry.
+    let mut skip_pairs: Vec<(usize, usize)> =
         open_loops.iter().flat_map(|k| k.pairs.iter().copied()).collect();
-    let built = build_elastic(dat_path, forces_path, &opts.elastic, Some(&open_pairs))?;
+    skip_pairs.extend(
+        caged
+            .iter()
+            .filter(|k| cage.closed_at_build.contains(&k.key))
+            .flat_map(|k| k.pairs.iter().copied()),
+    );
+    let built = build_elastic(dat_path, forces_path, &opts.elastic, Some(&skip_pairs))?;
     let mut model = built.model;
     let pos = built.pos;
     let edges = built.edges;
@@ -705,27 +887,64 @@ pub fn build_case(
         }
     };
 
-    let motif_on = opts.kl_template_source == TemplateChoice::Motif;
+    if opts.kl_weld_motif && !motif_on {
+        return Err(Error::Inconsistent(format!(
+            "kl_weld_motif needs kl_template_source = \"motif\" (this build has {:?}); with any \
+             other template the weld cage has no motif to take its rests from and the flag \
+             would be a silent no-op. Set kl_weld_motif = false to build with this template",
+            opts.kl_template_source.as_str()
+        )));
+    }
+    if opts.kl_bkl_motif && !motif_on {
+        return Err(Error::Inconsistent(format!(
+            "kl_bkl_motif needs kl_template_source = \"motif\" (this build has {:?}); the \
+             branched motif replaces the KL motif loop by loop and has nothing to replace \
+             under another template. Set kl_bkl_motif = false to build with this template",
+            opts.kl_template_source.as_str()
+        )));
+    }
     let mut kl_motif =
         if motif_on { Some(crate::model::kl_motif::KlMotifRefs::new()) } else { None };
 
-    // Closing restraints for the open loops.
-    if !open_loops.is_empty() {
-        let n_tpl = klmod::template_span(&template);
-        let min_bp_kl = opts.min_kl_bp.unwrap_or(0);
-        let skip_keys: HashSet<&str> = opts.skip_kl_keys.iter().map(String::as_str).collect();
-        let mut new_edges: Vec<klmod::KlEdge> = Vec::new();
-        let mut welded: Vec<&KissingLoop> = Vec::new();
-        for loop_ in &open_loops {
-            if skip_keys.contains(loop_.key.as_str()) || loop_.pairs.len() < min_bp_kl {
-                unrestrained.insert(loop_.key.clone(), loop_.pairs.len());
-                continue;
+    // Which caged loops are branched kissing loops, and which of their halves is the
+    // hairpin. Classified from the dot-bracket, then every helix role read off the pair
+    // list; a loop that fails either step stays on the KL motif and says why.
+    let mut bkl_of: BTreeMap<String, Strand> = BTreeMap::new();
+    if let (true, Some(refs)) = (opts.kl_bkl_motif, kl_motif.as_mut()) {
+        let cls = crate::model::bkl_motif::classify_loops(
+            pkf.structure.as_deref(),
+            &kls,
+            &caged,
+            &pairs,
+            klmod::KL_STEM_MAX_GAP,
+        )?;
+        for loop_ in &caged {
+            if let Some(r) = cls.refs(&loop_.key) {
+                refs.bkl.insert(loop_.key.clone(), r);
+                cage.bkl_motif.push(loop_.key.clone());
             }
+        }
+        bkl_of = cls.hairpin_of;
+        cage.bkl_fallback = cls.fallback;
+        cage.bkl_note = cls.note;
+    }
+
+    // Closing restraints for the caged loops.
+    if !caged.is_empty() {
+        let n_tpl = klmod::template_span(&template);
+        let mut new_edges: Vec<klmod::KlEdge> = Vec::new();
+        // Under the motif a covalent step keeps its built edge: the template's
+        // offset-1 intra-half entries would otherwise sit alongside the backbone
+        // edge at a second stiffness. The other templates append every entry.
+        let have = klmod::normalised_edge_set(&model);
+        let first_cage_edge = model.stretch.len();
+        for loop_ in &caged {
             if motif_on {
                 crate::model::kl_motif::check_loop_size(&loop_.key, loop_.pairs.len())?;
-                welded.push(loop_);
             }
-            let mut tpl = if loop_.pairs.len() < n_tpl {
+            let mut tpl = if let Some(&hairpin) = bkl_of.get(&loop_.key) {
+                crate::model::bkl_motif::loop_template(hairpin)
+            } else if loop_.pairs.len() < n_tpl {
                 klmod::truncate_template(&template, loop_.pairs.len())?
             } else {
                 template.clone()
@@ -739,30 +958,61 @@ pub fn build_case(
                 phase_free.insert(loop_.key.clone(), dropped.len());
                 tpl = rungs;
             }
-            new_edges.extend(klmod::apply_template(&loop_.pairs, &tpl, k_kl)?);
+            let mut mine = klmod::apply_template(&loop_.pairs, &tpl, k_kl)?;
+            if motif_on {
+                let before = mine.len();
+                mine.retain(|e| !have.contains(&(e.u.min(e.v), e.u.max(e.v))));
+                cage.n_covalent_skipped += before - mine.len();
+            }
+            if motif_on {
+                let start = first_cage_edge + new_edges.len();
+                cage.cage_edges.insert(loop_.key.clone(), (start..start + mine.len()).collect());
+            }
+            new_edges.extend(mine);
         }
         // Appending in place preserves array order, matching the model's
         // invariant that edge arrays stay index-aligned across extensions.
         klmod::append_edges(&mut model, &new_edges);
+        if motif_on {
+            cage.governed.extend(new_edges.iter().flat_map(|e| [e.u, e.v]));
+        }
 
         // The weld cage goes on after the loop cage and before the pipeline's stem
         // braces, fixture and half cages, all of which skip edges already present.
         if let (true, Some(refs)) = (opts.kl_weld_motif, kl_motif.as_mut()) {
             let mut have = klmod::normalised_edge_set(&model);
             let mut weld_edges: Vec<klmod::KlEdge> = Vec::new();
-            for loop_ in welded {
-                let (e, rep) = crate::model::kl_motif::weld_edges(
-                    &loop_.key,
-                    &loop_.pairs,
-                    &pairs,
-                    &have,
-                    k_kl,
-                    klmod::KL_STEM_MAX_GAP,
-                );
+            let first_weld_edge = model.stretch.len();
+            for loop_ in &caged {
+                let (e, rep) = match bkl_of.get(&loop_.key) {
+                    Some(&hairpin) => crate::model::bkl_motif::weld_edges(
+                        &loop_.key,
+                        &loop_.pairs,
+                        &pairs,
+                        &have,
+                        hairpin,
+                        k_kl,
+                        klmod::KL_STEM_MAX_GAP,
+                    ),
+                    None => crate::model::kl_motif::weld_edges(
+                        &loop_.key,
+                        &loop_.pairs,
+                        &pairs,
+                        &have,
+                        k_kl,
+                        klmod::KL_STEM_MAX_GAP,
+                    ),
+                };
                 have.extend(e.iter().map(|x| (x.u.min(x.v), x.u.max(x.v))));
+                let start = first_weld_edge + weld_edges.len();
+                cage.cage_edges
+                    .entry(loop_.key.clone())
+                    .or_default()
+                    .extend(start..start + e.len());
                 weld_edges.extend(e);
                 refs.welds.push(rep);
             }
+            cage.governed.extend(weld_edges.iter().flat_map(|e| [e.u, e.v]));
             klmod::append_edges(&mut model, &weld_edges);
         }
     }
@@ -787,6 +1037,7 @@ pub fn build_case(
         pairs,
         kissing_loops: kls,
         open_loops,
+        cage,
         template,
         template_source: Some(source),
         reference_kl,
@@ -849,6 +1100,17 @@ mod tests {
     fn iteration_cap_wins_over_the_message() {
         let t = Termination::classify(true, "ABNORMAL: line search failed", false, None);
         assert_eq!(t, Termination::IterationCap);
+    }
+
+    #[test]
+    fn the_stall_qualifier_is_appended_only_when_asked() {
+        assert_eq!(Termination::Converged.label_with_stall(false, 9.2e-5), "converged");
+        assert_eq!(
+            Termination::Converged.label_with_stall(true, 9.22e-5),
+            "converged (stalled: grad ratio 9.2e-5)"
+        );
+        assert_eq!(Termination::Abnormal.label_with_stall(false, 1.0), "abnormal");
+        assert!(Termination::STALL_CAVEAT.contains("suspect"));
     }
 
     #[test]

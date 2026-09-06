@@ -68,6 +68,11 @@ roots = ["../my_designs", "../more_designs"]
 some_variant = "some_base"
 ```
 
+Windows paths belong in TOML **literal** strings (`'C:\designs'`) or with
+forward slashes: in a basic string (`"C:\designs"`) the backslash starts an
+escape, the file does not parse, and the fallback below silently drops the
+`[references]` and `[goldens]` tables.
+
 If the file is not TOML this module can read, that is not an error: the
 file's own parent directory is used as a root instead.
 

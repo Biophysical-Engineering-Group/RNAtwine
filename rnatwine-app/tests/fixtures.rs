@@ -7,11 +7,13 @@
 //!
 //! - **Invariants**, checked on every design `RNATWINE_DESIGNS` resolves.
 //! - **Recorded values**, checked only where the registry declares a
-//!   `[goldens.<design>]` entry.
+//!   `[goldens.<design>]` entry. The goldens were recorded under the legacy
+//!   flag set (`Flags::legacy_python`), so every design here is folded under it.
 //!
 //! With no registry configured, every test here skips.
 
 use rnatwine_app::build_draw::{self, ViewOptions};
+use rnatwine_core::config::Flags;
 use rnatwine_run::loader;
 use rnatwine_run::scene::{BondKind, FailureMode};
 
@@ -24,7 +26,8 @@ fn solved_all() -> Vec<(String, loader::Loaded)> {
     common::all_names()
         .into_iter()
         .map(|n| {
-            let l = loader::load_and_solve(&n).unwrap_or_else(|e| panic!("{n}: {e:#}"));
+            let l = loader::load_and_solve_flags(&n, &Flags::legacy_python())
+                .unwrap_or_else(|e| panic!("{n}: {e:#}"));
             (n, l)
         })
         .collect()

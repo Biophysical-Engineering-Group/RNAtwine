@@ -190,7 +190,7 @@ fn twist_axis_names_round_trip_and_anything_else_is_refused() {
         assert_eq!(got, want);
         assert_eq!(got.as_str(), name);
     }
-    assert_eq!(TwistAxis::default(), TwistAxis::Midpoint);
+    assert_eq!(TwistAxis::default(), TwistAxis::OneTurn);
     assert!(TwistAxis::parse("Midpoint").is_err(), "names are case-sensitive");
     assert!(TwistAxis::parse("").is_err());
 }
@@ -210,19 +210,107 @@ fn the_one_turn_chord_is_centred_and_clamped_to_the_stack() {
 }
 
 #[test]
-fn one_turn_steps_skip_stacks_under_the_floor_and_carry_their_chord_ends() {
+fn one_turn_steps_restrain_short_stacks_about_their_whole_chord_and_carry_their_chord_ends() {
     let segs = vec![
-        (0..7).map(|k| (k, 100 + k)).collect::<Vec<_>>(), // 7 bp: under MIN_ONE_TURN_BP
-        (0..8).map(|k| (200 + k, 300 + k)).collect::<Vec<_>>(), // 8 bp: 7 steps
+        (0..3).map(|k| (k, 100 + k)).collect::<Vec<_>>(), // 3 bp: under MIN_SHORT_STACK_BP
+        (0..7).map(|k| (400 + k, 500 + k)).collect::<Vec<_>>(), // 7 bp: whole-stack chord
+        (0..8).map(|k| (200 + k, 300 + k)).collect::<Vec<_>>(), // 8 bp: 7 steps, one-turn chord
     ];
-    let st = one_turn_steps(&segs, &[], MIN_STACK_BP);
-    assert_eq!(st.len(), 7);
-    assert_eq!(st[0], ((200, 300, 201, 301), (200, 300), (207, 307)));
-    // The midpoint mode restrains both stacks.
-    assert_eq!(twist_steps(&segs, &[], MIN_STACK_BP).len(), 6 + 7);
+    let st = one_turn_steps_with_len(&segs, &[], MIN_STACK_BP);
+    assert_eq!(st.len(), 6 + 7);
+    // Every step of the 7-bp stack measures about the chord from its first to its last pair.
+    for (s, n) in &st[..6] {
+        assert_eq!(*n, 7);
+        assert_eq!((s.1, s.2), ((400, 500), (406, 506)));
+    }
+    assert_eq!(st[6], (((200, 300, 201, 301), (200, 300), (207, 307)), 8));
+    assert_eq!(one_turn_steps(&segs, &[], MIN_STACK_BP).len(), 13);
+    // The midpoint mode restrains the 3-bp stack too, and is not touched by the fallback.
+    assert_eq!(twist_steps(&segs, &[], MIN_STACK_BP).len(), 2 + 6 + 7);
     // Excluding a rung pair drops the steps that touch it, as in the midpoint mode.
     let kept = one_turn_steps(&segs, &[(303, 203)], MIN_STACK_BP);
-    assert_eq!(kept.len(), 5);
+    assert_eq!(kept.len(), 6 + 5);
+}
+
+#[test]
+fn short_stacks_carry_their_gain_in_the_stiffness_and_long_ones_do_not() {
+    assert_eq!(short_stack_gain(3), SHORT_STACK_GAIN[0], "clamped at the table's first entry");
+    assert_eq!(short_stack_gain(4), SHORT_STACK_GAIN[0]);
+    assert_eq!(short_stack_gain(7), SHORT_STACK_GAIN[3]);
+    assert_eq!(short_stack_gain(8), 1.0);
+    assert_eq!(short_stack_gain(40), 1.0);
+    let (pos, mut segs) = off_axis_helix(5, 32.73, 0.0);
+    let (long, lsegs) = off_axis_helix(12, 32.73, 0.0);
+    let off = pos.len();
+    segs.push(lsegs[0].iter().map(|&(a, b)| (a + off, b + off)).collect());
+    let mut rows: Vec<[f64; 3]> = (0..pos.len()).map(|i| pos.row(i)).collect();
+    rows.extend((0..long.len()).map(|i| long.row(i)));
+    let both = Positions::from_rows(&rows);
+    let t = one_turn_term(&both, &segs);
+    assert_eq!(t.len(), 4 + 11);
+    for s in &t.k_scale[..4] {
+        assert!((s - SHORT_STACK_GAIN[1].powi(-2)).abs() < 1e-12, "5 bp: {s}");
+    }
+    assert!(t.k_scale[4..].iter().all(|&s| s == 1.0), "12 bp: unit gain");
+    // The midpoint mode has no per-step factor.
+    let mid = TwistTerm::new(&both, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
+    assert!(mid.k_scale.is_empty());
+    assert_eq!(mid.len(), 4 + 11);
+}
+
+#[test]
+fn the_whole_stack_chord_gain_table_is_what_an_a_form_stem_reads() {
+    // A rigid 1 deg/step twist of the synthetic helix, read by the whole-stack chord.
+    for n in 4..=8usize {
+        let (built, segs) = off_axis_helix(n, 32.73, 0.0);
+        let (turned, _) = off_axis_helix(n, 32.73, 1.0);
+        let t = one_turn_term(&built, &segs);
+        assert_eq!(t.len(), n - 1);
+        let dev = t.deviation_deg(&turned);
+        // `deviation_deg` is in the observable's coordinate; the gain is its mean per degree.
+        let mean = dev.iter().sum::<f64>() / dev.len() as f64;
+        let want = if n < MIN_ONE_TURN_BP { SHORT_STACK_GAIN[n - MIN_SHORT_STACK_BP] } else { 1.0 };
+        let tol = if n < MIN_ONE_TURN_BP { 0.001 } else { 0.01 };
+        assert!((mean - want).abs() < tol, "{n} bp: mean gain {mean:.4} vs table {want}");
+        // And the built helix reads within 1.6 deg/step of 32.73 on average.
+        let read = t.twist_deg(&built);
+        let mean_read = read.iter().sum::<f64>() / read.len() as f64;
+        assert!((mean_read - 32.73).abs() < 1.6, "{n} bp: reads {mean_read:.2} deg/step");
+    }
+}
+
+#[test]
+fn a_rigid_rotation_of_a_short_stack_costs_the_gain_corrected_closed_form() {
+    // With the gain folded into k, a rigid 1 deg/step twist of a 6-bp stack costs
+    // 5 steps x 0.5 k (1 deg)^2 to within the per-step spread of the observable.
+    let (built, segs) = off_axis_helix(6, 32.73, 0.0);
+    let (turned, _) = off_axis_helix(6, 32.73, 1.0);
+    let t = one_turn_term(&built, &segs);
+    let (e, _) = t.energy_gradient(&turned);
+    let want = 5.0 * 0.5 * K_TWIST_ONE_TURN * 1.0_f64.to_radians().powi(2);
+    assert!((e - want).abs() / want < 0.02, "E {e} vs closed form {want}");
+    // A stack of the same length under the midpoint observable is untouched by this.
+    let mid = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
+    let (em, _) = mid.energy_gradient(&turned);
+    assert!(em > 0.0);
+}
+
+#[test]
+fn the_whole_stack_chord_gradient_matches_a_central_difference() {
+    // 5 and 7 bp: every step's chord ends coincide with the first and last rung pairs,
+    // so the summed-slot path is exercised on the edge steps of every short stack.
+    for n in [5usize, 7] {
+        let (built, segs) = off_axis_helix(n, 32.73, 0.0);
+        let (mut probe, _) = off_axis_helix(n, 33.9, 0.0);
+        for (i, v) in probe.as_mut_slice().iter_mut().enumerate() {
+            *v += 0.004 * ((i % 7) as f64 - 3.0);
+        }
+        let t = one_turn_term(&built, &segs);
+        assert_eq!(t.len(), n - 1);
+        let (abs, scaled) =
+            central_difference_max_abs(&probe, |p| t.energy_gradient(p), 1e-6, None);
+        assert!(scaled < 1e-9, "{n} bp: max scaled gradient error {scaled:e} (absolute {abs:e})");
+    }
 }
 
 #[test]

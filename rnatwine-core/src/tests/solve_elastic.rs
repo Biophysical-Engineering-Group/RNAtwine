@@ -101,3 +101,79 @@ fn optional_terms_default_to_all_off() {
     assert!(t.twist.is_none() && t.curl.is_none() && t.capsule.is_none());
     assert!(t.contact_gap.is_none());
 }
+
+// ── the stall reading ──────────────────────────────────────────────────────
+
+fn record(
+    message: &'static str,
+    termination: crate::model::Termination,
+    ratio: f64,
+) -> RelaxResult {
+    let mut r = RelaxResult {
+        ok: true,
+        pos: line3(),
+        energy: 1.0,
+        energy0: 10.0,
+        grad_norm: ratio * 1.0e3,
+        grad_norm0: 1.0e3,
+        n_iter: 5,
+        n_fev: 6,
+        message,
+        termination,
+        stalled: false,
+        per_vertex_energy: None,
+    };
+    r.stalled = r.stall_by_ratio();
+    r
+}
+
+#[test]
+fn a_function_reduction_exit_above_the_ratio_is_a_stall_and_says_so() {
+    use crate::model::Termination as T;
+    use crate::solve::lbfgs::Exit;
+    let r = record(Exit::ConvergedFunction.message(), T::Converged, 2.0 * STALL_GRAD_RATIO);
+    assert!(r.stalled);
+    assert_eq!(r.termination, T::Converged, "the label itself is unchanged");
+    assert_eq!(
+        r.termination_label(),
+        format!("converged (stalled: grad ratio {:.1e})", r.grad_ratio())
+    );
+    assert!(
+        r.report().starts_with("elastic relax [converged (stalled: grad ratio"),
+        "{}",
+        r.report()
+    );
+}
+
+#[test]
+fn only_the_function_reduction_exit_can_stall() {
+    use crate::model::Termination as T;
+    use crate::solve::lbfgs::Exit;
+    let high = 2.0 * STALL_GRAD_RATIO;
+    // The same ratio under every other exit reads no stall.
+    assert!(!record(Exit::ConvergedGradient.message(), T::Converged, high).stalled);
+    assert!(!record(Exit::AbnormalLineSearch.message(), T::Abnormal, high).stalled);
+    assert!(!record(Exit::IterationLimit.message(), T::IterationCap, high).stalled);
+    // And the function-reduction exit at or below the ratio is a minimum.
+    assert!(!record(Exit::ConvergedFunction.message(), T::Converged, STALL_GRAD_RATIO).stalled);
+    assert!(
+        !record(Exit::ConvergedFunction.message(), T::Converged, 0.1 * STALL_GRAD_RATIO).stalled
+    );
+    assert_eq!(
+        record(Exit::ConvergedFunction.message(), T::Converged, 0.1 * STALL_GRAD_RATIO)
+            .termination_label(),
+        "converged"
+    );
+}
+
+#[test]
+fn rebasing_the_starting_norm_moves_the_stall_reading() {
+    use crate::model::Termination as T;
+    use crate::solve::lbfgs::Exit;
+    let mut r = record(Exit::ConvergedFunction.message(), T::Converged, 0.5 * STALL_GRAD_RATIO);
+    assert!(!r.stalled);
+    // A smaller starting norm (the ramp rebases to the built geometry) raises the ratio.
+    r.grad_norm0 /= 4.0;
+    assert!(r.stall_by_ratio(), "the reading follows the norms, not the stored flag");
+    assert!(!r.stalled, "until recomputed");
+}

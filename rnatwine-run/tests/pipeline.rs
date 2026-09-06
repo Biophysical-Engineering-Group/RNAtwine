@@ -3,6 +3,10 @@
 //!
 //! Checks the composition of the crates below, not their individual behaviour.
 //!
+//! The registry's goldens were recorded under the legacy flag set
+//! (`Flags::legacy_python`: coarse template, no weld cage, midpoint observable),
+//! so the folds here run under it; the shipped defaults have no recorded golden.
+//!
 //! `#[ignore]`d because it solves every design (about 7 s total, release). Run
 //! with `cargo test --release -p rnatwine-app --test pipeline -- --ignored
 //! --nocapture`.
@@ -74,7 +78,7 @@ fn solve(name: &str, dat: &Path, reference: Option<&PathBuf>) -> session::Solved
         let f = DesignFiles::discover(r).expect("reference design");
         (f.dat, f.txt)
     });
-    session::solve_blocking(&files, &Flags::adopted(), refs.as_ref(), None)
+    session::solve_blocking(&files, &Flags::legacy_python(), refs.as_ref(), None)
         .unwrap_or_else(|e| panic!("{name}: {e:#}"))
         .expect("no observer, so it cannot cancel")
 }
@@ -143,7 +147,7 @@ fn the_whole_pipeline_runs_on_every_fixture_and_reproduces_the_reference_tables(
         for (a, b) in saved.pos.as_slice().iter().zip(back.pos.as_slice()) {
             assert_eq!(a.to_bits(), b.to_bits(), "{name}: a coordinate moved on reload");
         }
-        assert_eq!(back.flags, Flags::adopted(), "{name}: flags changed on reload");
+        assert_eq!(back.flags, Flags::legacy_python(), "{name}: flags changed on reload");
 
         // ── the relaxed .dat ────────────────────────────────────────────────
         let dat_out = dir.join(format!("{name}.relaxed.dat"));
@@ -182,11 +186,11 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
             let f = DesignFiles::discover(r).expect("reference");
             (f.dat, f.txt)
         });
-        let mut opts = rnatwine_core::model::build::CaseOptions::new();
+        let mut opts = rnatwine_core::model::build::CaseOptions::legacy_python();
         if let Some((rd, rt)) = &refs {
             opts = opts.with_reference(rd.clone(), rt.clone());
         }
-        opts.min_kl_bp = Some(Flags::adopted().min_bp);
+        opts.min_kl_bp = Some(Flags::legacy_python().min_bp);
         let case =
             rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -195,7 +199,7 @@ fn exporting_from_built_coordinates_reproduces_the_phase_3_table_exactly() {
         let pos = case.pos_built.clone();
         // Built coordinates that no solve touched: the REMARK records must say
         // so truthfully.
-        let e = session::export_pdb(&files, &case, &pos, &Flags::adopted(), &out)
+        let e = session::export_pdb(&files, &case, &pos, &Flags::legacy_python(), &out)
             .unwrap_or_else(|err| panic!("{name}: {err:#}"));
         println!(
             "{name:<17} {:>7} {:>14.4} {:>9.3} {:>8}",
@@ -434,15 +438,16 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     assert!(pose.converged, "a capped pose is not the formed geometry");
     assert_eq!(weld.n_weld, 365, "welds retargeted, against Python's 365");
 
-    // The same design under the adopted path must give 0 of 5. If this ever
-    // passes, the adopted reference tables are no longer what they claim.
-    let adopted = session::solve_blocking(&files, &Flags::adopted(), d.reference.as_ref(), None)
-        .expect("solve")
-        .expect("no observer");
+    // The same design under the legacy flag set must give 0 of 5. If this ever
+    // passes, the reference tables are no longer what they claim.
+    let legacy =
+        session::solve_blocking(&files, &Flags::legacy_python(), d.reference.as_ref(), None)
+            .expect("solve")
+            .expect("no observer");
     assert_eq!(
-        adopted.report.kl_formed_n(),
+        legacy.report.kl_formed_n(),
         0,
-        "this design closes 0 of 5 on the ADOPTED path, and the \
+        "this design closes 0 of 5 under the legacy flag set, and the \
          reference tables were generated there"
     );
 }

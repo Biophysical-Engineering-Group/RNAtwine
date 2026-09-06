@@ -1,5 +1,7 @@
-//! Tests for the baked 3HT motif as the built-in default kissing-loop template.
+//! Tests for the baked 3HT motif as the coarse family's terminal fallback.
 //!
+//! The coarse template chain is exercised under `CaseOptions::legacy_python`;
+//! the default `motif` family builds no coarse template and reads no reference.
 //! `--reference` overrides the baked default; `klm::kl_template_3ht` is
 //! `build_case`'s terminal fallback.
 //!
@@ -164,7 +166,7 @@ fn a_design_with_no_closed_loop_falls_back_to_the_baked_motif_with_no_error() {
         let Some((dat, forces, txt)) = design_files(name) else {
             continue;
         };
-        let case = build_case(&dat, &forces, &txt, &CaseOptions::new())
+        let case = build_case(&dat, &forces, &txt, &CaseOptions::legacy_python())
             .unwrap_or_else(|e| panic!("{name} must build with no reference: {e}"));
         assert_eq!(
             case.template_source.as_ref().map(TemplateSource::is_baked_default),
@@ -200,7 +202,7 @@ fn a_designs_own_closed_loop_wins_over_the_baked_default() {
         let Some((dat, forces, txt)) = design_files(name) else {
             continue;
         };
-        let case = build_case(&dat, &forces, &txt, &CaseOptions::new())
+        let case = build_case(&dat, &forces, &txt, &CaseOptions::legacy_python())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let src = case.template_source.as_ref().expect("a source is always recorded");
         assert!(
@@ -230,7 +232,7 @@ fn three_ht_itself_resolves_to_its_own_loop_and_agrees_with_the_baked_motif() {
     let Some((dat, forces, txt)) = design_files("3HT") else {
         return;
     };
-    let case = build_case(&dat, &forces, &txt, &CaseOptions::new()).expect("3HT builds");
+    let case = build_case(&dat, &forces, &txt, &CaseOptions::legacy_python()).expect("3HT builds");
     let src = case.template_source.as_ref().expect("source");
     assert!(matches!(src, TemplateSource::ThisDesign { .. }), "{src:?}");
     let baked = klm::kl_template_3ht(6);
@@ -295,10 +297,11 @@ fn an_explicit_reference_still_overrides_the_baked_default() {
     let d = common::optional_design(name).expect("the registry just named it");
     let (rd, rt) = d.reference.clone().expect("a declared reference");
 
-    let bare = build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("bare build");
+    let bare =
+        build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::legacy_python()).expect("bare build");
     let bare_src = bare.template_source.clone().expect("source");
 
-    let opts = CaseOptions::new().with_reference(rd, rt);
+    let opts = CaseOptions::legacy_python().with_reference(rd, rt);
     let with_ref = build_case(&d.dat, &d.forces, &d.txt, &opts).expect("referenced build");
     let ref_src = with_ref.template_source.clone().expect("source");
 
@@ -322,8 +325,10 @@ fn coarse_intra_no_longer_needs_a_reference_either() {
     let Some((dat, forces, txt)) = design_files("6HBC_prog") else {
         return;
     };
-    let opts =
-        CaseOptions { kl_template_source: TemplateChoice::CoarseIntra, ..CaseOptions::new() };
+    let opts = CaseOptions {
+        kl_template_source: TemplateChoice::CoarseIntra,
+        ..CaseOptions::legacy_python()
+    };
     let case =
         build_case(&dat, &forces, &txt, &opts).expect("coarse+intra must build with no reference");
     // Intra-half entries are appended to the 16 cross-half ones, so the

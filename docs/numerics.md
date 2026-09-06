@@ -105,6 +105,36 @@ meaningless since both values sit at the noise floor.
 
 ---
 
+## `rnatwine-core/src/solve/cageramp.rs`
+
+### Stiffness continuation for far-open loops
+
+From `pub fn plan` and the `kl_cage_ramp` branch of `pipeline::fold_plain_observed`.
+
+A motif cage on a loop built open by 1-2 nm starts at ~1e6 pN nm (66 edges at 3e4 pN/nm
+and ~1 nm of deviation each) and its gradient dominates L-BFGS-B's first steps: the run
+either fails its line search or exits on the function-reduction test after a few hundred
+iterations with hard clashes left. The ramp measures every caged loop's cage against the
+built geometry - the largest |built - rest| over its loop-cage, weld and branch edges -
+and when any loop exceeds `CAGE_RAMP_TRIGGER_NM` (0.4 nm) it scales the stiffness of
+*all* cage edges through `CAGE_RAMP_STAGES` (1e-3, 1e-2, 1e-1), relaxing from the
+previous stage's pose under `CAGE_RAMP_STAGE_MAXITER` (3000) each, then restores the
+assembled stiffness by copy - never by dividing back - and runs the final relax with the
+plain fold's options from the last stage's pose. Rest lengths never change. The final
+record's `energy0` / `grad_norm0` are re-read at the built geometry under the full
+stiffness, so `grad_ratio` measures the whole solve rather than the last stage.
+
+The trigger sits in the gap the reference panel shows: a loop pre-closed on the KL motif
+measures 0.286-0.292 nm, a coarse-built loop 0.55 nm, a pre-closed bKL 0.82 nm, an open
+loop 1.7-11 nm; 0.4 nm is the geometric midpoint of the first gap. A design with no loop
+above it skips the ramp and is bit-identical to `kl_cage_ramp = false` (tested). Under
+every template but the motif `CageCoverage::cage_edges` is empty and there is nothing
+to measure, so the legacy path is untouched.
+
+A stage that hits its cap is a warm start, not a result: stage energies are under a
+scaled cage and are not comparable to the final energy. Stages are reported beside the
+four metrics (CLI `cage ramp` lines, `Summary::ramp` in the run file).
+
 ## `rnatwine-core/src/solve/capsule.rs`
 
 ### Finite-difference regimes for seg_seg gradient check
@@ -163,6 +193,24 @@ a row of the limited-memory matrix.
 
 `Error::Inconsistent` when a fixed index is out of range, or when
 `fixed_targets` is present and its length does not match `fixed`.
+
+### The stall reading
+
+From `pub const STALL_GRAD_RATIO` and `RelaxResult::stall_by_ratio`.
+
+`Termination::classify` labels L-BFGS-B's function-reduction exit (`RELATIVE REDUCTION
+OF F <= FACTR*EPSMCH`) `converged` whatever the gradient says, as SciPy does. That test
+fires whenever one step gains less than ~2e-9 of |F|, which a stiff cage, a capped
+contact term holding hard clashes, or a term whose gradient disagrees with its energy
+(the curl term's frozen-axis finite difference omits the axis nucleotides) can produce far
+from stationarity. `RelaxResult::stalled` is true when the exit is that one and
+`grad_ratio()` exceeds `STALL_GRAD_RATIO` (6e-5); every other exit reads false, and the
+three labels are unchanged. The values behind the threshold are on the constant. The
+qualifier `converged (stalled: grad ratio 9.2e-5)` and `Termination::STALL_CAVEAT` are
+printed wherever the label is: the CLI's four-metric block and run report, the run file
+(`Summary::stalled`, `Summary::grad_ratio`; older files read `false` / `NaN`), the GUI's
+metrics panel and history rows, and the A/B table and caveats. After a stiffness ramp the
+ratio is against the built geometry under the full stiffness (see `cageramp.rs`).
 
 ### Cancelled solve return contract
 

@@ -240,18 +240,20 @@ impl Knob {
 /// box, so the reader's rejection is unreachable from the UI.
 pub const CONTACT_MODES: [&str; 1] = ["quadratic"];
 
-/// The two twist observables, in the order the panel offers them; `midpoint` is the adopted default.
+/// The two twist observables, in the order the panel offers them; `one_turn` is the adopted default.
 pub const TWIST_AXES: &[&str] = &rnatwine_core::solve::twist::TwistAxis::NAMES;
 
 /// The five KL template families, in the order the panel offers them.
 ///
-/// `coarse` is default; `deposited*` and `motif` entries need no reference file.
+/// `motif` is the default; it and the `deposited*` entries need no reference file. Every
+/// other entry needs `kl_weld_motif` off, and the reader says so rather than build a
+/// case the weld flag never reached.
 pub const TEMPLATE_SOURCES: &[&str] =
     &["coarse", "deposited", "deposited+intra", "coarse+intra", "motif"];
 
 /// Every editable knob, in panel order.
 ///
-/// 44 of the 47 `Flags` fields; `coax_chain` and the two reference paths are
+/// 45 of the 48 `Flags` fields; `coax_chain` and the two reference paths are
 /// excluded, with the reasons in [`NOT_KNOBS`].
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -404,8 +406,24 @@ pub fn knobs() -> Vec<Knob> {
             group: G::KlRegisterPose,
             kind: Kind::Bool,
             unit: "",
-            provenance: P::CodeDefault,
+            provenance: P::AdoptedConfig,
             changes_the_case: true,
+        },
+        Knob {
+            spec: spec("kl_bkl_motif"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::AdoptedConfig,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("kl_cage_ramp"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::AdoptedConfig,
+            changes_the_case: false,
         },
         Knob {
             spec: spec("brace_long_scale"),
@@ -477,7 +495,7 @@ pub fn knobs() -> Vec<Knob> {
             group: G::StackingAForm,
             kind: Kind::Choice(TWIST_AXES),
             unit: "",
-            provenance: P::CodeDefault,
+            provenance: P::AdoptedConfig,
             changes_the_case: false,
         },
         // ── crossovers ──────────────────────────────────────────────────────

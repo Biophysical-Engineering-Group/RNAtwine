@@ -358,17 +358,16 @@ impl RnatwineApp {
                 self.status = format!("{name}: unusable");
                 return;
             }
-            // Every design resolves to a motif on its own: its closed loop, or
-            // the baked default. The status line reports which. An explicit
-            // override still wins and is stated when it does.
+            // A self-contained template family (the default motif, or a deposited
+            // family) reads no reference design. Under the coarse family the scan's
+            // template chain decides: the design's own closed loop, or the baked
+            // default, and the status line reports which.
             Loadability::Ready(t) => {
-                if t.is_baked_default() && self.flags.kl_template_source.is_self_contained() {
-                    // A deposited family chosen in Parameters is an override the
-                    // user made deliberately; it reads no reference design.
+                if self.flags.kl_template_source.is_self_contained() {
                     self.reference = None;
                     self.status = format!(
-                        "{name}: loaded. kl_template_source = {} (your override) — no \
-                         reference design is read.",
+                        "{name}: loaded. kl_template_source = {} — no reference design is \
+                         read.",
                         self.flags.kl_template_source.as_str()
                     );
                 } else if t.is_baked_default() && self.reference.is_some() {
@@ -1025,7 +1024,10 @@ impl RnatwineApp {
                     Ok(r) => {
                         self.status = format!(
                             "{}: {} nt, E = {:.6}, {} — reloaded WITHOUT re-solving",
-                            r.design, r.summary.n_nt, r.summary.energy, r.summary.termination
+                            r.design,
+                            r.summary.n_nt,
+                            r.summary.energy,
+                            r.summary.termination_label()
                         );
                     }
                     Err(e) => self.load_error = Some(format!("{e:#}")),
@@ -1618,11 +1620,12 @@ impl RnatwineApp {
 
         let mut show: Option<usize> = None;
         let mut set_a: Option<usize> = None;
-        egui::Grid::new("runs").striped(true).num_columns(5).show(ui, |ui| {
+        egui::Grid::new("runs").striped(true).num_columns(6).show(ui, |ui| {
             ui.label(RichText::new("run").strong());
             ui.label(RichText::new("parameters").strong());
             ui.label(RichText::new("termination").strong());
             ui.label(RichText::new("energy").strong());
+            ui.label(RichText::new("winding").strong());
             ui.label("");
             ui.end_row();
             for e in self.history.entries() {
@@ -1638,14 +1641,19 @@ impl RnatwineApp {
                 );
                 let t = e.report.termination;
                 ui.colored_label(
-                    if t == rnatwine_core::model::Termination::Converged {
+                    if t == rnatwine_core::model::Termination::Converged && !e.report.stalled {
                         ui.visuals().text_color()
                     } else {
                         ui_hex(palette::AMBER)
                     },
-                    t.as_str(),
+                    e.report.termination_label(),
                 );
                 ui.label(RichText::new(format!("{:.4}", e.energy)).monospace());
+                let w = e.report.winding_defects;
+                ui.colored_label(
+                    if w == 0 { ui.visuals().text_color() } else { ui_hex(palette::AMBER) },
+                    format!("{w}/{}", e.report.stacks_total),
+                );
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(!on_screen, egui::Button::new("view").small())
@@ -2080,8 +2088,8 @@ impl RnatwineApp {
             ui.label(format!("{:.4}", r.energy));
             ui.end_row();
             ui.label("termination");
-            let warn = r.termination != "converged";
-            ui.label(RichText::new(&r.termination).color(if warn {
+            let warn = r.termination != "converged" || r.stalled;
+            ui.label(RichText::new(&r.termination_label).color(if warn {
                 ui_hex(palette::RED)
             } else {
                 ui_hex(palette::BLUE)
@@ -2095,6 +2103,11 @@ impl RnatwineApp {
             ui.end_row();
             ui.label("stacks disturbed");
             ui.label(format!("{}/{}", r.stacks.0, r.stacks.1));
+            ui.end_row();
+            ui.label("winding defects (|net twist| > 180 deg)");
+            ui.label(RichText::new(r.winding_defects.to_string()).color(
+                if r.winding_defects > 0 { ui_hex(palette::RED) } else { ui_hex(palette::BLUE) },
+            ));
             ui.end_row();
             ui.label("hard clashes (<0.45 nm)");
             ui.label(RichText::new(r.n_clashes.to_string()).color(if r.n_clashes > 0 {
@@ -2113,6 +2126,15 @@ impl RnatwineApp {
                     "Termination is not 'converged'. Capped is not converged, and an \
                      abnormal exit is suspect whatever the energy.",
                 )
+                .color(ui_hex(palette::RED))
+                .small(),
+            );
+        } else if r.stalled {
+            ui.label(
+                RichText::new(format!(
+                    "Converged by the function-reduction test only — {}",
+                    rnatwine_core::model::Termination::STALL_CAVEAT
+                ))
                 .color(ui_hex(palette::RED))
                 .small(),
             );

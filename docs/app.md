@@ -666,14 +666,19 @@ stiffness; `no_knob_calls_k_rep_a_repulsion_strength` pins the label.
 
 ### Template source knob: family order and defaults
 
-From `pub const TEMPLATE_SOURCES: &[&str] = &["coarse", "deposited", "deposited+intra", "coarse+intra"];`.
+From `pub const TEMPLATE_SOURCES: &[&str] = &["coarse", "deposited", "deposited+intra", "coarse+intra", "motif"];`.
 
-The four KL template families, in the order the panel offers them.
+The five KL template families, in the order the panel offers them.
 
-`coarse` first because it is the default and the approved setting. Written as
-a combo rather than a text box so the reader's rejection is unreachable from
-the UI, and the two `deposited*` entries carry the "no reference needed"
-property the Design tab reads.
+`motif` is the default and the adopted setting; `coarse` is the legacy family.
+Written as a combo rather than a text box so the reader's rejection of a
+misspelt name is unreachable from the UI. `motif` and the two `deposited*`
+entries carry the "no reference needed" property the Design tab reads.
+Choosing any family but `motif` while `kl_weld_motif` or `kl_bkl_motif` is on
+(their defaults) is a combination the reader refuses, so the panel shows the
+reader's message — which names `kl_weld_motif = false` and/or `kl_bkl_motif =
+false`, whichever is on — and disables solve until the flags agree. Nothing
+follows silently.
 
 ### Run files: adopted-parameter export schema
 

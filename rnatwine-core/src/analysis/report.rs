@@ -222,6 +222,45 @@ pub fn stack_rise_change(
     out
 }
 
+/// |net twist deviation| above which a stem is a winding defect, degrees: half a turn,
+/// which no elastic relaxation of a stem reaches — a stem that flipped handedness
+/// (built +31 deg/step, relaxed -36) reads several hundred.
+pub const WINDING_DEFECT_DEG: f64 = 180.0;
+
+/// Per-stack net twist deviation, degrees: the sum over the stack's steps of the
+/// per-step twist change from built to relaxed, each wrapped to `(-180, 180]`.
+///
+/// Measured about the one-turn chord for a stack of `twist::MIN_ONE_TURN_BP` or more
+/// and about the whole-stack chord below it (`twist::one_turn_chord` clamps), the same
+/// observable the adopted twist term restrains, so the number says what the term
+/// priced — or, for a stack under the term's floor, what it did not. A stack of fewer
+/// than two pairs has no step and reads 0.0.
+#[must_use]
+pub fn stack_net_twist_deviation(
+    pos_built: &Positions,
+    pos_relaxed: &Positions,
+    segments: &[Vec<(usize, usize)>],
+) -> Vec<f64> {
+    use crate::solve::twist::{one_turn_chord, phi_and_grad_one_turn};
+    segments
+        .iter()
+        .map(|seg| {
+            if seg.len() < 2 {
+                return 0.0;
+            }
+            (0..seg.len() - 1)
+                .map(|k| {
+                    let (lo, hi) = one_turn_chord(k, seg.len());
+                    let step = ((seg[k].0, seg[k].1, seg[k + 1].0, seg[k + 1].1), seg[lo], seg[hi]);
+                    let d = phi_and_grad_one_turn(pos_relaxed, step).0
+                        - phi_and_grad_one_turn(pos_built, step).0;
+                    d.sin().atan2(d.cos()).to_degrees()
+                })
+                .sum()
+        })
+        .collect()
+}
+
 /// Everything measured about one kissing loop.
 /// **Read `formed` together with `gap_ang` and `twist_error_deg`** — `formed`
 /// is a register test, and a loop can close every rung and still read `false`.
@@ -240,6 +279,11 @@ pub struct KlDetail {
     /// had to close it. The two populations fail differently and must not be
     /// averaged — see [`RelaxationReport::kl_split`].
     pub was_closed: bool,
+    /// What this loop's twist profile and gap target came from: `"constants"`,
+    /// `"KL motif"` or `"bKL motif"`. Loops of one case can differ.
+    pub reference: &'static str,
+    /// The rung gap this loop is expected to close to, Angstrom.
+    pub gap_target_ang: f64,
 }
 
 /// The counts behind [`RelaxationReport::kl_split`].
@@ -267,6 +311,12 @@ pub struct RelaxationReport {
     pub converged: bool,
     /// The three-outcome label.
     pub termination: Termination,
+    /// Final over starting L-infinity gradient norm ([`RelaxResult::grad_ratio`]):
+    /// how far the minimiser actually got, whatever the label says.
+    pub grad_ratio: f64,
+    /// A `converged` that is not a minimum ([`RelaxResult::stalled`]): the
+    /// function-reduction exit with the ratio above `solve::elastic::STALL_GRAD_RATIO`.
+    pub stalled: bool,
     /// Iterations taken.
     pub n_iter: usize,
     /// RMS displacement from the built structure after superposition, nm.
@@ -285,6 +335,12 @@ pub struct RelaxationReport {
     pub stacks_disturbed: usize,
     /// Largest per-stack rise change, nm; 0.0 when there are no segments.
     pub worst_rise_change_nm: f64,
+    /// Per-stack net twist deviation, degrees, parallel to `case.segments`
+    /// ([`stack_net_twist_deviation`]).
+    pub net_twist_deviation_deg: Vec<f64>,
+    /// Stacks whose |net twist deviation| exceeds [`WINDING_DEFECT_DEG`]: stems that
+    /// wound or unwound by more than half a turn, a ladder or a handedness flip.
+    pub winding_defects: usize,
     /// Per-stack rise change, parallel to `case.segments`; identifies which
     /// stack an aggregate count disagreement is about.
     pub rise_change_nm: Vec<f64>,
@@ -296,13 +352,22 @@ pub struct RelaxationReport {
     /// Every contact within [`CLASH_CUTOFF_NM`], sorted by distance.
     pub clash_pairs: Vec<Clash>,
     /// The rung gap a formed loop is expected to close to, Angstrom: 10 x
-    /// `KL_TARGET_NM`, or the motif rung when the case carries motif references.
+    /// `KL_TARGET_NM`, or the KL motif rung when the case carries motif references. A
+    /// loop on the bKL motif has its own on [`KlDetail::gap_target_ang`].
     pub kl_gap_target_ang: f64,
     /// Where the twist reference and gap target came from: `"constants"` or `"motif"`.
+    /// Under `"motif"` each [`KlDetail::reference`] names the motif that scored that loop.
     pub kl_reference_source: &'static str,
 }
 
 impl RelaxationReport {
+    /// The termination label with the stall qualifier when it applies. Print this,
+    /// not `termination.as_str()`, wherever the label reaches a reader.
+    #[must_use]
+    pub fn termination_label(&self) -> String {
+        self.termination.label_with_stall(self.stalled, self.grad_ratio)
+    }
+
     /// Loops whose register test passed.
     #[must_use]
     pub fn kl_formed_n(&self) -> usize {
@@ -375,8 +440,8 @@ impl RelaxationReport {
         let s = self.kl_split();
         format!(
             "{} nt | E {:.4} ({}, {} iter) | RMSD {:.3} nm | crossovers {:.2}-{:.2} A | \
-             KLs formed {}/{} (pre {}/{}, travelled {}/{}) | stacks disturbed {}/{} | \
-             clashes<0.45nm {}",
+             KLs formed {}/{} (pre {}/{}, travelled {}/{}) | stacks disturbed {}/{}, winding \
+             defects {} | clashes<0.45nm {}",
             self.n_nt,
             self.energy_final,
             label,
@@ -392,6 +457,7 @@ impl RelaxationReport {
             s.travelled_total,
             self.stacks_disturbed,
             self.stacks_total,
+            self.winding_defects,
             self.n_clashes_045
         )
     }
@@ -444,18 +510,28 @@ pub fn check(
     let (cx_min, cx_max) =
         if any_cx { (cx_min * 10.0, cx_max * 10.0) } else { (f64::NAN, f64::NAN) };
 
-    // An explicit reference wins; then the case's motif references; then the constants.
-    // The default path never reaches the motif branch, so it scores exactly as before.
+    // An explicit reference wins; then the case's motif references, loop by loop (a bKL
+    // carries its own); then the constants.
     let (reference, gap_target_nm, reference_source): (&[f64], f64, &'static str) =
         match (twist_reference, case.kl_motif.as_ref()) {
             (Some(r), _) => (r, crate::units::KL_TARGET_NM, "constants"),
             (None, Some(m)) => (&m.twist_profile_deg, m.rung_nm, "motif"),
             (None, None) => (&KL_REFERENCE_TWIST_DEG, crate::units::KL_TARGET_NM, "constants"),
         };
+    let per_loop = |key: &str| -> (&[f64], f64, &'static str) {
+        match (twist_reference, case.kl_motif.as_ref()) {
+            (None, Some(m)) => {
+                let r = m.for_loop(key);
+                (r.twist_profile_deg, r.rung_nm, r.source)
+            }
+            _ => (reference, gap_target_nm, reference_source),
+        }
+    };
     let kl: Vec<KlDetail> = case
         .kissing_loops
         .iter()
         .map(|loop_| {
+            let (reference, gap_target_nm, reference_source) = per_loop(&loop_.key);
             // Python: `np.mean([...])` — sum in pair order, then divide.
             let sum: f64 = loop_
                 .pairs
@@ -476,11 +552,15 @@ pub fn check(
                 twist_error_deg: err,
                 formed: err < opts.twist_tol_deg,
                 was_closed: worst <= KL_WAS_CLOSED_MAX_NM,
+                reference: reference_source,
+                gap_target_ang: gap_target_nm * 10.0,
             }
         })
         .collect();
 
     let rise = stack_rise_change(pos_b, pos_r, &case.segments);
+    let net_twist = stack_net_twist_deviation(pos_b, pos_r, &case.segments);
+    let winding_defects = net_twist.iter().filter(|d| d.abs() > WINDING_DEFECT_DEG).count();
     let cl = clashes(pos_r, &case.pairs);
     let n_hard = cl.iter().filter(|c| c.d_nm < CLASH_HARD_NM).count();
 
@@ -491,6 +571,8 @@ pub fn check(
         energy_final: result.energy,
         converged: result.termination == Termination::Converged,
         termination: result.termination,
+        grad_ratio: result.grad_ratio(),
+        stalled: result.stalled,
         n_iter: result.n_iter,
         rmsd_nm: mean_sq.sqrt(),
         max_disp_nm: disp.iter().copied().fold(f64::NEG_INFINITY, f64::max),
@@ -505,6 +587,8 @@ pub fn check(
             rise.iter().copied().fold(f64::NEG_INFINITY, f64::max)
         },
         rise_change_nm: rise,
+        net_twist_deviation_deg: net_twist,
+        winding_defects,
         n_clashes_045: n_hard,
         closest_nonbonded_nm: cl.first().map_or(f64::NAN, |c| c.d_nm),
         clash_pairs: cl,

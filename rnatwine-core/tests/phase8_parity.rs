@@ -112,6 +112,8 @@ fn built_with_state(
         opts = opts.with_reference(rd, rt);
     }
     opts.kl_template_source = flags.kl_template_source;
+    opts.kl_weld_motif = flags.kl_weld_motif;
+    opts.kl_bkl_motif = flags.kl_bkl_motif;
     opts.min_kl_bp = Some(flags.min_bp);
     let mut case = build_case(&dat, &forces, &txt, &opts).ok()?;
     let mut state = AssemblyState::default();
@@ -573,8 +575,9 @@ fn everything_python_builds_with_no_reference_rust_builds_and_extras_are_the_bak
             if g.is_null() {
                 continue;
             }
-            // No reference is supplied for this build.
-            let opts = CaseOptions { kl_template_source: c, ..CaseOptions::new() };
+            // No reference is supplied for this build; the legacy options, since
+            // the default weld cage would (rightly) refuse every non-motif family.
+            let opts = CaseOptions { kl_template_source: c, ..CaseOptions::legacy_python() };
             let got = build_case(&dat, &forces, &txt, &opts);
             let py_built = g["built"].as_bool().unwrap_or(false);
 
@@ -651,7 +654,8 @@ fn every_design_that_needs_a_reference_folds_without_one() {
         );
         return;
     }
-    let mut flags = Flags::adopted();
+    // The legacy set: the deposited family has no weld cage to carry.
+    let mut flags = Flags::legacy_python();
     flags.kl_template_source = TemplateChoice::Deposited;
     for name in &needy {
         let name = name.as_str();
@@ -661,7 +665,7 @@ fn every_design_that_needs_a_reference_folds_without_one() {
         let opts = CaseOptions {
             kl_template_source: TemplateChoice::Deposited,
             min_kl_bp: Some(flags.min_bp),
-            ..CaseOptions::new()
+            ..CaseOptions::legacy_python()
         };
         let mut case = build_case(&dat, &forces, &txt, &opts)
             .unwrap_or_else(|e| panic!("{name} with no reference: {e}"));
@@ -688,6 +692,8 @@ fn the_coax_off_config_loads_and_carries_the_recipes_flags() {
     assert_eq!(f.kl_stem_k, Some(3.0e3), "the [constants] override must route onto the flag");
     assert!(!f.coax_chain, "coax_off sets coax_chain false");
     assert_eq!(f.kl_template_source, TemplateChoice::Coarse, "the approved fold used coarse");
+    assert!(!f.kl_weld_motif, "the approved fold had no motif weld cage");
+    assert_eq!(f.twist_axis, rnatwine_core::solve::twist::TwistAxis::Midpoint);
     assert!((f.k_stack_scale - 1.0).abs() < 1e-12);
     assert_eq!(f.k_diagonal_bend, Some(3676.0));
     assert!(f.twist_term && (f.twist_scale - 16.0).abs() < 1e-12);

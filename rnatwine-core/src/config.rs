@@ -121,18 +121,27 @@ pub struct Flags {
     pub twist_scale: f64,
     /// Undertwist multiplier.
     pub twist_under_penalty: f64,
-    /// Which chord the twist observable rotates about; `Midpoint` is the adopted one.
+    /// Which chord the twist observable rotates about; `OneTurn` is the adopted one.
     pub twist_axis: crate::solve::twist::TwistAxis,
     /// Sibling design's `.dat`, for a design with no formed loop of its own.
     pub reference_dat: Option<String>,
     /// The sibling's `.txt`.
     pub reference_txt: Option<String>,
-    /// Which KL template family to build.
-    /// Deposited variants need no reference design but change the result, so this must be set explicitly.
+    /// Which KL template family to build; `Motif` is the adopted one.
+    /// Every family changes the result, so a departure must be set explicitly.
     pub kl_template_source: crate::model::build::TemplateChoice,
-    /// Extend the motif cage to each abutting stem's two terminal base pairs.
-    /// Legal only with `kl_template_source = "motif"` and without `kl_formed_rest`.
+    /// Extend the motif cage to each abutting stem's two terminal base pairs. ON by default.
+    /// Legal only with `kl_template_source = "motif"` and without `kl_formed_rest`; a config
+    /// that departs from either must also set `kl_weld_motif = false`.
     pub kl_weld_motif: bool,
+    /// Score, cage and weld every loop the dot-bracket classifies as a branched kissing
+    /// loop against the deposited bKL motif (PDB 8TVZ) instead of the KL motif. ON by
+    /// default; legal only with `kl_template_source = "motif"`.
+    pub kl_bkl_motif: bool,
+    /// Stiffness continuation on the motif cage when a caged loop is built farther than
+    /// `solve::cageramp::CAGE_RAMP_TRIGGER_NM` from a cage rest. ON by default; a design
+    /// with no such loop is untouched by it.
+    pub kl_cage_ramp: bool,
 }
 
 impl Default for Flags {
@@ -185,12 +194,15 @@ impl Default for Flags {
             propeller_scale: crate::units::PROPELLER_SCALE,
             twist_scale: 1.0,
             twist_under_penalty: 1.0,
-            twist_axis: crate::solve::twist::TwistAxis::Midpoint,
+            twist_axis: crate::solve::twist::TwistAxis::OneTurn,
             reference_dat: None,
             reference_txt: None,
-            // Python's `build_case(kl_template_source=None)` — the coarse lift.
-            kl_template_source: crate::model::build::TemplateChoice::Coarse,
-            kl_weld_motif: false,
+            // The deposited motif is the KL geometry authority: loop cage, weld cage,
+            // register template and formed test all come from the same coordinates.
+            kl_template_source: crate::model::build::TemplateChoice::Motif,
+            kl_weld_motif: true,
+            kl_bkl_motif: true,
+            kl_cage_ramp: true,
         }
     }
 }
@@ -207,6 +219,24 @@ impl Flags {
             propeller_scale: 0.25,
             kl_bend_balance_k: 8.0e4,
             ..Self::default()
+        }
+    }
+
+    /// [`Flags::adopted`] under the legacy KL geometry and twist observable:
+    /// `twist_axis = "midpoint"`, `kl_template_source = "coarse"`, `kl_weld_motif = false`,
+    /// `kl_bkl_motif = false`.
+    ///
+    /// The Python references were generated under this set, so parity tests build on it.
+    /// It is not the shipped default; a run wanting it sets the four keys explicitly.
+    #[must_use]
+    pub fn legacy_python() -> Self {
+        Self {
+            twist_axis: crate::solve::twist::TwistAxis::Midpoint,
+            kl_template_source: crate::model::build::TemplateChoice::Coarse,
+            kl_weld_motif: false,
+            kl_bkl_motif: false,
+            kl_cage_ramp: false,
+            ..Self::adopted()
         }
     }
 }
@@ -469,9 +499,9 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Cages each KL half so it moves as a body. Unlike most terms this one is NOT \
              state-guarded in Python — the flag alone gates it. Under kl_template_source = \
-             motif it is REDUNDANT for the 12 loop sites of a restrained loop (the motif cage \
-             already holds every intra-half pair, and this builder skips edges that exist) and \
-             stays active only for a unit's bulge and flank members, at their built distances.",
+             motif an edge touching a governed site (a caged loop's sites, its welded stem \
+             sites) is not added — one authority per member — so only pairs among a unit's \
+             flank and bulge members remain, at their built distances.",
         ),
     },
     FlagSpec {
@@ -554,10 +584,9 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "klmod::add_kl_stem_braces",
         note: Some(
             "Braces on the stems flanking a formed loop, at the built stem-to-loop distances \
-             (KL_STEM_K). STILL ACTIVE under kl_template_source = motif, and SUPERSEDED where \
-             kl_weld_motif is also on: the motif welds are appended first, so a brace on a pair \
-             the weld cage already holds is skipped as an existing edge; braces reach only the \
-             pairs the weld cage does not cover.",
+             (KL_STEM_K). Under kl_template_source = motif a brace touching a governed site \
+             (a caged loop's sites, its welded stem sites) is not added — one authority per \
+             member; braces reach only loops the cage did not.",
         ),
     },
     FlagSpec {
@@ -566,12 +595,11 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.kl_fixture = x),
         help: "klmod::add_kl_fixture — the KL fixture cage (stretch edges)",
         note: Some(
-            "The cage that holds each loop's two halves in a fixed relative geometry, at the \
-             built distances (KL_FIXTURE_K). Under kl_template_source = motif the loop-to-loop \
-             part is REDUNDANT for a restrained loop (the motif cage holds all 66 pairs first); \
-             the loop-to-stem part is SUPERSEDED where kl_weld_motif is on, and otherwise still \
-             active at the built rests, which conflict with the motif's loop geometry - a \
-             comparison the flags leave to the user rather than refuse.",
+            "The cage that welds each KL unit to the terminal pairs of the stem it caps, at \
+             the built distances (KL_FIXTURE_K). Under kl_template_source = motif a weld \
+             touching a governed site (a caged loop's sites, its welded stem sites) is not \
+             added — one authority per member — which with both stems welded is the whole \
+             fixture for that loop; the CLI cage line reports the count dropped.",
         ),
     },
     FlagSpec {
@@ -637,9 +665,10 @@ pub static FLAGS: &[FlagSpec] = &[
             "Rests the welds on a FORMED pose instead of the layout's compressed one. REST \
              LENGTHS ONLY: no coordinate moves. ON in coax_off.toml, OFF on the adopted path. \
              Raises built energy substantially, which is expected — the rests now ask for a \
-             geometry the layout does not have. REFUSED together with kl_weld_motif: both \
-             supply loop-to-stem weld rests, from different geometries, and neither may \
-             silently win.",
+             geometry the layout does not have. REFUSED together with kl_weld_motif (ON by \
+             default): both supply loop-to-stem weld rests, from different geometries, and \
+             neither may silently win. A config that wants this term sets kl_weld_motif = \
+             false as well.",
         ),
     },
     FlagSpec {
@@ -870,13 +899,14 @@ pub static FLAGS: &[FlagSpec] = &[
         },
         help: "solve::twist — which chord the per-step rung rotation is measured about",
         note: Some(
-            "midpoint (the DEFAULT and the adopted setting) measures about the chord between the \
-             step's two rung midpoints, which sit 0.4-0.7 nm off the A-form axis, so it reads \
-             37.2 deg/step on a stem whose true twist is 32.3 and is calibrated through \
-             TWIST_OBS_GAIN. one_turn measures about the chord between midpoints eleven steps \
-             apart — one A-form turn, so the spiral cancels — reads true twist at unit gain, \
-             uses k = C/h, and restrains only stacks of 8 bp or more. The choice CHANGES THE \
-             ANSWER.",
+            "one_turn (the DEFAULT and the adopted setting) measures about the chord between \
+             rung midpoints eleven steps apart — one A-form turn, so the midpoint spiral \
+             cancels — reads true twist at unit gain, uses k = C/h, and restrains only stacks \
+             of 8 bp or more. midpoint (the legacy observable, the one the Python references \
+             were generated under) measures about the chord between the step's two rung \
+             midpoints, which sit 0.4-0.7 nm off the A-form axis, so it reads 37.2 deg/step on \
+             a stem whose true twist is 32.3 and is calibrated through TWIST_OBS_GAIN. The \
+             choice CHANGES THE ANSWER.",
         ),
     },
     FlagSpec {
@@ -905,17 +935,21 @@ pub static FLAGS: &[FlagSpec] = &[
         },
         help: "model::build::build_case — which KL template family is built",
         note: Some(
-            "coarse (the DEFAULT and the approved setting) lifts the template off a formed loop \
-             in this design or a sibling reference. deposited and deposited+intra build it from \
-             three baked constants, index-free, so they need NO reference design — that is how \
-             a design with no closed loop folds on its own. coarse+intra still needs a formed \
-             loop. The choice CHANGES THE ANSWER: coarse and deposited give materially \
-             different KL twist, so the two are not interchangeable. motif cages EVERY pair \
-             among a restrained loop's 12 sites at the deposited kissing-loop motif's \
-             centre-of-mass distances (model::kl_motif, from PDB 7PTQ), and makes the same \
-             coordinates the register/pose Kabsch template and the formed test's twist \
-             profile and gap target; it needs no reference and refuses a loop of more than 6 \
-             pairs. Pre-closed loops keep their built geometry under every choice.",
+            "motif (the DEFAULT and the adopted setting) cages EVERY loop — closed at build \
+             or open — on every pair among its 12 sites at the deposited kissing-loop \
+             motif's centre-of-mass distances (model::kl_motif, from PDB 7PTQ); a closed \
+             loop's built rung and diagonal stack edges are omitted so the cage is the only \
+             restraint on those pairs. The same coordinates are the register/pose Kabsch \
+             template and the formed test's twist profile and gap target; it needs no \
+             reference and refuses a loop of more than 6 pairs. coarse \
+             (the legacy setting, the one the Python references were generated under) lifts \
+             the template off a formed loop in this design or a sibling reference; choosing it \
+             also needs kl_weld_motif = false. deposited and deposited+intra build it from \
+             three baked constants, index-free, so they need NO reference design. coarse+intra \
+             still needs a formed loop. The choice CHANGES THE ANSWER: coarse and deposited \
+             give materially different KL twist, so no two are interchangeable. Under every \
+             choice but motif, pre-closed loops keep their built geometry and only open loops \
+             are caged; RelaxationCase::cage records which loops the cage reached.",
         ),
     },
     FlagSpec {
@@ -924,13 +958,51 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.kl_weld_motif = x),
         help: "model::kl_motif::weld_edges — extends the motif cage to the stem terminal pairs",
         note: Some(
-            "OFF by default. With kl_template_source = motif, cages each restrained loop's 12 \
-             sites together with the two terminal base pairs of each abutting stem (20 sites, \
+            "ON by default. With kl_template_source = motif, cages each caged loop's 12 \
+             sites (every loop, closed at build or open) together with the two terminal base \
+             pairs of each abutting stem (20 sites, \
              190 pairs) at the motif's centre-of-mass distances, so the loop is locked to the \
              stem ends, weld twist included, without a twist-term weld step. The unpaired \
              flank between loop and stem is not caged (kl_release_flank governs it). A stem \
              with fewer than two pairs is caged as far as it exists and reported. Refused with \
-             any other template (it would be a silent no-op) and with kl_formed_rest.",
+             any other template (it would be a silent no-op) and with kl_formed_rest: a config \
+             choosing either must set kl_weld_motif = false explicitly.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_bkl_motif",
+        get: |f| FlagValue::Bool(f.kl_bkl_motif),
+        set: |f, v| v.boolean().map(|x| f.kl_bkl_motif = x),
+        help: "model::bkl_motif — the deposited branched-KL motif scores and cages bKLs",
+        note: Some(
+            "ON by default. With kl_template_source = motif, every loop the dot-bracket \
+             classifies as a branched kissing loop (one half a hairpin loop, the other a \
+             bulge in a continuous helix whose closing pairs join consecutive nucleotides \
+             of the opposite strand) takes its 12-site cage, register/pose template, formed \
+             twist profile and gap target from the bKL motif (PDB 8TVZ, model::bkl_motif) \
+             instead of the KL motif (PDB 7PTQ). Under kl_weld_motif its weld cage reaches \
+             the hairpin stem and the helix 3' of the bulge at the loop stiffness and the \
+             helix 5' of the bulge — the branch, at 118 degrees — at K_BKL_BRANCH, 30 times \
+             softer. A loop the classifier calls a bKL whose roles cannot be read off the \
+             pair list stays on the KL motif and is named in the cage line with the reason. \
+             Standard KLs are untouched. Refused with any other template: the bKL motif \
+             replaces the KL motif loop by loop and has nothing to replace elsewhere; set \
+             kl_bkl_motif = false with such a template.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_cage_ramp",
+        get: |f| FlagValue::Bool(f.kl_cage_ramp),
+        set: |f, v| v.boolean().map(|x| f.kl_cage_ramp = x),
+        help: "solve::cageramp — stiffness continuation for loops built far from the cage",
+        note: Some(
+            "ON by default. When any caged loop's built geometry is farther than \
+             CAGE_RAMP_TRIGGER_NM from one of its cage rests, the motif cage, weld and \
+             branch stiffnesses are scaled through CAGE_RAMP_STAGES (1e-3, 1e-2, 1e-1), each \
+             stage relaxed from the previous one under a bounded iteration cap, then restored \
+             exactly for the final relax, whose options are the plain fold's. Rest lengths \
+             never change. A design with no such loop skips the ramp and solves identically \
+             to kl_cage_ramp = false. The stages taken are reported beside the four metrics.",
         ),
     },
 ];
@@ -941,24 +1013,42 @@ impl Flags {
     /// Run after a whole `[flags]` table (or override list) has been applied, never
     /// per flag, so the order keys are written in cannot matter.
     ///
+    /// `kl_weld_motif` is ON by default, so a config that departs from the motif
+    /// template or turns on `kl_formed_rest` trips these unless it also writes
+    /// `kl_weld_motif = false`; the messages say so, since the default is what the
+    /// config did not write.
+    ///
     /// # Errors
-    /// [`Error::Inconsistent`] for `kl_weld_motif` without the motif template, or
-    /// together with `kl_formed_rest`.
+    /// [`Error::Inconsistent`] for `kl_weld_motif` or `kl_bkl_motif` without the motif
+    /// template, or `kl_weld_motif` together with `kl_formed_rest`.
     pub fn check_combinations(&self) -> Result<()> {
-        if self.kl_weld_motif
-            && self.kl_template_source != crate::model::build::TemplateChoice::Motif
+        if self.kl_template_source != crate::model::build::TemplateChoice::Motif
+            && (self.kl_weld_motif || self.kl_bkl_motif)
         {
+            // Both motif-bound flags are named in one message, so a config leaving the
+            // motif needs one round of fixes, not two.
+            let on: Vec<&str> =
+                [("kl_weld_motif", self.kl_weld_motif), ("kl_bkl_motif", self.kl_bkl_motif)]
+                    .into_iter()
+                    .filter_map(|(n, v)| v.then_some(n))
+                    .collect();
+            let fix: Vec<String> = on.iter().map(|n| format!("{n} = false")).collect();
             return Err(Error::Inconsistent(format!(
-                "kl_weld_motif = true needs kl_template_source = \"motif\" (this config has \
+                "{} = true (the default) needs kl_template_source = \"motif\" (this config has \
                  {:?}); with any other template the weld cage has no motif to take its rests \
-                 from and the flag would be a silent no-op",
-                self.kl_template_source.as_str()
+                 from, and the branched motif replaces the KL motif loop by loop and has \
+                 nothing to replace, so the flag would be a silent no-op. To fold with this \
+                 template set {} as well",
+                on.join(" and "),
+                self.kl_template_source.as_str(),
+                fix.join(" and ")
             )));
         }
         if self.kl_weld_motif && self.kl_formed_rest {
             return Err(Error::Inconsistent(
-                "kl_weld_motif and kl_formed_rest both supply loop-to-stem weld rests (the \
-                 motif's, and a relaxed formed pose's); set one, not both"
+                "kl_weld_motif (the default) and kl_formed_rest both supply loop-to-stem weld \
+                 rests (the motif's, and a relaxed formed pose's); set one, not both. To use \
+                 kl_formed_rest set kl_weld_motif = false as well"
                     .into(),
             ));
         }

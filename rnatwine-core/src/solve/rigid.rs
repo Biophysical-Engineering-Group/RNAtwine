@@ -376,6 +376,9 @@ pub fn relax_rigid(
         n_fev: res.n_fev,
         message: msg,
         termination: crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_inf)),
+        // No starting norm is recorded here, so the ratio reads 0 and no stall can be
+        // read off it.
+        stalled: false,
         per_vertex_energy: None,
     }
 }

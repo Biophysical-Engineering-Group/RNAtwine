@@ -126,6 +126,69 @@ under that observable (133 deg at rung 6) is below both its own twist about the
 axis (157 deg) and the C1' profile (140 deg). Scoring a COM-caged loop against the
 C1' profile would read a perfectly formed loop as 5.7 deg RMS off.
 
+### Why every loop is caged, closed at build or not
+
+The motif is the KL geometry authority for the whole case: the cage rests, the
+register/pose template, the formed test's profile and its gap target all come from
+the same coordinates. A loop that measures closed at the built geometry (every rung
+within 0.15 nm of 1.0222 nm) is closed only in distance; its coarse-built twist reads
+about 7 deg off the motif profile and 0.06 A short of the motif rung, and the formed
+test — a 5-degree register test — fails it. Caging only the open loops therefore made
+a design's outcome depend on how closed its export happened to be: a design with
+every loop pre-closed read 0/N formed while a sibling with the same loops built open
+read N/N. Under the motif every loop is caged, and a closed loop's built rung and
+diagonal stack edges are omitted rather than kept alongside: kept, they would pull
+the 16 shared pairs toward the coarse rests at the stack stiffness (`K_STACK` after
+`k_stack_scale`) against the cage's `K_KL_PHYSICAL`, settling at a geometry that is
+neither the built one nor the motif's; duplicated, they would double the stiffness on
+those pairs. Caging a pre-closed loop costs energy where the built stems
+disagree with the motif's stem placement (the weld cage), exactly as it already did
+for a loop built open; the two populations now carry the same restraint set and their
+energies are comparable per loop.
+
+---
+
+## `rnatwine-core/src/model/bkl_motif.rs`
+
+### Why a branched kissing loop gets its own motif
+
+A bKL kisses a hairpin loop to a 7-nt bulge in an otherwise continuous helix, and the
+deposited structure (PDB 8TVZ, two instances agreeing to 0.44 A on the loop) says the
+loop itself is KL-like — every rest family within 0.060 nm of the 7PTQ motif — while
+everything around it is not. The helix 3' of the bulge continues the loop axis (170
+deg) as a KL stem would; the helix 5' of it leaves at 118 deg, kinking the "continuous"
+helix by 69 deg at the bulge. Under the KL motif the bulge half has no stem the stem-J
+rule can find, so the loop was welded on one side only, and the formed test scored it
+against a profile it does not follow: the bKL reads 0 / 32.8 / 63.4 / 93.9 / 125.6 /
+146.6 deg under the test's observable against the KL's 133 deg at rung 6, a 5-6 deg RMS
+miss for a perfectly formed loop, against a 5 deg pass bar. The branched motif supplies
+the cage, the register/pose template, the profile and the gap target (1.004 nm) from
+one set of coordinates, as the KL motif does for a KL.
+
+### Why the branch is caged softly
+
+The two deposited instances place the hairpin stem to 0.55 A and the coaxial helix to
+1.66 A of each other but the branch helix to 2.44 A: the 118 deg angle is what the
+deposit supports, its exact pose is not. A harmonic restraint whose target carries
+variance sigma^2 should carry stiffness proportional to 1/sigma^2, so the 78 edges that
+touch a branch site take `K_BKL_BRANCH = K_KL_PHYSICAL * (0.44 / 2.44)^2 = 975.5
+pN/nm`, roughly 30 times softer than the loop cage. Together they still lock the branch
+angle — 78 distances to 20 other sites over-determine a rigid body's six degrees of
+freedom many times over — but a branch helix the design's own stems, crossovers and
+capsules pull elsewhere pays a loop-site-scale cost only for a 5.5-fold larger
+displacement. The value is off-round on purpose: the pipeline selects edges by stiffness
+in places (`K_STACK` after `k_stack_scale`, `K_KL_PHYSICAL` for the diagonal boost) and
+975.5 sits outside every match window.
+
+The 5.94 A deposit places the C5 terminal pairs 5-9 A from where a PyfuRNAce export
+builds them (the export hangs C5 off the junction at 118-129 deg with a different axis
+offset), so on a bKL design the branch cage starts far from rest. That is the term
+doing its job, and the energy it costs is comparable per loop across the branched
+population; it is also a stiff, frustrated start against the design's built-geometry
+terms, and on the one 2.5-knt bKL design in the registry the L-BFGS-B line search gives
+up on the adopted path where it converged without the branch edges. The termination is
+reported as `abnormal`, not tuned around.
+
 ---
 
 ## `rnatwine-core/src/model/stacking.rs`
@@ -306,7 +369,8 @@ the same azimuth and the chord runs parallel to the axis: it reads
 rigid rotation. It needs at least `MIN_ONE_TURN_BP` = 8 bp of stack; shorter
 stacks are left to the other terms in this mode.
 
-The adopted path keeps `midpoint`. Both observables rest at the built
+The adopted path uses `one_turn`; `midpoint` is the legacy observable the
+Python references were generated under. Both observables rest at the built
 geometry, so at default flags neither costs anything on the input; they
 differ in how a relaxed geometry that shifts midpoints radially without
 turning the rungs is priced.

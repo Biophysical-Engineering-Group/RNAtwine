@@ -54,6 +54,11 @@ pub struct Summary {
     pub energy: f64,
     /// `converged` | `iteration_cap` | `abnormal` — a caveat, not a success flag.
     pub termination: String,
+    /// A `converged` that stalled on the function-reduction test (see
+    /// `RelaxResult::stalled`). Absent in older files: read as `false`.
+    pub stalled: bool,
+    /// Final over starting gradient norm; `NaN` in older files.
+    pub grad_ratio: f64,
     /// Iterations.
     pub n_iter: usize,
     /// Kissing loops that passed the 5-degree twist-register test, over the
@@ -69,8 +74,40 @@ pub struct Summary {
     pub rmsd_nm: f64,
     /// Stacks whose rise moved beyond tolerance, over the total.
     pub stacks: (usize, usize),
+    /// Stems whose net twist moved by more than half a turn; `None` in files written
+    /// before the count existed.
+    pub winding_defects: Option<usize>,
     /// Wall time of the solve, seconds.
     pub solve_s: f64,
+    /// Stiffness-ramp stages taken before the final relax, in order; empty when the
+    /// ramp did not run.
+    pub ramp: Vec<RampRow>,
+}
+
+/// One stiffness-ramp stage, as saved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RampRow {
+    /// Stiffness scale on the cage edges.
+    pub scale: f64,
+    /// Iterations the stage took.
+    pub n_iter: usize,
+    /// Energy at the stage's end, under the scaled stiffness.
+    pub energy: f64,
+    /// How the stage's relax ended.
+    pub termination: String,
+}
+
+impl RampRow {
+    /// From the solver's own record.
+    #[must_use]
+    pub fn from_stage(s: &rnatwine_core::solve::cageramp::RampStage) -> Self {
+        Self {
+            scale: s.scale,
+            n_iter: s.n_iter,
+            energy: s.energy,
+            termination: s.termination.as_str().to_string(),
+        }
+    }
 }
 
 /// One kissing loop, as saved.
@@ -89,6 +126,16 @@ pub struct KlRow {
 }
 
 impl Summary {
+    /// The termination label with the stall qualifier when it applies.
+    #[must_use]
+    pub fn termination_label(&self) -> String {
+        if self.stalled {
+            format!("{} (stalled: grad ratio {:.1e})", self.termination, self.grad_ratio)
+        } else {
+            self.termination.clone()
+        }
+    }
+
     /// Build from a report.
     #[must_use]
     pub fn from_report(r: &RelaxationReport, solve_s: f64) -> Self {
@@ -96,6 +143,8 @@ impl Summary {
             n_nt: r.n_nt,
             energy: r.energy_final,
             termination: r.termination.as_str().to_string(),
+            stalled: r.stalled,
+            grad_ratio: r.grad_ratio,
             n_iter: r.n_iter,
             kl_formed: (r.kl_formed_n(), r.kl_total()),
             kl_detail: r
@@ -113,7 +162,9 @@ impl Summary {
             n_contacts_soft: r.clash_pairs.len().saturating_sub(r.n_clashes_045),
             rmsd_nm: r.rmsd_nm,
             stacks: (r.stacks_disturbed, r.stacks_total),
+            winding_defects: Some(r.winding_defects),
             solve_s,
+            ramp: Vec::new(),
         }
     }
 }
@@ -242,6 +293,8 @@ impl RunFile {
         sum.insert("n_nt".into(), i(m.n_nt));
         sum.insert("energy".into(), toml::Value::Float(m.energy));
         sum.insert("termination".into(), s(&m.termination));
+        sum.insert("stalled".into(), toml::Value::Boolean(m.stalled));
+        sum.insert("grad_ratio".into(), toml::Value::Float(m.grad_ratio));
         sum.insert("n_iter".into(), i(m.n_iter));
         sum.insert("kl_formed".into(), i(m.kl_formed.0));
         sum.insert("kl_total".into(), i(m.kl_formed.1));
@@ -250,6 +303,9 @@ impl RunFile {
         sum.insert("rmsd_nm".into(), toml::Value::Float(m.rmsd_nm));
         sum.insert("stacks_disturbed".into(), i(m.stacks.0));
         sum.insert("stacks_total".into(), i(m.stacks.1));
+        if let Some(w) = m.winding_defects {
+            sum.insert("winding_defects".into(), i(w));
+        }
         sum.insert("solve_s".into(), toml::Value::Float(m.solve_s));
         let rows: Vec<toml::Value> = m
             .kl_detail
@@ -265,6 +321,19 @@ impl RunFile {
             })
             .collect();
         sum.insert("kl".into(), toml::Value::Array(rows));
+        let stages: Vec<toml::Value> = m
+            .ramp
+            .iter()
+            .map(|st| {
+                let mut r = toml::Table::new();
+                r.insert("scale".into(), toml::Value::Float(st.scale));
+                r.insert("n_iter".into(), i(st.n_iter));
+                r.insert("energy".into(), toml::Value::Float(st.energy));
+                r.insert("termination".into(), s(&st.termination));
+                toml::Value::Table(r)
+            })
+            .collect();
+        sum.insert("ramp".into(), toml::Value::Array(stages));
         t.insert("summary".into(), toml::Value::Table(sum));
         t
     }
@@ -336,11 +405,32 @@ impl RunFile {
             })
             .transpose()?
             .unwrap_or_default();
+        // Absent in files written before the ramp existed: no stage ran.
+        let ramp: Vec<RampRow> = s
+            .get("ramp")
+            .and_then(toml::Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(toml::Value::as_table)
+                    .map(|r| {
+                        Ok(RampRow {
+                            scale: get_f(r, "scale")?,
+                            n_iter: get_i(r, "n_iter")?,
+                            energy: get_f(r, "energy")?,
+                            termination: get_str(r, "termination")?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
 
         let summary = Summary {
             n_nt: get_i(s, "n_nt")?,
             energy: get_f(s, "energy")?,
             termination: get_str(s, "termination")?,
+            stalled: s.get("stalled").and_then(toml::Value::as_bool).unwrap_or(false),
+            grad_ratio: s.get("grad_ratio").and_then(toml::Value::as_float).unwrap_or(f64::NAN),
             n_iter: get_i(s, "n_iter")?,
             kl_formed: (get_i(s, "kl_formed")?, get_i(s, "kl_total")?),
             kl_detail,
@@ -348,7 +438,12 @@ impl RunFile {
             n_contacts_soft: get_i(s, "n_contacts_soft")?,
             rmsd_nm: get_f(s, "rmsd_nm")?,
             stacks: (get_i(s, "stacks_disturbed")?, get_i(s, "stacks_total")?),
+            winding_defects: s
+                .contains_key("winding_defects")
+                .then(|| get_i(s, "winding_defects"))
+                .transpose()?,
             solve_s: get_f(s, "solve_s")?,
+            ramp,
         };
 
         Ok(Self {

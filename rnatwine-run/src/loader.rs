@@ -92,16 +92,23 @@ pub struct Loaded {
     pub solve_s: f64,
 }
 
-/// Build, fold and assess a design by name.
+/// Build, fold and assess a design by name, under [`Flags::adopted`].
 ///
 /// Propagates errors from build, assembly and relaxation.
 pub fn load_and_solve(name: &str) -> Result<Loaded> {
-    let (dat, forces, txt, refs) =
-        paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
-    load_and_solve_paths(name, &dat, &forces, &txt, refs)
+    load_and_solve_flags(name, &Flags::adopted())
 }
 
-/// As [`load_and_solve`], with explicit paths.
+/// As [`load_and_solve`], under an explicit flag set.
+///
+/// Propagates errors from build, assembly and relaxation.
+pub fn load_and_solve_flags(name: &str, flags: &Flags) -> Result<Loaded> {
+    let (dat, forces, txt, refs) =
+        paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
+    load_and_solve_paths(name, &dat, &forces, &txt, refs, flags)
+}
+
+/// As [`load_and_solve_flags`], with explicit paths.
 ///
 /// Propagates pipeline errors.
 pub fn load_and_solve_paths(
@@ -110,11 +117,17 @@ pub fn load_and_solve_paths(
     forces: &Path,
     txt: &Path,
     refs: Option<(PathBuf, PathBuf)>,
+    flags: &Flags,
 ) -> Result<Loaded> {
     let mut opts = CaseOptions::new();
     if let Some((rd, rt)) = refs {
         opts = opts.with_reference(rd, rt);
     }
+    // The template and weld choice live on `Flags`; the case must be built under
+    // the same ones the fold is run under.
+    opts.kl_template_source = flags.kl_template_source;
+    opts.kl_weld_motif = flags.kl_weld_motif;
+    opts.kl_bkl_motif = flags.kl_bkl_motif;
 
     let t0 = std::time::Instant::now();
     let mut case =
@@ -125,7 +138,7 @@ pub fn load_and_solve_paths(
 
     let t1 = std::time::Instant::now();
     let mut state = AssemblyState::default();
-    let out = pipeline::fold_plain(&mut case, &Flags::adopted(), &mut state)
+    let out = pipeline::fold_plain(&mut case, flags, &mut state)
         .with_context(|| format!("fold_plain({name})"))?;
     let solve_s = t1.elapsed().as_secs_f64();
 
@@ -172,6 +185,8 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
         n_fev: 1,
         message: "built geometry, not relaxed",
         termination: rnatwine_core::model::Termination::Converged,
+        // Not a minimiser exit, so not a stall either.
+        stalled: false,
         per_vertex_energy: eg.per_vertex.clone(),
     };
     let report = check(&case, &relax, None, CheckOptions::default());

@@ -5,6 +5,7 @@
 pub mod elastic;
 
 pub mod bendbalance;
+pub mod cageramp;
 pub mod capsule;
 pub mod chirality;
 pub mod coaxstack;

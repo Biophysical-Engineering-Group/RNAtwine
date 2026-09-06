@@ -299,8 +299,11 @@ fn removing_the_only_steric_term_increases_the_clash_count() {
     let dat = d.dat.clone();
     let three = d.reference.clone().expect("declared").0;
 
-    let a = solve(&dat, &Flags::adopted(), Some(&three));
-    let mut off = Flags::adopted();
+    // The design is chosen by its recorded `clashes` golden, which was measured
+    // under the legacy flag set; under the motif defaults the same design reads
+    // 0 hard clashes with capsules on or off, so the A/B runs where the golden holds.
+    let a = solve(&dat, &Flags::legacy_python(), Some(&three));
+    let mut off = Flags::legacy_python();
     off.capsules = false;
     let b = solve(&dat, &off, Some(&three));
 

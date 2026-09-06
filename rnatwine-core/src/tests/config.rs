@@ -15,6 +15,12 @@ kl_release_flank  = true
 kl_bend_balance   = true
 kl_bend_balance_k = 8.0e4
 
+kl_template_source = "motif"
+kl_weld_motif      = true
+kl_bkl_motif       = true
+twist_axis         = "one_turn"
+kl_cage_ramp       = true
+
 curl_term        = true
 curl_scale       = 0.5
 propeller_term   = true
@@ -28,6 +34,7 @@ k_diagonal_bend  = 459.5
 #[test]
 fn the_adopted_config_parses_to_the_adopted_effective_values() {
     let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
+    assert_eq!(c.flags, Flags::adopted(), "the embedded copy has drifted from Flags::adopted()");
     assert!(c.flags.kl_release_flank, "adopted.toml turns this ON");
     assert_eq!(c.flags.curl_scale, 0.5);
     assert_eq!(c.flags.propeller_scale, 0.25);
@@ -122,7 +129,9 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // an observable that has no upstream counterpart; neither moved between
     // scopes, so the total in-scope-plus-out-of-scope count is 91.
     // `kl_weld_motif` (motif weld cage) has no upstream counterpart either: 92.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 92);
+    // `kl_bkl_motif` (branched motif) has none either: 93.
+    // `kl_cage_ramp` (stiffness continuation) has none either: 94.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 94);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -180,7 +189,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 47, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 49, "the in-scope flag count moved");
 }
 
 #[test]
@@ -206,8 +215,8 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 FlagValue::Text("deposited".to_string())
             }
             FlagValue::Text(t) if s.name == "twist_axis" => {
-                assert_ne!(t, "one_turn");
-                FlagValue::Text("one_turn".to_string())
+                assert_ne!(t, "midpoint");
+                FlagValue::Text("midpoint".to_string())
             }
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
@@ -253,9 +262,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        45,
-        "rendered {} keys; 45 in-scope flags render unconditionally \
-             (47 minus the two reference paths, which are None here)",
+        47,
+        "rendered {} keys; 47 in-scope flags render unconditionally \
+             (49 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -263,48 +272,114 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 47);
+    assert_eq!(f.to_toml_table().len(), 49);
 }
 
 #[test]
 fn the_weld_cage_flag_is_refused_without_the_motif_and_with_formed_rests() {
-    // Alone it would be a silent no-op: no motif to take rests from.
-    let e = Config::from_toml("[flags]\nkl_weld_motif = true\n").unwrap_err().to_string();
-    assert!(e.contains("kl_weld_motif") && e.contains("motif"), "{e}");
-    // Key order cannot matter: the check runs after the whole table.
-    for text in [
-        "[flags]\nkl_weld_motif = true\nkl_template_source = \"motif\"\n",
-        "[flags]\nkl_template_source = \"motif\"\nkl_weld_motif = true\n",
-    ] {
-        let c = Config::from_toml(text).expect("motif + weld is the intended pair");
-        assert!(c.flags.kl_weld_motif);
-        assert_eq!(c.flags.kl_template_source.as_str(), "motif");
+    // The weld cage is on by default, so a config that departs from the motif
+    // template trips the check without ever writing kl_weld_motif. Refused, and
+    // the message says what to write to get the legacy behaviour.
+    for tpl in ["coarse", "deposited", "deposited+intra", "coarse+intra"] {
+        let e = Config::from_toml(&format!("[flags]\nkl_template_source = \"{tpl}\"\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("kl_weld_motif") && e.contains("motif"), "{tpl}: {e}");
+        // Both motif-bound defaults are named, with both fixes, in one message.
+        assert!(e.contains("kl_weld_motif = false"), "{tpl}: the fix is not named: {e}");
+        assert!(e.contains("kl_bkl_motif = false"), "{tpl}: the bKL fix is not named: {e}");
+        // With only the weld off the branched motif still trips it, naming itself alone.
+        let e = Config::from_toml(&format!(
+            "[flags]\nkl_weld_motif = false\nkl_template_source = \"{tpl}\"\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("kl_bkl_motif = true (the default)"), "{tpl}: {e}");
+        assert!(e.contains("kl_bkl_motif = false") && !e.contains("kl_weld_motif = false"), "{e}");
+        // With both off, every other template loads; key order cannot matter.
+        for text in [
+            format!(
+                "[flags]\nkl_weld_motif = false\nkl_bkl_motif = false\nkl_template_source = \"{tpl}\"\n"
+            ),
+            format!(
+                "[flags]\nkl_template_source = \"{tpl}\"\nkl_bkl_motif = false\nkl_weld_motif = false\n"
+            ),
+        ] {
+            let c = Config::from_toml(&text).expect("template + weld and bKL off loads");
+            assert!(!c.flags.kl_weld_motif && !c.flags.kl_bkl_motif);
+            assert_eq!(c.flags.kl_template_source.as_str(), tpl);
+        }
     }
-    // Two sources of weld rests never both win.
+    // The bKL motif alone is fine to turn off under the motif template.
+    let c = Config::from_toml("[flags]\nkl_bkl_motif = false\n").expect("loads");
+    assert!(!c.flags.kl_bkl_motif && c.flags.kl_weld_motif);
+    // Two sources of weld rests never both win: kl_formed_rest alone trips the
+    // default weld, with the same fix named.
+    let e = Config::from_toml("[flags]\nkl_formed_rest = true\n").unwrap_err().to_string();
+    assert!(e.contains("kl_formed_rest") && e.contains("kl_weld_motif = false"), "{e}");
     let e = Config::from_toml(
         "[flags]\nkl_template_source = \"motif\"\nkl_weld_motif = true\nkl_formed_rest = true\n",
     )
     .unwrap_err()
     .to_string();
     assert!(e.contains("kl_formed_rest"), "{e}");
-    // The motif template alone, and the motif with formed rests off, both load.
-    assert!(Config::from_toml("[flags]\nkl_template_source = \"motif\"\n").is_ok());
+    // Formed rests with the weld off load, under the motif template or not.
+    let c = Config::from_toml("[flags]\nkl_formed_rest = true\nkl_weld_motif = false\n")
+        .expect("formed rests + weld off");
+    assert!(c.flags.kl_formed_rest && !c.flags.kl_weld_motif);
+    assert_eq!(c.flags.kl_template_source.as_str(), "motif");
+    // The defaults, the adopted set and the legacy set are all consistent.
+    assert!(Config::from_toml("[flags]\nkl_weld_motif = true\n").is_ok());
     assert!(Flags::default().check_combinations().is_ok());
     assert!(Flags::adopted().check_combinations().is_ok());
+    assert!(Flags::legacy_python().check_combinations().is_ok());
 }
 
 #[test]
-fn the_shipped_motif_config_loads_with_its_three_departures() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/motif.toml");
-    let c = Config::load(path).expect("configs/motif.toml loads");
-    assert_eq!(c.flags.kl_template_source.as_str(), "motif");
-    assert!(c.flags.kl_weld_motif);
-    assert_eq!(c.flags.twist_axis.as_str(), "one_turn");
-    assert!(!c.flags.kl_formed_rest);
-    // Everything else is the adopted path.
-    let mut want = Flags::adopted();
-    want.kl_template_source = crate::model::build::TemplateChoice::Motif;
-    want.kl_weld_motif = true;
-    want.twist_axis = crate::solve::twist::TwistAxis::OneTurn;
-    assert_eq!(c.flags, want);
+fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
+    let d = Flags::default();
+    assert_eq!(d.kl_template_source, crate::model::build::TemplateChoice::Motif);
+    assert!(d.kl_weld_motif);
+    assert!(d.kl_bkl_motif);
+    assert_eq!(d.twist_axis, crate::solve::twist::TwistAxis::OneTurn);
+    assert!(!d.kl_formed_rest);
+    // The shipped adopted.toml writes the four explicitly, to the same values.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/adopted.toml");
+    let text = std::fs::read_to_string(path).expect("configs/adopted.toml is readable");
+    for key in [
+        "kl_template_source = \"motif\"",
+        "kl_weld_motif      = true",
+        "kl_bkl_motif       = true",
+        "twist_axis         = \"one_turn\"",
+    ] {
+        assert!(text.contains(key), "adopted.toml does not write {key:?}");
+    }
+    assert_eq!(Config::load(path).expect("loads").flags, Flags::adopted());
+    // The legacy set differs from the adopted set in exactly those three.
+    let l = Flags::legacy_python();
+    assert_eq!(l.kl_template_source, crate::model::build::TemplateChoice::Coarse);
+    assert!(!l.kl_weld_motif);
+    assert!(!l.kl_bkl_motif);
+    assert_eq!(l.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
+    assert!(!l.kl_cage_ramp, "the legacy set has no motif cage to ramp");
+    let restored = Flags {
+        kl_template_source: crate::model::build::TemplateChoice::Motif,
+        kl_weld_motif: true,
+        kl_bkl_motif: true,
+        twist_axis: crate::solve::twist::TwistAxis::OneTurn,
+        kl_cage_ramp: true,
+        ..l
+    };
+    assert_eq!(restored, Flags::adopted());
+}
+
+#[test]
+fn the_shipped_coax_off_config_pins_the_legacy_geometry_it_was_calibrated_under() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/coax_off.toml");
+    let c = Config::load(path).expect("configs/coax_off.toml loads");
+    assert!(c.flags.kl_formed_rest);
+    assert!(!c.flags.kl_weld_motif);
+    assert!(!c.flags.kl_bkl_motif);
+    assert_eq!(c.flags.kl_template_source, crate::model::build::TemplateChoice::Coarse);
+    assert_eq!(c.flags.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
 }

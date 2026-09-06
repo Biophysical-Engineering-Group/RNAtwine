@@ -22,7 +22,7 @@ use rnatwine_core::model::RelaxationCase;
 use rnatwine_core::pipeline::{self, AssemblyState, FoldOutcome};
 use rnatwine_core::solve::lbfgs::{Control, Observer, Progress as LbfgsProgress};
 
-use crate::runfile::{RunFile, Summary};
+use crate::runfile::{RampRow, RunFile, Summary};
 
 /// The file triple (plus optional `.top`) that defines a design.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +170,8 @@ pub struct Solved {
     /// stiffness and whether the formed-rest pose converged. Neither fact is
     /// recoverable from the coordinates or flags alone.
     pub state: AssemblyState,
+    /// What the stiffness ramp measured and did; `None` under `kl_cage_ramp = false`.
+    pub ramp: Option<rnatwine_core::solve::cageramp::RampReport>,
 }
 
 impl Solved {
@@ -185,7 +187,15 @@ impl Solved {
             flags: self.flags.clone(),
             pos: self.pos.clone(),
             pos_built: self.case.pos_built.clone(),
-            summary: Summary::from_report(&self.report, self.solve_s),
+            summary: {
+                let mut sum = Summary::from_report(&self.report, self.solve_s);
+                sum.ramp = self
+                    .ramp
+                    .iter()
+                    .flat_map(|r| r.stages.iter().map(RampRow::from_stage))
+                    .collect();
+                sum
+            },
         }
     }
 }
@@ -329,6 +339,7 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     // it did not reach this call it would silently fall back to `coarse`.
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
+    opts.kl_bkl_motif = flags.kl_bkl_motif;
     opts
 }
 
@@ -416,6 +427,7 @@ pub fn solve_blocking(
         solve_s,
         // Assembly record carries the delivered KL-diagonal stiffness and formed-rest convergence.
         state,
+        ramp: out.ramp,
     }))
 }
 

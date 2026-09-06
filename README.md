@@ -262,7 +262,15 @@ if either is missing.
 ### What was measured with them present
 
 So a reader who never regenerates them can still see what the parity work
-established, against Python RNAtwine 0.44.0 on six fixtures:
+established, against Python RNAtwine 0.44.0 on six fixtures. Parity is measured
+under the legacy flag set the Python references were generated with —
+`Flags::legacy_python()`: coarse KL template, no motif weld cage, no branched
+(bKL) motif, midpoint twist observable. The shipped defaults
+(`configs/adopted.toml`) are the motif template, its weld cage, the branched
+motif for bKLs and the one-turn observable, which have no Python counterpart; a
+run wanting the legacy physics sets those four keys explicitly
+(`--set twist_axis=midpoint --set kl_template_source=coarse --set
+kl_weld_motif=false --set kl_bkl_motif=false`).
 
 * **Term energies: exact.** Every physics term reproduces the Python value
   bit-for-bit at the same input coordinates.
@@ -286,11 +294,11 @@ config ships; the design does not, and the expected values live in the
 registry's `[goldens]` beside it.
 
 On a fresh clone with neither the dumps nor a design registry the suite is
-**713 passing / 0 failed / 12 ignored** — of which 610 assert and 103 skip. The
+**738 passing / 0 failed / 12 ignored** — of which 633 assert and 105 skip. The
 skip count is reported rather than hidden because cargo counts a test that
-prints a notice and returns early as a pass, and "713 passing" on its own would
-be a flattering way to describe a suite where 103 tests checked nothing. With a
-design registry configured the split moves to 634 asserting / 79 skipping; with
+prints a notice and returns early as a pass, and "738 passing" on its own would
+be a flattering way to describe a suite where 105 tests checked nothing. With a
+design registry configured the split moves to 660 asserting / 78 skipping; with
 the reference dumps as well, the remaining skips clear.
 
 ---

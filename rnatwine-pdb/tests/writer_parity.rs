@@ -78,7 +78,7 @@ fn the_writer_reproduces_pythons_columns() {
             eprintln!("{}", rnatwine_core::registry::skip_notice(name));
             continue;
         };
-        let mut opts = CaseOptions::new();
+        let mut opts = CaseOptions::legacy_python();
         if let Some((rd, rt)) = refs {
             opts = opts.with_reference(rd, rt);
         }
@@ -173,7 +173,7 @@ fn export_pdb_writes_a_parsable_file_from_both_coordinate_sources() {
         eprintln!("{}", rnatwine_core::registry::skip_notice(name));
         return;
     };
-    let mut opts = CaseOptions::new();
+    let mut opts = CaseOptions::legacy_python();
     if let Some((rd, rt)) = refs {
         opts = opts.with_reference(rd, rt);
     }
@@ -241,7 +241,7 @@ fn export_pdb_refuses_coordinates_from_a_different_design() {
         return;
     };
     let (dat, forces, txt) = (d.dat, d.forces, d.txt);
-    let case = build_case(&dat, &forces, &txt, &CaseOptions::new()).expect("build_case");
+    let case = build_case(&dat, &forces, &txt, &CaseOptions::legacy_python()).expect("build_case");
     let wrong = vec![[0.0, 0.0, 0.0]; 7];
     let out = std::env::temp_dir().join("rnatwine_should_not_exist.pdb");
     let e =

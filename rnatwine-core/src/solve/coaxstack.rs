@@ -24,8 +24,11 @@ pub const MAX_UNPAIRED_GAP: usize = 3;
 pub const HINGE_KL_ADJACENT_NT: usize = 2;
 
 /// A neighbour whose centre offset from a KL segment projects below this fraction
-/// onto the KL's own axis is a BRANCH (a bKL's projecting hairpin), not a coaxial
-/// continuation. Continuations and branches separate cleanly on this fraction.
+/// onto the KL's own axis is a BRANCH, not a coaxial continuation. In the deposited bKL
+/// motif (`model::bkl_motif`) the branch is the helix 5' of the bulge, C5, at 118 deg to
+/// the loop axis (|cos| 0.47); the hairpin stem B (14 deg) and the helix 3' of the bulge
+/// C3 (170 deg) are the continuations. Continuations and branches separate cleanly on
+/// this fraction, and the lowest-scoring neighbour goes first whatever its score.
 pub const BRANCH_ALONG_MIN: f64 = 0.45;
 
 /// A clasp whose built gap exceeds this is UNFORMED in the layout, nm.
@@ -59,7 +62,8 @@ fn centroid(rows: &[Vec3]) -> Vec3 {
 
 /// `(seg_i, seg_j)` pairs for helices that stack end to end along the strand.
 ///
-/// `drop_branches` removes a bKL's projecting hairpin from a segment that would sit at degree 3.
+/// `drop_branches` removes a bKL's projecting helix (the one 5' of its bulge) from a
+/// segment that would sit at degree 3.
 #[must_use]
 pub fn coax_links(
     pos: &Positions,

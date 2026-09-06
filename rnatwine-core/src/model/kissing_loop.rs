@@ -69,9 +69,11 @@ pub const NONCANONICAL_PAIR_TOL_NM: f64 = 0.12;
 /// Numerically equal to [`KL_STEM_K`]; select on the edge block, never on `k` alone.
 pub const KL_HALF_K: f64 = 5.0e4;
 
-/// Accepted KL half lengths, nt.
+/// Accepted KL half lengths, nt: the loop's six plus its A:A-paired flank nucleotides.
 ///
-/// 9 nt (branched bKL half, both KL180 halves) or 6 nt (plain bKL half).
+/// 9 nt for a hairpin half (two flanks 5', one 3': both halves of a KL, the hairpin
+/// side B of a bKL) or 6 nt for a bKL's bulge half, which has no flank member (the
+/// helix 5' of it abuts the loop directly, `model::bkl_motif`).
 pub const HALF_NT_ACCEPTED: [usize; 2] = [6, 9];
 
 /// Terminal base pairs of the abutting stem that a KL unit is welded to.
@@ -604,24 +606,32 @@ pub fn bulge_pairs_min_sep(
 
 /// Attach [`bulge_pairs`] to a model as rungs.
 ///
-/// Rest lengths come from `pos` (zero energy as-built); idempotent. Returns `(n_added, all_detected_pairs)`.
+/// Rest lengths come from `pos` (zero energy as-built); idempotent. A rung touching a
+/// `governed` site is not added. Returns `(n_added, all_detected_pairs, n_governed_dropped)`.
 pub fn add_bulge_pairs(
     model: &mut ElasticModel,
     pos: &Positions,
     pairs: &[(usize, usize)],
     k_rung: f64,
-) -> (usize, Vec<(usize, usize)>) {
+    governed: &BTreeSet<usize>,
+) -> (usize, Vec<(usize, usize)>, usize) {
     let found = bulge_pairs(pos, pairs, NONCANONICAL_PAIR_TOL_NM);
     let have = normalised_edge_set(model);
+    let mut dropped = 0usize;
     let new: Vec<KlEdge> = found
         .iter()
         .copied()
         .filter(|&(i, j)| !have.contains(&(i.min(j), i.max(j))))
+        .filter(|&(i, j)| {
+            let ok = admits(governed, i, j);
+            dropped += usize::from(!ok);
+            ok
+        })
         .map(|(i, j)| KlEdge { u: i, v: j, rest_nm: pos.dist(i, j), k: k_rung })
         .collect();
     let n = new.len();
     append_edges(model, &new);
-    (n, found)
+    (n, found, dropped)
 }
 
 /// One rest-length retarget performed by [`correct_bulge_rest`].
@@ -827,7 +837,9 @@ fn median(v: &mut [f64]) -> f64 {
 ///
 /// Fixes relative position AND orientation (an angle term alone leaves twist a zero-energy
 /// mode). An open loop (worst rung beyond `KL_TARGET_NM + SELF_REST_TOL_NM`) sources rest
-/// lengths from `template_geometry` instead, capped by [`OPEN_BRACE_E_CAP`].
+/// lengths from `template_geometry` instead, capped by [`OPEN_BRACE_E_CAP`]. A brace
+/// touching a `governed` site is not added.
+#[allow(clippy::too_many_arguments)]
 pub fn add_kl_stem_braces(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -836,10 +848,12 @@ pub fn add_kl_stem_braces(
     k: f64,
     template_geometry: Option<[f64; 4]>,
     long_scale: f64,
-) -> usize {
+    governed: &BTreeSet<usize>,
+) -> CageReport {
     let mut have = normalised_edge_set(model);
     // `have` is symmetric on (min, max), so lookups need not try both orderings.
     let mut new: Vec<KlEdge> = Vec::new();
+    let mut dropped = 0usize;
 
     for kl in kissing_loops {
         let kp = &kl.pairs;
@@ -864,6 +878,10 @@ pub fn add_kl_stem_braces(
                 ];
                 for (slot, (u, v)) in slots.into_iter().enumerate() {
                     if have.contains(&(u.min(v), u.max(v))) || slot >= tmpl.len() {
+                        continue;
+                    }
+                    if !admits(governed, u, v) {
+                        dropped += 1;
                         continue;
                     }
                     let d0 = pos.dist(u, v);
@@ -896,6 +914,10 @@ pub fn add_kl_stem_braces(
                 if have.contains(&(u.min(v), u.max(v))) {
                     continue;
                 }
+                if !admits(governed, u, v) {
+                    dropped += 1;
+                    continue;
+                }
                 let d = pos.dist(u, v);
                 if d > 3.0 {
                     // Not a real contact; skip rather than pin.
@@ -908,9 +930,9 @@ pub fn add_kl_stem_braces(
         }
     }
 
-    let n = new.len();
+    let n_edges = new.len();
     append_edges(model, &new);
-    n
+    CageReport { n_edges, n_flank_released: 0, n_governed_dropped: dropped }
 }
 
 /// KL halves as contiguous nucleotide runs, bracketed by the A:A bulge pair.
@@ -1202,20 +1224,30 @@ pub fn kl_unit_pinned_members(
     (pinned, released)
 }
 
-/// What [`add_kl_fixture`] / [`add_kl_half_rigid`] report back.
+/// What [`add_kl_fixture`], [`add_kl_half_rigid`] and [`add_kl_stem_braces`] report back.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CageReport {
     /// Edges appended.
     pub n_edges: usize,
     /// Unpaired flank members left out of the cage (`kl_release_flank`).
     pub n_flank_released: usize,
+    /// Edges not appended because an endpoint is a motif-governed site.
+    pub n_governed_dropped: usize,
+}
+
+/// Whether a built-rest brace `(u, v)` may be appended: neither endpoint is a site the
+/// motif governs. Empty `governed` (every template but the motif) admits everything.
+fn admits(governed: &BTreeSet<usize>, u: usize, v: usize) -> bool {
+    !(governed.contains(&u) || governed.contains(&v))
 }
 
 /// Weld every KL unit to the terminal base pairs of the stem it caps.
 ///
 /// Every weld is satisfied at `pos` by construction, storing no strain. Do not close the
 /// stem-to-loop register gap by re-resting these welds — that trades the fix for stem strain;
-/// close the gap where the unit is posed, not where it's welded.
+/// close the gap where the unit is posed, not where it's welded. A weld touching a
+/// `governed` site is not added: the motif cage already places that member.
+#[allow(clippy::too_many_arguments)]
 pub fn add_kl_fixture(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -1226,11 +1258,13 @@ pub fn add_kl_fixture(
     scale: f64,
     n_terminal: usize,
     release_flank: bool,
+    governed: &BTreeSet<usize>,
 ) -> CageReport {
     let sites = kl_fixture_sites(pos, pairs, kissing_loops, segments, n_terminal);
     let mut have = normalised_edge_set(model);
     let mut new: Vec<KlEdge> = Vec::new();
     let mut n_released = 0usize;
+    let mut dropped = 0usize;
 
     for s in &sites {
         let pinned = if release_flank {
@@ -1249,6 +1283,10 @@ pub fn add_kl_fixture(
                 if have.contains(&(u, v)) {
                     continue;
                 }
+                if !admits(governed, u, v) {
+                    dropped += 1;
+                    continue;
+                }
                 have.insert((u, v));
                 new.push(KlEdge { u, v, rest_nm: pos.dist(u, v), k: k * scale });
             }
@@ -1256,14 +1294,16 @@ pub fn add_kl_fixture(
     }
     let n_edges = new.len();
     append_edges(model, &new);
-    CageReport { n_edges, n_flank_released: n_released }
+    CageReport { n_edges, n_flank_released: n_released, n_governed_dropped: dropped }
 }
 
 /// Lock each KL half to its own built (motif) conformation.
 ///
 /// Rest lengths come from `pos`, so the term reads zero at built geometry. Must run BEFORE
 /// any force-capped term: that sizes `max_dev` to the edge list, and appending edges after
-/// leaves it short, failing with a broadcast error.
+/// leaves it short, failing with a broadcast error. An edge touching a `governed` site is
+/// not added: the motif cage already places that member.
+#[allow(clippy::too_many_arguments)]
 pub fn add_kl_half_rigid(
     model: &mut ElasticModel,
     pos: &Positions,
@@ -1273,6 +1313,7 @@ pub fn add_kl_half_rigid(
     gap_open_nm: f64,
     all_halves: bool,
     release_flank: bool,
+    governed: &BTreeSet<usize>,
 ) -> CageReport {
     let runs = half_runs(pos, pairs, kissing_loops);
     if runs.is_empty() {
@@ -1299,6 +1340,7 @@ pub fn add_kl_half_rigid(
     let mut have = normalised_edge_set(model);
     let mut new: Vec<KlEdge> = Vec::new();
     let mut n_released = 0usize;
+    let mut dropped = 0usize;
 
     for run in &runs {
         let mut idx: Vec<usize> = run.iter().copied().filter(|&i| i < n).collect();
@@ -1320,6 +1362,10 @@ pub fn add_kl_half_rigid(
                 if have.contains(&(a, b)) {
                     continue;
                 }
+                if !admits(governed, a, b) {
+                    dropped += 1;
+                    continue;
+                }
                 have.insert((a, b));
                 new.push(KlEdge { u: a, v: b, rest_nm: pos.dist(a, b), k });
             }
@@ -1327,7 +1373,7 @@ pub fn add_kl_half_rigid(
     }
     let n_edges = new.len();
     append_edges(model, &new);
-    CageReport { n_edges, n_flank_released: n_released }
+    CageReport { n_edges, n_flank_released: n_released, n_governed_dropped: dropped }
 }
 
 // ─── model mutation helpers ─────────────────────────────────────────────────

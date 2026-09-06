@@ -114,6 +114,47 @@ fn detects_a_bkl_by_flanking_asymmetry() {
 }
 
 #[test]
+fn half_contexts_tell_a_hairpin_from_a_bulge_from_an_open_run() {
+    // A hairpin loop kissing a bulge in a continuous helix: the deposited bKL topology.
+    let s = "((((((..[[[[[[.))))))...((((((((((((....))))))]]]]]].))))))";
+    let chars: Vec<char> = s.chars().collect();
+    assert_eq!(half_context(&chars, 8, 13, BKL_FLANK_GAP), HalfContext::Hairpin);
+    assert_eq!(half_context(&chars, 46, 51, BKL_FLANK_GAP), HalfContext::Bulge);
+    let b = detect_bkls(s, &[], 4, None);
+    assert_eq!(b.len(), 1);
+    assert_eq!((b[0].fwd_context, b[0].rev_context), (HalfContext::Hairpin, HalfContext::Bulge));
+    assert!(b[0].fwd_stem_flanked && b[0].rev_stem_flanked);
+    // The same bulge with the helix broken across it (its 5' neighbour's partner is not
+    // consecutive with its 3' neighbour's) is flanked but not a bulge in one helix.
+    let s2 = "((((((..[[[[[[.))))))...((((((.((((((....))))))]]]]]].))))))";
+    let chars: Vec<char> = s2.chars().collect();
+    assert_eq!(half_context(&chars, 47, 52, BKL_FLANK_GAP), HalfContext::Flanked);
+    // Past the gap on one side: open, whatever the other side has.
+    let s3 = "(((((..[[[[[[)))))......]]]]]].....";
+    let chars: Vec<char> = s3.chars().collect();
+    assert_eq!(half_context(&chars, 7, 12, BKL_FLANK_GAP), HalfContext::Hairpin);
+    assert_eq!(half_context(&chars, 24, 29, BKL_FLANK_GAP), HalfContext::Open);
+    assert_eq!(HalfContext::Bulge.as_str(), "bulge");
+}
+
+#[test]
+fn evidence_reads_onto_the_declared_halves_either_way_round() {
+    let s = "((((((..[[[[[[.))))))...((((((((((((....))))))]]]]]].))))))";
+    let declared = KissingLoop::from_ranges("0_1", (46, 51), (8, 13), -8.5, 1.0);
+    let b = detect_bkls(s, std::slice::from_ref(&declared), 4, None);
+    assert_eq!(b.len(), 1);
+    assert!(b[0].declared && b[0].covers(&declared));
+    // Bracket order puts the hairpin first; the dict declared the bulge as forward.
+    assert_eq!(b[0].fwd_range, (8, 13));
+    assert_eq!(b[0].contexts_for(&declared), Some((HalfContext::Bulge, HalfContext::Hairpin)));
+    let other = KissingLoop::from_ranges("0_2", (8, 13), (46, 51), -8.5, 1.0);
+    assert_eq!(b[0].contexts_for(&other), Some((HalfContext::Hairpin, HalfContext::Bulge)));
+    let elsewhere = KissingLoop::from_ranges("0_3", (0, 5), (46, 51), -8.5, 1.0);
+    assert_eq!(b[0].contexts_for(&elsewhere), None);
+    assert!(!b[0].covers(&elsewhere));
+}
+
+#[test]
 fn a_symmetric_kl_is_not_a_bkl() {
     // Both halves flanked by stems — the standard 180-degree KL motif.
     let s = "((((((((((..[[[[[[.)))))))))) ((((((((((..]]]]]].))))))))))".replace(' ', "");

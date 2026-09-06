@@ -7,6 +7,8 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         energy_final: energy,
         converged: term == Termination::Converged,
         termination: term,
+        grad_ratio: 1e-6,
+        stalled: false,
         n_iter: 1000,
         rmsd_nm: 0.5,
         max_disp_nm: 1.0,
@@ -17,6 +19,8 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         stacks_disturbed: 1,
         worst_rise_change_nm: 0.01,
         rise_change_nm: vec![0.0; 8],
+        net_twist_deviation_deg: vec![0.0; 8],
+        winding_defects: 0,
         n_clashes_045: 2,
         closest_nonbonded_nm: 0.4,
         clash_pairs: vec![Clash { i: 0, j: 5, d_nm: 0.4 }],
@@ -32,6 +36,8 @@ fn kl_detail(key: &str, gap: f64, twist: f64, formed: bool) -> KlDetail {
         twist_error_deg: twist,
         formed,
         was_closed: false,
+        reference: "constants",
+        gap_target_ang: 10.222,
     }
 }
 
@@ -170,6 +176,24 @@ fn a_capped_or_abnormal_run_is_flagged_as_not_a_minimum() {
     let t = c.metrics.iter().find(|m| m.name == "termination").expect("row");
     assert_eq!((t.a.as_str(), t.b.as_str()), ("converged", "iteration_cap"));
     assert!(t.changed);
+}
+
+#[test]
+fn a_stalled_converged_arm_carries_the_qualifier_and_the_caveat() {
+    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let mut f = Flags::adopted();
+    f.kl_cage_ramp = false;
+    let mut b = entry("3HT", f, 20, 24957.4, Termination::Converged);
+    b.report.stalled = true;
+    b.report.grad_ratio = 9.22e-5;
+    let c = compare(&a, &b);
+    let t = c.metrics.iter().find(|m| m.name == "termination").expect("row");
+    assert_eq!(t.a.as_str(), "converged");
+    assert_eq!(t.b.as_str(), "converged (stalled: grad ratio 9.2e-5)");
+    assert!(t.changed);
+    let caveat = c.caveat.expect("a stalled arm must carry a caveat");
+    assert!(caveat.contains("stalled"), "{caveat}");
+    assert!(caveat.contains("suspect"), "{caveat}");
 }
 
 #[test]

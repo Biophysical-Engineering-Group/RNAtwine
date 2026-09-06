@@ -279,3 +279,66 @@ fn domain_chirality_is_the_signed_tetrahedron_volume() {
     let d = domain_chirality(&p, &[vec![0], vec![1], vec![2], vec![3]]);
     assert!((d - 24.0).abs() < 1e-12, "{d}");
 }
+
+// ── net twist deviation and winding defects ────────────────────────────────
+
+/// An ideal helix of `n_bp` pairs at `twist_deg` per step, radius 0.9 nm, rise 0.281 nm.
+fn helix_stack(n_bp: usize, twist_deg: f64) -> (Positions, Vec<Vec<(usize, usize)>>) {
+    let (r, rise, delta) = (0.9_f64, 0.281_f64, 150.0_f64.to_radians());
+    let mut rows = Vec::new();
+    for k in 0..n_bp {
+        let om = twist_deg.to_radians() * k as f64;
+        rows.push([r * om.cos(), r * om.sin(), rise * k as f64]);
+    }
+    for k in 0..n_bp {
+        let om = twist_deg.to_radians() * k as f64 + delta;
+        rows.push([r * om.cos(), r * om.sin(), rise * k as f64]);
+    }
+    (Positions::from_rows(&rows), vec![(0..n_bp).map(|k| (k, n_bp + k)).collect()])
+}
+
+#[test]
+fn a_stem_unwound_by_a_full_turn_is_a_winding_defect_and_an_a_form_stem_is_not() {
+    for n in [5usize, 8, 12] {
+        let (built, segs) = helix_stack(n, 32.73);
+        // Exactly -360 deg over the stack's n - 1 steps.
+        let (unwound, _) = helix_stack(n, 32.73 - 360.0 / (n - 1) as f64);
+        let net = stack_net_twist_deviation(&built, &unwound, &segs);
+        assert_eq!(net.len(), 1);
+        assert!(
+            (net[0] + 360.0).abs() < 2.0,
+            "{n} bp: net {:.2} deg for a -360 deg unwinding",
+            net[0]
+        );
+        assert!(net[0].abs() > WINDING_DEFECT_DEG);
+        // Built against itself, and against a rigid-body copy, reads no deviation.
+        let same = stack_net_twist_deviation(&built, &built, &segs);
+        assert_eq!(same, vec![0.0]);
+        let mut moved = built.clone();
+        for v in moved.as_mut_slice().iter_mut().step_by(3) {
+            *v += 3.0;
+        }
+        let shifted = stack_net_twist_deviation(&built, &moved, &segs);
+        assert!(shifted[0].abs() < 1e-9, "{n} bp: a translation reads {}", shifted[0]);
+        // A stem relaxed to A-form from a slightly overwound build is not a defect.
+        let (slightly, _) = helix_stack(n, 33.5);
+        let small = stack_net_twist_deviation(&slightly, &built, &segs);
+        assert!(small[0].abs() < 15.0 && small[0] < 0.0, "{n} bp: {}", small[0]);
+        assert!(small[0].abs() <= WINDING_DEFECT_DEG);
+    }
+}
+
+#[test]
+fn the_defect_count_is_strict_at_half_a_turn_and_a_one_pair_stack_reads_zero() {
+    let (built, mut segs) = helix_stack(7, 32.73);
+    // -180 deg over 6 steps is not a defect; -200 deg is.
+    let (half, _) = helix_stack(7, 32.73 - 180.0 / 6.0);
+    let (more, _) = helix_stack(7, 32.73 - 200.0 / 6.0);
+    let h = stack_net_twist_deviation(&built, &half, &segs)[0];
+    let m = stack_net_twist_deviation(&built, &more, &segs)[0];
+    assert!((h + 180.0).abs() < 2.0 && (m + 200.0).abs() < 2.0, "{h} {m}");
+    assert_eq!([h, m].iter().filter(|d| d.abs() > WINDING_DEFECT_DEG).count(), 1);
+    segs.push(vec![(0, 7)]);
+    let net = stack_net_twist_deviation(&built, &more, &segs);
+    assert_eq!(net[1], 0.0, "a one-pair stack has no step");
+}

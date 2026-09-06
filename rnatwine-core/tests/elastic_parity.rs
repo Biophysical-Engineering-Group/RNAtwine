@@ -15,6 +15,10 @@
 //!
 //! Tolerance is 1e-9 relative on the total energy and on the gradient norm.
 //!
+//! Parity is against the legacy flag set (`Flags::legacy_python`,
+//! `CaseOptions::legacy_python`): coarse template, no weld cage, midpoint
+//! observable. The shipped defaults have no Python counterpart.
+//!
 //! Edge order is preserved from the dump and is load-bearing: floating-point
 //! summation is not associative, so a permuted edge list does not reproduce the
 //! total bit-for-bit.
@@ -953,7 +957,9 @@ fn design_paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBu
 
 /// The full adopted model for one fixture, built the way the pipeline builds it.
 ///
-/// Uses [`Flags::adopted`], not `Default`: the defaults alone (without
+/// Uses [`Flags::legacy_python`]: the adopted flags under the coarse template,
+/// no weld cage and the midpoint observable, which is the set the Python
+/// references were generated under. Not `Default`: the defaults alone (without
 /// `configs/adopted.toml`) differ in five flags, two materially
 /// (`kl_release_flank` and `k_diagonal_bend`).
 ///
@@ -962,14 +968,14 @@ fn design_paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBu
 /// former.
 fn full_case_and_state(name: &str) -> Option<(RelaxationCase, AssemblyState)> {
     let (dat, forces, txt, refs) = design_paths(name)?;
-    let mut opts = CaseOptions::new();
+    let mut opts = CaseOptions::legacy_python();
     if let Some((rd, rt)) = refs {
         opts = opts.with_reference(rd, rt);
     }
     let mut case = build_case(&dat, &forces, &txt, &opts)
         .unwrap_or_else(|e| panic!("{name}: build_case failed: {e}"));
     let mut st = AssemblyState::default();
-    pipeline::build_solve_model(&mut case, &Flags::adopted(), &mut st)
+    pipeline::build_solve_model(&mut case, &Flags::legacy_python(), &mut st)
         .unwrap_or_else(|e| panic!("{name}: build_solve_model failed: {e}"));
     Some((case, st))
 }
@@ -1159,7 +1165,8 @@ fn the_model_assembly_is_idempotent() {
         return;
     };
     let mut st = st0;
-    pipeline::build_solve_model(&mut case, &Flags::adopted(), &mut st).expect("second assembly");
+    pipeline::build_solve_model(&mut case, &Flags::legacy_python(), &mut st)
+        .expect("second assembly");
 
     assert_eq!(case.model.stretch.len(), before_edges, "edge count changed");
     assert_eq!(case.model.stretch.k_edge, before_k, "stiffnesses changed");
@@ -1410,7 +1417,7 @@ fn full_model_fold_reaches_the_reference_energy_and_metrics() {
         let Some((mut case, mut st)) = full_case_and_state(name) else {
             return;
         };
-        let out = pipeline::fold_plain(&mut case, &Flags::adopted(), &mut st).expect("fold");
+        let out = pipeline::fold_plain(&mut case, &Flags::legacy_python(), &mut st).expect("fold");
         let rep = check(&case, &out.relax, None, CheckOptions::default());
 
         let pf = &v["fold"];

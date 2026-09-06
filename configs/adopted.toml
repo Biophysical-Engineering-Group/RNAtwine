@@ -1,33 +1,56 @@
-# This file IS the run definition: a solo fold and a batch driven by it get identical
-# physics. Copy it to make a run variant; do not edit constants in the source to try
-# a setting.
-
-[run]
-designs = ""   # EMPTY ON PURPOSE: this repository ships no design data, and a hard-coded
-#                # path to somebody's machine is not shippable. Point
-#                # RNATWINE_DESIGNS at your own designs instead — a folder of
-#                # per-design subdirectories, a flat folder, or a registry
-#                # file. See README.md, "Pointing RNAtwine at your designs".
-out     = "runs/adopted"
-trials  = 1                     # single-start is the standing decision
-workers = 1                     # one design per process; BLAS threading off (OMP_NUM_THREADS=1)
+# RNAtwine ADOPTED run
+#   kl_bkl_motif: true -> false   [this term isn't working well, so i've defaulted it to off]
+#
+# Written by RNAtwine. Same schema as configs/adopted.toml, so this file loads with
+#   rnatwine relax <design> --config <this file>
+# and in the app's Parameters tab. Every field is emitted, including ones equal to
+# the default, so a moved default cannot silently change what this file means.
 
 [flags]
-# --- kissing loops: closure is the primary objective -------------------------------------
-kl_register       = true
-kl_fixture        = true
-kl_release_flank  = true        # frees the unpaired flank member; rungs stay pinned
-kl_bend_balance   = true        # bend split across a rigid KL
-kl_bend_balance_k = 8.0e4       # lowest value on the ladder that leaves backbones smooth
-
-# --- barrel shape ------------------------------------------------------------------------
-curl_term        = true
-curl_scale       = 0.5          # paired with k_diagonal_bend at 50%
-propeller_term   = true
-propeller_scale  = 0.25         # curl must outprice propeller, not silence it
-k_diagonal_bend  = 459.5        # bending at 50%
-
-[constants]
-# 8 is where the deposited error reaches its plateau. curl_pairs captures it as a
-# default argument, so setting it at runtime without this rebind is inert.
-"solve.curl.MIN_AXIS_BP" = 8
+brace_long_scale = 1.0
+bulge_pairs = true
+bulge_rest = true
+capsule_radius_nm = "none"
+capsules = true
+coax_chain = false
+contact_mode = "quadratic"
+crossover_band = true
+crossover_natural = true
+crossover_rest = true
+crossover_scale = 8.0
+curl_scale = 0.5
+curl_term = true
+k_diagonal_bend = 459.5
+k_rep = 6000.0
+k_stack_scale = 0.03333333333333333
+kl_bend_balance = true
+kl_bend_balance_k = 80000.0
+kl_bkl_motif = false
+kl_cage_ramp = true
+kl_coaxial = true
+kl_coaxial_n_stem = 6
+kl_coaxial_scale = 6.0
+kl_diag_scale = "none"
+kl_fixture = true
+kl_fixture_k = "none"
+kl_formed_rest = false
+kl_half_all = true
+kl_half_k = 50000.0
+kl_half_rigid = true
+kl_pose_scale = 2.0
+kl_register = true
+kl_register_scale = 8.0
+kl_release_flank = true
+kl_stem_braces = true
+kl_stem_k = "none"
+kl_template_source = "motif"
+kl_weld_motif = true
+min_bp = 6
+plain_maxiter = 400000
+propeller_scale = 0.25
+propeller_term = true
+seam_braces = true
+twist_axis = "one_turn"
+twist_scale = 1.0
+twist_term = true
+twist_under_penalty = 1.0

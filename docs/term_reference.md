@@ -902,7 +902,10 @@ From `pub enum TemplateChoice`.
 
 Which family of KL template to build.
 
-`Coarse` is the default: lifts a template off a formed loop in this design or a sibling.
+`Motif` is the default: the deposited kissing-loop motif's cage, register template and
+formed test from one set of coordinates, needing no reference (see "Motif templates and
+references"). `Coarse` is the legacy family the Python references were generated under:
+lifts a template off a formed loop in this design or a sibling.
 
 `Self::Deposited` and `Self::DepositedIntra` build distances from three baked constants
 (`klmod::KL_DEPOSITED_RUNG_NM` and the two diagonals), index-free, so they apply to any
@@ -927,7 +930,8 @@ families' asymmetry, and coarse can only request a fraction of the deposits' asy
 From `pub fn build_case(`.
 
 Build the model, running once to identify open kissing loops and again to omit
-their base pairs from the stack edge list.
+their base pairs from the stack edge list — and, under the motif template, the pairs
+of every closed loop the cage takes over (see "Motif templates and references").
 
 Openness is judged on the maximum rung gap; `dE` and mean-gap tests can misclassify
 a splayed, partially zipped loop as closed.
@@ -1123,12 +1127,29 @@ From `pub fn loop_template() -> Vec<TemplateEntry>`.
 
 `kl_template_source = "motif"` selects `TemplateChoice::Motif`. The template is the
 all-pairs cage over the 12 loop sites (66 entries: rungs, then the A/B diagonals per
-step, then the remaining cross-half pairs, then the intra-half pairs), applied to every
-open loop that gets a closing restraint at the closing-restraint stiffness (`k_kl`,
-`K_KL_PHYSICAL`). Loops with fewer than 6 pairs are truncated as every template is;
-a loop with more than 6 pairs is refused (`check_loop_size`) rather than partly caged.
-Pre-closed loops are not re-caged: they keep their built geometry, as under every
-other template choice.
+step, then the remaining cross-half pairs, then the intra-half pairs), applied at the
+closing-restraint stiffness (`k_kl`, `K_KL_PHYSICAL`) to **every** loop that passes the
+`min_kl_bp` / `skip_kl_keys` gate — closed at build or open. Loops with fewer than 6
+pairs are truncated as every template is; a loop with more than 6 pairs is refused
+(`check_loop_size`) rather than partly caged.
+
+A loop closed at build is caged because the formed test scores every loop against the
+motif's profile: left at its coarse built geometry it would be scored against a
+reference it was never restrained to (a coarse-built loop reads ~7 deg off the motif
+profile, so a design whose loops are all pre-closed would read 0/N formed). For such a
+loop `build_case` omits its 6 rungs and 10 diagonals from the built stack edges (the
+same `skip_pairs` route an open loop takes), so the cage is the only restraint on those
+pairs — a built-geometry copy alongside would either double the stiffness on the 16
+shared pairs or, if the built edge were kept, hold the loop at the coarse geometry with
+`K_STACK` against the cage's `K_KL_PHYSICAL`. The open/closed judgement keeps every
+other role: an open loop's pairs are also excluded from the segment list (a closed loop's
+stay, so its 6-bp stack remains a segment for the rise report and the segment-based
+terms), `open_loops` / `restrained_open_loops` and `unrestrained_loops` keep their
+meaning (the register and pose terms restrain every loop of 4 or more pairs regardless,
+as before), the report's pre-closed/travelled split is unchanged, and under every other
+template only open loops are caged. `RelaxationCase::cage` (`CageCoverage`) records which loops were caged, which
+of those were closed at build, and why any loop was left uncaged; the CLI prints it after
+the report.
 
 The same coordinates supply, through `KlMotifRefs` on `RelaxationCase::kl_motif`:
 the register/pose Kabsch template (`register_template`, 12 centred rows, reported as
@@ -1150,8 +1171,8 @@ profile, which is why the reference must be this one.
 
 From `pub fn weld_edges(`.
 
-`kl_weld_motif = true` (default false; legal only with the motif template) extends
-each restrained loop's cage to its stem-terminal pairs: every pair among the 12 loop
+`kl_weld_motif = true` (the default; legal only with the motif template) extends
+each caged loop's cage (closed at build or open) to its stem-terminal pairs: every pair among the 12 loop
 sites and the up-to-8 stem sites (190 pairs over 20 sites), rests from the motif,
 stiffness `k_kl`. The stem pairs are found by sequence (`stem_terminal_sites`): from the
 loop's last I nucleotide 3'-ward to the first paired nucleotide, whose partner must lie
@@ -1166,18 +1187,192 @@ stem braces, fixture and half cages, all of which skip edges already present, so
 motif's rests win wherever both would restrain the same pair. This is what locks the
 loop to the stem ends, weld twist included, without a twist-term weld step.
 
+### One authority per member
+
+Under the motif template every nucleotide the loop cage or the weld cage restrains is a
+*governed* site (`CageCoverage::governed`: a caged loop's 12 loop sites, its welded stem
+terminal sites and, for a bKL, its branch sites). A built-rest brace whose either endpoint
+is governed is not added. A brace from a flank or bulge nucleotide to a loop site rests on
+the built pose; the cage moves the loop site to the motif pose, so the two cannot both be
+satisfied and the disagreement is stored as strain wherever the built loop differs from
+the motif — mildly on a pre-closed loop, and on a loop built open by 1-2 nm the built-rest
+braces were the largest energy edges of the solve. The families that yield:
+
+* `kl_half_rigid` (`add_kl_half_rigid`): every intra-unit pair with a governed endpoint;
+  what remains are pairs among a unit's flank and bulge members only.
+* `kl_fixture` (`add_kl_fixture`): every unit-to-terminal-pair weld with a governed
+  endpoint; with both stems welded that is the whole fixture for the loop.
+* `kl_stem_braces` (`add_kl_stem_braces`): the same rule; on the panel designs the weld
+  cage already held every stem-brace pair, so the rule drops nothing there.
+* `seam_braces`, `bulge_pairs`: the same rule, so a seam strut or an A:A rung cannot pin a
+  governed site at its built distance either; on the panel designs neither touches one.
+* The coaxial junction restraints (`COAXIAL_K_SEP`) and `kl_coaxial` are not built-rest
+  braces on loop members: the former sit on stem stack edges away from the loop, the
+  latter is an angle term. Neither is filtered.
+
+The loop cage itself yields to the covalent edge: the template's offset-1 intra-half
+entries land on the five backbone steps of each half, which keep their built edge
+(`CageCoverage::n_covalent_skipped`, 10 per KL-motif loop); the other 56 entries fix
+the half's shape without them. Dropping the duplicates moves the panel energies by
+under 1 pN nm (3HT 54.36 -> 55.32).
+
+What was dropped is recorded per family in `CageCoverage::legacy_dropped` and printed
+on the CLI's cage line. Under every other template `governed` is empty and every
+family appends exactly as before.
+
 Interactions when the motif is the template:
 
-* `kl_half_rigid`: redundant for a restrained loop's 12 sites (all intra-half pairs are
-  already caged); still active for a unit's bulge and flank members at built distances.
-* `kl_fixture`: loop-to-loop part redundant; loop-to-stem part superseded where
-  `kl_weld_motif` is on, otherwise still active at the built rests (which then disagree
-  with the motif's loop geometry - allowed, so the two can be compared).
-* `kl_stem_braces`: still active; superseded on any pair the weld cage already holds.
+* `kl_half_rigid`, `kl_fixture`, `kl_stem_braces`: yield on governed sites (above).
 * `kl_formed_rest`: refused together with `kl_weld_motif` by `Flags::check_combinations`
-  (two sources of loop-to-stem weld rests); allowed with the motif template alone.
-* `kl_weld_motif` with any other template: refused at config load (it would be a silent
-  no-op).
+  (two sources of loop-to-stem weld rests); allowed with the motif template alone. Since
+  the weld cage is on by default, a config that wants `kl_formed_rest` writes
+  `kl_weld_motif = false` as well, and the refusal says so.
+* `kl_weld_motif` with any other template: refused at config load and again by
+  `build_case` (it would be a silent no-op). A config choosing `coarse` or a deposited
+  family writes `kl_weld_motif = false` as well; the refusal says so. Nothing follows
+  silently.
+
+Defaults: `kl_template_source = "motif"`, `kl_weld_motif = true`, `kl_bkl_motif = true`,
+`twist_axis = "one_turn"` and `kl_cage_ramp = true` (stiffness continuation for a loop
+built far from its cage rests; see docs/numerics.md, `solve/cageramp.rs`) are
+`Flags::default()` and are written explicitly in `configs/adopted.toml`. The legacy set — `coarse`, no weld, no bKL motif, `midpoint` — is
+`Flags::legacy_python()` / `CaseOptions::legacy_python()`, which the parity tests build on
+because the Python references were generated under it; `configs/coax_off.toml` pins the
+same four keys, since its calibration was made under them.
+
+---
+
+## `rnatwine-core/src/model/bkl_motif.rs`
+
+### The deposited branched kissing-loop motif on the centre-of-mass footing
+
+From `pub const BKL_MOTIF_COM_SITES_NM: [[f64; 3]; N_SITES]`.
+
+Twenty-four coarse sites: the 12 loop sites of a 6-bp kissing loop plus the two terminal
+base pairs of each of the **three** helices a branched kissing loop (bKL) abuts. A bKL is
+a kissing loop with asymmetric halves: one half is a hairpin loop, the other a 7-nt
+bulge inside a helix that is otherwise continuous — the bulge's two closing pairs join
+consecutive nucleotides of the opposite strand. Roles: **B**, the hairpin's stem (abuts
+rung 6 through I6 and one unpaired nucleotide); **C5**, the helix segment 5' of the bulge
+(its closing pair abuts J6 directly); **C3**, the helix segment 3' of the bulge (abuts J1
+through one unpaired nucleotide). Site order: `I1..I6`, `J1..J6` (`Jk` pairs `Ik`), B
+closing pair `(5' site, 3' site)`, B second pair, C5 closing pair `(bulge strand,
+opposite strand)`, C5 second, C3 closing, C3 second (`B_CLOSING` .. `C3_SECOND`,
+`LABELS`).
+
+Provenance: PDB 8TVZ chain C (5.94 A cryo-EM), the mean of its two bKLs after Kabsch
+superposition on the 12 loop C1' (loop RMSD between instances 0.44 A; B block 0.55 A,
+C3 block 1.66 A, C5 block 2.44 A). Residue ranges (PDB numbering) loop I / loop J / B
+pairs / C5 pairs / C3 pairs: 131-136 / 60-55 / (128,138),(127,139) / (54,39),(53,40) /
+(62,38),(63,37); 315-320 / 239-234 / (312,322),(311,323) / (233,218),(232,219) /
+(241,217),(242,216). The opposite strand is continuous across the bulge (38 -> 39,
+217 -> 218). Frame: z = least-squares cylinder axis of the 12 loop sites (radius 0.820
+nm), rung 1 -> rung 6; origin on the axis at the loop centroid's height; x = rung 1
+projected perpendicular to z.
+
+The KL motif's footing map (`kl_motif::com_from_c1`, measured on 7PTQ stems) is applied
+per instance before averaging: to the loop sites in the loop's cylinder frame, and to
+each helix's terminal sites in **that helix's own** cylinder frame (6-pair fit for B and
+C3, 5-pair fit for C5) — the C5 helix is 118 deg off the loop axis, so mapping it in the
+loop frame would mis-place its sites by ~0.1 nm. Because the helix frames are not
+recoverable from the baked constants, the COM sites are baked (`BKL_MOTIF_COM_SITES_NM`)
+rather than derived; the loop sites alone reproduce through `com_from_c1` in the motif
+frame to 2.5e-4 nm, which a test checks. `BKL_MOTIF_C1_SITES_NM` and `BKL_MOTIF_SENSE`
+keep the C1' sites and strand senses as provenance; `BKL_MOTIF_FLANK_COM_NM` the four
+unpaired flank nucleotides (not cage sites).
+
+On the COM footing: rung 1.004 nm (mean; `rung_nm`, against the KL motif's 1.029),
+diagonal A 1.259, diagonal B 0.807, intra d = 1..5 0.512/1.000/1.436/1.804/2.089 nm, rise
+0.29 nm per step. Every loop rest family is within 0.060 nm of the KL motif's. Helix
+axes to the loop axis: B 13.9 deg and C3 169.5 deg (coaxial continuations, KL-like weld
+twists +72 / -73 deg, axial separations 0.39 / 0.625 nm); C5 117.8 deg
+(`BKL_MOTIF_ANGLE_C5_VS_LOOP_DEG`), 104 deg to B and 69 deg to C3
+(`BKL_MOTIF_ANGLE_C5_VS_C3_DEG`: the "continuous" helix is kinked at the bulge), its
+axis passing 0.212 nm from the loop axis.
+
+### What differs from the KL motif
+
+* **A kinked continuous helix, not two stems.** The J half is not a hairpin loop: its
+  5' neighbour is C5's closing pair and its 3' neighbour C3's, on one helix that bends
+  69 deg at the bulge. The KL motif's stem-J rule (`stem_terminal_sites`: the first
+  paired nucleotide 3' of J1 whose partner lies 5' of J6) finds nothing here, which is
+  why a bKL under the KL motif was welded on the hairpin side only (`stem J 0 pair(s)`).
+* **A branch at 118 deg.** C5 leaves the loop axis at 118 deg with its own axis offset;
+  its four sites are placed by 78 cage edges (`is_branch_edge`) at `K_BKL_BRANCH`.
+* **A steeper twist profile.** Under the formed test's observable the bKL loop reads 0 /
+  32.8 / 63.4 / 93.9 / 125.6 / 146.6 deg (`rung_angle_profile`, against the KL motif's 0
+  / 28.6 / 58.9 / 86.7 / 113.2 / 133.2), and its gap target is 1.004 nm. A bKL scored
+  against the KL profile would read 5-6 deg RMS off when perfectly formed; the report
+  names which motif scored each loop (`KlDetail::reference`, `gap_target_ang`).
+* **Soft branch rests.** `K_BKL_BRANCH = K_KL_PHYSICAL * (loop spread / C5 spread)^2 =
+  3.0e4 * (0.44 / 2.44)^2 = 975.5 pN/nm`: a harmonic restraint's stiffness scales as
+  the inverse variance of what it restrains, and the C5 block is the one part of the
+  motif the two deposited instances disagree on. The 78 branch edges together hold the
+  118 deg angle through distances, while a C5 helix the rest of the design pulls
+  elsewhere moves at a cost ~30 times smaller than a loop site's. Off-round so that no
+  stiffness selector's match window (`K_STACK`, `K_DIAGONAL_BEND`, `K_KL_PHYSICAL`)
+  reaches it.
+
+### Classification and role mapping
+
+From `pub fn classify_loops(`.
+
+`kl_bkl_motif = true` (the default; legal only with the motif template) classifies
+every caged loop from the export's dot-bracket: each declared half is read in place by
+`pyfurnace_pk::half_context` — `Hairpin` when the nearest nesting brackets on its two
+sides (within `BKL_FLANK_GAP` unpaired positions) pair with each other, `Bulge` when they
+pair with consecutive nucleotides of the opposite strand, `Flanked` when brackets are
+present on both sides but neither holds, `Open` otherwise. Two equal contexts are a
+standard KL; `Hairpin`/`Bulge` in either order is a bKL, and the order says which
+declared half is the hairpin (`Strand::I` when the forward half is; every template,
+profile and register row is built for that orientation by `oriented` / `motif_site`, so
+a loop read from its other end still reproduces the motif). Reading the declared ranges
+rather than only the helices `detect_bkls` recovers from bracket layers also reaches a
+declared loop the export draws as dots; where bracket evidence exists it must agree.
+
+The helix roles are then read off the pair list by sequence (`terminal_sites`), never by
+distance: B as the KL motif's stem-I rule; C5 the first paired nucleotide within
+`KL_STEM_MAX_GAP` 5' of J6, C3 the first 3' of J1, their partners required to be
+consecutive on the opposite strand (`C3's partner + 1 == C5's partner`); second pairs
+when present. A loop the brackets call a bKL whose roles do not resolve — another
+context pair, a broken helix, no partner within reach — stays on the KL motif and is
+recorded in `CageCoverage::bkl_fallback` with the reason; the CLI prints each as
+`classified as a bKL but LEFT ON THE KL MOTIF: <why>`, never silently. A bKL with any
+pair count but 6 is refused outright (`check_loop_size`): the roles are read off J1 and
+J6, and a partial loop has no J6. With no structure line nothing is classified and
+`CageCoverage::bkl_note` says so.
+
+For a mapped bKL: the 12-site cage (`loop_template(hairpin)`, the KL motif's 66-entry
+order over the bKL distances), the register/pose Kabsch template
+(`register_template(hairpin)`, 12 centred rows in the loop's own row order, passed per
+loop to `KLRegisterTerm::from_info_with` / `KLPoseTerm::from_info_with`), the formed
+test's profile and gap target (`KlMotifRefs::bkl`, read per loop by
+`KlMotifRefs::for_loop`) all come from the bKL motif. Under `kl_weld_motif` the weld
+cage (`bkl_motif::weld_edges`) completes the 24-site cage: 210 non-loop pairs less those
+already on the model (the six base pairs, backbone steps, any stack diagonals), B and C3
+edges at `k_kl`, C5 edges at `K_BKL_BRANCH`, reported as `WeldCageReport { motif:
+"bKL", n_stem_pairs_i: B, n_stem_pairs_j: C3, n_branch_pairs: C5 }`. The CLI's cage
+line gains `bKL cage  N loop(s) on the bKL motif (...), M on the KL motif` and a `bKL
+reference` line per orientation in use, and each per-loop line is tagged `[KL motif]` /
+`[bKL motif]` — only when a case mixes the two, so a design with no bKL prints as
+before.
+
+Consistency with the rest of the model: `HALF_NT_ACCEPTED` (9 or 6 nt) is the motif's
+own account of the halves — the hairpin half carries three A:A-paired flank
+nucleotides (9), the bulge half none (6); every mapped bKL in the registry yields
+exactly those two runs, on those sides (tested). `coaxstack::coax_links` drops, at a
+degree-3 segment, the neighbour least along the segment's axis; under the motif that is
+C5 (|cos 118 deg| = 0.47 against 0.97 for B and 0.98 for C3), so the branch it removes
+is the helix 5' of the bulge, not the hairpin — its comment used to say otherwise.
+Standard KLs are untouched: a KL-only design builds and solves byte-for-byte as with
+the flag off.
+
+Flag interactions: `kl_bkl_motif` with any template but `motif` is refused at config
+load (`Flags::check_combinations`, one message naming every motif-bound flag that is
+on and the fix `kl_bkl_motif = false`) and again by `build_case`; the branched motif
+replaces the KL motif loop by loop and has nothing to replace under another template.
+`kl_bkl_motif = false` under the motif template is legal and puts every loop on the KL
+motif, which is how a bKL design is compared with and without the branched motif.
 
 ---
 
@@ -4708,27 +4903,54 @@ Which chord a step's rung rotation is measured about. Both observables
 project the two rung vectors perpendicular to a unit chord `uhat` and read
 `phi = atan2(uhat . (v1 x v2), v1 . v2)`; they differ only in the chord.
 
-`midpoint` (the default, and the adopted path) uses the chord between the
+`midpoint` (the legacy observable, the one the Python references were generated
+under) uses the chord between the
 step's own two rung midpoints. A C1' rung midpoint sits 0.4-0.7 nm off the
 A-form axis, so consecutive midpoints spiral around the axis and their chord
 is tilted from it: on a built stem whose true twist is 32.3 deg/step this
 observable reads 37.2. Only the gain matters for the energy, hence
 `K_TWIST = (C/h) / TWIST_OBS_GAIN^2`.
 
-`one_turn` uses the chord between the midpoints `ONE_TURN_STEPS` = 11 steps
+`one_turn` (the default, and the adopted path) uses the chord between the midpoints `ONE_TURN_STEPS` = 11 steps
 apart, centred on the step (`k-5 .. k+6`) and slid to stay inside the stack
 (`one_turn_chord`). Eleven A-form steps are one turn, so the spiral cancels
 along the chord and the observable reads true twist at unit gain (32.3 on the
 same built stems; 32.73 on an ideal 32.73 deg/step helix). Its stiffness is
-`K_TWIST_ONE_TURN = C/h` with no gain correction. Stacks shorter than
-`MIN_ONE_TURN_BP` = 8 bp are not restrained in this mode — the chord is too
-short for the spiral to cancel — so a design with short stacks carries fewer
-restrained steps under `one_turn` than under `midpoint`. A stack of 8-11 bp
-uses its whole chord. `exclude_pairs` applies to the rung pairs, as in
-`midpoint`; a chord end may be an excluded pair.
+`K_TWIST_ONE_TURN = C/h` with no gain correction. A stack of 8-11 bp uses its
+whole chord. `exclude_pairs` applies to the rung pairs, as in `midpoint`; a chord
+end may be an excluded pair.
+
+Stacks shorter than `MIN_ONE_TURN_BP` = 8 bp are too short for the spiral to cancel,
+and were left unrestrained in this mode; on a lidded box design every stem that
+relaxed to a ladder or flipped handedness was in that class, its end phases locked by
+the cages and nothing pricing its twist. They are now restrained about their
+**whole-stack chord** (first-pair midpoint to last-pair midpoint, every step of the
+stack, `one_turn_chord` clamped to the stack) down to `MIN_SHORT_STACK_BP` = 4 bp,
+with the observable's gain folded into the stiffness: `k_scale = 1 / gain^2` per step,
+gain from `SHORT_STACK_GAIN` = [1.045, 0.973, 0.953, 0.969] for 4, 5, 6, 7 bp. The
+gains are the mean per-step change read for a rigid 1 deg/step twist of an ideal
+A-form helix (radius 0.9 nm, 32.73 deg/step); the per-step spread is 0.98-1.18 (4 bp),
+0.87-1.08 (5), 0.88-1.06 (6), 0.94-1.00 (7), and the built helix reads
+34.24 / 33.43 / 32.89 / 32.64 deg/step against 32.73. An 8-bp stack reads gain
+0.995 (spread 0.97-1.04) and stays at unit gain, as does everything longer; a 3-bp
+stack's two-step chord reads gain 1.158 and is left unrestrained, as `MIN_STACK_BP`
+= 3 leaves it in the midpoint mode. The analytic gradient is the one-turn path with the
+window clamped (tested against a central difference on 5- and 7-bp stacks). The
+midpoint mode is untouched. On the reference panel the change reaches every KL design
+but the five-loop one (which has 3-bp stacks only below 10 bp): 2 stacks of 7 bp on the
+one-loop fixtures, 6 of 4-7 bp on the two-loop design, 10 on the four-loop design.
+
+The report measures the same observable on every stack, restrained or not:
+`analysis::report::stack_net_twist_deviation` sums the wrapped per-step change from built
+to relaxed, and a stem whose |net| exceeds `WINDING_DEFECT_DEG` = 180 counts as a
+`winding_defect` (a ladder or a handedness flip; a stem that flipped from +31 to -36
+deg/step reads about -270). Printed on the stacks line of the CLI (`stacks disturbed
+a/b, winding defects c`, with the worst net twist), in the run file
+(`Summary::winding_defects`, `None` for older files), the GUI's metrics panel and run
+list, and the A/B table.
 
 Selected by the `twist_axis` flag; `TwistTerm::new` builds the midpoint form,
-`TwistTerm::with_axis` either. `twist_deg` and `deviation_deg` read the
+`TwistTerm::with_axis` either, and the pipeline calls `with_axis` with the flag's value. `twist_deg` and `deviation_deg` read the
 term's own observable, so diagnostics and energy agree.
 
 ### Per-step twist angle geometry

@@ -64,16 +64,18 @@ enum Command {
         #[arg(long)]
         save_config: Option<PathBuf>,
         /// Reference design stem for the KL template, when this design has no
-        /// formed loop of its own. Not needed under `--kl-template deposited`
-        /// or `deposited+intra`, which build the template from baked constants.
+        /// formed loop of its own. Read only under `--kl-template coarse` or
+        /// `coarse+intra`; the default `motif` and the `deposited*` families
+        /// build the template from baked constants.
         #[arg(long)]
         reference: Option<PathBuf>,
-        /// Which KL template family to build: `coarse` (default),
-        /// `deposited`, `deposited+intra`, `coarse+intra`, `motif`. No default:
-        /// the choice changes the answer. `coarse` needs a formed loop (this
-        /// design's own or `--reference`'s); the `deposited*` and `motif`
-        /// families do not.
-        /// Sugar for `--set kl_template_source=<v>`.
+        /// Which KL template family to build: `motif` (the default), `coarse`,
+        /// `deposited`, `deposited+intra`, `coarse+intra`. The choice changes
+        /// the answer. `coarse` needs a formed loop (this design's own or
+        /// `--reference`'s) and `--set kl_weld_motif=false --set
+        /// kl_bkl_motif=false`, since the weld cage and the branched-loop motif
+        /// are on by default and have no motif to rest on under any other
+        /// template. Sugar for `--set kl_template_source=<v>`.
         #[arg(long = "kl-template", value_name = "SOURCE")]
         kl_template: Option<String>,
         /// Write a run file here, so the result can be redrawn or re-exported
@@ -472,8 +474,10 @@ fn relax(
         .context("the solve was cancelled, which cannot happen without an observer")?;
 
     print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
+    print_ramp(solved.ramp.as_ref());
     print_assembly_extras(&solved.state);
     print_motif_extras(&solved.case, &solved.report);
+    print_cage_coverage(&solved.case);
 
     if let Some(p) = save_config {
         std::fs::write(p, rnatwine_run::knobs::to_config_toml(&flags))
@@ -615,6 +619,7 @@ fn export_pdb(
             let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None)?
                 .context("cancelled without an observer")?;
             print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
+            print_ramp(solved.ramp.as_ref());
             print_assembly_extras(&solved.state);
             let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, out)?;
             println!("\nPDB export ({})", out.display());
@@ -638,6 +643,11 @@ fn rebuild_case(
         opts = opts.with_reference(rd.clone(), rt.clone());
     }
     opts.min_kl_bp = Some(flags.min_bp);
+    // The template and weld choice are on `Flags`; a rebuild that did not carry
+    // them would silently build a different case from the one the run solved.
+    opts.kl_template_source = flags.kl_template_source;
+    opts.kl_weld_motif = flags.kl_weld_motif;
+    opts.kl_bkl_motif = flags.kl_bkl_motif;
     rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
         .with_context(|| format!("build_case({})", files.name))
 }
@@ -651,13 +661,36 @@ fn report_from_run(run: &Path) -> Result<()> {
     println!("saved from        {}", r.dat.display());
     println!();
     println!("energy            {:.6}", s.energy);
-    println!("termination       {}{}", s.termination, termination_caveat(&s.termination));
+    println!(
+        "termination       {}{}",
+        s.termination_label(),
+        termination_caveat(&s.termination, s.stalled)
+    );
     println!("iterations        {}", s.n_iter);
+    if s.grad_ratio.is_finite() {
+        println!("grad ratio        {:.2e}", s.grad_ratio);
+    }
     println!("RMSD from built   {:.6} nm", s.rmsd_nm);
     println!("hard clashes      {} (< 0.45 nm)", s.n_clashes_045);
     println!("close contacts    {} (0.45-0.60 nm)", s.n_contacts_soft);
-    println!("stacks disturbed  {}/{}", s.stacks.0, s.stacks.1);
+    match s.winding_defects {
+        Some(w) => println!("stacks disturbed  {}/{}, winding defects {w}", s.stacks.0, s.stacks.1),
+        None => println!("stacks disturbed  {}/{}", s.stacks.0, s.stacks.1),
+    }
     println!("solve time        {:.2} s", s.solve_s);
+    if !s.ramp.is_empty() {
+        println!(
+            "cage ramp         {} stage(s), {} iteration(s) before the final relax",
+            s.ramp.len(),
+            s.ramp.iter().map(|st| st.n_iter).sum::<usize>()
+        );
+        for st in &s.ramp {
+            println!(
+                "  scale {:<6} {:>6} iteration(s)  E {:>14.3}  {}",
+                st.scale, st.n_iter, st.energy, st.termination
+            );
+        }
+    }
     println!();
     println!(
         "KL formed         {}/{}   [a 5-degree TWIST-REGISTER test, not a distance test]",
@@ -676,12 +709,49 @@ fn report_from_run(run: &Path) -> Result<()> {
     Ok(())
 }
 
-fn termination_caveat(t: &str) -> &'static str {
+/// The stiffness ramp: what it measured per loop, whether it ran, and each stage's
+/// iterations and energy. The stage energies are under a scaled cage and are not
+/// comparable to the final energy above.
+fn print_ramp(ramp: Option<&rnatwine_core::solve::cageramp::RampReport>) {
+    let Some(r) = ramp else { return };
+    if r.per_loop.is_empty() {
+        println!("cage ramp         not applicable: no motif cage to measure");
+        return;
+    }
+    let worst = r.per_loop.values().copied().fold(0.0_f64, f64::max);
+    if r.ran() {
+        println!(
+            "cage ramp         {} stage(s), {} iteration(s) before the final relax; triggered \
+             by {} loop(s) built > {} nm from a cage rest ({})",
+            r.stages.len(),
+            r.n_iter(),
+            r.triggered.len(),
+            r.trigger_nm,
+            r.triggered.join(", ")
+        );
+        for line in r.stage_lines() {
+            println!("  {line}");
+        }
+    } else {
+        println!(
+            "cage ramp         skipped: every caged loop is built within {} nm of its cage \
+             rests (worst {worst:.3} nm)",
+            r.trigger_nm
+        );
+    }
+}
+
+fn termination_caveat(t: &str, stalled: bool) -> String {
     match t {
-        "converged" => "",
-        "iteration_cap" => "   [CAPPED — this is NOT converged; the run hit its iteration limit]",
-        "abnormal" => "   [ABNORMAL — suspect whatever the energy says]",
-        _ => "   [unrecognised label]",
+        "converged" if stalled => {
+            format!("   [STALLED — {}]", rnatwine_core::model::Termination::STALL_CAVEAT)
+        }
+        "converged" => String::new(),
+        "iteration_cap" => {
+            "   [CAPPED — this is NOT converged; the run hit its iteration limit]".to_string()
+        }
+        "abnormal" => "   [ABNORMAL — suspect whatever the energy says]".to_string(),
+        _ => "   [unrecognised label]".to_string(),
     }
 }
 
@@ -710,14 +780,92 @@ fn print_motif_extras(case: &rnatwine_core::model::RelaxationCase, r: &Relaxatio
         r.kl_gap_target_ang,
         m.twist_profile_deg.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join("/")
     );
+    // The bKL motif's references, once per orientation in use (a bKL whose hairpin is
+    // the reverse half reads the same motif from its other end).
+    let mut seen_bkl: Vec<&rnatwine_core::model::kl_motif::MotifRefs> = Vec::new();
+    for b in m.bkl.values() {
+        if !seen_bkl.iter().any(|x| x.hairpin == b.hairpin) {
+            seen_bkl.push(b);
+        }
+    }
+    for b in seen_bkl {
+        println!(
+            "bKL reference     {} ({} loop(s), hairpin on the {} half): gap target {:.3} A, \
+             twist profile {}",
+            b.source,
+            m.bkl.values().filter(|x| x.hairpin == b.hairpin).count(),
+            match b.hairpin {
+                Some(rnatwine_core::model::build::Strand::J) => "reverse",
+                _ => "forward",
+            },
+            b.rung_nm * 10.0,
+            b.twist_profile_deg.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join("/")
+        );
+    }
     for w in &m.welds {
-        match &w.skipped {
-            Some(why) => println!("  weld {:<8} NOT caged: {why}", w.key),
-            None => println!(
+        match (&w.skipped, w.motif) {
+            (Some(why), _) => println!("  weld {:<8} NOT caged: {why}", w.key),
+            (None, "bKL") => println!(
+                "  weld {:<8} bKL: stem B {} pair(s), helix C3 {} pair(s), branch C5 {} pair(s) \
+                 at K_BKL_BRANCH, {} edge(s) appended",
+                w.key, w.n_stem_pairs_i, w.n_stem_pairs_j, w.n_branch_pairs, w.n_edges
+            ),
+            (None, _) => println!(
                 "  weld {:<8} stem I {} pair(s), stem J {} pair(s), {} edge(s) appended",
                 w.key, w.n_stem_pairs_i, w.n_stem_pairs_j, w.n_edges
             ),
         }
+    }
+}
+
+/// Which loops the closing cage reached. Under the motif that is every loop, closed at
+/// build included; a loop left uncaged is scored by the formed test all the same, so the
+/// line says why it was left.
+fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
+    let c = &case.cage;
+    println!();
+    println!(
+        "KL cage           {} of {} loop(s) caged, {} of them closed at build{}",
+        c.n_caged(),
+        case.kissing_loops.len(),
+        c.closed_at_build.len(),
+        if c.closed_at_build.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", c.closed_at_build.join(", "))
+        }
+    );
+    for (key, why) in &c.uncaged {
+        println!("  {key:<8} NOT caged: {why}");
+    }
+    // One authority per member: what the motif took over from the built-rest braces.
+    if !c.governed.is_empty() {
+        let dropped: Vec<String> =
+            c.legacy_dropped.iter().map(|(fam, n)| format!("{fam} {n}")).collect();
+        println!(
+            "  motif governs   {} nt; {} covalent step(s) kept their built edge; {} built-rest \
+             brace edge(s) dropped{}",
+            c.governed.len(),
+            c.n_covalent_skipped,
+            c.n_legacy_dropped(),
+            if dropped.is_empty() { String::new() } else { format!(" ({})", dropped.join(", ")) }
+        );
+    }
+    // The branched population, only when there is one to speak of: a design with no
+    // bKL prints the line above and nothing else.
+    if !c.bkl_motif.is_empty() || !c.bkl_fallback.is_empty() {
+        println!(
+            "bKL cage          {} loop(s) on the bKL motif ({}), {} on the KL motif",
+            c.bkl_motif.len(),
+            c.bkl_motif.join(", "),
+            c.n_kl_motif()
+        );
+    }
+    for (key, why) in &c.bkl_fallback {
+        println!("  {key:<8} classified as a bKL but LEFT ON THE KL MOTIF: {why}");
+    }
+    if let Some(note) = &c.bkl_note {
+        println!("  bKL classification did not run: {note}");
     }
 }
 
@@ -772,20 +920,63 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
     println!("energy            {:.6}", r.energy_final);
     println!(
         "termination       {}{}",
-        r.termination.as_str(),
-        termination_caveat(r.termination.as_str())
+        r.termination_label(),
+        termination_caveat(r.termination.as_str(), r.stalled)
     );
     println!("iterations        {}", r.n_iter);
+    println!(
+        "grad ratio        {:.2e}   [final / starting |g|_inf; a converged label above {:.0e} is a stall]",
+        r.grad_ratio,
+        rnatwine_core::solve::elastic::STALL_GRAD_RATIO
+    );
     println!("RMSD from built   {:.6} nm  (max {:.6} nm)", r.rmsd_nm, r.max_disp_nm);
     println!("hard clashes      {} (< 0.45 nm)", r.n_clashes_045);
     println!(
         "close contacts    {} (0.45-0.60 nm)",
         r.clash_pairs.len().saturating_sub(r.n_clashes_045)
     );
+    let worst_net = r.net_twist_deviation_deg.iter().copied().fold(0.0_f64, |m, d| {
+        if d.abs() > m.abs() {
+            d
+        } else {
+            m
+        }
+    });
     println!(
-        "stacks disturbed  {}/{}  (worst rise change {:.6} nm)",
-        r.stacks_disturbed, r.stacks_total, r.worst_rise_change_nm
+        "stacks disturbed  {}/{}, winding defects {}  (worst rise change {:.6} nm, worst net \
+         twist {:+.1} deg; a defect is a stem whose net twist moved > {:.0} deg)",
+        r.stacks_disturbed,
+        r.stacks_total,
+        r.winding_defects,
+        r.worst_rise_change_nm,
+        worst_net,
+        rnatwine_core::analysis::report::WINDING_DEFECT_DEG
     );
+    if r.winding_defects > 0 {
+        let worst: Vec<String> = {
+            let mut idx: Vec<usize> = (0..r.net_twist_deviation_deg.len())
+                .filter(|&i| {
+                    r.net_twist_deviation_deg[i].abs()
+                        > rnatwine_core::analysis::report::WINDING_DEFECT_DEG
+                })
+                .collect();
+            idx.sort_by(|&a, &b| {
+                r.net_twist_deviation_deg[b]
+                    .abs()
+                    .partial_cmp(&r.net_twist_deviation_deg[a].abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            idx.iter()
+                .take(8)
+                .map(|&i| format!("stack {i} {:+.0} deg", r.net_twist_deviation_deg[i]))
+                .collect()
+        };
+        println!(
+            "  winding defects {}{}",
+            worst.join(", "),
+            if r.winding_defects > 8 { ", ..." } else { "" }
+        );
+    }
     if r.crossover_min_ang.is_nan() {
         println!(
             "crossover edges   none classified   [CROSSOVER_THRESHOLD_OXU = 1.2 oU; \
@@ -816,14 +1007,18 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
             sp.travelled_formed, sp.travelled_total
         );
     }
+    // Loops of one case can be scored by different motifs; the line says which only
+    // when they do, so a case scored by one reference prints as it always has.
+    let mixed = r.kl.first().is_some_and(|f| r.kl.iter().any(|k| k.reference != f.reference));
     for k in &r.kl {
         println!(
-            "  {:<8} gap {:>7.3} A   twist error {:>8.3} deg   {}   ({})",
+            "  {:<8} gap {:>7.3} A   twist error {:>8.3} deg   {}   ({}){}",
             k.key,
             k.gap_ang,
             k.twist_error_deg,
             if k.formed { "formed " } else { "NOT reg" },
-            if k.was_closed { "pre-closed" } else { "travelled" }
+            if k.was_closed { "pre-closed" } else { "travelled" },
+            if mixed { format!("   [{}]", k.reference) } else { String::new() }
         );
     }
     if r.kl_formed_n() < r.kl_total() {
@@ -841,7 +1036,7 @@ fn one_line(name: &str, s: &Solved) -> String {
     format!(
         "{name}\tE={:.6}\t{}\tKL={}/{}\tclash={}\trmsd={:.6}\tstacks={}/{}",
         r.energy_final,
-        r.termination.as_str(),
+        r.termination_label(),
         r.kl_formed_n(),
         r.kl_total(),
         r.n_clashes_045,

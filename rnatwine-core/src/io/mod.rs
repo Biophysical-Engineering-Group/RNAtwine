@@ -14,8 +14,8 @@ pub use elastic_build::{
 };
 pub use pyfurnace_pk::{
     kl_pair_list, pk_helices_from_structure, read_pseudoknots, read_structure,
-    verify_against_geometry, BklEvidence, KissingLoop, KlGeometryRow, PkHelix, PseudoknotFile,
-    PK_BRACKETS,
+    verify_against_geometry, BklEvidence, HalfContext, KissingLoop, KlGeometryRow, PkHelix,
+    PseudoknotFile, PK_BRACKETS,
 };
 pub use top::read_sequence;
 pub mod write_config;

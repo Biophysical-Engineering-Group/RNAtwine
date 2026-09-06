@@ -9,6 +9,7 @@
 
 use crate::geom::Positions;
 use crate::io::pyfurnace_pk::KissingLoop;
+use std::collections::BTreeMap;
 
 /// Base stiffness of the whole-unit register restraint, pN/nm per nucleotide.
 ///
@@ -425,6 +426,20 @@ impl KLRegisterTerm {
         k: f64,
         scale: f64,
     ) -> Self {
+        Self::from_info_with(info, kissing_loops, k, scale, &BTreeMap::new())
+    }
+
+    /// [`Self::from_info`] with per-loop templates: a loop whose index is in `overrides`
+    /// takes that (centred, `2 * n_bp` rows) template instead of the record's - the bKL
+    /// motif's, on the motif path.
+    #[must_use]
+    pub fn from_info_with(
+        info: RegisterTemplates,
+        kissing_loops: &[KissingLoop],
+        k: f64,
+        scale: f64,
+        overrides: &BTreeMap<usize, Vec<[f64; 3]>>,
+    ) -> Self {
         let mut t = Self {
             k: k * scale,
             groups: Vec::new(),
@@ -441,7 +456,7 @@ impl KLRegisterTerm {
                 continue; // template is not the right size for this loop
             }
             t.groups.push(kp.iter().map(|&(a, _)| a).chain(kp.iter().map(|&(_, b)| b)).collect());
-            t.templates.push(tmpl.clone());
+            t.templates.push(overrides.get(&idx).cloned().unwrap_or_else(|| tmpl.clone()));
             t.kl_index.push(idx);
         }
         t
@@ -578,6 +593,21 @@ impl KLPoseTerm {
         scale: f64,
         symmetric: bool,
     ) -> Self {
+        Self::from_info_with(info, kissing_loops, k, scale, symmetric, &BTreeMap::new())
+    }
+
+    /// [`Self::from_info`] with per-loop templates, as
+    /// [`KLRegisterTerm::from_info_with`]: the cross-half rest lengths of an overridden
+    /// loop are the override's.
+    #[must_use]
+    pub fn from_info_with(
+        info: RegisterTemplates,
+        kissing_loops: &[KissingLoop],
+        k: f64,
+        scale: f64,
+        symmetric: bool,
+        overrides: &BTreeMap<usize, Vec<[f64; 3]>>,
+    ) -> Self {
         let mut t = Self {
             k: k * scale,
             symmetric,
@@ -603,6 +633,7 @@ impl KLPoseTerm {
             }
             t.half_a.push(kp.iter().map(|&(a, _)| a).collect());
             t.half_b.push(kp.iter().map(|&(_, b)| b).collect());
+            let tmpl = overrides.get(&idx).unwrap_or(&tmpl);
             let ta: Vec<[f64; 3]> = tmpl[..h].to_vec();
             let tb: Vec<[f64; 3]> = tmpl[h..].to_vec();
             let mut cross = Vec::with_capacity(ta.len() * tb.len());

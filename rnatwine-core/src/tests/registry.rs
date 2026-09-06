@@ -105,7 +105,9 @@ fn a_design_may_be_declared_its_own_reference() {
     let d = scratch("selfref");
     write_design(&d.join("base"), "base", 20, true);
     let f = d.join("designs.toml");
-    std::fs::write(&f, format!("roots = [\"{}\"]\n[references]\nbase = \"base\"\n", d.display()))
+    // A TOML literal string: a Windows scratch path carries backslashes, which a
+    // basic string would read as escapes and the file would not parse.
+    std::fs::write(&f, format!("roots = ['{}']\n[references]\nbase = \"base\"\n", d.display()))
         .expect("registry file");
     let r = Registry::resolve(&f.display().to_string()).expect("designs");
     let (rd, rt) = r.reference_for("base").expect("self reference");
@@ -133,7 +135,7 @@ fn a_registry_file_may_record_per_design_goldens() {
     std::fs::write(
         &f,
         format!(
-            "roots = [\"{}\"]\n[goldens.alpha]\nenergy = 48.015943\n\
+            "roots = ['{}']\n[goldens.alpha]\nenergy = 48.015943\n\
                  termination = \"converged\"\nkl_formed = 1\n",
             d.display()
         ),

@@ -362,6 +362,10 @@ pub struct ReportSummary {
     pub energy: f64,
     /// `'converged' | 'iteration_cap' | 'abnormal'`. Capped is not converged.
     pub termination: String,
+    /// The label with the stall qualifier, for display.
+    pub termination_label: String,
+    /// A `converged` that stalled (`RelaxResult::stalled`).
+    pub stalled: bool,
     /// Iterations taken.
     pub n_iter: usize,
     /// KLs formed / total.
@@ -376,6 +380,8 @@ pub struct ReportSummary {
     pub rmsd_nm: f64,
     /// Stacks disturbed / total.
     pub stacks: (usize, usize),
+    /// Stems whose net twist moved by more than half a turn.
+    pub winding_defects: usize,
     /// Closest non-bonded approach, nm.
     pub closest_nonbonded_nm: f64,
 }
@@ -716,12 +722,15 @@ pub fn build_scene(
         report_summary: ReportSummary {
             energy: report.energy_final,
             termination: report.termination.as_str().to_string(),
+            termination_label: report.termination_label(),
+            stalled: report.stalled,
             n_iter: report.n_iter,
             kl_formed: (report.kl_formed_n(), report.kl_total()),
             n_clashes: report.n_clashes_045,
             n_contacts_soft: report.clash_pairs.len() - report.n_clashes_045,
             rmsd_nm: report.rmsd_nm,
             stacks: (report.stacks_disturbed, report.stacks_total),
+            winding_defects: report.winding_defects,
             closest_nonbonded_nm: report.closest_nonbonded_nm,
         },
         bounds,
