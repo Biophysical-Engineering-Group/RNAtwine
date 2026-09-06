@@ -17,7 +17,7 @@ kl_bend_balance_k = 8.0e4
 
 kl_template_source = "motif"
 kl_weld_motif      = true
-kl_bkl_motif       = true
+kl_bkl_motif       = false
 twist_axis         = "one_turn"
 kl_cage_ramp       = true
 
