@@ -191,9 +191,11 @@ pub fn tuned_flags() -> Vec<Row> {
             value: f.k_diagonal_bend.unwrap_or(f64::NAN),
             unit: "pN/nm",
             provenance: Provenance::Measured,
-            note: "Softened from the unsoftened 919.0. Applied to the bend-sensitive \
-                   diagonal only — twist is a zero-energy mode of this truss, so \
-                   stiffening the other diagonal changes nothing.",
+            note: "Tuned against deposited structures together with k_stack_scale and \
+                   curl_scale; the legacy value is the measured/fitted 459.5 (919.0 \
+                   halved). Applied to the bend-sensitive diagonal only — twist is a \
+                   zero-energy mode of this truss, so stiffening the other diagonal \
+                   changes nothing.",
         },
         Row {
             name: "kl_bend_balance_k",
@@ -215,8 +217,9 @@ pub fn tuned_flags() -> Vec<Row> {
             value: f.k_stack_scale,
             unit: "",
             provenance: Provenance::Measured,
-            note: "The plain route's value (1/30). The staged route's 1.0 is not \
-                   reachable here — multistart is removed upstream.",
+            note: "Tuned against deposited structures together with k_diagonal_bend \
+                   and curl_scale; the legacy value is 1/30. The staged route's 1.0 is \
+                   not reachable here — multistart is removed upstream.",
         },
     ]
 }

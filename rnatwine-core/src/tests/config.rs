@@ -17,15 +17,16 @@ kl_bend_balance_k = 8.0e4
 
 kl_template_source = "motif"
 kl_weld_motif      = true
-kl_bkl_motif       = false
+kl_bkl_motif       = true
 twist_axis         = "one_turn"
 kl_cage_ramp       = true
 
 curl_term        = true
-curl_scale       = 0.5
+curl_scale       = 0.1
 propeller_term   = true
 propeller_scale  = 0.25
-k_diagonal_bend  = 459.5
+k_diagonal_bend  = 8065.0
+k_stack_scale    = 0.25
 
 [constants]
 "solve.curl.MIN_AXIS_BP" = 8
@@ -36,18 +37,51 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
     let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
     assert_eq!(c.flags, Flags::adopted(), "the embedded copy has drifted from Flags::adopted()");
     assert!(c.flags.kl_release_flank, "adopted.toml turns this ON");
-    assert_eq!(c.flags.curl_scale, 0.5);
+    assert_eq!(c.flags.curl_scale, 0.1);
     assert_eq!(c.flags.propeller_scale, 0.25);
-    assert_eq!(c.flags.k_diagonal_bend, Some(459.5));
+    assert_eq!(c.flags.k_diagonal_bend, Some(8065.0));
+    assert!((c.flags.k_stack_scale - 0.25).abs() < 1e-15);
     assert_eq!(c.flags.kl_bend_balance_k, 8.0e4);
     // From the defaults.
     assert_eq!(c.flags.k_rep, 6000.0);
-    assert!((c.flags.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
     assert_eq!(c.flags.min_bp, 6);
     assert_eq!(c.flags.plain_maxiter, 400_000);
     assert_eq!(c.flags.crossover_scale, 8.0);
     assert_eq!(c.flags.kl_coaxial_scale, 6.0);
     assert_eq!(c.run.trials, Some(1));
+}
+
+#[test]
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_eight_fields() {
+    // The Python-parity contract: five template/ramp flags and the three physics
+    // values the references were generated under. A ninth difference means an
+    // adopted default leaked into the legacy set (or the reverse); a missing one
+    // means a legacy pin was dropped and a moved default now moves the goldens.
+    let (a, l) = (Flags::adopted(), Flags::legacy_python());
+    let mut differ: Vec<&str> =
+        FLAGS.iter().filter(|s| (s.get)(&a) != (s.get)(&l)).map(|s| s.name).collect();
+    differ.sort_unstable();
+    assert_eq!(
+        differ,
+        [
+            "curl_scale",
+            "k_diagonal_bend",
+            "k_stack_scale",
+            "kl_bkl_motif",
+            "kl_cage_ramp",
+            "kl_template_source",
+            "kl_weld_motif",
+            "twist_axis",
+        ]
+    );
+    // And the legacy physics is pinned at the values the references carry, not
+    // inherited from the adopted set.
+    assert!((l.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
+    assert_eq!(l.k_diagonal_bend, Some(459.5));
+    assert_eq!(l.curl_scale, 0.5);
+    assert!((a.k_stack_scale - 0.25).abs() < 1e-15);
+    assert_eq!(a.k_diagonal_bend, Some(8065.0));
+    assert_eq!(a.curl_scale, 0.1);
 }
 
 #[test]
@@ -247,7 +281,7 @@ fn flags_round_trip_through_the_real_reader() {
 
 #[test]
 fn a_none_valued_flag_round_trips_as_none_not_as_a_number() {
-    // `k_diagonal_bend: None` and `Some(459.5)` are different physics: `None`
+    // `k_diagonal_bend: None` and `Some(8065.0)` are different physics: `None`
     // leaves the builder's emitted value alone, `Some` rescales it.
     let f = Flags { k_diagonal_bend: None, kl_stem_k: None, ..Flags::adopted() };
     let back = Flags::from_toml(&f.to_toml_table()).expect("re-parses");
@@ -345,17 +379,24 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     assert!(!d.kl_formed_rest);
     // The shipped adopted.toml writes the four explicitly, to the same values.
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/adopted.toml");
-    let text = std::fs::read_to_string(path).expect("configs/adopted.toml is readable");
-    for key in [
-        "kl_template_source = \"motif\"",
-        "kl_weld_motif      = true",
-        "kl_bkl_motif       = true",
-        "twist_axis         = \"one_turn\"",
-    ] {
-        assert!(text.contains(key), "adopted.toml does not write {key:?}");
-    }
-    assert_eq!(Config::load(path).expect("loads").flags, Flags::adopted());
-    // The legacy set differs from the adopted set in exactly those three.
+    // Assert on the parsed values, not the text: the app's writer re-emits this
+    // file with its own key spacing, and the physics is what must not drift.
+    let flags = Config::load(path).expect("loads").flags;
+    assert_eq!(
+        flags.kl_template_source,
+        crate::model::build::TemplateChoice::Motif,
+        "adopted.toml must select the motif"
+    );
+    assert!(flags.kl_weld_motif, "adopted.toml must keep the weld cage on");
+    assert!(flags.kl_bkl_motif, "adopted.toml must keep the bKL motif on");
+    assert_eq!(
+        flags.twist_axis,
+        crate::solve::twist::TwistAxis::OneTurn,
+        "adopted.toml must read twist about the one-turn chord"
+    );
+    assert_eq!(flags, Flags::adopted());
+    // The legacy set differs from the adopted set in those five plus the three
+    // physics values the Python references were generated under.
     let l = Flags::legacy_python();
     assert_eq!(l.kl_template_source, crate::model::build::TemplateChoice::Coarse);
     assert!(!l.kl_weld_motif);
@@ -368,6 +409,9 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         kl_bkl_motif: true,
         twist_axis: crate::solve::twist::TwistAxis::OneTurn,
         kl_cage_ramp: true,
+        k_stack_scale: crate::units::K_STACK_SCALE,
+        k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
+        curl_scale: crate::units::CURL_SCALE,
         ..l
     };
     assert_eq!(restored, Flags::adopted());

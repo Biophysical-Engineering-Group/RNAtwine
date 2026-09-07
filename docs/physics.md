@@ -410,6 +410,29 @@ Fitted so two strands plus stiff rungs and diagonals reproduce dsRNA
 `EI ~ 275 pN nm^2`, making it ~15x the ssRNA value. Applying it to
 genuinely unpaired nucleotides is a category error.
 
+### Adopted physics values
+
+From `pub const K_DIAGONAL_BEND: f64 = 8065.0;`, `pub const CURL_SCALE: f64 = 0.1;`
+and `pub const K_STACK_SCALE: f64 = 0.25;`.
+
+The three values `configs/adopted.toml` sets for `k_diagonal_bend`,
+`curl_scale` and `k_stack_scale` were tuned together and validated against
+deposited structures; they are the single source `Flags::adopted()`,
+`Flags::default()` and `pipeline::K_STACK_SCALE_DEFAULT` read. They are
+tuned values, not measurements: the config writer marks a departure from
+`k_diagonal_bend` as leaving a measured/fitted value because the knob keeps
+its `Measured` provenance, and the departure it reports is from 8065.0.
+
+The values the Python references were generated under — `k_diagonal_bend =
+459.5` (the measured/fitted `K_DIAGONAL_BEND_UNSOFTENED` halved, "bending at
+50%"), `curl_scale = 0.5`, `k_stack_scale = 1/30` — are kept as
+`K_DIAGONAL_BEND_LEGACY`, `CURL_SCALE_LEGACY` and `K_STACK_SCALE_LEGACY`,
+and `Flags::legacy_python()` pins them explicitly. The builder still emits
+`model::build::K_DIAGONAL_BEND_SOFT = 459.5` on the bend-sensitive diagonal;
+the `k_diagonal_bend` override rescales those edges to the flag's value, so
+`None` means "leave the built 459.5 alone" and the adopted `Some(8065.0)`
+means the tuned stiffness.
+
 ### Diagonal bend stiffness fitting
 
 From `pub const K_DIAGONAL_BEND_UNSOFTENED: f64 = 919.0;`.

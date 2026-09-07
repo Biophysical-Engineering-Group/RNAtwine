@@ -1,5 +1,4 @@
-# RNAtwine ADOPTED run
-#   kl_bkl_motif: true -> false   [this term isn't working well, so i've defaulted it to off]
+# RNAtwine ADOPTED-PATH run: parameters are configs/adopted.toml's [flags] block exactly, with no deviations.
 #
 # Written by RNAtwine. Same schema as configs/adopted.toml, so this file loads with
 #   rnatwine relax <design> --config <this file>
@@ -18,14 +17,14 @@ crossover_band = true
 crossover_natural = true
 crossover_rest = true
 crossover_scale = 8.0
-curl_scale = 0.5
+curl_scale = 0.1
 curl_term = true
-k_diagonal_bend = 459.5
+k_diagonal_bend = 8065.0
 k_rep = 6000.0
-k_stack_scale = 0.03333333333333333
+k_stack_scale = 0.25
 kl_bend_balance = true
 kl_bend_balance_k = 80000.0
-kl_bkl_motif = false
+kl_bkl_motif = true
 kl_cage_ramp = true
 kl_coaxial = true
 kl_coaxial_n_stem = 6

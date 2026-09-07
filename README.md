@@ -265,12 +265,25 @@ So a reader who never regenerates them can still see what the parity work
 established, against Python RNAtwine 0.44.0 on six fixtures. Parity is measured
 under the legacy flag set the Python references were generated with —
 `Flags::legacy_python()`: coarse KL template, no motif weld cage, no branched
-(bKL) motif, midpoint twist observable. The shipped defaults
-(`configs/adopted.toml`) are the motif template, its weld cage, the branched
-motif for bKLs and the one-turn observable, which have no Python counterpart; a
-run wanting the legacy physics sets those four keys explicitly
-(`--set twist_axis=midpoint --set kl_template_source=coarse --set
-kl_weld_motif=false --set kl_bkl_motif=false`).
+(bKL) motif, no cage ramp, midpoint twist observable, and the legacy physics
+values `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`, `curl_scale = 0.5`.
+The shipped defaults (`configs/adopted.toml`) are the motif template, its weld
+cage, the branched motif for bKLs, the cage ramp and the one-turn observable,
+which have no Python counterpart, at the physics values tuned against deposited
+structures (`k_stack_scale = 0.25`, `k_diagonal_bend = 8065.0`,
+`curl_scale = 0.1`). A run wanting the legacy physics sets all eight keys
+explicitly:
+
+```sh
+rnatwine relax <design>.dat \
+  --set twist_axis=midpoint --set kl_template_source=coarse \
+  --set kl_weld_motif=false --set kl_bkl_motif=false --set kl_cage_ramp=false \
+  --set k_stack_scale=0.033333333333333333 --set k_diagonal_bend=459.5 \
+  --set curl_scale=0.5
+```
+
+Resetting only the five template/ramp flags gives the legacy geometry under the
+adopted physics, which is neither the legacy result nor the adopted one.
 
 * **Term energies: exact.** Every physics term reproduces the Python value
   bit-for-bit at the same input coordinates.

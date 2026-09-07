@@ -17,10 +17,10 @@ use crate::linalg::{cross, normalized, scale, svd_right};
 /// Do not raise without checking a kissing loop can still close.
 pub const K_CURL: f64 = 1400.0;
 
-/// Adopted `curl_scale`.
+/// Adopted `curl_scale`, one value with [`crate::units::CURL_SCALE`].
 ///
 /// KL rung separation and twist error are unaffected by it.
-pub const CURL_SCALE_DEFAULT: f64 = 0.5;
+pub const CURL_SCALE_DEFAULT: f64 = crate::units::CURL_SCALE;
 
 /// Stiffness ratio, curl to effective propeller.
 pub const CURL_TO_PROPELLER_RATIO: f64 = 22.5;

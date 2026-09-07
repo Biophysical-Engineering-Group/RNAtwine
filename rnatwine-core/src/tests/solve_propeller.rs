@@ -59,7 +59,7 @@ fn the_derived_stiffness_matches_its_closed_form() {
     // The other two readings, pinned so the asymmetry stays visible.
     let both_scaled = (crate::solve::curl::K_CURL * crate::solve::curl::CURL_SCALE_DEFAULT)
         / (K_PROPELLER * PROPELLER_SCALE_WITH_CURL);
-    assert!((both_scaled - 11.283_473_511_478_196).abs() < 1e-9);
+    assert!((both_scaled - 2.256_694_702_295_639).abs() < 1e-9, "{both_scaled}");
     let neither = crate::solve::curl::K_CURL / K_PROPELLER;
     assert!((neither - 5.641_736_755_739_098).abs() < 1e-9, "{neither}");
 }

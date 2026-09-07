@@ -161,7 +161,7 @@ impl Default for Flags {
             k_diagonal_bend: None,
             crossover_natural: true,
             crossover_band: true,
-            // `fold`'s plain route resolves None -> K_STACK_SCALE_DEFAULT.
+            // `fold`'s plain route resolves None -> K_STACK_SCALE_DEFAULT (units::K_STACK_SCALE).
             k_stack_scale: crate::pipeline::K_STACK_SCALE_DEFAULT,
             seam_braces: true,
             kl_stem_braces: true,
@@ -214,20 +214,25 @@ impl Flags {
     pub fn adopted() -> Self {
         Self {
             kl_release_flank: true,
-            k_diagonal_bend: Some(459.5),
-            curl_scale: 0.5,
-            propeller_scale: 0.25,
-            kl_bend_balance_k: 8.0e4,
+            // The three physics values tuned together against deposited structures.
+            k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
+            curl_scale: crate::units::CURL_SCALE,
+            k_stack_scale: crate::units::K_STACK_SCALE,
+            propeller_scale: crate::units::PROPELLER_SCALE,
+            kl_bend_balance_k: crate::units::KL_BEND_BALANCE_K,
             ..Self::default()
         }
     }
 
-    /// [`Flags::adopted`] under the legacy KL geometry and twist observable:
-    /// `twist_axis = "midpoint"`, `kl_template_source = "coarse"`, `kl_weld_motif = false`,
-    /// `kl_bkl_motif = false`.
+    /// [`Flags::adopted`] under the legacy KL geometry, twist observable and physics
+    /// values: `twist_axis = "midpoint"`, `kl_template_source = "coarse"`,
+    /// `kl_weld_motif = false`, `kl_bkl_motif = false`, `kl_cage_ramp = false`,
+    /// `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`, `curl_scale = 0.5`.
     ///
     /// The Python references were generated under this set, so parity tests build on it.
-    /// It is not the shipped default; a run wanting it sets the four keys explicitly.
+    /// It is not the shipped default; a run wanting it sets the eight keys explicitly.
+    /// The physics values are pinned here rather than inherited, so moving an adopted
+    /// default cannot move the parity contract.
     #[must_use]
     pub fn legacy_python() -> Self {
         Self {
@@ -236,6 +241,9 @@ impl Flags {
             kl_weld_motif: false,
             kl_bkl_motif: false,
             kl_cage_ramp: false,
+            k_stack_scale: crate::units::K_STACK_SCALE_LEGACY,
+            k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND_LEGACY),
+            curl_scale: crate::units::CURL_SCALE_LEGACY,
             ..Self::adopted()
         }
     }
@@ -524,8 +532,11 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.opt_float().map(|x| f.k_diagonal_bend = x),
         help: "rescales the bend-sensitive stretch diagonal",
         note: Some(
-            "MEASURED VALUE — the adopted config sets 459.5, softened from the unsoftened 919.0 \
-             (\"bending at 50%\"). Applied to the bend-sensitive diagonal only: twist is a \
+            "TUNED VALUE — the adopted config sets 8065.0 (units::K_DIAGONAL_BEND), validated \
+             against deposited structures together with k_stack_scale = 0.25 and curl_scale = \
+             0.1. The legacy value is the measured/fitted 459.5, the unsoftened 919.0 halved \
+             (\"bending at 50%\"), which the Python references were generated under and the \
+             builder still emits. Applied to the bend-sensitive diagonal only: twist is a \
              zero-energy mode of this truss, so stiffening the other diagonal changes nothing. \
              The selector matches EITHER build-time value, because a selector keyed only on \
              919.0 finds nothing and the override silently no-ops.",
@@ -558,11 +569,13 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.float().map(|x| f.k_stack_scale = x),
         help: "rescales stretch edges already built at units::K_STACK",
         note: Some(
-            "The plain route's value is 1/30 = 0.033333 (pipeline::K_STACK_SCALE_DEFAULT). The \
-             staged route's 1.0 is not reachable here — multistart is removed upstream. Applied \
-             by RESCALING matched edges, never by rebuilding, and the selector matches on the \
-             unscaled K_STACK to 5%: a value that leaves an edge within 5% of K_STACK will be \
-             applied twice on a second pass.",
+            "The adopted value is 0.25 (units::K_STACK_SCALE, read by \
+             pipeline::K_STACK_SCALE_DEFAULT), tuned against deposited structures together \
+             with k_diagonal_bend and curl_scale; the legacy value the Python references were \
+             generated under is 1/30 = 0.033333. The staged route's 1.0 is not reachable here \
+             — multistart is removed upstream. Applied by RESCALING matched edges, never by \
+             rebuilding, and the selector matches on the unscaled K_STACK to 5%: a value that \
+             leaves an edge within 5% of K_STACK will be applied twice on a second pass.",
         ),
     },
     FlagSpec {
@@ -573,8 +586,8 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Cross-braces for pairs that stack geometrically but not in register. Added BEFORE \
              the k_stack_scale rescale, deliberately: braces added after it land at the \
-             unscaled stiffness and stay there, a 30x error on exactly the edges meant to be \
-             the compliant ones.",
+             unscaled stiffness and stay there, a 1/k_stack_scale error (4x at the adopted \
+             0.25) on exactly the edges meant to be the compliant ones.",
         ),
     },
     FlagSpec {
@@ -765,8 +778,10 @@ pub static FLAGS: &[FlagSpec] = &[
             "HAZARD, not a preference: CurlTerm's frozen-axis finite-difference gradient is NOT \
              conservative, so a line search assuming g.d < 0 implies descent can stall. Raising \
              this makes an abnormal termination more likely — check the termination label, not \
-             only the energy. The adopted 0.5 is the designer's compromise, and curl must \
-             outprice propeller rather than silence it.",
+             only the energy. The adopted 0.1 (units::CURL_SCALE) was tuned against deposited \
+             structures together with k_stack_scale and k_diagonal_bend; the legacy value is \
+             0.5. Curl must still outprice propeller rather than silence it: K_CURL * 0.1 \
+             stays above K_PROPELLER * propeller_scale.",
         ),
     },
     FlagSpec {
@@ -868,8 +883,9 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.float().map(|x| f.propeller_scale = x),
         help: "PropellerTerm scale",
         note: Some(
-            "The adopted 0.25 sits below curl_scale on purpose: curl must outprice propeller, \
-             not silence it.",
+            "The adopted 0.25 keeps the effective propeller stiffness (K_PROPELLER * 0.25) \
+             below the effective curl stiffness (K_CURL * curl_scale) on purpose: curl must \
+             outprice propeller, not silence it.",
         ),
     },
     FlagSpec {

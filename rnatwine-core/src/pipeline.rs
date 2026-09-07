@@ -22,7 +22,9 @@ use crate::solve::{
 };
 
 /// Truss rescale applied on the plain route when the caller leaves it unset.
-pub const K_STACK_SCALE_DEFAULT: f64 = 1.0 / 30.0;
+///
+/// One value with [`crate::units::K_STACK_SCALE`]; `Flags::default()` reads it from here.
+pub const K_STACK_SCALE_DEFAULT: f64 = crate::units::K_STACK_SCALE;
 
 /// Truss rescale on the staged route.
 pub const K_STACK_SCALE_STAGED: f64 = 1.0;
@@ -840,7 +842,9 @@ mod tests {
     fn the_plain_routes_truss_scale_is_the_default_not_one() {
         // `fold`'s None resolves to K_STACK_SCALE_DEFAULT, which is what reaches
         // build_solve_model — NOT the staged route's 1.0.
-        assert!((K_STACK_SCALE_DEFAULT - 1.0 / 30.0).abs() < 1e-15);
+        assert!((K_STACK_SCALE_DEFAULT - 0.25).abs() < 1e-15);
+        assert!((K_STACK_SCALE_DEFAULT - crate::units::K_STACK_SCALE).abs() < 1e-15);
+        assert!((crate::units::K_STACK_SCALE_LEGACY - 1.0 / 30.0).abs() < 1e-15);
         assert!((Flags::default().k_stack_scale - K_STACK_SCALE_DEFAULT).abs() < 1e-15);
         assert!((K_STACK_SCALE_STAGED - 1.0).abs() < f64::EPSILON);
     }

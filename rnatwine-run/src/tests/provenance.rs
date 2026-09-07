@@ -142,7 +142,7 @@ fn a_pdb_with_no_title_still_gets_its_remarks() {
 #[test]
 fn wrapping_never_loses_a_word() {
     let s =
-        "RNAtwine NON-ADOPTED run: curl_scale: 0.500000 -> 1.000000 and capsules: true -> false";
+        "RNAtwine NON-ADOPTED run: curl_scale: 0.100000 -> 1.000000 and capsules: true -> false";
     let w = wrap(s, 30);
     let rejoined = w.join(" ");
     for word in s.split_whitespace() {

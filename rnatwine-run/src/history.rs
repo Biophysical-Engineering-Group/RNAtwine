@@ -69,7 +69,7 @@ impl Entry {
         )
     }
 
-    /// A short label for a list: `#3 adopted` or `#4 curl_scale: 0.5 -> 1.0`.
+    /// A short label for a list: `#3 adopted` or `#4 curl_scale: 0.1 -> 1.0`.
     #[must_use]
     pub fn label(&self) -> String {
         format!("#{} {}", self.id, self.arm)

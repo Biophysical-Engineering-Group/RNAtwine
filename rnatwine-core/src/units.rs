@@ -67,15 +67,29 @@ pub const K_DIAGONAL_BEND_UNSOFTENED: f64 = 919.0;
 
 /// Shortest kissing loop that gets a closing restraint, base pairs.
 pub const MIN_BP: usize = 6;
-/// Curl softening scale applied to bending stiffness.
-pub const CURL_SCALE: f64 = 0.5;
+/// `curl_scale` from `configs/adopted.toml`: curl softening applied to bending
+/// stiffness, tuned with [`K_DIAGONAL_BEND`] and [`K_STACK_SCALE`] against
+/// deposited structures.
+pub const CURL_SCALE: f64 = 0.1;
+/// `curl_scale` the Python references were generated under.
+pub const CURL_SCALE_LEGACY: f64 = 0.5;
 /// `propeller_scale` from `configs/adopted.toml`: curl must outprice propeller,
 /// not silence it.
 pub const PROPELLER_SCALE: f64 = 0.25;
-/// `k_diagonal_bend` from `configs/adopted.toml` (bending at 50%): the default
-/// bending softening, [`K_DIAGONAL_BEND_UNSOFTENED`] halved. Applies to the
-/// diagonal edges only; loop closure is insensitive to it.
-pub const K_DIAGONAL_BEND: f64 = 459.5;
+/// `k_diagonal_bend` from `configs/adopted.toml`, pN/nm: the bend-sensitive
+/// diagonal stiffness, tuned against deposited structures together with
+/// [`CURL_SCALE`] and [`K_STACK_SCALE`]. Applies to the diagonal edges only;
+/// loop closure is insensitive to it.
+pub const K_DIAGONAL_BEND: f64 = 8065.0;
+/// `k_diagonal_bend` the Python references were generated under: the
+/// measured/fitted [`K_DIAGONAL_BEND_UNSOFTENED`] halved ("bending at 50%").
+pub const K_DIAGONAL_BEND_LEGACY: f64 = 459.5;
+/// `k_stack_scale` from `configs/adopted.toml`: the truss rescale applied to
+/// edges built at [`K_STACK`], tuned against deposited structures together
+/// with [`K_DIAGONAL_BEND`] and [`CURL_SCALE`].
+pub const K_STACK_SCALE: f64 = 0.25;
+/// `k_stack_scale` the Python references were generated under.
+pub const K_STACK_SCALE_LEGACY: f64 = 1.0 / 30.0;
 /// `kl_bend_balance_k` from `configs/adopted.toml`: the lowest value on the ladder
 /// that leaves backbones smooth.
 pub const KL_BEND_BALANCE_K: f64 = 8.0e4;

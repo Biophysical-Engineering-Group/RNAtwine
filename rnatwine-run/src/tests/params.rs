@@ -30,9 +30,10 @@ fn the_values_are_the_ones_the_brief_names() {
 
     let f = tuned_flags();
     let g = |n: &str| f.iter().find(|r| r.name == n).expect(n).value;
-    assert!((g("curl_scale") - 0.5).abs() < 1e-9);
+    assert!((g("curl_scale") - 0.1).abs() < 1e-9);
     assert!((g("propeller_scale") - 0.25).abs() < 1e-9);
-    assert!((g("k_diagonal_bend") - 459.5).abs() < 1e-9);
+    assert!((g("k_diagonal_bend") - 8065.0).abs() < 1e-9);
+    assert!((g("k_stack_scale") - 0.25).abs() < 1e-9);
     assert!((g("kl_bend_balance_k") - 8.0e4).abs() < 1e-9);
 }
 

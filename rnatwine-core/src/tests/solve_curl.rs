@@ -29,9 +29,12 @@ fn crossover_fixture(
     (Positions::from_rows(&rows), segs)
 }
 
+/// The `curl_scale` the Python reference energies below were generated under.
+const SCALE: f64 = crate::units::CURL_SCALE_LEGACY;
+
 fn term_for(pos: &Positions, segs: &[Vec<(usize, usize)>]) -> CurlTerm {
     let js = find_junctions(pos, segs, COAXIAL_K_THETA, None);
-    CurlTerm::new(pos, segs, &js, K_CURL, CURL_SCALE_DEFAULT, MIN_AXIS_BP, CURL_FD_H)
+    CurlTerm::new(pos, segs, &js, K_CURL, SCALE, MIN_AXIS_BP, CURL_FD_H)
 }
 
 #[test]
@@ -163,7 +166,7 @@ fn rolling_one_helix_about_the_others_axis_costs_energy() {
     );
     // The energy is the harmonic form evaluated at the measured deviation, not the applied roll.
     let d = dev[0].to_radians();
-    let harmonic = 0.5 * K_CURL * CURL_SCALE_DEFAULT * d * d;
+    let harmonic = 0.5 * K_CURL * SCALE * d * d;
     assert!((e - harmonic).abs() < 1e-9, "E {e} should equal 0.5 k dev^2 = {harmonic}");
     let _ = th;
 }
