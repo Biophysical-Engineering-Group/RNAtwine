@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod crossover_unit;
 pub mod duplex;
 pub mod error;
 pub mod export;

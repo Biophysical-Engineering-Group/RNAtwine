@@ -151,7 +151,18 @@ pub fn constants() -> Vec<Row> {
             provenance: Provenance::ReproducedDefect,
             note: "Misses genuine crossovers whose steps fall just under 1.2 oU. With zero \
                    crossover edges the network starts at exactly zero energy with no defect \
-                   to redistribute. Kept for parity; 1.15 classifies them.",
+                   to redistribute. Kept for parity; 1.15 classifies them. Read only under \
+                   crossover_rest_source = inferred; deposit classifies by topology.",
+        },
+        Row {
+            name: "CROSSOVER_REST_NM",
+            value: u::CROSSOVER_REST_NM,
+            unit: "nm",
+            provenance: Provenance::Measured,
+            note: "Centre-of-mass crossover span of 88 crossovers in five deposited \
+                   RNA-origami structures (PDB 7PTQ, 7QDU, 7PTS, 7PTL, 7PTK), sd 0.066 nm. \
+                   Every crossover edge rests here under crossover_rest_source = deposit; the \
+                   builder places them at 1.111 nm.",
         },
         Row {
             name: "OXU_TO_ANG",

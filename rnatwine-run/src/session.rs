@@ -340,6 +340,7 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.elastic.crossover_rest_source = flags.crossover_rest_source;
     opts
 }
 
@@ -467,6 +468,12 @@ pub struct ExportSummary {
     /// Where the sequence came from, as a display string. A randomly-drawn
     /// sequence is a different molecule from a designed one and the UI says so.
     pub seq_source: String,
+    /// Crossover steps: (total, closed by the deposit prior, closed by the phosphate
+    /// rotation, unreachable). Under `crossover_unit = rotate` the total is 0.
+    pub crossover_steps: (usize, usize, usize, usize),
+    /// One line per crossover step the prior did not close: nucleotide, O3'-P before and
+    /// after, the best fit's family, objective and closest contact, and the reason.
+    pub crossover_notes: Vec<String>,
 }
 
 impl ExportSummary {
@@ -476,6 +483,17 @@ impl ExportSummary {
         format!(
             "{} atoms | backbone in-tolerance {:.4} | median O3'-P {:.3} A | {} defects | sequence: {}",
             self.n_atoms, self.in_tolerance, self.median_o3p_ang, self.n_defects, self.seq_source
+        )
+    }
+
+    /// The per-step crossover method counts with the seam defect count they go with.
+    #[must_use]
+    pub fn crossover_line(&self) -> String {
+        let (n, p, r, u) = self.crossover_steps;
+        format!(
+            "crossover steps {n}: closed-by-prior {p} / closed-by-rotation {r} / unreachable {u} | \
+             {} seam defects",
+            self.n_defects
         )
     }
 }
@@ -517,7 +535,8 @@ pub fn export_pdb(
     let pos_ang = to_angstrom(pos_nm);
     let (top, txt) = files.texts();
     // Defaults only: `kl_relax_ends` is RETRACTED, `stack_axis_flip` is test-only.
-    let opts = rnatwine_pdb::ExportOptions::default();
+    let opts =
+        rnatwine_pdb::ExportOptions { crossover_unit: flags.crossover_unit, ..Default::default() };
     let rep = rnatwine_pdb::export_pdb(
         case,
         &pos_ang,
@@ -539,6 +558,30 @@ pub fn export_pdb(
         median_o3p_ang: rep.o3p_median_ang,
         n_defects: rep.n_backbone_defects,
         seq_source: describe_sequence_source(&rep.seq_source),
+        crossover_steps: {
+            let c = &rep.export.crossover_unit;
+            (c.n_steps, c.n_prior, c.n_rotation, c.n_unreachable)
+        },
+        crossover_notes: rep
+            .export
+            .crossover_unit
+            .records
+            .iter()
+            .filter(|r| r.method != rnatwine_pdb::crossover_unit::StepMethod::Prior)
+            .map(|r| {
+                format!(
+                    "nt {} O3'-P {:.2} -> {:.2} A [{:?}] fit {} obj {:.0} angle rms {:.1} deg: {}",
+                    r.nt,
+                    r.before,
+                    r.after,
+                    r.method,
+                    r.family.unwrap_or("-"),
+                    r.objective,
+                    r.angle_rms_deg,
+                    r.note
+                )
+            })
+            .collect(),
     })
 }
 

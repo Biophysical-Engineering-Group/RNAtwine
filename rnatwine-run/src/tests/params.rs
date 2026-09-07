@@ -13,6 +13,7 @@ fn every_displayed_constant_is_the_compiled_one() {
     assert!((get("EI_STRAND") - u::EI_STRAND).abs() < f64::EPSILON);
     assert!((get("KL_TARGET_NM") - u::KL_TARGET_NM).abs() < f64::EPSILON);
     assert!((get("CROSSOVER_THRESHOLD_OXU") - u::CROSSOVER_THRESHOLD_OXU).abs() < f64::EPSILON);
+    assert!((get("CROSSOVER_REST_NM") - u::CROSSOVER_REST_NM).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -27,6 +28,7 @@ fn the_values_are_the_ones_the_brief_names() {
     assert!((get("EI_STRAND") - 126.62).abs() < 1e-9);
     assert!((get("KL_TARGET_NM") - 1.0222).abs() < 1e-9);
     assert!((get("MIN_BP") - 6.0).abs() < 1e-9);
+    assert!((get("CROSSOVER_REST_NM") - 0.920).abs() < 1e-9);
 
     let f = tuned_flags();
     let g = |n: &str| f.iter().find(|r| r.name == n).expect(n).value;

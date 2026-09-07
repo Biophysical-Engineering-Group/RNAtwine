@@ -497,6 +497,10 @@ fn relax(
         let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, p)?;
         println!("\nPDB export ({})", p.display());
         println!("  {}", e.line());
+        println!("  {}", e.crossover_line());
+        for n in e.crossover_notes.iter().take(40) {
+            println!("    {n}");
+        }
     }
     Ok(())
 }
@@ -597,6 +601,10 @@ fn export_pdb(
         println!("{} ({:?}, from a saved run — not re-solved)", files.name, geometry);
         print_arm(&run.flags);
         println!("  {}", e.line());
+        println!("  {}", e.crossover_line());
+        for n in e.crossover_notes.iter().take(40) {
+            println!("    {n}");
+        }
         return Ok(());
     }
 
@@ -614,6 +622,10 @@ fn export_pdb(
             let e = session::export_pdb(&files, &case, &pos, &flags, out)?;
             println!("{} (built geometry, not relaxed)", files.name);
             println!("  {}", e.line());
+            println!("  {}", e.crossover_line());
+            for n in e.crossover_notes.iter().take(40) {
+                println!("    {n}");
+            }
         }
         Geometry::Relaxed => {
             let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None)?
@@ -624,6 +636,10 @@ fn export_pdb(
             let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, out)?;
             println!("\nPDB export ({})", out.display());
             println!("  {}", e.line());
+            println!("  {}", e.crossover_line());
+            for n in e.crossover_notes.iter().take(40) {
+                println!("    {n}");
+            }
         }
     }
     Ok(())
@@ -648,6 +664,7 @@ fn rebuild_case(
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.elastic.crossover_rest_source = flags.crossover_rest_source;
     rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
         .with_context(|| format!("build_case({})", files.name))
 }
@@ -979,12 +996,20 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
     }
     if r.crossover_min_ang.is_nan() {
         println!(
-            "crossover edges   none classified   [CROSSOVER_THRESHOLD_OXU = 1.2 oU; \
-             crossover steps just under it are read as backbone. Reproduced upstream \
-             defect.]"
+            "crossover edges   none classified   [under crossover_rest_source = inferred, \
+             CROSSOVER_THRESHOLD_OXU = 1.2 oU reads crossover steps just under it as \
+             backbone — a reproduced upstream defect; deposit classifies by topology]"
         );
     } else {
-        println!("crossover edges   {:.3} - {:.3} A", r.crossover_min_ang, r.crossover_max_ang);
+        println!(
+            "crossover edges   {} classified; built span {:.3} nm, rest {:.3} nm; relaxed \
+             {:.3} - {:.3} A",
+            r.crossover_n,
+            r.crossover_built_nm,
+            r.crossover_rest_nm,
+            r.crossover_min_ang,
+            r.crossover_max_ang
+        );
     }
 
     println!();

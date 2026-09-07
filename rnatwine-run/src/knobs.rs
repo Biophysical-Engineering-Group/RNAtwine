@@ -243,6 +243,13 @@ pub const CONTACT_MODES: [&str; 1] = ["quadratic"];
 /// The two twist observables, in the order the panel offers them; `one_turn` is the adopted default.
 pub const TWIST_AXES: &[&str] = &rnatwine_core::solve::twist::TwistAxis::NAMES;
 
+/// The two crossover rest sources, in the order the panel offers them.
+pub const CROSSOVER_REST_SOURCES: &[&str] =
+    &rnatwine_core::io::elastic_build::CrossoverRestSource::NAMES;
+
+/// The two crossover-linkage closures, in the order the panel offers them.
+pub const CROSSOVER_UNITS: &[&str] = &rnatwine_core::config::CrossoverUnit::NAMES;
+
 /// The five KL template families, in the order the panel offers them.
 ///
 /// `motif` is the default; it and the `deposited*` entries need no reference file. Every
@@ -529,6 +536,22 @@ pub fn knobs() -> Vec<Knob> {
             kind: Kind::Bool,
             unit: "",
             provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("crossover_rest_source"),
+            group: G::Crossovers,
+            kind: Kind::Choice(CROSSOVER_REST_SOURCES),
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("crossover_unit"),
+            group: G::Crossovers,
+            kind: Kind::Choice(CROSSOVER_UNITS),
+            unit: "",
+            provenance: P::Measured,
             changes_the_case: false,
         },
         // ── sterics ─────────────────────────────────────────────────────────

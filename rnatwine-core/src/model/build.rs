@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::error::{Error, Result};
 use crate::geom::Positions;
-use crate::io::elastic_build::{self as eb, EdgeClass, EdgeSet};
+use crate::io::elastic_build::{self as eb, CrossoverRestSource, EdgeClass, EdgeSet};
 use crate::io::pyfurnace_pk::{self as pk, KissingLoop};
 use crate::model::kissing_loop as klmod;
 use crate::solve::ElasticModel;
@@ -360,10 +360,13 @@ pub const SEAM_SEGMENT_MIN_BP: usize = 3;
 /// Set above the 3HT control's 11.15 A maximum step so nothing in range is retargeted.
 pub const CROSSOVER_REST_MAX_NM: f64 = 1.15;
 
-/// Rest length assigned to an over-long crossover step, nm.
+/// Rest length assigned to an over-long crossover step by [`correct_crossover_rest`], nm:
+/// the PyfuRNAce built span.
 ///
-/// Not the ordinary backbone length — a long crossover is a sugar rotation, not a stretched chain.
-pub const CROSSOVER_REST_NM: f64 = 1.111;
+/// Not the ordinary backbone length — a long crossover is a sugar rotation, not a stretched
+/// chain. Distinct from [`crate::units::CROSSOVER_REST_NM`], the deposit value every
+/// crossover-class edge rests on under `crossover_rest_source = "deposit"`.
+pub const CROSSOVER_REST_BUILT_NM: f64 = 1.111;
 
 /// What [`build_elastic`] returns.
 #[derive(Debug, Clone)]
@@ -398,9 +401,12 @@ pub struct ElasticParams {
     /// pN*nm^2. `None` applies `ei_strand` everywhere — a category error for a
     /// designed single-stranded hinge.
     pub ei_ssrna: Option<f64>,
-    /// Crossover rest length, nm. `None` infers it with
-    /// [`eb::infer_crossover_rest`].
+    /// Crossover rest length, nm. `None` takes it from `crossover_rest_source`:
+    /// [`crate::units::CROSSOVER_REST_NM`] under `Deposit`, [`eb::infer_crossover_rest`]
+    /// under `Inferred`.
     pub crossover_rest_nm: Option<f64>,
+    /// How crossover edges are found and rested when `crossover_rest_nm` is `None`.
+    pub crossover_rest_source: CrossoverRestSource,
     /// Emit the two cross-diagonals per base-pair step.
     pub with_diagonals: bool,
 }
@@ -418,6 +424,7 @@ impl Default for ElasticParams {
             k_diagonal_bend: Some(K_DIAGONAL_BEND_SOFT),
             ei_ssrna: Some(EI_SSRNA),
             crossover_rest_nm: None,
+            crossover_rest_source: CrossoverRestSource::Deposit,
             with_diagonals: true,
         }
     }
@@ -426,31 +433,46 @@ impl Default for ElasticParams {
 /// Build an `ElasticModel` from a PyfuRNAce export.
 ///
 /// `skip_pairs` must list every OPEN kissing loop's pairs, or a stack edge holds the loop closed against its own spring.
+/// `kl_pairs` lists every kissing-loop pair; under `Deposit` a nucleotide in one never bounds a
+/// crossover. Ignored under `Inferred`, whose classifier reads spans only.
 pub fn build_elastic(
     dat_path: impl AsRef<std::path::Path>,
     forces_path: impl AsRef<std::path::Path>,
     params: &ElasticParams,
     skip_pairs: Option<&[(usize, usize)]>,
+    kl_pairs: &[(usize, usize)],
 ) -> Result<BuiltElastic> {
     let conf = eb::read_configuration(dat_path)?;
     let pairs = eb::read_mutual_traps(forces_path)?;
     let pos = conf.pos_nm();
-    let es: EdgeSet = eb::classify_edges(
-        &conf.com,
-        &pairs,
-        params.with_diagonals,
-        crate::units::CROSSOVER_THRESHOLD_OXU,
-        skip_pairs,
-    );
+    let es: EdgeSet = match params.crossover_rest_source {
+        CrossoverRestSource::Deposit => eb::classify_edges_topological(
+            &conf.com,
+            &pairs,
+            params.with_diagonals,
+            skip_pairs,
+            kl_pairs,
+        ),
+        CrossoverRestSource::Inferred => eb::classify_edges(
+            &conf.com,
+            &pairs,
+            params.with_diagonals,
+            crate::units::CROSSOVER_THRESHOLD_OXU,
+            skip_pairs,
+        ),
+    };
 
     let lengths = eb::edge_lengths(&pos, &es.edges);
     let mut rest = lengths.clone();
-    let cx_rest = params.crossover_rest_nm.unwrap_or_else(|| {
-        let cx: Vec<f64> = (0..es.len())
-            .filter(|&k| es.class[k] == EdgeClass::Crossov)
-            .map(|k| lengths[k])
-            .collect();
-        eb::infer_crossover_rest(&cx, eb::INFER_CROSSOVER_TOL_NM)
+    let cx_rest = params.crossover_rest_nm.unwrap_or_else(|| match params.crossover_rest_source {
+        CrossoverRestSource::Deposit => crate::units::CROSSOVER_REST_NM,
+        CrossoverRestSource::Inferred => {
+            let cx: Vec<f64> = (0..es.len())
+                .filter(|&k| es.class[k] == EdgeClass::Crossov)
+                .map(|k| lengths[k])
+                .collect();
+            eb::infer_crossover_rest(&cx, eb::INFER_CROSSOVER_TOL_NM)
+        }
     });
     for k in 0..es.len() {
         if es.class[k] == EdgeClass::Crossov {
@@ -634,14 +656,19 @@ impl CaseOptions {
     }
 
     /// The Python `build_case` signature defaults: [`Self::new`] with the coarse
-    /// template, no weld cage and no bKL motif. The Python references were built under this set,
-    /// so parity tests build on it; it is not the adopted build.
+    /// template, no weld cage, no bKL motif, and crossovers classified by span and rested on
+    /// the inferred length. The Python references were built under this set, so parity tests
+    /// build on it; it is not the adopted build.
     #[must_use]
     pub fn legacy_python() -> Self {
         Self {
             kl_template_source: TemplateChoice::Coarse,
             kl_weld_motif: false,
             kl_bkl_motif: false,
+            elastic: ElasticParams {
+                crossover_rest_source: CrossoverRestSource::Inferred,
+                ..ElasticParams::default()
+            },
             ..Self::new()
         }
     }
@@ -685,7 +712,8 @@ pub fn build_case(
     let k_kl = opts.k_kl.unwrap_or(crate::units::K_KL_PHYSICAL);
 
     // Pass one: coordinates only.
-    let first = build_elastic(dat_path, forces_path, &opts.elastic, None)?;
+    // Coordinates only: the edge classes of this pass are never read.
+    let first = build_elastic(dat_path, forces_path, &opts.elastic, None, &[])?;
     let pos = first.pos;
 
     let pkf = pk::read_pseudoknots(txt_path)?;
@@ -763,7 +791,8 @@ pub fn build_case(
             .filter(|k| cage.closed_at_build.contains(&k.key))
             .flat_map(|k| k.pairs.iter().copied()),
     );
-    let built = build_elastic(dat_path, forces_path, &opts.elastic, Some(&skip_pairs))?;
+    let kl_pairs: Vec<(usize, usize)> = kls.iter().flat_map(|k| k.pairs.iter().copied()).collect();
+    let built = build_elastic(dat_path, forces_path, &opts.elastic, Some(&skip_pairs), &kl_pairs)?;
     let mut model = built.model;
     let pos = built.pos;
     let edges = built.edges;
@@ -1060,7 +1089,7 @@ pub struct CrossoverRestRecord {
     pub j: usize,
     /// Rest length before, nm.
     pub before_nm: f64,
-    /// Rest length after, nm — always [`CROSSOVER_REST_NM`].
+    /// Rest length after, nm — always [`CROSSOVER_REST_BUILT_NM`].
     pub after_nm: f64,
 }
 
@@ -1086,8 +1115,13 @@ pub fn correct_crossover_rest(
         if !paired.contains(&i) || !paired.contains(&j) {
             continue;
         }
-        model.stretch.rest_len[n] = CROSSOVER_REST_NM;
-        recs.push(CrossoverRestRecord { i, j, before_nm: before, after_nm: CROSSOVER_REST_NM });
+        model.stretch.rest_len[n] = CROSSOVER_REST_BUILT_NM;
+        recs.push(CrossoverRestRecord {
+            i,
+            j,
+            before_nm: before,
+            after_nm: CROSSOVER_REST_BUILT_NM,
+        });
     }
     recs
 }

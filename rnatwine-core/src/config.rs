@@ -27,6 +27,46 @@ pub struct RunSection {
     pub workers: Option<i64>,
 }
 
+/// How the PDB exporter closes a crossover linkage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrossoverUnit {
+    /// Refit the two flanking sugar-phosphates under the deposit backbone prior, with the
+    /// phosphate rotation as the fallback (`rnatwine-pdb`, `crossover_unit`).
+    #[default]
+    Deposit,
+    /// The legacy phosphate rotation alone.
+    Rotate,
+}
+
+impl CrossoverUnit {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 2] = ["deposit", "rotate"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deposit => Self::NAMES[0],
+            Self::Rotate => Self::NAMES[1],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "deposit" => Ok(Self::Deposit),
+            "rotate" => Ok(Self::Rotate),
+            other => Err(Error::Inconsistent(format!(
+                "crossover_unit = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+}
+
 /// The adopted flag set. Field names are the Python flag names verbatim, so a
 /// `[flags]` key maps to a field by name.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +113,13 @@ pub struct Flags {
     pub bulge_rest: bool,
     /// Retarget over-long crossover backbone steps.
     pub crossover_rest: bool,
+    /// Where crossover edges rest and how they are found; `Deposit` is the adopted one.
+    /// `Inferred` is the legacy span classifier and the design's own inferred length.
+    pub crossover_rest_source: crate::io::elastic_build::CrossoverRestSource,
+    /// How the PDB exporter closes a crossover linkage: `Deposit` refits the two
+    /// flanking sugar-phosphates under the deposit backbone prior; `Rotate` is the
+    /// legacy phosphate rotation alone.
+    pub crossover_unit: CrossoverUnit,
     /// Rest the loop-to-stem welds on a FORMED pose, not the compressed layout.
     /// Rest lengths only — no coordinate is moved.
     pub kl_formed_rest: bool,
@@ -171,6 +218,8 @@ impl Default for Flags {
             bulge_pairs: true,
             bulge_rest: true,
             crossover_rest: true,
+            crossover_rest_source: crate::io::elastic_build::CrossoverRestSource::Deposit,
+            crossover_unit: CrossoverUnit::Deposit,
             // Term is OFF unless a config asks for it.
             kl_formed_rest: false,
             kl_diag_scale: None,
@@ -224,13 +273,14 @@ impl Flags {
         }
     }
 
-    /// [`Flags::adopted`] under the legacy KL geometry, twist observable and physics
-    /// values: `twist_axis = "midpoint"`, `kl_template_source = "coarse"`,
+    /// [`Flags::adopted`] under the legacy KL geometry, twist observable, crossover rest and
+    /// physics values: `twist_axis = "midpoint"`, `kl_template_source = "coarse"`,
     /// `kl_weld_motif = false`, `kl_bkl_motif = false`, `kl_cage_ramp = false`,
+    /// `crossover_rest_source = "inferred"`, `crossover_unit = "rotate"`,
     /// `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`, `curl_scale = 0.5`.
     ///
     /// The Python references were generated under this set, so parity tests build on it.
-    /// It is not the shipped default; a run wanting it sets the eight keys explicitly.
+    /// It is not the shipped default; a run wanting it sets the ten keys explicitly.
     /// The physics values are pinned here rather than inherited, so moving an adopted
     /// default cannot move the parity contract.
     #[must_use]
@@ -241,6 +291,8 @@ impl Flags {
             kl_weld_motif: false,
             kl_bkl_motif: false,
             kl_cage_ramp: false,
+            crossover_rest_source: crate::io::elastic_build::CrossoverRestSource::Inferred,
+            crossover_unit: CrossoverUnit::Rotate,
             k_stack_scale: crate::units::K_STACK_SCALE_LEGACY,
             k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND_LEGACY),
             curl_scale: crate::units::CURL_SCALE_LEGACY,
@@ -667,6 +719,47 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Retargets over-long crossover backbone steps. Reads the edge list, so it runs \
              after the bulge rungs are added.",
+        ),
+    },
+    FlagSpec {
+        name: "crossover_rest_source",
+        get: |f| FlagValue::Text(f.crossover_rest_source.as_str().to_string()),
+        set: |f, v| {
+            f.crossover_rest_source =
+                crate::io::elastic_build::CrossoverRestSource::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "bld::build_elastic — where a crossover edge's rest length comes from",
+        note: Some(
+            "deposit (the DEFAULT and the adopted setting) rests every crossover edge on \
+             units::CROSSOVER_REST_NM = 0.920 nm, the centre-of-mass crossover span of 88 \
+             crossovers in five deposited RNA-origami structures (PDB 7PTQ, 7QDU, 7PTS, 7PTL, \
+             7PTK; sd 0.066 nm), and finds crossovers by TOPOLOGY: a covalent step whose two \
+             nucleotides pair into different, non-coaxial helices, whatever its built span. \
+             inferred (the legacy setting the Python references were generated under) finds \
+             them by span — steps longer than CROSSOVER_THRESHOLD_OXU = 1.2 oU — and rests them \
+             on the design's own shortest crossovers, so a design built with a 1.011 nm crossover \
+             span (1.187 oU) has NO crossover edges: its crossovers fall into the backbone class \
+             and rest at their built length. The choice CHANGES THE ANSWER.",
+        ),
+    },
+    FlagSpec {
+        name: "crossover_unit",
+        get: |f| FlagValue::Text(f.crossover_unit.as_str().to_string()),
+        set: |f, v| {
+            f.crossover_unit = CrossoverUnit::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "rnatwine-pdb crossover_unit::close_crossovers — how the exporter closes a \
+               crossover linkage",
+        note: Some(
+            "deposit (the DEFAULT) refits the sugar-phosphate atoms of the two nucleotides \
+             flanking each crossover step with their bases, glycosidic bonds and C1' atoms \
+             held, under bond/angle/stereocentre restraints, a repulsion from placed atoms \
+             and a soft prior toward the deposit torsion library (88 crossovers in PDB 7PTQ, \
+             7QDU, 7PTS, 7PTL, 7PTK); a fit that clashes or does not close falls back to the \
+             phosphate rotation. rotate (the legacy setting) runs the phosphate rotation \
+             alone. Coarse relaxation is unaffected; only the exported PDB changes.",
         ),
     },
     FlagSpec {

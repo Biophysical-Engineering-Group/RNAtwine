@@ -327,6 +327,12 @@ pub struct RelaxationReport {
     pub crossover_min_ang: f64,
     /// Longest crossover edge, Angstrom; NaN under the same condition.
     pub crossover_max_ang: f64,
+    /// Number of `crossov`-class edges.
+    pub crossover_n: usize,
+    /// Median built span of the crossover edges, nm; NaN when there are none.
+    pub crossover_built_nm: f64,
+    /// Median rest length of the crossover edges, nm; NaN when there are none.
+    pub crossover_rest_nm: f64,
     /// Per-loop detail, in `case.kissing_loops` order.
     pub kl: Vec<KlDetail>,
     /// Number of helix segments.
@@ -495,20 +501,26 @@ pub fn check(
     let disp: Vec<f64> =
         (0..pos_b.len()).map(|i| crate::geom::norm(sub(aligned.row(i), pos_b.row(i)))).collect();
 
-    // Crossover edge lengths at the scored geometry, Angstrom.
+    // Crossover edge lengths at the scored geometry, Angstrom, plus the built span and
+    // rest each one was given. The case's edges are the model's first edges, in order.
     let mut cx_min = f64::INFINITY;
     let mut cx_max = f64::NEG_INFINITY;
-    let mut any_cx = false;
-    for (&(a, b), &cls) in case.edges.iter().zip(case.edge_class.iter()) {
+    let mut cx_built = Vec::new();
+    let mut cx_rest = Vec::new();
+    for (k, (&(a, b), &cls)) in case.edges.iter().zip(case.edge_class.iter()).enumerate() {
         if cls == EdgeClass::Crossov {
             let l = pos_r.dist(a, b);
-            any_cx = true;
             cx_min = cx_min.min(l);
             cx_max = cx_max.max(l);
+            cx_built.push(pos_b.dist(a, b));
+            cx_rest.push(case.model.stretch.rest_len[k]);
         }
     }
+    let any_cx = !cx_built.is_empty();
     let (cx_min, cx_max) =
         if any_cx { (cx_min * 10.0, cx_max * 10.0) } else { (f64::NAN, f64::NAN) };
+    let crossover_built_nm = crate::io::elastic_build::median(&mut cx_built);
+    let crossover_rest_nm = crate::io::elastic_build::median(&mut cx_rest);
 
     // An explicit reference wins; then the case's motif references, loop by loop (a bKL
     // carries its own); then the constants.
@@ -578,6 +590,9 @@ pub fn check(
         max_disp_nm: disp.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         crossover_min_ang: cx_min,
         crossover_max_ang: cx_max,
+        crossover_n: cx_built.len(),
+        crossover_built_nm,
+        crossover_rest_nm,
         kl,
         stacks_total: case.segments.len(),
         stacks_disturbed: rise.iter().filter(|&&r| r > opts.rise_tol_nm).count(),

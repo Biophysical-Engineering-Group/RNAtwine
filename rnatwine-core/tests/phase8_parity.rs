@@ -114,6 +114,7 @@ fn built_with_state(
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.elastic.crossover_rest_source = flags.crossover_rest_source;
     opts.min_kl_bp = Some(flags.min_bp);
     let mut case = build_case(&dat, &forces, &txt, &opts).ok()?;
     let mut state = AssemblyState::default();

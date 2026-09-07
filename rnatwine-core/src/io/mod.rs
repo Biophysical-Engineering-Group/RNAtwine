@@ -7,10 +7,10 @@ pub mod pyfurnace_pk;
 pub mod top;
 
 pub use elastic_build::{
-    classify_edges, classify_edges_default, crossover_report, crossover_rest_from,
-    degenerate_backbone, degenerate_backbone_default, edge_lengths, infer_crossover_rest,
-    read_configuration, read_mutual_traps, Configuration, CrossoverRow, DegenerateStep,
-    DesignPaths, EdgeClass, EdgeSet,
+    classify_edges, classify_edges_default, classify_edges_topological, crossover_report,
+    crossover_rest_from, degenerate_backbone, degenerate_backbone_default, edge_lengths,
+    infer_crossover_rest, read_configuration, read_mutual_traps, Configuration,
+    CrossoverRestSource, CrossoverRow, DegenerateStep, DesignPaths, EdgeClass, EdgeSet,
 };
 pub use pyfurnace_pk::{
     kl_pair_list, pk_helices_from_structure, read_pseudoknots, read_structure,

@@ -115,3 +115,136 @@ fn design_paths_get_the_forces_suffix_right() {
     assert!(p.forces.ends_with("origami_base_forces.txt"));
     assert!(p.txt.ends_with("origami_base.txt"));
 }
+
+#[test]
+fn the_deposit_crossover_rest_is_the_measured_value_with_its_spread() {
+    // 88 crossovers in PDB 7PTQ, 7QDU, 7PTS, 7PTL, 7PTK on the centre-of-mass
+    // footing: pooled 0.920 nm, sd 0.066 nm, per-deposit means 0.881-0.964 nm.
+    let rest = std::hint::black_box(crate::units::CROSSOVER_REST_NM);
+    let sd = std::hint::black_box(crate::units::CROSSOVER_REST_SD_NM);
+    assert!((rest - 0.920).abs() < 1e-12);
+    assert!((sd - 0.066).abs() < 1e-12);
+    // The per-deposit means bracket the constant, and the PyfuRNAce built span
+    // (1.111 nm) lies well outside the spread: the rest is a departure by design.
+    assert!((0.881..=0.964).contains(&rest));
+    assert!((1.111 - rest) / sd > 2.5);
+    // And it is a different number from the built-span retarget constant.
+    assert!(rest < crate::model::build::CROSSOVER_REST_BUILT_NM);
+    assert_eq!(CrossoverRestSource::default(), CrossoverRestSource::Deposit);
+    for n in CrossoverRestSource::NAMES {
+        assert_eq!(CrossoverRestSource::parse(n).unwrap().as_str(), n);
+    }
+    assert!(CrossoverRestSource::parse("span").is_err());
+}
+
+/// Three 4-bp helices in one strand, oxDNA units, axes along z. Helix A (nt 0-7) runs
+/// up from z = 0; helix B (nt 8-15) continues straight down from one rise below A's
+/// bottom pair, coaxially stacked on it with the strand staying on its own side; helix
+/// C (nt 16-23) stands 1.1 oU beside B, so the connecting step 15 -> 16 is 1.1 oU long
+/// — under the 1.2 oU span threshold — yet joins two helices whose pair midpoints sit
+/// 1.1 oU (0.94 nm) apart. Two unpaired nucleotides follow.
+fn three_helices() -> (Positions, Vec<(usize, usize)>) {
+    let rise = 0.33 / 0.8518; // A-form rise, oU
+    let mut rows: Vec<[f64; 3]> = Vec::new();
+    let mut pairs = Vec::new();
+    // `dir` is the strand's direction along z; `y_up` the up strand's side.
+    let mut helix = |x0: f64, z0: f64, dir: f64, y_up: f64| {
+        let base = rows.len();
+        for k in 0..4 {
+            rows.push([x0, y_up, z0 + dir * k as f64 * rise]);
+        }
+        for k in 0..4 {
+            rows.push([x0, -y_up, z0 + dir * (3 - k) as f64 * rise]);
+        }
+        for k in 0..4 {
+            pairs.push((base + k, base + 7 - k));
+        }
+    };
+    helix(0.0, 0.0, 1.0, -0.5); // A: nt 0-7; nt 7 pairs with 0 at z = 0
+    helix(0.0, -rise, -1.0, 0.5); // B: nt 8-15; nt 8 pairs with 15 at z = -rise
+    helix(1.1, -rise, 1.0, -0.5); // C: nt 16-23; nt 16 at (1.1, -0.5, -rise)
+    rows.push([1.1, 1.5, 0.0]); // nt 24: unpaired
+    rows.push([1.1, 2.5, 0.0]); // nt 25: unpaired
+    (Positions::from_rows(&rows), pairs)
+}
+
+#[test]
+fn topology_finds_the_crossover_and_leaves_the_coaxial_seam_alone() {
+    let (com, pairs) = three_helices();
+    let es = classify_edges_topological(&com, &pairs, false, None, &[]);
+    // 7 -> 8: A's last pair to B's first. Partners 0 and 15 are not consecutive, but
+    // the midpoints are one rise apart on one axis: a coaxial seam, backbone.
+    assert_eq!(es.class[7], EdgeClass::Backbone, "coaxial seam is not a crossover");
+    // 15 -> 16: B's last pair to C's first, midpoints 1.1 oU apart: the crossover.
+    assert_eq!(es.class[15], EdgeClass::Crossov);
+    // Intra-helix steps and the steps into the unpaired tail are backbone.
+    for k in (0..7).chain(8..15).chain(16..25) {
+        assert_eq!(es.class[k], EdgeClass::Backbone, "step {k}");
+    }
+    assert_eq!(es.count(EdgeClass::Crossov), 1);
+    // The span classifier misses it: 1.1 oU is under CROSSOVER_THRESHOLD_OXU, so the
+    // legacy path files this crossover under backbone and rests it at its built length.
+    let span = classify_edges(&com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
+    assert_eq!(span.count(EdgeClass::Crossov), 0);
+    // Everything but the covalent steps is identical between the two classifiers.
+    assert_eq!(es.edges, span.edges);
+    assert_eq!(es.class[25..], span.class[25..]);
+}
+
+#[test]
+fn topology_never_bounds_a_crossover_with_a_kissing_loop_nucleotide() {
+    let (com, pairs) = three_helices();
+    // Declare helix C's pairs as a kissing loop: 15 -> 16 is then a stem-to-loop
+    // weld, not a crossover, whatever the geometry says.
+    let kl = [(16, 23), (17, 22), (18, 21), (19, 20)];
+    let es = classify_edges_topological(&com, &pairs, false, None, &kl);
+    assert_eq!(es.count(EdgeClass::Crossov), 0);
+}
+
+/// One helix whose down strand carries a 2-nt bulge (nt 9, 10), kinked at the bulge
+/// so the two halves' base-pair midpoints sit 1.0 oU apart: the coaxial test fails
+/// there and only the bulge rule keeps the up-strand step 2 -> 3 in the backbone class.
+fn bulged_helix() -> (Positions, Vec<(usize, usize)>) {
+    let rise = 0.33 / 0.8518;
+    let mut rows: Vec<[f64; 3]> = Vec::new();
+    // Up strand: nt 0-2 in the lower half, 3-5 in the upper half shifted by 1.0 oU in x.
+    for k in 0..6 {
+        let x = if k < 3 { 0.0 } else { 1.0 };
+        rows.push([x, -0.5, k as f64 * rise]);
+    }
+    // Down strand: nt 6-8 pair with 5, 4, 3 (upper half); 9, 10 bulge; 11-13 pair with 2, 1, 0.
+    for k in 0..3 {
+        rows.push([1.0, 0.5, (5 - k) as f64 * rise]);
+    }
+    rows.push([0.6, 1.2, 2.6 * rise]);
+    rows.push([0.4, 1.2, 2.4 * rise]);
+    for k in 0..3 {
+        rows.push([0.0, 0.5, (2 - k) as f64 * rise]);
+    }
+    // nt 14, 15: a far-away pair of nucleotides the bulge can kiss.
+    rows.push([5.0, 5.0, 0.0]);
+    rows.push([5.0, 5.0, rise]);
+    let pairs = vec![(0, 13), (1, 12), (2, 11), (3, 8), (4, 7), (5, 6)];
+    (Positions::from_rows(&rows), pairs)
+}
+
+#[test]
+fn topology_reads_a_helix_continuing_over_an_opposite_strand_bulge_as_backbone() {
+    let (com, pairs) = bulged_helix();
+    let es = classify_edges_topological(&com, &pairs, false, None, &[]);
+    // 2 -> 3: partners 11 and 8, with 9 and 10 unpaired between them.
+    assert_eq!(es.class[2], EdgeClass::Backbone, "opposite-strand bulge");
+    assert_eq!(es.count(EdgeClass::Crossov), 0);
+    // Pair the bulge nucleotides with the far-away pair and declare that a kissing
+    // loop: the bulge rule still holds, because a KL loop counts as unpaired.
+    let mut with_kl = pairs.clone();
+    with_kl.extend([(9, 15), (10, 14)]);
+    let es = classify_edges_topological(&com, &with_kl, false, None, &[(9, 15), (10, 14)]);
+    assert_eq!(es.class[2], EdgeClass::Backbone, "KL loop on the opposite strand");
+    assert_eq!(es.count(EdgeClass::Crossov), 0);
+    // Without the KL declaration the same pairs make 9 and 10 paired nucleotides:
+    // the bulge rule no longer applies, and the kinked geometry fails the coaxial
+    // test, so the step reads as a crossover. This is the case `kl_pairs` exists for.
+    let es = classify_edges_topological(&com, &with_kl, false, None, &[]);
+    assert_eq!(es.class[2], EdgeClass::Crossov);
+}

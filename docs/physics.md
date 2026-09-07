@@ -41,14 +41,19 @@ ACGUT check; the first nucleotide is lost either way.
 
 ## `rnatwine-core/src/model/build.rs`
 
-### Crossover rest length constant
+### Built-span crossover retarget constant
 
-From `pub const CROSSOVER_REST_NM: f64 = 1.111;`.
+From `pub const CROSSOVER_REST_BUILT_NM: f64 = 1.111;`.
 
-Rest length assigned to an over-long crossover step, nm.
+Rest length assigned by `correct_crossover_rest` to an over-long crossover step, nm:
+the PyfuRNAce built span.
 
 Not the ordinary backbone length: the deposited 6HB's O3'-P bond is 1.61 A across the
 C1'-C1' range, so a long crossover is a rotation of the sugar, not a stretched chain.
+Distinct from `units::CROSSOVER_REST_NM` (0.920 nm), the deposit value every
+crossover-class edge rests on under `crossover_rest_source = "deposit"`; there the
+retarget finds nothing to do, because every crossover edge already rests under
+`CROSSOVER_REST_MAX_NM`.
 
 ### Crossover rest-length retargeting criteria
 
@@ -377,11 +382,50 @@ turning the rungs is priced.
 
 ## `rnatwine-core/src/units.rs`
 
+### Deposit crossover rest length
+
+From `pub const CROSSOVER_REST_NM: f64 = 0.920;`.
+
+The centre-of-mass span of a helix-to-helix crossover step in deposited RNA-origami
+cryo-EM structures. Measured on 88 crossovers in PDB 7PTQ, 7QDU, 7PTS, 7PTL and 7PTK,
+with each C1' mapped onto the coarse centre-of-mass footing in its own helix frame:
+pooled 0.920 +/- 0.066 nm (`CROSSOVER_REST_SD_NM`); per-deposit means 0.881 (7PTQ) to
+0.964 nm (7PTL). Across the same crossovers the C1'-C1' distance is 8.86 +/- 0.72 A,
+the O3'-P bond 1.60 A, and the inter-helix axis separation 21.3 A at the crossover
+against 24.9 A a turn away.
+
+The PyfuRNAce builder places every crossover at 1.111 nm (the origami tiles) or
+1.011 nm (the nanopore family), and the legacy path rests each crossover edge on the
+design's own shortest crossovers (`infer_crossover_rest`), so relaxation holds the
+built span and the exporter reproduces a crossover C1'-C1' of 10.3-10.5 A that no
+phosphate rebuild can bridge (O3'-P 7-8 A). Under `crossover_rest_source = "deposit"`
+(the default) every crossover edge rests on `CROSSOVER_REST_NM` instead, so the
+network starts 0.19 nm strained at each crossover and relaxes toward the deposit span.
+
+#### Crossovers are found by topology under `deposit`
+
+`classify_edges_topological` labels a covalent step `i -> i+1` a crossover when both
+nucleotides are paired, their partners are not consecutive, the helix does not simply
+continue over an opposite-strand bulge (every nucleotide between the two partners
+unpaired, a kissing-loop loop counting as unpaired), and the two base pairs fail the
+coaxial test: pair midpoints closer than `COAXIAL_STEP_MID_NM` (0.6 nm) with rung
+vectors within `COAXIAL_STEP_RUNG_DEG` (45 degrees). A nucleotide in a kissing-loop
+pair never bounds a crossover — a stem-to-loop weld is not one. The built span plays
+no part, so a design built with a 1.011 nm crossover span (1.187 oU, under the 1.2 oU
+threshold below) has its crossovers classified; on the legacy path those steps fall
+into the backbone class, rest at their built 1.011 nm, and are reported as
+`crossover edges none classified`. Steps the span test used to sweep in that touch an
+unpaired nucleotide — a lid linker stretched to 1.7-2.3 nm — are backbone under
+topology and keep their built rest, where the legacy path pulled them to the inferred
+crossover length.
+
 ### Crossover threshold kept too high
 
 From `pub const CROSSOVER_THRESHOLD_OXU: f64 = 1.2;`.
 
-A backbone step longer than this (oxDNA units) is a helix-to-helix crossover.
+A backbone step longer than this (oxDNA units) is a helix-to-helix crossover on the
+legacy path (`crossover_rest_source = "inferred"`); the default path classifies by
+topology (above) and does not read it.
 
 #### 1.2 is too high for some designs, and is kept anyway
 

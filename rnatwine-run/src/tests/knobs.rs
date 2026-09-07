@@ -45,7 +45,7 @@ fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
 #[test]
 fn the_knob_count_is_the_number_this_track_reports() {
     // Reported in the CLI's structured output; must change with the count.
-    assert_eq!(knobs().len(), 46, "the editable-knob count moved");
+    assert_eq!(knobs().len(), 48, "the editable-knob count moved");
     assert_eq!(NOT_KNOBS.len(), 3);
 }
 
@@ -342,14 +342,20 @@ fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
 }
 
 #[test]
-fn only_min_bp_and_the_template_source_rebuild_the_case() {
-    // `min_bp`, `kl_template_source`, `kl_weld_motif` and `kl_bkl_motif` rebuild the
-    // case; every other knob only affects the solve.
+fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
+    // `min_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif` and
+    // `crossover_rest_source` rebuild the case; every other knob only affects the solve.
     let c: Vec<&str> = knobs().iter().filter(|k| k.changes_the_case).map(|k| k.name()).collect();
     // In `knobs()` declaration order, which is panel order — not sorted.
     assert_eq!(
         c,
-        vec!["min_bp", "kl_template_source", "kl_weld_motif", "kl_bkl_motif"],
+        vec![
+            "min_bp",
+            "kl_template_source",
+            "kl_weld_motif",
+            "kl_bkl_motif",
+            "crossover_rest_source"
+        ],
         "the case-rebuilding knob set changed"
     );
 }

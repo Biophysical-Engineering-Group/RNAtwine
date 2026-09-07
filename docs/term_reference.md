@@ -524,6 +524,11 @@ giving a value that is not the length of any actual bond. Instead take the short
 as reference (stretched by an unsatisfiable KL but never compressed below natural length)
 and average all crossovers within `tol_nm` of it.
 
+Read only under `crossover_rest_source = "inferred"`, the legacy path. The default
+`deposit` rests every crossover edge on `units::CROSSOVER_REST_NM` and finds the
+edges with `classify_edges_topological` (docs/physics.md, "Deposit crossover rest
+length").
+
 ### let com =
 
 From `let com =`.
@@ -1238,15 +1243,19 @@ built far from its cage rests; see docs/numerics.md, `solve/cageramp.rs`) are
 `Flags::default()` and are written explicitly in `configs/adopted.toml`, together with the
 physics values tuned against deposited structures (`k_stack_scale = 0.25`,
 `k_diagonal_bend = 8065.0`, `curl_scale = 0.1`; `units::K_STACK_SCALE`,
-`units::K_DIAGONAL_BEND`, `units::CURL_SCALE`). The legacy set — `coarse`, no weld, no
-bKL motif, no ramp, `midpoint`, and the legacy physics `k_stack_scale = 1/30`,
-`k_diagonal_bend = 459.5`, `curl_scale = 0.5` (`units::*_LEGACY`) — is
-`Flags::legacy_python()` / `CaseOptions::legacy_python()`, which the parity tests build on
-because the Python references were generated under it. The legacy set differs from the
-adopted set in exactly those eight fields, and the physics values are pinned there rather
-than inherited, so moving an adopted default cannot move the parity contract.
-`configs/coax_off.toml` pins the same four geometry keys, since its calibration was made
-under them, with its own physics values.
+`units::K_DIAGONAL_BEND`, `units::CURL_SCALE`) and the deposit crossover rest
+(`crossover_rest_source = "deposit"`; `units::CROSSOVER_REST_NM`, docs/physics.md). The
+legacy set — `coarse`, no weld, no bKL motif, no ramp, `midpoint`, span-classified
+crossovers rested on the inferred built length (`crossover_rest_source = "inferred"`),
+and the legacy physics `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`,
+`curl_scale = 0.5` (`units::*_LEGACY`) — is `Flags::legacy_python()` /
+`CaseOptions::legacy_python()`, which the parity tests build on because the Python
+references were generated under it. The legacy set differs from the adopted set in
+exactly those nine fields, and the physics values are pinned there rather than inherited,
+so moving an adopted default cannot move the parity contract. `configs/coax_off.toml` pins
+the same four geometry keys, since its calibration was made under them, with its own
+physics values; it does not name `crossover_rest_source`, so it loads with the default
+`deposit`.
 
 ---
 

@@ -22,6 +22,25 @@ pub const CROSSOVER_THRESHOLD_OXU: f64 = 1.2;
 /// inclusively than [`CROSSOVER_THRESHOLD_OXU`]. Not used by default.
 pub const CROSSOVER_THRESHOLD_INCLUSIVE_OXU: f64 = 1.15;
 
+/// Rest length of a helix-to-helix crossover step, nm, on the centre-of-mass footing.
+///
+/// Measured on 88 crossovers in five deposited RNA-origami structures (PDB 7PTQ, 7QDU, 7PTS,
+/// 7PTL, 7PTK): pooled 0.920 +/- 0.066 nm, per-deposit means 0.881-0.964 nm. The PyfuRNAce
+/// built span is 1.111 nm, so under `crossover_rest_source = "deposit"` every crossover
+/// edge starts 0.19 nm strained. Long-form notes: docs/physics.md.
+pub const CROSSOVER_REST_NM: f64 = 0.920;
+
+/// 1-sigma spread of the individual deposit crossovers about [`CROSSOVER_REST_NM`], nm.
+pub const CROSSOVER_REST_SD_NM: f64 = 0.066;
+
+/// Coaxial test for a covalent step whose two nucleotides pair into different helical
+/// runs: the two base-pair midpoints lie closer than this, nm, and the rung vectors
+/// are within [`COAXIAL_STEP_RUNG_DEG`]. A crossover fails it (midpoints ~1.9 nm apart).
+pub const COAXIAL_STEP_MID_NM: f64 = 0.6;
+
+/// Rung-vector angle bound of the coaxial step test, degrees.
+pub const COAXIAL_STEP_RUNG_DEG: f64 = 45.0;
+
 /// Backbone steps shorter than this (nm) in the input are degenerate.
 ///
 /// A degenerate step becomes a zero-rest-length spring with a `1/d` singularity at `d = 0`; the solver can converge silently with a large local gradient.

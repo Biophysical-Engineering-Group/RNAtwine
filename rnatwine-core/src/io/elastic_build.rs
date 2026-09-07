@@ -306,6 +306,117 @@ pub fn classify_edges_default(com_oxu: &Positions, pairs: &[(usize, usize)]) -> 
     classify_edges(com_oxu, pairs, true, CROSSOVER_THRESHOLD_OXU, None)
 }
 
+/// Where a crossover edge's rest length comes from, and with it how the edge is found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrossoverRestSource {
+    /// Every crossover rests on [`crate::units::CROSSOVER_REST_NM`]; crossovers are found
+    /// by topology ([`classify_edges_topological`]), whatever their built span.
+    #[default]
+    Deposit,
+    /// The legacy path: crossovers are the steps longer than
+    /// [`CROSSOVER_THRESHOLD_OXU`] and rest on [`infer_crossover_rest`].
+    Inferred,
+}
+
+impl CrossoverRestSource {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 2] = ["deposit", "inferred"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deposit => Self::NAMES[0],
+            Self::Inferred => Self::NAMES[1],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "deposit" => Ok(Self::Deposit),
+            "inferred" => Ok(Self::Inferred),
+            other => Err(Error::Inconsistent(format!(
+                "crossover_rest_source = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+}
+
+/// [`classify_edges`] with the covalent steps re-labelled by topology instead of span.
+///
+/// A step `i -> i+1` is a crossover when both nucleotides are paired, their partners
+/// are not consecutive (`partner(i+1) != partner(i) - 1`), the helix does not simply
+/// continue past an opposite-strand bulge (every nucleotide between the two partners
+/// unpaired), and the two base pairs fail the coaxial test
+/// ([`crate::units::COAXIAL_STEP_MID_NM`], [`crate::units::COAXIAL_STEP_RUNG_DEG`]).
+/// Nucleotides in `kl_pairs` never bound a crossover: a stem-to-loop weld is not one.
+/// `skip_pairs` acts on the stack edges exactly as in [`classify_edges`]; the covalent
+/// test reads every pair, skipped or not.
+#[must_use]
+pub fn classify_edges_topological(
+    com_oxu: &Positions,
+    pairs: &[(usize, usize)],
+    with_diagonals: bool,
+    skip_pairs: Option<&[(usize, usize)]>,
+    kl_pairs: &[(usize, usize)],
+) -> EdgeSet {
+    let mut out =
+        classify_edges(com_oxu, pairs, with_diagonals, CROSSOVER_THRESHOLD_OXU, skip_pairs);
+    let n = com_oxu.len();
+    let mut partner: HashMap<usize, usize> = HashMap::new();
+    for &(i, j) in pairs {
+        partner.insert(i, j);
+        partner.insert(j, i);
+    }
+    let kl: HashSet<usize> = kl_pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    // Covalent steps are the first n-1 edges, in index order.
+    for i in 0..n.saturating_sub(1) {
+        out.class[i] = if is_topological_crossover(com_oxu, &partner, &kl, i) {
+            EdgeClass::Crossov
+        } else {
+            EdgeClass::Backbone
+        };
+    }
+    out
+}
+
+/// The per-step test behind [`classify_edges_topological`].
+fn is_topological_crossover(
+    com_oxu: &Positions,
+    partner: &HashMap<usize, usize>,
+    kl: &HashSet<usize>,
+    i: usize,
+) -> bool {
+    let j = i + 1;
+    if kl.contains(&i) || kl.contains(&j) {
+        return false;
+    }
+    let (Some(&pi), Some(&pj)) = (partner.get(&i), partner.get(&j)) else {
+        return false;
+    };
+    if pi == pj + 1 {
+        return false;
+    }
+    // The helix continues over an opposite-strand bulge (a KL loop counts as unpaired).
+    if pi > pj + 1 && ((pj + 1)..pi).all(|k| !partner.contains_key(&k) || kl.contains(&k)) {
+        return false;
+    }
+    let (ci, cj, cpi, cpj) = (com_oxu.row(i), com_oxu.row(j), com_oxu.row(pi), com_oxu.row(pj));
+    let mid = |a: Vec3, b: Vec3| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+    let mid_sep_nm = crate::geom::dist(mid(ci, cpi), mid(cj, cpj)) * OXU_TO_NM;
+    let (ri, rj) = (crate::geom::sub(cpi, ci), crate::geom::sub(cpj, cj));
+    let cosang = crate::geom::dot(ri, rj) / (crate::geom::norm(ri) * crate::geom::norm(rj));
+    let rung_deg = cosang.clamp(-1.0, 1.0).acos().to_degrees();
+    let coaxial = mid_sep_nm < crate::units::COAXIAL_STEP_MID_NM
+        && rung_deg < crate::units::COAXIAL_STEP_RUNG_DEG;
+    !coaxial
+}
+
 /// Edge lengths in nm, given positions already in nm.
 #[must_use]
 pub fn edge_lengths(pos_nm: &Positions, edges: &[(usize, usize)]) -> Vec<f64> {
@@ -331,8 +442,8 @@ pub fn crossover_rest_from(
     Ok(median(&mut cx))
 }
 
-/// Median: mean of the two central values for an even-length sample.
-fn median(v: &mut [f64]) -> f64 {
+/// Median: mean of the two central values for an even-length sample; NaN when empty.
+pub(crate) fn median(v: &mut [f64]) -> f64 {
     if v.is_empty() {
         return f64::NAN;
     }

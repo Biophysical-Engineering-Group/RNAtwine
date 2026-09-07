@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rnatwine_core::geom::Vec3;
 use rnatwine_core::model::build::RelaxationCase;
 
+use rnatwine_core::config::CrossoverUnit;
+
+use crate::crossover_unit::{self, CrossoverUnitReport, InternalTargets};
 use crate::error::{Error, Result};
 use crate::kl::{self, KlPlacement, KlRefit};
 use crate::place::{self, Placed, StackFit, STACK_ARC_MAX_BP};
@@ -37,6 +40,9 @@ pub struct ExportOptions {
     /// `None` restores the all-G behaviour — every pyrimidine gets a purine
     /// ring and a wrong C1'-N1 bond, kept only for bug-for-bug comparison.
     pub random_sequence_seed: Option<u64>,
+    /// How crossover linkages are closed: the deposit-prior refit with the phosphate
+    /// rotation as fallback (default), or the rotation alone (legacy).
+    pub crossover_unit: CrossoverUnit,
 }
 
 impl Default for ExportOptions {
@@ -47,7 +53,17 @@ impl Default for ExportOptions {
             kl_relax_ends: false,
             stack_axis_flip: false,
             random_sequence_seed: Some(0),
+            crossover_unit: CrossoverUnit::Deposit,
         }
+    }
+}
+
+impl ExportOptions {
+    /// The defaults the Python references were generated under: the phosphate rotation
+    /// alone at crossovers. Parity tests build on it; it is not the adopted export.
+    #[must_use]
+    pub fn legacy_python() -> Self {
+        Self { crossover_unit: CrossoverUnit::Rotate, ..Self::default() }
     }
 }
 
@@ -98,6 +114,9 @@ pub struct ExportReport {
     pub closure: ClosureReport,
     /// Per-step linkage decisions.
     pub linkage: Vec<LinkageRecord>,
+    /// The deposit-prior crossover closure's report; empty (`n_steps = 0`) under
+    /// `CrossoverUnit::Rotate`.
+    pub crossover_unit: CrossoverUnitReport,
 }
 
 /// Full-atom coordinates for a whole design, in one call.
@@ -217,6 +236,18 @@ pub fn export(
         placed.extend(moved);
     }
 
+    // ── 7a. crossover linkage from the deposit prior ─────────────────────────
+    // Before the closure pass, so a step the fit closes is left alone by it and a step
+    // the fit rejects is handled exactly as before.
+    let mut cx_rep = CrossoverUnitReport::default();
+    if opts.crossover_unit == CrossoverUnit::Deposit {
+        let monomer = residues::monomer_primed(&lib, 'G')?;
+        let targets = InternalTargets::from_monomer(&monomer).ok_or_else(|| {
+            Error::Library("the monomer library lacks an atom the crossover fit restrains".into())
+        })?;
+        cx_rep = crossover_unit::close_crossovers(&mut placed, case, &targets);
+    }
+
     // Bases stay where the helix/motifs put them; only the backbone bends to close junctions.
     let mut closure = ClosureReport {
         n_adjusted: 0,
@@ -238,6 +269,7 @@ pub fn export(
 
     // ── 8. crossover linkage ────────────────────────────────────────────────
     let (n_link, link_recs) = repair::repair_crossover_linkage(&mut placed, case, (1.45, 1.75));
+    crossover_unit::settle(&mut cx_rep, &placed);
 
     let report = ExportReport {
         n_nt: n,
@@ -261,6 +293,7 @@ pub fn export(
         kl_refit: refit_rep,
         closure,
         linkage: link_recs,
+        crossover_unit: cx_rep,
     };
     Ok((placed, report))
 }

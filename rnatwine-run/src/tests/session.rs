@@ -82,10 +82,17 @@ fn the_export_summary_line_carries_all_four_numbers() {
         median_o3p_ang: 1.600,
         n_defects: 26,
         seq_source: "from the .top".into(),
+        crossover_steps: (20, 17, 2, 1),
+        crossover_notes: Vec::new(),
     };
     let l = s.line();
     for token in ["15337", "0.9638", "1.600", "26"] {
         assert!(l.contains(token), "{token} missing from {l:?}");
+    }
+    // The method counts travel with the seam defect count they explain.
+    let c = s.crossover_line();
+    for token in ["20", "prior 17", "rotation 2", "unreachable 1", "26 seam defects"] {
+        assert!(c.contains(token), "{token} missing from {c:?}");
     }
 }
 

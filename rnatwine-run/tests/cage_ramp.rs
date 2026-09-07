@@ -20,6 +20,7 @@ fn case_for(name: &str, flags: &Flags) -> Option<rnatwine_core::model::build::Re
     o.kl_template_source = flags.kl_template_source;
     o.kl_weld_motif = flags.kl_weld_motif;
     o.kl_bkl_motif = flags.kl_bkl_motif;
+    o.elastic.crossover_rest_source = flags.crossover_rest_source;
     Some(build_case(&d.dat, &d.forces, &d.txt, &o).expect("builds"))
 }
 

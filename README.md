@@ -265,13 +265,16 @@ So a reader who never regenerates them can still see what the parity work
 established, against Python RNAtwine 0.44.0 on six fixtures. Parity is measured
 under the legacy flag set the Python references were generated with —
 `Flags::legacy_python()`: coarse KL template, no motif weld cage, no branched
-(bKL) motif, no cage ramp, midpoint twist observable, and the legacy physics
-values `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`, `curl_scale = 0.5`.
+(bKL) motif, no cage ramp, midpoint twist observable, span-classified crossovers
+rested on the inferred built length, and the legacy physics values
+`k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`, `curl_scale = 0.5`.
 The shipped defaults (`configs/adopted.toml`) are the motif template, its weld
 cage, the branched motif for bKLs, the cage ramp and the one-turn observable,
 which have no Python counterpart, at the physics values tuned against deposited
 structures (`k_stack_scale = 0.25`, `k_diagonal_bend = 8065.0`,
-`curl_scale = 0.1`). A run wanting the legacy physics sets all eight keys
+`curl_scale = 0.1`), with every crossover edge rested on the deposit span
+(`crossover_rest_source = "deposit"`; the legacy `inferred` rests it on the
+design's own built span). A run wanting the legacy physics sets all nine keys
 explicitly:
 
 ```sh
@@ -279,7 +282,7 @@ rnatwine relax <design>.dat \
   --set twist_axis=midpoint --set kl_template_source=coarse \
   --set kl_weld_motif=false --set kl_bkl_motif=false --set kl_cage_ramp=false \
   --set k_stack_scale=0.033333333333333333 --set k_diagonal_bend=459.5 \
-  --set curl_scale=0.5
+  --set curl_scale=0.5 --set crossover_rest_source=inferred
 ```
 
 Resetting only the five template/ramp flags gives the legacy geometry under the
@@ -297,7 +300,13 @@ adopted physics, which is neither the legacy result nor the adopted one.
   disturbed, crossover edge populations, KL counts.
 * **Every PDB atom count exact**, and coordinates exact except where the bend
   axis's SVD sign differs from numpy's — the one divergence the port cannot
-  remove, asserted as such in `rnatwine-pdb/tests/export_parity.rs`.
+  remove, asserted as such in `rnatwine-pdb/tests/export_parity.rs`. Parity is
+  under `ExportOptions::legacy_python()`; the adopted export additionally
+  closes each crossover linkage by refitting the two flanking sugar-phosphates
+  under the deposit backbone prior (`crossover_unit = "deposit"`,
+  [docs/pdb_export.md](docs/pdb_export.md)), and its summary reports how many
+  crossover steps closed by the prior, by the phosphate rotation, or not at
+  all, beside the seam defect count.
 
 And the single most sensitive result — one design under `configs/coax_off.toml`
 with `kl_diag_scale=4.0`: **energy 924.888471, converged, 5/5 kissing loops

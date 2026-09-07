@@ -5,6 +5,97 @@ attributes each nucleotide to exactly one pass, backbone repair, and the residue
 
 ---
 
+## `rnatwine-pdb/src/crossover_unit.rs`
+
+### Crossover linkage from the deposit prior
+
+From `pub fn close_crossovers(`.
+
+#### The defect it addresses
+
+At a crossover the two flanking nucleotides belong to different ideal helices,
+each placed on its own coarse sites. With the coarse crossover edges rested on
+the deposit span (`crossover_rest_source = "deposit"`, `units::CROSSOVER_REST_NM`
+= 0.920 nm) the exported C1'-C1' across a crossover is 8.5-8.6 A against the
+deposits' 8.8-9.2 A — but the two A-form sugars still present O3' and P to the
+wrong sides, and O3'-P sits at 5-9 A. The phosphate rotation
+(`repair::close_backbone`, `repair::repair_crossover_linkage`) reaches
+`LINK_O3_C5_MAX_ANG` = 4.2 A of O3'-C5' at most, so on the tile designs it
+closes almost none of them (0/16 and 4/20 after step 1 of this work).
+
+In the deposits (88 crossovers in PDB 7PTQ, 7QDU, 7PTS, 7PTL, 7PTK) the step
+closes because nucleotide *i* — the 3' side of the first helix — flips to a
+C2'-endo sugar (delta ~133 deg, 71/88) and nucleotide *i+1* takes one of two
+alpha/gamma families (F1: alpha g+, n = 34; F2: alpha g-, n = 54) while staying
+C3'-endo. A rigid base-frame unit cut from those deposits does not close the
+linkage when transplanted (rebuilt O3'-P 2.6 +/- 1.0 A, 12% within 0.2 A — the
+4-6 A base-frame noise floor of the deposits themselves), so the port fits the
+backbone rather than copying it.
+
+#### What it does
+
+For each `crossov`-class covalent edge of the case (`crossover_steps`), with the
+bases, glycosidic bonds and C1' atoms of both nucleotides immovable, the mobile
+atoms are `MOBILE_I` = C4', C3', O3', C2', O2', C5', O5', P, OP1, OP2 of *i* and
+`MOBILE_J` = P, OP1, OP2, O5', C5', C4' of *i+1*. Their Cartesian coordinates
+are minimised with the crate's Powell (`powell::minimize_powell`,
+`UNIT_XTOL` = 1e-3 A, `UNIT_FTOL` = 1e-4, `UNIT_MAXFEV` = 200 000 per family)
+under a sum of squared, sigma-scaled restraints:
+
+| term | target | width |
+|---|---|---|
+| every intra-residue bond a mobile atom takes part in | the residue library's A-form monomer (`InternalTargets::from_monomer`) | `UNIT_BOND_SD_ANG` = 0.02 A |
+| O3'(i)-P, P-O5', O5'-C5' of the linkage | `repair::LINK_O3_P_ANG` 1.61, `LINK_P_O5_ANG` 1.60, `LINK_O5_C5_ANG` 1.42 A | 0.02 A |
+| every intra-residue bond angle a mobile atom takes part in, plus N-C1'-C2' | the monomer | `UNIT_ANGLE_SD_DEG` = 3 deg |
+| C3'-O3'-P, O3'-P-O5', P-O5'-C5', O3'-P-OP | `LINK_C3_O3_P_DEG` 120.5, `LINK_O3_P_O5_DEG` 103.8, `LINK_P_O5_C5_DEG` 120.7, `LINK_O3_P_OP_DEG` 108.1 deg — means over the 543 bonded steps of 7PTQ chain C | 3 deg |
+| the four sugar stereocentres (signed volumes) | the monomer | `UNIT_CHIRAL_SD_ANG3` = 0.3 A^3 (a mirror image is 17 sigma away) |
+| repulsion from every placed atom at graph distance >= 4, or in another residue | none below `UNIT_REPULSE_ANG` = 2.8 A; 1-4 pairs below `UNIT_REPULSE_14_ANG` = 2.6 A | `UNIT_REPULSE_SD_ANG` = 0.05 A |
+| the seven step torsions delta(i), epsilon(i), zeta(i), alpha(i+1), beta(i+1), gamma(i+1), delta(i+1) | the family's circular mean (`FAMILIES`) | the family's circular sd, times `UNIT_TORSION_WEIGHT` = 1 |
+
+Both families are fitted from the current coordinates and the lower objective
+wins ("chosen by best fit of the two"). The solution is accepted when O3'-P is
+inside `repair::BOND_TARGET_ANG` +/- `BOND_TOL_ANG` (1.60 +/- 0.15 A), the worst
+restrained bond angle is within `UNIT_ANGLE_MAX_DEG` = 30 deg, and no moved atom
+lies within `UNIT_CLASH_ANG` = 2.2 A of a placed atom it is not bonded to
+(graph distance >= 3). Otherwise the two nucleotides are left exactly as placed
+and the step falls to the phosphate rotation — the same code path as before,
+so a rejected step is byte-identical to the legacy export.
+
+The two crossovers of one junction interdigitate, so an unfitted neighbour's
+own mobile atoms — still in their open A-form pose — are not obstacles: they
+are excluded from the repulsion and the clash check until that step has been
+fitted, and the steps rejected on the first sweep are retried once every
+neighbour is final. Processing order is nucleotide order; every container is a
+`BTreeMap`, so two runs are bit-identical (asserted).
+
+#### What it reports
+
+`CrossoverUnitReport`: per step the O3'-P before, after the fit and at the end
+of the export, the family, objective, evaluations, closest contact and its
+pair, bond-angle rms/max, the seven torsions, the method — `Prior` (accepted),
+`Rotation` (rejected or skipped, then closed by the later passes),
+`Unreachable` — and a note. The CLI prints the counts line
+(`crossover steps N: closed-by-prior a / closed-by-rotation b / unreachable c`)
+with the seam defect count, and one line per step the prior did not close.
+
+#### What it does not claim
+
+The prior is soft: on a start that already nearly closes it does not by itself
+drive the pucker to C2'-endo (the 7PTQ fixture test reports delta(i) rather
+than asserting it). Where the coarse geometry demands the flip most fitted
+crossovers do go C2'-endo, but bond angles are strained by 2-11 deg rms on the
+tile designs — a restrained closure, not a deposit copy. Every accepted step
+satisfies the acceptance test above; nothing else is asserted about it.
+
+#### Legacy
+
+`crossover_unit = "rotate"` (`Flags::legacy_python()`,
+`ExportOptions::legacy_python()`) skips the pass; with
+`crossover_rest_source = "inferred"` the export is byte-identical to the
+pre-existing one. The parity tests build on `ExportOptions::legacy_python()`.
+
+---
+
 ## `rnatwine-pdb/src/duplex.rs`
 
 ### A-form helix construction
@@ -357,9 +448,12 @@ placing it onto the coarse trace:
    its closing pair.
 6. **Everything else** (`place::place_linker`) — one monomer at its relaxed
    C1', oriented at its neighbours.
-7. **Repair** (`kl::refit_kl_bodies`, `repair::close_backbone`,
-   `repair::repair_crossover_linkage`) — rigid refit of each KL body, then
-   backbone rotation to close junction bonds without moving any base.
+7. **Repair** (`kl::refit_kl_bodies`, `crossover_unit::close_crossovers`,
+   `repair::close_backbone`, `repair::repair_crossover_linkage`) — rigid refit
+   of each KL body, then the deposit-prior refit of each crossover step's two
+   flanking sugar-phosphates (`crossover_unit = "deposit"`, the default), then
+   backbone rotation to close whatever junction bonds remain, without moving
+   any base.
 
 Each pass may claim only nucleotides no earlier pass took.
 

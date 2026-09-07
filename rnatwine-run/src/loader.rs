@@ -128,6 +128,7 @@ pub fn load_and_solve_paths(
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.elastic.crossover_rest_source = flags.crossover_rest_source;
 
     let t0 = std::time::Instant::now();
     let mut case =

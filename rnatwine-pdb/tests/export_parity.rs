@@ -260,7 +260,7 @@ fn export_matches_the_python_reference() {
             let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             assert_eq!(pos.len(), r.n_nt, "{name}/{label}: coordinate count");
 
-            let opts = ExportOptions::default();
+            let opts = ExportOptions::legacy_python();
             let (seq, src) = export::resolve_sequence(
                 &case,
                 top.as_deref(),
@@ -464,7 +464,8 @@ fn coordinate_divergence_is_confined_to_grid_ties_and_the_repair_passes() {
             let mut runs = Vec::new();
             let mut fits = Vec::new();
             for flip in [false, true] {
-                let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::default() };
+                let opts =
+                    ExportOptions { stack_axis_flip: flip, ..ExportOptions::legacy_python() };
                 let (p, rp) = rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export");
                 runs.push(p);
                 fits.push(rp.stack_fit);
@@ -624,7 +625,7 @@ fn the_stack_bend_axis_sign_is_the_known_divergence() {
     let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
     let seq: Vec<char> = r.sequence.chars().collect();
     let (placed, rep) =
-        rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::default()).expect("export");
+        rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::legacy_python()).expect("export");
     let dv = compare_atoms(&placed, &g.atoms);
 
     // A zero-bend piece is sign-independent, so the affected population is
@@ -671,7 +672,7 @@ fn residual_divergence_localised_by_pass() {
         let seq: Vec<char> = r.sequence.chars().collect();
         let mut runs = Vec::new();
         for flip in [false, true] {
-            let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::default() };
+            let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::legacy_python() };
             runs.push(rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export").0);
         }
         let mut per_nt: BTreeMap<usize, f64> = BTreeMap::new();
@@ -734,8 +735,8 @@ fn the_stack_bend_grid_choice_against_python() {
         let g = &r.geometries["built"];
         let pos: Vec<Vec3> = g.pos_ang.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         let seq: Vec<char> = r.sequence.chars().collect();
-        let (_, rep) =
-            rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::default()).expect("export");
+        let (_, rep) = rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::legacy_python())
+            .expect("export");
         let py = &g.census.stack_fit;
         let mut same = 0usize;
         let mut diff: Vec<String> = Vec::new();
@@ -791,7 +792,7 @@ fn residual_by_atom_name() {
         let seq: Vec<char> = r.sequence.chars().collect();
         let mut runs = Vec::new();
         for flip in [false, true] {
-            let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::default() };
+            let opts = ExportOptions { stack_axis_flip: flip, ..ExportOptions::legacy_python() };
             runs.push(rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export").0);
         }
         let mut by_atom: BTreeMap<String, (usize, f64)> = BTreeMap::new();
@@ -838,7 +839,7 @@ fn the_retracted_kl_relax_ends_flag_degrades_the_headline_metric() {
 
     let mut got = Vec::new();
     for relax in [false, true] {
-        let opts = ExportOptions { kl_relax_ends: relax, ..ExportOptions::default() };
+        let opts = ExportOptions { kl_relax_ends: relax, ..ExportOptions::legacy_python() };
         let (placed, _) = rnatwine_pdb::export(&case, &pos, &seq, &opts).expect("export");
         let atoms: Vec<Option<Residue>> = (0..pos.len()).map(|i| placed.get(&i).cloned()).collect();
         let (steps, bad) = repair::backbone_defects(&atoms, &[], 0.15);
@@ -853,5 +854,5 @@ fn the_retracted_kl_relax_ends_flag_degrades_the_headline_metric() {
         got[0],
         got[1]
     );
-    assert!(!ExportOptions::default().kl_relax_ends, "kl_relax_ends must never default on");
+    assert!(!ExportOptions::legacy_python().kl_relax_ends, "kl_relax_ends must never default on");
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::io::elastic_build::CrossoverRestSource;
 
 /// The shipped `configs/adopted.toml`.
 const ADOPTED: &str = r#"
@@ -52,11 +53,12 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_eight_fields() {
-    // The Python-parity contract: five template/ramp flags and the three physics
-    // values the references were generated under. A ninth difference means an
-    // adopted default leaked into the legacy set (or the reverse); a missing one
-    // means a legacy pin was dropped and a moved default now moves the goldens.
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_ten_fields() {
+    // The Python-parity contract: five template/ramp flags, the crossover rest
+    // source, the export crossover closure and the three physics values the
+    // references were generated under. An eleventh difference means an adopted
+    // default leaked into the legacy set (or the reverse); a missing one means a
+    // legacy pin was dropped and a moved default now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
     let mut differ: Vec<&str> =
         FLAGS.iter().filter(|s| (s.get)(&a) != (s.get)(&l)).map(|s| s.name).collect();
@@ -64,6 +66,8 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_eight_fields() {
     assert_eq!(
         differ,
         [
+            "crossover_rest_source",
+            "crossover_unit",
             "curl_scale",
             "k_diagonal_bend",
             "k_stack_scale",
@@ -74,6 +78,10 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_eight_fields() {
             "twist_axis",
         ]
     );
+    assert_eq!(l.crossover_rest_source, CrossoverRestSource::Inferred);
+    assert_eq!(a.crossover_rest_source, CrossoverRestSource::Deposit);
+    assert_eq!(l.crossover_unit, CrossoverUnit::Rotate);
+    assert_eq!(a.crossover_unit, CrossoverUnit::Deposit);
     // And the legacy physics is pinned at the values the references carry, not
     // inherited from the adopted set.
     assert!((l.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
@@ -165,7 +173,9 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `kl_weld_motif` (motif weld cage) has no upstream counterpart either: 92.
     // `kl_bkl_motif` (branched motif) has none either: 93.
     // `kl_cage_ramp` (stiffness continuation) has none either: 94.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 94);
+    // `crossover_rest_source` (deposit crossover rest) has none either: 95.
+    // `crossover_unit` (export crossover closure) has none either: 96.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 96);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -223,7 +233,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 49, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 51, "the in-scope flag count moved");
 }
 
 #[test]
@@ -251,6 +261,14 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
             FlagValue::Text(t) if s.name == "twist_axis" => {
                 assert_ne!(t, "midpoint");
                 FlagValue::Text("midpoint".to_string())
+            }
+            FlagValue::Text(t) if s.name == "crossover_rest_source" => {
+                assert_ne!(t, "inferred");
+                FlagValue::Text("inferred".to_string())
+            }
+            FlagValue::Text(t) if s.name == "crossover_unit" => {
+                assert_ne!(t, "rotate");
+                FlagValue::Text("rotate".to_string())
             }
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
@@ -296,9 +314,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        47,
-        "rendered {} keys; 47 in-scope flags render unconditionally \
-             (49 minus the two reference paths, which are None here)",
+        49,
+        "rendered {} keys; 49 in-scope flags render unconditionally \
+             (51 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -306,7 +324,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 49);
+    assert_eq!(f.to_toml_table().len(), 51);
 }
 
 #[test]
@@ -395,20 +413,23 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         "adopted.toml must read twist about the one-turn chord"
     );
     assert_eq!(flags, Flags::adopted());
-    // The legacy set differs from the adopted set in those five plus the three
-    // physics values the Python references were generated under.
+    // The legacy set differs from the adopted set in those five, the crossover rest
+    // source, and the three physics values the Python references were generated under.
     let l = Flags::legacy_python();
     assert_eq!(l.kl_template_source, crate::model::build::TemplateChoice::Coarse);
     assert!(!l.kl_weld_motif);
     assert!(!l.kl_bkl_motif);
     assert_eq!(l.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
     assert!(!l.kl_cage_ramp, "the legacy set has no motif cage to ramp");
+    assert_eq!(l.crossover_rest_source, CrossoverRestSource::Inferred);
     let restored = Flags {
         kl_template_source: crate::model::build::TemplateChoice::Motif,
         kl_weld_motif: true,
         kl_bkl_motif: true,
         twist_axis: crate::solve::twist::TwistAxis::OneTurn,
         kl_cage_ramp: true,
+        crossover_rest_source: CrossoverRestSource::Deposit,
+        crossover_unit: CrossoverUnit::Deposit,
         k_stack_scale: crate::units::K_STACK_SCALE,
         k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
         curl_scale: crate::units::CURL_SCALE,
@@ -426,4 +447,37 @@ fn the_shipped_coax_off_config_pins_the_legacy_geometry_it_was_calibrated_under(
     assert!(!c.flags.kl_bkl_motif);
     assert_eq!(c.flags.kl_template_source, crate::model::build::TemplateChoice::Coarse);
     assert_eq!(c.flags.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
+}
+
+#[test]
+fn crossover_rest_source_round_trips_and_refuses_an_unknown_name() {
+    // Written by the table, read back by the real reader: the two names survive
+    // the trip, the default is deposit, and a typo is a hard error.
+    let mut f = Flags::default();
+    assert_eq!(f.crossover_rest_source, CrossoverRestSource::Deposit);
+    f.crossover_rest_source = CrossoverRestSource::Inferred;
+    let t = f.to_toml_table();
+    assert_eq!(t["crossover_rest_source"].as_str(), Some("inferred"));
+    let back = Flags::from_toml(&t).expect("the written table reads back");
+    assert_eq!(back, f);
+    let c = Config::from_toml("[flags]\ncrossover_rest_source = \"deposit\"\n").unwrap();
+    assert_eq!(c.flags.crossover_rest_source, CrossoverRestSource::Deposit);
+    let e = Config::from_toml("[flags]\ncrossover_rest_source = \"median\"\n").unwrap_err();
+    assert!(e.to_string().contains("crossover_rest_source"), "{e}");
+    assert!(e.to_string().contains("deposit"), "{e}");
+}
+
+#[test]
+fn crossover_unit_round_trips_and_refuses_an_unknown_name() {
+    let mut f = Flags::default();
+    assert_eq!(f.crossover_unit, CrossoverUnit::Deposit);
+    f.crossover_unit = CrossoverUnit::Rotate;
+    let t = f.to_toml_table();
+    assert_eq!(t["crossover_unit"].as_str(), Some("rotate"));
+    assert_eq!(Flags::from_toml(&t).expect("reads back"), f);
+    let e = Config::from_toml("[flags]\ncrossover_unit = \"library\"\n").unwrap_err();
+    assert!(e.to_string().contains("crossover_unit"), "{e}");
+    for n in CrossoverUnit::NAMES {
+        assert_eq!(CrossoverUnit::parse(n).unwrap().as_str(), n);
+    }
 }
