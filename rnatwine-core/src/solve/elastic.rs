@@ -106,7 +106,37 @@ impl MaxDev {
     }
 }
 
-/// The adopted path's nine optional physics terms, in named slots.
+/// A covalent wall on one stretch edge, in the unit of `rest_len`.
+///
+/// The edge stays harmonic while `lo <= L - rest <= hi`; beyond either limit a second
+/// quadratic of stiffness `k` in the overshoot is ADDED to the harmonic, so the energy
+/// and force are continuous at the limit (C1) and the force keeps growing, the opposite
+/// of the saturating [`MaxDev`] cap. `lo` is negative, `hi` positive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallBand {
+    /// Lower limit of the harmonic band, as a deviation from rest (negative).
+    pub lo: f64,
+    /// Upper limit of the harmonic band, as a deviation from rest (positive).
+    pub hi: f64,
+    /// Wall stiffness beyond either limit.
+    pub k: f64,
+}
+
+impl WallBand {
+    /// Overshoot past the band: positive above `hi`, negative below `lo`, zero inside.
+    #[must_use]
+    pub fn overshoot(&self, dev: f64) -> f64 {
+        if dev > self.hi {
+            dev - self.hi
+        } else if dev < self.lo {
+            dev - self.lo
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The adopted path's ten optional physics terms, in named slots.
 /// Point steric repulsion is intentionally absent — `ContactTerm` does not
 /// implement [`Term`], so it cannot be attached here.
 #[derive(Debug, Clone, Default)]
@@ -153,6 +183,12 @@ pub struct OptionalTerms {
     /// leaving total bend free; not zero at the built geometry if asymmetric.
     pub bend_balance: Option<Box<dyn Term>>,
 
+    /// Per-step axis curvature: harmonic to the persistence length, then a wall
+    /// at the largest turn the atomistic exporter can build.
+    /// Appended LAST in [`TERM_ORDER`] so the other terms' accumulation order — and
+    /// so their bit-for-bit sum — is untouched by its arrival.
+    pub curvature: Option<crate::solve::curvature::CurvatureTerm>,
+
     /// Helix roll about a neighbour at a crossover, the mode that rolls a
     /// sheet or kinks a loop out of plane.
     /// Gradient is a deliberate frozen-axis finite difference; do not swap for an analytic axis-tracking version.
@@ -162,7 +198,7 @@ pub struct OptionalTerms {
 /// Order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
 /// Load-bearing, not cosmetic: a different order won't reproduce a given
 /// total bit-for-bit. `stretch`/`bend` precede this list; `contact_gap` is last.
-pub const TERM_ORDER: [&str; 9] = [
+pub const TERM_ORDER: [&str; 10] = [
     "propeller",
     "curl",
     "kl_register",
@@ -172,41 +208,45 @@ pub const TERM_ORDER: [&str; 9] = [
     "kl_coax",
     "crossover",
     "capsule",
+    "curvature",
 ];
 
 impl OptionalTerms {
     /// Every attached term, in [`TERM_ORDER`].
     /// `&mut` because [`Term::energy_gradient`] takes `&mut self`; stateful
     /// terms mutate as they evaluate.
-    fn attached_mut(&mut self) -> Vec<&mut Box<dyn Term>> {
+    fn attached_mut(&mut self) -> Vec<&mut dyn Term> {
         // Explicit list (not a loop) so the borrow checker sees disjoint field borrows; order must match TERM_ORDER.
-        let mut out: Vec<&mut Box<dyn Term>> = Vec::with_capacity(TERM_ORDER.len());
+        let mut out: Vec<&mut dyn Term> = Vec::with_capacity(TERM_ORDER.len());
         if let Some(t) = self.propeller.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.curl.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.kl_register.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.kl_pose.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.twist.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.bend_balance.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.kl_coax.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.crossover.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
         }
         if let Some(t) = self.capsule.as_mut() {
-            out.push(t);
+            out.push(&mut **t);
+        }
+        if let Some(t) = self.curvature.as_mut() {
+            out.push(t as &mut dyn Term);
         }
         out
     }
@@ -224,6 +264,7 @@ impl OptionalTerms {
             ("kl_coax", self.kl_coax.is_some()),
             ("crossover", self.crossover.is_some()),
             ("capsule", self.capsule.is_some()),
+            ("curvature", self.curvature.is_some()),
         ];
         present.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect()
     }
@@ -243,6 +284,10 @@ pub struct ElasticModel {
     pub k_rep: f64,
     /// Optional deviation cap. See [`MaxDev`].
     pub max_dev: MaxDev,
+    /// Per-edge covalent walls ([`WallBand`]), parallel to `stretch.edges`. Shorter than
+    /// the edge list is allowed: an edge past the end has no wall, so edges appended after
+    /// the walls were set are unwalled. Empty means no edge is walled.
+    pub wall: Vec<Option<WallBand>>,
     /// The optional physics terms.
     pub terms: OptionalTerms,
 }
@@ -353,8 +398,69 @@ impl ElasticModel {
             bend: BendTriples { triples, k_bend, rest_angle, l_avg },
             k_rep: 0.0,
             max_dev: MaxDev::None,
+            wall: Vec::new(),
             terms: OptionalTerms::default(),
         })
+    }
+
+    /// Wall every edge whose `covalent` entry is true with `band`; the others get none.
+    /// Replaces any earlier wall list. Errors when `covalent` is longer than the edge list.
+    pub fn set_covalent_wall(&mut self, covalent: &[bool], band: WallBand) -> Result<usize> {
+        if covalent.len() > self.stretch.len() {
+            return Err(Error::Inconsistent(format!(
+                "covalent mask has {} entries for {} edges",
+                covalent.len(),
+                self.stretch.len()
+            )));
+        }
+        self.wall = covalent.iter().map(|&c| c.then_some(band)).collect();
+        Ok(covalent.iter().filter(|&&c| c).count())
+    }
+
+    /// Append bending triples resting at their `pos0` angles, with `pos0` Voronoi lengths,
+    /// one stiffness per triple. Errors on an index out of range or a length mismatch.
+    pub fn append_bend_triples(
+        &mut self,
+        triples: &[(usize, usize, usize)],
+        k_bend: &[f64],
+    ) -> Result<()> {
+        if k_bend.len() != triples.len() {
+            return Err(Error::Inconsistent(format!(
+                "k_bend has {} entries for {} triples",
+                k_bend.len(),
+                triples.len()
+            )));
+        }
+        let n = self.pos0.len();
+        for &(a, b, c) in triples {
+            if a >= n || b >= n || c >= n {
+                return Err(Error::Inconsistent(format!(
+                    "triple ({a}, {b}, {c}) is out of range for {n} vertices"
+                )));
+            }
+        }
+        self.bend.rest_angle.extend(angles(&self.pos0, triples));
+        self.bend.l_avg.extend(voronoi_lengths(&self.pos0, triples));
+        self.bend.triples.extend_from_slice(triples);
+        self.bend.k_bend.extend_from_slice(k_bend);
+        Ok(())
+    }
+
+    /// Stretch edges whose current length lies outside their wall band, and the number
+    /// of walled edges. `(outside, walled)`.
+    #[must_use]
+    pub fn wall_violations(&self, pos: &Positions) -> (usize, usize) {
+        let mut outside = 0;
+        let mut walled = 0;
+        for (k, w) in self.wall.iter().enumerate() {
+            let Some(w) = w else { continue };
+            walled += 1;
+            let (i, j) = self.stretch.edges[k];
+            if w.overshoot(pos.dist(i, j) - self.stretch.rest_len[k]) != 0.0 {
+                outside += 1;
+            }
+        }
+        (outside, walled)
     }
 
     /// `N`, the vertex count.
@@ -477,6 +583,10 @@ impl ElasticModel {
     ///
     /// `MaxDev::get` returns `Option<f64>` per edge and this loop is a `match`,
     /// so an uncapped edge never touches an infinite value.
+    ///
+    /// A walled edge ([`WallBand`]) adds `1/2 k_wall over^2` and `k_wall over` to the
+    /// value and slope above, where `over` is the deviation's overshoot past the band;
+    /// both are zero inside the band, so an unwalled or in-band edge is untouched.
     fn stretch_energy_gradient(
         &self,
         pos: &Positions,
@@ -500,6 +610,17 @@ impl ElasticModel {
                     (0.5 * ke * cap * cap + ke * cap * (a - cap), ke * cap * dev.signum())
                 }
                 Some(_) => (0.5 * ke * dev * dev, ke * dev),
+            };
+            let (e_edge, coef) = match self.wall.get(k).copied().flatten() {
+                Some(w) => {
+                    let over = w.overshoot(dev);
+                    if over == 0.0 {
+                        (e_edge, coef)
+                    } else {
+                        (e_edge + 0.5 * w.k * over * over, coef + w.k * over)
+                    }
+                }
+                None => (e_edge, coef),
             };
             e_total += e_edge;
 

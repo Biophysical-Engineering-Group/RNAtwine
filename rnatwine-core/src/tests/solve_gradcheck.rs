@@ -184,3 +184,56 @@ fn sampling_handles_degenerate_sizes() {
     assert_eq!(sample_indices(3, 10).len(), 3, "want > n is clamped");
     assert_eq!(sample_indices(1, 1), vec![0]);
 }
+
+#[test]
+fn the_covalent_wall_is_differentiable_across_both_band_edges() {
+    use crate::solve::elastic::WallBand;
+    let pos0 = Positions::from_rows(&[[0.0; 3], [0.51, 0.0, 0.0]]);
+    let mut m =
+        ElasticModel::new(pos0, vec![(0, 1)], &[2631.0], None, Vec::new(), &[], None).unwrap();
+    m.set_covalent_wall(&[true], WallBand { lo: -0.11, hi: 0.24, k: 7.5e4 }).unwrap();
+
+    // Well beyond each limit, where the wall quadratic is active.
+    for l in [0.30, 1.00] {
+        let p = Positions::from_rows(&[[0.0; 3], [l, 0.0, 0.0]]);
+        let pr = gradient_probe(&mut m, &p, 6, 1e-7);
+        assert!(pr.max_scaled_err < 1e-7, "L = {l}: {pr:#?}");
+    }
+    // At either limit the energy is C1 but not C2, so the central difference carries an
+    // O(k_wall * eps / 2) truncation error; the tolerance is looser there.
+    for l in [0.40, 0.75] {
+        let p = Positions::from_rows(&[[0.0; 3], [l, 0.0, 0.0]]);
+        let pr = gradient_probe(&mut m, &p, 6, 1e-7);
+        assert!(pr.max_scaled_err < 1e-4, "at the limit L = {l}: {pr:#?}");
+    }
+    // Value and slope agree on both sides of each limit.
+    let h = 1e-9;
+    for l in [0.40, 0.75] {
+        let lo = Positions::from_rows(&[[0.0; 3], [l - h, 0.0, 0.0]]);
+        let hi = Positions::from_rows(&[[0.0; 3], [l + h, 0.0, 0.0]]);
+        let a = m.energy_gradient_full(&lo, false, false);
+        let b = m.energy_gradient_full(&hi, false, false);
+        // The two energies differ by the harmonic slope times 2h (~1.3e-6) and nothing else.
+        let expect = 2.0 * h * a.grad[3];
+        assert!(
+            ((b.energy - a.energy) - expect).abs() < 1e-8,
+            "value jump at {l}: {} vs {}",
+            a.energy,
+            b.energy
+        );
+        assert!(
+            (a.grad[3] - b.grad[3]).abs() < 1e-3,
+            "slope jump at {l}: {} vs {}",
+            a.grad[3],
+            b.grad[3]
+        );
+    }
+    // Beyond the limit the force keeps GROWING, unlike the saturating cap: the wall is a
+    // wall, not a band.
+    let mut f = |l: f64| {
+        m.energy_gradient_full(&Positions::from_rows(&[[0.0; 3], [l, 0.0, 0.0]]), false, false).grad
+            [3]
+    };
+    assert!(f(0.90) > 2.0 * f(0.80), "{} vs {}", f(0.90), f(0.80));
+    assert!((f(0.85) - (2631.0 * 0.34 + 7.5e4 * 0.10)).abs() < 1e-6, "{}", f(0.85));
+}

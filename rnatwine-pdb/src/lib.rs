@@ -14,11 +14,15 @@ pub mod error;
 pub mod export;
 pub mod kl;
 pub mod la;
+pub mod par;
 pub mod place;
 pub mod powell;
+pub mod propagate;
+pub mod relief;
 pub mod repair;
 pub mod residues;
 pub mod seq;
+pub mod steric;
 pub mod write;
 
 pub use error::{Error, Result};

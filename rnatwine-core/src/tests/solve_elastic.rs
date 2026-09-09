@@ -177,3 +177,66 @@ fn rebasing_the_starting_norm_moves_the_stall_reading() {
     assert!(r.stall_by_ratio(), "the reading follows the norms, not the stored flag");
     assert!(!r.stalled, "until recomputed");
 }
+
+#[test]
+fn the_covalent_wall_is_silent_inside_its_band_and_quadratic_beyond_it() {
+    use crate::solve::elastic::WallBand;
+    let pos0 = Positions::from_rows(&[[0.0; 3], [0.51, 0.0, 0.0], [1.02, 0.0, 0.0]]);
+    let mut m =
+        ElasticModel::new(pos0, vec![(0, 1), (1, 2)], &[10.0], None, vec![], &[], None).unwrap();
+    let band = WallBand { lo: -0.11, hi: 0.14, k: 1000.0 };
+    // Only the first edge is covalent; the second keeps the plain harmonic.
+    assert_eq!(m.set_covalent_wall(&[true, false], band).unwrap(), 1);
+    assert_eq!(m.wall, vec![Some(band), None]);
+    assert!(m.set_covalent_wall(&[true; 3], band).is_err(), "mask longer than the edge list");
+
+    // Inside the band the energy is the harmonic alone, on both edges.
+    let inside = Positions::from_rows(&[[0.0; 3], [0.64, 0.0, 0.0], [1.28, 0.0, 0.0]]);
+    let e = m.energy_gradient_full(&inside, false, true).energy;
+    assert!((e - 2.0 * 0.5 * 10.0 * 0.13 * 0.13).abs() < 1e-12, "{e}");
+    assert_eq!(m.wall_violations(&inside), (0, 1));
+
+    // 0.05 nm above the band on the walled edge adds 1/2 k_wall over^2; the unwalled
+    // edge at the same stretch does not.
+    let above = Positions::from_rows(&[[0.0; 3], [0.70, 0.0, 0.0], [1.40, 0.0, 0.0]]);
+    let eg = m.energy_gradient_full(&above, false, false);
+    let harm = 0.5 * 10.0 * 0.19 * 0.19;
+    assert!((eg.energy - (2.0 * harm + 0.5 * 1000.0 * 0.05 * 0.05)).abs() < 1e-9, "{}", eg.energy);
+    assert_eq!(m.wall_violations(&above), (1, 1));
+    // The wall adds k_wall * over to the force on the walled edge only.
+    let f_walled = eg.grad[0].abs();
+    let f_plain = eg.grad[6].abs();
+    assert!((f_walled - (10.0 * 0.19 + 1000.0 * 0.05)).abs() < 1e-9, "{f_walled}");
+    assert!((f_plain - 10.0 * 0.19).abs() < 1e-9, "{f_plain}");
+
+    // Below the band, symmetrically.
+    let below = Positions::from_rows(&[[0.0; 3], [0.35, 0.0, 0.0], [0.86, 0.0, 0.0]]);
+    let e = m.energy_gradient_full(&below, false, false).energy;
+    assert!((e - (0.5 * 10.0 * 0.16 * 0.16 + 0.5 * 1000.0 * 0.05 * 0.05)).abs() < 1e-9, "{e}");
+    assert_eq!(m.wall_violations(&below), (1, 1));
+
+    // A wall list shorter than the edge list leaves the later edges unwalled.
+    m.stretch.edges.push((0, 2));
+    m.stretch.k_edge.push(10.0);
+    m.stretch.rest_len.push(1.02);
+    let far = Positions::from_rows(&[[0.0; 3], [1.5, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+    let e = m.energy_gradient_full(&far, false, false).energy;
+    let plain = 0.5 * 10.0 * (0.99_f64).powi(2)
+        + 0.5 * 10.0 * (0.01_f64).powi(2)
+        + 0.5 * 10.0 * (0.98_f64).powi(2);
+    assert!((e - (plain + 0.5 * 1000.0 * (0.99 - 0.14_f64).powi(2))).abs() < 1e-9, "{e}");
+}
+
+#[test]
+fn an_empty_wall_list_leaves_the_stretch_term_bit_identical() {
+    let m0 = ElasticModel::new(line3(), vec![(0, 1), (1, 2)], &[2631.0], None, vec![], &[], None)
+        .unwrap();
+    let mut a = m0.clone();
+    let mut b = m0;
+    b.wall = vec![None, None];
+    let p = Positions::from_rows(&[[0.0; 3], [1.3, 0.1, 0.0], [0.9, 1.2, 0.0]]);
+    let (ea, ga) = a.energy_gradient(&p);
+    let (eb, gb) = b.energy_gradient(&p);
+    assert_eq!(ea.to_bits(), eb.to_bits());
+    assert_eq!(ga, gb);
+}

@@ -33,6 +33,18 @@ pub const CROSSOVER_REST_NM: f64 = 0.920;
 /// 1-sigma spread of the individual deposit crossovers about [`CROSSOVER_REST_NM`], nm.
 pub const CROSSOVER_REST_SD_NM: f64 = 0.066;
 
+/// Longest crossover span any deposit contains, nm, on the centre-of-mass footing.
+///
+/// Re-measured on the two deposits available as files (PDB 7PTQ chain C, 16 crossovers;
+/// PDB 7PTL chain B, 20): 36 steps, mass-weighted heavy-atom centres of mass, pooled
+/// mean 0.879 +/- 0.054 nm, median 0.886, range 0.786-1.044. The same pass reproduces
+/// the covalent per-deposit medians [`COVALENT_STEP_MEDIAN_NM`] was set from (0.506 /
+/// 0.510 nm), which is what establishes the footing. The other three deposits
+/// [`CROSSOVER_REST_NM`] pools over are not on hand, so this is a floor on the true
+/// pooled maximum, not the pooled maximum itself. A step resting longer than this rests
+/// longer than anything deposited. Long-form notes: docs/physics.md.
+pub const CROSSOVER_REST_DEPOSIT_MAX_NM: f64 = 1.044;
+
 /// Coaxial test for a covalent step whose two nucleotides pair into different helical
 /// runs: the two base-pair midpoints lie closer than this, nm, and the rung vectors
 /// are within [`COAXIAL_STEP_RUNG_DEG`]. A crossover fails it (midpoints ~1.9 nm apart).
@@ -40,6 +52,36 @@ pub const COAXIAL_STEP_MID_NM: f64 = 0.6;
 
 /// Rung-vector angle bound of the coaxial step test, degrees.
 pub const COAXIAL_STEP_RUNG_DEG: f64 = 45.0;
+
+/// Median covalent (backbone-class) step length on the centre-of-mass footing, nm.
+///
+/// Measured on the phosphodiester-linked consecutive-residue steps of two deposited RNA
+/// origami (PDB 7PTQ chain C, 527 steps; PDB 7PTL chain B, 699 steps) as the distance
+/// between heavy-atom nucleotide centres of mass, crossover-class steps (36, 0.79-1.04 nm)
+/// excluded, every helix, loop, flank and linker step included: pooled median 0.508 nm,
+/// per-deposit 0.506 / 0.510 nm. Matches the oxRNA backbone rest (0.509 nm) the lattice is
+/// built with. Helix steps alone (936) span 0.381-0.620 nm.
+pub const COVALENT_STEP_MEDIAN_NM: f64 = 0.51;
+
+/// Lower limit of the deposit covalent-step envelope, nm: the pooled 1st percentile
+/// (0.400 nm; 12 of 1226 steps below, minimum 0.346 nm). The wall band below rest is
+/// `COVALENT_STEP_LOWER_NM - COVALENT_STEP_MEDIAN_NM`.
+pub const COVALENT_STEP_LOWER_NM: f64 = 0.40;
+
+/// Upper limit of the deposit covalent-step envelope, nm, set above the pooled 99th
+/// percentile of ALL covalent steps (0.699 nm; 99.5th 0.742 nm; 6 of 1226 steps above
+/// 0.75 nm, maximum 0.910 nm) so that no step the deposits adopt is walled: the 290
+/// loop/flank/linker steps reach 0.69 nm at their 95th percentile, and the step from the
+/// second 5' flank nucleotide into the first loop nucleotide of every 7PTQ kissing loop is
+/// 0.701-0.732 nm (see `model::kl_motif`). The wall band above rest is
+/// `COVALENT_STEP_UPPER_NM - COVALENT_STEP_MEDIAN_NM`.
+pub const COVALENT_STEP_UPPER_NM: f64 = 0.75;
+
+/// Stiffness of the covalent step wall beyond the envelope, pN/nm: [`K_STACK`] at the
+/// adopted [`K_STACK_SCALE`], the effective base-pair rung stiffness, so a step leaving
+/// the envelope is at least as stiff as any rung it would otherwise deform. Added to the
+/// harmonic [`K_BACKBONE`], not substituted for it.
+pub const K_COVALENT_WALL: f64 = 7.5e4;
 
 /// Backbone steps shorter than this (nm) in the input are degenerate.
 ///

@@ -18,7 +18,8 @@ use crate::solve::elastic::RelaxResult;
 use crate::solve::lbfgs::Options;
 use crate::solve::{
     bendbalance as bb, cageramp, capsule as cap, coaxstack as cst, crossover as cx, curl as cu,
-    junction as jnc, klformed as kfm, klregister as klr, propeller as prp, twist as twm,
+    curvature as cvm, junction as jnc, klformed as kfm, klregister as klr, propeller as prp,
+    twist as twm,
 };
 
 /// Truss rescale applied on the plain route when the caller leaves it unset.
@@ -44,6 +45,10 @@ pub struct AssemblyState {
     pub kl_stem_braced: bool,
     /// KL fixture cage appended.
     pub kl_fixtured: bool,
+    /// Covalent walls set on the backbone-class edges.
+    pub walled: bool,
+    /// Design-coaxial seams given stack steps.
+    pub seam_stacked: bool,
     /// The bend-diagonal stiffness actually applied, when overridden.
     pub k_diagonal_bend: Option<f64>,
     /// The truss scale actually applied.
@@ -85,12 +90,42 @@ pub struct AssemblyState {
     pub n_propeller: usize,
     /// `_n_twist`.
     pub n_twist: usize,
+    /// Curvature windows restrained.
+    pub n_curvature: usize,
+    /// Base-pair length of every stack the curvature term was offered, longest first.
+    /// The segment set is seam-merged unless `segment_split_declared` is on, so this is
+    /// what that flag moves.
+    pub curvature_stacks_bp: Vec<usize>,
+    /// `(above threshold, above ceiling)` curvature windows at the built geometry.
+    pub curvature_built: (usize, usize),
+    /// Curvature windows whose wall onset was moved up to their built value, as
+    /// `(window index, built deg/step)`. Reported, never silent.
+    pub curvature_exempt: Vec<(usize, f64)>,
+    /// What each wall-continuation stage did; empty when the term is not attached.
+    pub curvature_ramp: Vec<crate::solve::curvature::CurvRampStage>,
     /// Records held by the KL coaxial term.
     pub n_kl_coax: usize,
     /// Records held by the crossover-angle term.
     pub n_crossover: usize,
     /// Capsule pairs after same-chain exclusion.
     pub n_capsule_pairs: usize,
+    /// Backbone-class edges carrying a covalent wall.
+    pub n_wall: usize,
+    /// Design-coaxial seams merged into stack steps.
+    pub n_seam_stack: usize,
+    /// Diagonal edges appended across those seams.
+    pub n_seam_stack_edges: usize,
+    /// Seam diagonals not appended because the pair already had an edge.
+    pub n_seam_stack_dup: usize,
+    /// Bending triples appended across those seams.
+    pub n_seam_stack_bends: usize,
+    /// Seams that also carry a coaxial junction strut (`COAXIAL_K_SEP`), which stays.
+    pub n_seam_stack_junction: usize,
+    /// Seams that were found but left to the KL coaxial term: both pairs lie in one of
+    /// its stem runs.
+    pub n_seam_stack_klcoax: usize,
+    /// Seams whose diagonals the seam-brace finder would also have braced.
+    pub n_seam_stack_brace: usize,
     /// The formed-pose relaxation's report and the weld retarget's, when
     /// `kl_formed_rest` ran.
     ///
@@ -162,6 +197,99 @@ pub fn build_solve_model(
         state.n_coaxial = e.len();
     }
 
+    // ── covalent wall ──
+    // Walls index the case's own edges, which are the model's first edges in order;
+    // everything appended below is unwalled by construction.
+    if flags.backbone_wall && !state.walled {
+        let covalent: Vec<bool> =
+            case.edge_class.iter().map(|c| *c == crate::io::EdgeClass::Backbone).collect();
+        state.n_wall = case.model.set_covalent_wall(&covalent, covalent_wall_band())?;
+        state.walled = true;
+    }
+
+    // ── design-coaxial seams as stack steps ──
+    // Before the seam braces (which skip edges already present) and before the two
+    // rescales (which match the builder's raw diagonal stiffnesses, used here too).
+    let mut seams: Vec<stk::CoaxialSeam> = Vec::new();
+    if flags.coaxial_seam_stack {
+        let found = stk::coaxial_seams(
+            &p0,
+            &case.segments,
+            crate::units::COAXIAL_STEP_MID_NM,
+            crate::units::COAXIAL_STEP_RUNG_DEG,
+        );
+        // A seam inside a KL coaxial stem run is that term's to hold.
+        let klcoax_runs: Vec<std::collections::BTreeSet<usize>> = if flags.kl_coaxial {
+            let specs: Vec<cx::KlSpec> =
+                case.kissing_loops.iter().map(|k| cx::KlSpec { pairs: k.pairs.clone() }).collect();
+            let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
+            let (recs, _) = cx::kl_coaxial_records(
+                &p0,
+                &case.pairs,
+                &specs,
+                &bp,
+                flags.kl_coaxial_n_stem,
+                crate::units::KL_TARGET_NM,
+                0.5,
+            );
+            recs.iter()
+                .flat_map(|r| {
+                    [r.far_a.iter().copied().collect(), r.far_b.iter().copied().collect()]
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let in_klcoax = |s: &stk::CoaxialSeam| {
+            klcoax_runs
+                .iter()
+                .any(|run| [s.p1.0, s.p1.1, s.p2.0, s.p2.1].iter().all(|nt| run.contains(nt)))
+        };
+        let (mine, theirs): (Vec<_>, Vec<_>) = found.into_iter().partition(|s| !in_klcoax(s));
+        state.n_seam_stack_klcoax = theirs.len();
+        if !state.seam_stacked {
+            let have = klmod::normalised_edge_set(&case.model);
+            let brace_edges: std::collections::BTreeSet<(usize, usize)> = stk::seam_braces(
+                &p0,
+                &case.pairs,
+                &seam_segments(case),
+                stk::SEAM_MAX_RISE_NM,
+                stk::SEAM_MAX_ANGLE_DEG,
+                &unformed_kl_pairs(case, &p0),
+            )
+            .into_iter()
+            .collect();
+            state.n_seam_stack_brace = mine
+                .iter()
+                .filter(|s| {
+                    let (a1, b1) = s.p1;
+                    let (a2, b2) = s.p2;
+                    brace_edges.contains(&(a1.min(b2), a1.max(b2)))
+                        || brace_edges.contains(&(a2.min(b1), a2.max(b1)))
+                })
+                .count();
+            let (st, dup) = stk::seam_stack_struts(
+                &p0,
+                &mine,
+                crate::units::K_STACK,
+                bld::K_DIAGONAL_BEND_SOFT,
+                &have,
+            );
+            append_struts(&mut case.model, &st.edges, &st.rest, &st.k);
+            let triples = stk::seam_bend_triples(&mine, &case.segments);
+            case.model
+                .append_bend_triples(&triples, &vec![crate::units::EI_STRAND; triples.len()])?;
+            state.n_seam_stack = mine.len();
+            state.n_seam_stack_edges = st.edges.len();
+            state.n_seam_stack_dup = dup;
+            state.n_seam_stack_bends = triples.len();
+            state.seam_stacked = true;
+        }
+        let js = jnc::find_junctions(&p0, &case.segments, jnc::COAXIAL_K_THETA, None);
+        state.n_seam_stack_junction = seams_with_junction_strut(&mine, &js);
+        seams = mine;
+    }
+
     // Every built-rest brace below yields to the motif on a governed site; the set is
     // empty under every other template, so those paths append exactly as before.
     let governed = case.cage.governed.clone();
@@ -207,11 +335,16 @@ pub fn build_solve_model(
         if flags.bulge_rest {
             // Runs from KL units, not per-bulge windows, so the two leading steps get distinct lengths.
             let runs = klmod::kl_unit_runs(&p0, &case.pairs, &case.kissing_loops);
-            let recs = klmod::correct_bulge_rest(&mut case.model, &runs);
+            let recs = klmod::correct_bulge_rest(&mut case.model, &runs, &case.cage.motif_rested);
             state.n_bulge_rest = recs.len();
         }
         if flags.crossover_rest {
-            let recs = bld::correct_crossover_rest(&mut case.model, &case.pairs);
+            let recs = bld::correct_crossover_rest(
+                &mut case.model,
+                &case.pairs,
+                &case.cage.motif_rested,
+                flags.crossover_rest_target,
+            );
             state.n_crossover_rest = recs.len();
         }
         state.bulge_paired = true;
@@ -482,9 +615,16 @@ pub fn build_solve_model(
             twm::TwistAxis::Midpoint => twm::K_TWIST,
             twm::TwistAxis::OneTurn => twm::K_TWIST_ONE_TURN,
         };
+        // Two segments joined by a design-coaxial seam are one helix to the twist term:
+        // the seam step and the one-turn chords across it are restrained like any other.
+        let twist_segments = if seams.is_empty() {
+            case.segments.clone()
+        } else {
+            stk::merge_seam_segments(&case.segments, &seams)
+        };
         let t = twm::TwistTerm::with_axis(
             &p0,
-            &case.segments,
+            &twist_segments,
             k * flags.twist_scale,
             &excl,
             twm::MIN_STACK_BP,
@@ -495,6 +635,40 @@ pub fn build_solve_model(
         if t.len() > 0 {
             state.n_twist = t.len();
             case.model.terms.twist = Some(Box::new(t));
+        }
+    }
+
+    // ── curvature ──
+    if flags.curvature_wall {
+        // The stacks the twist term sees, seams merged: a design-coaxial seam is one
+        // helix, so a window may span it. Under `segment_split_declared` the merge is
+        // skipped, and every stack ends where the pairing register does.
+        let segs = if seams.is_empty() || flags.segment_split_declared {
+            case.segments.clone()
+        } else {
+            stk::merge_seam_segments(&case.segments, &seams)
+        };
+        // A window over an unformed loop measures a splayed pair, not a duplex.
+        let excl = unformed_kl_pairs(case, &p0);
+        let t = cvm::CurvatureTerm::new(
+            p0.len(),
+            &segs,
+            &excl,
+            cvm::MIN_CURV_BP,
+            1.0,
+            &p0,
+            flags.curvature_scale,
+        );
+        state.curvature_stacks_bp = {
+            let mut v: Vec<usize> = segs.iter().map(Vec::len).collect();
+            v.sort_unstable_by(|a, b| b.cmp(a));
+            v
+        };
+        if t.len() > 0 {
+            state.n_curvature = t.len();
+            state.curvature_built = t.exceedances(&p0);
+            state.curvature_exempt = t.exempt.clone();
+            case.model.terms.curvature = Some(t);
         }
     }
 
@@ -585,6 +759,33 @@ pub fn build_solve_model(
     Ok(())
 }
 
+/// Seams whose two segments are also joined by a coaxial junction (which carries one
+/// `COAXIAL_K_SEP` strut between their nearest nucleotides).
+fn seams_with_junction_strut(seams: &[stk::CoaxialSeam], js: &[jnc::Junction]) -> usize {
+    seams
+        .iter()
+        .filter(|s| {
+            js.iter().any(|j| {
+                j.kind == jnc::JunctionKind::Coaxial
+                    && ((j.body_a, j.body_b) == (s.lo, s.hi)
+                        || (j.body_a, j.body_b) == (s.hi, s.lo))
+            })
+        })
+        .count()
+}
+
+/// The covalent wall band every backbone-class edge gets: the deposit step envelope
+/// ([`crate::units::COVALENT_STEP_LOWER_NM`], [`crate::units::COVALENT_STEP_UPPER_NM`])
+/// expressed as deviations from the edge's own rest, at [`crate::units::K_COVALENT_WALL`].
+#[must_use]
+pub fn covalent_wall_band() -> crate::solve::WallBand {
+    crate::solve::WallBand {
+        lo: crate::units::COVALENT_STEP_LOWER_NM - crate::units::COVALENT_STEP_MEDIAN_NM,
+        hi: crate::units::COVALENT_STEP_UPPER_NM - crate::units::COVALENT_STEP_MEDIAN_NM,
+        k: crate::units::K_COVALENT_WALL,
+    }
+}
+
 /// Record built-rest brace edges a family did not append because an endpoint is a
 /// motif-governed site. A family that dropped nothing leaves no entry.
 fn note_dropped(cage: &mut bld::CageCoverage, family: &'static str, n: usize) {
@@ -661,6 +862,9 @@ pub struct FoldResult {
     pub relax: RelaxResult,
     /// What the stiffness ramp measured and did; `None` under `kl_cage_ramp = false`.
     pub ramp: Option<cageramp::RampReport>,
+    /// What the duplex rest continuation did; `None` when no rest was staged, which is
+    /// always so under `duplex_rest_source = "built"`.
+    pub duplex_rest: Option<cageramp::RestReport>,
 }
 
 /// `fold(case, route="plain")`: the only route - one deterministic relax from the built geometry.
@@ -717,22 +921,49 @@ where
     // Only a loop built far from its cage rests changes anything here: without one the
     // final relax below starts from the built geometry on the untouched model.
     let mut start = p0.clone();
-    let mut ramp = flags.kl_cage_ramp.then(|| {
-        let plan = cageramp::plan(case, cageramp::CAGE_RAMP_TRIGGER_NM);
-        (cageramp::RampReport::new(&plan, cageramp::CAGE_RAMP_TRIGGER_NM), plan)
+    // Report and plan are held apart, not as one pair: the stage loop writes the report
+    // while it reads the plan's edge list.
+    let cage_plan =
+        flags.kl_cage_ramp.then(|| cageramp::plan(case, cageramp::CAGE_RAMP_TRIGGER_NM));
+    let mut ramp_report =
+        cage_plan.as_ref().map(|p| cageramp::RampReport::new(p, cageramp::CAGE_RAMP_TRIGGER_NM));
+    // The second continuation over the same stages: a retargeted duplex rest walks from
+    // its built length to the A-form ideal. Empty unless `duplex_rest_source = "aform"`
+    // moved a rest by more than the rung band, which is why the `"built"` arm reaches
+    // the stage loop with exactly the state it had before this continuation existed.
+    let rest = cageramp::rest_plan(case);
+    let cage_runs = cage_plan.as_ref().is_some_and(cageramp::RampPlan::runs);
+    let cage_edges: &[usize] = cage_plan.as_ref().map_or(&[], |p| p.edges.as_slice());
+    let mut rest_report = rest.runs().then(|| cageramp::RestReport {
+        n_edges: rest.edges.len(),
+        max_move_nm: rest.max_move_nm,
+        fractions: Vec::new(),
     });
-    if let Some((report, plan)) = ramp.as_mut().filter(|(_, p)| p.runs()) {
+    if cage_runs || rest.runs() {
         // Stiffness is scaled and restored by copy, never divided back, so the final
         // stage runs on exactly the assembled values.
-        let k0: Vec<f64> = plan.edges.iter().map(|&i| case.model.stretch.k_edge[i]).collect();
+        let k0: Vec<f64> = if cage_runs {
+            cage_edges.iter().map(|&i| case.model.stretch.k_edge[i]).collect()
+        } else {
+            Vec::new()
+        };
         let stage_opt = Options {
             maxiter: cageramp::CAGE_RAMP_STAGE_MAXITER,
             maxfun: cageramp::CAGE_RAMP_STAGE_MAXITER * 2,
             ..Options::default()
         };
-        for &scale in &cageramp::CAGE_RAMP_STAGES {
-            for (j, &i) in plan.edges.iter().enumerate() {
-                case.model.stretch.k_edge[i] = k0[j] * scale;
+        for (s, &scale) in cageramp::CAGE_RAMP_STAGES.iter().enumerate() {
+            if cage_runs {
+                for (j, &i) in cage_edges.iter().enumerate() {
+                    case.model.stretch.k_edge[i] = k0[j] * scale;
+                }
+            }
+            if rest.runs() {
+                let frac = cageramp::DUPLEX_REST_STAGE_FRACTIONS[s];
+                cageramp::set_rest_fraction(&mut case.model, &rest, frac);
+                if let Some(rr) = rest_report.as_mut() {
+                    rr.fractions.push(frac);
+                }
             }
             let outcome = crate::solve::elastic::relax_observed(
                 &mut case.model,
@@ -745,7 +976,57 @@ where
             );
             match outcome {
                 Ok(crate::solve::elastic::RelaxOutcome::Completed(r)) => {
-                    report.stages.push(cageramp::RampStage {
+                    if let Some(report) = ramp_report.as_mut().filter(|_| cage_runs) {
+                        report.stages.push(cageramp::RampStage {
+                            scale,
+                            n_iter: r.n_iter,
+                            energy: r.energy,
+                            termination: r.termination,
+                        });
+                    }
+                    start = r.pos;
+                }
+                Ok(crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev }) => {
+                    restore_continuation(case, cage_runs, cage_edges, &k0, &rest);
+                    return Ok(FoldOutcome::Cancelled { n_iter, n_fev });
+                }
+                Err(e) => {
+                    restore_continuation(case, cage_runs, cage_edges, &k0, &rest);
+                    return Err(e);
+                }
+            }
+        }
+        restore_continuation(case, cage_runs, cage_edges, &k0, &rest);
+    }
+
+    // ── curvature wall continuation ──
+    // The wall is stiff enough that a design needing global reorganisation cannot do it
+    // with the wall already rigid: measured, one panel design put 100% of iteration 0's
+    // |g|_inf into the curvature term and exited after 4 iterations at its built
+    // coordinates. Soften by three decades, reorganise, restore. Restored by copy from
+    // the constant, never divided back, so the final relax runs on the assembled value.
+    let mut curv_ramp: Vec<cvm::CurvRampStage> = Vec::new();
+    if case.model.terms.curvature.is_some() {
+        let stage_opt = Options {
+            maxiter: cvm::CURV_RAMP_STAGE_MAXITER,
+            maxfun: cvm::CURV_RAMP_STAGE_MAXITER * 2,
+            ..Options::default()
+        };
+        for &scale in &cvm::CURV_RAMP_STAGES {
+            if let Some(t) = case.model.terms.curvature.as_mut() {
+                t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM * scale;
+            }
+            match crate::solve::elastic::relax_observed(
+                &mut case.model,
+                Some(&start),
+                &[],
+                None,
+                &stage_opt,
+                false,
+                obs,
+            ) {
+                Ok(crate::solve::elastic::RelaxOutcome::Completed(r)) => {
+                    curv_ramp.push(cvm::CurvRampStage {
                         scale,
                         n_iter: r.n_iter,
                         energy: r.energy,
@@ -754,17 +1035,24 @@ where
                     start = r.pos;
                 }
                 Ok(crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev }) => {
-                    restore_stiffness(&mut case.model, &plan.edges, &k0);
+                    if let Some(t) = case.model.terms.curvature.as_mut() {
+                        t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
+                    }
                     return Ok(FoldOutcome::Cancelled { n_iter, n_fev });
                 }
                 Err(e) => {
-                    restore_stiffness(&mut case.model, &plan.edges, &k0);
+                    if let Some(t) = case.model.terms.curvature.as_mut() {
+                        t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
+                    }
                     return Err(e);
                 }
             }
         }
-        restore_stiffness(&mut case.model, &plan.edges, &k0);
+        if let Some(t) = case.model.terms.curvature.as_mut() {
+            t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
+        }
     }
+    state.curvature_ramp = curv_ramp;
 
     let opt = Options {
         maxiter: flags.plain_maxiter,
@@ -787,7 +1075,7 @@ where
     };
     // After a ramp the record's starting values are the built geometry's under the full
     // stiffness, so `grad_ratio` measures the whole solve, not the last stage.
-    if ramp.as_ref().is_some_and(|(rep, _)| rep.ran()) {
+    if ramp_report.as_ref().is_some_and(cageramp::RampReport::ran) || rest_report.is_some() {
         let eg0 = case.model.energy_gradient_full(&p0, false, false);
         r.energy0 = eg0.energy;
         r.grad_norm0 = eg0.grad_inf();
@@ -823,8 +1111,29 @@ where
         best: 0,
         trials: vec![trial],
         relax: r,
-        ramp: ramp.map(|(rep, _)| rep),
+        ramp: ramp_report,
+        duplex_rest: rest_report,
     })))
+}
+
+/// End both continuations: cage stiffness back to its assembled values, retargeted
+/// duplex rests at the ideal exactly.
+///
+/// Called on every exit from the stage loop, including the error and cancel paths, so a
+/// case handed back to a caller never carries a staged value.
+fn restore_continuation(
+    case: &mut RelaxationCase,
+    cage_runs: bool,
+    cage_edges: &[usize],
+    k0: &[f64],
+    rest: &cageramp::RestPlan,
+) {
+    if cage_runs {
+        restore_stiffness(&mut case.model, cage_edges, k0);
+    }
+    if rest.runs() {
+        cageramp::set_rest_fraction(&mut case.model, rest, 1.0);
+    }
 }
 
 /// Put the ramp's edges back at the stiffness they were assembled with.

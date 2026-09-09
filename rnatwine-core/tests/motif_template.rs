@@ -49,11 +49,14 @@ fn the_design_builds_under_the_motif_config_and_reports_the_source() {
         assert_eq!((w.n_stem_pairs_i, w.n_stem_pairs_j), (2, 2), "{w:?}");
         assert!(w.n_edges > 0);
     }
-    // Without the weld flag the same case carries no weld edges and no reports.
+    // Without the weld flag the same case carries no weld edges, no flank edges (the
+    // flank cage extends the weld cage) and no reports of either.
     let bare = motif_case(false).expect("same registry");
-    assert!(bare.kl_motif.as_ref().is_some_and(|r| r.welds.is_empty()));
+    assert!(bare.kl_motif.as_ref().is_some_and(|r| r.welds.is_empty() && r.flanks.is_empty()));
     let n_weld: usize = refs.welds.iter().map(|w| w.n_edges).sum();
-    assert_eq!(case.model.stretch.len(), bare.model.stretch.len() + n_weld);
+    let n_flank: usize = refs.flanks.iter().map(|f| f.n_edges).sum();
+    assert_eq!(refs.flanks.len(), case.cage.n_caged());
+    assert_eq!(case.model.stretch.len(), bare.model.stretch.len() + n_weld + n_flank);
 }
 
 /// Fixtures whose every loop measures closed at the built geometry. The first exports
@@ -210,7 +213,7 @@ fn under_the_motif_no_governed_site_carries_a_built_rest_brace() {
         seen_designs += 1;
         let mut case = build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("builds");
         // Every caged loop contributes its 12 loop sites and, with both stems welded, 8
-        // stem sites; nothing else is governed.
+        // stem sites, and the flank cage its flank nucleotides; nothing else is governed.
         let welded: usize = case
             .kl_motif
             .as_ref()
@@ -219,7 +222,11 @@ fn under_the_motif_no_governed_site_carries_a_built_rest_brace() {
             .iter()
             .map(|w| 2 * (w.n_stem_pairs_i + w.n_stem_pairs_j + w.n_branch_pairs))
             .sum();
-        assert_eq!(case.cage.governed.len(), 12 * case.cage.n_caged() + welded, "{name}");
+        assert_eq!(
+            case.cage.governed.len(),
+            12 * case.cage.n_caged() + welded + case.cage.n_flank_sites,
+            "{name}"
+        );
         for kl in &case.kissing_loops {
             for &(a, b) in &kl.pairs {
                 assert!(case.cage.governs(a) && case.cage.governs(b), "{name}: {}", kl.key);
@@ -265,7 +272,14 @@ fn under_the_motif_no_governed_site_carries_a_built_rest_brace() {
             cfg.flags.kl_release_flank,
             &none,
         );
-        assert!(fixture.n_edges > 0 && half.n_edges > 0, "{name}: the legacy braces are not empty");
+        // On a design whose every loop has both stems and all six flanks caged, the motif
+        // and flank cages already hold every pair the fixture and half-rigid braces would
+        // brace, so the ungoverned builders append nothing; the invariant below still holds.
+        let fully_caged = case.cage.n_flank_sites == 6 * case.cage.n_caged();
+        assert!(
+            fully_caged || (fixture.n_edges > 0 && half.n_edges > 0),
+            "{name}: the legacy braces are not empty"
+        );
 
         let mut state = pipeline::AssemblyState::default();
         pipeline::build_solve_model(&mut case, &cfg.flags, &mut state).expect("assembles");
@@ -280,7 +294,10 @@ fn under_the_motif_no_governed_site_carries_a_built_rest_brace() {
             half.n_edges,
             "{name}: half-rigid edges appended + dropped"
         );
-        assert!(case.cage.n_legacy_dropped() > 0, "{name}: {dropped:?}");
+        assert!(
+            case.cage.n_legacy_dropped() > 0 || fixture.n_edges + half.n_edges == 0,
+            "{name}: {dropped:?}"
+        );
 
         // No built-rest brace touches a governed site, and no pair is restrained twice
         // except the junction coaxial restraints, which sit on built edges by design.
@@ -319,5 +336,92 @@ fn under_the_motif_no_governed_site_carries_a_built_rest_brace() {
     }
     if seen_designs == 0 {
         eprintln!("{}", rnatwine_core::registry::skip_notice("motif-first brace precedence"));
+    }
+}
+
+/// The flank cage on a real design: the six flanks of every loop are found, governed and
+/// caged; the covalent step from the second 5' flank into the first loop nucleotide is
+/// rested on the motif distance and RELAXES there, not to the helical 0.51 nm; and the
+/// legacy path builds without any of it.
+#[test]
+fn the_flank_cage_holds_the_step_into_the_loop_at_the_deposit_length() {
+    use rnatwine_core::config::Flags;
+    let cfg = Config::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/adopted.toml"))
+        .expect("configs/adopted.toml loads");
+    let mut seen = 0usize;
+    for name in ["3HT", "origami_base"] {
+        let Some(d) = common::optional_design(name) else { continue };
+        seen += 1;
+        let mut case = build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("builds");
+        let refs = case.kl_motif.as_ref().expect("motif refs");
+        assert_eq!(refs.flanks.len(), case.cage.n_caged(), "{name}");
+        for f in &refs.flanks {
+            assert_eq!(f.skipped, None, "{name} {}: {f:?}", f.key);
+            assert_eq!(f.n_flank_sites, 6, "{name} {}", f.key);
+            assert_eq!(f.n_edges, 325 - 190 - 10, "{name} {}", f.key);
+            assert_eq!(f.covalent_rested.len(), 24, "{name} {}", f.key);
+            assert_eq!(f.bends_rested.len(), 22, "{name} {}", f.key);
+            for &n in f.sites.iter().flatten() {
+                assert!(case.cage.governs(n), "{name}: site {n} governed");
+            }
+        }
+        assert_eq!(case.cage.n_flank_sites, 6 * case.cage.n_caged());
+        assert_eq!(case.cage.n_covalent_rested, 24 * case.cage.n_caged());
+        // The long steps, on the model at their motif rest before any solve.
+        let long: Vec<(usize, usize, f64)> = refs
+            .flanks
+            .iter()
+            .flat_map(|f| f.covalent_rested.iter().copied())
+            .filter(|&(_, _, r)| r > 0.65)
+            .collect();
+        assert_eq!(long.len(), 2 * case.cage.n_caged(), "{name}: two long steps per loop");
+        let model_rest = |case: &rnatwine_core::model::RelaxationCase, u: usize, v: usize| {
+            let k = case
+                .model
+                .stretch
+                .edges
+                .iter()
+                .position(|&(a, b)| (a.min(b), a.max(b)) == (u.min(v), u.max(v)))
+                .expect("the backbone edge");
+            case.model.stretch.rest_len[k]
+        };
+        for &(u, v, r) in &long {
+            assert!((model_rest(&case, u, v) - r).abs() < 1e-12, "{name}: {u}-{v}");
+            assert!(case.cage.motif_rested.contains(&(u.min(v), u.max(v))));
+        }
+
+        // Relax under the adopted flags: the long steps end near the deposit length.
+        let mut st = pipeline::AssemblyState::default();
+        let out = pipeline::fold_plain(&mut case, &cfg.flags, &mut st).expect("fold");
+        for &(u, v, r) in &long {
+            let l = out.pos.dist(u, v);
+            assert!((l - r).abs() < 0.03, "{name}: step {u}-{v} relaxed to {l} nm, motif {r}");
+            assert!(l > 0.66, "{name}: step {u}-{v} pulled back towards the helical rest: {l}");
+        }
+        // And the report counts no covalent step outside its band.
+        let r = check(&case, &out.relax, None, CheckOptions::default());
+        assert_eq!(r.covalent_outside_relaxed, 0, "{name}");
+
+        // Legacy: no flank report, nothing governed, the same case as before this cage.
+        let legacy = build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::legacy_python())
+            .expect("the coarse template builds");
+        assert!(legacy.kl_motif.as_ref().is_none_or(|r| r.flanks.is_empty()), "{name}");
+        assert_eq!(legacy.cage.n_flank_sites, 0);
+        assert_eq!(legacy.cage.n_covalent_rested, 0);
+        assert!(legacy.cage.motif_rested.is_empty());
+        assert!(!Flags::legacy_python().kl_flank_motif);
+        // The motif without the flank flag: weld cage on, flanks off, nothing rested.
+        let opts = CaseOptions { kl_flank_motif: false, ..CaseOptions::new() };
+        let bare = build_case(&d.dat, &d.forces, &d.txt, &opts).expect("builds");
+        assert!(bare.kl_motif.as_ref().is_some_and(|r| r.flanks.is_empty()));
+        assert_eq!(bare.cage.n_covalent_rested, 0);
+        for &(u, v, r) in &long {
+            let built = bare.pos_built.dist(u, v);
+            assert!((model_rest(&bare, u, v) - built).abs() < 1e-9, "{name}: built rest kept");
+            assert!((built - r).abs() > 0.05, "{name}: the built step differs from the motif's");
+        }
+    }
+    if seen == 0 {
+        eprintln!("{}", rnatwine_core::registry::skip_notice("the flank cage on a design"));
     }
 }

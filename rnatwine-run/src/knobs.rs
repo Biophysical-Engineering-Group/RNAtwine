@@ -247,8 +247,21 @@ pub const TWIST_AXES: &[&str] = &rnatwine_core::solve::twist::TwistAxis::NAMES;
 pub const CROSSOVER_REST_SOURCES: &[&str] =
     &rnatwine_core::io::elastic_build::CrossoverRestSource::NAMES;
 
+/// The two duplex rest sources, in the order the panel offers them.
+pub const DUPLEX_REST_SOURCES: &[&str] = &rnatwine_core::io::elastic_build::DuplexRestSource::NAMES;
+
 /// The two crossover-linkage closures, in the order the panel offers them.
 pub const CROSSOVER_UNITS: &[&str] = &rnatwine_core::config::CrossoverUnit::NAMES;
+
+/// The two helical-stack fits, in the order the panel offers them.
+pub const STACK_FITS: &[&str] = &rnatwine_core::config::StackFitMode::NAMES;
+
+/// Choices for the `curvature_scale` knob.
+pub const CURVATURE_SCALES: &[&str] = &rnatwine_core::solve::curvature::CurvScale::NAMES;
+
+/// Choices for the `crossover_rest_target` knob.
+pub const CROSSOVER_REST_TARGETS: &[&str] =
+    &rnatwine_core::model::build::CrossoverRestTarget::NAMES;
 
 /// The five KL template families, in the order the panel offers them.
 ///
@@ -260,7 +273,7 @@ pub const TEMPLATE_SOURCES: &[&str] =
 
 /// Every editable knob, in panel order.
 ///
-/// 45 of the 48 `Flags` fields; `coax_chain` and the two reference paths are
+/// 46 of the 49 `Flags` fields; `coax_chain` and the two reference paths are
 /// excluded, with the reasons in [`NOT_KNOBS`].
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -425,6 +438,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("kl_flank_motif"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("kl_cage_ramp"),
             group: G::KlRegisterPose,
             kind: Kind::Bool,
@@ -482,6 +503,30 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("curvature_wall"),
+            group: G::StackingAForm,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("segment_split_declared"),
+            group: G::StackingAForm,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("curvature_scale"),
+            group: G::StackingAForm,
+            kind: Kind::Choice(CURVATURE_SCALES),
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("twist_scale"),
             group: G::StackingAForm,
             kind: Kind::Num { min: 0.0, max: 100.0, speed: 0.02 },
@@ -503,6 +548,38 @@ pub fn knobs() -> Vec<Knob> {
             kind: Kind::Choice(TWIST_AXES),
             unit: "",
             provenance: P::AdoptedConfig,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("stack_fit"),
+            group: G::StackingAForm,
+            kind: Kind::Choice(STACK_FITS),
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("stack_axis_smooth"),
+            group: G::StackingAForm,
+            kind: Kind::Num { min: 0.0, max: 200.0, speed: 0.5 },
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("steric_relief"),
+            group: G::StackingAForm,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("export_seam_span"),
+            group: G::StackingAForm,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
             changes_the_case: false,
         },
         // ── crossovers ──────────────────────────────────────────────────────
@@ -539,9 +616,25 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("crossover_rest_target"),
+            group: G::Crossovers,
+            kind: Kind::Choice(CROSSOVER_REST_TARGETS),
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("crossover_rest_source"),
             group: G::Crossovers,
             kind: Kind::Choice(CROSSOVER_REST_SOURCES),
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("duplex_rest_source"),
+            group: G::Crossovers,
+            kind: Kind::Choice(DUPLEX_REST_SOURCES),
             unit: "",
             provenance: P::Measured,
             changes_the_case: true,
@@ -675,6 +768,22 @@ pub fn knobs() -> Vec<Knob> {
         },
         Knob {
             spec: spec("seam_braces"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("backbone_wall"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("coaxial_seam_stack"),
             group: G::Junctions,
             kind: Kind::Bool,
             unit: "",

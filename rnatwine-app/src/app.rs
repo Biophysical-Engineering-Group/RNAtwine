@@ -766,8 +766,19 @@ impl RnatwineApp {
                 // These atoms belong to the previous coordinates; dropping the cache stops
                 // the atomistic view showing the last run's geometry under this run's metrics.
                 self.atoms = None;
+                // Fall back to the coarse view rather than rebuilding the atomistic one.
+                // A full-atom rebuild costs several times the solve it follows (tens of
+                // seconds on the largest designs against a few for the solve), so a run
+                // launched from the atomistic view would otherwise stall on geometry the
+                // user has not asked to see yet. The view is one click away, and the
+                // Export button builds its own atoms regardless of the representation.
                 if self.representation == Representation::Atomistic {
-                    self.build_atomistic();
+                    self.representation = Representation::Coarse;
+                    self.atomistic_note = Some(
+                        "Switched to the coarse view for this run — the atomistic rebuild \
+                         costs several times the solve. Pick Atomistic again to rebuild it."
+                            .to_string(),
+                    );
                 }
                 self.tab = if previous.is_some() { Tab::Compare } else { Tab::Results };
                 self.job = None;
@@ -2101,6 +2112,23 @@ impl RnatwineApp {
             ui.label("KL formed");
             ui.label(format!("{}/{}", r.kl_formed.0, r.kl_formed.1));
             ui.end_row();
+            // Its own row, next to the fraction it is not part of: a KL with no partner
+            // is unrestrained by design, not a loop that failed to form.
+            if r.kl_unpaired > 0 {
+                ui.label("KL unpaired (no partner, unrestrained)");
+                let partnered = r.kl_unpaired_partner_in_structure;
+                let text = if partnered > 0 {
+                    format!("{} — {partnered} WITH A DOT-BRACKET PARTNER", r.kl_unpaired)
+                } else {
+                    r.kl_unpaired.to_string()
+                };
+                ui.label(RichText::new(text).color(if partnered > 0 {
+                    ui_hex(palette::RED)
+                } else {
+                    ui_hex(palette::BLUE)
+                }));
+                ui.end_row();
+            }
             ui.label("stacks disturbed");
             ui.label(format!("{}/{}", r.stacks.0, r.stacks.1));
             ui.end_row();

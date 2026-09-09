@@ -67,6 +67,8 @@ fn tiny_scene() -> Scene {
             stalled: false,
             n_iter: 100,
             kl_formed: (0, 1),
+            kl_unpaired: 0,
+            kl_unpaired_partner_in_structure: 0,
             n_clashes: 1,
             n_contacts_soft: 0,
             rmsd_nm: 0.01,

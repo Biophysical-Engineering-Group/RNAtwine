@@ -65,6 +65,88 @@ fn half_declared_entries_land_in_incomplete() {
     assert_eq!(f.incomplete[0].0, "1");
 }
 
+/// One half-declared entry over `[(1, 6)]`, with the dot-bracket supplied by the caller:
+/// `paired` brackets the range against a partner, `external` leaves it unbracketed.
+fn half_declared(tag: &str, structure: &str) -> PseudoknotFile {
+    let p = write(
+        tag,
+        &format!(
+            "Structure:\n{structure}\nPseudoknots info:\n\
+             {{'1': {{'ind_fwd': [(1, 6)], 'ind_rev': [], 'E': -7.0, 'dE': 0.5}}}}\n"
+        ),
+    );
+    read_pseudoknots(&p).expect("a half-declared entry is readable")
+}
+
+#[test]
+fn a_half_declared_entry_whose_range_is_unbracketed_is_external() {
+    // Positions 1-6 are unpaired; the `[` run further along has no closing partner, so
+    // the layer yields no helix at all.
+    let f = half_declared("ext.txt", ".......[[[[[[.......");
+    let u = classify_unpaired(&f);
+    assert_eq!(u.len(), 1);
+    assert_eq!(u[0].key, "1");
+    assert_eq!(u[0].range, Some((1, 6)));
+    assert_eq!(u[0].class, UnpairedKlClass::External);
+}
+
+#[test]
+fn a_half_declared_entry_the_dot_bracket_pairs_is_partner_in_structure() {
+    let f = half_declared("part.txt", ".[[[[[[.......]]]]]]");
+    let u = classify_unpaired(&f);
+    assert_eq!(u.len(), 1);
+    assert_eq!(u[0].range, Some((1, 6)));
+    assert_eq!(
+        u[0].class,
+        UnpairedKlClass::PartnerInStructure,
+        "the structure pairs 1-6 to 14-19, so the loop has a partner the model would drop"
+    );
+}
+
+#[test]
+fn nesting_brackets_over_the_range_are_not_a_partner() {
+    // Round brackets are the hairpin stem, not a pseudoknot layer: a KL sitting in a
+    // hairpin loop is still partnerless.
+    let f = half_declared("nest.txt", "(((((((......)))))))");
+    assert_eq!(classify_unpaired(&f)[0].class, UnpairedKlClass::External);
+}
+
+#[test]
+fn without_a_dot_bracket_or_a_range_the_class_is_unclassified() {
+    let p = write(
+        "unclass.txt",
+        "Pseudoknots info:\n\
+         {'1': {'ind_fwd': [(1, 6)], 'ind_rev': [], 'E': -7.0, 'dE': 0.5}, \
+          '2': {'ind_fwd': [], 'ind_rev': [], 'E': -7.0, 'dE': 0.5}}\n",
+    );
+    let f = read_pseudoknots(&p).unwrap();
+    let u = classify_unpaired(&f);
+    // No `Structure:` line, so neither test applies to the first entry either.
+    assert_eq!(u.len(), 2);
+    assert!(u.iter().all(|x| x.class == UnpairedKlClass::Unclassified), "{u:?}");
+    assert_eq!(u[1].range, None, "an entry declaring neither side has no range");
+}
+
+#[test]
+fn classification_is_in_file_order_and_covers_both_classes() {
+    let p = write(
+        "both.txt",
+        "Structure:\n.[[[[[[.......]]]]]]{{{{{{...\nPseudoknots info:\n\
+         {'ext': {'ind_fwd': [(21, 26)], 'ind_rev': [], 'E': -7.0, 'dE': 0.5}, \
+          'part': {'ind_fwd': [], 'ind_rev': [(1, 6)], 'E': -7.0, 'dE': 0.5}}\n",
+    );
+    let f = read_pseudoknots(&p).unwrap();
+    assert!(f.kissing_loops.is_empty(), "neither entry declares both halves");
+    let u = classify_unpaired(&f);
+    let got: Vec<(&str, UnpairedKlClass)> = u.iter().map(|x| (x.key.as_str(), x.class)).collect();
+    assert_eq!(
+        got,
+        vec![("ext", UnpairedKlClass::External), ("part", UnpairedKlClass::PartnerInStructure)]
+    );
+    // The declared side is whichever one is non-empty.
+    assert_eq!(u[1].range, Some((1, 6)));
+}
+
 #[test]
 fn missing_section_is_an_error() {
     let p = write("none.txt", "Structure:\n(((...)))\n");

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use crate::geom::{dot, sub, Positions, Vec3};
 use crate::io::elastic_build::EdgeClass;
+use crate::io::pyfurnace_pk::{UnpairedKl, UnpairedKlClass};
 use crate::linalg::{det, mat_vec, matmul, transpose, Mat3};
 use crate::model::kissing_loop::{twist_error_with, KL_REFERENCE_TWIST_DEG};
 use crate::model::{RelaxationCase, Termination};
@@ -227,6 +228,37 @@ pub fn stack_rise_change(
 /// (built +31 deg/step, relaxed -36) reads several hundred.
 pub const WINDING_DEFECT_DEG: f64 = 180.0;
 
+/// Axis curvature of every restrained window, degrees per step, at one geometry.
+///
+/// The observable `solve::curvature` restrains, re-derived here so the report carries it
+/// whether or not the term is attached. `scale` must match the term's, or the report
+/// describes a different reduction from the one the wall priced. Windows are in
+/// `segments` order.
+#[must_use]
+pub fn stack_curvature_deg(
+    pos: &Positions,
+    segments: &[Vec<(usize, usize)>],
+    scale: crate::solve::curvature::CurvScale,
+) -> Vec<f64> {
+    use crate::solve::curvature::{curv_windows, curvature, MIN_CURV_BP};
+    curv_windows(segments, &[], MIN_CURV_BP, scale)
+        .into_iter()
+        .filter_map(|(w, _)| curvature(pos, &w).map(f64::to_degrees))
+        .collect()
+}
+
+/// Median, p90 and max of a curvature list, degrees; all zero for an empty list.
+#[must_use]
+pub fn curvature_quantiles(deg: &[f64]) -> (f64, f64, f64) {
+    if deg.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut v = deg.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let q = |f: f64| v[(((v.len() - 1) as f64) * f).round() as usize];
+    (q(0.5), q(0.9), v[v.len() - 1])
+}
+
 /// Per-stack net twist deviation, degrees: the sum over the stack's steps of the
 /// per-step twist change from built to relaxed, each wrapped to `(-180, 180]`.
 ///
@@ -333,8 +365,31 @@ pub struct RelaxationReport {
     pub crossover_built_nm: f64,
     /// Median rest length of the crossover edges, nm; NaN when there are none.
     pub crossover_rest_nm: f64,
+    /// Duplex edges (rung and cross-diagonal) rested off their built length by
+    /// `duplex_rest_source = "aform"`. Always 0 under `"built"`.
+    ///
+    /// Read beside `validate`'s malformed-rung count: that count is how many pairs the
+    /// build drew outside the A-form rung band, this is how many rests were moved to
+    /// close them, and the two disagree wherever a malformed pair's rung edge was
+    /// omitted (a caged kissing loop's pairs) or a cross-diagonal moved without its rung.
+    pub duplex_rest_retargeted: usize,
+    /// Largest built -> ideal move over those edges, nm; 0.0 when none moved.
+    pub duplex_rest_max_move_nm: f64,
+    /// Number of backbone-class (covalent, non-crossover) edges.
+    pub covalent_n: usize,
+    /// Covalent edges whose BUILT length lies outside the wall band around their rest
+    /// ([`crate::pipeline::covalent_wall_band`]; `[0.40, 0.75]` nm for a standard step).
+    pub covalent_outside_built: usize,
+    /// The same count at the scored geometry.
+    pub covalent_outside_relaxed: usize,
+    /// Longest covalent edge at the scored geometry, nm; NaN when there are none.
+    pub covalent_max_nm: f64,
     /// Per-loop detail, in `case.kissing_loops` order.
     pub kl: Vec<KlDetail>,
+    /// Half-declared pseudoknot entries, from [`RelaxationCase::unpaired_loops`]: kissing
+    /// loops with no partner, restrained by nothing. **Not** in `kl` and so not in
+    /// [`Self::kl_total`] — an unpaired KL is not a loop that failed to form.
+    pub unpaired_kl: Vec<UnpairedKl>,
     /// Number of helix segments.
     pub stacks_total: usize,
     /// Segments whose rise per base pair moved by more than `rise_tol_nm`.
@@ -361,6 +416,15 @@ pub struct RelaxationReport {
     /// `KL_TARGET_NM`, or the KL motif rung when the case carries motif references. A
     /// loop on the bKL motif has its own on [`KlDetail::gap_target_ang`].
     pub kl_gap_target_ang: f64,
+    /// Per-window axis curvature at the scored geometry, degrees
+    /// ([`stack_curvature_deg`]).
+    pub curvature_deg: Vec<f64>,
+    /// The same at the as-built geometry.
+    pub curvature_built_deg: Vec<f64>,
+    /// `(above CURV_THRESHOLD_DEG, above CURV_CEILING_DEG)` at build.
+    pub curvature_exceed_built: (usize, usize),
+    /// The same counts at the scored geometry.
+    pub curvature_exceed_relaxed: (usize, usize),
     /// Where the twist reference and gap target came from: `"constants"` or `"motif"`.
     /// Under `"motif"` each [`KlDetail::reference`] names the motif that scored that loop.
     pub kl_reference_source: &'static str,
@@ -409,6 +473,66 @@ impl RelaxationReport {
         s
     }
 
+    /// The unpaired-KL line for the relax report: how many kissing loops have no partner,
+    /// and which. `None` when there are none, so a design without any reports as before.
+    ///
+    /// Belongs beside the `KL formed` line, never inside its fraction.
+    #[must_use]
+    pub fn unpaired_kl_line(&self) -> Option<String> {
+        if self.unpaired_kl.is_empty() {
+            return None;
+        }
+        let keys: Vec<String> = self
+            .unpaired_kl
+            .iter()
+            .map(|u| match u.range {
+                Some((a, b)) => format!("{} [{a}-{b}] {}", u.key, u.class.as_str()),
+                None => format!("{} [no range] {}", u.key, u.class.as_str()),
+            })
+            .collect();
+        Some(format!(
+            "KL unpaired       {}, unrestrained   ({})   [no partner declared, so no cage, \
+             no register restraint and no formed test — NOT part of the KL formed \
+             fraction above]",
+            self.unpaired_kl.len(),
+            keys.join("; ")
+        ))
+    }
+
+    /// The line for unpaired entries whose range the dot-bracket DOES pair to another
+    /// region: this model drops an interaction the design declares. `None` when there are
+    /// none.
+    ///
+    /// Worded so it cannot be read as a restatement of [`Self::unpaired_kl_line`] — a
+    /// loop with nowhere to go and a loop whose partner is programmed elsewhere are
+    /// different findings.
+    #[must_use]
+    pub fn unpaired_kl_partner_line(&self) -> Option<String> {
+        let with: Vec<&UnpairedKl> = self
+            .unpaired_kl
+            .iter()
+            .filter(|u| u.class == UnpairedKlClass::PartnerInStructure)
+            .collect();
+        if with.is_empty() {
+            return None;
+        }
+        let keys: Vec<String> = with
+            .iter()
+            .map(|u| match u.range {
+                Some((a, b)) => format!("{} [{a}-{b}]", u.key),
+                None => u.key.clone(),
+            })
+            .collect();
+        Some(format!(
+            "*** {} UNPAIRED KL(S) HAVE A PARTNER IN THE DOT-BRACKET: {}. The structure \
+             pairs that range to another region, so THIS MODEL LEAVES OUT AN INTERACTION \
+             THE DESIGN DECLARES. Check whether the partner is programmed under a \
+             separate pseudoknot key. ***",
+            with.len(),
+            keys.join(", ")
+        ))
+    }
+
     /// Python's `kl_formed` dict.
     #[must_use]
     pub fn kl_formed_map(&self) -> HashMap<String, bool> {
@@ -444,9 +568,22 @@ impl RelaxationReport {
             Termination::Abnormal => "ABNORMAL TERMINATION",
         };
         let s = self.kl_split();
+        // Absent rather than zero: the fragment appears only for a design that has one.
+        let unpaired = if self.unpaired_kl.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " | KLs unpaired {} ({} with a dot-bracket partner)",
+                self.unpaired_kl.len(),
+                self.unpaired_kl
+                    .iter()
+                    .filter(|u| u.class == UnpairedKlClass::PartnerInStructure)
+                    .count()
+            )
+        };
         format!(
             "{} nt | E {:.4} ({}, {} iter) | RMSD {:.3} nm | crossovers {:.2}-{:.2} A | \
-             KLs formed {}/{} (pre {}/{}, travelled {}/{}) | stacks disturbed {}/{}, winding \
+             KLs formed {}/{} (pre {}/{}, travelled {}/{}){} | stacks disturbed {}/{}, winding \
              defects {} | clashes<0.45nm {}",
             self.n_nt,
             self.energy_final,
@@ -461,6 +598,7 @@ impl RelaxationReport {
             s.pre_closed_total,
             s.travelled_formed,
             s.travelled_total,
+            unpaired,
             self.stacks_disturbed,
             self.stacks_total,
             self.winding_defects,
@@ -476,11 +614,18 @@ pub struct CheckOptions {
     pub twist_tol_deg: f64,
     /// Per-stack rise-change tolerance, nm. Default [`RISE_TOL_NM`].
     pub rise_tol_nm: f64,
+    /// Which curvature reduction the report describes. Must match the run's
+    /// `curvature_scale` flag, or the two disagree about what a reading means.
+    pub curvature_scale: crate::solve::curvature::CurvScale,
 }
 
 impl Default for CheckOptions {
     fn default() -> Self {
-        Self { twist_tol_deg: TWIST_TOL_DEG, rise_tol_nm: RISE_TOL_NM }
+        Self {
+            twist_tol_deg: TWIST_TOL_DEG,
+            rise_tol_nm: RISE_TOL_NM,
+            curvature_scale: crate::solve::curvature::CurvScale::default(),
+        }
     }
 }
 
@@ -514,6 +659,23 @@ pub fn check(
             cx_max = cx_max.max(l);
             cx_built.push(pos_b.dist(a, b));
             cx_rest.push(case.model.stretch.rest_len[k]);
+        }
+    }
+    // Covalent steps against the wall band, at both geometries, whether or not the
+    // wall is attached: the count is the diagnostic the wall exists to drive down.
+    let band = crate::pipeline::covalent_wall_band();
+    let mut cov_n = 0;
+    let mut cov_out_built = 0;
+    let mut cov_out_relaxed = 0;
+    let mut cov_max = f64::NAN;
+    for (k, (&(a, b), &cls)) in case.edges.iter().zip(case.edge_class.iter()).enumerate() {
+        if cls == EdgeClass::Backbone {
+            let rest = case.model.stretch.rest_len[k];
+            cov_n += 1;
+            cov_out_built += usize::from(band.overshoot(pos_b.dist(a, b) - rest) != 0.0);
+            let l = pos_r.dist(a, b);
+            cov_out_relaxed += usize::from(band.overshoot(l - rest) != 0.0);
+            cov_max = if cov_max.is_nan() { l } else { cov_max.max(l) };
         }
     }
     let any_cx = !cx_built.is_empty();
@@ -573,6 +735,16 @@ pub fn check(
     let rise = stack_rise_change(pos_b, pos_r, &case.segments);
     let net_twist = stack_net_twist_deviation(pos_b, pos_r, &case.segments);
     let winding_defects = net_twist.iter().filter(|d| d.abs() > WINDING_DEFECT_DEG).count();
+    // Axis curvature at both geometries, so the report says what the cap moved.
+    let curv_b = stack_curvature_deg(pos_b, &case.segments, opts.curvature_scale);
+    let curv_r = stack_curvature_deg(pos_r, &case.segments, opts.curvature_scale);
+    let count = |v: &[f64]| {
+        (
+            v.iter().filter(|&&x| x > crate::solve::curvature::CURV_THRESHOLD_DEG).count(),
+            v.iter().filter(|&&x| x > crate::solve::curvature::CURV_CEILING_DEG).count(),
+        )
+    };
+    let (curv_ex_b, curv_ex_r) = (count(&curv_b), count(&curv_r));
     let cl = clashes(pos_r, &case.pairs);
     let n_hard = cl.iter().filter(|c| c.d_nm < CLASH_HARD_NM).count();
 
@@ -593,7 +765,14 @@ pub fn check(
         crossover_n: cx_built.len(),
         crossover_built_nm,
         crossover_rest_nm,
+        duplex_rest_retargeted: case.duplex_retarget.len(),
+        duplex_rest_max_move_nm: case.duplex_retarget.max_move_nm,
+        covalent_n: cov_n,
+        covalent_outside_built: cov_out_built,
+        covalent_outside_relaxed: cov_out_relaxed,
+        covalent_max_nm: cov_max,
         kl,
+        unpaired_kl: case.unpaired_loops.clone(),
         stacks_total: case.segments.len(),
         stacks_disturbed: rise.iter().filter(|&&r| r > opts.rise_tol_nm).count(),
         worst_rise_change_nm: if rise.is_empty() {
@@ -604,6 +783,10 @@ pub fn check(
         rise_change_nm: rise,
         net_twist_deviation_deg: net_twist,
         winding_defects,
+        curvature_deg: curv_r,
+        curvature_built_deg: curv_b,
+        curvature_exceed_built: curv_ex_b,
+        curvature_exceed_relaxed: curv_ex_r,
         n_clashes_045: n_hard,
         closest_nonbonded_nm: cl.first().map_or(f64::NAN, |c| c.d_nm),
         clash_pairs: cl,

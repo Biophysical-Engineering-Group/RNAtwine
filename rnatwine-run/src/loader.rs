@@ -128,7 +128,9 @@ pub fn load_and_solve_paths(
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.kl_flank_motif = flags.kl_flank_motif;
     opts.elastic.crossover_rest_source = flags.crossover_rest_source;
+    opts.elastic.duplex_rest_source = flags.duplex_rest_source;
 
     let t0 = std::time::Instant::now();
     let mut case =
@@ -143,7 +145,12 @@ pub fn load_and_solve_paths(
         .with_context(|| format!("fold_plain({name})"))?;
     let solve_s = t1.elapsed().as_secs_f64();
 
-    let report = check(&case, &out.relax, None, CheckOptions::default());
+    let report = check(
+        &case,
+        &out.relax,
+        None,
+        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
+    );
 
     // One evaluation supplies both the total and the split, so the strain map
     // and the energy it is captioned with come from the same geometry.
@@ -190,7 +197,15 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
         stalled: false,
         per_vertex_energy: eg.per_vertex.clone(),
     };
-    let report = check(&case, &relax, None, CheckOptions::default());
+    let report = check(
+        &case,
+        &relax,
+        None,
+        CheckOptions {
+            curvature_scale: Flags::adopted().curvature_scale,
+            ..CheckOptions::default()
+        },
+    );
     let scene = build_scene(
         name,
         &case,

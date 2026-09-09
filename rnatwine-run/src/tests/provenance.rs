@@ -21,7 +21,7 @@ fn an_adopted_run_says_adopted_and_a_changed_one_says_it_is_not() {
 
 #[test]
 fn the_dat_stamp_is_exactly_one_line() {
-    // The E header line is the only placement the Python reader tolerates.
+    // One line so the sidecar's last line is the verdict, readable with `tail -1`.
     for f in [Flags::adopted(), edited()] {
         let s = dat_stamp(&f);
         assert_eq!(s.lines().count(), 1, "the dat stamp must be one line: {s}");
@@ -38,46 +38,78 @@ fn the_dat_stamp_is_exactly_one_line() {
 }
 
 #[test]
-fn stamping_a_dat_leaves_the_header_and_every_body_row_untouched() {
-    // The stamp must be additive to line 2 and invisible everywhere else.
-    let src = "t = 0\nb = 1000.0 1000.0 1000.0\nE = 0 0 0\n1.0 2.0 3.0 0 0 1 1 0 0\n4.0 5.0 6.0 0 0 1 1 0 0\n";
-    let out = stamp_dat(src, &edited());
-    let a: Vec<&str> = src.lines().collect();
-    let b: Vec<&str> = out.lines().collect();
-    assert_eq!(a.len(), b.len(), "the stamp changed the line count");
-    assert_eq!(a[0], b[0]);
-    assert_eq!(a[1], b[1]);
-    assert_eq!(&a[3..], &b[3..], "a body row changed");
-    assert!(b[2].starts_with("E = 0 0 0"), "the E line's own content must survive: {}", b[2]);
-    assert!(b[2].contains("NON-ADOPTED"));
-}
-
-#[test]
-fn an_annotated_dat_still_round_trips_through_the_rust_reader() {
-    let dir = std::env::temp_dir().join("rnatwine-provenance-test");
+fn the_provenance_sidecar_sits_beside_the_dat_and_never_inside_it() {
+    let dir = std::env::temp_dir().join("rnatwine-provenance-sidecar");
     std::fs::create_dir_all(&dir).expect("scratch");
-    let p = dir.join("stamped.dat");
-    let src = "t = 0\nb = 1000.0 1000.0 1000.0\nE = 0 0 0\n1.5 2.5 3.5 0 0 1 1 0 0\n4.5 5.5 6.5 0 0 1 1 0 0\n";
-    std::fs::write(&p, stamp_dat(src, &edited())).expect("write");
+    let p = dir.join("relaxed.dat");
+    let src = "t = 0\nb = 1000.0 1000.0 1000.0\nE = 0 0 0\n1.0 2.0 3.0 0 0 1 1 0 0\n";
+    std::fs::write(&p, src).expect("write");
+    write_dat_provenance(&p, &edited()).expect("sidecar");
 
-    let cfg = rnatwine_core::io::read_configuration(&p).expect("the stamped .dat must parse");
-    assert_eq!(cfg.n(), 2, "the stamp was read as a particle");
-    assert!((cfg.com.row(0)[0] - 1.5).abs() < 1e-15);
-    assert!((cfg.com.row(1)[2] - 6.5).abs() < 1e-15);
-    assert!((cfg.box_size[0] - 1000.0).abs() < 1e-12);
+    // The configuration is untouched, byte for byte.
+    assert_eq!(std::fs::read_to_string(&p).expect("read"), src);
+
+    let side = dat_provenance_path(&p);
+    assert_eq!(side.file_name().expect("name"), "relaxed.dat.provenance.txt");
+    let text = std::fs::read_to_string(&side).expect("the sidecar must exist");
+    assert!(text.contains("NON-ADOPTED"), "{text}");
+    assert!(text.contains("curl_scale"), "{text}");
     std::fs::remove_file(&p).ok();
+    std::fs::remove_file(&side).ok();
 }
 
 #[test]
-fn re_stamping_replaces_rather_than_accumulates() {
-    let src = "t = 0\nb = 1 1 1\nE = 0 0 0\n1.0 2.0 3.0 0 0 1 1 0 0\n";
-    let once = stamp_dat(src, &edited());
-    let twice = stamp_dat(&once, &edited());
-    assert_eq!(once, twice, "a second stamp accumulated");
-    let re = stamp_dat(&once, &Flags::adopted());
-    assert!(re.lines().nth(2).expect("E line").contains("ADOPTED-PATH"));
-    assert!(!re.lines().nth(2).expect("E line").contains("NON-ADOPTED"));
-    assert_eq!(re.matches("# RNAtwine").count(), 1);
+fn a_rendered_configuration_carries_no_comment_in_its_header() {
+    // THE REGRESSION THIS FILE EXISTS FOR. An oxDNA configuration has no
+    // comment syntax and its three header lines are positional. A `#` comment
+    // appended to the `E =` line made `oxDNA_analysis_tools.describe` report
+    // five configurations in a single-frame file, and oxView reject the
+    // configuration and topology as incompatible. Nothing may put one back.
+    let dir = std::env::temp_dir().join("rnatwine-provenance-header");
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let p = dir.join("clean.dat");
+    let src = "t = 0\nb = 1000.0 1000.0 1000.0\nE = 0 0 0\n1.0 2.0 3.0 0 0 1 1 0 0\n";
+    std::fs::write(&p, src).expect("write");
+    write_dat_provenance(&p, &Flags::adopted()).expect("sidecar");
+
+    let text = std::fs::read_to_string(&p).expect("read");
+    for (i, line) in text.lines().take(3).enumerate() {
+        assert!(!line.contains('#'), "header line {i} carries a comment: {line}");
+    }
+    // The `E =` line must be exactly its five tokens, or a positional reader
+    // mis-measures the frame.
+    let e: Vec<&str> = text.lines().nth(2).expect("E line").split_whitespace().collect();
+    assert_eq!(e, vec!["E", "=", "0", "0", "0"], "the E line gained tokens");
+    std::fs::remove_file(&p).ok();
+    std::fs::remove_file(dat_provenance_path(&p)).ok();
+}
+
+#[test]
+fn rewriting_the_sidecar_replaces_rather_than_accumulates() {
+    let dir = std::env::temp_dir().join("rnatwine-provenance-rewrite");
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let p = dir.join("twice.dat");
+    std::fs::write(&p, "t = 0\nb = 1 1 1\nE = 0 0 0\n1.0 2.0 3.0 0 0 1 1 0 0\n").expect("w");
+
+    write_dat_provenance(&p, &edited()).expect("first");
+    write_dat_provenance(&p, &Flags::adopted()).expect("second");
+    let text = std::fs::read_to_string(dat_provenance_path(&p)).expect("read");
+    // A stale stamp describing different flags than the file beside it would be
+    // worse than none: the second write must leave no trace of the first.
+    assert!(text.contains("ADOPTED-PATH"), "{text}");
+    assert!(!text.contains("NON-ADOPTED"), "{text}");
+    assert!(!text.contains("curl_scale"), "the first write's deviations survived: {text}");
+
+    // Byte-equal to writing the adopted stamp onto a path that never carried
+    // another, which is the strongest statement of "replaces, not appends".
+    let fresh = dir.join("fresh.dat");
+    std::fs::write(&fresh, "t = 0\nb = 1 1 1\nE = 0 0 0\n1.0 2.0 3.0 0 0 1 1 0 0\n").expect("w");
+    write_dat_provenance(&fresh, &Flags::adopted()).expect("fresh");
+    assert_eq!(text, std::fs::read_to_string(dat_provenance_path(&fresh)).expect("read"));
+    std::fs::remove_file(&fresh).ok();
+    std::fs::remove_file(dat_provenance_path(&fresh)).ok();
+    std::fs::remove_file(&p).ok();
+    std::fs::remove_file(dat_provenance_path(&p)).ok();
 }
 
 #[test]

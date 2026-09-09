@@ -53,12 +53,16 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_ten_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_sixteen_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
-    // source, the export crossover closure and the three physics values the
-    // references were generated under. An eleventh difference means an adopted
-    // default leaked into the legacy set (or the reverse); a missing one means a
-    // legacy pin was dropped and a moved default now moves the goldens.
+    // source, the export crossover closure, the export stack fit, the covalent
+    // wall, the seam stack step, the flank cage, the all-atom steric relief and the
+    // three physics values the references were generated under. `curvature_wall` is NOT
+    // here: it is off in both sets, being opt-in. `duplex_rest_source` IS here: the
+    // adopted set takes a grossly misplaced pair's rests from A-form, the legacy set
+    // keeps the built lengths. A seventeenth means an adopted default leaked into the
+    // legacy set (or the reverse); a missing one means a legacy pin was dropped and a
+    // moved default now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
     let mut differ: Vec<&str> =
         FLAGS.iter().filter(|s| (s.get)(&a) != (s.get)(&l)).map(|s| s.name).collect();
@@ -66,15 +70,21 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_ten_fields() {
     assert_eq!(
         differ,
         [
+            "backbone_wall",
+            "coaxial_seam_stack",
             "crossover_rest_source",
             "crossover_unit",
             "curl_scale",
+            "duplex_rest_source",
             "k_diagonal_bend",
             "k_stack_scale",
             "kl_bkl_motif",
             "kl_cage_ramp",
+            "kl_flank_motif",
             "kl_template_source",
             "kl_weld_motif",
+            "stack_fit",
+            "steric_relief",
             "twist_axis",
         ]
     );
@@ -175,7 +185,19 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `kl_cage_ramp` (stiffness continuation) has none either: 94.
     // `crossover_rest_source` (deposit crossover rest) has none either: 95.
     // `crossover_unit` (export crossover closure) has none either: 96.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 96);
+    // `backbone_wall` (covalent step wall) has none either: 97.
+    // `coaxial_seam_stack` (seam stack step) has none either: 98.
+    // `kl_flank_motif` (flank cage) has none either: 99.
+    // `stack_fit` (export stack fit) has none either: 100.
+    // `curvature_wall` (per-step curvature harmonic and wall) has none either: 101.
+    // `stack_axis_smooth` (propagated-walk axis smoothing) has none either: 102.
+    // `export_seam_span` (exporter stacks across a design-coaxial seam) has none either: 103.
+    // `curvature_scale` (the scale the curvature rate is read at) has none either: 104.
+    // `crossover_rest_target` (what a retargeted crossover rests on) has none either: 105.
+    // `segment_split_declared` (split a stack at a declared bulge) has none either: 106.
+    // `steric_relief` (all-atom steric relief in the exporter) has none either: 107.
+    // `duplex_rest_source` (where a rung and its diagonals rest) has none either: 108.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 108);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -233,7 +255,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 51, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 63, "the in-scope flag count moved");
 }
 
 #[test]
@@ -266,9 +288,27 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 assert_ne!(t, "inferred");
                 FlagValue::Text("inferred".to_string())
             }
+            FlagValue::Text(t) if s.name == "duplex_rest_source" => {
+                // Poked to the NON-adopted value, since `aform` is now the default and
+                // writing the value a field already holds would test nothing.
+                assert_ne!(t, "built");
+                FlagValue::Text("built".to_string())
+            }
             FlagValue::Text(t) if s.name == "crossover_unit" => {
                 assert_ne!(t, "rotate");
                 FlagValue::Text("rotate".to_string())
+            }
+            FlagValue::Text(t) if s.name == "stack_fit" => {
+                assert_ne!(t, "grid");
+                FlagValue::Text("grid".to_string())
+            }
+            FlagValue::Text(t) if s.name == "curvature_scale" => {
+                assert_ne!(t, "per_step");
+                FlagValue::Text("per_step".to_string())
+            }
+            FlagValue::Text(t) if s.name == "crossover_rest_target" => {
+                assert_ne!(t, "deposit");
+                FlagValue::Text("deposit".to_string())
             }
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
@@ -314,9 +354,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        49,
-        "rendered {} keys; 49 in-scope flags render unconditionally \
-             (51 minus the two reference paths, which are None here)",
+        61,
+        "rendered {} keys; 61 in-scope flags render unconditionally \
+             (63 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -324,7 +364,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 51);
+    assert_eq!(f.to_toml_table().len(), 63);
 }
 
 #[test]
@@ -422,7 +462,14 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     assert_eq!(l.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
     assert!(!l.kl_cage_ramp, "the legacy set has no motif cage to ramp");
     assert_eq!(l.crossover_rest_source, CrossoverRestSource::Inferred);
+    assert!(!l.backbone_wall, "the references were generated without the covalent wall");
+    assert!(!l.coaxial_seam_stack, "the references were generated with hinged seams");
+    assert!(!l.kl_flank_motif, "the references were generated with free flanks");
+    assert!(!l.steric_relief, "the references were generated with no steric relief");
     let restored = Flags {
+        backbone_wall: true,
+        coaxial_seam_stack: true,
+        kl_flank_motif: true,
         kl_template_source: crate::model::build::TemplateChoice::Motif,
         kl_weld_motif: true,
         kl_bkl_motif: true,
@@ -430,6 +477,9 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         kl_cage_ramp: true,
         crossover_rest_source: CrossoverRestSource::Deposit,
         crossover_unit: CrossoverUnit::Deposit,
+        duplex_rest_source: crate::io::elastic_build::DuplexRestSource::Aform,
+        stack_fit: StackFitMode::Chained,
+        steric_relief: true,
         k_stack_scale: crate::units::K_STACK_SCALE,
         k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
         curl_scale: crate::units::CURL_SCALE,
@@ -480,4 +530,35 @@ fn crossover_unit_round_trips_and_refuses_an_unknown_name() {
     for n in CrossoverUnit::NAMES {
         assert_eq!(CrossoverUnit::parse(n).unwrap().as_str(), n);
     }
+}
+
+#[test]
+fn duplex_rest_source_round_trips_and_refuses_an_unknown_name() {
+    use crate::io::elastic_build::DuplexRestSource;
+    let mut f = Flags::default();
+    assert_eq!(f.duplex_rest_source, DuplexRestSource::Aform, "the adopted default");
+    assert_eq!(
+        Flags::legacy_python().duplex_rest_source,
+        DuplexRestSource::Built,
+        "the parity contract rests duplex edges where the Python references did"
+    );
+    f.duplex_rest_source = DuplexRestSource::Aform;
+    let t = f.to_toml_table();
+    assert_eq!(t["duplex_rest_source"].as_str(), Some("aform"));
+    let c = Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\n").unwrap();
+    assert_eq!(c.flags.duplex_rest_source, DuplexRestSource::Aform);
+    let e = Config::from_toml("[flags]\nduplex_rest_source = \"ideal\"\n").unwrap_err();
+    assert!(e.to_string().contains("duplex_rest_source"), "{e}");
+}
+
+#[test]
+fn aform_duplex_rests_without_the_cage_ramp_are_refused() {
+    // The continuation rides the ramp's stages; with the ramp off the retarget would be
+    // taken in one step, which is a different calculation from the one the flag names.
+    let e = Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\nkl_cage_ramp = false\n")
+        .unwrap_err();
+    let m = e.to_string();
+    assert!(m.contains("duplex_rest_source") && m.contains("kl_cage_ramp"), "{m}");
+    // Both on is accepted, and the adopted default has the ramp on already.
+    assert!(Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\n").is_ok());
 }

@@ -3,8 +3,21 @@
 //! Both stamps carry the same text as `crate::knobs::provenance_lines`, so a PDB
 //! and a `.dat` from one run cannot disagree.
 //!
-//! The `.dat` stamp goes on the `E =` line, the one line neither parser reads;
-//! oxView and the oxDNA binary are not tested against it.
+//! The PDB stamp goes inside the file, as `REMARK 250` records — a record type
+//! the PDB format defines, so it is legal to every reader.
+//!
+//! The `.dat` stamp goes in a SIDECAR, `<name>.dat.provenance.txt`, and never
+//! in the configuration. An earlier version appended it to the `E =` line, on
+//! the reasoning that no parser reads that line. That was wrong, and the
+//! failure was not subtle: an oxDNA configuration has no comment syntax, its
+//! three header lines are positional, and with the stamp present
+//! `oxDNA_analysis_tools.describe` reports **five** configurations in a
+//! single-frame file (one, once removed). oxView then pairs a misparsed frame
+//! against the topology and rejects the two as incompatible, so a relaxed
+//! structure could not be viewed at all.
+//!
+//! A stamp that makes the artefact unreadable is worse than no stamp, so the
+//! configuration a run writes is now exactly what a configuration should be.
 //!
 //! Long-form notes: docs/app.md
 
@@ -44,22 +57,36 @@ pub fn dat_stamp(f: &Flags) -> String {
     )
 }
 
-/// Append the stamp to a rendered `.dat`'s `E =` line.
+/// Where a configuration's provenance sidecar goes: `<dat path>.provenance.txt`.
 ///
-/// Text with fewer than three lines is returned unchanged.
+/// Derived by appending rather than by replacing the extension, so it can never
+/// collide with another file of the design (`<stem>.top`, `<stem>.txt`).
 #[must_use]
-pub fn stamp_dat(text: &str, f: &Flags) -> String {
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    if lines.len() < 3 {
-        return text.to_string();
+pub fn dat_provenance_path(dat_path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = dat_path.as_os_str().to_os_string();
+    name.push(".provenance.txt");
+    std::path::PathBuf::from(name)
+}
+
+/// Write the provenance sidecar beside a `.dat`.
+///
+/// Overwrites, so re-running into the same path cannot leave a stale stamp
+/// describing different flags than the configuration next to it.
+///
+/// # Errors
+/// Filesystem failures.
+pub fn write_dat_provenance(dat_path: &std::path::Path, f: &Flags) -> std::io::Result<()> {
+    // The same lines the PDB carries as `REMARK 250`, so a `.dat` and a PDB
+    // from one run cannot disagree. They already state the adopted-or-not
+    // verdict and name each deviating flag, so [`dat_stamp`]'s one-line form
+    // would only repeat them here.
+    let mut body = String::new();
+    for l in knobs::provenance_lines(f) {
+        body.push_str("# ");
+        body.push_str(&l);
+        body.push('\n');
     }
-    // Idempotent: re-stamping a file that already carries a stamp replaces it
-    // rather than accumulating.
-    let base = lines[2].split("# RNAtwine ").next().unwrap_or(&lines[2]).trim_end().to_string();
-    lines[2] = format!("{base}   {}", dat_stamp(f));
-    let mut out = lines.join("\n");
-    out.push('\n');
-    out
+    std::fs::write(dat_provenance_path(dat_path), body)
 }
 
 /// Insert `REMARK` records into a rendered PDB, directly after `TITLE`.

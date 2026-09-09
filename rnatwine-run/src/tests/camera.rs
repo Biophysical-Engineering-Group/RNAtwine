@@ -36,13 +36,46 @@ fn the_canonical_frame_is_invariant_to_flipping_the_input_axes() {
     }
 }
 
+fn ring_sorted_by_an_odd_permutation(n: usize, r: f64, z_wave: f64) -> Positions {
+    // The same ring with its two largest extents on y and x rather than x and y.
+    // `svd_right` sorts its columns by descending singular value, so this cloud
+    // needs a single column SWAP - an odd permutation, which leaves its basis
+    // left-handed (`det(vt) = -1`) even though every Jacobi rotation that built
+    // it was proper. `ring` sorts by the identity permutation, so on its own it
+    // never exercised this path, which is how a mirrored render shipped.
+    let rows: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = i as f64 / n as f64 * std::f64::consts::TAU;
+            [0.6 * r * t.sin(), r * t.cos(), z_wave * (2.0 * t).sin()]
+        })
+        .collect();
+    Positions::from_rows(&rows)
+}
+
 #[test]
 fn the_canonical_frame_stays_right_handed() {
-    // An odd number of sign flips is a reflection; RNA handedness is
-    // physical, so a mirrored render is a wrong picture.
+    // RNA handedness is physical, so a mirrored render is a wrong picture. Assert
+    // on the DETERMINANT OF THE BASIS, not on the flip product: the flip product
+    // was +1 on every design in the registry while four of them still rendered
+    // mirrored, because `svd_right`'s sort contributed the other reflection.
     for wave in [0.0, 0.5, 1.5, 4.0] {
-        let f = canonical_frame(&ring(48, 6.0, wave), None);
-        assert!(frame_det(f.flips) > 0.0, "wave {wave}: flips {:?}", f.flips);
+        for (fixture, f) in [
+            ("ring", canonical_frame(&ring(48, 6.0, wave), None)),
+            (
+                "odd-permutation ring",
+                canonical_frame(&ring_sorted_by_an_odd_permutation(48, 6.0, wave), None),
+            ),
+        ] {
+            let d = rnatwine_core::linalg::det(&f.axes);
+            assert!(
+                d > 0.0,
+                "{fixture}, wave {wave}: basis det {d} (flips {:?}, flip det {})",
+                f.flips,
+                frame_det(f.flips)
+            );
+            // `det > 0` on the rows IS the right-handedness statement for this
+            // basis, so there is nothing further to assert here.
+        }
     }
 }
 

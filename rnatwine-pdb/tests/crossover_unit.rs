@@ -52,19 +52,35 @@ fn helix_steps_are_untouched_and_the_output_is_deterministic() {
         }
         panic!("design inputs configured but {NAME} not found");
     };
-    let deposit = ExportOptions::default();
+    // Steric relief is pinned off in BOTH arms for the same reason the stack fit is
+    // pinned: it minimises over every atom at once, so it couples a crossover-flank
+    // move into every residue in the structure and there would be no untouched
+    // residue left to compare. The pass has its own tests.
+    let deposit = ExportOptions { steric_relief: false, ..Default::default() };
     assert_eq!(deposit.crossover_unit, CrossoverUnit::Deposit, "deposit is the default");
     let (p1, r1) = rnatwine_pdb::export(&case, &pos, &seq, &deposit).expect("export");
     let (p2, r2) = rnatwine_pdb::export(&case, &pos, &seq, &deposit).expect("export");
-    let (p0, r0) =
-        rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::legacy_python()).expect("export");
+    // The comparison baseline flips ONLY the crossover closure. `legacy_python()`
+    // also pins the stack fit to the grid, which moves every helical residue and
+    // would swamp what this test is isolating.
+    let rotate = ExportOptions {
+        crossover_unit: CrossoverUnit::Rotate,
+        steric_relief: false,
+        ..Default::default()
+    };
+    let (p0, r0) = rnatwine_pdb::export(&case, &pos, &seq, &rotate).expect("export");
 
     // Determinism: two runs bit-identical, coordinates and report.
     assert_eq!(p1, p2, "two deposit exports must be bit-identical");
     assert_eq!(r1.crossover_unit, r2.crossover_unit);
 
-    // The legacy path reports no crossover-unit work at all.
+    // The rotation path reports no crossover-unit work at all, and neither does
+    // the full legacy set.
     assert_eq!(r0.crossover_unit.n_steps, 0);
+    let (_, rl) =
+        rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::legacy_python()).expect("export");
+    assert_eq!(rl.crossover_unit.n_steps, 0);
+    assert!(rl.stack_chain.is_empty(), "the legacy stack fit has no chained fit to report");
 
     // Every residue not flanking a crossover step is identical to the legacy export,
     // and every crossover step was counted exactly once.

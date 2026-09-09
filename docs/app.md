@@ -401,8 +401,12 @@ From `Blocked`.
 
 It will not build regardless of a reference, and this is why.
 
-Always reported: a half-declared pseudoknot entry or an unreadable
-`.dat` is a real defect that the user must see in the list.
+Always reported: an unreadable `.dat` or a pseudoknot pair indexing past
+the configuration is a real defect that the user must see in the list. A
+half-declared entry is not one of these — it is a kissing loop with no
+partner, which builds unrestrained, so the row carries its count
+(`n_unpaired_kl`, and `n_unpaired_partner_in_structure` for the ones the
+dot-bracket does pair) instead of blocking the design.
 
 ### is_loadable
 

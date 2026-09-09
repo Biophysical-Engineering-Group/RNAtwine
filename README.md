@@ -274,16 +274,26 @@ which have no Python counterpart, at the physics values tuned against deposited
 structures (`k_stack_scale = 0.25`, `k_diagonal_bend = 8065.0`,
 `curl_scale = 0.1`), with every crossover edge rested on the deposit span
 (`crossover_rest_source = "deposit"`; the legacy `inferred` rests it on the
-design's own built span). A run wanting the legacy physics sets all nine keys
-explicitly:
+design's own built span), a covalent wall on every backbone step
+(`backbone_wall = true`), the stack step across every design-coaxial seam
+(`coaxial_seam_stack = true`) and the motif cage extended to the kissing-loop flank
+nucleotides (`kl_flank_motif = true`; all three in
+[docs/term_reference.md](docs/term_reference.md)). A run wanting the legacy physics
+sets all twelve keys explicitly:
 
 ```sh
 rnatwine relax <design>.dat \
   --set twist_axis=midpoint --set kl_template_source=coarse \
   --set kl_weld_motif=false --set kl_bkl_motif=false --set kl_cage_ramp=false \
   --set k_stack_scale=0.033333333333333333 --set k_diagonal_bend=459.5 \
-  --set curl_scale=0.5 --set crossover_rest_source=inferred
+  --set curl_scale=0.5 --set crossover_rest_source=inferred \
+  --set backbone_wall=false --set coaxial_seam_stack=false --set kl_flank_motif=false
 ```
+
+`curvature_wall` is OPT-IN and off in both sets, so it is not in that recipe. It caps
+per-step helix curvature at a ceiling derived from inner-fibre compression; on the two
+largest panel designs the coarse model cannot currently satisfy that ceiling, and the
+run ends unconverged. `docs/term_reference.md` carries the derivation and the numbers.
 
 Resetting only the five template/ramp flags gives the legacy geometry under the
 adopted physics, which is neither the legacy result nor the adopted one.
@@ -307,6 +317,34 @@ adopted physics, which is neither the legacy result nor the adopted one.
   [docs/pdb_export.md](docs/pdb_export.md)), and its summary reports how many
   crossover steps closed by the prior, by the phosphate rotation, or not at
   all, beside the seam defect count.
+* **Each kissing-loop half is registered against the deposited motif**
+  (`kl_flank_motif = true`, the adopted default; `false` is the legacy register
+  and is pinned on the parity path). The library unit is a nine-nucleotide
+  hairpin loop — two unpaired 5' flank nucleotides, six loop nucleotides, one
+  unpaired 3' flank — and the register puts each design nucleotide on the
+  library residue the motif's own site order gives it, so a half whose design
+  context carries no 5' flank keeps its loop on the library's loop residues
+  instead of sliding two positions along the unit. A flank nucleotide is placed
+  from the unit only where the coarse motif cages it, which is the deposited
+  `((..[[[[[[.))` context and nothing else; a flank outside that context stays
+  on the generic linker path, since the library has no geometry to offer it
+  there. On the reference set this removes every kl_flank seam defect and
+  brings the whole unit within 2.4 A of the coarse trace
+  ([docs/pdb_export.md](docs/pdb_export.md)).
+* **Helical stacks are fitted as one continuous body** (`stack_fit =
+  "chained"`, the adopted default; `"grid"` is the legacy per-piece fit and is
+  pinned on the parity path). A stack is split on equal coarse-axis TURNING
+  rather than equal length, and each piece after the first starts from its
+  predecessor's terminal base-pair frame advanced by one ideal A-form step, so
+  a join is continuous by construction instead of by agreement between two
+  independent superpositions. Bend and phase are continuous with no
+  45-degree ceiling, bounded only by the arc geometry the piece can hold. On
+  the reference set this leaves NO in-stack backbone defect at any join the
+  chain kept. The joins it does break are those where the coarse trace's
+  accumulated arc length outruns `RISE_ANG` per step by up to 11.7 A across a
+  stack, which no chain of ideal pieces can cover; the local step rise itself
+  is A-form at the median in every design, matching the 7PTQ deposit
+  ([docs/pdb_export.md](docs/pdb_export.md)).
 
 And the single most sensitive result — one design under `configs/coax_off.toml`
 with `kl_diag_scale=4.0`: **energy 924.888471, converged, 5/5 kissing loops

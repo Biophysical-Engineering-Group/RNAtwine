@@ -129,6 +129,98 @@ pub fn com_from_c1(site: [f64; 3], sense: f64) -> [f64; 3] {
     [rn * phi.cos(), rn * phi.sin(), site[2] + sense * KL_MOTIF_COM_AXIAL_NM]
 }
 
+// ─── the flank extension: six unpaired nucleotides between loop and stems ──────────
+//
+// Extracted from the same four 7PTQ chain C loops as the 20 baked sites, in the same
+// frame (12-loop-site Kabsch mean, cylinder frame), by the same C1' -> centre-of-mass
+// footing map; the flanks ride along on the loop superposition and are not fitted.
+
+/// Unpaired flank nucleotides of the motif: 6 further sites, indices `20..26`.
+pub const N_FLANK: usize = 6;
+/// Loop, stem-terminal and flank sites together.
+pub const N_SITES_EXT: usize = N_SITES + N_FLANK;
+
+/// Strand I 5' flank sites, `(5' site, 3' site)`: the two unpaired nucleotides between
+/// stem I's 5'-strand closing site and `I1`, in 5'->3' order.
+pub const FLANK_I_5: (usize, usize) = (20, 21);
+/// Strand I 3' flank site: the unpaired nucleotide between `I6` and stem I's 3'-strand
+/// closing site.
+pub const FLANK_I_3: usize = 22;
+/// Strand J 5' flank sites, `(5' site, 3' site)`: between stem J's 5'-strand closing site
+/// and `J6`, in 5'->3' order.
+pub const FLANK_J_5: (usize, usize) = (23, 24);
+/// Strand J 3' flank site: between `J1` and stem J's 3'-strand closing site.
+pub const FLANK_J_3: usize = 25;
+
+/// C1' coordinates of the six flank nucleotides, nm, in the frame of
+/// [`KL_MOTIF_C1_SITES_NM`]. Residues (PDB 7PTQ chain C; I 5' flank / I 3' flank / J 5'
+/// flank / J 3' flank per loop): 300,301 / 308 / 234,235 / 242; 327,328 / 335 / 195,196 /
+/// 203; 367,368 / 375 / 169,170 / 177; 400,401 / 408 / 136,137 / 144.
+pub const KL_MOTIF_FLANK_C1_SITES_NM: [[f64; 3]; N_FLANK] = [
+    [-0.58936, -0.05252, 0.56235],
+    [-0.63959, -0.20217, 0.04533],
+    [0.37742, 0.81301, 0.94572],
+    [-0.54391, 0.24018, -0.54102],
+    [-0.53218, 0.43620, -0.01316],
+    [0.03759, -0.92104, -0.94416],
+];
+
+/// Strand sense of the flank sites for the footing map: that of the loop strand each
+/// belongs to (+1 for strand I, -1 for strand J), as [`KL_MOTIF_SENSE`] assigns the loop
+/// and stem sites. Mapping each flank in its own stem's cylinder frame instead moves the
+/// sites by 0.003-0.019 nm; the local-step sense moves the four 5' flanks by
+/// `2 * KL_MOTIF_COM_AXIAL_NM` = 0.065 nm along z, inside the deposit's per-site error.
+pub const KL_MOTIF_FLANK_SENSE: [f64; N_FLANK] = [1.0, 1.0, 1.0, -1.0, -1.0, -1.0];
+
+/// Centre-of-mass coordinates of the flank sites, nm: [`KL_MOTIF_FLANK_C1_SITES_NM`]
+/// through [`com_from_c1`] with [`KL_MOTIF_FLANK_SENSE`], rounded as the baked sites are
+/// (the test `the_flank_sites_are_the_footing_map_of_their_c1_sites` holds the
+/// difference under 1e-5 nm).
+pub const KL_MOTIF_FLANK_COM_SITES_NM: [[f64; 3]; N_FLANK] = [
+    [-0.54840, -0.03949, 0.59473],
+    [-0.59743, -0.17773, 0.07771],
+    [0.36349, 0.74941, 0.97810],
+    [-0.50914, 0.21456, -0.57341],
+    [-0.50134, 0.39687, -0.04554],
+    [0.04946, -0.85514, -0.97655],
+];
+
+/// RMS displacement of each flank site across the four deposited loops after the loop
+/// superposition, A (C1' footing). For scale: loop sites 0.13-0.29, stem-terminal sites
+/// 0.48-1.52. The six-site flank block's pairwise RMSD between loops is 0.65-0.94 A
+/// (loop block 0.28-0.46, stem-terminal block 1.17-2.07): not loop-tight, but tighter
+/// than the stem sites already caged at `K_KL_PHYSICAL`, so the flanks are caged at the
+/// same stiffness.
+pub const KL_MOTIF_FLANK_SPREAD_ANG: [f64; N_FLANK] = [0.36, 0.62, 0.46, 0.42, 0.63, 0.35];
+
+/// The covalent step from the second 5' flank nucleotide into the first loop nucleotide
+/// on the centre-of-mass footing, nm: mean over the four loops of both halves (I:
+/// 0.714, range 0.701-0.732; J: 0.716, range 0.683-0.754). Every other step through the
+/// flanks is helical (0.507-0.562 nm; the same footing reads 0.516 for a loop step and
+/// 0.523 for a stem step). It is why a motif-caged covalent step is rested on the motif
+/// distance and why the covalent wall's upper limit sits above 0.72 nm.
+pub const KL_MOTIF_FLANK_STEP_INTO_LOOP_NM: f64 = 0.715;
+
+/// Centre-of-mass position of extended site `a` (`0..N_SITES` baked, `N_SITES..N_SITES_EXT`
+/// flanks), nm.
+#[must_use]
+pub fn ext_site(a: usize) -> [f64; 3] {
+    if a < N_SITES {
+        KL_MOTIF_COM_SITES_NM[a]
+    } else {
+        KL_MOTIF_FLANK_COM_SITES_NM[a - N_SITES]
+    }
+}
+
+/// Distance between two extended motif sites on the centre-of-mass footing, nm; equal to
+/// [`site_dist`] for two baked sites. Plain arithmetic, as `site_dist`.
+#[must_use]
+pub fn site_dist_ext(a: usize, b: usize) -> f64 {
+    let (p, q) = (ext_site(a), ext_site(b));
+    let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
 /// Distance between two motif sites on the centre-of-mass footing, nm.
 ///
 /// Plain arithmetic (no fused multiply-add), so the value is the same wherever it is computed.
@@ -306,6 +398,192 @@ pub fn stem_terminal_sites(
     out
 }
 
+/// The flank nucleotides of a 6-bp loop, as nucleotide indices in motif site order
+/// `20..26`; `None` where the design does not have the motif's flank on that side.
+///
+/// By sequence, never by distance, and only in the motif's own context: a 5' flank pair
+/// is taken when the stem's 5'-strand closing site (`stems`, from
+/// [`stem_terminal_sites`]) sits exactly three nucleotides 5' of the loop's first
+/// nucleotide with both nucleotides between unpaired; a 3' flank when the 3'-strand
+/// closing site sits exactly two nucleotides 3' of the loop's last with the one between
+/// unpaired. A loop with no stem found on a side, or with another number of unpaired
+/// nucleotides there, gets no flank sites on that side: the motif geometry describes
+/// the deposited `((..[[[[[[.))` context and nothing else.
+#[must_use]
+pub fn flank_sites(
+    pairs: &[(usize, usize)],
+    kl_pairs: &[(usize, usize)],
+    stems: &[Option<usize>; N_SITES - N_LOOP],
+) -> [Option<usize>; N_FLANK] {
+    let mut out = [None; N_FLANK];
+    if kl_pairs.len() != N_BP {
+        return out;
+    }
+    let paired: HashSet<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let free = |n: usize| !paired.contains(&n);
+    // (stem 5'-strand closing site, loop 5' end) -> the two flank nucleotides.
+    let five = |s5: Option<usize>, first: usize| -> Option<(usize, usize)> {
+        let s5 = s5?;
+        (s5 + 3 == first && free(s5 + 1) && free(s5 + 2)).then_some((s5 + 1, s5 + 2))
+    };
+    // (stem 3'-strand closing site, loop 3' end) -> the flank nucleotide.
+    let three = |s3: Option<usize>, last: usize| -> Option<usize> {
+        let s3 = s3?;
+        (last + 2 == s3 && free(last + 1)).then_some(last + 1)
+    };
+    let (i_first, i_last) = (kl_pairs[0].0, kl_pairs[N_BP - 1].0);
+    let (j_first, j_last) = (kl_pairs[0].1, kl_pairs[N_BP - 1].1);
+    if let Some((a, b)) = five(stems[0], i_first) {
+        out[FLANK_I_5.0 - N_SITES] = Some(a);
+        out[FLANK_I_5.1 - N_SITES] = Some(b);
+    }
+    out[FLANK_I_3 - N_SITES] = three(stems[1], i_last);
+    if let Some((a, b)) = five(stems[4], j_last) {
+        out[FLANK_J_5.0 - N_SITES] = Some(a);
+        out[FLANK_J_5.1 - N_SITES] = Some(b);
+    }
+    out[FLANK_J_3 - N_SITES] = three(stems[5], j_first);
+    out
+}
+
+/// What the flank cage did for one loop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlankCageReport {
+    /// The loop's assignment key.
+    pub key: String,
+    /// Which motif supplied the rests: `"KL"` or `"bKL"`.
+    pub motif: &'static str,
+    /// Flank sites found and caged (0..=6 for a KL, 0..=3 for a bKL).
+    pub n_flank_sites: usize,
+    /// Cage edges appended for this loop (every pair touching a flank site).
+    pub n_edges: usize,
+    /// Covalent steps between two motif sites whose backbone edge was rested on the motif
+    /// distance, `(u, v, rest_nm)`; they carry no second edge.
+    pub covalent_rested: Vec<(usize, usize, f64)>,
+    /// Bending triples whose three nucleotides are all motif sites and whose rest angle
+    /// was set to the motif's, `(a, b, c)`.
+    pub bends_rested: Vec<(usize, usize, usize)>,
+    /// Extended site -> nucleotide, as the cage saw it (`None` for a site the design lacks).
+    pub sites: Vec<Option<usize>>,
+    /// Why nothing was caged, when nothing was.
+    pub skipped: Option<String>,
+}
+
+/// Rest angle of the bending triple over extended motif sites `(a, b, c)`, radians, from
+/// the motif's centre-of-mass geometry `site(k)`, in the bend term's convention: the
+/// turning angle between the legs `b - a` and `c - b` (zero for a straight chain), as
+/// `ElasticModel::new` measures it on `pos0`.
+#[must_use]
+pub fn motif_angle(site: impl Fn(usize) -> [f64; 3], a: usize, b: usize, c: usize) -> f64 {
+    let (p, q, r) = (site(a), site(b), site(c));
+    let u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    let v = [r[0] - q[0], r[1] - q[1], r[2] - q[2]];
+    let nu = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+    let nv = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    ((u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (nu * nv)).clamp(-1.0, 1.0).acos()
+}
+
+/// Every cage edge over the extended sites that the loop and weld cages did not
+/// append, for one loop: all pairs that touch a flank site; and the covalent steps
+/// between two motif sites, which those cages skipped, returned in `covalent_rested`.
+///
+/// `have` is the model's normalised edge set; `covalent` its backbone-class edges. A
+/// pair in `covalent` gets no cage edge; the caller rests its backbone edge on the motif
+/// distance instead: one edge per pair, one rest per member, the deposit's. Any other
+/// pair already in `have` is skipped. `k` is the closing-restraint stiffness.
+#[must_use]
+pub fn flank_edges(
+    key: &str,
+    kl_pairs: &[(usize, usize)],
+    pairs: &[(usize, usize)],
+    have: &HashSet<(usize, usize)>,
+    covalent: &HashSet<(usize, usize)>,
+    k: f64,
+    max_gap: usize,
+) -> (Vec<KlEdge>, FlankCageReport) {
+    let mut rep = FlankCageReport {
+        key: key.to_string(),
+        motif: "KL",
+        n_flank_sites: 0,
+        n_edges: 0,
+        covalent_rested: Vec::new(),
+        bends_rested: Vec::new(),
+        sites: Vec::new(),
+        skipped: None,
+    };
+    if kl_pairs.len() != N_BP {
+        rep.skipped = Some(format!(
+            "loop has {} pairs, not {N_BP}; the motif's flanks assume a full loop",
+            kl_pairs.len()
+        ));
+        return (Vec::new(), rep);
+    }
+    let stems = stem_terminal_sites(pairs, kl_pairs, max_gap);
+    let flanks = flank_sites(pairs, kl_pairs, &stems);
+    rep.n_flank_sites = flanks.iter().filter(|f| f.is_some()).count();
+    let mut nt: Vec<Option<usize>> = Vec::with_capacity(N_SITES_EXT);
+    nt.extend(kl_pairs.iter().map(|&(a, _)| Some(a)));
+    nt.extend(kl_pairs.iter().map(|&(_, b)| Some(b)));
+    nt.extend(stems.iter().copied());
+    nt.extend(flanks.iter().copied());
+    let new =
+        ext_cage_edges(&nt, N_SITES, have, covalent, |a, b| (site_dist_ext(a, b), k), &mut rep);
+    rep.sites = nt;
+    if new.is_empty() && rep.n_flank_sites == 0 {
+        rep.skipped = Some("no flank nucleotide in the motif's context on either side".into());
+    }
+    (new, rep)
+}
+
+/// The all-pairs walk shared by the KL and bKL flank cages: over the extended site ->
+/// nucleotide map `nt` (sites `n_baked..` are flanks), every pair touching a flank site
+/// that is not yet on the model becomes a cage edge, and every covalent pair (a backbone
+/// step between two motif sites) is recorded in `rep.covalent_rested` with the motif
+/// distance for the caller to rest the backbone edge on — no cage edge is laid over it, so
+/// every pair keeps exactly one edge. A pair of two baked sites that is neither is the loop
+/// or weld cage's business — present, or withheld by the phase gate — and is left alone.
+/// `rest_k` gives each site pair's rest and stiffness.
+pub(crate) fn ext_cage_edges(
+    nt: &[Option<usize>],
+    n_baked: usize,
+    have: &HashSet<(usize, usize)>,
+    covalent: &HashSet<(usize, usize)>,
+    rest_k: impl Fn(usize, usize) -> (f64, f64),
+    rep: &mut FlankCageReport,
+) -> Vec<KlEdge> {
+    let mut new: Vec<KlEdge> = Vec::new();
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    for a in 0..nt.len() {
+        for b in a + 1..nt.len() {
+            let (Some(u), Some(v)) = (nt[a], nt[b]) else { continue };
+            if u == v {
+                continue;
+            }
+            let key = (u.min(v), u.max(v));
+            let is_covalent = covalent.contains(&key);
+            if b < n_baked && !is_covalent {
+                continue;
+            }
+            if !seen.insert(key) {
+                continue;
+            }
+            let (rest_nm, k) = rest_k(a, b);
+            if is_covalent {
+                // One edge per pair: the backbone edge is rested on the motif distance
+                // by the caller, and no cage edge is laid over it.
+                rep.covalent_rested.push((u, v, rest_nm));
+                continue;
+            }
+            if have.contains(&key) {
+                continue;
+            }
+            new.push(KlEdge { u, v, rest_nm, k });
+        }
+    }
+    rep.n_edges = new.len();
+    new
+}
+
 /// What the weld cage did for one loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeldCageReport {
@@ -408,6 +686,9 @@ pub struct KlMotifRefs {
     pub bkl: BTreeMap<String, MotifRefs>,
     /// Per restrained loop, what the weld cage did; empty unless `kl_weld_motif`.
     pub welds: Vec<WeldCageReport>,
+    /// Per restrained loop, what the flank cage did; empty unless `kl_flank_motif` (and
+    /// `kl_weld_motif`, which it extends).
+    pub flanks: Vec<FlankCageReport>,
 }
 
 /// One motif's scoring references for one loop.
@@ -448,6 +729,7 @@ impl KlMotifRefs {
             register_template: register_template(),
             bkl: BTreeMap::new(),
             welds: Vec::new(),
+            flanks: Vec::new(),
         }
     }
 

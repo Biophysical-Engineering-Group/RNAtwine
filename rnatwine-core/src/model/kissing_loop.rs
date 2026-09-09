@@ -651,7 +651,14 @@ pub struct BulgeRestRecord {
 ///
 /// Mutates `model.stretch.rest_len` (not `bend.l_avg`, computed from `pos0`); operates on
 /// **KL-unit runs**, not isolated nucleotides, since the two leading steps need different lengths.
-pub fn correct_bulge_rest(model: &mut ElasticModel, runs: &[Vec<usize>]) -> Vec<BulgeRestRecord> {
+/// `protect` lists steps (normalised) the motif cage has rested on the deposit distance;
+/// they are left alone, the motif being the one authority on a step between two of its
+/// sites (the library lengths here were fitted on another footing).
+pub fn correct_bulge_rest(
+    model: &mut ElasticModel,
+    runs: &[Vec<usize>],
+    protect: &BTreeSet<(usize, usize)>,
+) -> Vec<BulgeRestRecord> {
     let mut idx: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (n, &(a, b)) in model.stretch.edges.iter().enumerate() {
         idx.insert((a.min(b), a.max(b)), n);
@@ -679,7 +686,7 @@ pub fn correct_bulge_rest(model: &mut ElasticModel, runs: &[Vec<usize>]) -> Vec<
         for (a, b, tgt) in proposals {
             let key = (a.min(b), a.max(b));
             let Some(&n) = idx.get(&key) else { continue };
-            if seen.contains(&key) {
+            if seen.contains(&key) || protect.contains(&key) {
                 continue;
             }
             if model.stretch.rest_len[n] <= BULGE_REST_MIN_NM {

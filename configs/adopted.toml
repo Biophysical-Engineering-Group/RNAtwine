@@ -6,7 +6,9 @@
 # the default, so a moved default cannot silently change what this file means.
 
 [flags]
+backbone_wall = true
 brace_long_scale = 1.0
+coaxial_seam_stack = true
 bulge_pairs = true
 bulge_rest = true
 capsule_radius_nm = "none"
@@ -18,6 +20,8 @@ crossover_natural = true
 crossover_rest = true
 crossover_rest_source = "deposit"
 crossover_unit = "deposit"
+stack_fit = "chained"
+steric_relief = true
 crossover_scale = 8.0
 curl_scale = 0.1
 curl_term = true
@@ -28,12 +32,19 @@ kl_bend_balance = true
 kl_bend_balance_k = 80000.0
 kl_bkl_motif = true
 kl_cage_ramp = true
+
+# A declared pair more than half a pair-width from the A-form ideal was never placed
+# as a pair by the design tool; its rests come from A-form instead of from the built
+# coordinates, walked there across the cage ramp. A pair within that threshold keeps
+# its built rest, so a well-built design is unaffected to the last digit.
+duplex_rest_source = "aform"
 kl_coaxial = true
 kl_coaxial_n_stem = 6
 kl_coaxial_scale = 6.0
 kl_diag_scale = "none"
 kl_fixture = true
 kl_fixture_k = "none"
+kl_flank_motif = true
 kl_formed_rest = false
 kl_half_all = true
 kl_half_k = 50000.0

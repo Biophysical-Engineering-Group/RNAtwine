@@ -120,7 +120,8 @@ and when any loop exceeds `CAGE_RAMP_TRIGGER_NM` (0.4 nm) it scales the stiffnes
 *all* cage edges through `CAGE_RAMP_STAGES` (1e-3, 1e-2, 1e-1), relaxing from the
 previous stage's pose under `CAGE_RAMP_STAGE_MAXITER` (3000) each, then restores the
 assembled stiffness by copy - never by dividing back - and runs the final relax with the
-plain fold's options from the last stage's pose. Rest lengths never change. The final
+plain fold's options from the last stage's pose. Cage rest lengths never change; a
+retargeted duplex rest rides the same stages, which the next section covers. The final
 record's `energy0` / `grad_norm0` are re-read at the built geometry under the full
 stiffness, so `grad_ratio` measures the whole solve rather than the last stage.
 
@@ -134,6 +135,31 @@ to measure, so the legacy path is untouched.
 A stage that hits its cap is a warm start, not a result: stage energies are under a
 scaled cage and are not comparable to the final energy. Stages are reported beside the
 four metrics (CLI `cage ramp` lines, `Summary::ramp` in the run file).
+
+### The duplex rest continuation
+
+From `pub const DUPLEX_REST_STAGE_FRACTIONS` and the same stage loop.
+
+A duplex rest retargeted by `duplex_rest_source = "aform"` can start 4.4 nm from its new
+rest at `K_STACK`, which is a gradient of order 3e5 pN: applied at once, the first
+L-BFGS-B step fails its line search. The rest is therefore walked from its built length
+to the ideal across the stage boundaries the stiffness ramp already has, reaching the
+ideal only at the final relax.
+
+The two schedules are different quantities and are deliberately not read off one number.
+The stiffness scale spans three decades (1e-3, 1e-2, 1e-1) because what it tames is a
+cage gradient; the rest schedule is a fraction of a DISTANCE and is linear in the stage
+index (0.25, 0.50, 0.75) because the travel has to be spread evenly. `set_rest_fraction`
+writes the ideal exactly at fraction 1, never an interpolation of it, so the final relax
+runs on the assembled value the way the restored stiffness does.
+
+Only a rest that actually moves is staged: the trigger is the rung band `validate`
+already documents (`RUNG_TOL_NM`, 0.020 nm), so no new threshold is introduced and a
+healthy stack - already at the ideal to ~1e-4 nm - takes no continuation at all. Because
+the continuation needs stages to ride, `duplex_rest_source = "aform"` with
+`kl_cage_ramp = false` is refused at config load rather than silently taking the whole
+step in one iteration. Retarget count and largest move are reported beside the four
+metrics (CLI `duplex rests` line, `AbRow::duplex_rest_retargeted` in an A/B row).
 
 ## `rnatwine-core/src/solve/capsule.rs`
 

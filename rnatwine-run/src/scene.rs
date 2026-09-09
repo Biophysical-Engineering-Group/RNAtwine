@@ -370,6 +370,12 @@ pub struct ReportSummary {
     pub n_iter: usize,
     /// KLs formed / total.
     pub kl_formed: (usize, usize),
+    /// Kissing loops with no partner declared, restrained by nothing. Never inside
+    /// `kl_formed`: an unpaired loop is not a loop that failed to form.
+    pub kl_unpaired: usize,
+    /// Of those, the ones whose range the dot-bracket pairs to another region — the model
+    /// is then leaving out an interaction the design declares.
+    pub kl_unpaired_partner_in_structure: usize,
     /// **Hard** clashes, under `CLASH_HARD_NM` = 0.45 nm — `report.n_clashes_045`,
     /// not `clash_pairs.len()`, which counts the wider 0.60 nm reporting cutoff.
     pub n_clashes: usize,
@@ -726,6 +732,14 @@ pub fn build_scene(
             stalled: report.stalled,
             n_iter: report.n_iter,
             kl_formed: (report.kl_formed_n(), report.kl_total()),
+            kl_unpaired: report.unpaired_kl.len(),
+            kl_unpaired_partner_in_structure: report
+                .unpaired_kl
+                .iter()
+                .filter(|u| {
+                    u.class == rnatwine_core::io::pyfurnace_pk::UnpairedKlClass::PartnerInStructure
+                })
+                .count(),
             n_clashes: report.n_clashes_045,
             n_contacts_soft: report.clash_pairs.len() - report.n_clashes_045,
             rmsd_nm: report.rmsd_nm,

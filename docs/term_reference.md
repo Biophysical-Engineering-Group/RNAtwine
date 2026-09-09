@@ -949,9 +949,20 @@ fails; the choice is reported on `RelaxationCase::template_source`.
 
 #### Errors
 
-`Error::Inconsistent` when the pseudoknot file half-declares an entry, or when
-`template_from` names a key that is absent or open. Also propagates read and
-parse failures.
+`Error::Inconsistent` when `template_from` names a key that is absent or open, when
+`kl_weld_motif` or `kl_bkl_motif` is set under any template but the motif, or when a
+loop the dot-bracket classifies as a bKL has a pair count the branched motif cannot
+describe. Also propagates read and parse failures.
+
+A half-declared pseudoknot entry is NOT an error. It is a kissing loop with no
+partner — a loop pointing out of the design has none to declare — so it takes no
+cage, no register template, no formed test and no pull, never becomes a
+`KissingLoop`, and the build proceeds. Each one is classified against the file's own
+dot-bracket and carried on `RelaxationCase::unpaired_loops`: `External` when the
+declared range is not bracket-paired (the ordinary case), `PartnerInStructure` when
+it is, which means the model omits an interaction the dot-bracket declares and the
+relax report says so on a line of its own. Python's `merge_incomplete` key
+arithmetic is not ported: no partner is invented.
 
 ### Module notes
 
@@ -1192,9 +1203,81 @@ stem braces, fixture and half cages, all of which skip edges already present, so
 motif's rests win wherever both would restrain the same pair. This is what locks the
 loop to the stem ends, weld twist included, without a twist-term weld step.
 
+### Flank cage
+
+From `pub fn flank_sites(`, `pub fn flank_edges(`, `pub fn ext_cage_edges(`, `pub fn
+motif_angle(` and the `KL_MOTIF_FLANK_*` constants; `bkl_motif::flank_sites` /
+`bkl_motif::flank_edges` for the branched motif.
+
+`kl_flank_motif = true` (the default) extends the weld cage — it does nothing without
+`kl_weld_motif`, and the case's `kl_motif.flanks` is then empty — to the unpaired
+nucleotides between a caged loop and its stems, which the 20-site motif left to the
+covalent chain alone: each such nucleotide was held by two `K_BACKBONE` edges between
+rigidly caged neighbours, and on the boxes and the pore the KL flank steps were the
+longest backbone edges of the solve (median 0.78 nm, up to 0.91) and the largest
+per-class defect population in the exports.
+
+**Sites.** The motif is extended to 26 sites (`N_SITES_EXT`): the 20 baked sites and,
+per half, two 5' flank sites and one 3' flank site (`FLANK_I_5`, `FLANK_I_3`,
+`FLANK_J_5`, `FLANK_J_3`; sites 20..26), extracted from the same four 7PTQ chain C
+loops, in the same loop frame, through the same C1' -> COM footing map with the loop
+strand's sense (`KL_MOTIF_FLANK_C1_SITES_NM`, `KL_MOTIF_FLANK_SENSE`,
+`KL_MOTIF_FLANK_COM_SITES_NM`; the test holds the map to 1e-5 nm). Their scatter
+across the four loops is 0.35-0.63 A per site (`KL_MOTIF_FLANK_SPREAD_ANG`) — looser
+than the loop's 0.13-0.29 but tighter than the stem-terminal sites already caged at
+`K_KL_PHYSICAL`, so they are caged at the same stiffness.
+
+**Where they are.** By sequence and only in the motif's own context (`flank_sites`): a
+5' flank pair is taken when the stem's 5'-strand closing site sits exactly three
+nucleotides 5' of the loop's first nucleotide with both between unpaired; a 3' flank
+when the 3'-strand closing site sits exactly two nucleotides 3' of the loop's last with
+the one between unpaired. A side with no stem found, or another number of unpaired
+nucleotides, gets no flank sites (the deposited context is `((..[[[[[[.))`); the
+report's `n_flank_sites` says how many of six were found and the CLI's `flank cage`
+line sums them per design.
+
+**Edges.** Every pair touching a flank site, against loop, stem and flank sites, at
+`k_kl`, rests `site_dist_ext` (135 per loop with both stems), appended after the weld
+cage into the loop's `cage_edges` and into `governed`. Being cage edges they are
+measured by the cage ramp: a flank built more than `CAGE_RAMP_TRIGGER_NM` from its
+motif rest triggers the ramp for its loop as an open loop would (the single-loop
+fixture's flank sits 0.6 nm from the motif at build, so the ramp now runs there).
+
+**Covalent steps: one rest per member.** A backbone step between two motif sites —
+the ten loop steps, the four stem steps, the ten flank steps — keeps its one backbone
+edge and has its rest set to the motif distance (`covalent_rested`,
+`CageCoverage::n_covalent_rested`, `motif_rested`); no cage edge is laid over it, so
+no pair carries two edges. This is what holds the 0.71 nm step from the second 5'
+flank into the first loop nucleotide (`KL_MOTIF_FLANK_STEP_INTO_LOOP_NM`; 0.701-0.732 in
+the four loops) at its deposited length instead of pulling it to 0.51 — the covalent
+wall's band follows the rest. The two rest-length retargets (`bulge_rest`,
+`crossover_rest`) skip a motif-rested step: their library lengths were fitted on
+another footing and would otherwise overwrite it. Likewise every **bending triple**
+over three motif sites rests at the motif's turning angle (`motif_angle`;
+`bends_rested`, `CageCoverage::n_bends_rested`; 22 per loop) — the built angle would
+pull against the cage at every flank and loop step (it did: 860 pN·nm of bend on the
+five-helix tile before this rule).
+
+**`kl_release_flank`.** A caged flank nucleotide is a governed site: no built-rest
+brace touches it and `kl_release_flank` no longer decides it. Flanks the motif does not
+reach — a loop with a stem missing or a non-standard flank count, the bKL's first 5'
+flank — stay under `kl_release_flank` exactly as before.
+
+**bKL.** The branched motif is extended to 28 sites (`bkl_motif::N_SITES_EXT`), but
+only three are caged, per the two-instance 8TVZ check: the hairpin's second 5' flank
+(`FLANK_I_5B`, instances 1.26 A apart) and 3' flank (`FLANK_I_3`, 0.79 A) at `k_kl`,
+the bulge's 3' flank (`FLANK_J_3`, 2.02 A) at `K_BKL_FLANK_J3` = `K_KL_PHYSICAL *
+(0.44 / 2.02)^2` = 1423.4 pN/nm by the same inverse-variance rule as `K_BKL_BRANCH`
+(an edge touching both `fJ_3` and a C5 site takes the softer `K_BKL_BRANCH`). The
+hairpin's first 5' flank (`FLANK_I_5A`) is NOT caged: the two instances place it 4.6 A
+apart with a 0.37 vs 0.69 nm step to its neighbour, so one of the two models is wrong
+there, and no step through it is rested. The bulge half has no 5' flank (C5 abuts
+`J6`). Covalent steps rested per bKL: 23 (ten loop, five flank, six stem, the C5 -> J6
+kink at its deposited 0.83 nm, the C5 -> C3 opposite-strand step).
+
 ### One authority per member
 
-Under the motif template every nucleotide the loop cage or the weld cage restrains is a
+Under the motif template every nucleotide the loop cage, the weld cage or the flank cage restrains is a
 *governed* site (`CageCoverage::governed`: a caged loop's 12 loop sites, its welded stem
 terminal sites and, for a bKL, its branch sites). A built-rest brace whose either endpoint
 is governed is not added. A brace from a flank or bulge nucleotide to a loop site rests on
@@ -1219,7 +1302,8 @@ The loop cage itself yields to the covalent edge: the template's offset-1 intra-
 entries land on the five backbone steps of each half, which keep their built edge
 (`CageCoverage::n_covalent_skipped`, 10 per KL-motif loop); the other 56 entries fix
 the half's shape without them. Dropping the duplicates moves the panel energies by
-under 1 pN nm (3HT 54.36 -> 55.32).
+under 1 pN nm (3HT 54.36 -> 55.32). Under `kl_flank_motif` those steps keep the one
+edge but take the motif's rest (Flank cage, above).
 
 What was dropped is recorded per family in `CageCoverage::legacy_dropped` and printed
 on the CLI's cage line. Under every other template `governed` is empty and every
@@ -1238,6 +1322,7 @@ Interactions when the motif is the template:
   silently.
 
 Defaults: `kl_template_source = "motif"`, `kl_weld_motif = true`, `kl_bkl_motif = true`,
+`kl_flank_motif = true`, `backbone_wall = true`, `coaxial_seam_stack = true`,
 `twist_axis = "one_turn"` and `kl_cage_ramp = true` (stiffness continuation for a loop
 built far from its cage rests; see docs/numerics.md, `solve/cageramp.rs`) are
 `Flags::default()` and are written explicitly in `configs/adopted.toml`, together with the
@@ -1248,10 +1333,10 @@ physics values tuned against deposited structures (`k_stack_scale = 0.25`,
 legacy set — `coarse`, no weld, no bKL motif, no ramp, `midpoint`, span-classified
 crossovers rested on the inferred built length (`crossover_rest_source = "inferred"`),
 and the legacy physics `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`,
-`curl_scale = 0.5` (`units::*_LEGACY`) — is `Flags::legacy_python()` /
-`CaseOptions::legacy_python()`, which the parity tests build on because the Python
-references were generated under it. The legacy set differs from the adopted set in
-exactly those nine fields, and the physics values are pinned there rather than inherited,
+`curl_scale = 0.5` (`units::*_LEGACY`), no covalent wall, no seam stack step and no
+flank cage — is `Flags::legacy_python()` / `CaseOptions::legacy_python()`, which the
+parity tests build on because the Python references were generated under it. The legacy
+set differs from the adopted set in exactly those thirteen fields, and the physics values are pinned there rather than inherited,
 so moving an adopted default cannot move the parity contract. `configs/coax_off.toml` pins
 the same four geometry keys, since its calibration was made under them, with its own
 physics values; it does not name `crossover_rest_source`, so it loads with the default
@@ -2030,6 +2115,60 @@ into a rigid tetrahedron: the two rungs plus four connecting edges fully
 determine four points. Edges already present are not filtered here (the
 builder dedupes), and rest lengths come from `pos`, so pass BUILT
 coordinates.
+
+### Design-coaxial seams as stack steps
+
+From `pub struct CoaxialSeam`, `coaxial_seams`, `seam_stack_struts`, `seam_bend_triples`,
+`merge_seam_segments`.
+
+The segmenter (`solve::rigid::helix_segments`) splits a helix wherever the pair list
+stops running `(i, j) -> (i + 1, j - 1)`: at a nick, a strand change, a bulge. Where two
+such segments are stacked end to end at the built geometry — the design's own coaxial
+continuation, 17 on the five-helix tile, 57-63 on the boxes and the pore — the built
+model gave the seam step ONE backbone edge (`K_BACKBONE`, 2631 pN/nm) on the continuous
+strand and one coaxial-junction strut (`solve::junction::COAXIAL_K_SEP`, 300 pN/nm)
+between the nearest nucleotides, while an interior step carries two diagonals at
+7.5e4 / 8065 pN/nm, four bending triples and a twist step. A seam could therefore hinge
+for a few pN·nm: on the flexible-lid box ten of 57 seams had opened their rise from 0.43
+to 0.60-0.69 nm or turned their rungs by up to 73 degrees after the relax.
+
+**Seam test.** A base pair at one END of segment `lo` and a base pair at one end of
+segment `hi`, joined by a covalent step `nt -> nt + 1` on one strand, with built pair
+midpoints within `units::COAXIAL_STEP_MID_NM` (0.6 nm) and rung vectors within
+`units::COAXIAL_STEP_RUNG_DEG` (45 degrees) — the same numbers
+`io::elastic_build::classify_edges_topological` uses to tell a coaxial step from a
+crossover. A pair interior to its segment never seams. Each segment end carries at most
+one seam (nearest wins); a one-pair segment is its own head and tail and may seam on
+both sides.
+
+**Orientation.** The two pairs are stored oriented so that slot 0 of `p1` and `p2` is one
+physical strand and slot 1 the other (`hi_swapped` records that the stored tuple of `hi`
+had the strands the other way round); `lo_rev` / `hi_rev` record whether each stored
+segment is walked backwards to reach / leave the seam. With that, the seam step
+`p1 -> p2` is exactly a within-segment step `(i, j) -> (i + 1, j - 1)`.
+
+**What is added** (flag `coaxial_seam_stack`, default on, legacy off):
+
+* the twist-dominant diagonal `(p1.0, p2.1)` at the builder's raw `K_STACK` and the
+  bend-sensitive diagonal `(p2.0, p1.1)` at `K_DIAGONAL_BEND_SOFT`, both at built rests,
+  appended BEFORE the `k_stack_scale` and `k_diagonal_bend` rescales so they land at the
+  same delivered stiffness as every other diagonal;
+* on the strand the chain does NOT continue through, the two bending triples centred on
+  its seam nucleotides, each reaching one pair into a segment, at `EI_STRAND`, resting at
+  built angles (`ElasticModel::append_bend_triples`); the continuous strand has its
+  triples from the chain already;
+* one merged pair run per seam chain for the twist term (`merge_seam_segments`), so the
+  seam step and the one-turn chords across it are restrained. Every other term (curl,
+  propeller, crossover, junctions, seam braces, KL cages) and the report keep the
+  original segments.
+
+A diagonal already present (a brace or cage edge on the same pair) is not doubled and is
+counted; a seam whose four nucleotides all lie in one KL-coaxial stem run is left to that
+term and counted; the coaxial-junction strut stays (counted). The CLI reports all of it
+on one `coaxial seams` line. The synthetic tests split an ideal duplex into two segments
+and check that the seam gets exactly the interior step's members, that a rigid hinge
+about the seam costs nothing before and something after, and that a one-pair segment
+between two stacks merges into one run in a consistent orientation.
 
 ### K_AXIAL
 
@@ -3646,6 +3785,273 @@ using `%` would put negative deviations 360 deg out.
 
 ---
 
+## `rnatwine-core/src/solve/curvature.rs`
+
+### The curvature observable
+
+From `pub fn curvature`.
+
+How far the duplex axis turns across one base-pair step, read from the coarse
+sites alone. Three constructions stack:
+
+1. **Rung differences.** With two sites per base pair the only vector a pair
+   offers is its rung `r_k`. A-form base pairs are inclined ~19 deg to the
+   axis, so `r_k` is not perpendicular to it and consecutive rung cross
+   products precess: on a straight built duplex that reading is a constant
+   6.8 deg/step, not zero. The inclination is the SAME for every pair of a
+   straight helix, so it cancels in the difference `g_k = r_{k+1} - r_k`,
+   which is purely transverse whatever the twist.
+2. **Window axis.** Two consecutive rung differences are both transverse and
+   differ in azimuth by the twist, so `a_k = normalise(g_k x g_{k+1})` is the
+   axis exactly — for any twist profile, with no template constant. This is
+   what makes the observable blind to twist by construction rather than by
+   calibration: an arbitrary per-step twist perturbation reads zero curvature
+   to 1e-3 deg/step.
+3. **Harmonic comb.** Under bending `a_k` acquires an error at TWICE the
+   helical frequency (period 5.5 steps), which swings a raw single-window
+   reading between 0 and 2x the true curvature depending on where the bend
+   plane sits relative to the rung phase. Weights `(1, w, 1)` at one-step
+   spacing sum that harmonic to `w + 2 cos(2 * twist)`, so
+   `AXIS_COMB_W = -2 cos(2 * 32.73 deg) = -0.830_657` cancels it identically. The value
+   is guarded against `aform::TWIST_DEG` arithmetically, because a drifted weight is
+   invisible on a straight duplex (every window axis is identical there whatever the
+   weight) and shows up only as phase-dependent gain.
+
+The reading is the angle between two combs one step apart, as
+`2 asin(|u - v| / 2)` rather than `acos(u . v)` so the derivative stays finite
+at zero — which is exactly where an undeformed stack sits.
+
+`CURV_WINDOW_BP` = 6 consecutive pairs: three rungs per axis, three axes per
+comb, two combs per reading. A reading is attributed to the step between the
+two combs' centres, so the outermost two steps of every stack carry none and a
+stack shorter than 6 bp is unrestrained.
+
+Calibration, measured on the model's OWN built geometry (a 35-bp built stack,
+24 bend-plane phases):
+
+| check | reading |
+| --- | --- |
+| straight built duplex | 1.3e-3 deg/step |
+| ideal A-form, 6/12/20/35 bp | < 1e-4 deg/step |
+| uniform bend 0.5 deg/bp | gain 0.9999 (phase 0.994-1.005) |
+| uniform bend 1 deg/bp | gain 0.9990 (phase 0.989-1.010) |
+| uniform bend 2 deg/bp | gain 0.9953 (phase 0.979-1.021) |
+| uniform bend 4 deg/bp | gain 0.9823 (phase 0.954-1.043) |
+| uniform bend 8 deg/bp | gain 0.9427 (phase 0.848-1.089) |
+| gain vs stack length, 6 to 35 bp, at 1 deg/bp | 0.9988-0.9995 |
+| uniform or random extra twist, up to 10 deg/step | < 1e-3 deg/step |
+| one 20 deg kink | confined to the 6 windows covering it; all others < 1.3e-3 |
+
+`CURV_OBS_GAIN` = 0.995 is the middle of that range and is folded into the
+stiffness as `1 / gain^2`. The gain does NOT depend on stack length, because
+the window is fixed at six pairs — unlike the one-turn twist observable, whose
+chord is clamped on a short stack.
+
+### The scale the rate is read at — `curvature_scale`
+
+The comb estimator above yields, for each window, the angle between two combs.
+`curvature_scale` chooses how far apart those two combs sit, and that choice is the
+whole difference between pricing coherent bending and pricing site roughness.
+
+- `per_step` compares ADJACENT combs, one base-pair step apart. This is the original
+  reduction and it is high-pass, per the table below.
+- `coherent` (the DEFAULT) reads one window of `CURV_COHERENT_WINDOW_BP` = 11 base
+  pairs — 11 steps of `aform::TWIST_DEG` = 32.73 deg is 360 deg, one helical turn, so
+  the window averages the rung phase over a whole turn — and takes the angle between
+  its OUTERMOST two combs divided by the 6 steps between their centres. The per-step
+  readings inside that window are rotation vectors whose sum telescopes to exactly this
+  endpoint difference, so the coherent reading is the mean rate of the window's actual
+  axis turn, not the sum of per-window magnitudes. Incoherent per-site scatter cancels
+  in that sum; a coherent bend does not.
+
+Both scales use the same estimator, the same `CURV_THRESHOLD_DEG` and the same derived
+`CURV_CEILING_DEG`. Neither the threshold nor the ceiling was re-derived for the change.
+Calibration at both scales (`tests/solve_curvature.rs`):
+
+| check | `per_step` | `coherent` |
+| --- | --- | --- |
+| ideal A-form duplex | 0 by construction | 0 by construction |
+| straight BUILT stack, 35 bp | median 0.000, max 1.21e-6 deg/step | median 0.000, max 1.42e-7 |
+| uniform bend, gain over 0.5-8 deg/bp x 24 phases | 0.9382-1.0002 median | 0.9418-0.9997 median |
+| uniform bend, worst phase spread at 8 deg/bp | 0.8441-1.1117 | 0.9195-0.9685 |
+| pure retwist, -5 to +10 deg/step | < 1e-3 deg/step | < 1e-3 deg/step |
+| gradient vs central differences | 7.1e-7 | 2.2e-7 harmonic, 8.2e-8 walled |
+
+The coherent reduction costs a little gain at high bend rate and buys a 3-4x tighter
+phase spread and a 7.2x rejection of site scatter. It also raises the shortest
+restrained stack from 6 bp to 11, so it restrains strictly fewer windows: on the eight
+designs the term is offered, window counts fall by 39-95%.
+
+### Splitting a stack at a declared feature — `segment_split_declared`
+
+`case.segments` is register-continuous by construction — a run ends wherever the pairing
+register jumps, which is exactly where the design declares a bulge, nick, internal loop
+or junction. The one thing that spans such a boundary is the coaxial-seam merge, which
+rejoins two runs whose ends are covalently linked and coaxial at the built geometry.
+`segment_split_declared` leaves those runs separate for the curvature term; the twist
+term keeps its own merge either way. A stack whose dot-bracket is continuous carries no
+seam and is unaffected by the flag.
+
+### The observable is a high-pass measure — read it with that in mind
+
+The axis direction of a two-sites-per-pair step is an ill-conditioned function
+of the coordinates. Measured on the same straight built 35-bp duplex with
+independent Gaussian per-site displacement:
+
+| per-site sigma | median reading, `per_step` | median reading, `coherent` |
+| --- | --- | --- |
+| 0 | 0.000 deg/step | 0.000 deg/step |
+| 0.005 nm | 0.733 deg/step | 0.101 deg/step |
+| 0.010 nm | 1.460 deg/step | 0.203 deg/step |
+| 0.020 nm | 2.929 deg/step | 0.409 deg/step |
+| 0.050 nm | 7.299 deg/step | 1.030 deg/step |
+| 0.100 nm | 14.346 deg/step | 2.114 deg/step |
+| 0.200 nm | 30.156 deg/step | 4.662 deg/step |
+
+An earlier version of this table carried the three readings 7.5 / 14.7 / 30.4
+against a scatter column of 0.005 / 0.010 / 0.020 nm. The readings were right and
+the scatter column was a decade low: re-measured over both decades
+(`tests/solve_curvature.rs`, `site_roughness_reads_near_zero_at_the_coherent_scale`),
+those readings belong to 0.05 / 0.10 / 0.20 nm. The gain is linear in the scatter,
+about 147 deg/step per nm at `per_step` and 21 at `coherent`, so 0.5 A of site
+roughness — not 0.05 A — is what reads as 7.3 deg/step.
+
+Two consequences, both load-bearing:
+
+- A reading above the ceiling does not by itself mean the duplex is coherently
+  bent. Compare the sum of a stack's per-window readings against the net angle
+  between its first and last comb: a ratio near 1 is a coherent bend, and a
+  ratio of 8-19 (measured on the worst stacks of the lidded box designs) is an
+  alternating truss residual the observable amplifies.
+- A deposited structure cannot be scored with this observable through a site
+  proxy. Per-residue heavy-atom centroids read 8.4 deg/step and C1' atoms
+  5.5 deg/step on an exported duplex whose coarse geometry reads 0.0006, so
+  neither proxy is the coarse site; and the C1' site scatter a deposit carries
+  (rung-length sd 0.016 nm on 7PTQ) has a noise floor of 14.7 deg/step, which
+  is the whole of the 14.0 deg/step median that deposit reads.
+
+### Threshold and ceiling
+
+From `pub const CURV_THRESHOLD_DEG` and `pub const CURV_CEILING_DEG`.
+
+The threshold, 1.2 deg/step, is the thermal scale at the length that matters
+for back-mapping: an 11-bp segment is 3.09 nm, and `sqrt(L / Lp)` at
+`Lp` = 60 nm is 13.0 deg over the segment, or 1.18 deg per step spread
+coherently. Below it a stack is doing nothing a duplex does not do at 300 K,
+and only the harmonic acts.
+
+The ceiling, 3.15 deg/step, is inner-fibre compression, derived with no example
+input. Bending at curvature `k` scales every axial spacing at radial offset `r`
+on the inside of the bend by `(1 - k*r)`. The compression allowance is taken
+from the one covalent distance here with an established physical floor — the
+backbone step, `COVALENT_STEP_LOWER_NM` 0.40 against
+`COVALENT_STEP_MEDIAN_NM` 0.51, so 21.57% is available. Requiring no more than
+that of the extreme fibre of the ATOMISTIC duplex, whose radial extent measures
+1.102 nm (largest heavy-atom offset from the axis over the 11-bp pieces of an
+exported duplex, the quantity `rnatwine_pdb::place`'s `radial_extent` takes):
+
+    k <= 0.215_686 / 1.102 = 0.195_7 rad/nm ;  h * k = 0.055_0 rad = 3.15 deg
+
+Which fibre binds is a choice and it is stated: applying the same allowance at
+the COARSE backbone radius 0.755 nm gives 4.60 deg/step, and applying it to the
+coarse backbone EDGE rather than to the rise gives no bound at all, because
+that edge is mostly azimuthal and bending shortens only its axial part. The
+atomistic extreme fibre is the back-mappable criterion and is the one taken.
+
+`rnatwine_pdb::place::bend_bound_deg`'s arc-injectivity limit is 8.25/7.83/7.75/
+7.85 deg/step at 4/6/8/11 bp, so compression binds first by a factor of ~2.5 —
+consistent with relaxing `BEND_TUBE_MARGIN` leaving the helix defect count flat.
+
+A per-step ceiling is NECESSARY BUT NOT SUFFICIENT for back-mappability: the
+exporter's representable set is a chain of planar arcs each within its own
+bound, so changing or non-planar curvature can still break a join with every
+step under the ceiling.
+
+### The wall, and why its tail is linear
+
+From `fn wall_energy`. Three pieces, C1 at both joins:
+
+- `phi <= thr`: the harmonic alone.
+- `thr < phi <= ceil`: plus `E_ceil * x^4` with `x` the overshoot in ceiling
+  widths. Quartic, so value and slope are both zero at the threshold.
+- `phi > ceil`: plus `E_ceil` and a LINEAR continuation at the slope the quartic
+  has at the ceiling, `4 E_ceil / span` = 5.0e4 pN*nm/rad.
+
+`CURV_WALL_CEIL_PN_NM` = 100 kT is a barrier, not a constraint: at the ceiling the
+harmonic alone carries only 1.4 pN*nm (0.32 kT), so without the wall the
+persistence length prices a 3 deg/step kink at a third of thermal energy.
+
+**The linear tail is not a softening, it is what makes the wall usable at all.**
+An unbounded quartic reaches 2e9 pN*nm at 95 deg/step. L-BFGS's line search
+cannot descend from a trial point like that, and the failure is not subtle:
+measured on the panel, the largest design exited after ONE iteration with a grad
+ratio of 0.975 - no progress whatsoever - even though its built geometry was
+fully compliant (0 of 574 windows above the threshold, built maximum
+1.9e-3 deg/step, every rung at 1.022 nm, no backbone step below the covalent
+floor). Nothing about that input explains the failure; the first trial step the
+search evaluated simply landed in the tail. With the tail linear the same
+curvature costs 8.0e4 pN*nm and the wall's gradient is capped, and that design
+runs 81 iterations and forms 19 of its 20 loops instead of 0.
+
+The tail still excludes the impossible: 100 kT at the ceiling rising without
+bound is a barrier no relaxation crosses, and the ceiling itself is unchanged.
+
+### Built-relative onset, and the exemption list
+
+From `CurvatureTerm::new`.
+
+A window whose BUILT curvature already exceeds the ceiling has its onset moved up
+to that built value, the wall keeping its width. Such a window is not a
+deformation the relax produced - the design placed it - and pricing it puts the
+whole of iteration 0's gradient into one step. Measured: on one panel design the
+curvature term alone accounted for 100% of `|g|_inf` at the built coordinates
+(1.047e11 of a 1.047e11 total) and 91% of the energy, and the run exited after
+4 iterations. Same pattern as resting twist at the built value rather than at
+ideal A-form.
+
+The onset is never moved BELOW the derived values, so a window that starts
+compliant is capped exactly as derived. Exemptions are never silent: the count
+and the worst offenders print in the report line, and the pipeline keeps the full
+list in `AssemblyState::curvature_exempt`.
+
+What the exempted windows turned out to be, on the panel: 42 of 564 windows on
+the branched-KL design, and 4 of 500 on one lidded box. On that box all four
+localise to a single 10-bp stack whose built coordinates are exact ideal A-form
+for five steps (rung 1.022 nm, both backbones 0.509, midpoint spacing 0.427) and
+then break - one backbone step compressed to 0.335 nm, below the covalent wall's
+own 0.40 nm floor, with the rung wandering to 1.089. The design's dot-bracket is
+continuous on both strands with contiguous indices there, so the segmentation is
+correct and the observable is reading a real malformed duplex region in the
+input. That is an input-quality defect in the built coordinates, not a modelling
+problem, and the term detecting it is the term working.
+
+### Continuation stages
+
+From `CURV_RAMP_STAGES`. Same shape and the same three decades as
+`cageramp::CAGE_RAMP_STAGES`: relax with the wall softened by 1e-3, 1e-2 and
+1e-1, then restore it in full for the final relax, which is the one reported.
+The stages and their iteration counts print in the report line. Ramping is worth
+having but it is not a substitute for a searchable wall - ramping an unsearchable
+one only moves the failure to the last stage.
+
+### Why the flag ships OFF
+
+`curvature_wall` defaults to FALSE. The derivation is unchanged and the term does
+what it was built to do on six of the eight panel designs: maximum per-step
+curvature falls from 12-82 deg/step to 1.39-1.53, no window is left above the
+ceiling, every kissing loop stays formed, and four of the six converge. But on
+the two lidded box designs the coarse model cannot satisfy the derived ceiling:
+after the searchable wall, the ramp and the built-relative onset they still end
+unconverged (grad ratio 0.57 and 1.55) at ~1e6 pN*nm with 110 and 63 windows
+still above the ceiling, a per-step maximum of 162 and 151 deg/step - HIGHER than
+the 115 and 122 they reach without the term - and export seam defects rising from
+74 to 122 and 85 to 139, at-bound pieces from 11 to 24 and 12 to 16, and broken
+joins from 19 to 22 and 4 to 5. A default that degrades the largest designs is
+not a default. The flag stays available for the designs it helps, and the
+measurements above say what would have to change: the segmentation would have to
+stop merging motif stems into plain Watson-Crick runs, and the malformed built
+region would have to be fixed upstream.
+
 ## `rnatwine-core/src/solve/elastic.rs`
 
 ### Elastic model construction
@@ -3686,6 +4092,58 @@ Modelled as `Option<f64>` per edge rather than an uncapped value encoded as
 infinity: infinite values used in a vectorised select can propagate `NaN`
 even on branches the mask marks unused. `Self::get` returns `None` for
 uncapped.
+
+### Covalent step wall
+
+From `pub struct WallBand` and `ElasticModel::wall`.
+
+A per-edge wall on the covalent (backbone-class) stretch edges, the opposite of the
+saturating cap above. Inside the band `rest + lo <= L <= rest + hi` the edge is the plain
+harmonic at `K_BACKBONE`; beyond either limit a second quadratic in the overshoot,
+`1/2 k_wall over^2`, is **added**, so the energy and the force are continuous at the limit
+(C1, not C2) and the force keeps growing at `K_BACKBONE + k_wall` per nm. `k_wall` is
+`units::K_COVALENT_WALL` (7.5e4 pN/nm, the base-pair rung stiffness at the adopted
+`k_stack_scale`).
+
+The band is fixed as a deviation from each edge's **own** rest, not as an absolute length:
+`lo = COVALENT_STEP_LOWER_NM - COVALENT_STEP_MEDIAN_NM = -0.11 nm`,
+`hi = COVALENT_STEP_UPPER_NM - COVALENT_STEP_MEDIAN_NM = +0.24 nm`. For a standard 0.51 nm
+step that is `[0.40, 0.75]` nm; a step whose rest was retargeted (bulge and crossover-flank
+steps at 0.65-0.85 nm, degenerate steps at 0.16 nm, a motif-rested covalent step) carries
+the band around that rest, so the wall never argues with a measured rest.
+
+#### Provenance of the limits
+
+Measured on the phosphodiester-linked consecutive-residue steps of PDB 7PTQ chain C (527
+backbone-class steps) and PDB 7PTL chain B (699), as heavy-atom nucleotide centre-of-mass
+distances, with the 36 crossover-class steps (0.79-1.04 nm) excluded and every helix, loop,
+flank and linker step kept:
+
+| population | n | min | p1 | median | p95 | p99 | max |
+|---|---|---|---|---|---|---|---|
+| helix steps (both nucleotides paired) | 936 | 0.381 | 0.435 | 0.507 | 0.557 | 0.579 | 0.620 |
+| loop / flank / linker steps | 290 | 0.346 | 0.381 | 0.512 | 0.690 | 0.792 | 0.910 |
+| all backbone-class steps | 1226 | 0.346 | 0.400 | 0.508 | 0.583 | 0.699 | 0.910 |
+
+The lower limit 0.40 nm is the pooled 1st percentile (12 steps below). The upper limit
+0.75 nm sits above the pooled 99th percentile (0.699 nm; 99.5th 0.742 nm; 6 steps above
+0.75, all at loops) so no step the deposits adopt is walled: in particular the step from
+the second 5' flank nucleotide into the first loop nucleotide of every 7PTQ kissing loop
+measures 0.701-0.732 nm.
+
+#### What the wall does on the adopted path
+
+At the relaxed geometry of the eight-design panel the backbone edges were already inside
+the band before the wall existed (largest deviation +0.039 nm above rest; the only edges
+outside were seven bKL flank steps compressed 0.15 nm below their 0.85 nm built rest).
+The wall therefore acts during the solve path and on those compressed steps, not on the
+long steps the strain map counts: every backbone edge longer than 0.60 nm on the panel is
+one whose rest is longer than 0.60 nm. The report's `covalent steps` line counts backbone
+edges outside their band at build and after the relax whether or not the wall is on.
+
+Flag `backbone_wall` (default `true`; `Flags::legacy_python()` pins `false`). Walls are
+set once in `pipeline::build_solve_model` from `case.edge_class`; every edge appended
+afterwards is unwalled, and an empty wall list leaves the stretch loop bit-identical.
 
 ### Optional term set
 

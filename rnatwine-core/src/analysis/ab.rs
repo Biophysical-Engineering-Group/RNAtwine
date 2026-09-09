@@ -49,6 +49,10 @@ pub struct AbRow {
     pub rmsd_nm: f64,
     /// Segments whose rise per base pair moved beyond tolerance, of the total.
     pub stacks_disturbed: (usize, usize),
+    /// Duplex rests moved off their built length, and the largest move in nm. `(0, 0.0)`
+    /// under `duplex_rest_source = "built"`, so an A/B pair over that flag reads the
+    /// retarget the arm applied rather than only its consequences.
+    pub duplex_rest_retargeted: (usize, f64),
     /// How the solve ended. A capped run is **not** converged.
     pub termination: Termination,
     /// Final energy, pN*nm — last in the struct, because it is last in the
@@ -81,6 +85,7 @@ impl AbRow {
             kl_formed: (rep.kl_formed_n(), rep.kl_total()),
             rmsd_nm: rep.rmsd_nm,
             stacks_disturbed: (rep.stacks_disturbed, rep.stacks_total),
+            duplex_rest_retargeted: (rep.duplex_rest_retargeted, rep.duplex_rest_max_move_nm),
             termination: rep.termination,
             energy: rep.energy_final,
         }
@@ -92,7 +97,8 @@ impl AbRow {
     pub fn summary(&self) -> String {
         format!(
             "{} / {} | E {:.4} ({}) | KLs {}/{} | clashes {} (<0.45) {} (<0.60) | \
-             RMSD {:.3} nm | stacks {}/{} | oop {:.3} vs built {:.3} nm | {:.0}s",
+             RMSD {:.3} nm | stacks {}/{} | duplex rests {} (max {:.3} nm) | oop {:.3} vs \
+             built {:.3} nm | {:.0}s",
             self.design,
             self.arm,
             self.energy,
@@ -104,6 +110,8 @@ impl AbRow {
             self.rmsd_nm,
             self.stacks_disturbed.0,
             self.stacks_disturbed.1,
+            self.duplex_rest_retargeted.0,
+            self.duplex_rest_retargeted.1,
             self.oop_nm,
             self.oop_built_nm,
             self.wall_s

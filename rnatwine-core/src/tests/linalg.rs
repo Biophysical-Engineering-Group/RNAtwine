@@ -12,6 +12,35 @@ fn svd_recovers_a_known_principal_direction() {
 }
 
 #[test]
+fn svd_rights_descending_sort_can_return_a_left_handed_basis() {
+    // A HAZARD PINNED, not a property to rely on. `svd_right` accumulates `V`
+    // from Jacobi rotations, each of which is proper, so the unsorted basis has
+    // `det = +1`. It then reorders the columns by descending singular value, and
+    // when that reorder is an odd permutation the returned basis is a REFLECTION.
+    //
+    // Callers that build a display or measurement frame from all three rows must
+    // therefore check the determinant themselves (see
+    // `rnatwine_run::camera::canonical_frame`); callers that use a single row as
+    // a direction are unaffected. An axis-aligned cloud with extents ordered
+    // y > x > z needs exactly one swap:
+    let rows: [Vec3; 6] = [
+        [2.0, 0.0, 0.0],
+        [-2.0, 0.0, 0.0],
+        [0.0, 5.0, 0.0],
+        [0.0, -5.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let (vt, sig) = svd_right(&rows);
+    assert!(sig[0] > sig[1] && sig[1] > sig[2], "fixture needs three distinct extents: {sig:?}");
+    assert!(
+        det(&vt) < 0.0,
+        "expected the odd sort permutation to leave a left-handed basis, got det {}",
+        det(&vt)
+    );
+}
+
+#[test]
 fn svd_smallest_vector_is_the_null_direction_of_a_planar_set() {
     // Rows spanning only the x-y plane: the smallest singular vector is z.
     let rows: [Vec3; 4] = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [3.0, -1.0, 0.0], [-2.0, 0.5, 0.0]];

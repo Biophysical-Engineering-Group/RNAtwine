@@ -200,6 +200,7 @@ fn case_from(v: &Value) -> RelaxationCase {
         edge_class,
         pairs,
         kissing_loops,
+        unpaired_loops: Vec::new(),
         open_loops: Vec::new(),
         cage: Default::default(),
         template: Vec::new(),
@@ -210,6 +211,9 @@ fn case_from(v: &Value) -> RelaxationCase {
         unrestrained_loops: BTreeMap::new(),
         phase_free_loops: BTreeMap::new(),
         kl_motif: None,
+        // The Python references were dumped under built duplex rests, so a parity case
+        // carries no retarget.
+        duplex_retarget: Default::default(),
     }
 }
 

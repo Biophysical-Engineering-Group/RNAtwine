@@ -512,7 +512,7 @@ fn check_builders(name: &str, r: &Value) {
             }
             "correct_bulge_rest" => {
                 let runs = klm::kl_unit_runs(&built, &pairs, &kls);
-                let recs = klm::correct_bulge_rest(&mut model, &runs);
+                let recs = klm::correct_bulge_rest(&mut model, &runs, &Default::default());
                 assert_eq!(
                     recs.len(),
                     u(&b["reported_n"]),

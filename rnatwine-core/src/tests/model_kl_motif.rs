@@ -201,3 +201,186 @@ fn the_refs_carry_the_profile_target_and_template() {
     assert_eq!(r.register_template, register_template());
     assert!(r.welds.is_empty());
 }
+
+// ─── the flank extension ────────────────────────────────────────────────────
+
+#[test]
+fn the_flank_sites_are_the_footing_map_of_their_c1_sites() {
+    for i in 0..N_FLANK {
+        let got = com_from_c1(KL_MOTIF_FLANK_C1_SITES_NM[i], KL_MOTIF_FLANK_SENSE[i]);
+        for d in 0..3 {
+            assert!(
+                (got[d] - KL_MOTIF_FLANK_COM_SITES_NM[i][d]).abs() < 1e-5,
+                "flank {i} axis {d}: {got:?} vs {:?}",
+                KL_MOTIF_FLANK_COM_SITES_NM[i]
+            );
+        }
+    }
+    // Strand I flanks carry strand I's sense, strand J flanks strand J's.
+    assert_eq!(&KL_MOTIF_FLANK_SENSE[..3], &[1.0; 3]);
+    assert_eq!(&KL_MOTIF_FLANK_SENSE[3..], &[-1.0; 3]);
+    assert_eq!(KL_MOTIF_SENSE[0], 1.0);
+    assert_eq!(KL_MOTIF_SENSE[N_BP], -1.0);
+    assert_eq!(N_SITES_EXT, 26);
+    assert_eq!((FLANK_I_5, FLANK_I_3, FLANK_J_5, FLANK_J_3), ((20, 21), 22, (23, 24), 25));
+}
+
+/// Distances from the extraction's pair table, nm (five decimals, its precision), for
+/// the pairs that carry the physics: the step from each second 5' flank into the loop,
+/// the helical steps around it, the flank-to-stem rests and one cross-half pair.
+const EXTRACTION_TABLE_NM: [(usize, usize, f64); 12] = [
+    (FLANK_I_5.1, 0, 0.71208),                // FI5_2 -> I1, the long step
+    (FLANK_J_5.1, N_BP + 5, 0.71364),         // FJ5_2 -> J6, its mirror
+    (FLANK_I_5.0, FLANK_I_5.1, 0.53742),      // flank -> flank
+    (STEM_I_CLOSING.0, FLANK_I_5.0, 0.52075), // stem I 5' closing -> first flank
+    (5, FLANK_I_3, 0.50426),                  // I6 -> 3' flank
+    (FLANK_I_3, STEM_I_CLOSING.1, 0.51964),   // 3' flank -> stem I 3' closing
+    (N_BP, FLANK_J_3, 0.50699),               // J1 -> 3' flank
+    (FLANK_J_3, STEM_J_CLOSING.1, 0.51222),   // 3' flank -> stem J 3' closing
+    (FLANK_I_5.0, 0, 1.19283),
+    (FLANK_I_5.1, 1, 0.88820),
+    (FLANK_I_5.0, N_BP + 5, 0.95794),
+    (FLANK_I_3, FLANK_J_3, 2.54830),
+];
+
+#[test]
+fn the_extended_distances_reproduce_the_extraction_table() {
+    // The baked block is unchanged: `site_dist_ext` is `site_dist` there, bit for bit.
+    for a in 0..N_SITES {
+        for b in 0..N_SITES {
+            assert_eq!(site_dist_ext(a, b), site_dist(a, b));
+        }
+    }
+    // The constants are printed to 1e-5 nm, so a distance between two of them is good to
+    // about 2e-5; the extraction table is checked to that, not tighter.
+    for &(a, b, nm) in &EXTRACTION_TABLE_NM {
+        let d = site_dist_ext(a, b);
+        assert!((d - nm).abs() < 2e-5, "sites {a}-{b}: {d} vs table {nm}");
+        assert_eq!(site_dist_ext(b, a), d);
+    }
+    let into_loop = site_dist_ext(FLANK_I_5.1, 0);
+    assert!((into_loop - KL_MOTIF_FLANK_STEP_INTO_LOOP_NM).abs() < 0.005, "{into_loop}");
+    assert!(into_loop > 0.70 && into_loop < COVALENT_STEP_UPPER_NM_TEST);
+    // The turning angle at the second 5' flank, in the bend term's convention: not straight.
+    let th = motif_angle(ext_site, FLANK_I_5.0, FLANK_I_5.1, 0);
+    assert!(th > 0.3 && th < 2.0, "{th}");
+    assert!((motif_angle(ext_site, 0, 1, 2) - motif_angle(ext_site, 2, 1, 0)).abs() < 1e-12);
+}
+
+const COVALENT_STEP_UPPER_NM_TEST: f64 = crate::units::COVALENT_STEP_UPPER_NM;
+
+/// The deposited layout with the motif's flank context on both halves: strand I 5' flank
+/// at 299, 300 (stem closing 298), 3' flank at 307 (stem closing 308); strand J 5' flank
+/// at 233, 234 (stem closing 232), 3' flank at 241 (stem closing 242).
+fn flank_layout() -> (Pairs, Pairs) {
+    hairpin_layout()
+}
+
+#[test]
+fn flank_nucleotides_are_found_by_sequence_in_the_motif_context_only() {
+    let (kl, pairs) = flank_layout();
+    let stems = stem_terminal_sites(&pairs, &kl, KL_STEM_MAX_GAP);
+    assert_eq!(
+        flank_sites(&pairs, &kl, &stems),
+        [Some(299), Some(300), Some(307), Some(233), Some(234), Some(241)]
+    );
+    // A paired flank nucleotide is not a flank.
+    let mut paired = pairs.clone();
+    paired.push((300, 700));
+    let s = stem_terminal_sites(&paired, &kl, KL_STEM_MAX_GAP);
+    assert_eq!(&flank_sites(&paired, &kl, &s)[..2], &[None, None]);
+    // Three unpaired nucleotides 5' of the loop is not the motif's context: no I 5' flank,
+    // the other sides untouched.
+    let shifted: Pairs = pairs
+        .iter()
+        .map(|&(a, b)| if a == 298 || a == 297 || a == 296 { (a - 1, b) } else { (a, b) })
+        .collect();
+    let s = stem_terminal_sites(&shifted, &kl, KL_STEM_MAX_GAP);
+    let f = flank_sites(&shifted, &kl, &s);
+    assert_eq!(&f[..2], &[None, None]);
+    assert_eq!(&f[2..], &[Some(307), Some(233), Some(234), Some(241)]);
+    // No stem found on a side: no flank on that side.
+    let no_j: Pairs = pairs.iter().copied().filter(|&(a, _)| a > 240).collect();
+    let s = stem_terminal_sites(&no_j, &kl, KL_STEM_MAX_GAP);
+    let f = flank_sites(&no_j, &kl, &s);
+    assert_eq!(&f[..3], &[Some(299), Some(300), Some(307)]);
+    assert_eq!(&f[3..], &[None; 3]);
+    // Not a 6-bp loop: nothing.
+    assert_eq!(flank_sites(&pairs, &kl[..5], &stems), [None; 6]);
+}
+
+#[test]
+fn the_flank_cage_completes_the_twenty_six_site_cage_and_rests_the_covalent_steps() {
+    let (kl, pairs) = flank_layout();
+    // The loop cage, the weld cage and the stems' base pairs are on the model; so are the
+    // backbone steps along both strands (the covalent set).
+    let mut have: HashSet<(usize, usize)> = HashSet::new();
+    for e in apply_template(&kl, &loop_template(), K_KL_PHYSICAL).expect("6-bp") {
+        have.insert((e.u.min(e.v), e.u.max(e.v)));
+    }
+    for &(a, b) in &pairs {
+        have.insert((a.min(b), a.max(b)));
+    }
+    let (weld, _) = weld_edges("0_1", &kl, &pairs, &have, K_KL_PHYSICAL, KL_STEM_MAX_GAP);
+    have.extend(weld.iter().map(|e| (e.u.min(e.v), e.u.max(e.v))));
+    let mut covalent: HashSet<(usize, usize)> = HashSet::new();
+    for n in 296..310 {
+        covalent.insert((n, n + 1));
+    }
+    for n in 230..244 {
+        covalent.insert((n, n + 1));
+    }
+    have.extend(covalent.iter().copied());
+
+    let (edges, rep) =
+        flank_edges("0_1", &kl, &pairs, &have, &covalent, K_KL_PHYSICAL, KL_STEM_MAX_GAP);
+    assert_eq!(rep.skipped, None);
+    assert_eq!(rep.n_flank_sites, 6);
+    assert_eq!(rep.motif, "KL");
+    assert_eq!(rep.sites.len(), N_SITES_EXT);
+    // 325 pairs among 26 sites, less the 190 among the 20 baked sites, less the ten
+    // covalent flank steps (two stem->flank, two flank->flank, two flank->loop, two
+    // loop->flank, two flank->stem), which keep their backbone edge.
+    assert_eq!(edges.len(), 325 - 190 - 10);
+    assert_eq!(rep.n_edges, edges.len());
+    let mut all = have.clone();
+    for e in &edges {
+        assert!(all.insert((e.u.min(e.v), e.u.max(e.v))), "duplicate {e:?}");
+        assert_eq!(e.k, K_KL_PHYSICAL);
+        let motif_nt = |n: usize| (296..=310).contains(&n) || (230..=244).contains(&n);
+        assert!(motif_nt(e.u) && motif_nt(e.v), "{e:?}");
+    }
+    // Every covalent step between two motif sites is rested: the ten flank steps, the ten
+    // loop steps and the four stem steps, at the motif distance.
+    assert_eq!(rep.covalent_rested.len(), 24);
+    let rested = |u: usize, v: usize| {
+        rep.covalent_rested
+            .iter()
+            .find(|&&(a, b, _)| (a.min(b), a.max(b)) == (u.min(v), u.max(v)))
+            .map(|r| r.2)
+            .unwrap_or_else(|| panic!("{u}-{v} not rested"))
+    };
+    assert!((rested(300, 301) - 0.71208).abs() < 2e-5, "flank -> I1: {}", rested(300, 301));
+    assert!((rested(234, 235) - 0.71364).abs() < 2e-5, "flank -> J6: {}", rested(234, 235));
+    assert!((rested(301, 302) - site_dist(0, 1)).abs() < 1e-12, "I1 -> I2");
+    assert!((rested(298, 299) - 0.52075).abs() < 2e-5, "stem -> flank");
+    assert!((rested(297, 298) - site_dist(STEM_I_SECOND.0, STEM_I_CLOSING.0)).abs() < 1e-12);
+    for (_, _, r) in &rep.covalent_rested {
+        assert!(*r > 0.45 && *r < 0.75, "a covalent rest of {r} nm");
+    }
+
+    // A loop without the flank context on either side appends nothing and says so.
+    let bare: Pairs = pairs.iter().copied().filter(|&(a, _)| a == 10).collect();
+    let (none, rep) =
+        flank_edges("0_2", &kl, &bare, &have, &covalent, K_KL_PHYSICAL, KL_STEM_MAX_GAP);
+    assert!(none.is_empty());
+    assert_eq!(rep.n_flank_sites, 0);
+    assert!(rep.skipped.is_some());
+    // Even then the ten loop steps are rested: they are motif steps whatever the stems.
+    assert_eq!(rep.covalent_rested.len(), 10);
+    // A truncated loop is refused outright.
+    let (none, rep) =
+        flank_edges("0_3", &kl[..5], &pairs, &have, &covalent, K_KL_PHYSICAL, KL_STEM_MAX_GAP);
+    assert!(none.is_empty() && rep.covalent_rested.is_empty());
+    assert!(rep.skipped.as_deref().is_some_and(|s| s.contains("5 pairs")));
+}

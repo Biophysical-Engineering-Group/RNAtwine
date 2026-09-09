@@ -501,11 +501,109 @@ fn a_registry_design_with_branched_loops_puts_each_on_its_motif() {
             assert_eq!(len_of(hp), Some(9), "{name} {key}: hairpin half run");
             assert_eq!(len_of(bulge), Some(6), "{name} {key}: bulge half run");
         }
-        // Branch edges are on the model at K_BKL_BRANCH, and nothing else is.
+        // Branch edges are on the model at K_BKL_BRANCH, and nothing else is — except what
+        // the flank cage adds against the C5 sites: each caged flank against the four C5
+        // sites (a covalent step keeps its backbone edge and adds nothing).
         let n_branch = case.model.stretch.k_edge.iter().filter(|&&k| k == K_BKL_BRANCH).count();
-        assert_eq!(n_branch, c.bkl_motif.len() * 78, "{name}: branch edges");
+        let flank_branch: usize =
+            m.flanks.iter().filter(|f| f.motif == "bKL").map(|f| 4 * f.n_flank_sites).sum();
+        assert_eq!(n_branch, c.bkl_motif.len() * 78 + flank_branch, "{name}: branch edges");
+        assert!(
+            c.bkl_motif.is_empty() || flank_branch > 0,
+            "{name}: the flank cage reached the branched loops"
+        );
     }
     if checked == 0 {
         println!("SKIP: no registry design records n_bkl_motif; the bKL motif split was not checked against a golden");
+    }
+}
+
+// ─── the flank extension ────────────────────────────────────────────────────
+
+#[test]
+fn the_bkl_flank_cage_takes_the_three_reproducible_flanks_and_leaves_the_first() {
+    assert_eq!(N_SITES_EXT, 28);
+    assert_eq!((FLANK_I_5A, FLANK_I_5B, FLANK_I_3, FLANK_J_3), (24, 25, 26, 27));
+    // The inverse-variance rule, as K_BKL_BRANCH: 3.0e4 * (0.44 / 2.02)^2.
+    let k = K_KL_PHYSICAL * (BKL_MOTIF_LOOP_SPREAD_ANG / BKL_MOTIF_FJ3_SPREAD_ANG).powi(2);
+    assert!((k - K_BKL_FLANK_J3).abs() < 0.1, "{k}");
+    let (softer, stiffer) = (K_BKL_BRANCH, K_KL_PHYSICAL);
+    assert!(k > softer && k < stiffer, "{k}");
+    for a in 0..N_SITES {
+        for b in 0..N_SITES {
+            assert_eq!(site_dist_ext(a, b), site_dist(a, b));
+        }
+    }
+    // The long step into I1 the deposits show (0.73-0.79 nm in the two instances).
+    let into_loop = site_dist_ext(FLANK_I_5B, 0);
+    assert!(into_loop > 0.70 && into_loop < 0.80, "{into_loop}");
+
+    for (hairpin, (kl, pairs)) in [(Strand::I, deposited_layout()), (Strand::J, reversed_layout())]
+    {
+        let sites = terminal_sites(&pairs, &kl, hairpin, KL_STEM_MAX_GAP).expect("stems");
+        assert_eq!(flank_sites(&pairs, &kl, hairpin, &sites), [Some(130), Some(137), Some(61)]);
+
+        // Loop cage, weld cage, base pairs and backbone steps are on the model.
+        let mut have: HashSet<(usize, usize)> = HashSet::new();
+        for e in apply_template(&kl, &loop_template(hairpin), K_KL_PHYSICAL).expect("6-bp") {
+            have.insert((e.u.min(e.v), e.u.max(e.v)));
+        }
+        for &(a, b) in &pairs {
+            have.insert((a.min(b), a.max(b)));
+        }
+        let (weld, _) =
+            weld_edges("0_1", &kl, &pairs, &have, hairpin, K_KL_PHYSICAL, KL_STEM_MAX_GAP);
+        have.extend(weld.iter().map(|e| (e.u.min(e.v), e.u.max(e.v))));
+        let mut covalent: HashSet<(usize, usize)> = HashSet::new();
+        for n in (125..141).chain(35..65) {
+            covalent.insert((n, n + 1));
+        }
+        have.extend(covalent.iter().copied());
+
+        let (edges, rep) = flank_edges(
+            "0_1",
+            &kl,
+            &pairs,
+            &have,
+            &covalent,
+            hairpin,
+            K_KL_PHYSICAL,
+            KL_STEM_MAX_GAP,
+        );
+        assert_eq!(rep.skipped, None, "{hairpin:?}");
+        assert_eq!((rep.motif, rep.n_flank_sites), ("bKL", 3));
+        assert_eq!(rep.sites.len(), N_SITES_EXT);
+        assert_eq!(rep.sites[FLANK_I_5A], None, "fI_5a is not a cage site");
+        // Three flanks against 24 baked sites and each other: 3 * 24 + 3 pairs, less the
+        // five covalent steps among them (130-131, 136-137, 137-138, 60-61, 61-62).
+        assert_eq!(edges.len(), 3 * 24 + 3 - 5, "{hairpin:?}");
+        for e in &edges {
+            assert!(![129, 128 + 200].contains(&e.u) && e.u != 129 && e.v != 129, "{e:?}");
+            let site = |n: usize| rep.sites.iter().position(|s| *s == Some(n)).unwrap();
+            let (a, b) = (site(e.u), site(e.v));
+            let expect = if is_branch_edge(a, b) {
+                K_BKL_BRANCH
+            } else if a == FLANK_J_3 || b == FLANK_J_3 {
+                K_BKL_FLANK_J3
+            } else {
+                K_KL_PHYSICAL
+            };
+            assert_eq!(e.k, expect, "{e:?} sites {a} {b}");
+            assert!((e.rest_nm - site_dist_ext(a, b)).abs() < 1e-12);
+        }
+        assert_eq!(edges.iter().filter(|e| e.k == K_BKL_BRANCH).count(), 12);
+        assert_eq!(edges.iter().filter(|e| e.k == K_BKL_FLANK_J3).count(), 24 + 2 - 2 - 4);
+        // Covalent steps rested: 10 loop steps, the five flank steps, six stem steps
+        // (B, C5, C3: closing -> second on both strands), the C5 -> J6 bulge kink and
+        // the C5 -> C3 step on the continuous opposite strand.
+        let rested: HashSet<(usize, usize)> =
+            rep.covalent_rested.iter().map(|&(u, v, _)| (u.min(v), u.max(v))).collect();
+        assert_eq!(rested.len(), 23, "{:?}", rep.covalent_rested);
+        assert!(rested.contains(&(38, 39)), "the C5 -> C3 opposite-strand step");
+        assert!(rested.contains(&(130, 131)) && rested.contains(&(60, 61)));
+        assert!(!rested.contains(&(129, 130)), "a step through fI_5a is not the motif's");
+        assert!(rested.contains(&(54, 55)), "the C5 closing -> J6 kink");
+        let kink = rep.covalent_rested.iter().find(|r| (r.0.min(r.1), r.0.max(r.1)) == (54, 55));
+        assert!(kink.is_some_and(|r| r.2 > 0.80 && r.2 < 0.92), "{kink:?}");
     }
 }

@@ -84,16 +84,116 @@ fn the_export_summary_line_carries_all_four_numbers() {
         seq_source: "from the .top".into(),
         crossover_steps: (20, 17, 2, 1),
         crossover_notes: Vec::new(),
+        // The propagated walk is not the default, so the fixture carries no
+        // `prop` row; `stack_runs` is one entry per coarse segment, unspanned.
+        stack_prop: Vec::new(),
+        stack_runs: vec![(11, 1), (22, 1)],
+        stack_picks: Vec::new(),
+        stack_fit: vec![rnatwine_pdb::place::StackFit {
+            n_bp: 11,
+            rms_straight: 0.88,
+            rms_bent: 0.91,
+            bend_deg: 21.5,
+            phase_deg: 135.0,
+        }],
+        stack_chain: vec![rnatwine_pdb::place::StackChainFit {
+            n_bp: 22,
+            n_pieces: 2,
+            n_bodies: 1,
+            screw_rise_med: 2.81,
+            screw_rise_p90: 3.10,
+            screw_rise_max: 3.42,
+            arc_excess_ang: 1.20,
+            kink_max_deg: 8.0,
+            n_kink: 0,
+            rms_one_body: 1.24,
+            turn_deg: 12.0,
+            rms_c1: 0.94,
+            rms_init: 1.31,
+            max_dev_ang: 1.42,
+            drift_first_ang: 1.05,
+            drift_last_ang: 1.11,
+            max_bend_deg: 21.5,
+            n_at_bound: 0,
+            nit: 7,
+            nfev: 812,
+            status: 0,
+        }],
+        stack_joins: vec![
+            rnatwine_pdb::place::StackJoin {
+                nt5: 10,
+                broke: false,
+                kink_deg: 3.1,
+                screw_rise_ang: 2.82,
+            },
+            rnatwine_pdb::place::StackJoin {
+                nt5: 33,
+                broke: false,
+                kink_deg: 4.4,
+                screw_rise_ang: 2.79,
+            },
+        ],
+        // The deposit benchmark this design is judged against: PDB 7PTL reads one
+        // contact under 2.6 A, none under 2.2, closest 2.56 A.
+        steric: rnatwine_pdb::steric::StericReport {
+            n_atoms: 15337,
+            n_residues: 720,
+            n_near: 1,
+            n_severe: 0,
+            closest_ang: 2.56,
+            by_role: std::collections::BTreeMap::from([(
+                (rnatwine_pdb::steric::Role::CoaxialSeam, rnatwine_pdb::steric::Role::Helix),
+                (1, 0),
+            )]),
+            pairs: Vec::new(),
+        },
+        angles: rnatwine_pdb::steric::AngleStats {
+            n_steps: 20,
+            n_declared: 20,
+            median_deg: 5.0,
+            p90_deg: 5.9,
+            max_deg: 6.1,
+            median_rms_deg: 2.3,
+            per_step: Vec::new(),
+        },
+        // The deposit carries no relief pass, and neither does a legacy export.
+        relief: rnatwine_pdb::relief::off(),
+        timings: rnatwine_pdb::export::ExportTimings::default(),
     };
     let l = s.line();
     for token in ["15337", "0.9638", "1.600", "26"] {
         assert!(l.contains(token), "{token} missing from {l:?}");
     }
+    // The steric criteria travel with their densities and the closest approach: a
+    // contact count alone does not compare two designs of different size.
+    let st = s.steric_lines().join("\n");
+    for token in ["720 residues", "1.4/1000", "closest 2.56", "median 5.0", "p90 5.9"] {
+        assert!(st.contains(token), "{token} missing from {st:?}");
+    }
+    assert!(st.contains("steric relief: off"), "the pass's state must be stated: {st:?}");
     // The method counts travel with the seam defect count they explain.
     let c = s.crossover_line();
     for token in ["20", "prior 17", "rotation 2", "unreachable 1", "26 seam defects"] {
         assert!(c.contains(token), "{token} missing from {c:?}");
     }
+    // The stack line carries the per-piece deviation, how the stack was cut,
+    // and the breaks — the numbers that say whether a curved stack came out
+    // continuous.
+    let k = s.stack_line();
+    for token in ["1 piece(s)", "0.91", "21.5", "1 stack(s) chained end to end", "0 join(s) broken"]
+    {
+        assert!(k.contains(token), "{token} missing from {k:?}");
+    }
+    // Three row kinds, one header, every row the same width.
+    let csv = s.stack_fit_csv();
+    let mut lines = csv.lines();
+    let width = lines.next().expect("a header").matches(',').count();
+    let mut kinds: Vec<&str> = Vec::new();
+    for row in lines {
+        assert_eq!(row.matches(',').count(), width, "ragged row {row:?}");
+        kinds.push(row.split(',').next().expect("a kind"));
+    }
+    assert_eq!(kinds, ["piece", "stack", "join", "join"]);
 }
 
 #[test]

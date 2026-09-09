@@ -253,3 +253,246 @@ fn add_seam_braces_takes_the_max_existing_stiffness_and_drops_duplicates() {
     );
     assert!(again.edges.is_empty(), "adding twice must add nothing");
 }
+
+// ─── design-coaxial seams ───────────────────────────────────────────────────
+
+/// An ideal 22-bp A-form duplex whose complementary strand is split into two strands
+/// at pair 11, so the segmenter sees two 11-bp segments stacked end to end. Strand A
+/// is nucleotides 0..22; the first half's partners are 33 - k (33 down to 23), the
+/// second half's 60 - k (49 down to 39). Nucleotides 22 and 34..38 are unused padding.
+/// Returns `(positions, pairs, segments)`.
+type Duplex = (Positions, Vec<(usize, usize)>, Vec<Vec<(usize, usize)>>);
+
+fn split_duplex() -> Duplex {
+    let (r_bb, rise, delta, tw) = (0.7553_f64, AFORM_RISE_NM, 81.39_f64, 32.73_f64);
+    let n = 22;
+    let mut rows = vec![[0.0; 3]; 50];
+    let mut pairs = Vec::new();
+    for k in 0..n {
+        let om = tw.to_radians() * k as f64;
+        rows[k] = [r_bb * om.cos(), r_bb * om.sin(), rise * k as f64];
+        let b = if k < 11 { 33 - k } else { 60 - k };
+        let omb = om + delta.to_radians();
+        rows[b] = [r_bb * omb.cos(), r_bb * omb.sin(), rise * k as f64 - 0.2732];
+        pairs.push((k, b));
+    }
+    let pos = Positions::from_rows(&rows);
+    let segs = crate::solve::rigid::helix_segments(&pairs, 1);
+    (pos, pairs, segs)
+}
+
+#[test]
+fn a_split_ideal_duplex_is_one_coaxial_seam() {
+    let (pos, _pairs, segs) = split_duplex();
+    assert_eq!(segs.len(), 2, "{segs:?}");
+    let seams = coaxial_seams(
+        &pos,
+        &segs,
+        crate::units::COAXIAL_STEP_MID_NM,
+        crate::units::COAXIAL_STEP_RUNG_DEG,
+    );
+    assert_eq!(seams.len(), 1, "{seams:?}");
+    let s = seams[0];
+    assert_eq!((s.lo, s.hi), (0, 1));
+    assert_eq!(s.p1, (10, 23));
+    assert_eq!(s.p2, (11, 49));
+    assert!(s.continuous_0 && !s.lo_rev && !s.hi_rev && !s.hi_swapped, "{s:?}");
+    // One A-form step: midpoints 0.28 nm apart along the axis, rungs one helical twist
+    // apart (the rungs are tilted off the axis, so the 3-D angle under-reads 32.73 a little).
+    assert!((s.rung_deg - 32.73).abs() < 2.0, "{}", s.rung_deg);
+    assert!(s.mid_nm < 0.45, "{}", s.mid_nm);
+
+    // The seam step gets exactly what the one-segment build gives an interior step:
+    // (i, j-1) and (i+1, j) at built rests, and the two strand-B bending triples.
+    let have = std::collections::HashSet::new();
+    let (st, dropped) = seam_stack_struts(&pos, &seams, 1.0, 2.0, &have);
+    assert_eq!(dropped, 0);
+    assert_eq!(st.edges, vec![(10, 49), (11, 23)]);
+    assert_eq!(st.k, vec![1.0, 2.0]);
+    for (e, r) in st.edges.iter().zip(&st.rest) {
+        assert!((r - pos.dist(e.0, e.1)).abs() < 1e-15);
+    }
+    // The interior step (9, 24) -> (10, 23) has diagonals (9, 23) and (10, 24); the
+    // seam's mirror them one step on.
+    let interior = pos.dist(9, 23);
+    assert!((st.rest[0] - interior).abs() < 1e-9, "{} vs {interior}", st.rest[0]);
+    assert_eq!(seam_bend_triples(&seams, &segs), vec![(24, 23, 49), (23, 49, 48)]);
+
+    // A diagonal already present is not doubled.
+    let have: std::collections::HashSet<(usize, usize)> = [(10, 49)].into_iter().collect();
+    let (st, dropped) = seam_stack_struts(&pos, &seams, 1.0, 2.0, &have);
+    assert_eq!((st.edges.len(), dropped), (1, 1));
+
+    // The twist term sees one 22-pair run, in strand-A order.
+    let merged = merge_seam_segments(&segs, &seams);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].len(), 22);
+    assert_eq!(merged[0][10], (10, 23));
+    assert_eq!(merged[0][11], (11, 49));
+    let one = crate::solve::twist::twist_steps(&merged, &[], 3);
+    let two = crate::solve::twist::twist_steps(&segs, &[], 3);
+    assert_eq!(one.len(), two.len() + 1, "the seam step joins the restrained set");
+    assert!(one.contains(&(10, 23, 11, 49)));
+}
+
+#[test]
+fn a_seam_on_the_other_strand_is_walked_reversed_and_swapped() {
+    // The same duplex with the pair tuples of the second segment stored partner-first,
+    // and the covalent step continuing on what that segment stores as slot 0.
+    let (pos, pairs, _) = split_duplex();
+    // Strand A stays 0..22; re-store the second half's pairs as (b, a). helix_segments
+    // walks (i, j) -> (i + 1, j - 1), so the second half now runs b = 39..49 upward with
+    // a = 21..11 downward: segment order is reversed relative to the axis.
+    let stored: Vec<(usize, usize)> =
+        pairs.iter().map(|&(a, b)| if a >= 11 { (b, a) } else { (a, b) }).collect();
+    let segs = crate::solve::rigid::helix_segments(&stored, 1);
+    assert_eq!(segs.len(), 2, "{segs:?}");
+    let seams = coaxial_seams(
+        &pos,
+        &segs,
+        crate::units::COAXIAL_STEP_MID_NM,
+        crate::units::COAXIAL_STEP_RUNG_DEG,
+    );
+    assert_eq!(seams.len(), 1, "{seams:?}");
+    let s = seams[0];
+    // Oriented pairs are identical to the plain case, whichever way they were stored.
+    assert_eq!(s.p1, (10, 23));
+    assert_eq!(s.p2, (11, 49));
+    assert!(s.continuous_0, "{s:?}");
+    assert!(s.hi_swapped, "{s:?}");
+    assert!(s.hi_rev, "the second segment is stored away from the seam: {s:?}");
+    let have = std::collections::HashSet::new();
+    let (st, _) = seam_stack_struts(&pos, &seams, 1.0, 2.0, &have);
+    assert_eq!(st.edges, vec![(10, 49), (11, 23)]);
+    assert_eq!(seam_bend_triples(&seams, &segs), vec![(24, 23, 49), (23, 49, 48)]);
+    let merged = merge_seam_segments(&segs, &seams);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].len(), 22);
+    // Rung sense is consistent through the merged run: slot 0 is strand A throughout.
+    assert!(merged[0].iter().all(|&(a, _)| a < 22), "{:?}", merged[0]);
+    assert_eq!(merged[0][11], (11, 49));
+    assert_eq!(merged[0][21], (21, 39));
+}
+
+#[test]
+fn a_hinge_at_the_seam_costs_nothing_before_and_something_after() {
+    use crate::solve::ElasticModel;
+    let (pos, pairs, segs) = split_duplex();
+    // Stretch-only model of the split duplex: strand chain, rungs, within-segment
+    // diagonals. No edge crosses the seam except the strand-A step (10, 11).
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for k in 0..21 {
+        edges.push((k, k + 1));
+    }
+    edges.extend(pairs.iter().copied());
+    for seg in &segs {
+        for w in seg.windows(2) {
+            let ((i, j), (i1, j1)) = (w[0], w[1]);
+            edges.push((i, j1));
+            edges.push((i1, j));
+        }
+    }
+    let n_e = edges.len();
+    let mut before =
+        ElasticModel::new(pos.clone(), edges, &vec![100.0; n_e], None, vec![], &[], None).unwrap();
+    // Hinge: rotate every nucleotide of the second segment rigidly by 15 degrees about
+    // an axis through nucleotide 11 perpendicular to the helix, so the strand-A step
+    // (10, 11) keeps its length and every second-segment edge keeps its rest.
+    let piv = pos.row(11);
+    let th = 15.0_f64.to_radians();
+    let mut rows: Vec<Vec3> = (0..pos.len()).map(|i| pos.row(i)).collect();
+    for &(a, b) in &segs[1] {
+        for i in [a, b] {
+            let d = sub(rows[i], piv);
+            // rotate about the x axis
+            rows[i] = [
+                piv[0] + d[0],
+                piv[1] + d[1] * th.cos() - d[2] * th.sin(),
+                piv[2] + d[1] * th.sin() + d[2] * th.cos(),
+            ];
+        }
+    }
+    let hinged = Positions::from_rows(&rows);
+    let (e_before, _) = before.energy_gradient(&hinged);
+    assert!(e_before.abs() < 1e-12, "a stretch-only split duplex hinges for free: {e_before}");
+
+    let seams = coaxial_seams(
+        &pos,
+        &segs,
+        crate::units::COAXIAL_STEP_MID_NM,
+        crate::units::COAXIAL_STEP_RUNG_DEG,
+    );
+    let (st, _) = seam_stack_struts(&pos, &seams, 100.0, 100.0, &std::collections::HashSet::new());
+    let mut after = before.clone();
+    after.stretch.edges.extend(st.edges.iter().copied());
+    after.stretch.rest_len.extend(st.rest.iter().copied());
+    after.stretch.k_edge.extend(st.k.iter().copied());
+    let triples = seam_bend_triples(&seams, &segs);
+    after.append_bend_triples(&triples, &[50.0, 50.0]).unwrap();
+    assert_eq!(after.bend.triples.len(), 2);
+    assert_eq!(after.bend.rest_angle.len(), 2);
+    assert_eq!(after.bend.l_avg.len(), 2);
+    let (e_built, _) = after.energy_gradient(&pos);
+    assert!(e_built.abs() < 1e-12, "rested at built: {e_built}");
+    let (e_after, _) = after.energy_gradient(&hinged);
+    assert!(e_after > 1.0, "the seam step resists the hinge: {e_after}");
+    // The appended triples carry a correct gradient.
+    let pr = crate::solve::gradcheck::gradient_probe(&mut after, &hinged, 12, 1e-6);
+    assert!(pr.max_scaled_err < 1e-6, "{pr:#?}");
+}
+
+#[test]
+fn a_one_pair_segment_between_two_stacks_carries_a_seam_on_each_side() {
+    // Ideal 22-pair duplex; pair 10 is its own strand pair (10, 100), joined to the
+    // first stack by strand A (9 -> 10) and to the second by strand B (99 -> 100), whose
+    // strand A is the separate strand 111..122. The single pair is `hi` of both seams.
+    let (r_bb, rise, delta, tw) = (0.7553_f64, AFORM_RISE_NM, 81.39_f64, 32.73_f64);
+    let mut rows = vec![[0.0; 3]; 130];
+    let mut pairs = Vec::new();
+    for k in 0..22 {
+        let om = tw.to_radians() * k as f64;
+        let (a, b) = match k {
+            0..=9 => (k, 33 - k),
+            10 => (10, 100),
+            _ => (100 + k, 110 - k),
+        };
+        rows[a] = [r_bb * om.cos(), r_bb * om.sin(), rise * k as f64];
+        let omb = om + delta.to_radians();
+        rows[b] = [r_bb * omb.cos(), r_bb * omb.sin(), rise * k as f64 - 0.2732];
+        pairs.push((a, b));
+    }
+    let pos = Positions::from_rows(&rows);
+    let segs = crate::solve::rigid::helix_segments(&pairs, 1);
+    assert_eq!(segs.iter().map(Vec::len).collect::<Vec<_>>(), vec![10, 1, 11], "{segs:?}");
+    let seams = coaxial_seams(
+        &pos,
+        &segs,
+        crate::units::COAXIAL_STEP_MID_NM,
+        crate::units::COAXIAL_STEP_RUNG_DEG,
+    );
+    assert_eq!(seams.len(), 2, "{seams:?}");
+    assert_eq!((seams[0].lo, seams[0].hi), (0, 1));
+    assert_eq!((seams[1].lo, seams[1].hi), (2, 1));
+    assert_eq!(seams[0].p2, (10, 100));
+    assert_eq!(seams[1].p1, (111, 99), "{:?}", seams[1]);
+    assert!(!seams[1].continuous_0, "the second seam continues on strand B");
+    assert!(seams[1].lo_rev, "the second stack is entered at its stored head");
+    assert_ne!(seams[0].hi_rev, seams[1].hi_rev, "the two seams take the pair's two ends");
+
+    // One run of 22 pairs, in axis order, slot 0 on the same physical side throughout.
+    let merged = merge_seam_segments(&segs, &seams);
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0].len(), 22);
+    assert_eq!(merged[0][10], (10, 100));
+    assert_eq!(merged[0][11], (111, 99));
+    for (k, &(a, _)) in merged[0].iter().enumerate() {
+        assert!((pos.row(a)[2] - rise * k as f64).abs() < 1e-12, "pair {k} slot 0 = {a}");
+    }
+    // Diagonals and triples on both seams; the one-pair segment offers no far neighbour.
+    let (st, _) = seam_stack_struts(&pos, &seams, 1.0, 2.0, &std::collections::HashSet::new());
+    assert_eq!(st.edges.len(), 4);
+    let tr = seam_bend_triples(&seams, &segs);
+    assert_eq!(tr.len(), 2, "{tr:?}");
+    assert!(tr.contains(&(25, 24, 100)), "{tr:?}");
+    assert!(tr.contains(&(112, 111, 10)), "strand A of the second stack into the pair: {tr:?}");
+}

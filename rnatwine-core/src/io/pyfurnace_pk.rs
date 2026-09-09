@@ -101,8 +101,10 @@ impl KissingLoop {
 pub struct PseudoknotFile {
     /// Entries that declare both halves, in file (dict insertion) order.
     pub kissing_loops: Vec<KissingLoop>,
-    /// Half-declarations (empty `ind_rev`), key -> the raw entry's fields. These
-    /// appear when a KL's partner is programmed by a separate PK assignment.
+    /// Half-declarations (an empty `ind_fwd` or `ind_rev`), key -> the raw entry's
+    /// fields. A KL pointing out of the design has no partner to declare; a KL's partner
+    /// can also be programmed by a separate PK assignment. [`classify_unpaired`] tells
+    /// the two apart against the dot-bracket.
     pub incomplete: Vec<(String, RawPkEntry)>,
     /// The dot-bracket line, when the file carries one.
     pub structure: Option<String>,
@@ -119,6 +121,86 @@ pub struct RawPkEntry {
     pub e: Option<f64>,
     /// `dE`.
     pub d_e: Option<f64>,
+}
+
+/// What a half-declared pseudoknot entry is, judged against the export's own
+/// dot-bracket.
+///
+/// An unpaired KL is unrestrained either way; the class is what a reader may conclude
+/// about the design from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnpairedKlClass {
+    /// The declared range is not bracket-paired to another region: the loop points out of
+    /// the design, and there is no partner in it to pull on.
+    External,
+    /// The declared range IS bracket-paired to another region, so leaving the entry
+    /// unrestrained drops an interaction the dot-bracket declares.
+    PartnerInStructure,
+    /// Neither test applies: the export carries no dot-bracket line, or the entry
+    /// declares no range on either side.
+    Unclassified,
+}
+
+impl UnpairedKlClass {
+    /// The words the reports use.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::External => "external",
+            Self::PartnerInStructure => "partner in the structure",
+            Self::Unclassified => "unclassified",
+        }
+    }
+}
+
+/// One half-declared pseudoknot entry: a kissing loop with no partner declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpairedKl {
+    /// The assignment key from the pseudoknot dict.
+    pub key: String,
+    /// The declared side's `[0]` range, inclusive. `None` when the entry declares neither
+    /// side, which leaves nothing to classify.
+    pub range: Option<(usize, usize)>,
+    /// What the dot-bracket says about that range.
+    pub class: UnpairedKlClass,
+}
+
+/// Shortest bracket run counted as a partner when classifying a half-declaration. One
+/// pair is enough: the question is whether the range is paired at all, not whether the
+/// pairing is long enough to be a loop.
+pub const UNPAIRED_PARTNER_MIN_BP: usize = 1;
+
+/// Classify [`PseudoknotFile::incomplete`] against the file's own dot-bracket, in file
+/// order.
+///
+/// [`pk_helices_from_structure`] returns only bracket runs whose partner is present, so a
+/// loop pointing out of the design yields no helix over its range and reads
+/// [`UnpairedKlClass::External`].
+#[must_use]
+pub fn classify_unpaired(pkf: &PseudoknotFile) -> Vec<UnpairedKl> {
+    let helices =
+        pkf.structure.as_deref().map(|s| pk_helices_from_structure(s, UNPAIRED_PARTNER_MIN_BP));
+    pkf.incomplete
+        .iter()
+        .map(|(key, v)| {
+            // Whichever side the entry does declare; `read_pseudoknots` reads `[0]` only.
+            let range = v.ind_fwd.first().or_else(|| v.ind_rev.first()).copied();
+            let class = match (&helices, range) {
+                (Some(hs), Some(r)) if hs.iter().any(|h| half_meets(h, r)) => {
+                    UnpairedKlClass::PartnerInStructure
+                }
+                (Some(_), Some(_)) => UnpairedKlClass::External,
+                _ => UnpairedKlClass::Unclassified,
+            };
+            UnpairedKl { key: key.clone(), range, class }
+        })
+        .collect()
+}
+
+/// Whether `r` meets either half of `h`. Both halves are contiguous index runs, so
+/// overlapping a half's span is the same as sharing a position with it.
+fn half_meets(h: &PkHelix, r: (usize, usize)) -> bool {
+    [h.fwd_range(), h.rev_range()].iter().any(|&(a, b)| r.0 <= b && a <= r.1)
 }
 
 /// Parse a PyfuRNAce `.txt` export: kissing-loop connectivity plus the

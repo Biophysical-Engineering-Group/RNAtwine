@@ -107,11 +107,44 @@ enum Command {
         /// Export from the as-built coordinates instead of solving first.
         #[arg(long)]
         built: bool,
+        /// Write the per-piece and per-stack helical fit here as CSV.
+        #[arg(long = "stack-fit-csv", value_name = "PATH")]
+        stack_fit_csv: Option<PathBuf>,
     },
     /// Print the report from a saved run file, without re-solving.
     Report {
         /// A `.rtrun` run file.
         run: PathBuf,
+    },
+    /// Score a design's BUILT coordinates against absolute covalent limits, without
+    /// solving. Reports every unreachable-linker step, compressed step and malformed
+    /// rung, so a defect the design tool placed can be told from one the model or the
+    /// exporter introduced. Judged against the limits in `docs/physics.md`, never
+    /// against an edge's own rest — a step drawn long carries a long rest and a
+    /// rest-relative test reports it as satisfied.
+    Validate {
+        /// Any file of the design.
+        design: PathBuf,
+        /// Run config. Only the build-affecting flags are read.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Override one flag: `--set key=value`, repeatable.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Reference design stem for the KL template.
+        #[arg(long)]
+        reference: Option<PathBuf>,
+        /// Write the per-defect provenance table here as CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// A per-step export diagnostic table (CSV carrying `res_i`, `res_j`, `cls` and
+        /// a `*_defect` column). Turns on the acceptance test: every exported defect
+        /// must sit on a built defect at the same nucleotide pair.
+        #[arg(long = "export-steps", value_name = "PATH")]
+        export_steps: Option<PathBuf>,
+        /// Worst instances printed per class.
+        #[arg(long, default_value_t = 5)]
+        worst: usize,
     },
     /// Solve one design TWICE — baseline and changed — and print the A/B.
     /// Reports all four metrics and termination for both arms, plus per-KL
@@ -180,15 +213,27 @@ fn main() -> Result<()> {
                 pdb.as_deref(),
             )
         }
-        Command::ExportPdb { design, out, config, set, reference, built } => export_pdb(
+        Command::ExportPdb { design, out, config, set, reference, built, stack_fit_csv } => {
+            export_pdb(
+                &design,
+                &out,
+                config.as_deref(),
+                &set,
+                reference.as_deref(),
+                if built { Geometry::Built } else { Geometry::Relaxed },
+                stack_fit_csv.as_deref(),
+            )
+        }
+        Command::Report { run } => report_from_run(&run),
+        Command::Validate { design, config, set, reference, csv, export_steps, worst } => validate(
             &design,
-            &out,
             config.as_deref(),
             &set,
             reference.as_deref(),
-            if built { Geometry::Built } else { Geometry::Relaxed },
+            csv.as_deref(),
+            export_steps.as_deref(),
+            worst,
         ),
-        Command::Report { run } => report_from_run(&run),
         Command::Ab { design, config, set, reference, expect } => {
             ab(&design, config.as_deref(), &set, reference.as_deref(), expect.as_deref())
         }
@@ -205,6 +250,16 @@ fn discover(folder: &Path, show_paths: bool) -> Result<()> {
     println!("directories       {} (this one plus one level of subdirectories)", scan.dirs_scanned);
     println!("designs found     {}", scan.designs.len());
     println!("incomplete        {}", scan.incomplete.len());
+    // Counted, never blocking: an unpaired KL has no partner to pull on, which is a
+    // model, not a fault.
+    let unpaired = scan.with_unpaired_kl();
+    if !unpaired.is_empty() {
+        println!(
+            "unpaired KLs      {} loop(s) across {} design(s), unrestrained",
+            unpaired.iter().map(|d| d.n_unpaired_kl).sum::<usize>(),
+            unpaired.len()
+        );
+    }
     println!("scan time         {:.3} s", scan.elapsed_s);
 
     if !scan.designs.is_empty() {
@@ -418,6 +473,13 @@ fn inventory(design: &Path) -> Result<()> {
     );
     println!("declared KLs      {}", pk.kissing_loops.len());
     println!("half-declared     {}", pk.incomplete.len());
+    // A half-declared entry is an unpaired KL: the class says whether the dot-bracket
+    // agrees it has no partner, which is the difference between normal and a dropped
+    // interaction.
+    for u in rnatwine_core::io::pyfurnace_pk::classify_unpaired(&pk) {
+        let range = u.range.map_or("no range".to_string(), |(a, b)| format!("{a}-{b}"));
+        println!("  {:<8} [{range}]  {}", u.key, u.class.as_str());
+    }
     match &f.top {
         Some(p) => println!(
             "topology          {} ({} chars{})",
@@ -453,6 +515,139 @@ fn inventory(design: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Build a design and score its as-built coordinates against the absolute covalent
+/// limits, with no solve.
+///
+/// The build-affecting flags are read the same way a solve reads them, so the edge
+/// classes and open-loop verdict this scores are the ones the adopted path would use.
+#[allow(clippy::too_many_arguments)]
+fn validate(
+    design: &Path,
+    config: Option<&Path>,
+    set: &[String],
+    reference: Option<&Path>,
+    csv: Option<&Path>,
+    export_steps: Option<&Path>,
+    worst: usize,
+) -> Result<()> {
+    use rnatwine_core::analysis::validate as builtcheck;
+    use rnatwine_core::model::build::{build_case, CaseOptions};
+
+    let f = DesignFiles::discover(design)?;
+    let flags = load_flags(config, set)?;
+    let reference = reference.map(|r| DesignFiles::discover(r)).transpose()?;
+
+    // Mirrors the build options a solve uses; `rnatwine_run::session` keeps its own copy
+    // private, and a build under different options would score different edge classes.
+    let mut opts = CaseOptions::new();
+    if let Some(r) = &reference {
+        opts = opts.with_reference(r.dat.clone(), r.txt.clone());
+    }
+    opts.min_kl_bp = Some(flags.min_bp);
+    opts.kl_template_source = flags.kl_template_source;
+    opts.kl_weld_motif = flags.kl_weld_motif;
+    opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.kl_flank_motif = flags.kl_flank_motif;
+    opts.elastic.crossover_rest_source = flags.crossover_rest_source;
+
+    let case = build_case(&f.dat, &f.forces, &f.txt, &opts)
+        .with_context(|| format!("build_case({})", f.name))?;
+    let v = builtcheck::validate_built(&case);
+
+    println!("design            {}", f.name);
+    println!("n_nt              {}", case.n_nt());
+    println!(
+        "steps judged      {}   ({} crossover-class, {} with non-adjacent partners)",
+        v.steps_judged, v.steps_crossover_class, v.steps_interhelix_topology
+    );
+    println!(
+        "rungs judged      {}   (a loop judged open at build carries no rung edge; its gap \
+         is its openness, not a malformed rung)",
+        v.rungs_judged
+    );
+    println!(
+        "limits            reach {:.3} nm intra / {:.3} nm helix-jumping, floor {:.3} nm, \
+         rung {:.4} +- {:.3} nm",
+        builtcheck::REACH_INTRA_NM,
+        builtcheck::REACH_CROSSOVER_NM,
+        builtcheck::STEP_FLOOR_NM,
+        builtcheck::RUNG_TARGET_NM,
+        builtcheck::RUNG_TOL_NM
+    );
+    for c in builtcheck::BuiltDefectClass::all() {
+        println!("{:<18}{}", c.as_str(), v.count(c));
+    }
+    // A step whose partners are not adjacent but which is not crossover-class is judged
+    // against the tighter limit. Reported, not silently exempted.
+    let jumping = v
+        .of_class(builtcheck::BuiltDefectClass::UnreachableLinker)
+        .iter()
+        .filter(|d| d.topology == Some(builtcheck::StepTopology::Interhelix))
+        .count();
+    if jumping > 0 {
+        println!(
+            "                  [NOTE: {jumping} of them pair into non-adjacent partners yet \
+             are not crossover-class, so they were judged against the intra reach. Under \
+             the adopted crossover_rest_source they passed the coaxial test, so the strand \
+             stays on one axis. Exempting them would leave {}.]",
+            v.count(builtcheck::BuiltDefectClass::UnreachableLinker) - jumping
+        );
+    }
+
+    for c in builtcheck::BuiltDefectClass::all() {
+        let d = v.of_class(c);
+        if d.is_empty() {
+            continue;
+        }
+        println!("\nworst {} ({} total)", c.as_str(), d.len());
+        for x in d.iter().take(worst) {
+            println!(
+                "  res {:<12} {:.4} nm   limit {:.4}   {:+.4}   {:<9} {:<11} stack {} ({} bp)",
+                x.key(),
+                x.length_nm,
+                x.limit_nm,
+                x.excess_nm,
+                x.edge_class.as_str(),
+                x.topology.map_or("-", rnatwine_core::analysis::validate::StepTopology::as_str),
+                x.stack.map_or(String::from("-"), |k| k.to_string()),
+                x.stack_bp
+            );
+        }
+    }
+
+    if let Some(p) = csv {
+        std::fs::write(p, v.csv(&f.name)).with_context(|| format!("writing {}", p.display()))?;
+        println!("\nwrote {}", p.display());
+    }
+
+    if let Some(p) = export_steps {
+        let text =
+            std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
+        let rows = builtcheck::parse_export_steps(p, &text)?;
+        let s = builtcheck::scoreboard(&v, &rows);
+        println!("\n== acceptance test: every exported defect on a built defect");
+        println!("export steps read {}", s.steps_read);
+        println!("exported_defects  {}", s.exported_defects);
+        println!(
+            "explained_by_built {}   (same nucleotide pair as a built step defect)",
+            s.explained_by_built
+        );
+        println!(
+            "explained_by_rung  {}   (a nucleotide of the step is in a malformed rung; \
+             counted apart, not as a strict match)",
+            s.explained_by_rung
+        );
+        println!("unexplained        {}", s.unexplained);
+        for (cls, n) in &s.unexplained_by_class {
+            println!("  unexplained {cls:<16} {n}");
+        }
+        for (cls, n) in &s.explained_by_class {
+            println!("  explained   {cls:<16} {n}");
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn relax(
     design: &Path,
@@ -474,6 +669,7 @@ fn relax(
         .context("the solve was cancelled, which cannot happen without an observer")?;
 
     print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
+    print_terms(&solved);
     print_ramp(solved.ramp.as_ref());
     print_assembly_extras(&solved.state);
     print_motif_extras(&solved.case, &solved.report);
@@ -501,6 +697,7 @@ fn relax(
         for n in e.crossover_notes.iter().take(40) {
             println!("    {n}");
         }
+        println!("  {}", e.stack_line());
     }
     Ok(())
 }
@@ -576,6 +773,7 @@ fn export_pdb(
     set: &[String],
     reference: Option<&Path>,
     geometry: Geometry,
+    stack_fit_csv: Option<&Path>,
 ) -> Result<()> {
     // A run file short-circuits the solve: rebuild the case from the recorded
     // paths, re-attach the recorded coordinates, export.
@@ -605,6 +803,9 @@ fn export_pdb(
         for n in e.crossover_notes.iter().take(40) {
             println!("    {n}");
         }
+        println!("  {}", e.stack_line());
+        print_steric(&e);
+        dump_stack_fit(stack_fit_csv, &e)?;
         return Ok(());
     }
 
@@ -626,6 +827,9 @@ fn export_pdb(
             for n in e.crossover_notes.iter().take(40) {
                 println!("    {n}");
             }
+            println!("  {}", e.stack_line());
+            print_steric(&e);
+            dump_stack_fit(stack_fit_csv, &e)?;
         }
         Geometry::Relaxed => {
             let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None)?
@@ -640,8 +844,60 @@ fn export_pdb(
             for n in e.crossover_notes.iter().take(40) {
                 println!("    {n}");
             }
+            println!("  {}", e.stack_line());
+            let pick = e.stack_pick_line();
+            if !pick.is_empty() {
+                println!("  {pick}");
+            }
+            print_steric(&e);
+            dump_stack_fit(stack_fit_csv, &e)?;
         }
     }
+    Ok(())
+}
+
+/// The per-term energy itemisation at the relaxed geometry.
+///
+/// The model's own itemisation, which reproduces the reported total exactly, so a term
+/// that grew when a deformation mode was removed can be named rather than inferred.
+fn print_terms(solved: &session::Solved) {
+    let mut model = solved.case.model.clone();
+    let out = model.energy_gradient_full(&solved.pos, false, true);
+    let Some(mut rows) = out.terms.clone() else { return };
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let items: Vec<String> =
+        rows.iter().filter(|(_, e)| e.abs() > 1.0e-9).map(|(n, e)| format!("{n} {e:.6}")).collect();
+    println!("term energies     total {:.6} = {}", out.energy, items.join(" + "));
+}
+
+/// The steric criteria, and the closest pairs behind them.
+///
+/// Printed on every export path: a contact count without the pairs that produced it
+/// cannot be acted on, and the worst few name the nucleotides to look at.
+fn print_steric(e: &session::ExportSummary) {
+    for l in e.steric_lines() {
+        println!("  {l}");
+    }
+    for c in e.steric.pairs.iter().take(10) {
+        println!(
+            "    res {}-{} {}-{} {:.2} A [{}|{}]",
+            c.i + 1,
+            c.j + 1,
+            c.name_i,
+            c.name_j,
+            c.d_ang,
+            c.roles.0.as_str(),
+            c.roles.1.as_str()
+        );
+    }
+}
+
+/// Write the helical-stack fit table, when a path was asked for.
+fn dump_stack_fit(path: Option<&Path>, e: &session::ExportSummary) -> Result<()> {
+    let Some(p) = path else { return Ok(()) };
+    std::fs::write(p, e.stack_fit_csv())
+        .with_context(|| format!("writing the stack fit table {}", p.display()))?;
+    println!("  stack fit table   {}", p.display());
     Ok(())
 }
 
@@ -664,6 +920,7 @@ fn rebuild_case(
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.kl_flank_motif = flags.kl_flank_motif;
     opts.elastic.crossover_rest_source = flags.crossover_rest_source;
     rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
         .with_context(|| format!("build_case({})", files.name))
@@ -868,6 +1125,38 @@ fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
             if dropped.is_empty() { String::new() } else { format!(" ({})", dropped.join(", ")) }
         );
     }
+    // The flank cage: which flanks the motif reached, and which covalent steps it rested.
+    if let Some(refs) = &case.kl_motif {
+        if !refs.flanks.is_empty() {
+            let n_loops = refs.flanks.iter().filter(|f| f.n_flank_sites > 0).count();
+            let long: Vec<String> = refs
+                .flanks
+                .iter()
+                .flat_map(|f| f.covalent_rested.iter())
+                .filter(|(_, _, r)| *r > 0.65)
+                .map(|(u, v, r)| format!("{u}-{v} {r:.3}"))
+                .collect();
+            println!(
+                "  flank cage      {} flank nt on {} of {} loop(s); {} covalent step(s) and {} \
+                 bend triple(s) rested on the motif ({} step(s) longer than 0.65 nm{})",
+                c.n_flank_sites,
+                n_loops,
+                refs.flanks.len(),
+                c.n_covalent_rested,
+                c.n_bends_rested,
+                long.len(),
+                if long.is_empty() { String::new() } else { format!(": {}", long.join(", ")) }
+            );
+            for f in refs.flanks.iter().filter(|f| f.n_flank_sites == 0) {
+                println!(
+                    "  {:<8} no flank caged ({} motif): {}",
+                    f.key,
+                    f.motif,
+                    f.skipped.as_deref().unwrap_or("flanks outside the motif's context")
+                );
+            }
+        }
+    }
     // The branched population, only when there is one to speak of: a design with no
     // bKL prints the line above and nothing else.
     if !c.bkl_motif.is_empty() || !c.bkl_fallback.is_empty() {
@@ -890,6 +1179,63 @@ fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
 /// pose; if that pose does not converge, treat the run's KL numbers as
 /// suspect.
 fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
+    // The wall's continuation stages and its built-relative exemptions, both of which
+    // change what the reported energy means.
+    if !st.curvature_ramp.is_empty() {
+        println!(
+            "curvature ramp    {} stage(s) before the final relax, {} iteration(s) total",
+            st.curvature_ramp.len(),
+            st.curvature_ramp.iter().map(|s| s.n_iter).sum::<usize>()
+        );
+        for stage in &st.curvature_ramp {
+            println!(
+                "  wall x{:<9} {:>6} iteration(s)  E {:>16.3}  {:?}",
+                stage.scale, stage.n_iter, stage.energy, stage.termination
+            );
+        }
+    }
+    if !st.curvature_stacks_bp.is_empty() {
+        use rnatwine_core::solve::curvature as cvm;
+        let v = &st.curvature_stacks_bp;
+        let n_short = v.iter().filter(|&&n| n < cvm::CURV_COHERENT_WINDOW_BP).count();
+        println!(
+            "curvature stacks  {} stack(s) offered, {} window(s) restrained; length bp \
+             max/median/min {}/{}/{}, {} shorter than a {}-bp coherent window",
+            v.len(),
+            st.n_curvature,
+            v[0],
+            v[v.len() / 2],
+            v[v.len() - 1],
+            n_short,
+            cvm::CURV_COHERENT_WINDOW_BP
+        );
+    }
+    if !st.curvature_exempt.is_empty() {
+        let worst: Vec<String> =
+            st.curvature_exempt.iter().take(8).map(|(i, d)| format!("w{i} {d:.1}")).collect();
+        println!(
+            "curvature exempt  {} of {} window(s) whose BUILT curvature already exceeded the \
+             ceiling; onset moved to the built value, so the term never pushes a kink it \
+             inherited (deg/step: {})",
+            st.curvature_exempt.len(),
+            st.n_curvature,
+            worst.join(", ")
+        );
+    }
+    if st.seam_stacked {
+        println!(
+            "coaxial seams     {} merged into stack steps ({} diagonal edge(s), {} bend triple(s); \
+             {} diagonal(s) already present; {} seam(s) also hold a junction strut; {} left to \
+             kl_coax; {} would also have been seam-braced)",
+            st.n_seam_stack,
+            st.n_seam_stack_edges,
+            st.n_seam_stack_bends,
+            st.n_seam_stack_dup,
+            st.n_seam_stack_junction,
+            st.n_seam_stack_klcoax,
+            st.n_seam_stack_brace
+        );
+    }
     if let Some(d) = &st.kl_diag {
         match d.k_after {
             Some(k) => println!(
@@ -1011,6 +1357,48 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
             r.crossover_max_ang
         );
     }
+    if r.duplex_rest_retargeted > 0 {
+        println!(
+            "duplex rests      {} rung/diagonal rest(s) retargeted to the A-form ideal, largest \
+             move {:.3} nm  [each walked from its built length across the ramp stages]",
+            r.duplex_rest_retargeted, r.duplex_rest_max_move_nm
+        );
+    }
+    println!(
+        "covalent steps    {} outside [{:.2}, {:.2}] nm at build, {} after relax (of {}; longest \
+         {:.3} nm; the band moves with a retargeted rest)",
+        r.covalent_outside_built,
+        rnatwine_core::units::COVALENT_STEP_LOWER_NM,
+        rnatwine_core::units::COVALENT_STEP_UPPER_NM,
+        r.covalent_outside_relaxed,
+        r.covalent_n,
+        r.covalent_max_nm
+    );
+
+    {
+        use rnatwine_core::analysis::report::curvature_quantiles;
+        use rnatwine_core::solve::curvature::{CURV_CEILING_DEG, CURV_THRESHOLD_DEG};
+        let (mb, pb, xb) = curvature_quantiles(&r.curvature_built_deg);
+        let (mr, pr, xr) = curvature_quantiles(&r.curvature_deg);
+        println!(
+            "axis curvature    {} of {} window(s) over {:.2} deg/step and {} over {:.2} at \
+             build, {} and {} after relax (deg/step median/p90/max {:.2}/{:.2}/{:.2} at build, \
+             {:.2}/{:.2}/{:.2} after)",
+            r.curvature_exceed_built.0,
+            r.curvature_built_deg.len(),
+            CURV_THRESHOLD_DEG,
+            r.curvature_exceed_built.1,
+            CURV_CEILING_DEG,
+            r.curvature_exceed_relaxed.0,
+            r.curvature_exceed_relaxed.1,
+            mb,
+            pb,
+            xb,
+            mr,
+            pr,
+            xr
+        );
+    }
 
     println!();
     println!(
@@ -1051,6 +1439,14 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
             "  [Read gap AND twist together. A loop at ~10.03 A is in contact; it failed the \
              REGISTER test, not the distance test.]"
         );
+    }
+    // Inside the KL block, since the fraction above is the number a reader could
+    // otherwise take these for; absent entirely when the design has none.
+    if let Some(l) = r.unpaired_kl_line() {
+        println!("{l}");
+    }
+    if let Some(l) = r.unpaired_kl_partner_line() {
+        println!("{l}");
     }
 }
 

@@ -67,6 +67,74 @@ impl CrossoverUnit {
     }
 }
 
+/// How the PDB exporter fits a helical stack that is longer than one arc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StackFitMode {
+    /// Split on equal turning and fit the pieces as one chained body, with the
+    /// bend continuous and bounded only by arc geometry (`rnatwine-pdb`,
+    /// `place::stack_chain`).
+    #[default]
+    Chained,
+    /// The legacy split into equal-length pieces, each fitted independently on
+    /// the bend/phase grid (`rnatwine-pdb`, `place::stack_atoms`).
+    Grid,
+    /// Walk the stack's own smoothed coarse helical axis, placing one base pair
+    /// per step from the local tangent and the coarse rung azimuth
+    /// (`rnatwine-pdb`, `propagate::stack_propagate`). No pieces, so no joins
+    /// and no bend bound. Steps at the ideal A-form rise, so a coarse trace whose
+    /// arc length disagrees pays in terminal drift.
+    Propagated,
+    /// The same walk, but each base pair is placed at its OWN axial position on
+    /// the smoothed axis instead of at a multiple of the A-form rise. Drift is
+    /// zero by construction and the arc-length mismatch appears as backbone
+    /// strain for the closure pass instead.
+    PropagatedTrace,
+    /// Fit each stack BOTH ways — `PropagatedTrace` and `Chained` — and take the
+    /// walk exactly where the chained fit declares it could not represent the
+    /// stack: it broke into more than one rigid body, held a piece at the bend
+    /// bound, or did not converge (`rnatwine-pdb`, `export::pick_stack_fit`).
+    /// Everywhere else the chain is kept, because it is the closer fit to the
+    /// coarse sites on every measured design. Decided per stack from measured
+    /// geometry, so no design is named anywhere.
+    Select,
+}
+
+impl StackFitMode {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 5] =
+        ["chained", "grid", "propagated", "propagated_trace", "select"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chained => Self::NAMES[0],
+            Self::Grid => Self::NAMES[1],
+            Self::Propagated => Self::NAMES[2],
+            Self::PropagatedTrace => Self::NAMES[3],
+            Self::Select => Self::NAMES[4],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "chained" => Ok(Self::Chained),
+            "grid" => Ok(Self::Grid),
+            "propagated" => Ok(Self::Propagated),
+            "propagated_trace" => Ok(Self::PropagatedTrace),
+            "select" => Ok(Self::Select),
+            other => Err(Error::Inconsistent(format!(
+                "stack_fit = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+}
+
 /// The adopted flag set. Field names are the Python flag names verbatim, so a
 /// `[flags]` key maps to a field by name.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +149,11 @@ pub struct Flags {
     pub kl_coaxial: bool,
     /// Per-step twist penalty.
     pub twist_term: bool,
+    /// Axis-curvature harmonic plus wall.
+    pub curvature_wall: bool,
+    /// The scale the curvature rate is read at: `Coherent` is the window's net axis
+    /// turn per step, `PerStep` the turn across a single step.
+    pub curvature_scale: crate::solve::curvature::CurvScale,
     /// KL relative-pose restraint (register + pose).
     pub kl_register: bool,
     /// Intra-half rigid cages on every KL half.
@@ -113,13 +186,40 @@ pub struct Flags {
     pub bulge_rest: bool,
     /// Retarget over-long crossover backbone steps.
     pub crossover_rest: bool,
+    /// What a retargeted crossover step rests on, and the gate it must pass.
+    pub crossover_rest_target: crate::model::build::CrossoverRestTarget,
+    /// Split a curvature stack at every design-declared bulge, nick or junction rather
+    /// than merging the two runs a coaxial seam joins.
+    pub segment_split_declared: bool,
     /// Where crossover edges rest and how they are found; `Deposit` is the adopted one.
     /// `Inferred` is the legacy span classifier and the design's own inferred length.
     pub crossover_rest_source: crate::io::elastic_build::CrossoverRestSource,
+    /// Where a base pair's rung and two cross-diagonals rest: `Built` at their built
+    /// lengths, `Aform` on the ideal A-form duplex whatever the build drew.
+    pub duplex_rest_source: crate::io::elastic_build::DuplexRestSource,
     /// How the PDB exporter closes a crossover linkage: `Deposit` refits the two
     /// flanking sugar-phosphates under the deposit backbone prior; `Rotate` is the
     /// legacy phosphate rotation alone.
     pub crossover_unit: CrossoverUnit,
+    /// How the PDB exporter fits a stack longer than one arc: `Chained` splits on
+    /// equal turning and fits the pieces as one continuous body; `Grid` is the
+    /// legacy equal-length split with each piece fitted independently.
+    pub stack_fit: StackFitMode,
+    /// Second-difference smoothing weight on the coarse helical axis the
+    /// `propagated` stack fit walks. Dimensionless; 0 walks the raw recovered
+    /// axis. Inert under the other two fits.
+    pub stack_axis_smooth: f64,
+    /// Let an exporter stack span a design-coaxial seam, so a helical run the
+    /// design stacks end to end is placed as ONE stack. Reads the same seam test
+    /// the coarse model uses; the coarse segment definition is untouched. OFF by
+    /// default — it trades the coaxial-seam defect class for a larger crossover
+    /// one; see the flag's note.
+    pub export_seam_span: bool,
+    /// Open heavy-atom overlaps in the exported structure by minimising a restrained
+    /// atomistic objective after placement and closure. Exporter-only: no coarse term,
+    /// constant or rest is touched and `relax` is unaffected. ON by default; see the
+    /// flag's note for what the objective holds fixed.
+    pub steric_relief: bool,
     /// Rest the loop-to-stem welds on a FORMED pose, not the compressed layout.
     /// Rest lengths only — no coordinate is moved.
     pub kl_formed_rest: bool,
@@ -189,6 +289,17 @@ pub struct Flags {
     /// `solve::cageramp::CAGE_RAMP_TRIGGER_NM` from a cage rest. ON by default; a design
     /// with no such loop is untouched by it.
     pub kl_cage_ramp: bool,
+    /// Covalent wall on every backbone-class stretch edge: harmonic inside the deposit
+    /// step envelope around rest, a steep C1 wall beyond it. ON by default.
+    pub backbone_wall: bool,
+    /// Two helical segments the design stacks end to end (a design-coaxial seam) get the
+    /// stack step across the seam: both diagonals, the bending triples the chain lacks,
+    /// and the one-turn twist restraint. ON by default.
+    pub coaxial_seam_stack: bool,
+    /// Extend the motif weld cage to the unpaired flank nucleotides between loop and
+    /// stems, and rest every covalent step between two motif sites on the motif distance.
+    /// ON by default; extends `kl_weld_motif` and does nothing without it.
+    pub kl_flank_motif: bool,
 }
 
 impl Default for Flags {
@@ -201,6 +312,11 @@ impl Default for Flags {
             capsules: true,
             kl_coaxial: true,
             twist_term: true,
+            // OFF by default: the derivation stands, but the wall leaves the two largest
+            // panel designs unconverged at ~1e6 pN*nm with worse exports than without it.
+            // See docs/term_reference.md for the numbers and what would have to change.
+            curvature_wall: false,
+            curvature_scale: crate::solve::curvature::CurvScale::Coherent,
             kl_register: true,
             kl_half_rigid: true,
             curl_term: true,
@@ -218,8 +334,15 @@ impl Default for Flags {
             bulge_pairs: true,
             bulge_rest: true,
             crossover_rest: true,
+            crossover_rest_target: crate::model::build::CrossoverRestTarget::Built,
+            segment_split_declared: false,
             crossover_rest_source: crate::io::elastic_build::CrossoverRestSource::Deposit,
+            duplex_rest_source: crate::io::elastic_build::DuplexRestSource::Aform,
             crossover_unit: CrossoverUnit::Deposit,
+            stack_fit: StackFitMode::Chained,
+            stack_axis_smooth: 4.0,
+            export_seam_span: false,
+            steric_relief: true,
             // Term is OFF unless a config asks for it.
             kl_formed_rest: false,
             kl_diag_scale: None,
@@ -252,6 +375,9 @@ impl Default for Flags {
             kl_weld_motif: true,
             kl_bkl_motif: true,
             kl_cage_ramp: true,
+            backbone_wall: true,
+            coaxial_seam_stack: true,
+            kl_flank_motif: true,
         }
     }
 }
@@ -277,10 +403,12 @@ impl Flags {
     /// physics values: `twist_axis = "midpoint"`, `kl_template_source = "coarse"`,
     /// `kl_weld_motif = false`, `kl_bkl_motif = false`, `kl_cage_ramp = false`,
     /// `crossover_rest_source = "inferred"`, `crossover_unit = "rotate"`,
-    /// `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`, `curl_scale = 0.5`.
+    /// `stack_fit = "grid"`, `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`,
+    /// `curl_scale = 0.5`, `backbone_wall = false`, `coaxial_seam_stack = false`,
+    /// `kl_flank_motif = false`.
     ///
     /// The Python references were generated under this set, so parity tests build on it.
-    /// It is not the shipped default; a run wanting it sets the ten keys explicitly.
+    /// It is not the shipped default; a run wanting it sets the fourteen keys explicitly.
     /// The physics values are pinned here rather than inherited, so moving an adopted
     /// default cannot move the parity contract.
     #[must_use]
@@ -292,10 +420,16 @@ impl Flags {
             kl_bkl_motif: false,
             kl_cage_ramp: false,
             crossover_rest_source: crate::io::elastic_build::CrossoverRestSource::Inferred,
+            duplex_rest_source: crate::io::elastic_build::DuplexRestSource::Built,
             crossover_unit: CrossoverUnit::Rotate,
+            stack_fit: StackFitMode::Grid,
             k_stack_scale: crate::units::K_STACK_SCALE_LEGACY,
             k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND_LEGACY),
             curl_scale: crate::units::CURL_SCALE_LEGACY,
+            backbone_wall: false,
+            coaxial_seam_stack: false,
+            kl_flank_motif: false,
+            steric_relief: false,
             ..Self::adopted()
         }
     }
@@ -541,6 +675,49 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "curvature_wall",
+        get: |f| FlagValue::Bool(f.curvature_wall),
+        set: |f, v| v.boolean().map(|x| f.curvature_wall = x),
+        help: "solve::curvature — the per-step axis-curvature harmonic and its wall (OPT-IN)",
+        note: Some(
+            "Prices the one deformation the stack truss leaves free: a base-pair step can \
+             turn the duplex axis without changing any distance inside the step, so without \
+             this term curvature costs nothing and a stack can reach turns the atomistic \
+             exporter cannot build. Harmonic stiffness is B/h with B = kT*Lp (Lp ~ 60 nm); \
+             above 1.2 deg/step a quartic wall rises to 100 kT at 3.15 deg/step, the \
+             inner-fibre compression limit of the atomistic duplex. DEFAULT OFF: measured \
+             on the eight-design panel it leaves the two largest designs unconverged at \
+             ~1e6 pN*nm (grad ratio 0.57 and 1.55) with more at-bound export pieces and \
+             broken joins than without it, so the coarse model cannot currently satisfy \
+             the derived ceiling on those designs. OFF reproduces the pre-curvature \
+             energies exactly — the term is appended last, so nothing else changes \
+             accumulation order.",
+        ),
+    },
+    FlagSpec {
+        name: "curvature_scale",
+        get: |f| FlagValue::Text(f.curvature_scale.as_str().to_string()),
+        set: |f, v| {
+            f.curvature_scale = crate::solve::curvature::CurvScale::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "solve::curvature — the scale the curvature rate is read at",
+        note: Some(
+            "coherent (the DEFAULT) reads one window of 11 base pairs, one helical turn, \
+             and takes the NET axis turn between its two outermost combs divided by the 6 \
+             steps between them. The per-step readings of a window are rotation vectors \
+             whose sum telescopes to exactly that endpoint difference, so this is the mean \
+             rate of the window's actual turn. per_step reads adjacent combs, one step \
+             apart. Both use the same comb estimator and the same derived threshold and \
+             ceiling; the reduction is the whole difference. per_step is HIGH-PASS: 0.005 \
+             nm of independent per-site scatter on a straight built stack reads as a \
+             median 7.5 deg/step, so the wall prices site roughness. Coherent reads the \
+             same scatter at 0.9 deg/step, below the threshold. per_step also raises the \
+             shortest restrained stack from 11 bp to 6, so it restrains strictly more \
+             windows.",
+        ),
+    },
+    FlagSpec {
         name: "kl_register",
         get: |f| FlagValue::Bool(f.kl_register),
         set: |f, v| v.boolean().map(|x| f.kl_register = x),
@@ -722,6 +899,44 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "crossover_rest_target",
+        get: |f| FlagValue::Text(f.crossover_rest_target.as_str().to_string()),
+        set: |f, v| {
+            f.crossover_rest_target = crate::model::build::CrossoverRestTarget::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "bld::correct_crossover_rest — what a retargeted step rests on",
+        note: Some(
+            "built (the DEFAULT) rests a step longer than 1.15 nm on 1.111 nm, the design \
+             tool's own crossover span, which is 0.19 nm above units::CROSSOVER_REST_NM and \
+             0.07 nm above the longest crossover any deposit contains. deposit rests it on \
+             CROSSOVER_REST_NM = 0.920 nm, gates at CROSSOVER_REST_DEPOSIT_MAX_NM = 1.044 nm \
+             (the longest deposited crossover), and additionally requires the two partners to \
+             be non-consecutive, so the rule reaches a helix-jumping step and not a long step \
+             inside one helix. MEASURED INERT on the eight-design panel: every crossover the \
+             edge classifier labels already rests on CROSSOVER_REST_NM, and every step it \
+             does not label rests at a built span inside the deposited range, so neither \
+             gate fires. The flag exists because the 1.111 nm target has no deposit behind \
+             it, not because it moves this panel.",
+        ),
+    },
+    FlagSpec {
+        name: "segment_split_declared",
+        get: |f| FlagValue::Bool(f.segment_split_declared),
+        set: |f, v| v.boolean().map(|x| f.segment_split_declared = x),
+        help: "solve::curvature — split a curvature stack at every declared bulge or nick",
+        note: Some(
+            "`case.segments` is register-continuous by construction: a run ends wherever the \
+             pairing register jumps, which is exactly where the design declares a bulge, nick, \
+             internal loop or junction. The one thing that spans such a boundary is the \
+             coaxial-seam merge, which rejoins two runs whose ends are covalently linked and \
+             coaxial at the built geometry. ON leaves those runs separate for the curvature \
+             term, so no window straddles a declared feature; the twist term keeps its own \
+             merge either way. OFF is the adopted setting. A stack whose dot-bracket is \
+             continuous carries no seam and is unaffected by this flag.",
+        ),
+    },
+    FlagSpec {
         name: "crossover_rest_source",
         get: |f| FlagValue::Text(f.crossover_rest_source.as_str().to_string()),
         set: |f, v| {
@@ -744,6 +959,35 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "duplex_rest_source",
+        get: |f| FlagValue::Text(f.duplex_rest_source.as_str().to_string()),
+        set: |f, v| {
+            f.duplex_rest_source = crate::io::elastic_build::DuplexRestSource::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "bld::build_elastic — where a base pair's rung and cross-diagonal rests come from",
+        note: Some(
+            "built (the DEFAULT) rests each rung and cross-diagonal at its own built length, so \
+             the three duplex-defining rests are properties of the input coordinates: a design \
+             whose exporter placed a declared pair 5.4 nm apart is rested 5.4 nm apart, and \
+             relaxation preserves that separation exactly rather than closing it. aform rests \
+             every declared pair on the ideal A-form duplex instead \
+             (model::helixfit::duplex_rests, derived from model::helixfit::ideal_duplex at the \
+             adopted shape parameters: rung 1.0221 nm, diagonalT 1.2678, diagonalB 0.8327), so \
+             the rests become a property of A-form RNA. Only a pair whose width is more than \
+             model::build::DUPLEX_RETARGET_MIN_MOVE_NM (half the pair width — beyond that it is \
+             not a base pair in any conformation) from the ideal is moved, together with that \
+             pair's cross-diagonals so the step cannot pull against itself; every other pair \
+             KEEPS ITS BUILT REST, so a design with no grossly misplaced pair gives byte-identical \
+             results under either value. A retargeted rest is walked from built to ideal across \
+             the cage ramp's stages (solve::cageramp::DUPLEX_REST_STAGE_FRACTIONS) because a \
+             4 nm rest step at K_STACK is a 3e5 pN gradient the first iteration cannot survive. \
+             That continuation needs stages to ride, so aform requires kl_cage_ramp = true. \
+             Backbone and crossover rests are untouched by this flag: both have their own \
+             retarget paths (bulge_rest, crossover_rest).",
+        ),
+    },
+    FlagSpec {
         name: "crossover_unit",
         get: |f| FlagValue::Text(f.crossover_unit.as_str().to_string()),
         set: |f, v| {
@@ -760,6 +1004,92 @@ pub static FLAGS: &[FlagSpec] = &[
              7QDU, 7PTS, 7PTL, 7PTK); a fit that clashes or does not close falls back to the \
              phosphate rotation. rotate (the legacy setting) runs the phosphate rotation \
              alone. Coarse relaxation is unaffected; only the exported PDB changes.",
+        ),
+    },
+    FlagSpec {
+        name: "stack_fit",
+        get: |f| FlagValue::Text(f.stack_fit.as_str().to_string()),
+        set: |f, v| {
+            f.stack_fit = StackFitMode::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "rnatwine-pdb place::stack_chain — how the exporter fits a helical stack \
+               longer than one arc",
+        note: Some(
+            "chained (the DEFAULT) splits a stack so no piece carries more than \
+             place::STACK_PIECE_TURN_BUDGET_DEG = 22.5 deg of coarse-axis turning, then fits \
+             the whole stack as ONE body: piece 0 takes a rigid placement and every later \
+             piece starts from its predecessor's terminal base-pair frame advanced by one \
+             ideal A-form step, so no free rigid transform is available at a join. The \
+             per-piece bend and phase are continuous parameters bounded only by arc geometry \
+             (place::bend_bound_deg). grid (the legacy setting) cuts the stack into \
+             ceil(len / 11) equal-length pieces and fits each one independently on \
+             BEND_GRID x PHASE_GRID, whose 45-degree ceiling cannot represent a piece that \
+             turns further and whose free per-piece superposition tears the backbone at every \
+             join. Coarse relaxation is unaffected; only the exported PDB changes.",
+        ),
+    },
+    FlagSpec {
+        name: "stack_axis_smooth",
+        get: |f| FlagValue::Float(f.stack_axis_smooth),
+        set: |f, v| v.float().map(|x| f.stack_axis_smooth = x),
+        help: "rnatwine-pdb propagate::AXIS_SMOOTH_LAMBDA — smoothing on the walked coarse axis",
+        note: Some(
+            "Read only under stack_fit = \"propagated\". The axis nodes are fitted by \
+             minimising sum |node - raw|^2 + this * sum |second difference|^2, so the weight \
+             is dimensionless and 0 walks the raw recovered axis. A straight axis is a fixed \
+             point at any weight. Too little lets coarse-site noise into base-pair geometry; \
+             too much and the export stops following the model, so the value is set by \
+             sweeping it and reading the exported backbone-defect count together with the \
+             C1' deviation from the coarse sites.",
+        ),
+    },
+    FlagSpec {
+        name: "steric_relief",
+        get: |f| FlagValue::Bool(f.steric_relief),
+        set: |f, v| v.boolean().map(|x| f.steric_relief = x),
+        help: "rnatwine-pdb relief::relieve — open heavy-atom overlaps in the exported \
+               structure",
+        note: Some(
+            "ON by default, and exporter-only: the coarse model cannot see this failure \
+             mode at all. Its hard-clash test is 0.45 nm between centre-of-mass sites and \
+             reports zero clashes on structures whose exported all-atom geometry holds \
+             hundreds of heavy-atom pairs closer than 2.6 A — the separation deposited RNA \
+             essentially never crosses (7 of 18 367 non-bonded pairs in PDB 7PTQ and 7PTL, \
+             closest 2.42 A). The pass minimises, over every placed atom, a repulsive-only \
+             soft core on non-bonded heavy-atom pairs (1-2, 1-3 and 1-4 pairs exempt), \
+             harmonic bond lengths and bond angles at the residue library's ideal geometry, \
+             and harmonic positional restraints to the placed coordinates. The positional \
+             group is what holds the fold: at 1/0.5^2 against the repulsion's 1/0.05^2 it \
+             cannot decide whether an overlap opens, and at 625 to 1 under the bond group it \
+             cannot buy space by breaking covalent geometry. OFF leaves the export exactly \
+             as the closure passes left it.",
+        ),
+    },
+    FlagSpec {
+        name: "export_seam_span",
+        get: |f| FlagValue::Bool(f.export_seam_span),
+        set: |f, v| v.boolean().map(|x| f.export_seam_span = x),
+        help: "rnatwine-pdb export::seam_spanned_stacks — one exporter stack across a \
+               design-coaxial seam",
+        note: Some(
+            "OFF by default, on the measurement below. The coarse model already stacks \
+             across a design-coaxial seam \
+             (coaxial_seam_stack), but the exporter's stacks stopped at one, so a continuous \
+             helical run was placed as two independently fitted bodies and the backbone tore \
+             at the seam. With this on, segments joined by a seam — the same test, \
+             model::stacking::coaxial_seams at units::COAXIAL_STEP_MID_NM and \
+             COAXIAL_STEP_RUNG_DEG, read on the RELAXED coordinates the export places from \
+             rather than the built ones — are concatenated into one exporter stack, oriented \
+             so the strand the seam is continuous on runs 5' to 3' through the whole run. The \
+             coarse segment definition, every energy term and the report are untouched: this \
+             changes only how the exporter groups pairs before placing them. It does what it \
+             was meant to and is still not a win: on the reference set spanning takes the \
+             coaxial-seam defect class from 20 to 12 under stack_fit = chained and from 22 to \
+             9 under propagated_trace, but the crossover class rises from 30 to 35 and from 31 \
+             to 62 respectively, because a merged run's ends move and the crossovers hang off \
+             them. Scoreboard: 141 unexplained defects to 140 under chained, 114 to 128 under \
+             propagated_trace. Left off until the crossover cost is understood.",
         ),
     },
     FlagSpec {
@@ -1114,6 +1444,64 @@ pub static FLAGS: &[FlagSpec] = &[
              to kl_cage_ramp = false. The stages taken are reported beside the four metrics.",
         ),
     },
+    FlagSpec {
+        name: "backbone_wall",
+        get: |f| FlagValue::Bool(f.backbone_wall),
+        set: |f, v| v.boolean().map(|x| f.backbone_wall = x),
+        help: "solve::elastic::WallBand on every backbone-class stretch edge",
+        note: Some(
+            "ON by default. Each backbone-class edge (every covalent step that is not a \
+             crossover: helix, loop, linker, weld and flank steps alike) stays harmonic at \
+             K_BACKBONE while its length is within [rest - 0.11, rest + 0.24] nm — the \
+             deposit envelope units::COVALENT_STEP_LOWER_NM..UPPER_NM ([0.40, 0.75] nm for a \
+             standard 0.51 nm step) — and beyond either limit pays an added quadratic at \
+             units::K_COVALENT_WALL, continuous in value and slope at the limit. Crossover \
+             edges keep the saturating band; added cage and brace edges are never walled. \
+             The report counts covalent steps outside their band before and after the relax \
+             whether or not the wall is on.",
+        ),
+    },
+    FlagSpec {
+        name: "coaxial_seam_stack",
+        get: |f| FlagValue::Bool(f.coaxial_seam_stack),
+        set: |f, v| v.boolean().map(|x| f.coaxial_seam_stack = x),
+        help: "model::stacking::coaxial_seams — stack steps across design-coaxial seams",
+        note: Some(
+            "ON by default. Where the last pair of one helical segment and the first pair of \\
+             another are joined by a covalent step and stacked end to end at build (pair \\
+             midpoints within units::COAXIAL_STEP_MID_NM, rung vectors within \\
+             COAXIAL_STEP_RUNG_DEG — the crossover classifier's coaxial test), the seam \\
+             gets what a within-segment step has: the twist-dominant and bend-sensitive \\
+             diagonals at built rests and stack stiffness, the two bending triples on the \\
+             strand the chain does not continue through, and membership of one merged run \\
+             for the twist term (one-turn chords cross the seam). Segment identity is kept \\
+             for every other term and for the report. A seam whose four nucleotides lie in a \\
+             KL coaxial stem run is left to that term; a diagonal already present as a brace \\
+             or cage edge is not doubled. Without it a seam is one backbone edge and a \\
+             300 pN/nm junction strut, and hinges freely.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_flank_motif",
+        get: |f| FlagValue::Bool(f.kl_flank_motif),
+        set: |f, v| v.boolean().map(|x| f.kl_flank_motif = x),
+        help: "model::kl_motif::flank_edges / bkl_motif::flank_edges — the flank cage",
+        note: Some(
+            "ON by default. Extends the weld cage (kl_weld_motif; does nothing without it) \\
+             to the unpaired nucleotides between a caged loop and its stems, in the motif's \\
+             own context only: for a KL the two 5' and one 3' flank of each half (six sites, \\
+             PDB 7PTQ), all-pairs against loop, stem and flank sites at K_KL_PHYSICAL; for \\
+             a bKL the hairpin's second 5' flank and 3' flank at K_KL_PHYSICAL and the \\
+             bulge's 3' flank at K_BKL_FLANK_J3 (PDB 8TVZ; its first 5' flank is not \\
+             reproducible between the two instances and stays uncaged). Every covalent step \\
+             between two motif sites — loop, stem and flank steps alike — has its backbone \\
+             edge rested on the motif distance and carries a cage edge at that rest, so the \\
+             0.71 nm step from the second 5' flank into the first loop nucleotide is held \\
+             there, not pulled to 0.51. A caged flank nucleotide is a motif-governed site: \\
+             no built-rest brace touches it, and kl_release_flank no longer decides it; \\
+             flanks the motif does not reach stay under kl_release_flank.",
+        ),
+    },
 ];
 
 impl Flags {
@@ -1152,6 +1540,19 @@ impl Flags {
                 self.kl_template_source.as_str(),
                 fix.join(" and ")
             )));
+        }
+        if self.duplex_rest_source == crate::io::elastic_build::DuplexRestSource::Aform
+            && !self.kl_cage_ramp
+        {
+            return Err(Error::Inconsistent(
+                "duplex_rest_source = \"aform\" needs kl_cage_ramp = true: a retargeted rung can \
+                 start 4.4 nm from its rest at the stack stiffness, and the rest is walked to \
+                 the ideal across the cage ramp's stages. Without the ramp there are no stages \
+                 to walk over and the first iteration takes the whole step, so the flag would \
+                 quietly solve a different problem than the one it names. Set kl_cage_ramp = \
+                 true, or duplex_rest_source = \"built\""
+                    .into(),
+            ));
         }
         if self.kl_weld_motif && self.kl_formed_rest {
             return Err(Error::Inconsistent(

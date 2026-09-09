@@ -144,3 +144,45 @@ fn axis_direction_spans_a_full_turn_by_default() {
     assert!(axis_direction(&mids, 0, 0).is_none());
     assert!(axis_direction(&[], 0, 11).is_none());
 }
+
+#[test]
+fn the_derived_rung_agrees_with_the_kissing_loop_target() {
+    // The cross-check that makes `duplex_rests` a derivation rather than a third
+    // tabulation: `KL_TARGET_NM` is reached by an unrelated route (the formed
+    // kissing-loop separation), so agreement means the two describe one geometry on one
+    // footing. A failure here says the coarse-site footing moved, and must not be
+    // absorbed by widening the bound.
+    let r = duplex_rests(HelixParams::default());
+    println!(
+        "derived rung {:.6} nm, KL_TARGET_NM {:.6}, difference {:.3e} nm; diagonalT {:.6}, \
+         diagonalB {:.6}",
+        r.rung_nm,
+        crate::units::KL_TARGET_NM,
+        r.rung_nm - crate::units::KL_TARGET_NM,
+        r.diagonal_t_nm,
+        r.diagonal_b_nm
+    );
+    assert!(
+        (r.rung_nm - crate::units::KL_TARGET_NM).abs() < 1e-3,
+        "rung {} vs KL_TARGET_NM {}",
+        r.rung_nm,
+        crate::units::KL_TARGET_NM
+    );
+    // The rung is also what `validate` judges a built pair against.
+    assert_eq!(crate::analysis::validate::RUNG_TARGET_NM, crate::units::KL_TARGET_NM);
+    // Ordering, which the two diagonal classes exist to distinguish: the twist-dominant
+    // diagonal spans the wide groove, the bend-sensitive one the narrow.
+    assert!(r.diagonal_t_nm > r.rung_nm && r.rung_nm > r.diagonal_b_nm, "{r:?}");
+}
+
+#[test]
+fn the_derived_rests_follow_the_shape_parameters() {
+    // Derived, not tabulated: widening the duplex widens all three.
+    let mut p = HelixParams::default();
+    let base = duplex_rests(p);
+    p.r_bb += 0.05;
+    let wider = duplex_rests(p);
+    assert!(wider.rung_nm > base.rung_nm, "{} vs {}", wider.rung_nm, base.rung_nm);
+    assert!(wider.diagonal_t_nm > base.diagonal_t_nm);
+    assert!(wider.diagonal_b_nm > base.diagonal_b_nm);
+}

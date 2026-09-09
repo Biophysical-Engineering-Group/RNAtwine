@@ -43,3 +43,69 @@ fn a_report_sums_stage_iterations_and_prints_one_line_per_stage() {
     );
     assert!(lines[1].contains("0.01") && lines[1].contains("converged"));
 }
+
+#[test]
+fn the_rest_fractions_span_the_stages_without_reaching_the_ideal() {
+    // One fraction per stiffness stage, so the two continuations share stage boundaries.
+    assert_eq!(DUPLEX_REST_STAGE_FRACTIONS.len(), CAGE_RAMP_STAGES.len());
+    assert!(DUPLEX_REST_STAGE_FRACTIONS.windows(2).all(|w| w[0] < w[1]), "ascending");
+    // Strictly inside (0, 1): the ideal is reached by the final relax, not by a stage,
+    // and no stage may start at the built value it is meant to leave.
+    assert!(DUPLEX_REST_STAGE_FRACTIONS.iter().all(|&f| f > 0.0 && f < 1.0));
+    // A fraction is NOT a stiffness scale: read off the same number the ramp would ask
+    // for a rest 0.1% of the way to its ideal at the last stage.
+    assert!(
+        DUPLEX_REST_STAGE_FRACTIONS != CAGE_RAMP_STAGES,
+        "the two schedules must stay separate quantities"
+    );
+}
+
+#[test]
+fn an_empty_rest_plan_does_not_run() {
+    let p = RestPlan::default();
+    assert!(!p.runs());
+    assert_eq!(p.max_move_nm, 0.0);
+}
+
+#[test]
+fn a_staged_rest_walks_from_built_to_the_ideal_and_lands_on_it_exactly() {
+    // Two edges moving in opposite directions, so a sign error cannot pass.
+    let pos = crate::geom::Positions::from_rows(&[
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.5],
+    ]);
+    let mut model = crate::solve::ElasticModel::new(
+        pos,
+        vec![(0, 1), (2, 3)],
+        &[1.0, 1.0],
+        Some(vec![1.0222, 1.0222]),
+        Vec::new(),
+        &[],
+        None,
+    )
+    .expect("two-edge model");
+    let plan = RestPlan {
+        edges: vec![0, 1],
+        built: vec![5.4223, 0.5],
+        ideal: vec![1.0222, 1.0222],
+        max_move_nm: 4.4001,
+    };
+    assert!(plan.runs());
+    // Stage 0 leaves the built value behind but does not arrive.
+    set_rest_fraction(&mut model, &plan, DUPLEX_REST_STAGE_FRACTIONS[0]);
+    let long0 = model.stretch.rest_len[0];
+    assert!(long0 < 5.4223 && long0 > 1.0222, "{long0}");
+    let short0 = model.stretch.rest_len[1];
+    assert!(short0 > 0.5 && short0 < 1.0222, "{short0}");
+    // Later stages are monotone towards the ideal.
+    set_rest_fraction(&mut model, &plan, DUPLEX_REST_STAGE_FRACTIONS[2]);
+    assert!(model.stretch.rest_len[0] < long0);
+    assert!(model.stretch.rest_len[1] > short0);
+    // The final relax gets the ideal itself, not an interpolation of it: an edge left a
+    // rounding step short would rest on a value no constant names.
+    set_rest_fraction(&mut model, &plan, 1.0);
+    assert_eq!(model.stretch.rest_len[0], 1.0222);
+    assert_eq!(model.stretch.rest_len[1], 1.0222);
+}

@@ -3,6 +3,10 @@ use rnatwine_core::analysis::report::{Clash, KlDetail};
 
 fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> RelaxationReport {
     RelaxationReport {
+        curvature_deg: Vec::new(),
+        curvature_built_deg: Vec::new(),
+        curvature_exceed_built: (0, 0),
+        curvature_exceed_relaxed: (0, 0),
         n_nt,
         energy_final: energy,
         converged: term == Termination::Converged,
@@ -17,7 +21,14 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         crossover_n: 0,
         crossover_built_nm: f64::NAN,
         crossover_rest_nm: f64::NAN,
+        duplex_rest_retargeted: 0,
+        duplex_rest_max_move_nm: 0.0,
+        covalent_n: 0,
+        covalent_outside_built: 0,
+        covalent_outside_relaxed: 0,
+        covalent_max_nm: f64::NAN,
         kl,
+        unpaired_kl: Vec::new(),
         stacks_total: 8,
         stacks_disturbed: 1,
         worst_rise_change_nm: 0.01,
@@ -186,6 +197,9 @@ fn a_stalled_converged_arm_carries_the_qualifier_and_the_caveat() {
     let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
     let mut f = Flags::adopted();
     f.kl_cage_ramp = false;
+    // Adopted `aform` requires the ramp (it is what walks a retargeted rest), so pin
+    // the built rests here rather than build a flag set the loader would refuse.
+    f.duplex_rest_source = rnatwine_core::io::elastic_build::DuplexRestSource::Built;
     let mut b = entry("3HT", f, 20, 24957.4, Termination::Converged);
     b.report.stalled = true;
     b.report.grad_ratio = 9.22e-5;

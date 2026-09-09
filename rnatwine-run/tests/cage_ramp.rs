@@ -20,6 +20,9 @@ fn case_for(name: &str, flags: &Flags) -> Option<rnatwine_core::model::build::Re
     o.kl_template_source = flags.kl_template_source;
     o.kl_weld_motif = flags.kl_weld_motif;
     o.kl_bkl_motif = flags.kl_bkl_motif;
+    // Without the flank cage: its edges rest a built flank up to 0.6 nm from the motif,
+    // which is a far member by the ramp's own rule, and these tests are about the loops.
+    o.kl_flank_motif = false;
     o.elastic.crossover_rest_source = flags.crossover_rest_source;
     Some(build_case(&d.dat, &d.forces, &d.txt, &o).expect("builds"))
 }
@@ -47,6 +50,10 @@ fn a_design_with_no_far_open_loop_skips_the_ramp_and_solves_identically() {
     let flags = Flags::adopted();
     let mut off = flags.clone();
     off.kl_cage_ramp = false;
+    // The ramp is also what walks a retargeted duplex rest to the ideal, so turning it
+    // off while `aform` is adopted would compare two different problems, not two
+    // ramp settings. Hold the rests at their built lengths for both arms.
+    off.duplex_rest_source = rnatwine_core::io::elastic_build::DuplexRestSource::Built;
     let mut seen = 0;
     for name in ["origami_base", "3HT"] {
         let Some(mut a) = case_for(name, &flags) else { continue };

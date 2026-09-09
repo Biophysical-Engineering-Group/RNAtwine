@@ -286,6 +286,35 @@ fn a_forces_file_does_not_become_a_design_called_stem_forces() {
 }
 
 #[test]
+fn a_half_declared_pseudoknot_entry_is_counted_not_blocked() {
+    // A KL pointing out of the design has no partner to declare, so the scan must offer
+    // the design and say how many such loops it carries.
+    let d = scratch("unpaired");
+    let mut dat = String::from("t = 0\nb = 100 100 100\nE = 0 0 0\n");
+    for _ in 0..30 {
+        dat.push_str("0 0 0 1 0 0 0 0 1 0 0 0 0 0 0\n");
+    }
+    std::fs::write(d.join("demo.dat"), dat).expect("w");
+    std::fs::write(d.join("demo_forces.txt"), b"").expect("w");
+    std::fs::write(
+        d.join("demo.txt"),
+        b"Structure:\n.......[[[[[[.......\nPseudoknots info:\n\
+          {'1': {'ind_fwd': [(1, 6)], 'ind_rev': [], 'E': -7.0, 'dE': 0.5}}\n",
+    )
+    .expect("w");
+    let s = scan(&d);
+    assert_eq!(s.designs.len(), 1);
+    let g = &s.designs[0];
+    assert!(g.loadability.is_loadable(), "{:?}", g.loadability);
+    assert_eq!(g.n_declared_kl, 0, "a half-declaration is not a declared loop");
+    assert_eq!(g.n_unpaired_kl, 1);
+    assert_eq!(g.n_unpaired_partner_in_structure, 0, "the range carries no bracket partner");
+    assert!(g.line().contains("1 unpaired KL, unrestrained"), "{}", g.line());
+    assert_eq!(s.with_unpaired_kl().len(), 1);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
 fn a_stray_top_file_is_not_reported_as_an_incomplete_design() {
     let d = scratch("straytop");
     std::fs::write(d.join("orphan.top"), b"1 1\n").expect("w");

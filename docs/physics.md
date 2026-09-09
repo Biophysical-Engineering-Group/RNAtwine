@@ -5,6 +5,97 @@ fitted against, and the upstream behaviours reproduced deliberately.
 
 ---
 
+## `rnatwine-core/src/analysis/validate.rs`
+
+### Why the built geometry is judged against absolute limits and not against rest
+
+`solve::elastic`'s covalent wall follows each edge's own `rest_len`, because a retargeted
+bulge, crossover flank or motif-rested step is a measured length the wall must not contest
+(see the `solve/elastic.rs` note below). The consequence is that a step the design tool
+drew at 2.33 nm carries a 2.33 nm rest and the wall reads it as satisfied: no
+rest-relative test can see it. The validator therefore scores the same coordinates against
+absolute limits, which is what makes "design-placed" a measured set rather than an
+assertion — an exported backbone defect either sits on a step the input already put outside
+these limits, or it is the model's or the exporter's to answer for.
+
+Three classes, all on the centre-of-mass footing, all judged on `pos_built`:
+
+- `unreachable_linker` — a covalent step longer than one nucleotide step can span.
+- `compressed_step` — a covalent step below the covalent floor.
+- `malformed_rung` — a base pair whose rung departs from the A-form value.
+
+### Reach limits
+
+From `pub const REACH_INTRA_NM` and `pub const REACH_CROSSOVER_NM`.
+
+Longest covalent step accepted, nm: `units::COVALENT_STEP_UPPER_NM` (0.75) for a step
+inside one helix, a loop or a linker, and `units::CROSSOVER_REST_NM + 3 *
+units::CROSSOVER_REST_SD_NM` (1.118) for a step the build classes as helix-jumping.
+
+Two limits because the deposits hold two populations. Pooling every consecutive-residue
+step of the two deposited origami (4.08 A cryo-EM; 544 and 720 residues, 1262 steps) on
+the mass-weighted heavy-atom footing and setting aside the 36 whose coarse counterpart is a
+crossover leaves 1226 steps at median 0.508 nm, 99th percentile 0.699 nm and 99.5th
+0.742 nm, with 6 above 0.75 nm and a maximum of 0.910 nm. The 36 helix-jumping steps are a
+separate mode: 0.786-1.044 nm, mean 0.879 +- 0.054, which is the bottom of the 0.881-0.964
+per-deposit range `CROSSOVER_REST_NM` was pooled over. A single limit would therefore
+either read every crossover as unreachable or admit any linker.
+
+`COVALENT_STEP_UPPER_NM` is the 99.5th percentile of the intra-helical population rounded
+up, so it admits the longest step a real structure is known to make without a helix change:
+the step from the second 5' flank nucleotide into the first loop nucleotide of a kissing
+loop, `model::kl_motif::KL_MOTIF_FLANK_STEP_INTO_LOOP_NM` (0.715 nm mean, 0.683-0.754 nm
+over the eight loop halves of the deposit). It is an envelope and not a hard ceiling: 6 of
+the 1226 deposit steps exceed it and the pool reaches 0.910 nm, so a step flagged just
+above 0.75 nm is one the deposits make in under 1% of cases, not one that is geometrically
+impossible. Read the reported length, not only the count.
+
+The crossover limit is a three-sigma envelope rather than a percentile, since 36 steps do
+not support a 99th percentile, and it takes its mean and spread from `CROSSOVER_REST_NM`'s
+five-deposit pool rather than from the two deposits above: 1.118 nm sits above the 1.111 nm
+the design tool draws every crossover at, where the two-deposit subset's own three-sigma
+(1.041 nm) would flag every one of them.
+
+A step whose two nucleotides pair into non-adjacent partners but which the build does not
+class as a crossover is a coaxial seam — the two base pairs share one helical axis
+(`units::COAXIAL_STEP_MID_NM`, `units::COAXIAL_STEP_RUNG_DEG`) — so the intra-helical
+limit is the right one for it. The step's pairing topology is reported beside its class in
+every row, so the two can be separated without rerunning.
+
+### Covalent floor
+
+From `pub const STEP_FLOOR_NM`.
+
+Shortest covalent step accepted, nm: `units::COVALENT_STEP_LOWER_NM` (0.40), the 1st
+percentile of the same 1226-step deposit pool (12 steps below it, minimum 0.346 nm).
+Applied to every class: nothing about a helix change raises a step's floor. Unlike the
+reach, the floor is not stratified because the two populations share it — the 36
+helix-jumping steps have their own minimum at 0.786 nm, well clear.
+
+### Rung target and tolerance
+
+From `pub const RUNG_TARGET_NM` and `pub const RUNG_TOL_NM`.
+
+Rung length of an A-form base pair on this footing, nm, and the accepted departure:
+`units::KL_TARGET_NM` (1.0222) and 0.02.
+
+The tolerance is the largest departure a deposited base pair shows on this footing:
+0.0141 nm over the six loop rungs of `model::kl_motif::KL_MOTIF_COM_SITES_NM` and
+0.0195 nm over its four stem-terminal pairs, rounded up. Chosen this way it cannot report a
+real pair as malformed, and a design that draws every rung at the target scores zero by
+construction. Base pairs of a kissing loop judged open at build carry no rung edge and are
+not judged: their built gap is the openness the solver has to close, not a malformed rung.
+
+### The acceptance test
+
+`parse_export_steps` and `scoreboard` join an external per-step export diagnostic against
+the built-defect table by nucleotide pair. Every exported backbone defect must sit on a
+built defect; the residual is the count the exporter work is measured against. A defect
+whose step carries no built step defect but one of whose nucleotides sits in a malformed
+rung is counted apart, so the strict number is never inflated by a nearby rung.
+
+---
+
 ## `rnatwine-core/src/io/pyfurnace_pk.rs`
 
 ### KL spring constant scale
@@ -44,6 +135,27 @@ ACGUT check; the first nucleotide is lost either way.
 ### Built-span crossover retarget constant
 
 From `pub const CROSSOVER_REST_BUILT_NM: f64 = 1.111;`.
+
+`units::CROSSOVER_REST_DEPOSIT_MAX_NM` = 1.044 nm is the longest crossover span either
+deposit on hand contains, re-measured independently from PDB 7PTQ chain C (16 crossovers)
+and PDB 7PTL chain B (20) over mass-weighted heavy-atom centres of mass: 36 steps, pooled
+mean 0.879 +/- 0.054 nm, median 0.886, range 0.786-1.044, reproducing the two-deposit
+figures above and, in the same pass, the covalent per-deposit medians 0.506 / 0.510 nm
+that `COVALENT_STEP_MEDIAN_NM` was set from. The other three deposits `CROSSOVER_REST_NM`
+pools over are not present as files, so 0.920 +/- 0.066 nm cannot be re-derived here and
+1.044 nm is a floor on the true pooled maximum rather than the pooled maximum.
+
+`crossover_rest_target = "deposit"` rests a retargeted step on `CROSSOVER_REST_NM` and
+gates at `CROSSOVER_REST_DEPOSIT_MAX_NM` instead of resting it on the design tool's own
+1.111 nm span behind the 1.15 nm gate, and additionally requires the two partners to be
+non-consecutive so the rule reaches a helix-jumping step rather than a long step inside
+one helix. It is MEASURED INERT on the eight-design panel: `correct_crossover_rest` fires
+on no step there under either target, because every step the edge classifier labels
+`Crossov` already rests on `CROSSOVER_REST_NM` — 8 / 16 / 20 / 56 / 56 / 56 edges over the
+six designs the seam diagnostic supports, relaxing to 9.145-9.407 A, inside the deposited
+0.786-1.044 nm range on every design — and every crossover-class step it does not label is
+built at a span below 1.044 nm. The 1.111 nm figure describes the BUILT input, not any
+rest length on the adopted path.
 
 Rest length assigned by `correct_crossover_rest` to an over-long crossover step, nm:
 the PyfuRNAce built span.
@@ -86,6 +198,41 @@ placement, distinct from `model::stacking::AFORM_RISE_NM` and
 `solve::twist::RISE_NM` (0.281), the A-form step the energy terms are
 calibrated against. Must not be unified: doing so changes either the
 exporter's geometry or the solved energy.
+
+### The derived duplex rest lengths
+
+From `pub fn duplex_rests(p: HelixParams) -> DuplexRests`.
+
+The three rest lengths that define a base-pair step - the rung `i -> j`, the
+twist-dominant cross-diagonal `i -> j-1` and the bend-sensitive `i+1 -> j` - measured on
+`ideal_duplex` rather than tabulated, so they follow the five shape parameters instead of
+drifting from them. At `HelixParams::default` they read 1.022147 / 1.267775 / 0.832680 nm.
+
+The function exists because `build_elastic` otherwise takes all three from the input
+coordinates, which makes them properties of the exporting tool: a declared pair the
+exporter placed 5.4 nm apart is rested 5.4 nm apart, and relaxation then preserves the
+error exactly instead of closing it. `duplex_rest_source = "aform"` substitutes these
+values for every declared pair.
+
+Three independent checks that the values and the footing agree:
+
+- the rung against `units::KL_TARGET_NM` (1.0222), which is reached by the unrelated
+  route of the formed kissing-loop separation: the difference is -5.3e-5 nm. The unit
+  test holds it within 1e-3 nm and prints the measured figure; a failure means the
+  coarse-site footing moved and must not be absorbed by widening the bound.
+- `analysis::validate::RUNG_TARGET_NM` is that same constant, so a pair resting here is
+  a pair `validate` scores as well formed.
+- a healthy exported stack measures 1.0222 / 1.2678 / 0.8326 nm, so under `"aform"` a
+  well-built pair moves by ~1e-4 nm and is left where it was.
+
+The construction is the coarse duplex, not `model::aform`'s all-atom screw: `aform`
+carries the A-form twist (32.73 deg, the same value `AFORM_TWIST_DEG` uses) and rise, but
+places atoms, and the coarse site's offset inside a residue frame is not one of its
+constants. Measuring the ideal on the C1' atoms of the embedded monomer library and
+mapping them with the `kl_motif` footing map instead reads 1.0614 / 1.2957 / 0.9116 nm,
+0.03-0.08 nm away, because that map was fitted on the deposit's own helix radius; the
+deposited kissing-loop motif on the same footing reads 1.025-1.036 / 1.290-1.315 /
+0.807-0.846. Neither is the exported duplex, and `ideal_duplex` is.
 
 ---
 
@@ -151,6 +298,31 @@ disagree with the motif's stem placement (the weld cage), exactly as it already 
 for a loop built open; the two populations now carry the same restraint set and their
 energies are comparable per loop.
 
+### Why the flanks are motif sites and their steps take the motif's rest
+
+The three unpaired nucleotides between each loop half and its stem are not disordered
+linker: in the four deposited 7PTQ loops they sit within 0.35-0.63 A of one another
+after the loop superposition, tighter than the stem-terminal pairs the weld cage
+already holds. Left out of the cage they were held by two `K_BACKBONE` edges between
+rigidly caged neighbours — the softest members in the lattice, in the one place the
+cage pulls hardest — and became the longest backbone edges of every design with
+kissing loops. Caging them at the loop's stiffness against loop, stem and flank sites
+removes the escape with no new stiffness constant.
+
+The deposits also show that the step from the second 5' flank into the first loop
+nucleotide is 0.71 nm in every loop, a real conformation 0.2 nm longer than the
+helical backbone rest. A cage that places the two nucleotides 0.71 nm apart while the
+backbone edge between them wants 0.51 stores 0.2 nm of strain at 2631 pN/nm on every
+loop for nothing, and the covalent wall would then punish the molecule's own geometry.
+So a covalent step between two motif sites is rested on the motif distance and keeps
+that one edge (no second edge, so no pair is restrained twice), the bending triples
+over three motif sites rest at the motif's angle for the same reason, and the older
+library retargets of those steps (`bulge_rest`, `crossover_rest`, fitted on another
+footing) stand aside for them. One authority per member; the deposit's.
+
+For the branched motif only the flanks the two 8TVZ instances agree on are caged; the
+hairpin's first 5' flank differs by 4.6 A between them and is left to the chain.
+
 ---
 
 ## `rnatwine-core/src/model/bkl_motif.rs`
@@ -215,6 +387,28 @@ it is the axis that is imperfect, and reproducing that is the requirement.
 
 ---
 
+## `rnatwine-core/src/model/stacking.rs`
+
+### Why a design-coaxial seam is a stack step and not a junction
+
+A nick in one strand of a continuous duplex does not change the stacking: the base pair
+on either side of it stacks like any other step, and the coarse model should hold it like
+one. The builder's segments are an indexing artefact (a run of `(i, j) -> (i + 1, j - 1)`
+pairs), so a seam between two segments that are stacked end to end at build is a stack
+step the model was missing, not a flexible junction. Left as one backbone edge and a
+300 pN/nm strut it was the cheapest place in the lattice to absorb strain — ten of the
+flexible-lid box's 57 seams hinged after the relax, while its interior steps stayed
+within 0.04 nm of rest. Giving the seam the interior step's members (both diagonals,
+the missing bending triples, the twist step and the one-turn chords across it) at the
+same stiffness removes that escape without adding a new stiffness constant; the seam
+rests on its own built geometry, so an already-relaxed design pays nothing at build.
+
+The coaxial-junction strut and the seam braces are left in place: the strut is two
+orders softer than the diagonals and harmless, and the braces act on pairs outside
+segments, where no seam is found.
+
+---
+
 ## `rnatwine-core/src/pipeline.rs`
 
 ### KL diagonal stiffness boost ordering
@@ -231,6 +425,28 @@ an order of magnitude lower than asked for.
 The delivered stiffness is read back off the model into the report
 rather than computed as `K_KL_PHYSICAL * scale`, the standing rule for a
 stiffness arm on this project.
+
+---
+
+## `rnatwine-core/src/solve/elastic.rs`
+
+### Why the covalent step gets a wall and not a stiffer spring
+
+A backbone step is a phosphodiester linkage: its centre-of-mass length in deposited RNA
+origami spans 0.35-0.91 nm, with the helical steps in 0.38-0.62 nm and only the loop,
+flank and linker steps reaching further (`units::COVALENT_STEP_*`). The harmonic
+`K_BACKBONE` (2631 pN/nm) is the softest class in the lattice and is fitted to the
+helical population; raising it would stiffen every helix. The wall (`WallBand`) leaves
+that spring alone inside `[rest - 0.11, rest + 0.24]` nm and adds `K_COVALENT_WALL`
+(7.5e4 pN/nm, the adopted effective rung stiffness) in the overshoot beyond, so a step can
+be pulled past the deposit envelope only by a member at least as stiff as a base pair.
+The band follows each edge's own rest, because the retargeted bulge, crossover-flank and
+motif-rested steps are measured lengths the wall must not contest.
+
+The limits are deliberately loose against the deposits (1st and above-99th percentile):
+in 7PTQ the step from the second 5' flank nucleotide into the first loop nucleotide is
+0.70-0.73 nm in every kissing loop, a real conformation, so an upper limit at the helical
+maximum would have penalised the molecule's own geometry.
 
 ---
 
@@ -379,6 +595,61 @@ Python references were generated under. Both observables rest at the built
 geometry, so at default flags neither costs anything on the input; they
 differ in how a relaxed geometry that shifts midpoints radially without
 turning the rungs is priced.
+
+## `rnatwine-core/src/solve/curvature.rs`
+
+### Why axis curvature needs its own term
+
+Every truss constraint is local to a base-pair step: two rungs, two backbone
+steps, two diagonals. Four points with six fixed distances are rigid up to
+reflection, so a step at rest fixes its own shape — but the truss says nothing
+about how one step's axis is oriented relative to the next once small residuals
+are allowed, and a stack can turn its axis while every edge sits at rest. The
+measurement is direct: on the built geometry of all eight panel designs the
+curvature observable reads under 2e-3 deg/step, and after a relax with the term
+off it reads a median of 0.6-2.0 deg/step with a p90 of 2.2-71.9 and a maximum
+of 12-122. Nothing in the energy was pricing that.
+
+### Curvature stiffness derivation
+
+From `pub const K_CURV: f64 = (B_BEND / RISE_NM) / (CURV_OBS_GAIN * CURV_OBS_GAIN);`.
+
+A worm-like chain of bending modulus `B = kT * Lp` bent by `dphi` over arc
+length `h` costs `0.5 (B/h) dphi^2`. With `kT` = 4.28 pN*nm — the value
+`units::EI_SSRNA` is written against — and `Lp` = 60 nm for dsRNA,
+`B` = 256.8 pN*nm^2 and `B/h` = 913.9 pN*nm/rad^2 at `h` = 0.281 nm. As with
+`K_TWIST`, the constant is calibrated in the observable's own coordinate, so it
+carries `1 / gain^2`; omitting it makes the term too stiff by `gain^2`.
+
+For scale, `K_TWIST_ONE_TURN = C/h` = 1523 pN*nm/rad^2 against this 914, which
+is the expected ratio for dsRNA's `C` = 428 and `B` = 257 pN*nm^2.
+
+### The term is opt-in, and what that costs
+
+`curvature_wall` is off by default. The measured reason is in
+docs/term_reference.md; the physics point is that the coarse model has no way to
+place the curvature the two lidded box designs need. Their crossover and
+kissing-loop geometry demands turns that the derived compression ceiling forbids,
+and with the cap on the strain relocates rather than disappearing: the per-step
+maximum rises above what those designs reach uncapped, and the atomistic export
+gets worse, not better. A per-step ceiling is also only NECESSARY, not
+sufficient, for back-mappability - the exporter's representable set is a chain of
+planar arcs each within its own bound.
+
+### The single-step thermal scale exceeds the ceiling, and why that is consistent
+
+`sqrt(h / Lp)` at one base-pair step is 3.92 deg, above the 3.15 deg/step
+ceiling — a worm-like chain extrapolated to 0.281 nm fluctuates past the
+geometric limit, which is a statement about the extrapolation, not about RNA.
+The observable is not a single-step quantity: it is the turn between two axis
+estimates each averaging three windows, so the scale it actually measures is
+the coherent bend over about five steps, whose thermal value is
+`sqrt(5h / Lp) / 5` = 1.75 deg/step. The ceiling sits above that and below the
+single-step extrapolation. Real RNA localises sharp bends at bulges,
+kink-turns, internal loops and junctions rather than distributing them along a
+continuous Watson-Crick stack, which is why a per-step cap on a stack is the
+right shape of constraint and why a stack where it stays active is evidence of
+a motif the segmentation is missing.
 
 ## `rnatwine-core/src/units.rs`
 

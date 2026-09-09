@@ -4,7 +4,12 @@
 //! dominates the first L-BFGS-B steps. When any caged loop's built geometry is farther
 //! than [`CAGE_RAMP_TRIGGER_NM`] from one of its cage rests, the cage, weld and branch
 //! stiffnesses are scaled through [`CAGE_RAMP_STAGES`] with a bounded relax per stage,
-//! then restored exactly for the final relax. Rest lengths never change.
+//! then restored exactly for the final relax. Cage rest lengths never change.
+//!
+//! The same stage boundaries carry a second, independent continuation: a duplex rest
+//! retargeted by `duplex_rest_source = "aform"` walks from its built length to the ideal
+//! across [`DUPLEX_REST_STAGE_FRACTIONS`]. That schedule is a fraction of a DISTANCE,
+//! not a stiffness scale, and the two must not be read off one number.
 //!
 //! Long-form notes: docs/numerics.md
 
@@ -25,6 +30,81 @@ pub const CAGE_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 
 /// Iteration cap of one ramp stage. A stage is a warm start, not a result.
 pub const CAGE_RAMP_STAGE_MAXITER: usize = 3000;
+
+/// Fraction of the built -> ideal duplex rest move applied at each stage of
+/// [`CAGE_RAMP_STAGES`], in the same order; the final relax runs at 1.
+///
+/// A **different quantity** from the stage's stiffness scale, and deliberately not
+/// derived from it: the stiffness scale spans three decades because a cage gradient is
+/// what has to be tamed, whereas a rest that has to travel up to 4.4 nm needs the
+/// distance spread evenly, so this is linear in the stage index. The two schedules share
+/// only their stage boundaries.
+pub const DUPLEX_REST_STAGE_FRACTIONS: [f64; CAGE_RAMP_STAGES.len()] = [0.25, 0.50, 0.75];
+
+/// Which duplex rests the continuation moves, and between which values.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RestPlan {
+    /// Edge indices, in edge order.
+    pub edges: Vec<usize>,
+    /// Built length of each edge, nm — the value the continuation starts from.
+    pub built: Vec<f64>,
+    /// Ideal rest of each edge, nm — the value it ends at.
+    pub ideal: Vec<f64>,
+    /// Largest `|built - ideal|` over the plan, nm.
+    pub max_move_nm: f64,
+}
+
+impl RestPlan {
+    /// Whether any rest moves.
+    #[must_use]
+    pub fn runs(&self) -> bool {
+        !self.edges.is_empty()
+    }
+}
+
+/// The continuation plan for a case's retargeted duplex rests.
+///
+/// Reads the ideal off the model, where `build_elastic` already wrote it, and the built
+/// length off the case's retarget record: the plan is the interval between them, not a
+/// re-measurement. Empty under `duplex_rest_source = "built"`.
+#[must_use]
+pub fn rest_plan(case: &RelaxationCase) -> RestPlan {
+    let m = &case.model.stretch;
+    let mut p = RestPlan::default();
+    for &(i, built) in &case.duplex_retarget.from_built {
+        let ideal = m.rest_len[i];
+        p.edges.push(i);
+        p.built.push(built);
+        p.ideal.push(ideal);
+        p.max_move_nm = p.max_move_nm.max((built - ideal).abs());
+    }
+    p
+}
+
+/// Put every planned rest at `built + frac * (ideal - built)`.
+///
+/// `frac = 1.0` writes the ideal exactly rather than an interpolation of it, so the final
+/// relax runs on the assembled value the way the stiffness ramp does.
+pub fn set_rest_fraction(model: &mut crate::solve::ElasticModel, plan: &RestPlan, frac: f64) {
+    for (k, &i) in plan.edges.iter().enumerate() {
+        model.stretch.rest_len[i] = if frac >= 1.0 {
+            plan.ideal[k]
+        } else {
+            plan.built[k] + frac * (plan.ideal[k] - plan.built[k])
+        };
+    }
+}
+
+/// What the rest continuation did for one fold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestReport {
+    /// Edges whose rest was staged.
+    pub n_edges: usize,
+    /// Largest built -> ideal move, nm.
+    pub max_move_nm: f64,
+    /// Fractions applied, in stage order; the final relax's 1.0 is not listed.
+    pub fractions: Vec<f64>,
+}
 
 /// Which loops trigger the ramp and which edges it scales.
 #[derive(Debug, Clone, PartialEq)]

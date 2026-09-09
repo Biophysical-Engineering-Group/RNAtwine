@@ -75,7 +75,8 @@ pub enum Loadability {
     /// supply the geometry.
     Ready(TemplateSource),
     /// It will not build regardless of a reference, and this is why.
-    /// Always reported: a half-declared pseudoknot entry or unreadable `.dat` must surface to the user.
+    /// Always reported: an unreadable `.dat` or an out-of-range pseudoknot pair must
+    /// surface to the user. A half-declared entry is not one of these — it builds.
     Blocked {
         /// What went wrong, in the words the builder or the parser used.
         reason: String,
@@ -138,6 +139,12 @@ pub struct Design {
     pub n_declared_kl: usize,
     /// Declared loops whose pairs all measure closed in the built coordinates.
     pub n_closed_kl: usize,
+    /// Half-declared entries: kissing loops with no partner. They build unrestrained, so
+    /// this is reporting, not gating — and they are not in `n_declared_kl`.
+    pub n_unpaired_kl: usize,
+    /// Of those, the ones whose range the dot-bracket pairs to another region, meaning a
+    /// build leaves out an interaction the design declares.
+    pub n_unpaired_partner_in_structure: usize,
     /// Whether it will build, and which motif it resolved to.
     pub loadability: Loadability,
     /// Siblings in this scan that could donate a coarse template, for a design
@@ -166,8 +173,15 @@ impl Design {
             Loadability::Ready(t) => format!("ready — template from {}", t.label()),
             Loadability::Blocked { reason } => format!("WILL NOT BUILD — {reason}"),
         };
+        // Two counts, never folded into the KL total: an unpaired loop has no partner to
+        // close against, so it is neither closed nor open.
+        let unpaired = match (self.n_unpaired_kl, self.n_unpaired_partner_in_structure) {
+            (0, _) => String::new(),
+            (n, 0) => format!("  {n} unpaired KL, unrestrained"),
+            (n, m) => format!("  {n} unpaired KL, unrestrained ({m} WITH A DOT-BRACKET PARTNER)"),
+        };
         format!(
-            "{:<38} {:>5} nt  {:>2} KL ({} closed)  {top}{ph}  {state}",
+            "{:<38} {:>5} nt  {:>2} KL ({} closed)  {top}{ph}{unpaired}  {state}",
             self.name, self.n_nt, self.n_declared_kl, self.n_closed_kl
         )
     }
@@ -225,6 +239,13 @@ impl Scan {
             .iter()
             .filter(|d| matches!(&d.loadability, Loadability::Ready(t) if t.is_baked_default()))
             .collect()
+    }
+
+    /// Designs carrying at least one unpaired kissing loop, in scan order.
+    /// Reporting, not gating: an unpaired loop stops nothing from building.
+    #[must_use]
+    pub fn with_unpaired_kl(&self) -> Vec<&Design> {
+        self.designs.iter().filter(|d| d.n_unpaired_kl > 0).collect()
     }
 
     /// Look a design up by name.
@@ -350,6 +371,8 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         has_placeholders: false,
         n_declared_kl: 0,
         n_closed_kl: 0,
+        n_unpaired_kl: 0,
+        n_unpaired_partner_in_structure: 0,
         loadability: Loadability::Blocked { reason },
         // No override list for a design that will not build at all.
         references: Vec::new(),
@@ -372,19 +395,11 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         Err(e) => return blocked(files, format!("{e}")),
     };
 
-    // `build_case` refuses a half-declared entry before it reaches the template
-    // chain; reproduced here so the row reports it.
-    if !pkf.incomplete.is_empty() {
-        let keys: Vec<&str> = pkf.incomplete.iter().map(|(k, _)| k.as_str()).collect();
-        return blocked(
-            files,
-            format!(
-                "{} pseudoknot entries declare only one half ({}); build_case refuses these",
-                pkf.incomplete.len(),
-                keys.join(", ")
-            ),
-        );
-    }
+    // A half-declared entry is a kissing loop with no partner: `build_case` builds it
+    // unrestrained, so the row counts it rather than blocking the design.
+    let unpaired = pk::classify_unpaired(&pkf);
+    let n_unpaired_partner_in_structure =
+        unpaired.iter().filter(|u| u.class == pk::UnpairedKlClass::PartnerInStructure).count();
 
     // A pair index past the end of the configuration would panic inside
     // `Positions::row`; caught here and reported instead.
@@ -420,6 +435,8 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         has_placeholders,
         n_declared_kl,
         n_closed_kl,
+        n_unpaired_kl: unpaired.len(),
+        n_unpaired_partner_in_structure,
         // Readable triple => Ready; `Blocked` is the only non-loadable state.
         loadability: Loadability::Ready(template),
         // Filled in by `attach_offers` once every sibling in the scan is known,

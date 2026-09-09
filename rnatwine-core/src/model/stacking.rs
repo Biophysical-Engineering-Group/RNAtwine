@@ -355,6 +355,299 @@ pub fn add_seam_braces(
     finish_struts(pos_built, e, k, false)
 }
 
+/// A design-coaxial seam: a base pair at one end of segment `lo` and a base pair at one
+/// end of segment `hi`, joined by a covalent step on one strand and stacked end to end
+/// at the built geometry, so the two segments are one helix the builder split at a nick
+/// or a strand change.
+///
+/// `p1` and `p2` are ORIENTED: `p1.0` and `p2.0` lie on one strand, `p1.1` and `p2.1`
+/// on the other, so the rungs `p.1 - p.0` share a sense across the seam. `lo_rev`,
+/// `hi_rev` and `hi_swapped` say how the stored segments map onto that orientation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoaxialSeam {
+    /// Segment holding the seam's first pair.
+    pub lo: usize,
+    /// Segment holding the seam's second pair.
+    pub hi: usize,
+    /// First pair, oriented.
+    pub p1: (usize, usize),
+    /// Second pair, oriented.
+    pub p2: (usize, usize),
+    /// The covalent step runs on the `.0` strand (`p2.0 == p1.0 + 1`); otherwise on the
+    /// `.1` strand (`p2.1 == p1.1 + 1`).
+    pub continuous_0: bool,
+    /// `p1` is the FIRST pair of `segments[lo]`, so that segment is walked backwards
+    /// to reach the seam.
+    pub lo_rev: bool,
+    /// `p2` is the LAST pair of `segments[hi]`, so that segment is walked backwards
+    /// away from the seam.
+    pub hi_rev: bool,
+    /// `p2` is the stored `segments[hi]` tuple with its elements swapped: the continuous
+    /// strand sits in the other slot there.
+    pub hi_swapped: bool,
+    /// Built midpoint separation, nm.
+    pub mid_nm: f64,
+    /// Built rung-vector angle, degrees.
+    pub rung_deg: f64,
+}
+
+impl CoaxialSeam {
+    /// The pair of `segments[hi]` one step past `p2` away from the seam, oriented like
+    /// `p2`; `None` for a one-pair segment.
+    fn hi_next(&self, seg: &[(usize, usize)]) -> Option<(usize, usize)> {
+        if seg.len() < 2 {
+            return None;
+        }
+        let t = if self.hi_rev { seg[seg.len() - 2] } else { seg[1] };
+        Some(if self.hi_swapped { (t.1, t.0) } else { t })
+    }
+
+    /// The pair of `segments[lo]` one step before `p1` away from the seam; `None` for a
+    /// one-pair segment.
+    fn lo_prev(&self, seg: &[(usize, usize)]) -> Option<(usize, usize)> {
+        if seg.len() < 2 {
+            return None;
+        }
+        Some(if self.lo_rev { seg[1] } else { seg[seg.len() - 2] })
+    }
+}
+
+/// Seams between segments: two base pairs at segment ends joined by a covalent step
+/// `nt -> nt + 1` on one strand, built midpoints within `mid_nm` and oriented rung
+/// vectors within `angle_deg` — the test [`crate::io::elastic_build`]'s topological
+/// classifier uses to tell a coaxial step from a crossover. A pair interior to its
+/// segment is never a seam pair. A segment end that qualifies against two partners
+/// keeps the nearer; the result is sorted by `(lo, hi)`.
+#[must_use]
+pub fn coaxial_seams(
+    pos: &Positions,
+    segments: &[Vec<(usize, usize)>],
+    mid_nm: f64,
+    angle_deg: f64,
+) -> Vec<CoaxialSeam> {
+    // nucleotide -> (segment, index in segment, slot in the pair)
+    let mut where_nt: std::collections::HashMap<usize, (usize, usize, u8)> =
+        std::collections::HashMap::new();
+    for (si, seg) in segments.iter().enumerate() {
+        for (k, &(a, b)) in seg.iter().enumerate() {
+            where_nt.insert(a, (si, k, 0));
+            where_nt.insert(b, (si, k, 1));
+        }
+    }
+    let mid = |(i, j): (usize, usize)| scale(crate::linalg::add(pos.row(i), pos.row(j)), 0.5);
+    let rung = |(i, j): (usize, usize)| sub(pos.row(j), pos.row(i));
+
+    let mut found: Vec<CoaxialSeam> = Vec::new();
+    for (&nt, &(x, kx, slot_x)) in &where_nt {
+        let Some(&(y, ky, slot_y)) = where_nt.get(&(nt + 1)) else { continue };
+        if x == y {
+            continue;
+        }
+        let (sx, sy) = (&segments[x], &segments[y]);
+        let at_end = |k: usize, len: usize| k == 0 || k + 1 == len;
+        if !at_end(kx, sx.len()) || !at_end(ky, sy.len()) {
+            continue;
+        }
+        // Walk `lo` towards the seam and `hi` away from it.
+        let lo_rev = kx == 0 && sx.len() > 1;
+        let hi_rev = ky + 1 == sy.len() && sy.len() > 1;
+        let hi_swapped = slot_x != slot_y;
+        let p1 = sx[kx];
+        let raw2 = sy[ky];
+        let p2 = if hi_swapped { (raw2.1, raw2.0) } else { raw2 };
+        let d = norm(sub(mid(p2), mid(p1)));
+        let (r1, r2) = (rung(p1), rung(p2));
+        let deg = (dot(r1, r2) / (norm(r1) * norm(r2))).clamp(-1.0, 1.0).acos().to_degrees();
+        if d >= mid_nm || deg >= angle_deg {
+            continue;
+        }
+        found.push(CoaxialSeam {
+            lo: x,
+            hi: y,
+            p1,
+            p2,
+            continuous_0: slot_x == 0,
+            lo_rev,
+            hi_rev,
+            hi_swapped,
+            mid_nm: d,
+            rung_deg: deg,
+        });
+    }
+    // One seam per segment end, nearest first. A one-pair segment is its own head and
+    // tail, so it may sit between two stacks and carry a seam on each side; the second
+    // one is recorded against its other end (`hi_rev` / `lo_rev` flipped).
+    found.sort_by(|a, b| {
+        a.mid_nm
+            .partial_cmp(&b.mid_nm)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then((a.lo, a.hi).cmp(&(b.lo, b.hi)))
+    });
+    let mut ends_taken: BTreeSet<(usize, bool)> = BTreeSet::new();
+    let mut kept: Vec<CoaxialSeam> = Vec::new();
+    for mut s in found {
+        let (mut lo_end, mut hi_end) = (seam_end_lo(&s), seam_end_hi(&s));
+        if ends_taken.contains(&lo_end) {
+            if segments[s.lo].len() != 1 {
+                continue;
+            }
+            s.lo_rev = !s.lo_rev;
+            lo_end = seam_end_lo(&s);
+        }
+        if ends_taken.contains(&hi_end) {
+            if segments[s.hi].len() != 1 {
+                continue;
+            }
+            s.hi_rev = !s.hi_rev;
+            hi_end = seam_end_hi(&s);
+        }
+        if ends_taken.contains(&lo_end) || ends_taken.contains(&hi_end) {
+            continue;
+        }
+        ends_taken.insert(lo_end);
+        ends_taken.insert(hi_end);
+        kept.push(s);
+    }
+    kept.sort_by_key(|s| (s.lo, s.hi));
+    kept
+}
+
+/// The end of `segments[lo]` a seam sits at: `(lo, tail?)`. Walked forwards the seam is
+/// at the tail (last pair), reversed at the head.
+fn seam_end_lo(s: &CoaxialSeam) -> (usize, bool) {
+    (s.lo, !s.lo_rev)
+}
+
+/// The end of `segments[hi]` a seam sits at: `(hi, tail?)`. Walked forwards the seam is
+/// at the head (first pair), reversed at the tail.
+fn seam_end_hi(s: &CoaxialSeam) -> (usize, bool) {
+    (s.hi, s.hi_rev)
+}
+
+/// The two stack diagonals across each seam, at built rests: the twist-dominant
+/// `(p1.0, p2.1)` at `k_diag_t` and the bend-sensitive `(p2.0, p1.1)` at `k_diag_b`, the
+/// same members and roles a within-segment step `(i, j) -> (i + 1, j - 1)` carries as
+/// `(i, j - 1)` and `(i + 1, j)`. Edges already in `existing` are dropped and counted, so
+/// a seam brace or cage edge on the same pair is not doubled.
+#[must_use]
+pub fn seam_stack_struts(
+    pos: &Positions,
+    seams: &[CoaxialSeam],
+    k_diag_t: f64,
+    k_diag_b: f64,
+    existing: &std::collections::HashSet<(usize, usize)>,
+) -> (Struts, usize) {
+    let mut st = Struts::default();
+    let mut dropped = 0;
+    for s in seams {
+        let (a1, b1) = s.p1;
+        let (a2, b2) = s.p2;
+        for (u, v, k) in [(a1, b2, k_diag_t), (a2, b1, k_diag_b)] {
+            if existing.contains(&(u.min(v), u.max(v))) {
+                dropped += 1;
+                continue;
+            }
+            st.edges.push((u, v));
+            st.rest.push(norm(sub(pos.row(u), pos.row(v))));
+            st.k.push(k);
+        }
+    }
+    (st, dropped)
+}
+
+/// Bending triples the strand chain lacks across each seam: on the strand that is NOT
+/// covalently continuous through the seam, the two triples centred on its two seam
+/// nucleotides, each reaching one pair into a segment. The continuous strand already
+/// has its triples from the chain. A one-pair segment contributes no far neighbour on
+/// its side, so that triple is omitted.
+#[must_use]
+pub fn seam_bend_triples(
+    seams: &[CoaxialSeam],
+    segments: &[Vec<(usize, usize)>],
+) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for s in seams {
+        let side = |p: (usize, usize)| if s.continuous_0 { p.1 } else { p.0 };
+        let (m1, m2) = (side(s.p1), side(s.p2));
+        if let Some(prev) = s.lo_prev(&segments[s.lo]) {
+            out.push((side(prev), m1, m2));
+        }
+        if let Some(next) = s.hi_next(&segments[s.hi]) {
+            out.push((m1, m2, side(next)));
+        }
+    }
+    out
+}
+
+/// Segments with the segments a seam chain joins concatenated into one run, in a
+/// consistent orientation: each segment walked from the end the chain enters to the
+/// other end (forwards or reversed), tuples swapped where the seam records the other
+/// slot as the continuing strand, so slot 0 is one physical strand along the whole run.
+/// Seams are followed in either direction. Segments in no seam pass through unchanged.
+/// Order: merged runs first, by lowest segment index, then the untouched segments in
+/// their original order. A seam cycle is broken at its lowest-indexed segment.
+#[must_use]
+pub fn merge_seam_segments(
+    segments: &[Vec<(usize, usize)>],
+    seams: &[CoaxialSeam],
+) -> Vec<Vec<(usize, usize)>> {
+    let n = segments.len();
+    // (segment, tail?) -> (other segment, its end at the seam (tail?), swap)
+    let mut link: std::collections::HashMap<(usize, bool), (usize, bool, bool)> =
+        std::collections::HashMap::new();
+    for s in seams {
+        let (a, b) = (seam_end_lo(s), seam_end_hi(s));
+        link.insert(a, (b.0, b.1, s.hi_swapped));
+        link.insert(b, (a.0, a.1, s.hi_swapped));
+    }
+    let in_seam: BTreeSet<usize> = seams.iter().flat_map(|s| [s.lo, s.hi]).collect();
+    let mut used = vec![false; n];
+    let mut out = Vec::new();
+    // Start a chain at a free end (an end with no link) of the lowest unused segment;
+    // a pure cycle has none, so start at its head instead.
+    let mut order: Vec<usize> = in_seam.iter().copied().collect();
+    order.sort_unstable();
+    for &start in &order {
+        if used[start] {
+            continue;
+        }
+        // Prefer entering at an end that has no link: the head if it is free, else the
+        // tail if that is free, else (a cycle) the head.
+        let enter_tail = link.contains_key(&(start, false)) && !link.contains_key(&(start, true));
+        let mut run = Vec::new();
+        let (mut cur, mut entered_at_tail, mut swap) = (start, enter_tail, false);
+        loop {
+            used[cur] = true;
+            let mut v = segments[cur].clone();
+            if entered_at_tail {
+                v.reverse();
+            }
+            if swap {
+                for p in &mut v {
+                    *p = (p.1, p.0);
+                }
+            }
+            run.extend(v);
+            // Leave by the other end (for a one-pair segment, the end not entered).
+            let exit_tail = !entered_at_tail;
+            let Some(&(next, next_end_tail, sw)) = link.get(&(cur, exit_tail)) else { break };
+            if used[next] {
+                break;
+            }
+            swap ^= sw;
+            entered_at_tail = next_end_tail;
+            cur = next;
+        }
+        out.push(run);
+    }
+    for (i, seg) in segments.iter().enumerate() {
+        if !used[i] {
+            out.push(seg.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "../tests/model_stacking.rs"]
 mod tests;

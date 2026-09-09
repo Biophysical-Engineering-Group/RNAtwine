@@ -131,10 +131,42 @@ pub const BKL_MOTIF_COM_SITES_NM: [[f64; 3]; N_SITES] = [
     [-0.31718, 0.39887, -1.64362],
 ];
 
+/// Unpaired flank nucleotides of the branched motif: 4, indices `24..28` in the extended
+/// site numbering (`fI_5a`, `fI_5b`, `fI_3`, `fJ_3`). The bulge half has no 5' flank: the
+/// C5 closing pair abuts `J6` directly.
+pub const N_FLANK: usize = 4;
+/// Baked sites and flank sites together.
+pub const N_SITES_EXT: usize = N_SITES + N_FLANK;
+/// The first 5' flank of the hairpin half (two nucleotides 5' of `I1`). NOT caged: the two
+/// deposited instances place it 4.6 A apart after the loop superposition (the C5 block,
+/// the loosest part already caged, differs by 2.4 A), with a `fI_5a -> fI_5b` step of
+/// 0.37 nm in one instance and 0.69 nm in the other, so one of the two models is wrong
+/// there. `kl_release_flank` keeps governing it.
+pub const FLANK_I_5A: usize = 24;
+/// The second 5' flank of the hairpin half (the nucleotide 5' of `I1`); caged at `k_kl`
+/// (instances 1.26 A apart, inside the C3 block's 1.66 A).
+pub const FLANK_I_5B: usize = 25;
+/// The 3' flank of the hairpin half (between `I6` and stem B's 3'-strand closing site);
+/// caged at `k_kl` (0.79 A, comparable to the B block's 0.55 A).
+pub const FLANK_I_3: usize = 26;
+/// The 3' flank of the bulge half (between `J1` and C3's bulge-strand closing site);
+/// caged at [`K_BKL_FLANK_J3`] (2.02 A, between the C3 and C5 blocks).
+pub const FLANK_J_3: usize = 27;
+
+/// Displacement of `fJ_3` between the two deposited instances, A; see [`K_BKL_FLANK_J3`].
+pub const BKL_MOTIF_FJ3_SPREAD_ANG: f64 = 2.02;
+
+/// Stiffness of every cage edge that touches `fJ_3`, pN/nm:
+/// `K_KL_PHYSICAL * (loop spread / fJ_3 spread)^2 = 3.0e4 * (0.44 / 2.02)^2 = 1423.4`,
+/// by the same inverse-variance rule as [`K_BKL_BRANCH`]; an edge touching both `fJ_3`
+/// and a C5 site takes the softer [`K_BKL_BRANCH`]. Off-round on purpose, as that one.
+pub const K_BKL_FLANK_J3: f64 = 1423.4;
+
 /// Centre-of-mass coordinates of the four unpaired flank nucleotides, nm, in the motif
 /// frame: two 5' of I1, one 3' of I6, one 3' of J1 (8TVZ 129, 130, 137, 61 / 313, 314,
-/// 321, 240). Not cage sites; they complete a strand for topology tests.
-pub const BKL_MOTIF_FLANK_COM_NM: [[f64; 3]; 4] = [
+/// 321, 240), footed with the loop-strand sense like the 24 baked sites. Extended sites
+/// [`FLANK_I_5A`]..[`FLANK_J_3`]; [`FLANK_I_5A`] is not a cage site.
+pub const BKL_MOTIF_FLANK_COM_NM: [[f64; 3]; N_FLANK] = [
     [-0.62338, 0.00738, 0.35572],
     [-0.67612, -0.06053, -0.11708],
     [0.33889, 0.65607, 1.12941],
@@ -174,6 +206,25 @@ pub const K_BKL_BRANCH: f64 = 975.5;
 #[must_use]
 pub fn site_dist(a: usize, b: usize) -> f64 {
     let (p, q) = (BKL_MOTIF_COM_SITES_NM[a], BKL_MOTIF_COM_SITES_NM[b]);
+    let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Centre-of-mass position of extended site `a`, nm.
+#[must_use]
+pub fn ext_site(a: usize) -> [f64; 3] {
+    if a < N_SITES {
+        BKL_MOTIF_COM_SITES_NM[a]
+    } else {
+        BKL_MOTIF_FLANK_COM_NM[a - N_SITES]
+    }
+}
+
+/// Distance between two extended motif sites on the centre-of-mass footing, nm; equal to
+/// [`site_dist`] for two baked sites.
+#[must_use]
+pub fn site_dist_ext(a: usize, b: usize) -> f64 {
+    let (p, q) = (ext_site(a), ext_site(b));
     let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
@@ -448,6 +499,104 @@ pub fn weld_edges(
         }
     }
     rep.n_edges = new.len();
+    (new, rep)
+}
+
+/// The three cageable flank nucleotides of a bKL, as nucleotide indices in extended site
+/// order `[fI_5b, fI_3, fJ_3]`; `None` where the design lacks the motif's context.
+///
+/// By sequence: `fI_5b` when stem B's 5'-strand closing site sits exactly three
+/// nucleotides 5' of `I1` with both between unpaired (the hairpin context `((..[[[[[[.))`),
+/// `fI_3` when B's 3'-strand closing site sits two 3' of `I6` with the one between
+/// unpaired, `fJ_3` when C3's bulge-strand closing site sits two 3' of `J1` likewise.
+/// `fI_5a` is never returned: see [`FLANK_I_5A`].
+#[must_use]
+pub fn flank_sites(
+    pairs: &[(usize, usize)],
+    kl_pairs: &[(usize, usize)],
+    hairpin: Strand,
+    sites: &[Option<usize>; N_SITES - N_LOOP],
+) -> [Option<usize>; 3] {
+    let paired: HashSet<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let free = |n: usize| !paired.contains(&n);
+    let nt = loop_nucleotides(kl_pairs, hairpin);
+    let (i1, i6, j1) = (nt[0], nt[N_BP - 1], nt[N_BP]);
+    let mut out = [None; 3];
+    if let Some(b5) = sites[0] {
+        if b5 + 3 == i1 && free(b5 + 1) && free(b5 + 2) {
+            out[0] = Some(b5 + 2);
+        }
+    }
+    if let Some(b3) = sites[1] {
+        if i6 + 2 == b3 && free(i6 + 1) {
+            out[1] = Some(i6 + 1);
+        }
+    }
+    if let Some(c3b) = sites[8] {
+        if j1 + 2 == c3b && free(j1 + 1) {
+            out[2] = Some(j1 + 1);
+        }
+    }
+    out
+}
+
+/// Every cage edge over the extended sites that the loop and weld cages did not append,
+/// for one bKL: all pairs that touch `fI_5b`, `fI_3` or `fJ_3`; and the covalent steps
+/// between two motif sites, which those cages skipped and whose backbone edges the
+/// caller rests on the motif distance (`covalent_rested`, no second edge). Edges touching a C5 site take
+/// [`K_BKL_BRANCH`], edges touching `fJ_3` take [`K_BKL_FLANK_J3`] (the softer of the two
+/// when both), every other edge `k`.
+#[must_use]
+#[allow(clippy::too_many_arguments)] // mirrors `weld_edges` plus the covalent set
+pub fn flank_edges(
+    key: &str,
+    kl_pairs: &[(usize, usize)],
+    pairs: &[(usize, usize)],
+    have: &HashSet<(usize, usize)>,
+    covalent: &HashSet<(usize, usize)>,
+    hairpin: Strand,
+    k: f64,
+    max_gap: usize,
+) -> (Vec<KlEdge>, crate::model::kl_motif::FlankCageReport) {
+    let mut rep = crate::model::kl_motif::FlankCageReport {
+        key: key.to_string(),
+        motif: "bKL",
+        n_flank_sites: 0,
+        n_edges: 0,
+        covalent_rested: Vec::new(),
+        bends_rested: Vec::new(),
+        sites: Vec::new(),
+        skipped: None,
+    };
+    let sites = match terminal_sites(pairs, kl_pairs, hairpin, max_gap) {
+        Ok(s) => s,
+        Err(why) => {
+            rep.skipped = Some(why);
+            return (Vec::new(), rep);
+        }
+    };
+    let flanks = flank_sites(pairs, kl_pairs, hairpin, &sites);
+    rep.n_flank_sites = flanks.iter().filter(|f| f.is_some()).count();
+    let mut nt: Vec<Option<usize>> =
+        loop_nucleotides(kl_pairs, hairpin).into_iter().map(Some).collect();
+    nt.extend(sites.iter().copied());
+    nt.push(None); // fI_5a: not a cage site
+    nt.extend(flanks.iter().copied());
+    let rest_k = |a: usize, b: usize| {
+        let touches_j3 = a == FLANK_J_3 || b == FLANK_J_3;
+        let k_edge = match (is_branch_edge(a, b), touches_j3) {
+            (true, _) => K_BKL_BRANCH,
+            (false, true) => K_BKL_FLANK_J3,
+            (false, false) => k,
+        };
+        (site_dist_ext(a, b), k_edge)
+    };
+    let new =
+        crate::model::kl_motif::ext_cage_edges(&nt, N_SITES, have, covalent, rest_k, &mut rep);
+    rep.sites = nt;
+    if new.is_empty() && rep.n_flank_sites == 0 {
+        rep.skipped = Some("no flank nucleotide in the motif's context on either side".into());
+    }
     (new, rep)
 }
 

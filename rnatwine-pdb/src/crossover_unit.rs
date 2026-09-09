@@ -256,6 +256,22 @@ impl InternalTargets {
     }
 }
 
+/// [`InternalTargets`] measured on the monomer library's G, which is what
+/// [`close_crossovers`] restrains a fit to and therefore what a diagnostic must score
+/// against for the two numbers to be comparable.
+///
+/// # Errors: propagates the residue library; [`crate::Error::Library`] when the monomer
+/// lacks an atom a target needs.
+pub fn library_targets() -> crate::Result<InternalTargets> {
+    let lib = crate::residues::rnalib()?;
+    let monomer = crate::residues::monomer_primed(&lib, 'G')?;
+    InternalTargets::from_monomer(&monomer).ok_or_else(|| {
+        crate::Error::Library(
+            "the monomer library lacks an atom the crossover fit restrains".into(),
+        )
+    })
+}
+
 /// How a crossover step was closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepMethod {
@@ -503,6 +519,24 @@ enum Side {
 
 type Key = (Side, String);
 
+/// Where [`fit_step`]'s objective reads one atom from: a row of the mobile vector it
+/// varies, or a row of the fixed table.
+///
+/// The restraint lists are built on [`Key`] and resolved to slots once, before the
+/// minimisation. The objective is evaluated thousands of times per family and reads
+/// two to four atoms per restraint, so a `BTreeMap<(Side, String), _>` lookup per read
+/// — a string comparison per tree level — costs an order of magnitude more than the
+/// arithmetic it feeds. Resolving to a slot changes only where a coordinate is fetched
+/// from, never which coordinate or in what order, so the objective is unchanged to the
+/// bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// Index into the mobile-atom vector the minimiser varies.
+    Mobile(usize),
+    /// Row of the fixed coordinate table.
+    Fixed(usize),
+}
+
 /// What one accepted or rejected fit produced.
 #[derive(Debug, Clone)]
 pub struct StepFit {
@@ -609,33 +643,19 @@ pub fn fit_step(
     }
 
     // ── restraint lists ───────────────────────────────────────────────────────
-    let mut bonds: Vec<(Key, Key, f64)> = Vec::new();
-    let mut angles: Vec<(Key, Key, Key, f64)> = Vec::new();
+    let mut bond_keys: Vec<(Key, Key, f64)> = Vec::new();
     for (side, r) in [(Side::I, ri), (Side::J, rj)] {
         for ((a, b), l) in &targets.bonds {
             if let (Some(ka), Some(kb)) = (key(side, r, a), key(side, r, b)) {
                 if is_mobile(&ka) || is_mobile(&kb) {
-                    bonds.push((ka, kb, *l));
+                    bond_keys.push((ka, kb, *l));
                 }
-            }
-        }
-        for ((a, b, c), v) in &targets.angles {
-            if let (Some(ka), Some(kb), Some(kc)) =
-                (key(side, r, a), key(side, r, b), key(side, r, c))
-            {
-                if is_mobile(&ka) || is_mobile(&kb) || is_mobile(&kc) {
-                    angles.push((ka, kb, kc, *v));
-                }
-            }
-        }
-        if let (Some(n), Some(kc1), Some(kc2)) =
-            (glycosidic_n(r), key(side, r, "C1'"), key(side, r, "C2'"))
-        {
-            if is_mobile(&kc2) {
-                angles.push(((side, n.to_string()), kc1, kc2, targets.n_c1_c2_deg));
             }
         }
     }
+    // The same list the deposit measurement reads, so the acceptance limit and
+    // the fit are judged on one set of angles.
+    let angle_keys = angle_list(ri, rj, prev, targets, &index)?;
     let o3_i = key(Side::I, ri, "O3'")?;
     let c3_i = key(Side::I, ri, "C3'")?;
     let p_j = key(Side::J, rj, "P")?;
@@ -646,27 +666,15 @@ pub fn fit_step(
     let o3_j = key(Side::J, rj, "O3'")?;
     let c5_i = key(Side::I, ri, "C5'")?;
     let c4_i = key(Side::I, ri, "C4'")?;
-    bonds.push((o3_i.clone(), p_j.clone(), LINK_O3_P_ANG));
-    bonds.push((p_j.clone(), o5_j.clone(), LINK_P_O5_ANG));
-    bonds.push((o5_j.clone(), c5_j.clone(), LINK_O5_C5_ANG));
-    angles.push((c3_i.clone(), o3_i.clone(), p_j.clone(), LINK_C3_O3_P_DEG));
-    angles.push((o3_i.clone(), p_j.clone(), o5_j.clone(), LINK_O3_P_O5_DEG));
-    angles.push((p_j.clone(), o5_j.clone(), c5_j.clone(), LINK_P_O5_C5_DEG));
-    for op in ["OP1", "OP2"] {
-        if let Some(k) = key(Side::J, rj, op) {
-            angles.push((o3_i.clone(), p_j.clone(), k, LINK_O3_P_OP_DEG));
-        }
-    }
+    bond_keys.push((o3_i.clone(), p_j.clone(), LINK_O3_P_ANG));
+    bond_keys.push((p_j.clone(), o5_j.clone(), LINK_P_O5_ANG));
+    bond_keys.push((o5_j.clone(), c5_j.clone(), LINK_O5_C5_ANG));
     if let (Some(pr), Some(p_i)) = (prev, key(Side::I, ri, "P")) {
-        if let (Some(po3), Some(pc3)) = (key(Side::Prev, pr, "O3'"), key(Side::Prev, pr, "C3'")) {
-            bonds.push((po3.clone(), p_i.clone(), LINK_O3_P_ANG));
-            angles.push((pc3, po3.clone(), p_i.clone(), LINK_C3_O3_P_DEG));
-            if let Some(o5_i) = key(Side::I, ri, "O5'") {
-                angles.push((po3, p_i, o5_i, LINK_O3_P_O5_DEG));
-            }
+        if let Some(po3) = key(Side::Prev, pr, "O3'") {
+            bond_keys.push((po3, p_i, LINK_O3_P_ANG));
         }
     }
-    let mut chirals: Vec<([Key; 4], f64)> = Vec::new();
+    let mut chiral_keys: Vec<([Key; 4], f64)> = Vec::new();
     for (side, r) in [(Side::I, ri), (Side::J, rj)] {
         let n = glycosidic_n(r);
         for (k, (c, a, b, d)) in CHIRAL_CENTRES.iter().enumerate() {
@@ -675,7 +683,7 @@ pub fn fit_step(
                 (key(side, r, c), key(side, r, a), key(side, r, b), kd)
             {
                 if [&kc, &ka, &kb, &kd].iter().any(|k| is_mobile(k)) {
-                    chirals.push(([kc, ka, kb, kd], targets.chiral[k]));
+                    chiral_keys.push(([kc, ka, kb, kd], targets.chiral[k]));
                 }
             }
         }
@@ -734,45 +742,69 @@ pub fn fit_step(
 
     // ── the objective ─────────────────────────────────────────────────────────
     let x0: Vec<f64> = mobile.iter().flat_map(|k| coords[k]).collect();
-    let fixed = coords.clone();
-    let pos = |x: &[f64], k: &Key| -> Vec3 {
-        match index.get(k) {
-            Some(&m) => [x[3 * m], x[3 * m + 1], x[3 * m + 2]],
-            None => fixed[k],
+    // One pass over `coords` resolves every atom the restraints name to a [`Slot`];
+    // from here the objective indexes arrays instead of searching a tree.
+    let mut fixed_v: Vec<Vec3> = Vec::new();
+    let mut slot_of: BTreeMap<Key, Slot> = BTreeMap::new();
+    for (k, v) in &coords {
+        let s = match index.get(k) {
+            Some(&m) => Slot::Mobile(m),
+            None => {
+                fixed_v.push(*v);
+                Slot::Fixed(fixed_v.len() - 1)
+            }
+        };
+        slot_of.insert(k.clone(), s);
+    }
+    // Every key here was built from an atom of one of the four residues, and those are
+    // exactly what `coords` holds; an absent one is a construction bug, not input.
+    let sl = |k: &Key| *slot_of.get(k).expect("a restraint names an atom outside `coords`");
+    let bonds: Vec<(Slot, Slot, f64)> =
+        bond_keys.iter().map(|(a, b, l)| (sl(a), sl(b), *l)).collect();
+    let angles: Vec<(Slot, Slot, Slot, f64)> =
+        angle_keys.iter().map(|(a, b, c, v)| (sl(a), sl(b), sl(c), *v)).collect();
+    let chirals: Vec<([Slot; 4], f64)> = chiral_keys
+        .iter()
+        .map(|(k, v)| ([sl(&k[0]), sl(&k[1]), sl(&k[2]), sl(&k[3])], *v))
+        .collect();
+    let torsion_slots: [[Slot; 4]; 7] =
+        std::array::from_fn(|t| std::array::from_fn(|k| sl(&torsion_keys[t][k])));
+    let (s_o3_i, s_p_j) = (sl(&o3_i), sl(&p_j));
+    let pos = |x: &[f64], s: Slot| -> Vec3 {
+        match s {
+            Slot::Mobile(m) => [x[3 * m], x[3 * m + 1], x[3 * m + 2]],
+            Slot::Fixed(k) => fixed_v[k],
         }
     };
     let torsions_of = |x: &[f64]| -> [f64; 7] {
         let mut t = [0.0; 7];
-        for (k, keys) in torsion_keys.iter().enumerate() {
-            t[k] = dihedral_deg(
-                pos(x, &keys[0]),
-                pos(x, &keys[1]),
-                pos(x, &keys[2]),
-                pos(x, &keys[3]),
-            );
+        for (k, keys) in torsion_slots.iter().enumerate() {
+            t[k] = dihedral_deg(pos(x, keys[0]), pos(x, keys[1]), pos(x, keys[2]), pos(x, keys[3]));
         }
         t
     };
-    let mut best: Option<StepFit> = None;
-    let mut nfev_total = 0usize;
-    for fam in &FAMILIES {
-        let stats = fam.stats();
+    // The families are independent fits from the same start, scored against each other
+    // only after both have run, so they go out concurrently and are folded back in
+    // family order. The pick below is a strict-improvement test, so the fold order
+    // decides ties exactly as the sequential loop did.
+    let fits = crate::par::map_indexed(FAMILIES.len(), |k| {
+        let stats = FAMILIES[k].stats();
         let mut f = |x: &[f64]| -> f64 {
             let mut e = 0.0;
-            for (a, b, l) in &bonds {
+            for &(a, b, l) in &bonds {
                 let d = (dist(pos(x, a), pos(x, b)) - l) / UNIT_BOND_SD_ANG;
                 e += d * d;
             }
-            for (a, b, c, v) in &angles {
+            for &(a, b, c, v) in &angles {
                 let d = (angle_deg(pos(x, a), pos(x, b), pos(x, c)) - v) / UNIT_ANGLE_SD_DEG;
                 e += d * d;
             }
             for (keys, v0) in &chirals {
                 let v = signed_volume(
-                    pos(x, &keys[0]),
-                    pos(x, &keys[1]),
-                    pos(x, &keys[2]),
-                    pos(x, &keys[3]),
+                    pos(x, keys[0]),
+                    pos(x, keys[1]),
+                    pos(x, keys[2]),
+                    pos(x, keys[3]),
                 );
                 let d = (v - v0) / UNIT_CHIRAL_SD_ANG3;
                 e += d * d;
@@ -800,13 +832,17 @@ pub fn fit_step(
             }
             e
         };
-        let r = minimize_powell(&mut f, &x0, UNIT_XTOL, UNIT_FTOL, None, Some(UNIT_MAXFEV));
+        minimize_powell(&mut f, &x0, UNIT_XTOL, UNIT_FTOL, None, Some(UNIT_MAXFEV))
+    });
+    let mut best: Option<StepFit> = None;
+    let mut nfev_total = 0usize;
+    for (fam, r) in FAMILIES.iter().zip(fits) {
         nfev_total += r.nfev;
         if best.as_ref().is_some_and(|b| b.objective <= r.fun) {
             continue;
         }
         let x = r.x;
-        let o3p = dist(pos(&x, &o3_i), pos(&x, &p_j));
+        let o3p = dist(pos(&x, s_o3_i), pos(&x, s_p_j));
         let mut min_contact = f64::INFINITY;
         let mut contact_pair = String::new();
         for (m, v, label) in &clash_fixed {
@@ -818,7 +854,7 @@ pub fn fit_step(
         }
         let mut sq = 0.0;
         let mut angle_max_deg = 0.0_f64;
-        for (a, b, c, v) in &angles {
+        for &(a, b, c, v) in &angles {
             let d = (angle_deg(pos(&x, a), pos(&x, b), pos(&x, c)) - v).abs();
             sq += d * d;
             angle_max_deg = angle_max_deg.max(d);
@@ -845,6 +881,116 @@ pub fn fit_step(
     let mut best = best?;
     best.nfev = nfev_total;
     Some(best)
+}
+
+/// Every bond angle the crossover fit restrains, in the order it builds them.
+///
+/// The rule is: each [`InternalTargets`] triple on nucleotide `i` or `i + 1` that
+/// involves at least one mobile atom, the glycosidic N-C1'-C2' angle where C2' is
+/// mobile, then the four inter-residue linkage angles at the step and the two on
+/// the `i - 1` side. `index` is the mobile-atom map; pass every atom of
+/// [`MOBILE_I`] and [`MOBILE_J`] to get the list as the fit sees it.
+///
+/// `None` when an atom the linkage angles need is absent.
+fn angle_list(
+    ri: &Residue,
+    rj: &Residue,
+    prev: Option<&Residue>,
+    targets: &InternalTargets,
+    index: &BTreeMap<Key, usize>,
+) -> Option<Vec<(Key, Key, Key, f64)>> {
+    let key =
+        |side: Side, r: &Residue, n: &str| -> Option<Key> { resolve(r, n).map(|nn| (side, nn)) };
+    let is_mobile = |k: &Key| index.contains_key(k);
+    let mut angles: Vec<(Key, Key, Key, f64)> = Vec::new();
+    for (side, r) in [(Side::I, ri), (Side::J, rj)] {
+        for ((a, b, c), v) in &targets.angles {
+            if let (Some(ka), Some(kb), Some(kc)) =
+                (key(side, r, a), key(side, r, b), key(side, r, c))
+            {
+                if is_mobile(&ka) || is_mobile(&kb) || is_mobile(&kc) {
+                    angles.push((ka, kb, kc, *v));
+                }
+            }
+        }
+        if let (Some(n), Some(kc1), Some(kc2)) =
+            (glycosidic_n(r), key(side, r, "C1'"), key(side, r, "C2'"))
+        {
+            if is_mobile(&kc2) {
+                angles.push(((side, n.to_string()), kc1, kc2, targets.n_c1_c2_deg));
+            }
+        }
+    }
+    let o3_i = key(Side::I, ri, "O3'")?;
+    let c3_i = key(Side::I, ri, "C3'")?;
+    let p_j = key(Side::J, rj, "P")?;
+    let o5_j = key(Side::J, rj, "O5'")?;
+    let c5_j = key(Side::J, rj, "C5'")?;
+    angles.push((c3_i, o3_i.clone(), p_j.clone(), LINK_C3_O3_P_DEG));
+    angles.push((o3_i.clone(), p_j.clone(), o5_j.clone(), LINK_O3_P_O5_DEG));
+    angles.push((p_j.clone(), o5_j, c5_j, LINK_P_O5_C5_DEG));
+    for op in ["OP1", "OP2"] {
+        if let Some(k) = key(Side::J, rj, op) {
+            angles.push((o3_i.clone(), p_j.clone(), k, LINK_O3_P_OP_DEG));
+        }
+    }
+    if let (Some(pr), Some(p_i)) = (prev, key(Side::I, ri, "P")) {
+        if let (Some(po3), Some(pc3)) = (key(Side::Prev, pr, "O3'"), key(Side::Prev, pr, "C3'")) {
+            angles.push((pc3, po3.clone(), p_i.clone(), LINK_C3_O3_P_DEG));
+            if let Some(o5_i) = key(Side::I, ri, "O5'") {
+                angles.push((po3, p_i, o5_i, LINK_O3_P_O5_DEG));
+            }
+        }
+    }
+    Some(angles)
+}
+
+/// The restrained bond angles of a backbone step, measured on the coordinates AS
+/// GIVEN — no fitting.
+///
+/// Returns `(rms, max, count)` in degrees over the same list
+/// [`UNIT_ANGLE_MAX_DEG`] judges a fit by, so a deposited crossover and a fitted
+/// one are scored identically. `None` when an atom the list needs is absent.
+#[must_use]
+pub fn angle_deviation_as_given(
+    ri: &Residue,
+    rj: &Residue,
+    prev: Option<&Residue>,
+    targets: &InternalTargets,
+) -> Option<(f64, f64, usize)> {
+    let mut index: BTreeMap<Key, usize> = BTreeMap::new();
+    for (side, r, names) in [(Side::I, ri, &MOBILE_I[..]), (Side::J, rj, &MOBILE_J[..])] {
+        for n in names {
+            if let Some(nn) = resolve(r, n) {
+                let k = index.len();
+                index.insert((side, nn), k);
+            }
+        }
+    }
+    let angles = angle_list(ri, rj, prev, targets, &index)?;
+    let at = |k: &Key| -> Option<Vec3> {
+        let r = match k.0 {
+            Side::I => ri,
+            Side::J => rj,
+            Side::Prev => prev?,
+            Side::Next => return None,
+        };
+        atom(r, &k.1).copied()
+    };
+    let mut sq = 0.0f64;
+    let mut worst = 0.0f64;
+    let mut n = 0usize;
+    for (a, b, c, v) in &angles {
+        let (Some(pa), Some(pb), Some(pc)) = (at(a), at(b), at(c)) else { continue };
+        let d = (angle_deg(pa, pb, pc) - v).abs();
+        sq += d * d;
+        worst = worst.max(d);
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    Some(((sq / n as f64).sqrt(), worst, n))
 }
 
 /// Atoms of residues other than `i`, `j` within [`UNIT_NEIGHBOUR_ANG`] of the step's

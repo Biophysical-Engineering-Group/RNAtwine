@@ -135,6 +135,42 @@ pub fn ideal_duplex(n_bp: usize, p: HelixParams) -> Result<(Vec<Vec3>, Vec<Vec3>
     Ok((a, b))
 }
 
+/// The three duplex rest lengths of an ideal A-form base-pair step, nm.
+///
+/// Distances between coarse sites, the footing [`crate::io::elastic_build::Configuration::pos_nm`]
+/// yields, so they are rest lengths the stretch term can consume unconverted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DuplexRests {
+    /// Base pair `i -> j`, nm.
+    pub rung_nm: f64,
+    /// Twist-dominant cross-diagonal `i -> j-1`, nm.
+    pub diagonal_t_nm: f64,
+    /// Bend-sensitive cross-diagonal `i+1 -> j`, nm.
+    pub diagonal_b_nm: f64,
+}
+
+/// The three duplex rest lengths measured on [`ideal_duplex`] at `p`.
+///
+/// Derived, not tabulated: change a shape parameter and these follow. Under
+/// [`HelixParams::default`] the rung agrees with [`crate::units::KL_TARGET_NM`], which is
+/// reached independently as the formed kissing-loop separation; the test
+/// `the_derived_rung_agrees_with_the_kissing_loop_target` holds that agreement within
+/// 1e-3 nm and prints the measured difference.
+///
+/// Two base pairs are enough: no duplex rest spans more than one base-pair step.
+#[must_use]
+pub fn duplex_rests(p: HelixParams) -> DuplexRests {
+    let (a, b) = ideal_duplex(2, p).expect("2 bp is in range");
+    let d = |u: Vec3, v: Vec3| norm(sub(u, v));
+    DuplexRests {
+        rung_nm: d(a[0], b[0]),
+        // `ideal_duplex` returns partner-aligned strands, so `b[k]` pairs `a[k]`: the
+        // partner of `i+1` is `b[1]` and the partner of `i` is `b[0]`.
+        diagonal_t_nm: d(a[0], b[1]),
+        diagonal_b_nm: d(a[1], b[0]),
+    }
+}
+
 /// Split a segment's base-pair list into the two strands' coordinates.
 #[must_use]
 pub fn segment_coords(pos: &Positions, seg: &[(usize, usize)]) -> (Vec<Vec3>, Vec<Vec3>) {

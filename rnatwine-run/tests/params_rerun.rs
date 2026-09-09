@@ -151,13 +151,21 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     session::write_relaxed_dat(&s, &out).expect("write");
     let text = std::fs::read_to_string(&out).expect("read");
 
-    let e_line = text.lines().nth(2).expect("E line");
-    assert!(e_line.contains("NON-ADOPTED"), "the .dat does not declare itself: {e_line}");
-    assert!(e_line.contains("curl_scale") && e_line.contains("capsules"), "{e_line}");
+    // The declaration lives in the sidecar, because the configuration format
+    // has nowhere legal to put it.
+    let side = rnatwine_run::provenance::dat_provenance_path(&out);
+    let decl = std::fs::read_to_string(&side).expect("the provenance sidecar must exist");
+    assert!(decl.contains("NON-ADOPTED"), "the run does not declare itself: {decl}");
+    assert!(decl.contains("curl_scale") && decl.contains("capsules"), "{decl}");
+
+    // And the configuration itself stays standard: no comment in the header.
+    for (i, line) in text.lines().take(3).enumerate() {
+        assert!(!line.contains('#'), "header line {i} carries a comment: {line}");
+    }
 
     // Still a valid configuration to this port's reader, with every particle.
-    let cfg = rnatwine_core::io::read_configuration(&out).expect("the stamped .dat must parse");
-    assert_eq!(cfg.n(), s.pos.len(), "the stamp was parsed as a particle");
+    let cfg = rnatwine_core::io::read_configuration(&out).expect("the .dat must parse");
+    assert_eq!(cfg.n(), s.pos.len(), "a header line was parsed as a particle");
     // The `.dat` format is a 3-line header and one body row per nucleotide.
     let body = text.lines().skip(3).filter(|l| !l.trim().is_empty()).count();
     assert_eq!(body, s.pos.len());
@@ -166,12 +174,14 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     let a = solve(&dat, &Flags::adopted(), None);
     let out_a = dir.join("adopted.relaxed.dat");
     session::write_relaxed_dat(&a, &out_a).expect("write");
-    let e_a = std::fs::read_to_string(&out_a).expect("read");
-    let l = e_a.lines().nth(2).expect("E line");
+    let side_a = rnatwine_run::provenance::dat_provenance_path(&out_a);
+    let l = std::fs::read_to_string(&side_a).expect("sidecar");
     assert!(l.contains("ADOPTED-PATH") && !l.contains("NON-ADOPTED"), "{l}");
 
     std::fs::remove_file(&out).ok();
     std::fs::remove_file(&out_a).ok();
+    std::fs::remove_file(rnatwine_run::provenance::dat_provenance_path(&out)).ok();
+    std::fs::remove_file(rnatwine_run::provenance::dat_provenance_path(&out_a)).ok();
 }
 
 #[test]

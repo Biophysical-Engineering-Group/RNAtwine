@@ -340,7 +340,9 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.kl_flank_motif = flags.kl_flank_motif;
     opts.elastic.crossover_rest_source = flags.crossover_rest_source;
+    opts.elastic.duplex_rest_source = flags.duplex_rest_source;
     opts
 }
 
@@ -411,7 +413,13 @@ pub fn solve_blocking(
         FoldOutcome::Cancelled { .. } => return Ok(None),
     };
 
-    let report = check(&case, &out.relax, None, CheckOptions::default());
+    // The report must describe the same reduction the wall priced.
+    let report = check(
+        &case,
+        &out.relax,
+        None,
+        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
+    );
     // One evaluation supplies both, so the strain map and the energy it is
     // captioned with cannot come from different geometries.
     let eg = case.model.energy_gradient_full(&out.pos, true, false);
@@ -435,11 +443,15 @@ pub fn solve_blocking(
 /// Write the relaxed structure as an oxDNA `.dat`, copying the header and box line
 /// from the design's own `.dat` verbatim.
 ///
-/// Stamps the `E =` header line with the flags this structure was solved under - see [`crate::provenance`].
+/// Writes a STANDARD oxDNA configuration, with the flags recorded in a sidecar.
+///
+/// The configuration carries no provenance of its own: it has no comment syntax
+/// to carry it in, and an earlier version that appended a comment to the `E =`
+/// header made the file unreadable to oxView and to `oxDNA_analysis_tools`.
+/// See [`crate::provenance`]. The flags land in
+/// `<out>.provenance.txt` instead.
 pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
     let out = out.as_ref();
-    // Render, stamp, write — not write-then-rewrite — so a failure to stamp
-    // cannot leave a half-written file behind.
     let text = rnatwine_core::io::write_config::render_configuration(
         &solved.pos,
         &solved.files.dat,
@@ -447,8 +459,12 @@ pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
         &solved.case.pairs,
     )
     .with_context(|| format!("rendering {}", out.display()))?;
-    let stamped = crate::provenance::stamp_dat(&text, &solved.flags);
-    std::fs::write(out, stamped).with_context(|| format!("writing {}", out.display()))?;
+    std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
+    // After the configuration, so a failure here cannot cost the structure —
+    // and reported, so a missing sidecar is never silent.
+    crate::provenance::write_dat_provenance(out, &solved.flags).with_context(|| {
+        format!("writing {}", crate::provenance::dat_provenance_path(out).display())
+    })?;
     Ok(())
 }
 
@@ -474,6 +490,29 @@ pub struct ExportSummary {
     /// One line per crossover step the prior did not close: nucleotide, O3'-P before and
     /// after, the best fit's family, objective and closest contact, and the reason.
     pub crossover_notes: Vec<String>,
+    /// Per-piece helical-stack fits, in export order.
+    pub stack_fit: Vec<rnatwine_pdb::place::StackFit>,
+    /// Per-stack chained fits, in export order. Empty under `stack_fit = "grid"`.
+    pub stack_chain: Vec<rnatwine_pdb::place::StackChainFit>,
+    /// Every in-stack backbone step crossing a piece boundary, with whether the
+    /// chain broke there.
+    pub stack_joins: Vec<rnatwine_pdb::place::StackJoin>,
+    /// Per-stack frame-propagated fits, in export order. Empty unless
+    /// `stack_fit = "propagated"`.
+    pub stack_prop: Vec<rnatwine_pdb::propagate::PropFit>,
+    /// Exporter stacks as `(n_bp, coarse segments joined)`; an entry above one
+    /// spans that many design-coaxial seams plus one.
+    pub stack_runs: Vec<(usize, usize)>,
+    /// Per-stack fit choices. Empty unless `stack_fit = "select"`.
+    pub stack_picks: Vec<rnatwine_pdb::export::StackFitPick>,
+    /// Heavy-atom steric contacts on the coordinates written.
+    pub steric: rnatwine_pdb::steric::StericReport,
+    /// Crossover restrained bond-angle statistics on the same coordinates.
+    pub angles: rnatwine_pdb::steric::AngleStats,
+    /// What the steric relief pass did, and what it cost.
+    pub relief: rnatwine_pdb::relief::ReliefReport,
+    /// Wall-clock cost of each export stage.
+    pub timings: rnatwine_pdb::export::ExportTimings,
 }
 
 impl ExportSummary {
@@ -484,6 +523,210 @@ impl ExportSummary {
             "{} atoms | backbone in-tolerance {:.4} | median O3'-P {:.3} A | {} defects | sequence: {}",
             self.n_atoms, self.in_tolerance, self.median_o3p_ang, self.n_defects, self.seq_source
         )
+    }
+
+    /// The helical-stack fit, aggregated: how the stacks were cut, and how far the
+    /// placed C1' atoms sit from the coarse sites they were fitted to.
+    ///
+    /// The per-piece rmsd is the number to watch. A piece far from its sites is a
+    /// piece the arc could not represent, whatever the backbone tolerance says.
+    #[must_use]
+    pub fn stack_line(&self) -> String {
+        if self.stack_fit.is_empty() {
+            return "stack fit: no stack longer than one base pair".to_string();
+        }
+        let np = self.stack_fit.len();
+        let worst = self.stack_fit.iter().map(|f| f.rms_bent).fold(0.0f64, f64::max);
+        let mean = self.stack_fit.iter().map(|f| f.rms_bent).sum::<f64>() / np as f64;
+        let bend = self.stack_fit.iter().map(|f| f.bend_deg.abs()).fold(0.0f64, f64::max);
+        let chained = self.stack_chain.iter().filter(|c| c.n_bodies == 1).count();
+        let mut s = format!(
+            "stack fit: {np} piece(s) | per-piece C1' rms {mean:.2} A (worst {worst:.2}) | largest bend {bend:.1} deg | {chained} stack(s) chained end to end"
+        );
+        if let Some(c) = self.stack_chain.iter().max_by(|a, b| a.turn_deg.total_cmp(&b.turn_deg)) {
+            let capped = self.stack_chain.iter().filter(|c| c.status != 0).count();
+            let held = self.stack_chain.iter().map(|c| c.n_at_bound).sum::<usize>();
+            let broken: usize = self.stack_chain.iter().map(|c| c.n_bodies - 1).sum();
+            // Local screw rise, not a windowed chord: the chord over-reads
+            // wherever a stack holds one anomalous step. `arc_excess` is what
+            // actually obstructs a chain — the arc length the coarse trace asks
+            // for beyond RISE_ANG per step, summed over the stack.
+            let excess = self
+                .stack_chain
+                .iter()
+                .filter(|c| c.n_bodies > 1)
+                .map(|c| c.arc_excess_ang)
+                .fold(0.0f64, f64::max);
+            let rise_max = self
+                .stack_chain
+                .iter()
+                .filter(|c| c.n_bodies > 1)
+                .map(|c| c.screw_rise_max)
+                .fold(0.0f64, f64::max);
+            s.push_str(&format!(
+                "\n  chained: {} stack(s); most curved turns {:.0} deg over {} bp in {} piece(s), local screw rise {:.2} A/bp median, whole-stack C1' rms {:.2} A (greedy start {:.2}, max dev {:.2}), end drift {:.2}/{:.2} A | {held} piece(s) held at the bend bound | {capped} fit(s) hit the evaluation cap | {broken} join(s) broken: an unbroken chain missed those stacks' sites by more than {:.1} A, needing up to {excess:.1} A more arc length than RISE_ANG per step delivers (isolated steps reach {rise_max:.2} A/bp; the 7PTQ deposit reaches 4.51 by the same measure)",
+                self.stack_chain.len(),
+                c.turn_deg,
+                c.n_bp,
+                c.n_pieces,
+                c.screw_rise_med,
+                c.rms_c1,
+                c.rms_init,
+                c.max_dev_ang,
+                c.drift_first_ang,
+                c.drift_last_ang,
+                rnatwine_pdb::place::CHAIN_REJECT_RMS_ANG,
+            ));
+        }
+        s
+    }
+
+    /// What the per-stack fit selector chose, aggregated by stack length and by how
+    /// far the stack's coarse axis turns. Empty string in every other fit mode.
+    ///
+    /// The criterion is `rnatwine_pdb::export::score_stack_fit`'s: fewer in-stack
+    /// backbone steps outside the export tolerance wins, whole-stack C1' rmsd breaks
+    /// the tie.
+    #[must_use]
+    pub fn stack_pick_line(&self) -> String {
+        if self.stack_picks.is_empty() {
+            return String::new();
+        }
+        let p = &self.stack_picks;
+        let walk = p.iter().filter(|x| x.took_walk).count();
+        let unavail = p.iter().filter(|x| !x.walk_available).count();
+        let bucket = |sel: &dyn Fn(&rnatwine_pdb::export::StackFitPick) -> bool| {
+            let g: Vec<_> = p.iter().filter(|x| sel(x)).collect();
+            let w = g.iter().filter(|x| x.took_walk).count();
+            format!("{w}/{}", g.len())
+        };
+        let mut s = format!(
+            "stack fit select: {} stack(s), {walk} took the propagated walk, {} the chained \
+             fit ({unavail} had no walk candidate)",
+            p.len(),
+            p.len() - walk
+        );
+        s.push_str(&format!(
+            "\n  walk taken by length bp   <=11: {}, 12-24: {}, >=25: {}",
+            bucket(&|x| x.n_bp <= 11),
+            bucket(&|x| x.n_bp > 11 && x.n_bp < 25),
+            bucket(&|x| x.n_bp >= 25)
+        ));
+        s.push_str(&format!(
+            "\n  walk taken by axis turn   <10 deg: {}, 10-45: {}, >=45: {}",
+            bucket(&|x| x.turn_deg < 10.0),
+            bucket(&|x| x.turn_deg >= 10.0 && x.turn_deg < 45.0),
+            bucket(&|x| x.turn_deg >= 45.0)
+        ));
+        let (wd, cd): (usize, usize) = p
+            .iter()
+            .fold((0, 0), |(a, b), x| (a + x.walk.n_step_defect, b + x.chain.n_step_defect));
+        let taken: usize = p
+            .iter()
+            .map(|x| if x.took_walk { x.walk.n_step_defect } else { x.chain.n_step_defect })
+            .sum();
+        s.push_str(&format!(
+            "\n  in-stack step defects     walk-everywhere {wd}, chain-everywhere {cd}, \
+             selected {taken}"
+        ));
+        s
+    }
+
+    /// The per-piece and per-stack fit as CSV, for a diagnostic dump.
+    ///
+    /// Three row kinds share the header: `piece`, `stack`, and `join` (one per
+    /// in-stack backbone step crossing a piece boundary, `index` its 5'
+    /// nucleotide and `n_bodies` 1 when the chain broke there, 0 when the step
+    /// is continuous by construction).
+    #[must_use]
+    pub fn stack_fit_csv(&self) -> String {
+        let mut s = String::from(
+            "kind,index,n_bp,n_pieces,turn_deg,rms_straight,rms_bent,bend_deg,\
+             phase_deg,rms_init,max_dev,drift_first,drift_last,n_at_bound,nit,nfev,status,\
+             n_bodies,screw_med,screw_p90,screw_max,arc_excess,kink_max,n_kink,rms_c1,rms_one_body,\
+             kink_deg,screw_rise,axis_len,smooth_move,dev_med,dev_p90,n_segments\n",
+        );
+        for (k, f) in self.stack_fit.iter().enumerate() {
+            s.push_str(&format!(
+                "piece,{k},{},,,{:.6},{:.6},{:.6},{:.6},,,,,,,,,,,,,,,,,,,,,,,,\n",
+                f.n_bp, f.rms_straight, f.rms_bent, f.bend_deg, f.phase_deg
+            ));
+        }
+        for (k, c) in self.stack_chain.iter().enumerate() {
+            s.push_str(&format!(
+                "stack,{k},{},{},{:.6},,,,,{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},\
+                 {:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.6},,,,,,,\n",
+                c.n_bp,
+                c.n_pieces,
+                c.turn_deg,
+                c.rms_init,
+                c.max_dev_ang,
+                c.drift_first_ang,
+                c.drift_last_ang,
+                c.n_at_bound,
+                c.nit,
+                c.nfev,
+                c.status,
+                c.n_bodies,
+                c.screw_rise_med,
+                c.screw_rise_p90,
+                c.screw_rise_max,
+                c.arc_excess_ang,
+                c.kink_max_deg,
+                c.n_kink,
+                c.rms_c1,
+                c.rms_one_body
+            ));
+        }
+        for j in &self.stack_joins {
+            s.push_str(&format!(
+                "join,{},,,,,,,,,,,,,,,,{},,,,,,,,,{:.6},{:.6},,,,,\n",
+                j.nt5,
+                u8::from(j.broke),
+                j.kink_deg,
+                j.screw_rise_ang
+            ));
+        }
+        // `screw_*` on a `prop` row is the coarse axis arc length per base-pair
+        // step, which is what the walk is compared against, not a fitted rise.
+        for (k, f) in self.stack_prop.iter().enumerate() {
+            s.push_str(&format!(
+                "prop,{k},{},1,{:.6},,,,,,{:.6},{:.6},{:.6},,,,,,{:.6},{:.6},{:.6},,,,{:.6},,,,\
+                 {:.6},{:.6},{:.6},{:.6},{}\n",
+                f.n_bp,
+                f.turn_deg,
+                f.dev_max,
+                f.drift_first_ang,
+                f.drift_last_ang,
+                f.rise_med,
+                f.rise_p90,
+                f.rise_max,
+                f.rms_c1,
+                f.axis_len_ang,
+                f.smooth_move_ang,
+                f.dev_med,
+                f.dev_p90,
+                self.stack_runs.get(k).map_or(1, |r| r.1)
+            ));
+        }
+        s
+    }
+
+    /// The steric criteria: contact counts with their densities and the closest
+    /// approach, then the role-pair breakdown, then the crossover bond angles.
+    ///
+    /// Reported together with `line()`, never instead of it: the O3'-P tolerance and
+    /// the contact count are independent failure modes and a structure can pass one
+    /// while failing the other.
+    #[must_use]
+    pub fn steric_lines(&self) -> Vec<String> {
+        let mut v = vec![self.steric.line()];
+        v.extend(self.steric.role_lines().into_iter().map(|l| format!("  {l}")));
+        v.push(self.angles.line());
+        v.push(self.relief.line());
+        v.extend(self.relief.round_lines().into_iter().map(|l| format!("  {l}")));
+        v.extend(self.timings.lines());
+        v
     }
 
     /// The per-step crossover method counts with the seam defect count they go with.
@@ -535,8 +778,15 @@ pub fn export_pdb(
     let pos_ang = to_angstrom(pos_nm);
     let (top, txt) = files.texts();
     // Defaults only: `kl_relax_ends` is RETRACTED, `stack_axis_flip` is test-only.
-    let opts =
-        rnatwine_pdb::ExportOptions { crossover_unit: flags.crossover_unit, ..Default::default() };
+    let opts = rnatwine_pdb::ExportOptions {
+        crossover_unit: flags.crossover_unit,
+        stack_fit: flags.stack_fit,
+        stack_axis_smooth: flags.stack_axis_smooth,
+        export_seam_span: flags.export_seam_span,
+        kl_flank_motif: flags.kl_flank_motif,
+        steric_relief: flags.steric_relief,
+        ..Default::default()
+    };
     let rep = rnatwine_pdb::export_pdb(
         case,
         &pos_ang,
@@ -582,6 +832,16 @@ pub fn export_pdb(
                 )
             })
             .collect(),
+        stack_fit: rep.export.stack_fit.clone(),
+        stack_prop: rep.export.stack_prop.clone(),
+        stack_runs: rep.export.stack_runs.clone(),
+        stack_picks: rep.export.stack_picks.clone(),
+        stack_chain: rep.export.stack_chain.clone(),
+        stack_joins: rep.export.stack_joins.clone(),
+        steric: rep.steric.clone(),
+        angles: rep.angles.clone(),
+        relief: rep.export.relief.clone(),
+        timings: rep.export.timings,
     })
 }
 

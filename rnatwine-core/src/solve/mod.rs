@@ -12,6 +12,7 @@ pub mod coaxstack;
 pub mod contact;
 pub mod crossover;
 pub mod curl;
+pub mod curvature;
 pub mod gradcheck;
 pub mod graph;
 pub mod junction;
@@ -26,5 +27,7 @@ pub mod term;
 pub mod termcheck;
 pub mod twist;
 
-pub use elastic::{BendTriples, ElasticModel, MaxDev, OptionalTerms, StretchEdges, TERM_ORDER};
+pub use elastic::{
+    BendTriples, ElasticModel, MaxDev, OptionalTerms, StretchEdges, WallBand, TERM_ORDER,
+};
 pub use term::Term;

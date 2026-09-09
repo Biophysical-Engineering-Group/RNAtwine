@@ -183,6 +183,353 @@ whose sign an SVD does not determine. This flag exists so a parity test
 can attribute a coordinate deviation to that ambiguity by exporting under
 both signs. A GUI must not surface it.
 
+### Helical stacks: the chained fit (`stack_fit`)
+
+`stack_fit = "chained"` (the default) replaces the legacy per-piece fit.
+`stack_fit = "grid"` is the legacy behaviour and is pinned in
+`Flags::legacy_python()` / `ExportOptions::legacy_python()`, so the
+Python-parity export path is untouched. The flag changes the exported PDB
+only; no coarse term, constant or observable moves with it, and
+`rnatwine relax` is byte-identical either way.
+
+#### What the legacy fit does, and why it tears
+
+`"grid"` cuts a stack into `ceil(len / 11)` equal-length pieces (dropping
+any piece shorter than 4 bp), builds an ideal A-form duplex for each, and
+fits each one INDEPENDENTLY: a grid search over
+`BEND_GRID = [0, 5, 10, 20, 30, 45]` degrees of total bend crossed with
+`PHASE_GRID` at 45-degree steps, scored by C1' rmsd against the coarse
+sites after a free Kabsch superposition.
+
+Two failures follow. Every piece gets its own rigid transform, so the
+backbone at a piece boundary closes only if two independent fits happen to
+agree — on the most curved design in the reference set, all 23 in-stack
+backbone defects sat exactly at a boundary, with O3'-P reaching 18.9 A.
+And the 45-degree ceiling cannot represent a piece that needs more; the
+equal-length rule puts boundaries wherever the arithmetic lands, so a
+piece can inherit a stack's whole curvature.
+
+#### The splitting rule: equal turning, not equal length
+
+`place::stack_pieces` gives every base pair a load
+`max(turning / STACK_PIECE_TURN_BUDGET_DEG, 1 / STACK_PIECE_MAX_BP)` and
+cuts the stack at equal CUMULATIVE load, with lengths clamped to
+`[STACK_PIECE_MIN_BP, STACK_PIECE_MAX_BP]` and no piece ever dropped. The
+`max` is what lets one rule serve both limits: on a straight stack the
+length floor dominates and the split reproduces the legacy
+`ceil(len / 11)` near-equal pieces, while in a curved region the turning
+term dominates and the pieces there shrink. Boundaries therefore land
+where the stack is straight.
+
+Turning is measured on the pair-midpoint trace averaged over a FULL
+`STACK_TURN_WINDOW_BP` window (`place::coarse_turning`). The average is
+what makes it a bend measurement at all: raw midpoints spiral about the
+helix axis at one turn per window, and their tangents measure the spiral.
+The window must be full — a truncated window at a stack end leaves the
+spiral in, and on a straight 12-bp stack that reads as 165 degrees of
+turning that is not there. The profile is therefore measurable only for
+pairs `half + 1 ..= n - half - 2` and is extended to the ends with its
+nearest measured value; a stack shorter than `2 * half + 3` reports no
+turning and splits on length alone.
+
+#### The fit: one chained body
+
+`place::stack_chain` builds the pieces, then fits them TOGETHER. Piece 0
+takes a rigid placement (6 dof) initialised by Kabsch at its grid bend;
+every later piece starts from its predecessor's terminal base-pair frame
+advanced by one ideal A-form step, recovered as the rigid part of that
+piece's bend (a Kabsch fit of the terminal pair's ideal atoms onto its
+bent ones). A downstream piece therefore has NO free rigid transform: the
+join is continuous by construction, and with zero bends the chain
+reassembles a single continuous duplex to 1e-14 A.
+
+The objective is the C1' rmsd against the coarse sites of the WHOLE body,
+over the 6 rigid dof plus `(bend, phase)` per piece, minimised with
+`powell.rs`. Bend and phase are continuous with no 45-degree ceiling;
+phase wraps modulo 360 and bend is bounded only by `place::bend_bound_deg`
+(below). The joint result is taken only if it is finite and better than
+the start, so it can never be worse.
+
+A greedy pass runs first: piece 0 keeps its grid `(bend, phase)`, and each
+later piece optimises its own two parameters alone against its own sites
+with the chain upstream held. The joint pass needs it — chained, the grid
+values alone leave a 35-bp stack tens of Angstrom from its sites, outside
+what Powell recovers in twenty parameters — and the gap between
+`rms_init` (greedy) and `rms_c1` (joint) is what fitting the whole body
+together bought over fitting the pieces in order.
+
+The per-piece grid search remains the initialiser and nothing more. Its
+45-degree ceiling does not carry into the answer: on a synthetic 11-bp
+piece whose coarse trace is a 90-degree arc, the grid stops at its 45-degree
+ceiling and leaves 0.975 A of C1' rmsd, while the chained fit starting from
+it ends at 86.3 degrees — the largest the geometric bound allows — and
+recovers the trace to 0.081 A, an order of magnitude closer
+(`a_piece_far_past_the_grid_ceiling_is_fitted`). For a single-piece stack
+the grid's residual IS `rms_init`, since the greedy pass leaves piece 0's
+grid parameters alone.
+
+#### The bend bound
+
+`place::bend_bound_deg(n_bp, radial_extent)` is
+`RISE_ANG / (radial_extent * w_max * BEND_TUBE_MARGIN)`, where `w_max` is
+the peak of `bending::bend_weights` over the phase grid. It is an
+injectivity condition read as inner-face compression: bending a solid body
+onto an arc of local radius `R` scales the step of a fibre at radial
+offset `r` by `(R - r) / R`, so `BEND_TUBE_MARGIN = R / r_max = 1.25`
+already squeezes the extreme fibre's backbone step to a fifth of its
+straight length, and at 1.0 that fibre lands on the centre of curvature
+and the piece folds through itself. `BEND_ARC_CAP_DEG = 120` caps it
+whatever the length.
+
+The bound scales with piece length: 33 degrees at 4 bp, 47 at 6, 62 at 8,
+86.3 at 11. Measured against the fold — the first total bend at which two
+atoms three or more base pairs apart come within 3 A — it sits at 0.6 to
+0.9 of the folding bend (95 to 145 degrees over the same lengths;
+`the_bend_bound_is_below_the_fold`). It is deliberately the binding limit
+rather than a safety net, and the split rule is what keeps a piece inside
+it.
+
+Note that `apply_bend` is isometric only along the centreline. A bent
+piece's own backbone steps deviate from 1.60 A by roughly 0.01 A per
+degree of total bend — 0.14 A at 20 degrees over 11 bp, 0.26 A at 40 —
+and `repair::close_backbone` is what absorbs that afterwards.
+
+#### Breaks: where no chain covers the trace
+
+A chain of ideal A-form pieces has a FIXED arc length of `RISE_ANG` per
+base pair, so it cannot cover a coarse trace that asks for more. The
+quantity that obstructs it is `StackChainFit::arc_excess_ang`, the sum of
+`local rise - RISE_ANG` over the stack: on the reference set it reaches
++11.7 A, across a 35-bp stack whose unbroken fit misses its sites by
+14.4 A. Forcing one chain over such a stack puts the far end tens of
+Angstrom away — the worst unbroken residual on the reference set is 27.4 A,
+on a 31-bp stack carrying +10.4 A of excess — a helix in the wrong place,
+which is a worse export than a tear at a join. The two quantities are
+reported per stack (`arc_excess_ang`, `rms_one_body`) and are correlated
+but not proportional: the excess is what the chain cannot supply, and how
+far the far end lands depends also on where along the stack it accumulates.
+
+**The rise here is the LOCAL SCREW rise** (`place::screw_steps`): per step,
+the Kabsch motion of one base pair onto the next, projected on that
+rotation's own axis. Read `StackChainFit::screw_rise_med/p90/max`. The
+measure matters — an earlier windowed estimator (a one-turn midpoint chord
+over eleven steps) reported 3.9 A per pair on stacks whose local rise is
+A-form, because one anomalous step inside the window inflates the chord,
+and on a 12-bp stack it is a single sample with no averaging at all. It
+over-read by up to 0.9 A per pair and has been removed. What the screw
+measure actually shows, per stack, aggregated over each design's stacks:
+the **median rise is 2.78-2.85 A in every design** — A-form — while the
+90th percentile is more dispersed than a single range would suggest. Its
+median across a design's stacks is 2.91-3.07 A everywhere, but its largest
+value per design runs 3.31 A (`origami_plus2`) to 3.37, 3.51, 3.56, 3.85,
+and 4.22-4.26 A on the two boxes; the largest single step anywhere is
+4.29 A. For comparison the 7PTQ deposit gives median 2.66, p90 3.38, max
+4.51 by the same measure. So the relaxed model's step-rise irregularity is
+comparable to real RNA and is NOT a systematic stretch: it is the
+accumulation over a long stack, not any single step, that defeats the
+chain.
+
+So a body whose C1' rmsd exceeds `CHAIN_REJECT_RMS_ANG = 3.0` splits in
+half and each half is chained on its own free placement, recursively, down
+to single pieces. Every join inside a body stays continuous; only the
+breaks the trace forces are paid for, and `StackChainFit::n_bodies` counts
+them, with `rms_one_body` recording the unbroken fit's residual so each
+break is auditable against the threshold it tripped. It is not a tolerance
+to widen: a stack that trips it is a coarse-geometry finding, not an
+exporter one. Two disclosures on the threshold as measured: the stacks
+that trip it mostly do so by a wide margin (4.0, 4.3, 5.7, 6.7, 7.4, 8.9,
+9.2, 11.2, 14.4, 27.4 A), but two 13-bp stacks land at 3.002 and 3.009 A —
+within 0.01 A — so two of the 24 breaks on the reference set are decided at
+the margin rather than forced.
+
+Neither a rise excursion nor a kink alone predicts a break, and the report
+carries both so this is checkable. `screw_kink_profile` measures the axis
+direction change at a pair from the independent screw axes either side:
+the broken joins carry 41.5 deg median (max 62.8) against 4.0 deg at the
+joins the chain kept — but the nanopore design has 49 pairs above 20 deg,
+reaching 68, with zero breaks and zero in-stack defects. A single-pair
+kink is absorbed; accumulated arc length is not.
+
+A per-piece RISE was considered as the physically-motivated fix — let each
+piece carry the coarse trace's own mean rise instead of assuming A-form —
+and rejected on two measurements. First, it cannot be delivered through
+`bending::apply_bend` at all: `centreline` builds a polyline whose every
+segment is exactly `rise` long and `apply_bend` maps a point's axial
+coordinate `z` to arc length `z`, so the piece's arc length is preserved
+for ANY value of `rise`. The argument sets the centreline's resolution and
+the compliance-weight period, nothing else; the module is isometric as its
+own header says. Second, delivering the arc length therefore requires
+axially SCALING the ideal duplex before bending, and that scaling is not
+free. Measured on an ideal 11-bp duplex (scale factor `s`, worst
+`|O3'-P - 1.60|`, base-ring centroid step):
+
+| `s` | rise A/bp | worst O3'-P error | base-centroid step |
+|---|---|---|---|
+| 1.00 | 2.810 | 0.005 A | 4.301-4.309 A |
+| 1.02 | 2.866 | 0.027 A | 4.311-4.376 A |
+| 1.05 | 2.951 | 0.072 A | 4.325-4.477 A |
+| 1.10 | 3.091 | 0.148 A | 4.349-4.647 A |
+| 1.13 | 3.175 | 0.194 A | 4.364-4.750 A |
+
+The stacks that break need +0.36 A per pair, i.e. `s` about 1.13, which
+puts the backbone step 0.194 A off ideal — outside the 0.15 A defect
+tolerance BEFORE any bending, on top of the 0.01 A per degree a bend adds
+— and opens the base-ring centroid step by 10%, degrading stacking. The
+largest scaling with headroom, `s` about 1.05, delivers 0.14 A per pair,
+roughly 40% of what is needed, so it would not close the breaks either.
+Not implemented.
+
+Cutting pieces AT the anomalous steps was implemented and measured, so
+that a break lands on a step already far from A-form rather than on a
+bisection midpoint. It helps one design and hurts the curved ones —
+nanopore 53 defects to 50, but the rigid-lid box 74 to 79 and the flexible
+box 85 to 87 — so it was reverted.
+
+Policing the raw O3'-P step at each join instead was tried and is worse.
+`repair::close_backbone` runs after placement and closes the seam
+deformation a bend leaves, so a body rejected on the raw step gives up a
+join the export could have held: on the reference set that variant broke
+36 joins instead of 18 on the most curved design and left 80 defects
+instead of 74.
+
+#### What it reports
+
+`ExportReport::stack_chain` carries one `StackChainFit` per stack —
+pieces, bodies, measured turning and rise, whole-stack C1' rmsd (joint and
+greedy), worst deviation, drift at each end, largest bend, pieces held at
+the bound, and Powell's iterations, evaluations and `warnflag`.
+`ExportReport::stack_joins` carries every in-stack backbone step crossing
+a piece boundary with whether the chain broke there, so the claim "no
+in-stack defect sits at a continuous join" is checkable against the
+written PDB rather than asserted. The CLI prints the aggregate on the
+`stack fit:` line and `export-pdb --stack-fit-csv <path>` writes the whole
+table.
+
+#### What it does not claim
+
+Nothing about the coarse geometry, and in particular NOT that it is
+stretched: the local screw rise is A-form at the median in every design.
+Where a stack's accumulated arc excess outruns what a chain of ideal
+pieces delivers the export still breaks joins, and those breaks are where
+the remaining in-stack defects are. It also does not claim a piece can carry
+arbitrary curvature: past the bend bound a piece would fold through
+itself, and the split rule, not the fit, is what keeps it from being
+asked to.
+
+### Helical stacks: the frame-propagated fit (`stack_fit = "propagated"`)
+
+From `rnatwine-pdb/src/propagate.rs`.
+
+#### The defect it addresses
+
+The chained fit is a chain of PLANAR arcs. A planar arc follows a space
+curve only while the osculating plane holds still, so a stack whose
+curvature plane rotates has to be cut, and where an unbroken chain misses
+its sites by more than `CHAIN_REJECT_RMS_ANG` a join is broken and the
+backbone tears there. Every in-stack defect sits at such a break. Raising
+the bend ceiling does not help — the limit is the arc's planarity and its
+fixed arc length, not the bend magnitude.
+
+#### What it does
+
+It places a stack by walking the stack's own coarse helical axis, one base
+pair per step, with no pieces and therefore no joins and no bend at all.
+
+1. **Recover the axis.** For each base-pair step, the rigid motion carrying
+   pairs `(q, q+1)` onto `(q+1, q+2)` is a screw, and `aform::screw_params`
+   returns that screw's axis LINE exactly — no axis fitting. Pair `k` is
+   projected onto the line of the screw centred on it. This is the step that
+   cannot be skipped: pair midpoints spiral about the axis at one turn per
+   eleven pairs, so a tangent taken from them measures the spiral. On an
+   ideal duplex the A-form recursion is one constant screw in world
+   coordinates, so every step returns the same line and the recovered axis is
+   exact — asserted in `the_recovered_axis_is_exact_on_an_ideal_duplex`, which
+   measures the axis direction holding to 1.5e-6 deg across the duplex and the
+   screw rise to `RISE_ANG` within 5e-3 A: exact to the precision the generator
+   itself delivers, not exact in the arithmetic sense.
+2. **Smooth it.** The recovered nodes carry coarse-site noise, and noise in
+   an axis node is noise in base-pair geometry. `smooth_curve` minimises
+   `sum |node - raw|^2 + lambda sum |second difference|^2` per component — the
+   discrete cubic smoothing spline — at `AXIS_SMOOTH_LAMBDA`
+   (`stack_axis_smooth`). A straight axis is a fixed point at any weight. The
+   penalty deliberately COUPLES across a design-coaxial seam inside a spanned
+   run; cutting it there was tried and is worse, and the constant's doc records
+   the numbers.
+3. **Walk it.** Each pair is placed at an arc length along the smoothed axis
+   and oriented by the local tangent there, with its azimuth taken from the
+   coarse rung vector — so the design's own twist is carried, not an ideal
+   32.73 degrees. `Rise::Ideal` places pair `k` at `a + k * RISE_ANG` with
+   `a` the least-squares offset, keeping ideal A-form geometry and paying an
+   arc-length mismatch as terminal drift; `Rise::Trace`
+   (`stack_fit = "propagated_trace"`) places each pair at its own axial
+   position, so drift is zero and the mismatch becomes backbone strain for
+   the closure pass.
+4. **Place the atoms.** The ideal duplex is expressed once per pair in its
+   own axis frame and that template is put back on the world frame. Base
+   pairs are inclined about 19 degrees to the axis, so the frame is built
+   from the rung's axis-PERPENDICULAR part and the inclination lives in the
+   template; a rung is not perpendicular to the axis and the code does not
+   assume it is. Handing the walk an ideal duplex returns the generator's own
+   coordinates to 2.4e-3 A, median 1.4e-3. That is the generator's own
+   self-consistency rather than a fitting residual: rounding of the forward
+   step constants (nine significant figures) accounts for under 2e-6 A over the
+   same twenty pairs, so the residual comes from the duplex construction, not
+   from the walk.
+
+#### What it reports
+
+`ExportReport::stack_prop` carries one `PropFit` per stack: pairs, smoothed
+axis length and turning, how far the smoothing moved a node, the coarse
+axial spacing per step (median, p90, max), the C1' deviation from the coarse
+sites (median, p90, max, whole-stack rms), the drift at each end, and the
+seams inside the run. `export-pdb --stack-fit-csv` writes them as `prop`
+rows.
+
+#### What it does not claim
+
+Not that it is better everywhere, and not that the helix class is gone by
+construction. There is no join to tear, so the class collapses — on the
+reference set, from 24 defects under the chained fit to 2 under
+`Rise::Ideal` and 0 under `Rise::Trace` — but it reaches zero only in the
+`propagated_trace` walk with `export_seam_span` off; under `Rise::Ideal`
+two designs keep one each, and spanning a seam puts some back (9 and 16
+respectively). On designs whose stacks are short and near-ideal the walk
+places the crossover-flanking nucleotides worse than the chained fit's free
+per-body superposition does, so `chained` remains the default. It also does
+not fix an unrepresentable coarse trace: under `Rise::Ideal` a stack whose
+axis is longer than `RISE_ANG` per pair delivers still ends far from its
+sites, and the drift figures are there to say by how much.
+
+### Exporter stacks across a design-coaxial seam (`export_seam_span`)
+
+From `export::seam_spanned_stacks`.
+
+The coarse model stacks across a design-coaxial seam (`coaxial_seam_stack`),
+but the exporter's stacks stopped at one, so a helical run the design stacks
+end to end was placed as two independently fitted bodies and the backbone
+tore between them. `seam_spanned_stacks` concatenates segments joined by a
+seam into one exporter stack before placement, using
+`model::stacking::coaxial_seams` at the same two limits the coarse model
+uses — read on the coordinates being exported, not the built ones, since a
+seam the relax opened is not one the export should span.
+
+A merged run is accepted only when its `.0` slot advances by exactly one
+nucleotide at every step, which is what makes it a single 5'-to-3' duplex;
+the four orientations of the two runs are tried and a seam whose merge
+cannot be oriented that way is left unspanned. The coarse segment
+definition, every energy term and the report are untouched — only the
+exporter's grouping changes.
+
+It is OFF by default because it does not pay. Spanning does exactly what it
+was meant to — the coaxial-seam defect class falls from 20 to 12 under
+`chained` and from 22 to 9 under `propagated_trace` — but the crossover
+class rises from 30 to 35 and from 31 to 62 respectively, since a merged
+run's ends move and the crossovers hang off them. On the scoreboard that is
+141 unexplained defects to 140 under `chained` and 114 to 128 under
+`propagated_trace`. Cutting the smoothing penalty at the seam, so the two
+segments' curvature is independent, is worse still: 148 unexplained, and the
+in-stack helix class back from 0 to 16.
+
 ### export_pdb standalone entry point
 
 From `pub fn export_pdb(`.
@@ -253,12 +600,28 @@ an inherited helix frame instead of no frame at all.
 
 ### let (ku, kl_rep) = kl::place_kl_rigid(case, pos_ang, seq, &v
 
-From `let (ku, kl_rep) = kl::place_kl_rigid(case, pos_ang, seq, &variants, opts.kl_relax_ends);`.
+From `kl::place_kl_rigid(case, pos_ang, seq, &variants, opts.kl_relax_ends, opts.kl_flank_motif);`.
 
 ── 3. kissing loops, as rigid library units ────────────────────────────
 Overwrites `stack_atoms` duplex atoms with real KL geometry where the
 two overlap — intended, and why the KL pass runs after the stacks rather
 than before them.
+
+`opts.kl_flank_motif` decides which nucleotides the unit covers, through
+`kl_unit_register`. Under the adopted default the unit reaches the flank
+nucleotides the coarse motif caged, and the seam-diagnostic `kl_flank`
+class — the largest class on every large reference design before this —
+goes to zero. What remains moves outward to the unit's own nick, where the
+library's outer end meets a stack-placed stem: on the reference set the
+`weld_stem_kl` class rises by 3 to 4 steps per large design against 20 to 22
+`kl_flank` steps removed. At every one of those the coarse spacing is a
+normal 0.509 nm, so the built geometry is sound, and the two nicks fail
+differently. At the 3'-flank-into-stem nick the stem is the outlier — 3.2 to
+9.9 A from its own coarse site against the unit's 0.0 to 1.8 A — and closing
+it needs the stack's frame. At the stem-into-5'-flank nick the roles reverse:
+the unit's 5'-most flank sits up to 3.5 A from its coarse site, because the
+library's own 5' flank geometry does not quite reach where the coarse cage
+put that nucleotide.
 
 ### let mut closure = ClosureReport
 
@@ -293,6 +656,70 @@ outer A:A bulge member.
 
 **Must not be recalibrated** without also checking `kl_unit_runs`'
 boundaries, which depend on it.
+
+### KL_UNIT_LOOP_FIRST_RES
+
+From `pub const KL_UNIT_LOOP_FIRST_RES: i32 = KL_UNIT_FIRST_RES + 2;`.
+
+Chain K residue number of the first LOOP nucleotide of a design KL half.
+
+The library unit spans nine residues, `KL_UNIT_FIRST_RES` through
+`KL_UNIT_FIRST_RES + 8`: two unpaired 5' flank nucleotides, the six loop
+nucleotides, one unpaired 3' flank, closed by the base pair at residues 2
+and 12. That is the deposited `((..[[[[[[.))` context, and the offsets are
+the motif's own site order — `KL_MOTIF_FLANK_C1_SITES_NM[FLANK_I_5]`,
+`KL_MOTIF_C1_SITES_NM[0..6]`, `KL_MOTIF_FLANK_C1_SITES_NM[FLANK_I_3]` in
+`rnatwine_core::model::kl_motif`. Superposed on the deposited half at that
+register the unit reads 0.84 A C1' RMSD; slid two residues, so that the
+library's 5' flanks land on loop nucleotides, 3.44 A. The test
+`the_library_unit_is_the_deposited_motifs_own_half_at_the_registered_offsets`
+holds the gap between the two.
+
+### kl_motif_register
+
+From `pub fn kl_motif_register(case: &RelaxationCase) -> BTreeMap<String, [HalfSites; 2]>`.
+
+The two halves of every loop the deposited motif's context describes, as
+`(library residue, design nucleotide)` in 5'->3' order, half I first.
+
+Loop nucleotides take `KL_UNIT_LOOP_FIRST_RES` onward. A flank nucleotide
+appears **only where `kl_motif::flank_sites` cages it**: that cage is the
+deposited context and nothing else — a 5' flank pair when the stem's
+5'-strand closing site sits exactly three nucleotides 5' of the loop with
+both between unpaired, a 3' flank when the 3'-strand closing site sits two
+3' of the loop's last with the one between unpaired. Outside it the library
+unit has no geometry to offer the nucleotide, so the exporter leaves it to
+the passes that follow — the hairpin motif pass, then the generic linker,
+which drops a monomer on the coarse site. That is a deliberate choice, not
+an omission: a branched loop's bulge half abuts its helix directly on the 5'
+side and its 3' unpaired nucleotide is caged by `model::bkl_motif`, a
+different deposit geometry that this library unit does not carry.
+
+A loop is absent from the map when it is not a full six-pair loop, or its
+loop nucleotides are not consecutive on both strands. The motif's site order
+assumes both, and a loop without a register falls back to the run order
+below.
+
+### kl_unit_register
+
+From `pub fn kl_unit_register(`.
+
+Every loop's two halves as `(library residue, nucleotide)`, motif-registered
+where the context allows and laid onto the detected unit run in order where
+it does not.
+
+The run order is the legacy register (`kl_flank_motif = false`): library
+residues from `KL_UNIT_FIRST_RES` against `kl_unit_runs`, which lands on the
+motif's order **only when the run happens to carry both 5' flank
+nucleotides**. A run that does not — a branched loop's bulge half, whose
+detected run is the six loop nucleotides alone — puts the library's two 5'
+flank residues on loop nucleotides 1 and 2 and drops the last three unit
+residues off the end. The reference unit's own shape then propagates that:
+every target loop's second half is truncated to whatever the reference half
+holds, and the nucleotides so dropped fall to the linker.
+
+Halves are ordered by first nucleotide in both registers, so a reference half
+and a target half always pair like with like.
 
 ### kl_unit_runs
 
@@ -647,6 +1074,103 @@ O3'/P pair and was already absent.
 
 ---
 
+## `rnatwine-pdb/src/relief.rs`
+
+### All-atom steric relief
+
+From `pub fn relieve(`.
+
+An export can hold its backbone steps at 1.60 A and still drive two residues
+through each other. The coarse model cannot see it: its hard-clash test is
+0.45 nm between centre-of-mass sites and reports zero clashes on structures
+whose exported all-atom geometry holds hundreds of heavy-atom pairs closer than
+2.6 A. This is the same representability gap already established for curvature,
+in a second degree of freedom, and it is closed in the exporter rather than in
+the model.
+
+The pass runs last, after placement, kissing-loop refit, and both closure
+passes, and before the crossover records settle, so what it reports is what the
+file carries. It minimises, over the Cartesian coordinates of every placed
+heavy atom, four groups of restraints, each written in units of its own
+restraint width so the objective is dimensionless.
+
+#### The repulsion is soft-core, and its target is measured
+
+A pair 0.27 A apart has to be able to escape. An inverse power gives it a
+gradient no line search can use, so the term is quadratic in the overlap and
+zero at and beyond the target: it can push two atoms apart and can never pull
+them together, so it cannot bias the fold.
+
+The target is not a van der Waals radius. Over the 18 367 non-bonded
+heavy-atom pairs of PDB 7PTQ and 7PTL inside 4 A — hydrogens absent from both
+deposits, same and adjacent residues excluded, which are the acceptance
+measure's own exemptions — the distribution's lower edge is 7 pairs below
+2.6 A, 36 below 2.7, 212 below 2.8, and a closest approach of 2.42 A. The
+target is that distribution's pooled 0.1th percentile, 2.666 A. Two properties
+make it the right choice rather than the 2.6 A criterion itself. It clears the
+criterion by 0.07 A, and the repulsion is soft: at equilibrium against the
+positional group a relieved pair sits about a hundredth of an Angstrom inside
+the target, so a target AT the criterion would leave a tail of pairs just under
+it. And it stays below the hydrogen-bond shell the same distribution puts at
+2.7-2.9 A, which a target at the 1st percentile (2.79 A) would push on.
+
+#### The bonded group is read off the library, not hand-listed
+
+A bond is any pair of atoms inside 1.9 A in the base's ideal monomer; an angle
+is any two bonds sharing a central atom. That covers the base ring and its
+substituents as well as the sugar-phosphate, so relief cannot open space by
+flattening a base, and a library change cannot leave a stale table behind. The
+inter-residue phosphodiester bond and the four angles either side of it are
+restrained on `crossover_unit`'s own constants, measured on 7PTQ.
+
+The four sugar stereocentres are part of this group, not a fifth: bonds and
+angles alone leave a centre free to invert through a planar arrangement, and a
+measured run without the signed-volume term left three to eleven inverted
+centres per design. With it, every design ends at zero — including the 3 to 101
+centres the PLACED coordinates already had inverted, which the pass corrects.
+The guard is therefore reported as a before/after pair against the ideal sign,
+not as a before/after sign change: a placed centre can already be wrong, and
+correcting it must not read as breaking it.
+
+#### The stiffness ratio, and how it was chosen
+
+As `1 / sd^2`: bonds `1 / 0.02^2`, angles `1 / 3.0^2` per square degree,
+stereocentres `1 / 0.3^2` per square cubic Angstrom, repulsion `1 / 0.05^2`,
+positions `1 / 0.5^2`. The three groups that matter stand at 625 : 100 : 1 —
+bonded, repulsive, positional.
+
+The two inequalities are what the ratio has to satisfy, and each is load
+bearing. Bonded above repulsive means relief can never buy space by breaking
+covalent geometry: a residual overlap is always cheaper than a stretched bond.
+Repulsive above positional by two orders of magnitude means the positional
+group is never what decides whether an overlap opens, while still holding the
+fold — measured across the design panel, the median atom moves 0.07-0.11 A and
+the 90th percentile 0.37-0.84 A, with whole-structure heavy-atom rmsd from the
+placed coordinates of 0.30-0.79 A. The three restraint widths that set it are
+the values `crossover_unit` already restrains its own fit on; only the
+positional width is new, and 0.5 A is the value at which the two inequalities
+hold with the largest margin on both sides.
+
+#### It repairs torn backbone as well as opening overlaps
+
+The same objective that clears a contact also pulls a distorted junction toward
+ideal geometry, and that turns out to be the larger effect. Across the panel it
+took the exported backbone-defect count from 165 to 7 and the crossover
+restrained bond-angle deviation from a median of 17.7-27.1 degrees to 2.4-3.9,
+against the deposits' own 3.40-6.48 degrees by the same measure. Where a
+single-stranded region was torn — one design carried two 8 A O3'-P steps — the
+bonded group closes the step and the repulsion loses locally, which is the
+correct trade at this ratio and leaves a small number of residual contacts
+around the closure. Those are reported, not tuned away.
+
+#### Cost
+
+Three rounds, each on a freshly built non-bonded list, each an L-BFGS-B
+minimisation with a projected-gradient tolerance of 1e-4 — loose against the
+solver's default of 1e-10, which an objective of 10^5 variables never reaches.
+The list is a uniform-cell grid, so the pass is linear in atoms; it roughly
+doubles export wall time on the largest designs, from about 26-31 s to 46-50 s.
+
 ## `rnatwine-pdb/src/residues.rs`
 
 ### Residue libraries
@@ -804,6 +1328,69 @@ Returns the FULL library chain — callers decide which residues are the
 anchor pair and which the motif body, using `crate::kl::KL_MOTIFS`.
 
 ---
+
+## `rnatwine-pdb/src/steric.rs`
+
+### The steric acceptance criteria
+
+From `pub fn contacts(` and `pub fn crossover_angle_stats(`.
+
+The O3'-P tolerance and the contact count are independent failure modes, and a
+structure can pass one while failing the other: one design in the panel exported
+with zero backbone defects and 17 heavy-atom pairs closer than 2.2 A. Both are
+therefore reported together, on the coordinates the file carries, and neither
+travels without the other.
+
+#### What counts as a contact, and why 2.6 and 2.2 A
+
+A contact is a heavy-atom pair closer than 2.6 A. Hydrogens are excluded — the
+deposits have none — and so are pairs inside one residue and pairs of
+sequence-adjacent residues, because the covalent step between consecutive
+residues puts O3' and P 1.6 A apart by construction and the sugar atoms either
+side of it closer than 2.6 A. Neither threshold is a textbook radius: the
+closest non-bonded heavy-atom approach anywhere in 7PTQ is 2.42 A and in 7PTL
+2.56 A, so 2.6 A is where deposited RNA stops, and 2.2 A is below either, so no
+deposited geometry explains a pair under it.
+
+Counts come with a per-1000-residue density, which is the only form in which
+designs of different size compare. The deposited densities are 11.0 and 1.4
+contacts per 1000 residues, both with zero severe.
+
+#### The breakdown is by role pair
+
+A contact is between two residues, so the step classification is promoted to
+the residue: a nucleotide bounding a helix-jumping step is `crossover` whatever
+else it is, then `coaxial_seam`, `weld`, `kl`, `flank`, `helix`,
+`loop_linker`. Precedence is the enum's declaration order, and the pair is
+ordered by it. Helix-jumping and coaxial-seam steps are told apart by the same
+two limits the coarse model uses, `COAXIAL_STEP_MID_NM` and
+`COAXIAL_STEP_RUNG_DEG`, read on the coordinates being delivered rather than the
+built ones — a seam the relax opened is not a seam here either.
+
+#### The search is a grid
+
+A neighbour search over 55 000 atoms cannot be quadratic. Cells are the search
+radius wide and 27 are scanned per atom, so cost is linear; a unit test asserts
+the grid's counts and closest approach equal a brute-force double loop over the
+same definition on a cloud dense enough to straddle cell boundaries.
+
+#### The crossover bond angles
+
+`crossover_angle_stats` scores every crossover step's restrained bond angles
+with `crossover_unit::angle_deviation_as_given`, the same angle list a fit is
+rejected by, so a deposited crossover and an exported one are scored
+identically. Reported as the median, 90th percentile and maximum over steps of
+each step's WORST angle deviation. The deposits read 5.3 / 5.6 / 6.5 degrees
+(7PTQ) and 5.0 / 5.9 / 6.1 (7PTL); a median far above that is distortion the
+exporter introduced.
+
+#### Validating the measure before trusting it
+
+The implementation is checked against the deposits before it is read on an
+export: 7PTQ must report 6 contacts under 2.6 A, none under 2.2, closest
+2.42 A; 7PTL 1, none, 2.56 A. Both reproduce exactly, in the Rust measure and
+in the mirrored `pdb_seams.py` diagnostic, whose role vector agrees with the
+Rust one nucleotide for nucleotide.
 
 ## `rnatwine-pdb/src/seq.rs`
 

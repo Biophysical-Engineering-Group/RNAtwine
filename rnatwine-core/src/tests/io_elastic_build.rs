@@ -248,3 +248,15 @@ fn topology_reads_a_helix_continuing_over_an_opposite_strand_bulge_as_backbone()
     let es = classify_edges_topological(&com, &with_kl, false, None, &[]);
     assert_eq!(es.class[2], EdgeClass::Crossov);
 }
+
+#[test]
+fn duplex_rest_source_names_round_trip_and_an_unknown_name_is_refused() {
+    for n in DuplexRestSource::NAMES {
+        assert_eq!(DuplexRestSource::parse(n).expect("a listed name").as_str(), n);
+    }
+    assert_eq!(DuplexRestSource::default(), DuplexRestSource::Built);
+    // The name a reader might reach for by analogy with the crossover flag: refused, so
+    // it cannot silently select the built path.
+    let e = DuplexRestSource::parse("deposit").expect_err("not a duplex rest source");
+    assert!(e.to_string().contains("duplex_rest_source"), "{e}");
+}

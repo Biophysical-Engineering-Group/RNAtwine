@@ -13,6 +13,7 @@ use rnatwine_core::analysis::helixfit::kabsch;
 use rnatwine_core::geom::{dist, Positions, Vec3};
 use rnatwine_core::model::build::RelaxationCase;
 use rnatwine_core::model::kissing_loop as klm;
+use rnatwine_core::model::kl_motif as klmotif;
 
 use crate::error::Result;
 use crate::la::{rotvec_to_matrix, xform};
@@ -52,6 +53,17 @@ pub const KL_UNIT_CHAIN: char = 'K';
 /// Must not be recalibrated without also checking `kl_unit_runs` boundaries.
 pub const KL_UNIT_FIRST_RES: i32 = 3;
 
+/// Chain K residue number of the first LOOP nucleotide of a design KL half.
+///
+/// The unit spans nine library residues, `KL_UNIT_FIRST_RES ..= KL_UNIT_FIRST_RES + 8`:
+/// two unpaired 5' flank nucleotides, the six loop nucleotides, one unpaired 3' flank.
+/// That is the deposited `((..[[[[[[.))` context, and the offsets below are the motif's
+/// own site order (`rnatwine_core::model::kl_motif`).
+pub const KL_UNIT_LOOP_FIRST_RES: i32 = KL_UNIT_FIRST_RES + 2;
+
+/// Library residues between the first loop nucleotide and the 3' flank.
+pub const KL_UNIT_LOOP_NT: i32 = 6;
+
 /// A KL counts as FORMED when its worst pair gap is at or below this.
 ///
 /// Python: `KL_FORMED_GAP_MAX_ANG`. Compare `model/kissing_loop.KL_FORMED_MAX_NM`.
@@ -77,8 +89,12 @@ pub const AA_LIB_GLYC_DEG: f64 = 19.2;
 /// Ideal O3'-P bond the refit drives flanking bonds toward.
 pub const BOND_TARGET_ANG: f64 = 1.60;
 
-/// The reference unit: per design-index, per base variant, the atoms.
-pub type RefUnit = BTreeMap<usize, BTreeMap<String, Residue>>;
+/// The reference unit: per `(half, library residue)`, per base variant, the atoms.
+///
+/// Keyed by library residue, not by the reference loop's own nucleotides, so a unit
+/// residue the reference loop's design context lacks is still available to a target
+/// half that has it.
+pub type RefUnit = BTreeMap<(usize, i32), BTreeMap<String, Residue>>;
 
 /// Per-KL diagnostics from [`place_kl_rigid`].
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +180,109 @@ pub fn kl_bodies(case: &RelaxationCase, pos_ang: &[Vec3]) -> BTreeMap<String, Ve
     bodies
 }
 
+/// One kissing-loop half as `(library residue, design nucleotide)`, 5'->3'.
+pub type HalfSites = Vec<(i32, usize)>;
+
+/// The two halves of every loop the deposited motif's context describes, registered
+/// against the library unit by the motif's own site order.
+///
+/// Half I (the `(a, _)` side of `KissingLoop::pairs`) first, then half J, each 5'->3'
+/// and each ordered by nucleotide index. Loop nucleotides take
+/// [`KL_UNIT_LOOP_FIRST_RES`] onward. A flank nucleotide is included ONLY where
+/// [`klmotif::flank_sites`] cages it: the coarse cage is the deposited
+/// `((..[[[[[[.))` context and nothing else, so outside it the library unit has no
+/// geometry to offer and the flank is left to the passes that follow.
+///
+/// A loop is absent from the map when it is not a full six-pair loop or its loop
+/// nucleotides are not consecutive on both strands - the motif's site order assumes both.
+#[must_use]
+pub fn kl_motif_register(case: &RelaxationCase) -> BTreeMap<String, [HalfSites; 2]> {
+    let mut out: BTreeMap<String, [HalfSites; 2]> = BTreeMap::new();
+    for kl in &case.kissing_loops {
+        if kl.pairs.len() != klmotif::N_BP {
+            continue;
+        }
+        let li: Vec<usize> = kl.pairs.iter().map(|&(a, _)| a).collect();
+        // Half J runs 5'->3' against the pair order: `Jk` pairs `Ik`, and `J6` is 5'-most.
+        let lj: Vec<usize> = kl.pairs.iter().rev().map(|&(_, b)| b).collect();
+        if !consecutive(&li) || !consecutive(&lj) {
+            continue;
+        }
+        let stems = klmotif::stem_terminal_sites(&case.pairs, &kl.pairs, klm::KL_STEM_MAX_GAP);
+        let f = klmotif::flank_sites(&case.pairs, &kl.pairs, &stems);
+        let i_half = half_sites(&li, (f[0], f[1]), f[2]);
+        let j_half = half_sites(&lj, (f[3], f[4]), f[5]);
+        out.insert(kl.key.clone(), [i_half, j_half]);
+    }
+    out
+}
+
+/// `true` when the indices step by one.
+fn consecutive(v: &[usize]) -> bool {
+    v.windows(2).all(|w| w[1] == w[0] + 1)
+}
+
+/// One half's `(library residue, nucleotide)` list from its loop run and caged flanks.
+fn half_sites(lp: &[usize], f5: (Option<usize>, Option<usize>), f3: Option<usize>) -> HalfSites {
+    let mut v: HalfSites = Vec::with_capacity(lp.len() + 3);
+    // Both 5' flanks or neither: `flank_sites` only ever reports the pair together.
+    if let (Some(a), Some(b)) = f5 {
+        v.push((KL_UNIT_FIRST_RES, a));
+        v.push((KL_UNIT_FIRST_RES + 1, b));
+    }
+    for (k, &nt) in lp.iter().enumerate() {
+        v.push((KL_UNIT_LOOP_FIRST_RES + i32::try_from(k).expect("six loop sites"), nt));
+    }
+    if let Some(c) = f3 {
+        v.push((KL_UNIT_LOOP_FIRST_RES + KL_UNIT_LOOP_NT, c));
+    }
+    v
+}
+
+/// Every loop's two halves as `(library residue, nucleotide)`, motif-registered where
+/// the context allows and laid onto the detected unit run in order where it does not.
+///
+/// The run order is the legacy register: library residues from [`KL_UNIT_FIRST_RES`]
+/// against `kl_unit_runs`, which lands on the motif's order only when the run happens to
+/// carry both 5' flank nucleotides. Halves are ordered by first nucleotide in both
+/// registers, so a reference half and a target half always pair like with like.
+#[must_use]
+pub fn kl_unit_register(
+    case: &RelaxationCase,
+    pos_ang: &[Vec3],
+    variants: &BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>,
+    motif: bool,
+) -> BTreeMap<String, [HalfSites; 2]> {
+    let mut out: BTreeMap<String, [HalfSites; 2]> = BTreeMap::new();
+    let Some(k) = variants.get(&KL_UNIT_CHAIN) else {
+        return out;
+    };
+    let rns: Vec<i32> = k.keys().copied().collect();
+    let Some(k0) = rns.iter().position(|&r| r == KL_UNIT_FIRST_RES) else {
+        return out;
+    };
+    let mot = if motif { kl_motif_register(case) } else { BTreeMap::new() };
+    for (key, hs) in kl_halves(case, pos_ang) {
+        if hs.len() != 2 {
+            continue;
+        }
+        let mut halves = match mot.get(&key) {
+            Some(h) => h.clone(),
+            None => {
+                let lay = |run: &Vec<usize>| -> HalfSites {
+                    rns.iter().skip(k0).copied().zip(run.iter().copied()).collect()
+                };
+                [lay(&hs[0]), lay(&hs[1])]
+            }
+        };
+        if halves[0].first().map(|&(_, nt)| nt) > halves[1].first().map(|&(_, nt)| nt) {
+            halves.swap(0, 1);
+        }
+        out.insert(key, halves);
+    }
+    out
+}
+
 /// Worst rung gap of one KL, Angstrom, on the structure BEING EXPORTED.
 ///
 /// Must use `pos_ang`, not built geometry - the formed/open gate judges the
@@ -197,73 +316,75 @@ fn ref_c1(by_base: &BTreeMap<String, Residue>) -> Option<Vec3> {
 
 /// One rigid whole-KL reference object, in library geometry.
 ///
-/// Every base variant is kept: reusing one loop's sequence for all would stamp
-/// wrong bases onto other loops.
+/// `register` says which library residue each half's nucleotides carry; a loop it does
+/// not name cannot be the reference. `whole_unit` realises every library residue of the
+/// unit span, not only those the reference loop's own design context mapped, so a target
+/// half is never truncated by the reference's shape. Every base variant is kept: reusing
+/// one loop's sequence for all would stamp wrong bases onto other loops.
 #[must_use]
 pub fn kl_reference_unit(
     case: &RelaxationCase,
     pos_ang: &[Vec3],
     seq: &[char],
     variants: &BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>,
-) -> Option<(RefUnit, [Vec<usize>; 2])> {
+    register: &BTreeMap<String, [HalfSites; 2]>,
+    whole_unit: bool,
+) -> Option<(RefUnit, [HalfSites; 2])> {
     let k = variants.get(&KL_UNIT_CHAIN)?;
     if k.is_empty() {
         return None;
     }
-    let rns: Vec<i32> = k.keys().copied().collect();
-    let k0 = rns.iter().position(|&r| r == KL_UNIT_FIRST_RES)?;
 
-    let groups = kl_halves(case, pos_ang);
     // Prefer a CLOSED loop as the reference: its halves sit at the library
     // interface.
-    let mut best: Option<(f64, Vec<Vec<usize>>)> = None;
-    for (key, hs) in &groups {
-        if hs.len() != 2 {
-            continue;
-        }
+    let mut best: Option<(f64, &[HalfSites; 2])> = None;
+    for (key, hs) in register {
         let gap = kl_worst_gap(case, key, pos_ang);
         if best.as_ref().is_none_or(|b| gap < b.0) {
-            best = Some((gap, hs.clone()));
+            best = Some((gap, hs));
         }
     }
     let (_, hs) = best?;
 
     let mut refu: RefUnit = BTreeMap::new();
-    for run in &hs {
-        let use_rns: Vec<i32> = rns.iter().skip(k0).take(run.len()).copied().collect();
+    for (hi, half) in hs.iter().enumerate() {
         // Select the variant by the DESIGN's base at this nucleotide; the
         // backbone is variant-independent so the superposition is unaffected.
-        let pick = |rn: i32, nt: usize| -> &Residue {
-            let by_b = &k[&rn];
+        let pick = |rn: i32, nt: usize| -> Option<&Residue> {
+            let by_b = k.get(&rn)?;
             let want = seq.get(nt).map_or('G', |c| c.to_ascii_uppercase()).to_string();
             let want = if want == "T" { "U".to_string() } else { want };
-            by_b.get(&want).unwrap_or_else(|| by_b.values().next().expect("a variant exists"))
+            Some(by_b.get(&want).unwrap_or_else(|| by_b.values().next().expect("a variant exists")))
         };
 
         let mut src: Vec<Vec3> = Vec::new();
         let mut dst: Vec<Vec3> = Vec::new();
-        for (i, &rn) in use_rns.iter().enumerate() {
-            if i >= run.len() {
-                continue;
-            }
-            let v = pick(rn, run[i]);
+        let mut used: Vec<i32> = Vec::new();
+        for &(rn, nt) in half {
+            let Some(v) = pick(rn, nt) else { continue };
             if let Some(c) = atom(v, "C1'") {
                 src.push(*c);
-                dst.push(pos_ang[run[i]]);
+                dst.push(pos_ang[nt]);
+                used.push(rn);
             }
         }
         if src.len() < 3 {
             return None;
         }
         let (r, t, _) = kabsch(&src, &dst);
-        for (i, &rn) in use_rns.iter().take(src.len()).enumerate() {
+        if whole_unit {
+            used = (KL_UNIT_FIRST_RES..=KL_UNIT_LOOP_FIRST_RES + KL_UNIT_LOOP_NT)
+                .filter(|rn| k.contains_key(rn))
+                .collect();
+        }
+        for rn in used {
             let by_b: BTreeMap<String, Residue> = k[&rn]
                 .iter()
                 .map(|(b, atoms)| {
                     (b.clone(), atoms.iter().map(|(a, v)| (prime(a), xform(&r, t, *v))).collect())
                 })
                 .collect();
-            refu.insert(run[i], by_b);
+            refu.insert((hi, rn), by_b);
         }
     }
     Some((refu, [hs[0].clone(), hs[1].clone()]))
@@ -271,8 +392,11 @@ pub fn kl_reference_unit(
 
 /// Place each formed KL as ONE rigid library unit, aligned on its interface.
 ///
-/// Skips loops that are not formed. `kl_relax_ends` is retracted and must
-/// never default on - it breaks flanking bonds instead of fixing overlaps.
+/// Skips loops that are not formed. `flank_motif` registers each half against the
+/// deposited motif's site order, so the loop nucleotides take the library's loop
+/// residues and a caged flank takes the library's flank residue; without it the library
+/// residues are laid onto the detected unit run in order. `kl_relax_ends` is retracted
+/// and must never default on - it breaks flanking bonds instead of fixing overlaps.
 #[must_use]
 pub fn place_kl_rigid(
     case: &RelaxationCase,
@@ -280,14 +404,17 @@ pub fn place_kl_rigid(
     seq: &[char],
     variants: &BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>,
     kl_relax_ends: bool,
+    flank_motif: bool,
 ) -> (Placed, Vec<KlPlacement>) {
+    let register = kl_unit_register(case, pos_ang, variants, flank_motif);
     // Choose the reference source: the exported coordinates when they contain a
     // formed loop, else the built ones.
     let built_ang: Vec<Vec3> =
         case.pos_built.rows().map(|v| [v[0] * 10.0, v[1] * 10.0, v[2] * 10.0]).collect();
     let mut ref_src: &[Vec3] = pos_ang;
     for cand in [pos_ang, &built_ang[..]] {
-        let Some((_r, h)) = kl_reference_unit(case, cand, seq, variants) else {
+        let Some((_r, h)) = kl_reference_unit(case, cand, seq, variants, &register, flank_motif)
+        else {
             continue;
         };
         let _ = h;
@@ -301,21 +428,18 @@ pub fn place_kl_rigid(
             break;
         }
     }
-    let Some((refu, [h0, h1])) = kl_reference_unit(case, ref_src, seq, variants) else {
+    let Some((refu, _)) = kl_reference_unit(case, ref_src, seq, variants, &register, flank_motif)
+    else {
         return (Placed::new(), Vec::new());
     };
 
-    let groups = kl_halves(case, pos_ang);
     let kl_pairs: BTreeMap<String, Vec<(usize, usize)>> =
         case.kissing_loops.iter().map(|kl| (kl.key.clone(), kl.pairs.clone())).collect();
 
     let mut out = Placed::new();
     let mut rep: Vec<KlPlacement> = Vec::new();
 
-    for (key, hs) in &groups {
-        if hs.len() != 2 {
-            continue;
-        }
+    for (key, halves) in &register {
         // Judged on `pos_ang`, the structure being exported. See kl_worst_gap.
         let gap = kl_worst_gap(case, key, pos_ang);
         if gap > KL_FORMED_GAP_MAX_ANG {
@@ -333,30 +457,22 @@ pub fn place_kl_rigid(
             .get(key)
             .map(|v| v.iter().flat_map(|&(a, b)| [a, b]).collect())
             .unwrap_or_default();
-
-        // Reference index -> target index, half by half.
-        let mut m: BTreeMap<usize, usize> = BTreeMap::new();
-        for (rh, th) in [(&h0, &hs[0]), (&h1, &hs[1])] {
-            for k in 0..rh.len().min(th.len()) {
-                m.insert(rh[k], th[k]);
-            }
-        }
+        // The unit residues this loop can realise, half by half.
+        let have = |hi: usize, th: &HalfSites| -> Vec<(i32, usize)> {
+            th.iter().copied().filter(|&(rn, _)| refu.contains_key(&(hi, rn))).collect()
+        };
 
         // Fits each half independently on solved coordinates: a whole-unit fit would overwrite the half-to-half interface with library geometry.
         let mut fits: Vec<(rnatwine_core::linalg::Mat3, Vec3, f64)> = Vec::new();
-        for th in [&hs[0], &hs[1]] {
-            let tset: BTreeSet<usize> = th.iter().copied().collect();
-            let sel: Vec<(usize, usize)> = refu
-                .keys()
-                .filter_map(|&r| {
-                    m.get(&r).filter(|nt| core.contains(nt) && tset.contains(nt)).map(|&nt| (r, nt))
-                })
-                .collect();
+        for (hi, th) in halves.iter().enumerate() {
+            let sel: Vec<(i32, usize)> =
+                have(hi, th).into_iter().filter(|&(_, nt)| core.contains(&nt)).collect();
             if sel.len() < 3 {
                 fits.clear();
                 break;
             }
-            let src: Vec<Vec3> = sel.iter().filter_map(|&(r, _)| ref_c1(&refu[&r])).collect();
+            let src: Vec<Vec3> =
+                sel.iter().filter_map(|&(rn, _)| ref_c1(&refu[&(hi, rn)])).collect();
             let dst: Vec<Vec3> = sel.iter().map(|&(_, nt)| pos_ang[nt]).collect();
             if src.len() != dst.len() {
                 fits.clear();
@@ -365,70 +481,59 @@ pub fn place_kl_rigid(
             fits.push(kabsch(&src, &dst));
         }
 
-        let mut half_of: BTreeMap<usize, usize> = BTreeMap::new();
         let (r0, t0, rms) = if fits.is_empty() {
             // A half had fewer than 3 interface pairs to fit alone: keep the old
             // whole-unit fit.
-            let src: Vec<Vec3> = refu
-                .keys()
-                .filter(|&&r| m.get(&r).is_some_and(|nt| core.contains(nt)))
-                .filter_map(|&r| ref_c1(&refu[&r]))
+            let sel: Vec<(usize, i32, usize)> = halves
+                .iter()
+                .enumerate()
+                .flat_map(|(hi, th)| have(hi, th).into_iter().map(move |(rn, nt)| (hi, rn, nt)))
+                .filter(|&(_, _, nt)| core.contains(&nt))
                 .collect();
-            let dst: Vec<Vec3> = refu
-                .keys()
-                .filter(|&&r| m.get(&r).is_some_and(|nt| core.contains(nt)))
-                .map(|r| pos_ang[m[r]])
-                .collect();
+            let src: Vec<Vec3> =
+                sel.iter().filter_map(|&(hi, rn, _)| ref_c1(&refu[&(hi, rn)])).collect();
+            let dst: Vec<Vec3> = sel.iter().map(|&(_, _, nt)| pos_ang[nt]).collect();
             if src.len() < 3 || src.len() != dst.len() {
                 continue;
             }
             kabsch(&src, &dst)
         } else {
-            for (hi, th) in [&h0, &h1].into_iter().enumerate() {
-                for &r in th {
-                    half_of.insert(r, hi);
-                }
-            }
             let mean = fits.iter().map(|f| f.2).sum::<f64>() / fits.len() as f64;
             (fits[0].0, fits[0].1, mean)
         };
 
         let mut devs: Vec<(f64, bool)> = Vec::new();
-        for (&r, byb) in &refu {
-            let Some(&nt) = m.get(&r) else { continue };
-            // BASE PER TARGET, not per reference — see kl_reference_unit.
-            let want = seq.get(nt).map_or('G', |c| c.to_ascii_uppercase()).to_string();
-            let want = if want == "T" { "U".to_string() } else { want };
-            let src_atoms =
-                byb.get(&want).unwrap_or_else(|| byb.values().next().expect("a variant exists"));
-            // Each half gets ITS OWN transform when a per-half fit succeeded, so
-            // the solved half-to-half pose survives into the PDB.
-            let (rr, tt) = if fits.is_empty() {
-                (r0, t0)
-            } else if let Some(&hi) = half_of.get(&r) {
-                (fits[hi].0, fits[hi].1)
-            } else {
-                (r0, t0)
-            };
-            let res: Residue =
-                src_atoms.iter().map(|(a, v)| (a.clone(), xform(&rr, tt, *v))).collect();
-            if let Some(c) = atom(&res, "C1'") {
-                devs.push((dist(*c, pos_ang[nt]), core.contains(&nt)));
+        for (hi, th) in halves.iter().enumerate() {
+            for (rn, nt) in have(hi, th) {
+                let byb = &refu[&(hi, rn)];
+                // BASE PER TARGET, not per reference — see kl_reference_unit.
+                let want = seq.get(nt).map_or('G', |c| c.to_ascii_uppercase()).to_string();
+                let want = if want == "T" { "U".to_string() } else { want };
+                let src_atoms = byb
+                    .get(&want)
+                    .unwrap_or_else(|| byb.values().next().expect("a variant exists"));
+                // Each half gets ITS OWN transform when a per-half fit succeeded, so
+                // the solved half-to-half pose survives into the PDB.
+                let (rr, tt) = if fits.is_empty() { (r0, t0) } else { (fits[hi].0, fits[hi].1) };
+                let res: Residue =
+                    src_atoms.iter().map(|(a, v)| (a.clone(), xform(&rr, tt, *v))).collect();
+                if let Some(c) = atom(&res, "C1'") {
+                    devs.push((dist(*c, pos_ang[nt]), core.contains(&nt)));
+                }
+                out.insert(nt, res);
             }
-            out.insert(nt, res);
         }
 
         if kl_relax_ends {
             // RETRACTED — see the doc comment. Reachable only when a caller
             // explicitly opts in.
-            let iface: BTreeSet<usize> = refu
-                .keys()
-                .filter_map(|r| m.get(r).copied())
-                .filter(|nt| core.contains(nt))
+            let placed_nt: Vec<usize> = halves
+                .iter()
+                .enumerate()
+                .flat_map(|(hi, th)| have(hi, th).into_iter().map(|(_, nt)| nt))
                 .collect();
-            for &r in refu.keys() {
-                let Some(&nt) = m.get(&r) else { continue };
-                if iface.contains(&nt) || !out.contains_key(&nt) {
+            for &nt in &placed_nt {
+                if core.contains(&nt) || !out.contains_key(&nt) {
                     continue;
                 }
                 let Some(c) = atom(&out[&nt], "C1'").copied() else {
@@ -442,9 +547,8 @@ pub fn place_kl_rigid(
                     *v = [v[0] + shift[0], v[1] + shift[1], v[2] + shift[2]];
                 }
             }
-            devs = refu
-                .keys()
-                .filter_map(|r| m.get(r))
+            devs = placed_nt
+                .iter()
                 .filter(|nt| out.contains_key(nt))
                 .filter_map(|&nt| {
                     atom(&out[&nt], "C1'").map(|c| (dist(*c, pos_ang[nt]), core.contains(&nt)))
@@ -482,14 +586,23 @@ pub fn aa_pair_template(
     pos_ang: &[Vec3],
     seq: &[char],
     variants: &BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>,
+    flank_motif: bool,
 ) -> Option<(Residue, Residue)> {
     let p_nm = Positions::from_rows(
         &pos_ang.iter().map(|v| [v[0] / 10.0, v[1] / 10.0, v[2] / 10.0]).collect::<Vec<_>>(),
     );
-    let (refu, halves) = kl_reference_unit(case, pos_ang, seq, variants)?;
+    let register = kl_unit_register(case, pos_ang, variants, flank_motif);
+    let (refu, halves) = kl_reference_unit(case, pos_ang, seq, variants, &register, flank_motif)?;
     if refu.is_empty() {
         return None;
     }
+    // The reference unit is keyed by library residue; the bulge search works in
+    // nucleotides, so keep the reference loop's own map from one to the other.
+    let at: BTreeMap<usize, (usize, i32)> = halves
+        .iter()
+        .enumerate()
+        .flat_map(|(hi, h)| h.iter().map(move |&(rn, nt)| (nt, (hi, rn))))
+        .collect();
     let bp: BTreeSet<(usize, usize)> =
         klm::bulge_pairs(&p_nm, &case.pairs, klm::NONCANONICAL_PAIR_TOL_NM)
             .into_iter()
@@ -497,10 +610,10 @@ pub fn aa_pair_template(
             .collect();
     let mut ends: BTreeSet<usize> = BTreeSet::new();
     for h in &halves {
-        if let Some(&f) = h.first() {
+        if let Some(&(_, f)) = h.first() {
             ends.insert(f);
         }
-        if let Some(&l) = h.last() {
+        if let Some(&(_, l)) = h.last() {
             ends.insert(l);
         }
     }
@@ -509,7 +622,7 @@ pub fn aa_pair_template(
     // `refu[i]` is keyed by base variant, not by atom name. An A:A bulge wants
     // the "A" variant.
     let variant = |i: usize| -> Option<&Residue> {
-        let e = refu.get(&i)?;
+        let e = refu.get(at.get(&i)?)?;
         e.get("A").or_else(|| e.values().next())
     };
     let ra = variant(ia)?;
@@ -534,8 +647,9 @@ pub fn place_aa_bulges(
     seq: &[char],
     lib: &BTreeMap<char, Residue>,
     variants: &BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>,
+    flank_motif: bool,
 ) -> Result<Placed> {
-    let aa_tmpl = aa_pair_template(case, pos_ang, seq, variants);
+    let aa_tmpl = aa_pair_template(case, pos_ang, seq, variants, flank_motif);
 
     // `bulge_pairs` never reads a `segments` parameter, so none is passed.
     let bp = klm::bulge_pairs(&case.pos_built, &case.pairs, klm::NONCANONICAL_PAIR_TOL_NM);
@@ -756,39 +870,5 @@ pub fn refit_kl_bodies(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_motif_table_names_the_chains_the_library_actually_has() {
-        let var = crate::residues::library_variants(crate::residues::RNA_LIB_FULL_PDB)
-            .expect("library parses");
-        for (name, ch, first, n) in KL_MOTIFS {
-            let c =
-                var.get(&ch).unwrap_or_else(|| panic!("{name}: chain {ch} is not in the library"));
-            let last = first + n - 1;
-            for rn in first..=last {
-                assert!(
-                    c.contains_key(&i32::try_from(rn).expect("small")),
-                    "{name}: chain {ch} has no residue {rn}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_kl_unit_first_residue_is_inside_chain_k() {
-        let var = crate::residues::library_variants(crate::residues::RNA_LIB_FULL_PDB)
-            .expect("library parses");
-        let k = &var[&KL_UNIT_CHAIN];
-        assert!(k.contains_key(&KL_UNIT_FIRST_RES));
-        // 9-nt halves start at residue 3 and must not run off the end of the
-        // chain: `kl_unit_runs` boundaries depend on this.
-        let rns: Vec<i32> = k.keys().copied().collect();
-        let k0 = rns.iter().position(|&r| r == KL_UNIT_FIRST_RES).expect("found");
-        assert!(
-            rns.len() - k0 >= 9,
-            "chain K must hold a 9-nt half from residue {KL_UNIT_FIRST_RES}"
-        );
-    }
-}
+#[path = "tests/kl.rs"]
+mod tests;

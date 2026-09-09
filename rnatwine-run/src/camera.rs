@@ -77,8 +77,30 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
         }
     }
 
-    // An odd number of flips mirrors the structure (RNA is chiral); reflip axis 3 to restore det = +1.
-    if flips[0] * flips[1] * flips[2] < 0.0 {
+    // Recomputed exactly as `principal_frame` does (centroid/axes from `reference` when given) so the two can't drift.
+    let refp = reference.unwrap_or(pos);
+    let rrows: Vec<rnatwine_core::geom::Vec3> = refp.rows().collect();
+    let centre = rnatwine_core::linalg::mean(&rrows);
+    let centred: Vec<rnatwine_core::geom::Vec3> =
+        rrows.iter().map(|&r| [r[0] - centre[0], r[1] - centre[1], r[2] - centre[2]]).collect();
+    let (vt, _sig) = rnatwine_core::linalg::svd_right(&centred);
+
+    // RNA is chiral, so a left-handed frame renders a mirror image — a wrong
+    // picture, not merely an unconventional one. TWO things can make the frame
+    // left-handed and both must be counted:
+    //
+    // * an odd number of sign flips above, and
+    // * `svd_right` itself. It accumulates `V` from Jacobi rotations, so the
+    //   unsorted basis is a proper rotation, but it then SORTS the columns by
+    //   descending singular value. A sort that is an odd permutation leaves
+    //   `det(vt) = -1`, and which permutation a design needs depends on its
+    //   own extents — so the reflection appeared on some designs and not
+    //   others.
+    //
+    // Checking only the flip product misses the second cause entirely, which is
+    // why four designs in the registry rendered mirrored while every one of them
+    // reported a flip product of +1. Fold both parities in and reflip axis 3.
+    if flips[0] * flips[1] * flips[2] * rnatwine_core::linalg::det(&vt) < 0.0 {
         flips[2] = -flips[2];
         reference_nt[2] = None;
     }
@@ -90,13 +112,6 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
         })
         .collect();
 
-    // Recomputed exactly as `principal_frame` does (centroid/axes from `reference` when given) so the two can't drift.
-    let refp = reference.unwrap_or(pos);
-    let rrows: Vec<rnatwine_core::geom::Vec3> = refp.rows().collect();
-    let centre = rnatwine_core::linalg::mean(&rrows);
-    let centred: Vec<rnatwine_core::geom::Vec3> =
-        rrows.iter().map(|&r| [r[0] - centre[0], r[1] - centre[1], r[2] - centre[2]]).collect();
-    let (vt, _sig) = rnatwine_core::linalg::svd_right(&centred);
     let axes = [
         [vt[0][0] * flips[0], vt[0][1] * flips[0], vt[0][2] * flips[0]],
         [vt[1][0] * flips[1], vt[1][1] * flips[1], vt[1][2] * flips[1]],
@@ -367,8 +382,11 @@ pub fn ray_point_distance(origin: Vec3, dir: Vec3, p: Vec3) -> Option<(f32, f32)
     Some((length(sub(p, closest)), t))
 }
 
-/// Determinant of the frame implied by three axis flips — used by tests and by
-/// the handedness guard.
+/// Determinant contributed by the three axis flips alone — for tests.
+///
+/// NOT the determinant of the frame: `svd_right`'s descending-sigma sort
+/// contributes its own parity, so a frame can be left-handed with this at `+1`.
+/// Assert on `det(frame.axes)` when what you mean is handedness.
 #[must_use]
 #[cfg(test)]
 fn frame_det(flips: [f64; 3]) -> f64 {

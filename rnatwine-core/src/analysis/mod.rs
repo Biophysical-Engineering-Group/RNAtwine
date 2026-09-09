@@ -1,8 +1,12 @@
-//! Post-solve analysis: the four report metrics, helix fitting, A/B comparison.
+//! Post-solve analysis: the four report metrics, helix fitting, A/B comparison, and the
+//! build-time validation of the as-built coordinates.
 //!
 //! `analysis::helixfit` and `model::helixfit` are distinct modules.
+//! `analysis::validate` scores geometry against absolute covalent limits, where
+//! `analysis::report` scores a solve against its own model.
 
 pub mod ab;
 pub mod helixfit;
 pub mod lm;
 pub mod report;
+pub mod validate;

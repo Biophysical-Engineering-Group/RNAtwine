@@ -45,7 +45,9 @@ fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
 #[test]
 fn the_knob_count_is_the_number_this_track_reports() {
     // Reported in the CLI's structured output; must change with the count.
-    assert_eq!(knobs().len(), 48, "the editable-knob count moved");
+    // 55 + curvature_scale + crossover_rest_target + segment_split_declared
+    // + steric_relief + duplex_rest_source = 60.
+    assert_eq!(knobs().len(), 60, "the editable-knob count moved");
     assert_eq!(NOT_KNOBS.len(), 3);
 }
 
@@ -222,6 +224,25 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
             assert_ne!(before, after, "{}: the edit did not change the value", k.name());
         }
 
+        // One knob's single edit legitimately produces a refused set: with
+        // `duplex_rest_source = "aform"` adopted, turning the cage ramp off removes the
+        // stages a retargeted rest is walked over. Assert the refusal names both flags
+        // rather than skipping the case, so the interaction stays specified here.
+        //
+        // FOLLOW-UP: the refusal is now broader than the fault. Since a pair within the
+        // retarget threshold keeps its built rest, a well-built design retargets nothing
+        // and `aform` with no ramp is harmless for it — whether the combination is
+        // contradictory depends on the design, which config load cannot see. Moving the
+        // check to build time (refuse when a retarget happened and no ramp will run)
+        // would make this edit valid again.
+        if k.name() == "kl_cage_ramp" {
+            let e = validate(&f).expect_err("aform with no cage ramp must be refused").to_string();
+            assert!(
+                e.contains("duplex_rest_source") && e.contains("kl_cage_ramp"),
+                "the refusal must name both flags: {e}"
+            );
+            continue;
+        }
         validate(&f)
             .unwrap_or_else(|e| panic!("{} failed to validate after an edit: {e}", k.name()));
         let back =
@@ -343,8 +364,9 @@ fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
 
 #[test]
 fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
-    // `min_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif` and
-    // `crossover_rest_source` rebuild the case; every other knob only affects the solve.
+    // `min_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif`, `kl_flank_motif`,
+    // `crossover_rest_source` and `duplex_rest_source` rebuild the case: all seven reach
+    // `build_case`. Every other knob only affects the solve.
     let c: Vec<&str> = knobs().iter().filter(|k| k.changes_the_case).map(|k| k.name()).collect();
     // In `knobs()` declaration order, which is panel order — not sorted.
     assert_eq!(
@@ -354,7 +376,9 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
             "kl_template_source",
             "kl_weld_motif",
             "kl_bkl_motif",
-            "crossover_rest_source"
+            "kl_flank_motif",
+            "crossover_rest_source",
+            "duplex_rest_source"
         ],
         "the case-rebuilding knob set changed"
     );
