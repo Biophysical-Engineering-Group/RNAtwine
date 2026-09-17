@@ -83,6 +83,38 @@ pub const COVALENT_STEP_UPPER_NM: f64 = 0.75;
 /// harmonic [`K_BACKBONE`], not substituted for it.
 pub const K_COVALENT_WALL: f64 = 7.5e4;
 
+/// Stretch stiffness of a step between two UNPAIRED nucleotides, as a fraction of the
+/// paired-step value.
+///
+/// Equipartition on the consecutive intra-strand C1'-C1' spread of two deposited RNA
+/// origami (PDB 7PTQ, PDB 7PTL), split by whether both nucleotides are paired in the
+/// design's dot-bracket: `k = kT / var` gives 925 pN/nm pooled over 1052 paired steps
+/// (sd 0.0630 / 0.0716 nm) against 525 pN/nm pooled over 210 unpaired ones (sd 0.0866 /
+/// 0.0929 nm). The ratio of the pooled variances is this value.
+///
+/// A linker step is therefore about 1.8x softer than a helical one, NOT free: the
+/// deposits do not support dropping the spring. It is a fraction rather than an absolute
+/// stiffness because a coarse backbone edge is a virtual centre-of-mass distance, and the
+/// absolute equipartition figures are well BELOW [`K_BACKBONE`] for both classes — see
+/// docs/term_reference.md before reading them as a target.
+pub const SS_LINKER_K_RATIO: f64 = 0.5682;
+
+/// Absolute ceiling on a step between two unpaired nucleotides, nm.
+///
+/// The larger of the two deposits' 99th percentiles over their unpaired steps (0.790 and
+/// 0.862 nm; maxima 0.814 and 0.891 nm). Absolute, not a deviation from rest: a rest
+/// taken from the design's own drawing puts an over-long linker step at its own rest, so
+/// a rest-relative band cannot see the population this ceiling exists to bound.
+pub const SS_LINKER_STEP_UPPER_NM: f64 = 0.862;
+
+/// Longest step between two PAIRED nucleotides in the deposits, nm.
+///
+/// PDB 7PTL; PDB 7PTQ reaches 0.908 nm, and the two 99th percentiles are 0.881 and 0.940
+/// nm. A relaxed helical step beyond this is longer than any duplex step either deposit
+/// adopts — the model stretching a base-pair step rather than bending the helix — and is
+/// counted as such in the relaxation report.
+pub const DEPOSIT_HELICAL_STEP_MAX_NM: f64 = 1.016;
+
 /// Backbone steps shorter than this (nm) in the input are degenerate.
 ///
 /// A degenerate step becomes a zero-rest-length spring with a `1/d` singularity at `d = 0`; the solver can converge silently with a large local gradient.

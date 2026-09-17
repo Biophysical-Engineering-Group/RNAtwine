@@ -1,5 +1,49 @@
 # RNAtwine (Rust)
 
+## Install
+
+```bash
+pip install rnatwine
+```
+
+That is the whole install. The wheel carries the **compiled CLI**, so there is no
+Rust toolchain, no compiler and no system library involved at install time — the
+headless crates link nothing but libc. `rnatwine` lands in the environment's
+scripts directory and is on `PATH` whenever that environment is active:
+
+```bash
+rnatwine --version
+rnatwine relax mydesign.dat --pdb mydesign_relaxed.pdb
+```
+
+One wheel per platform serves every Python version (the tag is
+`py3-none-<platform>`), because what it ships is a binary rather than an
+extension module. Linux x86_64/aarch64, macOS arm64/x86_64 and Windows x64 are
+built by `.github/workflows/wheels.yml` and published on a `v*` tag.
+
+From a checkout, `pip install .` builds the same wheel. The profile is pinned to
+`release` in `pyproject.toml`, and that is load-bearing rather than a
+preference: a `dev`-profile build of this solver returns *different numbers* (a
+reference design reads 257.288764 under `dev` against 257.290352 under
+`release`, from the optimiser's float contraction), so every figure this project
+reports would disagree with a wheel built any other way.
+
+The GUI is deliberately not in the wheel. `rnatwine-app` and its
+eframe/wgpu/egui/rfd tree are a separate artifact built by `release.yml`; the
+wheel names only `rnatwine-cli`, whose dependency graph a CI job asserts is
+GUI-free.
+
+### From pyFuRNAce
+
+```bash
+pip install "pyfurnace[relax]"
+```
+
+pulls this CLI and `oxdna-analysis-tools` together. Both are needed: pyFuRNAce
+writes the mutual-trap file RNAtwine reads base pairs from only when OAT
+imports, and skips it with a swallowed warning otherwise.
+
+
 **Elastic relaxation of RNA origami designs.** You export a design from
 [PyfuRNAce](https://pyfurnace.de) as an oxDNA `.dat`/`.top` pair plus a forces
 file; the ideal helices in that export do not quite meet, so its kissing loops

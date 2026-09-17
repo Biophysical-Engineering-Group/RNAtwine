@@ -18,7 +18,7 @@ fn a_loop_closed_at_build_is_caged_and_reads_formed_at_the_defaults() {
         return;
     };
     let files = DesignFiles::discover(&d.dat).expect("discover");
-    let s = session::solve_blocking(&files, &Flags::adopted(), None, None)
+    let s = session::solve_blocking(&files, &Flags::adopted(), None, None, None)
         .expect("solve")
         .expect("not cancelled without an observer");
 

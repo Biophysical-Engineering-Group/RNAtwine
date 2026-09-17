@@ -1,0 +1,61 @@
+# Packaging for `pip install rnatwine`.
+#
+# The wheel ships the COMPILED CLI, not a Python extension module: the consumer
+# (pyFuRNAce's Relax page) drives `rnatwine` as a subprocess, so a binary on PATH
+# is exactly what it needs and there is no Rust code to change to provide it.
+# `pip install rnatwine` puts the executable in the environment's scripts
+# directory, which is on PATH whenever that environment is active.
+#
+# This is deliberately NOT a PyO3 extension. A bindings wheel would buy an
+# in-process API (no subprocess, arrays passed in memory) and cost a second
+# public surface to keep in agreement with the CLI; nothing consuming this needs
+# that yet. `bindings = "bin"` below is the one line that decides it, so the
+# other choice stays open.
+#
+# Why this is cheap to ship on every platform: the headless crates depend on
+# four pure-Rust packages (thiserror, toml, anyhow, clap) and no system library
+# — no BLAS, no LAPACK, no graphics. The linear algebra is hand-rolled in
+# `rnatwine-core/src/linalg.rs`. `rnatwine-app` and its eframe/wgpu/egui/rfd tree
+# are NOT in this wheel: `manifest-path` names the CLI crate, whose dependency
+# graph a CI job already asserts is GUI-free.
+
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rnatwine"
+description = "Elastic relaxation of RNA origami designs, with atomistic PDB export"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+keywords = ["RNA", "origami", "nanotechnology", "structural-biology", "oxDNA"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "License :: OSI Approved :: MIT License",
+]
+# Read from the workspace's Cargo.toml, so the version has one source.
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/cgeary/rnatwine"
+
+[tool.maturin]
+# The workspace root is a virtual manifest with no [package], so the crate that
+# actually produces the binary is named here.
+manifest-path = "rnatwine-cli/Cargo.toml"
+# Ship the binary as a console entry point rather than an importable module.
+bindings = "bin"
+# RELEASE IS LOAD-BEARING, not a preference. A dev-profile build of this solver
+# does not merely run slower, it returns different numbers: the same design reads
+# 257.288764 under `dev` against 257.290352 under `release`, a sixth-significant-
+# digit difference from the optimiser's float contraction. Every figure this
+# project reports was measured under `release`, so a wheel built any other way
+# would quietly disagree with its own documentation. `maturin build` alone
+# defaults to `dev`, which is why the profile is pinned HERE rather than left to
+# whoever invokes the build.
+profile = "release"
+# Symbols are not useful in a published wheel and roughly halve its size.
+strip = true

@@ -43,6 +43,12 @@ use rnatwine_core::solve::twist::{twist_steps, TwistTerm, MIN_STACK_BP};
 use rnatwine_core::units::KL_TARGET_NM;
 use serde_json::Value;
 
+/// The instance's saturation cap in pN*nm. Every instance built here is capped; an
+/// uncapped one has no cap to read and the test that wants one says so.
+fn cap_of(t: &CrossoverAngle) -> f64 {
+    t.cap.expect("this instance was built with a cap")
+}
+
 mod common;
 
 /// The parity fixtures: one per reference dump in `refs_dir`.
@@ -718,7 +724,7 @@ fn build_crossover_term(r: &Ref) -> CrossoverAngle {
         c["k"].as_f64().unwrap(),
         // `cap` in the dump is already pN*nm and scaled; divide out the kcal
         // conversion the constructor re-applies.
-        c["cap"].as_f64().unwrap() / PN_NM_PER_KCAL,
+        Some(c["cap"].as_f64().unwrap() / PN_NM_PER_KCAL),
         N_REF_BP,
         CX_MIN_STACK_BP,
         &js,
@@ -878,7 +884,7 @@ fn build_kl_coax_term(r: &Ref) -> Option<CrossoverAngle> {
         &kls,
         &bulges,
         c["k"].as_f64().unwrap(),
-        c["cap"].as_f64().unwrap() / PN_NM_PER_KCAL,
+        Some(c["cap"].as_f64().unwrap() / PN_NM_PER_KCAL),
         1.0, // k and cap in the dump already carry kl_coaxial_scale = 6.0
         6,   // kl_coaxial_n_stem
         KL_TARGET_NM,
@@ -990,7 +996,7 @@ fn the_largest_design_kl_coaxial_energy_is_one_saturated_loop_not_fifteen_strain
                 180.0 - t.rest.to_degrees(),
                 None,
                 t.k,
-                t.cap / PN_NM_PER_KCAL,
+                Some(cap_of(&t) / PN_NM_PER_KCAL),
                 1.0,
                 pos.len(),
                 "kl_coax",
@@ -1000,14 +1006,14 @@ fn the_largest_design_kl_coaxial_energy_is_one_saturated_loop_not_fifteen_strain
         .collect();
     per.sort_by(|a, b| b.partial_cmp(a).expect("finite"));
     assert!(
-        (per[0] - t.cap).abs() < 1e-3,
+        (per[0] - cap_of(&t)).abs() < 1e-3,
         "the worst loop should be saturated at the cap {}, got {}",
-        t.cap,
+        cap_of(&t),
         per[0]
     );
     assert!(per[1] < 1e-4, "the second-worst loop should be near zero, got {}", per[1]);
     assert_eq!(
-        per.iter().filter(|&&e| e > 0.99 * t.cap).count(),
+        per.iter().filter(|&&e| e > 0.99 * cap_of(&t)).count(),
         1,
         "exactly one saturated record"
     );
@@ -1015,8 +1021,12 @@ fn the_largest_design_kl_coaxial_energy_is_one_saturated_loop_not_fifteen_strain
     // The total exceeds the cap, which is only possible because it is a sum of
     // per-record energies, not a single clamped value.
     let (e, _) = t.energy_gradient(&pos);
-    assert!(e > t.cap, "the total {e} exceeds the cap {} — proof it is a SUM, not a clamp", t.cap);
-    assert!(rel(e, t.cap) < 1e-5, "but only just: rel {:e}", rel(e, t.cap));
+    assert!(
+        e > cap_of(&t),
+        "the total {e} exceeds the cap {} — proof it is a SUM, not a clamp",
+        cap_of(&t)
+    );
+    assert!(rel(e, cap_of(&t)) < 1e-5, "but only just: rel {:e}", rel(e, cap_of(&t)));
 }
 
 // ── curl and propeller ──────────────────────────────────────────────────────
@@ -1404,8 +1414,8 @@ fn the_crossover_band_explains_which_fixtures_are_strained_at_built() {
                 n_in += 1;
                 0.0
             };
-            let x = 0.5 * t.k * d * d / t.cap;
-            total += t.cap * (1.0 - (-x).exp());
+            let x = 0.5 * t.k * d * d / cap_of(&t);
+            total += cap_of(&t) * (1.0 - (-x).exp());
         }
         let (we, _) = r.term_at("built", "crossover").expect("crossover dumped");
         assert!(

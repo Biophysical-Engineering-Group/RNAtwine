@@ -6,6 +6,25 @@
 # the default, so a moved default cannot silently change what this file means.
 
 [flags]
+# The two stiffness-hierarchy terms that passed the acceptance panel, and they passed
+# as a PAIR: the harmonic alone worsens the kinking metric on the design whose loops
+# have to travel, and the uncapped crossover alone worsens it on three. Together they
+# keep a genuine minimum, add no helical step past the deposit envelope, and do not
+# worsen the kinking on any of the ten panel designs. Attaching the harmonic also
+# splits every stack at its register breaks, so that splitting is part of this path.
+axis_bend = true
+crossover_uncapped = true
+# The reduced pre-solve, and the schedule it walks. Adopted on the panel: the three-domain
+# design folds (pairwise domain-axis angles 1.7/4.0/4.5 degrees without it, 41.7/80.1/58.4
+# with, at 33 nm of shape change), and the other eleven designs move under a nanometre in
+# shape. Costs are recorded rather than hidden: +7.8% energy and 1 -> 5 hard clashes on the
+# worst of them. "ramp" is the measured schedule, against the upstream docstring's
+# instruction to go straight to full strength - see the flag note.
+dom_bend = true
+dom_bend_schedule = "ramp"
+# Not adopted: it costs a minimum on one design and worsens the kinking on two.
+ss_linker_free = false
+
 backbone_wall = true
 brace_long_scale = 1.0
 coaxial_seam_stack = true

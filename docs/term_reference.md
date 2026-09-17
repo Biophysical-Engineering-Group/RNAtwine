@@ -2551,6 +2551,123 @@ As `fold_plain`.
 
 ---
 
+## `rnatwine-core/src/solve/axisbend.rs`
+
+### Axis-bend harmonic
+
+Two-sided harmonic on per-step helix-axis curvature, `0.5 k (kappa -
+kappa_built)^2` per window. The observable and its gradient chain are
+`solve::curvature`'s, unchanged — only the energy wrapped around them differs.
+Behind `axis_bend`, ON by default and adopted only as a pair with
+`crossover_uncapped`, refused together with `curvature_wall` — which a config
+wanting the wall now meets by writing `axis_bend = false` in the same table.
+
+**Why a second energy on the same observable.** The wall is a one-sided barrier
+above a ceiling: below the ceiling its harmonic rests at zero curvature and
+above it a quartic rises to 100 kT. That prices *excursions*, not *bending*, and
+it cannot distinguish a smooth arc from a kink of the same mean rate. The
+diagnosis it was measured against is that the coarse model's helices are 4x too
+floppy AND deform locally rather than smoothly: forcing a uniform rigid-frame
+arc costs ~8x more than the relaxed path on the same stack, so per-step shear
+and telescoping is the cheap mode. A two-sided quadratic about the built
+curvature prices both, at the same constant.
+
+**Rest at built, not at zero.** pyFuRNAce draws straight helices, so on a
+straight stack the two coincide (the built reading is 1.3e-3 deg/step, and the
+term's energy there is exactly 0.0). Where they differ the design has drawn a
+bend, and resting at zero would fight the input rather than price departures
+from it — the same choice the twist term makes, and the reason the term is not a
+duplicate of the wall's harmonic.
+
+**Conditioning.** The observable's axis reverses where the duplex register
+untwists, and a two-sided harmonic is the energy that meets that reversal. The
+taper that makes the term differentiable there, and the stack cut that keeps a
+window from spanning a junction, are both properties of the observable and are
+documented under `solve/curvature.rs`. Neither moves the calibration below.
+
+**Read at `per_step`, never `coherent`.** Elastic-rod energy is `sum_steps 0.5
+(EI/h) kappa_step^2`. The coherent reduction spans six steps per reading over
+overlapping windows, so summing it counts each step about six times and the
+constant is no longer an `EI`. Coherent is also low-pass, and a local kink is
+precisely what it averages away. The `curvature_scale` flag continues to govern
+the wall alone.
+
+### Calibration
+
+`AXIS_BEND_LP_NM`, and it is a persistence length the term ADDS, not dsRNA's
+whole 60 nm.
+
+The measurement is a CONSTRAINED RELAXATION through
+`ElasticModel::energy_gradient`: hold the end-to-end bend of a straight 44-bp
+stack, relax every other coordinate, read `Lp_eff` off the energy as `E = kT Lp
+theta^2 / (2 L)`. Two pieces of it are load-bearing:
+
+- The axis is recovered as `model::helixfit::fit_segment` recovers it — Kabsch
+  the five-parameter ideal duplex onto the pairs, take the rotation's third
+  column. A midpoint-SVD window reads 24 deg of bend on a straight stack at 3 bp
+  and 0.033 deg at 11 bp, against 0.0033 deg for the fitted axis.
+- The relaxation is seeded from a uniform isometric arc at the target bend. The
+  end-to-end bend is an UNSIGNED angle and so is not differentiable at zero: a
+  walk started from a straight stack has no descent direction, and the same
+  measurement started there lands 2.4x above the constrained minimum (35.4 nm
+  against 14.4 nm). Any fixed or under-relaxed mode bounds the stiffness from
+  above only.
+
+Measured at the adopted `k_stack_scale`, 44 bp:
+
+| axis_bend | +5 deg | +15 deg |
+|---|---|---|
+| off | 14.38 nm | 14.36 nm |
+| on, `AXIS_BEND_LP_NM` 44.9 (first derivation) | 67.01 nm | 67.77 nm |
+| on, `AXIS_BEND_LP_NM` 38.9 (shipped) | 60.36 nm | 60.31 nm |
+
+The derivation is `60 - Lp_truss`, from energy terms adding at fixed deformation; the
+first pass used a truss baseline of 15.1 nm (`60 - 15.1 = 44.9`), and the better-converged
+baseline above gives 45.6. Either way the value over-delivers by about 12%, because the two contributions are not additive in
+practice: the term suppresses the cheap local mode, so the truss delivers more
+under it than it does alone. The shipped value is 15% below the derived one and
+the measured total is what is asserted, at BOTH amplitudes —
+`the_axis_bend_term_delivers_the_dsrna_persistence_length` holds 20%, and a
+constant that hits the target at one amplitude and half of it at the other has
+not worked.
+
+Raising the truss instead does not reach 60 nm: `k_stack_scale` rescales the
+rung and both diagonals but not `K_BACKBONE` (2631 pN/nm), which becomes
+limiting, so 4x the truss stiffness buys about 1.8x the bending stiffness.
+
+### Continuation stages
+
+From `AXIS_BEND_RAMP_STAGES`. The same shape and the same three decades as
+`curvature::CURV_RAMP_STAGES` and `cageramp::CAGE_RAMP_STAGES`: relax with the
+harmonic softened by 1e-3, 1e-2 and 1e-1, each stage capped at
+`AXIS_BEND_RAMP_STAGE_MAXITER` iterations, then restore `K_AXIS_BEND` in full
+for the final relax, which is the one reported. The stages, their iteration
+counts and their individual terminations print on the `axis bend ramp` lines, so
+a stage that stops at the cap is visible rather than silent. The stiffness is
+restored by copy from the assembled value, never divided back, and the term a
+caller is handed back carries `K_AXIS_BEND` bit for bit — which is why the
+calibration above is unchanged by the ramp's existence.
+
+A continuation is not a tolerance: the gradient ratio is re-measured against the
+built geometry under the FULL stiffness, the same denominator the flags-off arm
+is judged on, so a ramped run cannot read as converged by having started its
+final relax somewhere easier.
+
+**What it buys.** The stages matter only for a structure that has to travel. On
+the nine panel designs whose loops are pre-closed or close in place the
+continuation costs 2.0-9.0 kiteration, moves the reported energy by -1.0% to
++0.6%, and leaves every acceptance number where it was. On the tenth, whose
+loops have to move, it is the difference between a stall and a minimum: grad
+ratio 1.35e-4 -> 3.86e-5 against a 6e-5 bar, energy 2.06e6 -> 1.12e5, hard
+clashes 123 -> 70, and helical steps past the 1.016 nm deposit envelope 78 -> 0.
+Its 3/7 travelled loops are unchanged, which is a different failure and is not
+what a continuation reaches.
+
+A stage that stops at the cap is normal and is not a failure of the
+continuation: three of the ten designs cap at least one stage, and one caps all
+three, while still reaching a minimum in the final relax. That is what the
+per-stage termination on the report line is for.
+
 ## `rnatwine-core/src/solve/bendbalance.rs`
 
 ### Bend-imbalance restraint
@@ -3406,6 +3523,31 @@ what a crossover can actually give up.
 The gradient inherits `exp(-x)`, so a fully saturated crossover exerts almost
 **no** force.
 
+#### The cap is per instance, and optional
+
+`cap: Option<f64>`. `None` is the pure quadratic the saturating form is an
+exponential softening of: `E = 0.5 k d^2` outside the band, with a restoring
+torque that grows with the deviation. The band and `CROSSOVER_K_BAND` are
+untouched by the choice, and inside the band the term is still exactly free
+either way.
+
+`crossover_uncapped` (ON by default, adopted as a pair with `axis_bend`)
+selects it for the CROSSOVER instance
+only. The two instances are kept apart by construction rather than by a branch:
+`pipeline::build_solve_model` passes `Some(KL_COAX_CAP_KCAL)` at the
+`kl_coaxial_term` call site and reads the flag only at the `CrossoverAngle::new`
+site, so the KL coaxial instance cannot see it. Nothing in
+`CrossoverAngle` consults a flag.
+
+The reason to want it: past the cap the angle term has no restoring torque at
+all, while the crossover DISTANCE edge remains an uncapped quadratic. The model
+therefore cannot twist a crossover in preference to straining it — the cheaper
+route is closed by the cap and the expensive one is the only one with a
+gradient. Measured on a 74-degree crossover fixture, just inside
+`MAX_BUILT_BEND_DEG`, the capped instance reads E 22.47 pN*nm with
+`|g|_inf` 1.17 against the uncapped instance's E 71.27 with `|g|_inf` 23.97: 20x
+the restoring force where the cap has saturated.
+
 ### Flat-bottom band performance
 
 From `pub band: Option<(f64, f64)>,`.
@@ -3892,6 +4034,74 @@ rejoins two runs whose ends are covalently linked and coaxial at the built geome
 term keeps its own merge either way. A stack whose dot-bracket is continuous carries no
 seam and is unaffected by the flag.
 
+### Conditioning: the axis reverses where the register untwists
+
+The window axis is `g_t x g_t+1`, the cross product of two consecutive rung
+DIFFERENCES. The angle between those two differences is the local helical twist,
+so the axis is well defined exactly while the duplex is wound and undefined when
+it is not — and worse than undefined: as the local twist passes through zero the
+cross product REVERSES, the comb reverses with it, and the reading jumps from
+0 to 180 deg/step.
+
+Measured, on a synthetic 12-bp stack built at 8 deg of twist per step: moving one
+site 0.02 nm takes the reading to 180 deg/step and the untapered energy up by
+1.18e4 pN*nm. The wall never met this because its gradient is zero almost
+everywhere below its onset; a harmonic meets it on the first iteration, and it is
+what tore two panel designs apart at the amplitude the persistence length was
+calibrated at — and at 1/100th of that stiffness, which is what says the defect is
+the observable and not the constant.
+
+`AXIS_COND_LO` and `AXIS_COND_HI` taper each axis estimate's contribution to zero
+before the reversal is reachable. The conditioning is `|g_t x g_t+1|` in units of
+`AXIS_CROSS_AFORM_NM2` = 0.166565 nm^2, the value an ideal A-form step gives, so a
+duplex the design drew reads 1.0. The band is placed on the thermal twist
+fluctuation `sqrt(kT h / C_TORSION)` = 3.0372 deg/step, of which A-form's 32.73 is
+10.8:
+
+- zero weight at ONE fluctuation of twist (conditioning 8.670e-4). A step whose
+  twist is within one fluctuation of zero is within one fluctuation of reversing.
+- full weight at FIVE (conditioning 0.106557), 9.4x below A-form's own.
+
+The taper is a smoothstep, so value and slope are both continuous at each edge, and
+the weight carries its own gradient: a window's energy is `weight(x) * E(phi(x))`
+and `scatter_weight_gradient` is the other half of that product rule. A floored
+reciprocal would not be — it would leave the gradient disagreeing with the energy,
+which is the failure mode the three-valued termination label exists to catch.
+
+Measured across the ten-design panel: at BUILT geometry every design reads a
+smallest conditioning of 0.998 to 1.000 with no window tapered, so the taper
+changes nothing a design tool drew, and the persistence-length calibration is
+unmoved (60.36 nm at +5 deg, 60.31 at +15, the same figures as before it).
+After a relax, nine of the ten still taper nothing (smallest 0.81 to 0.88). The
+tenth scrambles its register badly enough to taper 245 of 1399 windows and switch
+86 off — which is the term reporting that it is no longer holding a sixth of that
+design's stacks, not the term failing.
+
+### Cutting a stack where its register does not continue
+
+`split_at_register_breaks` cuts every seam-merged run at any step whose BUILT
+reading exceeds `CURV_CEILING_DEG`. End-to-end stacking is what the seam merge
+tests for, and it does not make the pairing register continue: where it does not,
+a window spanning the join reads 81 to 95 deg/step at build — 26 to 30x the
+ceiling. Such a window is neither a bend to price nor a bend to decline; the stack
+ends there.
+
+Cuts are found at `CurvScale::PerStep`, the finest attribution available, and the
+same cut set serves both consumers. Measured on the panel (windows the axis-bend
+term offers, before -> after):
+
+| design | cuts | offered | restrained | declined |
+|---|---|---|---|---|
+| largest | 48 | 1475 -> 1399 | 1427 -> 1399 | 48 -> 0 |
+| 2573 nt | 42 | 699 -> 657 | 657 -> 657 | 42 -> 0 |
+| 2385 nt | 4 | 574 -> 569 | 570 -> 569 | 4 -> 0 |
+
+No declined window survives the cut — they were junction-spanning, which is the
+point. What the cut buys is the 28 and 1 windows that were being RESTRAINED across
+those same junctions at a rest of zero. The 2573-nt design's solve is bit-identical
+either way (1934.519893 pN*nm, grad ratio 9.04e-6) because its cuts removed only
+declined windows; the other two move, and a design with no cuts is untouched.
+
 ### The observable is a high-pass measure — read it with that in mind
 
 The axis direction of a two-sites-per-pair step is an ill-conditioned function
@@ -4111,6 +4321,63 @@ The band is fixed as a deviation from each edge's **own** rest, not as an absolu
 step that is `[0.40, 0.75]` nm; a step whose rest was retargeted (bulge and crossover-flank
 steps at 0.65-0.85 nm, degenerate steps at 0.16 nm, a motif-rested covalent step) carries
 the band around that rest, so the wall never argues with a measured rest.
+
+### Single-stranded linker steps
+
+From `ElasticModel::set_ss_linker_edges` and `ElasticModel::ss_ceiling`. Behind
+`ss_linker_free`, OFF by default — it is the one stiffness-hierarchy flag the
+acceptance panel did not adopt — refused without `backbone_wall`.
+
+A backbone step whose BOTH endpoints are unpaired in the dot-bracket — the same `paired`
+predicate the ssRNA bend rigidity applies at unpaired triple centres — gets three changes:
+
+1. its stiffness multiplied by `units::SS_LINKER_K_RATIO` (0.568),
+2. its harmonic made ONE-SIDED above the ABSOLUTE ceiling `units::SS_LINKER_STEP_UPPER_NM`
+   (0.862 nm), so below the ceiling it exerts no force at all and the drawn rest no longer
+   enters,
+3. its wall entry replaced by an absolute lower limit at `units::COVALENT_STEP_LOWER_NM`
+   (0.40 nm), upper limit infinite — the one-sided harmonic IS the upper limit, and a
+   second quadratic at `K_COVALENT_WALL` there would make the softening unobservable.
+
+A step with ONE unpaired endpoint is the hinge's ANCHOR, not the hinge, and keeps the
+duplex treatment.
+
+**The defect this addresses is the rest, not the stiffness.** A linker's backbone rest is
+its BUILT length, and the wall band above moves with that rest, so a step the design drew
+at 1.02 nm sits at its own rest, is priced by nothing, and cannot shorten: one panel
+design carries 8 such steps. Making the ceiling absolute is what lets the wall see them.
+
+**Why a softening and not a removal.** Consecutive intra-strand C1'-C1' distances in the
+two deposits, split by pairing, give `k = kT / var`:
+
+| deposit | class | n | median | sd | p99 | max | k (pN/nm) |
+|---|---|---|---|---|---|---|---|
+| 7PTQ | paired | 453 | 0.5435 | 0.0630 | 0.8807 | 0.9078 | 1079 |
+| 7PTQ | unpaired | 90 | 0.5611 | 0.0866 | 0.7904 | 0.8137 | 571 |
+| 7PTL | paired | 599 | 0.5425 | 0.0716 | 0.9403 | 1.0156 | 836 |
+| 7PTL | unpaired | 120 | 0.5682 | 0.0929 | 0.8619 | 0.8910 | 496 |
+
+A real linker step is about 1.8x softer than a helical one (525 against 925 pooled), not
+free, so the springs are softened rather than dropped; 0.568 is the ratio of the pooled
+variances. The ceiling is the larger of the two unpaired 99th percentiles.
+
+These absolute figures are all well BELOW `K_BACKBONE` (2631 pN/nm) for both classes, and
+that is NOT a licence to lower it: a coarse backbone edge is a virtual centre-of-mass
+distance, which varies in a real structure because the sugar-phosphate torsions rotate,
+not because anything stretches. The genuinely inextensible constraint is the atomistic
+O3'-P bond at 0.16 nm, which the coarse model does not represent at all. Future work, not
+a stiffness to add here.
+
+### Absolute step-length reporting
+
+From `analysis::report::step_split`. The count of covalent steps outside their band is
+rest-relative by construction and therefore blind to the population above; the report
+carries, beside it, the ABSOLUTE step-length distribution (median/p90/p99/max) at both
+geometries, split helical/linker, with counts over each class's deposit envelope
+(`DEPOSIT_HELICAL_STEP_MAX_NM` 1.016 nm, the longest deposited paired step;
+`SS_LINKER_STEP_UPPER_NM` 0.862 nm). A relaxed HELICAL step beyond its envelope is the
+model stretching a duplex step further than any deposited one — a balance failure, and the
+number to read when judging whether a bending term has moved strain somewhere legitimate.
 
 #### Provenance of the limits
 
@@ -5268,7 +5535,12 @@ Helical stacks as rigid bodies: six degrees of freedom each, with compliance
 concentrated in junctions, crossovers and unpaired loops.
 
 `helix_segments` is used by the model builder and by seam segmentation.
-`RigidModel`, `build_rigid` and `relax_rigid` are not on the default path.
+`RigidModel`, `build_rigid` and `relax_rigid` are reached from the fold only
+through `seed_positions`, under `rigid_seed`, which is OFF by default.
+
+The reduced solve minimises the **same** `ElasticModel` energy on the design's
+own rests. It is a restriction of the full problem, not a second physics, which
+is what makes the handoff test below an assertion rather than a tolerance.
 
 Rigid moves rotate whole stacks: the reduced parameter vector is six numbers
 per stack plus three per free nucleotide. Pre-aligning per nucleotide instead
@@ -5307,6 +5579,74 @@ Wrap an `ElasticModel` so every helical stack becomes a rigid body.
 `merge_stacked` fuses helices joined by a coaxial stack (no unpaired
 nucleotide between them); `groups` merges stacks into domains, with stacks
 absent from `groups` left as their own body.
+
+`merge_stacked` tests sequence adjacency, so it reaches coaxial stacking only.
+A domain of two helices held side by side by crossovers is not
+sequence-adjacent and stays two bodies whichever way the flag is set: on the
+largest panel design the body count goes 121 split to 65 merged, and both
+settings seed per helix, not per domain. Whole-domain bodies are expressible
+through `groups`; nothing in the crate supplies one, because the grouping would
+have to name a design.
+
+### seed_positions — the handoff contract
+
+From `pub fn seed_positions(`.
+
+Two energies, one function, one model: the fold's own `ElasticModel` is
+evaluated at the built geometry and at the pose the reduced solve reached. The
+reduced problem is a restriction of the full one, so a pose above the built
+energy cannot be a better start — it is refused, `pos_built` is handed on, and
+`SeedReport::accepted` says so. Never a tolerance: the comparison is `<=`.
+
+The reduced solve runs on a **copy** of the model. No rest is recomputed from a
+seeded iterate, no stiffness is scaled, and the case handed to the
+continuations is the case they would have had.
+
+`SeedReport` also carries the reduced-coordinate gradient infinity norm at
+`q = 0` and at the handoff. That pair is the diagnostic the seed exists to
+produce: a term resting at the built geometry has zero energy and zero gradient
+there in the full coordinates, and this says whether rotating whole stacks about
+their joints escapes that.
+
+### What the seed measures, and why it is OFF
+
+Measured on the ten-design acceptance panel with `RNATWINE_DESIGNS` set.
+
+The reduced coordinates are **not** on a ridge. At `q = 0` the reduced gradient
+infinity norm runs 1.9e5 to 2.2e8 across the panel, and running the reduced
+solve to its own termination drops the energy by between two and six orders of
+magnitude (from 1.2e5 to 5.1e2 on the smallest design; from 1.65e11 to 5.7e5 on
+the largest). Collective coordinates therefore have a large descent direction at
+the built pose, whatever the full coordinates' bending modes do.
+
+That descent does not translate into better folds. The seed's own energy falls
+monotonically with the budget; the final relax's metrics do not, they scatter.
+On the one panel design whose domains do not reach position, sweeping the budget
+over 5, 10, 25, 50, 100, 250, 1000 and to convergence gives final energies of
+280k, 360k, 699k, 416k, 98k, 98k, 63k, 63k against 267k with the seed off — so
+three of the small budgets are worse than doing nothing, and the ordering is not
+the seed energy's ordering. A scatter like that is a seed choosing a basin, not
+a seed removing a barrier.
+
+At the reduced solve's own termination that design does improve on four of five
+measures: energy 266704 to 63213, winding defects 18 to 0, covalent steps
+outside the band after relax 135 to 64, curvature windows over
+`CURV_CEILING_DEG` 420 to 165, and all 27 restrained loops stay formed with the
+worst twist error falling 0.362 to 0.121 deg. It does not reach a minimum:
+termination stays `abnormal` and the gradient ratio worsens, 9.33e-5 to 1.88e-4.
+Hard clashes go 38 to 86.
+
+Two designs are distorted instead, which is the staging distortion the upstream
+README warns of. One ends 22x higher in energy (2118 to 47523) with a formed
+loop driven out of register (gap 10.013 to 8.971 A, twist error 0.248 to 18.81
+deg) and 6 hard clashes against 0. Another ends 8.5x higher (1704 to 14517) with
+15 hard clashes against 6 and a gradient ratio of 4.09e-3 where it had a genuine
+minimum at 3.22e-5. The remaining seven designs move by less than 0.5% in
+energy, so the seed does not disturb a design that does not need it — it
+disturbs designs that are shaped like the ones it is meant to help.
+
+With the flag off the fold is bit-for-bit what it was before the seed existed:
+the block is gated, and the coordinates are compared vertex by vertex.
 
 ---
 
@@ -5428,6 +5768,86 @@ list, and the A/B table.
 Selected by the `twist_axis` flag; `TwistTerm::new` builds the midpoint form,
 `TwistTerm::with_axis` either, and the pipeline calls `with_axis` with the flag's value. `twist_deg` and `deviation_deg` read the
 term's own observable, so diagnostics and energy agree.
+
+### The deposit twist band (`twist_band`, OPT-IN, shipped OFF)
+
+From `pub const TWIST_BAND_UNDER_DEG: f64 = 4.10;`,
+`pub const TWIST_BAND_OVER_DEG: f64 = 7.94;`,
+`pub const K_TWIST_WALL`, `pub const TWIST_BAND_RAMP_WIDTHS: [f64; 3] = [8.0, 4.0, 2.0]`.
+
+Unbanded, the penalty is an unbounded quadratic, so a full turn of unwinding is merely
+expensive. The truss lets a step buy that unwind on the bend-sensitive diagonal, and
+`K_DIAGONAL_BEND` = 8065 against the rung's effective `K_STACK * K_STACK_SCALE` = 7.5e4
+prices unwinding a duplex 9.3x below unpairing it, which is the reverse of RNA's own
+order. The band is the shape that inverts it.
+
+**Where the band comes from.** Per-step twist of every in-stack base-pair step of two
+deposited RNA origami, read with the derived axis (`model::helixfit::fit_segment`
+Kabsch-aligns the ideal duplex; the axis is the rotation's third column), 391 steps:
+median 33.176, sd 2.227, 1st/99th percentiles 29.075/41.116 deg/step. The band is that
+central 98% interval about the deposit median, the convention
+`pipeline::covalent_wall_band` uses for the covalent step envelope, applied the same way
+as a deviation from each step's own rest. The spread is asymmetric — a deposited origami
+duplex overtwists nearly twice as far as it undertwists — and that asymmetry is the
+band's, not a second parameter: `twist_under_penalty` remains the only stiffness
+asymmetry. Cross-checks: the model's ideal 32.730 sits 0.446 deg below the deposit
+median, so centring on the ideal moves either edge by under half a degree; the free-dsRNA
+thermal figure `sqrt(kT h / C_TORSION)` = 3.0372 deg/step is 1.35x narrower than the
+undertwist half-width, so the band does not forbid a thermal fluctuation.
+
+**Where the wall stiffness comes from.** `K_TWIST_WALL = K_COVALENT_WALL *
+DIAGB_PER_TWIST_NM^2` = 19844 pN*nm/rad^2, 13.03x `K_TWIST_ONE_TURN`. Same rule as the
+covalent wall's: a deformation leaving its deposit-derived envelope costs what unpairing
+costs. `DIAGB_PER_TWIST_NM` = 0.514384 nm/rad is `d(diagB)/d(twist)` of an ideal A-form
+step, the lever through which the twist coordinate reaches the rung, taken as a central
+difference of the ideal duplex's own `diagB` rather than tabulated.
+
+**Shape.** Inside the band the harmonic is untouched, bit for bit. Beyond it the
+stiffness rises linearly in the overshoot, from `k` at the edge to `K_TWIST_WALL` one
+half-width out, so the energy is a cubic in the overshoot and the join is C2 in value,
+slope and curvature. No clamp and no kink: the gradient stays finite and smooth, which a
+one-sided barrier with a jump in either does not (the curvature wall's failure). Both
+observables are served by one construction: the band edge and the wall stiffness are
+carried into a step's own coordinate by the observable's gain, as `k_scale` already
+carries `k`.
+
+**Continuation.** A width schedule, not a stiffness one, for the reason
+`DUPLEX_REST_STAGE_FRACTIONS` is a distance schedule: what has to travel is a distance in
+the band's own coordinate. Stage one's undertwist edge is `8 * 4.10` = 32.80 deg, 0.07 deg above
+`AFORM_TWIST_DEG` = 32.730 — a step cannot undertwist further than its own twist without
+counter-winding, so stage one bands nothing reachable — and each stage halves. Softening
+the wall instead was measured and does not work: with the wall's excess scaled through
+1e-3, 1e-2, 1e-1 the stages are the plain harmonic, the structure reaches the ladders inside
+them, and restoring the full wall then finds every ladder step a quarter turn outside the
+band; on the 4251-nt design that run exits its final relax after one iteration at grad
+ratio 1.2e-2 with 21 ladder stacks.
+
+**Why it ships off.** Ten designs x four arms (flags-off, band, `rigid_seed`,
+band + `rigid_seed`), ladders counted as stacks whose median per-step screw rotation from
+the derived axis is below 15 deg/step. Only ONE design has ladders at all: at flags-off
+it has 10 (medians 6.99-13.68, stacks 17-44 bp, all crossover-braced) and 18 winding
+defects; the other nine have none, and every design's BUILT geometry reads exactly
+32.7300 deg/step on every step. On that one design the band makes every figure worse:
+ladder stacks 10 -> 19, worst median 6.99 -> 0.83 deg/step, energy 2.67e5 -> 5.02e6, hard
+clashes 38 -> 72, winding defects 18 -> 21, helical covalent steps past the 1.016 nm
+deposit envelope 0 -> 104, rest-relative covalent steps out of band 135 -> 716, and the
+final relax exits after one iteration at grad ratio 1.8e-3. On the nine ladder-free
+designs it is near-inert: energies move in the fourth significant figure, every
+previously formed loop stays formed, clashes are unchanged, and axis curvature is equal
+or better (one design 9 -> 4 windows over 3.15 deg/step).
+
+**The measured mechanism, and what would have to change.** The band is applied in the
+term's own chord observable, and that observable over-reads undertwist on deformed
+geometry. On the flags-off relaxed pose of the design with ladders, the one-turn chord
+reports 83 steps more than 32.8 deg below their rest, down to -63.76 deg; the derived
+axis reports NONE past -32.8 deg, with a worst of -31.93 and no step counter-wound. The
+over-read is a median factor 1.48 and reaches 4.47, and it tracks chord length
+(correlation 0.725 of |deviation| with chord length; those 83 steps sit on chords of
+median 7.01 nm against the ideal 11 x 0.281 = 3.091). The chord is calibrated near ideal
+geometry and these stacks are not near it, so the band's steep region prices readings the
+calibrated observable says do not exist — which is why it tears the structure instead of
+unwinding the ladders. A band that bites correctly needs the derived axis as the
+observable, with a gradient through the Kabsch alignment, not the chord.
 
 ### Per-step twist angle geometry
 

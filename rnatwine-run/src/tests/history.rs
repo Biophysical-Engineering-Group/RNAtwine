@@ -1,8 +1,30 @@
 use super::*;
-use rnatwine_core::analysis::report::{Clash, KlDetail};
+use rnatwine_core::analysis::report::{
+    Clash, DomainPose, KlDetail, PoseDomainSource, StepSplit, StepStats,
+};
+
+/// A pose over no domains — history cares about the scalar fields, not this one.
+fn empty_pose() -> DomainPose {
+    DomainPose {
+        source: PoseDomainSource::SequenceThirds,
+        domains: Vec::new(),
+        pair_angles_deg: Vec::new(),
+        rg_nm: 0.0,
+        span_nm: 0.0,
+    }
+}
+
+/// A step split over no steps — history cares about the scalar fields, not this one.
+fn empty_step_split() -> StepSplit {
+    let z = StepStats::of(&mut [], 0.0);
+    StepSplit { helical: z, linker: z }
+}
 
 fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> RelaxationReport {
     RelaxationReport {
+        pose: empty_pose(),
+        pose_built: empty_pose(),
+        pose_thirds: (empty_pose(), empty_pose()),
         curvature_deg: Vec::new(),
         curvature_built_deg: Vec::new(),
         curvature_exceed_built: (0, 0),
@@ -27,6 +49,8 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         covalent_outside_built: 0,
         covalent_outside_relaxed: 0,
         covalent_max_nm: f64::NAN,
+        step_abs_built: empty_step_split(),
+        step_abs_relaxed: empty_step_split(),
         kl,
         unpaired_kl: Vec::new(),
         stacks_total: 8,

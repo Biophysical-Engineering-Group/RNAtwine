@@ -76,7 +76,7 @@ fn main() {
     for (name, dat) in designs {
         let files = DesignFiles::discover(&dat).expect("triple");
         // Every design solves on defaults; there is no reference to compare against.
-        let solved = session::solve_blocking(&files, &Flags::adopted(), None, None)
+        let solved = session::solve_blocking(&files, &Flags::adopted(), None, None, None)
             .expect("solve")
             .expect("no observer");
 

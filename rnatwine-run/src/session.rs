@@ -356,7 +356,7 @@ fn run_solve(
     preview: &Arc<Mutex<Option<Vec<f64>>>>,
     snapshots: &Arc<AtomicUsize>,
 ) -> SolveOutcome {
-    match solve_blocking(files, flags, reference, Some((tx, cancel, preview, snapshots))) {
+    match solve_blocking(files, flags, reference, None, Some((tx, cancel, preview, snapshots))) {
         Ok(Some(s)) => SolveOutcome::Done(Box::new(s)),
         Ok(None) => SolveOutcome::Cancelled { n_iter: 0 },
         Err(e) => SolveOutcome::Failed(format!("{e:#}")),
@@ -377,6 +377,7 @@ pub fn solve_blocking(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
+    start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
     let t0 = std::time::Instant::now();
@@ -396,12 +397,13 @@ pub fn solve_blocking(
             report_every: REPORT_EVERY,
             counter: Arc::clone(snapshots),
         };
-        pipeline::fold_plain_observed(&mut case, flags, &mut state, &mut obs)
+        pipeline::fold_plain_observed(&mut case, flags, &mut state, start_from, &mut obs)
     } else {
         pipeline::fold_plain_observed(
             &mut case,
             flags,
             &mut state,
+            start_from,
             &mut rnatwine_core::solve::lbfgs::NoObserver,
         )
     }

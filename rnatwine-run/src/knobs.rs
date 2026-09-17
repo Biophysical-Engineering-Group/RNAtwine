@@ -259,6 +259,9 @@ pub const STACK_FITS: &[&str] = &rnatwine_core::config::StackFitMode::NAMES;
 /// Choices for the `curvature_scale` knob.
 pub const CURVATURE_SCALES: &[&str] = &rnatwine_core::solve::curvature::CurvScale::NAMES;
 
+/// The two staged-drive cage schedules, in the order the panel offers them.
+pub const STAGE_SCHEDULES: &[&str] = &rnatwine_core::solve::rigid::StageSchedule::NAMES;
+
 /// Choices for the `crossover_rest_target` knob.
 pub const CROSSOVER_REST_TARGETS: &[&str] =
     &rnatwine_core::model::build::CrossoverRestTarget::NAMES;
@@ -503,11 +506,27 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("twist_band"),
+            group: G::StackingAForm,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("curvature_wall"),
             group: G::StackingAForm,
             kind: Kind::Bool,
             unit: "",
             provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("axis_bend"),
+            group: G::StackingAForm,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
             changes_the_case: false,
         },
         Knob {
@@ -783,6 +802,22 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("ss_linker_free"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("crossover_uncapped"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("coaxial_seam_stack"),
             group: G::Junctions,
             kind: Kind::Bool,
@@ -797,6 +832,118 @@ pub fn knobs() -> Vec<Knob> {
             kind: Kind::Int { min: 1, max: 5_000_000 },
             unit: "iterations",
             provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("rigid_seed"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        // Clamped at 1, not 0: the reader refuses a zero budget with the seed on, and a
+        // spinner offering 0 would offer a config that cannot load.
+        Knob {
+            spec: spec("rigid_seed_maxiter"),
+            group: G::Solver,
+            kind: Kind::Int { min: 1, max: 5_000_000 },
+            unit: "iterations",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("rigid_seed_merge_stacked"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("rigid_stage"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        // Clamped at 1 for the same reason as the seed's budget: a zero stage budget is
+        // refused at config load, so a spinner must not offer it.
+        Knob {
+            spec: spec("rigid_stage_maxiter"),
+            group: G::Solver,
+            kind: Kind::Int { min: 1, max: 5_000_000 },
+            unit: "iterations per stage",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("rigid_stage_schedule"),
+            group: G::Solver,
+            kind: Kind::Choice(STAGE_SCHEDULES),
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("dom_bend"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        // Clamped at 1 for the same reason as the other two budgets: a zero stage budget
+        // is refused at config load, so a spinner must not offer it.
+        Knob {
+            spec: spec("dom_bend_maxiter"),
+            group: G::Solver,
+            kind: Kind::Int { min: 1, max: 5_000_000 },
+            unit: "iterations per stage",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("dom_bend_schedule"),
+            group: G::Solver,
+            kind: Kind::Choice(STAGE_SCHEDULES),
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("dom_bend_precondition"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("dom_bend_stage_stall"),
+            group: G::Solver,
+            kind: Kind::Num { min: 0.0, max: 1.0, speed: 0.001 },
+            unit: "fraction of the opening rate",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("bend_polish"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        // Clamped at 1 for the same reason as the stage budgets: a zero budget is refused
+        // at config load, so a spinner must not offer it.
+        Knob {
+            spec: spec("bend_polish_maxiter"),
+            group: G::Solver,
+            kind: Kind::Int { min: 1, max: 5_000_000 },
+            unit: "iterations",
+            provenance: P::Measured,
             changes_the_case: false,
         },
     ]

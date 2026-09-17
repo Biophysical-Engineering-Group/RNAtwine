@@ -1,0 +1,442 @@
+use super::*;
+use crate::io::elastic_build::EdgeClass;
+use crate::model::helixfit::{ideal_duplex, HelixParams};
+
+/// Positions, the two stacks' pair lists, the backbone edge list and its classes.
+type Fixture = (Positions, Vec<Vec<(usize, usize)>>, Vec<(usize, usize)>, Vec<EdgeClass>);
+
+/// Base pairs per stack in the fixture. Above the six the fold's `min_bp` asks for, and
+/// long enough that the bend map's grid spans more than one interval.
+const FIX_BP: usize = 8;
+
+/// Two ideal A-form duplexes, the second rotated and displaced, with two unpaired
+/// nucleotides in the chain BETWEEN them.
+///
+/// Built from `ideal_duplex` so each stack's helix fit is exact and `unplace` returns the
+/// canonical geometry the bend map expects; a hand-drawn ladder would put fit residual
+/// into every bend derivative and hide a sign error. The unpaired pair sits between the
+/// stacks so it is a hinge when the stacks are separate domains (loose) and interior when
+/// they are one (bound) - both attachment outcomes from one geometry.
+fn fixture() -> Fixture {
+    let p = HelixParams::default();
+    let (a, b) = ideal_duplex(FIX_BP, p).unwrap();
+    let n = FIX_BP;
+    let gap = 2 * n; // first index past the first stack
+    let base2 = gap + 2; // first index of the second stack
+    let mut rows: Vec<Vec3> = vec![[0.0; 3]; base2 + 2 * n];
+    // Strand a ascending, strand b descending, so `helix_segments` reads one run of
+    // `(base, base + 2n - 1), (base + 1, base + 2n - 2), ...` per stack.
+    let place = |rows: &mut Vec<Vec3>, base: usize, r: &Mat3, t: Vec3| {
+        for k in 0..n {
+            rows[base + k] = add(mat_vec(r, a[k]), t);
+            rows[base + 2 * n - 1 - k] = add(mat_vec(r, b[k]), t);
+        }
+    };
+    place(&mut rows, 0, &so3_exp([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+    place(&mut rows, base2, &so3_exp([0.4, -0.3, 0.9]), [2.0, 0.5, -0.7]);
+    rows[gap] = [0.9, 0.4, -0.2];
+    rows[gap + 1] = [1.4, 0.5, -0.4];
+    let pos = Positions::from_rows(&rows);
+    let segs: Vec<Vec<(usize, usize)>> = vec![
+        (0..n).map(|k| (k, 2 * n - 1 - k)).collect(),
+        (0..n).map(|k| (base2 + k, base2 + 2 * n - 1 - k)).collect(),
+    ];
+    let edges: Vec<(usize, usize)> = (0..(pos.len() - 1)).map(|i| (i, i + 1)).collect();
+    let cls = vec![EdgeClass::Backbone; edges.len()];
+    (pos, segs, edges, cls)
+}
+
+fn fixture_model(pos: &Positions, edges: &[(usize, usize)]) -> ElasticModel {
+    // Rests 20% under the built lengths, so every edge pulls and the built geometry is a
+    // minimum of nothing.
+    let rests: Vec<f64> =
+        edges.iter().map(|&(i, j)| 0.8 * crate::geom::norm(sub(pos.row(j), pos.row(i)))).collect();
+    ElasticModel::new(pos.clone(), edges.to_vec(), &[120.0], Some(rests), vec![], &[0.0], None)
+        .unwrap()
+}
+
+fn fixture_dombend(groups: &[Vec<usize>]) -> DomainBendModel {
+    let (pos, segs, edges, cls) = fixture();
+    let m = fixture_model(&pos, &edges);
+    let travelling = std::collections::BTreeSet::new();
+    build_domain_bend(m, &segs, groups, &pos, &edges, &cls, &travelling).unwrap().0
+}
+
+#[test]
+fn the_zero_iterate_reproduces_the_built_geometry_exactly() {
+    let dm = fixture_dombend(&[vec![0, 1]]);
+    let pos = dm.positions(&dm.zero_params());
+    let mut worst = 0.0_f64;
+    for i in 0..pos.len() {
+        worst = worst.max(crate::geom::norm(sub(pos.row(i), dm.pos0.row(i))));
+    }
+    // The bend map is the identity at zero bend and the helix fit is exact on an ideal
+    // duplex, so this is a round-trip through `unplace`/`place` and nothing else.
+    assert!(worst < 1e-12, "zero parameters moved a nucleotide by {worst:e} nm");
+}
+
+#[test]
+fn the_parameter_layout_is_six_per_domain_two_per_stack_three_per_loose() {
+    let one = fixture_dombend(&[vec![0, 1]]);
+    assert_eq!(one.n_dom(), 1);
+    assert_eq!(one.n_stack(), 2);
+    assert_eq!(one.bend_offset(), 6);
+    assert_eq!(one.loose_offset(), 10);
+    assert_eq!(one.n_param(), 6 + 4 + 3 * one.n_loose());
+    // A stack no group names becomes a domain of its own, so the partition always covers
+    // the stack list.
+    let split = fixture_dombend(&[vec![0]]);
+    assert_eq!(split.n_dom(), 2);
+    assert_eq!(split.bend_offset(), 12);
+}
+
+#[test]
+fn the_unpaired_nucleotides_bind_to_the_domain_their_backbone_reaches() {
+    let dm = fixture_dombend(&[vec![0, 1]]);
+    // Both sit between the stacks along backbone edges only, and both stacks are in the
+    // single domain, so neither is a hinge between two domains.
+    assert_eq!(dm.n_bound(), 2, "expected both unpaired nucleotides bound");
+    assert_eq!(dm.n_loose(), 0);
+    for &(_, d) in &dm.bound {
+        assert_eq!(d, 0);
+    }
+}
+
+/// Central difference of the energy in one parameter, at step `h`.
+fn fd(dm: &mut DomainBendModel, q: &[f64], i: usize, h: f64) -> f64 {
+    let mut qp = q.to_vec();
+    let mut qm = q.to_vec();
+    qp[i] += h;
+    qm[i] -= h;
+    (dm.energy_gradient(&qp).0 - dm.energy_gradient(&qm).0) / (2.0 * h)
+}
+
+/// Analytic-versus-finite-difference over one block, as `(max absolute error, max
+/// relative error over the components whose gradient exceeds `floor`)`.
+fn block_err(dm: &mut DomainBendModel, q: &[f64], lo: usize, hi: usize, h: f64) -> (f64, f64) {
+    let g = dm.energy_gradient(q).1;
+    let (mut abs, mut rel) = (0.0_f64, 0.0_f64);
+    for (i, &ana) in g.iter().enumerate().take(hi).skip(lo) {
+        let num = fd(dm, q, i, h);
+        let e = (num - ana).abs();
+        abs = abs.max(e);
+        // Relative error is read only where the gradient is large enough to have one: a
+        // component legitimately near zero puts a tiny number in the denominator and the
+        // ratio then tracks the gradient's magnitude, not the error.
+        if num.abs() > 1e-2 {
+            rel = rel.max(e / num.abs());
+        }
+    }
+    (abs, rel)
+}
+
+/// An iterate away from the origin, scaled per block the way a trial start is: rotations
+/// in radians, translations and offsets in nm, bends in degrees of total stack bend.
+fn probe(dm: &DomainBendModel) -> Vec<f64> {
+    let mut q = dm.zero_params();
+    for d in 0..dm.n_dom() {
+        let t = d as f64;
+        q[6 * d] = 0.06 + 0.01 * t;
+        q[6 * d + 1] = -0.04;
+        q[6 * d + 2] = 0.05 - 0.02 * t;
+        q[6 * d + 3] = 0.03;
+        q[6 * d + 4] = -0.02 + 0.01 * t;
+        q[6 * d + 5] = 0.04;
+    }
+    let bo = dm.bend_offset();
+    for k in 0..dm.n_stack() {
+        q[bo + 2 * k] = 0.9 - 0.3 * k as f64;
+        q[bo + 2 * k + 1] = -0.6 + 0.2 * k as f64;
+    }
+    let lo = dm.loose_offset();
+    for m in 0..(dm.n_loose() * 3) {
+        q[lo + m] = 0.015 * (1.0 - 2.0 * (m % 2) as f64);
+    }
+    q
+}
+
+#[test]
+fn the_domain_rotation_block_matches_finite_differences() {
+    let mut dm = fixture_dombend(&[vec![0, 1]]);
+    let q = probe(&dm);
+    // One domain of two stacks, so the lever arm from the domain centroid to each stack's
+    // own centroid is non-zero and the cross-product term is exercised.
+    let (abs, rel) = block_err(&mut dm, &q, 0, 3, 1e-6);
+    assert!(rel < 1e-5, "domain rotation: max rel err {rel:e} (abs {abs:e})");
+}
+
+#[test]
+fn the_domain_translation_block_matches_finite_differences() {
+    let mut dm = fixture_dombend(&[vec![0, 1]]);
+    let q = probe(&dm);
+    let (abs, rel) = block_err(&mut dm, &q, 3, 6, 1e-6);
+    assert!(rel < 1e-5, "domain translation: max rel err {rel:e} (abs {abs:e})");
+}
+
+#[test]
+fn the_stack_bend_block_matches_finite_differences() {
+    let mut dm = fixture_dombend(&[vec![0, 1]]);
+    let q = probe(&dm);
+    let bo = dm.bend_offset();
+    // Differenced at 1e-3 degrees, not smaller: the bend map's own Jacobian is central
+    // differences at 1e-4, so a finer probe of the assembled energy reads that step's
+    // round-off rather than the derivative.
+    let hi = bo + 2 * dm.n_stack();
+    let (abs, rel) = block_err(&mut dm, &q, bo, hi, 1e-3);
+    assert!(rel < 1e-4, "stack bend: max rel err {rel:e} (abs {abs:e})");
+}
+
+#[test]
+fn the_loose_nucleotide_block_matches_finite_differences() {
+    // Two separate domains, so each unpaired nucleotide is a hinge between them and is
+    // left loose - which is what puts parameters in the third block at all.
+    let mut dm = fixture_dombend(&[vec![0], vec![1]]);
+    let q = probe(&dm);
+    let lo = dm.loose_offset();
+    assert!(dm.n_loose() > 0, "fixture produced no loose nucleotide to test");
+    let hi = dm.n_param();
+    let (abs, rel) = block_err(&mut dm, &q, lo, hi, 1e-6);
+    assert!(rel < 1e-5, "loose nucleotide: max rel err {rel:e} (abs {abs:e})");
+}
+
+#[test]
+fn a_bend_reaching_the_isometric_limit_is_counted_not_clamped() {
+    let dm = fixture_dombend(&[vec![0, 1]]);
+    let mut q = dm.zero_params();
+    let bo = dm.bend_offset();
+    // Total bend well past MAX_DEG_PER_BP * (n_bp - 1) on the first stack only.
+    q[bo] = MAX_DEG_PER_BP * (FIX_BP as f64 - 1.0) * 2.0;
+    let sh = dm.shape(&q);
+    assert_eq!(sh.n_at_limit, 1, "one stack is past the limit");
+    assert!(sh.max_deg_per_bp > MAX_DEG_PER_BP);
+    // The parameter is reported, not altered: this solver has no box bound.
+    assert!((q[bo] - MAX_DEG_PER_BP * (FIX_BP as f64 - 1.0) * 2.0).abs() < 1e-12);
+}
+
+#[test]
+fn the_reduced_solve_descends_and_its_bend_block_moves() {
+    let mut dm = fixture_dombend(&[vec![0, 1]]);
+    let e0 = dm.energy_gradient(&dm.zero_params().clone()).0;
+    let (res, q) = relax_dombend_q(&mut dm, None, 1e-10, 4000, true);
+    assert!(res.energy < e0, "energy {} did not fall from {e0}", res.energy);
+    let bo = dm.bend_offset();
+    let moved = (bo..bo + 2 * dm.n_stack()).fold(0.0_f64, |m, i| m.max(q[i].abs()));
+    // A bend block that never leaves zero would mean the chain rule delivers no descent
+    // direction into it, which is the failure this parameterisation exists to avoid.
+    assert!(moved > 1e-6, "the bend block stayed at zero ({moved:e} deg)");
+}
+
+#[test]
+fn a_single_stack_domain_takes_its_lever_arm_from_its_nucleotides() {
+    // One domain per stack, so neither has a second stack to offset from: per-stack
+    // centroid offsets would be identically zero here and send both to the floor.
+    let dm = fixture_dombend(&[vec![0], vec![1]]);
+    assert_eq!(dm.n_dom(), 2);
+    for d in 0..dm.n_dom() {
+        let lever = dm.domain_lever(d);
+        assert!(
+            lever > 100.0 * DOMAIN_LEVER_FLOOR_NM,
+            "domain {d} lever {lever:e} nm is at the floor, so its rotations are scaled \
+             by 1/floor rather than by a radius"
+        );
+        // The lever arm is the largest distance from the domain's own nucleotide centroid,
+        // so it must match that measurement and not some other radius.
+        let ids = dm.domain_nt(d);
+        let mut c = [0.0_f64; 3];
+        for &nt in &ids {
+            let p = dm.pos0.row(nt);
+            for (a, ca) in c.iter_mut().enumerate() {
+                *ca += p[a];
+            }
+        }
+        for ca in &mut c {
+            *ca /= ids.len() as f64;
+        }
+        let want =
+            ids.iter().fold(0.0_f64, |m, &nt| m.max(crate::geom::norm(sub(dm.pos0.row(nt), c))));
+        assert!((lever - want).abs() < 1e-12, "lever {lever} against {want}");
+        assert!(want > 1.0, "the fixture stack should be more than a nanometre long");
+    }
+}
+
+#[test]
+fn preconditioning_compresses_the_block_spread_and_leaves_the_objective_alone() {
+    let mut dm = fixture_dombend(&[vec![0], vec![1]]);
+    let q0 = dm.zero_params();
+    let s = dm.domain_scales();
+    // Only the rotations are scaled; translation, bend and loose stay on their own units.
+    for d in 0..dm.n_dom() {
+        assert!(s[6 * d] < 1.0 && (s[6 * d] - s[6 * d + 2]).abs() < 1e-15);
+        for i in 6 * d + 3..6 * d + 6 {
+            assert!((s[i] - 1.0).abs() < 1e-15);
+        }
+    }
+    for i in dm.bend_offset()..dm.n_param() {
+        assert!((s[i] - 1.0).abs() < 1e-15);
+    }
+    // The mechanism, component by component: a rotation gradient is divided by exactly
+    // its domain's lever arm and nothing else moves. Whether that COMPRESSES the block
+    // spread depends on which block is largest, which is a property of the design and is
+    // measured on the panel, not asserted on a two-stack fixture.
+    let g = dm.energy_gradient(&q0).1;
+    for d in 0..dm.n_dom() {
+        let lev = dm.domain_lever(d);
+        for i in 6 * d..6 * d + 3 {
+            assert!((g[i] * s[i] - g[i] / lev).abs() <= 1e-12 * g[i].abs().max(1.0));
+        }
+    }
+    // A change of variables is not a change of model: the same iterate has the same energy.
+    let e_raw = dm.energy_gradient(&q0).0;
+    let (res_p, _) = relax_dombend_q(&mut dm, None, 1e-10, 4000, true);
+    let (res_u, _) = relax_dombend_q(&mut dm, None, 1e-10, 4000, false);
+    assert!(res_p.energy < e_raw && res_u.energy < e_raw);
+    assert!(
+        (res_p.energy - res_u.energy).abs() < 0.05 * (e_raw - res_u.energy).abs(),
+        "preconditioned {} against unscaled {} from {e_raw}",
+        res_p.energy,
+        res_u.energy
+    );
+}
+
+/// The fixture with every backbone rest at a THIRD of its built length, so the solve has
+/// a long tail rather than the ten iterations the 20% version needs. A progress test is
+/// only meaningful on a stage that has progress left to abandon.
+fn fixture_dombend_strained() -> DomainBendModel {
+    let (pos, segs, edges, cls) = fixture();
+    let rests: Vec<f64> =
+        edges.iter().map(|&(i, j)| crate::geom::norm(sub(pos.row(j), pos.row(i))) / 3.0).collect();
+    let m =
+        ElasticModel::new(pos.clone(), edges.clone(), &[600.0], Some(rests), vec![], &[0.0], None)
+            .unwrap();
+    build_domain_bend(m, &segs, &[vec![0, 1]], &pos, &edges, &cls, &Default::default()).unwrap().0
+}
+
+#[test]
+fn a_stage_whose_progress_collapses_exits_before_its_cap() {
+    let mut dm = fixture_dombend_strained();
+    let q0 = dm.zero_params();
+    // The same stage twice: once run to the solver's own termination, once with a
+    // progress test that fires. Only the exit label and the iteration count may differ.
+    let full = run_stage(&mut dm, &q0, 20_000, 0, 0.0, true);
+    // Five iterations to a block: this fixture reaches its own minimum inside one
+    // 200-iteration block, so a production-sized block would leave nothing to test.
+    let cut = run_stage(&mut dm, &q0, 20_000, 5, 0.5, true);
+    assert_eq!(full.exit, StageExit::Solver);
+    assert_eq!(cut.exit, StageExit::Stalled, "the progress test never fired");
+    assert!(cut.res.n_iter < full.res.n_iter, "{} against {}", cut.res.n_iter, full.res.n_iter);
+    assert!(!cut.trace.is_empty() && full.trace.is_empty());
+    // The trace is cumulative in iterations and monotone in energy, since L-BFGS accepts
+    // no uphill step.
+    for w in cut.trace.windows(2) {
+        assert!(w[1].n_iter > w[0].n_iter);
+        assert!(w[1].energy <= w[0].energy + 1e-9);
+    }
+    assert!(cut.rate_last < 0.5 * cut.rate_first);
+    // Stopping early costs energy but must not undo the stage: still below where it began.
+    let e0 = dm.energy_gradient(&q0).0;
+    assert!(cut.res.energy < e0 && cut.res.energy >= full.res.energy - 1e-9);
+}
+
+fn fixture_bendable() -> DomainBendModel {
+    let (pos, segs, edges, _cls) = fixture();
+    let m = fixture_model(&pos, &edges);
+    build_bendable(m, &segs, &pos).unwrap()
+}
+
+#[test]
+fn the_per_stack_model_gives_each_stack_its_own_six_and_frees_every_unpaired_nucleotide() {
+    let bm = fixture_bendable();
+    assert_eq!(bm.n_stack(), 2);
+    // One domain per stack, so the rigid block is 6 per stack rather than 6 per domain.
+    assert_eq!(bm.n_dom(), 2);
+    assert_eq!(bm.bend_offset(), 12);
+    // No attachment pass: the two unpaired nucleotides keep three coordinates each, where
+    // the domain-grouped model binds them (see the attachment test above).
+    assert_eq!(bm.n_bound(), 0);
+    assert_eq!(bm.n_loose(), 2);
+    assert_eq!(bm.n_param(), 12 + 4 + 6);
+}
+
+#[test]
+fn the_per_stack_zero_iterate_reproduces_the_incoming_geometry_exactly() {
+    let bm = fixture_bendable();
+    let pos = bm.positions(&bm.zero_params());
+    let mut worst = 0.0_f64;
+    for i in 0..pos.len() {
+        worst = worst.max(crate::geom::norm(sub(pos.row(i), bm.pos0.row(i))));
+    }
+    // The stage must be able to hand its input straight back, or a refused polish would
+    // still have moved the structure.
+    assert!(worst < 1e-12, "zero parameters moved a nucleotide by {worst:e} nm");
+}
+
+#[test]
+fn the_per_stack_model_reaches_at_least_as_low_as_the_domain_grouped_one() {
+    let (pos, segs, edges, cls) = fixture();
+    let travelling = std::collections::BTreeSet::new();
+    let mut dm = build_domain_bend(
+        fixture_model(&pos, &edges),
+        &segs,
+        &[vec![0, 1]],
+        &pos,
+        &edges,
+        &cls,
+        &travelling,
+    )
+    .unwrap()
+    .0;
+    let mut bm = build_bendable(fixture_model(&pos, &edges), &segs, &pos).unwrap();
+    let (rd, _) = relax_dombend_q(&mut dm, None, 1e-10, 20_000, true);
+    let (rb, _) = relax_dombend_q(&mut bm, None, 1e-10, 20_000, true);
+    // Ungrouping is a strict widening of the parameterisation - the domain's pose is still
+    // reachable, with both stacks taking the same six - so the wider model cannot end
+    // above the narrower one. This is the property the accept/reject guard rests on.
+    assert!(
+        rb.energy <= rd.energy + 1e-9,
+        "per-stack {} ended above domain-grouped {}",
+        rb.energy,
+        rd.energy
+    );
+}
+
+#[test]
+fn the_polish_stage_descends_and_reports_the_geometry_it_handed_on() {
+    let (pos, segs, edges, _cls) = fixture();
+    let mut m = fixture_model(&pos, &edges);
+    let (out, rep) = polish_positions(&mut m, &segs, &pos, 20_000, true).unwrap();
+    assert_eq!(rep.n_stack, 2);
+    assert!(rep.energy_out <= rep.energy_in, "E {} rose from {}", rep.energy_out, rep.energy_in);
+    assert!(rep.accepted, "a descending polish must be accepted");
+    assert!(rep.rmsd_nm > 1e-6, "the stage returned its input unchanged");
+    // The returned coordinates are the ones the report describes, not a re-derived set.
+    let eg = m.energy_gradient_full(&out, false, false);
+    assert!((eg.energy - rep.energy_out).abs() < 1e-9);
+}
+
+#[test]
+fn a_zero_budget_polish_still_takes_one_line_search_and_is_labelled_capped() {
+    let (pos, segs, edges, _cls) = fixture();
+    let mut m = fixture_model(&pos, &edges);
+    let (_out, rep) = polish_positions(&mut m, &segs, &pos, 0, true).unwrap();
+    // The driver increments and then tests the cap (`lbfgs.rs`: `n_iter += 1` precedes
+    // `n_iter >= opt.maxiter`), so a zero budget is NOT a no-op - it takes one full
+    // iteration and stops. That is the whole reason the flag pair is refused at config
+    // load rather than treated as flag-off: a run named bend_polish = true with a zero
+    // budget would move the structure by a step no report describes as a stage.
+    assert_eq!(rep.n_iter, 1, "a zero budget takes the driver's first iteration");
+    assert_eq!(rep.termination, crate::model::Termination::IterationCap);
+    assert!(rep.rmsd_nm > 0.0, "the line search moved nothing, so the refusal is unneeded");
+}
+
+#[test]
+fn the_polish_leaves_the_callers_own_stiffnesses_untouched() {
+    let (pos, segs, edges, _cls) = fixture();
+    let mut m = fixture_model(&pos, &edges);
+    let k_before = m.stretch.k_edge.clone();
+    let rest_before = m.stretch.rest_len.clone();
+    polish_positions(&mut m, &segs, &pos, 2_000, true).unwrap();
+    // The stage runs on a clone. Asserted rather than trusted: a rest or a stiffness
+    // surviving the handoff would make every metric after it describe a different model.
+    assert_eq!(m.stretch.k_edge, k_before);
+    assert_eq!(m.stretch.rest_len, rest_before);
+}

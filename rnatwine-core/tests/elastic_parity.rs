@@ -1418,7 +1418,8 @@ fn full_model_fold_reaches_the_reference_energy_and_metrics() {
         let Some((mut case, mut st)) = full_case_and_state(name) else {
             return;
         };
-        let out = pipeline::fold_plain(&mut case, &Flags::legacy_python(), &mut st).expect("fold");
+        let out =
+            pipeline::fold_plain(&mut case, &Flags::legacy_python(), &mut st, None).expect("fold");
         let rep = check(&case, &out.relax, None, CheckOptions::default());
 
         let pf = &v["fold"];

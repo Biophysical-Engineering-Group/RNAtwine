@@ -35,6 +35,11 @@ kl_weld_motif      = false      # required: the motif weld cage and kl_formed_re
 kl_bkl_motif       = false      # required: the branched motif replaces the KL motif, which "coarse" does not build
 twist_axis         = "midpoint" # the observable twist_scale = 16.0 was calibrated against
 
+# --- the stiffness hierarchy, pinned OFF: this calibration predates all three -------------
+axis_bend          = false      # not inherited: the adopted path defaults it ON
+crossover_uncapped = false      # likewise
+ss_linker_free     = false
+
 # --- THE CHANGE THIS FILE EXISTS FOR ---------------------------------------------------------
 coax_chain        = false       # see the header: it holds the clasp open
 

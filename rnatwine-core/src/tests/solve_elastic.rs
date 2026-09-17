@@ -240,3 +240,70 @@ fn an_empty_wall_list_leaves_the_stretch_term_bit_identical() {
     assert_eq!(ea.to_bits(), eb.to_bits());
     assert_eq!(ga, gb);
 }
+
+/// One backbone edge resting where a design drew it: far outside the deposit envelope.
+fn long_linker() -> ElasticModel {
+    let p = Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0198, 0.0, 0.0]]);
+    ElasticModel::new(p, vec![(0, 1)], &[crate::units::K_BACKBONE], None, vec![], &[], None)
+        .unwrap()
+}
+
+/// Energy of the single edge at separation `d`.
+fn at(m: &mut ElasticModel, d: f64) -> (f64, f64) {
+    let p = Positions::from_rows(&[[0.0, 0.0, 0.0], [d, 0.0, 0.0]]);
+    let (e, g) = m.energy_gradient(&p);
+    (e, g[3])
+}
+
+#[test]
+fn an_ss_linker_edge_is_free_below_its_absolute_ceiling_and_quadratic_above() {
+    let mut m = long_linker();
+    // At rest 1.0198 nm the two-sided spring is at zero and the rest-relative wall band
+    // [rest - 0.11, rest + 0.24] does not fire — the defect the flag addresses.
+    m.set_covalent_wall(&[true], crate::pipeline::covalent_wall_band()).unwrap();
+    let (e_before, g_before) = at(&mut m, 1.0198);
+    assert_eq!(e_before, 0.0, "the drawn length is at rest, so nothing prices it");
+    assert_eq!(g_before, 0.0);
+
+    let n = m
+        .set_ss_linker_edges(
+            &[true],
+            crate::units::SS_LINKER_K_RATIO,
+            crate::units::SS_LINKER_STEP_UPPER_NM,
+            crate::units::COVALENT_STEP_LOWER_NM,
+            crate::units::K_COVALENT_WALL,
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    // Free anywhere between the covalent floor and the ceiling, whatever the rest says.
+    for d in [0.45, 0.51, 0.70, 0.861] {
+        let (e, g) = at(&mut m, d);
+        assert_eq!(e, 0.0, "a linker at {d} nm must be free");
+        assert_eq!(g, 0.0);
+    }
+    // Above the ceiling: quadratic at the SOFTENED stiffness, not the full backbone one.
+    let k_ss = crate::units::K_BACKBONE * crate::units::SS_LINKER_K_RATIO;
+    let over = 1.0198 - crate::units::SS_LINKER_STEP_UPPER_NM;
+    let (e_long, _) = at(&mut m, 1.0198);
+    assert!(
+        (e_long - 0.5 * k_ss * over * over).abs() < 1e-9,
+        "expected the softened one-sided quadratic, got {e_long}"
+    );
+    assert!(e_long > 0.0, "the drawn length is now priced: {e_long} pN*nm");
+    // Below the ABSOLUTE floor the wall fires, so a freed step cannot collapse.
+    let (e_short, g_short) = at(&mut m, 0.30);
+    assert!(e_short > 0.0 && g_short != 0.0, "the absolute floor must hold: {e_short}");
+}
+
+#[test]
+fn no_ss_ceiling_reproduces_the_two_sided_energy_bit_for_bit() {
+    let mut a = long_linker();
+    let mut b = long_linker();
+    b.ss_ceiling = vec![None];
+    for d in [0.3, 0.51, 0.9, 1.4] {
+        let (ea, ga) = at(&mut a, d);
+        let (eb, gb) = at(&mut b, d);
+        assert_eq!(ea.to_bits(), eb.to_bits(), "at {d} nm");
+        assert_eq!(ga.to_bits(), gb.to_bits(), "at {d} nm");
+    }
+}

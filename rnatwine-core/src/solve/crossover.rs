@@ -205,8 +205,13 @@ pub struct CrossoverAngle {
     pub band: Option<(f64, f64)>,
     /// Stiffness, pN*nm/rad^2, times the caller's scale.
     pub k: f64,
-    /// Saturation cap in pN*nm, times the caller's scale.
-    pub cap: f64,
+    /// Saturation cap in pN*nm, times the caller's scale; `None` is a pure quadratic
+    /// outside the band, with restoring torque at every deviation.
+    ///
+    /// Per instance, which is how the two instances are kept apart: the KL coaxial term
+    /// is constructed with its own [`KL_COAX_CAP_KCAL`] and never reads the crossover
+    /// flag.
+    pub cap: Option<f64>,
     /// Nucleotide count, for gradient sizing.
     pub n_nt: usize,
     /// The slot name — `"crossover"` or `"kl_coax"`.
@@ -223,7 +228,7 @@ impl CrossoverAngle {
         rest_bend_deg: f64,
         band_deg: Option<(f64, f64)>,
         k_theta: f64,
-        cap_kcal: f64,
+        cap_kcal: Option<f64>,
         n_ref: usize,
         min_bp: usize,
         junctions: &[Junction],
@@ -255,7 +260,7 @@ impl CrossoverAngle {
         rest_bend_deg: f64,
         band_deg: Option<(f64, f64)>,
         k_theta: f64,
-        cap_kcal: f64,
+        cap_kcal: Option<f64>,
         scale_factor: f64,
         n_nt: usize,
         slot: &'static str,
@@ -266,7 +271,7 @@ impl CrossoverAngle {
             rest: std::f64::consts::PI - rest_bend_deg.to_radians(),
             band: band_deg.map(|(a, b)| (a.min(b).to_radians(), a.max(b).to_radians())),
             k: k_theta * scale_factor,
-            cap: cap_kcal * PN_NM_PER_KCAL * scale_factor,
+            cap: cap_kcal.map(|c| c * PN_NM_PER_KCAL * scale_factor),
             n_nt,
             slot,
         }
@@ -299,7 +304,7 @@ impl CrossoverAngle {
     ///
     /// Distributes each centroid's force evenly over its nucleotides (the mean's derivative).
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
-        if self.recs.is_empty() || self.k <= 0.0 || self.cap <= 0.0 {
+        if self.recs.is_empty() || self.k <= 0.0 || self.cap.is_some_and(|c| c <= 0.0) {
             return 0.0;
         }
         let mut e = 0.0;
@@ -328,10 +333,20 @@ impl CrossoverAngle {
                     th - (std::f64::consts::PI - if bend < lo { lo } else { hi })
                 }
             };
-            let x = 0.5 * self.k * d * d / self.cap;
-            let ex = (-x).exp();
-            e += self.cap * (1.0 - ex);
-            let de_dth = self.k * d * ex; // smooth, -> 0 when saturated
+            // Uncapped is the pure quadratic the cap is an exponential softening of, so
+            // the restoring torque grows with the deviation instead of vanishing.
+            let de_dth = match self.cap {
+                Some(cap) => {
+                    let x = 0.5 * self.k * d * d / cap;
+                    let ex = (-x).exp();
+                    e += cap * (1.0 - ex);
+                    self.k * d * ex // smooth, -> 0 when saturated
+                }
+                None => {
+                    e += 0.5 * self.k * d * d;
+                    self.k * d
+                }
+            };
             let s = (1.0 - c * c).max(1e-12).sqrt();
             let dth_dc = -1.0 / s;
             // d(cos)/d(pA) and d(cos)/d(pB) for a unit-vector dot product.
@@ -544,7 +559,7 @@ pub fn kl_coaxial_term(
     kissing_loops: &[KlSpec],
     bulge_pairs: &[(usize, usize)],
     k: f64,
-    cap_kcal: f64,
+    cap_kcal: Option<f64>,
     scale_factor: f64,
     n_stem: usize,
     kl_target_nm: f64,

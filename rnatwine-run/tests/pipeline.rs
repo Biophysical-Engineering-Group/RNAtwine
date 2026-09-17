@@ -78,7 +78,7 @@ fn solve(name: &str, dat: &Path, reference: Option<&PathBuf>) -> session::Solved
         let f = DesignFiles::discover(r).expect("reference design");
         (f.dat, f.txt)
     });
-    session::solve_blocking(&files, &Flags::legacy_python(), refs.as_ref(), None)
+    session::solve_blocking(&files, &Flags::legacy_python(), refs.as_ref(), None, None)
         .unwrap_or_else(|e| panic!("{name}: {e:#}"))
         .expect("no observer, so it cannot cancel")
 }
@@ -370,7 +370,7 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
 
     let files = DesignFiles::discover(&dat).expect("this design");
     let rf = DesignFiles::discover(&reference).expect("3HT");
-    let solved = session::solve_blocking(&files, &flags, Some(&(rf.dat, rf.txt)), None)
+    let solved = session::solve_blocking(&files, &flags, Some(&(rf.dat, rf.txt)), None, None)
         .expect("solve")
         .expect("no observer, so it cannot cancel");
     let r = &solved.report;
@@ -441,7 +441,7 @@ fn the_coax_off_recipe_closes_every_loop_it_is_declared_to() {
     // The same design under the legacy flag set must give 0 of 5. If this ever
     // passes, the reference tables are no longer what they claim.
     let legacy =
-        session::solve_blocking(&files, &Flags::legacy_python(), d.reference.as_ref(), None)
+        session::solve_blocking(&files, &Flags::legacy_python(), d.reference.as_ref(), None, None)
             .expect("solve")
             .expect("no observer");
     assert_eq!(

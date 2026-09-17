@@ -29,6 +29,10 @@ use rnatwine_run::session::{self, DesignFiles, Geometry, Solved};
 
 #[derive(Parser)]
 #[command(
+    // Reported from the crate version, so a pip-installed build can be identified
+    // against the wheel it came from. Anyone who installs a published tool tries
+    // this first.
+    version,
     name = "rnatwine",
     about = "Elastic relaxation of RNA origami designs (Rust port of RNAtwine 0.44.0)",
     long_about = "Headless driver for the adopted path: one deterministic relax from \
@@ -665,13 +669,15 @@ fn relax(
 
     print_arm(&flags);
 
-    let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None)?
+    let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None, None)?
         .context("the solve was cancelled, which cannot happen without an observer")?;
 
     print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
     print_terms(&solved);
     print_ramp(solved.ramp.as_ref());
     print_assembly_extras(&solved.state);
+    print_twist_band_relaxed(&solved.case, &solved.pos);
+    print_axis_bend_relaxed(&solved.case, &solved.pos);
     print_motif_extras(&solved.case, &solved.report);
     print_cage_coverage(&solved.case);
 
@@ -725,7 +731,7 @@ fn ab(
     }
 
     let solve_arm = |flags: &Flags| -> Result<Entry> {
-        let s = session::solve_blocking(&files, flags, refs.as_ref(), None)?
+        let s = session::solve_blocking(&files, flags, refs.as_ref(), None, None)?
             .context("cancelled without an observer")?;
         Ok(Entry {
             id: 0,
@@ -832,7 +838,7 @@ fn export_pdb(
             dump_stack_fit(stack_fit_csv, &e)?;
         }
         Geometry::Relaxed => {
-            let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None)?
+            let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None, None)?
                 .context("cancelled without an observer")?;
             print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
             print_ramp(solved.ramp.as_ref());
@@ -1040,6 +1046,42 @@ fn termination_caveat(t: &str, stalled: bool) -> String {
 /// The motif path's own lines: which template, what the formed test was scored
 /// against, and what the weld cage did per loop. Silent on every other path, so
 /// the default report is unchanged.
+/// What the axis-bend term is still holding at the RELAXED geometry.
+///
+/// The built-geometry line says the design drew duplexes; this one says how many of
+/// them survived the relax as duplexes. A window the taper switched off is a stack the
+/// term let go of, and it is not silent.
+/// Steps left outside the twist band after the relax, by side. Nothing is printed
+/// without a band: zero out-of-band steps and no band to be outside of are not the same
+/// statement.
+fn print_twist_band_relaxed(
+    case: &rnatwine_core::model::build::RelaxationCase,
+    pos: &rnatwine_core::geom::Positions,
+) {
+    let Some(t) = case.model.terms.twist.as_ref().filter(|t| t.band.is_some()) else { return };
+    let (u, o) = t.outside_band(pos);
+    let dev = t.deviation_deg(pos);
+    let worst = dev.iter().copied().fold(0.0_f64, |m, d| if d.abs() > m.abs() { d } else { m });
+    println!(
+        "  after relax     {u} step(s) under and {o} over the band of {} restrained; worst \
+         deviation {worst:.1} deg",
+        t.len()
+    );
+}
+
+fn print_axis_bend_relaxed(
+    case: &rnatwine_core::model::build::RelaxationCase,
+    pos: &rnatwine_core::geom::Positions,
+) {
+    let Some(t) = case.model.terms.axis_bend.as_ref() else { return };
+    let (tap, off, mc, mcomb) = t.conditioning(pos);
+    println!(
+        "  after relax     {tap} of {} window(s) tapered and {off} fully off; smallest axis \
+         estimate {mc:.3e}, smallest comb norm {mcomb:.3}",
+        t.len()
+    );
+}
+
 fn print_motif_extras(case: &rnatwine_core::model::RelaxationCase, r: &RelaxationReport) {
     let Some(m) = &case.kl_motif else { return };
     println!();
@@ -1179,6 +1221,34 @@ fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
 /// pose; if that pose does not converge, treat the run's KL numbers as
 /// suspect.
 fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
+    // First in the pipeline, so first here. A refused seed is printed too: it says the
+    // fold started from the built geometry, which the energy alone would not.
+    if let Some(s) = &st.rigid_seed {
+        println!("rigid seed        {}", s.line());
+    }
+    // Every stage, with its pose: a multi-stage pre-solve that reported only its final
+    // energy would hide which stage moved the structure and which only relaxed it.
+    if let Some(s) = &st.rigid_stage {
+        for (k, l) in s.lines().iter().enumerate() {
+            println!("{}{l}", if k == 0 { "rigid stage       " } else { "  " });
+        }
+    }
+    // Same argument as the staged drive's: the per-stage pose is what says whether the
+    // drive moved the structure or only relaxed it, and a REJECTED handoff means the
+    // fold started from the built geometry whatever the flag says.
+    if let Some(s) = &st.dom_bend {
+        for (k, l) in s.lines().iter().enumerate() {
+            println!("{}{l}", if k == 0 { "domain bend       " } else { "  " });
+        }
+    }
+    // After both, as it runs after both. A refused polish is printed for the same reason a
+    // refused seed is: it says the continuations started from the geometry the stage was
+    // handed, which the energy alone would not.
+    if let Some(s) = &st.bend_polish {
+        for (k, l) in s.lines().iter().enumerate() {
+            println!("{}{l}", if k == 0 { "bend polish       " } else { "  " });
+        }
+    }
     // The wall's continuation stages and its built-relative exemptions, both of which
     // change what the reported energy means.
     if !st.curvature_ramp.is_empty() {
@@ -1220,6 +1290,97 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             st.curvature_exempt.len(),
             st.n_curvature,
             worst.join(", ")
+        );
+    }
+    if let Some(b) = st.twist_band {
+        use rnatwine_core::solve::twist as twm;
+        let (u, o) = st.twist_band_built;
+        println!(
+            "twist band        harmonic within -{:.2} / +{:.2} deg of each step's rest, wall \
+             k {:.0} pN*nm/rad^2 one half-width out ({:.2}x the harmonic's); {u} step(s) \
+             under and {o} over the band at BUILD",
+            b.under.to_degrees(),
+            b.over.to_degrees(),
+            b.k_wall,
+            b.k_wall / twm::K_TWIST_ONE_TURN
+        );
+    }
+    if !st.twist_band_ramp.is_empty() {
+        println!(
+            "twist band ramp   {} stage(s) before the final relax, {} iteration(s) total; the \
+             final relax runs at the full wall and is the one reported",
+            st.twist_band_ramp.len(),
+            st.twist_band_ramp.iter().map(|s| s.n_iter).sum::<usize>()
+        );
+        for stage in &st.twist_band_ramp {
+            println!("  {}", stage.line());
+        }
+    }
+    if !st.axis_bend_ramp.is_empty() {
+        println!(
+            "axis bend ramp    {} stage(s) before the final relax, {} iteration(s) total; the \
+             final relax runs at full stiffness and is the one reported",
+            st.axis_bend_ramp.len(),
+            st.axis_bend_ramp.iter().map(|s| s.n_iter).sum::<usize>()
+        );
+        for stage in &st.axis_bend_ramp {
+            println!("  {}", stage.line());
+        }
+    }
+    if st.n_axis_bend > 0 {
+        use rnatwine_core::solve::axisbend as abm;
+        use rnatwine_core::solve::curvature as cvm2;
+        println!(
+            "axis bend         {} window(s) restrained at the per_step reduction, k {:.1} \
+             pN*nm/rad^2 (Lp added {} nm); largest BUILT rest {:.3} deg/step",
+            st.n_axis_bend,
+            abm::K_AXIS_BEND,
+            abm::AXIS_BEND_LP_NM,
+            st.axis_bend_max_rest_deg
+        );
+        println!(
+            "  register cuts   {} stack(s) cut where a seam-merged run's BUILT reading \
+             exceeds {:.2} deg/step, so no window spans a junction the merge stitched \
+             together",
+            st.n_register_cuts,
+            abm::AXIS_BEND_BUILT_MAX_DEG
+        );
+        let (tap, off, mc, mcomb) = st.axis_bend_cond_built;
+        println!(
+            "  conditioning    smallest axis estimate {mc:.3e} of the A-form cross product \
+             (taper band {:.3e} to {:.3e}), smallest comb norm {mcomb:.3}; {tap} window(s) \
+             tapered and {off} fully off at BUILT geometry",
+            cvm2::AXIS_COND_LO,
+            cvm2::AXIS_COND_HI
+        );
+        if !st.axis_bend_dropped.is_empty() {
+            let worst = st.axis_bend_dropped.iter().map(|&(_, d)| d).fold(f64::NAN, |a: f64, d| {
+                if d.is_nan() {
+                    a
+                } else {
+                    a.max(d)
+                }
+            });
+            let n_deg = st.axis_bend_dropped.iter().filter(|(_, d)| d.is_nan()).count();
+            println!(
+                "  dropped         {} window(s) whose BUILT reading is not a duplex bend \
+                 (over {:.2} deg/step, worst {:.1}; {} degenerate). These stacks are NOT held \
+                 by the term",
+                st.axis_bend_dropped.len(),
+                abm::AXIS_BEND_BUILT_MAX_DEG,
+                worst,
+                n_deg
+            );
+        }
+    }
+    if st.n_ss_linker > 0 {
+        println!(
+            "ss linkers        {} step(s) with both endpoints unpaired softened to {:.3} of \
+             K_BACKBONE and capped at an ABSOLUTE {:.3} nm; longest such step at build {:.3} nm",
+            st.n_ss_linker,
+            rnatwine_core::units::SS_LINKER_K_RATIO,
+            rnatwine_core::units::SS_LINKER_STEP_UPPER_NM,
+            st.ss_linker_max_built_nm
         );
     }
     if st.seam_stacked {
@@ -1375,6 +1536,18 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
         r.covalent_max_nm
     );
 
+    // Absolute step lengths, which the band count above cannot see: its band moves with
+    // each edge's own rest, so a step the design drew long sits at rest and is not counted.
+    for (label, s) in [("built", &r.step_abs_built), ("relaxed", &r.step_abs_relaxed)] {
+        for (cls, q) in [("helical", &s.helical), ("linker ", &s.linker)] {
+            println!(
+                "steps {cls} {label:<8} n {:>4}, median/p90/p99/max {:.3}/{:.3}/{:.3}/{:.3} nm, \
+                 {} over the deposit envelope {:.3} nm",
+                q.n, q.median, q.p90, q.p99, q.max, q.over, q.envelope_nm
+            );
+        }
+    }
+
     {
         use rnatwine_core::analysis::report::curvature_quantiles;
         use rnatwine_core::solve::curvature::{CURV_CEILING_DEG, CURV_THRESHOLD_DEG};
@@ -1400,6 +1573,31 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
         );
     }
 
+    println!();
+    // The fold metric, beside the loop metric because the two answer different
+    // questions: a loop can close on distance while the bodies carrying it never turn.
+    // Clash count is not a fold metric and is deliberately not read here.
+    println!("domain pose       built    {}", r.pose_built.line());
+    println!("                  relaxed  {}", r.pose.line());
+    for (k, d) in r.pose.domains.iter().enumerate() {
+        println!(
+            "  D{:<14} {} nt [{}-{}], axis ratio {:.2}{}, Rg {:.2} nm",
+            k + 1,
+            d.n_nt,
+            d.span_nt.0,
+            d.span_nt.1,
+            d.axis_ratio,
+            if d.axis_defined() { "" } else { "  NOT A DIRECTION" },
+            d.rg_nm
+        );
+    }
+    if r.pose.source != rnatwine_core::analysis::report::PoseDomainSource::SequenceThirds {
+        println!(
+            "  thirds          built {} / relaxed {}   [the fallback partition, for comparison]",
+            r.pose_thirds.0.line(),
+            r.pose_thirds.1.line()
+        );
+    }
     println!();
     println!(
         "KL formed         {}/{}   [a 5-degree TWIST-REGISTER test, not a distance test]",

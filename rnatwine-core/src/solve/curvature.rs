@@ -181,11 +181,56 @@ pub const CURV_CEILING_DEG: f64 = 3.15;
 /// Wall energy at the ceiling, pN*nm — 100 kT, a barrier rather than a constraint.
 pub const CURV_WALL_CEIL_PN_NM: f64 = 100.0 * KT_PN_NM;
 
-/// Rung-cross-product norm below which a window's axis is undefined, nm^2.
+/// Rung-cross-product norm at which a window's axis is numerically absent, nm^2.
 ///
-/// The two rung differences are parallel there and the cross product carries no
-/// direction; such a window is dropped rather than given a floored reciprocal.
-pub const CURV_DEGENERATE_NM2: f64 = 1.0e-6;
+/// Below this the cross product is round-off and even its sign is meaningless. It is a
+/// floor on the arithmetic, not the criterion for using a window — that is
+/// [`AXIS_COND_LO`], which sits at 1.44e-4 nm^2, six decades above it.
+pub const CURV_DEGENERATE_NM2: f64 = 1.0e-10;
+
+/// Cross product of two consecutive rung differences on an ideal A-form step, nm^2.
+///
+/// The unit the axis-estimate conditioning is measured in. Derived from the five duplex
+/// parameters: the rung's axial component is common to both rungs and cancels in the
+/// difference, so `|g| = 4 r_bb sin(delta/2) sin(tau/2)` = 0.5550 nm and the two
+/// differences are separated by the twist `tau`, giving `|g|^2 sin(tau)`. Guarded
+/// against `model::helixfit`'s constants by
+/// `the_a_form_cross_product_is_the_conditioning_unit`.
+pub const AXIS_CROSS_AFORM_NM2: f64 = 0.166_565;
+
+/// Thermal twist fluctuation of one base-pair step, degrees.
+///
+/// `sqrt(kT h / C)` from the twist term's own torsional modulus
+/// [`crate::solve::twist::C_TORSION`] and rise: the angle a duplex step's twist wanders
+/// by at 300 K. A-form's 32.73 deg is 10.8 of these.
+pub const TWIST_THERMAL_SIGMA_DEG: f64 = 3.037_2;
+
+/// Conditioning at and below which a window carries no axis and is not priced.
+///
+/// The angle between two consecutive rung differences IS the local helical twist, and
+/// the cross product of them is the window axis. At zero twist the two are parallel: the
+/// axis has no direction, and the cross product REVERSES as the twist passes through
+/// zero, so the reading jumps to 180 deg/step and the energy with it. Measured on a
+/// synthetic stack built at 8 deg of twist per step, a 0.02 nm displacement of one site
+/// takes the reading from 0 to 180 deg/step and adds 2954 pN*nm per window — a
+/// discontinuity the line search cannot cross, and the reason a harmonic on this
+/// observable tore two panel designs apart while the wall, whose gradient is zero almost
+/// everywhere, never met it.
+///
+/// Placed at ONE thermal twist fluctuation ([`TWIST_THERMAL_SIGMA_DEG`]): a step whose
+/// twist is within one fluctuation of zero is within one fluctuation of reversing, so
+/// its axis sign is not determined. Expressed in units of [`AXIS_CROSS_AFORM_NM2`], and
+/// guarded by `the_taper_band_is_the_thermal_twist_fluctuation`.
+pub const AXIS_COND_LO: f64 = 0.000_866_98;
+
+/// Conditioning at and above which a window is priced at full stiffness.
+///
+/// Five thermal fluctuations of twist, 15.19 deg per step — a twist that far from zero
+/// is not a fluctuation. A-form's own conditioning is 1.0 by construction, 9.4x above
+/// this edge, so no window of a duplex the design drew is tapered at all: measured
+/// across the ten-design panel, the smallest BUILT conditioning is reported on the
+/// `axis bend` line.
+pub const AXIS_COND_HI: f64 = 0.106_557;
 
 /// Stages the wall's ceiling energy is raised through before the final relax.
 ///
@@ -279,6 +324,64 @@ pub fn curv_windows(
     out
 }
 
+/// Cut each stack where its BUILT reading says the duplex register does not continue.
+///
+/// The seam merge joins two stacks that stack end to end at the built geometry, but end-
+/// to-end stacking does not make the pairing register continue: where it does not, a
+/// window spanning the join reads a turn no duplex step makes — 87 to 95 deg/step on the
+/// panel's largest designs. Such a window is not a bend to be priced or a bend to be
+/// declined; the stack simply ends there. Cutting the run at the step the reading is
+/// attributed to leaves each piece a single register, which is what the observable and
+/// the rod energy both assume.
+///
+/// Cuts are found at [`CurvScale::PerStep`], the finest attribution available: a
+/// coherent window spans six steps and cannot say which one broke. Returns the split
+/// segments and the number of cuts made.
+#[must_use]
+pub fn split_at_register_breaks(
+    segments: &[Vec<(usize, usize)>],
+    exclude_pairs: &[(usize, usize)],
+    pos_built: &Positions,
+    max_deg: f64,
+) -> (Vec<Vec<(usize, usize)>>, usize) {
+    let mut out = Vec::with_capacity(segments.len());
+    let mut n_cut = 0;
+    for seg in segments {
+        // `curv_windows` names its steps by index within the segment it was given, so
+        // offer one segment at a time and the indices are this segment's.
+        let ws = curv_windows(
+            std::slice::from_ref(seg),
+            exclude_pairs,
+            CurvScale::PerStep.window_bp(),
+            CurvScale::PerStep,
+        );
+        let mut cuts: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for (w, (lo, _)) in &ws {
+            let broken = match curvature(pos_built, w) {
+                Some(phi) => phi.to_degrees() > max_deg,
+                None => true,
+            };
+            if broken {
+                // The reading spans the step from pair `lo` to pair `lo + 1`, so the
+                // piece boundary falls between them.
+                cuts.insert(lo + 1);
+            }
+        }
+        if cuts.is_empty() {
+            out.push(seg.clone());
+            continue;
+        }
+        n_cut += cuts.len();
+        let mut start = 0;
+        for &c in &cuts {
+            out.push(seg[start..c].to_vec());
+            start = c;
+        }
+        out.push(seg[start..].to_vec());
+    }
+    (out, n_cut)
+}
+
 /// Unit vector, or `None` when the input is shorter than `eps`.
 fn unit(v: Vec3, eps: f64) -> Option<(Vec3, f64)> {
     let n = norm(v);
@@ -295,23 +398,67 @@ fn d_unit_dot(u_hat: Vec3, u_len: f64, t: Vec3) -> Vec3 {
     scale(sub(t, scale(u_hat, s)), 1.0 / u_len)
 }
 
+/// Smoothstep taper on one axis estimate's conditioning, and its derivative.
+///
+/// C1 at both edges — value and slope both zero at [`AXIS_COND_LO`] and both flat at
+/// [`AXIS_COND_HI`] — so a window entering or leaving the band moves the energy and the
+/// gradient continuously. A hard cut would not: it would step the energy by the whole of
+/// that window's contribution.
+fn cond_taper(r: f64) -> (f64, f64) {
+    if r <= AXIS_COND_LO {
+        return (0.0, 0.0);
+    }
+    let span = AXIS_COND_HI - AXIS_COND_LO;
+    if r >= AXIS_COND_HI {
+        return (1.0, 0.0);
+    }
+    let x = (r - AXIS_COND_LO) / span;
+    (x * x * (3.0 - 2.0 * x), 6.0 * x * (1.0 - x) / span)
+}
+
 /// The comb axes of one window and the intermediate vectors its gradient needs.
 ///
 /// Every array is sized for [`CURV_WINDOW_MAX_BP`]; only the leading entries a window
 /// of `n_bp` pairs defines are written.
-struct WindowAxes {
+pub(crate) struct WindowAxes {
     /// Rung vectors of the window's pairs.
     rung: [Vec3; CURV_WINDOW_MAX_BP],
+    /// Rung differences, one per consecutive pair of rungs.
+    g: [Vec3; CURV_WINDOW_MAX_BP - 1],
     /// Unit window axes and their pre-normalisation lengths, one per three rungs.
     ahat: [Vec3; CURV_AXES_MAX],
     alen: [f64; CURV_AXES_MAX],
+    /// Each axis estimate's conditioning, in units of [`AXIS_CROSS_AFORM_NM2`].
+    cond: [f64; CURV_AXES_MAX],
+    /// Taper factor and its derivative in the conditioning, one per axis.
+    taper: [f64; CURV_AXES_MAX],
+    dtaper: [f64; CURV_AXES_MAX],
     /// The combs, normalised, and their pre-normalisation lengths.
     chat: [Vec3; CURV_COMBS_MAX],
     clen: [f64; CURV_COMBS_MAX],
+    /// Product of every axis taper — what the window's energy is multiplied by.
+    weight: f64,
+}
+
+impl WindowAxes {
+    /// The window's energy weight: 1 on a duplex, 0 where no axis is determined.
+    pub(crate) fn weight(&self) -> f64 {
+        self.weight
+    }
+
+    /// Smallest axis conditioning in the window, in units of [`AXIS_CROSS_AFORM_NM2`].
+    pub(crate) fn min_cond(&self, w: &CurvWindow) -> f64 {
+        self.cond[..w.n_bp - 2].iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
+    /// Smallest comb norm in the window, relative to the value three aligned axes give.
+    pub(crate) fn min_comb(&self, w: &CurvWindow) -> f64 {
+        self.clen[..w.n_combs()].iter().copied().fold(f64::INFINITY, f64::min) / (2.0 + AXIS_COMB_W)
+    }
 }
 
 /// Axes of one window, or `None` at a degenerate window.
-fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes> {
+pub(crate) fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes> {
     let (n_bp, n_axes, n_combs) = (w.n_bp, w.n_bp - 2, w.n_combs());
     let mut rung = [[0.0; 3]; CURV_WINDOW_MAX_BP];
     for (t, &(a, b)) in w.bp().iter().enumerate() {
@@ -326,10 +473,18 @@ fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes> {
     }
     let mut ahat = [[0.0; 3]; CURV_AXES_MAX];
     let mut alen = [0.0; CURV_AXES_MAX];
+    let mut cond = [0.0; CURV_AXES_MAX];
+    let (mut taper, mut dtaper) = ([0.0; CURV_AXES_MAX], [0.0; CURV_AXES_MAX]);
+    let mut weight = 1.0;
     for t in 0..n_axes {
         let (u, n) = unit(cross(g[t], g[t + 1]), CURV_DEGENERATE_NM2)?;
         ahat[t] = u;
         alen[t] = n;
+        cond[t] = n / AXIS_CROSS_AFORM_NM2;
+        let (s, ds) = cond_taper(cond[t]);
+        taper[t] = s;
+        dtaper[t] = ds;
+        weight *= s;
     }
     let mut chat = [[0.0; 3]; CURV_COMBS_MAX];
     let mut clen = [0.0; CURV_COMBS_MAX];
@@ -339,7 +494,7 @@ fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes> {
         chat[t] = u;
         clen[t] = n;
     }
-    Some(WindowAxes { rung, ahat, alen, chat, clen })
+    Some(WindowAxes { rung, g, ahat, alen, cond, taper, dtaper, chat, clen, weight })
 }
 
 /// Curvature of one window, radians PER STEP, or `None` at a degenerate window.
@@ -351,8 +506,119 @@ fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes> {
 #[must_use]
 pub fn curvature(pos: &Positions, w: &CurvWindow) -> Option<f64> {
     let a = window_axes(pos, w)?;
+    Some(curvature_from_axes(&a, w))
+}
+
+/// Curvature of one window, radians per step, from pre-computed axes.
+pub(crate) fn curvature_from_axes(a: &WindowAxes, w: &CurvWindow) -> f64 {
     let last = w.n_combs() - 1;
-    Some(angle_from_cos(dot(a.chat[0], a.chat[last])) / w.baseline_steps() as f64)
+    angle_from_cos(dot(a.chat[0], a.chat[last])) / w.baseline_steps() as f64
+}
+
+/// Scatter one window's `dE/d(phi)` into a `3N` gradient buffer.
+///
+/// The chain runs comb -> window axis -> rung difference -> rung -> site; the two combs
+/// share their middle two axes, so those slots accumulate from both. Shared by every
+/// energy function wrapped around the observable, so a term supplies only `de_dphi`.
+pub(crate) fn scatter_gradient(a: &WindowAxes, w: &CurvWindow, de_dphi: f64, grad: &mut [f64]) {
+    let (n_axes, last) = (w.n_bp - 2, w.n_combs() - 1);
+    let base = w.baseline_steps() as f64;
+    let c = dot(a.chat[0], a.chat[last]);
+
+    // theta = 2 asin(sqrt(2 - 2c)/2); dtheta/dc = -1/sqrt(1 - c^2) with the limit -1 at
+    // c -> 1, which is where an undeformed stack sits. phi = theta / base, so the divisor
+    // enters the chain once here.
+    let s2 = (1.0 - c * c).max(0.0);
+    let dphi_dc = if s2 < 1.0e-24 { -1.0 } else { -1.0 / s2.sqrt() } / base;
+    let coef = de_dphi * dphi_dc;
+
+    // d(c)/d(comb) for the two combs the reading compares; the combs between them do not
+    // enter it.
+    let dc = [
+        (0, d_unit_dot(a.chat[0], a.clen[0], a.chat[last])),
+        (last, d_unit_dot(a.chat[last], a.clen[last], a.chat[0])),
+    ];
+    // Comb t is (1, w, 1) over window axes t, t+1, t+2.
+    let mut zeta = [[0.0; 3]; CURV_AXES_MAX];
+    for &(t, d) in &dc {
+        for (o, wt) in [(0, 1.0), (1, AXIS_COMB_W), (2, 1.0)] {
+            zeta[t + o] = add(zeta[t + o], scale(d, wt));
+        }
+    }
+    // Through the axis normalisation, then the cross product. An axis no comb in `dc`
+    // reaches carries zero zeta and contributes nothing.
+    let mut dg = [[0.0; 3]; CURV_WINDOW_MAX_BP - 1];
+    for t in 0..n_axes {
+        if dot(zeta[t], zeta[t]) == 0.0 {
+            continue;
+        }
+        let y = d_unit_dot(a.ahat[t], a.alen[t], zeta[t]); // y = d(c)/d(cross_t)
+        let gt = sub(a.rung[t + 1], a.rung[t]);
+        let gt1 = sub(a.rung[t + 2], a.rung[t + 1]);
+        // cross = g_t x g_t+1: d/d(g_t) = g_t+1 x y, d/d(g_t+1) = y x g_t.
+        dg[t] = add(dg[t], cross(gt1, y));
+        dg[t + 1] = add(dg[t + 1], cross(y, gt));
+    }
+    scatter_rung_diff(w, &dg, coef, grad);
+}
+
+/// Carry `coef * d(f)/d(g)` from the rung differences down to the sites.
+///
+/// `g_t = rung_t+1 - rung_t` and `rung_t = pos[b_t] - pos[a_t]`, so a rung difference
+/// reaches four sites and an interior rung is reached by two differences.
+fn scatter_rung_diff(w: &CurvWindow, dg: &[Vec3], coef: f64, grad: &mut [f64]) {
+    let mut dr = [[0.0; 3]; CURV_WINDOW_MAX_BP];
+    for t in 0..w.n_bp - 1 {
+        dr[t] = sub(dr[t], dg[t]);
+        dr[t + 1] = add(dr[t + 1], dg[t]);
+    }
+    for (t, &(ia, ib)) in w.bp().iter().enumerate() {
+        for k in 0..3 {
+            grad[ia * 3 + k] -= coef * dr[t][k];
+            grad[ib * 3 + k] += coef * dr[t][k];
+        }
+    }
+}
+
+/// Scatter `de_dweight * d(weight)/dx` into a `3N` gradient buffer.
+///
+/// The window's energy is `weight * E(phi)` and the weight is the product of the axis
+/// tapers, so this is the other half of the product rule. Every factor is finite:
+/// `d|g x g'|/dg = g' x a_hat` carries no reciprocal, and the taper's own derivative is
+/// zero outside the band, so a window fully off contributes exactly nothing here.
+pub(crate) fn scatter_weight_gradient(
+    a: &WindowAxes,
+    w: &CurvWindow,
+    de_dweight: f64,
+    grad: &mut [f64],
+) {
+    let n_axes = w.n_bp - 2;
+    let mut dg = [[0.0; 3]; CURV_WINDOW_MAX_BP - 1];
+    let mut any = false;
+    for t in 0..n_axes {
+        if a.dtaper[t] == 0.0 {
+            continue;
+        }
+        // d(weight)/d(cond_t) = dtaper_t * product of the OTHER tapers, formed directly
+        // rather than as weight / taper_t, which divides by zero at a closed window.
+        let mut others = 1.0;
+        for (u, &s) in a.taper[..n_axes].iter().enumerate() {
+            if u != t {
+                others *= s;
+            }
+        }
+        let c = de_dweight * a.dtaper[t] * others / AXIS_CROSS_AFORM_NM2;
+        if c == 0.0 {
+            continue;
+        }
+        any = true;
+        // d|g_t x g_t+1| / d(g_t) = g_t+1 x a_hat_t, and / d(g_t+1) = a_hat_t x g_t.
+        dg[t] = add(dg[t], scale(cross(a.g[t + 1], a.ahat[t]), c));
+        dg[t + 1] = add(dg[t + 1], scale(cross(a.ahat[t], a.g[t]), c));
+    }
+    if any {
+        scatter_rung_diff(w, &dg, 1.0, grad);
+    }
 }
 
 /// Angle between two unit vectors from their dot product, via the half-chord.
@@ -531,67 +797,21 @@ impl CurvatureTerm {
     }
 
     /// Energy, writing the gradient into a zeroed `3N` buffer.
-    ///
-    /// The chain runs comb -> window axis -> rung difference -> rung -> site; the two
-    /// combs share their middle two axes, so those slots accumulate from both.
     pub fn accumulate(&self, pos: &Positions, grad: &mut [f64]) -> f64 {
         let mut e_tot = 0.0;
         for (idx, w) in self.windows.iter().enumerate() {
             let Some(a) = window_axes(pos, w) else { continue };
-            let (n_axes, last) = (w.n_bp - 2, w.n_combs() - 1);
-            let base = w.baseline_steps() as f64;
-            let c = dot(a.chat[0], a.chat[last]);
-            let phi = angle_from_cos(c) / base;
+            let phi = curvature_from_axes(&a, w);
             let (e, de_dphi) =
                 wall_energy(phi, self.k, self.thr_i[idx], self.ceil_i[idx], self.e_ceil);
-            e_tot += e;
-
-            // theta = 2 asin(sqrt(2 - 2c)/2); dtheta/dc = -1/sqrt(1 - c^2) with the limit
-            // -1 at c -> 1, which is where an undeformed stack sits. phi = theta / base,
-            // so the divisor enters the chain once here.
-            let s2 = (1.0 - c * c).max(0.0);
-            let dphi_dc = if s2 < 1.0e-24 { -1.0 } else { -1.0 / s2.sqrt() } / base;
-            let coef = de_dphi * dphi_dc;
-
-            // d(c)/d(comb) for the two combs the reading compares; the combs between
-            // them do not enter it.
-            let dc = [
-                (0, d_unit_dot(a.chat[0], a.clen[0], a.chat[last])),
-                (last, d_unit_dot(a.chat[last], a.clen[last], a.chat[0])),
-            ];
-            // Comb t is (1, w, 1) over window axes t, t+1, t+2.
-            let mut zeta = [[0.0; 3]; CURV_AXES_MAX];
-            for &(t, d) in &dc {
-                for (o, wt) in [(0, 1.0), (1, AXIS_COMB_W), (2, 1.0)] {
-                    zeta[t + o] = add(zeta[t + o], scale(d, wt));
-                }
+            // Weighted by the conditioning taper, and the weight carries its own
+            // gradient: the window's energy is `weight(x) * E(phi(x))`.
+            let wt = a.weight();
+            e_tot += wt * e;
+            if wt > 0.0 {
+                scatter_gradient(&a, w, wt * de_dphi, grad);
             }
-            // Through the axis normalisation, then the cross product. An axis no comb in
-            // `dc` reaches carries zero zeta and contributes nothing.
-            let mut dg = [[0.0; 3]; CURV_WINDOW_MAX_BP - 1];
-            for t in 0..n_axes {
-                if dot(zeta[t], zeta[t]) == 0.0 {
-                    continue;
-                }
-                let y = d_unit_dot(a.ahat[t], a.alen[t], zeta[t]); // y = d(c)/d(cross_t)
-                let gt = sub(a.rung[t + 1], a.rung[t]);
-                let gt1 = sub(a.rung[t + 2], a.rung[t + 1]);
-                // cross = g_t x g_t+1: d/d(g_t) = g_t+1 x y, d/d(g_t+1) = y x g_t.
-                dg[t] = add(dg[t], cross(gt1, y));
-                dg[t + 1] = add(dg[t + 1], cross(y, gt));
-            }
-            // g_t = rung_t+1 - rung_t, and rung_t = pos[b_t] - pos[a_t].
-            let mut dr = [[0.0; 3]; CURV_WINDOW_MAX_BP];
-            for t in 0..w.n_bp - 1 {
-                dr[t] = sub(dr[t], dg[t]);
-                dr[t + 1] = add(dr[t + 1], dg[t]);
-            }
-            for (t, &(ia, ib)) in w.bp().iter().enumerate() {
-                for k in 0..3 {
-                    grad[ia * 3 + k] -= coef * dr[t][k];
-                    grad[ib * 3 + k] += coef * dr[t][k];
-                }
-            }
+            scatter_weight_gradient(&a, w, e, grad);
         }
         e_tot
     }

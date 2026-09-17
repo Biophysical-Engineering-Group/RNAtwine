@@ -36,6 +36,7 @@ fn fold(
         case,
         flags,
         &mut st,
+        None,
         &mut rnatwine_core::solve::lbfgs::NoObserver,
     )
     .expect("folds")

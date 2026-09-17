@@ -149,6 +149,9 @@ pub struct Flags {
     pub kl_coaxial: bool,
     /// Per-step twist penalty.
     pub twist_term: bool,
+    /// Hold the twist penalty harmonic only inside the deposit twist band, stiffening
+    /// smoothly beyond it to the cost of unpairing. Needs `twist_term`.
+    pub twist_band: bool,
     /// Axis-curvature harmonic plus wall.
     pub curvature_wall: bool,
     /// The scale the curvature rate is read at: `Coherent` is the window's net axis
@@ -300,6 +303,62 @@ pub struct Flags {
     /// stems, and rest every covalent step between two motif sites on the motif distance.
     /// ON by default; extends `kl_weld_motif` and does nothing without it.
     pub kl_flank_motif: bool,
+    /// Two-sided harmonic on per-step helix-axis curvature about the BUILT curvature,
+    /// calibrated to dsRNA's bending persistence length. ON by default, together with
+    /// `crossover_uncapped`; the two qualify as a pair and not individually. Attaching it
+    /// also splits every stack at its register breaks.
+    pub axis_bend: bool,
+    /// Soften the stretch spring of a backbone step whose BOTH endpoints are unpaired and
+    /// give it an absolute length ceiling instead of a rest-relative band. OFF by default.
+    pub ss_linker_free: bool,
+    /// Drop the crossover angle term's saturation cap, leaving a pure quadratic outside
+    /// the flat-bottom band. ON by default, together with `axis_bend`; never reaches the
+    /// KL coaxial instance.
+    pub crossover_uncapped: bool,
+
+    /// Seed the fold from a bounded rigid-body solve of the SAME energy before every
+    /// continuation. OFF by default. Not physics: it moves where the fold starts, never
+    /// what it minimises.
+    pub rigid_seed: bool,
+    /// Iteration budget of that seed. Refused at 0, which would make `rigid_seed` a
+    /// silent no-op.
+    pub rigid_seed_maxiter: usize,
+    /// Let the seed fuse coaxially stacked helices into one body. OFF by default; does
+    /// nothing without `rigid_seed`.
+    pub rigid_seed_merge_stacked: bool,
+
+    /// Drive the fold from a STAGED rigid-body solve before every continuation: stacks
+    /// grouped into domains, unpaired nucleotides bound to the domain their backbone
+    /// reaches, and the cage stiffness walked through a schedule. OFF by default.
+    pub rigid_stage: bool,
+    /// Iteration budget of ONE stage of that drive. Refused at 0.
+    pub rigid_stage_maxiter: usize,
+    /// Which cage schedule the drive walks.
+    pub rigid_stage_schedule: crate::solve::rigid::StageSchedule,
+
+    /// Drive the fold from a DOMAIN-BEND solve before every continuation: six parameters
+    /// per domain, two of stack bend per helix, three per loose unpaired nucleotide, with
+    /// the cage stiffness walked through the upstream kissing-loop ramp. ON by default.
+    pub dom_bend: bool,
+    /// Iteration budget of ONE stage of that drive. Refused at 0.
+    pub dom_bend_maxiter: usize,
+    /// Which cage schedule the domain-bend drive walks. Defaults to the upstream
+    /// kissing-loop ramp, which is the measured choice on this model.
+    pub dom_bend_schedule: crate::solve::rigid::StageSchedule,
+    /// Solve each reduced stage in per-parameter length scales rather than raw radians and
+    /// nm. ON by default.
+    pub dom_bend_precondition: bool,
+    /// Exit a stage of that drive when its energy drop per iteration falls below this
+    /// fraction of the rate the stage opened at. `0` runs every stage to its solver
+    /// termination or its cap.
+    pub dom_bend_stage_stall: f64,
+
+    /// Relax over per-stack rigid-plus-bend coordinates between the reduced pre-solves and
+    /// every continuation: eight parameters per helical stack, three per unpaired
+    /// nucleotide. Upstream's `bend_after` hand-off.
+    pub bend_polish: bool,
+    /// Iteration budget of that stage. Refused at 0.
+    pub bend_polish_maxiter: usize,
 }
 
 impl Default for Flags {
@@ -312,6 +371,13 @@ impl Default for Flags {
             capsules: true,
             kl_coaxial: true,
             twist_term: true,
+            // OFF by default: the band and its wall are derived, but the ONE panel design
+            // with ladders is made worse by them, not better — ladder stacks 10 -> 19,
+            // worst median 6.99 -> 0.83 deg/step, hard clashes 38 -> 72, helical covalent
+            // steps past the deposit envelope 0 -> 104, and a final relax that exits after
+            // one iteration. The nine designs without ladders are near-inert under it.
+            // See docs/term_reference.md for the measured mechanism.
+            twist_band: false,
             // OFF by default: the derivation stands, but the wall leaves the two largest
             // panel designs unconverged at ~1e6 pN*nm with worse exports than without it.
             // See docs/term_reference.md for the numbers and what would have to change.
@@ -378,6 +444,28 @@ impl Default for Flags {
             backbone_wall: true,
             coaxial_seam_stack: true,
             kl_flank_motif: true,
+            // Two of the three stiffness-hierarchy terms are adopted, and only as a
+            // PAIR: the harmonic alone worsens the kinking metric on the one design
+            // whose loops have to travel, and the uncapped crossover alone worsens it on
+            // three. Together they pass all three acceptance criteria on all ten panel
+            // designs. `ss_linker_free` does not: it costs a minimum on one design and
+            // worsens the kinking on two.
+            axis_bend: true,
+            ss_linker_free: false,
+            crossover_uncapped: true,
+            rigid_seed: false,
+            rigid_seed_maxiter: crate::solve::rigid::RIGID_SEED_MAXITER,
+            rigid_seed_merge_stacked: false,
+            rigid_stage: false,
+            rigid_stage_maxiter: crate::solve::rigid::RIGID_STAGE_MAXITER,
+            rigid_stage_schedule: crate::solve::rigid::StageSchedule::Ramp,
+            dom_bend: true,
+            dom_bend_maxiter: crate::solve::dombend::DOM_BEND_MAXITER,
+            dom_bend_schedule: crate::solve::rigid::StageSchedule::Ramp,
+            dom_bend_precondition: true,
+            dom_bend_stage_stall: crate::solve::dombend::DOM_BEND_STAGE_STALL,
+            bend_polish: false,
+            bend_polish_maxiter: crate::solve::dombend::BEND_POLISH_MAXITER,
         }
     }
 }
@@ -414,6 +502,10 @@ impl Flags {
     #[must_use]
     pub fn legacy_python() -> Self {
         Self {
+            // Pinned OFF, not inherited: the Python references were generated with no
+            // reduced pre-solve, so moving the adopted default must not move the parity
+            // contract. Same argument as the physics values below.
+            dom_bend: false,
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
@@ -430,6 +522,10 @@ impl Flags {
             coaxial_seam_stack: false,
             kl_flank_motif: false,
             steric_relief: false,
+            // The Python references predate both terms, so they are pinned OFF here
+            // rather than inherited: adopting them must not move the parity contract.
+            axis_bend: false,
+            crossover_uncapped: false,
             ..Self::adopted()
         }
     }
@@ -672,6 +768,24 @@ pub static FLAGS: &[FlagSpec] = &[
              the duplex re-winds at about zero cost. Steps touching an UNFORMED loop are \
              excluded — welding those at built geometry is the defect that kept a hinged clasp \
              from closing.",
+        ),
+    },
+    FlagSpec {
+        name: "twist_band",
+        get: |f| FlagValue::Bool(f.twist_band),
+        set: |f, v| v.boolean().map(|x| f.twist_band = x),
+        help: "solve::twist — keep the twist penalty harmonic only inside the deposit band",
+        note: Some(
+            "Without it the penalty is an unbounded quadratic, so a full turn of unwinding is \
+             merely expensive: the truss lets a step buy it on the bend-sensitive diagonal, \
+             which is 9.3x cheaper than the rung that would have to give for the pair to \
+             break, and stacks flatten into ladders no duplex can form. Inside the band \
+             (solve::twist::TWIST_BAND_UNDER_DEG / _OVER_DEG, the central 98% of per-step \
+             twist in two deposited origami) nothing changes; beyond it the stiffness rises \
+             linearly in the overshoot to K_TWIST_WALL, the unpairing cost in the twist \
+             coordinate, which makes the energy a C2 cubic with no kink and no clamp. \
+             Softened through solve::twist::TWIST_BAND_RAMP_STAGES; the final relax runs at \
+             the full wall. Needs twist_term.",
         ),
     },
     FlagSpec {
@@ -1502,6 +1616,344 @@ pub static FLAGS: &[FlagSpec] = &[
              flanks the motif does not reach stay under kl_release_flank.",
         ),
     },
+    FlagSpec {
+        name: "axis_bend",
+        get: |f| FlagValue::Bool(f.axis_bend),
+        set: |f, v| v.boolean().map(|x| f.axis_bend = x),
+        help: "solve::axisbend — per-step axis curvature as a harmonic about the built value",
+        note: Some(
+            "ON by default, and adopted only as a pair with crossover_uncapped: alone it \
+             worsens the kinking metric on the one panel design whose loops have to \
+             travel. Prices helix-axis bending directly, on the same comb observable the \
+             curvature wall reads but with a two-sided quadratic about each window's BUILT \
+             curvature instead of a one-sided barrier above a ceiling, so a local kink \
+             costs as much as the smooth bend it replaces. Without it the stack truss has \
+             an effective bending persistence length of 14-16 nm against dsRNA's 60, and \
+             the cheap mode is per-step shear rather than bending. Stiffness is the \
+             persistence length the truss does NOT supply \
+             (solve::axisbend::AXIS_BEND_LP_NM 38.9 nm), since energy terms add at fixed \
+             deformation; the measured total is asserted at two bend amplitudes. Read at \
+             the per_step reduction whatever curvature_scale says, because the rod energy \
+             is a sum over steps. The relax reaches full stiffness through \
+             AXIS_BEND_RAMP_STAGES (1e-3, 1e-2, 1e-1), each stage capped and reported, \
+             because a structure that has to reorganise globally cannot do it against the \
+             calibrated constant. Attaching the term also splits every stack at its \
+             register breaks, so that splitting is part of the default path. Refused \
+             together with curvature_wall, whose harmonic prices the same observable about \
+             zero.",
+        ),
+    },
+    FlagSpec {
+        name: "ss_linker_free",
+        get: |f| FlagValue::Bool(f.ss_linker_free),
+        set: |f, v| v.boolean().map(|x| f.ss_linker_free = x),
+        help: "solve::elastic::ElasticModel::set_ss_linker_edges — softened one-sided ss steps",
+        note: Some(
+            "OFF by default: on the acceptance panel it costs a genuine minimum on one \
+             design and worsens the kinking metric on two, which the other two \
+             stiffness-hierarchy flags do not. A backbone step whose BOTH endpoints are \
+             unpaired in the \
+             dot-bracket has its stretch stiffness multiplied by units::SS_LINKER_K_RATIO \
+             (0.568, the ratio of deposited unpaired to paired step variance), its harmonic \
+             made one-sided above the ABSOLUTE ceiling units::SS_LINKER_STEP_UPPER_NM \
+             (0.862 nm, the deposits' unpaired 99th percentile), and its wall replaced by \
+             an absolute floor at units::COVALENT_STEP_LOWER_NM. The defect it addresses is \
+             the rest: a linker rests at whatever length the design drew it, up to 1.02 nm, \
+             and the rest-relative band moves with that rest, so an over-long linker is \
+             both unpriced and unable to shorten. A step with ONE unpaired endpoint is the \
+             hinge's anchor and is untouched. Needs backbone_wall: the floor is a wall \
+             entry, and without the wall nothing bounds a freed step from below.",
+        ),
+    },
+    FlagSpec {
+        name: "crossover_uncapped",
+        get: |f| FlagValue::Bool(f.crossover_uncapped),
+        set: |f, v| v.boolean().map(|x| f.crossover_uncapped = x),
+        help: "solve::crossover — drop the crossover term's saturation cap",
+        note: Some(
+            "ON by default, and adopted only as a pair with axis_bend: alone it worsens \
+             the kinking metric on three panel designs, and the harmonic holding the \
+             curvature is what removes that objection. It reaches the crossover instance \
+             only — the KL coaxial \
+             instance is constructed with its own KL_COAX_CAP_KCAL and does not read this \
+             flag. Capped, the angle term is bounded at CROSSOVER_CAP_KCAL (3.4 kcal/mol) \
+             and a crossover past saturation exerts almost no restoring torque, while the \
+             crossover DISTANCE edge stays an uncapped quadratic; the model therefore \
+             cannot twist a crossover in preference to straining it. Uncapped is the pure \
+             quadratic the cap is an exponential softening of: the band \
+             (NATURAL_BEND_LO_DEG..HI_DEG) and CROSSOVER_K_BAND are unchanged, and inside \
+             the band the term is still free.",
+        ),
+    },
+    FlagSpec {
+        name: "rigid_seed",
+        get: |f| FlagValue::Bool(f.rigid_seed),
+        set: |f, v| v.boolean().map(|x| f.rigid_seed = x),
+        help: "solve::rigid::seed_positions - a bounded rigid-body solve before the fold",
+        note: Some(
+            "OFF by default. Runs before every continuation: each helical run of min_bp or \
+             more pairs becomes a rigid body with six degrees of freedom, every other \
+             nucleotide keeps three, and the SAME elastic energy on the design's own rests \
+             is minimised over that reduced set for rigid_seed_maxiter iterations. The pose \
+             reached is handed to the cage, curvature and axis-bend ramps as their starting \
+             geometry. Not a solver and not physics: no rest is recomputed, no stiffness is \
+             scaled, and the reduced problem is a restriction of the full one, so a pose \
+             whose energy is ABOVE the built energy is refused and the built geometry is \
+             handed on instead - reported either way, with bodies, free nucleotides, \
+             iterations spent and the energy either side of the handoff. It cannot move the \
+             minimum, only which one the fold reaches. OFF because which one matters: on the \
+             ten-design acceptance panel it helps exactly one design - the one whose domains \
+             do not reach position, where it takes the energy to a quarter, the winding \
+             defects to zero and the over-threshold curvature windows to 40% - and distorts \
+             two, one ending 22x higher in energy with a formed loop driven out of register \
+             (twist error 0.2 to 18.8 deg) and one 8.5x higher with 15 hard clashes against \
+             6. That is the staging distortion the upstream README warns of, measured here.",
+        ),
+    },
+    FlagSpec {
+        name: "rigid_seed_maxiter",
+        get: |f| FlagValue::Uint(f.rigid_seed_maxiter),
+        set: |f, v| v.uint().map(|x| f.rigid_seed_maxiter = x),
+        help: "solve::rigid - iteration budget of the rigid-body seed",
+        note: Some(
+            "A cap, not a tuning target, defaulting to plain_maxiter's value. The sweep \
+             measured the alternative and it does not hold: a SMALL budget leaves the one \
+             panel design whose domains do not reach position worse than the seed off (2.6x \
+             the energy and five times the covalent steps outside the band at one budget), \
+             and the reduced solve's descent is monotone in the budget while the final \
+             relax's metrics are not - they scatter, which is what says the seed is picking \
+             a basin and not removing a barrier. On the panel the reduced solve terminates \
+             on its own between 324 and 15272 iterations, so this cap is not what stops it. \
+             A budget that IS spent is labelled iteration_cap, which is a truncated seed and \
+             not a failure. Refused at 0 together with rigid_seed = true: zero iterations \
+             would hand back the built geometry and make the flag a silent no-op, which \
+             rigid_seed = false already expresses.",
+        ),
+    },
+    FlagSpec {
+        name: "rigid_seed_merge_stacked",
+        get: |f| FlagValue::Bool(f.rigid_seed_merge_stacked),
+        set: |f, v| v.boolean().map(|x| f.rigid_seed_merge_stacked = x),
+        help: "solve::rigid::build_rigid - fuse sequence-adjacent stacks into one seed body",
+        note: Some(
+            "OFF by default, and does nothing without rigid_seed. Fuses two rigid stacks \
+             whose nucleotide index sets come within one of each other into a single body, \
+             which is the coaxial case. It does NOT reach a domain of two helices held side \
+             by side by crossovers: those are not sequence-adjacent and stay separate \
+             bodies, so a design whose compliance is in its crossovers is seeded per helix \
+             whichever way this is set. build_rigid's `groups` argument expresses \
+             whole-domain bodies instead, and rigid_stage is what supplies one.",
+        ),
+    },
+    FlagSpec {
+        name: "rigid_stage",
+        get: |f| FlagValue::Bool(f.rigid_stage),
+        set: |f, v| v.boolean().map(|x| f.rigid_stage = x),
+        help: "solve::rigid::stage_positions - a staged rigid-body drive before the fold",
+        note: Some(
+            "OFF by default. Three things rigid_seed does not do, and the first two are why \
+             a seeded run rotates nothing. (1) Stacks are grouped into DOMAINS by mechanical \
+             connectivity (solve::junction::domain_groups: crossover and inter-stack \
+             backbone edges plus coaxial junctions), so a domain turns as one body instead \
+             of each helix turning against its neighbours. (2) Every unpaired nucleotide is \
+             bound to the domain its backbone reaches, so a cage pull becomes a TORQUE on \
+             that domain; unbound, the loop travels along its own tether and the domain \
+             never moves - the report prints the reduced gradient either way and the two \
+             blocks differ by orders of magnitude. (3) The cage stiffness is walked through \
+             rigid_stage_schedule with a bounded relax per stage. Like rigid_seed it is not \
+             physics: the schedule runs on a COPY of the model, the final stage is at the \
+             assembled stiffness, and the reported cage drift is the assertion that nothing \
+             scaled reaches the relax that follows. A handoff pose above the built energy is \
+             refused and the built geometry handed on instead.",
+        ),
+    },
+    FlagSpec {
+        name: "rigid_stage_maxiter",
+        get: |f| FlagValue::Uint(f.rigid_stage_maxiter),
+        set: |f, v| v.uint().map(|x| f.rigid_stage_maxiter = x),
+        help: "solve::rigid - iteration budget of ONE stage of the staged drive",
+        note: Some(
+            "Per STAGE, not for the whole drive, and a cap rather than a target: upstream \
+             runs each stage to its own solver termination. Defaults to plain_maxiter's \
+             value. A stage that spends its budget is labelled iteration_cap, which is a \
+             truncated warm start and not a failure. Refused at 0 together with \
+             rigid_stage = true: zero iterations per stage would hand back the built \
+             geometry and make the flag a silent no-op, which rigid_stage = false already \
+             expresses.",
+        ),
+    },
+    FlagSpec {
+        name: "rigid_stage_schedule",
+        get: |f| FlagValue::Text(f.rigid_stage_schedule.as_str().to_string()),
+        set: |f, v| {
+            f.rigid_stage_schedule = crate::solve::rigid::StageSchedule::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "solve::rigid::StageSchedule - which cage schedule the staged drive walks",
+        note: Some(
+            "\"ramp\" (the default) walks the cage at 60, 300, 1000 and 3000 pN/nm - the \
+             upstream kissing-loop schedule, expressed as multiples of K_KL_PHYSICAL so the \
+             weld and branch cages keep their own hierarchy - and then runs a fifth stage at \
+             the assembled stiffness. Every scaled stage is BELOW the assembled value: the \
+             schedule is a conditioning device, not an elevation, because solving straight \
+             at full strength starts the objective eleven decimal digits above a meaningful \
+             step. \"full\" is one stage at the assembled stiffness. Upstream measured \"full\" \
+             to beat the ramp once the stacks are grouped into domains, on the grounds that \
+             the force imbalance is what locates the closed state and weakening it lets the \
+             solve settle in a minimum the flexible stage cannot leave; both are offered \
+             because that measurement was taken on one design.",
+        ),
+    },
+    FlagSpec {
+        name: "dom_bend",
+        get: |f| FlagValue::Bool(f.dom_bend),
+        set: |f, v| v.boolean().map(|x| f.dom_bend = x),
+        help: "solve::dombend::dombend_positions - a domain-bend drive before the fold",
+        note: Some(
+            "ON by default. The upstream parameterisation, which rigid_stage is the \
+             bend-free restriction of: six parameters per DOMAIN (three rotation in radians, \
+             three translation in nm), TWO per helical stack (a Cartesian bend vector in \
+             degrees of total stack bend, driving an isometric bend of that helix), and three \
+             per unpaired nucleotide left loose. Domains come from \
+             solve::junction::domain_groups over the SAME stack list the bodies are taken \
+             from - helix_segments at min_bp - which is what makes a group index name the \
+             helix it is applied to. Every unpaired nucleotide reachable along the backbone \
+             is bound to its domain, so a cage pull becomes a torque rather than travel along \
+             a loop's own tether. The cage stiffness is then walked through the upstream \
+             kissing-loop ramp (60, 300, 1000, 3000 pN/nm as multiples of K_KL_PHYSICAL, then \
+             the assembled stiffness) with a bounded relax per stage, and each stage reports \
+             its stiffness, iterations, energy and DOMAIN POSE. Like rigid_stage it is not \
+             physics: the schedule runs on a COPY of the model, the last stage is at the \
+             assembled stiffness, the reported cage drift is the assertion that nothing \
+             scaled reaches the relax that follows, and a handoff pose above the built energy \
+             is refused. The one place it does not reproduce upstream: the bend block's box \
+             bound at MAX_DEG_PER_BP is absent, because the port's L-BFGS takes no bounds - \
+             every stage instead reports the largest per-base-pair bend and how many stacks \
+             passed that limit, which is the measurement that says whether the bound bit.",
+        ),
+    },
+    FlagSpec {
+        name: "dom_bend_schedule",
+        get: |f| FlagValue::Text(f.dom_bend_schedule.as_str().to_string()),
+        set: |f, v| {
+            f.dom_bend_schedule = crate::solve::rigid::StageSchedule::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "solve::rigid::StageSchedule - which cage schedule the domain-bend drive walks",
+        note: Some(
+            "\"ramp\" is the DEFAULT here and is the upstream staged schedule. Upstream's own \
+             domain-grouping documentation asks for the opposite - it is explicit that a \
+             domain solve must not be paired with a fractional kissing-loop ramp, measuring on \
+             a three-arm design E 6539 with loop gaps 19.1/10.5/19.8 A ramped against E 633 \
+             and 11.0/10.7/10.5 going straight to full strength, because the huge unsatisfied \
+             clasp IS the driving force that locates the fold and a gentle ramp dissipates it \
+             before the domains have turned. On THIS model the measurement is the other way, \
+             on the design under test and on the panel: \"ramp\" folds the three-domain design \
+             to E 9291 with 10 hard clashes against \"full\"'s 21280 and 30, and on the other \
+             eleven designs \"full\" costs up to +102.8% energy and 1 -> 9 clashes where \
+             \"ramp\" costs +5.6% and 1 -> 0 on the same design. The upstream instruction is \
+             about the Python's own path; this default follows the measurement on this one. \
+             \"full\" runs ONE stage at the assembled stiffness and is kept for comparison - and note what that schedule actually is: KL_SCHEDULE's 60, 300, \
+             1000 and 3000 pN/nm against K_KL_PHYSICAL = 3.0e4 are FRACTIONS 0.002, 0.01, \
+             0.0333 and 0.1, so upstream's own ramp is the fractional kind and never reaches \
+             full strength inside the staged loop. This port adds the assembled stiffness as \
+             a final stage either way, so no handoff is taken from a scaled cage.",
+        ),
+    },
+    FlagSpec {
+        name: "dom_bend_precondition",
+        get: |f| FlagValue::Bool(f.dom_bend_precondition),
+        set: |f, v| v.boolean().map(|x| f.dom_bend_precondition = x),
+        help: "solve::dombend::DomainBendModel::domain_scales - per-parameter length \
+               scales for the reduced solves",
+        note: Some(
+            "ON by default, and upstream's own preconditioner. A rotation parameter is in \
+             radians and moves a nucleotide by its lever arm in nm; a translation is \
+             already in nm, so unscaled the two differ by the body's radius and bodies \
+             differ from each other by their size. The reduced gradient at the built \
+             geometry spans four decades between the domain, bend and loose blocks on \
+             every design in the panel, which no single line-search step length \
+             accommodates, and an unpreconditioned L-BFGS spends its iterations searching \
+             for one. Solving in z = q / scales puts every parameter on a common nm \
+             footing; the objective, the model and the returned iterate are unchanged, so \
+             this is conditioning and not physics. The lever arm is measured over a \
+             domain's NUCLEOTIDES: per-stack centroid offsets are identically zero for a \
+             single-stack domain and send those rotations to the floor, scaling them by \
+             1e3 instead of damping them. OFF reproduces the unscaled solve.",
+        ),
+    },
+    FlagSpec {
+        name: "dom_bend_stage_stall",
+        get: |f| FlagValue::Float(f.dom_bend_stage_stall),
+        set: |f, v| v.float().map(|x| f.dom_bend_stage_stall = x),
+        help: "solve::dombend - relative-progress exit for one stage of the domain-bend \
+               drive",
+        note: Some(
+            "A stage is stopped once its energy drop per iteration falls below this \
+             fraction of the rate it opened at, measured over blocks of \
+             DOM_BEND_STAGE_BLOCK iterations by an observer riding the minimiser - so \
+             nothing is restarted and the correction-pair memory is never discarded. \
+             Relative to the stage's own opening rate rather than absolute: the stages \
+             differ by four decades in energy and the designs by two in size, so no \
+             absolute rate means the same thing on two of them. The default is the end of \
+             the plateau of the panel's worst forgone-work curve, which is measured, not \
+             chosen - see DOM_BEND_STAGE_STALL. A stage stopped this way is labelled \
+             iteration_cap, since it is a bounded stop short of a minimum, and the drive's \
+             own exit column says stalled. 0 runs every stage to its solver termination or \
+             its cap, which is what the drive did before this test existed.",
+        ),
+    },
+    FlagSpec {
+        name: "dom_bend_maxiter",
+        get: |f| FlagValue::Uint(f.dom_bend_maxiter),
+        set: |f, v| v.uint().map(|x| f.dom_bend_maxiter = x),
+        help: "solve::dombend - iteration budget of ONE stage of the domain-bend drive",
+        note: Some(
+            "Per STAGE, not for the whole drive, and a cap rather than a target: upstream \
+             runs each stage to its own solver termination. A stage that spends its budget is \
+             labelled iteration_cap, which is a truncated warm start and not a failure. \
+             Refused at 0 together with dom_bend = true: zero iterations per stage would hand \
+             back the built geometry and make the flag a silent no-op, which dom_bend = false \
+             already expresses.",
+        ),
+    },
+    FlagSpec {
+        name: "bend_polish",
+        get: |f| FlagValue::Bool(f.bend_polish),
+        set: |f, v| v.boolean().map(|x| f.bend_polish = x),
+        help: "solve::dombend::polish_positions - a per-stack bending relax before the \
+               continuations",
+        note: Some(
+            "Upstream's bend_after hand-off, which its own signature carries ON by default. \
+             EIGHT parameters per helical stack - six rigid plus a two-component Cartesian \
+             bend vector in degrees of total stack bend - and three per unpaired nucleotide, \
+             with no domain grouping and no attachment pass, so it is the per-stack limit of \
+             the dom_bend model and a strict widening of it. It changes no physics: the \
+             reduced coordinates are a restriction of the full Cartesian problem, the stage \
+             runs on a COPY of the model at the assembled stiffness, and a geometry above the \
+             incoming energy is refused. What it changes is the conditioning - one bend \
+             parameter moves a whole helix coherently, where the Cartesian relax has to \
+             assemble the same motion out of thousands of site displacements and terminates \
+             short of it. Independent of dom_bend: upstream runs the hand-off whether or not \
+             a reduced pre-solve preceded it.",
+        ),
+    },
+    FlagSpec {
+        name: "bend_polish_maxiter",
+        get: |f| FlagValue::Uint(f.bend_polish_maxiter),
+        set: |f, v| v.uint().map(|x| f.bend_polish_maxiter = x),
+        help: "solve::dombend - iteration budget of the bending polish",
+        note: Some(
+            "Defaults to upstream's own bend_after value. Unlike the drive's per-stage cap \
+             this one is a budget rather than a formality: the stage carries eight parameters \
+             per stack against the drive's six per domain, so it has more directions to \
+             search and a design can genuinely spend the budget. A stage that does is \
+             labelled iteration_cap and reported as such. Refused at 0 together with \
+             bend_polish = true: zero iterations would hand back the geometry the stage was \
+             given and make the flag a silent no-op, which bend_polish = false already \
+             expresses.",
+        ),
+    },
 ];
 
 impl Flags {
@@ -1517,7 +1969,9 @@ impl Flags {
     ///
     /// # Errors
     /// [`Error::Inconsistent`] for `kl_weld_motif` or `kl_bkl_motif` without the motif
-    /// template, or `kl_weld_motif` together with `kl_formed_rest`.
+    /// template, `kl_weld_motif` together with `kl_formed_rest`, `axis_bend` together with
+    /// `curvature_wall`, `ss_linker_free` without `backbone_wall`, or `rigid_seed` with a
+    /// zero `rigid_seed_maxiter`.
     pub fn check_combinations(&self) -> Result<()> {
         if self.kl_template_source != crate::model::build::TemplateChoice::Motif
             && (self.kl_weld_motif || self.kl_bkl_motif)
@@ -1551,6 +2005,95 @@ impl Flags {
                  to walk over and the first iteration takes the whole step, so the flag would \
                  quietly solve a different problem than the one it names. Set kl_cage_ramp = \
                  true, or duplex_rest_source = \"built\""
+                    .into(),
+            ));
+        }
+        if self.axis_bend && self.curvature_wall {
+            return Err(Error::Inconsistent(
+                "axis_bend (the default) and curvature_wall both price the same per-step \
+                 axis-curvature observable, and their harmonics disagree about where it rests: \
+                 the wall's rests at zero curvature at K_CURV (the whole 60 nm persistence \
+                 length), axis_bend's at each window's BUILT curvature at the part the truss \
+                 does not supply. Running both double-counts bending and fights any \
+                 design-drawn curve from two directions at once. To use curvature_wall set \
+                 axis_bend = false as well"
+                    .into(),
+            ));
+        }
+        if self.ss_linker_free && !self.backbone_wall {
+            return Err(Error::Inconsistent(
+                "ss_linker_free needs backbone_wall = true: it makes an unpaired-to-unpaired \
+                 step's spring one-sided above an absolute ceiling and puts that step's only \
+                 lower bound in its wall entry, so without the wall the step is unbounded \
+                 below and two coarse sites can collapse onto each other at zero cost. Set \
+                 backbone_wall = true, or ss_linker_free = false"
+                    .into(),
+            ));
+        }
+        if self.twist_band && !self.twist_term {
+            return Err(Error::Inconsistent(
+                "twist_band = true with twist_term = false has no term to band: the band is the \
+                 shape of the per-step twist penalty, not a term of its own, so the flag would \
+                 name a restraint that is not attached and the run would report a band it never \
+                 applied. Set twist_term = true, or twist_band = false"
+                    .into(),
+            ));
+        }
+        if self.rigid_seed && self.rigid_seed_maxiter == 0 {
+            return Err(Error::Inconsistent(
+                "rigid_seed = true with rigid_seed_maxiter = 0 would run the reduced solve for \
+                 no iterations and hand the fold the geometry it already builds, so the flag \
+                 would report a seed that did nothing. That run is rigid_seed = false, which \
+                 says so. Give the seed a budget, or turn it off"
+                    .into(),
+            ));
+        }
+        if self.rigid_stage && self.rigid_stage_maxiter == 0 {
+            return Err(Error::Inconsistent(
+                "rigid_stage = true with rigid_stage_maxiter = 0 would run every stage for no \
+                 iterations and hand the fold the geometry it already builds, so the flag would \
+                 report a drive that did nothing. That run is rigid_stage = false, which says \
+                 so. Give each stage a budget, or turn it off"
+                    .into(),
+            ));
+        }
+        if self.rigid_stage && self.rigid_seed {
+            return Err(Error::Inconsistent(
+                "rigid_stage = true with rigid_seed = true runs two rigid-body pre-solves over \
+                 the same reduced coordinates, and only the second's pose reaches the \
+                 continuations - the seed's iterations would be spent and then discarded, and \
+                 the report would carry two handoffs of which one is dead. rigid_stage is the \
+                 seed with domain grouping, nucleotide attachment and a cage schedule added, so \
+                 it subsumes it. Pick one"
+                    .into(),
+            ));
+        }
+        if self.dom_bend && self.dom_bend_maxiter == 0 {
+            return Err(Error::Inconsistent(
+                "dom_bend = true with dom_bend_maxiter = 0 would run every stage for no \
+                 iterations and hand the fold the geometry it already builds, so the flag \
+                 would report a drive that did nothing. That run is dom_bend = false, which \
+                 says so. Give each stage a budget, or turn it off"
+                    .into(),
+            ));
+        }
+        if self.dom_bend && (self.rigid_seed || self.rigid_stage) {
+            let other = if self.rigid_stage { "rigid_stage" } else { "rigid_seed" };
+            return Err(Error::Inconsistent(format!(
+                "dom_bend = true with {other} = true runs two reduced pre-solves over \
+                 overlapping coordinates, and only the second's pose reaches the \
+                 continuations - the first's iterations would be spent and then discarded, \
+                 and the report would carry two handoffs of which one is dead. dom_bend is \
+                 the same domain decomposition and the same cage schedule with the per-stack \
+                 bend block added, so it subsumes both. Pick one"
+            )));
+        }
+        if self.bend_polish && self.bend_polish_maxiter == 0 {
+            return Err(Error::Inconsistent(
+                "bend_polish = true with bend_polish_maxiter = 0 would run the bending polish \
+                 for no iterations and hand on the geometry it was given, so the flag would \
+                 report a stage that did nothing. That run is bend_polish = false, which says \
+                 so. Give the stage a budget, or turn it off"
                     .into(),
             ));
         }

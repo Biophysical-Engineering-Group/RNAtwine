@@ -259,6 +259,91 @@ pub fn curvature_quantiles(deg: &[f64]) -> (f64, f64, f64) {
     (q(0.5), q(0.9), v[v.len() - 1])
 }
 
+/// ABSOLUTE backbone step-length distribution of one class, nm.
+///
+/// Absolute, not a deviation from rest: a step the design drew long carries a long rest,
+/// so a rest-relative test reports it as satisfied. That is the population these numbers
+/// exist to expose, and it is why they are reported beside the rest-relative band count
+/// rather than instead of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepStats {
+    /// Steps in the class.
+    pub n: usize,
+    /// Median length, nm; 0.0 for an empty class.
+    pub median: f64,
+    /// 90th percentile, nm.
+    pub p90: f64,
+    /// 99th percentile, nm.
+    pub p99: f64,
+    /// Longest step, nm.
+    pub max: f64,
+    /// The deposit envelope [`Self::over`] counts against, nm.
+    pub envelope_nm: f64,
+    /// Steps longer than [`Self::envelope_nm`].
+    pub over: usize,
+}
+
+impl StepStats {
+    /// Quantiles of `len`, which is sorted in place, against `envelope_nm`.
+    #[must_use]
+    pub fn of(len: &mut [f64], envelope_nm: f64) -> Self {
+        if len.is_empty() {
+            return Self { n: 0, median: 0.0, p90: 0.0, p99: 0.0, max: 0.0, envelope_nm, over: 0 };
+        }
+        len.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let q = |f: f64| len[(((len.len() - 1) as f64) * f).round() as usize];
+        Self {
+            n: len.len(),
+            median: q(0.5),
+            p90: q(0.9),
+            p99: q(0.99),
+            max: len[len.len() - 1],
+            envelope_nm,
+            over: len.iter().filter(|&&x| x > envelope_nm).count(),
+        }
+    }
+}
+
+/// Backbone step lengths split by whether BOTH endpoints are paired.
+///
+/// The two classes have different deposit envelopes and different physics — a paired step
+/// is a duplex step, an unpaired one is a hinge — so a pooled figure describes neither.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepSplit {
+    /// Steps with both endpoints paired in the dot-bracket.
+    pub helical: StepStats,
+    /// Steps with either endpoint unpaired.
+    pub linker: StepStats,
+}
+
+/// [`StepSplit`] of the backbone-class edges at `pos`.
+#[must_use]
+pub fn step_split(
+    pos: &Positions,
+    edges: &[(usize, usize)],
+    edge_class: &[EdgeClass],
+    pairs: &[(usize, usize)],
+) -> StepSplit {
+    let paired: std::collections::HashSet<usize> =
+        pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let (mut hel, mut lnk) = (Vec::new(), Vec::new());
+    for (&(a, b), &cls) in edges.iter().zip(edge_class.iter()) {
+        if cls != EdgeClass::Backbone {
+            continue;
+        }
+        let l = pos.dist(a, b);
+        if paired.contains(&a) && paired.contains(&b) {
+            hel.push(l);
+        } else {
+            lnk.push(l);
+        }
+    }
+    StepSplit {
+        helical: StepStats::of(&mut hel, crate::units::DEPOSIT_HELICAL_STEP_MAX_NM),
+        linker: StepStats::of(&mut lnk, crate::units::SS_LINKER_STEP_UPPER_NM),
+    }
+}
+
 /// Per-stack net twist deviation, degrees: the sum over the stack's steps of the
 /// per-step twist change from built to relaxed, each wrapped to `(-180, 180]`.
 ///
@@ -384,6 +469,11 @@ pub struct RelaxationReport {
     pub covalent_outside_relaxed: usize,
     /// Longest covalent edge at the scored geometry, nm; NaN when there are none.
     pub covalent_max_nm: f64,
+    /// ABSOLUTE backbone step lengths at the BUILT geometry, split helical/linker.
+    /// Independent of every rest, so it sees the steps the moving band cannot.
+    pub step_abs_built: StepSplit,
+    /// The same at the scored geometry.
+    pub step_abs_relaxed: StepSplit,
     /// Per-loop detail, in `case.kissing_loops` order.
     pub kl: Vec<KlDetail>,
     /// Half-declared pseudoknot entries, from [`RelaxationCase::unpaired_loops`]: kissing
@@ -428,6 +518,15 @@ pub struct RelaxationReport {
     /// Where the twist reference and gap target came from: `"constants"` or `"motif"`.
     /// Under `"motif"` each [`KlDetail::reference`] names the motif that scored that loop.
     pub kl_reference_source: &'static str,
+    /// Domain orientations at the BUILT geometry, on the design's own topology.
+    pub pose_built: DomainPose,
+    /// The same at the scored geometry. **The fold metric.** An energy that fell while
+    /// these angles did not move is not a fold, and a clash count says nothing about it.
+    pub pose: DomainPose,
+    /// Equal-thirds reduction of the same two geometries, `(built, scored)`: the
+    /// fallback partition, reported alongside so a topology split that finds a different
+    /// number of bodies can still be compared against a thirds measurement.
+    pub pose_thirds: (DomainPose, DomainPose),
 }
 
 impl RelaxationReport {
@@ -642,6 +741,12 @@ pub fn check(
     let pos_b = &case.pos_built;
     let pos_r = &result.pos;
 
+    // The pose partition is a property of the design, so it is derived once and both
+    // geometries are measured on the SAME domains — a split re-derived at the relaxed
+    // geometry would move the bodies and the angles together and read as no change.
+    let (pose_dom, pose_src) = case_pose_domains(case);
+    let thirds = sequence_thirds(pos_b.len());
+
     let aligned = kabsch_align(pos_r, pos_b);
     let disp: Vec<f64> =
         (0..pos_b.len()).map(|i| crate::geom::norm(sub(aligned.row(i), pos_b.row(i)))).collect();
@@ -771,6 +876,8 @@ pub fn check(
         covalent_outside_built: cov_out_built,
         covalent_outside_relaxed: cov_out_relaxed,
         covalent_max_nm: cov_max,
+        step_abs_built: step_split(pos_b, &case.edges, &case.edge_class, &case.pairs),
+        step_abs_relaxed: step_split(pos_r, &case.edges, &case.edge_class, &case.pairs),
         kl,
         unpaired_kl: case.unpaired_loops.clone(),
         stacks_total: case.segments.len(),
@@ -792,6 +899,12 @@ pub fn check(
         clash_pairs: cl,
         kl_gap_target_ang: gap_target_nm * 10.0,
         kl_reference_source: reference_source,
+        pose_built: domain_pose(pos_b, &pose_dom, pose_src),
+        pose: domain_pose(pos_r, &pose_dom, pose_src),
+        pose_thirds: (
+            domain_pose(pos_b, &thirds, PoseDomainSource::SequenceThirds),
+            domain_pose(pos_r, &thirds, PoseDomainSource::SequenceThirds),
+        ),
     }
 }
 
@@ -895,6 +1008,378 @@ pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64 {
         }
     };
     dot(oriented(&a), oriented(&b))
+}
+
+// ─── domain pose ────────────────────────────────────────────────────────────
+
+/// Smallest arc, in nucleotides, that enters the pose metric as a domain.
+///
+/// Cutting the chain at a travelled loop's own sites leaves the loop arcs themselves
+/// behind as 30-40 nt fragments; they are parts of the interface, not bodies whose
+/// orientation says anything about the fold.
+pub const POSE_DOMAIN_MIN_NT: usize = 100;
+
+/// Ratio of first to second singular value below which a domain's principal axis is
+/// not a direction.
+///
+/// A globular body has no axis, and reporting one as though it did would put a
+/// meaningless angle in the acceptance test. Reported as `axis_defined = false`
+/// rather than suppressed, so a design whose domains are not rod-like says so.
+pub const POSE_AXIS_MIN_RATIO: f64 = 1.5;
+
+/// One domain's principal axis at one geometry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DomainAxis {
+    /// Nucleotides in the domain.
+    pub n_nt: usize,
+    /// Lowest and highest nucleotide index in it, so a reader can place it on the chain.
+    pub span_nt: (usize, usize),
+    /// Unit first principal axis. Sign is arbitrary; every angle below is unsigned.
+    pub axis: Vec3,
+    /// First over second singular value. Below [`POSE_AXIS_MIN_RATIO`] the axis is
+    /// not a direction.
+    pub axis_ratio: f64,
+    /// Radius of gyration of this domain alone, nm.
+    pub rg_nm: f64,
+}
+
+impl DomainAxis {
+    /// Whether the first principal axis is separated enough from the second to be read
+    /// as a direction.
+    #[must_use]
+    pub fn axis_defined(&self) -> bool {
+        self.axis_ratio >= POSE_AXIS_MIN_RATIO
+    }
+}
+
+/// Domains above which [`DomainPose::compact`] prints angle quantiles instead of the
+/// full pairwise list.
+///
+/// Four domains is six angles, which still reads; the solver's own partition runs to
+/// dozens and its full list is not a report line.
+pub const POSE_PAIR_LIST_MAX: usize = 4;
+
+/// How the domains entering a [`DomainPose`] were derived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoseDomainSource {
+    /// Arcs of the chain cut at the sites of every loop that still has to travel, then
+    /// re-merged through the cages of the loops already formed and through crossover
+    /// edges. The design's own declared interactions, so no geometry enters the split.
+    TravelledArcs,
+    /// Equal contiguous thirds of the chain. The fallback, and what the first
+    /// diagnosis of this design was measured with, so the two are comparable.
+    SequenceThirds,
+    /// The SOLVER's own partition: helical stacks of at least `min_bp` base pairs,
+    /// grouped by mechanical connectivity through
+    /// [`crate::solve::junction::domain_groups`]. This is the decomposition the
+    /// domain-bend drive moves as rigid bodies, so a pose measured on it is a pose of
+    /// the bodies that actually turn.
+    SolverDomains,
+}
+
+impl PoseDomainSource {
+    /// The short label the report prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TravelledArcs => "travelled-loop arcs",
+            Self::SequenceThirds => "sequence thirds",
+            Self::SolverDomains => "solver domains",
+        }
+    }
+}
+
+/// Domain orientations and structure size at one geometry.
+///
+/// The pairwise angles are the fold coordinate: a design whose parts must swing
+/// together reads near 0 degrees while they are still parallel, whatever its energy.
+/// Angles are unsigned and in `[0, 90]`, because a principal axis has no sign.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DomainPose {
+    /// Where the domains came from.
+    pub source: PoseDomainSource,
+    /// One entry per domain, in chain order.
+    pub domains: Vec<DomainAxis>,
+    /// `(i, j, angle_deg)` for every domain pair, `i < j`, in index order.
+    pub pair_angles_deg: Vec<(usize, usize, f64)>,
+    /// Radius of gyration of the whole structure, nm.
+    pub rg_nm: f64,
+    /// Largest distance between any two nucleotides, nm.
+    pub span_nm: f64,
+}
+
+impl DomainPose {
+    /// One line: the pairwise angles, then Rg and span.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let angles: Vec<String> = self
+            .pair_angles_deg
+            .iter()
+            .map(|&(i, j, a)| format!("D{}-D{} {a:.1}", i + 1, j + 1))
+            .collect();
+        format!(
+            "{} domain(s) [{}]; {}; Rg {:.2} nm, span {:.2} nm",
+            self.domains.len(),
+            self.source.as_str(),
+            if angles.is_empty() { "no domain pair".to_string() } else { angles.join(", ") },
+            self.rg_nm,
+            self.span_nm
+        )
+    }
+
+    /// One line, with the pairwise angles reduced to median/p90/max once the partition
+    /// has more than [`POSE_PAIR_LIST_MAX`] domains.
+    ///
+    /// A partition of D domains has D(D-1)/2 angles, so the full list stops being
+    /// readable well before it stops being meaningful; the quantiles are over the same
+    /// numbers `pair_angles_deg` holds, and the largest pair is named beside them so the
+    /// line still identifies WHICH pair is turning.
+    #[must_use]
+    pub fn compact(&self) -> String {
+        if self.domains.len() <= POSE_PAIR_LIST_MAX {
+            return self.line();
+        }
+        let mut a: Vec<f64> = self.pair_angles_deg.iter().map(|&(_, _, x)| x).collect();
+        a.sort_by(f64::total_cmp);
+        let q = |f: f64| {
+            a.get(((a.len() - 1) as f64 * f).round() as usize).copied().unwrap_or(f64::NAN)
+        };
+        let worst = self.pair_angles_deg.iter().copied().fold((0, 0, f64::NEG_INFINITY), |m, x| {
+            if x.2 > m.2 {
+                x
+            } else {
+                m
+            }
+        });
+        format!(
+            "{} domain(s) [{}]; {} pair angle(s) median/p90/max {:.1}/{:.1}/{:.1} deg,              worst D{}-D{} {:.1}; Rg {:.2} nm, span {:.2} nm",
+            self.domains.len(),
+            self.source.as_str(),
+            a.len(),
+            q(0.5),
+            q(0.9),
+            q(1.0),
+            worst.0 + 1,
+            worst.1 + 1,
+            worst.2,
+            self.rg_nm,
+            self.span_nm
+        )
+    }
+
+    /// Largest pairwise angle, degrees; 0.0 when there is no pair.
+    #[must_use]
+    pub fn max_angle_deg(&self) -> f64 {
+        self.pair_angles_deg.iter().map(|&(_, _, a)| a).fold(0.0_f64, f64::max)
+    }
+}
+
+/// Radius of gyration about the centroid, nm.
+#[must_use]
+pub fn radius_of_gyration(pos: &Positions, idx: &[usize]) -> f64 {
+    if idx.is_empty() {
+        return f64::NAN;
+    }
+    let rows: Vec<Vec3> = idx.iter().map(|&i| pos.row(i)).collect();
+    let c = crate::linalg::mean(&rows);
+    let s: f64 = rows.iter().map(|&r| crate::geom::norm(sub(r, c)).powi(2)).sum();
+    (s / rows.len() as f64).sqrt()
+}
+
+/// Largest distance between any two nucleotides, nm.
+///
+/// The full pairwise maximum, not twice the largest radius from the centroid: the two
+/// differ on a bent structure, and the count this is compared against is the diameter.
+#[must_use]
+pub fn max_pairwise_nm(pos: &Positions) -> f64 {
+    let n = pos.len();
+    let mut worst = 0.0_f64;
+    for i in 0..n {
+        let a = pos.row(i);
+        for j in (i + 1)..n {
+            let d = crate::geom::norm(sub(pos.row(j), a));
+            if d > worst {
+                worst = d;
+            }
+        }
+    }
+    worst
+}
+
+/// Measure the pose of a given domain partition at one geometry.
+///
+/// Domains with fewer than two nucleotides are dropped rather than given a degenerate
+/// axis; the indices in `pair_angles_deg` refer to the domains that survive.
+#[must_use]
+pub fn domain_pose(
+    pos: &Positions,
+    domains: &[Vec<usize>],
+    source: PoseDomainSource,
+) -> DomainPose {
+    let mut out: Vec<DomainAxis> = Vec::new();
+    for idx in domains {
+        if idx.len() < 2 {
+            continue;
+        }
+        let rows: Vec<Vec3> = idx.iter().map(|&i| pos.row(i)).collect();
+        let (vt, sig) = crate::linalg::svd_right_centred(&rows);
+        let lo = idx.iter().copied().min().unwrap_or(0);
+        let hi = idx.iter().copied().max().unwrap_or(0);
+        out.push(DomainAxis {
+            n_nt: idx.len(),
+            span_nt: (lo, hi),
+            axis: vt[0],
+            axis_ratio: if sig[1] > 0.0 { sig[0] / sig[1] } else { f64::INFINITY },
+            rg_nm: radius_of_gyration(pos, idx),
+        });
+    }
+    let mut angles = Vec::new();
+    for i in 0..out.len() {
+        for j in (i + 1)..out.len() {
+            // |dot|, because the sign of a principal axis is arbitrary; the angle is
+            // therefore in [0, 90] and an equilateral corner reads 60, not 120.
+            let c = dot(out[i].axis, out[j].axis).abs().min(1.0);
+            angles.push((i, j, c.acos().to_degrees()));
+        }
+    }
+    let all: Vec<usize> = (0..pos.len()).collect();
+    DomainPose {
+        source,
+        domains: out,
+        pair_angles_deg: angles,
+        rg_nm: radius_of_gyration(pos, &all),
+        span_nm: max_pairwise_nm(pos),
+    }
+}
+
+/// Equal contiguous thirds of a chain of `n` nucleotides.
+///
+/// The remainder goes to the last third; an exact split is not what the measurement
+/// depends on.
+#[must_use]
+pub fn sequence_thirds(n: usize) -> Vec<Vec<usize>> {
+    if n < 3 {
+        return Vec::new();
+    }
+    let k = n / 3;
+    vec![(0..k).collect(), (k..2 * k).collect(), (2 * k..n).collect()]
+}
+
+/// Domains for the pose metric, from the design's own declared interactions.
+///
+/// Cut the chain at every site of every loop that still has to travel, then re-connect
+/// what the design already holds together: the cage edges of the loops formed at build,
+/// and the crossover edges. The components are the bodies whose relative orientation
+/// the travelled loops have to change, and nothing geometric enters the split.
+///
+/// Returns the components of at least [`POSE_DOMAIN_MIN_NT`] nucleotides, ordered by
+/// their lowest nucleotide index. Fewer than two of those means the split says nothing,
+/// and the caller should fall back to [`sequence_thirds`] - which is what
+/// [`case_pose_domains`] does.
+#[must_use]
+pub fn travelled_arc_domains(case: &RelaxationCase) -> Vec<Vec<usize>> {
+    let n = case.pos_built.len();
+    // Which loops still have to travel: openness is the case's own build-time call.
+    let travelled: std::collections::HashSet<String> =
+        case.open_loops.iter().map(|l| l.key.clone()).collect();
+    let mut cut = vec![false; n];
+    for loop_ in case.kissing_loops.iter().filter(|l| travelled.contains(&l.key)) {
+        for &(i, j) in &loop_.pairs {
+            for x in [i, j] {
+                if x < n {
+                    cut[x] = true;
+                }
+            }
+        }
+    }
+    let mut uf = crate::solve::junction::UnionFind::new(n);
+    // Backbone: consecutive indices, minus the steps that touch a cut site. The chain
+    // is one strand per index here, so adjacency in index is adjacency in sequence.
+    for i in 1..n {
+        if !cut[i] && !cut[i - 1] {
+            uf.union(i - 1, i);
+        }
+    }
+    // Base pairs hold a duplex together; a pair is not a cut even at a cut site.
+    for &(a, b) in &case.pairs {
+        if a < n && b < n {
+            uf.union(a, b);
+        }
+    }
+    for (k, &(a, b)) in case.edges.iter().enumerate() {
+        if case.edge_class.get(k) == Some(&EdgeClass::Crossov) && a < n && b < n {
+            uf.union(a, b);
+        }
+    }
+    // The cages of the loops already formed: those clasps are closed in the input and
+    // are what makes two arcs one body.
+    for (key, idx) in &case.cage.cage_edges {
+        if travelled.contains(key) {
+            continue;
+        }
+        for &e in idx {
+            if let Some(&(a, b)) = case.model.stretch.edges.get(e) {
+                if a < n && b < n {
+                    uf.union(a, b);
+                }
+            }
+        }
+    }
+    let mut by_root: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for i in 0..n {
+        let r = uf.find(i);
+        by_root.entry(r).or_default().push(i);
+    }
+    let mut groups: Vec<Vec<usize>> =
+        by_root.into_values().filter(|g| g.len() >= POSE_DOMAIN_MIN_NT).collect();
+    groups.sort_by_key(|g| g[0]);
+    groups
+}
+
+/// The domain partition the report scores, and where it came from.
+///
+/// [`travelled_arc_domains`] when it separates at least two bodies, and equal thirds
+/// otherwise. A design with nothing left to travel has one body by that construction,
+/// which is the correct answer and not a failure of the split.
+#[must_use]
+pub fn case_pose_domains(case: &RelaxationCase) -> (Vec<Vec<usize>>, PoseDomainSource) {
+    let arcs = travelled_arc_domains(case);
+    if arcs.len() >= 2 {
+        (arcs, PoseDomainSource::TravelledArcs)
+    } else {
+        (sequence_thirds(case.pos_built.len()), PoseDomainSource::SequenceThirds)
+    }
+}
+
+/// The SOLVER's domain partition, as nucleotide lists.
+///
+/// Stacks come from [`crate::solve::rigid::helix_segments`] at `min_bp` and are grouped
+/// by [`crate::solve::junction::domain_groups`] over THAT list - the same pair of calls
+/// the domain-bend drive makes, so the pose is measured on the bodies it moves. Domains
+/// of fewer than [`POSE_DOMAIN_MIN_NT`] nucleotides are dropped, which is what keeps a
+/// lone short helix out of the pairwise angles.
+#[must_use]
+pub fn solver_pose_domains(case: &RelaxationCase, min_bp: usize) -> Vec<Vec<usize>> {
+    let segs = crate::solve::rigid::helix_segments(&case.pairs, min_bp);
+    let groups = crate::solve::junction::domain_groups(
+        &case.pos_built,
+        &segs,
+        &case.edges,
+        &case.edge_class,
+        true,
+    );
+    let mut out: Vec<Vec<usize>> = groups
+        .iter()
+        .map(|g| {
+            let set: std::collections::BTreeSet<usize> =
+                g.iter().flat_map(|&k| segs[k].iter().flat_map(|&(a, b)| [a, b])).collect();
+            set.into_iter().collect::<Vec<usize>>()
+        })
+        .filter(|g: &Vec<usize>| g.len() >= POSE_DOMAIN_MIN_NT)
+        .collect();
+    out.sort_by_key(|g| g[0]);
+    out
 }
 
 #[cfg(test)]

@@ -196,6 +196,65 @@ than an `inf` that aborts the line search.
 
 ---
 
+## `rnatwine-core/src/solve/dombend.rs`
+
+### Preconditioning the reduced solve
+
+From `pub fn domain_scales`.
+
+A rotation parameter is in radians and moves a nucleotide by its lever arm in
+nanometres; a translation parameter is already in nanometres. Unscaled, the two
+differ by the body's radius, and bodies differ from each other by their size,
+so no single line-search step length suits both and the minimiser spends its
+iterations looking for one.
+
+Measured at the built geometry across the twelve-design panel, the reduced
+gradient's four blocks — domain rotation, domain translation, stack bend, loose
+nucleotide — span 1.3e2 to 8.8e3 on the ten designs with more than one domain,
+and 1.6e11 to 2.5e12 on the two smallest. Dividing each rotation by its
+domain's lever arm compresses that spread by 1.10x to 4.00x on the seven
+designs where the rotation block is the extreme one, leaves it unchanged on
+the three where a translation is, and on the two smallest — whose rotation
+gradient is already ~1e-8 — makes it 4.5-5.0x wider.
+
+The lever arm must be measured over a domain's **nucleotides**. Per-stack
+centroid offsets are identically zero for a single-stack domain: those
+rotations then hit the floor and are scaled by `1/floor`, which is the opposite
+of the intent. A unit test asserts that a single-stack domain's lever arm comes
+from its nucleotides and is a hundred times the floor.
+
+The objective, the model and the returned iterate are unchanged — this is a
+change of variables — but the iterate path is not, so the result moves. On the
+panel the drive reaches the same or a lower energy in 45-70% of the iterations.
+
+### The stage progress test
+
+From `pub const DOM_BEND_STAGE_STALL`.
+
+The drive's stages are bounded by an iteration cap only, and on most designs
+four of the five make no pose change at all: the cap is reached at the rate the
+solver happens to crawl at. The test compares each block's energy drop per
+iteration against the rate the same stage opened at, and stops the stage when
+the ratio falls below the constant.
+
+It rides the minimiser as an `lbfgs::Observer` rather than restarting it every
+block. That matters: restarting discards the correction-pair memory, and
+measured on nine of the panel's designs a 200-iteration restart loop costs
+3-4x the whole solve — 86 s to 340 s on one of them. Watching in flight costs
+one `positions` call and one gradient pair per block, under 1.3% end to end,
+and leaves every reported energy bit-identical to an unwatched run.
+
+Two alternative statistics were measured on the same 2422 blocks. At the
+threshold where each forgoes the same ~3% of a stage's own energy drop, the
+reduced `|g|_inf` ratio cuts 60.2% of the drive's iterations and a per-block
+RMSD floor — upstream's own `stall_nm` — cuts 42.0%, against the rate test's
+65.5%. Smoothing the rate over 2, 3, 4 or 6 blocks only delays the exit at
+every threshold, and referring the rate to the whole drive's opening rate
+rather than the stage's own forgoes 39% of the work for the same cut. The
+single-block, stage-relative rate is the best of the four.
+
+---
+
 ## `rnatwine-core/src/solve/elastic.rs`
 
 ### Fixed-vertex removal in relax

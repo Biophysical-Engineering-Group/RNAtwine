@@ -2,6 +2,12 @@ use super::*;
 use crate::solve::junction::{find_junctions, COAXIAL_K_THETA};
 use crate::solve::termcheck::central_difference_max_rel;
 
+/// The instance's saturation cap in pN*nm. Every instance built here is capped; an
+/// uncapped one has no cap to read and the test that wants one says so.
+fn cap_of(t: &CrossoverAngle) -> f64 {
+    t.cap.expect("this instance was built with a cap")
+}
+
 /// Two side-by-side stacks joined at one end - the geometry of a real
 /// lattice crossover; `bend_deg` sets the angle between the two arms.
 pub(super) fn crossover_pair(
@@ -56,7 +62,7 @@ fn term_for(
         crate::units::NATURAL_CROSSOVER_ANGLE_DEG,
         band,
         CROSSOVER_K_BAND,
-        CROSSOVER_CAP_KCAL,
+        Some(CROSSOVER_CAP_KCAL),
         N_REF_BP,
         MIN_STACK_BP,
         &js,
@@ -107,7 +113,7 @@ fn a_forced_parallel_crossover_is_strained_at_the_built_geometry() {
         180.0 - built_angle(&t),
         None,
         CROSSOVER_K_BAND,
-        CROSSOVER_CAP_KCAL,
+        Some(CROSSOVER_CAP_KCAL),
         1.0,
         pos.len(),
         "crossover",
@@ -128,7 +134,7 @@ fn the_energy_saturates_at_the_cap_instead_of_growing_quadratically() {
     let (pos, segs) = crossover_pair(11, 0.0, 2.3);
     let t = term_for(&pos, &segs, None);
     let (e, _) = t.energy_gradient(&pos);
-    assert!(e < t.cap, "energy {e} must stay under the cap {}", t.cap);
+    assert!(e < cap_of(&t), "energy {e} must stay under the cap {}", cap_of(&t));
     // Check the shape at both ends: near rest and near saturation.
     let ang = built_angle(&t);
     for (delta_deg, tol) in [(0.5_f64, 0.02), (2.0, 0.05)] {
@@ -138,7 +144,7 @@ fn the_energy_saturates_at_the_cap_instead_of_growing_quadratically() {
             180.0 - (ang - delta_deg),
             None,
             CROSSOVER_K_BAND,
-            CROSSOVER_CAP_KCAL,
+            Some(CROSSOVER_CAP_KCAL),
             1.0,
             pos.len(),
             "crossover",
@@ -159,13 +165,17 @@ fn the_energy_saturates_at_the_cap_instead_of_growing_quadratically() {
         180.0 - 60.0,
         None,
         CROSSOVER_K_BAND,
-        CROSSOVER_CAP_KCAL,
+        Some(CROSSOVER_CAP_KCAL),
         1.0,
         pos.len(),
         "crossover",
     );
     let (e_far, g_far) = far.energy_gradient(&pos);
-    assert!(e_far > 0.999 * far.cap, "energy {e_far} should be saturated at the cap {}", far.cap);
+    assert!(
+        e_far > 0.999 * cap_of(&far),
+        "energy {e_far} should be saturated at the cap {}",
+        cap_of(&far)
+    );
     let ginf_far = g_far.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
     let ginf_near = t.energy_gradient(&pos).1.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
     assert!(
@@ -307,7 +317,7 @@ fn the_kl_coaxial_rest_is_the_median_of_the_formed_loops_and_absent_without_one(
         std::slice::from_ref(&kl),
         &bulges,
         KL_COAX_K,
-        KL_COAX_CAP_KCAL,
+        Some(KL_COAX_CAP_KCAL),
         6.0,
         6,
         1.02,
@@ -343,7 +353,7 @@ fn the_kl_coaxial_rest_is_the_median_of_the_formed_loops_and_absent_without_one(
         std::slice::from_ref(&kl),
         &bulges,
         KL_COAX_K,
-        KL_COAX_CAP_KCAL,
+        Some(KL_COAX_CAP_KCAL),
         6.0,
         6,
         1.02,
@@ -357,4 +367,74 @@ fn median_matches_numpy_on_even_and_odd_counts() {
     assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
     assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
     assert_eq!(median(&[]), None);
+}
+
+#[test]
+fn an_uncapped_instance_keeps_pulling_where_a_capped_one_has_saturated() {
+    // 74 deg of bend is just inside MAX_BUILT_BEND_DEG and far past saturation: the
+    // capped exponential is down by ~1e-6 there, which is the regime at issue.
+    let (pos, segments) = crossover_pair(12, 74.0, 2.0);
+    let js = find_junctions(&pos, &segments, COAXIAL_K_THETA, None);
+    let build = |cap: Option<f64>| {
+        CrossoverAngle::new(
+            &pos,
+            &segments,
+            crate::units::NATURAL_CROSSOVER_ANGLE_DEG,
+            Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG)),
+            CROSSOVER_K_BAND,
+            cap,
+            N_REF_BP,
+            MIN_STACK_BP,
+            &js,
+            MAX_BUILT_BEND_DEG,
+            1.0,
+        )
+    };
+    let capped = build(Some(CROSSOVER_CAP_KCAL));
+    let free = build(None);
+    assert_eq!(capped.len(), free.len(), "the same triples are restrained either way");
+    let (e_cap, g_cap) = capped.energy_gradient(&pos);
+    let (e_un, g_un) = free.energy_gradient(&pos);
+    let inf = |g: &[f64]| g.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    println!(
+        "capped E {e_cap:.4} |g|inf {:.4e}; uncapped E {e_un:.4} |g|inf {:.4e}",
+        inf(&g_cap),
+        inf(&g_un)
+    );
+    // This triple is well past saturation, so the capped force has all but vanished
+    // while the quadratic's grows with the deviation.
+    assert!(e_un > e_cap, "the quadratic must cost more than its own softening");
+    assert!(inf(&g_un) > 10.0 * inf(&g_cap), "and must still exert a restoring torque");
+}
+
+#[test]
+fn inside_the_band_uncapped_is_still_free() {
+    // The flag changes what happens OUTSIDE the flat-bottom band and nothing else.
+    let rec = AngleRecord {
+        far_a: vec![0],
+        mid: vec![1],
+        far_b: vec![2],
+        built_angle_deg: 180.0 - 0.5 * (NATURAL_BEND_LO_DEG + NATURAL_BEND_HI_DEG),
+        bodies: Some((0, 1)),
+        kl: None,
+    };
+    let mid_bend = 0.5 * (NATURAL_BEND_LO_DEG + NATURAL_BEND_HI_DEG);
+    let t = (180.0 - mid_bend).to_radians();
+    let pos = Positions::from_rows(&[[t.cos(), t.sin(), 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    for cap in [Some(CROSSOVER_CAP_KCAL), None] {
+        let term = CrossoverAngle::from_records(
+            vec![rec.clone()],
+            Vec::new(),
+            crate::units::NATURAL_CROSSOVER_ANGLE_DEG,
+            Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG)),
+            CROSSOVER_K_BAND,
+            cap,
+            1.0,
+            3,
+            "crossover",
+        );
+        let (e, g) = term.energy_gradient(&pos);
+        assert_eq!(e, 0.0, "inside the band the term is free, cap = {cap:?}");
+        assert!(g.iter().all(|&x| x == 0.0));
+    }
 }

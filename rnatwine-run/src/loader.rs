@@ -141,7 +141,7 @@ pub fn load_and_solve_paths(
 
     let t1 = std::time::Instant::now();
     let mut state = AssemblyState::default();
-    let out = pipeline::fold_plain(&mut case, flags, &mut state)
+    let out = pipeline::fold_plain(&mut case, flags, &mut state, None)
         .with_context(|| format!("fold_plain({name})"))?;
     let solve_s = t1.elapsed().as_secs_f64();
 

@@ -46,8 +46,14 @@ fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
 fn the_knob_count_is_the_number_this_track_reports() {
     // Reported in the CLI's structured output; must change with the count.
     // 55 + curvature_scale + crossover_rest_target + segment_split_declared
-    // + steric_relief + duplex_rest_source = 60.
-    assert_eq!(knobs().len(), 60, "the editable-knob count moved");
+    // + steric_relief + duplex_rest_source = 60, + axis_bend + ss_linker_free
+    // + crossover_uncapped = 63, + rigid_seed + rigid_seed_maxiter
+    // + rigid_seed_merge_stacked = 66, + twist_band = 67,
+    // + rigid_stage + rigid_stage_maxiter + rigid_stage_schedule = 70,
+    // + dom_bend + dom_bend_maxiter + dom_bend_schedule = 73,
+    // + bend_polish + bend_polish_maxiter = 75,
+    // + dom_bend_precondition + dom_bend_stage_stall = 77.
+    assert_eq!(knobs().len(), 77, "the editable-knob count moved");
     assert_eq!(NOT_KNOBS.len(), 3);
 }
 
@@ -235,12 +241,43 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
         // contradictory depends on the design, which config load cannot see. Moving the
         // check to build time (refuse when a retarget happened and no ramp will run)
         // would make this edit valid again.
+        // Likewise for the curvature wall: `axis_bend` is adopted, the two price the same
+        // observable about different rests, so turning the wall on alone asks for both.
+        // A caller that wants the wall turns the harmonic off in the same edit, and the
+        // refusal says so.
+        if k.name() == "curvature_wall" {
+            let e = validate(&f).expect_err("the wall with axis_bend must be refused").to_string();
+            assert!(
+                e.contains("axis_bend") && e.contains("curvature_wall"),
+                "the refusal must name both flags: {e}"
+            );
+            f.axis_bend = false;
+            validate(&f).expect("the wall validates once the harmonic is off");
+            continue;
+        }
         if k.name() == "kl_cage_ramp" {
             let e = validate(&f).expect_err("aform with no cage ramp must be refused").to_string();
             assert!(
                 e.contains("duplex_rest_source") && e.contains("kl_cage_ramp"),
                 "the refusal must name both flags: {e}"
             );
+            continue;
+        }
+        // The same shape for the two older reduced pre-solves. `dom_bend` is adopted and
+        // subsumes both, so turning one of them on alone asks for two pre-solves over the
+        // same coordinates and is refused. A caller that wants the older one turns the
+        // drive off in the same edit, and the refusal says so. Asserted rather than
+        // skipped, so the interaction stays specified here as the others are.
+        if k.name() == "rigid_seed" || k.name() == "rigid_stage" {
+            let e = validate(&f)
+                .expect_err("a second reduced pre-solve alongside dom_bend must be refused")
+                .to_string();
+            assert!(
+                e.contains("dom_bend") && e.contains(k.name()),
+                "the refusal must name both flags: {e}"
+            );
+            f.dom_bend = false;
+            validate(&f).expect("the older pre-solve validates once the drive is off");
             continue;
         }
         validate(&f)

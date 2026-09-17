@@ -125,6 +125,167 @@ pub const TWIST_DEGENERATE_PERP_NM: f64 = 0.005;
 /// Multiplies the undertwist side only - undertwisting opens backbone separation while overtwist merely shortens the helix, so the two are not equivalent.
 pub const TWIST_UNDER_PENALTY: f64 = 1.0;
 
+/// Half-width of the harmonic band on the UNDERTWIST side, degrees of true twist.
+///
+/// Measured: per-step twist of every in-stack base-pair step of two deposited RNA
+/// origami (391 steps, [`crate::model::helixfit::fit_segment`]'s derived axis) has median
+/// 33.176 deg/step and 1st/99th percentiles 29.075/41.116. The band is that central 98%
+/// interval expressed about the deposit median, which is the convention
+/// [`crate::pipeline::covalent_wall_band`] uses for the covalent step envelope, and it is
+/// applied the same way: as a deviation from the step's own rest. The model's ideal
+/// 32.730 sits 0.446 deg below that median, so centring on the ideal instead would move
+/// either edge by less than half a degree.
+///
+/// The spread is ASYMMETRIC, and the asymmetry is the physics: a deposited origami duplex
+/// overtwists nearly twice as far as it undertwists. The thermal figure
+/// `sqrt(kT h / C_TORSION)` = 3.0372 deg/step ([`crate::solve::curvature`]'s conditioning
+/// taper uses it) is the free-dsRNA one-sigma, 1.35x narrower than this side of the band —
+/// the same order, so the band does not forbid a thermal fluctuation.
+pub const TWIST_BAND_UNDER_DEG: f64 = 4.10;
+
+/// Half-width of the harmonic band on the OVERTWIST side, degrees of true twist.
+///
+/// The 99th percentile of the same 391 deposited steps, about the same median; see
+/// [`TWIST_BAND_UNDER_DEG`] for the measurement. Nearly twice the undertwist side.
+pub const TWIST_BAND_OVER_DEG: f64 = 7.94;
+
+/// `d(diagB)/d(twist)` of an ideal A-form step, nm per radian.
+///
+/// The bend-sensitive cross-diagonal is the coordinate a base-pair step unwinds along:
+/// six fixed distances make the step rigid, and of those only this diagonal changes at
+/// first order with twist. Central difference of the ideal duplex's `diagB` at
+/// [`crate::model::helixfit::AFORM_TWIST_DEG`]; the sign is dropped since only the square
+/// enters. `the_diagonal_lever_is_the_ideal_duplexs_own_derivative` asserts it against
+/// that geometry.
+pub const DIAGB_PER_TWIST_NM: f64 = 0.514_384;
+
+/// Per-step twist stiffness the term reaches one band half-width past the band edge,
+/// pN*nm/rad^2.
+///
+/// Derived, not chosen, and by the rule [`crate::units::K_COVALENT_WALL`] already sets:
+/// a deformation leaving its deposit-derived envelope costs what UNPAIRING costs. That
+/// currency is the effective base-pair rung stiffness, and [`DIAGB_PER_TWIST_NM`]
+/// transports it into the twist coordinate through the geometry that couples the two.
+/// Reads 19844 pN*nm/rad^2, 13.03x [`K_TWIST_ONE_TURN`] — the model's standing defect is
+/// the reverse of RNA's, charging 9.3x less to unwind a duplex than to unpair it.
+///
+/// Must exceed [`K_TWIST_ONE_TURN`] or the cubic continuation's coefficient turns
+/// negative and the term stops being monotone; both are compile-time constants and
+/// `the_wall_stiffness_exceeds_the_harmonic_one` asserts it.
+pub const K_TWIST_WALL: f64 =
+    crate::units::K_COVALENT_WALL * DIAGB_PER_TWIST_NM * DIAGB_PER_TWIST_NM;
+
+/// Width multiplier of each stage the band is narrowed through before the final relax.
+///
+/// A continuation in the band's own coordinate, not in a stiffness — the shape
+/// [`crate::solve::cageramp::DUPLEX_REST_STAGE_FRACTIONS`] uses for the same reason, that
+/// what has to travel is a DISTANCE. Softening the wall instead does not work and was
+/// measured doing so: with the wall's excess scaled 1e-3, 1e-2, 1e-1 the stages are
+/// the plain harmonic, the structure reaches the ladders inside them, and restoring the
+/// full wall then finds every ladder step a quarter of a turn outside the band. On the
+/// 4251-nt design that run exits its final relax after ONE iteration at grad ratio
+/// 1.2e-2 with 21 ladder stacks — worse than no band, and the same exit the curvature
+/// wall shipped off for.
+///
+/// The first stage's undertwist edge is `8 * 4.10` = 32.80 deg, 0.07 deg above
+/// [`crate::model::helixfit::AFORM_TWIST_DEG`] = 32.730: a step cannot undertwist further than
+/// its own twist without counter-winding, so stage one bands nothing the model can
+/// reach and is the unbanded term. Each stage then halves, so no stage finds a step more
+/// than its own half-width outside the band.
+pub const TWIST_BAND_RAMP_WIDTHS: [f64; 3] = [8.0, 4.0, 2.0];
+
+/// Iteration cap of one band continuation stage. A stage is a warm start, not a result.
+pub const TWIST_BAND_RAMP_STAGE_MAXITER: usize = 3000;
+
+/// The band a step's twist stays harmonic inside, and the stiffness it reaches beyond.
+///
+/// Half-widths are TRUE twist; a step whose observable has gain `g` measures them at
+/// `g * w`, so the band and the stiffness transform together and one construction serves
+/// both [`TwistAxis`] observables.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TwistBand {
+    /// Undertwist half-width, radians of true twist.
+    pub under: f64,
+    /// Overtwist half-width, radians.
+    pub over: f64,
+    /// Stiffness one half-width past the edge, pN*nm/rad^2, in true-twist coordinates.
+    pub k_wall: f64,
+}
+
+impl TwistBand {
+    /// The deposit band ([`TWIST_BAND_UNDER_DEG`], [`TWIST_BAND_OVER_DEG`]) at
+    /// [`K_TWIST_WALL`].
+    #[must_use]
+    pub fn deposits() -> Self {
+        Self {
+            under: TWIST_BAND_UNDER_DEG.to_radians(),
+            over: TWIST_BAND_OVER_DEG.to_radians(),
+            k_wall: K_TWIST_WALL,
+        }
+    }
+
+    /// Half-width on the side deviation `d` lies on, radians.
+    #[must_use]
+    pub fn half_width(&self, d: f64) -> f64 {
+        if d < 0.0 {
+            self.under
+        } else {
+            self.over
+        }
+    }
+}
+
+/// Energy and `dE/d|d|` of one step's deviation `d` at stiffness `k`, banded at
+/// half-width `w` with wall stiffness `k_wall`.
+///
+/// Inside the band this is the plain harmonic. Beyond it the stiffness rises LINEARLY in
+/// the overshoot, from `k` at the edge to `k_wall` one half-width out, which makes the
+/// energy a cubic in the overshoot and the join C2: value, slope and curvature all match
+/// the harmonic's at the edge. No clamp and no kink, so the gradient stays finite and
+/// smooth everywhere — a one-sided barrier with a jump in either is what made the
+/// curvature wall unsearchable.
+fn banded(d: f64, k: f64, w: f64, k_wall: f64) -> (f64, f64) {
+    let a = d.abs();
+    if a <= w {
+        return (0.5 * k * a * a, k * a);
+    }
+    let x = a - w;
+    let rise = (k_wall - k) / w;
+    let e = 0.5 * k * w * w + k * w * x + 0.5 * k * x * x + rise / 6.0 * x * x * x;
+    let de = k * w + k * x + 0.5 * rise * x * x;
+    (e, de)
+}
+
+/// What one band continuation stage did, mirroring
+/// [`crate::solve::axisbend::AxisBendRampStage`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TwistBandRampStage {
+    /// Width multiplier on both band half-widths this stage ran at.
+    pub scale: f64,
+    /// Iterations the stage took.
+    pub n_iter: usize,
+    /// Energy at the end of the stage, pN*nm. Under the softened wall, so it is not
+    /// comparable to the final energy or to another stage's.
+    pub energy: f64,
+    /// How the stage terminated. Reported per stage, so a stage that stalled at the cap
+    /// is visible instead of being hidden by the final relax's own label.
+    pub termination: crate::model::Termination,
+}
+
+impl TwistBandRampStage {
+    /// One report line: scale, iterations, energy, termination — the cage ramp's shape.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "band width x{:<7} {:>6} iteration(s)  E {:>16.3}  {}",
+            self.scale,
+            self.n_iter,
+            self.energy,
+            self.termination.as_str()
+        )
+    }
+}
+
 /// One restrained base-pair step: `(a1, b1, a2, b2)` nucleotide indices.
 pub type TwistStep = (usize, usize, usize, usize);
 
@@ -345,6 +506,9 @@ pub struct TwistTerm {
     /// Per-step stiffness factor: `1 / gain^2` of the observable for the step's stack
     /// ([`short_stack_gain`]); all 1.0 under [`TwistAxis::Midpoint`].
     pub k_scale: Vec<f64>,
+    /// Band the harmonic holds inside; `None` is the unbounded quadratic, which is what
+    /// the term was before the band existed and what `twist_band = false` reproduces.
+    pub band: Option<TwistBand>,
 }
 
 impl TwistTerm {
@@ -370,12 +534,16 @@ impl TwistTerm {
             axis: TwistAxis::Midpoint,
             chords: Vec::new(),
             k_scale: Vec::new(),
+            band: None,
         }
     }
 
     /// Build from the built geometry about the chosen chord.
     ///
     /// `k` is the stiffness for that observable ([`K_TWIST`] or [`K_TWIST_ONE_TURN`]); the caller picks it, since the two are calibrated in different coordinates.
+    ///
+    /// `band`'s wall stiffness takes the same `scale_factor` as `k`, so scaling the term
+    /// scales the band's steepness with it and the ratio the wall is derived from holds.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn with_axis(
@@ -387,17 +555,26 @@ impl TwistTerm {
         scale_factor: f64,
         under_penalty: f64,
         axis: TwistAxis,
+        band: Option<TwistBand>,
     ) -> Self {
+        let band = band.map(|b| TwistBand { k_wall: b.k_wall * scale_factor, ..b });
+        debug_assert!(
+            band.is_none_or(|b| b.k_wall > k * scale_factor),
+            "the band's wall stiffness must exceed the harmonic's or the continuation is not monotone"
+        );
         match axis {
-            TwistAxis::Midpoint => Self::new(
-                pos_built,
-                segments,
-                k,
-                exclude_pairs,
-                min_bp,
-                scale_factor,
-                under_penalty,
-            ),
+            TwistAxis::Midpoint => Self {
+                band,
+                ..Self::new(
+                    pos_built,
+                    segments,
+                    k,
+                    exclude_pairs,
+                    min_bp,
+                    scale_factor,
+                    under_penalty,
+                )
+            },
             TwistAxis::OneTurn => {
                 let with_len = one_turn_steps_with_len(segments, exclude_pairs, min_bp);
                 let phi0 =
@@ -414,6 +591,7 @@ impl TwistTerm {
                     axis,
                     chords,
                     k_scale,
+                    band,
                 }
             }
         }
@@ -453,6 +631,38 @@ impl TwistTerm {
                 phi_and_grad_one_turn(pos, (self.steps[idx], lo, hi)).0
             }
         }
+    }
+
+    /// Gain of step `idx`'s observable against true twist.
+    ///
+    /// `k_scale` holds `1 / gain^2` for the one-turn chord, and the midpoint chord's gain
+    /// sits in [`K_TWIST`] instead of in `k_scale`, so the two cases read differently.
+    fn obs_gain(&self, idx: usize) -> f64 {
+        match self.axis {
+            TwistAxis::Midpoint => TWIST_OBS_GAIN,
+            TwistAxis::OneTurn => self.k_scale.get(idx).copied().unwrap_or(1.0).sqrt().recip(),
+        }
+    }
+
+    /// Steps whose deviation leaves the band, as `(undertwisted, overtwisted)`.
+    ///
+    /// Both zero when no band is set, which is not the same statement as "every step is
+    /// inside a band": there is no band to be outside of.
+    #[must_use]
+    pub fn outside_band(&self, pos: &Positions) -> (usize, usize) {
+        let Some(b) = self.band else { return (0, 0) };
+        let mut out = (0, 0);
+        for (i, d) in self.deviation_deg(pos).iter().enumerate() {
+            let d = d.to_radians();
+            if d.abs() > b.half_width(d) * self.obs_gain(i) {
+                if d < 0.0 {
+                    out.0 += 1;
+                } else {
+                    out.1 += 1;
+                }
+            }
+        }
+        out
     }
 
     /// Number of restrained steps.
@@ -508,10 +718,28 @@ impl TwistTerm {
             let (phi, slots, n) = self.step_phi_grad(pos, idx);
             let raw = phi - self.phi0[idx];
             let d = raw.sin().atan2(raw.cos());
-            let k_step = self.k * self.k_scale.get(idx).copied().unwrap_or(1.0);
+            let scale = self.k_scale.get(idx).copied().unwrap_or(1.0);
+            let k_step = self.k * scale;
             let kk = if d < 0.0 { k_step * self.under_penalty } else { k_step };
-            e += 0.5 * kk * d * d;
-            let coef = kk * d;
+            let (e_step, de) = match self.band {
+                None => (0.5 * kk * d * d, kk * d.abs()),
+                Some(b) => {
+                    // The observable's gain carries the band edge and the wall stiffness
+                    // into the coordinate this step is measured in: a deviation reads
+                    // `gain * d_true`, so an edge scales UP by the gain and a stiffness
+                    // DOWN by its square, which is the same transform `k` itself took.
+                    // Read from the gain and not from `k_scale`: under the one-turn chord
+                    // the two agree (`k_scale = 1 / gain^2`), but the midpoint chord's
+                    // gain sits in [`K_TWIST`] with `k_scale` left empty, and scaling the
+                    // wall by that would leave it gain^2 = 2.05x too stiff.
+                    let gain = self.obs_gain(idx);
+                    let kw =
+                        b.k_wall / (gain * gain) * if d < 0.0 { self.under_penalty } else { 1.0 };
+                    banded(d, kk, b.half_width(d) * gain, kw)
+                }
+            };
+            e += e_step;
+            let coef = de * d.signum();
             // Slots sharing a site (a chord end on a rung pair) sum, as the chain rule requires.
             for &(nt, dphi) in &slots[..n] {
                 for c in 0..3 {

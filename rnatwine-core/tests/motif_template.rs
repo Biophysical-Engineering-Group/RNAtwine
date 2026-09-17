@@ -392,7 +392,7 @@ fn the_flank_cage_holds_the_step_into_the_loop_at_the_deposit_length() {
 
         // Relax under the adopted flags: the long steps end near the deposit length.
         let mut st = pipeline::AssemblyState::default();
-        let out = pipeline::fold_plain(&mut case, &cfg.flags, &mut st).expect("fold");
+        let out = pipeline::fold_plain(&mut case, &cfg.flags, &mut st, None).expect("fold");
         for &(u, v, r) in &long {
             let l = out.pos.dist(u, v);
             assert!((l - r).abs() < 0.03, "{name}: step {u}-{v} relaxed to {l} nm, motif {r}");

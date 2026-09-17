@@ -4,6 +4,7 @@
 
 pub mod elastic;
 
+pub mod axisbend;
 pub mod bendbalance;
 pub mod cageramp;
 pub mod capsule;
@@ -13,6 +14,7 @@ pub mod contact;
 pub mod crossover;
 pub mod curl;
 pub mod curvature;
+pub mod dombend;
 pub mod gradcheck;
 pub mod graph;
 pub mod junction;

@@ -53,16 +53,19 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_sixteen_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_nineteen_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
-    // wall, the seam stack step, the flank cage, the all-atom steric relief and the
-    // three physics values the references were generated under. `curvature_wall` is NOT
-    // here: it is off in both sets, being opt-in. `duplex_rest_source` IS here: the
-    // adopted set takes a grossly misplaced pair's rests from A-form, the legacy set
-    // keeps the built lengths. A seventeenth means an adopted default leaked into the
-    // legacy set (or the reverse); a missing one means a legacy pin was dropped and a
-    // moved default now moves the goldens.
+    // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
+    // adopted stiffness-hierarchy terms and the three physics values the references were
+    // generated under. `curvature_wall` is NOT here: it is off in both sets, being
+    // opt-in, and `ss_linker_free` is off in both for the same reason.
+    // `duplex_rest_source` IS here: the adopted set takes a grossly misplaced pair's
+    // rests from A-form, the legacy set keeps the built lengths. `dom_bend` IS here: the
+    // reduced pre-solve is an adopted default and is pinned OFF in the parity set, since
+    // the Python references were generated with no pre-solve. A twentieth means an
+    // adopted default leaked into the legacy set (or the reverse); a missing one means a
+    // legacy pin was dropped and a moved default now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
     let mut differ: Vec<&str> =
         FLAGS.iter().filter(|s| (s.get)(&a) != (s.get)(&l)).map(|s| s.name).collect();
@@ -70,11 +73,14 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_sixteen_fields() {
     assert_eq!(
         differ,
         [
+            "axis_bend",
             "backbone_wall",
             "coaxial_seam_stack",
             "crossover_rest_source",
+            "crossover_uncapped",
             "crossover_unit",
             "curl_scale",
+            "dom_bend",
             "duplex_rest_source",
             "k_diagonal_bend",
             "k_stack_scale",
@@ -197,7 +203,24 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `segment_split_declared` (split a stack at a declared bulge) has none either: 106.
     // `steric_relief` (all-atom steric relief in the exporter) has none either: 107.
     // `duplex_rest_source` (where a rung and its diagonals rest) has none either: 108.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 108);
+    // `axis_bend` (two-sided axis-curvature harmonic) has none either: 109.
+    // `ss_linker_free` (softened one-sided single-stranded steps) has none either: 110.
+    // `crossover_uncapped` (crossover angle term without its cap) has none either: 111.
+    // `rigid_seed` (bounded rigid-body seed before the fold) has none either: 112.
+    // `rigid_seed_maxiter` (its iteration budget) has none either: 113.
+    // `rigid_seed_merge_stacked` (fuse adjacent stacks into one seed body): 114.
+    // `twist_band` (harmonic only inside the deposit twist band) has none either: 115.
+    // `rigid_stage` (staged rigid-body drive before the fold) has none either: 116.
+    // `rigid_stage_maxiter` (its per-stage iteration budget) has none either: 117.
+    // `rigid_stage_schedule` (which cage schedule it walks) has none either: 118.
+    // `dom_bend` (domain-bend drive before the fold) has none either: 119.
+    // `dom_bend_maxiter` (its per-stage iteration budget) has none either: 120.
+    // `dom_bend_schedule` (which cage schedule it walks) has none either: 121.
+    // `bend_polish` (per-stack bending relax before the continuations): 122.
+    // `bend_polish_maxiter` (its iteration budget) has none either: 123.
+    // `dom_bend_precondition` (length scales for the reduced solves): 124.
+    // `dom_bend_stage_stall` (relative-progress exit for one stage): 125.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 125);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -255,7 +278,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 63, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 80, "the in-scope flag count moved");
 }
 
 #[test]
@@ -306,6 +329,14 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 assert_ne!(t, "per_step");
                 FlagValue::Text("per_step".to_string())
             }
+            FlagValue::Text(t) if s.name == "rigid_stage_schedule" => {
+                assert_ne!(t, "full");
+                FlagValue::Text("full".to_string())
+            }
+            FlagValue::Text(t) if s.name == "dom_bend_schedule" => {
+                assert_ne!(t, "full");
+                FlagValue::Text("full".to_string())
+            }
             FlagValue::Text(t) if s.name == "crossover_rest_target" => {
                 assert_ne!(t, "deposit");
                 FlagValue::Text("deposit".to_string())
@@ -354,9 +385,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        61,
-        "rendered {} keys; 61 in-scope flags render unconditionally \
-             (63 minus the two reference paths, which are None here)",
+        78,
+        "rendered {} keys; 78 in-scope flags render unconditionally \
+             (80 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -364,7 +395,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 63);
+    assert_eq!(f.to_toml_table().len(), 80);
 }
 
 #[test]
@@ -428,6 +459,60 @@ fn the_weld_cage_flag_is_refused_without_the_motif_and_with_formed_rests() {
 }
 
 #[test]
+fn the_domain_bend_drive_refuses_a_zero_budget_and_a_second_pre_solve() {
+    // A zero stage budget hands back the built geometry, which is what the flag being
+    // off already expresses.
+    let e = Config::from_toml("[flags]\ndom_bend = true\ndom_bend_maxiter = 0\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("dom_bend_maxiter = 0") && e.contains("dom_bend = false"), "{e}");
+    // Two reduced pre-solves over overlapping coordinates: only the second's pose
+    // reaches the continuations, so one handoff in the report would be dead.
+    for other in ["rigid_seed", "rigid_stage"] {
+        let e = Config::from_toml(&format!("[flags]\ndom_bend = true\n{other} = true\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("dom_bend") && e.contains(other), "{e}");
+    }
+    let c = Config::from_toml("[flags]\ndom_bend = true\n").expect("dom_bend alone");
+    assert!(c.flags.dom_bend);
+    assert_eq!(c.flags.dom_bend_maxiter, crate::solve::dombend::DOM_BEND_MAXITER);
+    // The measured schedule on this model, not the one the upstream docstring asks for:
+    // the three-domain design folds to E 9291 with 10 hard clashes under the ramp against
+    // 21280 and 30 going straight to full strength, and on the panel "full" costs up to
+    // +102.8% energy where "ramp" costs +5.6% on the same design.
+    assert_eq!(c.flags.dom_bend_schedule, crate::solve::rigid::StageSchedule::Ramp);
+    assert_eq!(Flags::adopted().dom_bend_schedule, crate::solve::rigid::StageSchedule::Ramp);
+    // ON in the shipped sets, and pinned OFF in the parity set: the Python references were
+    // generated with no reduced pre-solve.
+    assert!(Flags::default().dom_bend);
+    assert!(Flags::adopted().dom_bend);
+    assert!(!Flags::legacy_python().dom_bend);
+    assert_eq!(Flags::legacy_python().dom_bend_schedule, crate::solve::rigid::StageSchedule::Ramp);
+}
+
+#[test]
+fn the_bending_polish_refuses_a_zero_budget_and_ships_off() {
+    // A zero budget does not hand the stage's input back - the driver takes its first
+    // iteration before testing the cap - so the run would move the structure by a step no
+    // report describes as a stage. That is the refusal's reason.
+    let e = Config::from_toml("[flags]\nbend_polish = true\nbend_polish_maxiter = 0\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("bend_polish_maxiter = 0") && e.contains("bend_polish = false"), "{e}");
+    // Independent of the drive, as upstream's own hand-off is: it runs whether or not a
+    // reduced pre-solve preceded it, so no combination of the two is refused.
+    let c = Config::from_toml("[flags]\nbend_polish = true\n").expect("bend_polish alone");
+    assert!(c.flags.bend_polish);
+    assert_eq!(c.flags.bend_polish_maxiter, crate::solve::dombend::BEND_POLISH_MAXITER);
+    // OFF in every shipped set: measured on the panel it raises the energy on four designs
+    // and by three decades on one, and its bend block leaves the isometric regime.
+    assert!(!Flags::default().bend_polish);
+    assert!(!Flags::adopted().bend_polish);
+    assert!(!Flags::legacy_python().bend_polish);
+}
+
+#[test]
 fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     let d = Flags::default();
     assert_eq!(d.kl_template_source, crate::model::build::TemplateChoice::Motif);
@@ -466,7 +551,11 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     assert!(!l.coaxial_seam_stack, "the references were generated with hinged seams");
     assert!(!l.kl_flank_motif, "the references were generated with free flanks");
     assert!(!l.steric_relief, "the references were generated with no steric relief");
+    assert!(!l.axis_bend, "the references predate the axis-bend harmonic");
+    assert!(!l.crossover_uncapped, "and the uncapped crossover angle term");
     let restored = Flags {
+        axis_bend: true,
+        crossover_uncapped: true,
         backbone_wall: true,
         coaxial_seam_stack: true,
         kl_flank_motif: true,
@@ -483,6 +572,8 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         k_stack_scale: crate::units::K_STACK_SCALE,
         k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
         curl_scale: crate::units::CURL_SCALE,
+        // The nineteenth: an adopted default, pinned off in the parity set.
+        dom_bend: true,
         ..l
     };
     assert_eq!(restored, Flags::adopted());
@@ -561,4 +652,53 @@ fn aform_duplex_rests_without_the_cage_ramp_are_refused() {
     assert!(m.contains("duplex_rest_source") && m.contains("kl_cage_ramp"), "{m}");
     // Both on is accepted, and the adopted default has the ramp on already.
     assert!(Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\n").is_ok());
+}
+
+#[test]
+fn axis_bend_together_with_the_curvature_wall_is_refused() {
+    // Both price the same observable, and their harmonics rest in different places.
+    let e = Config::from_toml("[flags]\naxis_bend = true\ncurvature_wall = true\n").unwrap_err();
+    let m = e.to_string();
+    assert!(m.contains("axis_bend") && m.contains("curvature_wall"), "{m}");
+    assert!(Config::from_toml("[flags]\naxis_bend = true\n").is_ok());
+    // `axis_bend` is ON by default, so asking for the wall alone is asking for both and
+    // is refused. The message says so, since the default is what the config did not
+    // write; a config that wants the wall turns the harmonic off in the same table.
+    let e = Config::from_toml("[flags]\ncurvature_wall = true\n").unwrap_err();
+    let m = e.to_string();
+    assert!(m.contains("axis_bend = false"), "the refusal must name the way out: {m}");
+    assert!(Config::from_toml("[flags]\ncurvature_wall = true\naxis_bend = false\n").is_ok());
+}
+
+#[test]
+fn a_rigid_seed_with_no_iteration_budget_is_refused() {
+    // Zero iterations hands the fold the geometry it already builds, so the flag would
+    // report a seed that did nothing; that run is `rigid_seed = false`.
+    let e = Config::from_toml("[flags]\nrigid_seed = true\nrigid_seed_maxiter = 0\n").unwrap_err();
+    let m = e.to_string();
+    assert!(m.contains("rigid_seed") && m.contains("rigid_seed_maxiter"), "{m}");
+    assert!(m.contains("rigid_seed = false"), "the refusal must name the way out: {m}");
+    // A budget is accepted - but the seed is a SECOND reduced pre-solve and the domain
+    // drive is now an adopted default, so a config asking for the seed must turn the
+    // drive off in the same breath. That is the pre-solve refusal working, not a new rule.
+    assert!(Config::from_toml(
+        "[flags]\nrigid_seed = true\nrigid_seed_maxiter = 25\ndom_bend = false\n"
+    )
+    .is_ok());
+    let both = Config::from_toml("[flags]\nrigid_seed = true\nrigid_seed_maxiter = 25\n")
+        .unwrap_err()
+        .to_string();
+    assert!(both.contains("rigid_seed") && both.contains("dom_bend"), "{both}");
+    // A zero budget with the seed off is not a contradiction: nothing reads it.
+    assert!(Config::from_toml("[flags]\nrigid_seed_maxiter = 0\n").is_ok());
+}
+
+#[test]
+fn ss_linker_free_without_the_backbone_wall_is_refused() {
+    // The wall entry is where the freed step's only lower bound lives.
+    let e =
+        Config::from_toml("[flags]\nss_linker_free = true\nbackbone_wall = false\n").unwrap_err();
+    let m = e.to_string();
+    assert!(m.contains("ss_linker_free") && m.contains("backbone_wall"), "{m}");
+    assert!(Config::from_toml("[flags]\nss_linker_free = true\n").is_ok());
 }

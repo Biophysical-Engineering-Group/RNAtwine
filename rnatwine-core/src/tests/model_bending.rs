@@ -237,3 +237,73 @@ fn an_explicit_axis_overrides_the_pca_estimate() {
     // Degenerate axis is refused rather than producing NaN.
     assert!(apply_bend(&p, 30.0, 0.35, 0.0, 0.0, Some([0.0, 0.0, 0.0]), RISE_ANG).is_err());
 }
+
+/// A short ideal-duplex-like point set already aligned on +z, Angstrom.
+fn bend_points() -> Vec<crate::geom::Vec3> {
+    let mut v = Vec::new();
+    for k in 0..12 {
+        let t = k as f64 * RISE_ANG;
+        let a = k as f64 * 32.7_f64.to_radians();
+        v.push([7.5 * a.cos(), 7.5 * a.sin(), t]);
+        v.push([7.5 * (a + 1.42).cos(), 7.5 * (a + 1.42).sin(), t - 2.7]);
+    }
+    v
+}
+
+#[test]
+fn the_cartesian_bend_is_the_identity_at_zero_and_continuous_at_the_origin() {
+    let p = bend_points();
+    let pre = bend_prepare(&p, MIN_FRAC_FIXED, RISE_ANG).expect("prepare");
+    let at0 = bend_core(0.0, 0.0, &pre);
+    let mut worst = 0.0_f64;
+    for (a, b) in at0.iter().zip(p.iter()) {
+        worst = worst.max(crate::geom::norm(sub(*a, *b)));
+    }
+    assert!(worst < 1e-10, "zero bend moved a point by {worst:e} A");
+    // `apply_bend` leaves the body rigidly spun by the bend phase, which makes an
+    // infinitesimal step in `by` from the origin swing the whole helix; the phase
+    // rotation is undone here, so the same step must move nothing.
+    let tiny = bend_core(0.0, 1e-6, &pre);
+    let mut jump = 0.0_f64;
+    for (a, b) in tiny.iter().zip(p.iter()) {
+        jump = jump.max(crate::geom::norm(sub(*a, *b)));
+    }
+    assert!(jump < 1e-6, "a 1e-6 deg step in by displaced a point by {jump:e} A");
+}
+
+#[test]
+fn the_bend_jacobian_agrees_with_a_finer_central_difference() {
+    let p = bend_points();
+    let pre = bend_prepare(&p, MIN_FRAC_FIXED, RISE_ANG).expect("prepare");
+    for &(bx, by) in &[(0.0, 0.0), (4.0, -2.0), (-9.0, 13.0), (25.0, 0.0)] {
+        let (_, dbx, dby) = bend_vector_jac(bx, by, &pre);
+        // Probed a decade finer than the Jacobian's own step, which is where truncation
+        // and round-off cross for this map.
+        let h = 1e-5;
+        let (px, mx) = (bend_core(bx + h, by, &pre), bend_core(bx - h, by, &pre));
+        let (py, my) = (bend_core(bx, by + h, &pre), bend_core(bx, by - h, &pre));
+        let mut worst = 0.0_f64;
+        for i in 0..p.len() {
+            for c in 0..3 {
+                worst = worst.max((dbx[i][c] - (px[i][c] - mx[i][c]) / (2.0 * h)).abs());
+                worst = worst.max((dby[i][c] - (py[i][c] - my[i][c]) / (2.0 * h)).abs());
+            }
+        }
+        assert!(worst < 1e-5, "bend Jacobian off by {worst:e} A/deg at ({bx}, {by})");
+    }
+}
+
+#[test]
+fn the_cartesian_bend_preserves_the_contour_it_is_measured_on() {
+    // Isometry is the property the map is for: the axial spacing of the centreline is
+    // the rise, whatever the bend, so total contour is fixed.
+    let p = bend_points();
+    let pre = bend_prepare(&p, MIN_FRAC_FIXED, RISE_ANG).expect("prepare");
+    let contour = |v: &[crate::geom::Vec3]| -> f64 {
+        (1..v.len()).map(|i| crate::geom::norm(sub(v[i], v[i - 1]))).sum()
+    };
+    let c0 = contour(&bend_core(0.0, 0.0, &pre));
+    // At MAX_DEG_PER_BP over an 11-step span the width error upstream measures is 0.3%.
+    let c1 = contour(&bend_core(MAX_DEG_PER_BP * 11.0, 0.0, &pre));
+    assert!((c1 / c0 - 1.0).abs() < 0.02, "contour changed by {:.3}%", 100.0 * (c1 / c0 - 1.0));
+}

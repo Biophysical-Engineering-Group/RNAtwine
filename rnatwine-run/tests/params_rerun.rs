@@ -49,7 +49,7 @@ fn solve(dat: &PathBuf, flags: &Flags, reference: Option<&PathBuf>) -> Solved {
         let f = DesignFiles::discover(r).expect("reference");
         (f.dat, f.txt)
     });
-    session::solve_blocking(&files, flags, refs.as_ref(), None)
+    session::solve_blocking(&files, flags, refs.as_ref(), None, None)
         .expect("solve")
         .expect("not cancelled without an observer")
 }

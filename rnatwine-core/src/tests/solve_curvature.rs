@@ -684,3 +684,110 @@ fn the_coherent_window_is_one_helical_turn() {
     assert_eq!(CurvScale::Coherent.baseline_steps(), CURV_COHERENT_WINDOW_BP - 5);
     assert_eq!(CurvScale::PerStep.baseline_steps(), 1, "the per-step reduction must stay per-step");
 }
+
+/// The conditioning an A-form step of twist `tau_deg` would read, in units of
+/// [`AXIS_CROSS_AFORM_NM2`].
+///
+/// The rung's axial component is common to both rungs of a step and cancels in the
+/// difference, so the difference has length `4 r_bb sin(delta/2) sin(tau/2)` and two
+/// consecutive differences are separated by `tau`.
+fn cond_of_twist(tau_deg: f64) -> f64 {
+    use crate::model::helixfit::{AFORM_DELTA_DEG, AFORM_R_BB_NM};
+    let t = tau_deg.to_radians();
+    let g = 4.0 * AFORM_R_BB_NM * (AFORM_DELTA_DEG.to_radians() / 2.0).sin() * (t / 2.0).sin();
+    g * g * t.sin() / AXIS_CROSS_AFORM_NM2
+}
+
+#[test]
+fn the_a_form_cross_product_is_the_conditioning_unit() {
+    use crate::model::helixfit::{ideal_duplex as id, HelixParams};
+    let (ia, ib) = id(4, HelixParams::default()).expect("4 bp");
+    let rung = |k: usize| crate::geom::sub(ib[k], ia[k]);
+    let g0 = crate::geom::sub(rung(1), rung(0));
+    let g1 = crate::geom::sub(rung(2), rung(1));
+    let measured = crate::geom::norm(crate::linalg::cross(g0, g1));
+    let err = (measured - AXIS_CROSS_AFORM_NM2).abs();
+    println!(
+        "A-form |g| {:.6} nm, |g x g'| {measured:.6} nm^2 vs the constant \
+         {AXIS_CROSS_AFORM_NM2:.6}, error {err:.2e}",
+        crate::geom::norm(g0)
+    );
+    assert!(err < 1.0e-5, "the conditioning unit has drifted off the duplex: {err:.3e} nm^2");
+    // Self-consistency of the closed form the taper band is derived through.
+    let closed = cond_of_twist(crate::model::helixfit::AFORM_TWIST_DEG);
+    assert!((closed - 1.0).abs() < 1.0e-4, "A-form must read 1.0 by construction, reads {closed}");
+}
+
+#[test]
+fn the_taper_band_is_the_thermal_twist_fluctuation() {
+    // sqrt(kT h / C) from the twist term's own modulus: the angle a duplex step's
+    // twist wanders by at 300 K.
+    let sigma_deg = (KT_PN_NM * RISE_NM / crate::solve::twist::C_TORSION).sqrt().to_degrees();
+    let (lo, hi) = (cond_of_twist(sigma_deg), cond_of_twist(5.0 * sigma_deg));
+    println!(
+        "sigma {sigma_deg:.4} deg/step (A-form is {:.2} of them); band {lo:.3e} to {hi:.3e} \
+         against the shipped {AXIS_COND_LO:.3e} to {AXIS_COND_HI:.3e}",
+        crate::model::helixfit::AFORM_TWIST_DEG / sigma_deg
+    );
+    assert!(
+        (sigma_deg - TWIST_THERMAL_SIGMA_DEG).abs() < 1.0e-3,
+        "the thermal twist fluctuation has drifted: {sigma_deg} vs {TWIST_THERMAL_SIGMA_DEG}"
+    );
+    assert!((lo - AXIS_COND_LO).abs() / lo < 1.0e-3, "AXIS_COND_LO is not one sigma: {lo:.6e}");
+    assert!((hi - AXIS_COND_HI).abs() / hi < 1.0e-3, "AXIS_COND_HI is not five sigma: {hi:.6e}");
+    // The band must not reach a duplex the design tool drew, or the term would be
+    // tapered on geometry it was calibrated against.
+    assert!(AXIS_COND_HI < 0.5, "the band reaches A-form conditioning, which is 1.0");
+}
+
+#[test]
+fn a_run_is_cut_where_its_built_register_does_not_continue() {
+    // Two ideal duplexes end to end, the second rotated about the join so the pairing
+    // register does not continue through it - what a coaxial-seam merge produces at a
+    // junction, and what reads 87-95 deg/step on the panel's largest designs.
+    let (pos, pairs) = ideal_duplex(24);
+    let mut rows: Vec<Vec3> = (0..pos.len()).map(|i| pos.row(i)).collect();
+    let hinge = rows[2 * 12];
+    let r = rot(nrm([0.3, 1.0, 0.2]), 60.0_f64.to_radians());
+    for row in rows.iter_mut().skip(2 * 12) {
+        let d = crate::geom::sub(*row, hinge);
+        *row = [
+            hinge[0] + r[0][0] * d[0] + r[0][1] * d[1] + r[0][2] * d[2],
+            hinge[1] + r[1][0] * d[0] + r[1][1] * d[1] + r[1][2] * d[2],
+            hinge[2] + r[2][0] * d[0] + r[2][1] * d[1] + r[2][2] * d[2],
+        ];
+    }
+    let broken = Positions::from_rows(&rows);
+    let ceil = crate::solve::axisbend::AXIS_BEND_BUILT_MAX_DEG;
+
+    let before = curv_windows(&[pairs.clone()], &[], CURV_WINDOW_BP, CurvScale::PerStep);
+    let n_over = before
+        .iter()
+        .filter(|(w, _)| curvature(&broken, w).is_none_or(|p| p.to_degrees() > ceil))
+        .count();
+    let (split, n_cut) = split_at_register_breaks(&[pairs.clone()], &[], &broken, ceil);
+    let after = curv_windows(&split, &[], CURV_WINDOW_BP, CurvScale::PerStep);
+    let worst_after = after
+        .iter()
+        .map(|(w, _)| curvature(&broken, w).map_or(f64::INFINITY, |p| p.to_degrees()))
+        .fold(0.0_f64, f64::max);
+    println!(
+        "one 24-bp run broken at pair 12: {} window(s) offered, {n_over} over {ceil:.2} \
+         deg/step; after {n_cut} cut(s) {} piece(s) of {:?} bp offer {} window(s), worst \
+         {worst_after:.3} deg/step",
+        before.len(),
+        split.len(),
+        split.iter().map(Vec::len).collect::<Vec<_>>(),
+        after.len()
+    );
+    assert!(n_over > 0, "the synthetic break must read over the ceiling, or it is not a break");
+    assert!(n_cut > 0, "a run whose register breaks must be cut");
+    assert!(split.len() > 1, "the cut must produce more than one piece");
+    assert!(
+        worst_after <= ceil,
+        "no window may still span the break: worst {worst_after:.3} deg/step"
+    );
+    // An unbroken run is left exactly as it was.
+    let (same, n0) = split_at_register_breaks(&[pairs.clone()], &[], &pos, ceil);
+    assert_eq!((same, n0), (vec![pairs], 0), "an ideal duplex must not be cut");
+}
