@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assembly_ui;
 pub mod atomistic;
 pub mod camera;
 pub mod colour;

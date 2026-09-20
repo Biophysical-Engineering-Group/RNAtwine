@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::geom::{Positions, Vec3};
+use crate::model::strands::Strands;
 use crate::units::{CROSSOVER_THRESHOLD_OXU, DEGENERATE_STEP_NM, OXU_TO_NM};
 
 /// An oxDNA `.dat`/`.conf` configuration.
@@ -148,6 +149,97 @@ pub fn read_mutual_traps(path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> 
     Ok(pairs)
 }
 
+/// The same pair set, derived from the `.txt` dot-bracket instead of a forces file.
+///
+/// A PyfuRNAce `_forces.txt` holds one `mutual_trap` per base pair — every pair,
+/// not just the pseudoknots — at a single `stiff` and `r0` for the whole file, and
+/// only the two particle indices are read from it. The dot-bracket in the `.txt`
+/// carries exactly that pairing: round brackets for the nested secondary structure
+/// plus the [`PK_BRACKETS`] layers for everything non-nested. Measured over the
+/// registry designs that ship both, the two agree pair for pair, so the forces
+/// file is redundant with the `.txt` and need not exist.
+///
+/// [`PK_BRACKETS`]: crate::io::pyfurnace_pk::PK_BRACKETS
+pub fn mutual_traps_from_structure(txt_path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> {
+    let path = txt_path.as_ref();
+    let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
+    let Some(db) = crate::io::pyfurnace_pk::structure_from_text(&text) else {
+        return Err(Error::format(
+            path,
+            "no dot-bracket found: a `Structure:` line is needed to derive the base \
+             pairs when no _forces.txt is present"
+                .to_string(),
+        ));
+    };
+
+    // `&` separates strands in the dot-bracket but is NOT a particle: oxDNA numbers
+    // particles continuously across strands, so indexing the raw string shifts every
+    // position after a separator. Measured on a three-strand design, keeping them
+    // gives the right pair COUNT with the wrong pairs — the quiet kind of wrong.
+    let db: String = db.chars().filter(|&c| c != '&').collect();
+
+    // Round brackets are the nested structure; PK_BRACKETS is deliberately without
+    // them, so both are walked. Each layer is independent, so one stack each.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let layers =
+        std::iter::once(('(', ')')).chain(crate::io::pyfurnace_pk::PK_BRACKETS.iter().copied());
+    for (open_ch, close_ch) in layers {
+        let mut stack: Vec<usize> = Vec::new();
+        for (i, c) in db.chars().enumerate() {
+            if c == open_ch {
+                stack.push(i);
+            } else if c == close_ch {
+                let Some(j) = stack.pop() else {
+                    return Err(Error::format(
+                        path,
+                        format!("unbalanced `{close_ch}` at position {i} in the dot-bracket"),
+                    ));
+                };
+                pairs.push((j.min(i), j.max(i)));
+            }
+        }
+        if let Some(j) = stack.pop() {
+            return Err(Error::format(
+                path,
+                format!("unbalanced `{open_ch}` at position {j} in the dot-bracket"),
+            ));
+        }
+    }
+
+    // Same normalisation as `read_mutual_traps`, so a derived set and a read one
+    // are interchangeable in the model that consumes them.
+    pairs.sort_unstable();
+    pairs.dedup();
+    Ok(pairs)
+}
+
+/// `read_mutual_traps` when the forces file exists, [`mutual_traps_from_structure`]
+/// when it does not.
+///
+/// The `.txt` is found by the export's own naming convention, the one
+/// `DesignFiles::discover` applies: `<stem>_forces.txt` alongside `<stem>.txt`.
+/// A present forces file is still read verbatim, so nothing about an existing
+/// design's result moves.
+pub fn mutual_traps(forces_path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> {
+    let forces_path = forces_path.as_ref();
+    if forces_path.exists() {
+        return read_mutual_traps(forces_path);
+    }
+    let dir = forces_path.parent().unwrap_or_else(|| Path::new("."));
+    let file =
+        forces_path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s);
+    let stem = stem.strip_suffix("_forces").unwrap_or(stem);
+    let txt = dir.join(format!("{stem}.txt"));
+    if !txt.exists() {
+        return Err(Error::format(
+            forces_path,
+            format!("no forces file and no {} to derive the base pairs from", txt.display()),
+        ));
+    }
+    mutual_traps_from_structure(&txt)
+}
+
 /// Yield the text inside each `{ ... }` block, non-greedy.
 fn brace_blocks(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
@@ -233,6 +325,8 @@ impl EdgeSet {
 /// Build the edge list and its per-edge class labels.
 ///
 /// `com_oxu` must be in oxDNA units; `skip_pairs` excludes an open KL's pairs, whose as-built distance would hold the loop open against its own spring.
+/// `strands` cuts the covalent run: a step across a molecule boundary gets no edge at
+/// all, because index adjacency there is numbering, not a bond.
 #[must_use]
 pub fn classify_edges(
     com_oxu: &Positions,
@@ -240,11 +334,15 @@ pub fn classify_edges(
     with_diagonals: bool,
     crossover_threshold: f64,
     skip_pairs: Option<&[(usize, usize)]>,
+    strands: &Strands,
 ) -> EdgeSet {
     let n = com_oxu.len();
     let mut out = EdgeSet::default();
 
     for i in 0..n.saturating_sub(1) {
+        if !strands.is_covalent_step(i) {
+            continue;
+        }
         let step = com_oxu.dist(i, i + 1);
         out.edges.push((i, i + 1));
         out.class.push(if step > crossover_threshold {
@@ -301,9 +399,16 @@ pub fn classify_edges(
 
 /// [`classify_edges`] with `with_diagonals=true`,
 /// `crossover_threshold=CROSSOVER_THRESHOLD_OXU`, `skip_pairs=None`.
+///
+/// `strands` stays explicit: a default of "one molecule" here would put the phantom
+/// covalent bonds back for any caller that forgot it.
 #[must_use]
-pub fn classify_edges_default(com_oxu: &Positions, pairs: &[(usize, usize)]) -> EdgeSet {
-    classify_edges(com_oxu, pairs, true, CROSSOVER_THRESHOLD_OXU, None)
+pub fn classify_edges_default(
+    com_oxu: &Positions,
+    pairs: &[(usize, usize)],
+    strands: &Strands,
+) -> EdgeSet {
+    classify_edges(com_oxu, pairs, true, CROSSOVER_THRESHOLD_OXU, None, strands)
 }
 
 /// Where a crossover edge's rest length comes from, and with it how the edge is found.
@@ -407,19 +512,30 @@ pub fn classify_edges_topological(
     with_diagonals: bool,
     skip_pairs: Option<&[(usize, usize)]>,
     kl_pairs: &[(usize, usize)],
+    strands: &Strands,
 ) -> EdgeSet {
-    let mut out =
-        classify_edges(com_oxu, pairs, with_diagonals, CROSSOVER_THRESHOLD_OXU, skip_pairs);
-    let n = com_oxu.len();
+    let mut out = classify_edges(
+        com_oxu,
+        pairs,
+        with_diagonals,
+        CROSSOVER_THRESHOLD_OXU,
+        skip_pairs,
+        strands,
+    );
     let mut partner: HashMap<usize, usize> = HashMap::new();
     for &(i, j) in pairs {
         partner.insert(i, j);
         partner.insert(j, i);
     }
     let kl: HashSet<usize> = kl_pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
-    // Covalent steps are the first n-1 edges, in index order.
-    for i in 0..n.saturating_sub(1) {
-        out.class[i] = if is_topological_crossover(com_oxu, &partner, &kl, i) {
+    // The covalent steps lead the edge list in index order, but a boundary removes one,
+    // so the block length is counted the same way `classify_edges` built it and the step
+    // index is read off the edge rather than assumed equal to its position.
+    let n_cov =
+        (0..com_oxu.len().saturating_sub(1)).filter(|&i| strands.is_covalent_step(i)).count();
+    for k in 0..n_cov.min(out.len()) {
+        let (i, _) = out.edges[k];
+        out.class[k] = if is_topological_crossover(com_oxu, &partner, &kl, i) {
             EdgeClass::Crossov
         } else {
             EdgeClass::Backbone
@@ -472,10 +588,11 @@ pub fn edge_lengths(pos_nm: &Positions, edges: &[(usize, usize)]) -> Vec<f64> {
 pub fn crossover_rest_from(
     dat_path: impl AsRef<Path>,
     forces_path: impl AsRef<Path>,
+    strands: &Strands,
 ) -> Result<f64> {
     let cfg = read_configuration(dat_path)?;
-    let pairs = read_mutual_traps(forces_path)?;
-    let es = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
+    let pairs = mutual_traps(forces_path)?;
+    let es = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None, strands);
     let pos = cfg.pos_nm();
     let mut cx: Vec<f64> = es
         .of_class(EdgeClass::Crossov)
@@ -569,11 +686,12 @@ pub fn crossover_report(
     dat_path: impl AsRef<Path>,
     forces_path: impl AsRef<Path>,
     crossover_rest_nm: Option<f64>,
+    strands: &Strands,
 ) -> Result<Vec<CrossoverRow>> {
     let cfg = read_configuration(dat_path)?;
-    let pairs = read_mutual_traps(forces_path)?;
+    let pairs = mutual_traps(forces_path)?;
     let pos = cfg.pos_nm();
-    let es = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
+    let es = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None, strands);
     let cx = es.of_class(EdgeClass::Crossov);
     let rest = match crossover_rest_nm {
         Some(v) => v,

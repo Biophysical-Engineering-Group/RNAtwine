@@ -1,11 +1,113 @@
 use super::*;
 use std::io::Write;
 
+/// One molecule of the given coordinates — every fixture here is a single strand, and
+/// the boundary machinery is inert for one.
+fn single(com: &Positions) -> Strands {
+    Strands::single(com.len())
+}
+
 fn tmp(name: &str, body: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("rnatwine_test_{name}"));
     let mut f = fs::File::create(&p).unwrap();
     f.write_all(body.as_bytes()).unwrap();
     p
+}
+
+/// A `_forces.txt` body holding one `mutual_trap` per given pair, as PyfuRNAce writes
+/// it: a single stiffness and `r0` for the whole file, both directions per pair.
+fn forces_body(pairs: &[(usize, usize)]) -> String {
+    let mut s = String::new();
+    for &(i, j) in pairs {
+        for (a, b) in [(i, j), (j, i)] {
+            s.push_str(&format!(
+                "{{\ntype = mutual_trap\nparticle = {a}\nref_particle = {b}\n\
+                 stiff = 0.09\nstiff_rate = 0\nr0 = 1.2\nrate = 0\nPBC = 1\n}}\n\n"
+            ));
+        }
+    }
+    s
+}
+
+#[test]
+fn the_dot_bracket_derives_the_same_pairs_a_forces_file_lists() {
+    // Round brackets are the nested structure and PK_BRACKETS is deliberately
+    // without them, so a design using both must come out whole. Layers here:
+    // round, square, and the `A`/`a` letter layer.
+    let db = "((..[[..AA..))..]]..aa";
+    let expect = vec![(0, 13), (1, 12), (4, 17), (5, 16), (8, 21), (9, 20)];
+
+    let dir = std::env::temp_dir().join("rnatwine_test_derive_pairs");
+    fs::create_dir_all(&dir).unwrap();
+    let txt = dir.join("d.txt");
+    fs::write(&txt, format!("> d\nSequence:\nNNNN\nStructure:\n{db}\n")).unwrap();
+    let derived = mutual_traps_from_structure(&txt).unwrap();
+    assert_eq!(derived, expect, "derived pairs");
+
+    // And the file the derivation replaces must read back as exactly that set.
+    let forces = dir.join("d_forces.txt");
+    fs::write(&forces, forces_body(&expect)).unwrap();
+    assert_eq!(
+        read_mutual_traps(&forces).unwrap(),
+        derived,
+        "a forces file for these pairs and the dot-bracket must agree"
+    );
+}
+
+#[test]
+fn strand_separators_are_not_particles() {
+    // oxDNA numbers particles continuously across strands, so `&` must not consume an
+    // index. Keeping it gives the right pair COUNT with every pair after the separator
+    // shifted, which is why this is asserted on the pairs and not on their number.
+    let dir = std::env::temp_dir().join("rnatwine_test_strand_sep");
+    fs::create_dir_all(&dir).unwrap();
+    let txt = dir.join("m.txt");
+    fs::write(&txt, "> m\nStructure:\n((..&..))\n").unwrap();
+    let derived = mutual_traps_from_structure(&txt).unwrap();
+    assert_eq!(
+        derived,
+        vec![(0, 7), (1, 6)],
+        "with the separator counted these would read (0, 8) and (1, 7)"
+    );
+}
+
+#[test]
+fn mutual_traps_reads_the_file_when_present_and_derives_when_absent() {
+    let dir = std::env::temp_dir().join("rnatwine_test_traps_fallback");
+    fs::create_dir_all(&dir).unwrap();
+    let db = "(((...)))";
+    let pairs = vec![(0, 8), (1, 7), (2, 6)];
+    let txt = dir.join("e.txt");
+    fs::write(&txt, format!("> e\nStructure:\n{db}\n")).unwrap();
+    let forces = dir.join("e_forces.txt");
+    let _ = fs::remove_file(&forces);
+
+    // Absent: derived from the sibling `.txt` by the export's naming convention.
+    assert_eq!(mutual_traps(&forces).unwrap(), pairs, "derived when absent");
+
+    // Present: read verbatim, so an existing design's result cannot move. The file
+    // here deliberately lists the pairs in the OPPOSITE order to prove the reader's
+    // own sort is what makes the two interchangeable.
+    let mut reversed = pairs.clone();
+    reversed.reverse();
+    fs::write(&forces, forces_body(&reversed)).unwrap();
+    assert_eq!(mutual_traps(&forces).unwrap(), pairs, "read when present");
+
+    // Neither: a named error rather than a silent empty model.
+    fs::remove_file(&forces).unwrap();
+    fs::remove_file(&txt).unwrap();
+    let e = mutual_traps(&forces).unwrap_err().to_string();
+    assert!(e.contains("no forces file"), "error should name the cause: {e}");
+}
+
+#[test]
+fn a_structure_line_is_required_to_derive_pairs() {
+    let dir = std::env::temp_dir().join("rnatwine_test_no_structure");
+    fs::create_dir_all(&dir).unwrap();
+    let txt = dir.join("f.txt");
+    fs::write(&txt, "> f\nSequence:\nNNNN\n").unwrap();
+    let e = mutual_traps_from_structure(&txt).unwrap_err().to_string();
+    assert!(e.contains("no dot-bracket"), "error should name the cause: {e}");
 }
 
 #[test]
@@ -43,7 +145,7 @@ fn mutual_traps_dedupe_both_directions() {
 fn classify_splits_backbone_from_crossover() {
     // Step 0->1 is 1.0 oU (backbone), 1->2 is 1.5 oU (crossover).
     let com = Positions::from_rows(&[[0.0; 3], [1.0, 0.0, 0.0], [2.5, 0.0, 0.0]]);
-    let es = classify_edges_default(&com, &[]);
+    let es = classify_edges_default(&com, &[], &single(&com));
     assert_eq!(es.class, vec![EdgeClass::Backbone, EdgeClass::Crossov]);
 }
 
@@ -59,7 +161,7 @@ fn diagonals_come_in_distinct_t_and_b_sets() {
         [0.4, 1.0, 0.0],
         [0.0, 1.0, 0.0],
     ]);
-    let es = classify_edges_default(&com, &[(0, 5), (1, 4)]);
+    let es = classify_edges_default(&com, &[(0, 5), (1, 4)], &single(&com));
     assert_eq!(es.count(EdgeClass::Rung), 2);
     // The two diagonal sets must stay separate.
     assert_eq!(es.count(EdgeClass::DiagonalT), 1);
@@ -71,7 +173,7 @@ fn diagonals_come_in_distinct_t_and_b_sets() {
 fn vertex_adjacent_pairs_produce_python_s_zero_length_self_diagonals() {
     // Reproduced defect: adjacent pairs emit zero-length diagonals; not fixable without consecutive-index base pairs, so left as-is.
     let com = Positions::from_rows(&[[0.0; 3], [0.4, 0.0, 0.0], [0.4, 1.0, 0.0], [0.0, 1.0, 0.0]]);
-    let es = classify_edges_default(&com, &[(0, 3), (1, 2)]);
+    let es = classify_edges_default(&com, &[(0, 3), (1, 2)], &single(&com));
     assert_eq!(es.count(EdgeClass::DiagonalT), 2);
     assert_eq!(es.count(EdgeClass::DiagonalB), 2);
     assert!(es.edges.contains(&(1, 1)), "Python emits this degenerate self-edge");
@@ -81,8 +183,14 @@ fn vertex_adjacent_pairs_produce_python_s_zero_length_self_diagonals() {
 #[test]
 fn skip_pairs_drops_rungs_and_the_touching_diagonals() {
     let com = Positions::from_rows(&[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
-    let es =
-        classify_edges(&com, &[(0, 3), (1, 2)], true, CROSSOVER_THRESHOLD_OXU, Some(&[(1, 2)]));
+    let es = classify_edges(
+        &com,
+        &[(0, 3), (1, 2)],
+        true,
+        CROSSOVER_THRESHOLD_OXU,
+        Some(&[(1, 2)]),
+        &single(&com),
+    );
     assert_eq!(es.count(EdgeClass::Rung), 1);
     assert_eq!(es.count(EdgeClass::DiagonalT) + es.count(EdgeClass::DiagonalB), 0);
 }
@@ -171,7 +279,7 @@ fn three_helices() -> (Positions, Vec<(usize, usize)>) {
 #[test]
 fn topology_finds_the_crossover_and_leaves_the_coaxial_seam_alone() {
     let (com, pairs) = three_helices();
-    let es = classify_edges_topological(&com, &pairs, false, None, &[]);
+    let es = classify_edges_topological(&com, &pairs, false, None, &[], &single(&com));
     // 7 -> 8: A's last pair to B's first. Partners 0 and 15 are not consecutive, but
     // the midpoints are one rise apart on one axis: a coaxial seam, backbone.
     assert_eq!(es.class[7], EdgeClass::Backbone, "coaxial seam is not a crossover");
@@ -184,7 +292,7 @@ fn topology_finds_the_crossover_and_leaves_the_coaxial_seam_alone() {
     assert_eq!(es.count(EdgeClass::Crossov), 1);
     // The span classifier misses it: 1.1 oU is under CROSSOVER_THRESHOLD_OXU, so the
     // legacy path files this crossover under backbone and rests it at its built length.
-    let span = classify_edges(&com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
+    let span = classify_edges(&com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None, &single(&com));
     assert_eq!(span.count(EdgeClass::Crossov), 0);
     // Everything but the covalent steps is identical between the two classifiers.
     assert_eq!(es.edges, span.edges);
@@ -197,7 +305,7 @@ fn topology_never_bounds_a_crossover_with_a_kissing_loop_nucleotide() {
     // Declare helix C's pairs as a kissing loop: 15 -> 16 is then a stem-to-loop
     // weld, not a crossover, whatever the geometry says.
     let kl = [(16, 23), (17, 22), (18, 21), (19, 20)];
-    let es = classify_edges_topological(&com, &pairs, false, None, &kl);
+    let es = classify_edges_topological(&com, &pairs, false, None, &kl, &single(&com));
     assert_eq!(es.count(EdgeClass::Crossov), 0);
 }
 
@@ -231,7 +339,7 @@ fn bulged_helix() -> (Positions, Vec<(usize, usize)>) {
 #[test]
 fn topology_reads_a_helix_continuing_over_an_opposite_strand_bulge_as_backbone() {
     let (com, pairs) = bulged_helix();
-    let es = classify_edges_topological(&com, &pairs, false, None, &[]);
+    let es = classify_edges_topological(&com, &pairs, false, None, &[], &single(&com));
     // 2 -> 3: partners 11 and 8, with 9 and 10 unpaired between them.
     assert_eq!(es.class[2], EdgeClass::Backbone, "opposite-strand bulge");
     assert_eq!(es.count(EdgeClass::Crossov), 0);
@@ -239,13 +347,20 @@ fn topology_reads_a_helix_continuing_over_an_opposite_strand_bulge_as_backbone()
     // loop: the bulge rule still holds, because a KL loop counts as unpaired.
     let mut with_kl = pairs.clone();
     with_kl.extend([(9, 15), (10, 14)]);
-    let es = classify_edges_topological(&com, &with_kl, false, None, &[(9, 15), (10, 14)]);
+    let es = classify_edges_topological(
+        &com,
+        &with_kl,
+        false,
+        None,
+        &[(9, 15), (10, 14)],
+        &single(&com),
+    );
     assert_eq!(es.class[2], EdgeClass::Backbone, "KL loop on the opposite strand");
     assert_eq!(es.count(EdgeClass::Crossov), 0);
     // Without the KL declaration the same pairs make 9 and 10 paired nucleotides:
     // the bulge rule no longer applies, and the kinked geometry fails the coaxial
     // test, so the step reads as a crossover. This is the case `kl_pairs` exists for.
-    let es = classify_edges_topological(&com, &with_kl, false, None, &[]);
+    let es = classify_edges_topological(&com, &with_kl, false, None, &[], &single(&com));
     assert_eq!(es.class[2], EdgeClass::Crossov);
 }
 

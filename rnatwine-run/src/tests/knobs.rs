@@ -52,8 +52,11 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + rigid_stage + rigid_stage_maxiter + rigid_stage_schedule = 70,
     // + dom_bend + dom_bend_maxiter + dom_bend_schedule = 73,
     // + bend_polish + bend_polish_maxiter = 75,
-    // + dom_bend_precondition + dom_bend_stage_stall = 77.
-    assert_eq!(knobs().len(), 77, "the editable-knob count moved");
+    // + dom_bend_precondition + dom_bend_stage_stall = 77, + motif_lock = 78,
+    // + akl_unit = 79, + dom_bend_copy_domain + assembly_reference = 81,
+    // + motif_lock_validate + motif_boundary_brace + motif_capsule = 84,
+    // + assembly_expand.
+    assert_eq!(knobs().len(), 86, "the editable-knob count moved");
     assert_eq!(NOT_KNOBS.len(), 3);
 }
 
@@ -199,6 +202,14 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
             f.kl_weld_motif = false;
             f.kl_bkl_motif = false;
         }
+        // The declared-motif checks and braces are preconditions on the cage, and the
+        // reader refuses one asked for without it; an edit that leaves the cage is
+        // exercised with all three off.
+        if k.name() == "motif_lock" {
+            f.motif_lock_validate = false;
+            f.motif_boundary_brace = false;
+            f.motif_capsule = false;
+        }
         let before = get(&f, k.name()).expect("getter");
         let edit = match (&k.kind, before.clone()) {
             (Kind::Bool, Value::Bool(b)) => Value::Bool(!b),
@@ -230,18 +241,8 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
             assert_ne!(before, after, "{}: the edit did not change the value", k.name());
         }
 
-        // One knob's single edit legitimately produces a refused set: with
-        // `duplex_rest_source = "aform"` adopted, turning the cage ramp off removes the
-        // stages a retargeted rest is walked over. Assert the refusal names both flags
-        // rather than skipping the case, so the interaction stays specified here.
-        //
-        // FOLLOW-UP: the refusal is now broader than the fault. Since a pair within the
-        // retarget threshold keeps its built rest, a well-built design retargets nothing
-        // and `aform` with no ramp is harmless for it — whether the combination is
-        // contradictory depends on the design, which config load cannot see. Moving the
-        // check to build time (refuse when a retarget happened and no ramp will run)
-        // would make this edit valid again.
-        // Likewise for the curvature wall: `axis_bend` is adopted, the two price the same
+        // The curvature wall is the one knob whose single edit legitimately produces a
+        // refused set: `axis_bend` is adopted, the two price the same
         // observable about different rests, so turning the wall on alone asks for both.
         // A caller that wants the wall turns the harmonic off in the same edit, and the
         // refusal says so.
@@ -253,14 +254,6 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
             );
             f.axis_bend = false;
             validate(&f).expect("the wall validates once the harmonic is off");
-            continue;
-        }
-        if k.name() == "kl_cage_ramp" {
-            let e = validate(&f).expect_err("aform with no cage ramp must be refused").to_string();
-            assert!(
-                e.contains("duplex_rest_source") && e.contains("kl_cage_ramp"),
-                "the refusal must name both flags: {e}"
-            );
             continue;
         }
         // The same shape for the two older reduced pre-solves. `dom_bend` is adopted and
@@ -402,8 +395,10 @@ fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
 #[test]
 fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
     // `min_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif`, `kl_flank_motif`,
-    // `crossover_rest_source` and `duplex_rest_source` rebuild the case: all seven reach
-    // `build_case`. Every other knob only affects the solve.
+    // `crossover_rest_source`, `duplex_rest_source`, `motif_lock`,
+    // `motif_lock_unpaired`, `assembly_reference` and `assembly_expand` rebuild the
+    // case: all of them reach `build_case`, the last two through the placement inside it. Every other knob
+    // only affects the solve.
     let c: Vec<&str> = knobs().iter().filter(|k| k.changes_the_case).map(|k| k.name()).collect();
     // In `knobs()` declaration order, which is panel order — not sorted.
     assert_eq!(
@@ -415,7 +410,12 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
             "kl_bkl_motif",
             "kl_flank_motif",
             "crossover_rest_source",
-            "duplex_rest_source"
+            "duplex_rest_source",
+            "motif_lock",
+            "motif_lock_unpaired",
+            "motif_lock_validate",
+            "assembly_expand",
+            "assembly_reference"
         ],
         "the case-rebuilding knob set changed"
     );
@@ -568,4 +568,31 @@ fn the_clamp_range_contains_the_adopted_value_for_every_knob() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn no_assembly_writes_byte_identically_to_the_flags_only_config() {
+    // A design with no assembly must save exactly the file it always saved: the new
+    // parameter is additive or it is a regression in every existing workflow.
+    let f = Flags::adopted();
+    assert_eq!(to_config_toml_with(&f, None), to_config_toml(&f));
+}
+
+#[test]
+fn a_written_assembly_block_reloads_as_the_same_spec() {
+    use rnatwine_core::config::Config;
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    let spec = AssemblySpec {
+        copies: 3,
+        joins: (0..3)
+            .map(|k| Join {
+                a: JoinSite { copy: k, site: "1".into() },
+                b: JoinSite { copy: (k + 1) % 3, site: "1".into() },
+            })
+            .collect(),
+    };
+    let text = to_config_toml_with(&Flags::adopted(), Some(&spec));
+    let back = Config::from_toml(&text).expect("the app's own output must reload");
+    assert_eq!(back.assembly.as_ref(), Some(&spec));
+    assert_eq!(back.flags, Flags::adopted(), "the flags must survive the extra block");
 }

@@ -143,15 +143,20 @@ From `pub const DUPLEX_REST_STAGE_FRACTIONS` and the same stage loop.
 A duplex rest retargeted by `duplex_rest_source = "aform"` can start 4.4 nm from its new
 rest at `K_STACK`, which is a gradient of order 3e5 pN: applied at once, the first
 L-BFGS-B step fails its line search. The rest is therefore walked from its built length
-to the ideal across the stage boundaries the stiffness ramp already has, reaching the
-ideal only at the final relax.
+to the ideal across its own stages, reaching the ideal only at the final relax.
 
-The two schedules are different quantities and are deliberately not read off one number.
-The stiffness scale spans three decades (1e-3, 1e-2, 1e-1) because what it tames is a
-cage gradient; the rest schedule is a fraction of a DISTANCE and is linear in the stage
-index (0.25, 0.50, 0.75) because the travel has to be spread evenly. `set_rest_fraction`
-writes the ideal exactly at fraction 1, never an interpolation of it, so the final relax
-runs on the assembled value the way the restored stiffness does.
+The two schedules are different quantities and are deliberately not read off one number,
+including their LENGTHS. The stiffness scale spans three decades (1e-3, 1e-2, 1e-1)
+because what it tames is a cage gradient; the rest schedule is a fraction of a DISTANCE
+and is linear in the stage index (0.25, 0.50, 0.75) because the travel has to be spread
+evenly. The continuation runs whether or not a cage shares the loop — a design with no
+caged loop walks these fractions alone — so the rest schedule declares its own stage count
+rather than borrowing the ramp's, and the loop runs over the union of the two, reading
+each with `get`: a schedule that has run out of stages simply stops moving, and neither
+can index the other off the end. They are the same length today, which is exactly the
+coincidence a shared index would hide. `set_rest_fraction` writes the ideal exactly at
+fraction 1, never an interpolation of it, so the final relax runs on the assembled value
+the way the restored stiffness does.
 
 Only a rest that actually moves is staged: the trigger is the rung band `validate`
 already documents (`RUNG_TOL_NM`, 0.020 nm), so no new threshold is introduced and a

@@ -255,10 +255,13 @@ impl Scan {
     }
 }
 
-/// The three members of a design triple, as suffix patterns.
-/// `_forces.txt` must be tested before `.txt`, or every forces file gets misnamed.
-const TRIPLE: [(&str, &str); 3] =
-    [("_forces.txt", "<stem>_forces.txt"), (".dat", "<stem>.dat"), (".txt", "<stem>.txt")];
+/// The files a design cannot load without, as suffix patterns.
+///
+/// `_forces.txt` is NOT among them: it lists one mutual trap per base pair and the
+/// `.txt` dot-bracket carries the same pairing, so it is derived when absent. It is
+/// still recognised while grouping files by stem, where `_forces.txt` must be tested
+/// before `.txt` or every forces file gets misnamed.
+const REQUIRED: [(&str, &str); 2] = [(".dat", "<stem>.dat"), (".txt", "<stem>.txt")];
 
 /// Group one directory's files by design stem.
 ///
@@ -324,17 +327,17 @@ pub fn scan(root: impl AsRef<Path>) -> Scan {
     for dir in &dirs {
         for (stem, flags) in group_by_stem(dir) {
             let [dat, forces, txt, top] = flags;
-            if dat && forces && txt {
+            // `_forces.txt` is not required to load: it holds one mutual trap per base
+            // pair, and `io::elastic_build::mutual_traps` derives that same set from the
+            // `.txt` dot-bracket when the file is absent. So a `.dat` plus a `.txt` is a
+            // complete design, and an export without the forces file is not incomplete.
+            if dat && txt {
                 designs.push(inspect(dir, &stem, top));
             } else if dat || forces || txt {
                 let mut present = Vec::new();
                 let mut missing = Vec::new();
-                for (i, (_, label)) in TRIPLE.iter().enumerate() {
-                    let have = match i {
-                        0 => forces,
-                        1 => dat,
-                        _ => txt,
-                    };
+                for (i, (_, label)) in REQUIRED.iter().enumerate() {
+                    let have = if i == 0 { dat } else { txt };
                     if have {
                         present.push((*label).to_string());
                     } else {

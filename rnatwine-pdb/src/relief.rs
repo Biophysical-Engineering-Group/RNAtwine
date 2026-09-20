@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use rnatwine_core::geom::Vec3;
+use rnatwine_core::model::Strands;
 use rnatwine_core::solve::lbfgs;
 
 use crate::crossover_unit::{
@@ -391,7 +392,12 @@ struct Restraints {
 
 /// Build every bonded restraint: each residue's ideal internal geometry, plus the
 /// inter-residue phosphodiester bond and the four linkage angles measured on 7PTQ.
-fn restraints(a: &Atoms, seq: &[char], lib: &BTreeMap<char, Residue>) -> Restraints {
+fn restraints(
+    a: &Atoms,
+    seq: &[char],
+    lib: &BTreeMap<char, Residue>,
+    strands: &Strands,
+) -> Restraints {
     let mut bond = Vec::new();
     let mut angle = Vec::new();
     let mut chiral: Vec<(usize, usize, usize, usize, f64)> = Vec::new();
@@ -443,7 +449,10 @@ fn restraints(a: &Atoms, seq: &[char], lib: &BTreeMap<char, Residue>) -> Restrai
     }
     // The covalent link, and the angles either side of it.
     for (&i, names) in &a.index {
-        let Some(next) = a.index.get(&(i + 1)) else { continue };
+        // No covalent link across a molecule boundary: restraining one would pull two
+        // separate molecules together at every minimiser step.
+        let Some(j) = strands.next(i) else { continue };
+        let Some(next) = a.index.get(&j) else { continue };
         let g = |m: &BTreeMap<String, usize>, n: &str| {
             m.get(n).copied().or_else(|| m.get(&crate::residues::unprime(n)).copied())
         };
@@ -1057,10 +1066,36 @@ fn inverted(r: &Restraints, x: &[f64]) -> usize {
 /// non-zero `n_inverted` in the report means the objective was not sufficient and the
 /// result must not be shipped.
 #[must_use]
-pub fn relieve(placed: &mut Placed, seq: &[char], lib: &BTreeMap<char, Residue>) -> ReliefReport {
+pub fn relieve(
+    placed: &mut Placed,
+    seq: &[char],
+    lib: &BTreeMap<char, Residue>,
+    strands: &Strands,
+) -> ReliefReport {
+    // `NoObserver` never stops, so the `None` arm is unreachable here.
+    relieve_observed(placed, seq, lib, strands, &mut crate::progress::NoObserver)
+        .unwrap_or_else(off)
+}
+
+/// [`relieve`] with a [`crate::progress::Observer`] watching its rounds.
+///
+/// `None` when the observer asked to stop: `placed` is then left exactly as it came in,
+/// since the coordinates are only written back once every round has run.
+///
+/// Bit-identical to [`relieve`] for an observer that always continues — the observer
+/// reads the iterate and never writes it, and `lbfgs::minimize` is itself
+/// `minimize_observed` under a no-op observer.
+#[must_use]
+pub fn relieve_observed(
+    placed: &mut Placed,
+    seq: &[char],
+    lib: &BTreeMap<char, Residue>,
+    strands: &Strands,
+    obs: &mut dyn crate::progress::Observer,
+) -> Option<ReliefReport> {
     let t_start = std::time::Instant::now();
     let mut a = flatten(placed);
-    let r = restraints(&a, seq, lib);
+    let r = restraints(&a, seq, lib, strands);
     let exempt = excluded(&r.adj);
     let setup_ms = t_start.elapsed().as_secs_f64() * 1.0e3;
     let placed_x = a.x0.clone();
@@ -1074,7 +1109,7 @@ pub fn relieve(placed: &mut Placed, seq: &[char], lib: &BTreeMap<char, Residue>)
         maxfun: 4 * RELIEF_MAXITER,
         ..lbfgs::Options::default()
     };
-    for _ in 0..RELIEF_ROUNDS {
+    for round in 0..RELIEF_ROUNDS {
         let t_pairs = std::time::Instant::now();
         let pairs = pair_list(&a, &exempt);
         // Both are shaped by this round's pair list, so they are built here and reused
@@ -1086,7 +1121,8 @@ pub fn relieve(placed: &mut Placed, seq: &[char], lib: &BTreeMap<char, Residue>)
         let (e0, rep0, _) = energy_par(&a.x, &mut g, &r, &pairs, &a.x0, &inc, &mut es);
         let in_energy = std::cell::Cell::new(0.0f64);
         let t_min = std::time::Instant::now();
-        let out = lbfgs::minimize(
+        let mut watch = RoundWatch { obs, round, n_pairs: pairs.len() };
+        let out = lbfgs::minimize_observed(
             |x: &[f64], gr: &mut [f64]| {
                 let t = std::time::Instant::now();
                 let e = energy_par(x, gr, &r, &pairs, &a.x0, &inc, &mut es).0;
@@ -1095,9 +1131,14 @@ pub fn relieve(placed: &mut Placed, seq: &[char], lib: &BTreeMap<char, Residue>)
             },
             &a.x,
             &opt,
+            &mut watch,
         );
         let minimize_ms = t_min.elapsed().as_secs_f64() * 1.0e3;
         let energy_ms = in_energy.get();
+        // A stopped round has no result to keep: its iterate is not a minimum, and
+        // `placed` has not been written to yet, so the caller still holds the placed
+        // coordinates intact.
+        let lbfgs::Outcome::Completed(out) = out else { return None };
         a.x.clone_from(&out.x);
         let (e1, rep1, pos1) = energy_par(&a.x, &mut g, &r, &pairs, &a.x0, &inc, &mut es);
         rounds.push(ReliefRound {
@@ -1113,6 +1154,18 @@ pub fn relieve(placed: &mut Placed, seq: &[char], lib: &BTreeMap<char, Residue>)
             energy_ms,
             minimize_ms,
         });
+        let end = crate::progress::ReliefProgress {
+            round,
+            n_rounds: RELIEF_ROUNDS,
+            n_pairs: pairs.len(),
+            n_iter: out.n_iter,
+            energy: e1,
+            grad_inf: out.jac.iter().fold(0.0f64, |m, v| m.max(v.abs())),
+            round_end: true,
+        };
+        if obs.on_relief(&end) == crate::progress::Control::Stop {
+            return None;
+        }
     }
     let after = worst_bonded(&a.x, &r);
     let inv = (inverted(&r, &placed_x), inverted(&r, &a.x));
@@ -1135,7 +1188,7 @@ pub fn relieve(placed: &mut Placed, seq: &[char], lib: &BTreeMap<char, Residue>)
             res[slot].1 = [a.x[3 * k], a.x[3 * k + 1], a.x[3 * k + 2]];
         }
     }
-    ReliefReport {
+    Some(ReliefReport {
         ran: true,
         n_atoms: n,
         n_bonds: r.bond.len(),
@@ -1151,6 +1204,34 @@ pub fn relieve(placed: &mut Placed, seq: &[char], lib: &BTreeMap<char, Residue>)
         inverted: inv,
         setup_ms,
         total_ms: t_start.elapsed().as_secs_f64() * 1.0e3,
+    })
+}
+
+/// Turns the minimiser's per-iterate callback into a relief progress report.
+///
+/// Reports every [`crate::progress::RELIEF_REPORT_EVERY`] iterations rather than every
+/// one: a round runs thousands, and the channel behind the observer costs more than the
+/// iterate does.
+struct RoundWatch<'a> {
+    obs: &'a mut dyn crate::progress::Observer,
+    round: usize,
+    n_pairs: usize,
+}
+
+impl lbfgs::Observer for RoundWatch<'_> {
+    fn on_iterate(&mut self, p: &lbfgs::Progress<'_>) -> lbfgs::Control {
+        if !p.n_iter.is_multiple_of(crate::progress::RELIEF_REPORT_EVERY) {
+            return lbfgs::Control::Continue;
+        }
+        self.obs.on_relief(&crate::progress::ReliefProgress {
+            round: self.round,
+            n_rounds: RELIEF_ROUNDS,
+            n_pairs: self.n_pairs,
+            n_iter: p.n_iter,
+            energy: p.energy,
+            grad_inf: p.grad_inf,
+            round_end: false,
+        })
     }
 }
 

@@ -133,18 +133,18 @@ pub fn build_atomistic(
     txt_text: Option<&str>,
     opts: &ExportOptions,
 ) -> Result<AtomisticBuild> {
-    let (seq, seq_source) = rnatwine_pdb::export::resolve_sequence(
-        case,
-        top_text,
-        txt_text,
-        pos_ang.len(),
-        opts.random_sequence_seed,
-    )
-    .context("resolving the export sequence")?;
-    let (placed, _report) =
-        rnatwine_pdb::export::export(case, pos_ang, &seq, opts).context("atomistic export")?;
+    let ps = rnatwine_pdb::place_for_pdb(case, pos_ang, top_text, txt_text, opts)
+        .context("atomistic export")?;
+    Ok(from_placed(&ps, pos_ang.len()))
+}
 
-    Ok(assemble(&placed, &seq, pos_ang.len(), seq_source))
+/// The drawable structure of a placement already in hand.
+///
+/// The view and the exporter read one placement, so the atoms on screen and the atoms
+/// in the file are the same atoms rather than two runs of the same pipeline.
+#[must_use]
+pub fn from_placed(ps: &rnatwine_pdb::PlacedStructure, n_nt: usize) -> AtomisticBuild {
+    assemble(&ps.placed, &ps.seq, n_nt, ps.seq_source.clone())
 }
 
 /// Turn a `Placed` map into a drawable structure. Split out so it is testable

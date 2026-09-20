@@ -233,7 +233,7 @@ fn a_bulge_whose_helix_is_not_continuous_is_refused_with_the_reason() {
     assert!(check_loop_size("k", 6).is_ok());
     for n in [5, 7] {
         let e = check_loop_size("k", n).unwrap_err().to_string();
-        assert!(e.contains(&format!("{n} pairs")), "{e}");
+        assert!(e.contains(&format!("no template for a {n}-bp loop")), "{e}");
     }
 }
 
@@ -418,7 +418,7 @@ fn the_refs_score_a_bkl_loop_by_its_own_motif_and_every_other_by_the_kl_motif() 
         hairpin_of: [("0_2".to_string(), Strand::I)].into_iter().collect(),
         ..Default::default()
     };
-    refs.bkl.insert("0_2".into(), cls.refs("0_2").expect("bKL"));
+    refs.loops.insert("0_2".into(), cls.refs("0_2").expect("bKL"));
     let a = refs.for_loop("0_1");
     assert_eq!(a.source, "KL motif");
     assert_eq!(a.twist_profile_deg, kl_motif::rung_angle_profile());
@@ -465,7 +465,10 @@ fn a_registry_design_with_branched_loops_puts_each_on_its_motif() {
             checked += 1;
         }
         let m = case.kl_motif.as_ref().expect("motif refs");
-        assert_eq!(m.bkl.len(), c.bkl_motif.len());
+        // `loops` holds every loop the default entry does not score; the branched ones
+        // are a subset of it, and each says so.
+        assert!(c.bkl_motif.iter().all(|k| m.loops.contains_key(k)));
+        assert_eq!(m.loops.values().filter(|r| r.source == "bKL motif").count(), c.bkl_motif.len());
         // Every loop on the branched motif: scored by it, welded by it with all three
         // helices, and its halves are the runs the half cage accepts, the 9-nt one on
         // the hairpin side and the 6-nt one on the bulge side (`HALF_NT_ACCEPTED`).
@@ -492,7 +495,7 @@ fn a_registry_design_with_branched_loops_puts_each_on_its_motif() {
                 w.n_edges
             );
             let kl = case.kissing_loops.iter().find(|k| &k.key == key).expect("loop");
-            let (hp, bulge) = match m.bkl[key].hairpin.expect("bKL orientation") {
+            let (hp, bulge) = match m.loops[key].hairpin.expect("bKL orientation") {
                 Strand::I => (kl.fwd_range, kl.rev_range),
                 Strand::J => (kl.rev_range, kl.fwd_range),
             };

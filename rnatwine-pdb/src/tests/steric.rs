@@ -1,4 +1,5 @@
 use super::*;
+use rnatwine_core::model::StrandSource;
 
 /// A residue holding one atom per name at the given points.
 fn res(atoms: &[(&str, [f64; 3])]) -> Residue {
@@ -52,7 +53,7 @@ fn a_pair_lands_in_the_band_its_separation_puts_it_in() {
             Some(res(&[("C1'", [sep, 0.0, 0.0])])),
         ];
         let roles = vec![Role::Helix; 3];
-        let r = contacts(&atoms, &roles);
+        let r = contacts(&atoms, &roles, &Strands::single(atoms.len()));
         assert_eq!((r.n_near, r.n_severe), (near, severe), "separation {sep}");
         assert!((r.closest_ang - sep).abs() < 1e-9, "closest {} at {sep}", r.closest_ang);
     }
@@ -63,13 +64,24 @@ fn the_same_residue_and_its_neighbour_are_exempt_but_the_next_one_is_not() {
     // Three residues 1.6 A apart: 0-1 and 1-2 are exempt steps, 0-2 is 3.2 A and clean.
     let atoms = chain(3, 1.6);
     let roles = vec![Role::Helix; 3];
-    assert_eq!(contacts(&atoms, &roles).n_near, 0);
+    assert_eq!(contacts(&atoms, &roles, &Strands::single(atoms.len())).n_near, 0);
     // Two atoms inside ONE residue, 0.5 A apart, are also exempt.
     let one = vec![Some(res(&[("C1'", [0.0, 0.0, 0.0]), ("C2'", [0.5, 0.0, 0.0])]))];
-    assert_eq!(contacts(&one, &[Role::Helix]).n_near, 0);
+    assert_eq!(contacts(&one, &[Role::Helix], &Strands::single(one.len())).n_near, 0);
     // Residues 0 and 2 at 2.0 A do count.
     let atoms = chain(3, 1.0);
-    assert_eq!(contacts(&atoms, &roles).n_near, 1);
+    assert_eq!(contacts(&atoms, &roles, &Strands::single(atoms.len())).n_near, 1);
+}
+
+#[test]
+fn the_sequence_exemption_stops_at_a_molecule_boundary() {
+    // Two residues 1.6 A apart. Numbered consecutively they are an exempt covalent
+    // step; put in different molecules they are two bodies overlapping.
+    let atoms = chain(2, 1.6);
+    let roles = vec![Role::Helix; 2];
+    assert_eq!(contacts(&atoms, &roles, &Strands::single(2)).n_near, 0);
+    let split = Strands::from_lengths(&[1, 1], StrandSource::Topology).expect("two molecules");
+    assert_eq!(contacts(&atoms, &roles, &split).n_near, 1);
 }
 
 #[test]
@@ -79,7 +91,7 @@ fn hydrogens_are_excluded_under_either_pdb_spelling() {
         None,
         Some(res(&[("HO2'", [0.2, 0.0, 0.0]), ("C1'", [0.3, 0.0, 0.0])])),
     ];
-    let r = contacts(&atoms, &[Role::Helix; 3]);
+    let r = contacts(&atoms, &[Role::Helix; 3], &Strands::single(atoms.len()));
     assert_eq!((r.n_atoms, r.n_near), (1, 0), "only the C1' should be measured");
     assert!(is_hydrogen("D2'"), "deuterium counts as hydrogen");
     assert!(!is_hydrogen("O3'") && !is_hydrogen("P"), "heavy atoms must not be excluded");
@@ -105,7 +117,7 @@ fn the_grid_reproduces_the_brute_force_pair_set() {
         })
         .collect();
     let roles = vec![Role::Helix; atoms.len()];
-    let r = contacts(&atoms, &roles);
+    let r = contacts(&atoms, &roles, &Strands::single(atoms.len()));
     let (near, severe, closest) = brute(&atoms);
     assert_eq!((r.n_near, r.n_severe), (near, severe), "grid vs brute force");
     assert!((r.closest_ang - closest).abs() < 1e-12, "{} vs {closest}", r.closest_ang);
@@ -120,7 +132,7 @@ fn the_grid_reproduces_the_brute_force_pair_set() {
 fn the_density_is_per_1000_residues() {
     let atoms =
         vec![Some(res(&[("C1'", [0.0, 0.0, 0.0])])), None, Some(res(&[("C1'", [2.0, 0.0, 0.0])]))];
-    let r = contacts(&atoms, &[Role::Helix; 3]);
+    let r = contacts(&atoms, &[Role::Helix; 3], &Strands::single(atoms.len()));
     assert_eq!(r.n_residues, 2, "an unplaced nucleotide is not a residue");
     assert!((r.near_per_1000() - 500.0).abs() < 1e-9);
     assert!((r.severe_per_1000() - 500.0).abs() < 1e-9);

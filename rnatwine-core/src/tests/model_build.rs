@@ -322,7 +322,9 @@ fn build_under(
     source: DuplexRestSource,
 ) -> BuiltElastic {
     let params = ElasticParams { duplex_rest_source: source, ..ElasticParams::default() };
-    build_elastic(dat, forces, &params, None, &[]).expect("the donor design must build")
+    let n = eb::read_configuration(dat).expect("the donor .dat must read").n();
+    build_elastic(dat, forces, &params, None, &[], &Strands::single(n))
+        .expect("the donor design must build")
 }
 
 #[test]
@@ -339,11 +341,12 @@ fn aform_leaves_a_well_built_design_byte_identical_to_built() {
     let a = build_under(&dat, &forces, DuplexRestSource::Aform);
 
     assert!(
-        a.duplex_retarget.is_empty(),
-        "a healthy design retargeted {} edge(s)",
-        a.duplex_retarget.len()
+        a.duplex_retarget_pending.is_empty(),
+        "a healthy design proposed {} retarget(s)",
+        a.duplex_retarget_pending.len()
     );
-    assert_eq!(a.duplex_retarget.max_move_nm, 0.0);
+    // And the plan is a plan: `build_elastic` writes no retargeted rest, whatever the
+    // source, because which edges a cage owns is not known until the cages are laid.
     assert_eq!(b.model.stretch.rest_len.len(), a.model.stretch.rest_len.len());
     for (k, (rb, ra)) in
         b.model.stretch.rest_len.iter().zip(a.model.stretch.rest_len.iter()).enumerate()
@@ -404,7 +407,18 @@ fn aform_retargets_a_misplaced_pair_together_with_its_own_diagonals() {
     };
 
     let b = build_under(&wide, &forces, DuplexRestSource::Built);
-    let a = build_under(&wide, &forces, DuplexRestSource::Aform);
+    let mut a = build_under(&wide, &forces, DuplexRestSource::Aform);
+    // The plan is written here, as `build_case` writes it: nothing is caged in this
+    // fixture, so the whole plan applies.
+    let a_edges = a.edges.clone();
+    let applied = apply_duplex_retarget(
+        &mut a.model,
+        &a_edges,
+        &a.duplex_retarget_pending,
+        &BTreeSet::new(),
+        BoundaryRule::default(),
+    );
+    assert_eq!(applied.len(), a.duplex_retarget_pending.len(), "no cage, so nothing is skipped");
     let ideal =
         crate::model::helixfit::duplex_rests(crate::model::helixfit::HelixParams::default());
 
@@ -446,4 +460,64 @@ fn aform_retargets_a_misplaced_pair_together_with_its_own_diagonals() {
     assert!(saw_rung, "the widened pair produced no rung edge");
     assert!(saw_diagonal, "the widened pair produced no diagonal edge");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A four-site chain with one edge per consecutive pair, all rested at 5.0 nm, and a plan
+/// that would move every one of them to 1.0.
+fn retarget_fixture() -> (ElasticModel, Vec<(usize, usize)>, DuplexRetargetPlan) {
+    let pos = crate::geom::Positions::from_rows(&[
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+    ]);
+    let edges = vec![(0, 1), (1, 2), (2, 3)];
+    let model =
+        ElasticModel::new(pos, edges.clone(), &[1.0; 3], Some(vec![5.0; 3]), Vec::new(), &[], None)
+            .expect("the fixture must build");
+    let plan = DuplexRetargetPlan { moves: vec![(0, 5.0, 1.0), (1, 5.0, 1.0), (2, 5.0, 1.0)] };
+    (model, edges, plan)
+}
+
+#[test]
+fn a_rest_inside_a_caged_motif_is_never_retargeted_and_never_released() {
+    // One authority per edge, decided once: an edge with both ends in the cage is the
+    // cage's, so the retarget skips it at source rather than writing it and taking it
+    // back. The distinction is observable — a released edge would have been counted.
+    let (mut model, edges, plan) = retarget_fixture();
+    let motif: BTreeSet<usize> = [1, 2].into_iter().collect();
+    let got = apply_duplex_retarget(&mut model, &edges, &plan, &motif, BoundaryRule::Retarget);
+    assert_eq!(got.n_motif_owned, 1, "edge (1,2) has both ends inside");
+    assert_eq!(got.n_boundary, 2, "edges (0,1) and (2,3) straddle");
+    assert_eq!(model.stretch.rest_len[1], 5.0, "the cage's edge keeps its built rest");
+    assert_eq!(got.len(), 2);
+    assert!(got.from_built.iter().all(|&(k, _)| k != 1));
+}
+
+#[test]
+fn the_boundary_rule_decides_only_the_edges_with_one_end_in_the_cage() {
+    // Interior is the cage's under either rule; only the straddling edges move.
+    let motif: BTreeSet<usize> = [1, 2].into_iter().collect();
+    let (mut m_keep, edges, plan) = retarget_fixture();
+    let keep = apply_duplex_retarget(&mut m_keep, &edges, &plan, &motif, BoundaryRule::Built);
+    assert!(keep.is_empty(), "nothing is retargeted when the boundary is left at built");
+    assert_eq!(m_keep.stretch.rest_len, vec![5.0, 5.0, 5.0]);
+    let (mut m_move, _, _) = retarget_fixture();
+    let moved = apply_duplex_retarget(&mut m_move, &edges, &plan, &motif, BoundaryRule::Retarget);
+    assert_eq!(moved.len(), 2);
+    assert_eq!(m_move.stretch.rest_len, vec![1.0, 5.0, 1.0]);
+    assert_eq!(keep.n_boundary, moved.n_boundary, "the count is of candidates, not of moves");
+    assert!((moved.max_move_nm - 4.0).abs() < 1e-12);
+}
+
+#[test]
+fn with_no_caged_motif_the_plan_is_applied_whole() {
+    // The arm every design without a declared motif takes: the split changes nothing.
+    let (mut model, edges, plan) = retarget_fixture();
+    let got =
+        apply_duplex_retarget(&mut model, &edges, &plan, &BTreeSet::new(), BoundaryRule::default());
+    assert_eq!(got.len(), 3);
+    assert_eq!(got.n_motif_owned, 0);
+    assert_eq!(got.n_boundary, 0);
+    assert_eq!(model.stretch.rest_len, vec![1.0, 1.0, 1.0]);
 }

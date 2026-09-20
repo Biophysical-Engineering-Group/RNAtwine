@@ -259,7 +259,7 @@ pub fn oriented(site: usize, hairpin: Strand) -> (Strand, usize) {
 /// for a loop whose hairpin half is `hairpin`.
 #[must_use]
 pub fn loop_template(hairpin: Strand) -> Vec<TemplateEntry> {
-    let t = kl_motif::loop_template_from(site_dist);
+    let t = kl_motif::loop_template_from(N_BP, site_dist);
     match hairpin {
         Strand::I => t,
         Strand::J => t
@@ -267,7 +267,7 @@ pub fn loop_template(hairpin: Strand) -> Vec<TemplateEntry> {
             .map(|e| TemplateEntry {
                 a: oriented(kl_motif::loop_site(e.a.0, e.a.1), Strand::J),
                 b: oriented(kl_motif::loop_site(e.b.0, e.b.1), Strand::J),
-                rest_nm: e.rest_nm,
+                ..e
             })
             .collect(),
     }
@@ -720,17 +720,18 @@ pub fn classify_loops(
     Ok(out)
 }
 
-/// Refuse a loop the bKL motif cannot describe: its roles need exactly [`N_BP`] pairs.
+/// Refuse a loop no entry of the branched library describes; it has one, of [`N_BP`] pairs.
 ///
 /// # Errors
-/// [`Error::Inconsistent`] for any other pair count. Unlike the KL motif, a shorter loop
-/// is not truncated: the C5/C3 roles are read off J1 and J6, and a partial loop has no J6.
+/// [`Error::Inconsistent`] for any other pair count, naming the length that is missing.
+/// Unlike the loop library, a shorter loop is not truncated: the C5/C3 roles are read
+/// off J1 and J6, and a partial loop has no J6.
 pub fn check_loop_size(key: &str, n_pairs: usize) -> Result<()> {
     if n_pairs != N_BP {
         return Err(Error::Inconsistent(format!(
-            "bKL {key:?} has {n_pairs} pairs; the branched motif describes a {N_BP}-bp loop \
-             and its helix roles are read off the loop's ends, so it refuses any other size \
-             rather than guess them"
+            "bKL {key:?} has {n_pairs} pairs; the branched motif library has no template for \
+             a {n_pairs}-bp loop (it describes {N_BP} bp) and its helix roles are read off the \
+             loop's ends, so it refuses any other size rather than guess them"
         )));
     }
     Ok(())

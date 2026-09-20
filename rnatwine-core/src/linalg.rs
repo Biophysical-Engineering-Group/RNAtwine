@@ -253,6 +253,14 @@ pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
             }
         }
     }
+    // `H` from fewer than four point pairs is rank-deficient, and the fill above
+    // repairs only a column that vanished outright — two columns that came back
+    // parallel leave `U` singular and the result is then not a rotation at all. The
+    // repair runs only when that has happened, so a full-rank fit takes the same
+    // arithmetic it always did.
+    if det(&u).abs() < 0.5 {
+        u = orthonormalise(&u);
+    }
     // V as a matrix with v_k in column k.
     let mut vmat = [[0.0; 3]; 3];
     for k in 0..3 {
@@ -272,6 +280,46 @@ pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
     }
     let t = crate::geom::sub(cd, mat_vec(&r, cs));
     (r, t)
+}
+
+/// The nearest orthonormal frame to a matrix's columns, by Gram-Schmidt.
+///
+/// A column that collapses against the ones before it is replaced by a direction
+/// perpendicular to them, so the result is orthonormal whatever came in. The axis
+/// chosen there is arbitrary, which is what a rank-deficient fit leaves undetermined.
+#[must_use]
+pub fn orthonormalise(m: &Mat3) -> Mat3 {
+    let mut cols: [Vec3; 3] = [[0.0; 3]; 3];
+    for k in 0..3 {
+        let mut c = [m[0][k], m[1][k], m[2][k]];
+        for prev in cols.iter().take(k) {
+            let d = dot(c, *prev);
+            c = crate::geom::sub(c, scale(*prev, d));
+        }
+        cols[k] = normalized(c, 1e-9).unwrap_or_else(|| {
+            let trial = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            let mut best = [0.0; 3];
+            let mut best_n = 0.0;
+            for t in trial {
+                let mut v = t;
+                for prev in cols.iter().take(k) {
+                    v = crate::geom::sub(v, scale(*prev, dot(v, *prev)));
+                }
+                if norm(v) > best_n {
+                    best_n = norm(v);
+                    best = v;
+                }
+            }
+            normalized(best, 1e-12).unwrap_or([0.0, 0.0, 1.0])
+        });
+    }
+    let mut out = [[0.0; 3]; 3];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (k, v) in row.iter_mut().enumerate() {
+            *v = cols[k][i];
+        }
+    }
+    out
 }
 
 /// Rotation matrix taking unit vector `a` onto unit vector `b`.

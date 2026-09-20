@@ -186,14 +186,6 @@ fn the_weld_cage_completes_the_twenty_site_cage_and_reports_what_it_found() {
 }
 
 #[test]
-fn a_loop_longer_than_the_motif_is_refused() {
-    assert!(check_loop_size("k", 6).is_ok());
-    assert!(check_loop_size("k", 5).is_ok());
-    let e = check_loop_size("k", 7).unwrap_err().to_string();
-    assert!(e.contains("7 pairs"), "{e}");
-}
-
-#[test]
 fn the_refs_carry_the_profile_target_and_template() {
     let r = KlMotifRefs::new();
     assert_eq!(r.twist_profile_deg, rung_angle_profile().to_vec());

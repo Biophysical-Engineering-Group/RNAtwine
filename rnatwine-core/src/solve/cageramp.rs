@@ -6,10 +6,12 @@
 //! stiffnesses are scaled through [`CAGE_RAMP_STAGES`] with a bounded relax per stage,
 //! then restored exactly for the final relax. Cage rest lengths never change.
 //!
-//! The same stage boundaries carry a second, independent continuation: a duplex rest
-//! retargeted by `duplex_rest_source = "aform"` walks from its built length to the ideal
-//! across [`DUPLEX_REST_STAGE_FRACTIONS`]. That schedule is a fraction of a DISTANCE,
-//! not a stiffness scale, and the two must not be read off one number.
+//! A second, independent continuation runs over the same loop: a duplex rest retargeted
+//! by `duplex_rest_source = "aform"` walks from its built length to the ideal across
+//! [`DUPLEX_REST_STAGE_FRACTIONS`]. That schedule is a fraction of a DISTANCE, not a
+//! stiffness scale, and it owns its own stage count — the loop runs over the union of the
+//! two and moves whichever still has a stage. The rest walk does not need a cage: on a
+//! design with no caged loop the stages run for the rests alone.
 //!
 //! Long-form notes: docs/numerics.md
 
@@ -31,15 +33,17 @@ pub const CAGE_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 /// Iteration cap of one ramp stage. A stage is a warm start, not a result.
 pub const CAGE_RAMP_STAGE_MAXITER: usize = 3000;
 
-/// Fraction of the built -> ideal duplex rest move applied at each stage of
-/// [`CAGE_RAMP_STAGES`], in the same order; the final relax runs at 1.
+/// Fraction of the built -> ideal duplex rest move applied at each stage of this
+/// continuation, in order; the final relax runs at 1.
 ///
-/// A **different quantity** from the stage's stiffness scale, and deliberately not
+/// A **different quantity** from the cage ramp's stiffness scale, and deliberately not
 /// derived from it: the stiffness scale spans three decades because a cage gradient is
 /// what has to be tamed, whereas a rest that has to travel up to 4.4 nm needs the
-/// distance spread evenly, so this is linear in the stage index. The two schedules share
-/// only their stage boundaries.
-pub const DUPLEX_REST_STAGE_FRACTIONS: [f64; CAGE_RAMP_STAGES.len()] = [0.25, 0.50, 0.75];
+/// distance spread evenly, so this is linear in the stage index. Its LENGTH is its own
+/// too — a design with no cage walks these fractions alone, so the count is written here
+/// rather than borrowed from [`CAGE_RAMP_STAGES`]. The two schedules run over the union
+/// of their stages; where only one of them has a stage, the other simply does not move.
+pub const DUPLEX_REST_STAGE_FRACTIONS: [f64; 3] = [0.25, 0.50, 0.75];
 
 /// Which duplex rests the continuation moves, and between which values.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -62,16 +66,25 @@ impl RestPlan {
     }
 }
 
-/// The continuation plan for a case's retargeted duplex rests.
+/// The continuation plan for a case's retargeted duplex rests, plus `extra`.
 ///
 /// Reads the ideal off the model, where `build_elastic` already wrote it, and the built
 /// length off the case's retarget record: the plan is the interval between them, not a
-/// re-measurement. Empty under `duplex_rest_source = "built"`.
+/// re-measurement. Empty under `duplex_rest_source = "built"` with an empty `extra`.
+///
+/// `extra` carries any other `(edge, length it rested at before)` move the assembly made
+/// — the cage-boundary brace's, today. An edge already in the retarget record keeps that
+/// record's starting length, which is its BUILT one, so a rest two passes moved still
+/// walks from where the design drew it and is written once.
 #[must_use]
-pub fn rest_plan(case: &RelaxationCase) -> RestPlan {
+pub fn rest_plan(case: &RelaxationCase, extra: &[(usize, f64)]) -> RestPlan {
     let m = &case.model.stretch;
     let mut p = RestPlan::default();
-    for &(i, built) in &case.duplex_retarget.from_built {
+    let mut seen = std::collections::BTreeSet::new();
+    for &(i, built) in case.duplex_retarget.from_built.iter().chain(extra) {
+        if !seen.insert(i) {
+            continue;
+        }
         let ideal = m.rest_len[i];
         p.edges.push(i);
         p.built.push(built);
@@ -95,6 +108,20 @@ pub fn set_rest_fraction(model: &mut crate::solve::ElasticModel, plan: &RestPlan
     }
 }
 
+/// One stage of the rest continuation as it ran.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestStage {
+    /// Fraction of the built -> ideal move applied at this stage.
+    pub frac: f64,
+    /// Iterations the stage took.
+    pub n_iter: usize,
+    /// Energy at the stage's end, under the interpolated rests — not comparable to the
+    /// final energy.
+    pub energy: f64,
+    /// How the stage's relax ended.
+    pub termination: Termination,
+}
+
 /// What the rest continuation did for one fold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestReport {
@@ -104,6 +131,36 @@ pub struct RestReport {
     pub max_move_nm: f64,
     /// Fractions applied, in stage order; the final relax's 1.0 is not listed.
     pub fractions: Vec<f64>,
+    /// Whether a motif cage ramp shared these stage boundaries. False means the
+    /// continuation ran on its own, which is the case for a design with no caged loop.
+    pub with_cage: bool,
+    /// Stages taken, in order; empty when no rest moved.
+    pub stages: Vec<RestStage>,
+}
+
+impl RestReport {
+    /// Iterations over every stage, excluding the final relax.
+    #[must_use]
+    pub fn n_iter(&self) -> usize {
+        self.stages.iter().map(|s| s.n_iter).sum()
+    }
+
+    /// One line per stage: fraction, iterations, energy, termination.
+    #[must_use]
+    pub fn stage_lines(&self) -> Vec<String> {
+        self.stages
+            .iter()
+            .map(|s| {
+                format!(
+                    "frac {:<6} {:>6} iteration(s)  E {:>14.3}  {}",
+                    s.frac,
+                    s.n_iter,
+                    s.energy,
+                    s.termination.as_str()
+                )
+            })
+            .collect()
+    }
 }
 
 /// Which loops trigger the ramp and which edges it scales.

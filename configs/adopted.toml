@@ -57,6 +57,47 @@ kl_cage_ramp = true
 # coordinates, walked there across the cage ramp. A pair within that threshold keeps
 # its built rest, so a well-built design is unaffected to the last digit.
 duplex_rest_source = "aform"
+
+# A motif the design exporter could not infer a pairing for AND which declares a pairing
+# of its own is held at its own exported geometry: that pairing is not expressible in the
+# dot-bracket and not reachable from the A-form ideals. Over the fourteen-design panel the
+# rule selects exactly one motif on one design, and the other thirteen are byte-identical
+# to the flag being off. The population that declares NO pairing stays off — the layout
+# and the exporter's own library disagree about its shape, so whether to hold it is open.
+motif_lock = true
+motif_lock_unpaired = false
+
+# Caging a declared cell asserts the export's coordinates for it are the shape the design
+# means, and nothing checked that assertion. Three checks against the model's own ideal
+# duplex and the deposit envelope — every covered site placed, every covalent step inside
+# [0.40, 0.75] nm, every declared pair between the ideal bend-sensitive diagonal and the
+# ideal rung plus one strand step, no unbonded unpaired sites inside the hard-clash cutoff
+# — and a REFUSAL, not a repair, when one fails.
+motif_lock_validate = true
+
+# Not adopted, and not because it is wrong. A cage declares distances between two of its
+# OWN sites only, so the two backbone steps, the two cross-diagonals and the bending
+# triples of the step where a caged motif meets its helix have a rest from neither the
+# cage nor the stack machinery and keep whatever the layout drew. On the one panel design
+# with a caged motif the four boundary covalent steps relax to 0.981/1.202/0.398/0.487 nm
+# without this and 0.632/0.400/0.519/0.578 nm with it — two torn backbones, at up to 2.4x
+# the 0.509 nm bond length, brought back inside the deposit envelope — and hard clashes go
+# 9 -> 6. But the final relax then exits after 1 iteration at a 3.40e-4 gradient ratio,
+# against 12 and 1.21e-4. A declared-motif cage is an INTERNAL DISTANCE cage: invariant
+# under every rigid motion, so it fixes the motif's shape and has no opinion about its
+# pose, and the pose is the layout's. The brace restrains the boundary against a pose
+# nothing can move. Placing a caged motif as a rigid body onto its boundary pairs, the way
+# a kissing-loop template is placed, is what would change this. The other thirteen designs
+# carry no caged motif and are byte-identical either way.
+motif_boundary_brace = false
+
+# Not adopted: the envelope is real — it prices 2108 pN*nm at the geometry the clash count
+# calls clean, which is helices standing inside a motif no metric was watching — but the
+# term has no stiffness continuation and the solve cannot relieve it from the built
+# geometry. On the one design that carries a cage it moves the final relax from 246
+# iterations at a 2.87e-5 gradient ratio to 64 at 3.56e-4. A k_rep continuation of the
+# kind the cage and the axis-bend term already have is what would change this.
+motif_capsule = false
 kl_coaxial = true
 kl_coaxial_n_stem = 6
 kl_coaxial_scale = 6.0

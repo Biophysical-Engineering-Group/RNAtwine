@@ -4,13 +4,22 @@ pub mod build;
 
 // Declared up front so concurrent porting tracks never contend over this file.
 pub mod aform;
+pub mod assembly;
 pub mod bending;
 pub mod bkl_motif;
 pub mod helixfit;
 pub mod kissing_loop;
+pub mod kl120_motif;
 pub mod kl_diag;
+pub mod kl_library;
 pub mod kl_motif;
+pub mod motif_check;
+pub mod motif_lock;
+pub mod motifseam;
 pub mod reference;
 pub mod stacking;
+pub mod strands;
 
+pub use assembly::{AssemblyPlan, AssemblySpec, Join, JoinSite};
 pub use build::{CageCoverage, RelaxationCase, TemplateEntry, TemplateSource, Termination};
+pub use strands::{StrandSource, Strands};

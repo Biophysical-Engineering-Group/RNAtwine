@@ -162,26 +162,26 @@ pub fn kl_template(pos_ref: &Positions, kl_ref: &[(usize, usize)]) -> Vec<Templa
     let n = kl_ref.len();
     let mut t = Vec::with_capacity(if n == 0 { 0 } else { n + 2 * (n - 1) });
     for k in 0..n {
-        t.push(TemplateEntry {
-            a: (Strand::I, k),
-            b: (Strand::J, k),
-            rest_nm: pos_ref.dist(kl_ref[k].0, kl_ref[k].1),
-        });
+        t.push(TemplateEntry::new(
+            (Strand::I, k),
+            (Strand::J, k),
+            pos_ref.dist(kl_ref[k].0, kl_ref[k].1),
+        ));
     }
     for k in 0..n.saturating_sub(1) {
         // diagonal family A: (i,k) -> (j,k+1)
-        t.push(TemplateEntry {
-            a: (Strand::I, k),
-            b: (Strand::J, k + 1),
-            rest_nm: pos_ref.dist(kl_ref[k].0, kl_ref[k + 1].1),
-        });
+        t.push(TemplateEntry::new(
+            (Strand::I, k),
+            (Strand::J, k + 1),
+            pos_ref.dist(kl_ref[k].0, kl_ref[k + 1].1),
+        ));
         // diagonal family B: (i,k+1) -> (j,k). DIFFERENT length from A — that
         // asymmetry is the handedness.
-        t.push(TemplateEntry {
-            a: (Strand::I, k + 1),
-            b: (Strand::J, k),
-            rest_nm: pos_ref.dist(kl_ref[k + 1].0, kl_ref[k].1),
-        });
+        t.push(TemplateEntry::new(
+            (Strand::I, k + 1),
+            (Strand::J, k),
+            pos_ref.dist(kl_ref[k + 1].0, kl_ref[k].1),
+        ));
     }
     t
 }
@@ -193,23 +193,11 @@ pub fn kl_template(pos_ref: &Positions, kl_ref: &[(usize, usize)]) -> Vec<Templa
 pub fn kl_template_deposited(n_bp: usize) -> Vec<TemplateEntry> {
     let mut t = Vec::new();
     for k in 0..n_bp {
-        t.push(TemplateEntry {
-            a: (Strand::I, k),
-            b: (Strand::J, k),
-            rest_nm: KL_DEPOSITED_RUNG_NM,
-        });
+        t.push(TemplateEntry::new((Strand::I, k), (Strand::J, k), KL_DEPOSITED_RUNG_NM));
     }
     for k in 0..n_bp.saturating_sub(1) {
-        t.push(TemplateEntry {
-            a: (Strand::I, k),
-            b: (Strand::J, k + 1),
-            rest_nm: KL_DEPOSITED_DIAG_A_NM,
-        });
-        t.push(TemplateEntry {
-            a: (Strand::I, k + 1),
-            b: (Strand::J, k),
-            rest_nm: KL_DEPOSITED_DIAG_B_NM,
-        });
+        t.push(TemplateEntry::new((Strand::I, k), (Strand::J, k + 1), KL_DEPOSITED_DIAG_A_NM));
+        t.push(TemplateEntry::new((Strand::I, k + 1), (Strand::J, k), KL_DEPOSITED_DIAG_B_NM));
     }
     t
 }
@@ -222,19 +210,11 @@ pub fn kl_template_deposited(n_bp: usize) -> Vec<TemplateEntry> {
 pub fn kl_template_3ht(n_bp: usize) -> Vec<TemplateEntry> {
     let mut t = Vec::with_capacity(if n_bp == 0 { 0 } else { n_bp + 2 * (n_bp - 1) });
     for k in 0..n_bp {
-        t.push(TemplateEntry { a: (Strand::I, k), b: (Strand::J, k), rest_nm: KL_3HT_RUNG_NM });
+        t.push(TemplateEntry::new((Strand::I, k), (Strand::J, k), KL_3HT_RUNG_NM));
     }
     for k in 0..n_bp.saturating_sub(1) {
-        t.push(TemplateEntry {
-            a: (Strand::I, k),
-            b: (Strand::J, k + 1),
-            rest_nm: KL_3HT_DIAG_A_NM,
-        });
-        t.push(TemplateEntry {
-            a: (Strand::I, k + 1),
-            b: (Strand::J, k),
-            rest_nm: KL_3HT_DIAG_B_NM,
-        });
+        t.push(TemplateEntry::new((Strand::I, k), (Strand::J, k + 1), KL_3HT_DIAG_A_NM));
+        t.push(TemplateEntry::new((Strand::I, k + 1), (Strand::J, k), KL_3HT_DIAG_B_NM));
     }
     t
 }
@@ -253,7 +233,7 @@ pub fn kl_template_intra(n_bp: usize, base: Option<&[TemplateEntry]>) -> Vec<Tem
         // `KL_DEPOSITED_INTRA_NM` is already in ascending `d` order.
         for &(d, rest) in &KL_DEPOSITED_INTRA_NM {
             for k in 0..n_bp.saturating_sub(d) {
-                t.push(TemplateEntry { a: (tag, k), b: (tag, k + d), rest_nm: rest });
+                t.push(TemplateEntry::new((tag, k), (tag, k + d), rest));
             }
         }
     }
@@ -337,7 +317,7 @@ pub fn apply_template(
             u: site(kl, t.a.0, t.a.1),
             v: site(kl, t.b.0, t.b.1),
             rest_nm: t.rest_nm,
-            k: k_kl,
+            k: k_kl * t.k_scale,
         })
         .collect())
 }

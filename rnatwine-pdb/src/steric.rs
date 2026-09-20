@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 use rnatwine_core::geom::Vec3;
 use rnatwine_core::model::build::RelaxationCase;
+use rnatwine_core::model::Strands;
 use rnatwine_core::units::{COAXIAL_STEP_MID_NM, COAXIAL_STEP_RUNG_DEG};
 
 use crate::crossover_unit::{self, InternalTargets};
@@ -385,12 +386,14 @@ pub fn is_hydrogen(name: &str) -> bool {
 ///
 /// `atoms[i]` is nucleotide `i`, `None` when unplaced. `roles` must be parallel to it;
 /// pass [`residue_roles`]'s output. Pairs inside one residue and within
-/// [`CONTACT_SKIP_SEQ`] in sequence are exempt.
+/// [`CONTACT_SKIP_SEQ`] in sequence are exempt — but only within one molecule: two
+/// strands numbered consecutively are sequence-near and covalently unrelated, and
+/// exempting their contact would hide a real overlap.
 ///
 /// Cost is linear in atoms: [`CONTACT_SEARCH_ANG`]-wide cells, 27 cells scanned per
 /// atom, no all-pairs loop anywhere.
 #[must_use]
-pub fn contacts(atoms: &[Option<Residue>], roles: &[Role]) -> StericReport {
+pub fn contacts(atoms: &[Option<Residue>], roles: &[Role], strands: &Strands) -> StericReport {
     // The flat heavy-atom list; `owner` is the nucleotide, parallel to `pt`.
     let mut pt: Vec<Vec3> = Vec::new();
     let mut owner: Vec<usize> = Vec::new();
@@ -442,7 +445,10 @@ pub fn contacts(atoms: &[Option<Residue>], roles: &[Role]) -> StericReport {
                     for &b in bucket {
                         // Each unordered pair once, and never inside or across a
                         // covalent step.
-                        if b <= a || owner[b].abs_diff(owner[a]) <= CONTACT_SKIP_SEQ {
+                        if b <= a
+                            || (owner[b].abs_diff(owner[a]) <= CONTACT_SKIP_SEQ
+                                && strands.same_strand(owner[a], owner[b]))
+                        {
                             continue;
                         }
                         let d = norm([pt[b][0] - pa[0], pt[b][1] - pa[1], pt[b][2] - pa[2]]);

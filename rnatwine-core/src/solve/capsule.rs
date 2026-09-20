@@ -71,6 +71,10 @@ pub struct CapsuleData {
     pub cap_nt: Vec<Vec<usize>>,
     /// Per-capsule radius, nm.
     pub radius: Vec<f64>,
+    /// Which caged motif each capsule belongs to, or `None` for a helix or free-strand
+    /// capsule. A motif's capsules share one group, so they never repel each other:
+    /// the cage already declares every distance inside it.
+    pub cap_motif: Vec<Option<usize>>,
     /// Capsule index pairs eligible to interact.
     pub pairs: Vec<(usize, usize)>,
     /// Nucleotide count the map was built against.
@@ -168,7 +172,9 @@ pub fn build_capsules(
     }
 
     let radius = vec![radius_nm; caps.len()];
-    let mut data = CapsuleData { w, caps, cap_helix, cap_nt, radius, pairs: Vec::new(), n_nt };
+    let cap_motif = vec![None; caps.len()];
+    let mut data =
+        CapsuleData { w, caps, cap_helix, cap_nt, radius, cap_motif, pairs: Vec::new(), n_nt };
     data.pairs = eligible_pairs(&data, None);
     data
 }
@@ -287,6 +293,33 @@ pub fn add_strand_capsules(
     radius_nm: f64,
     nt_per: usize,
 ) -> CapsuleData {
+    add_run_capsules(data, runs, radius_nm, nt_per, None)
+}
+
+/// Append capsules over `runs` of one caged motif, at the motif's own radius.
+///
+/// Same chain as [`add_strand_capsules`]; what differs is the radius, which the motif's
+/// declared geometry supplies, and the motif tag, which [`capsule_groups`] turns into a
+/// group of the motif's own instead of the flanking helix's coaxial chain.
+#[must_use]
+pub fn add_motif_capsules(
+    data: &CapsuleData,
+    runs: &[Vec<usize>],
+    radius_nm: f64,
+    nt_per: usize,
+    motif: usize,
+) -> CapsuleData {
+    add_run_capsules(data, runs, radius_nm, nt_per, Some(motif))
+}
+
+/// Append one capsule chain per run, tagged with the motif it belongs to.
+fn add_run_capsules(
+    data: &CapsuleData,
+    runs: &[Vec<usize>],
+    radius_nm: f64,
+    nt_per: usize,
+    motif: Option<usize>,
+) -> CapsuleData {
     let mut out = data.clone();
     let mut h = out.cap_helix.iter().copied().max().map_or(0, |m| m + 1);
 
@@ -307,18 +340,59 @@ pub fn add_strand_capsules(
             out.cap_helix.push(h);
             out.cap_nt.push(vec![run[0]]);
             out.radius.push(radius_nm);
+            out.cap_motif.push(motif);
         } else {
             for a in 0..idx.len() - 1 {
                 out.caps.push((base + a, base + a + 1));
                 out.cap_helix.push(h);
                 out.cap_nt.push(run[idx[a]..=idx[a + 1]].to_vec());
                 out.radius.push(radius_nm);
+                out.cap_motif.push(motif);
             }
         }
         h += 1;
     }
     out.pairs = eligible_pairs(&out, None);
     out
+}
+
+/// One caged motif's steric envelope: which nucleotides it covers and how wide they are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MotifEnvelope {
+    /// The motif's nucleotides, in any order.
+    pub sites: Vec<usize>,
+    /// Capsule radius, nm, from [`motif_radius_nm`].
+    pub radius_nm: f64,
+}
+
+/// A caged motif's capsule radius, nm: half the closest approach between two of its own
+/// DECLARED sites that are not covalent neighbours.
+///
+/// Nothing is chosen here. A capsule chain whose nodes are the sites themselves is
+/// self-consistent exactly up to that radius — at anything larger the motif's own
+/// declared geometry would read as overlapping itself, and the term would price a
+/// conformation the export asserts. Covalent neighbours are excluded because a backbone
+/// step is meant to touch, which is the same exclusion
+/// [`MIN_NT_SEPARATION`] makes between capsules.
+///
+/// `None` when the motif declares fewer than two non-adjacent sites, or when its closest
+/// approach is not positive: there is nothing to size an envelope from, and a guess is
+/// not better than no envelope.
+#[must_use]
+pub fn motif_radius_nm(sites: &[usize], declared_nm: &[[f64; 3]]) -> Option<f64> {
+    if sites.len() != declared_nm.len() {
+        return None;
+    }
+    let mut best = f64::INFINITY;
+    for i in 0..sites.len() {
+        for j in i + 1..sites.len() {
+            if sites[i].abs_diff(sites[j]) <= 1 {
+                continue;
+            }
+            best = best.min(norm(sub(declared_nm[i], declared_nm[j])));
+        }
+    }
+    (best.is_finite() && best > 0.0).then_some(0.5 * best)
 }
 
 /// Closest approach between two segments: `(distance, s, t, delta)`.
@@ -362,6 +436,12 @@ pub struct CapsuleContact {
     pub n_floored: usize,
     /// Strand capsules added for coverage.
     pub n_strand_caps: usize,
+    /// Capsules added over caged motifs, and the radius each motif was given, nm.
+    pub motif_caps: Vec<(usize, f64)>,
+    /// Nucleotides those capsules cover.
+    pub n_motif_nt: usize,
+    /// Eligible pairs with a motif capsule on one side.
+    pub n_motif_pairs: usize,
     /// Nucleotides uncovered before strand capsules were added.
     pub n_uncovered_before: usize,
     /// Whether full-coverage strand capsules were requested.
@@ -389,21 +469,106 @@ impl CapsuleContact {
         strand_radius_nm: f64,
         groups: Option<Vec<BTreeSet<usize>>>,
     ) -> Self {
+        Self::with_motifs(
+            pos0,
+            segments,
+            min_bp,
+            radius_nm,
+            k_cyl,
+            bp_per_capsule,
+            designed_floor,
+            floor_margin_nm,
+            cover_all,
+            strand_radius_nm,
+            groups,
+            &[],
+        )
+    }
+
+    /// Build the term, giving each caged motif in `motifs` an envelope of its own.
+    ///
+    /// A motif's uncovered nucleotides get capsules at the motif's own radius and in the
+    /// motif's own group, instead of the free-strand radius and the flanking helix's
+    /// coaxial chain; nucleotides a helix capsule already covers are left to it. With an
+    /// empty `motifs` this is [`Self::new`] exactly, which is what pins the flag-off arm.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[must_use]
+    pub fn with_motifs(
+        pos0: &Positions,
+        segments: &[Vec<(usize, usize)>],
+        min_bp: usize,
+        radius_nm: f64,
+        k_cyl: f64,
+        bp_per_capsule: usize,
+        designed_floor: bool,
+        floor_margin_nm: f64,
+        cover_all: bool,
+        strand_radius_nm: f64,
+        groups: Option<Vec<BTreeSet<usize>>>,
+        motifs: &[MotifEnvelope],
+    ) -> Self {
         let mut data = build_capsules(pos0, segments, min_bp, bp_per_capsule, radius_nm, TURN_BP);
         let (mut n_strand_caps, mut n_uncovered_before) = (0, 0);
+        let mut motif_caps: Vec<(usize, f64)> = Vec::new();
+        let mut n_motif_nt = 0;
         if cover_all {
             let runs = uncovered_runs(&data, pos0.len());
             if !runs.is_empty() {
-                // Count of strand capsules per run: ceil over (nt_per - 1) steps, floored at 1 per run.
-                n_strand_caps = runs
-                    .iter()
-                    .map(|r| {
-                        let denom = NT_PER_STRAND_CAPSULE.max(2) - 1;
-                        ((r.len() + NT_PER_STRAND_CAPSULE - 2) / denom).max(1)
-                    })
-                    .sum();
                 n_uncovered_before = runs.iter().map(Vec::len).sum();
-                data = add_strand_capsules(&data, &runs, strand_radius_nm, NT_PER_STRAND_CAPSULE);
+                // Split each uncovered run by which motif owns its nucleotides, so a
+                // motif's part of a run carries the motif's radius and group and the rest
+                // carries the free strand's. With no motifs every run passes through
+                // whole and the split is the identity.
+                let owner: HashMap<usize, usize> = motifs
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(m, e)| e.sites.iter().map(move |&i| (i, m)))
+                    .collect();
+                let mut plain: Vec<Vec<usize>> = Vec::new();
+                let mut per_motif: Vec<Vec<Vec<usize>>> = vec![Vec::new(); motifs.len()];
+                for run in &runs {
+                    let mut k = 0;
+                    while k < run.len() {
+                        let who = owner.get(&run[k]).copied();
+                        let mut j = k + 1;
+                        while j < run.len() && owner.get(&run[j]).copied() == who {
+                            j += 1;
+                        }
+                        match who {
+                            Some(m) => per_motif[m].push(run[k..j].to_vec()),
+                            None => plain.push(run[k..j].to_vec()),
+                        }
+                        k = j;
+                    }
+                }
+                // Count of strand capsules per run: ceil over (nt_per - 1) steps, floored at 1 per run.
+                let n_caps = |rs: &[Vec<usize>]| -> usize {
+                    rs.iter()
+                        .map(|r| {
+                            let denom = NT_PER_STRAND_CAPSULE.max(2) - 1;
+                            ((r.len() + NT_PER_STRAND_CAPSULE - 2) / denom).max(1)
+                        })
+                        .sum()
+                };
+                n_strand_caps = n_caps(&plain);
+                if !plain.is_empty() {
+                    data =
+                        add_strand_capsules(&data, &plain, strand_radius_nm, NT_PER_STRAND_CAPSULE);
+                }
+                for (m, rs) in per_motif.iter().enumerate() {
+                    if rs.is_empty() {
+                        continue;
+                    }
+                    motif_caps.push((n_caps(rs), motifs[m].radius_nm));
+                    n_motif_nt += rs.iter().map(Vec::len).sum::<usize>();
+                    data = add_motif_capsules(
+                        &data,
+                        rs,
+                        motifs[m].radius_nm,
+                        NT_PER_STRAND_CAPSULE,
+                        m,
+                    );
+                }
             }
         }
         let n_pairs_before_group = data.pairs.len();
@@ -421,6 +586,9 @@ impl CapsuleContact {
             n_pairs_before_group,
             n_floored: 0,
             n_strand_caps,
+            motif_caps,
+            n_motif_nt,
+            n_motif_pairs: 0,
             n_uncovered_before,
             cover_all,
             n_nt: pos0.len(),
@@ -449,6 +617,12 @@ impl CapsuleContact {
             }
             me.n_floored = me.rest.iter().zip(sum_radii.iter()).filter(|(r, s)| r < s).count();
         }
+        me.n_motif_pairs = me
+            .data
+            .pairs
+            .iter()
+            .filter(|&&(a, b)| me.data.cap_motif[a].is_some() || me.data.cap_motif[b].is_some())
+            .count();
         me
     }
 
@@ -633,9 +807,17 @@ pub fn capsule_groups(
         });
     }
 
+    // Motif groups sit above every chain id and every per-segment fallback id, so a
+    // motif's capsules share one group with each other and with nothing else.
+    let motif_base = nxt + segments.len();
+
     data.cap_nt
         .iter()
-        .map(|nt| {
+        .enumerate()
+        .map(|(c, nt)| {
+            if let Some(m) = data.cap_motif.get(c).copied().flatten() {
+                return std::iter::once(motif_base + m).collect();
+            }
             let hit: BTreeSet<usize> = nt.iter().filter_map(|i| seg_of.get(i).copied()).collect();
             if !hit.is_empty() {
                 return hit.iter().map(|s| chain_of_seg[s]).collect();

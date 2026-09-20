@@ -1458,9 +1458,9 @@ From `pub fn sequence(&self) -> Vec<char>`.
 
 The sequence recovered from the `.top`, or empty when there is none.
 
-Uses `rnatwine_core::io::top::read_sequence_with_placeholders`, **not**
-the plain reader: designs here carry `N`/`K` placeholders, and the plain
-reader returns `[]` for them silently.
+Uses `rnatwine_core::io::top::read_sequence_iupac`, **not** the parity
+reader: designs here carry degenerate codes, and the four-base reader
+returns `[]` for them silently.
 
 ### preview
 

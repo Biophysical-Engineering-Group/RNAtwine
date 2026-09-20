@@ -8,6 +8,11 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# The design exporter's `.json` is the only declaration of a design's motif
+# structure, and `motif_lock` reads it. `float_roundtrip` is REQUIRED, not a
+# nicety: serde_json's default float parser takes a fast approximate path that is
+# NOT correctly rounded, and a coordinate one ulp off becomes a cage rest length.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 # The run config MUST parse the same TOML schema as `configs/adopted.toml` —
 # that file is the run definition, and a config that means different physics in
 # the two codebases is the exact failure its header records. A hand-rolled reader

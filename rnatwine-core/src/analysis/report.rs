@@ -460,6 +460,12 @@ pub struct RelaxationReport {
     pub duplex_rest_retargeted: usize,
     /// Largest built -> ideal move over those edges, nm; 0.0 when none moved.
     pub duplex_rest_max_move_nm: f64,
+    /// Candidate rests a caged motif owns outright (both endpoints motif-governed), left
+    /// at their built length.
+    pub duplex_rest_motif_owned: usize,
+    /// Candidate rests straddling a cage boundary (exactly one endpoint motif-governed),
+    /// left at their built length under [`crate::model::build::BoundaryRule::Built`].
+    pub duplex_rest_boundary: usize,
     /// Number of backbone-class (covalent, non-crossover) edges.
     pub covalent_n: usize,
     /// Covalent edges whose BUILT length lies outside the wall band around their rest
@@ -872,6 +878,8 @@ pub fn check(
         crossover_rest_nm,
         duplex_rest_retargeted: case.duplex_retarget.len(),
         duplex_rest_max_move_nm: case.duplex_retarget.max_move_nm,
+        duplex_rest_motif_owned: case.duplex_retarget.n_motif_owned,
+        duplex_rest_boundary: case.duplex_retarget.n_boundary,
         covalent_n: cov_n,
         covalent_outside_built: cov_out_built,
         covalent_outside_relaxed: cov_out_relaxed,
@@ -1380,6 +1388,183 @@ pub fn solver_pose_domains(case: &RelaxationCase, min_bp: usize) -> Vec<Vec<usiz
         .collect();
     out.sort_by_key(|g| g[0]);
     out
+}
+
+/// How far a caged loop sits from the motif geometry its cage rests on.
+///
+/// The cage's own edges carry the motif's distances, so the deviation of those edges at
+/// the relaxed geometry is the misfit between what the design asks of the loop and what
+/// the motif prefers — the mechanistic quantity a gap or a register angle is a view of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CageMisfit {
+    /// The loop key.
+    pub key: String,
+    /// Cage edges measured.
+    pub n_edges: usize,
+    /// Root-mean-square deviation from the motif rests, nm.
+    pub rms_nm: f64,
+    /// Largest single deviation, nm, signed: positive is longer than the motif.
+    pub worst_nm: f64,
+    /// Which edge that was.
+    pub worst_edge: (usize, usize),
+}
+
+/// [`CageMisfit`] of every caged loop at `pos`, in cage-map order.
+///
+/// Empty under a template that lays no cage, which is every template but the motif.
+#[must_use]
+pub fn cage_misfit(case: &RelaxationCase, pos: &Positions) -> Vec<CageMisfit> {
+    let st = &case.model.stretch;
+    let mut out = Vec::new();
+    for (key, edges) in &case.cage.cage_edges {
+        let (mut sq, mut worst, mut worst_edge, mut n) = (0.0f64, 0.0f64, (0, 0), 0usize);
+        for &e in edges {
+            let (Some(&(i, j)), Some(&rest)) = (st.edges.get(e), st.rest_len.get(e)) else {
+                continue;
+            };
+            let d = pos.dist(i, j) - rest;
+            sq += d * d;
+            n += 1;
+            if d.abs() > worst.abs() {
+                worst = d;
+                worst_edge = (i, j);
+            }
+        }
+        if n > 0 {
+            out.push(CageMisfit {
+                key: key.clone(),
+                n_edges: n,
+                rms_nm: (sq / n as f64).sqrt(),
+                worst_nm: worst,
+                worst_edge,
+            });
+        }
+    }
+    out
+}
+
+/// The angle between the two stems a kissing loop joins, degrees; 180 is straight.
+///
+/// Each stem's direction is the unit vector from the centroid of the base pairs nearest
+/// the loop to the centroid of the next ones along, pointing AWAY from the loop, so two
+/// coaxial stems read 180 and a folded-back pair reads 0. `n_bp` base pairs go into each
+/// centroid; a segment shorter than `2 * n_bp` is not measured, and a loop fewer than two
+/// segments reach is not measured at all. Where more than two reach it, the two whose
+/// ends sit closest to the loop in sequence are taken.
+#[must_use]
+pub fn inter_stem_angle_deg(
+    case: &RelaxationCase,
+    pos: &Positions,
+    loop_: &crate::io::pyfurnace_pk::KissingLoop,
+    n_bp: usize,
+) -> Option<f64> {
+    let nts: std::collections::BTreeSet<usize> =
+        loop_.pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let mut reach: Vec<(usize, Vec3)> = Vec::new();
+    for seg in &case.segments {
+        if seg.len() < 2 * n_bp {
+            continue;
+        }
+        // Each end's sequence distance to the nearest loop nucleotide. The closer end is
+        // the near end, and the segment counts only if that end is adjacent to the loop
+        // rather than merely somewhere else in the design.
+        let (d_first, d_last) = (seq_gap(seg[0], &nts), seq_gap(seg[seg.len() - 1], &nts));
+        let d = d_first.min(d_last);
+        if d > STEM_ADJACENT_NT {
+            continue;
+        }
+        let order: Vec<(usize, usize)> =
+            if d_first <= d_last { seg.clone() } else { seg.iter().rev().copied().collect() };
+        let near = bp_centroid(pos, &order[..n_bp]);
+        let far = bp_centroid(pos, &order[n_bp..2 * n_bp]);
+        reach.push((d, sub(far, near)));
+    }
+    if reach.len() < 2 {
+        return None;
+    }
+    reach.sort_by_key(|&(d, _)| d);
+    let (a, b) = (reach[0].1, reach[1].1);
+    let (na, nb) = (crate::geom::norm(a), crate::geom::norm(b));
+    if na < 1e-9 || nb < 1e-9 {
+        return None;
+    }
+    Some((dot(a, b) / (na * nb)).clamp(-1.0, 1.0).acos().to_degrees())
+}
+
+/// How far a stem end sits from a loop in sequence, along whichever of its two
+/// nucleotides is nearer. A stem that closes the loop reads 1.
+///
+/// Sequence distance, not a spatial one: the abutting stem is the one the strand runs
+/// into on leaving the loop, and a stem that happens to pass nearby is not it.
+fn seq_gap(bp: (usize, usize), nts: &std::collections::BTreeSet<usize>) -> usize {
+    [bp.0, bp.1]
+        .iter()
+        .flat_map(|&x| nts.iter().map(move |&y| x.abs_diff(y)))
+        .min()
+        .unwrap_or(usize::MAX)
+}
+
+/// Sequence separation within which a stem end counts as closing a loop: the loop's own
+/// flanking nucleotides, plus the one or two unpaired ones a design may leave between.
+const STEM_ADJACENT_NT: usize = 3;
+
+/// One copy of an assembly superposed on the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CopyStep {
+    /// The copy superposed.
+    pub from: usize,
+    /// The copy it was superposed onto.
+    pub to: usize,
+    /// Turn of the rigid transform between them, degrees.
+    pub turn_deg: f64,
+    /// What the superposition could not absorb, nm — how far the two copies are from
+    /// congruent after the solve has flexed them.
+    pub rmsd_nm: f64,
+}
+
+/// Every copy superposed on the next, cyclically, in whatever geometry is passed.
+///
+/// A ring's turns sum to a multiple of 360 degrees exactly when it closes, so the sum
+/// and its residual are the closure measurement on solved coordinates. The residual is
+/// only a closure statement for a join graph that IS a cycle; the caller knows that from
+/// the plan and this function does not assume it.
+#[must_use]
+pub fn copy_steps(pos: &Positions, copies: usize, copy_nt: usize) -> Vec<CopyStep> {
+    if copies < 2 || copy_nt == 0 || pos.len() < copies * copy_nt {
+        return Vec::new();
+    }
+    let rows = |k: usize| -> Vec<Vec3> { (0..copy_nt).map(|i| pos.row(k * copy_nt + i)).collect() };
+    (0..copies)
+        .map(|k| {
+            let to = (k + 1) % copies;
+            let (a, b) = (rows(k), rows(to));
+            let (r, t) = crate::linalg::rigid_align(&a, &b);
+            let mut s = 0.0;
+            for (p, q) in a.iter().zip(&b) {
+                let d = sub(crate::linalg::add(crate::linalg::mat_vec(&r, *p), t), *q);
+                s += dot(d, d);
+            }
+            let turn = (0.5 * (r[0][0] + r[1][1] + r[2][2] - 1.0)).clamp(-1.0, 1.0).acos();
+            CopyStep {
+                from: k,
+                to,
+                turn_deg: turn.to_degrees(),
+                rmsd_nm: (s / copy_nt as f64).sqrt(),
+            }
+        })
+        .collect()
+}
+
+fn bp_centroid(pos: &Positions, bps: &[(usize, usize)]) -> Vec3 {
+    let mut s = [0.0f64; 3];
+    for &(i, j) in bps {
+        let (a, b) = (pos.row(i), pos.row(j));
+        for k in 0..3 {
+            s[k] += 0.5 * (a[k] + b[k]);
+        }
+    }
+    let n = bps.len().max(1) as f64;
+    [s[0] / n, s[1] / n, s[2] / n]
 }
 
 #[cfg(test)]

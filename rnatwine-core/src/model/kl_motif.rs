@@ -1,8 +1,8 @@
-//! The deposited kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing: 20 coarse
-//! sites, the all-pairs cage templates built from them, and the scoring references a
-//! motif-templated case carries. This is the default KL geometry authority
-//! (`kl_template_source = "motif"`, `kl_weld_motif = true`); a loop classified as a bKL
-//! is scored by [`crate::model::bkl_motif`] instead, under `kl_bkl_motif`.
+//! A six-base-pair kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing: 20
+//! coarse sites, the all-pairs cage templates built from them, and the scoring
+//! references a motif-templated case carries. It is the default entry of
+//! [`crate::model::kl_library`], which selects by loop length; a loop classified as a
+//! bKL is scored by [`crate::model::bkl_motif`] instead, under `kl_bkl_motif`.
 //!
 //! Every rest length here is a distance between oxDNA centre-of-mass sites, which is
 //! what the physics consumes; the C1' coordinates are kept only as provenance.
@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::error::{Error, Result};
 use crate::geom::Positions;
 use crate::model::build::{Strand, TemplateEntry};
 use crate::model::kissing_loop::{kl_geometry, KlEdge};
@@ -249,41 +248,45 @@ pub fn loop_site(strand: Strand, k: usize) -> usize {
 /// [`crate::model::kissing_loop::split_template`] still finds exactly six rungs.
 #[must_use]
 pub fn loop_template() -> Vec<TemplateEntry> {
-    loop_template_from(site_dist)
+    loop_template_from(N_BP, site_dist)
 }
 
-/// [`loop_template`]'s entry order over any 12-site loop whose distances `dist` gives
-/// (motif site indices `0..12`); the bKL motif shares it.
+/// [`loop_template`]'s entry order over any `n_bp`-pair loop whose distances `dist`
+/// gives (motif site indices `0..2 * n_bp`); the other motifs share it.
+///
+/// `dist` is indexed as this module's [`loop_site`] numbers the sites, which is why the
+/// site index is computed here with `n_bp` rather than taken from [`loop_site`].
 #[must_use]
-pub fn loop_template_from(dist: impl Fn(usize, usize) -> f64) -> Vec<TemplateEntry> {
-    let entry = |a: (Strand, usize), b: (Strand, usize)| TemplateEntry {
-        a,
-        b,
-        rest_nm: dist(loop_site(a.0, a.1), loop_site(b.0, b.1)),
+pub fn loop_template_from(n_bp: usize, dist: impl Fn(usize, usize) -> f64) -> Vec<TemplateEntry> {
+    let site = |(tag, k): (Strand, usize)| match tag {
+        Strand::I => k,
+        Strand::J => n_bp + k,
     };
-    let mut t = Vec::with_capacity(N_LOOP_EDGES);
-    for k in 0..N_BP {
+    let entry =
+        |a: (Strand, usize), b: (Strand, usize)| TemplateEntry::new(a, b, dist(site(a), site(b)));
+    let mut t = Vec::with_capacity(n_bp * (2 * n_bp - 1));
+    for k in 0..n_bp {
         t.push(entry((Strand::I, k), (Strand::J, k)));
     }
-    for k in 0..N_BP - 1 {
+    for k in 0..n_bp - 1 {
         t.push(entry((Strand::I, k), (Strand::J, k + 1)));
         t.push(entry((Strand::I, k + 1), (Strand::J, k)));
     }
-    for k in 0..N_BP {
-        for l in 0..N_BP {
+    for k in 0..n_bp {
+        for l in 0..n_bp {
             if k.abs_diff(l) >= 2 {
                 t.push(entry((Strand::I, k), (Strand::J, l)));
             }
         }
     }
     for tag in [Strand::I, Strand::J] {
-        for d in 1..N_BP {
-            for k in 0..N_BP - d {
+        for d in 1..n_bp {
+            for k in 0..n_bp - d {
                 t.push(entry((tag, k), (tag, k + d)));
             }
         }
     }
-    debug_assert_eq!(t.len(), N_LOOP_EDGES);
+    debug_assert_eq!(t.len(), n_bp * (2 * n_bp - 1));
     t
 }
 
@@ -306,6 +309,12 @@ pub fn rung_angle_profile() -> [f64; N_BP] {
     let mut out = [0.0; N_BP];
     out.copy_from_slice(&tw);
     out
+}
+
+/// [`rung_angle_profile`] as the library's entry and the formed test consume it.
+#[must_use]
+pub fn twist_profile_deg() -> Vec<f64> {
+    rung_angle_profile().to_vec()
 }
 
 /// Mean rung of the motif, nm - the formed-gap target on the motif path.
@@ -333,21 +342,24 @@ pub fn centred(rows: &[[f64; 3]]) -> Vec<[f64; 3]> {
     rows.iter().map(|r| [r[0] - m[0], r[1] - m[1], r[2] - m[2]]).collect()
 }
 
-/// The terminal base pairs of the two stems a 6-bp loop is welded to, as nucleotide
-/// indices in motif site order 12..20; `None` where the design has no such pair.
+/// The closing base pair of each of the two stems an `n_bp` loop is welded to, as
+/// nucleotide indices `(stem I 5', stem I 3', stem J 5', stem J 3')`; `None` where the
+/// design has no such pair.
 ///
 /// Found by sequence, never by distance: the 3' neighbour run of the loop's last I
 /// nucleotide reaches stem I's 3'-strand site, whose partner must lie 5' of the loop;
-/// likewise from the first J nucleotide for stem J. The unpaired flank between loop and
-/// stem is skipped, not caged.
+/// likewise from the first J nucleotide for stem J. Any unpaired flank between loop and
+/// stem is skipped, not caged. Shared by every motif of the library, which is why the
+/// loop length is a parameter.
 #[must_use]
-pub fn stem_terminal_sites(
+pub fn stem_closing_sites(
     pairs: &[(usize, usize)],
     kl_pairs: &[(usize, usize)],
     max_gap: usize,
-) -> [Option<usize>; N_SITES - N_LOOP] {
-    let mut out = [None; N_SITES - N_LOOP];
-    if kl_pairs.len() != N_BP {
+    n_bp: usize,
+) -> [Option<usize>; 4] {
+    let mut out = [None; 4];
+    if kl_pairs.len() != n_bp || n_bp == 0 {
         return out;
     }
     let mut partner: BTreeMap<usize, usize> = BTreeMap::new();
@@ -371,28 +383,50 @@ pub fn stem_terminal_sites(
         }
         None
     };
+    let i_last = kl_pairs[n_bp - 1].0;
+    let i_first = kl_pairs[0].0;
+    let j_first = kl_pairs[0].1;
+    let j_last = kl_pairs[n_bp - 1].1;
+    if let Some(c) = closing(i_last, i_first) {
+        out[0] = Some(c.0);
+        out[1] = Some(c.1);
+    }
+    if let Some(c) = closing(j_first, j_last) {
+        out[2] = Some(c.0);
+        out[3] = Some(c.1);
+    }
+    out
+}
+
+/// The two terminal base pairs of each stem a 6-bp loop is welded to, as nucleotide
+/// indices in this motif's site order 12..20.
+///
+/// [`stem_closing_sites`] finds the closing pairs; the second pair is the one base-pair
+/// step further out, taken only when the design actually pairs it.
+#[must_use]
+pub fn stem_terminal_sites(
+    pairs: &[(usize, usize)],
+    kl_pairs: &[(usize, usize)],
+    max_gap: usize,
+) -> [Option<usize>; N_SITES - N_LOOP] {
+    let mut out = [None; N_SITES - N_LOOP];
+    let closing = stem_closing_sites(pairs, kl_pairs, max_gap, N_BP);
+    let mut partner: BTreeMap<usize, usize> = BTreeMap::new();
+    for &(a, b) in pairs {
+        partner.insert(a, b);
+        partner.insert(b, a);
+    }
     let second = |(s5, s3): (usize, usize)| -> Option<(usize, usize)> {
         let p5 = s5.checked_sub(1)?;
         (partner.get(&(s3 + 1)) == Some(&p5)).then_some((p5, s3 + 1))
     };
-    let i_last = kl_pairs[N_BP - 1].0;
-    let i_first = kl_pairs[0].0;
-    let j_first = kl_pairs[0].1;
-    let j_last = kl_pairs[N_BP - 1].1;
-    if let Some(c) = closing(i_last, i_first) {
-        out[0] = Some(c.0);
-        out[1] = Some(c.1);
-        if let Some(s) = second(c) {
-            out[2] = Some(s.0);
-            out[3] = Some(s.1);
-        }
-    }
-    if let Some(c) = closing(j_first, j_last) {
-        out[4] = Some(c.0);
-        out[5] = Some(c.1);
-        if let Some(s) = second(c) {
-            out[6] = Some(s.0);
-            out[7] = Some(s.1);
+    for (half, base) in [(0usize, 0usize), (2, 4)] {
+        let (Some(s5), Some(s3)) = (closing[half], closing[half + 1]) else { continue };
+        out[base] = Some(s5);
+        out[base + 1] = Some(s3);
+        if let Some(sc) = second((s5, s3)) {
+            out[base + 2] = Some(sc.0);
+            out[base + 3] = Some(sc.1);
         }
     }
     out
@@ -672,8 +706,9 @@ pub fn weld_edges(
 
 /// Scoring references a motif-templated case carries; `None` on every other path.
 ///
-/// The top-level fields are the KL motif's and score every loop not in `bkl`; a loop
-/// classified and mapped as a bKL under `kl_bkl_motif` carries its own oriented set there.
+/// The top-level fields are the default entry's and score every loop not in `loops`; a
+/// loop the library gives another entry, or one classified as a bKL under
+/// `kl_bkl_motif`, carries its own set there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlMotifRefs {
     /// [`rung_angle_profile`] - the formed test's twist reference.
@@ -682,8 +717,10 @@ pub struct KlMotifRefs {
     pub rung_nm: f64,
     /// [`register_template`] - the register and pose terms' Kabsch template.
     pub register_template: Vec<[f64; 3]>,
-    /// Per bKL loop key, the branched motif's references, oriented to that loop.
-    pub bkl: BTreeMap<String, MotifRefs>,
+    /// Per loop key, the references of whichever motif scores that loop, for every loop
+    /// the default entry does not: a branched loop, or one whose length selects another
+    /// entry of [`crate::model::kl_library`].
+    pub loops: BTreeMap<String, MotifRefs>,
     /// Per restrained loop, what the weld cage did; empty unless `kl_weld_motif`.
     pub welds: Vec<WeldCageReport>,
     /// Per restrained loop, what the flank cage did; empty unless `kl_flank_motif` (and
@@ -720,23 +757,24 @@ pub struct LoopRefs<'a> {
 }
 
 impl KlMotifRefs {
-    /// The references, with no bKL loops and no weld reports yet.
+    /// The default entry's references, with no per-loop sets and no weld reports yet.
     #[must_use]
     pub fn new() -> Self {
         Self {
             twist_profile_deg: rung_angle_profile().to_vec(),
             rung_nm: rung_nm(),
             register_template: register_template(),
-            bkl: BTreeMap::new(),
+            loops: BTreeMap::new(),
             welds: Vec::new(),
             flanks: Vec::new(),
         }
     }
 
-    /// The references that score loop `key`: its bKL set when it has one, else the KL motif's.
+    /// The references that score loop `key`: its own set when it has one, else the
+    /// default entry's.
     #[must_use]
     pub fn for_loop(&self, key: &str) -> LoopRefs<'_> {
-        match self.bkl.get(key) {
+        match self.loops.get(key) {
             Some(b) => LoopRefs {
                 source: b.source,
                 twist_profile_deg: &b.twist_profile_deg,
@@ -757,22 +795,6 @@ impl Default for KlMotifRefs {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Refuse a loop the 6-bp motif cannot describe.
-///
-/// # Errors
-/// [`Error::Inconsistent`] for more than [`N_BP`] pairs: caging the first six and leaving
-/// the rest free would silently change the loop's meaning. Fewer pairs are truncated by
-/// the caller, as every template is.
-pub fn check_loop_size(key: &str, n_pairs: usize) -> Result<()> {
-    if n_pairs > N_BP {
-        return Err(Error::Inconsistent(format!(
-            "KL {key:?} has {n_pairs} pairs; the motif template describes a {N_BP}-bp loop \
-             and refuses a longer one rather than cage part of it"
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

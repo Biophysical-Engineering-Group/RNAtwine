@@ -1,7 +1,7 @@
 //! Renders coarse and full-atom representations for visual comparison, using the
 //! CPU rasteriser (`raster`) so this runs without a GPU.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rnatwine_app::atomistic::{
@@ -24,7 +24,7 @@ fn out_dir() -> PathBuf {
     d
 }
 
-fn write(img: &raster::Image, path: &PathBuf) {
+fn write(img: &raster::Image, path: &Path) {
     rnatwine_app::offscreen::write_png(path, &img.rgba, img.width, img.height).expect("write png");
 }
 
@@ -100,7 +100,7 @@ fn main() {
 
         // Atoms are built once and cached; rebuilding per frame is not required.
         let t = Instant::now();
-        let built = session::atomistic_for(&solved.files, &solved.case, &solved.pos)
+        let built = session::atomistic_for(&solved.files, &solved.case, &solved.pos, &solved.flags)
             .expect("atomistic build");
         let atom_build_ms = t.elapsed().as_secs_f64() * 1e3;
         let s: AtomicStructure = built.structure;

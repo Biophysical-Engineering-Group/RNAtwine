@@ -111,3 +111,26 @@ fn rigid_align_refuses_to_produce_a_reflection() {
     let (r, _) = rigid_align(&src, &dst);
     assert!(det(&r) > 0.0, "det = {}", det(&r));
 }
+
+#[test]
+fn a_fit_from_three_point_pairs_still_returns_a_rotation() {
+    // Three pairs make `H` rank two at best, which is where the fit used to hand back
+    // a singular matrix and silently scale whatever it was applied to.
+    let src = [[9.0, 1.0, 0.05], [8.0, 1.0, 0.0], [7.0, 1.0, 0.1]];
+    let dst = [[0.3, -0.2, 0.1], [-0.1, 0.4, -0.3], [0.2, 0.1, 0.5]];
+    let (r, t) = rigid_align(&src, &dst);
+    assert!((det(&r) - 1.0).abs() < 1e-9, "not a proper rotation: det {}", det(&r));
+    for i in 0..3 {
+        for j in 0..3 {
+            let g: f64 = (0..3).map(|k| r[k][i] * r[k][j]).sum();
+            let want = if i == j { 1.0 } else { 0.0 };
+            assert!((g - want).abs() < 1e-9, "R is not orthonormal at ({i},{j}): {g}");
+        }
+    }
+    // A rotation preserves the source's own distances, which is the property the
+    // placement relies on.
+    let d_src = norm(crate::geom::sub(src[0], src[2]));
+    let m = |p: Vec3| add(mat_vec(&r, p), t);
+    let d_out = norm(crate::geom::sub(m(src[0]), m(src[2])));
+    assert!((d_src - d_out).abs() < 1e-9, "the fit deformed its input: {d_src} -> {d_out}");
+}

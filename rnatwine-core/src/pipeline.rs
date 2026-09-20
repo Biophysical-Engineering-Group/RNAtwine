@@ -13,7 +13,7 @@ use crate::config::Flags;
 use crate::error::Result;
 use crate::geom::Positions;
 use crate::model::build::{self as bld, RelaxationCase};
-use crate::model::{kissing_loop as klmod, kl_diag as kld, stacking as stk};
+use crate::model::{kissing_loop as klmod, kl_diag as kld, motifseam as mseam, stacking as stk};
 use crate::solve::elastic::RelaxResult;
 use crate::solve::lbfgs::Options;
 use crate::solve::{
@@ -52,6 +52,8 @@ pub struct AssemblyState {
     pub ss_linker_set: bool,
     /// Design-coaxial seams given stack steps.
     pub seam_stacked: bool,
+    /// Cage/helix boundary steps braced.
+    pub motif_braced: bool,
     /// The bend-diagonal stiffness actually applied, when overridden.
     pub k_diagonal_bend: Option<f64>,
     /// The truss scale actually applied.
@@ -141,6 +143,16 @@ pub struct AssemblyState {
     pub n_crossover: usize,
     /// Capsule pairs after same-chain exclusion.
     pub n_capsule_pairs: usize,
+    /// What the cage/helix boundary brace wrote.
+    pub motif_brace: crate::model::motifseam::BoundaryBrace,
+    /// Caged motifs given a steric envelope of their own.
+    pub n_motif_envelope: usize,
+    /// Per envelope, `(capsules, radius nm)`.
+    pub motif_capsule_caps: Vec<(usize, f64)>,
+    /// Nucleotides those capsules cover.
+    pub n_motif_capsule_nt: usize,
+    /// Eligible capsule pairs with an envelope on one side.
+    pub n_motif_capsule_pairs: usize,
     /// Backbone-class edges carrying a covalent wall.
     pub n_wall: usize,
     /// Design-coaxial seams merged into stack steps.
@@ -469,6 +481,30 @@ pub fn build_solve_model(
         state.n_bulge = n_bulge;
     }
 
+    // ── the cage/helix boundary as a stack step ──
+    // The same treatment the seam block above gives a design-declared seam, for the same
+    // reason: a step the model rests on the drawing, given the ideal duplex. AFTER the
+    // two rest corrections, which are generic and read the edge list, so on a straddling
+    // member this has the last word and their own reports are what they always were;
+    // before the two rescales, which match the builder's raw stiffnesses and would
+    // otherwise catch anything appended here.
+    if flags.motif_boundary_brace && !state.motif_braced {
+        let sites: std::collections::BTreeSet<usize> =
+            case.motif_lock.locked.iter().flat_map(|m| m.sites.iter().copied()).collect();
+        state.motif_brace = mseam::brace(
+            &mut case.model,
+            &p0,
+            &case.pairs,
+            &sites,
+            crate::model::helixfit::HelixParams::default(),
+            bld::DUPLEX_RETARGET_MIN_MOVE_NM,
+            crate::units::K_BACKBONE,
+            crate::units::K_STACK,
+            bld::K_DIAGONAL_BEND_SOFT,
+        )?;
+        state.motif_braced = true;
+    }
+
     // ── KL stem braces ──
     if flags.kl_stem_braces && !state.kl_stem_braced {
         let tmpl = klmod::kl_stem_template(&p0, &case.pairs, &case.kissing_loops);
@@ -588,9 +624,10 @@ pub fn build_solve_model(
                 "motif",
             )
         });
-        // A loop on the bKL motif takes that motif's template, oriented to it; the
-        // record's template is the KL motif's for every other loop.
-        let bkl_templates: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = case
+        // A loop the library put on its own motif - branched, or a length the default
+        // entry does not describe - takes that motif's template; the record's template is
+        // the default entry's for every other loop.
+        let loop_templates: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = case
             .kl_motif
             .as_ref()
             .map(|m| {
@@ -598,7 +635,7 @@ pub fn build_solve_model(
                     .iter()
                     .enumerate()
                     .filter_map(|(i, k)| {
-                        m.bkl.get(&k.key).map(|b| (i, b.register_template.clone()))
+                        m.loops.get(&k.key).map(|b| (i, b.register_template.clone()))
                     })
                     .collect()
             })
@@ -609,7 +646,7 @@ pub fn build_solve_model(
                 &case.kissing_loops,
                 klr::K_REGISTER,
                 flags.kl_register_scale,
-                &bkl_templates,
+                &loop_templates,
             ),
             None => klr::KLRegisterTerm::new(
                 &p0,
@@ -634,7 +671,7 @@ pub fn build_solve_model(
                 klr::K_POSE,
                 flags.kl_pose_scale,
                 true,
-                &bkl_templates,
+                &loop_templates,
             ),
             None => klr::KLPoseTerm::new(
                 &p0,
@@ -869,10 +906,25 @@ pub fn build_solve_model(
         let (chains, _unstacked) =
             cst::coax_chains(&p0, &case.segments, &case.kissing_loops, true, true);
         let radius = flags.capsule_radius_nm.unwrap_or(cap::HELIX_RADIUS_NM);
+        // Each caged motif's own envelope, sized by its own declared geometry. A motif
+        // that declares no usable spacing yields no envelope rather than a guessed one.
+        let motifs: Vec<cap::MotifEnvelope> = if flags.motif_capsule {
+            case.motif_lock
+                .locked
+                .iter()
+                .filter_map(|m| {
+                    cap::motif_radius_nm(&m.sites, &m.declared_nm)
+                        .map(|r| cap::MotifEnvelope { sites: m.sites.clone(), radius_nm: r })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        state.n_motif_envelope = motifs.len();
         // `k_rep` reaches the capsule term as its cylinder stiffness — the
         // only route by which the default touches the solved energy.
         let build = |groups| {
-            cap::CapsuleContact::new(
+            cap::CapsuleContact::with_motifs(
                 &p0,
                 &pseudo,
                 flags.min_bp,
@@ -884,6 +936,7 @@ pub fn build_solve_model(
                 true,
                 cap::SINGLE_STRAND_RADIUS_NM,
                 groups,
+                &motifs,
             )
         };
         // Groups are keyed to the capsule list, so build once ungrouped first to get it.
@@ -891,6 +944,9 @@ pub fn build_solve_model(
         let groups = cap::capsule_groups(&ungrouped.data, &pseudo, &chains);
         let t = build(Some(groups));
         state.n_capsule_pairs = t.data.pairs.len();
+        state.motif_capsule_caps = t.motif_caps.clone();
+        state.n_motif_capsule_nt = t.n_motif_nt;
+        state.n_motif_capsule_pairs = t.n_motif_pairs;
         case.model.terms.capsule = Some(Box::new(t));
     }
 
@@ -1199,6 +1255,15 @@ where
         // pose of what moved.
         let pose_dom = crate::analysis::report::solver_pose_domains(case, flags.min_bp);
         let schedule = flags.dom_bend_schedule.scales();
+        // One rigid body per assembled copy, on top of its domains. The copies are laid
+        // down contiguously, so a copy's nucleotides are one block of the index range.
+        // Empty without an assembly, which leaves the drive exactly as it was.
+        let copies: Vec<Vec<usize>> = match &case.assembly {
+            Some(a) if flags.dom_bend_copy_domain && a.copies > 1 => {
+                (0..a.copies).map(|k| (k * a.copy_nt..(k + 1) * a.copy_nt).collect()).collect()
+            }
+            _ => Vec::new(),
+        };
         let (driven, rep) = crate::solve::dombend::dombend_positions(
             &mut case.model,
             &segs,
@@ -1207,6 +1272,7 @@ where
             &case.edges,
             &case.edge_class,
             &travelling,
+            &copies,
             &cage_edges,
             &schedule,
             flags.dom_bend_maxiter,
@@ -1257,13 +1323,15 @@ where
     // its built length to the A-form ideal. Empty unless `duplex_rest_source = "aform"`
     // moved a rest by more than the rung band, which is why the `"built"` arm reaches
     // the stage loop with exactly the state it had before this continuation existed.
-    let rest = cageramp::rest_plan(case);
+    let rest = cageramp::rest_plan(case, &state.motif_brace.from_built);
     let cage_runs = cage_plan.as_ref().is_some_and(cageramp::RampPlan::runs);
     let cage_edges: &[usize] = cage_plan.as_ref().map_or(&[], |p| p.edges.as_slice());
     let mut rest_report = rest.runs().then(|| cageramp::RestReport {
         n_edges: rest.edges.len(),
         max_move_nm: rest.max_move_nm,
         fractions: Vec::new(),
+        with_cage: cage_runs,
+        stages: Vec::new(),
     });
     if cage_runs || rest.runs() {
         // Stiffness is scaled and restored by copy, never divided back, so the final
@@ -1278,14 +1346,21 @@ where
             maxfun: cageramp::CAGE_RAMP_STAGE_MAXITER * 2,
             ..Options::default()
         };
-        for (s, &scale) in cageramp::CAGE_RAMP_STAGES.iter().enumerate() {
-            if cage_runs {
+        // Two independent schedules with their own stage counts, run over the union of
+        // their stages: a schedule that has run out simply stops moving, and neither
+        // indexes the other's length. They happen to be the same length today, which is
+        // exactly the coincidence a shared index would hide.
+        let n_stage = (usize::from(cage_runs) * cageramp::CAGE_RAMP_STAGES.len())
+            .max(usize::from(rest.runs()) * cageramp::DUPLEX_REST_STAGE_FRACTIONS.len());
+        for s in 0..n_stage {
+            let scale = cageramp::CAGE_RAMP_STAGES.get(s).copied();
+            if let (true, Some(scale)) = (cage_runs, scale) {
                 for (j, &i) in cage_edges.iter().enumerate() {
                     case.model.stretch.k_edge[i] = k0[j] * scale;
                 }
             }
-            if rest.runs() {
-                let frac = cageramp::DUPLEX_REST_STAGE_FRACTIONS[s];
+            let frac = cageramp::DUPLEX_REST_STAGE_FRACTIONS.get(s).copied();
+            if let (true, Some(frac)) = (rest.runs(), frac) {
                 cageramp::set_rest_fraction(&mut case.model, &rest, frac);
                 if let Some(rr) = rest_report.as_mut() {
                     rr.fractions.push(frac);
@@ -1302,9 +1377,19 @@ where
             );
             match outcome {
                 Ok(crate::solve::elastic::RelaxOutcome::Completed(r)) => {
-                    if let Some(report) = ramp_report.as_mut().filter(|_| cage_runs) {
+                    if let (Some(report), Some(scale)) =
+                        (ramp_report.as_mut().filter(|_| cage_runs), scale)
+                    {
                         report.stages.push(cageramp::RampStage {
                             scale,
+                            n_iter: r.n_iter,
+                            energy: r.energy,
+                            termination: r.termination,
+                        });
+                    }
+                    if let (Some(rr), Some(frac)) = (rest_report.as_mut(), frac) {
+                        rr.stages.push(cageramp::RestStage {
+                            frac,
                             n_iter: r.n_iter,
                             energy: r.energy,
                             termination: r.termination,

@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod akl_unit;
 pub mod crossover_unit;
 pub mod duplex;
 pub mod error;
@@ -17,6 +18,7 @@ pub mod la;
 pub mod par;
 pub mod place;
 pub mod powell;
+pub mod progress;
 pub mod propagate;
 pub mod relief;
 pub mod repair;
@@ -26,6 +28,9 @@ pub mod steric;
 pub mod write;
 
 pub use error::{Error, Result};
-pub use export::{export, export_pdb, ExportOptions, ExportReport};
+pub use export::{
+    export, export_pdb, place_for_pdb, write_placed_pdb, ExportOptions, ExportReport,
+    PlacedStructure,
+};
 pub use place::Placed;
 pub use write::write_pdb;

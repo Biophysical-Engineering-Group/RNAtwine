@@ -214,6 +214,12 @@ fn case_from(v: &Value) -> RelaxationCase {
         // The Python references were dumped under built duplex rests, so a parity case
         // carries no retarget.
         duplex_retarget: Default::default(),
+        // The Python references predate the flag and were dumped without it.
+        motif_lock: Default::default(),
+        // Every parity design is one molecule.
+        strands: rnatwine_core::model::Strands::single(n),
+        strand_notices: Vec::new(),
+        assembly: None,
     }
 }
 

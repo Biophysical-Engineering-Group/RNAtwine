@@ -660,17 +660,31 @@ dot-bracket string instead.
 
 ## `rnatwine-core/src/io/top.rs`
 
-### read_sequence_with_placeholders
+### read_sequence_iupac
 
-From `pub fn read_sequence_with_placeholders(top_path: impl AsRef<Path>) -> Vec<char>`.
+From `pub fn read_sequence_iupac(top_path: impl AsRef<Path>) -> Vec<char>`.
 
-`read_sequence` widened to accept the `N`/`K` placeholders used before
-sequence design.
+The reader to use on a real design: `read_strand_sequences_iupac` with the
+strands concatenated, over the full IUPAC alphabet with `T` folded to `U`.
 
-A placeholder-bearing `.top` (e.g. `NNNKNNN...UUCG...`) makes
-`read_sequence` return `[]`: the new-format branch rejects the token as
-non-base, then the legacy branch finds no single-character column 2.
-Callers that only need `N` as "unknown base" should use this.
+A `.top` carrying any degenerate code (e.g. `NNNKNNN...UUCG...`, or the
+`R` and `S` one panel design carries) makes `read_sequence` return `[]`:
+the new-format branch rejects the token as non-base, then the legacy
+branch finds no single-character column 2. `read_sequence` is kept for
+parity, where reproducing that behaviour is the point.
+
+### is_placeholder
+
+From `pub fn is_placeholder(base: char) -> bool`.
+
+Whether a symbol read over `IUPAC_ALPHABET` is a placeholder rather than
+a determined base — anything but `A`, `C`, `G`, `U`.
+
+The predicate rather than a third alphabet: one reader accepts every
+symbol the exporter can write, and a caller that needs to know whether
+the design is sequence-degenerate asks here. A narrower reader answers
+the same question by returning nothing, which reads as "no sequence"
+instead of "degenerate".
 
 ---
 
@@ -1343,6 +1357,129 @@ physics values; it does not name `crossover_rest_source`, so it loads with the d
 `deposit`.
 
 ---
+
+## `rnatwine-core/src/model/kl_library.rs`
+
+### Selecting a motif by family and loop length
+
+From `pub static KL_MOTIFS: [MotifEntry; 2]`.
+
+The library is the answer to "which deposited motif describes this loop". Each entry
+declares the loop length it describes (`n_bp`) and carries everything a caged loop of
+that length needs: the all-pairs loop template, the register/pose Kabsch template, the
+formed-test twist profile, the formed-gap target, the extended-site accessor the bend
+retarget reads, and the weld and flank cage builders. The entries are written out by
+hand — a `static` table of descriptors with function pointers, no macro — so adding a
+motif is adding an entry.
+
+Selection in `build_case` is by family first and length second. A loop the bKL
+classifier claims takes `bkl_motif`; every other caged loop takes `covering(n_bp)`: the
+entry whose `n_bp` equals the loop's pair count, or failing that the shortest entry
+longer than it, whose template the caller truncates exactly as it always has. A loop
+longer than every entry is refused by `check_loop_size`, and the message names **the
+length that is missing**, not the length that happens to be present:
+
+```
+KL "1" has 8 pairs; the motif library has no template for a 8-bp loop
+(it describes 6, 7 bp) and refuses a longer one rather than cage part of it
+```
+
+Refusing is deliberate and unchanged: caging the first `n` pairs of a longer loop and
+leaving the rest free changes the loop's meaning in silence. What changed is that the
+refusal is now a statement about the library's contents rather than an assertion that
+one length is the only one.
+
+`KlMotifRefs::loops` (formerly `bkl`) carries the per-loop scoring set for every loop
+the default entry does not score — a branched loop, or one whose length selects another
+entry. `KlMotifRefs::for_loop` reads it first and falls back to the default entry's
+top-level fields, so a design with no such loop carries an empty map and reads exactly
+as before.
+
+`TemplateEntry` gained `k_scale`, a per-edge multiplier on the closing-restraint
+stiffness. It is 1.0 on every template except the one whose deposit measures a
+per-distance tolerance, and because it lives on the entry it survives
+`truncate_template` and the phase gate's `split_template`.
+
+---
+
+## `rnatwine-core/src/model/kl120_motif.rs`
+
+### A seven-base-pair kissing-loop motif on the centre-of-mass footing
+
+From `pub const KL120_MOTIF_COM_SITES_NM: [[f64; 3]; N_SITES]`.
+
+Eighteen coarse sites: the 14 loop sites of a 7-bp kissing loop plus the **one** closing
+base pair each abutting stem contributes. Provenance: PDB 1BJ2 (solution NMR, 8
+conformers; the ColE1 inverted-loop kissing complex), chain A residues 7-15 and chain B
+residues 6-14, the mean after iterative superposition on the 14 loop sites. Site order
+`I1..I7` = A8-A14 (5' to 3'), `J1..J7` = B13-B7 (`Jk` pairs `Ik`), then stem I's closing
+pair (A7, A15) and stem J's closing pair (B6, B14).
+
+**Why one stem pair and not two.** The measured motif boundary is chain A 7-15 and chain
+B 6-14 — the 7-bp kissing helix plus both closing pairs, and no more. Motif-specific
+geometry is concentrated in the middle three steps of the kissing helix, not at the
+seams. The second stem pair the 6-bp motif carries is ordinary A-form here and is left
+to the A-form ideals rather than given a motif rest.
+
+**Why there is no flank.** The deposit's closing pairs abut the loop directly — context
+`((((.......))))`, no unpaired nucleotide between stem and loop — so `flank_edges`
+appends no cage edge and says so in its report. It still collects the covalent steps
+between two motif sites, so the caller rests them on the motif distance exactly as it
+does for the 6-bp motif. The 6-bp motif's flanked context is a different one and keeps
+its own flank cage.
+
+**The footing map.** The deposit gives a mass-weighted heavy-atom centre per residue;
+the physics consumes oxDNA centre-of-mass sites. The deposit's own ordinary stems, fray
+excluded, fit the five-parameter ideal-duplex form at r = 8.3964 A, delta 83.49 deg,
+rise 3.049 A, twist 28.37 deg, stagger -2.847 A, against the project's 7.553 A /
+81.39 deg / 2.800 A / 32.730 deg / -2.732 A: a radial scale of 0.899550. The map is applied
+in the local frame of a three-pair window centred on each pair, so it follows the bend
+rather than assuming one axis over a helix that bends; window fit residual 0.65 A mean,
+1.18 A worst, and the map moves each site 0.84-0.90 A. Two quantities measured
+independently on the deposit check it: its ordinary stem rung reads 11.54 A against a
+measured 11.487 +- 0.457, and its ordinary backbone step 5.12 A against 5.134 +- 0.233.
+
+The resulting kissing rung is 10.3980 A, +0.1765 A against the A-form rung — the same sign
+as the deposit's own kissing-minus-stem offset. The closing pairs read 10.305 and
+10.497 A. The two crossover steps read 8.910 and 8.703 A, far above the ordinary
+backbone rest, which is why they are rested on the motif distance.
+
+**Both halves are baked.** Half I onto half J through the kissing pseudo-dyad leaves a
+residual of 2.34 +- 0.20 A at a rotation of 70.1 +- 1.8 deg on this footing (4.09 +- 0.11 A
+at 77.4 deg on the deposit's backbone atoms) — reproducibly, across all 8 conformers.
+A half-template plus a derived 2-fold cannot stand in for the pair here, so both halves
+are carried as measured.
+
+### The cage tolerance
+
+From `pub const KL120_MOTIF_TOL_NM: [f64; N_SITE_EDGES]`.
+
+Each of the 153 site-pair distances carries the ensemble spread of that distance across
+the 8 conformers: median 0.43 A, 90th percentile 0.69 A, ceiling 1.11 A. The loosest
+distances are the ones touching the A-side closing site, which is also the loosest site
+by positional spread. `k_scale(a, b) = min(1, (median / tol)^2)` turns that into a
+per-edge stiffness multiplier: a distance the ensemble determines to the median spread
+or better is caged at the full closing stiffness, and one it determines less well is
+softened in proportion to its variance, down to 0.148 at the ceiling. Nothing is ever
+stiffened above the closing stiffness the other templates use, so the cap is the
+existing behaviour and the only measured effect is where the ensemble is loose.
+
+### The angular behaviour is a preference, not a cage
+
+The deposit's inter-stem angle — between the two hairpin-stem axes, oriented outward,
+180 deg coaxial — reads 75.3, 100.6, 105.6, 117.4, 85.6, 129.3, 129.7, 91.7 deg across
+the 8 conformers: median 103.1, mean 104.4 +- 20.0. Estimator noise accounts for about
+4-7 deg of that; the rest is real. The blocks are rigid and the inter-arm orientation is
+the soft degree of freedom.
+
+**No angular term is added.** The bend lives inside the caged span — distributed through
+the middle steps of the kissing helix, not hinged at a seam — so the all-pairs cage over
+the 18 sites carries it as distance restraints and nothing else is required. The
+softness is preserved by what the template does *not* carry: one stem pair per side, so
+the closing pairs are placed (determined to about 1 A) while the arm directions are not
+pinned (they scatter 30-37 deg across the conformers, and keying a pose on them would
+assert precision the ensemble does not contain). No target angle appears in the module,
+and 120 in particular does not: the measured centre is 103.
 
 ## `rnatwine-core/src/model/bkl_motif.rs`
 
@@ -2804,6 +2941,44 @@ the average is centred; indices are clamped to `[0, n-1]`, so an edge node
 averages the boundary value multiple times. This clamping is deliberate — it
 keeps the centreline from bending outward at the ends — including the
 repeated-index accumulation: a clamped index hit twice gets twice the weight.
+
+### Caged-motif envelopes
+
+A caged motif is not a helix, so `build_capsules` lays nothing along it and it is
+covered only by the free-strand capsules `add_strand_capsules` puts over whatever
+no helix reached. Those capsules inherit the COAXIAL CHAIN of the flanking helix
+they emerge from, and a shared chain drops the pair — so a caged motif could not
+exclude the very helices it is attached to. Measured on the one panel design with
+a caged motif: 27 of its 41 caged nucleotides had only a free-strand capsule, and
+47 motif-to-helix capsule pairs were dropped as same-chain, among them the pair
+carrying that design's closest contact.
+
+`motif_capsule` gives each caged motif its own capsule chain in a group of its
+own, above every coaxial-chain id and every per-segment fallback id. It therefore
+excludes volume against everything except itself — the cage already declares every
+distance inside it, and two authorities on one distance is the failure this avoids
+— while `MIN_NT_SEPARATION` still lets the immediate covalent flank touch. Coverage
+is unchanged: the same nucleotides, in the same number of capsules. What changes is
+the radius, the tag and the group.
+
+The radius is not chosen. `motif_radius_nm` returns half the closest approach
+between two of the motif's own DECLARED sites that are not covalent neighbours: the
+largest radius at which a capsule chain on those sites is free of self-overlap, so
+the envelope the model excludes with is exactly the one the motif asserts for
+itself. A motif that declares fewer than two non-adjacent sites gets no envelope
+rather than a guessed one. On the panel this comes out at 0.2341 nm, which is BELOW
+the 0.30 nm free-strand radius those nucleotides already carried — the per-pair
+exclusion is very slightly weaker, and the whole of the new force is the grouping
+fix.
+
+Shipped OFF. At the relaxed geometry of the arm that reads zero hard clashes, the
+envelope prices 2108 pN*nm — helices standing inside a motif that no metric was
+watching, which is the term working. But it has no stiffness continuation, and the
+solve cannot relieve that from the built geometry: switching it on moves that
+design's final relax from 246 iterations at a 2.87e-5 gradient ratio to 64 at
+3.56e-4, and with `motif_boundary_brace` also on to 4 at 1.24e-2. A `k_rep`
+continuation of the kind `cageramp` and the axis-bend ramp already run is what
+would change the decision.
 
 ### Capsule pair eligibility rules
 

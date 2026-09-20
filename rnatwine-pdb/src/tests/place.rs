@@ -219,7 +219,7 @@ fn a_strongly_curved_stack_comes_out_continuous() {
     for (name, nts) in [("A", &a_nts), ("B", &b_nts)] {
         let chain_res: Vec<Option<Residue>> =
             nts.iter().map(|nt| placed.get(nt).cloned()).collect();
-        let (fixed, _rep) = crate::repair::close_backbone(chain_res);
+        let (fixed, _rep) = crate::repair::close_backbone(chain_res, &[]);
         for (k, w) in nts.windows(2).enumerate() {
             if broke.contains(&w[0]) {
                 continue;

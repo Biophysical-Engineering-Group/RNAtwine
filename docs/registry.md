@@ -164,3 +164,66 @@ the caller should skip, not panic.
 
 The reference pair, when there is one, comes from the registry's own
 `[references]` table; see `rnatwine_core::registry`.
+---
+
+## `rnatwine-core/src/io/pyfurnace_json.rs`
+
+### How a grid cell becomes a global nucleotide index, and why the walk is mirrored
+
+From `pub fn read(dat_path: &Path) -> (Option<Export>, Vec<String>)`.
+
+A cage applied to the wrong nucleotides is silently wrong, so the mapping is not
+reconstructed from the exported picture strings by inspection. It mirrors the exporter's own
+tracer: every character of a strand's picture occupies one grid cell — the box-drawing ones
+included — the corner characters turn the travel direction (one swaps the direction pair,
+the other negates the swap), and only the IUPAC characters record a nucleotide. A `5` or `3`
+marks a chain terminus, which is a junction the assembly cannot join through.
+
+That gives, for each cell, which grid positions hold nucleotides and which cell-edge
+positions are junctions, ordered as the exporter orders them: left and right edges by
+growing `(y, x)`, top and bottom by growing `(x, y)`. Within a row the i-th right-edge
+junction of a cell meets the i-th left-edge junction of the next; between rows the i-th
+bottom-edge junction of a row meets the i-th top-edge junction of the row below, ordered by
+column. Roles are not required to alternate, because the exporter joins strands by position
+adjacency and inverts one when two like ends meet — so a cell-strand may be traversed either
+way, and one traversed backwards contributes its sequence reversed.
+
+The load-bearing invariant is that every cell-strand carrying a sequence occupies ONE
+CONTIGUOUS run of global indices. That holds across all 6602 cell-strands of the twelve
+panel designs, and it reduces the problem from reproducing the exporter's two-dimensional
+assembler — alignment shifts, column insertion, the lot — to ordering the runs.
+
+### Why the walk is accepted only against the design's own sequence
+
+A component of the join graph with a free end is walked from it. A component with none is
+closed in the drawing, and the exporter cut it at a point that depends on its own join
+order, so every rotation and both directions are tried. A candidate is accepted only when
+it spells one of the design's `.top` strands exactly, and only when exactly one candidate
+does; candidates are deduplicated on where they put the nucleotide-bearing runs, so two
+rotations differing only in the position of a sequence-free strand do not read as an
+ambiguity. Over the twelve panel designs the walk reproduces every design's global sequence
+exactly and verifies all 2645 declared cells, including the three-component case whose two
+extra components are closed cycles.
+
+The verification uses the full IUPAC alphabet, per strand. `read_sequence` — the parity
+reader, which reproduces the upstream four-base filter — returns an EMPTY sequence for a
+design carrying any degenerate code, and a mapping verified against an empty sequence
+verifies nothing. There is now one file reader, `read_strand_sequences_iupac`, with
+`read_sequence_iupac` as its strands-concatenated form and `is_placeholder` as the
+predicate a caller uses to ask whether a symbol is determined; a narrower alphabet is not
+a second reader but a silent way to lose a real design, one panel design's topology
+carrying `R` and `S`.
+
+### Graceful absence
+
+A missing or unparseable export, a declared version outside `SUPPORTED_VERSIONS`, a `.top`
+that yields no strand, an unresolvable walk, or a cell whose assigned indices do not read
+back its own sequence all yield `None` and a notice. None of them is an error, and none is
+a new required input: the export is read from beside the `.dat`.
+
+One inconsistency in the exporter's own files is worked around explicitly. A strand may be
+written with its first and last coordinate moved into `coords.dummy_ends` while its
+`sequence` still counts them; the exporter's own loader refuses such a file. Where the
+counts say so the pair is spliced back; where they say nothing coherent the strand yields no
+coordinates and its cell is skipped rather than caged on shifted ones. Over the panel this
+affects exactly two strands, both of one aptamer.

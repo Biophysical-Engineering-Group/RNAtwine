@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// The sections a config may declare. Anything else raises.
-pub const SECTIONS: [&str; 3] = ["run", "flags", "constants"];
+pub const SECTIONS: [&str; 4] = ["run", "flags", "constants", "assembly"];
 
 /// The `[run]` block: what to fold and where to put it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,6 +135,44 @@ impl StackFitMode {
     }
 }
 
+/// Which single-copy geometry an `[assembly]` fits and places its copies from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssemblyReference {
+    /// The design's own built coordinates, as the layout engine drew them.
+    Built,
+    /// One copy relaxed with the joined sites left unrestrained.
+    Relaxed,
+}
+
+impl AssemblyReference {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 2] = ["built", "relaxed"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Built => Self::NAMES[0],
+            Self::Relaxed => Self::NAMES[1],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "relaxed" => Ok(Self::Relaxed),
+            "built" => Ok(Self::Built),
+            other => Err(Error::Inconsistent(format!(
+                "assembly_reference = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+}
+
 /// The adopted flag set. Field names are the Python flag names verbatim, so a
 /// `[flags]` key maps to a field by name.
 #[derive(Debug, Clone, PartialEq)]
@@ -200,6 +238,19 @@ pub struct Flags {
     /// Where a base pair's rung and two cross-diagonals rest: `Built` at their built
     /// lengths, `Aform` on the ideal A-form duplex whatever the build drew.
     pub duplex_rest_source: crate::io::elastic_build::DuplexRestSource,
+    /// Hold a declared motif this port has no template for at its own exported geometry.
+    pub motif_lock: bool,
+    /// Widen `motif_lock` to declared motifs that declare no pairing of their own.
+    pub motif_lock_unpaired: bool,
+    /// Refuse a declared motif's cage when the export's own coordinates for it are not
+    /// physical, rather than holding the defect faithfully.
+    pub motif_lock_validate: bool,
+    /// Rest the members of a base-pair step that straddles a caged motif's boundary on
+    /// the ideal A-form duplex, which neither the cage nor the stack machinery does.
+    pub motif_boundary_brace: bool,
+    /// Give each caged motif a steric envelope of its own, at a radius its own declared
+    /// geometry sets.
+    pub motif_capsule: bool,
     /// How the PDB exporter closes a crossover linkage: `Deposit` refits the two
     /// flanking sugar-phosphates under the deposit backbone prior; `Rotate` is the
     /// legacy phosphate rotation alone.
@@ -223,6 +274,11 @@ pub struct Flags {
     /// constant or rest is touched and `relax` is unaffected. ON by default; see the
     /// flag's note for what the objective holds fixed.
     pub steric_relief: bool,
+    /// Place a template half-unit at every declared alpha-kissing-loop connector instead
+    /// of leaving its bulge to the generic linker. Exporter-only: no coarse term,
+    /// constant or rest is touched and `relax` is unaffected. OFF by default; see the
+    /// flag's note for the template's authority and what its placement assumes.
+    pub akl_unit: bool,
     /// Rest the loop-to-stem welds on a FORMED pose, not the compressed layout.
     /// Rest lengths only — no coordinate is moved.
     pub kl_formed_rest: bool,
@@ -352,6 +408,16 @@ pub struct Flags {
     /// fraction of the rate the stage opened at. `0` runs every stage to its solver
     /// termination or its cap.
     pub dom_bend_stage_stall: f64,
+    /// Give every copy of an `[assembly]` its own rigid domain in that drive, on top of
+    /// the per-stack domains. OFF by default; inert for a single copy either way.
+    pub dom_bend_copy_domain: bool,
+
+    /// Which single-copy geometry an `[assembly]` fits and places its copies from.
+    /// Read only when a config declares more than one copy.
+    pub assembly_reference: AssemblyReference,
+    /// Open the seated copies of an `[assembly]` out to clearance before relaxing, so the
+    /// joins start stretched. ON by default; inert for a single copy.
+    pub assembly_expand: bool,
 
     /// Relax over per-stack rigid-plus-bend coordinates between the reduced pre-solves and
     /// every continuation: eight parameters per helical stack, three per unpaired
@@ -404,11 +470,51 @@ impl Default for Flags {
             segment_split_declared: false,
             crossover_rest_source: crate::io::elastic_build::CrossoverRestSource::Deposit,
             duplex_rest_source: crate::io::elastic_build::DuplexRestSource::Aform,
+            motif_lock: true,
+            motif_lock_unpaired: false,
+            // ON by default: caging a cell asserts the export's coordinates for it are
+            // the shape the design means, and that assertion has to be checked before it
+            // is acted on. On the panel it refuses one cage, on the one design that had
+            // one — see the flag's own note for which checks failed with what numbers.
+            motif_lock_validate: true,
+            // OFF by default: the brace is right about the geometry and wrong about what
+            // can be asked of this solve. It closes the defect it targets — on the one
+            // panel design with a caged motif the four boundary covalent steps go from
+            // 0.981/1.202/0.398/0.487 nm to 0.632/0.400/0.519/0.578 nm, two torn
+            // backbones at up to 2.4x the 0.509 nm bond length brought back inside the
+            // deposit envelope, and hard clashes 9 -> 6 — but the final relax then exits
+            // after 1 iteration at a 3.40e-4 gradient ratio against 12 and 1.21e-4. A
+            // brace that cannot descend is worse than no brace.
+            //
+            // The reason is not the brace. A declared-motif cage is an INTERNAL DISTANCE
+            // cage: it fixes the motif's shape and is invariant under every rigid motion,
+            // so it has no opinion about the motif's POSE, and the pose is whatever the
+            // layout drew. The brace restrains the boundary against a pose nothing can
+            // move. What would change this decision is placing a caged motif as a rigid
+            // body from its own reference coordinates onto its boundary pairs, the way a
+            // kissing-loop template is placed, so the pose comes from the joins.
+            // See docs/physics.md for the measurement and what that would touch.
+            motif_boundary_brace: false,
+            // OFF by default: the envelope is real and it prices what the clash count
+            // cannot see — 2108 pN*nm at the geometry that metric calls clean on the one
+            // panel design with a caged motif — but the term has no continuation and the
+            // solve cannot relieve it from the built geometry. Switching it on there
+            // moves the final relax from 246 iterations at a 2.87e-5 gradient ratio to 64
+            // at 3.56e-4, and with the boundary brace also on to 4 at 1.24e-2. What would
+            // change this decision is a stiffness continuation on k_rep of the kind the
+            // cage and the axis-bend term already have; the radius is not the issue,
+            // since it comes out BELOW the free-strand radius those nucleotides already
+            // carried and the whole of the new force is the grouping fix.
+            // See docs/term_reference.md for the numbers and what would have to change.
+            motif_capsule: false,
             crossover_unit: CrossoverUnit::Deposit,
             stack_fit: StackFitMode::Chained,
             stack_axis_smooth: 4.0,
             export_seam_span: false,
             steric_relief: true,
+            // The template is a model rather than a deposit and its placement on a free
+            // connector is an assumption, so it is asked for rather than assumed.
+            akl_unit: false,
             // Term is OFF unless a config asks for it.
             kl_formed_rest: false,
             kl_diag_scale: None,
@@ -464,6 +570,9 @@ impl Default for Flags {
             dom_bend_schedule: crate::solve::rigid::StageSchedule::Ramp,
             dom_bend_precondition: true,
             dom_bend_stage_stall: crate::solve::dombend::DOM_BEND_STAGE_STALL,
+            dom_bend_copy_domain: false,
+            assembly_reference: AssemblyReference::Built,
+            assembly_expand: true,
             bend_polish: false,
             bend_polish_maxiter: crate::solve::dombend::BEND_POLISH_MAXITER,
         }
@@ -506,6 +615,10 @@ impl Flags {
             // reduced pre-solve, so moving the adopted default must not move the parity
             // contract. Same argument as the physics values below.
             dom_bend: false,
+            // Pinned OFF for the same reason: an assembly relaxed from the seated
+            // arrangement is what the earlier placement delivered, and moving the adopted
+            // default must leave that behaviour reachable by name.
+            assembly_expand: false,
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
@@ -522,6 +635,15 @@ impl Flags {
             coaxial_seam_stack: false,
             kl_flank_motif: false,
             steric_relief: false,
+            akl_unit: false,
+            // The Python references predate the design export entirely, so this is pinned
+            // OFF rather than inherited from the adopted set. The two cage-boundary flags
+            // are pinned with it: both read the export's cages, and a parity contract must
+            // not move when an adopted default does.
+            motif_lock: false,
+            motif_lock_validate: false,
+            motif_boundary_brace: false,
+            motif_capsule: false,
             // The Python references predate both terms, so they are pinned OFF here
             // rather than inherited: adopting them must not move the parity contract.
             axis_bend: false,
@@ -1094,11 +1216,164 @@ pub static FLAGS: &[FlagSpec] = &[
              pair's cross-diagonals so the step cannot pull against itself; every other pair \
              KEEPS ITS BUILT REST, so a design with no grossly misplaced pair gives byte-identical \
              results under either value. A retargeted rest is walked from built to ideal across \
-             the cage ramp's stages (solve::cageramp::DUPLEX_REST_STAGE_FRACTIONS) because a \
-             4 nm rest step at K_STACK is a 3e5 pN gradient the first iteration cannot survive. \
-             That continuation needs stages to ride, so aform requires kl_cage_ramp = true. \
+             its own stages (solve::cageramp::DUPLEX_REST_STAGE_FRACTIONS) because a 4 nm rest \
+             step at K_STACK is a 3e5 pN gradient the first iteration cannot survive. Those \
+             stages are the continuation's own and run whether or not a motif cage shares the \
+             boundaries, so this flag stands alone: a design with no caged loop still walks. \
              Backbone and crossover rests are untouched by this flag: both have their own \
              retarget paths (bulge_rest, crossover_rest).",
+        ),
+    },
+    FlagSpec {
+        name: "motif_lock",
+        get: |f| FlagValue::Bool(f.motif_lock),
+        set: |f, v| v.boolean().map(|x| f.motif_lock = x),
+        help: "model::motif_lock — stretch edges and rest lengths, not a new term",
+        note: Some(
+            "Reads the design exporter's `<stem>.json` beside the design and holds each motif \
+             the exporter could not infer a pairing for (`autopairing = false`) AND which \
+             declares a pairing of its own at ITS OWN exported geometry: an all-pairs internal \
+             cage at the motif's own distances, plus any pair the cell declares that the \
+             design's pair list does not, at the base-pair stiffness. An edge the model already \
+             carries between two sites of a caged motif is re-rested on the motif distance \
+             instead of gaining a second edge, and the `aform` duplex retarget never reaches a \
+             motif-governed nucleotide in the first place — the motif is the one authority on \
+             its own nucleotides, decided once. The declared pairing is what gives the cage \
+             standing: such a cell asserts a pairing the dot-bracket cannot express, and that \
+             pairing is not reachable from the ideals — an aptamer's own declared pairs measure \
+             1.06-2.32 nm with none inside the rung's 1.0222 +- 0.020 nm band, so resting them \
+             on the ideal is a different molecule and the stretch energy is that error. A cell \
+             declaring NO pairing has no non-canonical geometry to preserve, so the drawing is \
+             not a better authority than the ideals there; that population is behind \
+             motif_lock_unpaired instead. NOT applied to stems, dovetails or utility cells (the \
+             ideals are the better authority there, and caging them would defeat the rest \
+             retarget), nor to the kissing-loop family: the adopted template comes from a \
+             cryo-EM deposit, which outranks a layout export, and the overlap is detected on \
+             the nucleotides a deposit-derived cage already governs rather than on the \
+             exporter's type name. A cell covering more than \
+             model::motif_lock::MOTIF_LOCK_MAX_SPAN_FRACTION of the design is skipped with a \
+             notice: a design imported from coordinates can declare one collapsed catch-all \
+             cell, and caging that would pin the whole structure to the drawing. A missing, \
+             unparseable or unknown-version export, or a motif whose index mapping does not \
+             read back its own sequence, degrades to the geometry the port already had, with a \
+             notice and never an error.",
+        ),
+    },
+    FlagSpec {
+        name: "motif_lock_unpaired",
+        get: |f| FlagValue::Bool(f.motif_lock_unpaired),
+        set: |f, v| v.boolean().map(|x| f.motif_lock_unpaired = x),
+        help: "model::motif_lock — widen the selection to cells declaring no pairing",
+        note: Some(
+            "Widens motif_lock to the `autopairing = false` cells that declare NO pairing of \
+             their own. OPEN QUESTION, which is why this is a separate flag and off by default: \
+             such a cell asserts no non-canonical pairing, so it is not clear it should be held \
+             at all, and the two authorities disagree about its shape — the layout draws the \
+             4-nucleotide loop population as a STRAIGHT RUN while the exporter's own library \
+             geometry for the same motif is folded, and the cage rests sit 0.57 nm from the run \
+             the layout drew. Measured cost of holding them anyway, which is the evidence the \
+             question needs and not a reason the flag is wrong: the cage carries full stiffness \
+             from the first iteration and has no continuation, so one design's loops stop \
+             forming (27/27 to 3/27, energy 2550 to 120037, 234 iterations to 1) and the \
+             largest design's hard clashes rise 141 to 184. Staging those edges through the \
+             stiffness ramp is not the answer and was measured: it costs the design motif_lock \
+             was built for its whole gain (2715 to 13427 pN.nm, back to a 1-iteration death), a \
+             softened cage being unable to hold a motif while the remaining retargets pull on \
+             its boundary. Inert without motif_lock, which a config asking for it is refused \
+             for rather than silently given a no-op.",
+        ),
+    },
+    FlagSpec {
+        name: "motif_lock_validate",
+        get: |f| FlagValue::Bool(f.motif_lock_validate),
+        set: |f, v| v.boolean().map(|x| f.motif_lock_validate = x),
+        help: "model::motif_check — a precondition on motif_lock, not a term",
+        note: Some(
+            "Caging a declared cell asserts that the export's coordinates for it are the \
+             shape the design means. Nothing checked that assertion. An export can ship a \
+             cell with sites it never placed, backbone steps no bond can span, or declared \
+             pairs further apart than two nucleotides of one ladder rung — and the cage \
+             would hold all of it faithfully and report a small RMSD for doing so, because \
+             RMSD measures fidelity to the input, not the input. Three checks, none of \
+             which needs a reference structure or any knowledge of the intended fold: every \
+             site the cage would cover has a finite declared coordinate; every covalent \
+             step of the declared geometry lies inside the deposit envelope \
+             [COVALENT_STEP_LOWER_NM, COVALENT_STEP_UPPER_NM]; and every declared pair lies \
+             between the ideal duplex's own closest non-neighbour approach (its \
+             bend-sensitive diagonal) and the ideal rung plus one ideal strand step, with \
+             no two unbonded, unpaired sites closer than the report's hard-clash cutoff. \
+             Every bound is derived from the model's own ideal A-form duplex or from a \
+             constant already measured off deposits. On failure the cage is REFUSED for \
+             that cell and the report names the failing check with its numbers — the \
+             posture the KL library already takes when it will not template a loop length \
+             it has no template for. Nothing is repaired: a refusal is the correct outcome \
+             for an unphysical input, and a partial cage is not. Inert without motif_lock.",
+        ),
+    },
+    FlagSpec {
+        name: "motif_boundary_brace",
+        get: |f| FlagValue::Bool(f.motif_boundary_brace),
+        set: |f, v| v.boolean().map(|x| f.motif_boundary_brace = x),
+        help: "model::motifseam — rest lengths and bend rest angles, not a new term",
+        note: Some(
+            "A caged motif's cage declares distances between two of its OWN sites only, and \
+             the stack machinery rests a base-pair step on the geometry the design drew. A \
+             member of the step where the two meet — the two backbone steps, the two \
+             cross-diagonals, the bending triples centred on its four nucleotides — therefore \
+             has exactly one endpoint inside the cage and a rest from neither authority, so it \
+             keeps whatever length the layout happened to draw. Measured on the one panel \
+             design with a caged motif: one boundary backbone step rested at 1.022 nm and \
+             another at 1.111 nm against the ideal strand step's 0.509 nm, and because the \
+             covalent wall's band is expressed as a deviation from an edge's OWN rest, a step \
+             rested at 1.111 nm is inside its wall at 1.111 nm. This flag writes the ideal \
+             A-form duplex onto the straddling members only: the two rungs are each wholly one \
+             authority's and are never touched, a structure wholly inside the cage stays the \
+             cage's, and a bending triple is braced only where its three nucleotides are three \
+             consecutive base pairs, which is what makes the ideal duplex the authority on its \
+             angle. Missing cross-diagonals and missing triples are appended, the same \
+             treatment coaxial_seam_stack gives a design-declared seam; on the panel none is \
+             missing, so what the flag does there is the rests. Measured effect on that \
+             design: the four cage-boundary covalent steps relax to 0.981/1.202/0.398/0.487 nm \
+             without it and 0.632/0.400/0.519/0.578 nm with it, so the worst torn backbone \
+             at the boundary comes from 2.4x the ideal bond length back inside the deposit \
+             envelope, and hard clashes 9 -> 6. A move larger than \
+             DUPLEX_RETARGET_MIN_MOVE_NM is handed to the rest continuation rather than \
+             applied at once, on the same threshold and for the same reason the duplex \
+             retarget stages its own. OFF by default even so: the final relax then exits \
+             after 1 iteration, because a declared-motif cage fixes a motif's SHAPE and \
+             says nothing about its POSE, so the brace restrains the boundary against a \
+             pose the layout fixed and nothing can move. See the Flags::default note. \
+             Inert without motif_lock, which a config asking for it is refused for rather \
+             than silently given a no-op.",
+        ),
+    },
+    FlagSpec {
+        name: "motif_capsule",
+        get: |f| FlagValue::Bool(f.motif_capsule),
+        set: |f, v| v.boolean().map(|x| f.motif_capsule = x),
+        help: "solve::capsule — a steric envelope for each caged motif",
+        note: Some(
+            "solve::capsule builds its chains along HELIX centrelines, so a caged motif — \
+             which is not a helix — is covered only by the free-strand capsules the \
+             full-coverage pass lays over whatever no helix reached, and those inherit the \
+             COAXIAL CHAIN of the flanking helix they emerge from. Same chain means the pair \
+             is dropped, so a caged motif cannot exclude the very helices it is attached to. \
+             Measured on the one panel design with a caged motif: 27 of its 41 caged \
+             nucleotides had only a free-strand capsule and 47 motif-to-helix capsule pairs \
+             were dropped as same-chain, among them the pair carrying that design's closest \
+             contact. This flag gives each caged motif its own capsule chain in a group of its \
+             own, so it excludes volume against everything except itself — the cage already \
+             declares every distance inside it — while the sequence-separation test still lets \
+             the immediate covalent flank touch. The radius is not chosen: it is half the \
+             closest approach between two of the motif's own DECLARED sites that are not \
+             covalent neighbours (solve::capsule::motif_radius_nm), the largest radius at which \
+             the motif's declared geometry does not read as overlapping itself. On the panel \
+             that comes out at 0.2341 nm, BELOW the 0.30 nm those nucleotides already carried \
+             as free strand, so the radius makes the per-pair exclusion slightly weaker and \
+             every bit of the new force is the grouping fix. OFF by default: see the \
+             Flags::default note for the solve it produces and the continuation that would \
+             change it. Inert without capsules and without motif_lock, and a config asking \
+             for it without either is refused.",
         ),
     },
     FlagSpec {
@@ -1178,6 +1453,41 @@ pub static FLAGS: &[FlagSpec] = &[
              cannot decide whether an overlap opens, and at 625 to 1 under the bond group it \
              cannot buy space by breaking covalent geometry. OFF leaves the export exactly \
              as the closure passes left it.",
+        ),
+    },
+    FlagSpec {
+        name: "akl_unit",
+        get: |f| FlagValue::Bool(f.akl_unit),
+        set: |f, v| v.boolean().map(|x| f.akl_unit = x),
+        help: "rnatwine-pdb akl_unit::place_akl_units — a template half-unit at each \
+               alpha-kissing-loop connector",
+        note: Some(
+            "OFF by default, on its provenance and on what its placement assumes. \
+             PROVENANCE: the template is a hand-built MODEL of an alpha-kissing-loop dimer, \
+             reported as validated at AFM resolution — so the assembly is evidenced but the \
+             ATOMIC geometry is not experimentally determined. That is weaker than the \
+             cryo-EM-derived loop and branched-loop templates (PDB 7PTQ, 8TVZ), which are \
+             deposits, and stronger than a layout export's drawing, which stamps one \
+             idealised width on every declared pair of a design without spread. The dimer's \
+             two halves were aligned BY HAND, so no inter-unit transform is read off it; \
+             only half the motif is used, and the partner's placement follows from the \
+             A-form core. The four pairing positions are NOT copied: in the source three of \
+             the four pairs are narrower than that model's own Watson-Crick stem pairs and \
+             two carry donor-acceptor contacts below 2.2 A, so the core is rebuilt from an \
+             ideal A-form strand and only its placement relative to the scaffold is read \
+             off the model. Bases come from each design's own identity, never from the \
+             template. WHAT THE PLACEMENT ASSUMES: on a single folded tile every connector \
+             is UNPAIRED, while the template evidences the interface-BOUND state only. The \
+             bound half-unit is placed on an unpaired site anyway, because the purpose is a \
+             correct-looking full-atom export; the export report counts those placements \
+             separately and they are not deposit-grade. MATCHING is on topology plus the \
+             conserved scaffold — a declared four-position pairing inside a bulge whose \
+             partners are adjacent, opening with G and closing with AAAU or CAAU — and \
+             never on the four variable positions, which are the connector's programmable \
+             part. Keying on those would work on the present designs and fall back silently \
+             to generic linker placement on the next connector drawn. A site overlapping a \
+             loop, branched or declared-motif cage is skipped by nucleotide SPAN, not by \
+             name, and counted.",
         ),
     },
     FlagSpec {
@@ -1904,6 +2214,82 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "dom_bend_copy_domain",
+        get: |f| FlagValue::Bool(f.dom_bend_copy_domain),
+        set: |f, v| v.boolean().map(|x| f.dom_bend_copy_domain = x),
+        help: "solve::dombend - one extra rigid domain per assembled copy, on top of the \
+               per-stack domains",
+        note: Some(
+            "Inert unless a config declares more than one copy: with no assembly block there \
+             is no copy partition, the parameter vector gains nothing and the drive is the \
+             one that ran before this flag existed. With copies, the per-stack domains scale \
+             linearly with the copy count - five domains per copy on a two-connector tile - \
+             so a whole-copy rigid motion, which is exactly the motion a ring needs to \
+             resolve a winding mismatch, is reachable only as a coordinated motion of five \
+             separate six-parameter blocks. The extra block is a six-parameter handle on each \
+             copy applied ON TOP of its domains, not instead of them; both of its halves take \
+             the domain lever-arm rule and are then divided by the number of domains the copy \
+             carries, since a rigid copy motion is the motion those domains would make \
+             together and its gradient is their sum. OFF by default because the improvement \
+             it makes is upstream of where the trouble is: measured on a ring panel it cuts \
+             the drive's hand-off energy by three orders of magnitude at every size, and the \
+             Cartesian continuation then fails its first line search at most sizes, because \
+             the poses it reaches carry restraint terms whose analytic gradient is decades \
+             above the directional derivative the energy actually has there. Turn it on to \
+             measure a drive hand-off, not to get a converged fold.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_expand",
+        get: |f| FlagValue::Bool(f.assembly_expand),
+        set: |f, v| v.boolean().map(|x| f.assembly_expand = x),
+        help: "model::assembly - open the seated copies out to clearance before relaxing, so \
+               the joins start stretched and the solve contracts them",
+        note: Some(
+            "Inert unless a config declares more than one copy, and inert again for an \
+             arrangement already clear. A join seats one copy against another through an \
+             interface a few nanometres wide, so two copies whose bodies are wider than that \
+             interface start inside one another: on a two-copy reciprocal clasp the placement \
+             leaves the two centroids 1.9 nm apart between bodies of 5.8 nm radius of \
+             gyration, and most of one copy sits inside the other's bounding box. The solve \
+             then has to escape an overlap rather than close a gap. This dilates the copy \
+             centroids about the assembly centroid until every pairwise separation reaches \
+             the sum of the two copies' radii, leaving each copy's orientation and internal \
+             geometry alone. The radius is the copy's own radius of gyration, taken from the \
+             coordinates being placed, so the factor is measured rather than chosen; a \
+             dilation scales every separation alike, so the tightest pair sets one factor \
+             that clears them all. The closure residual is still measured on the SEATED \
+             arrangement, before the dilation, so what it reports is unchanged - the figure \
+             to read afterwards is the relaxed one, which is now a statement about the \
+             physics rather than about the construction.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_reference",
+        get: |f| FlagValue::Text(f.assembly_reference.as_str().to_string()),
+        set: |f, v| {
+            f.assembly_reference = AssemblyReference::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "model::assembly - which single-copy geometry the copies are fitted and placed \
+               from",
+        note: Some(
+            "\"relaxed\" is ONE copy relaxed under the same flags with the joined sites left \
+             unrestrained, which is the same solve the per-copy strain figure takes its E_1 \
+             from. \"built\" is the design's own coordinates as the layout engine drew them, \
+             and on a design whose connector cells carry a motif bend those coordinates are \
+             not the shape a copy holds: the layout draws such a cell straight, so every \
+             inter-copy transform derived from it is derived from corners that were never \
+             bent. Whichever geometry is not in force is still placed from and its transform \
+             reported beside the one that is, so the two answers are read together rather \
+             than one at a time and the default costs no measurement. \"built\" is the default \
+             only because it is the geometry the shipped panel was measured under: placing \
+             from the relaxed copy raises the built energy of a ring several-fold at most \
+             sizes, which is a statement about that tile's corners and not a reason to \
+             prefer the straighter reference.",
+        ),
+    },
+    FlagSpec {
         name: "dom_bend_maxiter",
         get: |f| FlagValue::Uint(f.dom_bend_maxiter),
         set: |f, v| v.uint().map(|x| f.dom_bend_maxiter = x),
@@ -1995,16 +2381,46 @@ impl Flags {
                 fix.join(" and ")
             )));
         }
-        if self.duplex_rest_source == crate::io::elastic_build::DuplexRestSource::Aform
-            && !self.kl_cage_ramp
-        {
+        if self.motif_lock_unpaired && !self.motif_lock {
             return Err(Error::Inconsistent(
-                "duplex_rest_source = \"aform\" needs kl_cage_ramp = true: a retargeted rung can \
-                 start 4.4 nm from its rest at the stack stiffness, and the rest is walked to \
-                 the ideal across the cage ramp's stages. Without the ramp there are no stages \
-                 to walk over and the first iteration takes the whole step, so the flag would \
-                 quietly solve a different problem than the one it names. Set kl_cage_ramp = \
-                 true, or duplex_rest_source = \"built\""
+                "motif_lock_unpaired = true with motif_lock = false names a widening of a \
+                 selection that is not being made: nothing reads the design export, so no cell \
+                 is caged whether it declares a pairing or not, and the run would report a \
+                 population it never held. Set motif_lock = true, or motif_lock_unpaired = \
+                 false"
+                    .into(),
+            ));
+        }
+        if !self.motif_lock
+            && (self.motif_lock_validate || self.motif_boundary_brace || self.motif_capsule)
+        {
+            // Both are named in one message, so a config leaving motif_lock needs one
+            // round of fixes rather than two.
+            let on: Vec<&str> = [
+                ("motif_lock_validate", self.motif_lock_validate),
+                ("motif_boundary_brace", self.motif_boundary_brace),
+                ("motif_capsule", self.motif_capsule),
+            ]
+            .into_iter()
+            .filter_map(|(n, v)| v.then_some(n))
+            .collect();
+            let fix: Vec<String> = on.iter().map(|n| format!("{n} = false")).collect();
+            return Err(Error::Inconsistent(format!(
+                "{} = true (the default) names a check, a boundary or an envelope for cages \
+                 that are not laid: with motif_lock = false nothing reads the design export, \
+                 so no motif is caged, no declared geometry is validated, no step straddles a \
+                 boundary and no motif has a geometry to take a radius from. The run would \
+                 report a population it never held. Set motif_lock = true, or {}",
+                on.join(" and "),
+                fix.join(" and ")
+            )));
+        }
+        if self.motif_capsule && !self.capsules {
+            return Err(Error::Inconsistent(
+                "motif_capsule = true (the default) with capsules = false has no steric term \
+                 to extend: CapsuleContact is the only volumetric exclusion in the adopted \
+                 energy, so with it off a caged motif's envelope would be built and never \
+                 evaluated. Set capsules = true, or motif_capsule = false"
                     .into(),
             ));
         }
@@ -2181,6 +2597,9 @@ pub struct Config {
     /// The `[constants]` block, as dotted path -> value. Kept verbatim so a
     /// config round-trips.
     pub constants: BTreeMap<String, f64>,
+    /// The `[assembly]` block. `None` — no block — is one copy of the design with its
+    /// pseudoknots exactly as declared, which is every existing run.
+    pub assembly: Option<crate::model::assembly::AssemblySpec>,
 }
 
 impl Config {
@@ -2225,6 +2644,12 @@ impl Config {
         }
         if let Some(f) = table.get("flags").and_then(toml::Value::as_table) {
             out.flags = Flags::from_toml(f)?;
+        }
+        if let Some(a) = table.get("assembly") {
+            let at = a
+                .as_table()
+                .ok_or_else(|| Error::Inconsistent("[assembly] is not a table".into()))?;
+            out.assembly = Some(crate::model::assembly::AssemblySpec::from_toml(at)?);
         }
         if let Some(c) = table.get("constants").and_then(toml::Value::as_table) {
             for (k, v) in c {

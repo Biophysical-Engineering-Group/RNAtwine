@@ -59,7 +59,7 @@ fn fixture_dombend(groups: &[Vec<usize>]) -> DomainBendModel {
     let (pos, segs, edges, cls) = fixture();
     let m = fixture_model(&pos, &edges);
     let travelling = std::collections::BTreeSet::new();
-    build_domain_bend(m, &segs, groups, &pos, &edges, &cls, &travelling).unwrap().0
+    build_domain_bend(m, &segs, groups, &pos, &edges, &cls, &travelling, &[]).unwrap().0
 }
 
 #[test]
@@ -199,6 +199,149 @@ fn the_loose_nucleotide_block_matches_finite_differences() {
     assert!(rel < 1e-5, "loose nucleotide: max rel err {rel:e} (abs {abs:e})");
 }
 
+/// The fixture's two stacks as two copies: each takes the nucleotides of one stack, and
+/// the two unpaired ones between them go with the first.
+fn fixture_copies() -> Vec<Vec<usize>> {
+    let half = 2 * FIX_BP + 2;
+    let total = 2 * (2 * FIX_BP) + 2;
+    vec![(0..half).collect(), (half..total).collect()]
+}
+
+fn fixture_dombend_copies(groups: &[Vec<usize>]) -> DomainBendModel {
+    let (pos, segs, edges, cls) = fixture();
+    let m = fixture_model(&pos, &edges);
+    let travelling = std::collections::BTreeSet::new();
+    build_domain_bend(m, &segs, groups, &pos, &edges, &cls, &travelling, &fixture_copies())
+        .unwrap()
+        .0
+}
+
+/// [`probe`] with the copy block moved too, so the two levels are exercised together
+/// rather than one on top of an identity.
+fn probe_copies(dm: &DomainBendModel) -> Vec<f64> {
+    let mut q = probe(dm);
+    let co = dm.copy_offset();
+    for c in 0..dm.n_copy() {
+        let t = c as f64;
+        q[co + 6 * c] = -0.05 + 0.03 * t;
+        q[co + 6 * c + 1] = 0.07;
+        q[co + 6 * c + 2] = 0.02 - 0.04 * t;
+        q[co + 6 * c + 3] = -0.03;
+        q[co + 6 * c + 4] = 0.05 - 0.02 * t;
+        q[co + 6 * c + 5] = 0.01;
+    }
+    q
+}
+
+#[test]
+fn a_copy_partition_adds_six_parameters_per_copy_and_nothing_else() {
+    let plain = fixture_dombend(&[vec![0], vec![1]]);
+    let with = fixture_dombend_copies(&[vec![0], vec![1]]);
+    assert_eq!(with.n_copy(), 2);
+    assert_eq!(with.n_dom(), plain.n_dom());
+    assert_eq!(with.n_stack(), plain.n_stack());
+    assert_eq!(with.n_loose(), plain.n_loose());
+    assert_eq!(with.copy_offset(), plain.n_param());
+    assert_eq!(with.n_param(), plain.n_param() + 12);
+}
+
+#[test]
+fn no_copy_partition_leaves_the_model_bit_for_bit_as_it_was() {
+    // The addition has to be inert for every design that assembles nothing, so the
+    // gradient is compared component by component and not to a tolerance.
+    let (pos, segs, edges, cls) = fixture();
+    let travelling = std::collections::BTreeSet::new();
+    let groups = [vec![0], vec![1]];
+    let mut a = fixture_dombend(&groups);
+    let mut b = build_domain_bend(
+        fixture_model(&pos, &edges),
+        &segs,
+        &groups,
+        &pos,
+        &edges,
+        &cls,
+        &travelling,
+        &[],
+    )
+    .unwrap()
+    .0;
+    assert_eq!(b.n_copy(), 0);
+    assert_eq!(b.copy_offset(), b.n_param());
+    let q = probe(&a);
+    let (ea, ga) = a.energy_gradient(&q);
+    let (eb, gb) = b.energy_gradient(&q);
+    assert_eq!(ea.to_bits(), eb.to_bits(), "energy moved without a copy partition");
+    assert_eq!(ga, gb, "gradient moved without a copy partition");
+    assert_eq!(a.domain_scales(), b.domain_scales());
+}
+
+#[test]
+fn the_copy_rotation_block_matches_finite_differences() {
+    let mut dm = fixture_dombend_copies(&[vec![0], vec![1]]);
+    let q = probe_copies(&dm);
+    let co = dm.copy_offset();
+    let mut worst = 0.0_f64;
+    for c in 0..dm.n_copy() {
+        let (abs, rel) = block_err(&mut dm, &q, co + 6 * c, co + 6 * c + 3, 1e-6);
+        assert!(rel < 1e-5, "copy {c} rotation: max rel err {rel:e} (abs {abs:e})");
+        worst = worst.max(rel);
+    }
+    assert!(worst > 0.0, "no copy rotation component was large enough to read");
+}
+
+#[test]
+fn the_copy_translation_block_matches_finite_differences() {
+    let mut dm = fixture_dombend_copies(&[vec![0], vec![1]]);
+    let q = probe_copies(&dm);
+    let co = dm.copy_offset();
+    for c in 0..dm.n_copy() {
+        let (abs, rel) = block_err(&mut dm, &q, co + 6 * c + 3, co + 6 * c + 6, 1e-6);
+        assert!(rel < 1e-5, "copy {c} translation: max rel err {rel:e} (abs {abs:e})");
+    }
+}
+
+#[test]
+fn a_copy_parameter_moves_that_copy_alone_and_rigidly() {
+    let dm = fixture_dombend_copies(&[vec![0], vec![1]]);
+    let q0 = dm.zero_params();
+    let mut q = q0.clone();
+    let co = dm.copy_offset();
+    q[co] = 0.2;
+    q[co + 4] = 0.35;
+    let (a, b) = (dm.positions(&q0), dm.positions(&q));
+    let copies = fixture_copies();
+    for &nt in &copies[1] {
+        let d = crate::geom::norm(sub(b.row(nt), a.row(nt)));
+        assert!(d < 1e-12, "copy 1 moved by {d:e} nm when copy 0's block was turned");
+    }
+    // Rigid: every pairwise distance inside the moved copy is preserved.
+    let (mut moved, mut worst) = (0.0_f64, 0.0_f64);
+    for w in copies[0].windows(2) {
+        let (i, j) = (w[0], w[1]);
+        let before = crate::geom::norm(sub(a.row(j), a.row(i)));
+        let after = crate::geom::norm(sub(b.row(j), b.row(i)));
+        worst = worst.max((after - before).abs());
+        moved = moved.max(crate::geom::norm(sub(b.row(i), a.row(i))));
+    }
+    assert!(worst < 1e-12, "the copy transform changed an internal distance by {worst:e} nm");
+    assert!(moved > 0.1, "the copy did not move: worst displacement {moved:e} nm");
+}
+
+#[test]
+fn a_copy_rotation_is_scaled_by_its_own_lever_arm() {
+    let dm = fixture_dombend_copies(&[vec![0], vec![1]]);
+    let s = dm.domain_scales();
+    let co = dm.copy_offset();
+    for (c, ids) in fixture_copies().iter().enumerate() {
+        let cen = crate::linalg::mean(&ids.iter().map(|&i| dm.pos0.row(i)).collect::<Vec<_>>());
+        let lever =
+            ids.iter().fold(0.0_f64, |m, &i| m.max(crate::geom::norm(sub(dm.pos0.row(i), cen))));
+        assert!((s[co + 6 * c] - 1.0 / lever).abs() < 1e-12, "copy {c} rotation scale");
+        // A translation is already in nm and is left at one, as a domain's is.
+        assert!((s[co + 6 * c + 3] - 1.0).abs() < 1e-12, "copy {c} translation scale");
+    }
+}
+
 #[test]
 fn a_bend_reaching_the_isometric_limit_is_counted_not_clamped() {
     let dm = fixture_dombend(&[vec![0, 1]]);
@@ -308,7 +451,9 @@ fn fixture_dombend_strained() -> DomainBendModel {
     let m =
         ElasticModel::new(pos.clone(), edges.clone(), &[600.0], Some(rests), vec![], &[0.0], None)
             .unwrap();
-    build_domain_bend(m, &segs, &[vec![0, 1]], &pos, &edges, &cls, &Default::default()).unwrap().0
+    build_domain_bend(m, &segs, &[vec![0, 1]], &pos, &edges, &cls, &Default::default(), &[])
+        .unwrap()
+        .0
 }
 
 #[test]
@@ -318,9 +463,17 @@ fn a_stage_whose_progress_collapses_exits_before_its_cap() {
     // The same stage twice: once run to the solver's own termination, once with a
     // progress test that fires. Only the exit label and the iteration count may differ.
     let full = run_stage(&mut dm, &q0, 20_000, 0, 0.0, true);
-    // Five iterations to a block: this fixture reaches its own minimum inside one
-    // 200-iteration block, so a production-sized block would leave nothing to test.
-    let cut = run_stage(&mut dm, &q0, 20_000, 5, 0.5, true);
+    // Two iterations to a block: this fixture reaches its own minimum inside one
+    // 200-iteration block, so a production-sized block would leave nothing to test. The
+    // block must also be SMALL against the stage, not merely smaller than it — the rate
+    // test needs two samples to compare, and the stage's length is not a fixed number.
+    // The same fixture runs 10 iterations compiled without optimisation and 12 with, so a
+    // block of 5 gives one rate boundary in one profile and two in the other, and the
+    // test passed in release and failed in debug on that alone. Two iterations give at
+    // least four boundaries either way, which is a property of the policy rather than of
+    // the arithmetic.
+    let cut = run_stage(&mut dm, &q0, 20_000, 2, 0.5, true);
+    assert!(cut.trace.len() >= 2, "the rate test needs two blocks to compare: {:?}", cut.trace);
     assert_eq!(full.exit, StageExit::Solver);
     assert_eq!(cut.exit, StageExit::Stalled, "the progress test never fired");
     assert!(cut.res.n_iter < full.res.n_iter, "{} against {}", cut.res.n_iter, full.res.n_iter);
@@ -382,6 +535,7 @@ fn the_per_stack_model_reaches_at_least_as_low_as_the_domain_grouped_one() {
         &edges,
         &cls,
         &travelling,
+        &[],
     )
     .unwrap()
     .0;

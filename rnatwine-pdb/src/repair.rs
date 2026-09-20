@@ -121,9 +121,15 @@ pub fn o3p_statistics(steps: &[(usize, f64)]) -> (f64, f64) {
 ///
 /// Steps whose gap exceeds what rotation can bridge are left untouched and counted, never forced.
 ///
+/// `chain_breaks` gives the first index of each molecule; the step into one is not a
+/// bond and is never closed.
+///
 /// Takes `atoms` by value and returns the modified list.
 #[must_use]
-pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, ClosureReport) {
+pub fn close_backbone(
+    atoms: Vec<Option<Residue>>,
+    chain_breaks: &[usize],
+) -> (Vec<Option<Residue>>, ClosureReport) {
     let mut out = atoms;
     let n = out.len();
     let mut fixed = 0usize;
@@ -132,6 +138,9 @@ pub fn close_backbone(atoms: Vec<Option<Residue>>) -> (Vec<Option<Residue>>, Clo
     let mut after: Vec<f64> = Vec::new();
 
     for i in 0..n.saturating_sub(1) {
+        if chain_breaks.contains(&(i + 1)) {
+            continue;
+        }
         // Both residues are read and both may be written, so they are taken out
         // of the vector for the duration rather than borrowed twice.
         let (Some(mut a), Some(mut b)) = (out[i].take(), out[i + 1].take()) else {
@@ -257,7 +266,8 @@ pub fn repair_crossover_linkage(
 
     let keys: Vec<usize> = placed.keys().copied().collect();
     for i in keys {
-        let j = i + 1;
+        // A molecule boundary has no linkage to repair.
+        let Some(j) = case.strands.next(i) else { continue };
         let (Some(a), Some(b)) = (placed.get(&i), placed.get(&j)) else {
             continue;
         };
@@ -433,7 +443,7 @@ mod tests {
         // A 3 A step: the phosphate can rotate about C4' to reach 1.60 A.
         let a = res(&[("C3'", [-1.0, 0.0, 0.0]), ("O3'", [0.0, 0.0, 0.0])]);
         let b = res(&[("C4'", [3.0, 0.0, 0.0]), ("P", [3.0, 1.5, 0.0]), ("N9", [5.0, 0.0, 0.0])]);
-        let (out, rep) = close_backbone(vec![Some(a), Some(b)]);
+        let (out, rep) = close_backbone(vec![Some(a), Some(b)], &[]);
         assert_eq!(rep.n_adjusted, 1);
         assert_eq!(rep.n_unreachable, 0);
         let o3 = *atom(out[0].as_ref().unwrap(), "O3'").unwrap();
@@ -452,7 +462,7 @@ mod tests {
         // The phosphate's 1.5 A arm cannot span a 20 A gap.
         let a = res(&[("C3'", [-1.0, 0.0, 0.0]), ("O3'", [0.0, 0.0, 0.0])]);
         let b = res(&[("C4'", [20.0, 0.0, 0.0]), ("P", [20.0, 1.5, 0.0])]);
-        let (out, rep) = close_backbone(vec![Some(a), Some(b)]);
+        let (out, rep) = close_backbone(vec![Some(a), Some(b)], &[]);
         assert_eq!(rep.n_adjusted, 0);
         assert_eq!(rep.n_unreachable, 1);
         // The phosphate stayed exactly where it was.

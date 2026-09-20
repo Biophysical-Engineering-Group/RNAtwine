@@ -45,6 +45,8 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         crossover_rest_nm: f64::NAN,
         duplex_rest_retargeted: 0,
         duplex_rest_max_move_nm: 0.0,
+        duplex_rest_motif_owned: 0,
+        duplex_rest_boundary: 0,
         covalent_n: 0,
         covalent_outside_built: 0,
         covalent_outside_relaxed: 0,

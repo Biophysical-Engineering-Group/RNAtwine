@@ -5,6 +5,131 @@ attributes each nucleotide to exactly one pass, backbone repair, and the residue
 
 ---
 
+## `rnatwine-pdb/src/akl_unit.rs`
+
+### Alpha kissing-loop half-units (`akl_unit`)
+
+From `pub fn place_akl_units(`. **Off by default.**
+
+#### The defect it addresses
+
+An alpha kissing loop is a four-base-pair inter-unit interface presented inside a
+nine-nucleotide bulge. The exporter had no template for it: its bulge fell through to
+the generic single-stranded linker path, which threads nucleotides along a geometric
+bridge between the two placed flanks and knows nothing about the conformation such a
+loop actually takes. The design layout is no better a source — its export declares five
+base pairs per such cell at a single stamped width, the same constant it stamps on every
+stem and every other kissing-loop cell in the file, with no variation from cell to cell.
+
+#### Provenance of the template, and its authority
+
+The template is extracted from a MODEL of an alpha-kissing-loop dimer supplied by the
+author, not from a deposit: the file's only non-coordinate records are a molecular
+viewer's. The author reports the assembly as experimentally validated at AFM
+resolution, so the ASSEMBLY is evidenced but the ATOMIC geometry is not experimentally
+determined. Place it in the hierarchy this way:
+
+| source | authority |
+| --- | --- |
+| loop and branched-loop motif templates | cryo-EM deposits — strongest |
+| **the aKL half-unit** | **a model of an AFM-validated assembly** |
+| the design layout's declared pair geometry | one idealised constant, stamped — weakest |
+
+Two consequences follow, and the code obeys both.
+
+The dimer's two halves were aligned **by hand**, so the inter-unit transform is design
+intent rather than an independent measurement. It is neither extracted nor used. Only
+HALF the motif is taken — thirteen residues on one chain, the two flanking pairs plus
+the nine-nucleotide bulge — and the partner's placement, when a bound interface is ever
+placed, follows from the A-form core rather than from that alignment.
+
+The four pairing positions are **not** copied. Measured on the source: three of the four
+interface pairs are narrower at C1'-C1' than that model's own Watson-Crick stem pairs,
+and two of them carry donor-acceptor contacts below 2.2 A, against 2.75-3.01 A for every
+canonical pair elsewhere in the same file. The author states the interface is meant to
+be proper A-form and that the manual alignment distorted it. So the core is rebuilt from
+`duplex::build_strand` — an ideal A-form strand — and fitted onto the template's own core
+sugar-phosphate atoms, and only the core's PLACEMENT relative to the scaffold is read off
+the model. The closing wobble and the loop scaffold are copied; the core is not.
+
+#### What it does
+
+One rigid placement per matched site:
+
+1. Read the thirteen-residue scaffold from the embedded asset and replace the four core
+   positions with the fitted ideal strand (a template property, computed once).
+2. Fit the template onto the four flanking nucleotides an EARLIER pass already placed —
+   the anchor pair and the closing wobble, both strands — by Kabsch on sugar and
+   phosphate atoms.
+3. Emit the nine bulge nucleotides only. No stem nucleotide is overwritten, and the unit
+   inherits the parent helix's pose rather than imposing one.
+4. Set each emitted residue's base from the DESIGN's own identity: the scaffold supplies
+   sugar and phosphate, the residue library supplies the base ring, and the two are
+   related by a fit on the shared sugar atoms. The four pairing positions are free, so
+   copying the template's bases would put the wrong chemistry on the right scaffold.
+
+Atom names are primed, as every other placement pass writes them. This is not cosmetic:
+the relief pass matches its ideal-geometry table by name, and the library's own asterisk
+spelling — invisible in the written file, which the writer normalises — would leave these
+residues with no bonded restraints at all.
+
+#### How a site is matched, and why not by sequence
+
+On TOPOLOGY plus the conserved scaffold, in this order: a declared pairing run that is
+unpaired and exactly four positions long; the unpaired run containing it extends exactly
+one nucleotide 5' and four 3'; both flanking nucleotides are paired and their partners
+are ADJACENT, which is what makes the run a bulge in one duplex rather than a hairpin
+loop; the 5' nucleotide is `G`; the 3' four spell `AAAU` or `CAAU`.
+
+The four pairing positions are never read. They are the connector's programmable part —
+the author states they are free, and the present designs already use eight different
+strings there. Keying on them would work on today's designs and fall back **silently** to
+generic linker placement on the next connector the author draws; keying on the scaffold
+fails loudly instead, by not matching a site that has the wrong scaffold. `CAAU` is
+admitted on the author's statement that the variant occurs; no design in the registry
+exercises it.
+
+#### Overlap with the cages
+
+A candidate is dropped if any of its nine nucleotides is already governed by a loop,
+branched or declared-motif cage, or was already claimed by an earlier pass. The test is
+by nucleotide SPAN — the union of `CageCoverage::governed` and each locked motif's own
+site list — never by a cell's type name, which the design-export reader treats as a
+catch-all. Both skip classes are counted and printed, as `motif_lock` already does.
+
+#### The free-connector assumption
+
+On a single folded tile every alpha-kissing-loop connector is UNPAIRED: it has no partner
+in the design, so no cage, no register restraint and no formed test. The template
+evidences the interface-BOUND state only. The bound half-unit is placed on an unpaired
+site anyway, because the purpose is a correct-looking full-atom export — but that is an
+assumption about what a free connector looks like, not a measurement, and every such
+placement is counted separately and printed as
+`N bound-state-on-UNPAIRED (assumed, not measured)`. It is not deposit-grade placement.
+
+A fully-declared (bound) pair carrying the same scaffold would arrive through the
+kissing-loop path instead. Its placement needs the partner half, which no design in the
+registry declares, so such a declaration is REPORTED by key and left to the kissing-loop
+passes rather than placed here.
+
+#### What it reports
+
+`AklReport`: candidates, placements, nucleotides emitted, the
+bound-state-on-unpaired count, the ideal-core rebuild residual, both skip classes with
+their shared-nucleotide counts, any bound declarations by key, and per placement the
+anchor-fit residual and the two seam O3'-P distances as placed and before closure. The
+anchor residual is not a defect: the flanks are placed A-form by the stack pass and the
+template's closing pair is a wobble, so the residual carries that difference.
+
+#### What it does not claim
+
+The atomic geometry is not experimentally determined (see the provenance table). The
+placement on an unpaired site is an assumption. No inter-unit transform is offered, and
+the coarse model is untouched — this is an export pass, and every solve number is
+unchanged with the flag on.
+
+---
+
 ## `rnatwine-pdb/src/crossover_unit.rs`
 
 ### Crossover linkage from the deposit prior

@@ -901,3 +901,239 @@ The ideal is 1.60 A and `rnatwine_pdb::repair::BOND_TOL_ANG` accepts
 1.9 A is a defect but is still a bond, and hiding it would understate the
 structure's connectivity. Past 2.5 A the two residues are not bonded in any
 reading and the gap is the honest depiction.
+---
+
+## `rnatwine-core/src/model/motif_lock.rs`
+
+### Why a declared motif is held at its own geometry rather than on the A-form ideals
+
+From `pub const MOTIF_LOCK_MAX_SPAN_FRACTION: f64 = 0.3226;` and the module.
+
+The design exporter's `<stem>.json` declares every motif of a design, and marks the cells
+whose pairing it could not infer from the dot-bracket (`autopairing = false`). Those cells
+are not reachable from the A-form ideals the rest of the model rests on, and the numbers
+say so rather than a preference: measured in its own declared coordinates, one panel
+design's aptamer has 14 declared pairs spanning 1.063-2.322 nm, median 1.118, with NONE
+inside the A-form rung's 1.0222 +- 0.020 nm band and four of them wider than 1.5 nm.
+Resting those pairs on the rung ideal is not an approximation of the motif, it is a
+different molecule, and the stretch energy is that error: on the same design the adopted
+default reaches 784427 pN.nm with 782758 of it in stretch, dying after 2 iterations, and
+the aptamer's 41 nucleotides relax to 1.408 nm RMSD from the geometry the export declares
+for them. With `motif_lock` the same solve reaches 2715 pN.nm with 293 in stretch, and the
+aptamer sits 0.002 nm from its declared geometry — every one of the 14 pairs within
+0.002 nm of its own declared width.
+
+So the cage takes its rests from the motif's coordinates and never from the constants,
+and any edge the model already carries between two of its sites is re-rested on the motif
+distance rather than gaining a second, disagreeing edge. The `aform` retarget does not
+reach a motif-governed nucleotide at all, for the same reason: two authorities on one edge
+is the failure the rule exists to prevent, and the way to prevent it is to decide once
+rather than to write a rest and hand it back. No pose is applied — an internal all-pairs
+distance cage is invariant under rigid motion, so a Kabsch fit would change nothing. The
+fit is still measured, because its residual is how far the export drew the motif from the
+motif it declares (3.536 nm for that aptamer, which is why the drawing cannot simply be
+trusted as coordinates).
+
+### Why a declared pairing is required, and what the population without one is
+
+`autopairing = false` alone is not the selection. A cell is caged only when it ALSO
+declares a non-empty pairing of its own, and the reason is not that the narrower rule
+makes a panel pass. A cell declaring pairs is asserting a pairing the dot-bracket cannot
+express, and the widths above show that pairing is unreachable from the ideals — there the
+export is the better authority. A cell declaring NO pairing asserts no non-canonical
+geometry at all, so the export's drawing of it is not a better authority than the model's
+own ideals, and holding it puts a layout drawing in charge of geometry the ideals already
+describe.
+
+The census says the two tests are not the same test. Over the panel, `autopairing = false`
+selects 239 tetraloops, 1 aptamer and 7 generic cells; requiring a declared pairing as well
+keeps the aptamer and the 7 generic cells, and drops all 239 tetraloops. The 7 are on one
+design, are the branched kissing loops, and are skipped anyway for overlapping the
+deposit-derived cage — so the declared-pairing rule is what makes the aptamer the corpus's
+only caged motif.
+
+The tetraloop population is preserved behind `motif_lock_unpaired`, off by default, rather
+than deleted, because the question it raises is open and this port has not answered it:
+**the layout draws a 4-nucleotide loop as a straight run, while the exporter's own library
+geometry for the same motif is folded, so the two authorities disagree about the motif's
+shape before anything is caged.** Whether such a motif should be held at all is therefore
+unresolved. The measured size of the disagreement is 0.57 nm — the distance between the
+cage rests those cells declare and the straight run the layout drew — and the measured
+cost of holding them anyway is one design's loops going 27/27 to 3/27 formed (energy 2550
+to 120037, 234 iterations to 1) and the largest design's hard clashes rising 141 to 184.
+Staging those edges through the stiffness ramp is not the answer and was measured: it
+costs the aptamer design its whole gain, 2715 back to 13427 pN.nm and a 1-iteration death,
+because a softened cage cannot hold a motif while the remaining retargets pull on its
+boundary.
+
+### Who owns an edge that straddles a cage boundary
+
+A cage declares distances between two of its OWN sites, so an edge with one endpoint
+inside and one outside has no cage rest available: "the cage owns it" and "no one owns it"
+are the same outcome, the edge keeping its built rest. The choice is therefore binary —
+built or retargeted — and it was decided by measurement on the one design that has such
+edges, where 4 of 35 candidate rests straddle the aptamer cage carrying a 10.268 nm move.
+
+| boundary rule | energy | termination | iterations | hard clashes | winding defects | longest relaxed helical step | covalent steps outside the band after relax |
+|---|---|---|---|---|---|---|---|
+| left at built | 1830929 | abnormal | 1 | 8 | 1 | 3.615 nm | 8 of 196 |
+| retargeted | 2715 | abnormal | 12 | 9 | 0 | 1.202 nm | 3 of 196 |
+
+Leaving them at built leaves a declared pair rested 11.3 nm wide, which is the defect
+`aform` exists to repair; the solve dies in one iteration against it. Retargeting is
+adopted. It is not a clean result — the run is still `abnormal` and one hard clash worse —
+and the cause of that is identified below rather than left with the boundary edges.
+
+### What the aptamer design's remaining `abnormal` is, and what it is not
+
+It is not the boundary edges. Removing their move entirely (either boundary rule `built`,
+or `duplex_rest_source = "built"` with the cage on — the two give the identical
+1830928.987550 pN.nm) makes every metric worse, not better.
+
+It is the axis-bending harmonic. `axis_bend` rests each window at its BUILT axis curvature,
+and the cage moves this design 3.59 nm RMSD off its build, so the restored stiffness at the
+end of the ramp fights the pose the cage just produced: the ramp reads 445 iterations at
+k x0.001 reaching 2627 pN.nm, then 1 and 2 iterations at k x0.01 and k x0.1, both
+`abnormal`, and 12 at full stiffness. With `axis_bend = false` and the cage on, the same
+design runs 246 iterations to 2683 pN.nm at grad ratio 2.87e-5 — below the 6e-5 stall
+line — with **0 hard clashes** against the adopted path's 9. `axis_bend` is an adopted
+default that passed its own acceptance panel, so nothing here changes it; this records
+where the aptamer design's residual defect lives so it is not re-attributed to the cage.
+
+### What is deliberately NOT caged, and why the type name is not the test
+
+Stems, dovetails and utility cells are left alone: the A-form ideals are the better
+authority for a duplex than a 2D layout drawing, and caging them would defeat the rest
+retarget that exists to correct exactly that drawing. The kissing-loop family is left alone
+because its template comes from a cryo-EM deposit (PDB 7PTQ for the plain loops, 8TVZ for
+the branched ones), which outranks a layout export over the same nucleotides.
+
+The exporter's own type name is NOT used as the selector. `Motif` is a catch-all: it covers
+both the non-canonical geometry this flag is for and the branched loops the deposit template
+already governs. The overlap is therefore detected on the nucleotides a deposit-derived cage
+reports as governed, which is a fact about this model rather than a fact about a string.
+
+### Why the span bound is a fraction, and where the number comes from
+
+A design imported from coordinates rather than built in the exporter can declare a matrix
+with the modularity collapsed — plausibly one large catch-all cell over most of the design.
+Under the selection rule alone that single cell would cage the whole structure to the input
+drawing, which is the opposite of the intent and would also defeat the retarget. The bound
+is derived from the census rather than chosen: the largest legitimate caged span over the
+twelve panel designs is that aptamer at 41 of 197 nucleotides, 0.2081 of its design (the
+largest by count is 77 of 2573, only 0.0299, and every other candidate is a 4-nucleotide
+tetraloop), and a collapsed matrix puts at least half the design in one cell by the meaning
+of "most of it". 0.3226 is the geometric midpoint of 0.2081 and 0.5: a factor 1.55 above
+the largest legitimate span and the same factor below the degenerate floor.
+
+## `rnatwine-core/src/model/motifseam.rs`
+
+### The cage/helix boundary
+
+A caged motif is joined to its flanking helix by a base-pair step whose two pairs
+belong to different authorities: one pair lies wholly inside the cage, the other
+wholly outside it. The cage declares distances between two of its OWN sites only,
+and the stack machinery rests a step on the geometry the design drew. So the
+members of that step which straddle the boundary — the two backbone steps, the two
+cross-diagonals, and the bending triples centred on its four nucleotides — have a
+rest from neither authority and keep the layout's drawing, whatever that was.
+
+Measured on the one panel design that carries a caged motif, the model rested its
+two straddling backbone steps at 1.022 nm and 1.111 nm against the ideal strand
+step's 0.509 nm. That is not merely loose. The covalent wall's band is expressed
+as a deviation from each edge's OWN rest, so a backbone step rested at 1.111 nm is
+comfortably inside its own wall anywhere up to 1.351 nm, and the relaxed structure
+duly sits at 1.24 nm — a torn backbone that no metric in the report was watching,
+because every metric that could have seen it is rest-relative too.
+
+`motif_boundary_brace` writes the ideal A-form duplex onto the straddling members
+and nothing else:
+
+- the two backbone steps take `helixfit::strand_step_nm`,
+- the two cross-diagonals take `helixfit::duplex_rests`, named the way the builder
+  names them (twist-dominant `(i, j-1)`, bend-sensitive `(i+1, j)`),
+- a bending triple takes `helixfit::strand_turn_rad` with the ideal step as its
+  Voronoi length, and only where its three nucleotides are three consecutive base
+  pairs — which is what makes the ideal duplex the authority on its angle at all.
+
+The two rungs are each wholly one authority's and are never touched. A pair split
+across the boundary — one end caged, its partner not — has no side to call the
+outside, and is counted and skipped rather than guessed at.
+
+Missing diagonals and missing triples are appended, which is the treatment
+`coaxial_seam_stack` gives a design-declared seam. On the panel none is missing;
+what the flag does there is the rests.
+
+A move larger than `DUPLEX_RETARGET_MIN_MOVE_NM` is handed to the rest
+continuation rather than applied at once, on the same threshold and for the same
+reason the duplex retarget stages its own: a boundary backbone step can be drawn
+more than 11 nm long, and pulling it to the ideal in one step kills the line
+search at the first iteration.
+
+### Why the brace ships OFF: a cage fixes shape, not pose
+
+The brace closes the defect above and the solve then will not descend: on the one
+panel design with a caged motif the final relax goes from 12 iterations at a
+1.21e-4 gradient ratio to 1 iteration at 3.40e-4, while hard clashes go 9 -> 6.
+
+The cause is not in this module. A declared-motif cage is an INTERNAL DISTANCE
+cage — it writes rests between pairs of the motif's own sites, and every such rest
+is invariant under every rigid motion. It therefore fixes the motif's SHAPE and has
+no opinion whatever about its POSE. The pose is whatever the layout drew, and on
+that design the layout's pose is bad. Measured in the model's own frame against the
+fitted axis of the stack the motif hangs off, the motif body moves by as little as
+0.01 nm between built and relaxed: it is not being placed by the solve, it is being
+carried by the drawing. The shape is faithful — the relaxed motif reproduces its
+declared coordinates to 0.002 nm — so what the brace adds is a set of stiff
+restraints pulling a boundary against a body the model cannot move, and the first
+line search fails.
+
+The repair is upstream of the brace: place a caged motif as a RIGID BODY from its
+own reference coordinates onto the ideal-duplex positions of its boundary base
+pairs — pose from the joins, shape from the reference, nothing from the layout —
+and then cage it, exactly as a kissing-loop template is placed and then caged. With
+the pose determined by the connections, the boundary brace has something it can
+move and becomes worth re-measuring.
+
+Three things that proposal has to answer, from this design:
+
+- **Are two boundary pairs enough to fix a pose?** Two base pairs give four sites,
+  which over-determines a rigid motion in principle, and the Kabsch fit is the same
+  one `model::motif_lock` already uses to report reproduction. But a motif with only
+  ONE boundary pair, or with boundary pairs that are nearly collinear, leaves the
+  rotation about the line joining them unconstrained. That case needs detecting and
+  refusing, not averaging.
+- **The boundary pair is often not at a stack end.** Here the cage span cuts through
+  the middle of two real stacks: the 11-bp stack (78,153)..(88,143) has 3 of its 11
+  pairs caged and the 9-bp stack (105,131)..(113,123) has 4 of 9. So the "boundary
+  pair" the pose would be fitted to sits mid-stack, and placing the motif from it
+  asserts that the motif's own terminal duplex continues that stack's helical frame.
+  That is probably true — it is the same assumption the brace's ideal-duplex rests
+  make — but it is an assumption, and it should be checked against the stack's fit
+  rather than assumed.
+- **What it touches.** `model::motif_lock` would gain a placement step that writes
+  `pos_built` for the motif's sites before the cage is laid, which moves the built
+  geometry every downstream measurement is reported against: RMSD from built, the
+  built-rest braces, the crossover and duplex rest corrections that read built
+  lengths, the cage ramp trigger, and every golden in the registry. It is a change
+  to what the model is handed, not a term, and it wants its own flag and its own
+  byte-identity arm.
+
+### What a braced seam is worth as bending stiffness
+
+`what_bracing_a_seam_is_worth_as_persistence_length` (`#[ignore]`d; it is a
+measurement) runs the axis-bend calibration harness over three trusses:
+
+| 44-bp truss | +5 deg | +15 deg |
+|---|---|---|
+| contiguous | 14.38 nm | 14.36 nm |
+| one seam cut | 0.29 nm | 0.28 nm |
+| that seam braced back | 14.38 nm | 14.36 nm |
+
+Two things follow, and the second is the one that matters for `axis_bend`. An
+unbraced seam really is a free hinge: cutting one step's diagonals and triples out
+of a 44-bp stack costs 98% of its bending stiffness. And the 14.4 nm the axis-bend
+constant was derived against was NOT measured on a truss with unbraced seams — the
+reference stack is contiguous and fully braced, so bracing adds nothing to it. A
+seam brace recovers stiffness a seam destroys; it cannot supply stiffness the
+contiguous truss never had, and it closes none of the 45.6 nm gap to dsRNA's 60 nm.

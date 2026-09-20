@@ -33,10 +33,13 @@ fn a_scan_of_every_configured_root_finds_the_designs_the_registry_resolves() {
     scanned.dedup();
     let mut resolved: Vec<String> = reg.names().into_iter().map(str::to_string).collect();
     resolved.sort();
-    assert_eq!(
-        scanned, resolved,
-        "the folder scan and the registry resolver must agree on which \
-             designs exist under the configured roots"
+    // Every registered design must be found by the scan. The converse does NOT hold:
+    // a `.dat` plus a `.txt` is a complete design now that the forces file is derived,
+    // so a folder can hold a loadable export that has not been added to the registry.
+    let unscanned: Vec<&String> = resolved.iter().filter(|n| !scanned.contains(n)).collect();
+    assert!(
+        unscanned.is_empty(),
+        "the registry resolves designs the folder scan does not find: {unscanned:?}"
     );
     assert!(!scanned.is_empty(), "a configured registry must hold designs");
 }
@@ -252,17 +255,27 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
-fn an_incomplete_triple_names_the_missing_file_instead_of_vanishing() {
+fn an_incomplete_design_names_the_missing_file_instead_of_vanishing() {
+    // The `.txt` is the one that cannot be derived: it carries the pairing and the
+    // pseudoknot block. A missing `_forces.txt` is NOT incomplete any more, which the
+    // second half of this test pins.
     let d = scratch("incomplete");
     std::fs::write(d.join("half.dat"), b"t = 0\nb = 1 1 1\nE = 0 0 0\n").expect("w");
-    std::fs::write(d.join("half.txt"), b"").expect("w");
+    std::fs::write(d.join("half_forces.txt"), b"").expect("w");
     let s = scan(&d);
-    assert!(s.designs.is_empty(), "an incomplete triple is not a design");
+    assert!(s.designs.is_empty(), "a design without its .txt is not loadable");
     assert_eq!(s.incomplete.len(), 1);
     let i = &s.incomplete[0];
     assert_eq!(i.name, "half");
-    assert_eq!(i.missing, vec!["<stem>_forces.txt"]);
-    assert!(i.line().contains("_forces.txt"), "{}", i.line());
+    assert_eq!(i.missing, vec!["<stem>.txt"]);
+    assert!(i.line().contains(".txt"), "{}", i.line());
+
+    // Now the other way round: a `.dat` plus a `.txt` and no forces file is complete.
+    std::fs::remove_file(d.join("half_forces.txt")).expect("rm");
+    std::fs::write(d.join("half.txt"), b"> half\nStructure:\n...\n").expect("w");
+    let s = scan(&d);
+    assert!(s.incomplete.is_empty(), "no forces file is not incomplete: {:?}", s.incomplete);
+    assert_eq!(s.designs.len(), 1, "a .dat plus a .txt is a design");
     std::fs::remove_dir_all(&d).ok();
 }
 

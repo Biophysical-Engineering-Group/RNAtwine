@@ -19,11 +19,12 @@ use rnatwine_core::io::elastic_build::{
     INFER_CROSSOVER_TOL_NM,
 };
 use rnatwine_core::io::pyfurnace_pk::{detect_bkls, HalfContext};
-use rnatwine_core::io::top::read_sequence_with_placeholders;
+use rnatwine_core::io::top::{read_sequence_iupac, IUPAC_ALPHABET};
 use rnatwine_core::io::{
     classify_edges_default, read_configuration, read_mutual_traps, read_pseudoknots, read_sequence,
     EdgeClass,
 };
+use rnatwine_core::model::Strands;
 use rnatwine_core::units::CROSSOVER_THRESHOLD_OXU;
 use serde_json::Value;
 
@@ -163,7 +164,8 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     assert_eq!(got_pairs, want_pairs, "{name}: pair list");
 
     // -- edge classification, diagonals off --
-    let es_nd = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
+    let strands = Strands::single(cfg.n());
+    let es_nd = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None, &strands);
     assert_eq!(es_nd.len(), as_usize(&r["n_edges_nodiag"]), "{name}: edge count (no diagonals)");
     assert_eq!(
         es_nd.count(EdgeClass::Backbone),
@@ -219,7 +221,7 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
     }
 
     // -- edge classification, diagonals on --
-    let es_d = classify_edges_default(&cfg.com, &pairs);
+    let es_d = classify_edges_default(&cfg.com, &pairs, &strands);
     assert_eq!(es_d.len(), as_usize(&r["n_edges_diag"]), "{name}: edge count (with diagonals)");
     assert_eq!(es_d.count(EdgeClass::Rung), as_usize(&r["n_rung"]), "{name}: rung count");
     assert_eq!(
@@ -319,25 +321,25 @@ fn check_fixture(name: &str, d: &common::DesignPaths, r: &Value) {
         "{name}: read_sequence content"
     );
 
-    // The widened reader must recover the full strand from the same file,
-    // checked against the raw second line of the file.
+    // The IUPAC reader must recover the full strand from the same file, checked against
+    // the raw second line of the file.
     if let Some(line2) = r["top_line2"].as_str() {
         let want: String = line2
             .split_whitespace()
             .filter(|t| {
-                !t.is_empty() && !t.contains('=') && t.chars().all(|c| "ACGUTNKacgutnk".contains(c))
+                !t.is_empty() && !t.contains('=') && t.chars().all(|c| IUPAC_ALPHABET.contains(c))
             })
             .collect::<Vec<_>>()
             .concat()
             .chars()
             .map(|c| if c.to_ascii_uppercase() == 'T' { 'U' } else { c.to_ascii_uppercase() })
             .collect();
-        let got: String = read_sequence_with_placeholders(&p.top).into_iter().collect();
-        assert_eq!(got, want, "{name}: widened .top reader");
+        let got: String = read_sequence_iupac(&p.top).into_iter().collect();
+        assert_eq!(got, want, "{name}: IUPAC .top reader");
         assert_eq!(
             got.len(),
             cfg.n(),
-            "{name}: the widened reader must recover one base per nucleotide"
+            "{name}: the IUPAC reader must recover one base per nucleotide"
         );
     }
 }
@@ -365,13 +367,16 @@ fn the_default_crossover_threshold_misses_genuine_crossovers() {
         };
         scanned += 1;
 
-        let at_default = classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None);
+        let strands = Strands::single(cfg.n());
+        let at_default =
+            classify_edges(&cfg.com, &pairs, false, CROSSOVER_THRESHOLD_OXU, None, &strands);
         let wider = classify_edges(
             &cfg.com,
             &pairs,
             false,
             rnatwine_core::units::CROSSOVER_THRESHOLD_INCLUSIVE_OXU,
             None,
+            &strands,
         );
         let n_default = at_default.count(EdgeClass::Crossov);
         let n_wider = wider.count(EdgeClass::Crossov);

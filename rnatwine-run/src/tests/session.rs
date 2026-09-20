@@ -45,7 +45,7 @@ fn a_forces_pick_is_not_mistaken_for_the_structure_txt() {
 }
 
 #[test]
-fn a_missing_top_is_normal_and_a_missing_triple_member_is_not() {
+fn a_missing_top_or_forces_file_is_normal_and_a_missing_txt_is_not() {
     let d = scratch("notop");
     let dat = touch(&d, "plus2.dat");
     touch(&d, "plus2_forces.txt");
@@ -55,10 +55,19 @@ fn a_missing_top_is_normal_and_a_missing_triple_member_is_not() {
     assert!(f.top.is_none());
     assert!(f.sequence().is_empty());
 
+    // A missing forces file is ALSO normal now: it holds one mutual trap per base
+    // pair, and `io::elastic_build::mutual_traps` derives that set from the `.txt`
+    // dot-bracket instead. An export without it is complete.
     std::fs::remove_file(d.join("plus2_forces.txt")).expect("remove");
-    let e = DesignFiles::discover(&dat).expect_err("a missing forces file IS an error");
+    let f = DesignFiles::discover(&dat).expect("a missing forces file is not an error");
+    assert!(f.top.is_none());
+
+    // The `.txt` is what cannot be missing: it carries both the pairing and the
+    // pseudoknot block, so nothing can stand in for it.
+    std::fs::remove_file(d.join("plus2.txt")).expect("remove");
+    let e = DesignFiles::discover(&dat).expect_err("a missing .txt IS an error");
     let m = format!("{e}");
-    assert!(m.contains("_forces.txt"), "{m}");
+    assert!(m.contains(".txt"), "{m}");
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -157,6 +166,7 @@ fn the_export_summary_line_carries_all_four_numbers() {
             per_step: Vec::new(),
         },
         // The deposit carries no relief pass, and neither does a legacy export.
+        akl: rnatwine_pdb::akl_unit::AklReport::default(),
         relief: rnatwine_pdb::relief::off(),
         timings: rnatwine_pdb::export::ExportTimings::default(),
     };
@@ -200,4 +210,73 @@ fn the_export_summary_line_carries_all_four_numbers() {
 fn nanometres_become_angstrom_for_the_exporter() {
     let p = Positions::from_rows(&[[1.0, -2.5, 0.0]]);
     assert_eq!(to_angstrom(&p), vec![[10.0, -25.0, 0.0]]);
+}
+
+// ── the export validity key ─────────────────────────────────────────────────
+
+fn key_fixture() -> ExportKey {
+    ExportKey {
+        solve: 7,
+        design: "demo".into(),
+        opts: rnatwine_pdb::ExportOptions::default(),
+        flags: Flags::adopted(),
+        seq: vec!['A', 'C', 'G', 'U'],
+    }
+}
+
+#[test]
+fn the_export_key_separates_every_field_it_claims_to_cover() {
+    // Each field has to be load-bearing on its own: a key that ignores one of them
+    // would let the Export button write a file the view does not describe.
+    let base = key_fixture();
+    let variants = [
+        ExportKey { solve: 8, ..base.clone() },
+        ExportKey { design: "other".into(), ..base.clone() },
+        ExportKey {
+            opts: rnatwine_pdb::ExportOptions {
+                steric_relief: !base.opts.steric_relief,
+                ..base.opts
+            },
+            ..base.clone()
+        },
+        ExportKey {
+            flags: Flags { axis_bend: !base.flags.axis_bend, ..base.flags.clone() },
+            ..base.clone()
+        },
+        ExportKey { seq: vec!['A', 'C', 'G', 'A'], ..base.clone() },
+    ];
+    for (i, v) in variants.iter().enumerate() {
+        assert_ne!(&base, v, "variant {i} compares equal, so that field is not in the key");
+    }
+    assert_eq!(base, base.clone());
+}
+
+#[test]
+fn the_export_options_a_run_implies_follow_its_flags_and_leave_the_two_test_knobs_alone() {
+    let mut f = Flags::adopted();
+    f.steric_relief = false;
+    f.akl_unit = false;
+    let o = export_options(&f);
+    assert!(!o.steric_relief);
+    assert!(!o.akl_unit);
+    assert_eq!(o.crossover_unit, f.crossover_unit);
+    assert_eq!(o.stack_fit, f.stack_fit);
+    // RETRACTED and test-only respectively: neither is a modelling choice, so no flag
+    // may reach them.
+    assert!(!o.kl_relax_ends);
+    assert!(!o.stack_axis_flip);
+}
+
+#[test]
+fn the_view_and_the_exporter_ask_for_the_same_options() {
+    // The defect this replaces: the view built atoms under `ExportOptions::default()`
+    // while the file was written under the run's flags, so the two could differ before
+    // any caching question arose.
+    let mut f = Flags::adopted();
+    f.steric_relief = false;
+    assert_ne!(
+        export_options(&f),
+        rnatwine_pdb::ExportOptions::default(),
+        "this test is only meaningful while the two can differ"
+    );
 }

@@ -44,7 +44,8 @@ pub enum Group {
     Sterics,
     /// Bending stiffness, curl and propeller.
     BendingCurl,
-    /// Junction-local corrections: bulge rungs and seam braces.
+    /// Junction-local corrections: bulge rungs, seam braces, and holding a declared
+    /// motif at its own exported geometry.
     Junctions,
     /// Not physics — the L-BFGS-B driver.
     Solver,
@@ -261,6 +262,9 @@ pub const CURVATURE_SCALES: &[&str] = &rnatwine_core::solve::curvature::CurvScal
 
 /// The two staged-drive cage schedules, in the order the panel offers them.
 pub const STAGE_SCHEDULES: &[&str] = &rnatwine_core::solve::rigid::StageSchedule::NAMES;
+
+/// The two single-copy geometries an assembly can place its copies from.
+pub const ASSEMBLY_REFERENCES: &[&str] = &rnatwine_core::config::AssemblyReference::NAMES;
 
 /// Choices for the `crossover_rest_target` knob.
 pub const CROSSOVER_REST_TARGETS: &[&str] =
@@ -594,6 +598,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("akl_unit"),
+            group: G::StackingAForm,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("export_seam_span"),
             group: G::StackingAForm,
             kind: Kind::Bool,
@@ -657,6 +669,46 @@ pub fn knobs() -> Vec<Knob> {
             unit: "",
             provenance: P::Measured,
             changes_the_case: true,
+        },
+        Knob {
+            spec: spec("motif_lock"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("motif_lock_unpaired"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("motif_lock_validate"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("motif_boundary_brace"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("motif_capsule"),
+            group: G::Sterics,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
         },
         Knob {
             spec: spec("crossover_unit"),
@@ -929,6 +981,31 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("dom_bend_copy_domain"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        // The placement runs inside the build, so changing either of these rebuilds the case.
+        Knob {
+            spec: spec("assembly_expand"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("assembly_reference"),
+            group: G::Solver,
+            kind: Kind::Choice(ASSEMBLY_REFERENCES),
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("bend_polish"),
             group: G::Solver,
             kind: Kind::Bool,
@@ -1155,8 +1232,24 @@ pub fn provenance_lines(f: &Flags) -> Vec<String> {
 /// Omits `[run]`/`[constants]`, which carry paths or compiled values a differing entry would fail to reader-validate.
 #[must_use]
 pub fn to_config_toml(f: &Flags) -> String {
+    to_config_toml_with(f, None)
+}
+
+/// [`to_config_toml`] with an `[assembly]` block beside the flags.
+///
+/// `None` writes byte-identically to [`to_config_toml`], so a design with no assembly
+/// saves exactly the file it always did. With a spec the result is the same schema the
+/// CLI's `--config` reads, so a multimer set up in the app runs unchanged headless.
+#[must_use]
+pub fn to_config_toml_with(
+    f: &Flags,
+    assembly: Option<&rnatwine_core::model::AssemblySpec>,
+) -> String {
     let mut doc = toml::Table::new();
     doc.insert("flags".to_string(), toml::Value::Table(f.to_toml_table()));
+    if let Some(a) = assembly {
+        doc.insert("assembly".to_string(), toml::Value::Table(a.to_toml_table()));
+    }
     let body = toml::to_string_pretty(&doc).unwrap_or_else(|e| format!("# render failed: {e}\n"));
     let mut header = String::new();
     for l in provenance_lines(f) {

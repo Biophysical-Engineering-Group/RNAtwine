@@ -46,8 +46,8 @@ fn a_report_sums_stage_iterations_and_prints_one_line_per_stage() {
 
 #[test]
 fn the_rest_fractions_span_the_stages_without_reaching_the_ideal() {
-    // One fraction per stiffness stage, so the two continuations share stage boundaries.
-    assert_eq!(DUPLEX_REST_STAGE_FRACTIONS.len(), CAGE_RAMP_STAGES.len());
+    // The schedule owns its own stage count; nothing here may read it off the cage ramp.
+    assert!(!DUPLEX_REST_STAGE_FRACTIONS.is_empty(), "the continuation needs a stage to walk");
     assert!(DUPLEX_REST_STAGE_FRACTIONS.windows(2).all(|w| w[0] < w[1]), "ascending");
     // Strictly inside (0, 1): the ideal is reached by the final relax, not by a stage,
     // and no stage may start at the built value it is meant to leave.
@@ -108,4 +108,48 @@ fn a_staged_rest_walks_from_built_to_the_ideal_and_lands_on_it_exactly() {
     set_rest_fraction(&mut model, &plan, 1.0);
     assert_eq!(model.stretch.rest_len[0], 1.0222);
     assert_eq!(model.stretch.rest_len[1], 1.0222);
+}
+
+#[test]
+fn the_rest_schedule_arrives_only_at_the_final_relax_and_owns_its_stage_count() {
+    // The stage loop runs over the UNION of the two schedules and reads each with `get`,
+    // so a difference in length is a shorter walk for one of them and never a panic.
+    let n = CAGE_RAMP_STAGES.len().max(DUPLEX_REST_STAGE_FRACTIONS.len());
+    for s in 0..n {
+        let (scale, frac) =
+            (CAGE_RAMP_STAGES.get(s).copied(), DUPLEX_REST_STAGE_FRACTIONS.get(s).copied());
+        assert!(scale.is_some() || frac.is_some(), "stage {s} moves neither schedule");
+    }
+    assert!(DUPLEX_REST_STAGE_FRACTIONS.windows(2).all(|w| w[0] < w[1]), "ascending");
+    assert!(
+        DUPLEX_REST_STAGE_FRACTIONS.iter().all(|&f| f > 0.0 && f < 1.0),
+        "no stage arrives at the ideal: that is the final relax's job"
+    );
+}
+
+#[test]
+fn a_rest_report_with_no_cage_still_records_its_own_stages() {
+    // The continuation is entered on `rest.runs()` alone, so a design with no caged loop
+    // walks the same fractions and the report says so rather than reading as "no ramp".
+    let mut r = RestReport {
+        n_edges: 35,
+        max_move_nm: 10.268,
+        fractions: DUPLEX_REST_STAGE_FRACTIONS.to_vec(),
+        with_cage: false,
+        stages: Vec::new(),
+    };
+    assert_eq!(r.n_iter(), 0);
+    assert!(r.stage_lines().is_empty());
+    for (i, &f) in DUPLEX_REST_STAGE_FRACTIONS.iter().enumerate() {
+        r.stages.push(RestStage {
+            frac: f,
+            n_iter: 10 * (i + 1),
+            energy: 1.0,
+            termination: Termination::Converged,
+        });
+    }
+    assert_eq!(r.n_iter(), 60);
+    assert_eq!(r.stage_lines().len(), DUPLEX_REST_STAGE_FRACTIONS.len());
+    assert!(r.stage_lines()[0].contains("0.25"), "{:?}", r.stage_lines()[0]);
+    assert!(!r.with_cage, "a cage-free continuation must not report as a cage ramp");
 }

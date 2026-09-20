@@ -20,6 +20,8 @@ use crate::prefs::Prefs;
 use crate::render::{DrawData, Renderer, SphereMode, Uniforms};
 use crate::wgpu;
 use rnatwine_core::config::{Config, Flags};
+use rnatwine_core::model::AssemblySpec;
+use rnatwine_run::assembly_ui::{self, Topology};
 use rnatwine_run::camera::{framing_aspects, Camera, ViewPreset};
 use rnatwine_run::colour::{self, palette, to_srgb8};
 use rnatwine_run::discover::{self, Loadability, Scan};
@@ -29,7 +31,9 @@ use rnatwine_run::loader::{self, Loaded};
 use rnatwine_run::params;
 use rnatwine_run::runfile::RunFile;
 use rnatwine_run::scene::{ColourMode, FailureMode, Scene};
-use rnatwine_run::session::{self, DesignFiles, ExportSummary, SolveHandle, SolveOutcome, Solved};
+use rnatwine_run::session::{
+    self, AtomisticOutcome, DesignFiles, ExportSummary, SolveHandle, SolveOutcome, Solved,
+};
 
 /// A one-line description of a selected nucleotide.
 /// A KL member reports gap and twist together, never a bare boolean.
@@ -151,9 +155,22 @@ pub struct RnatwineApp {
     /// Two facts, deliberately not one boolean: whether the data is current and
     /// whether the GPU has it. See [`crate::drawstate`].
     draw_state: DrawState,
-    /// The ball-and-stick structure for the current run, cached. Cleared on any new
-    /// solve or run; switching representation must not re-solve or re-export.
-    atoms: Option<Arc<crate::atomistic::AtomicStructure>>,
+    /// The ball-and-stick structure for the current run, the placement behind it, and
+    /// the key saying what it is a valid export of. Cleared on any new solve or run;
+    /// switching representation must not re-solve or re-export, and neither must
+    /// exporting a structure that is already on screen.
+    atoms: Option<Box<session::ViewStructure>>,
+    /// The running ball-and-stick build, if any.
+    atomistic_job: Option<session::AtomisticHandle>,
+    /// Why that build is running: to show, or to show and then write to this path.
+    atomistic_intent: AtomisticIntent,
+    /// Serial of the solve `solved` holds — the identity half of [`session::ExportKey`].
+    /// Incremented for each completed solve, so a structure built under an earlier one
+    /// can never satisfy a later one's key.
+    solve_serial: u64,
+    /// The multimer setup: copies, promoted connectors, topology, and the join list
+    /// they generate.
+    assembly: AssemblyState,
     /// How atoms are coloured: CPK by element (default), or by the coarse view's
     /// [`ColourMode`] ramp, which lets a strain/shift map survive the switch.
     atom_colouring: crate::atomistic::AtomColouring,
@@ -207,6 +224,87 @@ pub struct RnatwineApp {
     only_changed: bool,
 }
 
+/// Why a ball-and-stick build is running.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum AtomisticIntent {
+    /// To put on screen.
+    #[default]
+    View,
+    /// To put on screen and then write to this path. Export goes through the same
+    /// build as the view, so a file is never a second run of the pipeline.
+    Export(std::path::PathBuf),
+}
+
+/// The Assembly tab's state.
+///
+/// The controls are a convenience over `[[assembly.join]]`: `spec` is what a solve and a
+/// saved config use, and a loaded file the two controls cannot express is kept verbatim
+/// rather than rewritten. See [`rnatwine_run::assembly_ui`].
+#[derive(Debug, Default)]
+struct AssemblyState {
+    /// Copies, promoted connectors, ring or chain.
+    layout: assembly_ui::Layout,
+    /// The join list in force. `None` is no `[assembly]` block at all, which is what
+    /// every design has always done.
+    spec: Option<AssemblySpec>,
+    /// Set when `spec` came from a file whose joins the two controls cannot express —
+    /// a branching topology, say. The file wins; moving a control replaces it.
+    custom: bool,
+    /// The connectors this design declares, and whether it already satisfies them.
+    connectors: Vec<assembly_ui::Connector>,
+    /// Which design `connectors` was read for. A design that declares none is still
+    /// read once, not once per frame.
+    read_for: Option<String>,
+    /// Every problem found. Solving is refused while this is non-empty.
+    errors: Vec<String>,
+}
+
+impl AssemblyState {
+    /// Adopt the design's own connector list; drops any setup built on the old one.
+    fn for_design(&mut self, files: &DesignFiles) {
+        *self = Self {
+            connectors: assembly_ui::connectors(files).unwrap_or_default(),
+            read_for: Some(files.name.clone()),
+            ..Self::default()
+        };
+    }
+
+    /// Rebuild the join list from the controls.
+    fn regenerate(&mut self) {
+        self.custom = false;
+        self.spec = self.layout.to_spec();
+        self.revalidate();
+    }
+
+    /// Take a join list from a file, recovering the controls from it when they can
+    /// express it.
+    fn adopt(&mut self, spec: Option<AssemblySpec>) {
+        match &spec {
+            None => self.layout = assembly_ui::Layout::default(),
+            Some(s) => match assembly_ui::infer(s) {
+                Some(l) => {
+                    self.layout = l;
+                    self.custom = false;
+                }
+                None => {
+                    self.layout.copies = s.copies;
+                    self.custom = true;
+                }
+            },
+        }
+        self.spec = spec;
+        self.revalidate();
+    }
+
+    /// Re-run the checks. Every problem, not just the first.
+    fn revalidate(&mut self) {
+        self.errors = match &self.spec {
+            None => Vec::new(),
+            Some(s) => assembly_ui::validate(s, &self.connectors, self.layout.topology),
+        };
+    }
+}
+
 /// The side panel's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -223,6 +321,8 @@ enum Tab {
     Compare,
     /// Colour mode, visibility and framing.
     View,
+    /// Copies, promoted connectors and the topology that joins them.
+    Assembly,
 }
 
 impl RnatwineApp {
@@ -251,6 +351,10 @@ impl RnatwineApp {
             draw: Arc::new(DrawData::default()),
             draw_state: DrawState::new(),
             atoms: None,
+            atomistic_job: None,
+            atomistic_intent: AtomisticIntent::View,
+            solve_serial: 0,
+            assembly: AssemblyState::default(),
             // Default colouring is the nucleotide ramp, not CPK, kept on the constant so it's
             // testable without a GPU.
             atom_colouring: crate::atomistic::ATOM_COLOURING_DEFAULT,
@@ -390,6 +494,9 @@ impl RnatwineApp {
         self.files = Some(files);
         self.solved = None;
         self.last_export = None;
+        self.atoms = None;
+        // A promotion list names THIS design's connectors, so it cannot carry over.
+        self.assembly = AssemblyState::default();
         self.prefs.last_design = Some(name.to_string());
         self.prefs.save();
     }
@@ -613,6 +720,9 @@ impl RnatwineApp {
                 self.load_error = None;
                 self.solved = None;
                 self.last_export = None;
+                self.atoms = None;
+                // A promotion list names THIS design's connectors, so it cannot carry over.
+                self.assembly = AssemblyState::default();
                 // The design name is part of every history row so comparing arms across
                 // two different designs cannot happen silently.
                 self.history.clear();
@@ -642,9 +752,28 @@ impl RnatwineApp {
             self.tab = Tab::Parameters;
             return;
         }
-        self.status = format!("solving {} ({})...", f.name, knobs::arm_label(&self.flags));
+        if !self.assembly.errors.is_empty() {
+            self.load_error = Some(format!(
+                "not solving: this assembly setup is contradictory — {}",
+                self.assembly.errors.join("; ")
+            ));
+            self.tab = Tab::Assembly;
+            return;
+        }
+        let assembly = self.assembly.spec.clone();
+        self.status = match &assembly {
+            None => format!("solving {} ({})...", f.name, knobs::arm_label(&self.flags)),
+            Some(a) => {
+                format!("solving {} x{} ({})...", f.name, a.copies, knobs::arm_label(&self.flags))
+            }
+        };
         self.load_error = None;
-        self.job = Some(SolveHandle::spawn(f, self.flags.clone(), self.reference.clone()));
+        self.job = Some(SolveHandle::spawn_assembled(
+            f,
+            self.flags.clone(),
+            self.reference.clone(),
+            assembly,
+        ));
     }
 
     /// Show a recorded run in the viewer.
@@ -758,6 +887,9 @@ impl RnatwineApp {
                 );
                 self.loaded = Some(Loaded { scene, build_s: s.build_s, solve_s: s.solve_s });
                 self.solved = Some(s);
+                // A structure built against an earlier solve can never satisfy this
+                // one's export key, whatever else happens to match.
+                self.solve_serial += 1;
                 self.showing = Some(id);
                 // Defaults the comparison to the run before this one.
                 self.compare_with = previous;
@@ -1057,27 +1189,31 @@ impl RnatwineApp {
                 }
             }
         }
-        if ui.button("Export atomistic PDB").clicked() {
+        // Writes the structure the 3D view already holds when that structure is
+        // current, and otherwise builds one and writes that. Either way the pipeline
+        // runs at most once per set of coordinates, not once per button.
+        // The wording only, so it reads the cheap fact. The authoritative check — the
+        // key, which re-resolves the sequence from disk — runs once, in
+        // `start_atomistic`, not once per frame.
+        let cached = self.atoms.is_some();
+        let export = ui
+            .button("Export atomistic PDB")
+            .on_hover_text(if cached {
+                "A ball-and-stick structure is built for this run, so this writes it \
+                 directly — no second pipeline run — unless it has gone stale."
+            } else {
+                "Builds the full-atom structure, shows it, and writes it. Progress is \
+                 reported while it runs."
+            })
+            .clicked();
+        if export {
+            let name = solved.files.name.clone();
             if let Some(p) = rfd::FileDialog::new()
                 .add_filter("PDB", &["pdb"])
-                .set_file_name(format!("{}.pdb", solved.files.name))
+                .set_file_name(format!("{name}.pdb"))
                 .save_file()
             {
-                // The flags this structure was solved under, not the live ones, since the
-                // REMARK records must describe the coordinates in the file.
-                match session::export_pdb(
-                    &solved.files,
-                    &solved.case,
-                    &solved.pos,
-                    &solved.flags,
-                    &p,
-                ) {
-                    Ok(e) => {
-                        self.status = format!("PDB written to {}", p.display());
-                        self.last_export = Some(e);
-                    }
-                    Err(e) => self.load_error = Some(format!("{e:#}")),
-                }
+                self.start_atomistic(AtomisticIntent::Export(p));
             }
         }
         if let Some(e) = &self.last_export {
@@ -1140,20 +1276,14 @@ impl RnatwineApp {
                 self.flag_error = None;
                 self.status = "flags reset to the adopted path".into();
             }
-            if ui.button("Load .toml...").clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("TOML", &["toml"]).pick_file() {
-                    match Config::load(&p) {
-                        Ok(c) => {
-                            self.flags = c.flags;
-                            self.flag_error = knobs::validate(&self.flags).err();
-                            self.status = format!("parameters loaded from {}", p.display());
-                            self.load_error = None;
-                        }
-                        // A config naming an out-of-scope term is an error; the
-                        // message names the term and the reason.
-                        Err(e) => self.load_error = Some(format!("{e}")),
-                    }
-                }
+            // One config path for both tabs: a file the app writes is a file the app
+            // reads, `[assembly]` block included.
+            if ui
+                .button("Load .toml...")
+                .on_hover_text("Reads [flags] and [assembly]; see the Assembly tab.")
+                .clicked()
+            {
+                self.load_config_dialog();
             }
             if ui
                 .button("Save .toml...")
@@ -1163,16 +1293,7 @@ impl RnatwineApp {
                 )
                 .clicked()
             {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("TOML", &["toml"])
-                    .set_file_name("parameters.toml")
-                    .save_file()
-                {
-                    match std::fs::write(&p, knobs::to_config_toml(&self.flags)) {
-                        Ok(()) => self.status = format!("parameters saved to {}", p.display()),
-                        Err(e) => self.load_error = Some(format!("writing {}: {e}", p.display())),
-                    }
-                }
+                self.save_config_dialog();
             }
         });
 
@@ -1513,52 +1634,355 @@ impl RnatwineApp {
         }
     }
 
-    /// Build the ball-and-stick structure through the wired `AtomSource`, caching it
-    /// in [`Self::atoms`]. Called once per solved run; a representation toggle reuses
-    /// the cache without re-solving or re-exporting.
-    fn build_atomistic(&mut self) {
-        // Already built for these coordinates. The toggle must be a draw change.
-        if self.atoms.is_some() {
-            self.draw_state.mark_dirty();
+    /// Start a ball-and-stick build on a worker thread, unless one is current already.
+    ///
+    /// `intent` says what to do when it lands. Off the UI thread because steric relief
+    /// alone runs for seconds to minutes: a synchronous build gives a frozen window,
+    /// which is what the user reads as a hang.
+    fn start_atomistic(&mut self, intent: AtomisticIntent) {
+        if self.atomistic_job.is_some() {
+            self.status =
+                "a ball-and-stick build is already running; it will land in this view".into();
             return;
         }
         let Some(s) = &self.solved else { return };
-        match session::atomistic_for(&s.files, &s.case, &s.pos) {
-            Ok(b) => {
-                let n_res = b.structure.n_residues();
-                let within = b.structure.residues_within(s.case.pos_built.len());
-                self.atoms = Some(Arc::new(b.structure.clone()));
-                self.draw_state.mark_dirty();
-                self.atomistic_note = Some(format!(
-                    "{} atoms, {} bonds over {} residues, {}{}",
-                    b.structure.atoms.len(),
-                    b.structure.bonds.len(),
-                    n_res,
-                    if b.n_backbone_gaps == 0 {
-                        "backbone continuous".to_string()
-                    } else {
-                        format!(
-                            "{} O3'-P step(s) too long to draw — shown as GAPS, not as long \
-                             sticks",
-                            b.n_backbone_gaps
-                        )
-                    },
-                    // A residue index past the coarse model would make per-residue
-                    // colouring read the wrong nucleotide. `draw_atoms` falls back
-                    // to the element colour rather than panicking, but silently.
-                    if within {
-                        ""
-                    } else {
-                        ". SOME RESIDUE INDICES EXCEED THE COARSE MODEL — per-residue \
-                         colouring falls back to element colours for those atoms"
+        // Already built for these coordinates and options. The toggle is a draw change
+        // and the export is a write.
+        if self.atoms_are_current() {
+            self.draw_state.mark_dirty();
+            if let AtomisticIntent::Export(p) = intent {
+                self.write_cached_pdb(&p);
+            }
+            return;
+        }
+        self.atoms = None;
+        self.atomistic_intent = intent;
+        self.atomistic_note = None;
+        self.status = format!("building ball-and-stick for {}...", s.files.name);
+        self.atomistic_job =
+            Some(session::AtomisticHandle::spawn(session::AtomisticJob::of(s), self.solve_serial));
+    }
+
+    /// Whether the cached structure may be drawn and written as this run's export.
+    ///
+    /// Both halves of the key: the identity of the solve, the design name, the export
+    /// options, the flags and the resolved sequence, and then a bitwise comparison of
+    /// the coordinates the placement actually read. See [`session::ExportKey`].
+    fn atoms_are_current(&self) -> bool {
+        let (Some(v), Some(s)) = (&self.atoms, &self.solved) else { return false };
+        match session::ExportKey::of(&s.files, &s.case, &s.flags, self.solve_serial) {
+            Ok(k) => v.is_current_for(&k, &s.pos),
+            // The key could not be computed — the design's files have moved or stopped
+            // parsing. Refusing to reuse is the safe answer.
+            Err(_) => false,
+        }
+    }
+
+    /// Write the cached placement to `path`. Runs the writer and the measurements and
+    /// nothing else.
+    fn write_cached_pdb(&mut self, path: &std::path::Path) {
+        let (Some(v), Some(s)) = (&self.atoms, &self.solved) else { return };
+        match session::export_pdb_from_placed(&s.files, &s.case, &v.placed, &s.flags, path) {
+            Ok(e) => {
+                self.status = format!(
+                    "PDB written to {} — from the structure already on screen, in {:.0} ms; \
+                     the placement was NOT re-run",
+                    path.display(),
+                    e.timings.pdb_total_ms
+                );
+                self.last_export = Some(e);
+            }
+            Err(e) => self.load_error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Drain the ball-and-stick worker. Called once per frame.
+    fn poll_atomistic(&mut self) {
+        let Some(job) = &mut self.atomistic_job else { return };
+        let outcome = job.poll();
+        let last = job.last.clone();
+        match outcome {
+            None => {
+                if let Some(p) = last {
+                    self.status = p.line();
+                }
+            }
+            Some(AtomisticOutcome::Done(v)) => {
+                self.atomistic_job = None;
+                self.adopt_atomistic(*v);
+            }
+            Some(AtomisticOutcome::Cancelled) => {
+                self.atomistic_job = None;
+                self.atomistic_intent = AtomisticIntent::View;
+                self.representation = Representation::Coarse;
+                self.status = "ball-and-stick build CANCELLED. No structure: a placement \
+                               stopped part-way is not one that may be drawn or written."
+                    .into();
+            }
+            Some(AtomisticOutcome::Failed(e)) => {
+                self.atomistic_job = None;
+                self.atomistic_intent = AtomisticIntent::View;
+                self.representation = Representation::Coarse;
+                self.load_error = Some(e);
+                self.status = "ball-and-stick build FAILED".into();
+            }
+        }
+    }
+
+    /// Adopt a finished build, then honour whatever it was started for.
+    fn adopt_atomistic(&mut self, v: session::ViewStructure) {
+        let Some(s) = &self.solved else { return };
+        let b = &v.build;
+        self.atomistic_note = Some(format!(
+            "{} atoms, {} bonds over {} residues, {}{}",
+            b.structure.atoms.len(),
+            b.structure.bonds.len(),
+            b.structure.n_residues(),
+            if b.n_backbone_gaps == 0 {
+                "backbone continuous".to_string()
+            } else {
+                format!(
+                    "{} O3'-P step(s) too long to draw — shown as GAPS, not as long sticks",
+                    b.n_backbone_gaps
+                )
+            },
+            // A residue index past the coarse model would make per-residue colouring
+            // read the wrong nucleotide. `draw_atoms` falls back to the element colour
+            // rather than panicking, but silently.
+            if b.structure.residues_within(s.case.pos_built.len()) {
+                ""
+            } else {
+                ". SOME RESIDUE INDICES EXCEED THE COARSE MODEL — per-residue colouring \
+                 falls back to element colours for those atoms"
+            }
+        ));
+        self.load_error = None;
+        let relief = v.placed.report.timings.relief_ms;
+        let total = v.placed.report.timings.stage_sum_ms();
+        self.atoms = Some(Box::new(v));
+        self.draw_state.mark_dirty();
+        self.status = format!(
+            "ball-and-stick built in {total:.0} ms ({relief:.0} ms of steric relief). \
+             An export of this run now writes from it."
+        );
+        match std::mem::take(&mut self.atomistic_intent) {
+            AtomisticIntent::View => {}
+            AtomisticIntent::Export(p) => self.write_cached_pdb(&p),
+        }
+    }
+
+    /// The Assembly panel: copy count, promoted connectors, topology, and the join
+    /// list they generate.
+    #[allow(clippy::too_many_lines)]
+    fn assembly_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Assembly");
+        ui.label(
+            RichText::new(
+                "Several copies of this design, joined through its own connectors. A \
+                 connector not promoted below stays internal, which is what a design \
+                 with no assembly block has always done.",
+            )
+            .small()
+            .italics(),
+        );
+        let Some(files) = self.files.clone() else {
+            ui.separator();
+            ui.label("No design loaded.");
+            return;
+        };
+        if self.assembly.read_for.as_ref() != Some(&files.name) {
+            self.assembly.for_design(&files);
+        }
+
+        ui.separator();
+        ui.heading("Connectors this design declares");
+        if self.assembly.connectors.is_empty() {
+            ui.colored_label(
+                ui_hex(palette::AMBER),
+                "None. Without a declared pseudoknot there is nothing to join copies \
+                 through, so this design cannot be assembled.",
+            );
+        }
+        // Promotion is a checkbox per declared connector, so the user picks from what
+        // exists rather than from memory, and sees what the design already does with it.
+        let mut changed = false;
+        let keys: Vec<(String, String)> =
+            self.assembly.connectors.iter().map(|c| (c.key.clone(), c.line())).collect();
+        for (key, line) in keys {
+            let mut on = self.assembly.layout.promoted.iter().any(|s| s == &key);
+            if ui.checkbox(&mut on, &line).changed() {
+                if on {
+                    self.assembly.layout.promoted.push(key);
+                } else {
+                    self.assembly.layout.promoted.retain(|s| s != &key);
+                }
+                changed = true;
+            }
+        }
+
+        ui.separator();
+        ui.heading("Copies and topology");
+        let mut copies = self.assembly.layout.copies;
+        if ui
+            .add(egui::Slider::new(&mut copies, 1..=24).text("copies"))
+            .on_hover_text("One N per run, deliberately: this is a setup, not a sweep.")
+            .changed()
+        {
+            self.assembly.layout.copies = copies;
+            changed = true;
+        }
+        ui.horizontal(|ui| {
+            for (t, label, hint) in [
+                (Topology::Ring, "Ring", "The last copy joins back to the first."),
+                (
+                    Topology::Chain,
+                    "Chain",
+                    "No wrap: the two end connectors are left free and unpaired.",
+                ),
+            ] {
+                if ui
+                    .selectable_label(self.assembly.layout.topology == t, label)
+                    .on_hover_text(hint)
+                    .clicked()
+                    && self.assembly.layout.topology != t
+                {
+                    self.assembly.layout.topology = t;
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.assembly.regenerate();
+        }
+
+        ui.separator();
+        if self.assembly.custom {
+            ui.colored_label(
+                ui_hex(palette::AMBER),
+                "This join list came from a file and the two controls above do not \
+                 describe it — a branching topology, or joins the ring/chain generator \
+                 does not emit. The FILE is what will be solved and saved. Moving a \
+                 control replaces it with a generated list.",
+            );
+        }
+        match &self.assembly.spec {
+            None => {
+                ui.label(
+                    RichText::new(
+                        "No [assembly] block: one copy, connectors exactly as the design \
+                         declares them. Solve and export are byte-identical to a run with \
+                         no assembly at all.",
+                    )
+                    .strong(),
+                );
+            }
+            Some(spec) => {
+                ui.label(
+                    RichText::new(format!(
+                        "{} copies, {} join(s) — {}",
+                        spec.copies,
+                        spec.joins.len(),
+                        self.assembly.layout.topology.as_str()
+                    ))
+                    .strong(),
+                );
+                egui::ScrollArea::vertical().max_height(180.0).id_salt("joins").show(ui, |ui| {
+                    for j in &spec.joins {
+                        ui.label(
+                            RichText::new(format!(
+                                "copy {} site {:?}  <->  copy {} site {:?}",
+                                j.a.copy, j.a.site, j.b.copy, j.b.site
+                            ))
+                            .monospace()
+                            .small(),
+                        );
                     }
-                ));
+                });
+            }
+        }
+
+        if !self.assembly.errors.is_empty() {
+            ui.separator();
+            ui.colored_label(
+                ui_hex(palette::RED),
+                "This is NOT a setup the build would accept, so solving is disabled:",
+            );
+            for e in &self.assembly.errors {
+                ui.colored_label(ui_hex(palette::RED), format!("  {e}"));
+            }
+        }
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .button("Load config (.toml)...")
+                .on_hover_text(
+                    "Reads [flags] AND [assembly] — the same file the CLI's --config \
+                     takes, so a run set up here reproduces headless and back.",
+                )
+                .clicked()
+            {
+                self.load_config_dialog();
+            }
+            if ui
+                .button("Save config (.toml)...")
+                .on_hover_text(
+                    "Writes the join list as [[assembly.join]], editable by hand: the \
+                     generator is a convenience over the list, not a replacement.",
+                )
+                .clicked()
+            {
+                self.save_config_dialog();
+            }
+        });
+    }
+
+    /// Open a config and adopt its `[flags]` and `[assembly]` blocks.
+    fn load_config_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("TOML", &["toml"]).pick_file() else {
+            return;
+        };
+        match Config::load(&p) {
+            Ok(c) => {
+                self.flags = c.flags;
+                self.flag_error = knobs::validate(&self.flags).err();
+                if let Some(f) = self.files.clone() {
+                    if self.assembly.read_for.as_ref() != Some(&f.name) {
+                        self.assembly.for_design(&f);
+                    }
+                }
+                let n = c.assembly.as_ref().map_or(0, |a| a.joins.len());
+                self.assembly.adopt(c.assembly);
+                self.status = format!(
+                    "config loaded from {}: parameters{}",
+                    p.display(),
+                    if n == 0 {
+                        ", no [assembly] block".to_string()
+                    } else {
+                        format!(", [assembly] with {n} join(s)")
+                    }
+                );
                 self.load_error = None;
             }
-            Err(e) => {
-                self.load_error = Some(format!("{e:#}"));
-                self.representation = Representation::Coarse;
-            }
+            // A config naming an out-of-scope term is an error; the message names the
+            // term and the reason.
+            Err(e) => self.load_error = Some(format!("{e}")),
+        }
+    }
+
+    /// Write the live flags and join list as a config the CLI reads.
+    fn save_config_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new()
+            .add_filter("TOML", &["toml"])
+            .set_file_name("parameters.toml")
+            .save_file()
+        else {
+            return;
+        };
+        let text = knobs::to_config_toml_with(&self.flags, self.assembly.spec.as_ref());
+        match std::fs::write(&p, text) {
+            Ok(()) => self.status = format!("config saved to {}", p.display()),
+            Err(e) => self.load_error = Some(format!("writing {}: {e}", p.display())),
         }
     }
 
@@ -1598,6 +2022,57 @@ impl RnatwineApp {
             ui.separator();
             ui.heading("Ball-and-stick");
             ui.label(n);
+        }
+        self.assembly_results(ui);
+    }
+
+    /// What an `[assembly]` run actually built, when the run had one.
+    ///
+    /// Absent entirely for a design with no assembly block. The per-copy strain is
+    /// shown with the termination of its own `E_1` reference, because a reference that
+    /// stalled makes the figure a bound rather than a measurement — the number alone
+    /// would read as a measurement either way.
+    fn assembly_results(&self, ui: &mut egui::Ui) {
+        let Some(s) = &self.solved else { return };
+        let Some(plan) = &s.case.assembly else { return };
+        ui.separator();
+        ui.heading("Assembly");
+        ui.label(
+            RichText::new(format!(
+                "{} copies of a {}-nt design, {} inter-copy join(s), {} loop(s) left as \
+                 the design declares them",
+                plan.copies,
+                plan.copy_nt,
+                plan.joins.len(),
+                plan.intra_keys.len()
+            ))
+            .strong(),
+        );
+        let Some(b) = &s.copy_baseline else { return };
+        let n = plan.copies as f64;
+        let strain = (s.energy - n * b.energy) / n;
+        ui.label(format!(
+            "per-copy strain {strain:.3} pN.nm   [(E_N - N*E_1)/N; E_N = {:.3} over {} \
+             copies, E_1 = {:.3} = ONE copy relaxed under the same flags with the joined \
+             sites left unrestrained]",
+            s.energy, plan.copies, b.energy
+        ));
+        let label = b.report.termination_label();
+        if strain < 0.0 || !label.starts_with("converged") {
+            ui.colored_label(
+                ui_hex(palette::AMBER),
+                format!(
+                    "The E_1 reference terminated {label} (gradient ratio {:.2e}){}. Read \
+                     the strain as a BOUND, not a measurement.",
+                    b.report.grad_ratio,
+                    if strain < 0.0 {
+                        ", and E_N/N is below E_1, so the reference did not reach as low \
+                         an internal energy as a copy does in the assembly"
+                    } else {
+                        ""
+                    }
+                ),
+            );
         }
     }
 
@@ -1736,7 +2211,7 @@ impl RnatwineApp {
             ui.label(RichText::new("delta").strong());
             ui.end_row();
             for m in &c.metrics {
-                ui.label(&m.name.to_string());
+                ui.label(m.name.to_string());
                 ui.label(RichText::new(&m.a).monospace());
                 ui.label(RichText::new(&m.b).monospace().strong());
                 if m.changed {
@@ -1981,7 +2456,8 @@ impl RnatwineApp {
             opts.selected = self.selection;
             let atomistic = self.representation == Representation::Atomistic;
             self.draw = Arc::new(match (atomistic, self.atoms.as_ref()) {
-                (true, Some(s)) => {
+                (true, Some(v)) => {
+                    let s = &v.build.structure;
                     // Residue colours come from the same ramp the coarse view uses,
                     // so a strain- or displacement-coloured atomistic view agrees
                     // with the nucleotide view it replaced.
@@ -2178,7 +2654,8 @@ impl eframe::App for RnatwineApp {
         // A solve runs on a worker thread; without this the window only
         // repaints on input and the progress readout appears frozen.
         self.poll_solve();
-        if self.job.is_some() {
+        self.poll_atomistic();
+        if self.job.is_some() || self.atomistic_job.is_some() {
             root.ctx().request_repaint();
         }
 
@@ -2201,6 +2678,7 @@ impl eframe::App for RnatwineApp {
                     (Tab::Results, "Results"),
                     (Tab::Compare, "Compare"),
                     (Tab::View, "View"),
+                    (Tab::Assembly, "Assembly"),
                 ] {
                     ui.selectable_value(&mut self.tab, t, label);
                 }
@@ -2227,7 +2705,20 @@ impl eframe::App for RnatwineApp {
                     .clicked()
                 {
                     self.representation = Representation::Atomistic;
-                    self.build_atomistic();
+                    self.start_atomistic(AtomisticIntent::View);
+                }
+                if let Some(job) = &self.atomistic_job {
+                    if ui
+                        .button("Cancel build")
+                        .on_hover_text(
+                            "Stops at the next relief round. No structure is kept: a \
+                             placement stopped part-way is not one that may be drawn.",
+                        )
+                        .clicked()
+                    {
+                        job.cancel();
+                    }
+                    ui.spinner();
                 }
                 ui.separator();
                 ui.label(&self.status);
@@ -2247,6 +2738,7 @@ impl eframe::App for RnatwineApp {
                     Tab::Results => self.results_panel(ui),
                     Tab::Compare => self.compare_panel(ui),
                     Tab::View => self.view_panel(ui),
+                    Tab::Assembly => self.assembly_panel(ui),
                 }
             });
         });

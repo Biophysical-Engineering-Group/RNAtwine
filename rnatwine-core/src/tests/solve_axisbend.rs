@@ -171,7 +171,20 @@ struct BendRun {
 /// itself is held by a stiff penalty on the fitted-axis angle, whose gradient is a finite
 /// difference because the constraint is an alignment.
 fn lp_eff(n_bp: usize, k_stack_scale: f64, axis_bend: bool, delta_deg: f64) -> BendRun {
+    lp_eff_with(n_bp, k_stack_scale, axis_bend, delta_deg, |_, _| {})
+}
+
+/// [`lp_eff`] with `edit` applied to the stack before the term is attached, so a variant
+/// truss — a seam cut into it, that seam braced back — is measured by the same walk.
+fn lp_eff_with(
+    n_bp: usize,
+    k_stack_scale: f64,
+    axis_bend: bool,
+    delta_deg: f64,
+    edit: impl Fn(&mut ElasticModel, &[(usize, usize)]),
+) -> BendRun {
     let (mut model, pairs) = ideal_stack(n_bp, k_stack_scale);
+    edit(&mut model, &pairs);
     if axis_bend {
         let segs = vec![pairs.clone()];
         let t = AxisBendTerm::new(model.n(), &segs, &[], 1.0, &model.pos0.clone());
@@ -321,6 +334,134 @@ fn the_axis_bend_term_delivers_the_dsrna_persistence_length() {
             crate::solve::curvature::LP_NM
         );
     }
+}
+
+/// Cut the truss at the step between pairs `t` and `t + 1`: drop that step's two
+/// cross-diagonals and the two bending triples its four nucleotides centre, leaving the
+/// two rungs and the two backbone steps. That is what the model carries where a caged
+/// motif meets its flanking helix with nothing bracing the join.
+fn cut_seam(model: &mut ElasticModel, pairs: &[(usize, usize)], t: usize) {
+    let ((a1, b1), (a2, b2)) = (pairs[t], pairs[t + 1]);
+    let drop: [(usize, usize); 2] = [(a1, b2), (b1, a2)];
+    let keep: Vec<usize> = (0..model.stretch.len())
+        .filter(|&k| {
+            let (u, v) = model.stretch.edges[k];
+            !drop.iter().any(|&(x, y)| (u, v) == (x, y) || (u, v) == (y, x))
+        })
+        .collect();
+    assert_eq!(keep.len(), model.stretch.len() - 2, "both diagonals must have been there");
+    model.stretch.edges = keep.iter().map(|&k| model.stretch.edges[k]).collect();
+    model.stretch.k_edge = keep.iter().map(|&k| model.stretch.k_edge[k]).collect();
+    model.stretch.rest_len = keep.iter().map(|&k| model.stretch.rest_len[k]).collect();
+    let centres = [a1, a2, b1, b2];
+    let keep: Vec<usize> =
+        (0..model.bend.len()).filter(|&k| !centres.contains(&model.bend.triples[k].1)).collect();
+    assert_eq!(keep.len(), model.bend.len() - 4, "all four centres must have been there");
+    model.bend.triples = keep.iter().map(|&k| model.bend.triples[k]).collect();
+    model.bend.k_bend = keep.iter().map(|&k| model.bend.k_bend[k]).collect();
+    model.bend.rest_angle = keep.iter().map(|&k| model.bend.rest_angle[k]).collect();
+    model.bend.l_avg = keep.iter().map(|&k| model.bend.l_avg[k]).collect();
+}
+
+/// What a seam brace is worth as bending stiffness, and what it does to this stack.
+///
+/// `#[ignore]`d: it is a measurement, not a contract, and it runs four constrained
+/// relaxations. Run with `cargo test --release -- --ignored`.
+///
+/// The three rows answer the question the axis-bend term's own doc comment raises. That
+/// term exists because a straight 44-bp stack on the truss alone reads far below dsRNA's
+/// 60 nm, and the remainder was attributed to a truss "whose seams are not braced". This
+/// stack is contiguous and fully braced, so the first row is the number the term was
+/// derived against; the second cuts one seam into it and the third braces that seam back
+/// with `model::motifseam::brace`, which is what the cage-boundary flag does.
+#[test]
+#[ignore]
+fn what_bracing_a_seam_is_worth_as_persistence_length() {
+    let sc = units::K_STACK_SCALE;
+    let mid = REF_BP / 2 - 1;
+    // Put back exactly what `model::motifseam::brace` writes onto a straddling step: the
+    // two cross-diagonals at the ideal duplex and the four bending triples at the ideal
+    // strand turning angle. The brace itself is exercised on a design-shaped pair list in
+    // `model::motifseam::tests`; this fixture interleaves its two strands, so the members
+    // are written here directly and the measurement is of the members, not the search.
+    let brace_mid = |m: &mut ElasticModel, pairs: &[(usize, usize)]| {
+        cut_seam(m, pairs, mid);
+        let r = duplex_rests(HelixParams::default());
+        let ((a1, b1), (a2, b2)) = (pairs[mid], pairs[mid + 1]);
+        for ((u, v), rest, k) in [
+            ((a1, b2), r.diagonal_t_nm, units::K_STACK * sc),
+            ((b1, a2), r.diagonal_b_nm, units::K_DIAGONAL_BEND * sc),
+        ] {
+            m.stretch.edges.push((u, v));
+            m.stretch.rest_len.push(rest);
+            m.stretch.k_edge.push(k);
+        }
+        let turn = crate::model::helixfit::strand_turn_rad(HelixParams::default());
+        let step = crate::model::helixfit::strand_step_nm(HelixParams::default());
+        let chain_a: Vec<usize> = pairs.iter().map(|&(a, _)| a).collect();
+        let chain_b: Vec<usize> = pairs.iter().rev().map(|&(_, b)| b).collect();
+        let want: Vec<(usize, usize, usize)> = ElasticModel::chain_triples(&[chain_a, chain_b])
+            .into_iter()
+            .filter(|t| [a1, a2, b1, b2].contains(&t.1))
+            .collect();
+        assert_eq!(want.len(), 4, "four centres, one per nucleotide of the step");
+        let base = m.bend.len();
+        m.append_bend_triples(&want, &vec![units::EI_STRAND; want.len()]).expect("append");
+        for t in base..m.bend.len() {
+            m.bend.rest_angle[t] = turn;
+            m.bend.l_avg[t] = step;
+        }
+    };
+    println!("{:>26} {:>8} {:>10} {:>12}", "truss", "bend", "Lp_eff nm", "energy");
+    for &delta in &[5.0, 15.0] {
+        for (label, edit) in [
+            (
+                "contiguous (reference)",
+                &(|_: &mut ElasticModel, _: &[(usize, usize)]| {})
+                    as &dyn Fn(&mut ElasticModel, &[(usize, usize)]),
+            ),
+            ("one seam cut", &|m: &mut ElasticModel, p: &[(usize, usize)]| cut_seam(m, p, mid)),
+            ("that seam braced back", &brace_mid),
+        ] {
+            let r = lp_eff_with(REF_BP, sc, false, delta, edit);
+            println!("{label:>26} {delta:>+8.1} {:>10.2} {:>12.4e}", r.lp_nm, r.energy);
+            assert!(
+                (r.reached_deg - delta).abs() < 0.05,
+                "the bend constraint did not hold on {label}: reached {}",
+                r.reached_deg
+            );
+        }
+    }
+    println!(
+        "target {} nm; the term adds {AXIS_BEND_LP_NM} nm on top of whatever the truss gives",
+        crate::solve::curvature::LP_NM
+    );
+}
+
+#[test]
+fn the_cage_boundary_brace_cannot_reach_the_reference_stack() {
+    // The persistence-length calibration is measured on a contiguous duplex with no cage,
+    // so the brace has no boundary step to find and the 14.4 nm figure the axis-bend
+    // constant was derived against is untouched by that flag. Asserted, not assumed.
+    use crate::model::motifseam;
+    let (mut m, pairs) = ideal_stack(REF_BP, units::K_STACK_SCALE);
+    let before = m.clone();
+    let pos0 = m.pos0.clone();
+    let rep = motifseam::brace(
+        &mut m,
+        &pos0,
+        &pairs,
+        &std::collections::BTreeSet::new(),
+        HelixParams::default(),
+        crate::model::build::DUPLEX_RETARGET_MIN_MOVE_NM,
+        units::K_BACKBONE,
+        units::K_STACK,
+        units::K_DIAGONAL_BEND,
+    )
+    .expect("brace");
+    assert!(!rep.ran(), "{rep:?}");
+    assert_eq!(before.stretch, m.stretch);
+    assert_eq!(before.bend, m.bend);
 }
 
 /// A duplex built at `twist_deg` per step: at A-form it is the reference stack, and as
@@ -486,4 +627,80 @@ fn a_ramp_stage_reports_its_scale_iterations_and_termination() {
     assert!(capped.line().contains("iteration_cap"));
     assert!(done.line().contains("0.1") && done.line().contains("42"));
     assert!(done.line().contains("converged"));
+}
+
+// ── diagnostic probe, not a gate ────────────────────────────────────────────
+//
+// `the_analytic_gradient_matches_a_finite_difference` above checks the term on a
+// lightly perturbed IDEAL stack, where every window's conditioning taper sits at
+// weight 1, so the weight's derivative is identically zero and the product rule in
+// `accumulate` is never exercised. This probe runs the same check on REAL designs at
+// their RELAXED geometry, where windows taper and some fail their axis fit outright.
+// `#[ignore]`d: it is a measurement, and it reads a registry that may be absent.
+#[test]
+#[ignore = "diagnostic: axis-bend gradient at relaxed geometry; run with --ignored"]
+fn axis_bend_gradient_at_relaxed_geometry() {
+    use crate::model::build::{build_case, CaseOptions};
+    let base = std::path::Path::new("/Users/cgeary/ClaudeScience/RNAmodeling/Pyfurnace_revised");
+    let cases: [(&str, &str); 4] = [
+        ("Pentagon_tile", "Pentagon_tile"),
+        ("3armNS", "Origami"),
+        ("3HT", "3HT"),
+        ("5HTA", "5HTA"),
+    ];
+    println!(
+        "{:<15} {:<4} {:>4} {:>4} {:>4} {:>10} {:>11} {:>11}",
+        "design", "term", "win", "tap", "off", "min_axis", "grad_inf", "scaled_err"
+    );
+    for (name, stem) in cases {
+        let dat = base.join(name).join(format!("{stem}.dat"));
+        if !dat.exists() {
+            println!("{name:<15} missing");
+            continue;
+        }
+        let forces = base.join(name).join(format!("{stem}_forces.txt"));
+        let txt = base.join(name).join(format!("{stem}.txt"));
+        let Ok(mut case) = build_case(&dat, &forces, &txt, &CaseOptions::new()) else {
+            println!("{name:<15} build failed");
+            continue;
+        };
+        for axis_on in [true, false] {
+            let mut flags = crate::config::Flags::adopted();
+            flags.axis_bend = axis_on;
+            let mut st = crate::pipeline::AssemblyState::default();
+            let Ok(f) = crate::pipeline::fold_plain(&mut case, &flags, &mut st, None) else {
+                println!("{name:<15} fold failed");
+                continue;
+            };
+            let pos = f.pos.clone();
+            let (n_win, tap, off, min_axis, min_comb) = match case.model.terms.axis_bend.as_ref() {
+                Some(t) => {
+                    let c = t.conditioning(&pos);
+                    (t.len(), c.0, c.1, c.2, c.3)
+                }
+                None => (0, 0, 0, f64::NAN, f64::NAN),
+            };
+            let p = crate::solve::gradcheck::check_gradient(
+                &mut case.model,
+                Some(&pos),
+                80,
+                1.0e-7,
+                0.0,
+                11,
+            );
+            println!(
+                "{:<15} {:<4} {n_win:>4} {tap:>4} {off:>4} {min_axis:>10.2e} {:>11.3e} {:>11.3e}",
+                name,
+                if axis_on { "ON" } else { "off" },
+                p.grad_inf,
+                p.max_scaled_err
+            );
+            if let Some(i) = p.worst_component {
+                println!(
+                    "                    worst coord {i}: numeric {:.5e} vs analytic {:.5e}",
+                    p.worst_numeric, p.worst_analytic
+                );
+            }
+        }
+    }
 }

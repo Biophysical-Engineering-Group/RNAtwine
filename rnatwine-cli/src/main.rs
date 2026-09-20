@@ -12,6 +12,7 @@
 //! `ExportOptions::kl_relax_ends` and `ExportOptions::stack_axis_flip` are not
 //! exposed as flags: neither is a modelling choice.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -19,10 +20,12 @@ use clap::{Parser, Subcommand};
 use rnatwine_core::analysis::report::RelaxationReport;
 use rnatwine_core::config::{Config, Flags};
 use rnatwine_core::io::pyfurnace_pk::detect_bkls;
-use rnatwine_core::io::top::read_sequence_with_placeholders;
+use rnatwine_core::io::top::read_sequence_iupac;
 use rnatwine_core::io::{
-    classify_edges_default, read_configuration, read_mutual_traps, read_pseudoknots, EdgeClass,
+    classify_edges_default, mutual_traps, read_configuration, read_pseudoknots, EdgeClass,
 };
+use rnatwine_core::model::AssemblySpec;
+use rnatwine_core::model::Strands;
 use rnatwine_core::units::MIN_BP;
 use rnatwine_run::runfile::RunFile;
 use rnatwine_run::session::{self, DesignFiles, Geometry, Solved};
@@ -370,6 +373,16 @@ fn load_flags(config: Option<&Path>, set: &[String]) -> Result<Flags> {
     apply_overrides(base, set)
 }
 
+/// The `[assembly]` block of a config file, if there is one.
+///
+/// Read from the same file and the same reader `load_flags` uses — an assembly is per-run
+/// configuration, not a second mechanism.
+fn load_assembly(config: Option<&Path>) -> Result<Option<AssemblySpec>> {
+    let Some(p) = config else { return Ok(None) };
+    let c = Config::load(p).with_context(|| format!("reading {}", p.display()))?;
+    Ok(c.assembly)
+}
+
 /// Apply `key=value` overrides through `Flags::from_toml`, the same validated
 /// reader a config file goes through, so an out-of-scope or misspelled key is
 /// refused by name identically. Values are parsed as TOML (`true`, `6`,
@@ -438,13 +451,14 @@ fn reference_pair(stem: Option<&Path>) -> Result<Option<(PathBuf, PathBuf)>> {
 fn inventory(design: &Path) -> Result<()> {
     let f = DesignFiles::discover(design)?;
     let cfg = read_configuration(&f.dat)?;
-    let pairs = read_mutual_traps(&f.forces)?;
+    let pairs = mutual_traps(&f.forces)?;
     let pk = read_pseudoknots(&f.txt)?;
     let pos = cfg.pos_nm();
-    let es = classify_edges_default(&cfg.com, &pairs);
-    // The placeholder-aware reader: a design's topology file can carry N/K
-    // placeholders, and the plain reader returns [] for those silently.
-    let seq = f.top.as_ref().map(read_sequence_with_placeholders).unwrap_or_default();
+    let (strands, strand_notices) = Strands::resolve(f.top.as_deref(), Some(&f.txt), cfg.n())?;
+    let es = classify_edges_default(&cfg.com, &pairs, &strands);
+    // The IUPAC reader: a design's topology file can carry degenerate codes, and the
+    // four-base reader returns [] for those silently.
+    let seq = f.top.as_ref().map(read_sequence_iupac).unwrap_or_default();
 
     let bkls = pk
         .structure
@@ -455,6 +469,15 @@ fn inventory(design: &Path) -> Result<()> {
 
     println!("design            {}", f.name);
     println!("n_nt              {}", cfg.n());
+    println!(
+        "strands           {} [{}], lengths {:?}",
+        strands.len(),
+        strands.source().as_str(),
+        strands.lengths()
+    );
+    for n in &strand_notices {
+        println!("                  {n}");
+    }
     println!("box               {:?}", cfg.box_size);
     println!("pairs             {}", pairs.len());
     println!("backbone          {}", es.count(EdgeClass::Backbone));
@@ -475,6 +498,51 @@ fn inventory(design: &Path) -> Result<()> {
         es.count(EdgeClass::DiagonalT),
         es.count(EdgeClass::DiagonalB)
     );
+    // The design export, when the design ships one: its motif matrix is the only
+    // declaration of a design's modularity, and whether its grid mapping resolves is the
+    // gate `motif_lock` has to pass.
+    let (export, notes) = rnatwine_core::io::pyfurnace_json::read(&f.dat);
+    match &export {
+        Some(e) => {
+            let cand: Vec<_> = e.autopairing_off().collect();
+            println!(
+                "declared motifs   export v{}, {} cell(s) over {} nt, mapping verified for \
+                 {}/{}; {} candidate(s) with autopairing off",
+                e.version,
+                e.cells.len(),
+                e.n_nt,
+                e.n_sequence_verified,
+                e.n_sequence_verified + e.n_sequence_failed,
+                cand.len()
+            );
+            let mut by_type: std::collections::BTreeMap<&str, (usize, usize)> =
+                std::collections::BTreeMap::new();
+            for c in &e.cells {
+                let slot = by_type.entry(c.motif_type.as_str()).or_default();
+                slot.0 += 1;
+                if !c.autopairing {
+                    slot.1 += 1;
+                }
+            }
+            for (t, (n, off)) in by_type {
+                println!("  {t:<18} {n:>5} cell(s), {off:>5} with autopairing off");
+            }
+            for c in cand {
+                println!(
+                    "  candidate {:<16} {:>4} nt, {:>3} declared pair(s), {:.4} of the design",
+                    c.label(),
+                    c.sites.len(),
+                    c.pairs.len(),
+                    c.sites.len() as f64 / e.n_nt.max(1) as f64
+                );
+            }
+        }
+        None => {
+            for n in &notes {
+                println!("declared motifs   {n}");
+            }
+        }
+    }
     println!("declared KLs      {}", pk.kissing_loops.len());
     println!("half-declared     {}", pk.incomplete.len());
     // A half-declared entry is an unpaired KL: the class says whether the dot-bracket
@@ -665,16 +733,28 @@ fn relax(
 ) -> Result<()> {
     let files = DesignFiles::discover(design)?;
     let flags = load_flags(config, set)?;
+    let assembly = load_assembly(config)?;
     let refs = reference_pair(reference)?;
 
     print_arm(&flags);
 
-    let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None, None)?
-        .context("the solve was cancelled, which cannot happen without an observer")?;
+    let solved = session::solve_blocking_assembled(
+        &files,
+        &flags,
+        refs.as_ref(),
+        assembly.as_ref(),
+        None,
+        None,
+    )?
+    .context("the solve was cancelled, which cannot happen without an observer")?;
 
-    print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
+    print_report(&files.name, &solved.report, &solved.case.strands, solved.build_s, solved.solve_s);
     print_terms(&solved);
     print_ramp(solved.ramp.as_ref());
+    print_rest_continuation(solved.duplex_rest.as_ref());
+    print_motif_lock(&solved.case.motif_lock);
+    print_motif_reproduction(&solved.case.motif_lock, &solved.pos);
+    print_assembly(&solved, solved.copy_baseline.as_ref());
     print_assembly_extras(&solved.state);
     print_twist_band_relaxed(&solved.case, &solved.pos);
     print_axis_bend_relaxed(&solved.case, &solved.pos);
@@ -786,7 +866,7 @@ fn export_pdb(
     if is_run_file(design) {
         let run = RunFile::load(design)?;
         let files = DesignFiles::discover(&run.dat)?;
-        let case = rebuild_case(&files, &run.flags, run.reference.as_ref())?;
+        let case = rebuild_case(&files, &run.flags, run.reference.as_ref(), None)?;
         if case.pos_built.len() != run.pos.len() {
             bail!(
                 "the run file has {} vertices and the design now builds {} — the design \
@@ -817,6 +897,7 @@ fn export_pdb(
 
     let files = DesignFiles::discover(design)?;
     let flags = load_flags(config, set)?;
+    let assembly = load_assembly(config)?;
     let refs = reference_pair(reference)?;
     print_arm(&flags);
 
@@ -824,7 +905,7 @@ fn export_pdb(
         Geometry::Built => {
             // `export_pdb` refuses a mismatched coordinate array, so built and
             // relaxed share one entry point safely.
-            let case = rebuild_case(&files, &flags, refs.as_ref())?;
+            let case = rebuild_case(&files, &flags, refs.as_ref(), assembly.as_ref())?;
             let pos = case.pos_built.clone();
             let e = session::export_pdb(&files, &case, &pos, &flags, out)?;
             println!("{} (built geometry, not relaxed)", files.name);
@@ -838,9 +919,22 @@ fn export_pdb(
             dump_stack_fit(stack_fit_csv, &e)?;
         }
         Geometry::Relaxed => {
-            let solved = session::solve_blocking(&files, &flags, refs.as_ref(), None, None)?
-                .context("cancelled without an observer")?;
-            print_report(&files.name, &solved.report, solved.build_s, solved.solve_s);
+            let solved = session::solve_blocking_assembled(
+                &files,
+                &flags,
+                refs.as_ref(),
+                assembly.as_ref(),
+                None,
+                None,
+            )?
+            .context("cancelled without an observer")?;
+            print_report(
+                &files.name,
+                &solved.report,
+                &solved.case.strands,
+                solved.build_s,
+                solved.solve_s,
+            );
             print_ramp(solved.ramp.as_ref());
             print_assembly_extras(&solved.state);
             let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, out)?;
@@ -881,6 +975,9 @@ fn print_terms(solved: &session::Solved) {
 /// Printed on every export path: a contact count without the pairs that produced it
 /// cannot be acted on, and the worst few name the nucleotides to look at.
 fn print_steric(e: &session::ExportSummary) {
+    for l in e.akl_lines() {
+        println!("  {l}");
+    }
     for l in e.steric_lines() {
         println!("  {l}");
     }
@@ -915,6 +1012,7 @@ fn rebuild_case(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
 ) -> Result<rnatwine_core::model::RelaxationCase> {
     let mut opts = rnatwine_core::model::build::CaseOptions::new();
     if let Some((rd, rt)) = reference {
@@ -928,8 +1026,28 @@ fn rebuild_case(
     opts.kl_bkl_motif = flags.kl_bkl_motif;
     opts.kl_flank_motif = flags.kl_flank_motif;
     opts.elastic.crossover_rest_source = flags.crossover_rest_source;
-    rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
-        .with_context(|| format!("build_case({})", files.name))
+    match assembly {
+        None => {
+            rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
+        }
+        Some(spec) => {
+            let inputs = rnatwine_core::model::build::CaseInputs::read(
+                &files.dat,
+                &files.forces,
+                &files.txt,
+            )?;
+            // The placement is part of the build, so a rebuild has to read the same
+            // single-copy geometry the solve did or it describes a different assembly.
+            let baseline = session::copy_baseline(files, flags, reference, spec)?;
+            rnatwine_core::model::build::build_case_assembled(
+                &inputs,
+                spec,
+                &opts,
+                session::copy_reference(flags, baseline.as_ref()),
+            )
+        }
+    }
+    .with_context(|| format!("build_case({})", files.name))
 }
 
 // ── report ───────────────────────────────────────────────────────────────────
@@ -1021,6 +1139,153 @@ fn print_ramp(ramp: Option<&rnatwine_core::solve::cageramp::RampReport>) {
     }
 }
 
+/// How closely the RELAXED structure reproduces each caged motif's declared geometry.
+///
+/// The build-time Kabsch residual beside each cage says how far the export DREW the motif
+/// from its own declared geometry; this says whether the solve ended up holding it. A
+/// cage that is laid and then overruled by the rest of the model reports the same
+/// build-time numbers as one that holds, so the two are separate lines.
+fn print_motif_reproduction(
+    rep: &rnatwine_core::model::motif_lock::MotifLockReport,
+    pos: &rnatwine_core::geom::Positions,
+) {
+    for m in &rep.locked {
+        let r = m.reproduction(pos);
+        println!(
+            "  reproduction    {:<16} declared pair widths held to {:.3} nm worst case; \
+             whole-motif Kabsch residual against the declared geometry {:.3} nm",
+            m.label, r.max_pair_err_nm, r.kabsch_rmsd_nm
+        );
+    }
+}
+
+/// What `motif_lock` read from the design export and caged.
+///
+/// Prints nothing at all when the flag is off, so a run without it is byte-identical to
+/// one from before the flag existed. With the flag on it always prints, including when
+/// there was nothing to lock: "on and nothing found" and "off" are different facts.
+fn print_motif_lock(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
+    use rnatwine_core::model::motif_lock as ml;
+    if rep.version.is_empty() && rep.notices.is_empty() {
+        return;
+    }
+    if rep.version.is_empty() {
+        for n in &rep.notices {
+            println!("motif lock        {n}");
+        }
+        return;
+    }
+    println!(
+        "motif lock        export v{}, {} declared cell(s), {} candidate(s) \
+         (autopairing off); {} caged over {} nucleotide(s), {} new edge(s)",
+        rep.version,
+        rep.n_declared,
+        rep.n_candidates,
+        rep.locked.len(),
+        rep.n_sites(),
+        rep.n_edges()
+    );
+    for m in &rep.locked {
+        println!(
+            "  {:<16} {:>4} nt, {:>3} declared pair(s), {:>5} cage + {:>3} pair edge(s), \
+             {:>4} model edge(s) re-rested; rests {:.3}-{:.3} nm; Kabsch residual of the \
+             drawing against its own motif {:.3} nm",
+            m.label,
+            m.n_sites,
+            m.n_pairs,
+            m.n_cage_edges,
+            m.n_pair_edges,
+            m.n_rested,
+            m.rest_span_nm.0,
+            m.rest_span_nm.1,
+            m.kabsch_rmsd_nm
+        );
+    }
+    if !rep.skipped_no_pairs.is_empty() {
+        let n: usize = rep.skipped_no_pairs.iter().map(|&(_, n)| n).sum();
+        println!(
+            "  SKIPPED {} candidate(s) over {n} nucleotide(s) declaring no pairing of their own: \
+             nothing the A-form ideals do not already cover [motif_lock_unpaired widens this]",
+            rep.skipped_no_pairs.len()
+        );
+    }
+    if let Some((n, med, lo, hi, inside)) = rep.pair_width_summary() {
+        println!(
+            "  declared pair widths in the export's own geometry: n {n}, median {med:.3} nm, \
+             range {lo:.3}-{hi:.3} nm, {inside} inside the A-form rung band {:.4} +- {:.3} nm \
+             [the flag's justification: a pair outside that band is not held by an A-form ideal]",
+            rnatwine_core::units::KL_TARGET_NM,
+            ml::AFORM_RUNG_BAND_NM
+        );
+    }
+    if !rep.verdicts.is_empty() {
+        println!(
+            "  geometry check  {} candidate(s) measured against the model's own ideal duplex, \
+             {} refused [motif_lock_validate]",
+            rep.verdicts.len(),
+            rep.refused_unphysical.len()
+        );
+        for v in &rep.verdicts {
+            let steps = v.steps.map_or_else(
+                || "no covalent step".to_string(),
+                |(n, med, lo, hi)| format!("{n} step(s) {med:.4} median, {lo:.4}-{hi:.4} nm"),
+            );
+            let pw = v.pairs_nm.map_or_else(
+                || "no declared pair".to_string(),
+                |(lo, hi)| format!("{} pair(s) {lo:.4}-{hi:.4} nm", v.n_pairs),
+            );
+            println!(
+                "    {:<14} {:>4} nt; {steps}; {pw}; closest non-neighbour {:.4} nm",
+                v.label, v.n_sites, v.closest_non_neighbour_nm
+            );
+            println!("    {:<14} {}", "", v.line());
+        }
+    }
+    for (label, n, frac) in &rep.skipped_span {
+        println!(
+            "  SKIPPED {label}: {n} nucleotide(s), {:.4} of the design, over the \
+             {:.4} bound — a collapsed matrix would pin the whole structure to the drawing",
+            frac,
+            ml::MOTIF_LOCK_MAX_SPAN_FRACTION
+        );
+    }
+    for (label, n) in &rep.skipped_overlap {
+        println!(
+            "  SKIPPED {label}: {n} nucleotide(s) already governed by a deposit-derived cage, \
+             which outranks a layout export"
+        );
+    }
+    for (label, n) in &rep.skipped_no_coords {
+        println!("  SKIPPED {label}: the export declares no usable coordinates ({n} site(s))");
+    }
+    for n in &rep.notices {
+        println!("  {n}");
+    }
+}
+
+/// The duplex rest continuation: how far each retargeted rest had to travel and what
+/// each stage of the walk cost. Independent of the cage ramp — a design with no caged
+/// loop still walks its rests — so `with_cage` says whether a cage shared the stages.
+fn print_rest_continuation(rest: Option<&rnatwine_core::solve::cageramp::RestReport>) {
+    let Some(r) = rest else { return };
+    println!(
+        "rest continuation {} stage(s), {} iteration(s) before the final relax; {} edge(s), \
+         largest move {:.3} nm; {}",
+        r.stages.len(),
+        r.n_iter(),
+        r.n_edges,
+        r.max_move_nm,
+        if r.with_cage {
+            "stages shared with the cage ramp"
+        } else {
+            "no motif cage: its own stages"
+        }
+    );
+    for line in r.stage_lines() {
+        println!("  {line}");
+    }
+}
+
 fn termination_caveat(t: &str, stalled: bool) -> String {
     match t {
         "converged" if stalled => {
@@ -1096,24 +1361,28 @@ fn print_motif_extras(case: &rnatwine_core::model::RelaxationCase, r: &Relaxatio
         r.kl_gap_target_ang,
         m.twist_profile_deg.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join("/")
     );
-    // The bKL motif's references, once per orientation in use (a bKL whose hairpin is
-    // the reverse half reads the same motif from its other end).
-    let mut seen_bkl: Vec<&rnatwine_core::model::kl_motif::MotifRefs> = Vec::new();
-    for b in m.bkl.values() {
-        if !seen_bkl.iter().any(|x| x.hairpin == b.hairpin) {
-            seen_bkl.push(b);
+    // Every loop the default entry does not score, once per distinct reference in use (a
+    // bKL whose hairpin is the reverse half reads the same motif from its other end).
+    let mut seen: Vec<&rnatwine_core::model::kl_motif::MotifRefs> = Vec::new();
+    for b in m.loops.values() {
+        if !seen.iter().any(|x| x.source == b.source && x.hairpin == b.hairpin) {
+            seen.push(b);
         }
     }
-    for b in seen_bkl {
+    for b in seen {
+        // The hairpin clause is the branched motif's orientation; an unbranched entry has
+        // no such half and says nothing rather than saying "neither".
+        let half = match b.hairpin {
+            Some(rnatwine_core::model::build::Strand::J) => ", hairpin on the reverse half",
+            Some(_) => ", hairpin on the forward half",
+            None => "",
+        };
         println!(
-            "bKL reference     {} ({} loop(s), hairpin on the {} half): gap target {:.3} A, \
+            "motif reference   {} ({} loop(s) of {} bp{half}): gap target {:.3} A, \
              twist profile {}",
             b.source,
-            m.bkl.values().filter(|x| x.hairpin == b.hairpin).count(),
-            match b.hairpin {
-                Some(rnatwine_core::model::build::Strand::J) => "reverse",
-                _ => "forward",
-            },
+            m.loops.values().filter(|x| x.source == b.source && x.hairpin == b.hairpin).count(),
+            b.twist_profile_deg.len(),
             b.rung_nm * 10.0,
             b.twist_profile_deg.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join("/")
         );
@@ -1397,6 +1666,40 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             st.n_seam_stack_brace
         );
     }
+    if st.motif_braced && st.motif_brace.ran() {
+        let b = &st.motif_brace;
+        println!(
+            "motif boundary    {} step(s) where a caged motif meets its helix braced on the \
+             ideal duplex: {} backbone + {} diagonal rest(s) and {} bend rest angle(s) \
+             rewritten ({} diagonal(s) and {} triple(s) appended); largest move {:.3} nm and \
+             {:.1} deg; {} pair(s) split across a boundary and left alone",
+            b.n_steps,
+            b.n_backbone_rested,
+            b.n_diagonal_rested,
+            b.n_triple_rested,
+            b.n_diagonal_added,
+            b.n_triple_added,
+            b.max_move_nm,
+            b.max_angle_move_deg,
+            b.n_split_pairs
+        );
+    }
+    if st.n_motif_envelope > 0 {
+        let caps: usize = st.motif_capsule_caps.iter().map(|&(n, _)| n).sum();
+        let radii: Vec<String> =
+            st.motif_capsule_caps.iter().map(|&(_, r)| format!("{r:.4}")).collect();
+        println!(
+            "motif envelope    {} caged motif(s) given {} capsule(s) over {} nucleotide(s), \
+             radius {} nm [half the closest approach between two of the motif's own declared \
+             sites that are not covalent neighbours — the largest radius at which its declared \
+             geometry does not overlap itself]; {} eligible capsule pair(s) touch one",
+            st.n_motif_envelope,
+            caps,
+            st.n_motif_capsule_nt,
+            radii.join(", "),
+            st.n_motif_capsule_pairs
+        );
+    }
     if let Some(d) = &st.kl_diag {
         match d.k_after {
             Some(k) => println!(
@@ -1436,8 +1739,300 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
     }
 }
 
-fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
+/// The `[assembly]` block's own report: what was built, and how each join sits.
+///
+/// Inter-copy joins are listed apart from the intra-copy loops throughout: they are the
+/// population the assembly created, and pooling them with the loops the design closes
+/// inside one copy would describe neither.
+fn print_assembly(solved: &session::Solved, baseline: Option<&session::CopyBaseline>) {
+    let Some(plan) = solved.case.assembly.as_ref() else { return };
+    let (case, pos) = (&solved.case, &solved.pos);
+    println!();
+    println!("assembly          {} copies of a {}-nt design", plan.copies, plan.copy_nt);
+    for n in &plan.notices {
+        println!("                  {n}");
+    }
+    print_placement(plan, pos);
+
+    // ── per-copy strain ──
+    match baseline {
+        Some(b) => {
+            let excess = solved.energy - (plan.copies as f64) * b.energy;
+            println!(
+                "  per-copy strain {:.3} pN.nm   [(E_N - N*E_1)/N; E_N = {:.3} over {} copies, \
+                 E_1 = {:.3} = ONE copy relaxed under the same flags with the joined sites \
+                 left unrestrained, so it carries the copy's own internal energy and no \
+                 join]",
+                excess / plan.copies as f64,
+                solved.energy,
+                plan.copies,
+                b.energy
+            );
+            println!(
+                "    E_1 solve     {} , grad ratio {:.2e}, {} iteration(s){}",
+                b.report.termination_label(),
+                b.report.grad_ratio,
+                b.report.n_iter,
+                if excess < 0.0 {
+                    "  [E_N/N is BELOW E_1, so the reference did not reach as low an \
+                     internal energy as a copy does in the assembly: read the strain as a \
+                     LOWER bound, not a measurement]"
+                } else {
+                    ""
+                }
+            );
+        }
+        None => println!(
+            "  per-copy strain NOT COMPUTED — the single-copy reference solve did not run, \
+             so there is no subtraction to report and the total energy above cannot be \
+             compared across copy counts"
+        ),
+    }
+
+    // ── per join ──
+    let kl: BTreeMap<&str, &rnatwine_core::analysis::report::KlDetail> =
+        solved.report.kl.iter().map(|k| (k.key.as_str(), k)).collect();
+    let misfit_rows = rnatwine_core::analysis::report::cage_misfit(case, pos);
+    let misfit: BTreeMap<&str, &rnatwine_core::analysis::report::CageMisfit> =
+        misfit_rows.iter().map(|m| (m.key.as_str(), m)).collect();
+    let by_key: BTreeMap<&str, &rnatwine_core::io::pyfurnace_pk::KissingLoop> =
+        case.kissing_loops.iter().map(|k| (k.key.as_str(), k)).collect();
+
+    let n_inter = plan.joins.iter().filter(|j| j.inter_copy).count();
+    println!(
+        "  joins           {} declared: {} inter-copy, {} intra-copy",
+        plan.joins.len(),
+        n_inter,
+        plan.joins.len() - n_inter
+    );
+    for inter in [true, false] {
+        let rows: Vec<_> = plan.joins.iter().filter(|j| j.inter_copy == inter).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        println!("  {} joins", if inter { "inter-copy" } else { "intra-copy" });
+        for j in rows {
+            println!("    {}", join_line(&j.key, j.n_bp, &kl, &misfit, &by_key, case, pos));
+        }
+    }
+    let intra: Vec<&String> =
+        plan.intra_keys.iter().filter(|k| !plan.joins.iter().any(|j| &&j.key == k)).collect();
+    if !intra.is_empty() {
+        println!("  intra-copy loops the design closes ({}), same measures", intra.len());
+        for k in intra {
+            let n_bp = by_key.get(k.as_str()).map_or(0, |l| l.pairs.len());
+            println!("    {}", join_line(k, n_bp, &kl, &misfit, &by_key, case, pos));
+        }
+    }
+}
+
+/// How the copies were placed, and whether the joins the placement did not use are met.
+///
+/// The built figures come from the placement itself and the relaxed ones from the solved
+/// coordinates, printed side by side: a closure the solve delivered and one the
+/// construction assumed look identical in a single column.
+fn print_placement(
+    plan: &rnatwine_core::model::assembly::AssemblyPlan,
+    pos: &rnatwine_core::geom::Positions,
+) {
+    use rnatwine_core::analysis::report::copy_steps;
+    if plan.copies < 2 {
+        return;
+    }
+    println!(
+        "  placement       copy 0 untransformed; every other copy fitted onto the partner \
+         half of its join's motif, from the {} single-copy geometry. Placed joins rest at \
+         {:.3} nm mean",
+        plan.reference, plan.placed_rung_nm
+    );
+    for p in &plan.placement {
+        match p.from {
+            None if p.copy == 0 => {
+                println!(
+                    "    copy {:<3}     the {} single-copy geometry, untransformed",
+                    p.copy, plan.reference
+                );
+            }
+            None => println!("    copy {:<3}     root of a component no join reaches", p.copy),
+            Some(f) => println!(
+                "    copy {:<3} <- {:<3} via {:<24} fit {:.3} nm   turn {:7.2} deg   rise \
+                 {:+7.3} nm",
+                p.copy,
+                f,
+                p.joins.join(","),
+                p.fit_nm,
+                p.turn_deg,
+                p.rise_nm
+            ),
+        }
+    }
+    if let Some(e) = plan.expansion {
+        println!(
+            "  expansion       copy centroids dilated x{:.3} about the assembly centroid, the \
+             smallest factor at which no copy holds part of another inside its own box \
+             (half-extents {:.2} x {:.2} x {:.2} nm). Furthest copy moved {:.3} nm; orientations \
+             and internal geometry unchanged, so every join starts stretched",
+            e.factor, e.copy_box_nm[0], e.copy_box_nm[1], e.copy_box_nm[2], e.max_shift_nm
+        );
+        for (label, m) in [("seated", &e.before), ("opened", &e.after)] {
+            println!(
+                "    {label:<12}  enclosed {:6} site(s)   contacts under {CONTACT} nm {:6}   \
+                 closest site {:7.3} nm   closest centroid {:7.3} nm (copies {} and {})",
+                m.enclosed,
+                m.contacts,
+                m.min_site_nm,
+                m.min_centroid_nm,
+                e.tightest.0,
+                e.tightest.1,
+                CONTACT = rnatwine_core::model::assembly::CONTACT_NM
+            );
+        }
+    } else if plan.copies > 1 {
+        println!(
+            "  expansion       none — no copy holds part of another inside its own box, so the \
+             copies were relaxed from the arrangement the placement seated them in"
+        );
+    }
+    // The geometry the placement did NOT use, run through the same construction. Reported
+    // so the transform in force is read against the one the other reference implies; the
+    // two differ by whatever bend the layout left out of a connector cell.
+    if !plan.alt_placement.is_empty() {
+        println!(
+            "  not used        the same construction from the {} single-copy geometry. \
+             MEASURED, never applied",
+            plan.alt_reference
+        );
+        for p in &plan.alt_placement {
+            if let Some(f) = p.from {
+                println!(
+                    "    copy {:<3} <- {:<3} via {:<24} fit {:.3} nm   turn {:7.2} deg   rise \
+                     {:+7.3} nm",
+                    p.copy,
+                    f,
+                    p.joins.join(","),
+                    p.fit_nm,
+                    p.turn_deg,
+                    p.rise_nm
+                );
+            }
+        }
+        for c in &plan.alt_closure {
+            println!(
+                "    {:<24} mismatch {:7.2} deg, {:8.3} nm rms; pairs {:8.3} nm mean, \
+                 {:8.3} nm worst (motif rests them at {:.3})",
+                c.key, c.turn_deg, c.rmsd_nm, c.mean_rung_nm, c.worst_rung_nm, c.target_rung_nm
+            );
+        }
+    }
+    if plan.closure.is_empty() {
+        println!(
+            "  closure         NOT APPLICABLE — no join reaches two placed copies, so the \
+             join graph carries no cycle and there is no wrap-around to close"
+        );
+        return;
+    }
+    {
+        println!(
+            "  closure         {} join(s) reach two copies the placement had already put \
+             down. MEASURED, not constructed",
+            plan.closure.len()
+        );
+        for c in &plan.closure {
+            println!(
+                "    {:<24} built mismatch {:7.2} deg, {:8.3} nm rms; pairs {:8.3} nm mean, \
+                 {:8.3} nm worst (motif rests them at {:.3})",
+                c.key, c.turn_deg, c.rmsd_nm, c.mean_rung_nm, c.worst_rung_nm, c.target_rung_nm
+            );
+        }
+    }
+    let steps = copy_steps(pos, plan.copies, plan.copy_nt);
+    if steps.is_empty() {
+        return;
+    }
+    let sum: f64 = steps.iter().map(|s| s.turn_deg).sum();
+    let turns: Vec<String> = steps.iter().map(|s| format!("{:.2}", s.turn_deg)).collect();
+    let (lo, hi) =
+        steps.iter().fold((f64::MAX, 0.0_f64), |(a, b), s| (a.min(s.rmsd_nm), b.max(s.rmsd_nm)));
+    if plan.copies < 3 {
+        // Two copies give one transform read twice, so a sum around the cycle says
+        // nothing that the single turn does not.
+        println!(
+            "  relaxed turns   copy 0 onto copy 1, Kabsch: {} deg; superposition rms \
+             {:.3}-{:.3} nm",
+            turns[0], lo, hi
+        );
+        return;
+    }
+    println!(
+        "  relaxed turns   copy k onto copy k+1, Kabsch: {} deg; sum {:.2}, residual from \
+         {:.0} deg is {:+.2}; superposition rms {:.3}-{:.3} nm. The sum is a closure \
+         statement only where the copies share a turn axis",
+        turns.join(" "),
+        sum,
+        360.0 * (sum / 360.0).round(),
+        sum - 360.0 * (sum / 360.0).round(),
+        lo,
+        hi
+    );
+}
+
+/// One loop's line: gap and register against its own targets, the cage's own misfit, and
+/// the angle the two stems it joins make.
+fn join_line(
+    key: &str,
+    n_bp: usize,
+    kl: &BTreeMap<&str, &rnatwine_core::analysis::report::KlDetail>,
+    misfit: &BTreeMap<&str, &rnatwine_core::analysis::report::CageMisfit>,
+    by_key: &BTreeMap<&str, &rnatwine_core::io::pyfurnace_pk::KissingLoop>,
+    case: &rnatwine_core::model::RelaxationCase,
+    pos: &rnatwine_core::geom::Positions,
+) -> String {
+    let d = kl.get(key);
+    let gap = d.map_or_else(
+        || "gap        n/a".to_string(),
+        |d| format!("gap {:7.3} A (target {:.3})", d.gap_ang, d.gap_target_ang),
+    );
+    let tw = d.map_or_else(
+        || "twist err    n/a".to_string(),
+        |d| format!("twist err {:7.2} deg", d.twist_error_deg),
+    );
+    let formed = d.map_or("  ?  ", |d| if d.formed { "formed" } else { "  -   " });
+    let mf = misfit.get(key).map_or_else(
+        || "cage       not caged".to_string(),
+        |m| {
+            format!(
+                "cage rms {:.4} nm worst {:+.4} nm over {} edge(s)",
+                m.rms_nm, m.worst_nm, m.n_edges
+            )
+        },
+    );
+    let ang = by_key
+        .get(key)
+        .and_then(|l| {
+            rnatwine_core::analysis::report::inter_stem_angle_deg(case, pos, l, STEM_AXIS_BP)
+        })
+        .map_or_else(|| "inter-stem     n/a".to_string(), |a| format!("inter-stem {a:7.2} deg"));
+    format!("{key:<18} {n_bp} bp  {formed}  {gap}  {tw}  {mf}  {ang}")
+}
+
+/// Base pairs averaged into each end of a stem axis for the inter-stem angle. Three is
+/// the shortest run that averages out one pair's own tilt without spanning a bend.
+const STEM_AXIS_BP: usize = 3;
+
+fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f64, solve_s: f64) {
     println!("design            {}  ({} nt)", name, r.n_nt);
+    if !strands.is_single() {
+        // Printed only when there is something to say: a boundary changes what a
+        // backbone-step figure below counts, so the reader must see it first.
+        println!(
+            "strands           {} [{}], lengths {:?}; {} covalent step(s) not created at the \
+             boundaries",
+            strands.len(),
+            strands.source().as_str(),
+            strands.lengths(),
+            strands.len() - 1
+        );
+    }
     println!("built in          {build_s:.2} s");
     println!("solved in         {solve_s:.2} s");
     println!();
@@ -1518,11 +2113,19 @@ fn print_report(name: &str, r: &RelaxationReport, build_s: f64, solve_s: f64) {
             r.crossover_max_ang
         );
     }
-    if r.duplex_rest_retargeted > 0 {
+    if r.duplex_rest_retargeted > 0 || r.duplex_rest_motif_owned > 0 || r.duplex_rest_boundary > 0 {
         println!(
             "duplex rests      {} rung/diagonal rest(s) retargeted to the A-form ideal, largest \
              move {:.3} nm  [each walked from its built length across the ramp stages]",
             r.duplex_rest_retargeted, r.duplex_rest_max_move_nm
+        );
+    }
+    if r.duplex_rest_motif_owned > 0 || r.duplex_rest_boundary > 0 {
+        println!(
+            "  motif boundary  {} candidate rest(s) left to the cage (both ends inside a caged \
+             motif); {} of the retargets above straddle a cage boundary, which the cage \
+             declares no distance for",
+            r.duplex_rest_motif_owned, r.duplex_rest_boundary
         );
     }
     println!(

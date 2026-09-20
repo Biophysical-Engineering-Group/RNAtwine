@@ -452,11 +452,14 @@ impl KLRegisterTerm {
         };
         for &idx in &t.info.open {
             let kp = &kissing_loops[idx].pairs;
-            if kp.len() != t.info.n_bp {
+            // The loop's OWN template decides the size test: an override carries a motif
+            // of a different length, and testing it against `info.n_bp` would drop it.
+            let mine = overrides.get(&idx).unwrap_or(&tmpl);
+            if 2 * kp.len() != mine.len() {
                 continue; // template is not the right size for this loop
             }
             t.groups.push(kp.iter().map(|&(a, _)| a).chain(kp.iter().map(|&(_, b)| b)).collect());
-            t.templates.push(overrides.get(&idx).cloned().unwrap_or_else(|| tmpl.clone()));
+            t.templates.push(mine.clone());
             t.kl_index.push(idx);
         }
         t
@@ -628,12 +631,14 @@ impl KLPoseTerm {
         }
         for &idx in &t.info.open {
             let kp = &kissing_loops[idx].pairs;
-            if kp.len() != t.info.n_bp {
+            let tmpl = overrides.get(&idx).unwrap_or(&tmpl);
+            // As the register term: the loop's own template sets the size test.
+            if 2 * kp.len() != tmpl.len() || tmpl.len() < 6 {
                 continue;
             }
             t.half_a.push(kp.iter().map(|&(a, _)| a).collect());
             t.half_b.push(kp.iter().map(|&(_, b)| b).collect());
-            let tmpl = overrides.get(&idx).unwrap_or(&tmpl);
+            let h = tmpl.len() / 2;
             let ta: Vec<[f64; 3]> = tmpl[..h].to_vec();
             let tb: Vec<[f64; 3]> = tmpl[h..].to_vec();
             let mut cross = Vec::with_capacity(ta.len() * tb.len());

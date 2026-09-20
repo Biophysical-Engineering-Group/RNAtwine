@@ -13,6 +13,7 @@ use rnatwine_core::model::build::RelaxationCase;
 
 use rnatwine_core::config::{CrossoverUnit, StackFitMode};
 
+use crate::akl_unit::{self, AklReport};
 use crate::crossover_unit::{self, CrossoverUnitReport};
 use crate::error::{Error, Result};
 use crate::kl::{self, KlPlacement, KlRefit};
@@ -66,6 +67,9 @@ pub struct ExportOptions {
     /// Open heavy-atom overlaps after placement and closure; see [`crate::relief`]. On
     /// by default. Off leaves the structure exactly as the closure passes left it.
     pub steric_relief: bool,
+    /// Place a template half-unit at each declared alpha-kissing-loop connector; see
+    /// [`crate::akl_unit`]. Off by default, leaving those bulges to the generic linker.
+    pub akl_unit: bool,
 }
 
 impl Default for ExportOptions {
@@ -77,6 +81,7 @@ impl Default for ExportOptions {
             stack_axis_flip: false,
             random_sequence_seed: Some(0),
             crossover_unit: CrossoverUnit::Deposit,
+            akl_unit: false,
             stack_fit: StackFitMode::Chained,
             stack_axis_smooth: propagate::AXIS_SMOOTH_LAMBDA,
             export_seam_span: false,
@@ -138,7 +143,14 @@ pub struct ExportTimings {
     /// crossover bond angles. Filled by [`export_pdb`] only.
     pub measure_ms: f64,
     /// [`export_pdb`] end to end. Filled by [`export_pdb`] only.
+    ///
+    /// On the [`write_placed_pdb`] path this is the write-and-measure call alone: the
+    /// placement stages above were paid by an earlier [`place_for_pdb`] and are carried
+    /// through unchanged, so they are NOT part of this figure. `placement_reused` says
+    /// which of the two a reader is looking at.
     pub pdb_total_ms: f64,
+    /// `true` when the placement stages above were reused rather than re-run.
+    pub placement_reused: bool,
 }
 
 impl ExportTimings {
@@ -163,6 +175,37 @@ impl ExportTimings {
     pub fn lines(&self) -> Vec<String> {
         let pct =
             |v: f64| if self.pdb_total_ms > 0.0 { 100.0 * v / self.pdb_total_ms } else { 0.0 };
+        // A reused placement's stage figures belong to a different call, so they are
+        // not put in a percentage against this one's total — the percentages would
+        // exceed 100 and describe nothing.
+        if self.placement_reused {
+            return vec![
+                format!(
+                    "export timing: total {:.0} ms = measure {:.0} ({:.0}%) + write {:.0} \
+                     ({:.0}%); the placement was REUSED, not re-run",
+                    self.pdb_total_ms,
+                    self.measure_ms,
+                    pct(self.measure_ms),
+                    self.write_ms,
+                    pct(self.write_ms),
+                ),
+                format!(
+                    "  reused stages (paid earlier): library {:.0} | stacks {:.0} | motifs \
+                     {:.0} | kl refit {:.0} | crossover {:.0} | closure {:.0} | linkage {:.0} \
+                     | relief {:.0} | sequence {:.0} | stage sum {:.0} ms",
+                    self.library_ms,
+                    self.stacks_ms,
+                    self.motifs_ms,
+                    self.refit_ms,
+                    self.crossover_ms,
+                    self.closure_ms,
+                    self.linkage_ms,
+                    self.relief_ms,
+                    self.sequence_ms,
+                    self.stage_sum_ms(),
+                ),
+            ];
+        }
         vec![
             format!(
                 "export timing: total {:.0} ms = placement {:.0} ({:.0}%) + closure/repair {:.0} \
@@ -292,6 +335,8 @@ pub struct ExportReport {
     /// The deposit-prior crossover closure's report; empty (`n_steps = 0`) under
     /// `CrossoverUnit::Rotate`.
     pub crossover_unit: CrossoverUnitReport,
+    /// The alpha-kissing-loop unit pass's report; `ran = false` under `akl_unit = false`.
+    pub akl_unit: AklReport,
     /// The steric relief pass's report; `ran = false` under `steric_relief = false`.
     pub relief: crate::relief::ReliefReport,
     /// Wall-clock cost per stage. The `export_pdb`-only fields are zero when
@@ -501,7 +546,7 @@ type ChainCandidate =
 /// A missing fit means [`place::stack_chain`] produced no chain report at all, which is
 /// itself a failure to represent.
 fn chain_failed(c: Option<&place::StackChainFit>) -> bool {
-    c.map_or(true, |c| c.n_bodies > 1 || c.n_at_bound > 0 || c.status != 0)
+    c.is_none_or(|c| c.n_bodies > 1 || c.n_at_bound > 0 || c.status != 0)
 }
 
 fn pick_stack_fit(
@@ -650,6 +695,28 @@ pub fn export(
     seq: &[char],
     opts: &ExportOptions,
 ) -> Result<(Placed, ExportReport)> {
+    // `NoObserver` never stops, so the `None` arm cannot be reached.
+    let out = export_observed(case, pos_ang, seq, opts, &mut crate::progress::NoObserver)?;
+    out.ok_or_else(|| Error::Inconsistent("NoObserver cannot cancel an export".into()))
+}
+
+/// [`export`] with a [`crate::progress::Observer`] watching its stages.
+///
+/// `Ok(None)` when the observer asked to stop. There is no partial structure to return:
+/// a placement missing its closure and relief passes is not one that may be written.
+///
+/// Bit-identical to [`export`] under an observer that always continues.
+///
+/// # Errors: as [`export`].
+#[allow(clippy::too_many_lines)]
+pub fn export_observed(
+    case: &RelaxationCase,
+    pos_ang: &[Vec3],
+    seq: &[char],
+    opts: &ExportOptions,
+    obs: &mut dyn crate::progress::Observer,
+) -> Result<Option<(Placed, ExportReport)>> {
+    use crate::progress::{Control, Stage};
     let t_start = std::time::Instant::now();
     let mut mark = std::time::Instant::now();
     // Elapsed since the previous call, restarting the clock: one `lap()` per stage
@@ -665,6 +732,9 @@ pub fn export(
     let variants = residues::library_variants(residues::RNA_LIB_FULL_PDB)?;
     let n = pos_ang.len();
     timings.library_ms = lap();
+    if obs.on_stage(Stage::Library) == Control::Stop {
+        return Ok(None);
+    }
 
     // ── 1. helical stacks ───────────────────────────────────────────────────
     let mut placed = Placed::new();
@@ -696,6 +766,9 @@ pub fn export(
     }
     let n_stack = placed.len();
     timings.stacks_ms = lap();
+    if obs.on_stage(Stage::Stacks) == Control::Stop {
+        return Ok(None);
+    }
 
     // Runs before the free/linker pass so these nucleotides inherit a helix frame.
     let (short_at, n_short) = place::place_short_paired_runs(case, &placed, pos_ang, seq, &lib)?;
@@ -707,6 +780,16 @@ pub fn export(
         kl::place_kl_rigid(case, pos_ang, seq, &variants, opts.kl_relax_ends, opts.kl_flank_motif);
     let n_klunit = ku.len();
     placed.extend(ku);
+
+    // Before the bulge, hairpin and linker passes, which would otherwise claim the
+    // connector's loop; after the KL units, which own any nucleotide they share.
+    let mut akl_rep = akl_unit::AklReport::default();
+    if opts.akl_unit {
+        let ctx = akl_unit::AklContext::of(case);
+        let (at, rep) = akl_unit::place_akl_units(&ctx, &placed, seq, &lib)?;
+        akl_rep = rep;
+        placed.extend(at);
+    }
 
     // ── 4. bulges and loop-outs ─────────────────────────────────────────────
     let aa =
@@ -726,19 +809,16 @@ pub fn export(
     let free: Vec<usize> = (0..n).filter(|i| !placed.contains_key(i)).collect();
     let mut n_loop = 0usize;
     let mut leftover: Vec<Vec<usize>> = Vec::new();
-    for r in place::contiguous_runs(&free) {
-        let (i, j) = (r[0].checked_sub(1), r[r.len() - 1] + 1);
-        let closed = i.is_some_and(|i| paired.get(&i) == Some(&j));
-        if closed {
-            let got = place::place_hairpin(
-                &r,
-                (i.expect("checked"), j),
-                &placed,
-                &chains,
-                pos_ang,
-                seq,
-                &lib,
-            );
+    // A free run that spans a molecule boundary is two runs: its halves have different
+    // 5'/3' neighbours, and anchoring one on the other's would place it against a
+    // nucleotide it is not bonded to.
+    let runs_free: Vec<Vec<usize>> =
+        place::contiguous_runs(&free).iter().flat_map(|r| case.strands.split_run(r)).collect();
+    for r in runs_free {
+        let (i, j) = (case.strands.prev(r[0]), case.strands.next(r[r.len() - 1]));
+        let closed = matches!((i, j), (Some(i), Some(j)) if paired.get(&i) == Some(&j));
+        if let (true, Some(i), Some(j)) = (closed, i, j) {
+            let got = place::place_hairpin(&r, (i, j), &placed, &chains, pos_ang, seq, &lib);
             if !got.is_empty() {
                 n_loop += got.len();
                 placed.extend(got);
@@ -751,8 +831,8 @@ pub fn export(
     for r in &leftover {
         let got = place::place_linker(
             r,
-            r[0].checked_sub(1),
-            Some(r[r.len() - 1] + 1),
+            case.strands.prev(r[0]),
+            case.strands.next(r[r.len() - 1]),
             pos_ang,
             seq,
             &placed,
@@ -762,6 +842,9 @@ pub fn export(
         placed.extend(got);
     }
     timings.motifs_ms = lap();
+    if obs.on_stage(Stage::Motifs) == Control::Stop {
+        return Ok(None);
+    }
 
     // ── 6. whole-KL rigid refit, BEFORE closure ─────────────────────────────
     // Runs before closure so the closure pass works on the improved poses.
@@ -775,6 +858,9 @@ pub fn export(
         placed.extend(moved);
     }
     timings.refit_ms = lap();
+    if obs.on_stage(Stage::Refit) == Control::Stop {
+        return Ok(None);
+    }
 
     // ── 7a. crossover linkage from the deposit prior ─────────────────────────
     // Before the closure pass, so a step the fit closes is left alone by it and a step
@@ -785,6 +871,9 @@ pub fn export(
         cx_rep = crossover_unit::close_crossovers(&mut placed, case, &targets);
     }
     timings.crossover_ms = lap();
+    if obs.on_stage(Stage::Crossover) == Control::Stop {
+        return Ok(None);
+    }
 
     // Bases stay where the helix/motifs put them; only the backbone bends to close junctions.
     let mut closure = ClosureReport {
@@ -796,7 +885,7 @@ pub fn export(
     };
     if opts.close_bonds {
         let list: Vec<Option<Residue>> = (0..n).map(|i| placed.get(&i).cloned()).collect();
-        let (list, crep) = repair::close_backbone(list);
+        let (list, crep) = repair::close_backbone(list, case.strands.starts());
         for (i, r) in list.into_iter().enumerate() {
             if let Some(r) = r {
                 placed.insert(i, r);
@@ -805,20 +894,32 @@ pub fn export(
         closure = crep;
     }
     timings.closure_ms = lap();
+    if obs.on_stage(Stage::Closure) == Control::Stop {
+        return Ok(None);
+    }
 
     // ── 8. crossover linkage ────────────────────────────────────────────────
     let (n_link, link_recs) = repair::repair_crossover_linkage(&mut placed, case, (1.45, 1.75));
     timings.linkage_ms = lap();
+    if obs.on_stage(Stage::Linkage) == Control::Stop {
+        return Ok(None);
+    }
 
     // ── 9. all-atom steric relief ───────────────────────────────────────────
     // Last, so it works on the delivered geometry, and before `settle`, so the
     // crossover records report the O3'-P the file carries.
     let relief = if opts.steric_relief {
-        crate::relief::relieve(&mut placed, seq, &lib)
+        match crate::relief::relieve_observed(&mut placed, seq, &lib, &case.strands, obs) {
+            Some(r) => r,
+            None => return Ok(None),
+        }
     } else {
         crate::relief::off()
     };
     timings.relief_ms = lap();
+    if obs.on_stage(Stage::Relief) == Control::Stop {
+        return Ok(None);
+    }
     crossover_unit::settle(&mut cx_rep, &placed);
     timings.crossover_ms += lap();
     timings.total_ms = t_start.elapsed().as_secs_f64() * 1.0e3;
@@ -851,10 +952,11 @@ pub fn export(
         closure,
         linkage: link_recs,
         crossover_unit: cx_rep,
+        akl_unit: akl_rep,
         relief,
         timings,
     };
-    Ok((placed, report))
+    Ok(Some((placed, report)))
 }
 
 /// Where the exported sequence came from.
@@ -929,7 +1031,155 @@ pub fn resolve_sequence(
     }
 }
 
+/// A finished placement, kept so a PDB can be written from it without placing again.
+///
+/// Carries the coordinates it was placed from, because the write path measures residue
+/// roles and crossover bond angles against them: a structure and the coarse geometry it
+/// answers to travel together or not at all.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedStructure {
+    /// The coarse coordinates the placement read, Angstrom.
+    pub pos_ang: Vec<Vec3>,
+    /// Every placed residue.
+    pub placed: Placed,
+    /// What the placement passes measured.
+    pub report: ExportReport,
+    /// The sequence the placement used.
+    pub seq: Vec<char>,
+    /// Where that sequence came from.
+    pub seq_source: SequenceSource,
+}
+
+/// Run every placement pass for a design, stopping short of the file.
+///
+/// The expensive half of [`export_pdb`]: on a design whose steric relief dominates it is
+/// over 99% of the cost, so a caller that already holds a [`PlacedStructure`] for these
+/// coordinates and options should write from it with [`write_placed_pdb`] instead of
+/// calling [`export_pdb`] again.
+///
+/// # Errors: [`Error::Inconsistent`] when `pos_ang`'s coordinate count disagrees with
+/// `case`'s topology (a different design); otherwise propagates [`export`].
+pub fn place_for_pdb(
+    case: &RelaxationCase,
+    pos_ang: &[Vec3],
+    top_text: Option<&str>,
+    txt_text: Option<&str>,
+    opts: &ExportOptions,
+) -> Result<PlacedStructure> {
+    let out = place_for_pdb_observed(
+        case,
+        pos_ang,
+        top_text,
+        txt_text,
+        opts,
+        &mut crate::progress::NoObserver,
+    )?;
+    out.ok_or_else(|| Error::Inconsistent("NoObserver cannot cancel a placement".into()))
+}
+
+/// [`place_for_pdb`] with a [`crate::progress::Observer`] watching its stages.
+///
+/// `Ok(None)` when the observer asked to stop.
+///
+/// # Errors: as [`place_for_pdb`].
+pub fn place_for_pdb_observed(
+    case: &RelaxationCase,
+    pos_ang: &[Vec3],
+    top_text: Option<&str>,
+    txt_text: Option<&str>,
+    opts: &ExportOptions,
+    obs: &mut dyn crate::progress::Observer,
+) -> Result<Option<PlacedStructure>> {
+    if pos_ang.len() != case.pos_built.len() {
+        return Err(Error::Inconsistent(format!(
+            "coordinate count {} does not match the topology's {} — are these \
+             coordinates of a DIFFERENT design?",
+            pos_ang.len(),
+            case.pos_built.len()
+        )));
+    }
+    let t_seq = std::time::Instant::now();
+    let (seq, seq_source) =
+        resolve_sequence(case, top_text, txt_text, pos_ang.len(), opts.random_sequence_seed)?;
+    let sequence_ms = t_seq.elapsed().as_secs_f64() * 1.0e3;
+    let Some((placed, mut report)) = export_observed(case, pos_ang, &seq, opts, obs)? else {
+        return Ok(None);
+    };
+    report.timings.sequence_ms = sequence_ms;
+    Ok(Some(PlacedStructure { pos_ang: pos_ang.to_vec(), placed, report, seq, seq_source }))
+}
+
+/// Write an already-placed structure as a PDB, and measure what was written.
+///
+/// The only writer: [`export_pdb`] is this function after [`place_for_pdb`], so a file
+/// written from a reused placement is byte-identical to one written from a fresh run of
+/// the same placement.
+///
+/// `ExportTimings::placement_reused` is set on the returned report, and its
+/// `pdb_total_ms` is this call alone — the placement stages it carries were paid
+/// elsewhere.
+///
+/// # Errors: [`Error::Inconsistent`] when `ps` was placed against a different topology;
+/// otherwise propagates the writer and the crossover target library.
+pub fn write_placed_pdb(
+    case: &RelaxationCase,
+    ps: &PlacedStructure,
+    out_path: impl AsRef<std::path::Path>,
+    title: &str,
+) -> Result<ExportPdbReport> {
+    if ps.pos_ang.len() != case.pos_built.len() {
+        return Err(Error::Inconsistent(format!(
+            "this placement holds {} coordinates and the topology has {} — it was \
+             placed against a DIFFERENT design",
+            ps.pos_ang.len(),
+            case.pos_built.len()
+        )));
+    }
+    let t_start = std::time::Instant::now();
+    let mut mark = std::time::Instant::now();
+    let mut lap = || {
+        let d = mark.elapsed().as_secs_f64() * 1.0e3;
+        mark = std::time::Instant::now();
+        d
+    };
+    let n = ps.pos_ang.len();
+    let atoms: Vec<Option<Residue>> = (0..n).map(|i| ps.placed.get(&i).cloned()).collect();
+    // One chain per strand, and no O3'-P measured across a boundary: the step there is
+    // numbering, not a bond, and scoring it would price a defect that does not exist.
+    let breaks = case.strands.starts();
+    let n_atoms =
+        crate::write::write_pdb(out_path, &atoms, &ps.seq, breaks, title, &BTreeMap::new())?;
+    let write_ms = lap();
+    let (steps, bad) = repair::backbone_defects(&atoms, breaks, 0.15);
+    let (median, in_tol) = repair::o3p_statistics(&steps);
+    // Measured on the atoms as written, after every placement and repair pass.
+    let roles = crate::steric::residue_roles(case, &ps.pos_ang);
+    let steric = crate::steric::contacts(&atoms, &roles, &case.strands);
+    let angles =
+        crate::steric::crossover_angle_stats(&atoms, case, &crossover_unit::library_targets()?);
+    let mut rep = ps.report.clone();
+    rep.timings.write_ms = write_ms;
+    rep.timings.measure_ms = lap();
+    rep.timings.pdb_total_ms = t_start.elapsed().as_secs_f64() * 1.0e3;
+    rep.timings.placement_reused = true;
+
+    Ok(ExportPdbReport {
+        export: rep,
+        seq: ps.seq.clone(),
+        seq_source: ps.seq_source.clone(),
+        n_atoms,
+        o3p_median_ang: median,
+        o3p_in_tolerance: in_tol,
+        n_backbone_defects: bad.len(),
+        steric,
+        angles,
+        roles,
+    })
+}
+
 /// Writes an atomistic PDB for a design, without running a relaxation.
+///
+/// [`place_for_pdb`] then [`write_placed_pdb`], with the timings reported as one call.
 ///
 /// # Errors: [`Error::Inconsistent`] when `pos_ang`'s coordinate count disagrees with `case`'s topology (a different design); otherwise propagates [`export`] and the writer.
 pub fn export_pdb(
@@ -941,54 +1191,14 @@ pub fn export_pdb(
     title: &str,
     opts: &ExportOptions,
 ) -> Result<ExportPdbReport> {
-    if pos_ang.len() != case.pos_built.len() {
-        return Err(Error::Inconsistent(format!(
-            "coordinate count {} does not match the topology's {} — are these \
-             coordinates of a DIFFERENT design?",
-            pos_ang.len(),
-            case.pos_built.len()
-        )));
-    }
     let t_start = std::time::Instant::now();
-    let mut mark = std::time::Instant::now();
-    let mut lap = || {
-        let d = mark.elapsed().as_secs_f64() * 1.0e3;
-        mark = std::time::Instant::now();
-        d
-    };
-    let (seq, seq_source) =
-        resolve_sequence(case, top_text, txt_text, pos_ang.len(), opts.random_sequence_seed)?;
-    let sequence_ms = lap();
-    let (placed, mut rep) = export(case, pos_ang, &seq, opts)?;
-    let _ = lap();
-
-    let atoms: Vec<Option<Residue>> = (0..pos_ang.len()).map(|i| placed.get(&i).cloned()).collect();
-    let n_atoms = crate::write::write_pdb(out_path, &atoms, &seq, &[], title, &BTreeMap::new())?;
-    let write_ms = lap();
-    let (steps, bad) = repair::backbone_defects(&atoms, &[], 0.15);
-    let (median, in_tol) = repair::o3p_statistics(&steps);
-    // Measured on the atoms as written, after every placement and repair pass.
-    let roles = crate::steric::residue_roles(case, pos_ang);
-    let steric = crate::steric::contacts(&atoms, &roles);
-    let angles =
-        crate::steric::crossover_angle_stats(&atoms, case, &crossover_unit::library_targets()?);
-    rep.timings.sequence_ms = sequence_ms;
-    rep.timings.write_ms = write_ms;
-    rep.timings.measure_ms = lap();
-    rep.timings.pdb_total_ms = t_start.elapsed().as_secs_f64() * 1.0e3;
-
-    Ok(ExportPdbReport {
-        export: rep,
-        seq,
-        seq_source,
-        n_atoms,
-        o3p_median_ang: median,
-        o3p_in_tolerance: in_tol,
-        n_backbone_defects: bad.len(),
-        steric,
-        angles,
-        roles,
-    })
+    let ps = place_for_pdb(case, pos_ang, top_text, txt_text, opts)?;
+    let mut out = write_placed_pdb(case, &ps, out_path, title)?;
+    // One call, so the placement is this call's own cost and the total covers both
+    // halves — the figures a single-pass export has always reported.
+    out.export.timings.placement_reused = false;
+    out.export.timings.pdb_total_ms = t_start.elapsed().as_secs_f64() * 1.0e3;
+    Ok(out)
 }
 
 #[cfg(test)]

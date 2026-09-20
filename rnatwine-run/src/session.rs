@@ -17,7 +17,8 @@ use anyhow::{bail, Context, Result};
 use rnatwine_core::analysis::report::{check, CheckOptions, RelaxationReport};
 use rnatwine_core::config::Flags;
 use rnatwine_core::geom::Positions;
-use rnatwine_core::model::build::{build_case, CaseOptions};
+use rnatwine_core::model::build::{build_case, build_case_assembled, CaseInputs, CaseOptions};
+use rnatwine_core::model::AssemblySpec;
 use rnatwine_core::model::RelaxationCase;
 use rnatwine_core::pipeline::{self, AssemblyState, FoldOutcome};
 use rnatwine_core::solve::lbfgs::{Control, Observer, Progress as LbfgsProgress};
@@ -61,18 +62,20 @@ impl DesignFiles {
         let txt = dir.join(format!("{stem}.txt"));
         let top = dir.join(format!("{stem}.top"));
 
+        // `_forces.txt` is NOT required: it holds one mutual trap per base pair at a
+        // single stiffness, and the `.txt` dot-bracket carries the same pairing, so
+        // `io::elastic_build::mutual_traps` derives it when the file is absent. An
+        // export without it is a complete input.
         let mut missing = Vec::new();
-        for (label, p) in
-            [("<stem>.dat", &dat), ("<stem>_forces.txt", &forces), ("<stem>.txt", &txt)]
-        {
+        for (label, p) in [("<stem>.dat", &dat), ("<stem>.txt", &txt)] {
             if !p.exists() {
                 missing.push(format!("{label} ({})", p.display()));
             }
         }
         if !missing.is_empty() {
             bail!(
-                "design {stem:?} in {}: missing {}. A PyfuRNAce export is the \
-                 .dat plus _forces.txt plus .txt triple; the .top is optional.",
+                "design {stem:?} in {}: missing {}. A PyfuRNAce export needs the \
+                 .dat plus the .txt; _forces.txt and .top are both optional.",
                 dir.display(),
                 missing.join(", ")
             );
@@ -90,20 +93,22 @@ impl DesignFiles {
 
     /// The sequence recovered from the `.top`, or empty when there is none.
     ///
-    /// Uses the placeholder-aware reader: the plain reader silently returns `[]` for N/K placeholders.
+    /// Uses the IUPAC reader: the four-base reader silently returns `[]` for a design
+    /// whose topology carries any degenerate code.
     #[must_use]
     pub fn sequence(&self) -> Vec<char> {
-        self.top
-            .as_ref()
-            .map_or_else(Vec::new, |p| rnatwine_core::io::top::read_sequence_with_placeholders(p))
+        self.top.as_ref().map_or_else(Vec::new, rnatwine_core::io::top::read_sequence_iupac)
     }
 
-    /// Whether the recovered sequence carries N/K placeholders — meaning the
+    /// Whether the recovered sequence carries a placeholder — meaning the
     /// design is sequence-degenerate and an export will draw a random
     /// pair-consistent sequence rather than use a designed one.
+    ///
+    /// Every degenerate code counts, not just `N` and `K`: a design carrying `R` or `S`
+    /// is as undetermined at that position as one carrying `N`.
     #[must_use]
     pub fn has_placeholders(&self) -> bool {
-        self.sequence().iter().any(|c| matches!(c, 'N' | 'K' | 'n' | 'k'))
+        self.sequence().iter().copied().any(rnatwine_core::io::top::is_placeholder)
     }
 
     /// Read the `.top` and `.txt` as text, for the exporter's sequence
@@ -172,6 +177,29 @@ pub struct Solved {
     pub state: AssemblyState,
     /// What the stiffness ramp measured and did; `None` under `kl_cage_ramp = false`.
     pub ramp: Option<rnatwine_core::solve::cageramp::RampReport>,
+    /// What the duplex rest continuation did; `None` when no rest was retargeted.
+    pub duplex_rest: Option<rnatwine_core::solve::cageramp::RestReport>,
+    /// The single copy the placement fitted from and the per-copy strain is measured
+    /// against; `None` for every run that assembles nothing.
+    pub copy_baseline: Option<CopyBaseline>,
+}
+
+/// ONE copy relaxed under the run's own flags with the joined sites left unrestrained.
+///
+/// Two things read it and both need the same solve, so it is run once: the placement fits
+/// the copies from this geometry under `assembly_reference = "relaxed"`, and the per-copy
+/// strain figure subtracts its energy as `E_1`. The copy carries its own internal
+/// restraints and nothing pulls a joined site anywhere, so the corners hold their motif
+/// angles while the connectors stay free.
+#[derive(Debug, Clone)]
+pub struct CopyBaseline {
+    /// Relaxed coordinates of the one copy, nm, in the design's own nucleotide order.
+    pub pos: Positions,
+    /// Its energy — the `E_1` of the per-copy strain.
+    pub energy: f64,
+    /// Its report, for the termination and gradient ratio that say whether `E_1` is a
+    /// minimum or a stall.
+    pub report: RelaxationReport,
 }
 
 impl Solved {
@@ -265,6 +293,20 @@ impl SolveHandle {
     /// Returns immediately. Poll with [`SolveHandle::poll`].
     #[must_use]
     pub fn spawn(files: DesignFiles, flags: Flags, reference: Option<(PathBuf, PathBuf)>) -> Self {
+        Self::spawn_assembled(files, flags, reference, None)
+    }
+
+    /// [`SolveHandle::spawn`] with an `[assembly]` block applied to the design first.
+    ///
+    /// `None` is [`SolveHandle::spawn`] exactly, so a run that names no assembly is
+    /// unchanged down to the last bit.
+    #[must_use]
+    pub fn spawn_assembled(
+        files: DesignFiles,
+        flags: Flags,
+        reference: Option<(PathBuf, PathBuf)>,
+        assembly: Option<AssemblySpec>,
+    ) -> Self {
         let (ptx, prx) = mpsc::channel();
         let (rtx, rrx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -275,7 +317,16 @@ impl SolveHandle {
         let pv = Arc::clone(&preview);
         let sn = Arc::clone(&snapshots);
         std::thread::spawn(move || {
-            let out = run_solve(&files, &flags, reference.as_ref(), &ptx, &c, &pv, &sn);
+            let out = run_solve(
+                &files,
+                &flags,
+                reference.as_ref(),
+                assembly.as_ref(),
+                &ptx,
+                &c,
+                &pv,
+                &sn,
+            );
             let _ = rtx.send(out);
         });
 
@@ -343,6 +394,9 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     opts.kl_flank_motif = flags.kl_flank_motif;
     opts.elastic.crossover_rest_source = flags.crossover_rest_source;
     opts.elastic.duplex_rest_source = flags.duplex_rest_source;
+    opts.motif_lock = flags.motif_lock;
+    opts.motif_lock_unpaired = flags.motif_lock_unpaired;
+    opts.motif_lock_validate = flags.motif_lock_validate;
     opts
 }
 
@@ -351,12 +405,14 @@ fn run_solve(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
     tx: &mpsc::Sender<Progress>,
     cancel: &Arc<AtomicBool>,
     preview: &Arc<Mutex<Option<Vec<f64>>>>,
     snapshots: &Arc<AtomicUsize>,
 ) -> SolveOutcome {
-    match solve_blocking(files, flags, reference, None, Some((tx, cancel, preview, snapshots))) {
+    let wiring = Some((tx, cancel, preview, snapshots));
+    match solve_blocking_assembled(files, flags, reference, assembly, None, wiring) {
         Ok(Some(s)) => SolveOutcome::Done(Box::new(s)),
         Ok(None) => SolveOutcome::Cancelled { n_iter: 0 },
         Err(e) => SolveOutcome::Failed(format!("{e:#}")),
@@ -380,10 +436,127 @@ pub fn solve_blocking(
     start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
+    solve_blocking_spec(files, flags, reference, &BuildSpec::Design, start_from, wiring)
+}
+
+/// [`solve_blocking`] with an `[assembly]` block applied to the design first.
+///
+/// `None` — no block in the config — is [`solve_blocking`] exactly.
+///
+/// # Errors
+/// As [`solve_blocking`], plus the assembly's own checks.
+pub fn solve_blocking_assembled(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+    start_from: Option<&rnatwine_core::geom::Positions>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    let spec = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
+    solve_blocking_spec(files, flags, reference, &spec, start_from, wiring)
+}
+
+/// What to build before folding.
+#[derive(Debug, Clone, Copy)]
+pub enum BuildSpec<'a> {
+    /// The design exactly as it is declared. Every run that names no assembly.
+    Design,
+    /// Several copies of the design, joined through its own pseudoknot sites.
+    Assembled(&'a AssemblySpec),
+    /// ONE copy with these pseudoknot keys left unrestrained. The strain-free
+    /// reference an assembly's per-copy figure is measured against: the copy carries its
+    /// own internal restraints and nothing pulls the joined sites anywhere, so its
+    /// relaxed energy is what one copy costs before any join.
+    Unrestrained(&'a [String]),
+}
+
+/// Relax ONE copy under `flags` with every joined site left unrestrained.
+///
+/// `None` whenever there is nothing an assembly could read it for — a single copy, for
+/// which the total energy is already per-copy and the design's own coordinates are the
+/// only geometry there is.
+///
+/// # Errors
+/// As [`solve_blocking_spec`] on the one-copy build.
+pub fn copy_baseline(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+) -> Result<Option<CopyBaseline>> {
+    if spec.copies < 2 {
+        return Ok(None);
+    }
+    let mut keys: Vec<String> =
+        spec.joins.iter().flat_map(|j| [j.a.site.clone(), j.b.site.clone()]).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    // No wiring: this solve is one copy of a design the caller is about to solve N of, so
+    // its iterates are not the run's progress and cancelling it would report the
+    // assembly as cancelled.
+    let solved =
+        solve_blocking_spec(files, flags, reference, &BuildSpec::Unrestrained(&keys), None, None)?
+            .context("the one-copy reference solve was cancelled, which needs an observer")?;
+    Ok(Some(CopyBaseline {
+        pos: solved.pos.clone(),
+        energy: solved.energy,
+        report: solved.report.clone(),
+    }))
+}
+
+/// Which single-copy geometry the placement reads, from the flags and what was solved.
+///
+/// The baseline is passed whether or not it is in force, so the placement can measure the
+/// transform the geometry it did NOT use implies and report the two side by side. No
+/// baseline means one copy, which has nothing to place: the flag then names a choice that
+/// does not arise rather than one that was ignored.
+#[must_use]
+pub fn copy_reference<'a>(
+    flags: &Flags,
+    baseline: Option<&'a CopyBaseline>,
+) -> rnatwine_core::model::assembly::PlacementOptions<'a> {
+    use rnatwine_core::config::AssemblyReference;
+    rnatwine_core::model::assembly::PlacementOptions {
+        use_relaxed: flags.assembly_reference == AssemblyReference::Relaxed && baseline.is_some(),
+        relaxed: baseline.map(|b| &b.pos),
+        expand: flags.assembly_expand,
+    }
+}
+
+/// [`solve_blocking`] over an explicit [`BuildSpec`].
+///
+/// # Errors
+/// As [`solve_blocking`], plus the assembly's own checks.
+pub fn solve_blocking_spec(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start_from: Option<&rnatwine_core::geom::Positions>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    // Ahead of the build, because the placement inside it fits the copies onto this
+    // geometry. `None` for everything that assembles nothing, which is every design run.
+    let baseline = match build {
+        BuildSpec::Assembled(spec) => copy_baseline(files, flags, reference, spec)?,
+        BuildSpec::Design | BuildSpec::Unrestrained(_) => None,
+    };
+
     let t0 = std::time::Instant::now();
-    let mut case =
-        build_case(&files.dat, &files.forces, &files.txt, &case_options(flags, reference))
-            .with_context(|| format!("build_case({})", files.name))?;
+    let mut opts = case_options(flags, reference);
+    let mut case = match build {
+        BuildSpec::Design => build_case(&files.dat, &files.forces, &files.txt, &opts),
+        BuildSpec::Unrestrained(keys) => {
+            opts.skip_kl_keys = (*keys).to_vec();
+            build_case(&files.dat, &files.forces, &files.txt, &opts)
+        }
+        BuildSpec::Assembled(spec) => {
+            let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+            build_case_assembled(&inputs, spec, &opts, copy_reference(flags, baseline.as_ref()))
+        }
+    }
+    .with_context(|| format!("build_case({})", files.name))?;
     let build_s = t0.elapsed().as_secs_f64();
 
     let t1 = std::time::Instant::now();
@@ -439,6 +612,8 @@ pub fn solve_blocking(
         // Assembly record carries the delivered KL-diagonal stiffness and formed-rest convergence.
         state,
         ramp: out.ramp,
+        duplex_rest: out.duplex_rest,
+        copy_baseline: baseline,
     }))
 }
 
@@ -511,6 +686,8 @@ pub struct ExportSummary {
     pub steric: rnatwine_pdb::steric::StericReport,
     /// Crossover restrained bond-angle statistics on the same coordinates.
     pub angles: rnatwine_pdb::steric::AngleStats,
+    /// What the alpha-kissing-loop unit pass did. `ran = false` when the flag is off.
+    pub akl: rnatwine_pdb::akl_unit::AklReport,
     /// What the steric relief pass did, and what it cost.
     pub relief: rnatwine_pdb::relief::ReliefReport,
     /// Wall-clock cost of each export stage.
@@ -731,6 +908,55 @@ impl ExportSummary {
         v
     }
 
+    /// What the alpha-kissing-loop pass placed, skipped and assumed.
+    ///
+    /// Empty when the flag is off. The bound-state-on-unpaired count is printed on the
+    /// same line as the placements it qualifies: the template evidences the interface
+    /// bound, and a free connector on a folded tile is not in that state, so a placement
+    /// on one is an assumption and must not read as a measurement.
+    #[must_use]
+    pub fn akl_lines(&self) -> Vec<String> {
+        if !self.akl.ran {
+            return Vec::new();
+        }
+        let a = &self.akl;
+        let mut v = vec![format!(
+            "aKL units        {} of {} sites placed, {} nt | {} bound-state-on-UNPAIRED \
+             (assumed, not measured) | core rebuilt from ideal A-form, fit {:.3} A",
+            a.n_placed, a.n_candidates, a.n_nt, a.n_bound_state_on_unpaired, a.core_fit_rmsd_ang
+        )];
+        if a.n_placed > 0 {
+            v.push(format!(
+                "  worst anchor fit {:.3} A | worst seam O3'-P error {:.3} A",
+                a.worst_anchor_rmsd_ang(),
+                a.worst_seam_err_ang()
+            ));
+        }
+        for (k, n) in &a.skipped_overlap {
+            v.push(format!("  skipped {k}: {n} nt already inside a loop/branched/motif cage"));
+        }
+        for (k, n) in &a.skipped_claimed {
+            v.push(format!("  skipped {k}: {n} nt already claimed by an earlier pass"));
+        }
+        for k in &a.skipped_unplaced_flank {
+            v.push(format!("  skipped {k}: a flanking nucleotide the fit needs is unplaced"));
+        }
+        if !a.bound_declarations.is_empty() {
+            v.push(format!(
+                "  {} fully-declared loop(s) carry this scaffold and are left to the KL passes: {}",
+                a.bound_declarations.len(),
+                a.bound_declarations.join(", ")
+            ));
+        }
+        for f in &a.fits {
+            v.push(format!(
+                "  {} nt {} anchor fit {:.3} A seams {:.2} / {:.2} A",
+                f.key, f.n_nt, f.anchor_rmsd_ang, f.seam5_ang, f.seam3_ang
+            ));
+        }
+        v
+    }
+
     /// The per-step crossover method counts with the seam defect count they go with.
     #[must_use]
     pub fn crossover_line(&self) -> String {
@@ -779,23 +1005,14 @@ pub fn export_pdb(
 ) -> Result<ExportSummary> {
     let pos_ang = to_angstrom(pos_nm);
     let (top, txt) = files.texts();
-    // Defaults only: `kl_relax_ends` is RETRACTED, `stack_axis_flip` is test-only.
-    let opts = rnatwine_pdb::ExportOptions {
-        crossover_unit: flags.crossover_unit,
-        stack_fit: flags.stack_fit,
-        stack_axis_smooth: flags.stack_axis_smooth,
-        export_seam_span: flags.export_seam_span,
-        kl_flank_motif: flags.kl_flank_motif,
-        steric_relief: flags.steric_relief,
-        ..Default::default()
-    };
+    let opts = export_options(flags);
     let rep = rnatwine_pdb::export_pdb(
         case,
         &pos_ang,
         out.as_ref(),
         top.as_deref(),
         txt.as_deref(),
-        &format!("RNAtwine {}", files.name),
+        &export_title(files),
         &opts,
     )
     .with_context(|| format!("exporting {}", out.as_ref().display()))?;
@@ -804,7 +1021,60 @@ pub fn export_pdb(
     crate::provenance::stamp_pdb_file(out.as_ref(), flags)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
 
-    Ok(ExportSummary {
+    Ok(summarise_export(&rep))
+}
+
+/// The `TITLE` record's text for a design.
+#[must_use]
+pub fn export_title(files: &DesignFiles) -> String {
+    format!("RNAtwine {}", files.name)
+}
+
+/// The export options a run's flags imply.
+///
+/// The one place the mapping lives, so the structure the 3D view builds and the one the
+/// Export button writes cannot be placed under different options. Everything else stays
+/// at its default: `kl_relax_ends` is RETRACTED and `stack_axis_flip` is test-only, and
+/// neither is a modelling choice a front end may surface.
+#[must_use]
+pub fn export_options(flags: &Flags) -> rnatwine_pdb::ExportOptions {
+    rnatwine_pdb::ExportOptions {
+        crossover_unit: flags.crossover_unit,
+        stack_fit: flags.stack_fit,
+        stack_axis_smooth: flags.stack_axis_smooth,
+        export_seam_span: flags.export_seam_span,
+        kl_flank_motif: flags.kl_flank_motif,
+        steric_relief: flags.steric_relief,
+        akl_unit: flags.akl_unit,
+        ..Default::default()
+    }
+}
+
+/// Write a PDB from a structure that has already been placed, and summarise it.
+///
+/// The Export button's path when the 3D view already holds a current structure: it runs
+/// the writer and the measurements and nothing else. `key` must have been checked
+/// against the live one first — see [`ExportKey`].
+///
+/// # Errors
+/// As [`export_pdb`], minus the placement's own failures.
+pub fn export_pdb_from_placed(
+    files: &DesignFiles,
+    case: &RelaxationCase,
+    placed: &rnatwine_pdb::PlacedStructure,
+    flags: &Flags,
+    out: impl AsRef<Path>,
+) -> Result<ExportSummary> {
+    let rep = rnatwine_pdb::write_placed_pdb(case, placed, out.as_ref(), &export_title(files))
+        .with_context(|| format!("exporting {}", out.as_ref().display()))?;
+    crate::provenance::stamp_pdb_file(out.as_ref(), flags)
+        .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
+    Ok(summarise_export(&rep))
+}
+
+/// The four export numbers and their company, from the exporter's own report.
+fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummary {
+    ExportSummary {
         n_atoms: rep.n_atoms,
         in_tolerance: rep.o3p_in_tolerance,
         median_o3p_ang: rep.o3p_median_ang,
@@ -842,9 +1112,10 @@ pub fn export_pdb(
         stack_joins: rep.export.stack_joins.clone(),
         steric: rep.steric.clone(),
         angles: rep.angles.clone(),
+        akl: rep.export.akl_unit.clone(),
         relief: rep.export.relief.clone(),
         timings: rep.export.timings,
-    })
+    }
 }
 
 /// Positions in nm as an Angstrom point list, the unit `rnatwine-pdb` takes.
@@ -860,11 +1131,13 @@ pub fn to_angstrom(pos_nm: &Positions) -> Vec<[f64; 3]> {
 
 /// Build the ball-and-stick structure for the viewer.
 ///
-/// Propagates the exporter's errors.
+/// Under the run's own [`export_options`], so the structure on screen is the one the
+/// Export button would write. Propagates the exporter's errors.
 pub fn atomistic_for(
     files: &DesignFiles,
     case: &RelaxationCase,
     pos_nm: &Positions,
+    flags: &Flags,
 ) -> Result<crate::pdb_source::AtomisticBuild> {
     let (top, txt) = files.texts();
     crate::pdb_source::build_atomistic(
@@ -872,8 +1145,297 @@ pub fn atomistic_for(
         &to_angstrom(pos_nm),
         top.as_deref(),
         txt.as_deref(),
-        &rnatwine_pdb::ExportOptions::default(),
+        &export_options(flags),
     )
+}
+
+// ── reusing the viewed structure for the export ──────────────────────────────
+
+/// What a built atomistic structure is a valid export of.
+///
+/// The Export button writes the structure the 3D view already holds only when this key
+/// matches the live one, so a stale view can never reach a file. Between them the
+/// fields and [`ViewStructure::is_current_for`]'s coordinate test cover everything the
+/// written bytes are a function of:
+///
+/// - `solve` is a serial the front end increments for each completed solve, so equal
+///   serials mean the very same [`Solved`] — hence the very same [`RelaxationCase`],
+///   which supplies the pairs, segments, strands and KL declarations the placement
+///   reads and the chain breaks the writer emits.
+/// - `design` is the name the `TITLE` record carries.
+/// - `opts` is every export option that moves an atom; see [`export_options`].
+/// - `flags` is the parameter set the `REMARK 250` provenance records name.
+/// - `seq` is the resolved sequence, re-resolved from the design's files at export
+///   time, so an edited `.top` or a redrawn degenerate sequence invalidates the key.
+///
+/// What it does NOT cover is anything that mutates a `Solved` in place under a fixed
+/// serial. Nothing in the app does: the case's topology is read-only after the build,
+/// and the only `&mut` use of it re-evaluates the model's scratch buffers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportKey {
+    /// Which completed solve the coordinates came from.
+    pub solve: u64,
+    /// The design's name.
+    pub design: String,
+    /// Every export option that moves an atom.
+    pub opts: rnatwine_pdb::ExportOptions,
+    /// The flags the provenance records name.
+    pub flags: Flags,
+    /// The resolved sequence.
+    pub seq: Vec<char>,
+}
+
+impl ExportKey {
+    /// The key a structure built from `case` under `flags` must carry to be written.
+    ///
+    /// Re-reads the design's `.top` and `.txt` and re-resolves the sequence, which is
+    /// the cheap part of an export — under a millisecond on the designs measured.
+    ///
+    /// # Errors
+    /// Propagates the exporter's sequence resolution.
+    pub fn of(
+        files: &DesignFiles,
+        case: &RelaxationCase,
+        flags: &Flags,
+        solve: u64,
+    ) -> Result<Self> {
+        let (top, txt) = files.texts();
+        let opts = export_options(flags);
+        let (seq, _) = rnatwine_pdb::export::resolve_sequence(
+            case,
+            top.as_deref(),
+            txt.as_deref(),
+            case.pos_built.len(),
+            opts.random_sequence_seed,
+        )
+        .context("resolving the export sequence")?;
+        Ok(Self { solve, design: files.name.clone(), opts, flags: flags.clone(), seq })
+    }
+}
+
+/// A ball-and-stick structure, the placement behind it, and what it is valid for.
+pub struct ViewStructure {
+    /// What the renderer draws.
+    pub build: crate::pdb_source::AtomisticBuild,
+    /// The placement the renderer's atoms came from, kept so an export needs no
+    /// second pipeline run.
+    pub placed: rnatwine_pdb::PlacedStructure,
+    /// What this structure is a valid export of.
+    pub key: ExportKey,
+}
+
+impl ViewStructure {
+    /// Whether this structure may be written as the export of these coordinates.
+    ///
+    /// Two tests, both exact. The key must match, and the coordinates the placement
+    /// actually read must be bitwise identical to the ones being exported — the second
+    /// holds even if a caller mismanages the solve serial.
+    #[must_use]
+    pub fn is_current_for(&self, key: &ExportKey, pos_nm: &Positions) -> bool {
+        &self.key == key && self.placed.pos_ang == to_angstrom(pos_nm)
+    }
+}
+
+/// A progress report from the export pipeline.
+#[derive(Debug, Clone)]
+pub struct ExportProgress {
+    /// The stage that has just finished.
+    pub stage: rnatwine_pdb::progress::Stage,
+    /// Where steric relief has got to, when that is the stage running.
+    pub relief: Option<rnatwine_pdb::progress::ReliefProgress>,
+}
+
+impl ExportProgress {
+    /// One line for a status bar.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match &self.relief {
+            Some(r) => r.line(),
+            None => format!("building atoms: {} done", self.stage.label()),
+        }
+    }
+}
+
+/// What the atomistic worker produced.
+pub enum AtomisticOutcome {
+    /// The structure, with its validity key.
+    Done(Box<ViewStructure>),
+    /// The user cancelled. **No structure** — a half-placed one must not be drawn or
+    /// written.
+    Cancelled,
+    /// The build failed. The message is shown, not swallowed.
+    Failed(String),
+}
+
+/// The observer the atomistic worker installs: polls the cancel flag and publishes
+/// stage and relief progress.
+struct BuildObserver {
+    cancel: Arc<AtomicBool>,
+    tx: mpsc::Sender<ExportProgress>,
+}
+
+impl rnatwine_pdb::progress::Observer for BuildObserver {
+    fn on_stage(
+        &mut self,
+        stage: rnatwine_pdb::progress::Stage,
+    ) -> rnatwine_pdb::progress::Control {
+        if self.cancel.load(Ordering::Relaxed) {
+            return rnatwine_pdb::progress::Control::Stop;
+        }
+        // A closed channel means the UI is gone; ignored rather than treated as a
+        // reason to stop, exactly as the solve observer does.
+        let _ = self.tx.send(ExportProgress { stage, relief: None });
+        rnatwine_pdb::progress::Control::Continue
+    }
+
+    fn on_relief(
+        &mut self,
+        p: &rnatwine_pdb::progress::ReliefProgress,
+    ) -> rnatwine_pdb::progress::Control {
+        if self.cancel.load(Ordering::Relaxed) {
+            return rnatwine_pdb::progress::Control::Stop;
+        }
+        let _ = self.tx.send(ExportProgress {
+            stage: rnatwine_pdb::progress::Stage::Relief,
+            relief: Some(*p),
+        });
+        rnatwine_pdb::progress::Control::Continue
+    }
+}
+
+/// A ball-and-stick build running on a worker thread.
+///
+/// The same shape as [`SolveHandle`]: spawn, poll once a frame, read `last` for the
+/// status line. The build is off the UI thread because steric relief alone is seconds
+/// to minutes, and a synchronous build gives the user a frozen window with nothing to
+/// read.
+pub struct AtomisticHandle {
+    progress: Receiver<ExportProgress>,
+    result: Receiver<AtomisticOutcome>,
+    cancel: Arc<AtomicBool>,
+    /// The most recent progress seen, so a UI polling at frame rate loses nothing.
+    pub last: Option<ExportProgress>,
+    /// Set once the result has been taken.
+    finished: bool,
+}
+
+impl AtomisticHandle {
+    /// Start a build on a worker thread.
+    ///
+    /// `solve` is the serial that goes into the structure's [`ExportKey`].
+    #[must_use]
+    pub fn spawn(job: AtomisticJob, solve: u64) -> Self {
+        let (ptx, prx) = mpsc::channel();
+        let (rtx, rrx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            let _ = rtx.send(run_atomistic(&job, solve, &ptx, &c));
+        });
+        Self { progress: prx, result: rrx, cancel, last: None, finished: false }
+    }
+
+    /// Ask the build to stop at its next stage or relief report.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether cancellation has been requested.
+    #[must_use]
+    pub fn cancelling(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Drain progress messages and check for a result. Non-blocking.
+    ///
+    /// Returns `Some` exactly once, when the worker finishes.
+    pub fn poll(&mut self) -> Option<AtomisticOutcome> {
+        while let Ok(p) = self.progress.try_recv() {
+            self.last = Some(p);
+        }
+        if self.finished {
+            return None;
+        }
+        match self.result.try_recv() {
+            Ok(r) => {
+                self.finished = true;
+                Some(r)
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+/// Everything a ball-and-stick build needs, owned.
+///
+/// The case is CLONED out of the [`Solved`] rather than shared: `Box<dyn Term>` is
+/// `Send` but not `Sync`, so a worker thread can own a case and cannot borrow one. A
+/// clone is also what makes the worker's case value-identical to the solved one — a
+/// rebuild from the design files would be a different object whenever the files moved
+/// under it.
+pub struct AtomisticJob {
+    /// The design's files.
+    pub files: DesignFiles,
+    /// The case the solve built.
+    pub case: RelaxationCase,
+    /// The relaxed coordinates, nm.
+    pub pos: Positions,
+    /// The flags the solve ran under.
+    pub flags: Flags,
+}
+
+impl AtomisticJob {
+    /// Clone the inputs a build needs out of a finished solve.
+    #[must_use]
+    pub fn of(solved: &Solved) -> Self {
+        Self {
+            files: solved.files.clone(),
+            case: solved.case.clone(),
+            pos: solved.pos.clone(),
+            flags: solved.flags.clone(),
+        }
+    }
+}
+
+fn run_atomistic(
+    job: &AtomisticJob,
+    solve: u64,
+    tx: &mpsc::Sender<ExportProgress>,
+    cancel: &Arc<AtomicBool>,
+) -> AtomisticOutcome {
+    let mut obs = BuildObserver { cancel: Arc::clone(cancel), tx: tx.clone() };
+    match view_structure(job, solve, &mut obs) {
+        Ok(Some(v)) => AtomisticOutcome::Done(Box::new(v)),
+        Ok(None) => AtomisticOutcome::Cancelled,
+        Err(e) => AtomisticOutcome::Failed(format!("{e:#}")),
+    }
+}
+
+/// Place a solved design for the viewer, watched by `obs`.
+///
+/// `Ok(None)` when the observer asked to stop. Shared by the worker and the tests.
+///
+/// # Errors
+/// Propagates the exporter's sequence resolution and placement passes.
+pub fn view_structure(
+    job: &AtomisticJob,
+    solve: u64,
+    obs: &mut dyn rnatwine_pdb::progress::Observer,
+) -> Result<Option<ViewStructure>> {
+    let key = ExportKey::of(&job.files, &job.case, &job.flags, solve)?;
+    let (top, txt) = job.files.texts();
+    let placed = rnatwine_pdb::export::place_for_pdb_observed(
+        &job.case,
+        &to_angstrom(&job.pos),
+        top.as_deref(),
+        txt.as_deref(),
+        &key.opts,
+        obs,
+    )
+    .context("atomistic export")?;
+    let Some(placed) = placed else { return Ok(None) };
+    let build = crate::pdb_source::from_placed(&placed, job.case.pos_built.len());
+    Ok(Some(ViewStructure { build, placed, key }))
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_nineteen_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_two_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -63,9 +63,11 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_nineteen_fields() {
     // `duplex_rest_source` IS here: the adopted set takes a grossly misplaced pair's
     // rests from A-form, the legacy set keeps the built lengths. `dom_bend` IS here: the
     // reduced pre-solve is an adopted default and is pinned OFF in the parity set, since
-    // the Python references were generated with no pre-solve. A twentieth means an
-    // adopted default leaked into the legacy set (or the reverse); a missing one means a
-    // legacy pin was dropped and a moved default now moves the goldens.
+    // the Python references were generated with no pre-solve. `motif_lock` IS here for
+    // the same reason: it is an adopted default and the references predate the design
+    // export entirely. A twenty-second means an adopted default leaked into the legacy set
+    // (or the reverse); a missing one means a legacy pin was dropped and a moved default
+    // now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
     let mut differ: Vec<&str> =
         FLAGS.iter().filter(|s| (s.get)(&a) != (s.get)(&l)).map(|s| s.name).collect();
@@ -73,6 +75,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_nineteen_fields() {
     assert_eq!(
         differ,
         [
+            "assembly_expand",
             "axis_bend",
             "backbone_wall",
             "coaxial_seam_stack",
@@ -89,6 +92,8 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_nineteen_fields() {
             "kl_flank_motif",
             "kl_template_source",
             "kl_weld_motif",
+            "motif_lock",
+            "motif_lock_validate",
             "stack_fit",
             "steric_relief",
             "twist_axis",
@@ -220,7 +225,16 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `bend_polish_maxiter` (its iteration budget) has none either: 123.
     // `dom_bend_precondition` (length scales for the reduced solves): 124.
     // `dom_bend_stage_stall` (relative-progress exit for one stage): 125.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 125);
+    // `motif_lock` (hold a declared motif at its own exported geometry): 126.
+    // `motif_lock_unpaired` (widen it to cells declaring no pairing): 127.
+    // `akl_unit` (the alpha-kissing-loop half-unit in the export): 128.
+    // `dom_bend_copy_domain` (one rigid domain per assembled copy): 129.
+    // `assembly_reference` (which single-copy geometry places the copies): 130.
+    // `motif_lock_validate` (refuse a cage whose declared geometry is unphysical): 131.
+    // `motif_boundary_brace` (ideal-duplex rests where a cage meets its helix): 132.
+    // `motif_capsule` (a steric envelope of the caged motif's own width): 133.
+    // `assembly_expand` (open the copies out to clearance before relaxing): 134.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 134);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -278,7 +292,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 80, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 89, "the in-scope flag count moved");
 }
 
 #[test]
@@ -341,6 +355,10 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 assert_ne!(t, "deposit");
                 FlagValue::Text("deposit".to_string())
             }
+            FlagValue::Text(t) if s.name == "assembly_reference" => {
+                assert_ne!(t, "relaxed");
+                FlagValue::Text("relaxed".to_string())
+            }
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
         };
@@ -385,9 +403,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        78,
-        "rendered {} keys; 78 in-scope flags render unconditionally \
-             (80 minus the two reference paths, which are None here)",
+        87,
+        "rendered {} keys; 87 in-scope flags render unconditionally \
+             (89 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -395,7 +413,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 80);
+    assert_eq!(f.to_toml_table().len(), 89);
 }
 
 #[test]
@@ -532,6 +550,17 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     );
     assert!(flags.kl_weld_motif, "adopted.toml must keep the weld cage on");
     assert!(flags.kl_bkl_motif, "adopted.toml must keep the bKL motif on");
+    // Written explicitly in the file AND true in the compiled defaults. The two have
+    // disagreed before, and a file that omits the key reads as whatever the default is,
+    // so a moved default would silently redefine what the shipped config means.
+    assert!(flags.motif_lock, "adopted.toml must turn the declared-motif cage on");
+    assert!(Flags::default().motif_lock, "and the compiled default must agree with it");
+    assert!(
+        std::fs::read_to_string(path).expect("readable").contains("motif_lock = true"),
+        "adopted.toml must write the key, not inherit it from the default"
+    );
+    assert!(!flags.motif_lock_unpaired, "the population with no declared pairing stays off");
+    assert!(!Flags::default().motif_lock_unpaired);
     assert_eq!(
         flags.twist_axis,
         crate::solve::twist::TwistAxis::OneTurn,
@@ -553,6 +582,7 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     assert!(!l.steric_relief, "the references were generated with no steric relief");
     assert!(!l.axis_bend, "the references predate the axis-bend harmonic");
     assert!(!l.crossover_uncapped, "and the uncapped crossover angle term");
+    assert!(!l.motif_lock, "and the design export the declared-motif cage reads");
     let restored = Flags {
         axis_bend: true,
         crossover_uncapped: true,
@@ -572,8 +602,11 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         k_stack_scale: crate::units::K_STACK_SCALE,
         k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
         curl_scale: crate::units::CURL_SCALE,
-        // The nineteenth: an adopted default, pinned off in the parity set.
+        // The last three: adopted defaults, pinned off in the parity set.
         dom_bend: true,
+        motif_lock: true,
+        motif_lock_validate: true,
+        assembly_expand: true,
         ..l
     };
     assert_eq!(restored, Flags::adopted());
@@ -643,14 +676,15 @@ fn duplex_rest_source_round_trips_and_refuses_an_unknown_name() {
 }
 
 #[test]
-fn aform_duplex_rests_without_the_cage_ramp_are_refused() {
-    // The continuation rides the ramp's stages; with the ramp off the retarget would be
-    // taken in one step, which is a different calculation from the one the flag names.
-    let e = Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\nkl_cage_ramp = false\n")
-        .unwrap_err();
-    let m = e.to_string();
-    assert!(m.contains("duplex_rest_source") && m.contains("kl_cage_ramp"), "{m}");
-    // Both on is accepted, and the adopted default has the ramp on already.
+fn aform_duplex_rests_do_not_need_the_cage_ramp() {
+    // The rest walk owns its stages: the pipeline enters the stage loop when a rest moves
+    // OR a cage triggers, so a design with no caged loop still rides the fractions. The
+    // pair was refused while the dependency was believed to run the other way.
+    assert!(
+        Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\nkl_cage_ramp = false\n")
+            .is_ok(),
+        "the rest continuation is independent of the cage ramp"
+    );
     assert!(Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\n").is_ok());
 }
 
@@ -691,6 +725,21 @@ fn a_rigid_seed_with_no_iteration_budget_is_refused() {
     assert!(both.contains("rigid_seed") && both.contains("dom_bend"), "{both}");
     // A zero budget with the seed off is not a contradiction: nothing reads it.
     assert!(Config::from_toml("[flags]\nrigid_seed_maxiter = 0\n").is_ok());
+}
+
+#[test]
+fn the_declared_motif_widening_without_the_selection_is_refused() {
+    // The widening names a population the selection never reads, so a config asking for
+    // it alone would report a set of cells it never held. Refused at load, as every
+    // contradictory combination is, and the message says both ways out.
+    let e = Config::from_toml("[flags]\nmotif_lock = false\nmotif_lock_unpaired = true\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("motif_lock_unpaired") && e.contains("motif_lock = true"), "{e}");
+    // And the pair is legal in the only order that does something.
+    let c = Config::from_toml("[flags]\nmotif_lock = true\nmotif_lock_unpaired = true\n")
+        .expect("the widening loads with the selection on");
+    assert!(c.flags.motif_lock && c.flags.motif_lock_unpaired);
 }
 
 #[test]

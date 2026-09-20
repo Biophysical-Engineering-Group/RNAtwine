@@ -68,7 +68,7 @@ fn the_parallel_objective_is_bit_identical_to_the_serial_one() {
     // Displaced off the placed coordinates so the positional group is active too.
     let (placed, seq, lib) = line(3200);
     let a = flatten(&placed);
-    let r = restraints(&a, &seq, &lib);
+    let r = restraints(&a, &seq, &lib, &Strands::single(a.index.len()));
     let exempt = excluded(&r.adj);
     let pairs = pair_list(&a, &exempt);
     let inc = Incidence::build(a.at.len(), &r, &pairs);
@@ -123,7 +123,7 @@ fn the_gradient_matches_central_differences() {
     // repulsion is on, and the second is displaced, so the link bond is stretched.
     let (placed, seq, lib) = two(1, 3.0);
     let a = flatten(&placed);
-    let r = restraints(&a, &seq, &lib);
+    let r = restraints(&a, &seq, &lib, &Strands::single(a.index.len()));
     let exempt = excluded(&r.adj);
     let pairs = pair_list(&a, &exempt);
     assert!(!pairs.is_empty(), "the fixture must put pairs inside the list cutoff");
@@ -181,7 +181,7 @@ fn the_ideal_geometry_comes_off_the_library_and_reaches_the_base() {
 fn the_exemption_reaches_three_bonds_and_stops() {
     let (placed, seq, lib) = two(1, 3.0);
     let a = flatten(&placed);
-    let r = restraints(&a, &seq, &lib);
+    let r = restraints(&a, &seq, &lib, &Strands::single(a.index.len()));
     let ex = excluded(&r.adj);
     assert!(ex.windows(2).all(|w| w[0] < w[1]), "the exemption list must be sorted");
     let idx = |i: usize, n: &str| a.index[&i][n];
@@ -207,11 +207,12 @@ fn relief_opens_a_severe_contact_without_moving_the_fold_or_breaking_geometry() 
     assert!((d0 - 2.0).abs() < 0.15, "the fixture's closest approach is {d0} A");
     let roles = vec![crate::steric::Role::Helix; at + 1];
     let snap = |p: &Placed| (0..=at).map(|i| p.get(&i).cloned()).collect::<Vec<_>>();
-    let before = crate::steric::contacts(&snap(&placed), &roles);
+    let s1 = Strands::single(placed.len());
+    let before = crate::steric::contacts(&snap(&placed), &roles, &s1);
     assert!(before.n_severe > 0, "{}", before.line());
 
-    let rep = relieve(&mut placed, &seq, &lib);
-    let after = crate::steric::contacts(&snap(&placed), &roles);
+    let rep = relieve(&mut placed, &seq, &lib, &s1);
+    let after = crate::steric::contacts(&snap(&placed), &roles, &s1);
     assert!(rep.ran && rep.inverted.1 <= rep.inverted.0, "{}", rep.line());
     assert_eq!(after.n_severe, 0, "severe contacts left: {}", after.line());
     assert_eq!(after.n_near, 0, "contacts left: {}", after.line());
@@ -228,7 +229,8 @@ fn relief_leaves_a_clean_structure_alone() {
     let lib = rnalib().expect("the monomer library");
     let mut placed = Placed::new();
     placed.insert(0, monomer_primed(&lib, 'A').expect("A"));
-    let rep = relieve(&mut placed, &['A'], &lib);
+    let s1 = Strands::single(placed.len());
+    let rep = relieve(&mut placed, &['A'], &lib, &s1);
     assert!(rep.rmsd_ang < 1e-3, "a clean residue moved by {} A", rep.rmsd_ang);
     assert!(rep.max_move_ang < 1e-2, "largest move {} A", rep.max_move_ang);
 }
@@ -253,4 +255,60 @@ fn the_stiffness_ratio_is_the_one_the_module_documents() {
     let (target, criterion) = (RELIEF_TARGET_ANG, crate::steric::CONTACT_NEAR_ANG);
     assert!(target > criterion, "{target} must clear the criterion {criterion}");
     assert!(target < 2.7, "{target} must stay below the H-bond shell");
+}
+
+// ── the observed path ───────────────────────────────────────────────────────
+
+/// Counts what it is told, and can stop at a given round.
+struct Watch {
+    rounds: Vec<usize>,
+    iterates: usize,
+    stop_after: Option<usize>,
+}
+
+impl crate::progress::Observer for Watch {
+    fn on_relief(&mut self, p: &crate::progress::ReliefProgress) -> crate::progress::Control {
+        if p.round_end {
+            self.rounds.push(p.round);
+            if self.stop_after == Some(p.round) {
+                return crate::progress::Control::Stop;
+            }
+        } else {
+            self.iterates += 1;
+        }
+        crate::progress::Control::Continue
+    }
+}
+
+#[test]
+fn watching_the_rounds_does_not_move_a_single_atom() {
+    // The whole basis for putting progress on this path: the observer reads the
+    // iterate and never writes it, so the relieved coordinates must be bit-identical.
+    let (mut a, seq, lib) = two(1, 2.0);
+    let mut b = a.clone();
+    let strands = Strands::single(seq.len());
+    let plain = relieve(&mut a, &seq, &lib, &strands);
+    let mut w = Watch { rounds: Vec::new(), iterates: 0, stop_after: None };
+    let watched = relieve_observed(&mut b, &seq, &lib, &strands, &mut w).expect("not cancelled");
+    assert_eq!(a, b, "the observed path moved an atom the plain path did not");
+    assert_eq!(plain.rmsd_ang.to_bits(), watched.rmsd_ang.to_bits());
+    assert_eq!(plain.rounds.len(), watched.rounds.len());
+    for (p, q) in plain.rounds.iter().zip(&watched.rounds) {
+        assert_eq!(p.e_end.to_bits(), q.e_end.to_bits(), "a round ended at a different energy");
+        assert_eq!(p.n_iter, q.n_iter);
+    }
+    assert_eq!(w.rounds, (0..RELIEF_ROUNDS).collect::<Vec<_>>(), "one report per round");
+}
+
+#[test]
+fn a_stop_returns_nothing_and_leaves_the_placed_coordinates_untouched() {
+    // A half-relieved structure is not a structure: there must be no partial result,
+    // and the caller must still hold exactly what it passed in.
+    let (mut a, seq, lib) = two(1, 2.0);
+    let before = a.clone();
+    let strands = Strands::single(seq.len());
+    let mut w = Watch { rounds: Vec::new(), iterates: 0, stop_after: Some(0) };
+    assert!(relieve_observed(&mut a, &seq, &lib, &strands, &mut w).is_none());
+    assert_eq!(a, before, "a cancelled relief wrote coordinates back anyway");
+    assert_eq!(w.rounds, vec![0], "it stopped at the round it was asked to");
 }

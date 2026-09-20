@@ -10,12 +10,17 @@ use crate::io::elastic_build::{
 };
 use crate::io::pyfurnace_pk::{self as pk, KissingLoop};
 use crate::model::kissing_loop as klmod;
+use crate::model::kl_library as lib;
+use crate::model::strands::Strands;
 use crate::solve::ElasticModel;
 use crate::units::OXU_TO_NM;
 
-/// One entry of a KL template: two `(strand, offset)` sites and a rest length in nm.
+/// One entry of a KL template: two `(strand, offset)` sites, a rest length in nm and a
+/// stiffness scale.
 ///
 /// Strand is `{'i', 'j'}`, offset from the KL start, so the template is index-free.
+/// `k_scale` is 1.0 on every template but the one whose deposit measures a per-distance
+/// tolerance; it travels with the entry, so truncation and the phase gate carry it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TemplateEntry {
     /// First site: `(strand, offset)`.
@@ -24,6 +29,16 @@ pub struct TemplateEntry {
     pub b: (Strand, usize),
     /// Rest length, nm.
     pub rest_nm: f64,
+    /// Multiplier on the closing-restraint stiffness for this edge.
+    pub k_scale: f64,
+}
+
+impl TemplateEntry {
+    /// An entry at the full closing stiffness.
+    #[must_use]
+    pub fn new(a: (Strand, usize), b: (Strand, usize), rest_nm: f64) -> Self {
+        Self { a, b, rest_nm, k_scale: 1.0 }
+    }
 }
 
 /// Which side of a kissing loop a template site sits on.
@@ -272,6 +287,23 @@ pub struct RelaxationCase {
     /// where they came from. Empty under `"built"`, which is what makes that arm
     /// byte-identical. The rest continuation reads it; so does the report.
     pub duplex_retarget: DuplexRetarget,
+
+    /// What `motif_lock` read from the design export and caged. Default — and carrying no
+    /// notices — when the flag is off, so the report can tell "off" from "on and nothing
+    /// to lock".
+    pub motif_lock: crate::model::motif_lock::MotifLockReport,
+
+    /// Where one molecule ends and the next begins. One strand for every design whose
+    /// export declares one, which is what makes the boundary machinery inert for it.
+    /// No covalent structure — backbone edge, bending triple, exported chain, O3'-P
+    /// measurement — crosses a boundary; pairing-derived structure may.
+    pub strands: Strands,
+    /// What [`Strands::resolve`] read and cross-checked, for the report.
+    pub strand_notices: Vec<String>,
+
+    /// What the `[assembly]` block built, when there was one. `None` is one copy of the
+    /// design with its pseudoknots exactly as declared.
+    pub assembly: Option<crate::model::assembly::AssemblyPlan>,
 }
 
 impl RelaxationCase {
@@ -479,13 +511,51 @@ impl CrossoverRestTarget {
 /// The threshold sits in an EMPTY gap rather than between populated classes: across the
 /// reference designs no declared rung's width falls between 1.158 and 1.613 nm, i.e. no
 /// excess falls between 0.135 and 0.591 nm.
+///
+/// NOT the only guard any more: a nucleotide a declared-motif cage governs is skipped by
+/// [`apply_duplex_retarget`] before this threshold is consulted, which is the export
+/// answering "is this pair ours" where an export exists. It is still the guard on WIDTH,
+/// for every design with an export and without, and replacing it with the export's answer
+/// alone was measured and is worse. Dropping it to zero — so every declared pair outside a
+/// cage is retargeted, which is what "the export says it is a canonical pair" amounts to
+/// — costs a branched-loop design 12 hard clashes to 44 and puts the largest travelling-
+/// loop design at 27/27 loops formed to 3/27 (energy 2550 to 120633). Two designs improve
+/// (the largest at 141 clashes to 126), which is why the answer is a measurement and not
+/// an argument.
 pub const DUPLEX_RETARGET_MIN_MOVE_NM: f64 = 0.5 * crate::units::KL_TARGET_NM;
 
-/// Which duplex edges [`build_elastic`] moved off their built length, and by how far.
+/// Which duplex edges the `aform` retarget WOULD move, and to what.
+///
+/// [`build_elastic`] plans the retarget but does not apply it: which edges it may reach
+/// is not decided until the cages are on the model, and an edge whose rest two
+/// authorities write is the failure this split exists to prevent. [`apply_duplex_retarget`]
+/// is what writes the rests, and it is the only place the exclusion is decided.
 ///
 /// Empty under `duplex_rest_source = "built"`, and empty under `"aform"` for a design
 /// whose pairs are all within [`DUPLEX_RETARGET_MIN_MOVE_NM`] of the ideal — such a
 /// design keeps its built rests exactly, so the two arms agree to the last digit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DuplexRetargetPlan {
+    /// `(edge index, built length nm, ideal rest nm)` per candidate edge, in edge order.
+    pub moves: Vec<(usize, f64, f64)>,
+}
+
+impl DuplexRetargetPlan {
+    /// How many edges the plan proposes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.moves.len()
+    }
+    /// True when the plan proposes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.moves.is_empty()
+    }
+}
+
+/// Which duplex edges were actually moved off their built length, and by how far.
+///
+/// What [`apply_duplex_retarget`] wrote, which is what the rest continuation walks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DuplexRetarget {
     /// `(edge index, built length nm)` per retargeted edge, in edge order. The rest the
@@ -494,6 +564,12 @@ pub struct DuplexRetarget {
     pub from_built: Vec<(usize, f64)>,
     /// Largest `|built - ideal|` over the retargeted edges, nm; 0.0 when none.
     pub max_move_nm: f64,
+    /// Candidate edges left at their built rest because a caged motif owns them: both
+    /// endpoints motif-governed.
+    pub n_motif_owned: usize,
+    /// Candidate edges left at their built rest because they straddle a cage boundary:
+    /// exactly one endpoint motif-governed. See [`BoundaryRule`].
+    pub n_boundary: usize,
 }
 
 impl DuplexRetarget {
@@ -509,6 +585,61 @@ impl DuplexRetarget {
     }
 }
 
+/// Who owns a duplex edge with exactly ONE endpoint inside a caged motif.
+///
+/// A cage declares distances only between two of its OWN sites, so it has no rest to offer
+/// such an edge: "the cage owns it" and "neither owns it" are the same outcome — the edge
+/// keeps its built rest ([`Self::Built`]). The choice is therefore binary, and it was
+/// measured rather than preferred. On the one panel design that has boundary edges, 4 of
+/// 35 candidates straddle the cage carrying a 10.268 nm move, and leaving them at built
+/// leaves a declared pair rested 11.3 nm wide: the solve dies after 1 iteration at
+/// 1830929 pN.nm with a winding defect and 8 hard clashes, its longest relaxed helical
+/// step 3.615 nm. Retargeting them ([`Self::Retarget`], adopted) runs 12 iterations to
+/// 2715 pN.nm, no winding defect, longest helical step 1.202 nm, and the covalent steps
+/// outside the band after relax fall from 8 to 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoundaryRule {
+    /// Leave the edge at its built rest.
+    Built,
+    /// Retarget it to the ideal, as a wholly uncaged edge would be. The adopted rule.
+    #[default]
+    Retarget,
+}
+
+/// Write the planned retarget onto the model, skipping what a caged motif owns.
+///
+/// `motif_sites` is the nucleotide set the motif cages govern; `edges` the model's edge
+/// list, index-aligned with the plan. An edge with BOTH endpoints motif-governed is the
+/// cage's and is never retargeted; one with exactly one endpoint is decided by `boundary`.
+/// Nothing is released afterwards: an edge either was retargeted or never was.
+pub fn apply_duplex_retarget(
+    model: &mut ElasticModel,
+    edges: &[(usize, usize)],
+    plan: &DuplexRetargetPlan,
+    motif_sites: &BTreeSet<usize>,
+    boundary: BoundaryRule,
+) -> DuplexRetarget {
+    let mut out = DuplexRetarget::default();
+    for &(k, built, want) in &plan.moves {
+        let (a, b) = edges[k];
+        let n_in = usize::from(motif_sites.contains(&a)) + usize::from(motif_sites.contains(&b));
+        if n_in == 2 {
+            out.n_motif_owned += 1;
+            continue;
+        }
+        if n_in == 1 {
+            out.n_boundary += 1;
+            if boundary == BoundaryRule::Built {
+                continue;
+            }
+        }
+        model.stretch.rest_len[k] = want;
+        out.from_built.push((k, built));
+        out.max_move_nm = out.max_move_nm.max((built - want).abs());
+    }
+    out
+}
+
 /// What [`build_elastic`] returns.
 #[derive(Debug, Clone)]
 pub struct BuiltElastic {
@@ -522,8 +653,10 @@ pub struct BuiltElastic {
     pub edge_class: Vec<EdgeClass>,
     /// Annotated base pairs, as read from the forces file.
     pub pairs: Vec<(usize, usize)>,
-    /// Duplex edges moved off their built length; empty under `duplex_rest_source = "built"`.
-    pub duplex_retarget: DuplexRetarget,
+    /// Duplex edges the `aform` retarget PROPOSES to move off their built length, not yet
+    /// written to the model; empty under `duplex_rest_source = "built"`. Apply with
+    /// [`apply_duplex_retarget`] once the caged nucleotides are known.
+    pub duplex_retarget_pending: DuplexRetargetPlan,
 }
 
 /// Stiffness and rigidity inputs to [`build_elastic`].
@@ -582,15 +715,42 @@ impl Default for ElasticParams {
 /// `skip_pairs` must list every OPEN kissing loop's pairs, or a stack edge holds the loop closed against its own spring.
 /// `kl_pairs` lists every kissing-loop pair; under `Deposit` a nucleotide in one never bounds a
 /// crossover. Ignored under `Inferred`, whose classifier reads spans only.
+///
+/// Under `duplex_rest_source = "aform"` the returned model still carries its BUILT duplex
+/// rests: the retarget comes back as `duplex_retarget_pending` for
+/// [`apply_duplex_retarget`] to write, because which edges a cage owns is not known here.
+///
+/// `strands` cuts both covalent structures: no backbone edge and no bending triple spans
+/// a molecule boundary.
 pub fn build_elastic(
     dat_path: impl AsRef<std::path::Path>,
     forces_path: impl AsRef<std::path::Path>,
     params: &ElasticParams,
     skip_pairs: Option<&[(usize, usize)]>,
     kl_pairs: &[(usize, usize)],
+    strands: &Strands,
 ) -> Result<BuiltElastic> {
     let conf = eb::read_configuration(dat_path)?;
-    let pairs = eb::read_mutual_traps(forces_path)?;
+    let pairs = eb::mutual_traps(forces_path)?;
+    build_elastic_from(&conf, &pairs, params, skip_pairs, kl_pairs, strands)
+}
+
+/// [`build_elastic`] on inputs already in hand.
+///
+/// The path form reads the two files and calls this; an assembled multi-copy model has
+/// no files to read and calls it directly.
+///
+/// # Errors
+/// As [`build_elastic`], less the read failures.
+pub fn build_elastic_from(
+    conf: &eb::Configuration,
+    pairs: &[(usize, usize)],
+    params: &ElasticParams,
+    skip_pairs: Option<&[(usize, usize)]>,
+    kl_pairs: &[(usize, usize)],
+    strands: &Strands,
+) -> Result<BuiltElastic> {
+    let pairs = pairs.to_vec();
     let pos = conf.pos_nm();
     let es: EdgeSet = match params.crossover_rest_source {
         CrossoverRestSource::Deposit => eb::classify_edges_topological(
@@ -599,6 +759,7 @@ pub fn build_elastic(
             params.with_diagonals,
             skip_pairs,
             kl_pairs,
+            strands,
         ),
         CrossoverRestSource::Inferred => eb::classify_edges(
             &conf.com,
@@ -606,6 +767,7 @@ pub fn build_elastic(
             params.with_diagonals,
             crate::units::CROSSOVER_THRESHOLD_OXU,
             skip_pairs,
+            strands,
         ),
     };
 
@@ -627,11 +789,13 @@ pub fn build_elastic(
         }
     }
 
-    // The three duplex classes rest at their built lengths above. Under `Aform` they
-    // rest on the ideal instead, so a declared pair the exporter drew apart is asked to
-    // close rather than held open by its own spring. Backbone and crossover rests are
-    // NOT touched here: both already have their own retarget paths.
-    let mut duplex_retarget = DuplexRetarget::default();
+    // The three duplex classes rest at their built lengths above. Under `Aform` they are
+    // PLANNED to rest on the ideal instead, so a declared pair the exporter drew apart is
+    // asked to close rather than held open by its own spring. The plan is not written
+    // here: `apply_duplex_retarget` writes it once the cages are known, so no edge gets
+    // its rest from two authorities. Backbone and crossover rests are NOT touched by this
+    // path at all: both already have their own retarget paths.
+    let mut duplex_retarget = DuplexRetargetPlan::default();
     if params.duplex_rest_source == DuplexRestSource::Aform {
         let ideal =
             crate::model::helixfit::duplex_rests(crate::model::helixfit::HelixParams::default());
@@ -674,10 +838,7 @@ pub fn build_elastic(
                 // design placed, and overruling it costs more than it repairs.
                 continue;
             }
-            rest[k] = want;
-            duplex_retarget.from_built.push((k, lengths[k]));
-            duplex_retarget.max_move_nm =
-                duplex_retarget.max_move_nm.max((lengths[k] - want).abs());
+            duplex_retarget.moves.push((k, lengths[k], want));
         }
     }
 
@@ -694,7 +855,7 @@ pub fn build_elastic(
         })
         .collect();
 
-    let triples = ElasticModel::chain_triples(&[(0..pos.len()).collect()]);
+    let triples = ElasticModel::chain_triples(&strands.chains());
     let mut k_bend = vec![params.ei_strand; triples.len()];
     if let Some(ei_ss) = params.ei_ssrna {
         if !pairs.is_empty() {
@@ -721,7 +882,14 @@ pub fn build_elastic(
         None, // rest_angle measured from pos0 — Python's `_angles(pos)`
     )?;
 
-    Ok(BuiltElastic { model, pos, edges: es.edges, edge_class: es.class, pairs, duplex_retarget })
+    Ok(BuiltElastic {
+        model,
+        pos,
+        edges: es.edges,
+        edge_class: es.class,
+        pairs,
+        duplex_retarget_pending: duplex_retarget,
+    })
 }
 
 /// Which family of KL template to build.
@@ -829,6 +997,17 @@ pub struct CaseOptions {
     /// loop against the bKL motif (`kl_bkl_motif`). On under [`CaseOptions::new`]. Legal
     /// only with [`TemplateChoice::Motif`], refused otherwise as `kl_weld_motif` is.
     pub kl_bkl_motif: bool,
+    /// Hold each motif the design export could not infer a pairing for at its own exported
+    /// geometry (`motif_lock`). Off by default. Needs no new input: the export is read
+    /// from beside the `.dat`, and its absence is a notice, not an error.
+    pub motif_lock: bool,
+    /// Widen `motif_lock` to declared motifs that declare no pairing of their own
+    /// (`motif_lock_unpaired`). Off by default, and inert without `motif_lock`, which the
+    /// config reader refuses rather than accepting as a no-op.
+    pub motif_lock_unpaired: bool,
+    /// Refuse a declared motif's cage when its own declared geometry is not physical
+    /// (`motif_lock_validate`). Inert without `motif_lock`.
+    pub motif_lock_validate: bool,
     /// Extend the weld cage to the unpaired flank nucleotides between loop and stems
     /// (`kl_flank_motif`), and rest every covalent step between two motif sites on the
     /// motif distance. On under [`CaseOptions::new`]. Extends `kl_weld_motif`: without the
@@ -858,6 +1037,7 @@ impl CaseOptions {
             kl_weld_motif: true,
             kl_bkl_motif: true,
             kl_flank_motif: true,
+            motif_lock_validate: true,
             ..Self::default()
         }
     }
@@ -911,9 +1091,77 @@ pub fn build_case(
     txt_path: impl AsRef<std::path::Path>,
     opts: &CaseOptions,
 ) -> Result<RelaxationCase> {
-    let dat_path = dat_path.as_ref();
-    let forces_path = forces_path.as_ref();
-    let txt_path = txt_path.as_ref();
+    let inputs = CaseInputs::read(dat_path, forces_path, txt_path)?;
+    build_case_from(&inputs, opts)
+}
+
+/// Everything [`build_case`] reads off disk, in memory.
+///
+/// One structure so a model that has no files to read — an assembly of several copies
+/// of one design — goes through exactly the same build as a design that does.
+#[derive(Debug, Clone)]
+pub struct CaseInputs {
+    /// The oxDNA configuration, oxDNA units.
+    pub conf: eb::Configuration,
+    /// Every annotated base pair.
+    pub pairs: Vec<(usize, usize)>,
+    /// The pseudoknot annotation and the dot-bracket beside it.
+    pub pkf: pk::PseudoknotFile,
+    /// Where one molecule ends and the next begins.
+    pub strands: Strands,
+    /// What the boundary resolution read and checked.
+    pub strand_notices: Vec<String>,
+    /// The design export, for `motif_lock`. Absent is normal.
+    pub export: Option<crate::io::pyfurnace_json::Export>,
+    /// Why the export is absent, or what reading it found.
+    pub export_notices: Vec<String>,
+}
+
+impl CaseInputs {
+    /// Read a design's four sibling files.
+    ///
+    /// # Errors
+    /// Propagates the configuration, pairing and pseudoknot readers, and
+    /// [`Strands::resolve`]'s cross-check. A missing export is a notice, not an error.
+    pub fn read(
+        dat_path: impl AsRef<std::path::Path>,
+        forces_path: impl AsRef<std::path::Path>,
+        txt_path: impl AsRef<std::path::Path>,
+    ) -> Result<Self> {
+        let dat_path = dat_path.as_ref();
+        let txt_path = txt_path.as_ref();
+        let conf = eb::read_configuration(dat_path)?;
+        let pairs = eb::mutual_traps(forces_path.as_ref())?;
+        let pkf = pk::read_pseudoknots(txt_path)?;
+        // Boundaries before anything that walks the chain, and a `.top`/`.txt`
+        // disagreement stops the build rather than picking one silently.
+        let top_path = dat_path.with_extension("top");
+        let (strands, strand_notices) =
+            Strands::resolve(Some(&top_path), Some(txt_path), conf.n())?;
+        let (export, export_notices) = crate::io::pyfurnace_json::read(dat_path);
+        Ok(Self { conf, pairs, pkf, strands, strand_notices, export, export_notices })
+    }
+}
+
+/// [`build_case`] on inputs already in hand.
+///
+/// # Errors
+/// As [`build_case`], less the read failures.
+#[allow(clippy::too_many_lines)]
+pub fn build_case_from(inputs: &CaseInputs, opts: &CaseOptions) -> Result<RelaxationCase> {
+    // The design export travels with the inputs for `motif_lock`, which reads it from
+    // `inputs` further down rather than from a binding here.
+    let CaseInputs {
+        conf,
+        pairs: in_pairs,
+        pkf,
+        strands,
+        strand_notices,
+        export: _,
+        export_notices: _,
+    } = inputs;
+    let strands = strands.clone();
+    let strand_notices = strand_notices.clone();
 
     // Resolved at CALL time, not at definition time — Python's `k_kl=None`
     // default exists so `klmod.K_KL_PHYSICAL = x` before a call takes effect.
@@ -921,16 +1169,15 @@ pub fn build_case(
 
     // Pass one: coordinates only.
     // Coordinates only: the edge classes of this pass are never read.
-    let first = build_elastic(dat_path, forces_path, &opts.elastic, None, &[])?;
+    let first = build_elastic_from(conf, in_pairs, &opts.elastic, None, &[], &strands)?;
     let pos = first.pos;
 
-    let pkf = pk::read_pseudoknots(txt_path)?;
     let kls = pkf.kissing_loops.clone();
     // A half-declared entry is a kissing loop with no partner: nothing to pull it
     // towards, so it takes no cage, no register template and no formed test, and never
     // becomes a `KissingLoop`. The class says whether the dot-bracket agrees there is no
     // partner — see [`RelaxationCase::unpaired_loops`].
-    let unpaired_loops = pk::classify_unpaired(&pkf);
+    let unpaired_loops = pk::classify_unpaired(pkf);
 
     let open_loops: Vec<KissingLoop> =
         kls.iter().filter(|k| k.open_by_geometry_default(&pos)).cloned().collect();
@@ -994,14 +1241,15 @@ pub fn build_case(
             .flat_map(|k| k.pairs.iter().copied()),
     );
     let kl_pairs: Vec<(usize, usize)> = kls.iter().flat_map(|k| k.pairs.iter().copied()).collect();
-    let built = build_elastic(dat_path, forces_path, &opts.elastic, Some(&skip_pairs), &kl_pairs)?;
+    let built =
+        build_elastic_from(conf, in_pairs, &opts.elastic, Some(&skip_pairs), &kl_pairs, &strands)?;
     let mut model = built.model;
     let pos = built.pos;
     let edges = built.edges;
     let cls = built.edge_class;
     let pairs = built.pairs;
-    // From pass two, so the retargeted set excludes a caged loop's skipped pairs.
-    let duplex_retarget = built.duplex_retarget;
+    // From pass two, so the candidate set excludes a caged loop's skipped pairs.
+    let retarget_plan = built.duplex_retarget_pending;
 
     let mut reference_kl: Option<KissingLoop> = None;
     let mut reference_pos: Option<Positions> = None;
@@ -1142,6 +1390,9 @@ pub fn build_case(
     // Which caged loops are branched kissing loops, and which of their halves is the
     // hairpin. Classified from the dot-bracket, then every helix role read off the pair
     // list; a loop that fails either step stays on the KL motif and says why.
+    // Loops the library gives an entry other than the default, by key; empty when every
+    // caged loop is the default length or on the branched motif.
+    let mut entry_of: BTreeMap<String, &'static lib::MotifEntry> = BTreeMap::new();
     let mut bkl_of: BTreeMap<String, Strand> = BTreeMap::new();
     if let (true, Some(refs)) = (opts.kl_bkl_motif, kl_motif.as_mut()) {
         let cls = crate::model::bkl_motif::classify_loops(
@@ -1153,7 +1404,7 @@ pub fn build_case(
         )?;
         for loop_ in &caged {
             if let Some(r) = cls.refs(&loop_.key) {
-                refs.bkl.insert(loop_.key.clone(), r);
+                refs.loops.insert(loop_.key.clone(), r);
                 cage.bkl_motif.push(loop_.key.clone());
             }
         }
@@ -1172,11 +1423,29 @@ pub fn build_case(
         let have = klmod::normalised_edge_set(&model);
         let first_cage_edge = model.stretch.len();
         for loop_ in &caged {
-            if motif_on {
-                crate::model::kl_motif::check_loop_size(&loop_.key, loop_.pairs.len())?;
-            }
+            // Which entry of the library describes this loop. Selection is by family and
+            // length: a branched loop takes the branched motif, every other caged loop
+            // takes the entry for its own pair count, and a length no entry covers is
+            // refused by name rather than part-caged.
+            let entry = if motif_on && !bkl_of.contains_key(&loop_.key) {
+                lib::check_loop_size(&loop_.key, loop_.pairs.len())?;
+                let e = lib::covering(loop_.pairs.len()).expect("checked above");
+                if !std::ptr::eq(e, lib::default_entry()) {
+                    entry_of.insert(loop_.key.clone(), e);
+                }
+                Some(e)
+            } else {
+                None
+            };
             let mut tpl = if let Some(&hairpin) = bkl_of.get(&loop_.key) {
                 crate::model::bkl_motif::loop_template(hairpin)
+            } else if let Some(e) = entry {
+                let t = (e.loop_template)();
+                if loop_.pairs.len() < e.n_bp {
+                    klmod::truncate_template(&t, loop_.pairs.len())?
+                } else {
+                    t
+                }
             } else if loop_.pairs.len() < n_tpl {
                 klmod::truncate_template(&template, loop_.pairs.len())?
             } else {
@@ -1203,6 +1472,12 @@ pub fn build_case(
             }
             new_edges.extend(mine);
         }
+        // Each loop the library put on a non-default entry is scored by that entry.
+        if let Some(refs) = kl_motif.as_mut() {
+            for (key, e) in &entry_of {
+                refs.loops.insert(key.clone(), e.refs());
+            }
+        }
         // Appending in place preserves array order, matching the model's
         // invariant that edge arrays stay index-aligned across extensions.
         klmod::append_edges(&mut model, &new_edges);
@@ -1227,7 +1502,11 @@ pub fn build_case(
                         k_kl,
                         klmod::KL_STEM_MAX_GAP,
                     ),
-                    None => crate::model::kl_motif::weld_edges(
+                    None => (entry_of
+                        .get(&loop_.key)
+                        .copied()
+                        .unwrap_or_else(lib::default_entry)
+                        .weld_edges)(
                         &loop_.key,
                         &loop_.pairs,
                         &pairs,
@@ -1262,11 +1541,6 @@ pub fn build_case(
                     .filter(|(_, c)| **c == EdgeClass::Backbone)
                     .map(|(&(a, b), _)| (a.min(b), a.max(b)))
                     .collect();
-                let edge_index: BTreeMap<(usize, usize), usize> = edges
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &(a, b))| ((a.min(b), a.max(b)), k))
-                    .collect();
                 let mut flank_edges: Vec<klmod::KlEdge> = Vec::new();
                 let first_flank_edge = model.stretch.len();
                 // nucleotide -> triple indices, for the rest-angle retarget below.
@@ -1289,7 +1563,11 @@ pub fn build_case(
                             k_kl,
                             klmod::KL_STEM_MAX_GAP,
                         ),
-                        None => crate::model::kl_motif::flank_edges(
+                        None => (entry_of
+                            .get(&loop_.key)
+                            .copied()
+                            .unwrap_or_else(lib::default_entry)
+                            .flank_edges)(
                             &loop_.key,
                             &loop_.pairs,
                             &pairs,
@@ -1299,12 +1577,11 @@ pub fn build_case(
                             klmod::KL_STEM_MAX_GAP,
                         ),
                     };
-                    for &(u, v, rest) in &rep.covalent_rested {
-                        let key = (u.min(v), u.max(v));
-                        model.stretch.rest_len[edge_index[&key]] = rest;
-                        cage.motif_rested.insert(key);
-                    }
-                    cage.n_covalent_rested += rep.covalent_rested.len();
+                    cage.n_covalent_rested += rest_existing_edges(
+                        &mut model,
+                        &mut cage,
+                        rep.covalent_rested.iter().map(|&(u, v, rest)| ((u, v), rest)),
+                    );
                     cage.n_flank_sites += rep.n_flank_sites;
                     // A bending triple over three motif sites rests at the motif's angle,
                     // as the covalent step between two rests at the motif's distance: the
@@ -1327,21 +1604,17 @@ pub fn build_case(
                             else {
                                 continue;
                             };
-                            model.bend.rest_angle[t] = if is_bkl {
-                                crate::model::kl_motif::motif_angle(
-                                    crate::model::bkl_motif::ext_site,
-                                    sa,
-                                    sb,
-                                    sc,
-                                )
+                            let site: fn(usize) -> [f64; 3] = if is_bkl {
+                                crate::model::bkl_motif::ext_site
                             } else {
-                                crate::model::kl_motif::motif_angle(
-                                    crate::model::kl_motif::ext_site,
-                                    sa,
-                                    sb,
-                                    sc,
-                                )
+                                entry_of
+                                    .get(&loop_.key)
+                                    .copied()
+                                    .unwrap_or_else(lib::default_entry)
+                                    .ext_site
                             };
+                            model.bend.rest_angle[t] =
+                                crate::model::kl_motif::motif_angle(site, sa, sb, sc);
                             rep.bends_rested.push((a, b, c));
                         }
                     }
@@ -1360,6 +1633,35 @@ pub fn build_case(
             }
         }
     }
+
+    // Last of the cages, so the deposit-derived ones are already on the model: a declared
+    // motif is held at its own exported geometry only where nothing better governs the
+    // nucleotides.
+    let mut motif_sites: BTreeSet<usize> = BTreeSet::new();
+    let motif_lock = if opts.motif_lock {
+        lock_declared_motifs(
+            inputs,
+            &mut model,
+            &pairs,
+            &mut cage,
+            &pos,
+            opts.motif_lock_unpaired,
+            opts.motif_lock_validate,
+            &mut motif_sites,
+        )
+    } else {
+        crate::model::motif_lock::MotifLockReport::default()
+    };
+
+    // The A-form retarget goes on AFTER every cage, and skips what a cage owns: one
+    // authority per edge, decided once. Nothing is released afterwards.
+    let duplex_retarget = apply_duplex_retarget(
+        &mut model,
+        &edges,
+        &retarget_plan,
+        &motif_sites,
+        BoundaryRule::default(),
+    );
 
     // Must exclude OPEN kissing-loop pairs, or both halves fuse into one rigid body.
     let open_pair_set: BTreeSet<(usize, usize)> = open_loops
@@ -1392,7 +1694,120 @@ pub fn build_case(
         phase_free_loops: phase_free,
         kl_motif,
         duplex_retarget,
+        motif_lock,
+        strands,
+        strand_notices,
+        assembly: None,
     })
+}
+
+/// [`build_case_from`] with the `[assembly]` block applied first.
+///
+/// The spec's identity — one copy, no joins — goes through the unassembled path, so a
+/// run that declares nothing to assemble is the run that would have happened anyway, and
+/// `popts` is never read there.
+///
+/// # Errors
+/// As [`build_case_from`], plus [`crate::model::assembly::replicate`]'s checks.
+pub fn build_case_assembled(
+    inputs: &CaseInputs,
+    spec: &crate::model::assembly::AssemblySpec,
+    opts: &CaseOptions,
+    popts: crate::model::assembly::PlacementOptions<'_>,
+) -> Result<RelaxationCase> {
+    if spec.is_identity() {
+        return build_case_from(inputs, opts);
+    }
+    let (assembled, plan) = crate::model::assembly::replicate(inputs, spec, popts)?;
+    let mut case = build_case_from(&assembled, opts)?;
+    case.assembly = Some(plan);
+    Ok(case)
+}
+
+/// Re-rest edges the model already carries on the distances a motif cage declares.
+///
+/// One rule, one implementation, for both cages that own existing edges: the deposit's
+/// flank cage and the export's declared-motif cage. A key the model carries no edge for is
+/// skipped. Every key written is recorded on `cage.motif_rested`, which is what later
+/// passes read to leave a motif's own steps alone.
+fn rest_existing_edges(
+    model: &mut ElasticModel,
+    cage: &mut CageCoverage,
+    rests: impl IntoIterator<Item = ((usize, usize), f64)>,
+) -> usize {
+    let edge_index: BTreeMap<(usize, usize), usize> = model
+        .stretch
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, b))| ((a.min(b), a.max(b)), i))
+        .collect();
+    let mut n = 0;
+    for ((u, v), rest) in rests {
+        let key = (u.min(v), u.max(v));
+        if let Some(&ei) = edge_index.get(&key) {
+            model.stretch.rest_len[ei] = rest;
+            cage.motif_rested.insert(key);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Read the design export and lay each selected motif's cage on the model.
+///
+/// Every absence and every rejection is a notice on the returned report; nothing here can
+/// fail the build. An edge the model already carries between two sites of a caged motif is
+/// re-rested on the motif distance rather than gaining a second edge, and the caged
+/// nucleotides are collected into `motif_sites` so the `aform` retarget never reaches
+/// them: the motif is the one authority on its own nucleotides, and two authorities on one
+/// edge is the failure this rule exists to prevent.
+fn lock_declared_motifs(
+    inputs: &CaseInputs,
+    model: &mut ElasticModel,
+    pairs: &[(usize, usize)],
+    cage: &mut CageCoverage,
+    pos: &Positions,
+    include_unpaired: bool,
+    validate: bool,
+    motif_sites: &mut BTreeSet<usize>,
+) -> crate::model::motif_lock::MotifLockReport {
+    use crate::model::motif_lock as ml;
+    let Some(export) = inputs.export.as_ref() else {
+        return ml::MotifLockReport {
+            notices: inputs.export_notices.clone(),
+            ..Default::default()
+        };
+    };
+    let have = klmod::normalised_edge_set(model);
+    let plan = ml::plan(
+        export,
+        &have,
+        pairs,
+        &cage.governed,
+        pos,
+        crate::units::K_KL_PHYSICAL,
+        crate::units::K_STACK,
+        include_unpaired,
+        validate,
+    );
+    let mut rep = plan.report;
+    rep.notices = inputs.export_notices.clone();
+    if rep.locked.is_empty() {
+        return rep;
+    }
+    rest_existing_edges(model, cage, plan.rested.iter().map(|(&k, &r)| (k, r)));
+    motif_sites.extend(plan.governed.iter().copied());
+    cage.governed.extend(plan.governed.iter().copied());
+    // NOT registered in `cage.cage_edges`, so the stiffness ramp does not stage these
+    // edges. Measured both ways: staging them through the ramp costs the design the flag
+    // was built for its whole gain (2715 -> 13427 pN.nm, back to a 1-iteration death),
+    // because a softened cage cannot hold the motif while the remaining A-form retargets
+    // still pull on its boundary. The cage is the authority on its own nucleotides and
+    // carries full stiffness from the first iteration. What that leaves unsolved is a
+    // cage whose rests start far from the drawing — see the flag's note.
+    klmod::append_edges(model, &plan.edges);
+    rep
 }
 
 // ─── correct_crossover_rest ─────────────────────────────────────────────────

@@ -430,3 +430,24 @@ needs at that spot. The long form lives in `docs/`:
 ## Licence
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Cody Geary.
+
+### The `_forces.txt` is optional
+
+A PyfuRNAce `_forces.txt` holds one `mutual_trap` per base pair -- every pair, not
+just the pseudoknots -- at one `stiff` and `r0` for the whole file, and only the two
+particle indices are ever read from it. The `.txt` dot-bracket carries exactly that
+pairing: round brackets for the nested secondary structure plus the `PK_BRACKETS`
+layers for everything non-nested. So the file is redundant, and
+`io::elastic_build::mutual_traps` derives the pair set from the `.txt` when it is
+absent. A `.dat` plus a `.txt` is a complete design; `_forces.txt` and `.top` are
+both optional.
+
+Measured over every registry design that ships both, the derived set and the file
+agree pair for pair (113, 240, 315, 600, 1014, 1106, 1141, 1311, 1315, 1940 and 6953
+pairs). A present file is still read verbatim, so no existing design's result moves.
+
+One trap, asserted in `tests/io_elastic_build.rs`: `&` separates strands in the
+dot-bracket but is not a particle, since oxDNA numbers particles continuously across
+strands. Counting it yields the right pair COUNT with every pair after the separator
+shifted -- it was caught on the one three-strand design in the set, whose file and
+derivation matched on 6953 pairs while disagreeing on which.
