@@ -31,6 +31,13 @@ pub trait Term: std::fmt::Debug + Send {
     /// Clone into a fresh box, so [`Box<dyn Term>`] can be `Clone`. Implement
     /// as `Box::new(self.clone())`.
     fn box_clone(&self) -> Box<dyn Term>;
+
+    /// Restore every per-record stiffness factor to 1, returning how many records were scaled:
+    /// the clasp rule's retightening ([`crate::model::clasp`]). Terms without per-record
+    /// factors have nothing to restore.
+    fn clear_weights(&mut self) -> usize {
+        0
+    }
 }
 
 impl Clone for Box<dyn Term> {

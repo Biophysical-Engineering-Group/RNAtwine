@@ -29,7 +29,7 @@ fn propeller_fixture(
 }
 
 fn term_for(pos: &Positions, segs: &[Vec<(usize, usize)>]) -> PropellerTerm {
-    let js = find_junctions(pos, segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(pos, segs, COAXIAL_K_THETA, None, None);
     PropellerTerm::new(
         pos,
         segs,

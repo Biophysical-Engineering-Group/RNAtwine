@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_six_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_nine_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -69,9 +69,12 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_six_fields() {
     // so the earlier placement stays reachable. `assembly_reference` IS here: fold-first
     // (relaxed) is adopted, the legacy set places from the built copy. `loop_roles_default`
     // IS here: the adopted rule opens loops drawn wide apart, the legacy set closes every
-    // loop as the Python did. A twenty-seventh means
-    // an adopted default
-    // leaked into the legacy set
+    // loop as the Python did. `assembly_junction_states` IS here: dimers solve their junction
+    // states in the adopted set, the legacy set keeps every junction drawn. `clasp_scale` IS
+    // here: clasp hinges are weak in the adopted set, uniform in the legacy one.
+    // `axis_bend_onset_deg` and `stall_kicks` ARE here: progressive helix stiffening and stall
+    // kicks are adopted, the legacy set stays harmonic and never kicks. A thirtieth means an
+    // adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
@@ -82,11 +85,14 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_six_fields() {
         differ,
         [
             "assembly_expand",
+            "assembly_junction_states",
             "assembly_palindromic_sites",
             "assembly_place_all_joins",
             "assembly_reference",
             "axis_bend",
+            "axis_bend_onset_deg",
             "backbone_wall",
+            "clasp_scale",
             "coaxial_seam_stack",
             "crossover_rest_source",
             "crossover_uncapped",
@@ -105,6 +111,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_six_fields() {
             "motif_lock",
             "motif_lock_validate",
             "stack_fit",
+            "stall_kicks",
             "steric_relief",
             "twist_axis",
         ]
@@ -256,7 +263,11 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // (Nine more retired 2026-09-26 - RETIRED_FLAGS - the three `rigid_seed*`,
     // `assembly_clearance`, `assembly_stage_shells`, `assembly_join_parent_frame`,
     // `linker_rebuild`, `backbone_rest_ideal` and `akl_pairing_repair`: 137.)
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 137);
+    // `assembly_junction_states` (solve every stacking state of the junctions by a join): 138.
+    // `propeller_live_shaft` (the propeller shaft read from the current coordinates): 139.
+    // `clasp_scale`, `clasp_retighten` (the two-stage clasp fold): 141.
+    // `clasp_isomer_other`, `axis_bend_onset_deg`, `stall_kicks`, `stall_kick_nm`: 145.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 145);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -314,7 +325,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 92, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 100, "the in-scope flag count moved");
 }
 
 #[test]
@@ -386,6 +397,14 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 assert_ne!(t, "close");
                 FlagValue::Text("close".to_string())
             }
+            FlagValue::Text(t) if s.name == "assembly_junction_states" => {
+                assert_ne!(t, "off");
+                FlagValue::Text("off".to_string())
+            }
+            FlagValue::Text(t) if s.name == "clasp_isomer_other" => {
+                assert_eq!(t, "", "every clasp closes as drawn by default");
+                FlagValue::Text("1".to_string())
+            }
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
         };
@@ -430,9 +449,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        90,
-        "rendered {} keys; 90 in-scope flags render unconditionally \
-             (92 minus the two reference paths, which are None here)",
+        98,
+        "rendered {} keys; 98 in-scope flags render unconditionally \
+             (100 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -440,7 +459,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 92);
+    assert_eq!(f.to_toml_table().len(), 100);
 }
 
 #[test]
@@ -636,19 +655,24 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         assembly_place_all_joins: true,
         assembly_reference: crate::config::AssemblyReference::Relaxed,
         loop_roles_default: crate::config::LoopRoleDefault::Drawn,
+        assembly_junction_states: crate::config::JunctionStates::Dimers,
+        clasp_scale: 0.01,
+        axis_bend_onset_deg: 2.2,
+        stall_kicks: 3,
         ..l
     };
     assert_eq!(restored, Flags::adopted());
 }
 
 #[test]
-fn the_shipped_coax_off_config_pins_the_legacy_geometry_it_was_calibrated_under() {
+fn the_shipped_coax_off_config_uses_the_built_in_template_and_pins_its_calibration() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/coax_off.toml");
     let c = Config::load(path).expect("configs/coax_off.toml loads");
     assert!(c.flags.kl_formed_rest);
-    assert!(!c.flags.kl_weld_motif);
-    assert!(!c.flags.kl_bkl_motif);
-    assert_eq!(c.flags.kl_template_source, crate::model::build::TemplateChoice::Coarse);
+    assert!(!c.flags.kl_weld_motif, "the formed rest and the motif weld cage both rest the welds");
+    // The built-in motif, as on the adopted path: no reference design is read.
+    assert_eq!(c.flags.kl_template_source, crate::model::build::TemplateChoice::Motif);
+    assert!(c.flags.clasp_scale == 1.0 && c.flags.stall_kicks == 0, "predates both");
     assert_eq!(c.flags.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
 }
 
@@ -815,4 +839,69 @@ fn a_config_carries_its_loop_roles_and_refuses_a_bad_one() {
     assert_eq!((l["1"], l["0_2"]), (Role::Close, Role::Join));
     assert!(Config::from_toml("[loops]\n\"1\" = \"shut\"\n").is_err());
     assert!(Config::from_toml("").expect("empty").loops.is_none());
+}
+
+#[test]
+fn junction_states_apply_to_dimers_by_default_and_parse_their_three_names() {
+    use crate::config::JunctionStates;
+    let a = Flags::adopted().assembly_junction_states;
+    assert_eq!(a, JunctionStates::Dimers);
+    assert!(a.applies(2) && !a.applies(1) && !a.applies(3), "adopted: two copies only");
+    assert!(JunctionStates::All.applies(5) && !JunctionStates::All.applies(1));
+    assert!(!JunctionStates::Off.applies(2));
+    assert_eq!(Flags::legacy_python().assembly_junction_states, JunctionStates::Off);
+    for n in JunctionStates::NAMES {
+        assert_eq!(JunctionStates::parse(n).expect("a name").as_str(), n);
+    }
+    assert!(JunctionStates::parse("true").is_err());
+}
+
+#[test]
+fn the_clasp_fold_refuses_a_retightening_with_nothing_softened_and_a_scale_outside_0_1() {
+    let e = Config::from_toml("[flags]\nclasp_scale = 1.0\nclasp_retighten = true\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("clasp_retighten") && e.contains("clasp_scale"), "{e}");
+    assert!(Config::from_toml("[flags]\nclasp_scale = 1.0\n").is_ok(), "the hinge rule turned off");
+    for bad in ["0.0", "-0.5", "1.5"] {
+        let e =
+            Config::from_toml(&format!("[flags]\nclasp_scale = {bad}\nclasp_retighten = false\n"))
+                .unwrap_err()
+                .to_string();
+        assert!(e.contains("outside (0, 1]"), "{bad}: {e}");
+    }
+    // Shipped: the two-stage fold at a quarter stiffness; the parity set folds in one stage.
+    let a = Flags::adopted();
+    assert!((a.clasp_scale - 0.01).abs() < 1e-12 && !a.clasp_retighten);
+    let l = Flags::legacy_python();
+    assert!(l.clasp_scale == 1.0 && !l.clasp_retighten);
+}
+
+#[test]
+fn the_axis_bend_onset_and_stall_kicks_refuse_values_that_mean_nothing() {
+    for bad in ["-1.0", "nan"] {
+        let t = format!("[flags]\naxis_bend_onset_deg = {bad}\n");
+        if let Ok(tbl) = t.parse::<toml::Table>() {
+            let e = Config::from_toml(&t).map(|_| ()).unwrap_err().to_string();
+            assert!(e.contains("axis_bend_onset_deg"), "{bad}: {e}");
+            drop(tbl);
+        }
+    }
+    let e = Config::from_toml("[flags]\nstall_kicks = 2\nstall_kick_nm = 0.0\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("stall_kick_nm") && e.contains("stall_kicks"), "{e}");
+    assert!(Config::from_toml("[flags]\nstall_kicks = 0\nstall_kick_nm = 0.0\n").is_ok());
+    assert!(Config::from_toml("[flags]\naxis_bend_onset_deg = 0.0\n").is_ok(), "0 is harmonic");
+    let a = Flags::adopted();
+    assert!((a.axis_bend_onset_deg - 2.2).abs() < 1e-12 && a.stall_kicks == 3);
+    assert!(a.clasp_isomer_other.is_empty(), "every clasp as drawn unless the user names one");
+}
+
+#[test]
+fn a_single_numeric_loop_key_is_accepted_for_the_other_isomer() {
+    let c = Config::from_toml("[flags]\nclasp_isomer_other = 1\n").expect("a numeric key");
+    assert_eq!(c.flags.clasp_isomer_other, "1");
+    let c = Config::from_toml("[flags]\nclasp_isomer_other = \"1, 5\"\n").expect("a list");
+    assert_eq!(crate::model::clasp::isomer_keys(&c.flags.clasp_isomer_other), ["1", "5"]);
 }

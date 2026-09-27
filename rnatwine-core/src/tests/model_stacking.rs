@@ -496,3 +496,41 @@ fn a_one_pair_segment_between_two_stacks_carries_a_seam_on_each_side() {
     assert!(tr.contains(&(25, 24, 100)), "{tr:?}");
     assert!(tr.contains(&(112, 111, 10)), "strand A of the second stack into the pair: {tr:?}");
 }
+
+#[test]
+fn a_seam_chain_whose_lowest_segment_is_interior_merges_whole() {
+    // A 33-bp duplex nicked twice on strand B, so three 11-bp segments stack end to end, then
+    // listed middle-first: the chain's lowest-indexed segment is interior, with a seam at each
+    // end. Entering there and walking one way would cut the chain and leave one join outside it.
+    let (r_bb, rise, delta, tw) = (0.7553_f64, AFORM_RISE_NM, 81.39_f64, 32.73_f64);
+    let mut rows = vec![[0.0; 3]; 110];
+    let mut pairs = Vec::new();
+    for k in 0..33 {
+        let om = tw.to_radians() * k as f64;
+        rows[k] = [r_bb * om.cos(), r_bb * om.sin(), rise * k as f64];
+        let b = [70, 100, 130][k / 11] - k;
+        let omb = om + delta.to_radians();
+        rows[b] = [r_bb * omb.cos(), r_bb * omb.sin(), rise * k as f64 - 0.2732];
+        pairs.push((k, b));
+    }
+    let pos = Positions::from_rows(&rows);
+    let mut segs = crate::solve::rigid::helix_segments(&pairs, 1);
+    assert_eq!(segs.len(), 3, "{segs:?}");
+    segs.swap(0, 1);
+    let seams = coaxial_seams(
+        &pos,
+        &segs,
+        crate::units::COAXIAL_STEP_MID_NM,
+        crate::units::COAXIAL_STEP_RUNG_DEG,
+    );
+    assert_eq!(seams.len(), 2, "{seams:?}");
+    let merged = merge_seam_segments(&segs, &seams);
+    assert_eq!(merged.len(), 1, "one run through both seams: {merged:?}");
+    assert_eq!(merged[0].len(), 33);
+    // Slot 0 is strand A along the whole run, in order.
+    let a: Vec<usize> = merged[0].iter().map(|&(x, _)| x).collect();
+    assert!(
+        a.windows(2).all(|w| w[1] == w[0] + 1) || a.windows(2).all(|w| w[0] == w[1] + 1),
+        "{a:?}"
+    );
+}

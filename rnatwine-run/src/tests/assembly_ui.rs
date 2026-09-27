@@ -101,6 +101,7 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
             },
         ],
         lattice: None,
+        pivots: Vec::new(),
     };
     assert_eq!(infer(&branching), None, "a branch is not a ring or a chain");
 
@@ -111,6 +112,7 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
             b: JoinSite { copy: 1, site: "2".into() },
         }],
         lattice: None,
+        pivots: Vec::new(),
     };
     // One site pairing a DIFFERENT one on the next copy is a partner, and is recovered.
     let l = infer(&across_sites).expect("a uniform cross-site join is a partner");
@@ -130,6 +132,7 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
             },
         ],
         lattice: None,
+        pivots: Vec::new(),
     };
     assert_eq!(infer(&drifting), None, "a partner that changes per step is outside the generator");
 
@@ -173,6 +176,7 @@ fn a_copy_no_join_reaches_is_refused() {
             b: JoinSite { copy: 1, site: "1".into() },
         }],
         lattice: None,
+        pivots: Vec::new(),
     };
     let errs = validate(&spec, &declared(&["1"]), Topology::Chain);
     assert!(errs.iter().any(|e| e.contains("copy 2") || e.contains("copies 2")), "{errs:?}");

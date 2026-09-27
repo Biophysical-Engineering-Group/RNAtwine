@@ -32,6 +32,20 @@ bulge_pairs = true
 bulge_rest = true
 capsule_radius_nm = "none"
 capsules = true
+# Clasp hinges are weak: the junction restraints on the stems of a loop the relax must pull
+# shut, or one joined to another copy, stay at 1% through the whole relax. Restoring them after
+# the fold fitted the deposits worse. clasp_isomer_other names clasps to close in their other
+# isomer; empty closes every clasp as drawn.
+clasp_isomer_other = ""
+clasp_retighten = false
+clasp_scale = 0.01
+# Helices bend smoothly but do not kink: the axis-bend term stiffens progressively from 2.2
+# degrees per step, phased in after its ramp.
+axis_bend_onset_deg = 2.2
+# A final relax that stalls is restarted from its own end, every site nudged by 0.03 nm, up to
+# three times; a kick is kept only if it converges or ends lower at the same status.
+stall_kicks = 3
+stall_kick_nm = 0.03
 coax_chain = false
 contact_mode = "quadratic"
 crossover_band = true

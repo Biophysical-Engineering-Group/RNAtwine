@@ -55,7 +55,7 @@ fn term_for(
     segs: &[Vec<(usize, usize)>],
     band: Option<(f64, f64)>,
 ) -> CrossoverAngle {
-    let js = find_junctions(pos, segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(pos, segs, COAXIAL_K_THETA, None, None);
     CrossoverAngle::new(
         pos,
         segs,
@@ -224,7 +224,7 @@ fn the_band_is_free_inside_and_penalised_outside() {
 fn arms_pointing_the_same_way_are_rejected_not_restrained() {
     // Large built bend beyond MAX_BUILT_BEND_DEG means the arms point the same way, not a bending crossover.
     let (pos, segs) = crossover_pair(11, 140.0, 2.3);
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None);
     let (accepted, rejected) =
         find_crossover_angles(&pos, &segs, N_REF_BP, MIN_STACK_BP, &js, MAX_BUILT_BEND_DEG);
     assert!(accepted.is_empty(), "a 90 deg bend must not be restrained");
@@ -248,7 +248,7 @@ fn a_stack_shorter_than_min_bp_yields_no_record() {
     // The junction still exists — it is the angle that is unreliable below
     // 8 bp, so the triple is skipped without being recorded as rejected.
     let (pos, segs) = crossover_pair(7, 0.0, 2.3);
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None);
     assert_eq!(js.len(), 1, "the junction is found");
     let t = term_for(&pos, &segs, None);
     assert_eq!(t.len(), 0, "no reliable direction from a 7-bp stack");
@@ -374,7 +374,7 @@ fn an_uncapped_instance_keeps_pulling_where_a_capped_one_has_saturated() {
     // 74 deg of bend is just inside MAX_BUILT_BEND_DEG and far past saturation: the
     // capped exponential is down by ~1e-6 there, which is the regime at issue.
     let (pos, segments) = crossover_pair(12, 74.0, 2.0);
-    let js = find_junctions(&pos, &segments, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segments, COAXIAL_K_THETA, None, None);
     let build = |cap: Option<f64>| {
         CrossoverAngle::new(
             &pos,
@@ -560,4 +560,52 @@ fn a_loop_on_a_stem_under_three_stacked_pairs_is_skipped_and_counted() {
     );
     assert_eq!((t.len(), t.n_short), (1, 0));
     assert_eq!(t.recs[0].a.len(), 6);
+}
+
+#[test]
+fn a_kl_coaxial_record_anchors_on_its_own_hairpins_not_a_nearer_bulge_elsewhere() {
+    // The straight stem-KL-stem chain, plus a decoy hairpin elsewhere in the chain whose bulge
+    // sits nearer the loop's first nucleotide than the loop's own bulge. An assembly packs
+    // copies close enough for this; the record must still restrain the loop's own stems.
+    let rise = 0.281_f64;
+    let mut rows: Vec<Vec3> = Vec::new();
+    let (mut pairs, mut kl_pairs, mut bulges) = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..18 {
+        let z = rise * k as f64;
+        let a = rows.len();
+        rows.push([-0.51, 0.0, z]);
+        rows.push([0.51, 0.0, z]);
+        match k {
+            6 | 13 => bulges.push((a, a + 1)),
+            7..=12 => {
+                kl_pairs.push((a, a + 1));
+                pairs.push((a, a + 1));
+            }
+            _ => pairs.push((a, a + 1)),
+        }
+    }
+    let n_real = rows.len();
+    let z_loop = rise * 7.0;
+    for k in 0..6 {
+        let a = rows.len();
+        rows.push([-2.0 - 0.3 * k as f64, 0.6, z_loop]);
+        rows.push([-2.0 - 0.3 * k as f64, 1.6, z_loop]);
+        pairs.push((a, a + 1));
+    }
+    let decoy = rows.len();
+    rows.push([-0.51, 0.15, z_loop]); // 0.15 nm from the loop's first nucleotide; its own bulge is 0.28
+    rows.push([-0.51, 1.2, z_loop]);
+    bulges.push((decoy, decoy + 1));
+    let pos = Positions::from_rows(&rows);
+    let kl = KlSpec { pairs: kl_pairs };
+    let (recs, info) =
+        kl_coaxial_records(&pos, &pairs, std::slice::from_ref(&kl), &bulges, 6, 1.02, 0.5);
+    assert_eq!(info.n_recs, 1, "{info:?}");
+    let r = &recs[0];
+    assert!(
+        r.far_a.iter().chain(&r.far_b).all(|&i| i < n_real),
+        "a stem from the decoy hairpin was restrained: far_a {:?}, far_b {:?}",
+        r.far_a,
+        r.far_b
+    );
 }

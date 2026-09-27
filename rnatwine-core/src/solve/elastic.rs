@@ -203,7 +203,7 @@ pub const TERM_ORDER: [&str; 11] = [
 
 impl OptionalTerms {
     /// Every attached term, in [`TERM_ORDER`].
-    fn attached_mut(&mut self) -> Vec<&mut dyn Term> {
+    pub(crate) fn attached_mut(&mut self) -> Vec<&mut dyn Term> {
         // Explicit list (not a loop) so the borrow checker sees disjoint field borrows; order must match TERM_ORDER.
         let mut out: Vec<&mut dyn Term> = Vec::with_capacity(TERM_ORDER.len());
         if let Some(t) = self.propeller.as_mut() {

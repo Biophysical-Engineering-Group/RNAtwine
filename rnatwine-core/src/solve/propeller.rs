@@ -159,6 +159,14 @@ pub fn propeller_pairs(
     out
 }
 
+/// The shaft through the two records' base-pair midpoints at `pos`, unit; `None` when they
+/// coincide.
+#[must_use]
+pub fn live_axis(pos: &Positions, pair_a: (usize, usize), pair_b: (usize, usize)) -> Option<Vec3> {
+    let mid = |p: (usize, usize)| scale(crate::linalg::add(pos.row(p.0), pos.row(p.1)), 0.5);
+    crate::linalg::normalized(sub(mid(pair_b), mid(pair_a)), 1e-9)
+}
+
 /// Signed relative propeller angle for one record, radians, folded onto `(-90, 90]` to remove
 /// the strand-order ambiguity (`phi` vs `phi +/- 180`).
 #[must_use]
@@ -211,9 +219,15 @@ pub struct PropellerTerm {
     pub recs: Vec<PropellerRecord>,
     /// Stiffness times scale.
     pub k: f64,
+    /// Read the shaft from the current coordinates (the two pairs' midpoints) instead of
+    /// the construction-time vector, so a rigid motion changes nothing.
+    pub live_shaft: bool,
     /// Finite-difference step, nm.
     pub h: f64,
     pub n_nt: usize,
+    /// Per-record stiffness factors, empty for all 1: set by
+    /// [`crate::model::clasp::weights`] on a clasp's stems.
+    pub weights: Vec<f64>,
 }
 
 impl PropellerTerm {
@@ -231,14 +245,26 @@ impl PropellerTerm {
         Self {
             recs: propeller_pairs(pos_built, segments, junctions, min_bp),
             k: k * scale_factor,
+            live_shaft: false,
             h,
             n_nt: pos_built.len(),
+            weights: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
         self.recs.len()
+    }
+
+    /// The shaft a record is read about: the construction-time vector, or the live one.
+    #[must_use]
+    pub fn shaft(&self, pos: &Positions, r: &PropellerRecord) -> Option<Vec3> {
+        if self.live_shaft {
+            live_axis(pos, r.pair_a, r.pair_b)
+        } else {
+            Some(r.axis)
+        }
     }
 
     #[must_use]
@@ -251,7 +277,12 @@ impl PropellerTerm {
     pub fn angles_deg(&self, pos: &Positions) -> Vec<f64> {
         self.recs
             .iter()
-            .map(|r| phi(pos, r.pair_a, r.pair_b, r.axis).unwrap_or(0.0).to_degrees())
+            .map(|r| {
+                self.shaft(pos, r)
+                    .and_then(|ax| phi(pos, r.pair_a, r.pair_b, ax))
+                    .unwrap_or(0.0)
+                    .to_degrees()
+            })
             .collect()
     }
 
@@ -260,7 +291,7 @@ impl PropellerTerm {
     pub fn deviation_deg(&self, pos: &Positions) -> Vec<f64> {
         self.recs
             .iter()
-            .map(|r| match phi(pos, r.pair_a, r.pair_b, r.axis) {
+            .map(|r| match self.shaft(pos, r).and_then(|ax| phi(pos, r.pair_a, r.pair_b, ax)) {
                 None => 0.0,
                 Some(p) => {
                     let d = p - r.rest;
@@ -275,14 +306,17 @@ impl PropellerTerm {
     pub fn e_batch(&self, pos: &Positions) -> Vec<f64> {
         self.recs
             .iter()
-            .map(|r| match phi(pos, r.pair_a, r.pair_b, r.axis) {
-                // A degenerate projection (norm below 1e-9 nm) yields 0 energy here,
-                // matching the batch path's floor at 1e-12 used by the solver.
-                None => 0.0,
-                Some(p) => {
-                    let d = p - r.rest;
-                    let d = wrap_half_turn(d);
-                    0.5 * self.k * d * d
+            .enumerate()
+            .map(|(ri, r)| {
+                match self.shaft(pos, r).and_then(|ax| phi(pos, r.pair_a, r.pair_b, ax)) {
+                    // A degenerate projection (norm below 1e-9 nm) yields 0 energy here,
+                    // matching the batch path's floor at 1e-12 used by the solver.
+                    None => 0.0,
+                    Some(p) => {
+                        let d = p - r.rest;
+                        let d = wrap_half_turn(d);
+                        0.5 * self.k * d * d * self.weights.get(ri).copied().unwrap_or(1.0)
+                    }
                 }
             })
             .collect()
@@ -349,6 +383,12 @@ impl crate::solve::Term for PropellerTerm {
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
+    }
+
+    fn clear_weights(&mut self) -> usize {
+        let n = self.weights.iter().filter(|&&w| w != 1.0).count();
+        self.weights.clear();
+        n
     }
 }
 

@@ -198,6 +198,9 @@ pub struct CrossoverAngle {
     pub cap: Option<f64>,
     /// Nucleotide count, for gradient sizing.
     pub n_nt: usize,
+    /// Per-record stiffness factors (scaling `k` and `cap` together), empty for all 1: set
+    /// by [`crate::model::clasp::weights`] on a clasp's stems.
+    pub weights: Vec<f64>,
     /// The slot name — `"crossover"` or `"kl_coax"`.
     slot: &'static str,
 }
@@ -257,6 +260,7 @@ impl CrossoverAngle {
             k: k_theta * scale_factor,
             cap: cap_kcal.map(|c| c * PN_NM_PER_KCAL * scale_factor),
             n_nt,
+            weights: Vec::new(),
             slot,
         }
     }
@@ -289,7 +293,8 @@ impl CrossoverAngle {
             return 0.0;
         }
         let mut e = 0.0;
-        for r in &self.recs {
+        for (ri, r) in self.recs.iter().enumerate() {
+            let w = self.weights.get(ri).copied().unwrap_or(1.0);
             let p_a = centroid_of(pos, &r.far_a);
             let p_j = centroid_of(pos, &r.mid);
             let p_b = centroid_of(pos, &r.far_b);
@@ -320,12 +325,12 @@ impl CrossoverAngle {
                 Some(cap) => {
                     let x = 0.5 * self.k * d * d / cap;
                     let ex = (-x).exp();
-                    e += cap * (1.0 - ex);
-                    self.k * d * ex // smooth, -> 0 when saturated
+                    e += w * (cap * (1.0 - ex));
+                    w * (self.k * d * ex) // smooth, -> 0 when saturated
                 }
                 None => {
-                    e += 0.5 * self.k * d * d;
-                    self.k * d
+                    e += w * (0.5 * self.k * d * d);
+                    w * (self.k * d)
                 }
             };
             let s = (1.0 - c * c).max(1e-12).sqrt();
@@ -376,6 +381,12 @@ impl crate::solve::Term for CrossoverAngle {
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
+    }
+
+    fn clear_weights(&mut self) -> usize {
+        let n = self.weights.iter().filter(|&&w| w != 1.0).count();
+        self.weights.clear();
+        n
     }
 }
 
@@ -456,11 +467,18 @@ pub fn kl_coaxial_records(
         let formed = (gap - kl_target_nm).abs() < formed_tol_nm;
 
         // Anchor on the closest individual nucleotide, which finds the bulge on
-        // each hairpin whether or not the interface has formed.
+        // each hairpin whether or not the interface has formed. Only a bulge of this
+        // loop's own hairpins qualifies (within the half's length plus its two flanks
+        // along the strand): in an assembly another hairpin's bulge can sit within
+        // reach, and anchoring there restrains two stems that do not flank the loop.
+        let window = kp.len() + 2;
         let mut ends: Vec<usize> = Vec::new();
         for nt in [kp[0].0, kp[0].1, kp[kp.len() - 1].0, kp[kp.len() - 1].1] {
             let mut best: Option<(f64, usize)> = None;
             for (&c, &partner) in &aa {
+                if c.abs_diff(nt) > window && partner.abs_diff(nt) > window {
+                    continue;
+                }
                 let d = norm(sub(pos.row(c), pos.row(nt)))
                     .min(norm(sub(pos.row(partner), pos.row(nt))));
                 if d < 1.2 && best.is_none_or(|(bd, _)| d < bd) {

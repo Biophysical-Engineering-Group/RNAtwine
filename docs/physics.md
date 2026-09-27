@@ -262,6 +262,12 @@ interior step's members (both diagonals, the missing bending triples, the twist 
 the one-turn chords) at the same stiffness, rested on its own built geometry, so an
 already-relaxed design pays nothing. The coaxial-junction strut and the seam braces stay.
 
+The seams chain stacks into runs for the twist and axis-bend terms (`merge_seam_segments`).
+Each chain is entered at its free end, found by walking out from its lowest-numbered stack:
+entered at an interior stack, it was cut there, and the joins behind that stack went
+unrestrained by bending, which put the numbering, not the structure, in charge of where a
+helix could kink.
+
 ### Reproduced axis tilt in the stacking fixture
 
 The rise fixture's reference series is [0.290594, 0.276581, 0.263700, 0.256041, 0.256038,
@@ -414,6 +420,58 @@ the turn between two axis estimates each averaging three windows, a coherent ben
 five steps, whose thermal value `sqrt(5h / Lp) / 5` = 1.75 deg/step is below the ceiling.
 Real RNA localises sharp bends at bulges, kink-turns, internal loops and junctions, so a
 stack where the cap stays active suggests a motif the segmentation is missing.
+
+### Clasps: weak hinges and two isomers (`model/clasp.rs`, `pipeline.rs`)
+
+A clasp is a kissing loop the relax has to pull shut, because it is drawn open (its worst drawn
+rung beyond `KL_WAS_CLOSED_MAX_NM` = 1.5 nm, the report's "travelled" test), or one joined to
+another copy; a loop left open by its role is neither. Its stems are the stacks holding the
+first paired nucleotide within `CLASP_STEM_REACH` = 3 steps outside each loop half.
+
+The crossover-angle, propeller and curl records on those stems are scaled by `clasp_scale`
+(0.01) through the whole relax, so a clasp's hinge is weak: a closing clasp pulls the junction it
+attaches through into the conformer it needs. `clasp_retighten` restores full stiffness after
+the fold; it is off, since restoring or re-resting the hinges both fitted the deposits worse.
+The rule reads loop geometry, roles and joins only, so a circular permutation of the strand
+softens the same stems. A design with no clasp keeps empty weights and is bit-identical.
+
+A clasp closes in one of two isomers, like hands clasped with either thumb on top: the young and
+mature deposits of one barrel tile (7PTK, 7PTL) differ this way. `clasp_isomer_other` names the loops to close the
+other way. Each named loop's hairpins start turned 180 degrees about their own stem axes
+(`other_isomer_start`), and a join through it places the partner copy from the loop interface
+turned 180 degrees about the loop duplex's screw axis (`half_turn`). Both turns are needed:
+either alone leaves strain in the loop terms (633 pN*nm in the register term with the stem
+turn only, 286 in the loop stacking with the interface turn only, on the 9ZCC barrel dimer), and
+with both the loop forms unstrained. Samples hold a mix, so the choice is the user's.
+
+### Progressive helix stiffening (`solve/axisbend.rs`)
+
+With `axis_bend_onset_deg` above 0 the axis-bend term is `k (d^2/2 + d^4 / (4 ks^2))` for a
+window `d` off its rest, `ks` the onset: bending costs what the harmonic did up to about the
+onset and stiffens beyond it, so a helix bends smoothly but does not kink at one step. Beyond
+`AXIS_BEND_LINEAR_BEYOND` = 3 onsets it continues linearly at the slope reached there, so a
+window built far off cannot dominate a line search. The law is harmonic through the stiffness
+ramp, then phased in at full stiffness with the onset at 8, 4 and 2 times its target
+(`AXIS_BEND_ONSET_PHASE_IN`) before the final relax: charged at once, a start built sharply
+bent failed in its first iterations. The adopted 2.2 deg/step is the softest onset that removed
+the young barrel tile's kinks without failing a start; onsets from 1.0 to 3.0 left the other test
+designs where the seam fix alone puts them.
+
+### Stall kicks (`pipeline.rs`)
+
+A final relax whose gradient ratio stays above `STALL_GRAD_RATIO` is restarted from its own end
+with every site displaced by a Gaussian of `stall_kick_nm` (0.03 nm, a tenth of a base-pair
+step), up to `stall_kicks` (3) times while it stays stalled. A kick is kept only if it converges
+where the current result did not, or ends lower at the same status, so a converged result is
+never touched. The generator is seeded (`STALL_KICK_SEED`), so a run is reproducible; a
+different seed can land a stalled case slightly differently. The report lists every kick.
+
+### Junctions across strand breaks (`solve/junction.rs`)
+
+A crossover or linker junction needs its two stacks joined along one strand: the sequence gap
+is measured only between nucleotides of the same strand. Before, stacks merely numbered next to
+each other across a break (an assembly copy boundary, a multi-strand tile's strand ends) were
+joined, with rests read from the placement. A coaxial stack across a nick is still found.
 
 ### Other term constants
 

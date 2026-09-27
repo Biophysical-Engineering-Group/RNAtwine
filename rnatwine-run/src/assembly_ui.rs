@@ -89,7 +89,7 @@ impl Layout {
                 });
             }
         }
-        Some(AssemblySpec { copies: self.copies, joins, lattice: None })
+        Some(AssemblySpec { copies: self.copies, joins, lattice: None, pivots: Vec::new() })
     }
 }
 

@@ -33,7 +33,7 @@ fn crossover_fixture(
 const SCALE: f64 = crate::units::CURL_SCALE_LEGACY;
 
 fn term_for(pos: &Positions, segs: &[Vec<(usize, usize)>]) -> CurlTerm {
-    let js = find_junctions(pos, segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(pos, segs, COAXIAL_K_THETA, None, None);
     CurlTerm::new(pos, segs, &js, K_CURL, SCALE, MIN_AXIS_BP, CURL_FD_H)
 }
 

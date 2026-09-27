@@ -60,9 +60,11 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + assembly_place_all_joins; - min_kl_bp (retired); + loop_roles_default = 98;
     // - rigid_seed, rigid_seed_maxiter, rigid_seed_merge_stacked, assembly_stage_shells,
     // assembly_join_parent_frame, assembly_clearance, backbone_rest_ideal, linker_rebuild,
-    // akl_pairing_repair (retired) = 89.
-    assert_eq!(knobs().len(), 89, "the editable-knob count moved");
-    assert_eq!(NOT_KNOBS.len(), 3);
+    // akl_pairing_repair (retired) = 89; + assembly_junction_states = 90;
+    // + propeller_live_shaft = 91; + clasp_scale, clasp_retighten = 93;
+    // + axis_bend_onset_deg, stall_kicks, stall_kick_nm = 96 (clasp_isomer_other is not one).
+    assert_eq!(knobs().len(), 96, "the editable-knob count moved");
+    assert_eq!(NOT_KNOBS.len(), 4);
 }
 
 #[test]
@@ -424,6 +426,7 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
             "assembly_palindromic_sites",
             "assembly_join_duplex",
             "assembly_place_all_joins",
+            "assembly_junction_states",
             "assembly_expand",
             "assembly_reference",
             "loop_roles_default"
@@ -602,6 +605,7 @@ fn a_written_assembly_block_reloads_as_the_same_spec() {
             })
             .collect(),
         lattice: None,
+        pivots: Vec::new(),
     };
     let text = to_config_toml_with(&Flags::adopted(), Some(&spec));
     let back = Config::from_toml(&text).expect("the app's own output must reload");

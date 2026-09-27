@@ -26,16 +26,25 @@ rnatwine --version
 rnatwine relax mydesign.dat --pdb mydesign_relaxed.pdb
 ```
 
-The wheel carries the compiled CLI: no Rust toolchain or system library is involved
-at install time, and the headless crates link nothing but libc. One wheel per platform
-serves every Python version (tag `py3-none-<platform>`). Linux x86_64/aarch64, macOS
-arm64/x86_64 and Windows x64 wheels are built by `.github/workflows/wheels.yml` on a
-`v*` tag.
+`pip install .` compiles the CLI from source, so it needs:
 
-From a checkout, `pip install .` builds the same wheel. `pyproject.toml` pins the
-cargo profile to `release`, and that is required: a `dev`-profile build returns
-slightly different solved energies (float contraction in the optimiser), so its
-numbers would not match a released wheel.
+- Python 3.9 or newer and pip (pip fetches the build backend, maturin, itself);
+- Rust 1.98 or newer, e.g. from [rustup](https://rustup.rs);
+- a C linker: Xcode Command Line Tools on macOS (`xcode-select --install`), `gcc`
+  on Linux (`build-essential` on Debian/Ubuntu), or Visual Studio Build Tools with
+  "Desktop development with C++" on Windows;
+- network access on the first build, for maturin and the Rust crates.
+
+No other system library is needed; the binary links nothing but the C library. The
+build takes a few minutes: the release profile optimises the whole program at once.
+`pyproject.toml` pins the cargo profile to `release`, and that is required: a
+`dev`-profile build returns slightly different solved energies (float contraction in
+the optimiser), so its numbers would not match a released wheel.
+
+A prebuilt wheel carries the compiled CLI and needs none of the above. One wheel per
+platform serves every Python version (tag `py3-none-<platform>`); Linux
+x86_64/aarch64, macOS arm64/x86_64 and Windows x64 wheels are built by
+`.github/workflows/wheels.yml` on a `v*` tag.
 
 The GUI is not in the wheel. `rnatwine-app` is a separate artifact built by
 `release.yml`; the wheel names only `rnatwine-cli`, whose dependency tree CI checks

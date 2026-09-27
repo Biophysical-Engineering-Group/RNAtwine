@@ -112,7 +112,7 @@ fn split_duplex(n_bp: usize) -> (Positions, Vec<Vec<(usize, usize)>>) {
 #[test]
 fn two_collinear_touching_stacks_classify_as_coaxial() {
     let (pos, segs) = split_duplex(6);
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None);
     assert_eq!(js.len(), 1, "one junction between two stacks");
     assert_eq!(js[0].kind, JunctionKind::Coaxial, "{:?}", js[0]);
     assert_eq!(js[0].n_linker, 0, "sequence-adjacent, no linker");
@@ -133,13 +133,13 @@ fn a_reference_angle_overrides_the_ideal_coaxial_rest() {
     let (pos, segs) = split_duplex(6);
     let mut refs = BTreeMap::new();
     refs.insert((0usize, 1usize), 0.123_f64);
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, Some(&refs));
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, Some(&refs), None);
     assert_eq!(js[0].kind, JunctionKind::Coaxial);
     assert!((js[0].rest_angle - 0.123).abs() < 1e-15);
     // `junction_reference` round-trips: measuring a design and feeding the
     // result back leaves every junction at zero deviation by construction.
     let measured = junction_reference(&pos, &segs, COAXIAL_K_THETA);
-    let js2 = find_junctions(&pos, &segs, COAXIAL_K_THETA, Some(&measured));
+    let js2 = find_junctions(&pos, &segs, COAXIAL_K_THETA, Some(&measured), None);
     for r in junction_report(&js2) {
         assert!(r.deviation_deg < 1e-9, "{r:?}");
     }
@@ -163,7 +163,7 @@ fn a_sideways_displaced_stack_classifies_as_crossover_not_coaxial() {
         })
         .collect();
     let pos = Positions::from_rows(&moved);
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None);
     assert_eq!(js.len(), 1);
     assert_eq!(js[0].kind, JunctionKind::Crossover, "{:?}", js[0]);
     assert!(js[0].end_sep_nm > COAXIAL_END_SEP_NM);
@@ -187,7 +187,7 @@ fn an_unpaired_gap_classifies_as_a_linker_with_length_scaled_stiffness() {
     }
     let pos = Positions::from_rows(&rows);
     let segs = vec![apairs.clone(), apairs.iter().map(|&(i, j)| (base + i, base + j)).collect()];
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None);
     assert_eq!(js.len(), 1, "{js:?}");
     assert_eq!(js[0].kind, JunctionKind::Linker, "{:?}", js[0]);
     assert_eq!(js[0].seq_gap, 3, "nt 11 to nt 14");
@@ -201,7 +201,7 @@ fn an_unpaired_gap_classifies_as_a_linker_with_length_scaled_stiffness() {
 #[test]
 fn coaxial_stack_edges_restrain_the_closest_nucleotide_pair() {
     let (pos, segs) = split_duplex(6);
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None);
     let (e, r, k) = coaxial_stack_edges(&pos, &segs, None, COAXIAL_K_SEP, &js).unwrap();
     assert_eq!(e.len(), 1, "one coaxial junction, one edge");
     assert_eq!(k, vec![COAXIAL_K_SEP]);
@@ -227,7 +227,7 @@ fn coaxial_stack_edges_restrain_the_closest_nucleotide_pair() {
 fn coaxial_stack_edges_refuse_the_midpoint_separation_as_a_rest_length() {
     let (pos, pairs) = duplex(6, 32.73, 0.281, 0.7553, 81.39);
     let segs = vec![pairs];
-    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None);
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None);
     let e = coaxial_stack_edges(&pos, &segs, Some(COAXIAL_MIDPOINT_SEP_NM), COAXIAL_K_SEP, &js);
     assert!(e.is_err(), "the documented pre-strain trap must be rejected");
     // A different explicit rest length is fine.
@@ -253,4 +253,39 @@ fn min_abs_difference_matches_the_quadratic_form() {
     }
     assert_eq!(min_abs_difference(&xs, &ys), want);
     assert_eq!(min_abs_difference(&[5], &[5]), 0);
+}
+
+/// Two 6-bp stacks 10 nm apart, numbered one after the other: nucleotides 0..12 and 12..24.
+fn two_distant_stacks() -> (Positions, Vec<Vec<(usize, usize)>>) {
+    let (a, pa) = duplex(6, 32.73, 0.281, 0.7553, 81.39);
+    let mut rows: Vec<Vec3> = a.rows().collect();
+    rows.extend(a.rows().map(|r| [r[0] + 10.0, r[1], r[2]]));
+    let pb: Vec<(usize, usize)> = pa.iter().map(|&(i, j)| (i + 12, j + 12)).collect();
+    (Positions::from_rows(&rows), vec![pa, pb])
+}
+
+#[test]
+fn stacks_numbered_next_to_each_other_across_a_strand_break_are_not_joined() {
+    use crate::model::strands::{StrandSource, Strands};
+    let (pos, segs) = two_distant_stacks();
+    // One strand: a crossover between them (sequence gap 1, far apart, so not coaxial).
+    let one = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, Some(&Strands::single(24)));
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].kind, JunctionKind::Crossover);
+    assert_eq!(one, find_junctions(&pos, &segs, COAXIAL_K_THETA, None, None), "None is one strand");
+    // A strand break between nucleotides 11 and 12, as between two assembly copies: nothing.
+    let two = Strands::from_starts(&[0, 12], 24, StrandSource::Topology).expect("two strands");
+    assert!(find_junctions(&pos, &segs, COAXIAL_K_THETA, None, Some(&two)).is_empty());
+}
+
+#[test]
+fn a_coaxial_stack_across_a_nick_is_kept() {
+    use crate::model::strands::{StrandSource, Strands};
+    let (pos, segs) = split_duplex(6);
+    // Strand A runs 0..12, strand B 12..24; break it at the nick between the two stacks.
+    let nicked =
+        Strands::from_starts(&[0, 6, 12, 18], 24, StrandSource::Topology).expect("strands");
+    let js = find_junctions(&pos, &segs, COAXIAL_K_THETA, None, Some(&nicked));
+    assert_eq!(js.len(), 1);
+    assert_eq!(js[0].kind, JunctionKind::Coaxial, "{:?}", js[0]);
 }

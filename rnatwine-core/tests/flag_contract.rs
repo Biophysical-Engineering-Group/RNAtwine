@@ -67,8 +67,8 @@ fn the_coax_off_config_loads_and_carries_the_recipes_flags() {
     assert!(f.kl_formed_rest, "coax_off must set kl_formed_rest");
     assert_eq!(f.kl_stem_k, Some(3.0e3), "the [constants] override must route onto the flag");
     assert!(!f.coax_chain, "coax_off sets coax_chain false");
-    assert_eq!(f.kl_template_source, TemplateChoice::Coarse, "the approved fold used coarse");
-    assert!(!f.kl_weld_motif, "the approved fold had no motif weld cage");
+    assert_eq!(f.kl_template_source, TemplateChoice::Motif, "the built-in template; no reference");
+    assert!(!f.kl_weld_motif, "the formed rest replaces the motif weld cage");
     assert_eq!(f.twist_axis, rnatwine_core::solve::twist::TwistAxis::Midpoint);
     assert!((f.k_stack_scale - 1.0).abs() < 1e-12);
     assert_eq!(f.k_diagonal_bend, Some(3676.0));

@@ -628,3 +628,50 @@ fn a_ramp_stage_reports_its_scale_iterations_and_termination() {
     assert!(done.line().contains("0.1") && done.line().contains("42"));
     assert!(done.line().contains("converged"));
 }
+
+#[test]
+fn the_progressive_law_is_harmonic_near_rest_stiffer_past_the_onset_and_linear_far_out() {
+    let (m, pairs) = ideal_stack(20, units::K_STACK_SCALE);
+    let mut t = AxisBendTerm::new(m.n(), &[pairs], &[], 1.0, &m.pos0);
+    let (eh, _) = t.law(0.01);
+    let ks = 2.2_f64.to_radians();
+    t.onset_inv2 = 1.0 / (ks * ks);
+    // Well under the onset the law costs what the harmonic does.
+    let (e_small, _) = t.law(0.05 * ks);
+    let harmonic = 0.5 * t.k * (0.05 * ks) * (0.05 * ks);
+    assert!((e_small / harmonic - 1.0).abs() < 0.01, "{e_small} vs {harmonic}");
+    // At the onset it is half again the harmonic; at twice the onset, three times.
+    for (x, ratio) in [(1.0, 1.5), (2.0, 3.0)] {
+        let d = x * ks;
+        assert!((t.law(d).0 / (0.5 * t.k * d * d) - ratio).abs() < 1e-9, "at {x} onsets");
+    }
+    // Beyond the linear threshold the force is constant and continuous, and it is odd.
+    let dc = AXIS_BEND_LINEAR_BEYOND * ks;
+    let (e_in, f_in) = t.law(dc * (1.0 - 1e-9));
+    let (e_out, f_out) = t.law(dc * (1.0 + 1e-9));
+    assert!((e_in - e_out).abs() < 1e-6 * e_in && (f_in - f_out).abs() < 1e-6 * f_in);
+    assert!((t.law(2.0 * dc).1 - f_out).abs() < 1e-9 * f_out, "linear beyond the threshold");
+    assert_eq!(t.law(-dc).1, -t.law(dc).1);
+    // An infinite multiplier (the phase-in's first state) is the harmonic exactly.
+    t.onset_mul = f64::INFINITY;
+    assert_eq!(t.law(0.01).0, eh);
+}
+
+#[test]
+fn the_gradient_matches_a_finite_difference_under_the_progressive_law() {
+    let (mut m, pairs) = ideal_stack(20, units::K_STACK_SCALE);
+    let mut t = AxisBendTerm::new(m.n(), &[pairs.clone()], &[], 1.0, &m.pos0);
+    // An onset low enough that the arc probes all three branches of the law.
+    let ks = 0.3_f64.to_radians();
+    t.onset_inv2 = 1.0 / (ks * ks);
+    m.terms.axis_bend = Some(t);
+    m.pos0 = arc_seed(&m.pos0, &pairs, 30.0);
+    let p = crate::solve::gradcheck::check_gradient(&mut m, None, 40, 1.0e-7, 0.01, 7);
+    assert!(p.passes(1.0e-4), "gradient probe failed: {p:?}");
+}
+
+#[test]
+fn the_onset_phase_in_walks_down_to_the_target() {
+    assert!(AXIS_BEND_ONSET_PHASE_IN.windows(2).all(|w| w[0] > w[1]));
+    assert!(AXIS_BEND_ONSET_PHASE_IN.iter().all(|&m| m > 1.0), "the final relax runs at x1");
+}

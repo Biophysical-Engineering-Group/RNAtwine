@@ -210,6 +210,59 @@ impl LoopRoleDefault {
     }
 }
 
+/// Which assemblies solve every stacking state of the four-way junctions next to their joined
+/// sites (`session::solve_junction_states`); see [`crate::model::junction_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JunctionStates {
+    /// Never: every junction keeps its drawn stacking.
+    Off,
+    /// Two-copy assemblies only: at most 16 solves where it applies.
+    Dimers,
+    /// Every assembly of two or more copies that is not a lattice.
+    All,
+}
+
+impl JunctionStates {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 3] = ["off", "dimers", "all"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => Self::NAMES[0],
+            Self::Dimers => Self::NAMES[1],
+            Self::All => Self::NAMES[2],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "off" => Ok(Self::Off),
+            "dimers" => Ok(Self::Dimers),
+            "all" => Ok(Self::All),
+            other => Err(Error::Inconsistent(format!(
+                "assembly_junction_states = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+
+    /// Whether an assembly of `copies` copies solves its junction states.
+    #[must_use]
+    pub fn applies(self, copies: usize) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Dimers => copies == 2,
+            Self::All => copies >= 2,
+        }
+    }
+}
+
 /// The adopted flag set. A field's name doubles as its `[flags]` TOML key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flags {
@@ -239,6 +292,9 @@ pub struct Flags {
     pub curl_term: bool,
     /// Crossover propeller restraint.
     pub propeller_term: bool,
+    /// Read each propeller record's shaft from the current coordinates, so the term is
+    /// invariant under a rigid motion (`solve::propeller::PropellerTerm::live_shaft`).
+    pub propeller_live_shaft: bool,
     /// Bend-diagonal stiffness override, pN/nm. `None` leaves the builder's value.
     pub k_diagonal_bend: Option<f64>,
     /// Natural-crossover-angle restraint.
@@ -337,6 +393,21 @@ pub struct Flags {
     pub contact_mode: String,
     /// Crossover-restraint scale.
     pub crossover_scale: f64,
+    /// Scale on the crossover, propeller and curl restraints on a clasp's stems during the
+    /// fold (`model::clasp`); 1 leaves them as they are.
+    pub clasp_scale: f64,
+    /// After the fold, restore the clasp stems' full stiffness and relax again from there.
+    pub clasp_retighten: bool,
+    /// Loop keys, comma-separated, whose clasp closes in the other of its two isomers
+    /// (`model::clasp`); empty for every clasp as drawn.
+    pub clasp_isomer_other: String,
+    /// Onset of the axis-bend term's progressive stiffening, degrees per step; 0 keeps it
+    /// harmonic.
+    pub axis_bend_onset_deg: f64,
+    /// Relaxes from a perturbed start when the final relax stalls, at most this many.
+    pub stall_kicks: usize,
+    /// Standard deviation of each site's displacement in a stall kick, nm.
+    pub stall_kick_nm: f64,
     /// Curl scale.
     pub curl_scale: f64,
     /// Bend-balance stiffness.
@@ -466,6 +537,9 @@ pub struct Flags {
     /// rigid fit, instead of only the joins to the copy the walk reached it from and only
     /// while they agree within one rung.
     pub assembly_place_all_joins: bool,
+    /// Which assemblies solve every stacking state of the four-way junctions next to their
+    /// joined sites and keep the lowest energy (`model::junction_state`).
+    pub assembly_junction_states: JunctionStates,
 
     /// Relax over per-stack rigid-plus-bend coordinates between the reduced pre-solves and
     /// every continuation: eight parameters per helical stack, three per unpaired
@@ -496,6 +570,7 @@ impl Default for Flags {
             kl_half_rigid: true,
             curl_term: true,
             propeller_term: true,
+            propeller_live_shaft: false,
             k_diagonal_bend: None,
             crossover_natural: true,
             crossover_band: true,
@@ -545,6 +620,12 @@ impl Default for Flags {
             capsule_radius_nm: None,
             contact_mode: "quadratic".to_string(),
             crossover_scale: 8.0,
+            clasp_scale: 0.01,
+            clasp_retighten: false,
+            clasp_isomer_other: String::new(),
+            axis_bend_onset_deg: 2.2,
+            stall_kicks: 3,
+            stall_kick_nm: 0.03,
             curl_scale: crate::units::CURL_SCALE,
             kl_bend_balance_k: 8.0e4,
             kl_coaxial_n_stem: 6,
@@ -592,6 +673,7 @@ impl Default for Flags {
             assembly_palindromic_sites: true,
             assembly_join_duplex: false,
             assembly_place_all_joins: true,
+            assembly_junction_states: JunctionStates::Dimers,
             bend_polish: false,
             bend_polish_maxiter: crate::solve::dombend::BEND_POLISH_MAXITER,
         }
@@ -636,6 +718,13 @@ impl Flags {
             assembly_place_all_joins: false,
             assembly_reference: AssemblyReference::Built,
             loop_roles_default: LoopRoleDefault::Close,
+            assembly_junction_states: JunctionStates::Off,
+            clasp_scale: 1.0,
+            clasp_retighten: false,
+            clasp_isomer_other: String::new(),
+            axis_bend_onset_deg: 0.0,
+            stall_kicks: 0,
+            stall_kick_nm: 0.03,
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
@@ -777,7 +866,12 @@ impl FlagValue {
             Self::Float(_) => Self::Float(req_f64(key, v)?),
             Self::OptFloat(_) => Self::OptFloat(opt_f64(key, v)?),
             Self::Uint(_) => Self::Uint(req_usize(key, v)?),
-            Self::Text(_) => Self::Text(req_str(key, v)?),
+            // An integer given for a text flag is its decimal string (a numeric loop key,
+            // `--set clasp_isomer_other=1`); the flag's own setter still validates it.
+            Self::Text(_) => match v {
+                toml::Value::Integer(i) => Self::Text(i.to_string()),
+                _ => Self::Text(req_str(key, v)?),
+            },
             Self::OptText(_) => Self::OptText(Some(req_str(key, v)?)),
         })
     }
@@ -1002,6 +1096,20 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.propeller_term = x),
         help: "solve::propeller::PropellerTerm — crossover propeller",
         note: None,
+    },
+    FlagSpec {
+        name: "propeller_live_shaft",
+        get: |f| FlagValue::Bool(f.propeller_live_shaft),
+        set: |f, v| v.boolean().map(|x| f.propeller_live_shaft = x),
+        help: "solve::propeller::PropellerTerm::live_shaft - read each crossover's propeller \
+               shaft from the current coordinates instead of the built ones",
+        note: Some(
+            "OFF by default. FALSE measures each crossover's propeller angle about a shaft fixed \
+             when the model is built, so rotating the whole structure rigidly changes the term's \
+             energy (a relaxed 6HB-C tile: 9.4 -> 58.8 pN*nm; 5HTA: 1.4 -> 90.0) and every \
+             crossover is held to the lab frame. TRUE reads the shaft through the two base-pair \
+             midpoints each evaluation, which makes the term invariant, like every other term.",
+        ),
     },
     FlagSpec {
         name: "k_diagonal_bend",
@@ -1624,6 +1732,93 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "clasp_scale",
+        get: |f| FlagValue::Float(f.clasp_scale),
+        set: |f, v| v.float().map(|x| f.clasp_scale = x),
+        help: "model::clasp - scale on the crossover, propeller and curl restraints on the stems \
+               of a clasp (a loop drawn open, which the relax pulls shut, or one joined to another \
+               copy); 1 turns the rule off",
+        note: Some(
+            "In (0, 1]. A loop left open by its role is not a clasp. The stems are the stacks \
+             holding the first paired nucleotide within 3 steps outside each loop half. A clasp's \
+             hinge is weak: it lets a closing clasp pull the junction it attaches through into \
+             the conformer it needs, where fixed stiffness charges for it everywhere. The adopted \
+             0.01 keeps the hinges weak through the whole relax (clasp_retighten off): restoring \
+             them after the fold, or re-resting them where it left them, fitted the deposits \
+             worse. A design with no clasp is unchanged.",
+        ),
+    },
+    FlagSpec {
+        name: "clasp_retighten",
+        get: |f| FlagValue::Bool(f.clasp_retighten),
+        set: |f, v| v.boolean().map(|x| f.clasp_retighten = x),
+        help: "model::clasp - after the fold, restore the clasp stems' full stiffness and relax \
+               again from the folded structure",
+        note: Some(
+            "The second stage of a two-stage fold: the conformer is chosen soft and matured \
+             stiff, and an assembly's junction-state search ranks its states on the soft stage's \
+             energy, where the choice is made. The report's energy is the matured one. Refused \
+             with clasp_scale = 1, which softens nothing to restore.",
+        ),
+    },
+    FlagSpec {
+        name: "clasp_isomer_other",
+        get: |f| FlagValue::Text(f.clasp_isomer_other.clone()),
+        set: |f, v| {
+            f.clasp_isomer_other = v.text()?;
+            Ok(())
+        },
+        help: "model::clasp - loop keys, comma-separated, whose clasp closes in its other isomer",
+        note: Some(
+            "A clasp closes in one of two isomers, like hands clasped with either thumb on top. \
+             Empty (the default) closes every clasp as drawn. A named loop closes the other way: \
+             each of its hairpins starts turned 180 degrees about its own stem, and a join through \
+             it places the partner copy from the loop interface turned 180 degrees about the loop \
+             duplex's axis. Both turns are needed; either alone leaves strain in the loop terms. \
+             Samples hold a mix, so which one to model is the user's choice. A key naming no \
+             loop of the design is refused when the design is built.",
+        ),
+    },
+    FlagSpec {
+        name: "axis_bend_onset_deg",
+        get: |f| FlagValue::Float(f.axis_bend_onset_deg),
+        set: |f, v| v.float().map(|x| f.axis_bend_onset_deg = x),
+        help: "solve::axisbend - onset of progressive helix stiffening, degrees per step; 0 is \
+               harmonic",
+        note: Some(
+            "E = k (d^2/2 + d^4 / (4 ks^2)) for a window d off its rest: bending costs what it \
+             did up to about the onset and stiffens beyond it, so a helix bends smoothly but does \
+             not kink; linear beyond 3 onsets. Phased in at full stiffness after the axis-bend \
+             ramp, the onset from 8x down to its target, so a start built sharply bent is not \
+             charged the stiff law at once. The adopted 2.2 is the softest onset that removed \
+             the kinks without failing a start; 1.2 was stiffer and fitted no better. Inert \
+             without axis_bend, like the other scales of a term that is off.",
+        ),
+    },
+    FlagSpec {
+        name: "stall_kicks",
+        get: |f| FlagValue::Uint(f.stall_kicks),
+        set: |f, v| v.uint().map(|x| f.stall_kicks = x),
+        help: "pipeline - relaxes from a perturbed start when the final relax stalls; 0 is off",
+        note: Some(
+            "A stalled relax (gradient ratio above the converged range) is restarted from its \
+             own end with every site displaced by a seeded Gaussian of stall_kick_nm, up to this \
+             many times while it stays stalled. A kick is kept only if it converges where the \
+             current result did not, or ends lower at the same status, so a converged result is \
+             never touched and the outcome is deterministic. The report lists every kick.",
+        ),
+    },
+    FlagSpec {
+        name: "stall_kick_nm",
+        get: |f| FlagValue::Float(f.stall_kick_nm),
+        set: |f, v| v.float().map(|x| f.stall_kick_nm = x),
+        help: "pipeline - standard deviation of a stall kick's per-site displacement, nm",
+        note: Some(
+            "Small against a base-pair step (0.28 nm): enough to leave a flat stretch of the \
+             energy, not to change the fold.",
+        ),
+    },
+    FlagSpec {
         name: "curl_scale",
         get: |f| FlagValue::Float(f.curl_scale),
         set: |f, v| v.float().map(|x| f.curl_scale = x),
@@ -2241,6 +2436,30 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "assembly_junction_states",
+        get: |f| FlagValue::Text(f.assembly_junction_states.as_str().to_string()),
+        set: |f, v| {
+            f.assembly_junction_states = JunctionStates::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "session::solve_junction_states - \"dimers\" (adopted) or \"all\" solves an assembly \
+               in every stacking state of the four-way junctions next to its joined sites and \
+               keeps the lowest energy; \"off\" keeps every junction as drawn",
+        note: Some(
+            "\"dimers\" by default: two-copy assemblies only, since the search costs up to 16 \
+             solves; \"all\" extends it to larger assemblies, \"off\" (the legacy set) disables \
+             it. A four-way junction stacks its four helix ends in two pairings; the \
+             drawing fixes one, and a copy joined through a loop on one of the junction's arms \
+             can favour the other (the junction pivots, every end staying stacked). TRUE builds \
+             each terminal junction whose moving pieces carry a joined site in both states \
+             (model::junction_state::pivot - the other state from the drawn junction's own stack \
+             and crossover geometry), solves every combination (at most 16), and keeps the \
+             lowest-energy converged solve; the assembly notices list every state and its \
+             energy. A config naming [[assembly.pivot]] solves only the state it names. Single \
+             copies and lattices are unchanged.",
+        ),
+    },
+    FlagSpec {
         name: "assembly_palindromic_sites",
         get: |f| FlagValue::Bool(f.assembly_palindromic_sites),
         set: |f, v| v.boolean().map(|x| f.assembly_palindromic_sites = x),
@@ -2390,8 +2609,40 @@ impl Flags {
     /// [`Error::Inconsistent`] for `kl_weld_motif` or `kl_bkl_motif` without the motif
     /// template, `kl_weld_motif` together with `kl_formed_rest`, `axis_bend` together with
     /// `curvature_wall`, `ss_linker_free` without `backbone_wall`, or a reduced pre-solve
-    /// with a zero budget or alongside another.
+    /// with a zero budget or alongside another, a negative or non-finite axis-bend onset, or
+    /// stall kicks of zero size.
     pub fn check_combinations(&self) -> Result<()> {
+        if !(self.clasp_scale > 0.0 && self.clasp_scale <= 1.0) {
+            return Err(Error::Inconsistent(format!(
+                "clasp_scale = {} is outside (0, 1]: it scales the clasp stems' restraints down \
+                 for the fold, 1 leaving them as they are, and 0 or less would leave those \
+                 junctions unrestrained or pushing the wrong way",
+                self.clasp_scale
+            )));
+        }
+        if self.clasp_retighten && self.clasp_scale == 1.0 {
+            return Err(Error::Inconsistent(
+                "clasp_retighten = true with clasp_scale = 1 restores a stiffness nothing \
+                 softened, and would report a second relax as the maturation of a fold that \
+                 never happened. Set clasp_scale below 1, or clasp_retighten = false"
+                    .into(),
+            ));
+        }
+        if !(self.axis_bend_onset_deg >= 0.0 && self.axis_bend_onset_deg.is_finite()) {
+            return Err(Error::Inconsistent(format!(
+                "axis_bend_onset_deg = {} is not a bend rate: it is where the axis-bend term \
+                 starts to stiffen, degrees per step, with 0 keeping it harmonic",
+                self.axis_bend_onset_deg
+            )));
+        }
+        if self.stall_kicks > 0 && !(self.stall_kick_nm > 0.0 && self.stall_kick_nm.is_finite()) {
+            return Err(Error::Inconsistent(format!(
+                "stall_kicks = {} with stall_kick_nm = {} restarts a stalled relax from the \
+                 place it stalled, which reproduces the stall. Set stall_kick_nm above 0, or \
+                 stall_kicks = 0",
+                self.stall_kicks, self.stall_kick_nm
+            )));
+        }
         if self.kl_template_source != crate::model::build::TemplateChoice::Motif
             && (self.kl_weld_motif || self.kl_bkl_motif)
         {

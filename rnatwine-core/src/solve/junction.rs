@@ -228,13 +228,22 @@ pub fn linker_stiffness(n_nt: usize) -> f64 {
 ///
 /// `reference_angles` maps `(body_a, body_b)` to a measured rest angle; without one,
 /// angles fall back to the built value. Joins stacks within `MAX_SEQ_GAP` in sequence.
+///
+/// With `strands`, a crossover or linker needs the two stacks joined along ONE strand: the
+/// gap is measured only between nucleotides of the same strand, so two stacks that are merely
+/// numbered next to each other across a strand break (one assembly copy's 3' end and the
+/// next copy's 5' end, or two strands of a multi-strand design) are not joined. A coaxial
+/// junction is a stacking contact, not a strand connection, and is kept across a nick as
+/// before. `None` treats the design as one strand.
 #[must_use]
 pub fn find_junctions(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
     coaxial_k: f64,
     reference_angles: Option<&BTreeMap<(usize, usize), f64>>,
+    strands: Option<&crate::model::strands::Strands>,
 ) -> Vec<Junction> {
+    let strands = strands.filter(|s| !s.is_single());
     let axes: Vec<Vec3> = segments.iter().map(|s| stack_axis(pos, s)).collect();
     let nts: Vec<Vec<usize>> = segments
         .iter()
@@ -253,16 +262,23 @@ pub fn find_junctions(
         for b in (a + 1)..segments.len() {
             // Minimum |i - j| over the two nucleotide sets. Both are sorted, so a
             // merge walk replaces an O(n*m) double comprehension.
-            let gap = min_abs_difference(&nts[a], &nts[b]);
+            let mut gap = min_abs_difference(&nts[a], &nts[b]);
             if gap > MAX_SEQ_GAP {
                 continue;
             }
-            let n_link = gap.saturating_sub(1);
+            let mut n_link = gap.saturating_sub(1);
             let ang = dot(axes[a], axes[b]).clamp(-1.0, 1.0).acos();
 
             let end_sep = min_end_separation(ends[a], ends[b]);
             let collinear = (PI - ang).abs().min(ang) < collinear_tol;
             let is_coaxial = n_link == 0 && end_sep < COAXIAL_END_SEP_NM && collinear;
+            if let (false, Some(s)) = (is_coaxial, strands) {
+                gap = min_abs_difference_on(&nts[a], &nts[b], |x, y| s.same_strand(x, y));
+                if gap > MAX_SEQ_GAP {
+                    continue;
+                }
+                n_link = gap.saturating_sub(1);
+            }
 
             let reference = reference_angles.and_then(|m| m.get(&(a, b)).copied());
 
@@ -303,6 +319,25 @@ fn min_abs_difference(xs: &[usize], ys: &[usize]) -> usize {
         best = best.min(x.abs_diff(y));
         if best == 0 {
             return 0;
+        }
+        if x < y {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    best
+}
+
+/// Minimum `|x - y|` over two sorted, deduplicated index lists, counting only pairs `same`
+/// accepts; `usize::MAX` when it accepts none. Exact for a `same` that holds on contiguous
+/// index ranges (strands): the closest accepted pair is adjacent in the merged order.
+fn min_abs_difference_on(xs: &[usize], ys: &[usize], same: impl Fn(usize, usize) -> bool) -> usize {
+    let (mut i, mut j, mut best) = (0usize, 0usize, usize::MAX);
+    while i < xs.len() && j < ys.len() {
+        let (x, y) = (xs[i], ys[j]);
+        if same(x, y) {
+            best = best.min(x.abs_diff(y));
         }
         if x < y {
             i += 1;
@@ -386,7 +421,7 @@ pub fn junction_reference(
     segments: &[Vec<(usize, usize)>],
     coaxial_k: f64,
 ) -> BTreeMap<(usize, usize), f64> {
-    find_junctions(pos_reference, segments, coaxial_k, None)
+    find_junctions(pos_reference, segments, coaxial_k, None, None)
         .into_iter()
         .map(|j| ((j.body_a, j.body_b), j.built_angle))
         .collect()
@@ -507,7 +542,8 @@ pub fn domain_groups(
         }
     }
     if include_coaxial {
-        for j in find_junctions(pos, segments, COAXIAL_K_THETA, None) {
+        // Coaxial only, which strand breaks do not change.
+        for j in find_junctions(pos, segments, COAXIAL_K_THETA, None, None) {
             if j.kind == JunctionKind::Coaxial {
                 uf.union(j.body_a, j.body_b);
             }

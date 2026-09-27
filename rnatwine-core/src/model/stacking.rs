@@ -581,13 +581,29 @@ pub fn merge_seam_segments(
     // a pure cycle has none, so start at its head instead.
     let mut order: Vec<usize> = in_seam.iter().copied().collect();
     order.sort_unstable();
-    for &start in &order {
-        if used[start] {
+    for &seed in &order {
+        if used[seed] {
             continue;
         }
-        // Prefer entering at an end that has no link: the head if it is free, else the
-        // tail if that is free, else (a cycle) the head.
-        let enter_tail = link.contains_key(&(start, false)) && !link.contains_key(&(start, true));
+        // Enter at the chain's free end, found by walking out of the seed's head: the lowest
+        // segment of a chain can be interior, and entering there would cut the chain at it,
+        // leaving the joins behind it unrestrained. A pure cycle has no free end: its head.
+        let (start, enter_tail) = {
+            let (mut cur, mut out_tail, mut steps) = (seed, false, 0usize);
+            loop {
+                match link.get(&(cur, out_tail)) {
+                    None => break (cur, out_tail),
+                    Some(&(next, next_end_tail, _)) => {
+                        if next == seed || steps > n {
+                            break (seed, false);
+                        }
+                        cur = next;
+                        out_tail = !next_end_tail;
+                        steps += 1;
+                    }
+                }
+            }
+        };
         let mut run = Vec::new();
         let (mut cur, mut entered_at_tail, mut swap) = (start, enter_tail, false);
         loop {

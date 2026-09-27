@@ -458,3 +458,61 @@ fn loop_roles_resolve_given_over_saved_over_the_default_and_refuse_a_stranger() 
     let legacy = crate::session::loop_roles(&f, &Flags::legacy_python()).expect("legacy");
     assert!(legacy.iter().all(|l| l.role == Role::Close));
 }
+
+#[test]
+fn a_design_without_a_four_way_junction_has_only_its_drawn_state() {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    let fx = rnatwine_fixture::labelled("session-junction-states", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let key = CaseInputs::read(&fx.dat, &fx.forces, &fx.txt).expect("reads").pkf.kissing_loops[0]
+        .key
+        .clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let states = junction_states(&files, &spec).expect("enumerates");
+    assert_eq!(
+        states,
+        vec![Vec::new()],
+        "two helices joined by one crossover have no four-way junction"
+    );
+}
+
+#[test]
+fn every_term_is_invariant_under_a_rigid_motion_once_the_propeller_shaft_is_live() {
+    let fx = rnatwine_fixture::labelled("session-rigid-invariance", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let mut flags = Flags::adopted();
+    flags.plain_maxiter = 1;
+    flags.propeller_live_shaft = true;
+    let solved = solve_blocking_spec(&files, &flags, None, &BuildSpec::Design, None, None)
+        .expect("solves")
+        .expect("not cancelled");
+    let mut model = solved.case.model.clone();
+    let p = solved.pos.clone();
+    let (c, s, c2, s2) = (0.6_f64.cos(), 0.6_f64.sin(), 1.1_f64.cos(), 1.1_f64.sin());
+    let rows: Vec<[f64; 3]> = (0..p.len())
+        .map(|i| {
+            let r = p.row(i);
+            let x = [c * r[0] - s * r[1], s * r[0] + c * r[1], r[2]];
+            [x[0] + 3.0, c2 * x[1] - s2 * x[2] - 7.0, s2 * x[1] + c2 * x[2] + 11.0]
+        })
+        .collect();
+    let q = Positions::from_rows(&rows);
+    let e0 = model.energy_gradient_full(&p, false, true).terms.unwrap_or_default();
+    let e1 = model.energy_gradient_full(&q, false, true).terms.unwrap_or_default();
+    assert!(
+        e0.iter().any(|(n, _)| *n == "propeller"),
+        "the fixture carries a propeller term: {e0:?}"
+    );
+    for ((name, a), (_, b)) in e0.iter().zip(&e1) {
+        assert!(
+            (a - b).abs() <= 1e-6 * (1.0 + a.abs()),
+            "{name}: {a} before, {b} after a rigid motion"
+        );
+    }
+}

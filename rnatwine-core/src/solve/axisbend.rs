@@ -84,7 +84,20 @@ pub struct AxisBendTerm {
     /// Windows NOT restrained because their built reading is not a duplex bend, as
     /// `(window index in the offered set, built curvature deg/step)`.
     pub dropped: Vec<(usize, f64)>,
+    /// `1 / onset^2`, rad^-2, for the progressive law; 0 keeps the harmonic one. Set from
+    /// [`crate::config::Flags::axis_bend_onset_deg`].
+    pub onset_inv2: f64,
+    /// Multiplier on the onset while it is phased in: `INFINITY` is harmonic, 1 the target law.
+    pub onset_mul: f64,
 }
+
+/// Beyond this multiple of the onset the progressive law continues linearly at the slope it
+/// reached there (C1), so a window built far off cannot dominate the line search.
+pub const AXIS_BEND_LINEAR_BEYOND: f64 = 3.0;
+
+/// The onset multipliers the progressive law is phased in through at full stiffness, after the
+/// stiffness ramp and before the final relax at the target onset.
+pub const AXIS_BEND_ONSET_PHASE_IN: [f64; 3] = [8.0, 4.0, 2.0];
 
 /// Built curvature above which a window is dropped rather than rested, degrees per step:
 /// the curvature wall's ceiling. No duplex step bends this far; such a reading straddles a
@@ -135,7 +148,16 @@ impl AxisBendTerm {
             steps.push(*s);
             rest.push(if r.to_degrees() > AXIS_BEND_REST_FLOOR_DEG { r } else { 0.0 });
         }
-        Self { windows, steps, rest, k: K_AXIS_BEND * scale_factor, n_nt, dropped }
+        Self {
+            windows,
+            steps,
+            rest,
+            k: K_AXIS_BEND * scale_factor,
+            n_nt,
+            dropped,
+            onset_inv2: 0.0,
+            onset_mul: 1.0,
+        }
     }
 
     #[must_use]
@@ -179,19 +201,45 @@ impl AxisBendTerm {
         (tapered, off, min_axis, min_comb)
     }
 
+    /// Energy and its derivative for a window `d` rad/step off its rest. Harmonic,
+    /// `k d^2 / 2`, unless an onset is set: then `k (d^2/2 + d^4 / (4 ks^2))` with `ks` the
+    /// onset times [`Self::onset_mul`], so bending costs what it did up to about the onset and
+    /// stiffens beyond it, linear past [`AXIS_BEND_LINEAR_BEYOND`] onsets.
+    #[must_use]
+    pub fn law(&self, d: f64) -> (f64, f64) {
+        let inv = if self.onset_mul.is_finite() {
+            self.onset_inv2 / (self.onset_mul * self.onset_mul)
+        } else {
+            0.0
+        };
+        if inv == 0.0 {
+            return (0.5 * self.k * d * d, self.k * d);
+        }
+        let k = self.k;
+        let dc = AXIS_BEND_LINEAR_BEYOND / inv.sqrt();
+        let ad = d.abs();
+        if ad <= dc {
+            (k * (0.5 * d * d + 0.25 * d * d * d * d * inv), k * (d + d * d * d * inv))
+        } else {
+            let ec = k * (0.5 * dc * dc + 0.25 * dc * dc * dc * dc * inv);
+            let sc = k * (dc + dc * dc * dc * inv);
+            (ec + sc * (ad - dc), sc * d.signum())
+        }
+    }
+
     /// Energy, writing the gradient into a zeroed `3N` buffer.
     pub fn accumulate(&self, pos: &Positions, grad: &mut [f64]) -> f64 {
         let mut e_tot = 0.0;
         for (idx, w) in self.windows.iter().enumerate() {
             let Some(a) = window_axes(pos, w) else { continue };
             let d = curvature_from_axes(&a, w) - self.rest[idx];
-            let e = 0.5 * self.k * d * d;
+            let (e, de) = self.law(d);
             // The conditioning taper multiplies the window's energy, so the gradient
             // carries both halves of the product rule.
             let wt = a.weight();
             e_tot += wt * e;
             if wt > 0.0 {
-                scatter_gradient(&a, w, wt * self.k * d, grad);
+                scatter_gradient(&a, w, wt * de, grad);
             }
             scatter_weight_gradient(&a, w, e, grad);
         }

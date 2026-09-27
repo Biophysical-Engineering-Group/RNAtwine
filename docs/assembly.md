@@ -69,6 +69,72 @@ fraction. `rnatwine loops <design>` lists the loops, those needing a decision fi
 itself by default or with another joined site (`assembly_ui::Layout::partners`), so a
 cross-site join is set up without writing the join list by hand.
 
+## Joins through a loop that closes on its own tile
+
+A kissing loop the tile closes on itself (halves drawn within `OPEN_LOOP_NM`, 10 nm, whether
+drawn closed or a clasp the relax pulls shut) can still join copies: two copies swap partners, each copy's 5' half pairing the other copy's 3' half. The
+placement fits the next copy's half onto the partner slot of the first copy's half, and for
+such a loop that slot is filled by the first copy's own other half, so the fit alone starts
+the copies on top of each other.
+
+Instead each half's hairpin arm (the stacked stem from the loop back to where the pairing
+or the stack breaks, usually a crossover) is turned 90 degrees about its stem base, both
+arms toward one direction, before the copies are placed (`model::arm_swing`). The drawn
+arms and eight directions around the loop axis (out of the tile's plane on either side, in
+the plane on either side, and the diagonals) are each placed and scored by the contacts
+they start with, between copies and between an arm and its own tile; the fewest wins.
+Only the start moves: the rests are the drawn ones, so the arms' hinges pull back toward
+the drawing and the relax sets the angle. A copy that keeps such a loop closed starts with
+its arms as drawn. The report's assembly block names the direction and every candidate's
+count. When a loop's halves do not sit in two separate hairpin arms, the copies start as
+the fit places them and the block says so.
+
+### Clasp isomers across a join
+
+A join through a loop named in `clasp_isomer_other` places the partner copy from the other
+isomer's interface: the motif's partner half turned 180 degrees about the loop duplex's axis.
+The single copy the copies are placed from is relaxed from the named clasps' turned hairpins,
+so every copy carries that isomer. On the barrel dimer deposited as 9ZCC the drawn isomer puts the barrels
+11.7 nm apart at 85 degrees; the other isomer puts them 10.4 nm apart at 45 degrees, against
+9.9 nm and 31 degrees in the deposit, which is a twist-corrected variant of the modelled tile.
+
+## Junction stacking states
+
+Four helix ends meet at a four-way junction, joined around it by four strand steps; two of
+the steps stack (the helices continue coaxially across a nick) and two cross over, and the
+drawing fixes which. The junction can stack the other way: each helix hands its stack to the
+neighbour across a crossover, so the stacked steps become crossovers and the crossovers
+stacks. Every helix end stays stacked; the junction pivots. A copy joined through a loop on
+one of the junction's arms can favour the pivoted state, which the drawing never shows.
+
+`model::junction_state::pivot` builds that state from the drawn junction's own geometry:
+going around the junction in strand order, each helix end takes the pose its predecessor
+(`turn = 1`) or successor (`turn = -1`) had in the drawing, and one rigid motion returns the
+anchored helix (the largest piece) to its place. Every stack and crossover of the pivoted
+junction then has exactly the drawn stack and crossover geometry; nothing is fitted. The
+pivot is applied to the drawing before any rest is read, so the whole model is built on the
+pivoted state as it is on the drawn one. Only a terminal junction pivots: its three moving
+pieces are unbranched stem-loops carrying no other junction. Kissing-loop pairs are left out
+when the junctions are found, since they would join the pieces a junction separates.
+
+`assembly_junction_states` chooses when every state is tried:
+
+- `"dimers"` (adopted): two-copy assemblies;
+- `"all"`: every assembly of two or more copies that is not a lattice;
+- `"off"` (the legacy set): every junction as drawn.
+
+When it applies, each terminal junction whose moving pieces carry a joined site is solved
+drawn and pivoted (both turns when they differ), every combination at most 16, and the
+lowest-energy converged solve is kept. The assembly block lists every state with its energy
+and gradient ratio and marks the one kept; a state whose solve stalls is never kept while
+another converged. A single state is named with `[[assembly.pivot]]`, which solves only it:
+
+```toml
+[[assembly.pivot]]
+steps = [474, 505, 542, 566]   # the four strand steps, by the 0-based 5' nucleotide of each
+turn = 1                       # optional; 1 (the default) or -1
+```
+
 ## Refusals
 
 Read at config load, so a contradictory block never reaches a solve:
@@ -82,9 +148,12 @@ Read at config load, so a contradictory block never reaches a solve:
 - `[assembly.lattice]` together with `[[assembly.join]]`
 - an odd `rows` for a closed tube
 - an unknown key anywhere in the block
+- an `[[assembly.pivot]]` with other than four distinct steps, a `turn` other than 1 or
+  -1, or together with a lattice
 
 A join naming a pseudoknot key the design does not declare is refused when the model is
-built, where the design's key list is in hand to name in the message.
+built, where the design's key list is in hand to name in the message; so is a pivot whose
+steps are not a terminal four-way junction of the design.
 
 ## What is built
 

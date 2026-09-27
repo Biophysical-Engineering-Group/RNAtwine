@@ -214,6 +214,9 @@ pub struct CurlTerm {
     pub n_nt: usize,
     /// Rest azimuths in degrees, precomputed.
     rest_deg: Vec<f64>,
+    /// Per-record stiffness factors, empty for all 1: set by
+    /// [`crate::model::clasp::weights`] on a clasp's stems.
+    pub weights: Vec<f64>,
 }
 
 impl CurlTerm {
@@ -238,6 +241,7 @@ impl CurlTerm {
             min_bp,
             n_nt: pos_built.len(),
             rest_deg,
+            weights: Vec::new(),
         }
     }
 
@@ -327,7 +331,7 @@ impl CurlTerm {
                 continue;
             };
             let d = wrap180(a.to_degrees() - self.rest_deg[i]).to_radians();
-            out[i] = 0.5 * self.k * d * d;
+            out[i] = 0.5 * self.k * d * d * self.weights.get(i).copied().unwrap_or(1.0);
         }
         out
     }
@@ -410,6 +414,12 @@ impl crate::solve::Term for CurlTerm {
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
+    }
+
+    fn clear_weights(&mut self) -> usize {
+        let n = self.weights.iter().filter(|&&w| w != 1.0).count();
+        self.weights.clear();
+        n
     }
 }
 

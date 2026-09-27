@@ -28,6 +28,34 @@ pub const K_STACK_SCALE_DEFAULT: f64 = crate::units::K_STACK_SCALE;
 /// Truss rescale on the staged route.
 pub const K_STACK_SCALE_STAGED: f64 = 1.0;
 
+/// The soft stage of a clasp fold, recorded before the full stiffness came back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClaspFold {
+    /// Energy with the clasp stems softened, pN*nm. The junction-state search ranks on this.
+    pub energy: f64,
+    /// Its gradient ratio.
+    pub grad_ratio: f64,
+    /// Its iterations.
+    pub n_iter: usize,
+}
+
+/// One stall kick: a relax from the stalled result with every site displaced.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StallKick {
+    /// Energy and gradient ratio of the result the kick started from.
+    pub energy_before: f64,
+    pub grad_ratio_before: f64,
+    /// Energy and gradient ratio the kicked relax ended at.
+    pub energy_after: f64,
+    pub grad_ratio_after: f64,
+    pub n_iter: usize,
+    /// Whether the kicked result replaced the one it started from.
+    pub kept: bool,
+}
+
+/// Seed of the stall kicks' displacements, so a run is reproducible.
+pub const STALL_KICK_SEED: u64 = 1;
+
 /// Idempotence flags and per-term counters for the adopted model assembly.
 ///
 /// Caller-owned: passed in explicitly so re-assembling onto a fresh record can't double-restrain the model.
@@ -122,6 +150,21 @@ pub struct AssemblyState {
     pub n_crossover: usize,
     /// Capsule pairs after same-chain exclusion.
     pub n_capsule_pairs: usize,
+    /// Capsule floors removed between copies of an assembly.
+    pub n_capsule_unfloored: usize,
+    /// Keys of the clasps whose stems the fold softened (`model::clasp`).
+    pub clasps: Vec<String>,
+    /// Crossover, propeller and curl records softened on those stems.
+    pub n_clasp_softened: usize,
+    /// The fold's result before `clasp_retighten` restored full stiffness; `None` when nothing
+    /// was softened or the flag is off.
+    pub clasp_fold: Option<ClaspFold>,
+    /// The clasp hairpins turned for their other isomer (`clasp_isomer_other`).
+    pub clasp_isomer_turns: Vec<crate::model::clasp::HairpinTurn>,
+    /// The progressive axis-bend law's phase-in stages; `scale` is the onset multiplier.
+    pub axis_bend_phase_in: Vec<crate::solve::axisbend::AxisBendRampStage>,
+    /// Every stall kick tried on the final relax, in order.
+    pub stall_kicks: Vec<StallKick>,
     /// What the cage/helix boundary brace wrote.
     pub motif_brace: crate::model::motifseam::BoundaryBrace,
     /// Caged motifs given a steric envelope of their own.
@@ -240,7 +283,13 @@ pub fn build_solve_model(
     // ── coaxial junction restraints ──
     // Idempotent: appends edges, so a second call would double-restrain.
     if !state.coaxial_added {
-        let js = jnc::find_junctions(&p0, &case.segments, jnc::COAXIAL_K_THETA, None);
+        let js = jnc::find_junctions(
+            &p0,
+            &case.segments,
+            jnc::COAXIAL_K_THETA,
+            None,
+            Some(&case.strands),
+        );
         let (e, r, k) =
             jnc::coaxial_stack_edges(&p0, &case.segments, None, jnc::COAXIAL_K_SEP, &js)?;
         append_struts(&mut case.model, &e, &r, &k);
@@ -372,7 +421,13 @@ pub fn build_solve_model(
             state.n_seam_stack_bends = triples.len();
             state.seam_stacked = true;
         }
-        let js = jnc::find_junctions(&p0, &case.segments, jnc::COAXIAL_K_THETA, None);
+        let js = jnc::find_junctions(
+            &p0,
+            &case.segments,
+            jnc::COAXIAL_K_THETA,
+            None,
+            Some(&case.strands),
+        );
         state.n_seam_stack_junction = seams_with_junction_strut(&mine, &js);
         seams = mine;
     }
@@ -682,10 +737,36 @@ pub fn build_solve_model(
         }
     }
 
+    // ── clasps (`model::clasp`): the stems whose junction restraints the fold softens ──
+    // The term blocks below rebuild their terms on every call, so the counts start afresh.
+    state.clasps.clear();
+    state.n_clasp_softened = 0;
+    let clasp_stems: Vec<bool> = if flags.clasp_scale == 1.0 {
+        Vec::new()
+    } else {
+        let joined: std::collections::HashSet<&str> = case
+            .assembly
+            .as_ref()
+            .map(|a| a.joins.iter().map(|j| j.key.as_str()).collect())
+            .unwrap_or_default();
+        let found =
+            crate::model::clasp::clasps(&case.kissing_loops, &case.pos_built, &joined, |k| {
+                case.unrestrained_loops.contains_key(k)
+            });
+        state.clasps = found.iter().map(|k| k.key.clone()).collect();
+        crate::model::clasp::stems(case.pos_built.len(), &case.segments, &found)
+    };
+
     // ── curl ──
     if flags.curl_term {
-        let js = jnc::find_junctions(&p0, &case.segments, jnc::COAXIAL_K_THETA, None);
-        let t = cu::CurlTerm::new(
+        let js = jnc::find_junctions(
+            &p0,
+            &case.segments,
+            jnc::COAXIAL_K_THETA,
+            None,
+            Some(&case.strands),
+        );
+        let mut t = cu::CurlTerm::new(
             &p0,
             &case.segments,
             &js,
@@ -694,6 +775,12 @@ pub fn build_solve_model(
             crate::units::MIN_AXIS_BP,
             cu::CURL_FD_H,
         );
+        t.weights = crate::model::clasp::weights(
+            &t.recs.iter().map(|r| Some((r.body_a, r.body_b))).collect::<Vec<_>>(),
+            &clasp_stems,
+            flags.clasp_scale,
+        );
+        state.n_clasp_softened += t.weights.iter().filter(|&&w| w != 1.0).count();
         if t.len() > 0 {
             state.n_curl = t.len();
             case.model.terms.curl = Some(Box::new(t));
@@ -702,8 +789,14 @@ pub fn build_solve_model(
 
     // ── propeller ──
     if flags.propeller_term {
-        let js = jnc::find_junctions(&p0, &case.segments, jnc::COAXIAL_K_THETA, None);
-        let t = prp::PropellerTerm::new(
+        let js = jnc::find_junctions(
+            &p0,
+            &case.segments,
+            jnc::COAXIAL_K_THETA,
+            None,
+            Some(&case.strands),
+        );
+        let mut t = prp::PropellerTerm::new(
             &p0,
             &case.segments,
             &js,
@@ -712,6 +805,13 @@ pub fn build_solve_model(
             flags.propeller_scale,
             prp::PROPELLER_FD_H,
         );
+        t.live_shaft = flags.propeller_live_shaft;
+        t.weights = crate::model::clasp::weights(
+            &t.recs.iter().map(|r| Some((r.body_a, r.body_b))).collect::<Vec<_>>(),
+            &clasp_stems,
+            flags.clasp_scale,
+        );
+        state.n_clasp_softened += t.weights.iter().filter(|&&w| w != 1.0).count();
         if t.len() > 0 {
             state.n_propeller = t.len();
             case.model.terms.propeller = Some(Box::new(t));
@@ -794,7 +894,11 @@ pub fn build_solve_model(
         let excl = unformed_kl_pairs(case, &p0);
         let (segs, n_cut) = curvature_family_segments(case, flags, &seams, &p0, &excl);
         state.n_register_cuts = n_cut;
-        let t = abm::AxisBendTerm::new(p0.len(), &segs, &excl, 1.0, &p0);
+        let mut t = abm::AxisBendTerm::new(p0.len(), &segs, &excl, 1.0, &p0);
+        if flags.axis_bend_onset_deg > 0.0 {
+            let ks = flags.axis_bend_onset_deg.to_radians();
+            t.onset_inv2 = 1.0 / (ks * ks);
+        }
         if !t.is_empty() {
             state.n_axis_bend = t.len();
             state.axis_bend_max_rest_deg = t.max_rest_deg();
@@ -863,7 +967,13 @@ pub fn build_solve_model(
 
     // Not zero at built geometry by design: it carries the lattice's stored tension.
     if flags.crossover_natural {
-        let js = jnc::find_junctions(&p0, &case.segments, jnc::COAXIAL_K_THETA, None);
+        let js = jnc::find_junctions(
+            &p0,
+            &case.segments,
+            jnc::COAXIAL_K_THETA,
+            None,
+            Some(&case.strands),
+        );
         let band = if flags.crossover_band {
             Some((cx::NATURAL_BEND_LO_DEG, cx::NATURAL_BEND_HI_DEG))
         } else {
@@ -874,7 +984,7 @@ pub fn build_solve_model(
         } else {
             jnc::CROSSOVER_K_THETA_FROM_STACKING
         };
-        let t = cx::CrossoverAngle::new(
+        let mut t = cx::CrossoverAngle::new(
             &p0,
             &case.segments,
             crate::units::NATURAL_CROSSOVER_ANGLE_DEG,
@@ -887,56 +997,22 @@ pub fn build_solve_model(
             cx::MAX_BUILT_BEND_DEG,
             flags.crossover_scale,
         );
+        t.weights = crate::model::clasp::weights(
+            &t.recs.iter().map(|r| r.bodies).collect::<Vec<_>>(),
+            &clasp_stems,
+            flags.clasp_scale,
+        );
+        state.n_clasp_softened += t.weights.iter().filter(|&&w| w != 1.0).count();
         state.n_crossover = t.len();
         case.model.terms.crossover = Some(Box::new(t));
     }
 
     // ── volumetric helix exclusion ──
     if flags.capsules {
-        // Same pseudo-segments as the other attach site, grouped by coaxial chain with same-chain pairs dropped.
-        let kl_pairs: Vec<Vec<(usize, usize)>> =
-            case.kissing_loops.iter().map(|k| k.pairs.clone()).collect();
-        let pseudo = cap::segments_with_closable_loops(&case.segments, &kl_pairs, flags.min_bp);
-        let (chains, _unstacked) =
-            cst::coax_chains(&p0, &case.segments, &case.kissing_loops, true, true);
         let radius = flags.capsule_radius_nm.unwrap_or(cap::HELIX_RADIUS_NM);
-        // Each caged motif's own envelope, sized by its own declared geometry. A motif
-        // that declares no usable spacing yields no envelope rather than a guessed one.
-        let motifs: Vec<cap::MotifEnvelope> = if flags.motif_capsule {
-            case.motif_lock
-                .locked
-                .iter()
-                .filter_map(|m| {
-                    cap::motif_radius_nm(&m.sites, &m.declared_nm)
-                        .map(|r| cap::MotifEnvelope { sites: m.sites.clone(), radius_nm: r })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        state.n_motif_envelope = motifs.len();
-        // `k_rep` reaches the capsule term as its cylinder stiffness — the
-        // only route by which the default touches the solved energy.
-        let build = |groups| {
-            cap::CapsuleContact::with_motifs(
-                &p0,
-                &pseudo,
-                flags.min_bp,
-                radius,
-                flags.k_rep,
-                cap::BP_PER_CAPSULE,
-                true,
-                cap::FLOOR_MARGIN_NM,
-                true,
-                cap::SINGLE_STRAND_RADIUS_NM,
-                groups,
-                &motifs,
-            )
-        };
-        // Groups are keyed to the capsule list, so build once ungrouped first to get it.
-        let ungrouped = build(None);
-        let groups = cap::capsule_groups(&ungrouped.data, &pseudo, &chains);
-        let t = build(Some(groups));
+        let (t, n_envelope, n_unfloored) = capsule_term(case, flags, &p0, radius);
+        state.n_motif_envelope = n_envelope;
+        state.n_capsule_unfloored = n_unfloored;
         state.n_capsule_pairs = t.data.pairs.len();
         state.motif_capsule_caps = t.motif_caps.clone();
         state.n_motif_capsule_nt = t.n_motif_nt;
@@ -945,6 +1021,65 @@ pub fn build_solve_model(
     }
 
     Ok(())
+}
+
+/// The volumetric helix exclusion term at helix capsule radius `radius` nm, with the count of
+/// motif envelopes it carries and of floors it removed between copies of an assembly.
+fn capsule_term(
+    case: &RelaxationCase,
+    flags: &Flags,
+    p0: &Positions,
+    radius: f64,
+) -> (cap::CapsuleContact, usize, usize) {
+    // Same pseudo-segments as the other attach site, grouped by coaxial chain with same-chain pairs dropped.
+    let kl_pairs: Vec<Vec<(usize, usize)>> =
+        case.kissing_loops.iter().map(|k| k.pairs.clone()).collect();
+    let pseudo = cap::segments_with_closable_loops(&case.segments, &kl_pairs, flags.min_bp);
+    let (chains, _unstacked) =
+        cst::coax_chains(p0, &case.segments, &case.kissing_loops, true, true);
+    // Each caged motif's own envelope, sized by its own declared geometry. A motif
+    // that declares no usable spacing yields no envelope rather than a guessed one.
+    let motifs: Vec<cap::MotifEnvelope> = if flags.motif_capsule {
+        case.motif_lock
+            .locked
+            .iter()
+            .filter_map(|m| {
+                cap::motif_radius_nm(&m.sites, &m.declared_nm)
+                    .map(|r| cap::MotifEnvelope { sites: m.sites.clone(), radius_nm: r })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // `k_rep` reaches the capsule term as its cylinder stiffness — the
+    // only route by which the default touches the solved energy.
+    let build = |groups| {
+        cap::CapsuleContact::with_motifs(
+            p0,
+            &pseudo,
+            flags.min_bp,
+            radius,
+            flags.k_rep,
+            cap::BP_PER_CAPSULE,
+            true,
+            cap::FLOOR_MARGIN_NM,
+            true,
+            cap::SINGLE_STRAND_RADIUS_NM,
+            groups,
+            &motifs,
+        )
+    };
+    // Groups are keyed to the capsule list, so build once ungrouped first to get it.
+    let ungrouped = build(None);
+    let groups = cap::capsule_groups(&ungrouped.data, &pseudo, &chains);
+    let mut t = build(Some(groups));
+    // Copies have no drawn separation to floor at: only a rigid placement.
+    let n_unfloored = case
+        .assembly
+        .as_ref()
+        .filter(|p| p.copies > 1)
+        .map_or(0, |plan| t.unfloor_between_copies(plan.copy_nt));
+    (t, motifs.len(), n_unfloored)
 }
 
 /// Seams whose two segments are also joined by a coaxial junction (which carries one
@@ -1134,6 +1269,30 @@ where
             }
             (acc / p0.len() as f64).sqrt()
         });
+    }
+
+    // ── clasp isomers: a named clasp starts with its hairpins turned for its other isomer ──
+    // Only on a single copy; an assembly's copies are placed from the single copy's geometry,
+    // so they carry its isomer.
+    if case.assembly.is_none() {
+        let keys = crate::model::clasp::isomer_keys(&flags.clasp_isomer_other);
+        if !keys.is_empty() {
+            let all: Vec<&crate::io::pyfurnace_pk::KissingLoop> =
+                case.kissing_loops.iter().chain(case.open_loops.iter()).collect();
+            if let Some(k) = keys.iter().find(|k| !all.iter().any(|l| l.key == **k)) {
+                return Err(crate::Error::Inconsistent(format!(
+                    "clasp_isomer_other names loop {k:?}, which the design does not declare; \
+                     its loops are {:?}",
+                    all.iter().map(|l| l.key.as_str()).collect::<Vec<_>>()
+                )));
+            }
+            let named: Vec<&crate::io::pyfurnace_pk::KissingLoop> =
+                all.into_iter().filter(|l| keys.contains(&l.key.as_str())).collect();
+            let (turned, turns) =
+                crate::model::clasp::other_isomer_start(&start, &case.segments, &named, 180.0);
+            start = turned;
+            state.clasp_isomer_turns = turns;
+        }
     }
 
     // Staged rigid-body drive, ahead of every continuation: the reduced solve runs on a copy and
@@ -1416,6 +1575,11 @@ where
             maxfun: abm::AXIS_BEND_RAMP_STAGE_MAXITER * 2,
             ..Options::default()
         };
+        // The progressive law is harmonic through the stiffness ramp and phased in after it.
+        let phase_in = case.model.terms.axis_bend.as_ref().is_some_and(|t| t.onset_inv2 > 0.0);
+        if phase_in {
+            set_axis_bend_onset_mul(case, f64::INFINITY);
+        }
         for &scale in &abm::AXIS_BEND_RAMP_STAGES {
             set_axis_bend_k(case, k_full * scale);
             match crate::solve::elastic::relax_observed(
@@ -1438,15 +1602,50 @@ where
                 }
                 Ok(crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev }) => {
                     set_axis_bend_k(case, k_full);
+                    set_axis_bend_onset_mul(case, 1.0);
                     return Ok(FoldOutcome::Cancelled { n_iter, n_fev });
                 }
                 Err(e) => {
                     set_axis_bend_k(case, k_full);
+                    set_axis_bend_onset_mul(case, 1.0);
                     return Err(e);
                 }
             }
         }
         set_axis_bend_k(case, k_full);
+        if phase_in {
+            for &m in &abm::AXIS_BEND_ONSET_PHASE_IN {
+                set_axis_bend_onset_mul(case, m);
+                match crate::solve::elastic::relax_observed(
+                    &mut case.model,
+                    Some(&start),
+                    &[],
+                    None,
+                    &stage_opt,
+                    false,
+                    obs,
+                ) {
+                    Ok(crate::solve::elastic::RelaxOutcome::Completed(r)) => {
+                        state.axis_bend_phase_in.push(abm::AxisBendRampStage {
+                            scale: m,
+                            n_iter: r.n_iter,
+                            energy: r.energy,
+                            termination: r.termination,
+                        });
+                        start = r.pos;
+                    }
+                    Ok(crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev }) => {
+                        set_axis_bend_onset_mul(case, 1.0);
+                        return Ok(FoldOutcome::Cancelled { n_iter, n_fev });
+                    }
+                    Err(e) => {
+                        set_axis_bend_onset_mul(case, 1.0);
+                        return Err(e);
+                    }
+                }
+            }
+            set_axis_bend_onset_mul(case, 1.0);
+        }
     }
     let axis_ramp_ran = !axis_ramp.is_empty();
     state.axis_bend_ramp = axis_ramp;
@@ -1532,6 +1731,93 @@ where
         r.stalled = r.stall_by_ratio();
     }
 
+    // ── stall kicks: restart a stalled final relax from its own end, every site displaced ──
+    if flags.stall_kicks > 0 {
+        let eg0 = case.model.energy_gradient_full(&p0, false, false);
+        let stalled = |x: &crate::solve::elastic::RelaxResult| {
+            x.stalled || x.grad_ratio() > crate::solve::elastic::STALL_GRAD_RATIO
+        };
+        let mut rng = SplitMix64(STALL_KICK_SEED);
+        for _ in 0..flags.stall_kicks {
+            if !stalled(&r) {
+                break;
+            }
+            let rows: Vec<crate::geom::Vec3> = r
+                .pos
+                .rows()
+                .map(|p| {
+                    let mut q = p;
+                    for x in &mut q {
+                        let (radius, phase) = rng.box_muller();
+                        // (sigma * radius) * phase: the association the kicks were validated with.
+                        *x += flags.stall_kick_nm * radius * phase;
+                    }
+                    q
+                })
+                .collect();
+            let kicked = Positions::from_rows(&rows);
+            let mut r2 = match crate::solve::elastic::relax_observed(
+                &mut case.model,
+                Some(&kicked),
+                &[],
+                None,
+                &opt,
+                false,
+                obs,
+            )? {
+                crate::solve::elastic::RelaxOutcome::Completed(x) => *x,
+                crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev } => {
+                    return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
+                }
+            };
+            r2.energy0 = eg0.energy;
+            r2.grad_norm0 = eg0.grad_inf();
+            r2.stalled = r2.stall_by_ratio();
+            let (s1, s2) = (stalled(&r), stalled(&r2));
+            let kept = (s1 && !s2) || (s1 == s2 && r2.energy < r.energy);
+            state.stall_kicks.push(StallKick {
+                energy_before: r.energy,
+                grad_ratio_before: r.grad_ratio(),
+                energy_after: r2.energy,
+                grad_ratio_after: r2.grad_ratio(),
+                n_iter: r2.n_iter,
+                kept,
+            });
+            if kept {
+                r = r2;
+            }
+        }
+    }
+
+    // ── clasp retightening: the conformer was chosen soft; mature it at full stiffness ──
+    if flags.clasp_retighten && state.n_clasp_softened > 0 {
+        let fold = ClaspFold { energy: r.energy, grad_ratio: r.grad_ratio(), n_iter: r.n_iter };
+        for t in case.model.terms.attached_mut() {
+            t.clear_weights();
+        }
+        r = match crate::solve::elastic::relax_observed(
+            &mut case.model,
+            Some(&r.pos),
+            &[],
+            None,
+            &opt,
+            false,
+            obs,
+        )? {
+            crate::solve::elastic::RelaxOutcome::Completed(r2) => *r2,
+            crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev } => {
+                return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
+            }
+        };
+        // Measured against the built geometry under the full model, like every staged solve,
+        // so `grad_ratio` describes the whole fold.
+        let eg0 = case.model.energy_gradient_full(&p0, false, false);
+        r.energy0 = eg0.energy;
+        r.grad_norm0 = eg0.grad_inf();
+        r.stalled = r.stall_by_ratio();
+        state.clasp_fold = Some(fold);
+    }
+
     let clash45 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.45).len();
     let clash60 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.60).len();
     // Computed WITHOUT superposition, unlike `report::check`'s rmsd_nm.
@@ -1602,6 +1888,13 @@ fn set_axis_bend_k(case: &mut RelaxationCase, k: f64) {
     }
 }
 
+/// Set the axis-bend law's onset multiplier (`INFINITY` harmonic, 1 the target).
+fn set_axis_bend_onset_mul(case: &mut RelaxationCase, m: f64) {
+    if let Some(t) = case.model.terms.axis_bend.as_mut() {
+        t.onset_mul = m;
+    }
+}
+
 /// Put the ramp's edges back at the stiffness they were assembled with.
 fn restore_stiffness(model: &mut crate::solve::ElasticModel, edges: &[usize], k0: &[f64]) {
     for (j, &i) in edges.iter().enumerate() {
@@ -1631,5 +1924,28 @@ mod tests {
         assert!(close_rel(919.0 * 1.01, 919.0, 0.02));
         assert!(!close_rel(919.0 * 1.03, 919.0, 0.02));
         assert!(!close_rel(459.5, crate::units::K_STACK, 0.05));
+    }
+}
+
+/// The stall kicks' generator: splitmix64, and a Box-Muller normal from two of its draws.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn uniform(&mut self) -> f64 {
+        ((self.next() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    /// The two factors of a Box-Muller normal, `sqrt(-2 ln u1)` and `cos(2 pi u2)`.
+    fn box_muller(&mut self) -> (f64, f64) {
+        let (u1, u2) = (self.uniform(), self.uniform());
+        ((-2.0 * u1.ln()).sqrt(), (2.0 * std::f64::consts::PI * u2).cos())
     }
 }

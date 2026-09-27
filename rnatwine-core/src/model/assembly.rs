@@ -47,12 +47,15 @@ pub struct AssemblySpec {
     /// starts from its own construction (`lattice::lattice_start`) instead of the
     /// placement walk's poses, and never through the ring step.
     pub lattice: Option<crate::model::lattice::Lattice>,
+    /// Junctions built in their other stacking state (`[[assembly.pivot]]`); empty for the
+    /// drawn state. See [`crate::model::junction_state`].
+    pub pivots: Vec<crate::model::junction_state::JunctionPivot>,
 }
 
 impl Default for AssemblySpec {
     /// One copy, no joins — the identity.
     fn default() -> Self {
-        Self { copies: 1, joins: Vec::new(), lattice: None }
+        Self { copies: 1, joins: Vec::new(), lattice: None, pivots: Vec::new() }
     }
 }
 
@@ -65,12 +68,16 @@ impl AssemblySpec {
     /// [`Self::check`] refuses.
     pub fn from_toml(t: &toml::Table) -> Result<Self> {
         for k in t.keys() {
-            if k != "copies" && k != "join" && k != "lattice" {
+            if k != "copies" && k != "join" && k != "lattice" && k != "pivot" {
                 return Err(Error::Inconsistent(format!(
-                    "unknown key {k:?} in [assembly]; expected copies, join or lattice"
+                    "unknown key {k:?} in [assembly]; expected copies, join, lattice or pivot"
                 )));
             }
         }
+        let pivots = match t.get("pivot") {
+            Some(v) => pivots_from_toml(v)?,
+            None => Vec::new(),
+        };
         if let Some(lt) = t.get("lattice") {
             let lt = lt
                 .as_table()
@@ -79,6 +86,12 @@ impl AssemblySpec {
                 return Err(Error::Inconsistent(
                     "[assembly] declares both a lattice and [[assembly.join]]: the lattice \
                      generates its own joins, so give one or the other"
+                        .into(),
+                ));
+            }
+            if !pivots.is_empty() {
+                return Err(Error::Inconsistent(
+                    "[[assembly.pivot]] with a lattice: junction states are for join lists only"
                         .into(),
                 ));
             }
@@ -127,7 +140,7 @@ impl AssemblySpec {
                 joins.push(Join { a: end(jt, "a", n)?, b: end(jt, "b", n)? });
             }
         }
-        let out = Self { copies, joins, lattice: None };
+        let out = Self { copies, joins, lattice: None, pivots };
         out.check()?;
         Ok(out)
     }
@@ -155,7 +168,7 @@ impl AssemblySpec {
     pub fn from_lattice(lat: crate::model::lattice::Lattice) -> Result<Self> {
         lat.check()?;
         let joins = lat.joins().into_iter().map(|j| j.join).collect();
-        let out = Self { copies: lat.copies(), joins, lattice: Some(lat) };
+        let out = Self { copies: lat.copies(), joins, lattice: Some(lat), pivots: Vec::new() };
         out.check()?;
         Ok(out)
     }
@@ -183,6 +196,24 @@ impl AssemblySpec {
             .collect();
         if !joins.is_empty() {
             t.insert("join".into(), toml::Value::Array(joins));
+        }
+        if !self.pivots.is_empty() {
+            let pv: Vec<toml::Value> = self
+                .pivots
+                .iter()
+                .map(|p| {
+                    let mut pt = toml::Table::new();
+                    pt.insert(
+                        "steps".into(),
+                        toml::Value::Array(
+                            p.steps.iter().map(|&s| toml::Value::Integer(s as i64)).collect(),
+                        ),
+                    );
+                    pt.insert("turn".into(), toml::Value::Integer(i64::from(p.turn)));
+                    toml::Value::Table(pt)
+                })
+                .collect();
+            t.insert("pivot".into(), toml::Value::Array(pv));
         }
         t
     }
@@ -265,6 +296,56 @@ fn site_table(s: &JoinSite) -> toml::Table {
     t.insert("copy".into(), toml::Value::Integer(s.copy as i64));
     t.insert("site".into(), toml::Value::String(s.site.clone()));
     t
+}
+
+/// `[[assembly.pivot]]` tables: `steps` (the four strand steps, by the 0-based index of each
+/// step's 5' nucleotide) and an optional `turn` (1, the default, or -1).
+fn pivots_from_toml(v: &toml::Value) -> Result<Vec<crate::model::junction_state::JunctionPivot>> {
+    let arr = v.as_array().ok_or_else(|| {
+        Error::Inconsistent("assembly.pivot must be a list of [[assembly.pivot]] tables".into())
+    })?;
+    let mut out = Vec::new();
+    for (n, v) in arr.iter().enumerate() {
+        let pt = v
+            .as_table()
+            .ok_or_else(|| Error::Inconsistent(format!("assembly.pivot[{n}] is not a table")))?;
+        for k in pt.keys() {
+            if k != "steps" && k != "turn" {
+                return Err(Error::Inconsistent(format!(
+                    "unknown key {k:?} in assembly.pivot[{n}]; expected steps and turn"
+                )));
+            }
+        }
+        let steps: Vec<usize> = pt
+            .get("steps")
+            .and_then(toml::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_integer().and_then(|i| usize::try_from(i).ok()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut s: [usize; 4] = steps.as_slice().try_into().map_err(|_| {
+            Error::Inconsistent(format!(
+                "assembly.pivot[{n}].steps must be four whole numbers (the junction's strand steps)"
+            ))
+        })?;
+        s.sort_unstable();
+        if s.windows(2).any(|w| w[0] == w[1]) {
+            return Err(Error::Inconsistent(format!("assembly.pivot[{n}].steps repeats a step")));
+        }
+        let turn = match pt.get("turn").map(toml::Value::as_integer) {
+            None | Some(Some(1)) => 1,
+            Some(Some(-1)) => -1,
+            Some(_) => {
+                return Err(Error::Inconsistent(format!(
+                    "assembly.pivot[{n}].turn must be 1 or -1"
+                )))
+            }
+        };
+        out.push(crate::model::junction_state::JunctionPivot { steps: s, turn });
+    }
+    Ok(out)
 }
 
 fn end(jt: &toml::Table, which: &str, n: usize) -> Result<JoinSite> {
@@ -375,6 +456,10 @@ pub struct PlacementOptions<'a> {
     /// Whether each copy is placed by every join it has with copies already placed, with no
     /// agreement limit (`assembly_place_all_joins`).
     pub place_all_joins: bool,
+    /// Loop keys, comma-separated, whose clasp closes in its other isomer
+    /// (`clasp_isomer_other`): a join through one places its partner from the loop interface
+    /// turned 180 degrees about the loop duplex's axis ([`crate::model::clasp::half_turn`]).
+    pub isomer_other: &'a str,
 }
 
 /// What [`replicate`] built.
@@ -533,10 +618,21 @@ pub fn replicate(
         (false, None) => (built, None, "built", ""),
         (true, None) => unreachable!("the None arm above returns"),
     };
-    let geoms = join_geometry(&spec.joins, &declared, &duplex_keys)?;
+    let isomer = crate::model::clasp::isomer_keys(popts.isomer_other);
+    let geoms = join_geometry(&spec.joins, &declared, &duplex_keys, &isomer)?;
     let unstacked_loops: Vec<String> =
         geoms.iter().filter(|g| g.source == "ideal duplex").map(|g| g.key.clone()).collect();
-    let mut place = place_copies(&conf.pos_nm(), n, &geoms, popts.place_all_joins)?;
+    // A join through a loop the tile closes on itself starts from swung arms: otherwise the
+    // partner slot is the tile's own other half and the copies start on top of each other.
+    let mut swing_notices = Vec::new();
+    let swing = if spec.lattice.is_none() && n > 1 {
+        swing_plan(base, &conf.pos_nm(), spec, &geoms, popts.place_all_joins, &mut swing_notices)
+    } else {
+        None
+    };
+    let place_pos = swing.as_ref().map_or_else(|| conf.pos_nm(), |s| s.template.clone());
+    let mut place = place_copies(&place_pos, n, &geoms, popts.place_all_joins)?;
+    place.notices.extend(swing_notices);
     // The other geometry is placed only to be COMPARED against, so a failure there is
     // reported rather than ending the build.
     let alt = match other.as_ref() {
@@ -563,7 +659,7 @@ pub fn replicate(
         );
     }
     if popts.expand && spec.lattice.is_none() && spec.is_single_ring() {
-        let pos_nm = conf.pos_nm();
+        let pos_nm = place_pos.clone();
         let mut out_sites: Vec<usize> = Vec::new();
         let mut in_sites: Vec<usize> = Vec::new();
         for g in &geoms {
@@ -629,6 +725,26 @@ pub fn replicate(
         }
     }
     let folded_start = start_nm.is_some();
+    if let Some(sw) = &swing {
+        // Each copy starts with the arms of the loops IT joins turned; a copy that keeps one
+        // of those loops closed keeps its arms as drawn.
+        let claimed = spec.claimed();
+        let src = conf.pos_nm();
+        let mut rows = Vec::with_capacity(n * l);
+        for k in 0..n {
+            let turns: Vec<crate::model::arm_swing::Turn> = sw
+                .turns
+                .iter()
+                .filter(|(site, _)| claimed.get(&k).is_some_and(|c| c.contains(site.as_str())))
+                .flat_map(|(_, t)| t.iter().cloned())
+                .collect();
+            let t = crate::model::arm_swing::turned(&src, &turns).unwrap_or_else(|| src.clone());
+            for i in 0..l {
+                rows.push(apply(place.poses[k], t.row(i)));
+            }
+        }
+        start_nm = Some(Positions::from_rows(&rows));
+    }
     if let Some(lat) = &spec.lattice {
         // The lattice's own start, built from copy 0 and the joined pairs of the first rows
         // as the placement seated them, from the template geometry the lattice names.
@@ -910,6 +1026,7 @@ fn join_geometry(
     joins: &[Join],
     declared: &BTreeMap<&str, &KissingLoop>,
     duplex_keys: &std::collections::BTreeSet<String>,
+    isomer_other: &[&str],
 ) -> Result<Vec<JoinGeom>> {
     let mut out = Vec::with_capacity(joins.len());
     for j in joins {
@@ -961,7 +1078,12 @@ fn join_geometry(
         let tpl = (entry.register_template)();
         let m = tpl.len() / 2;
         let tpl_fwd: Vec<Vec3> = tpl[..n_bp].to_vec();
-        let tpl_rev: Vec<Vec3> = tpl[m..m + n_bp].to_vec();
+        let mut tpl_rev: Vec<Vec3> = tpl[m..m + n_bp].to_vec();
+        // A join through a clasp closing in its other isomer: the partner half sits half a turn
+        // round the loop duplex from where the motif puts it.
+        if isomer_other.contains(&j.a.site.as_str()) || isomer_other.contains(&j.b.site.as_str()) {
+            tpl_rev = crate::model::clasp::half_turn(&tpl_fwd, &tpl_rev);
+        }
         out.push(JoinGeom {
             key: format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy),
             donor: j.a.copy,
@@ -975,6 +1097,150 @@ fn join_geometry(
         });
     }
     Ok(out)
+}
+
+/// The swung-arm start chosen for the joins through loops the tile closes on itself.
+struct SwingPlan {
+    /// The copy geometry with every such loop's arms turned, nm; what the copies are placed from.
+    template: Positions,
+    /// Each such loop's two arm turns, by site key.
+    turns: BTreeMap<String, Vec<crate::model::arm_swing::Turn>>,
+}
+
+/// Choose the swung-arm start, or `None` when no join goes through a loop drawn closed on the
+/// tile or the arms as drawn start clearest. The drawn arms and every candidate direction are
+/// placed with the same walk as the build and scored by the contacts they start with (between
+/// copies, and between an arm and its own tile); the fewest wins, the placement fit breaking
+/// ties, the listed order breaking the rest.
+fn swing_plan(
+    base: &CaseInputs,
+    pos: &Positions,
+    spec: &AssemblySpec,
+    geoms: &[JoinGeom],
+    all_joins: bool,
+    notices: &mut Vec<String>,
+) -> Option<SwingPlan> {
+    use crate::model::arm_swing as sw;
+    let n = spec.copies;
+    let l = pos.len();
+    let joined_across = |key: &str| {
+        spec.joins.iter().any(|j| j.a.copy != j.b.copy && (j.a.site == key || j.b.site == key))
+    };
+    // A loop the tile closes on itself, by the loop-role rule's own measure: drawn within
+    // `OPEN_LOOP_NM`, whether drawn closed or a clasp the relax pulls shut. In a relaxed
+    // reference the joined loop was left unrestrained, so its halves may have drifted while the
+    // copies would still start on top of each other.
+    let sites: Vec<&KissingLoop> = base
+        .pkf
+        .kissing_loops
+        .iter()
+        .filter(|k| {
+            joined_across(&k.key)
+                && crate::model::loop_roles::drawn_separation_nm(base, k)
+                    <= crate::model::loop_roles::OPEN_LOOP_NM
+        })
+        .collect();
+    if sites.is_empty() {
+        return None;
+    }
+    let kl_pairs: BTreeSet<(usize, usize)> = base
+        .pkf
+        .kissing_loops
+        .iter()
+        .flat_map(|k| k.pairs.iter().map(|&(a, b)| norm_pair(a, b)))
+        .collect();
+    let mut partner: Vec<Option<usize>> = vec![None; l];
+    for &(a, b) in &base.pairs {
+        if a < l && b < l && !kl_pairs.contains(&norm_pair(a, b)) {
+            partner[a] = Some(b);
+            partner[b] = Some(a);
+        }
+    }
+    let mut arms: BTreeMap<String, Vec<sw::Arm>> = BTreeMap::new();
+    for k in &sites {
+        let (fa, ra) = (
+            sw::hairpin_arm(&partner, pos, k.fwd_range),
+            sw::hairpin_arm(&partner, pos, k.rev_range),
+        );
+        match (fa, ra) {
+            (Some(f), Some(r)) if f.idx.end() < r.idx.start() || r.idx.end() < f.idx.start() => {
+                arms.insert(k.key.clone(), vec![f, r]);
+            }
+            _ => notices.push(format!(
+                "loop {} closes on the tile and is joined across copies, but its halves sit in \
+                 no two separate hairpin arms, so its copies start as the join fits them",
+                k.key
+            )),
+        }
+    }
+    let first = sites.iter().find(|k| arms.contains_key(&k.key))?;
+    let centroid = |r: (usize, usize)| {
+        crate::linalg::mean(&(r.0..=r.1).map(|i| pos.row(i)).collect::<Vec<_>>())
+    };
+    let u = unit(sub(centroid(first.rev_range), centroid(first.fwd_range)));
+    let rows: Vec<Vec3> = pos.rows().collect();
+    let normal = smallest_principal_axis(&rows);
+    let all: Vec<sw::Arm> = arms.values().flatten().cloned().collect();
+    let in_arm = |i: usize| all.iter().any(|a| a.idx.contains(&i));
+    let own_tile = |i: usize, j: usize| !(in_arm(i) ^ in_arm(j)) || i.abs_diff(j) <= 2;
+    let drawn_contacts = sw::contacts(pos, l, own_tile);
+    let mut scored: Vec<(&str, Vec3, usize, f64, Positions)> = Vec::new();
+    // "as drawn" competes too: when the drawn arms already start clear, nothing is turned.
+    let options =
+        std::iter::once(("as drawn", [0.0; 3])).chain(sw::candidate_directions(u, normal));
+    for (label, w) in options {
+        let t = if label == "as drawn" { Some(pos.clone()) } else { sw::swung(pos, &all, w) };
+        let Some(t) = t else { continue };
+        let Ok(p) = place_copies(&t, n, geoms, all_joins) else { continue };
+        let mut posed = Vec::with_capacity(n * l);
+        for &pose in &p.poses {
+            posed.extend((0..l).map(|i| apply(pose, t.row(i))));
+        }
+        let c = sw::contacts(&Positions::from_rows(&posed), l, own_tile)
+            .saturating_sub(n * drawn_contacts);
+        let fit = p.placement.iter().map(|q| q.fit_nm).fold(0.0_f64, f64::max);
+        scored.push((label, w, c, fit, t));
+    }
+    let best = (0..scored.len()).min_by(|&a, &b| {
+        (scored[a].2, scored[a].3).partial_cmp(&(scored[b].2, scored[b].3)).expect("finite")
+    })?;
+    let (label, w, c, fit) = (scored[best].0, scored[best].1, scored[best].2, scored[best].3);
+    let others: Vec<String> = scored
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != best)
+        .map(|(_, s)| s.2.to_string())
+        .collect();
+    let keys: Vec<&str> = arms.keys().map(String::as_str).collect();
+    if label == "as drawn" {
+        notices.push(format!(
+            "loop(s) {} close on the tile and are joined across copies; the copies start with \
+             the arms as drawn, which start with the fewest contacts ({c}; swung directions \
+             start with {})",
+            keys.join(", "),
+            others.join(", ")
+        ));
+        return None;
+    }
+    notices.push(format!(
+        "loop(s) {} close on the tile and are joined across copies: each half's hairpin arm \
+         was turned 90 deg about its stem base, toward {label} (starting contacts {c}, fit \
+         {fit:.3} nm; the other directions start with {}), before the copies were placed. \
+         Only the start moves: the rests are drawn, so the relax sets the angle",
+        keys.join(", "),
+        others.join(", ")
+    ));
+    let template = scored.swap_remove(best).4;
+    let turns = arms
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                v.iter().map(|a| sw::Turn { arm: a.clone(), toward: w, deg: 90.0 }).collect(),
+            )
+        })
+        .collect();
+    Some(SwingPlan { template, turns })
 }
 
 /// Where every copy sits, and what the construction measured on the way.

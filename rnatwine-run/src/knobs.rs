@@ -279,6 +279,9 @@ pub const STAGE_SCHEDULES: &[&str] = &rnatwine_core::solve::rigid::StageSchedule
 /// The two rules for a loop role nobody named.
 pub const LOOP_ROLE_DEFAULTS: &[&str] = &rnatwine_core::config::LoopRoleDefault::NAMES;
 
+/// Which assemblies solve their junction states.
+pub const JUNCTION_STATES: &[&str] = &rnatwine_core::config::JunctionStates::NAMES;
+
 /// The two single-copy geometries an assembly can place its copies from.
 pub const ASSEMBLY_REFERENCES: &[&str] = &rnatwine_core::config::AssemblyReference::NAMES;
 
@@ -558,6 +561,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("axis_bend_onset_deg"),
+            group: G::StackingAForm,
+            kind: Kind::Num { min: 0.0, max: 20.0, speed: 0.05 },
+            unit: "deg/step",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("segment_split_declared"),
             group: G::StackingAForm,
             kind: Kind::Bool,
@@ -659,6 +670,38 @@ pub fn knobs() -> Vec<Knob> {
             group: G::Crossovers,
             kind: Kind::Num { min: 0.0, max: 200.0, speed: 0.1 },
             unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("clasp_scale"),
+            group: G::Crossovers,
+            kind: Kind::Num { min: 0.01, max: 1.0, speed: 0.01 },
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("clasp_retighten"),
+            group: G::Crossovers,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("stall_kicks"),
+            group: G::Solver,
+            kind: Kind::Int { min: 0, max: 20 },
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("stall_kick_nm"),
+            group: G::Solver,
+            kind: Kind::Num { min: 0.001, max: 0.2, speed: 0.001 },
+            unit: "nm",
             provenance: P::CodeDefault,
             changes_the_case: false,
         },
@@ -826,6 +869,14 @@ pub fn knobs() -> Vec<Knob> {
             kind: Kind::Bool,
             unit: "",
             provenance: P::AdoptedConfig,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("propeller_live_shaft"),
+            group: G::BendingCurl,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
             changes_the_case: false,
         },
         Knob {
@@ -1020,6 +1071,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("assembly_junction_states"),
+            group: G::Assembly,
+            kind: Kind::Choice(JUNCTION_STATES),
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("assembly_expand"),
             group: G::Assembly,
             kind: Kind::Bool,
@@ -1067,7 +1126,7 @@ pub fn knobs() -> Vec<Knob> {
 /// `Flags` fields that are deliberately not knobs, with the reason. Paired with
 /// [`knobs`] this accounts for every field, which is what the accounting test
 /// checks.
-pub const NOT_KNOBS: [(&str, &str); 3] = [
+pub const NOT_KNOBS: [(&str, &str); 4] = [
     (
         "coax_chain",
         "accepted from a config only as `false`, which is the only value it can take here: \
@@ -1081,6 +1140,11 @@ pub const NOT_KNOBS: [(&str, &str); 3] = [
          exists and names the design supplying the KL template",
     ),
     ("reference_txt", "the sibling of reference_dat; the pair is set and cleared together"),
+    (
+        "clasp_isomer_other",
+        "a per-loop choice naming loop keys, which a single text field would let the user \
+         misspell; set in a config's [flags] block until the loop table offers it per loop",
+    ),
 ];
 
 /// Read a flag's value off a flag set.

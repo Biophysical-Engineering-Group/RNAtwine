@@ -1382,6 +1382,13 @@ effective propeller (`CURL_TO_PROPELLER_RATIO`).
 - The gradient is a central difference over the four defining nucleotides with the axis fixed at
   construction (`rec.axis`), so it agrees with the exact derivative to truncation error (no
   frozen-axis approximation, unlike curl).
+- A shaft fixed at construction is a lab-frame vector: a rigid rotation of the whole structure
+  changes every record's angle, and so the energy, and each crossover is held to its built
+  orientation in space. `propeller_live_shaft` reads the shaft each evaluation as the vector
+  between the two records' base-pair midpoints (`live_axis`), which makes the term invariant
+  under rigid motion like every other term (`every_term_is_invariant_under_a_rigid_motion_once_
+  the_propeller_shaft_is_live`). The finite-difference gradient then includes the shaft's own
+  motion.
 - `stack_axis` here is a line fit to one-turn-smoothed midpoints, a different routine from
   `junction::stack_axis` and `curl::exact_axis`; each term keeps its own. Stack-length floors
   differ on purpose: propeller `MIN_STACK_BP` 6, `curl::MIN_AXIS_BP` 8,

@@ -456,6 +456,9 @@ pub struct CapsuleContact {
     pub n_pairs_before_group: usize,
     /// How many rest distances were floored below `r_a + r_b`.
     pub n_floored: usize,
+    /// How many floors between copies of an assembly were removed
+    /// ([`CapsuleContact::unfloor_between_copies`]).
+    pub n_unfloored_between_copies: usize,
     pub n_strand_caps: usize,
     /// Capsules added over caged motifs, and the radius each motif was given, nm.
     pub motif_caps: Vec<(usize, f64)>,
@@ -472,6 +475,35 @@ pub struct CapsuleContact {
 }
 
 impl CapsuleContact {
+    /// Give every pair between two copies of an assembly (`copy_nt` nucleotides each) its full
+    /// contact distance `r_a + r_b`, removing any floor. The floor keeps a drawn tile's own
+    /// tight packing from repelling; copies have no drawn separation, only a rigid placement,
+    /// and a floor read from a placement that overlaps the copies makes that overlap free. A
+    /// capsule covering nucleotides of both copies (a joined loop's interface) keeps its floor.
+    /// Returns how many floors it removed.
+    pub fn unfloor_between_copies(&mut self, copy_nt: usize) -> usize {
+        if copy_nt == 0 {
+            return 0;
+        }
+        let copy_of = |c: usize| -> Option<usize> {
+            let nt = &self.data.cap_nt[c];
+            let k = nt.first()? / copy_nt;
+            nt.iter().all(|&i| i / copy_nt == k).then_some(k)
+        };
+        let mut n = 0;
+        for (i, &(a, b)) in self.data.pairs.iter().enumerate() {
+            let (Some(ka), Some(kb)) = (copy_of(a), copy_of(b)) else { continue };
+            let full = self.data.radius[a] + self.data.radius[b];
+            if ka != kb && self.rest[i] < full {
+                self.rest[i] = full;
+                n += 1;
+            }
+        }
+        self.n_floored -= n;
+        self.n_unfloored_between_copies += n;
+        n
+    }
+
     /// Build the term.
     ///
     /// `groups` is the coaxial-chain assignment; pass `None` to skip same-chain exclusion — a grouping failure must not silently disable exclusion, which is the caller's responsibility.
@@ -605,6 +637,7 @@ impl CapsuleContact {
             groups,
             n_pairs_before_group,
             n_floored: 0,
+            n_unfloored_between_copies: 0,
             n_strand_caps,
             motif_caps,
             n_motif_nt,

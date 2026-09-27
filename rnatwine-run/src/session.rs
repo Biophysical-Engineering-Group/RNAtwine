@@ -1148,7 +1148,12 @@ pub fn grow_units(
                 st.copies * l
             );
         }
-        let spec = AssemblySpec { copies: st.copies, joins: st.joins.clone(), lattice: None };
+        let spec = AssemblySpec {
+            copies: st.copies,
+            joins: st.joins.clone(),
+            lattice: None,
+            pivots: Vec::new(),
+        };
         let Some(re) = solve_blocking_spec(
             files,
             flags,
@@ -1251,6 +1256,7 @@ pub fn grow_units(
                             },
                         }],
                         lattice: None,
+                        pivots: Vec::new(),
                     };
                     let opts = build_options(files, flags, reference, probe.copies)?;
                     match rnatwine_core::model::build::build_case_assembled(
@@ -1370,7 +1376,12 @@ pub fn grow_units(
             // Units already placed in an unfinished chunk are relaxed before stopping, so
             // the returned structure is a relaxed one with every recorded join.
             if pending > 0 {
-                let spec = AssemblySpec { copies: n - 1, joins: joins.clone(), lattice: None };
+                let spec = AssemblySpec {
+                    copies: n - 1,
+                    joins: joins.clone(),
+                    lattice: None,
+                    pivots: Vec::new(),
+                };
                 if let Some(fin) = solve_blocking_spec(
                     files,
                     flags,
@@ -1434,7 +1445,7 @@ pub fn grow_units(
                 a: rnatwine_core::model::assembly::JoinSite { copy: k, site: psite },
                 b: rnatwine_core::model::assembly::JoinSite { copy: n - 1, site: csite },
             });
-            let spec = AssemblySpec { copies: n, joins: trial, lattice: None };
+            let spec = AssemblySpec { copies: n, joins: trial, lattice: None, pivots: Vec::new() };
             // Wired on every unit: a growth run lasts minutes to hours, and wiring only the
             // final relax leaves a viewer blank and Cancel inert until then.
             let w = wiring;
@@ -1495,7 +1506,12 @@ pub fn grow_units(
             // copy counts step by `chunk` and may skip the exact multiple.
             if every > 0 && n / every > last_snap / every {
                 last_snap = n;
-                let here = AssemblySpec { copies: n, joins: joins.clone(), lattice: None };
+                let here = AssemblySpec {
+                    copies: n,
+                    joins: joins.clone(),
+                    lattice: None,
+                    pivots: Vec::new(),
+                };
                 let stem = dir.join(format!("copies_{n:04}"));
                 if let Err(e) = std::fs::create_dir_all(dir) {
                     eprintln!("snapshot dir {}: {e}", dir.display());
@@ -1561,7 +1577,12 @@ pub fn grow_units(
         }
     }
 
-    let spec = AssemblySpec { copies: steps.last().map_or(1, |s| s.copies), joins, lattice: None };
+    let spec = AssemblySpec {
+        copies: steps.last().map_or(1, |s| s.copies),
+        joins,
+        lattice: None,
+        pivots: Vec::new(),
+    };
     Ok(Some(Grown { solved, spec, steps, arrested, stopped }))
 }
 
@@ -1633,7 +1654,7 @@ pub enum BuildSpec<'a> {
     Assembled(&'a AssemblySpec),
     /// ONE copy with these pseudoknot keys left unrestrained: the strain-free reference an
     /// assembly's per-copy figure is measured against.
-    Unrestrained(&'a [String]),
+    Unrestrained(&'a [String], &'a [rnatwine_core::model::junction_state::JunctionPivot]),
 }
 
 /// Relax ONE copy under `flags` with every joined site left unrestrained; `None` for a
@@ -1656,9 +1677,15 @@ pub fn copy_baseline(
     keys.dedup();
     // No wiring: this solve's iterates are not the run's progress, and cancelling it would
     // report the assembly as cancelled.
-    let solved =
-        solve_blocking_spec(files, flags, reference, &BuildSpec::Unrestrained(&keys), None, None)?
-            .context("the one-copy reference solve was cancelled, which needs an observer")?;
+    let solved = solve_blocking_spec(
+        files,
+        flags,
+        reference,
+        &BuildSpec::Unrestrained(&keys, &spec.pivots),
+        None,
+        None,
+    )?
+    .context("the one-copy reference solve was cancelled, which needs an observer")?;
     Ok(Some(CopyBaseline {
         pos: solved.pos.clone(),
         energy: solved.energy,
@@ -1671,7 +1698,7 @@ pub fn copy_baseline(
 /// transform beside the used one.
 #[must_use]
 pub fn copy_reference<'a>(
-    flags: &Flags,
+    flags: &'a Flags,
     baseline: Option<&'a CopyBaseline>,
 ) -> rnatwine_core::model::assembly::PlacementOptions<'a> {
     use rnatwine_core::config::AssemblyReference;
@@ -1683,7 +1710,157 @@ pub fn copy_reference<'a>(
         join_duplex: flags.assembly_join_duplex,
         place_all_joins: flags.assembly_place_all_joins,
         lattice_template: None,
+        isomer_other: &flags.clasp_isomer_other,
     }
+}
+
+/// Most junction states [`solve_junction_states`] will try.
+pub const MAX_JUNCTION_STATES: usize = 16;
+
+/// The stacking states worth solving for an assembly: every combination of the terminal
+/// four-way junctions with a moving piece that carries a joined site, each drawn or pivoted
+/// (one way, or both when the two turns differ). The drawn state comes first. One entry (the
+/// drawn state) when no junction qualifies.
+///
+/// # Errors
+/// The design does not read, or more than [`MAX_JUNCTION_STATES`] states qualify.
+pub fn junction_states(
+    files: &DesignFiles,
+    spec: &AssemblySpec,
+) -> Result<Vec<Vec<rnatwine_core::model::junction_state::JunctionPivot>>> {
+    use rnatwine_core::model::junction_state::{pivot, JunctionPivot};
+    let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let sites: std::collections::BTreeSet<&str> =
+        spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
+    let mut joined: Vec<usize> = Vec::new();
+    for k in inputs.pkf.kissing_loops.iter().filter(|k| sites.contains(k.key.as_str())) {
+        joined.extend(k.fwd_range.0..=k.fwd_range.1);
+        joined.extend(k.rev_range.0..=k.rev_range.1);
+    }
+    for (key, raw) in inputs.pkf.incomplete.iter().filter(|(k, _)| sites.contains(k.as_str())) {
+        let _ = key;
+        for &(a, b) in raw.ind_fwd.iter().chain(raw.ind_rev.iter()) {
+            joined.extend(a..=b);
+        }
+    }
+    let mut per_junction: Vec<Vec<Option<JunctionPivot>>> = Vec::new();
+    for j in inputs.four_way_junctions() {
+        if !j.terminal || !joined.iter().any(|&i| j.moves(i)) {
+            continue;
+        }
+        // The two turns coincide for a junction drawn two-fold symmetric, as layouts draw them.
+        let (mut plus, mut minus) = (inputs.conf.com.clone(), inputs.conf.com.clone());
+        pivot(&mut plus, None, &j, 1)?;
+        pivot(&mut minus, None, &j, -1)?;
+        let differ =
+            plus.as_slice().iter().zip(minus.as_slice()).any(|(a, b)| (a - b).abs() > 1e-6);
+        let mut opts = vec![None, Some(JunctionPivot { steps: j.steps, turn: 1 })];
+        if differ {
+            opts.push(Some(JunctionPivot { steps: j.steps, turn: -1 }));
+        }
+        per_junction.push(opts);
+    }
+    let mut states: Vec<Vec<JunctionPivot>> = vec![Vec::new()];
+    for opts in &per_junction {
+        states = states
+            .iter()
+            .flat_map(|s| {
+                opts.iter().map(move |o| {
+                    let mut t = s.clone();
+                    t.extend(o.iter().copied());
+                    t
+                })
+            })
+            .collect();
+    }
+    anyhow::ensure!(
+        states.len() <= MAX_JUNCTION_STATES,
+        "{} junctions next to the joined sites give {} stacking states (at most {}); name the \
+         states to try with [[assembly.pivot]] and run them one at a time",
+        per_junction.len(),
+        states.len(),
+        MAX_JUNCTION_STATES
+    );
+    Ok(states)
+}
+
+/// Solve an assembly once per junction state and keep the lowest energy among the solves that
+/// converged (the lowest overall, with a notice, when none did). The kept result carries a
+/// notice listing every state and its energy.
+///
+/// # Errors
+/// As [`solve_blocking_spec`] on any state.
+pub fn solve_junction_states(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    states: &[Vec<rnatwine_core::model::junction_state::JunctionPivot>],
+    start_from: Option<&rnatwine_core::geom::Positions>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    let mut inner = flags.clone();
+    inner.assembly_junction_states = rnatwine_core::config::JunctionStates::Off;
+    let mut solved: Vec<(String, Solved)> = Vec::new();
+    for st in states {
+        let mut s = spec.clone();
+        s.pivots = st.clone();
+        let Some(out) = solve_blocking_spec(
+            files,
+            &inner,
+            reference,
+            &BuildSpec::Assembled(&s),
+            start_from,
+            wiring,
+        )?
+        else {
+            return Ok(None);
+        };
+        let label = if st.is_empty() {
+            "as drawn".to_string()
+        } else {
+            st.iter().map(|p| format!("{:?} {:+}", p.steps, p.turn)).collect::<Vec<_>>().join(", ")
+        };
+        solved.push((label, out));
+    }
+    let stall = rnatwine_core::solve::elastic::STALL_GRAD_RATIO;
+    let converged = |s: &Solved| s.report.grad_ratio <= stall;
+    let any_converged = solved.iter().any(|(_, s)| converged(s));
+    // Ranked on the fold's energy: under the clasp rule the conformer is chosen while the clasp
+    // stems are soft, and the matured energy that follows describes that choice, not a new one.
+    let rank = |s: &Solved| s.state.clasp_fold.as_ref().map_or(s.energy, |f| f.energy);
+    let ranked_on_fold = solved.iter().any(|(_, s)| s.state.clasp_fold.is_some());
+    let best = (0..solved.len())
+        .filter(|&k| !any_converged || converged(&solved[k].1))
+        .min_by(|&a, &b| rank(&solved[a].1).total_cmp(&rank(&solved[b].1)))
+        .unwrap_or(0);
+    let mut lines = vec![format!(
+        "junction states: {} solved (terminal four-way junctions whose moving pieces carry a joined \
+         site, each drawn or pivoted); kept the lowest {}energy{}",
+        solved.len(),
+        if ranked_on_fold { "fold (soft-clasp) " } else { "" },
+        if any_converged { " among the converged solves" } else { " - NONE CONVERGED, read it as unconverged" }
+    )];
+    for (k, (label, s)) in solved.iter().enumerate() {
+        lines.push(format!(
+            "  {:<44} {}E {:>12.3}  grad ratio {:.2e}{}{}",
+            label,
+            s.state
+                .clasp_fold
+                .as_ref()
+                .map_or(String::new(), |f| format!("fold E {:>10.3}  ", f.energy)),
+            s.energy,
+            s.report.grad_ratio,
+            if converged(s) { "" } else { "  (stalled)" },
+            if k == best { "  <- kept" } else { "" }
+        ));
+    }
+    let (_, mut out) = solved.swap_remove(best);
+    out.flags = flags.clone();
+    if let Some(plan) = out.case.assembly.as_mut() {
+        plan.notices.extend(lines);
+    }
+    Ok(Some(out))
 }
 
 /// Write an assembly's STARTING structure, built and placed but not relaxed, for checking
@@ -1710,7 +1887,8 @@ pub fn export_assembly_start(
     } else {
         None
     };
-    let opts = build_options(files, flags, reference, spec.copies)?;
+    let mut opts = build_options(files, flags, reference, spec.copies)?;
+    opts.junction_pivots = spec.pivots.clone();
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
     let mut popts = copy_reference(flags, baseline.as_ref());
     popts.lattice_template = staged.as_ref().map(|b| &b.pos);
@@ -1736,11 +1914,26 @@ pub fn solve_blocking_spec(
     start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
+    // Junction states: solve each stacking state of the junctions next to the joined sites
+    // and keep the lowest. Each state is an ordinary assembled solve with its pivots named.
+    if let BuildSpec::Assembled(spec) = build {
+        if flags.assembly_junction_states.applies(spec.copies)
+            && spec.pivots.is_empty()
+            && spec.lattice.is_none()
+        {
+            let states = junction_states(files, spec)?;
+            if states.len() > 1 {
+                return solve_junction_states(
+                    files, flags, reference, spec, &states, start_from, wiring,
+                );
+            }
+        }
+    }
     // Ahead of the build, because the placement inside it fits the copies onto this
     // geometry. `None` for everything that assembles nothing, which is every design run.
     let baseline = match build {
         BuildSpec::Assembled(spec) => copy_baseline(files, flags, reference, spec)?,
-        BuildSpec::Design | BuildSpec::Unrestrained(_) => None,
+        BuildSpec::Design | BuildSpec::Unrestrained(..) => None,
     };
     // A lattice's Staged template: the same one-copy solve through its pre-relax ramps only (the
     // final relax cut to one iteration).
@@ -1767,14 +1960,16 @@ pub fn solve_blocking_spec(
     let mut opts = options_for(flags, reference, &loops, copies);
     let mut case = match build {
         BuildSpec::Design => build_case(&files.dat, &files.forces, &files.txt, &opts),
-        BuildSpec::Unrestrained(keys) => {
+        BuildSpec::Unrestrained(keys, pivots) => {
             opts.skip_kl_keys.extend(keys.iter().cloned());
+            opts.junction_pivots = pivots.to_vec();
             build_case(&files.dat, &files.forces, &files.txt, &opts)
         }
         BuildSpec::Assembled(spec) => {
             let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
             let mut popts = copy_reference(flags, baseline.as_ref());
             popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+            opts.junction_pivots = spec.pivots.clone();
             build_case_assembled(&inputs, spec, &opts, popts)
         }
     }

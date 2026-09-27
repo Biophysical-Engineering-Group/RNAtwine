@@ -51,7 +51,7 @@ fn ring(copies: usize) -> AssemblySpec {
             b: JoinSite { copy: (k + 1) % copies, site: "x".into() },
         })
         .collect();
-    AssemblySpec { copies, joins, lattice: None }
+    AssemblySpec { copies, joins, lattice: None, pivots: Vec::new() }
 }
 
 #[test]
@@ -213,7 +213,12 @@ fn only_an_ordered_single_ring_takes_the_ring_step() {
     assert!(ring(5).is_single_ring());
     assert!(ring(3).is_single_ring());
     // a chain, a tree and a lattice are not rings
-    let chain = AssemblySpec { copies: 4, joins: ring(4).joins[..3].to_vec(), lattice: None };
+    let chain = AssemblySpec {
+        copies: 4,
+        joins: ring(4).joins[..3].to_vec(),
+        lattice: None,
+        pivots: Vec::new(),
+    };
     assert!(!chain.is_single_ring());
     let lat = crate::model::lattice::Lattice {
         rows: 4,
@@ -263,6 +268,7 @@ fn a_join_graph_with_no_cycle_has_no_closure_to_report() {
             },
         ],
         lattice: None,
+        pivots: Vec::new(),
     };
     let (out, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a branch point");
     assert!(plan.closure.is_empty(), "an acyclic join list closes on nothing: {:?}", plan.closure);
@@ -296,6 +302,7 @@ fn a_reciprocal_pair_places_one_copy_from_both_of_its_joins() {
             },
         ],
         lattice: None,
+        pivots: Vec::new(),
     };
     let (_, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
     let step = plan.placement.iter().find(|p| p.copy == 1).expect("copy 1 is placed");
@@ -331,6 +338,7 @@ fn a_copy_reached_by_three_joins_is_placed_by_the_same_step_as_one_reached_by_on
             },
         ],
         lattice: None,
+        pivots: Vec::new(),
     };
     let (_, plan) =
         replicate(&base, &spec, PlacementOptions::default()).expect("three joins onto one copy");
@@ -354,6 +362,7 @@ fn a_copy_no_join_reaches_is_offset_clear_rather_than_stacked() {
             b: JoinSite { copy: 1, site: "x".into() },
         }],
         lattice: None,
+        pivots: Vec::new(),
     };
     let (out, plan) =
         replicate(&base, &spec, PlacementOptions::default()).expect("a disconnected spec");
@@ -412,6 +421,7 @@ fn a_join_naming_a_pseudoknot_the_design_does_not_declare_is_refused() {
             b: JoinSite { copy: 1, site: "nowhere".into() },
         }],
         lattice: None,
+        pivots: Vec::new(),
     };
     let e = replicate(&base, &spec, PlacementOptions::default())
         .expect_err("an unknown site must not build");
@@ -445,6 +455,7 @@ fn a_two_copy_dimer_is_two_molecules_with_both_sites_joined() {
             },
         ],
         lattice: None,
+        pivots: Vec::new(),
     };
     let (out, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
     assert_eq!(plan.joins.len(), 2);
@@ -478,6 +489,7 @@ fn the_relaxed_reference_places_the_copies_and_the_built_one_is_kept_as_a_measur
         join_duplex: true,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     };
     let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
     assert_eq!(plan.reference, "relaxed");
@@ -522,6 +534,7 @@ fn the_built_reference_keeps_the_relaxed_one_as_the_measurement() {
         join_duplex: true,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     };
     let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
     assert_eq!(plan.reference, "built");
@@ -553,6 +566,7 @@ fn asking_to_place_from_a_relaxed_copy_that_was_never_solved_is_refused() {
         join_duplex: true,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     };
     let e = replicate(&base, &ring(3), popts).expect_err("no geometry to fit onto");
     let e = e.to_string();
@@ -571,6 +585,7 @@ fn a_reference_with_the_wrong_nucleotide_count_is_refused_naming_both() {
         join_duplex: true,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     };
     let e = replicate(&base, &ring(3), popts).expect_err("a mismatched reference").to_string();
     assert!(e.contains("19") && e.contains("20"), "both counts must be named: {e}");
@@ -636,6 +651,7 @@ fn a_join_on_a_palindromic_half_declaration_is_refused_without_the_flag() {
             b: JoinSite { copy: 1, site: "p1".into() },
         }],
         lattice: None,
+        pivots: Vec::new(),
     };
     let popts = PlacementOptions {
         use_relaxed: false,
@@ -645,6 +661,7 @@ fn a_join_on_a_palindromic_half_declaration_is_refused_without_the_flag() {
         join_duplex: true,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     };
     let err = replicate(&palindromic_tile(), &spec, popts).expect_err("must refuse");
     let msg = format!("{err}");
@@ -702,6 +719,7 @@ fn self_join_p1() -> AssemblySpec {
             b: JoinSite { copy: 1, site: "p1".into() },
         }],
         lattice: None,
+        pivots: Vec::new(),
     }
 }
 
@@ -714,6 +732,7 @@ fn register_opts(join_duplex: bool) -> PlacementOptions<'static> {
         join_duplex,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     }
 }
 
@@ -726,6 +745,7 @@ fn a_palindromic_site_pairs_its_core_only_and_gets_a_duplex_register() {
             b: JoinSite { copy: 1, site: "p1".into() },
         }],
         lattice: None,
+        pivots: Vec::new(),
     };
     let popts = PlacementOptions {
         use_relaxed: false,
@@ -735,6 +755,7 @@ fn a_palindromic_site_pairs_its_core_only_and_gets_a_duplex_register() {
         join_duplex: true,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     };
     let (_, plan) = replicate(&palindromic_tile(), &spec, popts).expect("a palindromic join");
     let j = plan.joins.iter().find(|j| j.key.starts_with("p1#0")).expect("the join");
@@ -769,6 +790,7 @@ fn a_branch_point_may_carry_a_join_on_every_arm() {
             })
             .collect(),
         lattice: None,
+        pivots: Vec::new(),
     };
     let popts = PlacementOptions {
         use_relaxed: false,
@@ -778,9 +800,64 @@ fn a_branch_point_may_carry_a_join_on_every_arm() {
         join_duplex: true,
         place_all_joins: false,
         lattice_template: None,
+        isomer_other: "",
     };
     let (out, plan) = replicate(&palindromic_tile(), &spec, popts).expect("a branch point");
     assert_eq!(plan.joins.len(), 3, "three joins on one copy");
     assert_eq!(out.conf.n(), 4 * 30, "four copies of the tile");
     assert!(plan.joins.iter().all(|j| j.inter_copy && j.n_bp == 6));
+}
+
+#[test]
+fn a_join_through_a_loop_whose_halves_share_one_stem_starts_as_fitted_and_says_why() {
+    // The fixture's loops are pair blocks inside one duplex: both halves sit under the same
+    // enclosing stem, so there are no two arms to turn and the swung start declines.
+    let f = rnatwine_fixture::two_loops("swing-declines", rnatwine_fixture::Declare::Both);
+    let base = CaseInputs::read(&f.dat, &f.forces, &f.txt).expect("fixture reads");
+    let key = base.pkf.kissing_loops[0].key.clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let (_, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
+    assert!(
+        plan.notices.iter().any(|n| n.contains("no two separate hairpin arms")),
+        "{:#?}",
+        plan.notices
+    );
+    assert!(plan.start_nm.is_none(), "no swung start without arms");
+}
+
+#[test]
+fn an_assembly_pivot_table_round_trips_and_bad_ones_are_refused() {
+    let text = r#"
+copies = 2
+[[join]]
+a = { copy = 0, site = "5" }
+b = { copy = 1, site = "5" }
+[[pivot]]
+steps = [566, 474, 542, 505]
+[[pivot]]
+steps = [157, 181, 211, 240]
+turn = -1
+"#;
+    let t: toml::Table = toml::from_str(text).expect("toml");
+    let spec = AssemblySpec::from_toml(&t).expect("parses");
+    assert_eq!(spec.pivots.len(), 2);
+    assert_eq!(spec.pivots[0].steps, [474, 505, 542, 566], "steps are sorted");
+    assert_eq!((spec.pivots[0].turn, spec.pivots[1].turn), (1, -1));
+    assert_eq!(AssemblySpec::from_toml(&spec.to_toml_table()).expect("reloads"), spec);
+    for bad in [
+        "steps = [1, 2, 3]",
+        "steps = [1, 2, 3, 3]",
+        "steps = [1, 2, 3, 4]\nturn = 2",
+        "steps = [1, 2, 3, 4]\nside = 1",
+    ] {
+        let t: toml::Table =
+            toml::from_str(&format!("copies = 1\n[[pivot]]\n{bad}\n")).expect("toml");
+        assert!(AssemblySpec::from_toml(&t).is_err(), "{bad}");
+    }
 }

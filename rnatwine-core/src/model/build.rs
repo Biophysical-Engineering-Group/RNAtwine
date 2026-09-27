@@ -847,6 +847,9 @@ pub struct CaseOptions {
     /// Respace unpaired runs holding a covalent step drawn at (near) zero length
     /// (`degenerate_step_repair`).
     pub degenerate_step_repair: bool,
+    /// Junctions built in their other stacking state: the drawing is pivoted before any rest
+    /// is read ([`crate::model::junction_state`]). Empty for the drawn state.
+    pub junction_pivots: Vec<crate::model::junction_state::JunctionPivot>,
     /// Extend the weld cage to the unpaired flank nucleotides and rest every covalent step
     /// between two motif sites on the motif distance (`kl_flank_motif`).
     pub kl_flank_motif: bool,
@@ -942,10 +945,13 @@ pub struct CaseInputs {
 }
 
 impl CaseInputs {
-    /// Apply every enabled repair of the drawn layout in place - the respacing of
-    /// degenerate covalent steps ([`crate::model::linker_rebuild`]) - and return the
-    /// report lines.
-    pub fn repair_layout(&mut self, opts: &CaseOptions) -> Vec<String> {
+    /// Apply every enabled change to the drawn layout in place - the respacing of
+    /// degenerate covalent steps ([`crate::model::linker_rebuild`]), then the junction
+    /// pivots ([`crate::model::junction_state`]) - and return the report lines.
+    ///
+    /// # Errors
+    /// A junction pivot naming steps that are not a terminal four-way junction.
+    pub fn repair_layout(&mut self, opts: &CaseOptions) -> Result<Vec<String>> {
         let mut notes = Vec::new();
         if opts.degenerate_step_repair {
             notes.extend(crate::model::linker_rebuild::respace_degenerate_runs(
@@ -955,7 +961,39 @@ impl CaseInputs {
                 crate::units::OXU_TO_NM,
             ));
         }
-        notes
+        if !opts.junction_pivots.is_empty() {
+            let js = self.four_way_junctions();
+            notes.extend(crate::model::junction_state::apply(
+                &mut self.conf.com,
+                &mut self.conf.a1,
+                &mut self.conf.a3,
+                &js,
+                &opts.junction_pivots,
+            )?);
+        }
+        Ok(notes)
+    }
+
+    /// The design's four-way junctions, found on the stem pairs (kissing-loop pairs left out,
+    /// or they would join the pieces a junction separates).
+    #[must_use]
+    pub fn four_way_junctions(&self) -> Vec<crate::model::junction_state::FourWayJunction> {
+        let kl: HashSet<(usize, usize)> = self
+            .pkf
+            .kissing_loops
+            .iter()
+            .flat_map(|k| k.pairs.iter().map(|&(i, j)| (i.min(j), i.max(j))))
+            .collect();
+        let stems: Vec<(usize, usize)> = self
+            .pairs
+            .iter()
+            .copied()
+            .filter(|&(i, j)| !kl.contains(&(i.min(j), i.max(j))))
+            .collect();
+        let strands = &self.strands;
+        crate::model::junction_state::four_way_junctions(self.conf.n(), &stems, |i| {
+            strands.is_covalent_step(i)
+        })
     }
 
     /// Read a design's four sibling files.
@@ -998,9 +1036,9 @@ impl CaseInputs {
 /// As [`build_case`], less the read failures.
 #[allow(clippy::too_many_lines)]
 pub fn build_case_from(inputs: &CaseInputs, opts: &CaseOptions) -> Result<RelaxationCase> {
-    if opts.degenerate_step_repair {
+    if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
         let mut fixed = inputs.clone();
-        let notes = fixed.repair_layout(opts);
+        let notes = fixed.repair_layout(opts)?;
         let mut case = build_case_from_inner(&fixed, opts)?;
         case.linker_notices = notes;
         return Ok(case);
@@ -1584,23 +1622,44 @@ pub fn build_case_assembled(
     opts: &CaseOptions,
     popts: crate::model::assembly::PlacementOptions<'_>,
 ) -> Result<RelaxationCase> {
+    // The junction states come from the spec, so every caller builds the same state.
+    let with_pivots;
+    let opts = if spec.pivots.is_empty() || opts.junction_pivots == spec.pivots {
+        opts
+    } else {
+        let mut o = opts.clone();
+        o.junction_pivots = spec.pivots.clone();
+        with_pivots = o;
+        &with_pivots
+    };
     if spec.is_identity() {
         return build_case_from(inputs, opts);
     }
     // Repaired BEFORE placement, which reads the arm geometry the joins are fitted on.
     let rebuilt;
     let mut notes = Vec::new();
-    let inputs = if opts.degenerate_step_repair {
+    let inputs = if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
         let mut fixed = inputs.clone();
-        notes = fixed.repair_layout(opts);
+        notes = fixed.repair_layout(opts)?;
         rebuilt = fixed;
         &rebuilt
     } else {
         inputs
     };
     let (assembled, plan) = crate::model::assembly::replicate(inputs, spec, popts)?;
-    let mut case = build_case_from(&assembled, opts)?;
-    if opts.degenerate_step_repair {
+    // The copies were cut from the pivoted tile: the build must not pivot them again (the
+    // junction's steps would name copy 0's nucleotides and turn that copy a second time).
+    let copies_opts;
+    let build_opts = if opts.junction_pivots.is_empty() {
+        opts
+    } else {
+        let mut o = opts.clone();
+        o.junction_pivots.clear();
+        copies_opts = o;
+        &copies_opts
+    };
+    let mut case = build_case_from(&assembled, build_opts)?;
+    if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
         case.linker_notices = notes;
     }
     case.assembly = Some(plan);

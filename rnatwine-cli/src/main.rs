@@ -1201,6 +1201,7 @@ fn export_pdb(
             print_assembly_extras(&solved.state);
             print_lattice_score(&solved);
             print_loop_roles(&solved.loops);
+            print_junction_states(&solved);
             let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, out)?;
             println!("\nPDB export ({})", out.display());
             println!("  {}", e.line());
@@ -1861,6 +1862,23 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             println!("  {}", stage.line());
         }
     }
+    if !st.axis_bend_phase_in.is_empty() {
+        println!(
+            "axis bend onset   progressive stiffening phased in at full stiffness over {} stage(s), \
+             {} iteration(s); the final relax runs at the target onset",
+            st.axis_bend_phase_in.len(),
+            st.axis_bend_phase_in.iter().map(|s| s.n_iter).sum::<usize>()
+        );
+        for s in &st.axis_bend_phase_in {
+            println!(
+                "  onset x{:<6} {:>5} iteration(s)  E {:>16.3}  {}",
+                s.scale,
+                s.n_iter,
+                s.energy,
+                s.termination.as_str()
+            );
+        }
+    }
     if st.n_axis_bend > 0 {
         use rnatwine_core::solve::axisbend as abm;
         use rnatwine_core::solve::curvature as cvm2;
@@ -1949,6 +1967,56 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             b.n_split_pairs
         );
     }
+    if !st.clasp_isomer_turns.is_empty() {
+        println!(
+            "clasp isomers     {} hairpin(s) turned 180 deg about their stems for the other isomer: {}",
+            st.clasp_isomer_turns.len(),
+            st.clasp_isomer_turns
+                .iter()
+                .map(|t| format!("loop {} stack {} nt {}..={}", t.key, t.stack, t.first, t.last))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+    if !st.stall_kicks.is_empty() {
+        println!(
+            "stall kicks       {} tried on a stalled final relax, {} kept [every site displaced; a kick \
+             is kept only if it converges, or ends lower at the same status]",
+            st.stall_kicks.len(),
+            st.stall_kicks.iter().filter(|k| k.kept).count()
+        );
+        for (i, k) in st.stall_kicks.iter().enumerate() {
+            println!(
+                "  kick {}  E {:.3} -> {:.3}  grad ratio {:.2e} -> {:.2e}  {} iteration(s)  {}",
+                i + 1,
+                k.energy_before,
+                k.energy_after,
+                k.grad_ratio_before,
+                k.grad_ratio_after,
+                k.n_iter,
+                if k.kept { "kept" } else { "discarded" }
+            );
+        }
+    }
+    if !st.clasps.is_empty() {
+        println!(
+            "clasps            {} ({}); {} crossover/propeller/curl record(s) on their stems softened{}",
+            st.clasps.len(),
+            st.clasps.join(", "),
+            st.n_clasp_softened,
+            st.clasp_fold.as_ref().map_or(String::new(), |f| format!(
+                "; fold energy {:.6} (grad ratio {:.2e}, {} iterations), then retightened at full stiffness",
+                f.energy, f.grad_ratio, f.n_iter
+            ))
+        );
+    }
+    if st.n_capsule_unfloored > 0 {
+        println!(
+            "capsule floors    {} pair(s) between copies given the full contact distance [copies \\
+             have no drawn separation to floor at, only a placement]",
+            st.n_capsule_unfloored
+        );
+    }
     if st.n_motif_envelope > 0 {
         let caps: usize = st.motif_capsule_caps.iter().map(|&(n, _)| n).sum();
         let radii: Vec<String> =
@@ -2009,6 +2077,18 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
 /// Inter-copy joins are listed apart from the intra-copy loops throughout: they are the
 /// population the assembly created, and pooling them with the loops the design closes
 /// inside one copy would describe neither.
+/// The junction-state lines of an assembly solved under `assembly_junction_states` (every state
+/// tried and the one kept), so an exported structure says which stacking state it is.
+fn print_junction_states(solved: &session::Solved) {
+    let Some(plan) = solved.case.assembly.as_ref() else { return };
+    if let Some(i) = plan.notices.iter().position(|n| n.starts_with("junction states:")) {
+        println!();
+        for n in &plan.notices[i..] {
+            println!("{n}");
+        }
+    }
+}
+
 fn print_assembly(solved: &session::Solved, baseline: Option<&session::CopyBaseline>) {
     let Some(plan) = solved.case.assembly.as_ref() else { return };
     let (case, pos) = (&solved.case, &solved.pos);

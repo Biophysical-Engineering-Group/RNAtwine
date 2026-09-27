@@ -5,8 +5,9 @@
 # against the hinge. Handing the model a closed clasp with coax_chain on reopens it.
 #
 # A different calibration from configs/adopted.toml (k_stack_scale 0.25,
-# k_diagonal_bend 8065.0, curl_scale 0.1): both are kept. The values below were
-# made under the legacy geometry and are pinned here, not inherited.
+# k_diagonal_bend 8065.0, curl_scale 0.1): both are kept. The stiffness values below were
+# made under the legacy geometry and are pinned here, not inherited. The loop template is
+# the built-in motif, as on the adopted path, so no reference design is read.
 
 [run]
 designs = ""   # EMPTY ON PURPOSE: this repository ships no design data, and a hard-coded
@@ -29,14 +30,14 @@ kl_formed_rest    = true        # rest the loop-to-stem welds on a FORMED pose, 
                                 # layout. Body-loop twist error 15.6 -> 0.8 deg, H-bond 4.53 -> 3.34.
                                 # Rest lengths only -- no coordinate is moved.
 
-# --- the legacy KL geometry this calibration was made under ---------------------------------
-kl_template_source = "coarse"   # template lifted off a formed loop, not the deposited motif
+# --- loop welds rest on the formed pose, not the motif's weld cage ----------------------------
 kl_weld_motif      = false      # required: the motif weld cage and kl_formed_rest both rest the welds
-kl_bkl_motif       = false      # required: the branched motif replaces the KL motif, which "coarse" does not build
 twist_axis         = "midpoint" # the observable twist_scale = 16.0 was calibrated against
 
 # --- the stiffness hierarchy, pinned OFF: this calibration predates all three -------------
 axis_bend          = false      # not inherited: the adopted path defaults it ON
+clasp_scale        = 1.0        # likewise: the recipe predates weak clasp hinges
+stall_kicks        = 0          # likewise: the recipe predates stall kicks
 crossover_uncapped = false      # likewise
 ss_linker_free     = false
 
