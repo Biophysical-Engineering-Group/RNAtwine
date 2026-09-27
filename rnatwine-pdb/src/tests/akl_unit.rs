@@ -31,6 +31,9 @@ fn declared(ranges: &[(&str, (usize, usize))]) -> Vec<UnpairedKl> {
             key: k.to_string(),
             range: Some(r),
             class: rnatwine_core::io::pyfurnace_pk::UnpairedKlClass::External,
+            // These fixtures carry no sequence, and the exporter does not read the
+            // verdict: an absent sequence is an absent measurement, not "no complement".
+            seq_match: None,
         })
         .collect()
 }

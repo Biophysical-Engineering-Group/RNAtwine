@@ -1,11 +1,9 @@
 //! Where one molecule ends and the next begins.
 //!
-//! Index adjacency is not covalent connectivity: a design exported as several strands
-//! numbers its nucleotides continuously, so the step across a boundary looks exactly
-//! like an intra-strand step and is not one. Every covalent structure — backbone edges,
-//! bending triples, the exporter's chains, the O3'-P measurements — is cut here; every
-//! pairing-derived structure (rungs, diagonals, helix segments, kissing-loop cages) is
-//! not, because a duplex may legitimately span two molecules.
+//! Index adjacency is not covalent connectivity: nucleotides are numbered continuously across
+//! strands. Every covalent structure (backbone edges, bending triples, exporter chains, O3'-P
+//! measurements) is cut here; pairing-derived structures (rungs, diagonals, helix segments,
+//! kissing-loop cages) are not, since a duplex may span two molecules.
 //!
 //! Long-form notes: docs/strands.md
 

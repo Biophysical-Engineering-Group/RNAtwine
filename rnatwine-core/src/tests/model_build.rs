@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use rnatwine_fixture as fixture;
+
 use super::*;
 use crate::io::pyfurnace_pk::{UnpairedKl, UnpairedKlClass};
 
@@ -51,108 +53,6 @@ fn scratch(tag: &str) -> PathBuf {
     d
 }
 
-/// The registry design the fixtures are cut from: the smallest `.dat` that declares at
-/// least two kissing loops and carries a dot-bracket.
-///
-/// Two loops so blanking one still leaves an ordinary build to compare against; smallest
-/// so the test stays cheap. Chosen by size, never by name.
-fn donor() -> Option<(PathBuf, PathBuf, String, String)> {
-    let reg = crate::registry::from_env()?;
-    let mut best: Option<(u64, PathBuf, PathBuf, String, String)> = None;
-    for name in reg.names() {
-        let d = reg.get(name)?;
-        let Ok(pkf) = pk::read_pseudoknots(&d.txt) else { continue };
-        let Some(structure) = pkf.structure.clone() else { continue };
-        if pkf.kissing_loops.len() < 2 || !pkf.incomplete.is_empty() {
-            continue;
-        }
-        let Ok(meta) = std::fs::metadata(&d.dat) else { continue };
-        let size = meta.len();
-        if best.as_ref().is_none_or(|b| size < b.0) {
-            best = Some((size, d.dat.clone(), d.forces.clone(), structure, dict_of(&pkf)));
-        }
-    }
-    best.map(|(_, dat, forces, structure, dict)| (dat, forces, structure, dict))
-}
-
-/// Re-emit a read pseudoknot dict as the export's own literal. `build_case` reads the
-/// `.txt` only through `read_pseudoknots`, so a regenerated file is equivalent to the
-/// original and can be edited entry by entry without text surgery on a design file.
-fn dict_of(pkf: &pk::PseudoknotFile) -> String {
-    let entries: Vec<String> = pkf
-        .kissing_loops
-        .iter()
-        .map(|k| {
-            format!(
-                "'{}': {{'ind_fwd': [({}, {})], 'ind_rev': [({}, {})], 'E': {}, 'dE': {}}}",
-                k.key,
-                k.fwd_range.0,
-                k.fwd_range.1,
-                k.rev_range.0,
-                k.rev_range.1,
-                num(k.energy_kcal),
-                num(k.d_e)
-            )
-        })
-        .collect();
-    format!("{{{}}}", entries.join(", "))
-}
-
-/// Python's literal for a float the export may have omitted.
-fn num(v: f64) -> String {
-    if v.is_nan() {
-        "None".to_string()
-    } else {
-        format!("{v}")
-    }
-}
-
-/// Write a fixture `.txt` carrying `structure` and `dict`.
-fn write_txt(dir: &std::path::Path, tag: &str, structure: &str, dict: &str) -> PathBuf {
-    let p = dir.join(format!("{tag}.txt"));
-    std::fs::write(&p, format!("Structure:\n{structure}\nPseudoknots info:\n{dict}\n"))
-        .expect("fixture txt");
-    p
-}
-
-/// The donor's first entry with its `ind_rev` blanked — the half-declaration — plus the
-/// same dict with that entry deleted, and the blanked entry's key and forward range.
-fn half_declare_first(
-    dict: &str,
-    pkf: &pk::PseudoknotFile,
-) -> (String, String, String, (usize, usize)) {
-    let first = &pkf.kissing_loops[0];
-    let whole = format!(
-        "'{}': {{'ind_fwd': [({}, {})], 'ind_rev': [({}, {})], 'E': {}, 'dE': {}}}",
-        first.key,
-        first.fwd_range.0,
-        first.fwd_range.1,
-        first.rev_range.0,
-        first.rev_range.1,
-        num(first.energy_kcal),
-        num(first.d_e)
-    );
-    let half = format!(
-        "'{}': {{'ind_fwd': [({}, {})], 'ind_rev': [], 'E': {}, 'dE': {}}}",
-        first.key,
-        first.fwd_range.0,
-        first.fwd_range.1,
-        num(first.energy_kcal),
-        num(first.d_e)
-    );
-    assert!(dict.contains(&whole), "the regenerated dict must contain the entry it emitted");
-    // `, ` cleanup keeps the deleted variant a valid dict whether the entry was first
-    // or not.
-    let deleted = dict.replace(&format!("{whole}, "), "").replace(&whole, "");
-    (dict.replace(&whole, &half), deleted, first.key.clone(), first.fwd_range)
-}
-
-/// Replace every bracket over `[lo, hi]` with `.`, so no pseudoknot layer pairs that
-/// range: the externally-pointing loop.
-fn unbracket(structure: &str, (lo, hi): (usize, usize)) -> String {
-    structure.chars().enumerate().map(|(i, c)| if i >= lo && i <= hi { '.' } else { c }).collect()
-}
-
 /// The three cases each build test needs: the half-declared build, the same design with
 /// the entry deleted outright, the blanked key and its range.
 struct Fixtures {
@@ -163,27 +63,35 @@ struct Fixtures {
     n_declared: usize,
 }
 
-/// Build the fixtures. `external` additionally strips the brackets over the declared
-/// range, which is what makes the loop point out of the design.
-fn fixtures(tag: &str, external: bool) -> Option<Fixtures> {
-    let (dat, forces, structure, dict) = donor()?;
-    let pkf = pk::read_pseudoknots({
-        // Re-read through the regenerated dict so the fixtures and the assertions agree
-        // on the entry order.
-        let d = scratch(&format!("{tag}-donor"));
-        write_txt(&d, "donor", &structure, &dict)
-    })
-    .expect("the regenerated dict is readable");
-    let n_declared = pkf.kissing_loops.len();
-    let (half_dict, deleted_dict, key, range) = half_declare_first(&dict, &pkf);
-    let s = if external { unbracket(&structure, range) } else { structure.clone() };
-    let d = scratch(tag);
+/// Build the fixtures from the synthetic design. `external` additionally strips the
+/// brackets over the declared range, which is what makes the loop point out of the
+/// design.
+///
+/// The two builds differ in one thing only — whether the first entry is half stated or
+/// absent — so a cage edge or a register restraint acquired from the half-declaration
+/// shows up as a difference between them and nowhere else.
+fn fixtures(tag: &str, external: bool) -> Fixtures {
+    let declare =
+        if external { fixture::Declare::HalfFirstExternal } else { fixture::Declare::HalfFirst };
+    let half_design = fixture::two_loops(&format!("{tag}-half"), declare);
+    let deleted_design = fixture::two_loops(&format!("{tag}-deleted"), declare.dropped());
+    assert_eq!(
+        half_design.structure, deleted_design.structure,
+        "the two variants must differ in the dict alone"
+    );
     let opts = CaseOptions::new();
-    let half = build_case(&dat, &forces, write_txt(&d, "half", &s, &half_dict), &opts)
+    let half = build_case(&half_design.dat, &half_design.forces, &half_design.txt, &opts)
         .expect("a half-declared entry must not block the build");
-    let deleted = build_case(&dat, &forces, write_txt(&d, "deleted", &s, &deleted_dict), &opts)
-        .expect("the same design without the entry builds");
-    Some(Fixtures { half, deleted, key, range, n_declared })
+    let deleted =
+        build_case(&deleted_design.dat, &deleted_design.forces, &deleted_design.txt, &opts)
+            .expect("the same design without the entry builds");
+    Fixtures {
+        half,
+        deleted,
+        key: half_design.first_key().to_string(),
+        range: half_design.first_range(),
+        n_declared: half_design.keys.len(),
+    }
 }
 
 /// The one unpaired entry of a fixture build.
@@ -194,10 +102,7 @@ fn only_unpaired(case: &RelaxationCase) -> &UnpairedKl {
 
 #[test]
 fn an_externally_pointing_half_declared_entry_builds_and_is_classified_external() {
-    let Some(f) = fixtures("external", true) else {
-        eprintln!("{}", crate::registry::skip_notice("the unpaired-KL build fixtures"));
-        return;
-    };
+    let f = fixtures("external", true);
     let u = only_unpaired(&f.half);
     assert_eq!(u.key, f.key);
     assert_eq!(u.range, Some(f.range));
@@ -207,10 +112,7 @@ fn an_externally_pointing_half_declared_entry_builds_and_is_classified_external(
 
 #[test]
 fn an_unpaired_kl_takes_no_cage_and_no_register_restraint() {
-    let Some(f) = fixtures("norestraint", true) else {
-        eprintln!("{}", crate::registry::skip_notice("the unpaired-KL build fixtures"));
-        return;
-    };
+    let f = fixtures("norestraint", true);
     // Nothing in the KL machinery knows the key: it never became a `KissingLoop`, so it
     // is neither caged nor deliberately uncaged, and no template site names it.
     let k = f.key.as_str();
@@ -233,10 +135,7 @@ fn an_unpaired_kl_takes_no_cage_and_no_register_restraint() {
 
 #[test]
 fn the_kl_formed_denominator_excludes_an_unpaired_kl() {
-    let Some(f) = fixtures("denominator", true) else {
-        eprintln!("{}", crate::registry::skip_notice("the unpaired-KL build fixtures"));
-        return;
-    };
+    let f = fixtures("denominator", true);
     assert_eq!(
         f.half.kissing_loops.len(),
         f.n_declared - 1,
@@ -275,10 +174,7 @@ fn the_kl_formed_denominator_excludes_an_unpaired_kl() {
 fn a_half_declared_entry_the_dot_bracket_pairs_is_reported_as_partner_in_structure() {
     // The structure is left as the design wrote it, so the blanked entry's range is still
     // bracket-paired to its partner: the model then omits a declared interaction.
-    let Some(f) = fixtures("partner", false) else {
-        eprintln!("{}", crate::registry::skip_notice("the unpaired-KL build fixtures"));
-        return;
-    };
+    let f = fixtures("partner", false);
     let u = only_unpaired(&f.half);
     assert_eq!(u.class, UnpairedKlClass::PartnerInStructure);
     assert_eq!(f.half.unpaired_with_partner().len(), 1);
@@ -333,10 +229,8 @@ fn aform_leaves_a_well_built_design_byte_identical_to_built() {
     // belong has nothing to repair, so selecting `aform` must not perturb it at all --
     // not by the ~1e-4 nm the ideals differ from its built lengths, which is enough to
     // move a solve's iteration count.
-    let Some((dat, forces, _, _)) = donor() else {
-        eprintln!("{}", crate::registry::skip_notice("this duplex-rest test"));
-        return;
-    };
+    let d = fixture::two_loops("duplex-rest", fixture::Declare::Both);
+    let (dat, forces) = (d.dat.clone(), d.forces.clone());
     let b = build_under(&dat, &forces, DuplexRestSource::Built);
     let a = build_under(&dat, &forces, DuplexRestSource::Aform);
 
@@ -395,16 +289,12 @@ fn aform_retargets_a_misplaced_pair_together_with_its_own_diagonals() {
     // 0.59-4.40 nm), so an edge-wise test would move the rung to the ideal and leave a
     // diagonal of the same step at its built length. The step would then pull against
     // itself, which is worse than the misplacement it was meant to repair.
-    let Some((dat, forces, _, _)) = donor() else {
-        eprintln!("{}", crate::registry::skip_notice("this duplex-rest test"));
-        return;
-    };
+    let d = fixture::two_loops("duplex-rest", fixture::Declare::Both);
+    let (dat, forces) = (d.dat.clone(), d.forces.clone());
     let dir = scratch("widened");
     // Comfortably past the threshold, and past anything a real export drifts by.
-    let Some((wide, (i, j))) = dat_with_one_widened_pair(&dir, &dat, &forces, 1.5) else {
-        eprintln!("{}", crate::registry::skip_notice("this duplex-rest test"));
-        return;
-    };
+    let (wide, (i, j)) = dat_with_one_widened_pair(&dir, &dat, &forces, 1.5)
+        .expect("the fixture declares pairs, so one of them can be widened");
 
     let b = build_under(&wide, &forces, DuplexRestSource::Built);
     let mut a = build_under(&wide, &forces, DuplexRestSource::Aform);

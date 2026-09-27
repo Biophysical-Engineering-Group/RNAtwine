@@ -31,38 +31,29 @@ pub struct ExportOptions {
     pub close_bonds: bool,
     /// Rigidly refit each whole-KL body before closure.
     pub kl_refit: bool,
-    /// **RETRACTED — leave `false`.** Overlaps are a cost of the junction
-    /// correction (see [`kl::place_kl_rigid`]), not a bug to relax away.
-    /// A GUI must not surface this as a checkbox.
+    /// Leave `false`: overlaps are a cost of the junction correction (see [`kl::place_kl_rigid`]),
+    /// not a bug to relax away; a GUI must not surface this as a checkbox.
     pub kl_relax_ends: bool,
-    /// Invert the stack bend axis. **Not a modelling option — leave `false`.**
-    /// Exists so a parity test can attribute a coordinate deviation to the
-    /// bend-axis sign ambiguity; a GUI must not surface it.
+    /// Invert the stack bend axis. **Not a modelling option — leave `false`**; a test hook a
+    /// GUI must not surface.
     pub stack_axis_flip: bool,
-    /// Seed for the pair-consistent random sequence filling N/K placeholders.
-    /// `None` restores the all-G behaviour — every pyrimidine gets a purine
-    /// ring and a wrong C1'-N1 bond, kept only for bug-for-bug comparison.
+    /// Seed for the pair-consistent random sequence filling N/K placeholders. `None` gives all
+    /// G: every pyrimidine gets a purine ring and a wrong C1'-N1 bond.
     pub random_sequence_seed: Option<u64>,
     /// How crossover linkages are closed: the deposit-prior refit with the phosphate
     /// rotation as fallback (default), or the rotation alone (legacy).
     pub crossover_unit: CrossoverUnit,
-    /// How a stack longer than one arc is fitted: split on equal turning and
-    /// chained into one continuous body (default), or the legacy equal-length
-    /// split with each piece fitted independently.
+    /// How a stack longer than one arc is fitted: split on turning and chained into one body
+    /// (default), or the legacy equal-length split with each piece fitted independently.
     pub stack_fit: StackFitMode,
-    /// Second-difference smoothing weight on the coarse helical axis the
-    /// `propagated` fit walks; see [`propagate::AXIS_SMOOTH_LAMBDA`]. Inert
-    /// under the other two fits.
+    /// Second-difference smoothing weight on the coarse axis the `propagated` fit walks; see
+    /// [`propagate::AXIS_SMOOTH_LAMBDA`]. Inert under the other two fits.
     pub stack_axis_smooth: f64,
-    /// Concatenate segments joined by a design-coaxial seam into one exporter
-    /// stack, so a continuous helical run is placed as one body. Reads the seam
-    /// test on the coordinates being exported; the coarse segments are untouched.
+    /// Concatenate segments joined by a design-coaxial seam into one exporter stack, tested on
+    /// the coordinates being exported; the coarse segments are untouched.
     pub export_seam_span: bool,
-    /// Register each KL half against the deposited motif's site order, so the loop
-    /// nucleotides take the library unit's loop residues and a flank nucleotide the
-    /// coarse motif cages takes its flank residue. Off, the library residues are laid
-    /// onto the detected unit run in order, which is the motif's order only when the run
-    /// happens to carry both 5' flank nucleotides.
+    /// Register each KL half against the deposited motif's site order, so loop and caged flank
+    /// nucleotides take the matching library residues; off, the residues are laid on in order.
     pub kl_flank_motif: bool,
     /// Open heavy-atom overlaps after placement and closure; see [`crate::relief`]. On
     /// by default. Off leaves the structure exactly as the closure passes left it.
@@ -92,10 +83,8 @@ impl Default for ExportOptions {
 }
 
 impl ExportOptions {
-    /// The defaults the Python references were generated under: the phosphate rotation
-    /// alone at crossovers, the equal-length grid stack fit, and the library unit laid
-    /// onto the detected KL run in order. Parity tests build on it; it is not the
-    /// adopted export.
+    /// The legacy export: the phosphate rotation alone at crossovers, the equal-length grid
+    /// stack fit, and the library unit laid onto the detected KL run in order.
     #[must_use]
     pub fn legacy_python() -> Self {
         Self {
@@ -108,13 +97,8 @@ impl ExportOptions {
     }
 }
 
-/// Wall-clock cost of each export stage, milliseconds.
-///
-/// One `Instant` per stage boundary on the calling thread, so the figures are elapsed
-/// time and include whatever else the machine was doing; they are for comparing stages
-/// within one run, not across machines. `stage_sum` is deliberately reported beside
-/// `total_ms` rather than asserted equal to it — the difference is the report
-/// construction and the clones the stages hand each other.
+/// Wall-clock cost of each export stage on the calling thread, milliseconds. `stage_sum` is
+/// reported beside `total_ms`, not asserted equal (report construction and clones differ).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ExportTimings {
     /// Residue library, chain table and variant table.
@@ -142,12 +126,8 @@ pub struct ExportTimings {
     /// Backbone defects, O3'-P statistics, residue roles, steric contacts and
     /// crossover bond angles. Filled by [`export_pdb`] only.
     pub measure_ms: f64,
-    /// [`export_pdb`] end to end. Filled by [`export_pdb`] only.
-    ///
-    /// On the [`write_placed_pdb`] path this is the write-and-measure call alone: the
-    /// placement stages above were paid by an earlier [`place_for_pdb`] and are carried
-    /// through unchanged, so they are NOT part of this figure. `placement_reused` says
-    /// which of the two a reader is looking at.
+    /// [`export_pdb`] end to end, filled by [`export_pdb`] only; on the [`write_placed_pdb`] path
+    /// the write-and-measure call alone (see `placement_reused`).
     pub pdb_total_ms: f64,
     /// `true` when the placement stages above were reused rather than re-run.
     pub placement_reused: bool,
@@ -168,16 +148,12 @@ impl ExportTimings {
     }
 
     /// One line per timed level: the placement stages, then the whole-file stages.
-    ///
-    /// Printed on every export path, so a slow export can be attributed to a stage
-    /// rather than guessed at.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         let pct =
             |v: f64| if self.pdb_total_ms > 0.0 { 100.0 * v / self.pdb_total_ms } else { 0.0 };
-        // A reused placement's stage figures belong to a different call, so they are
-        // not put in a percentage against this one's total — the percentages would
-        // exceed 100 and describe nothing.
+        // A reused placement's stage figures belong to a different call, so they get no
+        // percentage against this one's total.
         if self.placement_reused {
             return vec![
                 format!(
@@ -271,7 +247,6 @@ pub const TIMING_CSV_HEADER: &str = "library_ms,stacks_ms,motifs_ms,refit_ms,cro
 /// Everything [`export`] measured.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportReport {
-    /// Nucleotides in the design.
     pub n_nt: usize,
     /// Claimed by the helical-stack pass.
     pub n_from_stacks: usize,
@@ -287,11 +262,9 @@ pub struct ExportReport {
     pub n_loop_outs: usize,
     /// Claimed by the hairpin-motif pass.
     pub n_from_loops: usize,
-    /// Claimed by the generic linker pass. **Nonzero is normal.** KL coverage
-    /// must be checked via `n_kl_units` against `kl_unit_runs`, never inferred
-    /// from this count.
+    /// Claimed by the generic linker pass. **Nonzero is normal**: check KL coverage via
+    /// `n_kl_units` against `kl_unit_runs`, never this count.
     pub n_from_linkers: usize,
-    /// Placed in total.
     pub n_placed: usize,
     /// Bodies moved by the rigid refit.
     pub n_kl_refit: usize,
@@ -307,20 +280,16 @@ pub struct ExportReport {
     pub n_stacks: usize,
     /// Per-piece stack fits.
     pub stack_fit: Vec<StackFit>,
-    /// Per-stack chained fits. Empty under `stack_fit = "grid"`, which has no
-    /// whole-stack fit to report.
+    /// Per-stack chained fits; empty under `stack_fit = "grid"`.
     pub stack_chain: Vec<StackChainFit>,
-    /// Every backbone step crossing a piece boundary inside a chained stack,
-    /// with whether the chain broke there. Empty under `stack_fit = "grid"`,
-    /// where every boundary is a free join.
+    /// Every backbone step crossing a piece boundary inside a chained stack, and whether the
+    /// chain broke there; empty under `stack_fit = "grid"`.
     pub stack_joins: Vec<StackJoin>,
-    /// Per-stack frame-propagated fits. Empty unless
-    /// `stack_fit = "propagated"`; a stack too short to recover an axis from
-    /// falls back to the chained fit and contributes no entry here.
+    /// Per-stack frame-propagated fits; empty unless `stack_fit = "propagated"`. A stack too
+    /// short for an axis falls back to the chained fit and has no entry.
     pub stack_prop: Vec<PropFit>,
-    /// Exporter stacks, after seam spanning: `(n_bp, n_segments_joined)` per
-    /// stack. A run with `n_segments_joined > 1` spans that many
-    /// design-coaxial seams plus one.
+    /// Exporter stacks after seam spanning: `(n_bp, n_segments_joined)`; above one, the stack
+    /// spans that many design-coaxial seams plus one.
     pub stack_runs: Vec<(usize, usize)>,
     /// Per-stack fit choices under [`StackFitMode::Select`]; empty in every other mode.
     pub stack_picks: Vec<StackFitPick>,
@@ -344,18 +313,9 @@ pub struct ExportReport {
     pub timings: ExportTimings,
 }
 
-/// The exporter's stack definition: `case.segments`, with segments joined by a
-/// design-coaxial seam concatenated into one run.
-///
-/// Returns each run with the number of coarse segments it holds. The seam test is
-/// [`rnatwine_core::model::stacking::coaxial_seams`] at the same two limits the
-/// coarse model uses, read on the coordinates being exported rather than the
-/// built ones — a seam the relax opened is not one the export should span.
-///
-/// A run is accepted only when its `.0` slot advances by exactly one nucleotide at
-/// every step, which is what makes it a single 5'-to-3' duplex; a seam whose merge
-/// cannot be oriented that way is left unspanned. With `span = false` every segment
-/// is its own run, in `case.segments` order.
+/// The exporter's stack definition: `case.segments`, with segments joined by a design-coaxial
+/// seam ([`rnatwine_core::model::stacking::coaxial_seams`], on the exported coordinates)
+/// concatenated into one run, plus each run's segment count; a non-duplex merge stays unspanned.
 #[must_use]
 pub fn seam_spanned_stacks(
     case: &RelaxationCase,
@@ -387,9 +347,8 @@ pub fn seam_spanned_stacks(
         if a == b {
             continue;
         }
-        // Both orientations of both runs; the first concatenation that is a single
-        // duplex wins. A run's own orientation is free because reversing it and
-        // swapping each pair's slots is the same duplex read from the other end.
+        // Both orientations of both runs; the first concatenation that is a single duplex wins (a
+        // reversed run with swapped slots is the same duplex read from the other end).
         let cands = [
             [run[a].clone(), run[b].clone()],
             [run[a].clone(), flip(&run[b])],
@@ -434,10 +393,8 @@ fn is_one_duplex(run: &[(usize, usize)]) -> bool {
 }
 
 /// Full-atom coordinates for a whole design, in one call.
-///
 /// # Errors: propagates the residue library, duplex builder, and `apply_bend`.
 #[allow(clippy::too_many_lines)]
-/// Euclidean distance between two points, Angstrom.
 fn dist(a: Vec3, b: Vec3) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
@@ -457,13 +414,11 @@ pub struct StackFitScore {
 /// What [`StackFitMode::Select`] chose for one stack, and what it chose against.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StackFitPick {
-    /// Base pairs in the stack.
     pub n_bp: usize,
     /// Total turning of the stack's coarse axis, degrees.
     pub turn_deg: f64,
-    /// Whether the propagated walk produced a candidate at all: a stack shorter
-    /// than [`propagate::PROP_MIN_BP`] or with a degenerate axis produces none,
-    /// and the chained fit wins by default.
+    /// Whether the propagated walk produced a candidate: a stack shorter than
+    /// [`propagate::PROP_MIN_BP`] or with a degenerate axis produces none.
     pub walk_available: bool,
     /// The walk's score; zeroed when it produced no candidate.
     pub walk: StackFitScore,
@@ -473,15 +428,10 @@ pub struct StackFitPick {
     pub took_walk: bool,
 }
 
-/// Score one candidate stack placement on its own atoms.
-///
-/// The criterion is the acceptance test's own: a backbone step whose O3'-P falls
-/// outside [`crate::repair::BOND_TARGET_ANG`] +/- [`crate::repair::BOND_TOL_ANG`] is
-/// what `validate --export-steps` counts as an exported defect, so the fit that leaves
-/// fewer of them inside the stack is the one that ships. C1' rmsd against the coarse
-/// sites breaks a tie, since two fits with the same defect count still differ in how
-/// faithfully they reproduce the relaxed geometry. Steps whose two nucleotides are not
-/// both in the stack are the closure pass's business, not the fit's, and are not counted.
+/// Score one candidate stack placement on its own atoms: in-stack backbone steps whose O3'-P
+/// falls outside [`crate::repair::BOND_TARGET_ANG`] +/- [`crate::repair::BOND_TOL_ANG`]
+/// (what `validate --export-steps` counts), then C1' rmsd as the tie-break. Steps leaving
+/// the stack belong to the closure pass.
 fn score_stack_fit(at: &place::Placed, seg: &[(usize, usize)], pos_ang: &[Vec3]) -> StackFitScore {
     use crate::repair::{BOND_TARGET_ANG, BOND_TOL_ANG};
     let mut n_step = 0usize;
@@ -511,40 +461,16 @@ fn score_stack_fit(at: &place::Placed, seg: &[(usize, usize)], pos_ang: &[Vec3])
     StackFitScore { n_step_defect, n_step, rms_c1 }
 }
 
-/// Pick between the propagated walk and the chained fit for one stack.
-///
-/// Returns `(took_walk, the chosen atoms, walk score, chain score)`. With no walk
-/// candidate the chained fit wins and the walk score is zeroed.
-///
-/// # The criterion, and why it is not a fidelity comparison
-///
-/// Measured over the six designs the seam diagnostic supports, the chained fit is the
-/// closer fit to the coarse sites on EVERY one of them — median whole-stack C1' rms
-/// 0.82-0.96 A against the walk's 1.22-1.36, and median terminal drift 1.17-1.32 A
-/// against 1.31-1.50. Its in-stack backbone is closer still, because each piece is
-/// ideal A-form by construction while the walk deliberately parks the coarse trace's
-/// arc-length mismatch in backbone strain for the closure pass to take out. So neither
-/// [`score_stack_fit`]'s defect count nor any C1' measure prefers the walk anywhere,
-/// and a selector built on one of them reproduces the chained fit and nothing else.
-///
-/// What the walk actually buys is representability: it has no pieces, so no joins to
-/// break and no bend bound to hold a piece at. The chain declares its own failures —
-/// `n_bodies > 1` (it broke rather than miss the sites by more than
-/// [`place::CHAIN_REJECT_RMS_ANG`]), `n_at_bound > 0` (a piece sits at the bend bound),
-/// `status != 0` (the fit did not converge) — and a break leaves an in-stack step
-/// between two rigid ideal-A-form bodies, which the closure pass cannot repair. The
-/// criterion is therefore: take the walk exactly where the chain says it could not
-/// represent the stack, and keep the chain everywhere else, where it is the better fit.
-/// Both candidates' [`score_stack_fit`] scores are recorded either way, so the choice
-/// stays auditable.
+/// Pick between the propagated walk and the chained fit for one stack: `(took_walk, atoms,
+/// walk score, chain score)`. The chained fit is the closer fit wherever it succeeds, so the
+/// walk is taken exactly where the chain cannot represent the stack (`n_bodies > 1`,
+/// `n_at_bound > 0` or `status != 0`); both [`score_stack_fit`] scores are recorded.
 type WalkCandidate = (place::Placed, propagate::PropFit);
 type ChainCandidate =
     (place::Placed, Vec<place::StackFit>, Option<place::StackChainFit>, Vec<place::StackJoin>);
 
-/// Whether the chained fit declared it could not represent the stack.
-///
-/// A missing fit means [`place::stack_chain`] produced no chain report at all, which is
-/// itself a failure to represent.
+/// Whether the chained fit declared it could not represent the stack; a missing fit report
+/// counts as a failure.
 fn chain_failed(c: Option<&place::StackChainFit>) -> bool {
     c.is_none_or(|c| c.n_bodies > 1 || c.n_at_bound > 0 || c.status != 0)
 }
@@ -574,13 +500,8 @@ struct StackPlacement {
     pick: Option<StackFitPick>,
 }
 
-/// Place one exporter stack under `opts.stack_fit`.
-///
-/// Reads nothing but its own segment, the coarse coordinates, the sequence and the
-/// residue library, and writes only the nucleotides of that segment — which is what
-/// makes the stack pass safe to fan out. The report vectors come back in the order the
-/// sequential pass appended them for this stack, so concatenating the slots in stack
-/// order reproduces it exactly.
+/// Place one exporter stack under `opts.stack_fit`, reading and writing only its own segment
+/// (which makes the stack pass safe to fan out).
 ///
 /// # Errors: propagates the duplex builder and the bend fit.
 fn fit_one_stack(
@@ -700,12 +621,8 @@ pub fn export(
     out.ok_or_else(|| Error::Inconsistent("NoObserver cannot cancel an export".into()))
 }
 
-/// [`export`] with a [`crate::progress::Observer`] watching its stages.
-///
-/// `Ok(None)` when the observer asked to stop. There is no partial structure to return:
-/// a placement missing its closure and relief passes is not one that may be written.
-///
-/// Bit-identical to [`export`] under an observer that always continues.
+/// [`export`] with a [`crate::progress::Observer`] watching its stages. `Ok(None)` when the
+/// observer asked to stop; bit-identical to [`export`] otherwise.
 ///
 /// # Errors: as [`export`].
 #[allow(clippy::too_many_lines)]
@@ -742,17 +659,13 @@ pub fn export_observed(
     let mut chain: Vec<StackChainFit> = Vec::new();
     let mut joins: Vec<StackJoin> = Vec::new();
     let mut prop: Vec<PropFit> = Vec::new();
-    // The exporter's own stack definition. Under `export_seam_span` a helical
-    // run the design stacks end to end is ONE stack here even though the coarse
-    // model keeps the segments apart for every energy term.
+    // The exporter's own stack definition: under `export_seam_span` a run the design stacks end
+    // to end is ONE stack here, though the coarse model keeps its segments apart.
     let runs = seam_spanned_stacks(case, pos_ang, opts.export_seam_span);
     let stack_runs: Vec<(usize, usize)> = runs.iter().map(|(r, k)| (r.len(), *k)).collect();
     let mut picks: Vec<StackFitPick> = Vec::new();
-    // One fan-out over the stacks, merged in stack order. A stack's fit reads only
-    // `pos_ang`, `seq` and the residue library and claims only its own nucleotides, so
-    // the fits are independent; merging by index rather than by completion keeps the
-    // per-stack report vectors and the `Placed` overwrite order exactly as the
-    // sequential loop produced them.
+    // One fan-out over the stacks, merged in stack order: each fit reads only shared inputs and
+    // claims only its own nucleotides, so merging by index keeps the results sequential.
     let fitted =
         par::map_indexed(runs.len(), |k| fit_one_stack(&runs[k].0, pos_ang, seq, &lib, opts));
     for out in fitted {
@@ -809,9 +722,8 @@ pub fn export_observed(
     let free: Vec<usize> = (0..n).filter(|i| !placed.contains_key(i)).collect();
     let mut n_loop = 0usize;
     let mut leftover: Vec<Vec<usize>> = Vec::new();
-    // A free run that spans a molecule boundary is two runs: its halves have different
-    // 5'/3' neighbours, and anchoring one on the other's would place it against a
-    // nucleotide it is not bonded to.
+    // A free run that spans a molecule boundary is two runs: anchoring one half on the other's
+    // neighbours would place it against a nucleotide it is not bonded to.
     let runs_free: Vec<Vec<usize>> =
         place::contiguous_runs(&free).iter().flat_map(|r| case.strands.split_run(r)).collect();
     for r in runs_free {
@@ -863,8 +775,7 @@ pub fn export_observed(
     }
 
     // ── 7a. crossover linkage from the deposit prior ─────────────────────────
-    // Before the closure pass, so a step the fit closes is left alone by it and a step
-    // the fit rejects is handled exactly as before.
+    // Before the closure pass, so a step the fit closes is left alone by it.
     let mut cx_rep = CrossoverUnitReport::default();
     if opts.crossover_unit == CrossoverUnit::Deposit {
         let targets = crossover_unit::library_targets()?;
@@ -976,7 +887,6 @@ pub enum SequenceSource {
 /// What [`export_pdb`] produced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportPdbReport {
-    /// The placement report.
     pub export: ExportReport,
     /// The resolved sequence.
     pub seq: Vec<char>,
@@ -1025,24 +935,18 @@ pub fn resolve_sequence(
             let (s, rep) = crate::seq::random_sequence(case, seed, 0.5);
             Ok((s, SequenceSource::RandomPairConsistent(Box::new(rep))))
         }
-        // The all-G path is WRONG; kept only so a bug-for-bug comparison is
-        // possible.
+        // The all-G path is WRONG; reachable only with no seed.
         None => Ok((vec!['G'; n_expected], SequenceSource::AllG)),
     }
 }
 
-/// A finished placement, kept so a PDB can be written from it without placing again.
-///
-/// Carries the coordinates it was placed from, because the write path measures residue
-/// roles and crossover bond angles against them: a structure and the coarse geometry it
-/// answers to travel together or not at all.
+/// A finished placement, kept so a PDB can be written from it without placing again. It
+/// carries the coordinates it was placed from, which the write path measures against.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedStructure {
     /// The coarse coordinates the placement read, Angstrom.
     pub pos_ang: Vec<Vec3>,
-    /// Every placed residue.
     pub placed: Placed,
-    /// What the placement passes measured.
     pub report: ExportReport,
     /// The sequence the placement used.
     pub seq: Vec<char>,
@@ -1050,15 +954,11 @@ pub struct PlacedStructure {
     pub seq_source: SequenceSource,
 }
 
-/// Run every placement pass for a design, stopping short of the file.
-///
-/// The expensive half of [`export_pdb`]: on a design whose steric relief dominates it is
-/// over 99% of the cost, so a caller that already holds a [`PlacedStructure`] for these
-/// coordinates and options should write from it with [`write_placed_pdb`] instead of
-/// calling [`export_pdb`] again.
+/// Run every placement pass for a design, stopping short of the file: the expensive half
+/// of [`export_pdb`]. Write from a held [`PlacedStructure`] with [`write_placed_pdb`].
 ///
 /// # Errors: [`Error::Inconsistent`] when `pos_ang`'s coordinate count disagrees with
-/// `case`'s topology (a different design); otherwise propagates [`export`].
+/// `case`'s topology; otherwise propagates [`export`].
 pub fn place_for_pdb(
     case: &RelaxationCase,
     pos_ang: &[Vec3],
@@ -1077,9 +977,8 @@ pub fn place_for_pdb(
     out.ok_or_else(|| Error::Inconsistent("NoObserver cannot cancel a placement".into()))
 }
 
-/// [`place_for_pdb`] with a [`crate::progress::Observer`] watching its stages.
-///
-/// `Ok(None)` when the observer asked to stop.
+/// [`place_for_pdb`] with a [`crate::progress::Observer`] watching its stages; `Ok(None)` when
+/// the observer asked to stop.
 ///
 /// # Errors: as [`place_for_pdb`].
 pub fn place_for_pdb_observed(
@@ -1109,15 +1008,8 @@ pub fn place_for_pdb_observed(
     Ok(Some(PlacedStructure { pos_ang: pos_ang.to_vec(), placed, report, seq, seq_source }))
 }
 
-/// Write an already-placed structure as a PDB, and measure what was written.
-///
-/// The only writer: [`export_pdb`] is this function after [`place_for_pdb`], so a file
-/// written from a reused placement is byte-identical to one written from a fresh run of
-/// the same placement.
-///
-/// `ExportTimings::placement_reused` is set on the returned report, and its
-/// `pdb_total_ms` is this call alone — the placement stages it carries were paid
-/// elsewhere.
+/// Write an already-placed structure as a PDB, and measure what was written: the only writer,
+/// so a reused placement writes byte-identical output. Sets `ExportTimings::placement_reused`.
 ///
 /// # Errors: [`Error::Inconsistent`] when `ps` was placed against a different topology;
 /// otherwise propagates the writer and the crossover target library.
@@ -1147,8 +1039,18 @@ pub fn write_placed_pdb(
     // One chain per strand, and no O3'-P measured across a boundary: the step there is
     // numbering, not a bond, and scoring it would price a defect that does not exist.
     let breaks = case.strands.starts();
-    let n_atoms =
-        crate::write::write_pdb(out_path, &atoms, &ps.seq, breaks, title, &BTreeMap::new())?;
+    // `.cif` selects mmCIF, the only faithful choice for a large assembly: PDB chain, residue
+    // and atom serial fields clamp or wrap.
+    let out_path = out_path.as_ref();
+    let want_cif = out_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cif"));
+    let n_atoms = if want_cif {
+        crate::write::write_cif(out_path, &atoms, &ps.seq, breaks, title, &BTreeMap::new())?
+    } else {
+        crate::write::write_pdb(out_path, &atoms, &ps.seq, breaks, title, &BTreeMap::new())?
+    };
     let write_ms = lap();
     let (steps, bad) = repair::backbone_defects(&atoms, breaks, 0.15);
     let (median, in_tol) = repair::o3p_statistics(&steps);
@@ -1177,9 +1079,8 @@ pub fn write_placed_pdb(
     })
 }
 
-/// Writes an atomistic PDB for a design, without running a relaxation.
-///
-/// [`place_for_pdb`] then [`write_placed_pdb`], with the timings reported as one call.
+/// Writes an atomistic PDB for a design without running a relaxation: [`place_for_pdb`] then
+/// [`write_placed_pdb`], timed as one call.
 ///
 /// # Errors: [`Error::Inconsistent`] when `pos_ang`'s coordinate count disagrees with `case`'s topology (a different design); otherwise propagates [`export`] and the writer.
 pub fn export_pdb(
@@ -1194,8 +1095,7 @@ pub fn export_pdb(
     let t_start = std::time::Instant::now();
     let ps = place_for_pdb(case, pos_ang, top_text, txt_text, opts)?;
     let mut out = write_placed_pdb(case, &ps, out_path, title)?;
-    // One call, so the placement is this call's own cost and the total covers both
-    // halves — the figures a single-pass export has always reported.
+    // One call, so the placement is this call's own cost.
     out.export.timings.placement_reused = false;
     out.export.timings.pdb_total_ms = t_start.elapsed().as_secs_f64() * 1.0e3;
     Ok(out)

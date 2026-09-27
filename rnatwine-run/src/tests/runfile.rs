@@ -197,3 +197,24 @@ fn a_header_whose_flags_are_not_a_valid_config_is_refused() {
     let e = RunFile::from_header(&header).expect_err("must refuse");
     assert!(format!("{e}").contains("dovetail_braces"), "{e}");
 }
+
+#[test]
+fn a_run_saved_with_a_since_retired_flag_still_opens() {
+    // A saved run records every flag it ran with. One retired later is dropped on reload
+    // (a record, not a request), where a config naming it is refused.
+    let r = sample();
+    let mut header = r.header_toml();
+    let flags = header.get_mut("flags").and_then(toml::Value::as_table_mut).expect("[flags]");
+    for (name, _) in rnatwine_core::config::RETIRED_FLAGS {
+        // Each at the value a run saved before its retirement recorded.
+        let v = match name {
+            "min_kl_bp" => toml::Value::Integer(6),
+            "rigid_seed_maxiter" => toml::Value::Integer(400_000),
+            "akl_pairing_repair" => toml::Value::Boolean(true),
+            _ => toml::Value::Boolean(false),
+        };
+        flags.insert(name.into(), v);
+    }
+    let back = RunFile::from_header(&header).expect("an old run still opens");
+    assert_eq!(back.flags, r.flags);
+}

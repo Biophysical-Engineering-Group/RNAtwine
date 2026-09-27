@@ -1,10 +1,10 @@
 //! Run configuration: TOML schema with `[run]`, `[flags]`, `[constants]` sections.
 //! Unknown keys anywhere are errors; an unrecognised flag is a hard error, not a silent no-op.
-//! `[constants]` entries must match the compiled value; a config cannot rebind a constant at runtime.
 //!
 //! A flag is written in three adjacent places and nowhere else: its [`Flags`]
-//! field, its [`Default`] line, and its [`FLAGS`] table entry. Reading TOML,
-//! writing TOML and the app's parameter panel all walk that one table.
+//! field, its [`Default`] line, and its [`FLAGS`] table entry.
+//!
+//! Long-form notes: docs/config.md
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 
 /// The sections a config may declare. Anything else raises.
-pub const SECTIONS: [&str; 4] = ["run", "flags", "constants", "assembly"];
+pub const SECTIONS: [&str; 5] = ["run", "flags", "constants", "assembly", "loops"];
 
 /// The `[run]` block: what to fold and where to put it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub struct RunSection {
     pub designs: Option<String>,
     /// Output directory.
     pub out: Option<String>,
-    /// Trials per design. **1 is the standing decision** — single-start.
+    /// Trials per design. 1 means single-start.
     pub trials: Option<i64>,
     /// Worker processes.
     pub workers: Option<i64>,
@@ -90,12 +90,10 @@ pub enum StackFitMode {
     /// strain for the closure pass instead.
     PropagatedTrace,
     /// Fit each stack BOTH ways — `PropagatedTrace` and `Chained` — and take the
-    /// walk exactly where the chained fit declares it could not represent the
-    /// stack: it broke into more than one rigid body, held a piece at the bend
-    /// bound, or did not converge (`rnatwine-pdb`, `export::pick_stack_fit`).
-    /// Everywhere else the chain is kept, because it is the closer fit to the
-    /// coarse sites on every measured design. Decided per stack from measured
-    /// geometry, so no design is named anywhere.
+    /// walk exactly where the chained fit could not represent the stack: it broke
+    /// into more than one rigid body, held a piece at the bend bound, or did not
+    /// converge (`rnatwine-pdb`, `export::pick_stack_fit`). Elsewhere the chain is
+    /// kept, as the closer fit to the coarse sites. Decided per stack from geometry.
     Select,
 }
 
@@ -173,8 +171,46 @@ impl AssemblyReference {
     }
 }
 
-/// The adopted flag set. Field names are the Python flag names verbatim, so a
-/// `[flags]` key maps to a field by name.
+/// The rule for a declared loop's role when neither the run nor the design names one;
+/// see [`crate::model::loop_roles`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopRoleDefault {
+    /// Open a loop whose halves are drawn more than `OPEN_LOOP_NM` apart; close the rest.
+    Drawn,
+    /// Close every declared loop.
+    Close,
+}
+
+impl LoopRoleDefault {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 2] = ["drawn", "close"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drawn => Self::NAMES[0],
+            Self::Close => Self::NAMES[1],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "drawn" => Ok(Self::Drawn),
+            "close" => Ok(Self::Close),
+            other => Err(Error::Inconsistent(format!(
+                "loop_roles_default = {other:?} is not one of {:?}",
+                Self::NAMES
+            ))),
+        }
+    }
+}
+
+/// The adopted flag set. A field's name doubles as its `[flags]` TOML key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flags {
     /// Rigid-body decomposition floor, bp. Also the capsule term's floor.
@@ -238,13 +274,15 @@ pub struct Flags {
     /// Where a base pair's rung and two cross-diagonals rest: `Built` at their built
     /// lengths, `Aform` on the ideal A-form duplex whatever the build drew.
     pub duplex_rest_source: crate::io::elastic_build::DuplexRestSource,
-    /// Hold a declared motif this port has no template for at its own exported geometry.
+    /// Hold a declared motif with no template at its own exported geometry.
     pub motif_lock: bool,
     /// Widen `motif_lock` to declared motifs that declare no pairing of their own.
     pub motif_lock_unpaired: bool,
     /// Refuse a declared motif's cage when the export's own coordinates for it are not
     /// physical, rather than holding the defect faithfully.
     pub motif_lock_validate: bool,
+    /// Respace unpaired runs holding a zero-length drawn covalent step. ON by default.
+    pub degenerate_step_repair: bool,
     /// Rest the members of a base-pair step that straddles a caged motif's boundary on
     /// the ideal A-form duplex, which neither the cage nor the stack machinery does.
     pub motif_boundary_brace: bool,
@@ -307,6 +345,9 @@ pub struct Flags {
     pub kl_coaxial_n_stem: usize,
     /// KL coaxial scale.
     pub kl_coaxial_scale: f64,
+    /// Restrain the KL stems' helix AXES at the deposits' angle instead of the centroid
+    /// angle at the design's own. ON by default.
+    pub kl_coax_axis: bool,
     /// Fixture stiffness. `None` uses `KL_FIXTURE_K`.
     pub kl_fixture_k: Option<f64>,
     /// Cage every half, not only the open ones.
@@ -372,17 +413,6 @@ pub struct Flags {
     /// KL coaxial instance.
     pub crossover_uncapped: bool,
 
-    /// Seed the fold from a bounded rigid-body solve of the SAME energy before every
-    /// continuation. OFF by default. Not physics: it moves where the fold starts, never
-    /// what it minimises.
-    pub rigid_seed: bool,
-    /// Iteration budget of that seed. Refused at 0, which would make `rigid_seed` a
-    /// silent no-op.
-    pub rigid_seed_maxiter: usize,
-    /// Let the seed fuse coaxially stacked helices into one body. OFF by default; does
-    /// nothing without `rigid_seed`.
-    pub rigid_seed_merge_stacked: bool,
-
     /// Drive the fold from a STAGED rigid-body solve before every continuation: stacks
     /// grouped into domains, unpaired nucleotides bound to the domain their backbone
     /// reaches, and the cage stiffness walked through a schedule. OFF by default.
@@ -415,13 +445,31 @@ pub struct Flags {
     /// Which single-copy geometry an `[assembly]` fits and places its copies from.
     /// Read only when a config declares more than one copy.
     pub assembly_reference: AssemblyReference,
+    /// The role of a declared loop that neither the run's `[loops]` nor the design's saved
+    /// roles name: `Drawn` opens loops drawn wide apart, `Close` closes every loop.
+    pub loop_roles_default: LoopRoleDefault,
     /// Open the seated copies of an `[assembly]` out to clearance before relaxing, so the
     /// joins start stretched. ON by default; inert for a single copy.
     pub assembly_expand: bool,
+    /// Whether a join may name a half-declared loop whose own sequence is palindromic.
+    ///
+    /// Such a loop needs no partner declared: its reverse half IS its own sequence, so the
+    /// join pairs the complementary core against the same core on another copy. Without it
+    /// those joins are refused.
+    pub assembly_palindromic_sites: bool,
+    /// FORCE the plain A-form duplex register on every synthesised join. Off by default:
+    /// the register is then chosen by arm type (an inverted palindromic cap - shorter
+    /// flank 5' - takes the duplex; a coaxial 180 cap and a unique couple take the
+    /// library entry for their length).
+    pub assembly_join_duplex: bool,
+    /// Place each copy by EVERY join it has with copies already placed, all of them in one
+    /// rigid fit, instead of only the joins to the copy the walk reached it from and only
+    /// while they agree within one rung.
+    pub assembly_place_all_joins: bool,
 
     /// Relax over per-stack rigid-plus-bend coordinates between the reduced pre-solves and
     /// every continuation: eight parameters per helical stack, three per unpaired
-    /// nucleotide. Upstream's `bend_after` hand-off.
+    /// nucleotide.
     pub bend_polish: bool,
     /// Iteration budget of that stage. Refused at 0.
     pub bend_polish_maxiter: usize,
@@ -437,16 +485,11 @@ impl Default for Flags {
             capsules: true,
             kl_coaxial: true,
             twist_term: true,
-            // OFF by default: the band and its wall are derived, but the ONE panel design
-            // with ladders is made worse by them, not better — ladder stacks 10 -> 19,
-            // worst median 6.99 -> 0.83 deg/step, hard clashes 38 -> 72, helical covalent
-            // steps past the deposit envelope 0 -> 104, and a final relax that exits after
-            // one iteration. The nine designs without ladders are near-inert under it.
-            // See docs/term_reference.md for the measured mechanism.
+            // OFF by default: derived, but worsens designs with ladders (clashes, stretched helical
+            // steps, a final relax that stalls). See docs/term_reference.md.
             twist_band: false,
-            // OFF by default: the derivation stands, but the wall leaves the two largest
-            // panel designs unconverged at ~1e6 pN*nm with worse exports than without it.
-            // See docs/term_reference.md for the numbers and what would have to change.
+            // OFF by default: the wall leaves some designs unconverged at ~1e6 pN*nm.
+            // See docs/term_reference.md.
             curvature_wall: false,
             curvature_scale: crate::solve::curvature::CurvScale::Coherent,
             kl_register: true,
@@ -472,40 +515,18 @@ impl Default for Flags {
             duplex_rest_source: crate::io::elastic_build::DuplexRestSource::Aform,
             motif_lock: true,
             motif_lock_unpaired: false,
-            // ON by default: caging a cell asserts the export's coordinates for it are
-            // the shape the design means, and that assertion has to be checked before it
-            // is acted on. On the panel it refuses one cage, on the one design that had
-            // one — see the flag's own note for which checks failed with what numbers.
+            // ON by default: a cage asserts the export's coordinates are the shape the design
+            // means, and that has to be checked before it is acted on.
             motif_lock_validate: true,
-            // OFF by default: the brace is right about the geometry and wrong about what
-            // can be asked of this solve. It closes the defect it targets — on the one
-            // panel design with a caged motif the four boundary covalent steps go from
-            // 0.981/1.202/0.398/0.487 nm to 0.632/0.400/0.519/0.578 nm, two torn
-            // backbones at up to 2.4x the 0.509 nm bond length brought back inside the
-            // deposit envelope, and hard clashes 9 -> 6 — but the final relax then exits
-            // after 1 iteration at a 3.40e-4 gradient ratio against 12 and 1.21e-4. A
-            // brace that cannot descend is worse than no brace.
-            //
-            // The reason is not the brace. A declared-motif cage is an INTERNAL DISTANCE
-            // cage: it fixes the motif's shape and is invariant under every rigid motion,
-            // so it has no opinion about the motif's POSE, and the pose is whatever the
-            // layout drew. The brace restrains the boundary against a pose nothing can
-            // move. What would change this decision is placing a caged motif as a rigid
-            // body from its own reference coordinates onto its boundary pairs, the way a
-            // kissing-loop template is placed, so the pose comes from the joins.
-            // See docs/physics.md for the measurement and what that would touch.
+            degenerate_step_repair: true,
+            // OFF by default: it closes the boundary defect it targets but the final relax then
+            // stalls. The cage fixes the motif's shape, not its pose, so the brace restrains the
+            // boundary against a pose nothing can move; placing a caged motif as a rigid body onto
+            // its boundary pairs would change this. See docs/physics.md.
             motif_boundary_brace: false,
-            // OFF by default: the envelope is real and it prices what the clash count
-            // cannot see — 2108 pN*nm at the geometry that metric calls clean on the one
-            // panel design with a caged motif — but the term has no continuation and the
-            // solve cannot relieve it from the built geometry. Switching it on there
-            // moves the final relax from 246 iterations at a 2.87e-5 gradient ratio to 64
-            // at 3.56e-4, and with the boundary brace also on to 4 at 1.24e-2. What would
-            // change this decision is a stiffness continuation on k_rep of the kind the
-            // cage and the axis-bend term already have; the radius is not the issue,
-            // since it comes out BELOW the free-strand radius those nucleotides already
-            // carried and the whole of the new force is the grouping fix.
-            // See docs/term_reference.md for the numbers and what would have to change.
+            // OFF by default: the envelope prices overlap the clash count cannot see, but the term has
+            // no continuation and the solve cannot relieve it from the built geometry (the final relax
+            // stalls). A stiffness continuation on k_rep would change this. See docs/term_reference.md.
             motif_capsule: false,
             crossover_unit: CrossoverUnit::Deposit,
             stack_fit: StackFitMode::Chained,
@@ -528,6 +549,7 @@ impl Default for Flags {
             kl_bend_balance_k: 8.0e4,
             kl_coaxial_n_stem: 6,
             kl_coaxial_scale: 6.0,
+            kl_coax_axis: true,
             kl_fixture_k: None,
             kl_half_all: true,
             kl_half_k: 5.0e4,
@@ -550,18 +572,11 @@ impl Default for Flags {
             backbone_wall: true,
             coaxial_seam_stack: true,
             kl_flank_motif: true,
-            // Two of the three stiffness-hierarchy terms are adopted, and only as a
-            // PAIR: the harmonic alone worsens the kinking metric on the one design
-            // whose loops have to travel, and the uncapped crossover alone worsens it on
-            // three. Together they pass all three acceptance criteria on all ten panel
-            // designs. `ss_linker_free` does not: it costs a minimum on one design and
-            // worsens the kinking on two.
+            // `axis_bend` and `crossover_uncapped` are adopted only as a PAIR: each alone worsens
+            // the kinking metric; `ss_linker_free` is not adopted.
             axis_bend: true,
             ss_linker_free: false,
             crossover_uncapped: true,
-            rigid_seed: false,
-            rigid_seed_maxiter: crate::solve::rigid::RIGID_SEED_MAXITER,
-            rigid_seed_merge_stacked: false,
             rigid_stage: false,
             rigid_stage_maxiter: crate::solve::rigid::RIGID_STAGE_MAXITER,
             rigid_stage_schedule: crate::solve::rigid::StageSchedule::Ramp,
@@ -571,8 +586,12 @@ impl Default for Flags {
             dom_bend_precondition: true,
             dom_bend_stage_stall: crate::solve::dombend::DOM_BEND_STAGE_STALL,
             dom_bend_copy_domain: false,
-            assembly_reference: AssemblyReference::Built,
+            assembly_reference: AssemblyReference::Relaxed,
+            loop_roles_default: LoopRoleDefault::Drawn,
             assembly_expand: true,
+            assembly_palindromic_sites: true,
+            assembly_join_duplex: false,
+            assembly_place_all_joins: true,
             bend_polish: false,
             bend_polish_maxiter: crate::solve::dombend::BEND_POLISH_MAXITER,
         }
@@ -602,23 +621,21 @@ impl Flags {
     /// `crossover_rest_source = "inferred"`, `crossover_unit = "rotate"`,
     /// `stack_fit = "grid"`, `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`,
     /// `curl_scale = 0.5`, `backbone_wall = false`, `coaxial_seam_stack = false`,
-    /// `kl_flank_motif = false`.
+    /// `kl_flank_motif = false`, with the later terms off.
     ///
-    /// The Python references were generated under this set, so parity tests build on it.
-    /// It is not the shipped default; a run wanting it sets the fourteen keys explicitly.
-    /// The physics values are pinned here rather than inherited, so moving an adopted
-    /// default cannot move the parity contract.
+    /// Not the shipped default. Every value is pinned rather than inherited, so moving an
+    /// adopted default cannot move this set.
     #[must_use]
     pub fn legacy_python() -> Self {
         Self {
-            // Pinned OFF, not inherited: the Python references were generated with no
-            // reduced pre-solve, so moving the adopted default must not move the parity
-            // contract. Same argument as the physics values below.
+            // Pinned rather than inherited, like every value in this set.
             dom_bend: false,
-            // Pinned OFF for the same reason: an assembly relaxed from the seated
-            // arrangement is what the earlier placement delivered, and moving the adopted
-            // default must leave that behaviour reachable by name.
             assembly_expand: false,
+            assembly_palindromic_sites: false,
+            assembly_join_duplex: false,
+            assembly_place_all_joins: false,
+            assembly_reference: AssemblyReference::Built,
+            loop_roles_default: LoopRoleDefault::Close,
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
@@ -636,16 +653,12 @@ impl Flags {
             kl_flank_motif: false,
             steric_relief: false,
             akl_unit: false,
-            // The Python references predate the design export entirely, so this is pinned
-            // OFF rather than inherited from the adopted set. The two cage-boundary flags
-            // are pinned with it: both read the export's cages, and a parity contract must
-            // not move when an adopted default does.
+            // Off: this geometry reads no design export, and the two cage-boundary flags read the
+            // export's cages.
             motif_lock: false,
             motif_lock_validate: false,
             motif_boundary_brace: false,
             motif_capsule: false,
-            // The Python references predate both terms, so they are pinned OFF here
-            // rather than inherited: adopting them must not move the parity contract.
             axis_bend: false,
             crossover_uncapped: false,
             ..Self::adopted()
@@ -797,8 +810,7 @@ impl FlagValue {
 /// serialising or be editable without round-tripping.
 #[derive(Debug)]
 pub struct FlagSpec {
-    /// The [`Flags`] field name, which is also the TOML key and the Python
-    /// flag name. One name, three places — that is what makes a config portable.
+    /// The [`Flags`] field name, which is also the TOML key.
     pub name: &'static str,
     /// Reads the field. The variant returned is the flag's declared type.
     pub get: fn(&Flags) -> FlagValue,
@@ -829,8 +841,7 @@ pub static FLAGS: &[FlagSpec] = &[
         name: "min_bp",
         get: |f| FlagValue::Uint(f.min_bp),
         set: |f, v| v.uint().map(|x| f.min_bp = x),
-        help: "rigid-body decomposition floor; also CapsuleContact's floor AND \
-               CaseOptions::min_kl_bp",
+        help: "rigid-body decomposition floor; also CapsuleContact's floor",
         note: Some(
             "THE MOST DANGEROUS KNOB HERE. Raising it above a loop's own bp count SILENTLY \
              REMOVES that loop's closing restraint — build_case gates on \
@@ -840,7 +851,10 @@ pub static FLAGS: &[FlagSpec] = &[
              loop bp count the stretch term collapses and the solved energy drops by an order \
              of magnitude while the report still shows every loop with unchanged gaps: A LOW \
              ENERGY HERE MEANS THE RESTRAINTS ARE GONE, NOT THAT THE STRUCTURE IMPROVED. Also \
-             rebuilds the case, so an A/B across it compares two topologies.",
+             rebuilds the case, so an A/B across it compares two topologies. It does not reach \
+             the kissing-loop cage (whether a loop is restrained is decided by its \
+             internal/external classification); the stack floor it does reach makes it the \
+             widest-blast knob in this table.",
         ),
     },
     FlagSpec {
@@ -921,13 +935,11 @@ pub static FLAGS: &[FlagSpec] = &[
              this term curvature costs nothing and a stack can reach turns the atomistic \
              exporter cannot build. Harmonic stiffness is B/h with B = kT*Lp (Lp ~ 60 nm); \
              above 1.2 deg/step a quartic wall rises to 100 kT at 3.15 deg/step, the \
-             inner-fibre compression limit of the atomistic duplex. DEFAULT OFF: measured \
-             on the eight-design panel it leaves the two largest designs unconverged at \
-             ~1e6 pN*nm (grad ratio 0.57 and 1.55) with more at-bound export pieces and \
-             broken joins than without it, so the coarse model cannot currently satisfy \
-             the derived ceiling on those designs. OFF reproduces the pre-curvature \
-             energies exactly — the term is appended last, so nothing else changes \
-             accumulation order.",
+             inner-fibre compression limit of the atomistic duplex. DEFAULT OFF: on some panel \
+             designs it leaves the relax unconverged at ~1e6 pN*nm with more at-bound export \
+             pieces and broken joins than without it, so the coarse model cannot satisfy the \
+             derived ceiling there. OFF leaves every other energy exactly as it is — the term is \
+             appended last, so nothing else changes accumulation order.",
         ),
     },
     FlagSpec {
@@ -971,7 +983,7 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "klmod::add_kl_half_rigid — intra-half rigid cages",
         note: Some(
             "Cages each KL half so it moves as a body. Unlike most terms this one is NOT \
-             state-guarded in Python — the flag alone gates it. Under kl_template_source = \
+             state-guarded — the flag alone gates it. Under kl_template_source = \
              motif an edge touching a governed site (a caged loop's sites, its welded stem \
              sites) is not added — one authority per member — so only pairs among a unit's \
              flank and bulge members remain, at their built distances.",
@@ -1000,11 +1012,10 @@ pub static FLAGS: &[FlagSpec] = &[
             "TUNED VALUE — the adopted config sets 8065.0 (units::K_DIAGONAL_BEND), validated \
              against deposited structures together with k_stack_scale = 0.25 and curl_scale = \
              0.1. The legacy value is the measured/fitted 459.5, the unsoftened 919.0 halved \
-             (\"bending at 50%\"), which the Python references were generated under and the \
-             builder still emits. Applied to the bend-sensitive diagonal only: twist is a \
-             zero-energy mode of this truss, so stiffening the other diagonal changes nothing. \
-             The selector matches EITHER build-time value, because a selector keyed only on \
-             919.0 finds nothing and the override silently no-ops.",
+             (\"bending at 50%\"), which the builder emits. Applied to the bend-sensitive \
+             diagonal only: twist is a zero-energy mode of this truss, so stiffening the other \
+             diagonal changes nothing. The selector matches EITHER build-time value, because a \
+             selector keyed only on 919.0 finds nothing and the override silently no-ops.",
         ),
     },
     FlagSpec {
@@ -1036,9 +1047,8 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "The adopted value is 0.25 (units::K_STACK_SCALE, read by \
              pipeline::K_STACK_SCALE_DEFAULT), tuned against deposited structures together \
-             with k_diagonal_bend and curl_scale; the legacy value the Python references were \
-             generated under is 1/30 = 0.033333. The staged route's 1.0 is not reachable here \
-             — multistart is removed upstream. Applied by RESCALING matched edges, never by \
+             with k_diagonal_bend and curl_scale; the legacy value is 1/30 = 0.033333. The staged \
+             route's 1.0 is not reachable here. Applied by RESCALING matched edges, never by \
              rebuilding, and the selector matches on the unscaled K_STACK to 5%: a value that \
              leaves an edge within 5% of K_STACK will be applied twice on a second pass.",
         ),
@@ -1098,9 +1108,9 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.kl_bend_balance = x),
         help: "solve::bendbalance::BendBalanceTerm",
         note: Some(
-            "Splits the bend across each rigid KL. Attached at TOP LEVEL — an early version sat \
-             inside a chain_term guard that defaults off, so the flag was accepted and the term \
-             was never built; the tell was byte-identical built energy with the flag on and off.",
+            "Splits the bend across each rigid KL. Attached at TOP LEVEL, never inside the \
+             chain_term guard (which defaults off): there the flag would be accepted and the term \
+             never built, which shows as byte-identical built energy with the flag on and off.",
         ),
     },
     FlagSpec {
@@ -1149,7 +1159,7 @@ pub static FLAGS: &[FlagSpec] = &[
              CROSSOVER_REST_NM = 0.920 nm, gates at CROSSOVER_REST_DEPOSIT_MAX_NM = 1.044 nm \
              (the longest deposited crossover), and additionally requires the two partners to \
              be non-consecutive, so the rule reaches a helix-jumping step and not a long step \
-             inside one helix. MEASURED INERT on the eight-design panel: every crossover the \
+             inside one helix. MEASURED INERT on the test panel: every crossover the \
              edge classifier labels already rests on CROSSOVER_REST_NM, and every step it \
              does not label rests at a built span inside the deposited range, so neither \
              gate fires. The flag exists because the 1.111 nm target has no deposit behind \
@@ -1187,7 +1197,7 @@ pub static FLAGS: &[FlagSpec] = &[
              crossovers in five deposited RNA-origami structures (PDB 7PTQ, 7QDU, 7PTS, 7PTL, \
              7PTK; sd 0.066 nm), and finds crossovers by TOPOLOGY: a covalent step whose two \
              nucleotides pair into different, non-coaxial helices, whatever its built span. \
-             inferred (the legacy setting the Python references were generated under) finds \
+             inferred (the legacy setting) finds \
              them by span — steps longer than CROSSOVER_THRESHOLD_OXU = 1.2 oU — and rests them \
              on the design's own shortest crossovers, so a design built with a 1.011 nm crossover \
              span (1.187 oU) has NO crossover edges: its crossovers fall into the backbone class \
@@ -1255,7 +1265,7 @@ pub static FLAGS: &[FlagSpec] = &[
              notice: a design imported from coordinates can declare one collapsed catch-all \
              cell, and caging that would pin the whole structure to the drawing. A missing, \
              unparseable or unknown-version export, or a motif whose index mapping does not \
-             read back its own sequence, degrades to the geometry the port already had, with a \
+             read back its own sequence, degrades to the geometry without the lock, with a \
              notice and never an error.",
         ),
     },
@@ -1271,16 +1281,27 @@ pub static FLAGS: &[FlagSpec] = &[
              at all, and the two authorities disagree about its shape — the layout draws the \
              4-nucleotide loop population as a STRAIGHT RUN while the exporter's own library \
              geometry for the same motif is folded, and the cage rests sit 0.57 nm from the run \
-             the layout drew. Measured cost of holding them anyway, which is the evidence the \
-             question needs and not a reason the flag is wrong: the cage carries full stiffness \
-             from the first iteration and has no continuation, so one design's loops stop \
-             forming (27/27 to 3/27, energy 2550 to 120037, 234 iterations to 1) and the \
-             largest design's hard clashes rise 141 to 184. Staging those edges through the \
-             stiffness ramp is not the answer and was measured: it costs the design motif_lock \
-             was built for its whole gain (2715 to 13427 pN.nm, back to a 1-iteration death), a \
-             softened cage being unable to hold a motif while the remaining retargets pull on \
-             its boundary. Inert without motif_lock, which a config asking for it is refused \
+             the layout drew. The cost of holding them anyway: the cage carries full stiffness \
+             from the first iteration and has no continuation, so loops can stop forming and hard \
+             clashes rise. Staging those edges through the stiffness ramp costs motif_lock its \
+             whole gain: a softened cage cannot hold a motif while the remaining retargets pull \
+             on its boundary. Inert without motif_lock, which a config asking for it is refused \
              for rather than silently given a no-op.",
+        ),
+    },
+    FlagSpec {
+        name: "degenerate_step_repair",
+        get: |f| FlagValue::Bool(f.degenerate_step_repair),
+        set: |f, v| v.boolean().map(|x| f.degenerate_step_repair = x),
+        help: "model::linker_rebuild - respace unpaired runs holding a zero-length drawn step",
+        note: Some(
+            "ON by default: two nucleotides drawn on top of each other are a layout defect, never \
+             geometry to keep. A design tool can draw the last nucleotide of a linker exactly ON \
+             the first paired nucleotide of the next stem. That step's rest is taken as 0, every \
+             bend through it has a zero-length arm, and the energy is discontinuous there, so the \
+             relax stalls. With this flag every unpaired run holding a covalent step under 0.05 \
+             nm is respaced at equal arc length along the path the design drew between its paired \
+             anchors, before any rest is read. Anchors and paired nucleotides do not move.",
         ),
     },
     FlagSpec {
@@ -1321,27 +1342,19 @@ pub static FLAGS: &[FlagSpec] = &[
              member of the step where the two meet — the two backbone steps, the two \
              cross-diagonals, the bending triples centred on its four nucleotides — therefore \
              has exactly one endpoint inside the cage and a rest from neither authority, so it \
-             keeps whatever length the layout happened to draw. Measured on the one panel \
-             design with a caged motif: one boundary backbone step rested at 1.022 nm and \
-             another at 1.111 nm against the ideal strand step's 0.509 nm, and because the \
-             covalent wall's band is expressed as a deviation from an edge's OWN rest, a step \
-             rested at 1.111 nm is inside its wall at 1.111 nm. This flag writes the ideal \
-             A-form duplex onto the straddling members only: the two rungs are each wholly one \
-             authority's and are never touched, a structure wholly inside the cage stays the \
-             cage's, and a bending triple is braced only where its three nucleotides are three \
-             consecutive base pairs, which is what makes the ideal duplex the authority on its \
-             angle. Missing cross-diagonals and missing triples are appended, the same \
-             treatment coaxial_seam_stack gives a design-declared seam; on the panel none is \
-             missing, so what the flag does there is the rests. Measured effect on that \
-             design: the four cage-boundary covalent steps relax to 0.981/1.202/0.398/0.487 nm \
-             without it and 0.632/0.400/0.519/0.578 nm with it, so the worst torn backbone \
-             at the boundary comes from 2.4x the ideal bond length back inside the deposit \
-             envelope, and hard clashes 9 -> 6. A move larger than \
-             DUPLEX_RETARGET_MIN_MOVE_NM is handed to the rest continuation rather than \
-             applied at once, on the same threshold and for the same reason the duplex \
-             retarget stages its own. OFF by default even so: the final relax then exits \
-             after 1 iteration, because a declared-motif cage fixes a motif's SHAPE and \
-             says nothing about its POSE, so the brace restrains the boundary against a \
+             keeps whatever length the layout happened to draw. Because the covalent wall's band \
+             is expressed as a deviation from an edge's OWN rest, a boundary step drawn long is \
+             inside its wall at that length. This flag writes the ideal A-form duplex onto the \
+             straddling members only: the two rungs are each wholly one authority's and are never \
+             touched, a structure wholly inside the cage stays the cage's, and a bending triple \
+             is braced only where its three nucleotides are three consecutive base pairs, which \
+             is what makes the ideal duplex the authority on its angle. Missing cross-diagonals \
+             and missing triples are appended, the same treatment coaxial_seam_stack gives a \
+             design-declared seam. A move larger than DUPLEX_RETARGET_MIN_MOVE_NM is handed to \
+             the rest continuation rather than applied at once, on the same threshold and for the \
+             same reason the duplex retarget stages its own. OFF by default even so: the final \
+             relax then exits after 1 iteration, because a declared-motif cage fixes a motif's \
+             SHAPE and says nothing about its POSE, so the brace restrains the boundary against a \
              pose the layout fixed and nothing can move. See the Flags::default note. \
              Inert without motif_lock, which a config asking for it is refused for rather \
              than silently given a no-op.",
@@ -1358,19 +1371,13 @@ pub static FLAGS: &[FlagSpec] = &[
              full-coverage pass lays over whatever no helix reached, and those inherit the \
              COAXIAL CHAIN of the flanking helix they emerge from. Same chain means the pair \
              is dropped, so a caged motif cannot exclude the very helices it is attached to. \
-             Measured on the one panel design with a caged motif: 27 of its 41 caged \
-             nucleotides had only a free-strand capsule and 47 motif-to-helix capsule pairs \
-             were dropped as same-chain, among them the pair carrying that design's closest \
-             contact. This flag gives each caged motif its own capsule chain in a group of its \
-             own, so it excludes volume against everything except itself — the cage already \
-             declares every distance inside it — while the sequence-separation test still lets \
-             the immediate covalent flank touch. The radius is not chosen: it is half the \
-             closest approach between two of the motif's own DECLARED sites that are not \
-             covalent neighbours (solve::capsule::motif_radius_nm), the largest radius at which \
-             the motif's declared geometry does not read as overlapping itself. On the panel \
-             that comes out at 0.2341 nm, BELOW the 0.30 nm those nucleotides already carried \
-             as free strand, so the radius makes the per-pair exclusion slightly weaker and \
-             every bit of the new force is the grouping fix. OFF by default: see the \
+             This flag gives each caged motif its own capsule chain in a group of its own, so it \
+             excludes volume against everything except itself — the cage already declares every \
+             distance inside it — while the sequence-separation test still lets the immediate \
+             covalent flank touch. The radius is not chosen: it is half the closest approach \
+             between two of the motif's own DECLARED sites that are not covalent neighbours \
+             (solve::capsule::motif_radius_nm), the largest radius at which the motif's declared \
+             geometry does not read as overlapping itself. OFF by default: see the \
              Flags::default note for the solve it produces and the continuation that would \
              change it. Inert without capsules and without motif_lock, and a config asking \
              for it without either is refused.",
@@ -1499,16 +1506,16 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "OFF by default, on the measurement below. The coarse model already stacks \
              across a design-coaxial seam \
-             (coaxial_seam_stack), but the exporter's stacks stopped at one, so a continuous \
-             helical run was placed as two independently fitted bodies and the backbone tore \
-             at the seam. With this on, segments joined by a seam — the same test, \
+             (coaxial_seam_stack), but without this the exporter's stacks stop at one, so a \
+             continuous helical run is placed as two independently fitted bodies and the backbone \
+             tears at the seam. With this on, segments joined by a seam — the same test, \
              model::stacking::coaxial_seams at units::COAXIAL_STEP_MID_NM and \
-             COAXIAL_STEP_RUNG_DEG, read on the RELAXED coordinates the export places from \
-             rather than the built ones — are concatenated into one exporter stack, oriented \
-             so the strand the seam is continuous on runs 5' to 3' through the whole run. The \
-             coarse segment definition, every energy term and the report are untouched: this \
-             changes only how the exporter groups pairs before placing them. It does what it \
-             was meant to and is still not a win: on the reference set spanning takes the \
+             COAXIAL_STEP_RUNG_DEG, read on the RELAXED coordinates the export places from rather \
+             than the built ones — are concatenated into one exporter stack, oriented so the \
+             strand the seam is continuous on runs 5' to 3' through the whole run. The coarse \
+             segment definition, every energy term and the report are untouched: this changes \
+             only how the exporter groups pairs before placing them. It does what it is meant to \
+             and is still not a win: on the reference set spanning takes the \
              coaxial-seam defect class from 20 to 12 under stack_fit = chained and from 22 to \
              9 under propagated_trace, but the crossover class rises from 30 to 35 and from 31 \
              to 62 respectively, because a merged run's ends move and the crossovers hang off \
@@ -1551,18 +1558,18 @@ pub static FLAGS: &[FlagSpec] = &[
             if v.boolean()? {
                 return Err(Error::Inconsistent(
                     "coax_chain = true is OUT OF SCOPE: the coaxial-chain term is not \
-                     implemented in this port. `false` IS accepted — it was measured \
-                     byte-identical to omitting the flag (edge digests, every counter, and the \
-                     energy at built and both perturbed geometries) — but accepting `true` \
-                     would report a term that was never built, which is the exact defect the \
-                     adopted-path contract forbids. configs/coax_off.toml sets it false."
+                     implemented. `false` IS accepted — it is byte-identical to omitting the flag \
+                     (edge digests, every counter, and the energy at built and both perturbed \
+                     geometries) — but accepting `true` would report a term that was never built, \
+                     which is the exact defect the adopted-path contract forbids. \
+                     configs/coax_off.toml sets it false."
                         .into(),
                 ));
             }
             f.coax_chain = false;
             Ok(())
         },
-        help: "the coaxial-chain term — NOT IMPLEMENTED in this port",
+        help: "the coaxial-chain term — NOT IMPLEMENTED",
         note: Some(
             "Accepted only as `false`, which is the only value it can take here. Not a control: \
              a checkbox would offer a `true` the reader refuses.",
@@ -1649,6 +1656,35 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some("How far along the flanking stems the alignment restraint reaches."),
     },
     FlagSpec {
+        name: "kl_coax_axis",
+        get: |f| FlagValue::Bool(f.kl_coax_axis),
+        set: |f, v| v.boolean().map(|x| f.kl_coax_axis = x),
+        help: "coaxial restraint on the stem helix axes, rested at the deposits' angle",
+        note: Some(
+            "ON by default. The centroid restraint measures the angle at the loop's centroid \
+             between the two stems' centroids, and a sideways offset of the loop duplex reads \
+             as a bend there: every layout-straight loop (stem axes at 180.0) reads 151.3, \
+             and that is the rest it takes from the design. This restrains instead the angle \
+             between the two hairpin stems' helix axes, each from the cross products of \
+             consecutive rung differences over the same stem pairs and pointing away from \
+             the loop, at 166.1 deg: the mean over 18 loops in PDB 7PTQ, 7PTS, 7PTL and 7PTK \
+             (a helix fit gives 165.9 +/- 6.1 on the same loops). Same stiffness, cap and \
+             kl_coaxial_scale as the centroid term, and it needs no formed loop. The loop is \
+             rested at the bend it takes in the deposits rather than at the drawn geometry; \
+             where the model holds a loop straighter, the origami holds it there. Scored \
+             against the deposits by local C1' superposition (each loop with 8 nt either \
+             side, each crossover with 4 nt, ties within 0.2 A): on 7PTQ, the \
+             highest-resolution deposit, it fits better at 2 of 4 loops (1 tie, 1 worse) and \
+             7 of 16 crossovers (7 ties, 2 worse); on 7PTS, 7PTL and 7PTK together it fits \
+             worse more often than better (loops 2 better / 4 tie / 8 worse, crossovers \
+             3 / 29 / 24). Whole-tile C1' RMSD moves 0.4-0.8 A either way. The centroid term \
+             held its loops against 85-103 units of strain per tile, which this removes. \
+             Each stem is read only through its stacked pairs (it stops at a bulge, crossover, \
+             junction or the stem's end) and a loop with a stem under three stacked pairs is left \
+             unrestrained.",
+        ),
+    },
+    FlagSpec {
         name: "kl_coaxial_scale",
         get: |f| FlagValue::Float(f.kl_coaxial_scale),
         set: |f, v| v.float().map(|x| f.kl_coaxial_scale = x),
@@ -1661,8 +1697,8 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.opt_float().map(|x| f.kl_fixture_k = x),
         help: "fixture-cage stiffness",
         note: Some(
-            "Unset uses the compiled KL_FIXTURE_K. Overriding it is a departure from the value \
-             every parity number was measured at.",
+            "Unset uses the compiled KL_FIXTURE_K. Overriding it departs from the value the \
+             reference energies are measured at.",
         ),
     },
     FlagSpec {
@@ -1707,10 +1743,7 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "stem-brace stiffness",
         note: Some(
             "Unset uses the compiled KL_STEM_K (5.0e4). configs/coax_off.toml pins 3.0e3 — 17x \
-             softer — because that is what the approved runs used; it spells it as a \
-             [constants] override, which this port reads onto this flag. Measured on 3HT: the \
-             32 braces sum to 74533663 at 3.0e3 against 76037663 at 5.0e4, so the value does \
-             reach the construction.",
+             softer — as a [constants] override, which is read onto this flag.",
         ),
     },
     FlagSpec {
@@ -1765,11 +1798,10 @@ pub static FLAGS: &[FlagSpec] = &[
             "one_turn (the DEFAULT and the adopted setting) measures about the chord between \
              rung midpoints eleven steps apart — one A-form turn, so the midpoint spiral \
              cancels — reads true twist at unit gain, uses k = C/h, and restrains only stacks \
-             of 8 bp or more. midpoint (the legacy observable, the one the Python references \
-             were generated under) measures about the chord between the step's two rung \
-             midpoints, which sit 0.4-0.7 nm off the A-form axis, so it reads 37.2 deg/step on \
-             a stem whose true twist is 32.3 and is calibrated through TWIST_OBS_GAIN. The \
-             choice CHANGES THE ANSWER.",
+             of 8 bp or more. midpoint (the legacy observable) measures about the chord between \
+             the step's two rung midpoints, which sit 0.4-0.7 nm off the A-form axis, so it reads \
+             37.2 deg/step on a stem whose true twist is 32.3 and is calibrated through \
+             TWIST_OBS_GAIN. The choice CHANGES THE ANSWER.",
         ),
     },
     FlagSpec {
@@ -1805,14 +1837,14 @@ pub static FLAGS: &[FlagSpec] = &[
              restraint on those pairs. The same coordinates are the register/pose Kabsch \
              template and the formed test's twist profile and gap target; it needs no \
              reference and refuses a loop of more than 6 pairs. coarse \
-             (the legacy setting, the one the Python references were generated under) lifts \
-             the template off a formed loop in this design or a sibling reference; choosing it \
-             also needs kl_weld_motif = false. deposited and deposited+intra build it from \
-             three baked constants, index-free, so they need NO reference design. coarse+intra \
-             still needs a formed loop. The choice CHANGES THE ANSWER: coarse and deposited \
-             give materially different KL twist, so no two are interchangeable. Under every \
-             choice but motif, pre-closed loops keep their built geometry and only open loops \
-             are caged; RelaxationCase::cage records which loops the cage reached.",
+             (the legacy setting) lifts the template off a formed loop in this design or a \
+             sibling reference; choosing it also needs kl_weld_motif = false. deposited and \
+             deposited+intra build it from three baked constants, index-free, so they need NO \
+             reference design. coarse+intra still needs a formed loop. The choice CHANGES THE \
+             ANSWER: coarse and deposited give materially different KL twist, so no two are \
+             interchangeable. Under every choice but motif, pre-closed loops keep their built \
+             geometry and only open loops are caged; RelaxationCase::cage records which loops the \
+             cage reached.",
         ),
     },
     FlagSpec {
@@ -1891,18 +1923,17 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.coaxial_seam_stack = x),
         help: "model::stacking::coaxial_seams — stack steps across design-coaxial seams",
         note: Some(
-            "ON by default. Where the last pair of one helical segment and the first pair of \\
-             another are joined by a covalent step and stacked end to end at build (pair \\
-             midpoints within units::COAXIAL_STEP_MID_NM, rung vectors within \\
-             COAXIAL_STEP_RUNG_DEG — the crossover classifier's coaxial test), the seam \\
-             gets what a within-segment step has: the twist-dominant and bend-sensitive \\
-             diagonals at built rests and stack stiffness, the two bending triples on the \\
-             strand the chain does not continue through, and membership of one merged run \\
-             for the twist term (one-turn chords cross the seam). Segment identity is kept \\
-             for every other term and for the report. A seam whose four nucleotides lie in a \\
-             KL coaxial stem run is left to that term; a diagonal already present as a brace \\
-             or cage edge is not doubled. Without it a seam is one backbone edge and a \\
-             300 pN/nm junction strut, and hinges freely.",
+            "ON by default. Where the last pair of one helical segment and the first pair of \
+             another are joined by a covalent step and stacked end to end at build (pair \
+             midpoints within units::COAXIAL_STEP_MID_NM, rung vectors within \
+             COAXIAL_STEP_RUNG_DEG — the crossover classifier's coaxial test), the seam gets what \
+             a within-segment step has: the twist-dominant and bend-sensitive diagonals at built \
+             rests and stack stiffness, the two bending triples on the strand the chain does not \
+             continue through, and membership of one merged run for the twist term (one-turn \
+             chords cross the seam). Segment identity is kept for every other term and for the \
+             report. A seam whose four nucleotides lie in a KL coaxial stem run is left to that \
+             term; a diagonal already present as a brace or cage edge is not doubled. Without it \
+             a seam is one backbone edge and a 300 pN/nm junction strut, and hinges freely.",
         ),
     },
     FlagSpec {
@@ -1911,19 +1942,19 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.kl_flank_motif = x),
         help: "model::kl_motif::flank_edges / bkl_motif::flank_edges — the flank cage",
         note: Some(
-            "ON by default. Extends the weld cage (kl_weld_motif; does nothing without it) \\
-             to the unpaired nucleotides between a caged loop and its stems, in the motif's \\
-             own context only: for a KL the two 5' and one 3' flank of each half (six sites, \\
-             PDB 7PTQ), all-pairs against loop, stem and flank sites at K_KL_PHYSICAL; for \\
-             a bKL the hairpin's second 5' flank and 3' flank at K_KL_PHYSICAL and the \\
-             bulge's 3' flank at K_BKL_FLANK_J3 (PDB 8TVZ; its first 5' flank is not \\
-             reproducible between the two instances and stays uncaged). Every covalent step \\
-             between two motif sites — loop, stem and flank steps alike — has its backbone \\
-             edge rested on the motif distance and carries a cage edge at that rest, so the \\
-             0.71 nm step from the second 5' flank into the first loop nucleotide is held \\
-             there, not pulled to 0.51. A caged flank nucleotide is a motif-governed site: \\
-             no built-rest brace touches it, and kl_release_flank no longer decides it; \\
-             flanks the motif does not reach stay under kl_release_flank.",
+            "ON by default. Extends the weld cage (kl_weld_motif; does nothing without it) to the \
+             unpaired nucleotides between a caged loop and its stems, in the motif's own context \
+             only: for a KL the two 5' and one 3' flank of each half (six sites, PDB 7PTQ), \
+             all-pairs against loop, stem and flank sites at K_KL_PHYSICAL; for a bKL the \
+             hairpin's second 5' flank and 3' flank at K_KL_PHYSICAL and the bulge's 3' flank at \
+             K_BKL_FLANK_J3 (PDB 8TVZ; its first 5' flank is not reproducible between the two \
+             instances and stays uncaged). Every covalent step between two motif sites — loop, \
+             stem and flank steps alike — has its backbone edge rested on the motif distance and \
+             carries a cage edge at that rest, so the 0.71 nm step from the second 5' flank into \
+             the first loop nucleotide is held there, not pulled to 0.51. A caged flank \
+             nucleotide is a motif-governed site: no built-rest brace touches it, and \
+             kl_release_flank does not decide it; flanks the motif does not reach stay under \
+             kl_release_flank.",
         ),
     },
     FlagSpec {
@@ -1933,11 +1964,10 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "solve::axisbend — per-step axis curvature as a harmonic about the built value",
         note: Some(
             "ON by default, and adopted only as a pair with crossover_uncapped: alone it \
-             worsens the kinking metric on the one panel design whose loops have to \
-             travel. Prices helix-axis bending directly, on the same comb observable the \
-             curvature wall reads but with a two-sided quadratic about each window's BUILT \
-             curvature instead of a one-sided barrier above a ceiling, so a local kink \
-             costs as much as the smooth bend it replaces. Without it the stack truss has \
+             worsens the kinking metric. Prices helix-axis bending directly, on the same comb \
+             observable the curvature wall reads but with a two-sided quadratic about each \
+             window's BUILT curvature instead of a one-sided barrier above a ceiling, so a local \
+             kink costs as much as the smooth bend it replaces. Without it the stack truss has \
              an effective bending persistence length of 14-16 nm against dsRNA's 60, and \
              the cheap mode is per-step shear rather than bending. Stiffness is the \
              persistence length the truss does NOT supply \
@@ -1996,82 +2026,22 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
-        name: "rigid_seed",
-        get: |f| FlagValue::Bool(f.rigid_seed),
-        set: |f, v| v.boolean().map(|x| f.rigid_seed = x),
-        help: "solve::rigid::seed_positions - a bounded rigid-body solve before the fold",
-        note: Some(
-            "OFF by default. Runs before every continuation: each helical run of min_bp or \
-             more pairs becomes a rigid body with six degrees of freedom, every other \
-             nucleotide keeps three, and the SAME elastic energy on the design's own rests \
-             is minimised over that reduced set for rigid_seed_maxiter iterations. The pose \
-             reached is handed to the cage, curvature and axis-bend ramps as their starting \
-             geometry. Not a solver and not physics: no rest is recomputed, no stiffness is \
-             scaled, and the reduced problem is a restriction of the full one, so a pose \
-             whose energy is ABOVE the built energy is refused and the built geometry is \
-             handed on instead - reported either way, with bodies, free nucleotides, \
-             iterations spent and the energy either side of the handoff. It cannot move the \
-             minimum, only which one the fold reaches. OFF because which one matters: on the \
-             ten-design acceptance panel it helps exactly one design - the one whose domains \
-             do not reach position, where it takes the energy to a quarter, the winding \
-             defects to zero and the over-threshold curvature windows to 40% - and distorts \
-             two, one ending 22x higher in energy with a formed loop driven out of register \
-             (twist error 0.2 to 18.8 deg) and one 8.5x higher with 15 hard clashes against \
-             6. That is the staging distortion the upstream README warns of, measured here.",
-        ),
-    },
-    FlagSpec {
-        name: "rigid_seed_maxiter",
-        get: |f| FlagValue::Uint(f.rigid_seed_maxiter),
-        set: |f, v| v.uint().map(|x| f.rigid_seed_maxiter = x),
-        help: "solve::rigid - iteration budget of the rigid-body seed",
-        note: Some(
-            "A cap, not a tuning target, defaulting to plain_maxiter's value. The sweep \
-             measured the alternative and it does not hold: a SMALL budget leaves the one \
-             panel design whose domains do not reach position worse than the seed off (2.6x \
-             the energy and five times the covalent steps outside the band at one budget), \
-             and the reduced solve's descent is monotone in the budget while the final \
-             relax's metrics are not - they scatter, which is what says the seed is picking \
-             a basin and not removing a barrier. On the panel the reduced solve terminates \
-             on its own between 324 and 15272 iterations, so this cap is not what stops it. \
-             A budget that IS spent is labelled iteration_cap, which is a truncated seed and \
-             not a failure. Refused at 0 together with rigid_seed = true: zero iterations \
-             would hand back the built geometry and make the flag a silent no-op, which \
-             rigid_seed = false already expresses.",
-        ),
-    },
-    FlagSpec {
-        name: "rigid_seed_merge_stacked",
-        get: |f| FlagValue::Bool(f.rigid_seed_merge_stacked),
-        set: |f, v| v.boolean().map(|x| f.rigid_seed_merge_stacked = x),
-        help: "solve::rigid::build_rigid - fuse sequence-adjacent stacks into one seed body",
-        note: Some(
-            "OFF by default, and does nothing without rigid_seed. Fuses two rigid stacks \
-             whose nucleotide index sets come within one of each other into a single body, \
-             which is the coaxial case. It does NOT reach a domain of two helices held side \
-             by side by crossovers: those are not sequence-adjacent and stay separate \
-             bodies, so a design whose compliance is in its crossovers is seeded per helix \
-             whichever way this is set. build_rigid's `groups` argument expresses \
-             whole-domain bodies instead, and rigid_stage is what supplies one.",
-        ),
-    },
-    FlagSpec {
         name: "rigid_stage",
         get: |f| FlagValue::Bool(f.rigid_stage),
         set: |f, v| v.boolean().map(|x| f.rigid_stage = x),
         help: "solve::rigid::stage_positions - a staged rigid-body drive before the fold",
         note: Some(
-            "OFF by default. Three things rigid_seed does not do, and the first two are why \
-             a seeded run rotates nothing. (1) Stacks are grouped into DOMAINS by mechanical \
-             connectivity (solve::junction::domain_groups: crossover and inter-stack \
+            "OFF by default. Three things make it a drive rather than a per-helix rigid \
+             relax, and the first two are what let it rotate anything. (1) Stacks are grouped \
+             into DOMAINS by mechanical connectivity (solve::junction::domain_groups: crossover and inter-stack \
              backbone edges plus coaxial junctions), so a domain turns as one body instead \
              of each helix turning against its neighbours. (2) Every unpaired nucleotide is \
              bound to the domain its backbone reaches, so a cage pull becomes a TORQUE on \
              that domain; unbound, the loop travels along its own tether and the domain \
              never moves - the report prints the reduced gradient either way and the two \
              blocks differ by orders of magnitude. (3) The cage stiffness is walked through \
-             rigid_stage_schedule with a bounded relax per stage. Like rigid_seed it is not \
-             physics: the schedule runs on a COPY of the model, the final stage is at the \
+             rigid_stage_schedule with a bounded relax per stage. It is not physics: the \
+             schedule runs on a COPY of the model, the final stage is at the \
              assembled stiffness, and the reported cage drift is the assertion that nothing \
              scaled reaches the relax that follows. A handoff pose above the built energy is \
              refused and the built geometry handed on instead.",
@@ -2137,7 +2107,7 @@ pub static FLAGS: &[FlagSpec] = &[
              assembled stiffness, the reported cage drift is the assertion that nothing \
              scaled reaches the relax that follows, and a handoff pose above the built energy \
              is refused. The one place it does not reproduce upstream: the bend block's box \
-             bound at MAX_DEG_PER_BP is absent, because the port's L-BFGS takes no bounds - \
+             bound at MAX_DEG_PER_BP is absent, because this L-BFGS takes no bounds - \
              every stage instead reports the largest per-base-pair bend and how many stacks \
              passed that limit, which is the measurement that says whether the bound bit.",
         ),
@@ -2152,22 +2122,17 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "solve::rigid::StageSchedule - which cage schedule the domain-bend drive walks",
         note: Some(
             "\"ramp\" is the DEFAULT here and is the upstream staged schedule. Upstream's own \
-             domain-grouping documentation asks for the opposite - it is explicit that a \
-             domain solve must not be paired with a fractional kissing-loop ramp, measuring on \
-             a three-arm design E 6539 with loop gaps 19.1/10.5/19.8 A ramped against E 633 \
-             and 11.0/10.7/10.5 going straight to full strength, because the huge unsatisfied \
-             clasp IS the driving force that locates the fold and a gentle ramp dissipates it \
-             before the domains have turned. On THIS model the measurement is the other way, \
-             on the design under test and on the panel: \"ramp\" folds the three-domain design \
-             to E 9291 with 10 hard clashes against \"full\"'s 21280 and 30, and on the other \
-             eleven designs \"full\" costs up to +102.8% energy and 1 -> 9 clashes where \
-             \"ramp\" costs +5.6% and 1 -> 0 on the same design. The upstream instruction is \
-             about the Python's own path; this default follows the measurement on this one. \
-             \"full\" runs ONE stage at the assembled stiffness and is kept for comparison - and note what that schedule actually is: KL_SCHEDULE's 60, 300, \
-             1000 and 3000 pN/nm against K_KL_PHYSICAL = 3.0e4 are FRACTIONS 0.002, 0.01, \
-             0.0333 and 0.1, so upstream's own ramp is the fractional kind and never reaches \
-             full strength inside the staged loop. This port adds the assembled stiffness as \
-             a final stage either way, so no handoff is taken from a scaled cage.",
+             domain-grouping documentation asks for the opposite - that a domain solve not be \
+             paired with a fractional kissing-loop ramp, because the unsatisfied clasp is the \
+             driving force that locates the fold and a gentle ramp dissipates it before the \
+             domains have turned. On THIS model the measurement goes the other way: across the \
+             test panel \"full\" costs up to +102.8% energy and more hard clashes where \"ramp\" \
+             costs at most +5.6%, so the default follows the measurement. \"full\" runs ONE stage \
+             at the assembled stiffness and is kept for comparison. Note what the ramp schedule \
+             is: KL_SCHEDULE's 60, 300, 1000 and 3000 pN/nm against K_KL_PHYSICAL = 3.0e4 are \
+             FRACTIONS 0.002, 0.01, 0.0333 and 0.1, so upstream's own ramp is the fractional kind \
+             and never reaches full strength inside the staged loop. The assembled stiffness is \
+             added as a final stage either way, so no handoff is taken from a scaled cage.",
         ),
     },
     FlagSpec {
@@ -2210,7 +2175,7 @@ pub static FLAGS: &[FlagSpec] = &[
              chosen - see DOM_BEND_STAGE_STALL. A stage stopped this way is labelled \
              iteration_cap, since it is a bounded stop short of a minimum, and the drive's \
              own exit column says stalled. 0 runs every stage to its solver termination or \
-             its cap, which is what the drive did before this test existed.",
+             its cap.",
         ),
     },
     FlagSpec {
@@ -2221,22 +2186,75 @@ pub static FLAGS: &[FlagSpec] = &[
                per-stack domains",
         note: Some(
             "Inert unless a config declares more than one copy: with no assembly block there \
-             is no copy partition, the parameter vector gains nothing and the drive is the \
-             one that ran before this flag existed. With copies, the per-stack domains scale \
-             linearly with the copy count - five domains per copy on a two-connector tile - \
-             so a whole-copy rigid motion, which is exactly the motion a ring needs to \
-             resolve a winding mismatch, is reachable only as a coordinated motion of five \
-             separate six-parameter blocks. The extra block is a six-parameter handle on each \
-             copy applied ON TOP of its domains, not instead of them; both of its halves take \
-             the domain lever-arm rule and are then divided by the number of domains the copy \
-             carries, since a rigid copy motion is the motion those domains would make \
-             together and its gradient is their sum. OFF by default because the improvement \
-             it makes is upstream of where the trouble is: measured on a ring panel it cuts \
-             the drive's hand-off energy by three orders of magnitude at every size, and the \
-             Cartesian continuation then fails its first line search at most sizes, because \
-             the poses it reaches carry restraint terms whose analytic gradient is decades \
-             above the directional derivative the energy actually has there. Turn it on to \
-             measure a drive hand-off, not to get a converged fold.",
+             is no copy partition, the parameter vector gains nothing and the drive is unchanged. \
+             With copies, the per-stack domains scale linearly with the copy count - five domains \
+             per copy on a two-connector tile - so a whole-copy rigid motion, which is exactly \
+             the motion a ring needs to resolve a winding mismatch, is reachable only as a \
+             coordinated motion of five separate six-parameter blocks. The extra block is a \
+             six-parameter handle on each copy applied ON TOP of its domains, not instead of \
+             them; both of its halves take the domain lever-arm rule and are then divided by the \
+             number of domains the copy carries, since a rigid copy motion is the motion those \
+             domains would make together and its gradient is their sum. OFF by default because \
+             the improvement it makes is upstream of where the trouble is: measured on a ring \
+             panel it cuts the drive's hand-off energy by three orders of magnitude at every \
+             size, and the Cartesian continuation then fails its first line search at most sizes, \
+             because the poses it reaches carry restraint terms whose analytic gradient is \
+             decades above the directional derivative the energy actually has there. Turn it on \
+             to measure a drive hand-off, not to get a converged fold.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_join_duplex",
+        get: |f| FlagValue::Bool(f.assembly_join_duplex),
+        set: |f, v| v.boolean().map(|x| f.assembly_join_duplex = x),
+        help: "model::assembly::join_geometry - force the plain A-form duplex register on \
+               every synthesised join, overriding the choice by arm type",
+        note: Some(
+            "FALSE, the default, chooses the register by ARM TYPE from where the paired core \
+             sits in the declared loop. A palindromic cap whose shorter flank is 5' is the \
+             INVERTED kissing loop: its flanks are swapped relative to the deposit motif, it does \
+             not stack coaxially, and it takes linker + ideal duplex + linker. A palindromic cap \
+             with the longer flank 5' (the 5'-AA-core-A-3' coaxial 180 loop) and a uniquely \
+             partnered couple take the kl_library entry for their length - a 4 bp couple reaches \
+             the aKL orphan-helix motif. Choosing by length alone would give the inverted caps \
+             the coaxial deposit motif. TRUE forces the straight duplex everywhere; on 4 bp \
+             couples that folds each partner back across the other. Joins on the duplex register \
+             are also left out of the KL weld and flank cages, which hold the stems in the \
+             coaxial deposit geometry: an inverted-cap self-join held by them is strained on the \
+             arms whose drawn step follows the cap.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_place_all_joins",
+        get: |f| FlagValue::Bool(f.assembly_place_all_joins),
+        set: |f, v| v.boolean().map(|x| f.assembly_place_all_joins = x),
+        help: "model::assembly::place_copies - place each copy by one rigid fit over every join \
+               it has with copies already placed, with no agreement limit",
+        note: Some(
+            "ON by default. FALSE fits a copy only to its joins with the copy the walk reached \
+             it from, and admits a second such join only while the fit stays within one rung; \
+             a join to any other placed copy, and one past the rung, starts open and is left \
+             to the relaxation. TRUE fits it to every join it has with any placed copy, all \
+             together, so a copy that closes a 2x2 block of a lattice, or the second loop \
+             between two tiles, starts at the best compromise. A ring is unchanged (its placement \
+             is the ring's own), and so is every single-copy run (nothing is placed).",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_palindromic_sites",
+        get: |f| FlagValue::Bool(f.assembly_palindromic_sites),
+        set: |f, v| v.boolean().map(|x| f.assembly_palindromic_sites = x),
+        help: "model::assembly - let a join name a HALF-DECLARED loop whose own sequence is \
+               palindromic, pairing its complementary core against the same core on another copy",
+        note: Some(
+            "A self-complementary loop has no natural partner to name, so the design declares \
+             it with one side empty and `join_geometry` has no reverse half to pair. That \
+             refusal is what stops a set of identical connectors being assembled at all. The \
+             reverse half of a palindrome IS its own sequence, so nothing is inferred beyond \
+             the self-complementarity the sequence already shows, and the pairing runs over \
+             the complementary CORE only - the flanking nucleotides are linkers, not duplex. \
+             Which register such a join is given is assembly_join_duplex's choice, not this \
+             flag's. Inert for every design whose joins name fully declared loops.",
         ),
     },
     FlagSpec {
@@ -2249,19 +2267,34 @@ pub static FLAGS: &[FlagSpec] = &[
             "Inert unless a config declares more than one copy, and inert again for an \
              arrangement already clear. A join seats one copy against another through an \
              interface a few nanometres wide, so two copies whose bodies are wider than that \
-             interface start inside one another: on a two-copy reciprocal clasp the placement \
-             leaves the two centroids 1.9 nm apart between bodies of 5.8 nm radius of \
-             gyration, and most of one copy sits inside the other's bounding box. The solve \
-             then has to escape an overlap rather than close a gap. This dilates the copy \
-             centroids about the assembly centroid until every pairwise separation reaches \
-             the sum of the two copies' radii, leaving each copy's orientation and internal \
-             geometry alone. The radius is the copy's own radius of gyration, taken from the \
-             coordinates being placed, so the factor is measured rather than chosen; a \
-             dilation scales every separation alike, so the tightest pair sets one factor \
-             that clears them all. The closure residual is still measured on the SEATED \
-             arrangement, before the dilation, so what it reports is unchanged - the figure \
-             to read afterwards is the relaxed one, which is now a statement about the \
+             interface start inside one another. The solve then has to escape an overlap rather \
+             than close a gap. This dilates the copy centroids about the assembly centroid until \
+             every pairwise separation reaches the sum of the two copies' radii, leaving each \
+             copy's orientation and internal geometry alone. The radius is the copy's own radius \
+             of gyration, taken from the coordinates being placed, so the factor is measured \
+             rather than chosen; a dilation scales every separation alike, so the tightest pair \
+             sets one factor that clears them all. The closure residual is still measured on the \
+             SEATED arrangement, before the dilation, so what it reports is unchanged - the \
+             figure to read afterwards is the relaxed one, which is then a statement about the \
              physics rather than about the construction.",
+        ),
+    },
+    FlagSpec {
+        name: "loop_roles_default",
+        get: |f| FlagValue::Text(f.loop_roles_default.as_str().to_string()),
+        set: |f, v| {
+            f.loop_roles_default = LoopRoleDefault::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "model::loop_roles - the role of a declared loop the run and the design leave \
+               unnamed: \"drawn\" opens loops drawn > 10 nm apart, \"close\" closes all",
+        note: Some(
+            "pyFuRNAce declares a connector to another copy the same way as a loop inside the \
+             tile, and closed on a lone tile a connector folds it. A loop's role is, per loop: \
+             the run's [loops] table, else the design's saved <name>.loops.toml, else this rule. \
+             \"drawn\" stands in for a reachability test the model does not have: it keeps loops \
+             drawn close together closed and opens connectors drawn far apart. The legacy set \
+             keeps \"close\".",
         ),
     },
     FlagSpec {
@@ -2282,11 +2315,11 @@ pub static FLAGS: &[FlagSpec] = &[
              inter-copy transform derived from it is derived from corners that were never \
              bent. Whichever geometry is not in force is still placed from and its transform \
              reported beside the one that is, so the two answers are read together rather \
-             than one at a time and the default costs no measurement. \"built\" is the default \
-             only because it is the geometry the shipped panel was measured under: placing \
-             from the relaxed copy raises the built energy of a ring several-fold at most \
-             sizes, which is a statement about that tile's corners and not a reason to \
-             prefer the straighter reference.",
+             than one at a time and the default costs no measurement. \"relaxed\" (fold-first) is \
+             the default: each copy is folded, its own loops closed, before the copies are \
+             joined, which prevents chaining and mid-fold collisions on larger assemblies, while \
+             the copies are still BUILT from the drawn geometry so every rest is the drawn one. \
+             The legacy set keeps \"built\".",
         ),
     },
     FlagSpec {
@@ -2356,8 +2389,8 @@ impl Flags {
     /// # Errors
     /// [`Error::Inconsistent`] for `kl_weld_motif` or `kl_bkl_motif` without the motif
     /// template, `kl_weld_motif` together with `kl_formed_rest`, `axis_bend` together with
-    /// `curvature_wall`, `ss_linker_free` without `backbone_wall`, or `rigid_seed` with a
-    /// zero `rigid_seed_maxiter`.
+    /// `curvature_wall`, `ss_linker_free` without `backbone_wall`, or a reduced pre-solve
+    /// with a zero budget or alongside another.
     pub fn check_combinations(&self) -> Result<()> {
         if self.kl_template_source != crate::model::build::TemplateChoice::Motif
             && (self.kl_weld_motif || self.kl_bkl_motif)
@@ -2455,32 +2488,12 @@ impl Flags {
                     .into(),
             ));
         }
-        if self.rigid_seed && self.rigid_seed_maxiter == 0 {
-            return Err(Error::Inconsistent(
-                "rigid_seed = true with rigid_seed_maxiter = 0 would run the reduced solve for \
-                 no iterations and hand the fold the geometry it already builds, so the flag \
-                 would report a seed that did nothing. That run is rigid_seed = false, which \
-                 says so. Give the seed a budget, or turn it off"
-                    .into(),
-            ));
-        }
         if self.rigid_stage && self.rigid_stage_maxiter == 0 {
             return Err(Error::Inconsistent(
                 "rigid_stage = true with rigid_stage_maxiter = 0 would run every stage for no \
                  iterations and hand the fold the geometry it already builds, so the flag would \
                  report a drive that did nothing. That run is rigid_stage = false, which says \
                  so. Give each stage a budget, or turn it off"
-                    .into(),
-            ));
-        }
-        if self.rigid_stage && self.rigid_seed {
-            return Err(Error::Inconsistent(
-                "rigid_stage = true with rigid_seed = true runs two rigid-body pre-solves over \
-                 the same reduced coordinates, and only the second's pose reaches the \
-                 continuations - the seed's iterations would be spent and then discarded, and \
-                 the report would carry two handoffs of which one is dead. rigid_stage is the \
-                 seed with domain grouping, nucleotide attachment and a cage schedule added, so \
-                 it subsumes it. Pick one"
                     .into(),
             ));
         }
@@ -2493,16 +2506,16 @@ impl Flags {
                     .into(),
             ));
         }
-        if self.dom_bend && (self.rigid_seed || self.rigid_stage) {
-            let other = if self.rigid_stage { "rigid_stage" } else { "rigid_seed" };
-            return Err(Error::Inconsistent(format!(
-                "dom_bend = true with {other} = true runs two reduced pre-solves over \
+        if self.dom_bend && self.rigid_stage {
+            return Err(Error::Inconsistent(
+                "dom_bend = true with rigid_stage = true runs two reduced pre-solves over \
                  overlapping coordinates, and only the second's pose reaches the \
                  continuations - the first's iterations would be spent and then discarded, \
                  and the report would carry two handoffs of which one is dead. dom_bend is \
                  the same domain decomposition and the same cage schedule with the per-stack \
-                 bend block added, so it subsumes both. Pick one"
-            )));
+                 bend block added, so it subsumes it. Pick one"
+                    .into(),
+            ));
         }
         if self.bend_polish && self.bend_polish_maxiter == 0 {
             return Err(Error::Inconsistent(
@@ -2535,6 +2548,66 @@ pub fn flag_spec(name: &str) -> Option<&'static FlagSpec> {
 #[must_use]
 pub fn flag_names() -> Vec<&'static str> {
     FLAGS.iter().map(|s| s.name).collect()
+}
+
+/// Retired flags, with why. A config naming one is refused with the reason, so
+/// an old config is corrected rather than silently changed; a SAVED RUN's
+/// recorded flags drop them instead (`runfile`), since a record is not a
+/// request.
+pub const RETIRED_FLAGS: [(&str, &str); 10] = [
+    (
+        "min_kl_bp",
+        "retired: whether a kissing loop carries a closing restraint is decided by its \
+         internal/external classification, not by a length floor. Every join is restrained \
+         whatever its length",
+    ),
+    (
+        "rigid_seed",
+        "retired: an off-by-default bounded rigid-body seed before the fold; \
+         dom_bend is the adopted reduced pre-solve and rigid_stage the staged one",
+    ),
+    ("rigid_seed_maxiter", "retired: the iteration budget of the retired rigid_seed"),
+    (
+        "rigid_seed_merge_stacked",
+        "retired: coaxial stack fusion for the retired rigid_seed; the staged \
+         drive groups stacks into domains instead",
+    ),
+    (
+        "assembly_clearance",
+        "retired: an off-by-default dilation of the seated copies to contact \
+         clearance; copies start where the placement seats them",
+    ),
+    (
+        "assembly_stage_shells",
+        "retired: off-by-default shell-by-shell growth of a branching assembly, \
+         measured worse than placing every copy at once, which is what runs",
+    ),
+    (
+        "assembly_join_parent_frame",
+        "retired: an off-by-default parent-helix placement of four-base-pair aKL \
+         joins; every join is placed by its own sites",
+    ),
+    (
+        "linker_rebuild",
+        "retired: an off-by-default rebuild of glitched kissing-loop caps; \
+         degenerate_step_repair still respaces zero-length drawn steps",
+    ),
+    (
+        "backbone_rest_ideal",
+        "retired: an off-by-default trial resting over-long drawn backbone steps \
+         at the ideal covalent step",
+    ),
+    (
+        "akl_pairing_repair",
+        "retired: a temporary correction of an alphaKL loop-out pairing export defect; pairing is \
+         read as exported",
+    ),
+];
+
+/// Why a flag was retired, if it was.
+#[must_use]
+pub fn retired_flag(name: &str) -> Option<&'static str> {
+    RETIRED_FLAGS.iter().find(|(n, _)| *n == name).map(|(_, why)| *why)
 }
 
 /// Every flag `build_solve_model` accepts that is out of scope. A config
@@ -2598,8 +2671,11 @@ pub struct Config {
     /// config round-trips.
     pub constants: BTreeMap<String, f64>,
     /// The `[assembly]` block. `None` — no block — is one copy of the design with its
-    /// pseudoknots exactly as declared, which is every existing run.
+    /// pseudoknots exactly as declared.
     pub assembly: Option<crate::model::assembly::AssemblySpec>,
+    /// The `[loops]` block: roles given for this run, per loop key; see
+    /// [`crate::model::loop_roles`].
+    pub loops: Option<crate::model::loop_roles::Roles>,
 }
 
 impl Config {
@@ -2633,7 +2709,9 @@ impl Config {
             }
         }
 
-        let mut out = Self::default();
+        // Every config starts from the ADOPTED flags, as a run with no config does: a
+        // [flags] block names only what it changes.
+        let mut out = Self { flags: Flags::adopted(), ..Self::default() };
         if let Some(r) = table.get("run").and_then(toml::Value::as_table) {
             out.run = RunSection {
                 designs: r.get("designs").and_then(|v| v.as_str()).map(str::to_string),
@@ -2643,13 +2721,25 @@ impl Config {
             };
         }
         if let Some(f) = table.get("flags").and_then(toml::Value::as_table) {
-            out.flags = Flags::from_toml(f)?;
+            let mut merged = Flags::adopted().to_toml_table();
+            for (k, v) in f {
+                merged.insert(k.clone(), v.clone());
+            }
+            // Retired and out-of-scope names are refused by name: check the config's own
+            // keys, since the adopted table carries none of them.
+            Flags::from_toml(f)?;
+            out.flags = Flags::from_toml(&merged)?;
         }
         if let Some(a) = table.get("assembly") {
             let at = a
                 .as_table()
                 .ok_or_else(|| Error::Inconsistent("[assembly] is not a table".into()))?;
             out.assembly = Some(crate::model::assembly::AssemblySpec::from_toml(at)?);
+        }
+        if let Some(l) = table.get("loops") {
+            let lt =
+                l.as_table().ok_or_else(|| Error::Inconsistent("[loops] is not a table".into()))?;
+            out.loops = Some(crate::model::loop_roles::roles_from_toml(lt)?);
         }
         if let Some(c) = table.get("constants").and_then(toml::Value::as_table) {
             for (k, v) in c {
@@ -2699,9 +2789,8 @@ impl Config {
                 "model.kissing_loop.K_KL_PHYSICAL" => crate::units::K_KL_PHYSICAL,
                 other => {
                     return Err(Error::Inconsistent(format!(
-                        "constant {other:?} is not one this port can rebind; Rust reads its \
-                         constants at the use site, so an unrecognised path would be a silent \
-                         no-op"
+                        "constant {other:?} cannot be rebound; constants are read at the use \
+                         site, so an unrecognised path would be a silent no-op"
                     )))
                 }
             };
@@ -2736,9 +2825,14 @@ impl Flags {
     pub fn from_toml(t: &toml::Table) -> Result<Self> {
         let mut f = Self::default();
         for (key, v) in t {
+            if let Some(why) = retired_flag(key) {
+                return Err(Error::Inconsistent(format!(
+                    "flag {key:?} is {why}. Delete the line; nothing replaces it"
+                )));
+            }
             if OUT_OF_SCOPE_FLAGS.contains(&key.as_str()) {
                 return Err(Error::Inconsistent(format!(
-                    "flag {key:?} is OUT OF SCOPE for this port: the term it controls is not \
+                    "flag {key:?} is OUT OF SCOPE: the term it controls is not \
                      implemented (docs/term_reference.md). Accepting it would be a silent \
                      no-op, which is the exact defect the adopted-path contract forbids"
                 )));
@@ -2746,8 +2840,7 @@ impl Flags {
             let Some(spec) = flag_spec(key) else {
                 return Err(Error::Inconsistent(format!(
                     "unknown flag {key:?}; it is not a parameter of build_solve_model. \
-                     Python's config.resolve validates against fold's signature and raises \
-                     the same way — an unknown key is a typo, never a hint. This port accepts: \
+                     An unknown key is a typo, never a hint. Accepted flags: \
                      {}",
                     flag_names().join(", ")
                 )));

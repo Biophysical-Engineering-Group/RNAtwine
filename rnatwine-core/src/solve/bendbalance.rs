@@ -53,7 +53,7 @@ pub fn bend_sites(
     segments: &[Vec<(usize, usize)>],
     nstep: usize,
 ) -> Vec<BendSite> {
-    let _ = pos; // Python takes `pos` but the site search is purely topological.
+    let _ = pos; // The site search is purely topological.
     let mut own: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
     for (si, sg) in segments.iter().enumerate() {
         for &(a, b) in sg {

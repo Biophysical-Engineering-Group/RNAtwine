@@ -15,8 +15,6 @@ use crate::math::{
 };
 
 /// A coordinate closer to zero than this (nm) is not a usable sign reference.
-///
-/// Well below real structural features and well above projection noise.
 pub const SIGN_DEADBAND: f64 = 1e-6;
 
 /// The result of [`canonical_frame`]: principal-axis coordinates with a
@@ -26,15 +24,12 @@ pub struct CanonicalFrame {
     /// The projected coordinates, sign-fixed.
     pub pos: Positions,
     /// `+1.0` or `-1.0` per axis, as applied to `principal_frame`'s output.
-    /// Recorded so a caller can report *that* a flip happened rather than
-    /// silently producing a different picture.
     pub flips: [f64; 3],
     /// Index of the nucleotide that decided each axis' sign. `None` when the
     /// design is degenerate on that axis and the sign defaulted to `+1`.
     pub reference_nt: [Option<usize>; 3],
-    /// The centroid subtracted before projection, in the input frame, nm.
-    ///
-    /// Kept with `axes` so the same transform applies to other points (e.g. PDB atoms) in the input frame.
+    /// The centroid subtracted before projection, in the input frame, nm; with `axes` it maps
+    /// other points (e.g. PDB atoms) into this frame.
     pub centre: [f64; 3],
     /// The sign-fixed principal axes as ROWS, so `y = axes * (x - centre)`.
     pub axes: [[f64; 3]; 3],
@@ -42,8 +37,6 @@ pub struct CanonicalFrame {
 
 impl CanonicalFrame {
     /// Map a point from the input frame into this canonical frame.
-    ///
-    /// Exposes the same map `canonical_frame` applied to the nucleotide cloud, for other points in that frame.
     #[must_use]
     pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
         let d = [p[0] - self.centre[0], p[1] - self.centre[1], p[2] - self.centre[2]];
@@ -85,21 +78,11 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
         rrows.iter().map(|&r| [r[0] - centre[0], r[1] - centre[1], r[2] - centre[2]]).collect();
     let (vt, _sig) = rnatwine_core::linalg::svd_right(&centred);
 
-    // RNA is chiral, so a left-handed frame renders a mirror image — a wrong
-    // picture, not merely an unconventional one. TWO things can make the frame
-    // left-handed and both must be counted:
-    //
-    // * an odd number of sign flips above, and
-    // * `svd_right` itself. It accumulates `V` from Jacobi rotations, so the
-    //   unsorted basis is a proper rotation, but it then SORTS the columns by
-    //   descending singular value. A sort that is an odd permutation leaves
-    //   `det(vt) = -1`, and which permutation a design needs depends on its
-    //   own extents — so the reflection appeared on some designs and not
-    //   others.
-    //
-    // Checking only the flip product misses the second cause entirely, which is
-    // why four designs in the registry rendered mirrored while every one of them
-    // reported a flip product of +1. Fold both parities in and reflip axis 3.
+    // RNA is chiral, so a left-handed frame renders a mirror image. Two things can make the
+    // frame left-handed and both must be counted: an odd number of sign flips above, and
+    // `svd_right` itself, whose descending sort of the columns can be an odd permutation
+    // (`det(vt) = -1`) depending on the design's own extents. Fold both parities in and
+    // reflip axis 3.
     if flips[0] * flips[1] * flips[2] * rnatwine_core::linalg::det(&vt) < 0.0 {
         flips[2] = -flips[2];
         reference_nt[2] = None;
@@ -124,9 +107,7 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
 /// An axis-aligned bounding box in world space, with a centre and a radius.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
-    /// Componentwise minimum.
     pub min: Vec3,
-    /// Componentwise maximum.
     pub max: Vec3,
 }
 
@@ -149,7 +130,6 @@ impl Bounds {
         Self { min, max }
     }
 
-    /// Box centre.
     #[must_use]
     pub fn centre(&self) -> Vec3 {
         scale(add(self.min, self.max), 0.5)
@@ -177,9 +157,7 @@ pub enum ViewPreset {
     RollQuarter,
 }
 
-/// Aspect ratio of each preset's view, so the UI can preview them.
-///
-/// Returns measurements, not a recommendation — no fixed threshold works for every design shape.
+/// Aspect ratio of each preset's view, so the UI can preview them (measurements only).
 #[must_use]
 pub fn framing_aspects(bounds: &Bounds) -> [(ViewPreset, f32); 3] {
     let e = [
@@ -200,9 +178,8 @@ pub fn framing_aspects(bounds: &Bounds) -> [(ViewPreset, f32); 3] {
     ]
 }
 
-/// Turntable/arcball camera orbiting a target point.
-///
-/// Orientation is a quaternion, not Euler angles — Euler gimbal-locks looking straight down a flat structure's normal.
+/// Turntable/arcball camera orbiting a target point. Orientation is a quaternion: Euler
+/// angles gimbal-lock looking straight down a flat structure's normal.
 #[derive(Debug, Clone)]
 pub struct Camera {
     /// Point the camera orbits.
@@ -266,23 +243,19 @@ impl Camera {
         (right, up, forward)
     }
 
-    /// World-space eye position.
     #[must_use]
     pub fn eye(&self) -> Vec3 {
         let (_, _, fwd) = self.basis();
         sub(self.target, scale(fwd, self.distance))
     }
 
-    /// The view matrix.
     #[must_use]
     pub fn view(&self) -> Mat4 {
         let (_, up, _) = self.basis();
         Mat4::look_at(self.eye(), self.target, up)
     }
 
-    /// Near and far planes derived from the current distance and scene radius.
-    ///
-    /// Near plane is kept at `distance/1000` at worst, for comfortable 24-bit depth precision.
+    /// Near and far planes from the current distance and scene radius; near stays >= `distance/1000`.
     #[must_use]
     pub fn depth_range(&self, scene_radius: f32) -> (f32, f32) {
         let far = (self.distance + scene_radius * 2.0).max(1.0);
@@ -290,22 +263,19 @@ impl Camera {
         (near, far)
     }
 
-    /// The projection matrix for a viewport of this aspect ratio.
     #[must_use]
     pub fn projection(&self, aspect: f32, scene_radius: f32) -> Mat4 {
         let (near, far) = self.depth_range(scene_radius);
         Mat4::perspective(self.fov_y, aspect.max(1e-3), near, far)
     }
 
-    /// Combined view-projection.
     #[must_use]
     pub fn view_projection(&self, aspect: f32, scene_radius: f32) -> Mat4 {
         self.projection(aspect, scene_radius).mul(&self.view())
     }
 
-    /// Orbit by a screen drag `(dx, dy)`, in fractions of viewport height.
-    ///
-    /// Rotates about the camera's own right/up axes, not world axes, so a drag stays attached to the object.
+    /// Orbit by a screen drag `(dx, dy)`, in fractions of viewport height, about the camera's
+    /// own right/up axes so a drag stays attached to the object.
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         let (right, up, _) = self.basis();
         let qy = quat_axis_angle(up, -dx * std::f32::consts::PI);
@@ -313,9 +283,8 @@ impl Camera {
         self.rotation = quat_normalize(quat_mul(quat_mul(qy, qx), self.rotation));
     }
 
-    /// Pan by a screen drag, in fractions of viewport height.
-    ///
-    /// Scaled by the world height at the target plane, so a drag tracks the cursor at any zoom.
+    /// Pan by a screen drag, in fractions of viewport height, scaled by the world height at
+    /// the target plane so a drag tracks the cursor at any zoom.
     pub fn pan(&mut self, dx: f32, dy: f32) {
         let (right, up, _) = self.basis();
         let world_per_frac = 2.0 * self.distance * (self.fov_y * 0.5).tan();
@@ -331,9 +300,7 @@ impl Camera {
         self.distance = (self.distance * (-delta * 0.0015).exp()).clamp(1e-2, 1e6);
     }
 
-    /// Snap to a named view.
-    ///
-    /// Rotates the camera only — geometry, canonical frame, and reported numbers stay untouched.
+    /// Snap to a named view. Rotates the camera only; geometry and reported numbers are untouched.
     pub fn view_preset(&mut self, preset: ViewPreset) {
         // The canonical frame is x = longest principal axis, y = second,
         // z = normal, and identity looks down -Z.
@@ -357,9 +324,8 @@ impl Camera {
         self.rotation = quat_normalize(quat_mul(quat_axis_angle(fwd, angle), self.rotation));
     }
 
-    /// World-space ray through a viewport point in normalised device coordinates (`x`, `y` in `-1..1`, `y` up).
-    ///
-    /// Returns `(origin, unit direction)`, for CPU picking.
+    /// World-space ray `(origin, unit direction)` through a viewport point in normalised device
+    /// coordinates (`x`, `y` in `-1..1`, `y` up), for CPU picking.
     #[must_use]
     pub fn ray(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> (Vec3, Vec3) {
         let (right, up, fwd) = self.basis();
@@ -382,11 +348,9 @@ pub fn ray_point_distance(origin: Vec3, dir: Vec3, p: Vec3) -> Option<(f32, f32)
     Some((length(sub(p, closest)), t))
 }
 
-/// Determinant contributed by the three axis flips alone — for tests.
-///
-/// NOT the determinant of the frame: `svd_right`'s descending-sigma sort
-/// contributes its own parity, so a frame can be left-handed with this at `+1`.
-/// Assert on `det(frame.axes)` when what you mean is handedness.
+/// Determinant contributed by the three axis flips alone, for tests. NOT the frame's
+/// determinant: `svd_right`'s sort contributes its own parity, so assert on
+/// `det(frame.axes)` for handedness.
 #[must_use]
 #[cfg(test)]
 fn frame_det(flips: [f64; 3]) -> f64 {

@@ -2635,6 +2635,7 @@ dependencies = [
 name = "rnatwine-core"
 version = "0.1.0"
 dependencies = [
+ "rnatwine-fixture",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -2642,10 +2643,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rnatwine-fixture"
+version = "0.1.0"
+dependencies = [
+ "rnatwine-core",
+]
+
+[[package]]
 name = "rnatwine-pdb"
 version = "0.1.0"
 dependencies = [
  "rnatwine-core",
+ "rnatwine-fixture",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -2657,6 +2666,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rnatwine-core",
+ "rnatwine-fixture",
  "rnatwine-pdb",
  "serde",
  "serde_json",

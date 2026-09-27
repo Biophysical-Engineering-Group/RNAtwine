@@ -2,7 +2,7 @@
 
 use crate::geom::{dot, norm, Vec3};
 
-/// Cross product. Python: `np.cross`.
+/// Cross product.
 #[must_use]
 pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
@@ -31,7 +31,7 @@ pub fn normalized(a: Vec3, eps: f64) -> Option<Vec3> {
     }
 }
 
-/// Mean of a set of rows. Python: `M.mean(0)`.
+/// Mean of a set of rows.
 #[must_use]
 pub fn mean(rows: &[Vec3]) -> Vec3 {
     if rows.is_empty() {
@@ -46,7 +46,7 @@ pub fn mean(rows: &[Vec3]) -> Vec3 {
     scale(s, 1.0 / rows.len() as f64)
 }
 
-/// Right singular vectors of an `(m, 3)` matrix — the rows of numpy's `Vt`.
+/// Right singular vectors of an `(m, 3)` matrix — the rows of `Vt`.
 ///
 /// Returns `(vt_rows, sigma)` in descending order of `sigma`; sign of each vector
 /// is arbitrary, callers must resolve it explicitly.
@@ -109,7 +109,7 @@ pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
     }
 
     let mut sig = [0usize, 1, 2].map(|k| col_dot(&a[k], &a[k]).max(0.0).sqrt());
-    // Descending order, as numpy returns.
+    // Descending singular values.
     let mut order = [0usize, 1, 2];
     order.sort_by(|&i, &j| sig[j].partial_cmp(&sig[i]).unwrap_or(std::cmp::Ordering::Equal));
     let vt = order.map(|k| [v[0][k], v[1][k], v[2][k]]);

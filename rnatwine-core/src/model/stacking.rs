@@ -1,9 +1,6 @@
 //! Struts that keep a helical stack behaving like a helix, plus the
 //! geometric observables used to tell whether it still is.
 //!
-//! [`K_AXIAL`] must exceed the backbone stiffness (2.6e3) so a stack bends
-//! rather than telescopes.
-//!
 //! Long-form notes: docs/term_reference.md
 
 use std::collections::BTreeSet;
@@ -16,19 +13,14 @@ use crate::solve::junction::{bp_midpoints, stack_axis};
 /// A-form rise per base pair, nm.
 pub const AFORM_RISE_NM: f64 = 0.281;
 
-/// Stiffness for axial struts, pN/nm.
-///
-/// Set above the backbone's 2.6e3 so a stack bends rather than telescopes.
+/// Stiffness for axial struts, pN/nm, above the backbone's 2.6e3 so a stack bends rather
+/// than telescopes.
 pub const K_AXIAL: f64 = 3.0e5;
 
-/// Stiffness for coaxial-continuation struts, pN/nm.
-///
-/// One order below [`K_AXIAL`] so junctions flex more than stack interiors.
+/// Stiffness for coaxial-continuation struts, pN/nm; one order below [`K_AXIAL`].
 pub const K_COAXIAL: f64 = 3.0e4;
 
-/// Default midpoint-separation cut for a seam brace, nm.
-///
-/// This is separation between rung midpoints, not the A-form rise.
+/// Default rung-midpoint separation cut for a seam brace, nm (not the A-form rise).
 pub const SEAM_MAX_RISE_NM: f64 = 0.45;
 
 /// Default rung-vector angle cut for a seam brace, degrees.
@@ -45,9 +37,7 @@ pub struct Struts {
     pub k: Vec<f64>,
 }
 
-/// Per-step rise along the helix axis, nm.
-///
-/// Midpoints are projected onto the frame-derived axis, not raw spacing.
+/// Per-step rise along the frame-derived helix axis, nm.
 #[must_use]
 pub fn stack_rise(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
     let m = bp_midpoints(pos, seg);
@@ -60,9 +50,8 @@ pub fn stack_rise(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
     s.windows(2).map(|w| (w[1] - w[0]).abs()).collect()
 }
 
-/// Distance of each base-pair midpoint from the stack's helix axis, nm.
-///
-/// Guards against radial collapse that no strand-local edge can detect.
+/// Distance of each base-pair midpoint from the stack's helix axis, nm: guards against
+/// radial collapse no strand-local edge can detect.
 #[must_use]
 pub fn orbit_radius(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
     let m = bp_midpoints(pos, seg);
@@ -79,9 +68,8 @@ pub fn orbit_radius(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
         .collect()
 }
 
-/// Turning angle at consecutive base-pair-midpoint triples, degrees.
-///
-/// Preferred over [`orbit_radius`] for short stacks; axis fitting is biased.
+/// Turning angle at consecutive base-pair-midpoint triples, degrees; preferred over
+/// [`orbit_radius`] for short stacks, where axis fitting is biased.
 #[must_use]
 pub fn turning_angle(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
     let m = bp_midpoints(pos, seg);
@@ -97,9 +85,8 @@ pub fn turning_angle(pos: &Positions, seg: &[(usize, usize)]) -> Vec<f64> {
         .collect()
 }
 
-/// End-versus-interior rise excess for one stack, nm.
-///
-/// Positive means terminal steps are stretched (fraying); `0.0` if no interior exists.
+/// End-versus-interior rise excess for one stack, nm: positive means the terminal steps
+/// are stretched (fraying); `0.0` with no interior.
 #[must_use]
 pub fn fraying(pos: &Positions, seg: &[(usize, usize)]) -> f64 {
     let d = stack_rise(pos, seg);
@@ -108,16 +95,15 @@ pub fn fraying(pos: &Positions, seg: &[(usize, usize)]) -> f64 {
     }
     let mut interior: Vec<f64> = d[1..d.len() - 1].to_vec();
     interior.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    // numpy median: mean of the two central values on an even count.
+    // Median: mean of the two central values on an even count.
     let n = interior.len();
     let med =
         if n % 2 == 1 { interior[n / 2] } else { 0.5 * (interior[n / 2 - 1] + interior[n / 2]) };
     0.5 * (d[0] + d[d.len() - 1]) - med
 }
 
-/// Struts that hold stack rise constant while leaving bending free.
-///
-/// `span < 2` errors: a one-step chord would resist bending as well as stretch.
+/// Struts that hold stack rise constant while leaving bending free; `span < 2` errors, as
+/// a one-step chord would resist bending as well as stretch.
 pub fn axial_struts(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
@@ -144,9 +130,8 @@ pub fn axial_struts(
     Ok(finish_struts(pos, edges, k, false))
 }
 
-/// Cross-strand struts that hold a base pair's radial standoff from the axis.
-///
-/// `span < 1` errors; edges are deduplicated and sorted (order affects summation).
+/// Cross-strand struts that hold a base pair's radial standoff from the axis; `span < 1`
+/// errors, and edges are deduplicated and sorted (order affects summation).
 pub fn radial_struts(
     pos: &Positions,
     segments: &[Vec<(usize, usize)>],
@@ -171,10 +156,8 @@ pub fn radial_struts(
     Ok(finish_struts(pos, edges, k, true))
 }
 
-/// Continuation struts across coaxial junctions, to stop end fraying.
-///
-/// Only `coaxial` junctions are treated, not crossovers; `pos` must be an
-/// unstrained reference configuration.
+/// Continuation struts across `coaxial` junctions (not crossovers), to stop end fraying;
+/// `pos` must be an unstrained reference configuration.
 #[must_use]
 pub fn coaxial_struts(
     pos: &Positions,
@@ -248,10 +231,8 @@ fn finish_struts(pos: &Positions, edges: Vec<(usize, usize)>, k: f64, dedupe: bo
     Struts { edges, rest, k: vec![k; n] }
 }
 
-/// Cross-braces for base pairs that stack geometrically but not in register.
-///
-/// Pairs of an unformed kissing loop must be passed in `exclude_pairs`, or
-/// they get braced rigid at the as-built splayed distance.
+/// Cross-braces for base pairs that stack geometrically but not in register. Pass an
+/// unformed kissing loop's pairs in `exclude_pairs`, or they are braced at the splayed distance.
 #[must_use]
 pub fn seam_braces(
     pos: &Positions,
@@ -325,10 +306,8 @@ pub fn seam_braces(
     out.into_iter().filter(|e| seen.insert(*e)).collect()
 }
 
-/// Seam braces appended to an existing edge set; caller applies the mutation.
-///
-/// `k_brace = None` uses the max existing edge stiffness; existing edges are
-/// dropped so repeat calls add nothing, but re-invocation still needs guarding.
+/// Seam braces appended to an existing edge set (the caller applies them). `k_brace = None`
+/// uses the max existing stiffness; existing edges are dropped so a repeat call adds nothing.
 #[must_use]
 pub fn add_seam_braces(
     pos_built: &Positions,
@@ -355,14 +334,11 @@ pub fn add_seam_braces(
     finish_struts(pos_built, e, k, false)
 }
 
-/// A design-coaxial seam: a base pair at one end of segment `lo` and a base pair at one
-/// end of segment `hi`, joined by a covalent step on one strand and stacked end to end
-/// at the built geometry, so the two segments are one helix the builder split at a nick
-/// or a strand change.
-///
-/// `p1` and `p2` are ORIENTED: `p1.0` and `p2.0` lie on one strand, `p1.1` and `p2.1`
-/// on the other, so the rungs `p.1 - p.0` share a sense across the seam. `lo_rev`,
-/// `hi_rev` and `hi_swapped` say how the stored segments map onto that orientation.
+/// A design-coaxial seam: a base pair at one end of segment `lo` and one at an end of
+/// segment `hi`, joined by a covalent step on one strand and stacked end to end, so the two
+/// segments are one helix the builder split. `p1` and `p2` are ORIENTED (`.0` on one strand,
+/// `.1` on the other); `lo_rev`, `hi_rev` and `hi_swapped` say how the stored segments map
+/// onto that orientation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoaxialSeam {
     /// Segment holding the seam's first pair.
@@ -579,13 +555,11 @@ pub fn seam_bend_triples(
     out
 }
 
-/// Segments with the segments a seam chain joins concatenated into one run, in a
-/// consistent orientation: each segment walked from the end the chain enters to the
-/// other end (forwards or reversed), tuples swapped where the seam records the other
-/// slot as the continuing strand, so slot 0 is one physical strand along the whole run.
-/// Seams are followed in either direction. Segments in no seam pass through unchanged.
-/// Order: merged runs first, by lowest segment index, then the untouched segments in
-/// their original order. A seam cycle is broken at its lowest-indexed segment.
+/// Segments with the segments a seam chain joins concatenated into one run, oriented so
+/// slot 0 is one physical strand along the whole run (each segment walked from the end the
+/// chain enters, tuples swapped where needed). Merged runs come first, by lowest segment
+/// index, then untouched segments in order; a seam cycle is broken at its lowest-indexed
+/// segment.
 #[must_use]
 pub fn merge_seam_segments(
     segments: &[Vec<(usize, usize)>],

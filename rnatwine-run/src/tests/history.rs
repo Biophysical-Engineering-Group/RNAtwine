@@ -55,6 +55,7 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         step_abs_relaxed: empty_step_split(),
         kl,
         unpaired_kl: Vec::new(),
+        kl_left_open: Vec::new(),
         stacks_total: 8,
         stacks_disturbed: 1,
         worst_rise_change_nm: 0.01,
@@ -104,10 +105,10 @@ fn a_re_run_does_not_destroy_the_previous_result() {
     // After a second solve, the first is still retrievable with its own
     // flags, coordinates and report.
     let mut h = History::new();
-    let a = h.push(entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged), None);
+    let a = h.push(entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged), None);
     let mut f2 = Flags::adopted();
     f2.curl_scale = 1.0;
-    let b = h.push(entry("3HT", f2, 20, 91.0, Termination::Converged), Some(a));
+    let b = h.push(entry("demo", f2, 20, 91.0, Termination::Converged), Some(a));
 
     assert_eq!(h.len(), 2);
     let first = h.get(a).expect("the first run survived the second");
@@ -122,7 +123,7 @@ fn a_re_run_does_not_destroy_the_previous_result() {
 fn the_ring_is_bounded_and_drops_the_oldest() {
     let mut h = History::new();
     for _ in 0..CAPACITY + 5 {
-        h.push(entry("3HT", Flags::adopted(), 20, 1.0, Termination::Converged), None);
+        h.push(entry("demo", Flags::adopted(), 20, 1.0, Termination::Converged), None);
     }
     assert_eq!(h.len(), CAPACITY);
     assert_eq!(h.evicted, 5);
@@ -135,9 +136,9 @@ fn the_ring_is_bounded_and_drops_the_oldest() {
 fn the_pinned_entry_is_never_evicted() {
     // The pinned entry is on screen and must never be evicted.
     let mut h = History::new();
-    let pinned = h.push(entry("3HT", Flags::adopted(), 20, 1.0, Termination::Converged), None);
+    let pinned = h.push(entry("demo", Flags::adopted(), 20, 1.0, Termination::Converged), None);
     for _ in 0..CAPACITY * 2 {
-        h.push(entry("3HT", Flags::adopted(), 20, 2.0, Termination::Converged), Some(pinned));
+        h.push(entry("demo", Flags::adopted(), 20, 2.0, Termination::Converged), Some(pinned));
     }
     assert_eq!(h.len(), CAPACITY);
     assert!(h.get(pinned).is_some(), "the pinned entry was evicted");
@@ -157,10 +158,10 @@ fn a_full_history_of_the_largest_design_stays_inside_a_few_megabytes() {
 #[test]
 fn the_comparison_reports_all_four_metrics_for_both_runs() {
     // Energy alone is not a comparison.
-    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let mut f = Flags::adopted();
     f.k_stack_scale = 0.2;
-    let b = entry("3HT", f, 20, 91.0, Termination::Converged);
+    let b = entry("demo", f, 20, 91.0, Termination::Converged);
     let c = compare(&a, &b);
     let names: Vec<&str> = c.metrics.iter().map(|m| m.name).collect();
     for want in [
@@ -204,10 +205,10 @@ fn the_kl_table_shows_gap_and_twist_and_never_the_boolean_alone() {
 #[test]
 fn a_capped_or_abnormal_run_is_flagged_as_not_a_minimum() {
     // Capped is not converged.
-    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let mut f = Flags::adopted();
     f.plain_maxiter = 10;
-    let b = entry("3HT", f, 20, 500.0, Termination::IterationCap);
+    let b = entry("demo", f, 20, 500.0, Termination::IterationCap);
     let c = compare(&a, &b);
     let caveat = c.caveat.expect("a capped arm must carry a caveat");
     assert!(caveat.contains("iteration_cap"), "{caveat}");
@@ -220,13 +221,13 @@ fn a_capped_or_abnormal_run_is_flagged_as_not_a_minimum() {
 
 #[test]
 fn a_stalled_converged_arm_carries_the_qualifier_and_the_caveat() {
-    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let mut f = Flags::adopted();
     f.kl_cage_ramp = false;
     // Adopted `aform` requires the ramp (it is what walks a retargeted rest), so pin
     // the built rests here rather than build a flag set the loader would refuse.
     f.duplex_rest_source = rnatwine_core::io::elastic_build::DuplexRestSource::Built;
-    let mut b = entry("3HT", f, 20, 24957.4, Termination::Converged);
+    let mut b = entry("demo", f, 20, 24957.4, Termination::Converged);
     b.report.stalled = true;
     b.report.grad_ratio = 9.22e-5;
     let c = compare(&a, &b);
@@ -241,7 +242,7 @@ fn a_stalled_converged_arm_carries_the_qualifier_and_the_caveat() {
 
 #[test]
 fn comparing_two_designs_says_so_rather_than_producing_a_table() {
-    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let b = entry("design_a", Flags::adopted(), 30, 3289.0, Termination::Converged);
     let c = compare(&a, &b);
     let caveat = c.caveat.expect("caveat");
@@ -253,10 +254,10 @@ fn comparing_two_designs_says_so_rather_than_producing_a_table() {
 fn a_min_bp_change_is_flagged_as_two_topologies() {
     // The knob that reaches `build_case`. An A/B across it is not a
     // parameter comparison in the same sense as the others.
-    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let mut f = Flags::adopted();
     f.min_bp = 8;
-    let b = entry("3HT", f, 20, 90.0, Termination::Converged);
+    let b = entry("demo", f, 20, 90.0, Termination::Converged);
     let caveat = compare(&a, &b).caveat.expect("caveat");
     assert!(caveat.contains("min_bp"), "{caveat}");
     assert!(caveat.contains("TOPOLOGIES"), "{caveat}");
@@ -264,8 +265,8 @@ fn a_min_bp_change_is_flagged_as_two_topologies() {
 
 #[test]
 fn identical_flags_are_called_out_rather_than_left_to_look_like_a_result() {
-    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
-    let b = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let b = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let c = compare(&a, &b);
     assert!(c.flag_changes.is_empty());
     assert!(c.caveat.expect("caveat").contains("IDENTICAL flags"));
@@ -290,10 +291,10 @@ fn loops_are_paired_by_key_not_by_position() {
 fn the_arm_label_records_the_deviation_at_solve_time() {
     let mut f = Flags::adopted();
     f.curl_scale = 1.0;
-    let e = entry("3HT", f, 20, 1.0, Termination::Converged);
+    let e = entry("demo", f, 20, 1.0, Termination::Converged);
     assert!(e.arm.contains("curl_scale"), "{}", e.arm);
     assert!(!e.adopted);
-    let a = entry("3HT", Flags::adopted(), 20, 1.0, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 1.0, Termination::Converged);
     assert_eq!(a.arm, "adopted");
     assert!(a.adopted);
 }
@@ -321,10 +322,10 @@ fn an_energy_delta_across_two_objectives_is_labelled_as_not_a_ranking() {
 fn an_iteration_cap_change_leaves_the_energy_comparable() {
     // `plain_maxiter` moves where the solver stops, not what it minimises,
     // so the two energies are two values of one function.
-    let a = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let mut f = Flags::adopted();
     f.plain_maxiter = 100;
-    let b = entry("3HT", f, 20, 500.0, Termination::IterationCap);
+    let b = entry("demo", f, 20, 500.0, Termination::IterationCap);
     let c = compare(&a, &b);
     assert!(!c.energy_incomparable, "an iteration-cap change does not change the objective");
     assert!(!c.text().contains("not a quality ranking"));
@@ -334,9 +335,9 @@ fn an_iteration_cap_change_leaves_the_energy_comparable() {
 fn the_ab_row_comes_from_the_ported_machinery() {
     // The row must be what `AbRow::from_report` produces, and its summary
     // must carry the four metrics.
-    let e = entry("3HT", Flags::adopted(), 20, 96.1, Termination::Converged);
+    let e = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let row = e.ab_row();
-    let want = AbRow::from_report("3HT", &e.arm, e.solve_s, &e.report, &e.pos_built, &e.pos);
+    let want = AbRow::from_report("demo", &e.arm, e.solve_s, &e.report, &e.pos_built, &e.pos);
     assert_eq!(row, want);
     let s = row.summary();
     for token in ["KLs", "clashes", "RMSD", "stacks", "E "] {

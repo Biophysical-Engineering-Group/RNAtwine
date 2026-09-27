@@ -114,7 +114,7 @@ fn rewriting_the_sidecar_replaces_rather_than_accumulates() {
 
 #[test]
 fn the_pdb_remarks_land_after_the_title_and_before_the_atoms() {
-    let pdb = "TITLE     RNAtwine 3HT\nATOM      1  P    A A   1       1.000   2.000   3.000  1.00  0.00           P\nTER\nEND\n";
+    let pdb = "TITLE     RNAtwine demo\nATOM      1  P    A A   1       1.000   2.000   3.000  1.00  0.00           P\nTER\nEND\n";
     let out = stamp_pdb(pdb, &edited());
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[0].starts_with("TITLE"), "{:?}", lines[0]);

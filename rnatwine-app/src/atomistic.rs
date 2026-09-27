@@ -2,6 +2,8 @@
 //!
 //! Re-exported here so `rnatwine_app::atomistic::{Atom, AtomicStructure, ...}`
 //! keeps resolving for callers.
+//!
+//! Long-form notes: docs/app.md
 
 pub use rnatwine_run::atomistic::{
     Atom, AtomColouring, AtomSource, AtomicStructure, Element, ATOM_COLOURING_DEFAULT,

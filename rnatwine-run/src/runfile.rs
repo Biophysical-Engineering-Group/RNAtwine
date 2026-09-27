@@ -377,7 +377,14 @@ impl RunFile {
             _ => bail!("run header names one of reference_dat/reference_txt but not the other"),
         };
 
-        let flags = Flags::from_toml(sect("flags")?)
+        // A saved run records every flag it ran with, including any since retired. The run
+        // is a record, not a request: a retired flag is dropped here instead of refused,
+        // so every run saved before its retirement still opens.
+        let mut recorded = sect("flags")?.clone();
+        for (name, _) in rnatwine_core::config::RETIRED_FLAGS {
+            recorded.remove(name);
+        }
+        let flags = Flags::from_toml(&recorded)
             .map_err(|e| anyhow!("run header's [flags] is not a valid config: {e}"))?;
 
         let s = sect("summary")?;

@@ -1,8 +1,10 @@
 //! Colour ramps and the palette.
 //!
-//! Panels compared across a run use a fixed cap, not a per-panel percentile: a per-panel cap would renormalise each structure to its own worst value, making differently-deformed panels look alike.
+//! Panels compared across a run use a fixed cap, not a per-panel percentile, which would
+//! renormalise each structure to its own worst value. Strain and bend use absolute caps;
+//! displacement uses a rank ramp with a flat-colour guard for structures that did not move.
 //!
-//! Strain and bend use absolute caps; displacement uses a rank ramp with a flat-colour guard for structures that did not move.
+//! Long-form notes: docs/app.md
 
 /// Linear RGB triple, as uploaded to the GPU.
 pub type Rgb = [f32; 3];

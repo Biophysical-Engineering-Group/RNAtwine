@@ -11,8 +11,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The environment variable naming the design inputs.
-///
-/// Same name and same accepted values as the Python implementation's.
 pub const ENV_DESIGNS: &str = "RNATWINE_DESIGNS";
 
 /// One design: the triple `build_case` needs, plus the optional `.top`.
@@ -181,8 +179,8 @@ impl Registry {
 
     /// Every explicit `design -> reference design` pair the registry declared.
     ///
-    /// Exposed so a caller can report the mapping it is running under: a parity
-    /// number that depends on a reference must be able to say which one.
+    /// Exposed so a caller can report the mapping it is running under: a number that
+    /// depends on a reference must be able to say which one.
     #[must_use]
     pub fn declared_references(&self) -> Vec<(&str, &str)> {
         self.explicit_refs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()

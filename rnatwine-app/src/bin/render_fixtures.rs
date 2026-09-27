@@ -4,6 +4,8 @@
 //! cargo run --release -p rnatwine-app --bin render-fixtures
 //! cargo run --release -p rnatwine-app --bin render-fixtures -- 3HT
 //! ```
+//!
+//! Long-form notes: docs/app.md
 
 use std::path::PathBuf;
 

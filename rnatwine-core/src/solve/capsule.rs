@@ -99,7 +99,6 @@ pub fn smoothing_matrix(n: usize, window: usize) -> Vec<WRow> {
     for k in 0..n {
         let mut acc: HashMap<usize, f64> = HashMap::new();
         for d in 0..span {
-            // Python: np.clip(np.arange(k - half, k + half + 1), 0, n - 1)
             let raw = k as isize - half as isize + d as isize;
             let j = raw.clamp(0, n as isize - 1) as usize;
             *acc.entry(j).or_insert(0.0) += 1.0 / span as f64;
@@ -214,7 +213,6 @@ pub fn eligible_pairs(
     out
 }
 
-/// Whether two sorted index lists share an element.
 fn shares_any(a: &[usize], b: &[usize]) -> bool {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -228,8 +226,6 @@ fn shares_any(a: &[usize], b: &[usize]) -> bool {
 }
 
 /// Minimum `|x - y|` over two sorted index lists.
-///
-/// `O(n + m)` merge walk, run over every capsule pair.
 fn min_nt_gap(a: &[usize], b: &[usize]) -> usize {
     let (mut i, mut j, mut best) = (0, 0, usize::MAX);
     while i < a.len() && j < b.len() {
@@ -368,16 +364,13 @@ pub struct MotifEnvelope {
 /// A caged motif's capsule radius, nm: half the closest approach between two of its own
 /// DECLARED sites that are not covalent neighbours.
 ///
-/// Nothing is chosen here. A capsule chain whose nodes are the sites themselves is
-/// self-consistent exactly up to that radius — at anything larger the motif's own
-/// declared geometry would read as overlapping itself, and the term would price a
-/// conformation the export asserts. Covalent neighbours are excluded because a backbone
-/// step is meant to touch, which is the same exclusion
-/// [`MIN_NT_SEPARATION`] makes between capsules.
+/// A capsule chain whose nodes are the sites themselves is self-consistent exactly up to
+/// this radius; larger would read the motif's own declared geometry as overlapping itself.
+/// Covalent neighbours are excluded because a backbone step is meant to touch, the same
+/// exclusion [`MIN_NT_SEPARATION`] makes between capsules.
 ///
-/// `None` when the motif declares fewer than two non-adjacent sites, or when its closest
-/// approach is not positive: there is nothing to size an envelope from, and a guess is
-/// not better than no envelope.
+/// `None` when the motif declares fewer than two non-adjacent sites, or its closest
+/// approach is not positive.
 #[must_use]
 pub fn motif_radius_nm(sites: &[usize], declared_nm: &[[f64; 3]]) -> Option<f64> {
     if sites.len() != declared_nm.len() {
@@ -393,6 +386,36 @@ pub fn motif_radius_nm(sites: &[usize], declared_nm: &[[f64; 3]]) -> Option<f64>
         }
     }
     (best.is_finite() && best > 0.0).then_some(0.5 * best)
+}
+
+/// Skin of the capsule neighbour list, nm: a pair is listed when its midpoints are within
+/// reach plus this, and the list stands until some node has moved a quarter of it.
+pub const PAIR_LIST_SKIN_NM: f64 = 1.2;
+
+/// The pairs that can touch, cached between evaluations.
+///
+/// A pair contributes only when its capsule midpoints are closer than `half_a + half_b +
+/// rest` (the prefilter both evaluation paths apply). A node moving `delta` moves a
+/// midpoint and changes a half-length by at most `delta` each, so a pair's midpoint gap
+/// shrinks and its reach grows by at most `2 delta` each. Listing every pair within reach
+/// plus [`PAIR_LIST_SKIN_NM`] therefore covers every pair that can contribute until some
+/// node has moved `skin / 4`; then it is rebuilt. Listed pairs are kept in pair order and
+/// evaluated exactly as the full loop does, so energy and gradient are bit-identical.
+#[derive(Debug, Clone, Default)]
+pub struct PairList {
+    /// Node positions the list was built at; empty before the first build.
+    built_at: Vec<Vec3>,
+    /// Indices into `CapsuleData::pairs`, ascending.
+    idx: Vec<usize>,
+    pub n_rebuild: usize,
+    pub n_eval: usize,
+}
+
+impl PartialEq for PairList {
+    /// A cache: two terms are equal whatever each has cached.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Closest approach between two segments: `(distance, s, t, delta)`.
@@ -419,7 +442,6 @@ pub fn seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f64, f64, Vec3) 
 /// Volumetric exclusion term.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CapsuleContact {
-    /// Capsule geometry and eligibility.
     pub data: CapsuleData,
     /// Stiffness, pN/nm.
     pub k: f64,
@@ -430,11 +452,10 @@ pub struct CapsuleContact {
     pub d_built: Vec<f64>,
     /// Coaxial-chain group per capsule, when grouping was applied.
     pub groups: Option<Vec<BTreeSet<usize>>>,
-    /// Pairs before group exclusion, for the parity record.
+    /// Pairs before group exclusion, for diagnostics.
     pub n_pairs_before_group: usize,
     /// How many rest distances were floored below `r_a + r_b`.
     pub n_floored: usize,
-    /// Strand capsules added for coverage.
     pub n_strand_caps: usize,
     /// Capsules added over caged motifs, and the radius each motif was given, nm.
     pub motif_caps: Vec<(usize, f64)>,
@@ -444,10 +465,10 @@ pub struct CapsuleContact {
     pub n_motif_pairs: usize,
     /// Nucleotides uncovered before strand capsules were added.
     pub n_uncovered_before: usize,
-    /// Whether full-coverage strand capsules were requested.
     pub cover_all: bool,
-    /// Nucleotide count.
     pub n_nt: usize,
+    /// The neighbour list the solver's evaluations go through.
+    pub list: PairList,
 }
 
 impl CapsuleContact {
@@ -490,7 +511,7 @@ impl CapsuleContact {
     /// A motif's uncovered nucleotides get capsules at the motif's own radius and in the
     /// motif's own group, instead of the free-strand radius and the flanking helix's
     /// coaxial chain; nucleotides a helix capsule already covers are left to it. With an
-    /// empty `motifs` this is [`Self::new`] exactly, which is what pins the flag-off arm.
+    /// empty `motifs` this is [`Self::new`] exactly.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     #[must_use]
     pub fn with_motifs(
@@ -515,10 +536,9 @@ impl CapsuleContact {
             let runs = uncovered_runs(&data, pos0.len());
             if !runs.is_empty() {
                 n_uncovered_before = runs.iter().map(Vec::len).sum();
-                // Split each uncovered run by which motif owns its nucleotides, so a
-                // motif's part of a run carries the motif's radius and group and the rest
-                // carries the free strand's. With no motifs every run passes through
-                // whole and the split is the identity.
+                // Split each uncovered run by which motif owns its nucleotides: a motif's part of a
+                // run carries the motif's radius and group, the rest carries the free strand's. With no
+                // motifs every run passes through whole, and the split is the identity.
                 let owner: HashMap<usize, usize> = motifs
                     .iter()
                     .enumerate()
@@ -592,6 +612,7 @@ impl CapsuleContact {
             n_uncovered_before,
             cover_all,
             n_nt: pos0.len(),
+            list: PairList::default(),
         };
 
         // Rest distance is 2r, floored at built separation so already-tight packing isn't penalised.
@@ -626,13 +647,12 @@ impl CapsuleContact {
         me
     }
 
-    /// Number of capsules.
     #[must_use]
     pub fn n_capsule(&self) -> usize {
         self.data.caps.len()
     }
 
-    /// Capsule node positions, `nodes = W @ pos`. Python: `nodes`.
+    /// Capsule node positions, `nodes = W @ pos`.
     #[must_use]
     pub fn nodes(&self, pos: &Positions) -> Vec<Vec3> {
         self.data
@@ -651,7 +671,7 @@ impl CapsuleContact {
             .collect()
     }
 
-    /// Penetration depth per pair, nm, zero where not overlapping. Python: `overlaps`.
+    /// Penetration depth per pair, nm, zero where not overlapping.
     #[must_use]
     pub fn overlaps(&self, pos: &Positions) -> Vec<f64> {
         if self.data.pairs.is_empty() {
@@ -675,20 +695,63 @@ impl CapsuleContact {
     ///
     /// Envelope theorem: `s`/`t` are optimal or clamped, so no `ds/dx` term; node gradient maps back via `W^T`. The midpoint prefilter bound is exact, not approximate.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
+        self.accumulate_pairs(pos, g, &mut (0..self.data.pairs.len()))
+    }
+
+    /// [`Self::accumulate`] through the neighbour list: the same pairs that can contribute,
+    /// the same order, the same arithmetic, so the same bits. What the solver calls.
+    pub fn accumulate_listed(&mut self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.data.pairs.is_empty() {
             return 0.0;
         }
         let nodes = self.nodes(pos);
-        // Midpoint prefilter: two capsules can only overlap if their midpoints are
-        // within half their lengths plus the rest distance.
-        let mid: Vec<Vec3> =
+        let limit = 0.25 * PAIR_LIST_SKIN_NM;
+        let stale = self.list.built_at.len() != nodes.len()
+            || nodes.iter().zip(&self.list.built_at).any(|(a, b)| norm(sub(*a, *b)) > limit);
+        if stale {
+            let (mid, half) = self.mid_half(&nodes);
+            self.list.idx = (0..self.data.pairs.len())
+                .filter(|&i| {
+                    let (a, b) = self.data.pairs[i];
+                    norm(sub(mid[a], mid[b])) < half[a] + half[b] + self.rest[i] + PAIR_LIST_SKIN_NM
+                })
+                .collect();
+            self.list.built_at = nodes;
+            self.list.n_rebuild += 1;
+        }
+        self.list.n_eval += 1;
+        let idx = std::mem::take(&mut self.list.idx);
+        let e = self.accumulate_pairs(pos, g, &mut idx.iter().copied());
+        self.list.idx = idx;
+        e
+    }
+
+    fn mid_half(&self, nodes: &[Vec3]) -> (Vec<Vec3>, Vec<f64>) {
+        let mid =
             self.data.caps.iter().map(|&(a, b)| scale(add(nodes[a], nodes[b]), 0.5)).collect();
-        let half: Vec<f64> =
+        let half =
             self.data.caps.iter().map(|&(a, b)| 0.5 * norm(sub(nodes[b], nodes[a]))).collect();
+        (mid, half)
+    }
+
+    /// Energy over the pairs `which` yields (indices into `data.pairs`, ascending), writing
+    /// the gradient into `g`. The one place the per-pair arithmetic lives.
+    fn accumulate_pairs(
+        &self,
+        pos: &Positions,
+        g: &mut [f64],
+        which: &mut dyn Iterator<Item = usize>,
+    ) -> f64 {
+        if self.data.pairs.is_empty() {
+            return 0.0;
+        }
+        let nodes = self.nodes(pos);
+        let (mid, half) = self.mid_half(&nodes);
 
         let mut e = 0.0;
         let mut g_node = vec![[0.0; 3]; nodes.len()];
-        for (i, &(a, b)) in self.data.pairs.iter().enumerate() {
+        for i in which {
+            let (a, b) = self.data.pairs[i];
             let reach = half[a] + half[b] + self.rest[i];
             if norm(sub(mid[a], mid[b])) >= reach {
                 continue;
@@ -748,7 +811,7 @@ impl crate::solve::Term for CapsuleContact {
     }
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
-        self.accumulate(pos, grad)
+        self.accumulate_listed(pos, grad)
     }
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {

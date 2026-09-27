@@ -1,11 +1,9 @@
 //! Scoped-thread fan-out for the export's independent work.
 //!
-//! Every helper returns results indexed by input position, never in completion order,
-//! so a parallel run reduces in exactly the order a serial one does and floating-point
-//! sums cannot drift with the thread count. Work is handed out one index at a time,
-//! because the units here differ in cost by more than an order of magnitude.
-//!
-//! `RNATWINE_THREADS` pins the worker count; unset means one per core.
+//! Results are indexed by input position, never completion order, so a parallel run reduces
+//! exactly as a serial one and sums cannot drift with the thread count. Work is handed out
+//! one index at a time (unit costs differ by an order of magnitude). `RNATWINE_THREADS` pins
+//! the worker count; unset means one per core.
 //!
 //! Long-form notes: docs/pdb_export.md
 

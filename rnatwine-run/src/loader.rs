@@ -4,13 +4,15 @@
 //! the benchmark all go through the same path. Design inputs are resolved
 //! through [`rnatwine_core::registry`] from `RNATWINE_DESIGNS`; this crate
 //! ships none and names none.
+//!
+//! Long-form notes: docs/registry.md
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use rnatwine_core::analysis::report::{check, CheckOptions};
 use rnatwine_core::config::Flags;
-use rnatwine_core::model::build::{build_case, CaseOptions};
+use rnatwine_core::model::build::build_case;
 use rnatwine_core::pipeline::{self, AssemblyState};
 use rnatwine_core::registry::Registry;
 
@@ -119,18 +121,10 @@ pub fn load_and_solve_paths(
     refs: Option<(PathBuf, PathBuf)>,
     flags: &Flags,
 ) -> Result<Loaded> {
-    let mut opts = CaseOptions::new();
-    if let Some((rd, rt)) = refs {
-        opts = opts.with_reference(rd, rt);
-    }
-    // The template and weld choice live on `Flags`; the case must be built under
-    // the same ones the fold is run under.
-    opts.kl_template_source = flags.kl_template_source;
-    opts.kl_weld_motif = flags.kl_weld_motif;
-    opts.kl_bkl_motif = flags.kl_bkl_motif;
-    opts.kl_flank_motif = flags.kl_flank_motif;
-    opts.elastic.crossover_rest_source = flags.crossover_rest_source;
-    opts.elastic.duplex_rest_source = flags.duplex_rest_source;
+    // The one build-options constructor every solve uses, so the viewer builds the case
+    // the solver does.
+    let files = crate::session::DesignFiles::discover(dat)?;
+    let opts = crate::session::build_options(&files, flags, refs.as_ref(), 1)?;
 
     let t0 = std::time::Instant::now();
     let mut case =
@@ -165,17 +159,27 @@ pub fn load_and_solve_paths(
 ///
 /// Propagates errors from build and assembly.
 pub fn load_built_only(name: &str) -> Result<Loaded> {
-    let (dat, forces, txt, refs) =
-        paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
-    let mut opts = CaseOptions::new();
-    if let Some((rd, rt)) = refs {
-        opts = opts.with_reference(rd, rt);
-    }
+    let (dat, _, _, refs) = paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
+    let files = crate::session::DesignFiles::discover(&dat)?;
+    load_built_files(&files, &Flags::adopted(), refs.as_ref())
+}
+
+/// A design's scene at its BUILT geometry - the layout engine's drawing, not relaxed -
+/// built under `flags` and the design's loop roles, as a solve would build it.
+///
+/// Propagates errors from the build.
+pub fn load_built_files(
+    files: &crate::session::DesignFiles,
+    flags: &Flags,
+    refs: Option<&(PathBuf, PathBuf)>,
+) -> Result<Loaded> {
+    let name = files.name.as_str();
+    let opts = crate::session::build_options(files, flags, refs, 1)?;
     let t0 = std::time::Instant::now();
-    let mut case =
-        build_case(&dat, &forces, &txt, &opts).with_context(|| format!("build_case({name})"))?;
+    let mut case = build_case(&files.dat, &files.forces, &files.txt, &opts)
+        .with_context(|| format!("build_case({name})"))?;
     let mut state = AssemblyState::default();
-    pipeline::build_solve_model(&mut case, &Flags::adopted(), &mut state)
+    pipeline::build_solve_model(&mut case, flags, &mut state)
         .with_context(|| format!("build_solve_model({name})"))?;
     let build_s = t0.elapsed().as_secs_f64();
 
@@ -201,10 +205,7 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
         &case,
         &relax,
         None,
-        CheckOptions {
-            curvature_scale: Flags::adopted().curvature_scale,
-            ..CheckOptions::default()
-        },
+        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
     );
     let scene = build_scene(
         name,

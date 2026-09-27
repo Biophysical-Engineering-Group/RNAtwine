@@ -1,16 +1,10 @@
 //! Reader for the design exporter's `<stem>.json`: the declared motif matrix, the
 //! grid-cell-to-global-nucleotide mapping, and the per-motif geometry a cage needs.
 //!
-//! The mapping mirrors the exporter's own `Strand._calculate_positions` (which grid cell
-//! each picture character occupies, and which characters are nucleotides) and its
-//! `Motif._calculate_positions` (which cell-edge positions are junctions, and in what
-//! order). Every cell-strand carrying a sequence is one CONTIGUOUS run of global indices,
-//! which is the invariant the exporter's own sequence setter relies on.
-//!
-//! Nothing here is trusted on its own: a mapping is returned only when the walked runs
-//! spell the design's `.top` strands exactly. Anything else — missing file, unknown
-//! version, unmatched walk — yields `None` and a notice, never an error.
-//!
+//! Every cell-strand carrying a sequence is one CONTIGUOUS run of global indices, the
+//! invariant the exporter's own sequence setter relies on.
+//! A mapping returns only when the walked runs spell the design's `.top` strands
+//! exactly; anything else yields `None` and a notice, never an error.
 //! Long-form notes: docs/registry.md
 
 use std::collections::{BTreeMap, HashMap, HashSet};

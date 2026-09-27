@@ -1,19 +1,15 @@
 //! Watching an export in flight: stage boundaries, and the steric relief rounds.
 //!
-//! The same shape as the solver's observer ([`rnatwine_core::solve::lbfgs::Observer`])
-//! and it reuses that [`Control`], so a front end polls one mechanism for both. Relief
-//! is reported per round AND per iterate inside a round: it is the great majority of an
-//! export's wall time, and a single end-of-pass report leaves the caller with nothing
-//! to show for most of the wait.
+//! Same shape as the solver's observer ([`rnatwine_core::solve::lbfgs::Observer`]), reusing
+//! its [`Control`]. Relief is reported per round AND per iterate: it is most of an export's
+//! wall time.
 //!
 //! Long-form notes: docs/pdb_export.md
 
 pub use rnatwine_core::solve::lbfgs::Control;
 
-/// Which export stage has just finished.
-///
-/// In the order [`crate::export::export`] runs them; `Write` and `Measure` belong to
-/// [`crate::export::write_placed_pdb`] and are not reached by a placement-only call.
+/// Which export stage has just finished, in [`crate::export::export`]'s order; `Write` and
+/// `Measure` belong to [`crate::export::write_placed_pdb`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     /// Residue library, chain table and variant table.
@@ -57,11 +53,9 @@ impl Stage {
     }
 }
 
-/// Where the steric relief pass has got to.
-///
-/// `energy` is the restrained objective of [`crate::relief`], not a physical energy, and
-/// it is not comparable with the coarse model's. A `round` report (`round_end`) carries
-/// the round's own final numbers; an iterate report carries the live ones.
+/// Where the steric relief pass has got to. `energy` is [`crate::relief`]'s restrained
+/// objective, not comparable with the coarse model's; a `round_end` report carries the
+/// round's final numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReliefProgress {
     /// Round index, from zero.
@@ -98,11 +92,9 @@ impl ReliefProgress {
     }
 }
 
-/// Watches an export in flight.
-///
-/// Both methods default to [`Control::Continue`], so an observer that only wants relief
-/// rounds implements one of them. [`Control::Stop`] ends the export with no result: a
-/// half-placed structure is not a structure and must not be written.
+/// Watches an export in flight. Both methods default to [`Control::Continue`];
+/// [`Control::Stop`] ends the export with no result, since a half-placed structure must not
+/// be written.
 pub trait Observer {
     /// Called as each stage finishes, in stage order.
     fn on_stage(&mut self, _stage: Stage) -> Control {
@@ -122,9 +114,6 @@ pub struct NoObserver;
 impl Observer for NoObserver {}
 
 /// Iterations between relief progress reports inside one round.
-///
-/// A round runs up to [`crate::relief::RELIEF_MAXITER`] iterations; reporting every one
-/// of them would cost more than the channel behind the observer is worth.
 pub const RELIEF_REPORT_EVERY: usize = 20;
 
 #[cfg(test)]

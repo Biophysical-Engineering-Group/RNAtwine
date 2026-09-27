@@ -1,11 +1,8 @@
 //! Defines the seam between an atomistic (ball-and-stick) atom source and the renderer.
 //!
-//! An [`AtomSource`] implementation supplies atoms without the renderer,
-//! camera, or picking code needing to change.
-//!
-//! Each atom needs an element, a position in nm, and a residue index matching
-//! the coarse model's nucleotide numbering - a wrong index silently mispoints
-//! selection and per-nucleotide strain colouring.
+//! Each atom needs an element, a position in nm, and a residue index matching the coarse
+//! model's nucleotide numbering: a wrong index silently mispoints selection and
+//! per-nucleotide strain colouring.
 //!
 //! Long-form notes: docs/app.md
 
@@ -14,15 +11,10 @@ use crate::colour::{self, Rgb};
 /// A chemical element, to the extent the renderer cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Element {
-    /// Carbon.
     C,
-    /// Nitrogen.
     N,
-    /// Oxygen.
     O,
-    /// Phosphorus.
     P,
-    /// Hydrogen.
     H,
     /// Anything else.
     Other,
@@ -42,8 +34,7 @@ impl Element {
         }
     }
 
-    /// CPK colour, the convention every molecular viewer uses. Deviating from it
-    /// makes a structure unreadable to anyone who has seen one before.
+    /// CPK colour, the convention every molecular viewer uses.
     #[must_use]
     pub fn colour(self) -> Rgb {
         colour::srgb_hex(match self {
@@ -69,19 +60,15 @@ impl Element {
     }
 }
 
-/// Default multiplier on [`Element::ball_radius_nm`]; 1.0 draws the reduced
-/// radii unscaled.
-///
-/// Named rather than a literal 1.0 since the app carries it as a live setting.
+/// Default multiplier on [`Element::ball_radius_nm`] (a live app setting); 1.0 is unscaled.
 pub const BALL_SCALE_DEFAULT: f32 = 1.0;
 
 /// Bond cylinder radius for ball-and-stick, nm — thinner than the smallest
 /// ball radius (hydrogen's 0.025) so sticks read as bonds, not fused tubes.
 pub const STICK_RADIUS_NM: f32 = 0.018;
 
-/// Default full-atom colouring on first solve: [`AtomColouring::Residue`],
-/// the displacement ramp, not CPK - CPK can't distinguish fold features since
-/// element composition doesn't vary between designs. CPK stays selectable in View.
+/// Default full-atom colouring on first solve: [`AtomColouring::Residue`], the displacement
+/// ramp, since CPK cannot distinguish fold features. CPK stays selectable in View.
 pub const ATOM_COLOURING_DEFAULT: AtomColouring = AtomColouring::Residue;
 
 /// One atom.
@@ -90,7 +77,6 @@ pub struct Atom {
     /// Position, **nm** - matches the coarse model. PDB files are in Angstrom;
     /// the implementor must convert.
     pub pos: [f32; 3],
-    /// Element.
     pub element: Element,
     /// Index of the nucleotide this atom belongs to, in the coarse model's
     /// numbering (see module docs).
@@ -100,7 +86,6 @@ pub struct Atom {
 /// An atomistic structure ready to draw.
 #[derive(Debug, Clone, Default)]
 pub struct AtomicStructure {
-    /// Atoms.
     pub atoms: Vec<Atom>,
     /// Covalent bonds as index pairs into `atoms`.
     pub bonds: Vec<(u32, u32)>,
@@ -116,17 +101,15 @@ impl AtomicStructure {
         v.len()
     }
 
-    /// Whether every atom's residue index is inside `n_nt`.
-    ///
-    /// Check before drawing - an out-of-range index means the models disagree and colouring would silently index the wrong nucleotide.
+    /// Whether every atom's residue index is inside `n_nt`; check before drawing, since an
+    /// out-of-range index would colour the wrong nucleotide.
     #[must_use]
     pub fn residues_within(&self, n_nt: usize) -> bool {
         self.atoms.iter().all(|a| (a.residue as usize) < n_nt)
     }
 }
 
-/// The seam. Implement this in a crate that can produce atoms — the PDB track's
-/// exporter is the intended implementor.
+/// The seam, implemented by the PDB exporter's crate.
 pub trait AtomSource {
     /// Produce the atomistic structure for a design, in nm.
     ///

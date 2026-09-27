@@ -1,10 +1,8 @@
 //! Kissing-loop connectivity from a PyfuRNAce `.txt` export, plus the
 //! dot-bracket structure line and pseudoknot helices read from it.
 //!
-//! KL connectivity comes from the `.txt`, never geometry — nearest-neighbour
-//! search can pick the wrong base-pair register. Halves pair ANTIPARALLEL.
-//!
-//! `dE` marks role: 1.0 closed, 0.5 open; `E` is free energy in kcal/mol.
+//! KL connectivity comes from the `.txt`, never geometry (a nearest-neighbour search can pick
+//! the wrong register). Halves pair ANTIPARALLEL; `dE` is 1.0 closed, 0.5 open; `E` kcal/mol.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -23,8 +21,7 @@ pub struct KissingLoop {
     pub key: String,
     /// Explicit `(i, j)` base pairs, ordered 5'->3' on the forward side.
     pub pairs: Vec<(usize, usize)>,
-    /// Free energy, kcal/mol (`E` in the export). NaN when absent, as Python's
-    /// `float(v.get("E", np.nan))` gives.
+    /// Free energy, kcal/mol (`E` in the export). NaN when absent.
     pub energy_kcal: f64,
     /// `dE`: 1.0 closed, 0.5 open, and 0.0 in at least one export — see
     /// [`Self::is_open`]. NaN when absent.
@@ -36,9 +33,8 @@ pub struct KissingLoop {
 }
 
 impl KissingLoop {
-    /// Build a KL from its two declared index ranges, pairing them
-    /// **antiparallel** (`fwd[0]` with `rev[last]`); unequal-length ranges
-    /// are truncated to the shorter one.
+    /// Build a KL from its two declared index ranges, pairing them **antiparallel**
+    /// (`fwd[0]` with `rev[last]`); unequal-length ranges are truncated to the shorter one.
     #[must_use]
     pub fn from_ranges(
         key: impl Into<String>,
@@ -53,23 +49,20 @@ impl KissingLoop {
         Self { key: key.into(), pairs, energy_kcal, d_e, fwd_range, rev_range }
     }
 
-    /// Number of base pairs.
     #[must_use]
     pub fn n_bp(&self) -> usize {
         self.pairs.len()
     }
 
-    /// True for the `dE == 0.5` entries — KLs left unclosed.
-    ///
-    /// **WARNING**: `dE == 0.0` can also mean already closed — use [`Self::open_by_geometry`].
+    /// True for the `dE == 0.5` entries, KLs left unclosed. **WARNING**: `dE == 0.0` can also
+    /// mean already closed; use [`Self::open_by_geometry`].
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.d_e == 0.5
     }
 
-    /// True when this KL's base pairs are NOT at the formed distance.
-    ///
-    /// `pos_nm` is `(N, 3)` in nm; closed only if EVERY pair is within `tol_nm`.
+    /// True when this KL's base pairs are NOT at the formed distance: `pos_nm` is `(N, 3)` in
+    /// nm, and the loop is closed only if EVERY pair is within `tol_nm`.
     #[must_use]
     pub fn open_by_geometry(&self, pos_nm: &Positions, target_nm: f64, tol_nm: f64) -> bool {
         self.pairs
@@ -79,16 +72,14 @@ impl KissingLoop {
             > tol_nm
     }
 
-    /// [`Self::open_by_geometry`] with the Python defaults
-    /// (`target_nm = 1.0222`, `tol_nm = 0.15`).
+    /// [`Self::open_by_geometry`] with `target_nm = 1.0222`, `tol_nm = 0.15`.
     #[must_use]
     pub fn open_by_geometry_default(&self, pos_nm: &Positions) -> bool {
         self.open_by_geometry(pos_nm, KL_TARGET_NM, 0.15)
     }
 
-    /// Per-KL spring constant from the annotated free energy, `k = 2|E| / d^2`
-    /// — an upper bound only; [`crate::units::K_KL_PHYSICAL`] (60 pN/nm) is
-    /// used instead.
+    /// Per-KL spring constant from the annotated free energy, `k = 2|E| / d^2` — an upper bound
+    /// only; [`crate::units::K_KL_PHYSICAL`] (60 pN/nm) is used instead.
     #[must_use]
     pub fn stiffness_pn_per_nm(&self, bond_range_nm: f64) -> f64 {
         let e = self.energy_kcal.abs() * KCAL_PER_MOL_TO_PN_NM;
@@ -101,13 +92,14 @@ impl KissingLoop {
 pub struct PseudoknotFile {
     /// Entries that declare both halves, in file (dict insertion) order.
     pub kissing_loops: Vec<KissingLoop>,
-    /// Half-declarations (an empty `ind_fwd` or `ind_rev`), key -> the raw entry's
-    /// fields. A KL pointing out of the design has no partner to declare; a KL's partner
-    /// can also be programmed by a separate PK assignment. [`classify_unpaired`] tells
-    /// the two apart against the dot-bracket.
+    /// Half-declarations (an empty `ind_fwd` or `ind_rev`), key -> the raw entry's fields.
+    /// [`classify_unpaired`] tells whether the partner is external or in the structure.
     pub incomplete: Vec<(String, RawPkEntry)>,
     /// The dot-bracket line, when the file carries one.
     pub structure: Option<String>,
+    /// The `Sequence:` line, when the file carries one. Read over the full IUPAC alphabet,
+    /// so an unassigned sequence keeps its placeholder symbols rather than being coerced.
+    pub sequence: Option<String>,
 }
 
 /// A raw pseudoknot dict entry, before the antiparallel pairing is applied.
@@ -115,34 +107,25 @@ pub struct PseudoknotFile {
 pub struct RawPkEntry {
     /// `ind_fwd`, a list of `(first, last)` inclusive ranges.
     pub ind_fwd: Vec<(usize, usize)>,
-    /// `ind_rev`, likewise.
     pub ind_rev: Vec<(usize, usize)>,
     /// `E`, kcal/mol.
     pub e: Option<f64>,
-    /// `dE`.
     pub d_e: Option<f64>,
 }
 
-/// What a half-declared pseudoknot entry is, judged against the export's own
-/// dot-bracket.
-///
-/// An unpaired KL is unrestrained either way; the class is what a reader may conclude
-/// about the design from it.
+/// What a half-declared pseudoknot entry is, judged against the export's own dot-bracket;
+/// an unpaired KL is unrestrained either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnpairedKlClass {
-    /// The declared range is not bracket-paired to another region: the loop points out of
-    /// the design, and there is no partner in it to pull on.
+    /// The declared range is not bracket-paired to another region: it points out of the design.
     External,
-    /// The declared range IS bracket-paired to another region, so leaving the entry
-    /// unrestrained drops an interaction the dot-bracket declares.
+    /// The declared range IS bracket-paired: leaving it unrestrained drops a real interaction.
     PartnerInStructure,
-    /// Neither test applies: the export carries no dot-bracket line, or the entry
-    /// declares no range on either side.
+    /// Neither test applies: no dot-bracket line, or no range declared on either side.
     Unclassified,
 }
 
 impl UnpairedKlClass {
-    /// The words the reports use.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -156,31 +139,121 @@ impl UnpairedKlClass {
 /// One half-declared pseudoknot entry: a kissing loop with no partner declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpairedKl {
-    /// The assignment key from the pseudoknot dict.
     pub key: String,
-    /// The declared side's `[0]` range, inclusive. `None` when the entry declares neither
-    /// side, which leaves nothing to classify.
+    /// The declared side's `[0]` range, inclusive; `None` when neither side is declared.
     pub range: Option<(usize, usize)>,
-    /// What the dot-bracket says about that range.
     pub class: UnpairedKlClass,
+    /// What the SEQUENCE says about where a partner could be, independent of `class`: `class`
+    /// asks whether the range is paired in this copy, `seq_match` asks who it could pair with
+    /// at all. `None` means no `Sequence:` line — never read as "no complement".
+    pub seq_match: Option<UnpairedKlMatch>,
 }
 
-/// Shortest bracket run counted as a partner when classifying a half-declaration. One
-/// pair is enough: the question is whether the range is paired at all, not whether the
-/// pairing is long enough to be a loop.
+/// Shortest complementary run reported as a candidate partner for a half-declared loop: a
+/// CHOICE, since three complementary bases occur by chance too often to be evidence.
+pub const UNPAIRED_SEQ_MATCH_MIN_BP: usize = 4;
+
+/// Whether two bases form a Watson-Crick pair. WATSON-CRICK ONLY: wobbles rarely form in
+/// kissing loops, and admitting them creates a tie-break against a unique WC partner.
+#[must_use]
+pub fn is_watson_crick(a: char, b: char) -> bool {
+    let up = |c: char| c.to_ascii_uppercase();
+    matches!(
+        (up(a), up(b)),
+        ('A', 'U') | ('U', 'A') | ('G', 'C') | ('C', 'G') | ('A', 'T') | ('T', 'A')
+    )
+}
+
+/// The longest antiparallel Watson-Crick run between `s` and `t`, as `(len, i, j)` where
+/// `s[i..i+len]` pairs `t[j-len+1..=j]` read downward. `(0, 0, 0)` when there is none.
+#[must_use]
+pub fn longest_wc_run(s: &str, t: &str) -> (usize, usize, usize) {
+    let (sv, tv): (Vec<char>, Vec<char>) = (s.chars().collect(), t.chars().collect());
+    let mut best = (0usize, 0usize, 0usize);
+    for i in 0..sv.len() {
+        for j in 0..tv.len() {
+            let mut k = 0usize;
+            while i + k < sv.len() && j >= k && is_watson_crick(sv[i + k], tv[j - k]) {
+                k += 1;
+            }
+            if k > best.0 {
+                best = (k, i, j);
+            }
+        }
+    }
+    best
+}
+
+/// What a half-declared loop's own sequence says about where its partner could be.
+/// REPORTING ONLY: nothing in the model reads this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnpairedKlMatch {
+    /// The sequence over the declared range carries IUPAC placeholders, so complementarity is
+    /// not decidable — treating `N` as matching anything would invent partners across regions.
+    Undetermined {
+        /// How many placeholder symbols the range carries.
+        placeholders: usize,
+    },
+    /// The loop is its own complement over `bp` bases. A palindrome cannot tell you WHICH
+    /// copy its partner is on — identical palindromic loops are ambiguous by construction.
+    SelfComplementary {
+        /// Length of the palindromic run.
+        bp: usize,
+        /// Bases 5' and 3' of that run, which are linkers rather than duplex.
+        flanks: (usize, usize),
+    },
+    /// Exactly one other half-declared loop is complementary at or above
+    /// [`UNPAIRED_SEQ_MATCH_MIN_BP`].
+    Unique {
+        partner: String,
+        bp: usize,
+        /// Bases 5' and 3' of that run WITHIN THIS loop's own range, which are linkers
+        /// rather than duplex — without them a caller knows a duplex exists but not where.
+        flanks: (usize, usize),
+    },
+    /// Several candidates tie, so no assignment is made.
+    Ambiguous {
+        /// How many loops matched at the best length.
+        candidates: usize,
+        bp: usize,
+    },
+    /// Nothing reached the floor.
+    NoMatch,
+}
+
+impl UnpairedKlMatch {
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Undetermined { placeholders } => {
+                format!("sequence undetermined ({placeholders} placeholder(s))")
+            }
+            Self::SelfComplementary { bp, flanks } => {
+                format!("self-complementary {bp} bp (linkers {}/{})", flanks.0, flanks.1)
+            }
+            Self::Unique { partner, bp, flanks } => {
+                format!("unique partner {partner} at {bp} bp (linkers {}/{})", flanks.0, flanks.1)
+            }
+            Self::Ambiguous { candidates, bp } => {
+                format!("AMBIGUOUS: {candidates} candidates at {bp} bp")
+            }
+            Self::NoMatch => "no complement among the half-declared loops".to_string(),
+        }
+    }
+}
+
+/// Shortest bracket run counted as a partner when classifying a half-declaration. One pair
+/// is enough — the question is whether the range is paired at all, not how long the loop is.
 pub const UNPAIRED_PARTNER_MIN_BP: usize = 1;
 
-/// Classify [`PseudoknotFile::incomplete`] against the file's own dot-bracket, in file
-/// order.
-///
-/// [`pk_helices_from_structure`] returns only bracket runs whose partner is present, so a
-/// loop pointing out of the design yields no helix over its range and reads
-/// [`UnpairedKlClass::External`].
+/// Classify [`PseudoknotFile::incomplete`] against the file's dot-bracket, in file order; an
+/// external loop yields no helix over its range and reads [`UnpairedKlClass::External`].
 #[must_use]
 pub fn classify_unpaired(pkf: &PseudoknotFile) -> Vec<UnpairedKl> {
     let helices =
         pkf.structure.as_deref().map(|s| pk_helices_from_structure(s, UNPAIRED_PARTNER_MIN_BP));
-    pkf.incomplete
+    let mut out = pkf
+        .incomplete
         .iter()
         .map(|(key, v)| {
             // Whichever side the entry does declare; `read_pseudoknots` reads `[0]` only.
@@ -192,9 +265,78 @@ pub fn classify_unpaired(pkf: &PseudoknotFile) -> Vec<UnpairedKl> {
                 (Some(_), Some(_)) => UnpairedKlClass::External,
                 _ => UnpairedKlClass::Unclassified,
             };
-            UnpairedKl { key: key.clone(), range, class }
+            UnpairedKl { key: key.clone(), range, class, seq_match: None }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let seq = pkf.sequence.as_deref();
+    let loops: Vec<Option<String>> = out
+        .iter()
+        .map(|u| match (seq, u.range) {
+            (Some(s), Some((a, b))) if b < s.chars().count() => {
+                Some(s.chars().skip(a).take(b - a + 1).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    let keys: Vec<String> = out.iter().map(|u| u.key.clone()).collect();
+    for i in 0..out.len() {
+        out[i].seq_match = verdict(&loops, &keys, i);
+    }
+    out
+}
+
+/// The sequence verdict for loop `i` against every other half-declared loop.
+fn verdict(loops: &[Option<String>], keys: &[String], i: usize) -> Option<UnpairedKlMatch> {
+    let s = loops[i].as_deref()?;
+    let placeholders = s.chars().filter(|&c| crate::io::top::is_placeholder(c)).count();
+    if placeholders > 0 {
+        return Some(UnpairedKlMatch::Undetermined { placeholders });
+    }
+    // Self-complementarity is checked FIRST and reported on its own: a palindrome also
+    // "matches" every identical loop, which would report a meaningless tie.
+    let (bp, a, _) = longest_wc_run(s, s);
+    if bp >= UNPAIRED_SEQ_MATCH_MIN_BP {
+        let n = s.chars().count();
+        return Some(UnpairedKlMatch::SelfComplementary { bp, flanks: (a, n - a - bp) });
+    }
+    let mut best = 0usize;
+    // Where the winning run starts in THIS loop's range — the length alone does not
+    // locate the duplex, so a caller needs the offset to use it as a join site.
+    let mut best_off = 0usize;
+    let mut hits: Vec<usize> = Vec::new();
+    for (j, t) in loops.iter().enumerate() {
+        if j == i {
+            continue;
+        }
+        let Some(t) = t.as_deref() else { continue };
+        if t.chars().any(crate::io::top::is_placeholder) {
+            continue;
+        }
+        let (k, off, _) = longest_wc_run(s, t);
+        if k < UNPAIRED_SEQ_MATCH_MIN_BP {
+            continue;
+        }
+        if k > best {
+            best = k;
+            best_off = off;
+            hits.clear();
+            hits.push(j);
+        } else if k == best {
+            hits.push(j);
+        }
+    }
+    Some(match hits.len() {
+        0 => UnpairedKlMatch::NoMatch,
+        1 => {
+            let n = s.chars().count();
+            UnpairedKlMatch::Unique {
+                partner: keys[hits[0]].clone(),
+                bp: best,
+                flanks: (best_off, n - best_off - best),
+            }
+        }
+        n => UnpairedKlMatch::Ambiguous { candidates: n, bp: best },
+    })
 }
 
 /// Whether `r` meets either half of `h`. Both halves are contiguous index runs, so
@@ -203,15 +345,18 @@ fn half_meets(h: &PkHelix, r: (usize, usize)) -> bool {
     [h.fwd_range(), h.rev_range()].iter().any(|&(a, b)| r.0 <= b && a <= r.1)
 }
 
-/// Parse a PyfuRNAce `.txt` export: kissing-loop connectivity plus the
-/// dot-bracket structure line. Only `ind_fwd[0]` and `ind_rev[0]` are used;
-/// extra ranges per side are dropped.
+/// Parse a PyfuRNAce `.txt` export: kissing-loop connectivity plus the dot-bracket line.
+/// Only `ind_fwd[0]` and `ind_rev[0]` are used; extra ranges per side are dropped.
 pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile> {
     let path = txt_path.as_ref();
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
     let raw = parse_pk_dict(path, &text)?;
 
-    let mut out = PseudoknotFile { structure: structure_from_text(&text), ..Default::default() };
+    let mut out = PseudoknotFile {
+        structure: structure_from_text(&text),
+        sequence: sequence_from_text(&text),
+        ..Default::default()
+    };
     for (key, v) in raw {
         if v.ind_fwd.is_empty() || v.ind_rev.is_empty() {
             out.incomplete.push((key, v));
@@ -232,9 +377,8 @@ pub fn read_pseudoknots(txt_path: impl AsRef<Path>) -> Result<PseudoknotFile> {
     Ok(out)
 }
 
-/// Assert that a KL's pair list runs antiparallel: strictly increasing
-/// forward column, strictly decreasing reverse column. A parallel pairing
-/// must be rejected here, or it can silently surface only as a scrambled twist.
+/// Assert the KL's pairs run antiparallel (forward increasing, reverse decreasing). A
+/// parallel pairing must be rejected here, or it silently surfaces as a scrambled twist.
 pub fn check_antiparallel(kl: &KissingLoop) -> Result<()> {
     if kl.pairs.is_empty() {
         return Ok(());
@@ -271,15 +415,12 @@ pub fn kl_pair_list(kls: &[KissingLoop], only_open: bool) -> Vec<(usize, usize)>
 /// One row of [`verify_against_geometry`].
 #[derive(Debug, Clone)]
 pub struct KlGeometryRow {
-    /// The KL's key.
     pub key: String,
-    /// Base-pair count.
     pub n_bp: usize,
-    /// `dE` as annotated.
     pub d_e: f64,
     /// Mean pair distance, nm.
     pub mean_nm: f64,
-    /// Population standard deviation of the pair distances, nm (`np.std`, ddof 0).
+    /// Population standard deviation of the pair distances, nm (ddof 0).
     pub sd_nm: f64,
     /// Whether the mean sits within `closed_tol_nm` of `target_nm`.
     pub closed: bool,
@@ -287,10 +428,8 @@ pub struct KlGeometryRow {
     pub expected_open: bool,
 }
 
-/// Cross-check the annotation against coordinates.
-///
-/// Disagreement: a `dE == 1.0` entry reading far from `target_nm`, or a
-/// `dE == 0.5` entry reading closed.
+/// Cross-check the annotation against coordinates: disagreement is a `dE == 1.0` entry
+/// reading far from `target_nm`, or a `dE == 0.5` entry reading closed.
 #[must_use]
 pub fn verify_against_geometry(
     kls: &[KissingLoop],
@@ -321,8 +460,7 @@ pub fn verify_against_geometry(
         .collect()
 }
 
-/// [`verify_against_geometry`] with the Python defaults
-/// (`closed_tol_nm = 0.15`, `target_nm = 1.0222`).
+/// [`verify_against_geometry`] with `closed_tol_nm = 0.15`, `target_nm = 1.0222`.
 #[must_use]
 pub fn verify_against_geometry_default(
     kls: &[KissingLoop],
@@ -331,9 +469,8 @@ pub fn verify_against_geometry_default(
     verify_against_geometry(kls, pos_nm, 0.15, KL_TARGET_NM)
 }
 
-/// Bracket layers PyfuRNAce uses for pseudoknots in the dot-bracket string, in
-/// the order it assigns them. Round brackets are the nested secondary structure
-/// and are deliberately excluded.
+/// Bracket layers used for pseudoknots in the dot-bracket string, in the order they're
+/// assigned. Round brackets are nested secondary structure and are deliberately excluded.
 pub const PK_BRACKETS: [(char, char); 9] = [
     ('[', ']'),
     ('{', '}'),
@@ -346,9 +483,8 @@ pub const PK_BRACKETS: [(char, char); 9] = [
     ('F', 'f'),
 ];
 
-/// The dot-bracket line from a PyfuRNAce export, or `None`.
-///
-/// Python: `read_structure`, which matches `r"Structure:\s*\n(\S+)"`.
+/// The dot-bracket line from a PyfuRNAce export, or `None`: the next non-blank line's first
+/// whitespace-free run after `Structure:`.
 pub fn read_structure(txt_path: impl AsRef<Path>) -> Result<Option<String>> {
     let path = txt_path.as_ref();
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
@@ -361,8 +497,26 @@ pub fn structure_from_text(text: &str) -> Option<String> {
     let mut lines = text.lines();
     while let Some(l) = lines.next() {
         if l.trim() == "Structure:" {
-            // `\s*\n(\S+)` skips blank lines then takes the first
-            // whitespace-free run of the next non-empty line.
+            // Skip blank lines, then take the first whitespace-free run of the next non-empty line.
+            for nxt in lines.by_ref() {
+                if nxt.trim().is_empty() {
+                    continue;
+                }
+                return nxt.split_whitespace().next().map(str::to_string);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// The `Sequence:` line of a PyfuRNAce `.txt` export, or `None`, found the way
+/// [`structure_from_text`] finds its line.
+#[must_use]
+pub fn sequence_from_text(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    while let Some(l) = lines.next() {
+        if l.trim() == "Sequence:" {
             for nxt in lines.by_ref() {
                 if nxt.trim().is_empty() {
                     continue;
@@ -386,7 +540,6 @@ pub struct PkHelix {
 }
 
 impl PkHelix {
-    /// Base-pair count.
     #[must_use]
     pub fn n_bp(&self) -> usize {
         self.pairs.len()
@@ -403,9 +556,8 @@ impl PkHelix {
     }
 }
 
-/// Kissing-loop helices read from the dot-bracket pseudoknot layers.
-///
-/// Recovers loops the `Pseudoknots info` annotation can miss.
+/// Kissing-loop helices read from the dot-bracket pseudoknot layers — recovers loops the
+/// `Pseudoknots info` annotation can miss.
 #[must_use]
 pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix> {
     let chars: Vec<char> = structure.chars().collect();
@@ -441,18 +593,14 @@ pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix>
     out
 }
 
-// ── bKL detection ────────────────────────────────────────────────────────────
-
 /// What flanks one half of a pseudoknot helix in the dot-bracket, read outward from
 /// both ends past at most [`BKL_FLANK_GAP`] unpaired positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HalfContext {
-    /// The nearest paired positions on the two sides pair with each other: the half is a
-    /// hairpin loop, and that pair is the hairpin stem's closing pair.
+    /// The nearest paired positions on both sides pair each other, closing the hairpin stem.
     Hairpin,
-    /// The nearest paired positions on the two sides pair with consecutive nucleotides of
-    /// the opposite strand: the half is a bulge in an otherwise continuous helix, the
-    /// helix 5' of it ending at the 5' neighbour and the helix 3' of it starting at the 3' one.
+    /// The nearest paired positions on both sides pair with consecutive nucleotides of the
+    /// opposite strand: a bulge in an otherwise continuous helix on either side of it.
     Bulge,
     /// Paired positions within the gap on both sides, but neither of the above.
     Flanked,
@@ -462,7 +610,6 @@ pub enum HalfContext {
 }
 
 impl HalfContext {
-    /// The word the reports use.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -474,13 +621,11 @@ impl HalfContext {
     }
 }
 
-/// A **bKL**: a kissing loop whose two halves sit in different contexts — one a
-/// hairpin loop, the other a bulge in a continuous helix (the deposited branched motif,
-/// see [`crate::model::bkl_motif`]) or an unpaired run. Often undeclared in the
-/// `Pseudoknots info` dict; recovered from the dot-bracket.
+/// A **bKL**: a kissing loop whose two halves sit in different contexts — one a hairpin
+/// loop, the other a bulge in a continuous helix (see [`crate::model::bkl_motif`]) or an
+/// unpaired run; undeclared in the `Pseudoknots info` dict, found via the dot-bracket.
 #[derive(Debug, Clone)]
 pub struct BklEvidence {
-    /// The helix in question.
     pub helix: PkHelix,
     /// Inclusive forward-side span.
     pub fwd_range: (usize, usize),
@@ -490,9 +635,7 @@ pub struct BklEvidence {
     pub fwd_stem_flanked: bool,
     /// Likewise for the reverse side.
     pub rev_stem_flanked: bool,
-    /// What flanks the forward half.
     pub fwd_context: HalfContext,
-    /// What flanks the reverse half.
     pub rev_context: HalfContext,
     /// Whether the pairs of this helix appear in the `Pseudoknots info` dict.
     pub declared: bool,
@@ -504,10 +647,9 @@ pub struct BklEvidence {
 }
 
 impl BklEvidence {
-    /// The contexts of `kl`'s declared forward and reverse halves, in that order.
-    ///
-    /// The evidence's own sides follow bracket order (the opening side is `fwd`), which
-    /// need not be the dict's `ind_fwd`; `None` when the ranges match neither way.
+    /// The contexts of `kl`'s declared forward and reverse halves, in that order. The
+    /// evidence's sides follow bracket order (`fwd` is the opening side), which need not
+    /// match the dict's `ind_fwd`; `None` when the ranges match neither way.
     #[must_use]
     pub fn contexts_for(&self, kl: &KissingLoop) -> Option<(HalfContext, HalfContext)> {
         if self.fwd_range == kl.fwd_range && self.rev_range == kl.rev_range {
@@ -600,10 +742,9 @@ pub fn half_context(chars: &[char], lo: usize, hi: usize, gap: usize) -> HalfCon
     }
 }
 
-/// Detect bKLs from the dot-bracket structure, optionally corroborated by
-/// coordinates (mean pair distance, strand-rise asymmetry) when `pos_nm` is
-/// supplied. A helix whose halves share a context (two hairpins: the standard KL) is
-/// not evidence; one whose halves differ is.
+/// Detect bKLs from the dot-bracket structure, corroborated by coordinates (mean pair
+/// distance, strand-rise asymmetry) when `pos_nm` is supplied. A helix whose halves differ in
+/// context is evidence; two hairpins (the standard KL) are not.
 #[must_use]
 pub fn detect_bkls(
     structure: &str,
@@ -665,9 +806,7 @@ fn mean_rise(pos_nm: &Positions, idx: &[usize]) -> f64 {
     s / (idx.len() - 1) as f64
 }
 
-/// Locate and parse the `Pseudoknots info:` dict.
-///
-/// Insertion order is preserved: KL list order matches file order.
+/// Locate and parse the `Pseudoknots info:` dict, preserving insertion (file) order.
 fn parse_pk_dict(path: &Path, text: &str) -> Result<Vec<(String, RawPkEntry)>> {
     let head = "Pseudoknots info:";
     let at =
@@ -722,14 +861,12 @@ fn parse_outer_dict(path: &Path, body: &str) -> Result<Vec<(String, RawPkEntry)>
     let bytes = inner.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        // skip separators
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
             i += 1;
         }
         if i >= bytes.len() {
             break;
         }
-        // key: a quoted string
         let q = bytes[i];
         if q != b'\'' && q != b'"' {
             return Err(Error::pk(
@@ -745,7 +882,6 @@ fn parse_outer_dict(path: &Path, body: &str) -> Result<Vec<(String, RawPkEntry)>
             .ok_or_else(|| Error::pk(path, "unterminated key string"))?;
         let key = inner[i + 1..i + 1 + close].to_string();
         i = i + 1 + close + 1;
-        // ':'
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -756,7 +892,6 @@ fn parse_outer_dict(path: &Path, body: &str) -> Result<Vec<(String, RawPkEntry)>
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        // value: an inner dict
         let val = balanced_braces(&inner[i..])
             .ok_or_else(|| Error::pk(path, format!("entry {key:?} is not a dict literal")))?;
         out.push((key, parse_inner_entry(path, val)?));

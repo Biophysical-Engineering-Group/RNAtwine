@@ -176,7 +176,7 @@ pub fn gradient_probe(
 
 /// Displace the configuration by `scale`, then probe: most terms are exactly
 /// 0.0 at the built geometry, so an undisplaced probe would miss them. Uses a
-/// local RNG, not bit-comparable to numpy — use [`gradient_probe`] for that.
+/// local RNG; use [`gradient_probe`] for a reproducible probe.
 pub fn check_gradient(
     model: &mut ElasticModel,
     pos: Option<&Positions>,

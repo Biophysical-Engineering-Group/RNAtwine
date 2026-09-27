@@ -1,12 +1,9 @@
-//! Frame-propagated stack placement: walk the stack's own coarse helical axis,
-//! placing one base pair per step.
+//! Frame-propagated stack placement: walk the stack's coarse helical axis, one base pair per step.
 //!
-//! The axis is recovered from the LOCAL SCREW of each base-pair step, never from
-//! the pair midpoints directly — those spiral about the axis at one turn per
-//! eleven pairs and their tangents measure the spiral. Base pairs are inclined
-//! to the axis, so the placement carries an inclined pair template rather than a
-//! rung perpendicular to the tangent, and the azimuth comes from the coarse rung
-//! so the design's own twist is reproduced.
+//! The axis is recovered from the LOCAL SCREW of each base-pair step, never from the pair
+//! midpoints (they spiral about the axis). Pairs are inclined to the axis, so an inclined
+//! pair template is carried, and the azimuth comes from the coarse rung so the design's
+//! own twist is reproduced.
 //!
 //! Long-form notes: docs/pdb_export.md
 
@@ -22,14 +19,10 @@ use crate::error::Result;
 use crate::place::{piece_cloud, PieceCloud, Placed};
 use crate::residues::{prime, set_atom, Residue};
 
-/// Second-difference smoothing weight on the recovered coarse axis.
-///
-/// The axis nodes are fitted by minimising `sum |node - raw|^2 + lambda * sum
-/// |second difference|^2`, so the weight is dimensionless and 0 leaves the raw
-/// axis untouched. It is settable (`stack_axis_smooth`) because the value is a
-/// measurement, not a preference: it trades coarse-site noise entering base-pair
-/// geometry against the export ceasing to follow the model, and the value here
-/// is provisional until that sweep is run over the reference set.
+/// Second-difference smoothing weight on the recovered coarse axis: nodes minimise
+/// `sum |node - raw|^2 + lambda * sum |second difference|^2`, so it is dimensionless and 0
+/// leaves the raw axis. Settable (`stack_axis_smooth`) because it trades coarse-site noise
+/// against the export following the model; provisional until swept over the reference set.
 pub const AXIS_SMOOTH_LAMBDA: f64 = 4.0;
 
 /// Where along the axis each base pair is placed.
@@ -51,10 +44,8 @@ pub enum Rise {
 /// recoverable axis and falls back to the chained fit.
 pub const PROP_MIN_BP: usize = 3;
 
-/// One base-pair step's local screw, as an axis LINE plus its helical parameters.
-///
-/// Entry `q` of [`screw_axis_steps`] describes the step from pair `q + 1`'s
-/// neighbourhood: it is the rigid motion carrying pairs `(q, q + 1)` onto
+/// One base-pair step's local screw, as an axis LINE plus its helical parameters. Entry `q`
+/// of [`screw_axis_steps`] is the rigid motion carrying pairs `(q, q + 1)` onto
 /// `(q + 1, q + 2)`, so it is centred on pair `q + 1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AxisStep {
@@ -71,7 +62,6 @@ pub struct AxisStep {
 /// What [`stack_propagate`] measured while walking one stack.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PropFit {
-    /// Base pairs in the stack.
     pub n_bp: usize,
     /// Arc length of the smoothed axis, Angstrom.
     pub axis_len_ang: f64,
@@ -102,13 +92,10 @@ pub struct PropFit {
     pub drift_last_ang: f64,
 }
 
-/// Local screw of every base-pair step of a stack, as an axis line.
-///
-/// A stack of `n` pairs yields `n - 2` entries, entry `q` centred on pair
-/// `q + 1`. The rigid motion is the Kabsch fit of the four coarse sites of pairs
-/// `(q, q + 1)` onto those of `(q + 1, q + 2)`; [`screw_params`] then gives that
-/// motion's axis line exactly, with no axis fitting. On an ideal duplex every
-/// entry is the same line, which is what makes the recovered axis exact there.
+/// Local screw of every base-pair step of a stack, as an axis line: `n - 2` entries, entry
+/// `q` centred on pair `q + 1`. The motion is the Kabsch fit of pairs `(q, q + 1)`'s four
+/// coarse sites onto `(q + 1, q + 2)`'s; [`screw_params`] gives its axis line exactly, so
+/// on an ideal duplex every entry is the same line.
 #[must_use]
 pub fn screw_axis_steps(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Vec<AxisStep> {
     let n = seg.len();
@@ -141,11 +128,9 @@ pub fn screw_axis_steps(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Vec<AxisSte
         .collect()
 }
 
-/// The coarse helical axis of a stack, one point per base pair.
-///
-/// Pair `k` is projected onto the axis line of the screw centred on it; the two
-/// pairs at each end have no centred screw and use the nearest one. `None` for a
-/// stack shorter than [`PROP_MIN_BP`].
+/// The coarse helical axis of a stack, one point per base pair: pair `k` projected onto the
+/// screw centred on it (the end pairs use the nearest one). `None` for a stack shorter than
+/// [`PROP_MIN_BP`].
 #[must_use]
 pub fn axis_trace(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Option<Vec<Vec3>> {
     let steps = screw_axis_steps(seg, pos_ang);
@@ -174,17 +159,11 @@ pub fn axis_trace(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Option<Vec<Vec3>>
 
 /// Second-difference smoothing of a space curve given as nodes.
 ///
-/// Minimises `sum |x_k - y_k|^2 + lambda * sum |x_{k-1} - 2 x_k + x_{k+1}|^2`
-/// per component, which is the discrete form of a cubic smoothing spline on
-/// equally indexed nodes. A straight or missing second difference is a fixed
-/// point, so a straight axis is returned untouched at any weight.
-///
-/// The penalty is NOT cut at a design-coaxial seam inside a spanned run.
-/// Dropping the second difference there — so the curvature either side of the
-/// junction is independent — was tried and is worse: on the reference set it
-/// took the spanned-run scoreboard from 128 unexplained defects to 148 and put
-/// the in-stack helix class back from 0 to 16. Coupling the two segments'
-/// curvature is what holds a merged run's ends on their sites.
+/// Minimises `sum |x_k - y_k|^2 + lambda * sum |x_{k-1} - 2 x_k + x_{k+1}|^2` per
+/// component (a discrete cubic smoothing spline); a straight axis is a fixed point at any
+/// weight. The penalty is NOT cut at a design-coaxial seam inside a spanned run: cutting it
+/// measured worse on the reference set, and coupling the two segments' curvature is what
+/// holds a merged run's ends on their sites.
 #[must_use]
 pub fn smooth_curve(pts: &[Vec3], lambda: f64) -> Vec<Vec3> {
     let n = pts.len();
@@ -268,7 +247,6 @@ fn chol_solve(l: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
 
 /// An axis polyline queried by arc length, with a continuous tangent.
 struct AxisCurve {
-    /// The nodes.
     node: Vec<Vec3>,
     /// Cumulative chord length at each node.
     s: Vec<f64>,
@@ -297,7 +275,6 @@ impl AxisCurve {
         Some(Self { node: node.to_vec(), s, tan })
     }
 
-    /// Total arc length.
     fn len(&self) -> f64 {
         self.s[self.s.len() - 1]
     }
@@ -344,12 +321,10 @@ fn axis_frame(u: Vec3, rung: Vec3) -> Option<Mat3> {
     Some([[e1[0], e2[0], u[0]], [e1[1], e2[1], u[1]], [e1[2], e2[2], u[2]]])
 }
 
-/// The ideal duplex's own axis frames, one per base pair, and its atom template.
-///
-/// The A-form recursion is a CONSTANT screw in world coordinates, so one step
-/// fixes the axis line for the whole duplex exactly; each pair's atoms are then
-/// expressed in its own axis frame. Reproducing the ideal duplex is placing this
-/// template back on these frames, which is the propagation's identity case.
+/// The ideal duplex's own axis frames, one per base pair, and its atom template. The
+/// A-form recursion is a CONSTANT screw, so one step fixes the axis line exactly; placing
+/// this template back on these frames reproduces the ideal duplex (the propagation's
+/// identity case).
 struct Template {
     /// Per row of the piece cloud: the pair's atoms in its own axis frame.
     local: Vec<Vec3>,
@@ -402,16 +377,10 @@ fn template(pc: &PieceCloud, n: usize) -> Option<Template> {
 
 /// Full-atom coordinates for one helical stack, walked along its coarse axis.
 ///
-/// The axis is recovered with [`axis_trace`], smoothed with [`smooth_curve`] at
-/// `lambda`, then queried at arc lengths `a + k * RISE_ANG` with `a` chosen by
-/// least squares against the coarse pairs' own axial positions — so the ideal
-/// A-form rise is kept exactly and any mismatch with the coarse trace's arc
-/// length shows as drift split between the two ends, not as a stretched
-/// backbone. Each base pair is placed by its own frame, so there are no pieces,
-/// no joins and no bend at all.
-///
-/// `Ok((empty, None))` for a stack shorter than [`PROP_MIN_BP`], which the
-/// caller must fall back on; propagates the duplex builder's errors.
+/// The axis from [`axis_trace`] is smoothed with [`smooth_curve`] at `lambda`, and each base
+/// pair is placed by its own frame (at the ideal rise or at the coarse trace's own positions,
+/// per the placement mode): no pieces, no joins, no bend. `Ok((empty, None))` for a stack
+/// shorter than [`PROP_MIN_BP`], which the caller must fall back on.
 pub fn stack_propagate(
     seg: &[(usize, usize)],
     pos_ang: &[Vec3],

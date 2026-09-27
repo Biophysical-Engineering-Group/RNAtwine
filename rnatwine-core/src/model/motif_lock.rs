@@ -1,29 +1,9 @@
-//! Hold a declared motif at its own geometry, for motifs this port has no template for.
+//! Hold a declared motif at its own geometry, for motifs no deposit template covers.
 //!
-//! A cell is selected on two facts together: the design exporter marked it
-//! `autopairing = false`, so its shape is not deducible from the dot-bracket, AND it
-//! declares a non-empty pairing of its own. The second is what gives the cage standing.
-//! A cell that declares pairs is asserting a pairing the dot-bracket cannot express, and
-//! those pairs are not reachable from the A-form ideals: an aptamer's declared pairs
-//! measured in its own coordinates sit between 1.06 and 2.32 nm, with none inside the
-//! A-form rung's 1.0222 +- 0.020 nm band. A cell that declares NO pairing has no
-//! non-canonical geometry to preserve, so the export's drawing of it is not a better
-//! authority than the model's own ideals — see [`plan`]'s `include_unpaired`.
-//!
-//! So each selected cell gets an internal all-pairs cage at ITS OWN rest lengths, and any
-//! edge the model already carries between two of its sites is re-rested on the motif
-//! distance — the same one-authority-per-member rule the kissing-loop cages follow. No
-//! pose is applied: an internal distance cage is invariant under rigid motion, so a Kabsch
-//! fit would change nothing. The fit is still measured and reported, because its residual
-//! says how far the export drew the motif from its own declared geometry.
-//!
-//! WHAT IS DELIBERATELY NOT CAGED. Stems, dovetails and utility cells: the A-form ideals
-//! are a better authority than a 2D drawing there, and caging them would defeat the rest
-//! retarget. The kissing-loop family: the adopted template is derived from a cryo-EM
-//! deposit (PDB 7PTQ for the plain loops, 8TVZ for the branched ones), which outranks a
-//! layout export, so a cell overlapping the kissing-loop cage is skipped on the geometry
-//! rather than on its type name — the exporter's `Motif` type is a catch-all that spans
-//! both non-canonical geometry and cells the deposit templates already govern.
+//! A cell is caged when the exporter marked it `autopairing = false` AND it declares a
+//! pairing the dot-bracket cannot express; the cage is all-pairs at its own rest lengths and
+//! re-rests existing edges rather than doubling them. Stems, dovetails, utility cells and
+//! anything a deposit-derived cage governs are never caged.
 //!
 //! Long-form notes: docs/physics.md
 
@@ -32,25 +12,16 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::io::pyfurnace_json::{Export, MotifCell};
 use crate::model::kissing_loop::KlEdge;
 
-/// Largest fraction of a design's nucleotides one cage may cover.
-///
-/// A design imported from coordinates rather than built in the exporter can declare a
-/// matrix with the modularity collapsed — one large catch-all cell over most of the
-/// design. Caging that would pin the whole structure to the input drawing, which is the
-/// opposite of the intent, so an oversized cell is skipped with a notice instead.
-///
-/// Derived from the census over the twelve panel designs rather than chosen: the largest
-/// legitimate caged span there is an aptamer at 41 of 197 nucleotides, 0.2081 of its
-/// design (the largest by count is 77 of 2573, only 0.0299), and a collapsed matrix puts
-/// at least half the design in one cell by the meaning of "most of it". The bound is the
-/// geometric midpoint of those two, 0.3226 — a factor 1.55 above the largest legitimate
-/// span and the same factor below the degenerate floor.
+/// Largest fraction of a design's nucleotides one cage may cover: a design imported from
+/// coordinates can declare one collapsed catch-all cell, and caging it would pin the whole
+/// structure to the drawing. Set at the geometric midpoint of the largest legitimate caged
+/// span on the test panel (0.2081) and the one-half of a collapsed matrix.
 pub const MOTIF_LOCK_MAX_SPAN_FRACTION: f64 = 0.3226;
 
 /// What the lock did for one motif.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LockedMotif {
-    /// `type:row,col` — the cell's own label, carrying no design name.
+    /// `type:row,col`, the cell's own label.
     pub label: String,
     /// Nucleotides the cage governs.
     pub n_sites: usize,
@@ -77,11 +48,8 @@ pub struct LockedMotif {
     pub declared_pairs: Vec<(usize, usize, f64)>,
 }
 
-/// How closely a relaxed structure reproduces a caged motif's declared geometry.
-///
-/// The acceptance question the cage exists to answer, asked of the RESULT rather than of
-/// the build: a cage that is laid and then overruled by the rest of the model reports the
-/// same build-time numbers as one that holds.
+/// How closely a relaxed structure reproduces a caged motif's declared geometry: the
+/// acceptance question asked of the RESULT, not the build.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotifReproduction {
     /// Largest `|relaxed width - declared width|` over the cell's declared pairs, nm.
@@ -128,7 +96,6 @@ pub struct MotifLockReport {
     pub n_declared: usize,
     /// Of those, the cells the exporter marked `autopairing = false`.
     pub n_candidates: usize,
-    /// Motifs caged.
     pub locked: Vec<LockedMotif>,
     /// Candidates skipped for covering too much of the design: label, sites, fraction.
     pub skipped_span: Vec<(String, usize, f64)>,
@@ -136,9 +103,8 @@ pub struct MotifLockReport {
     pub skipped_overlap: Vec<(String, usize)>,
     /// Candidates skipped because the export declared no usable coordinates for them.
     pub skipped_no_coords: Vec<(String, usize)>,
-    /// Candidates refused because their declared geometry is not physical. Caging one
-    /// would hold a defect faithfully and report a small RMSD for doing it, so the cage
-    /// is refused and the design relaxes without it. Empty under `validate = false`.
+    /// Candidates refused because their declared geometry is not physical (a cage would hold
+    /// the defect faithfully); empty under `validate = false`.
     pub refused_unphysical: Vec<crate::model::motif_check::MotifVerdict>,
     /// Every candidate the validator measured, refused or not, so a design can be read
     /// off one table. Empty under `validate = false`.
@@ -154,7 +120,6 @@ pub struct MotifLockReport {
 }
 
 impl MotifLockReport {
-    /// Whether any motif was caged.
     #[must_use]
     pub fn ran(&self) -> bool {
         !self.locked.is_empty()
@@ -193,11 +158,8 @@ impl MotifLockReport {
     }
 }
 
-/// Half-width of the band a rung has to fall in to read as A-form, nm.
-///
-/// The spread of the deposit rungs the ideal was fitted to, not a tolerance anything is
-/// tested against: it exists so the report can say whether a declared pair is a duplex
-/// rung at all.
+/// Half-width of the band a rung has to fall in to read as A-form, nm: the spread of the
+/// deposit rungs the ideal was fitted to, used only for reporting.
 pub const AFORM_RUNG_BAND_NM: f64 = 0.020;
 
 /// A cage to lay on the model: new edges, plus rests to overwrite in place.
@@ -209,26 +171,16 @@ pub struct MotifLockPlan {
     pub rested: BTreeMap<(usize, usize), f64>,
     /// Nucleotides the cages govern.
     pub governed: BTreeSet<usize>,
-    /// The report.
     pub report: MotifLockReport,
 }
 
 /// Plan the cages for a design.
 ///
-/// `have` is the model's existing edge set, normalised; `pairs` the design's own pair
-/// list; `governed` the nucleotides a deposit-derived cage already holds; `pos` the built
-/// coordinates; `k_cage` and `k_pair` the cage and base-pair stiffnesses.
-///
-/// Selection, in order: the exporter marked the cell `autopairing = false`; the cell
-/// declares a pairing of its own, unless `include_unpaired` widens the rule to cells that
-/// declare none; the export declares coordinates for every one of its sites; its span is
-/// within [`MOTIF_LOCK_MAX_SPAN_FRACTION`] of the design; and it shares no nucleotide with
-/// `governed`. Every rejection is reported, never fatal.
-///
-/// The declared-pairing test comes FIRST of the cell's own properties because it is the
-/// one that decides whether the export outranks the model: a cell declaring pairs asserts
-/// a pairing the dot-bracket cannot express, and a cell declaring none asserts nothing the
-/// A-form ideals do not already cover.
+/// `have` is the model's normalised edge set, `pairs` the design's pair list, `governed` the
+/// nucleotides a deposit-derived cage holds. Selection, in order: `autopairing = false`; a
+/// declared pairing (unless `include_unpaired`); coordinates for every site; span within
+/// [`MOTIF_LOCK_MAX_SPAN_FRACTION`]; no overlap with `governed`. Every rejection is
+/// reported, never fatal.
 #[must_use]
 pub fn plan(
     export: &Export,
@@ -268,10 +220,8 @@ pub fn plan(
             out.report.skipped_overlap.push((label, shared));
             continue;
         }
-        // Last of the skips, so a verdict is only recorded for a cell that would
-        // otherwise have been caged: a cell already skipped for its span or for
-        // overlapping a deposit cage is not the validator's to have an opinion about, and
-        // reporting one would misattribute the refusal.
+        // Last of the skips, so a verdict is recorded only for a cell that would otherwise have
+        // been caged.
         if validate {
             let v = crate::model::motif_check::check(
                 cell,
@@ -369,11 +319,8 @@ fn cage_one(
     }
 }
 
-/// Residual of a reflection-free Kabsch superposition of `a` onto `b`, nm.
-///
-/// Diagnostic only: it reports how far the export drew a motif from its own declared
-/// geometry, and no pose is applied — an internal distance cage is invariant under rigid
-/// motion. Delegates to the shared superposition so there is one Kabsch in the crate.
+/// Residual of a reflection-free Kabsch superposition of `a` onto `b`, nm; diagnostic only,
+/// since an internal distance cage is invariant under rigid motion.
 #[must_use]
 pub fn kabsch_rmsd(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
     if a.len() != b.len() || a.is_empty() {

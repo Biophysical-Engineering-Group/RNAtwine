@@ -230,3 +230,20 @@ fn the_stack_axis_here_is_a_different_routine_from_the_other_two() {
         "the line fit and the closed form should differ, got {d_line_exact:e}"
     );
 }
+
+#[test]
+fn the_departure_wraps_on_the_same_half_turn_as_the_fold() {
+    use crate::solve::propeller::wrap_half_turn;
+    let deg = |x: f64| x.to_radians();
+    // inside the half turn: unchanged, bit for bit
+    for x in [-89.9, -30.0, 0.0, 12.5, 89.9, 90.0] {
+        assert_eq!(wrap_half_turn(deg(x)), deg(x).sin().atan2(deg(x).cos()), "{x}");
+    }
+    // a pair crossing the fold: rest 60, phi 89 -> -89 is a 2 deg move, not a 149 deg one
+    assert!((wrap_half_turn(deg(89.0 - 60.0)).to_degrees() - 29.0).abs() < 1e-9);
+    assert!((wrap_half_turn(deg(-89.0 - 60.0)).to_degrees() - 31.0).abs() < 1e-9);
+    // continuity of the energy across the fold
+    let e = |d: f64| 0.5 * wrap_half_turn(d).powi(2);
+    let (a, b) = (e(deg(89.999 - 60.0)), e(deg(-89.999 - 60.0)));
+    assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+}

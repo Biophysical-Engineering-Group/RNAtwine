@@ -88,6 +88,102 @@ pub fn render_pdb(
     (s, n)
 }
 
+/// Render the same atoms as mmCIF; returns `(text, n_atoms)`.
+///
+/// mmCIF because the PDB format cannot represent a large assembly: its chain field is a
+/// SINGLE character and [`CHAIN_LETTERS`] clamps at 62, so copy 63 onwards all write as
+/// `9` and merge into one chain; its residue field is four digits and wraps at 10000; its
+/// atom serial is five and wraps at 100000. A large assembly can hit all three at once,
+/// and a reader then sees two copies spliced into one chain with restarted numbering.
+///
+/// Here the chain label is an arbitrary-length string and both counters are unbounded, so
+/// nothing is lost however large the assembly gets. Only coordinates and the chain/residue
+/// identity are written; the occupancy/B restraint convention is carried across unchanged
+/// so a CIF and a PDB of the same structure say the same thing.
+#[must_use]
+pub fn render_cif(
+    atoms: &[Option<Residue>],
+    seq: &[char],
+    chain_breaks: &[usize],
+    title: &str,
+    restraint: &BTreeMap<usize, Restraint>,
+) -> (String, usize) {
+    let mut s = String::from("data_rnatwine\n#\n");
+    let t: String = title.chars().take(200).collect();
+    s.push_str(&format!("_struct.title '{}'\n#\n", t.replace('\'', "")));
+    s.push_str("loop_\n");
+    s.push_str("_atom_site.group_PDB\n");
+    s.push_str("_atom_site.id\n");
+    s.push_str("_atom_site.type_symbol\n");
+    s.push_str("_atom_site.label_atom_id\n");
+    s.push_str("_atom_site.label_comp_id\n");
+    s.push_str("_atom_site.label_asym_id\n");
+    s.push_str("_atom_site.label_entity_id\n");
+    s.push_str("_atom_site.label_seq_id\n");
+    s.push_str("_atom_site.Cartn_x\n");
+    s.push_str("_atom_site.Cartn_y\n");
+    s.push_str("_atom_site.Cartn_z\n");
+    s.push_str("_atom_site.occupancy\n");
+    s.push_str("_atom_site.B_iso_or_equiv\n");
+    s.push_str("_atom_site.auth_asym_id\n");
+    s.push_str("_atom_site.auth_seq_id\n");
+    s.push_str("_atom_site.pdbx_PDB_model_num\n");
+    // The chain index is not clamped here: it counts as far as the assembly goes.
+    let mut ci = 0usize;
+    let mut n = 0usize;
+    for (i, a) in atoms.iter().enumerate() {
+        let Some(a) = a else { continue };
+        if chain_breaks.contains(&i) && i != 0 {
+            ci += 1;
+        }
+        let base = seq.get(i).copied().unwrap_or('A');
+        let (occ, bfac) = match restraint.get(&i) {
+            None => (1.00, 0.00),
+            Some(Restraint::Fixed) => (0.00, 0.00),
+            Some(Restraint::Spring(k)) if *k > 0.0 => (0.50, 1.0 / k),
+            Some(Restraint::Spring(_)) => (1.00, 0.00),
+        };
+        // A label that stays unique past 62 chains and reads as the copy it is.
+        let asym = format!("{}", ci + 1);
+        for (name, xyz) in a {
+            n += 1;
+            let el: String = name.chars().filter(char::is_ascii_alphabetic).take(1).collect();
+            s.push_str(&format!(
+                "ATOM {n} {el} {name} {base} {asym} 1 {} {:.3} {:.3} {:.3} {:.2} {:.2} {asym} {} 1\n",
+                i + 1,
+                xyz[0],
+                xyz[1],
+                xyz[2],
+                occ,
+                bfac,
+                i + 1
+            ));
+        }
+    }
+    s.push_str("#\n");
+    (s, n)
+}
+
+/// Write mmCIF to `path`; returns the atom count.
+///
+/// # Errors: [`Error::Io`] if the file cannot be created or written.
+pub fn write_cif(
+    path: impl AsRef<std::path::Path>,
+    atoms: &[Option<Residue>],
+    seq: &[char],
+    chain_breaks: &[usize],
+    title: &str,
+    restraint: &BTreeMap<usize, Restraint>,
+) -> Result<usize> {
+    let path = path.as_ref();
+    let (text, n) = render_cif(atoms, seq, chain_breaks, title, restraint);
+    let mut fh = std::fs::File::create(path)
+        .map_err(|source| Error::Io { path: path.display().to_string(), source })?;
+    fh.write_all(text.as_bytes())
+        .map_err(|source| Error::Io { path: path.display().to_string(), source })?;
+    Ok(n)
+}
+
 /// Write ATOM records to `path`; returns the atom count.
 ///
 /// # Errors: [`Error::Io`] if the file cannot be created or written.

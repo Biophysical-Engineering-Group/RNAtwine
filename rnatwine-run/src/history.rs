@@ -1,10 +1,7 @@
-//! A bounded history of solves in this session, plus the A/B comparison
-//! between any two of them.
+//! A bounded history of solves in this session, plus the A/B comparison between any two.
 //!
-//! Comparisons use [`rnatwine_core::analysis::ab::AbRow`], with energy last
-//! since a low energy with many clashes is not a good structure. This module
-//! adds solve **flags** and the **termination** pairing.
-//!
+//! Comparisons use [`rnatwine_core::analysis::ab::AbRow`], energy last (a low energy with many
+//! clashes is not a good structure), plus solve **flags** and the **termination** pairing.
 //! The ring drops the oldest entry, never the current one or the pinned one.
 //!
 //! Long-form notes: docs/app.md
@@ -17,9 +14,7 @@ use rnatwine_core::model::Termination;
 
 use crate::knobs;
 
-/// How many runs the session keeps.
-///
-/// Ten is a working depth for a parameter sweep by hand.
+/// How many runs the session keeps (a working depth for a hand sweep).
 pub const CAPACITY: usize = 10;
 
 /// One completed solve, kept so a later run cannot destroy it.
@@ -28,7 +23,6 @@ pub struct Entry {
     /// Monotonic id, 1-based. Stable across evictions, so a label the user has
     /// read stays meaningful.
     pub id: usize,
-    /// Design name.
     pub design: String,
     /// The flags this run was solved under. **Recorded, not referenced** — the
     /// live flags will have moved on by the time anyone reads this.
@@ -42,9 +36,8 @@ pub struct Entry {
     /// Built coordinates, for the overlay and for `AbRow`'s out-of-plane
     /// baseline.
     pub pos_built: Positions,
-    /// The scored report, whole. All four metrics come off this one object, so a
-    /// row cannot report a metric from one geometry beside a metric from
-    /// another.
+    /// The scored report, whole: every metric comes off this one object, so a row cannot mix
+    /// geometries.
     pub report: RelaxationReport,
     /// Energy at the relaxed geometry, from the same evaluation the strain map
     /// came from.
@@ -56,7 +49,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The comparison row, from the ported machinery.
+    /// The comparison row.
     #[must_use]
     pub fn ab_row(&self) -> AbRow {
         AbRow::from_report(
@@ -99,7 +92,6 @@ pub struct History {
 }
 
 impl History {
-    /// An empty history.
     #[must_use]
     pub fn new() -> Self {
         Self { runs: Vec::new(), next_id: 0, evicted: 0 }
@@ -128,19 +120,16 @@ impl History {
         &self.runs
     }
 
-    /// How many runs are held.
     #[must_use]
     pub fn len(&self) -> usize {
         self.runs.len()
     }
 
-    /// Whether nothing has been recorded yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
     }
 
-    /// Look one up by id.
     #[must_use]
     pub fn get(&self, id: usize) -> Option<&Entry> {
         self.runs.iter().find(|r| r.id == id)
@@ -166,9 +155,8 @@ impl History {
         self.runs.iter().map(Entry::entry_bytes).sum()
     }
 
-    /// Drop everything. Used when a different design is loaded: comparing arms
-    /// across two designs is a category error, and the design name is in every row
-    /// so it cannot happen silently.
+    /// Drop everything, when a different design is loaded: comparing arms across two designs
+    /// is a category error.
     pub fn clear(&mut self) {
         self.runs.clear();
         self.evicted = 0;
@@ -191,18 +179,17 @@ pub struct MetricPair {
     pub changed: bool,
 }
 
-/// The A/B between two runs: all four solve metrics, termination label, and
-/// per-KL gap/twist detail for each — not energy or `formed` alone, since
-/// either can mask real differences the other metrics show.
+/// The A/B between two runs: all four solve metrics, termination label and per-KL
+/// gap/twist, never energy or `formed` alone.
 #[derive(Debug, Clone)]
 pub struct Comparison {
     /// Baseline run label.
     pub a_label: String,
     /// Comparison run label.
     pub b_label: String,
-    /// The ported row for A.
+    /// The comparison row for A.
     pub a_row: AbRow,
-    /// The ported row for B.
+    /// The comparison row for B.
     pub b_row: AbRow,
     /// Flag-level differences between the two arms, as `name: a -> b`.
     pub flag_changes: Vec<String>,
@@ -243,9 +230,8 @@ pub struct KlPair {
     pub formed_a: bool,
     /// Under B.
     pub formed_b: bool,
-    /// True when the loop was already paired in the export, under A. The
-    /// pre-closed and travelled populations fail differently and must not be
-    /// pooled.
+    /// True when the loop was already paired in the export, under A: pre-closed and travelled
+    /// populations fail differently and must not be pooled.
     pub was_closed: bool,
 }
 
@@ -360,7 +346,7 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
     }
     if a.flags.min_bp != b.flags.min_bp {
         caveats.push(format!(
-            "min_bp differs ({} and {}), which reaches build_case through CaseOptions::min_kl_bp \
+            "min_bp differs ({} and {}), which moves the rigid-body decomposition \
              — these are two TOPOLOGIES, not one topology under two parameter sets",
             a.flags.min_bp, b.flags.min_bp
         ));
@@ -410,9 +396,7 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
     }
 }
 
-/// Flag-level differences between two arms, as `name: a -> b`.
-///
-/// Iterates [`knobs::knobs`] so only exposed knobs can appear.
+/// Flag-level differences between two arms, as `name: a -> b`, over exposed knobs only.
 #[must_use]
 pub fn flag_diff(a: &Flags, b: &Flags) -> Vec<String> {
     let mut out: Vec<String> = knobs::knobs()
@@ -441,9 +425,7 @@ pub fn flag_diff(a: &Flags, b: &Flags) -> Vec<String> {
 }
 
 impl Comparison {
-    /// The comparison as plain text, for the CLI and for a copy-out.
-    ///
-    /// Emits `AbRow::summary()`, then the paired table, then KL detail.
+    /// The comparison as plain text: `AbRow::summary()`, the paired table, then KL detail.
     #[must_use]
     pub fn text(&self) -> String {
         let mut s = String::new();

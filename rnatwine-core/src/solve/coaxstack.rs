@@ -1,8 +1,9 @@
 //! Coaxial helix chains: which helices stack end to end along the strand.
 //!
-//! Chain links come from the strand walk, not geometric proximity of stack
-//! ends: a proximity finder misses stacking relationships that run through a
-//! motif, including clasps.
+//! Chain links come from the strand walk, not geometric proximity of stack ends: a
+//! proximity finder misses stacking relationships that run through a motif.
+//!
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -34,7 +35,7 @@ pub const BRANCH_ALONG_MIN: f64 = 0.45;
 /// A clasp whose built gap exceeds this is UNFORMED in the layout, nm.
 pub const UNFORMED_CLASP_NM: f64 = 1.5;
 
-/// Segment index owning each nucleotide. Python: `_owner`.
+/// Segment index owning each nucleotide.
 fn owner(segments: &[Vec<(usize, usize)>]) -> HashMap<usize, usize> {
     let mut own = HashMap::new();
     for (si, s) in segments.iter().enumerate() {
@@ -46,7 +47,7 @@ fn owner(segments: &[Vec<(usize, usize)>]) -> HashMap<usize, usize> {
     own
 }
 
-/// Base-pair midpoints of one segment. Python: `_mids`.
+/// Base-pair midpoints of one segment.
 fn mids(pos: &Positions, seg: &[(usize, usize)]) -> Vec<Vec3> {
     seg.iter()
         .map(|&(a, b)| {

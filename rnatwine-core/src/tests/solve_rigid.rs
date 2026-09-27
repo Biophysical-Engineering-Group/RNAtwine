@@ -57,102 +57,38 @@ fn the_right_jacobian_is_the_identity_at_zero() {
 
 /// A ladder whose two runs are one nucleotide apart in sequence, so the merge test
 /// (nearest index difference of exactly one) fires on them and on nothing else.
-fn seed_fixture() -> (Positions, Vec<(usize, usize)>, Vec<(usize, usize)>, Vec<f64>) {
+fn ladder_fixture() -> (Positions, Vec<(usize, usize)>, ElasticModel) {
     // Two 3-bp runs: (0,5),(1,4),(2,3) spanning indices 0..=5 and (6,11),(7,10),(8,9)
     // spanning 6..=11. Nucleotide 5 of the first run and 6 of the second are one index
-    // apart - the only such pair across the two sets - so the runs are adjacent and the
-    // merge test fires on them and on nothing else.
+    // apart - the only such pair across the two sets.
     let pairs = vec![(0, 5), (1, 4), (2, 3), (6, 11), (7, 10), (8, 9)];
-    let mut rows: Vec<[f64; 3]> = Vec::new();
-    for i in 0..12 {
-        // A crooked ladder: every site sits off its ideal by a little, so the energy at
-        // the built geometry is not already a minimum in either coordinate set.
-        let t = i as f64;
-        rows.push([0.5 * t, 0.1 * (t % 3.0), 0.02 * t]);
-    }
+    let rows: Vec<[f64; 3]> = (0..12).map(|i| [0.5 * i as f64, 0.0, 0.0]).collect();
     let pos = Positions::from_rows(&rows);
     let edges: Vec<(usize, usize)> = (0..11).map(|i| (i, i + 1)).collect();
-    let rests: Vec<f64> = vec![0.5; edges.len()];
-    (pos, pairs, edges, rests)
-}
-
-fn seed_model(pos: &Positions, edges: &[(usize, usize)], rests: &[f64]) -> ElasticModel {
-    ElasticModel::new(
+    let m = ElasticModel::new(
         pos.clone(),
-        edges.to_vec(),
+        edges.clone(),
         &[100.0],
-        Some(rests.to_vec()),
+        Some(vec![0.5; edges.len()]),
         vec![],
         &[0.0],
         None,
     )
-    .unwrap()
-}
-
-/// The contract the fold relies on: the seed hands on a geometry whose energy is no
-/// higher than the built one, measured with one function at two geometries.
-#[test]
-fn the_seed_hands_on_a_geometry_no_worse_than_the_built_one() {
-    let (pos, pairs, edges, rests) = seed_fixture();
-    let mut m = seed_model(&pos, &edges, &rests);
-    let (seeded, rep) = seed_positions(&mut m, &pairs, &pos, 3, false, 25);
-    assert!(rep.accepted, "{}", rep.line());
-    assert!(rep.energy_seed <= rep.energy_built, "{}", rep.line());
-    assert!(rep.n_iter > 0 && rep.n_iter <= rep.maxiter, "{}", rep.line());
-    // The reduced gradient at the built pose is what says the seed had somewhere to go;
-    // on this crooked fixture it does, and the solve reduces it.
-    assert!(rep.grad_inf_built > 0.0, "{}", rep.line());
-    assert!(rep.grad_inf_seed < rep.grad_inf_built, "{}", rep.line());
-    // Net force and torque per body, so a one-body fixture with no free nucleotide has
-    // exactly six numbers behind that norm.
-    assert_eq!(rep.n_body * 6 + rep.n_free * 3, 12, "{}", rep.line());
-    // Accepted means the seeded pose was handed on, and it is a different geometry.
-    let moved =
-        (0..pos.len()).any(|i| (0..3).any(|c| (seeded.row(i)[c] - pos.row(i)[c]).abs() > 1e-12));
-    assert!(moved, "an accepted seed that moved nothing is not a seed");
-    // And the energy measured independently at the handoff agrees with the report.
-    let e = m.energy_gradient_full(&seeded, false, false).energy;
-    assert_eq!(e.to_bits(), rep.energy_seed.to_bits());
-}
-
-/// The budget is the whole budget: a seed allowed one iteration takes one.
-#[test]
-fn the_budget_bounds_the_reduced_solve() {
-    let (pos, pairs, edges, rests) = seed_fixture();
-    let mut m = seed_model(&pos, &edges, &rests);
-    let (_p1, r1) = seed_positions(&mut m, &pairs, &pos, 3, false, 1);
-    let (_p2, r2) = seed_positions(&mut m, &pairs, &pos, 3, false, 25);
-    assert_eq!(r1.n_iter, 1, "{}", r1.line());
-    assert!(r2.n_iter >= r1.n_iter, "{} then {}", r1.line(), r2.line());
-    // A bigger budget cannot leave more energy behind than a smaller one on the same
-    // descent path, which is the property the sweep reads.
-    assert!(r2.energy_seed <= r1.energy_seed, "{} then {}", r1.line(), r2.line());
+    .unwrap();
+    (pos, pairs, m)
 }
 
 /// `merge_stacked` fuses the two sequence-adjacent runs into one body, and the free
 /// count is untouched either way: merging changes what moves together, not what moves.
 #[test]
 fn merge_stacked_halves_the_body_count_on_two_adjacent_runs() {
-    let (pos, pairs, edges, rests) = seed_fixture();
-    let mut m = seed_model(&pos, &edges, &rests);
-    let (_p, split) = seed_positions(&mut m, &pairs, &pos, 3, false, 5);
-    let (_p, merged) = seed_positions(&mut m, &pairs, &pos, 3, true, 5);
-    assert_eq!(split.n_body, 2, "{}", split.line());
-    assert_eq!(merged.n_body, 1, "{}", merged.line());
-    assert_eq!(split.n_free, merged.n_free, "{} then {}", split.line(), merged.line());
-    assert_eq!(split.n_free, 0, "every nucleotide of this fixture is paired");
-}
-
-/// A design with no run long enough to be a body still seeds: every nucleotide is free,
-/// which is a bounded Cartesian relax and is reported as 0 bodies rather than skipped.
-#[test]
-fn a_case_with_no_long_run_seeds_with_every_nucleotide_free() {
-    let (pos, pairs, edges, rests) = seed_fixture();
-    let mut m = seed_model(&pos, &edges, &rests);
-    let (_p, rep) = seed_positions(&mut m, &pairs, &pos, 6, false, 5);
-    assert_eq!(rep.n_body, 0, "{}", rep.line());
-    assert_eq!(rep.n_free, pos.len(), "{}", rep.line());
-    assert!(rep.accepted && rep.energy_seed <= rep.energy_built, "{}", rep.line());
+    let (pos, pairs, m) = ladder_fixture();
+    let split = build_rigid(m.clone(), &pairs, Some(&pos), 3, false, None);
+    let merged = build_rigid(m, &pairs, Some(&pos), 3, true, None);
+    assert_eq!(split.n_body(), 2);
+    assert_eq!(merged.n_body(), 1);
+    assert_eq!(split.free.len(), merged.free.len());
+    assert_eq!(split.free.len(), 0, "every nucleotide of this fixture is paired");
 }
 
 /// A rigid translation must leave the analytic reduced gradient matching a

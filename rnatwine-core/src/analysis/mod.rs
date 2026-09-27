@@ -4,9 +4,12 @@
 //! `analysis::helixfit` and `model::helixfit` are distinct modules.
 //! `analysis::validate` scores geometry against absolute covalent limits, where
 //! `analysis::report` scores a solve against its own model.
+//!
+//! Long-form notes: docs/term_reference.md
 
 pub mod ab;
 pub mod helixfit;
+pub mod lattice_score;
 pub mod lm;
 pub mod report;
 pub mod validate;

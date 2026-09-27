@@ -6,46 +6,38 @@
 //!
 //! Long-form notes: docs/numerics.md
 
-/// Machine epsilon, `numpy.finfo(float).eps`. `mainlb`'s `epsmch`.
+/// Machine epsilon, `mainlb`'s `epsmch`.
 const EPSMCH: f64 = f64::EPSILON;
 
 /// `mainlb`'s unbounded maximum step, `big`.
 const STPMAX_UNBOUNDED: f64 = 1.0e10;
 
-/// Line-search tolerances, fixed by `mainlb`'s own declarations; not exposed as
-/// tunable options.
+/// Line-search tolerances, fixed by `mainlb`'s declarations; not tunable options.
 const LS_FTOL: f64 = 1.0e-3;
 const LS_GTOL: f64 = 0.9;
 const LS_XTOL: f64 = 0.1;
 const XTRAPL: f64 = 1.1;
 const XTRAPU: f64 = 4.0;
 
-/// L-BFGS-B options.
-///
-/// `ftol` is SciPy's, not the Fortran's; internally converted to `factr = ftol / eps` to match `setulb`.
+/// L-BFGS-B options. `ftol` is SciPy's, not the Fortran's; internally converted to
+/// `factr = ftol / eps` to match `setulb`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     /// Stop when the infinity norm of the projected gradient is `<= gtol`.
     pub gtol: f64,
     /// Stop when `(f_k - f_{k+1}) / max(|f_k|, |f_{k+1}|, 1) <= ftol`.
     pub ftol: f64,
-    /// Correction-pair memory size.
     pub maxcor: usize,
-    /// Iteration cap.
     pub maxiter: usize,
-    /// Function-evaluation cap.
     pub maxfun: usize,
-    /// Line-search step cap per iteration. The Fortran's own `iback >= 20`
-    /// bail-out.
+    /// Line-search step cap per iteration; the Fortran's own `iback >= 20` bail-out.
     pub maxls: usize,
-    /// Which line search to use. [`LineSearch::MoreThuente`] is the Fortran's
-    /// and the default.
+    /// Which line search to use; [`LineSearch::MoreThuente`] is the Fortran's default.
     pub line_search: LineSearch,
 }
 
-/// Which line search the driver uses.
-///
-/// [`LineSearch::Backtracking`] enforces no curvature condition and must not be used for production solves.
+/// Which line search the driver uses. [`LineSearch::Backtracking`] enforces no curvature
+/// condition and must not be used for production solves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineSearch {
     /// `dcsrch`/`dcstep`, the Fortran's own — strong Wolfe, two-stage modified
@@ -58,8 +50,6 @@ pub enum LineSearch {
 }
 
 impl Default for Options {
-    /// Default options: `gtol = 1e-10`, `ftol = 1e-16`, `maxcor = 30`,
-    /// `maxiter = 400000`, `maxfun = 800000`, `maxls = 20`.
     fn default() -> Self {
         Self {
             gtol: 1.0e-10,
@@ -73,18 +63,15 @@ impl Default for Options {
     }
 }
 
-/// Why the minimiser stopped, as SciPy's `warnflag` plus the message text.
-///
-/// Callers classify a solve by grepping the message for `"ABNORMAL"` and for `"ITERATION"` + `"LIMIT"`.
+/// Why the minimiser stopped, as SciPy's `warnflag` plus the message text. Callers classify
+/// a solve by grepping the message for `"ABNORMAL"` and for `"ITERATION"` + `"LIMIT"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     /// `sbgnrm <= pgtol`.
     ConvergedGradient,
     /// `fold - f <= factr*epsmch*max(...)`.
     ConvergedFunction,
-    /// Iteration cap reached.
     IterationLimit,
-    /// Evaluation cap reached.
     EvaluationLimit,
     /// Line search failed with no correction pairs to discard. A reproduced
     /// outcome on real fixtures, not an error.
@@ -104,8 +91,7 @@ impl Exit {
         }
     }
 
-    /// SciPy's `warnflag`: 0 converged, 1 a cap, 2 anything else. `success` is
-    /// `warnflag == 0`.
+    /// SciPy's `warnflag`: 0 converged, 1 a cap, 2 other; `success` is `warnflag == 0`.
     #[must_use]
     pub fn warnflag(self) -> i32 {
         match self {
@@ -131,11 +117,8 @@ pub struct Result_ {
     pub fun: f64,
     /// Its gradient.
     pub jac: Vec<f64>,
-    /// Iterations completed.
     pub n_iter: usize,
-    /// Objective evaluations.
     pub n_fev: usize,
-    /// Why it stopped.
     pub exit: Exit,
     /// Correction pairs held at exit — needed to distinguish an `abnormal`
     /// exit from a restart.
@@ -146,12 +129,10 @@ pub struct Result_ {
     pub n_skipped_updates: usize,
 }
 
-/// What an observer tells the driver to do after an iterate.
-///
-/// The observer is read-only: a [`NoObserver`] solve produces bit-identical output to a solve without an observer.
+/// What an observer tells the driver to do after an iterate. The observer is read-only: a
+/// [`NoObserver`] solve produces bit-identical output to a solve without an observer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
-    /// Keep going.
     Continue,
     /// Stop now and report [`Outcome::Cancelled`].
     Stop,
@@ -160,23 +141,19 @@ pub enum Control {
 /// One iterate, handed to an [`Observer`].
 #[derive(Debug, Clone, Copy)]
 pub struct Progress<'a> {
-    /// Iterations completed.
     pub n_iter: usize,
-    /// Objective evaluations so far.
     pub n_fev: usize,
     /// Objective at this iterate.
     pub energy: f64,
     /// Infinity norm of the gradient at this iterate. NOT the L2 norm.
     pub grad_inf: f64,
-    /// The parameter vector at this iterate.
     pub x: &'a [f64],
 }
 
 /// Watches a solve in flight.
 pub trait Observer {
-    /// Called once per accepted iterate, AFTER the convergence tests.
-    ///
-    /// [`Control::Stop`] ends the solve as [`Outcome::Cancelled`]; it cannot cancel an iterate that already converged.
+    /// Called once per accepted iterate, AFTER the convergence tests. [`Control::Stop`] ends
+    /// the solve as [`Outcome::Cancelled`]; it cannot cancel an iterate that already converged.
     fn on_iterate(&mut self, p: &Progress<'_>) -> Control;
 }
 
@@ -191,9 +168,8 @@ impl Observer for NoObserver {
     }
 }
 
-/// What [`minimize_observed`] returns.
-///
-/// Cancellation is separate from [`Exit`]: a cancelled run has no partial result to report.
+/// What [`minimize_observed`] returns. Cancellation is separate from [`Exit`]: a cancelled
+/// run has no partial result to report.
 #[derive(Debug, Clone)]
 pub enum Outcome {
     /// The solve ran to one of the [`Exit`] conditions.
@@ -224,9 +200,8 @@ where
     }
 }
 
-/// [`minimize`] with an [`Observer`] that can report progress and cancel.
-///
-/// Panics as [`minimize`].
+/// [`minimize`] with an [`Observer`] that can report progress and cancel. Panics as
+/// [`minimize`].
 #[allow(clippy::too_many_lines)]
 pub fn minimize_observed<F, O>(mut f: F, x0: &[f64], opt: &Options, obs: &mut O) -> Outcome
 where
@@ -282,7 +257,6 @@ where
     let mut g_old = vec![0.0; n];
 
     let exit = loop {
-        // ── search direction ────────────────────────────────────────────────
         // `cauchy` + `subsm` on an unbounded problem; see the module docs.
         mem.two_loop(&g, &mut d);
 
@@ -362,25 +336,21 @@ where
         }
 
         if ls_failed {
-            // `mainlb` label 666. Restore the previous iterate, then branch on
-            // whether there is a memory to discard.
+            // `mainlb` label 666: restore the previous iterate, branch on discarding memory.
             x.copy_from_slice(&x_old);
             g.copy_from_slice(&g_old);
             fx = f_old;
             if mem.len() == 0 {
-                // Nothing left to try: the `abnormal` exit. `iter` is
-                // incremented before the exit, as the Fortran does.
+                // Nothing left to try: the `abnormal` exit; `iter` increments before exit (Fortran order).
                 n_iter += 1;
                 break Exit::AbnormalLineSearch;
             }
-            // Discard the memory and restart from the same point. The next
-            // direction is therefore steepest descent.
+            // Discard the memory and restart; the next direction is therefore steepest descent.
             mem.reset();
             n_restarts += 1;
             continue;
         }
 
-        // ── a new iterate ───────────────────────────────────────────────────
         n_iter += 1;
 
         sbgnrm = inf_norm(&g);
@@ -496,8 +466,6 @@ impl Memory {
     }
 
     /// `d = -H g` by the standard two-loop recursion, with `H0 = (1/theta) I`.
-    ///
-    /// Algebraically identical to `mainlb`'s cauchy+subsm on an unbounded problem; see module docs.
     fn two_loop(&self, g: &[f64], d: &mut [f64]) {
         d.copy_from_slice(g);
         let k = self.len();
@@ -538,9 +506,8 @@ enum DcsrchTask {
     Warning,
 }
 
-/// More-Thuente line search — a port of `dcsrch.f` from Lbfgsb.3.0.
-///
-/// Finds a step satisfying the strong Wolfe conditions; ported faithfully because the exact iterate sequence depends on it.
+/// More-Thuente line search, following `dcsrch.f` from Lbfgsb.3.0 exactly. Finds a step
+/// satisfying the strong Wolfe conditions; the exact iterate sequence depends on it.
 #[derive(Debug)]
 struct Dcsrch {
     brackt: bool,
@@ -618,7 +585,6 @@ impl Dcsrch {
             return DcsrchTask::Converged;
         }
 
-        // ── update the interval of uncertainty ──────────────────────────────
         if self.stage == 1 && f <= self.fx && f > ftest {
             // On the MODIFIED function, so a step satisfying sufficient decrease
             // with equality is a stationary point of what dcstep sees.
@@ -672,7 +638,6 @@ impl Dcsrch {
             self.width = (self.sty - self.stx).abs();
         }
 
-        // Set the minimum and maximum steps allowed for stp.
         if self.brackt {
             self.stmin = self.stx.min(self.sty);
             self.stmax = self.stx.max(self.sty);
@@ -695,8 +660,7 @@ impl Dcsrch {
 }
 
 /// A port of `dcstep.f`: one safeguarded cubic/quadratic step of the More-Thuente search.
-///
-/// Computes a trial step in the bracketed interval, or extrapolates beyond `stp` when not yet bracketed.
+/// Computes a trial step in the bracketed interval, or extrapolates beyond `stp` otherwise.
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 fn dcstep(
     stx: &mut f64,

@@ -14,7 +14,7 @@ fn unit(key: &str, gap: f64, twist: f64, formed: bool) -> KlUnit {
 }
 
 #[test]
-fn the_5hta_and_6hbc_body_loops_classify_as_mis_registered_not_open() {
+fn body_loops_closed_in_gap_but_out_of_twist_classify_as_mis_registered_not_open() {
     // Rung gaps closing near 10.03 A with twist errors of 17-18 deg against a
     // 5 deg tolerance must classify as mis-registered, not open or failed.
     for twist in [17.1, 17.2, 17.3] {
@@ -26,7 +26,7 @@ fn the_5hta_and_6hbc_body_loops_classify_as_mis_registered_not_open() {
 }
 
 #[test]
-fn the_6hbc_clasp_loop_is_a_separate_population_from_its_body_loops() {
+fn a_clasp_loop_is_a_separate_population_from_the_body_loops() {
     // Clasp loops (small gap, large twist) are a separate population from body loops — don't pool into one mean.
     let clasp = unit("clasp", 9.780, 80.707, false);
     assert_eq!(clasp.failure_mode(), FailureMode::Travelled);

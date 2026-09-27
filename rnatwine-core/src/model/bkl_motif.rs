@@ -1,10 +1,9 @@
-//! The deposited branched kissing-loop motif (PDB 8TVZ) on the centre-of-mass footing:
-//! 24 coarse sites, the all-pairs cages built from them, and the scoring references a
-//! loop classified as a bKL carries under `kl_bkl_motif`. A bKL's J half is a bulge in a
-//! helix that is kinked at the bulge: the helix 3' of it (C3) is coaxial with the loop, the
-//! helix 5' of it (C5) leaves at 118 degrees and is caged at [`K_BKL_BRANCH`], not `k_kl`.
+//! The deposited branched kissing-loop motif (PDB 8TVZ) on the centre-of-mass footing: 24
+//! coarse sites, their all-pairs cages, and the scoring references of a bKL under
+//! `kl_bkl_motif`. The J half is a bulge in a kinked helix: C3 (3' of it) is coaxial with the
+//! loop, C5 (5' of it) leaves at 118 degrees and is caged at [`K_BKL_BRANCH`], not `k_kl`.
 //!
-//! Every rest length is a distance between oxDNA centre-of-mass sites; C1' is provenance.
+//! Every rest length is a distance between centre-of-mass sites; C1' is provenance.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -96,14 +95,8 @@ pub const BKL_MOTIF_SENSE: [f64; N_SITES] = [
     1.0, -1.0, 1.0, 1.0, -1.0, 1.0, -1.0,
 ];
 
-/// Centre-of-mass coordinates of the motif, nm. The working constant; all rest lengths
-/// come from here.
-///
-/// [`BKL_MOTIF_C1_SITES_NM`] through the KL motif's footing map
-/// ([`kl_motif::com_from_c1`], measured on 7PTQ stems), applied per instance before
-/// averaging: loop sites in the loop's cylinder frame, each helix's terminal sites in that
-/// helix's own cylinder frame (6-pair fit for B and C3, 5-pair fit for C5). The map is not
-/// reproducible from the frame constants here, so the mapped sites are baked rather than derived.
+/// Centre-of-mass coordinates of the motif, nm (all rest lengths come from here): the C1'
+/// sites through [`kl_motif::com_from_c1`] per block frame, baked as not reproducible here.
 pub const BKL_MOTIF_COM_SITES_NM: [[f64; 3]; N_SITES] = [
     [-0.49700, -0.57280, -0.64431],
     [-0.09368, -0.76644, -0.33932],
@@ -138,10 +131,8 @@ pub const N_FLANK: usize = 4;
 /// Baked sites and flank sites together.
 pub const N_SITES_EXT: usize = N_SITES + N_FLANK;
 /// The first 5' flank of the hairpin half (two nucleotides 5' of `I1`). NOT caged: the two
-/// deposited instances place it 4.6 A apart after the loop superposition (the C5 block,
-/// the loosest part already caged, differs by 2.4 A), with a `fI_5a -> fI_5b` step of
-/// 0.37 nm in one instance and 0.69 nm in the other, so one of the two models is wrong
-/// there. `kl_release_flank` keeps governing it.
+/// deposited instances place it 4.6 A apart after the loop superposition, so one model is
+/// wrong there; `kl_release_flank` keeps governing it.
 pub const FLANK_I_5A: usize = 24;
 /// The second 5' flank of the hairpin half (the nucleotide 5' of `I1`); caged at `k_kl`
 /// (instances 1.26 A apart, inside the C3 block's 1.66 A).
@@ -156,10 +147,9 @@ pub const FLANK_J_3: usize = 27;
 /// Displacement of `fJ_3` between the two deposited instances, A; see [`K_BKL_FLANK_J3`].
 pub const BKL_MOTIF_FJ3_SPREAD_ANG: f64 = 2.02;
 
-/// Stiffness of every cage edge that touches `fJ_3`, pN/nm:
-/// `K_KL_PHYSICAL * (loop spread / fJ_3 spread)^2 = 3.0e4 * (0.44 / 2.02)^2 = 1423.4`,
-/// by the same inverse-variance rule as [`K_BKL_BRANCH`]; an edge touching both `fJ_3`
-/// and a C5 site takes the softer [`K_BKL_BRANCH`]. Off-round on purpose, as that one.
+/// Stiffness of every cage edge that touches `fJ_3`, pN/nm: `K_KL_PHYSICAL * (0.44 / 2.02)^2`
+/// = 1423.4 by the inverse-variance rule of [`K_BKL_BRANCH`]; an edge touching `fJ_3` and a C5
+/// site takes the softer [`K_BKL_BRANCH`]. Off-round on purpose.
 pub const K_BKL_FLANK_J3: f64 = 1423.4;
 
 /// Centre-of-mass coordinates of the four unpaired flank nucleotides, nm, in the motif
@@ -189,20 +179,12 @@ pub const BKL_MOTIF_LOOP_SPREAD_ANG: f64 = 0.44;
 /// C5 block spread, A; see [`BKL_MOTIF_LOOP_SPREAD_ANG`].
 pub const BKL_MOTIF_C5_SPREAD_ANG: f64 = 2.44;
 
-/// Stiffness of every cage edge that touches a C5 site, pN/nm.
-///
-/// `K_KL_PHYSICAL * (loop spread / C5 spread)^2 = 3.0e4 * (0.44 / 2.44)^2 = 975.5`: a
-/// harmonic restraint's stiffness scales as the inverse variance of what it restrains,
-/// and the C5 block is the one part of the motif the two deposited instances disagree
-/// on (2.4 A between them, against 0.44 A on the loop). The 78 branch edges act together,
-/// so the branch angle is held, but a C5 helix that the rest of the design pulls elsewhere
-/// moves at a cost 30 times smaller than a loop site's. Off-round on purpose: no stiffness
-/// selector's match window (`K_STACK`, `K_DIAGONAL_BEND`, `K_KL_PHYSICAL`) reaches it.
+/// Stiffness of every cage edge that touches a C5 site, pN/nm: `K_KL_PHYSICAL * (0.44 /
+/// 2.44)^2 = 975.5`, inverse variance, since C5 is where the two instances disagree.
+/// Off-round so no stiffness selector's match window reaches it.
 pub const K_BKL_BRANCH: f64 = 975.5;
 
-/// Distance between two motif sites on the centre-of-mass footing, nm.
-///
-/// Plain arithmetic (no fused multiply-add), so the value is the same wherever it is computed.
+/// Distance between two motif sites on the centre-of-mass footing, nm (plain arithmetic, no FMA).
 #[must_use]
 pub fn site_dist(a: usize, b: usize) -> f64 {
     let (p, q) = (BKL_MOTIF_COM_SITES_NM[a], BKL_MOTIF_COM_SITES_NM[b]);
@@ -236,12 +218,9 @@ pub fn is_branch_edge(a: usize, b: usize) -> bool {
     C5_SITES.contains(&a) || C5_SITES.contains(&b)
 }
 
-/// The template site a motif loop site maps to when the hairpin half is `hairpin`.
-///
-/// The motif's I strand is the hairpin strand. When the design's forward half is the
-/// hairpin (`Strand::I`), motif `Ik` is template `(I, k)`; when the reverse half is
-/// (`Strand::J`), the loop is read from the other end: motif `Ik` is template
-/// `(J, N_BP - 1 - k)` and `Jk` is `(I, N_BP - 1 - k)`.
+/// The template site a motif loop site maps to when the hairpin half is `hairpin`: for
+/// `Strand::I` motif `Ik` is template `(I, k)`; for `Strand::J` the loop is read from the other
+/// end, `Ik` -> `(J, N_BP - 1 - k)` and `Jk` -> `(I, N_BP - 1 - k)`.
 #[inline]
 #[must_use]
 pub fn oriented(site: usize, hairpin: Strand) -> (Strand, usize) {
@@ -325,20 +304,13 @@ pub fn register_template(hairpin: Strand) -> Vec<[f64; 3]> {
     kl_motif::centred(&rows)
 }
 
-/// The nucleotides of a bKL's 12 non-loop motif sites, in motif site order 12..24, or why
-/// the roles cannot be assigned.
-///
-/// Found by sequence, never by distance. The hairpin stem B is the KL motif's stem I
-/// rule: walk 3' from I6 to the first paired nucleotide, whose partner must lie 5' of I1
-/// within the same gap. C5 is the first paired nucleotide 5' of J6, C3 the first paired
-/// nucleotide 3' of J1, each within `max_gap` unpaired; their partners must be consecutive
-/// on the opposite strand (C3's partner + 1 == C5's partner), which is what makes the J
-/// half a bulge in one helix rather than a loop between two. Second pairs are taken when
-/// present and left `None` when the helix is one pair long.
+/// The nucleotides of a bKL's 12 non-loop motif sites (motif order 12..24), or why the roles
+/// cannot be assigned. Found by sequence, never by distance: stem B as the KL motif's stem I;
+/// C5 the first paired nucleotide 5' of J6 and C3 the first 3' of J1, whose partners must be
+/// consecutive on the opposite strand.
 ///
 /// # Errors
-/// A `String` naming the missing or inconsistent piece; the caller records it and falls
-/// back to the KL motif.
+/// A `String` naming the missing piece; the caller falls back to the KL motif.
 pub fn terminal_sites(
     pairs: &[(usize, usize)],
     kl_pairs: &[(usize, usize)],
@@ -439,12 +411,10 @@ pub fn loop_nucleotides(kl_pairs: &[(usize, usize)], hairpin: Strand) -> Vec<usi
     (0..N_LOOP).map(pick).collect()
 }
 
-/// Every edge of the 24-site cage that involves a non-loop site, for one bKL.
-///
-/// Loop-to-loop edges are the loop template's and are not repeated. Edges already on
-/// the model (`have`, normalised `(min, max)`) are skipped, so a helix's own base pair,
-/// stack and backbone edges keep their built rests. Rest lengths are motif distances;
-/// edges touching a C5 site take [`K_BKL_BRANCH`], every other edge `k`.
+/// Every edge of the 24-site cage that involves a non-loop site, for one bKL: loop-to-loop
+/// edges are the loop template's, edges already on the model (`have`, normalised) are skipped,
+/// rest lengths are motif distances, and edges touching a C5 site take [`K_BKL_BRANCH`], every
+/// other edge `k`.
 #[must_use]
 pub fn weld_edges(
     key: &str,
@@ -502,14 +472,10 @@ pub fn weld_edges(
     (new, rep)
 }
 
-/// The three cageable flank nucleotides of a bKL, as nucleotide indices in extended site
-/// order `[fI_5b, fI_3, fJ_3]`; `None` where the design lacks the motif's context.
-///
-/// By sequence: `fI_5b` when stem B's 5'-strand closing site sits exactly three
-/// nucleotides 5' of `I1` with both between unpaired (the hairpin context `((..[[[[[[.))`),
-/// `fI_3` when B's 3'-strand closing site sits two 3' of `I6` with the one between
-/// unpaired, `fJ_3` when C3's bulge-strand closing site sits two 3' of `J1` likewise.
-/// `fI_5a` is never returned: see [`FLANK_I_5A`].
+/// The three cageable flank nucleotides of a bKL, in extended site order
+/// `[fI_5b, fI_3, fJ_3]`; `None` where the design lacks the motif's context (found by
+/// sequence, as the KL motif's flanks are). `fI_5a` is never returned: see
+/// [`FLANK_I_5A`].
 #[must_use]
 pub fn flank_sites(
     pairs: &[(usize, usize)],
@@ -540,12 +506,10 @@ pub fn flank_sites(
     out
 }
 
-/// Every cage edge over the extended sites that the loop and weld cages did not append,
-/// for one bKL: all pairs that touch `fI_5b`, `fI_3` or `fJ_3`; and the covalent steps
-/// between two motif sites, which those cages skipped and whose backbone edges the
-/// caller rests on the motif distance (`covalent_rested`, no second edge). Edges touching a C5 site take
-/// [`K_BKL_BRANCH`], edges touching `fJ_3` take [`K_BKL_FLANK_J3`] (the softer of the two
-/// when both), every other edge `k`.
+/// Every cage edge over the extended sites that the loop and weld cages did not append, for
+/// one bKL, as the KL motif's `ext_cage_edges` builds them. Edges touching a C5 site take
+/// [`K_BKL_BRANCH`], edges touching `fJ_3` take [`K_BKL_FLANK_J3`] (the softer when both),
+/// every other edge `k`.
 #[must_use]
 #[allow(clippy::too_many_arguments)] // mirrors `weld_edges` plus the covalent set
 pub fn flank_edges(
@@ -627,26 +591,17 @@ impl BklClassification {
     }
 }
 
-/// Shortest pseudoknot helix the dot-bracket scan offers as evidence, bp.
-///
-/// Below the [`N_BP`] the motif needs: a shorter helix is still evidence, and refused by
-/// [`check_loop_size`] rather than passed over in silence.
+/// Shortest pseudoknot helix the dot-bracket scan offers as evidence, bp; below [`N_BP`],
+/// so a short helix is refused by [`check_loop_size`] rather than passed over.
 pub const MIN_EVIDENCE_BP: usize = 4;
 
-/// Classify `loops` against the dot-bracket `structure` and the design's `pairs`.
-///
-/// Each loop's declared halves are read in place with [`pk::half_context`]: a loop is a
-/// bKL when one half is a [`HalfContext::Hairpin`] and the other a [`HalfContext::Bulge`]
-/// and [`terminal_sites`] finds every helix role. Reading the declared ranges, rather
-/// than only the helices [`pk::detect_bkls`] recovers from bracket layers, also reaches a
-/// declared loop the export draws as dots; where the bracket evidence does exist it must
-/// agree, or the loop is a fallback. Any other asymmetric pair of contexts, or a role
-/// that does not resolve, lands in `fallback` with the reason. Loops whose halves share
-/// a context (standard KLs) appear in neither map.
+/// Classify `loops` against the dot-bracket `structure` and the design's `pairs`: a bKL has
+/// one half [`HalfContext::Hairpin`] and the other [`HalfContext::Bulge`] with every helix role
+/// found by [`terminal_sites`] (bracket evidence, where present, must agree); other asymmetric loops land in `fallback` with the reason,
+/// standard KLs in neither map.
 ///
 /// # Errors
-/// A loop whose contexts read as a bKL but whose pair count is not [`N_BP`]
-/// ([`check_loop_size`]).
+/// A bKL whose pair count is not [`N_BP`] ([`check_loop_size`]).
 pub fn classify_loops(
     structure: Option<&str>,
     all_loops: &[KissingLoop],
@@ -720,12 +675,11 @@ pub fn classify_loops(
     Ok(out)
 }
 
-/// Refuse a loop no entry of the branched library describes; it has one, of [`N_BP`] pairs.
+/// Refuse a loop no entry of the branched library describes (it has one, of [`N_BP`] pairs);
+/// a shorter loop is not truncated, as the C5/C3 roles are read off J1 and J6.
 ///
 /// # Errors
 /// [`Error::Inconsistent`] for any other pair count, naming the length that is missing.
-/// Unlike the loop library, a shorter loop is not truncated: the C5/C3 roles are read
-/// off J1 and J6, and a partial loop has no J6.
 pub fn check_loop_size(key: &str, n_pairs: usize) -> Result<()> {
     if n_pairs != N_BP {
         return Err(Error::Inconsistent(format!(

@@ -135,7 +135,6 @@ pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
             if gamma.abs() < 1e-300 {
                 continue;
             }
-            // Rotate columns i, j to annihilate gamma.
             let zeta = (beta - alpha) / (2.0 * gamma);
             let t = zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
             let c = 1.0 / (1.0 + t * t).sqrt();
@@ -220,7 +219,6 @@ pub struct RegisterTemplates {
     pub template: Option<Vec<[f64; 3]>>,
     /// Index of the source KL in the design, or `-1` for a sibling reference.
     pub source_kl: i64,
-    /// Base pairs in the template.
     pub n_bp: usize,
     /// A label when the source was a sibling design.
     pub source: Option<String>,
@@ -252,9 +250,9 @@ pub fn register_templates(
         }
         let worst = kl.pairs.iter().map(|&(a, b)| pos_built.dist(a, b)).fold(0.0_f64, f64::max);
         if worst <= closed_factor * target_nm {
-            closed.push((idx, &kl.pairs)); // credible template source
+            closed.push((idx, &kl.pairs));
         }
-        openers.push((idx, &kl.pairs)); // ...and restrained regardless
+        openers.push((idx, &kl.pairs));
     }
 
     let gather = |p: &Positions, kp: &[(usize, usize)]| -> Vec<[f64; 3]> {
@@ -330,12 +328,10 @@ pub fn register_templates(
     }
 }
 
-/// The restrained-loop list with a template supplied by the caller rather than
-/// gathered from a closed loop - the motif path.
+/// The restrained-loop list with a caller-supplied template, for the motif path.
 ///
-/// `template` is `2 * n_bp` rows, half A then half B; it is centred here. The
-/// closed/open bookkeeping is the same as [`register_templates`]'s, so the record
-/// reads identically apart from `source` and `source_kl = -1`.
+/// `template` is `2 * n_bp` rows, half A then half B, centred here. Closed/open
+/// bookkeeping matches [`register_templates`]'s; only `source` and `source_kl = -1` differ.
 #[must_use]
 pub fn register_templates_fixed(
     pos_built: &Positions,
@@ -387,7 +383,6 @@ pub struct KLRegisterTerm {
     pub groups: Vec<Vec<usize>>,
     /// Per site, the centred template (a copy each).
     pub templates: Vec<Vec<[f64; 3]>>,
-    /// Per site, which KL of the design it is.
     pub kl_index: Vec<usize>,
     /// The template selection record.
     pub info: RegisterTemplates,
@@ -456,7 +451,7 @@ impl KLRegisterTerm {
             // of a different length, and testing it against `info.n_bp` would drop it.
             let mine = overrides.get(&idx).unwrap_or(&tmpl);
             if 2 * kp.len() != mine.len() {
-                continue; // template is not the right size for this loop
+                continue;
             }
             t.groups.push(kp.iter().map(|&(a, _)| a).chain(kp.iter().map(|&(_, b)| b)).collect());
             t.templates.push(mine.clone());
@@ -555,7 +550,6 @@ pub struct KLPoseTerm {
     /// Per site, the template's cross-half distances, `(n_a, n_b)` row-major.
     /// These are the rest lengths the symmetric form restrains.
     pub cross_rest: Vec<Vec<f64>>,
-    /// Per site, which KL of the design it is.
     pub kl_index: Vec<usize>,
     /// The template selection record.
     pub info: RegisterTemplates,

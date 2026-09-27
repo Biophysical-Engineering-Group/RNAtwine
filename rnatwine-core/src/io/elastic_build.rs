@@ -2,6 +2,8 @@
 //!
 //! Crossover rest lengths must **not** use the intra-helical bond length; they
 //! come from an unstrained reference design or [`infer_crossover_rest`].
+//!
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,12 +14,11 @@ use crate::geom::{Positions, Vec3};
 use crate::model::strands::Strands;
 use crate::units::{CROSSOVER_THRESHOLD_OXU, DEGENERATE_STEP_NM, OXU_TO_NM};
 
-/// An oxDNA `.dat`/`.conf` configuration.
-///
-/// Includes the box line in addition to `(com, a1, a3)`.
+/// An oxDNA `.dat`/`.conf` configuration. Includes the box line in addition to `(com,
+/// a1, a3)`.
 #[derive(Debug, Clone)]
 pub struct Configuration {
-    /// Centre-of-mass positions, **oxDNA units** (as Python returns them).
+    /// Centre-of-mass positions, **oxDNA units**.
     pub com: Positions,
     /// `a1` orientation vectors (base-pairing direction).
     pub a1: Positions,
@@ -36,8 +37,7 @@ impl Configuration {
         self.com.len()
     }
 
-    /// Positions in nanometres — `com * OXU_TO_NM`, which is what every physics
-    /// term consumes.
+    /// Positions in nanometres — `com * OXU_TO_NM`, which is what every physics term consumes.
     #[must_use]
     pub fn pos_nm(&self) -> Positions {
         self.com.scaled(OXU_TO_NM)
@@ -45,8 +45,6 @@ impl Configuration {
 }
 
 /// Read an oxDNA `.dat`/`.conf`.
-///
-/// Skips the 3-line header and any blank body line. Errors on a row with fewer than nine columns.
 pub fn read_configuration(path: impl AsRef<Path>) -> Result<Configuration> {
     let path = path.as_ref();
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
@@ -153,11 +151,9 @@ pub fn read_mutual_traps(path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> 
 ///
 /// A PyfuRNAce `_forces.txt` holds one `mutual_trap` per base pair — every pair,
 /// not just the pseudoknots — at a single `stiff` and `r0` for the whole file, and
-/// only the two particle indices are read from it. The dot-bracket in the `.txt`
-/// carries exactly that pairing: round brackets for the nested secondary structure
-/// plus the [`PK_BRACKETS`] layers for everything non-nested. Measured over the
-/// registry designs that ship both, the two agree pair for pair, so the forces
-/// file is redundant with the `.txt` and need not exist.
+/// only the two particle indices are read from it. The dot-bracket carries exactly
+/// that pairing: round brackets for the nested secondary structure plus the
+/// [`PK_BRACKETS`] layers for everything non-nested.
 ///
 /// [`PK_BRACKETS`]: crate::io::pyfurnace_pk::PK_BRACKETS
 pub fn mutual_traps_from_structure(txt_path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> {
@@ -174,8 +170,7 @@ pub fn mutual_traps_from_structure(txt_path: impl AsRef<Path>) -> Result<Vec<(us
 
     // `&` separates strands in the dot-bracket but is NOT a particle: oxDNA numbers
     // particles continuously across strands, so indexing the raw string shifts every
-    // position after a separator. Measured on a three-strand design, keeping them
-    // gives the right pair COUNT with the wrong pairs — the quiet kind of wrong.
+    // position after a separator, giving the right pair count with the wrong pairs.
     let db: String = db.chars().filter(|&c| c != '&').collect();
 
     // Round brackets are the nested structure; PK_BRACKETS is deliberately without
@@ -216,10 +211,9 @@ pub fn mutual_traps_from_structure(txt_path: impl AsRef<Path>) -> Result<Vec<(us
 /// `read_mutual_traps` when the forces file exists, [`mutual_traps_from_structure`]
 /// when it does not.
 ///
-/// The `.txt` is found by the export's own naming convention, the one
-/// `DesignFiles::discover` applies: `<stem>_forces.txt` alongside `<stem>.txt`.
-/// A present forces file is still read verbatim, so nothing about an existing
-/// design's result moves.
+/// The `.txt` path follows `DesignFiles::discover`'s naming convention:
+/// `<stem>_forces.txt` alongside `<stem>.txt`. An existing forces file is read
+/// verbatim.
 pub fn mutual_traps(forces_path: impl AsRef<Path>) -> Result<Vec<(usize, usize)>> {
     let forces_path = forces_path.as_ref();
     if forces_path.exists() {
@@ -277,7 +271,6 @@ pub enum EdgeClass {
 }
 
 impl EdgeClass {
-    /// String label, for reports and dumps.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -300,22 +293,18 @@ pub struct EdgeSet {
 }
 
 impl EdgeSet {
-    /// Number of edges.
     #[must_use]
     pub fn len(&self) -> usize {
         self.edges.len()
     }
-    /// True when empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.edges.is_empty()
     }
-    /// Indices of edges of a given class.
     #[must_use]
     pub fn of_class(&self, c: EdgeClass) -> Vec<usize> {
         (0..self.class.len()).filter(|&k| self.class[k] == c).collect()
     }
-    /// Count of edges of a given class.
     #[must_use]
     pub fn count(&self, c: EdgeClass) -> usize {
         self.class.iter().filter(|&&x| x == c).count()
@@ -358,7 +347,6 @@ pub fn classify_edges(
             skip.insert((a.min(b), a.max(b)));
         }
     }
-    // Maps each paired index to its partner.
     let mut partner: HashMap<usize, usize> = HashMap::new();
     for &(i, j) in pairs {
         partner.insert(i, j);
@@ -427,7 +415,6 @@ impl CrossoverRestSource {
     /// Every accepted name, in the order a panel offers them.
     pub const NAMES: [&'static str; 2] = ["deposit", "inferred"];
 
-    /// The config name.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -461,8 +448,7 @@ pub enum DuplexRestSource {
     #[default]
     Built,
     /// Every declared pair rests on the ideal A-form duplex
-    /// ([`crate::model::helixfit::duplex_rests`]), whatever the build drew — the rests
-    /// become a property of A-form RNA rather than of the input coordinates.
+    /// ([`crate::model::helixfit::duplex_rests`]), whatever the build drew.
     Aform,
 }
 
@@ -470,7 +456,6 @@ impl DuplexRestSource {
     /// Every accepted name, in the order a panel offers them.
     pub const NAMES: [&'static str; 2] = ["built", "aform"];
 
-    /// The config name.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -583,8 +568,6 @@ pub fn edge_lengths(pos_nm: &Positions, edges: &[(usize, usize)]) -> Vec<f64> {
 }
 
 /// Median crossover length (nm) in a design taken to be unstrained.
-///
-/// Use the good member of a design pair as the reference for the strained one.
 pub fn crossover_rest_from(
     dat_path: impl AsRef<Path>,
     forces_path: impl AsRef<Path>,
@@ -635,17 +618,14 @@ pub const INFER_CROSSOVER_TOL_NM: f64 = 0.05;
 /// A degenerate backbone step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DegenerateStep {
-    /// First vertex.
     pub i: usize,
-    /// Second vertex.
     pub j: usize,
     /// Measured length, nm.
     pub length_nm: f64,
 }
 
-/// Backbone steps in the input too short to define a direction.
-///
-/// Empty means clean; see [`crate::units::DEGENERATE_STEP_NM`] for why these must not be used as rest lengths.
+/// Backbone steps in the input too short to define a direction. Empty means clean; see
+/// [`crate::units::DEGENERATE_STEP_NM`] for why these must not be used as rest lengths.
 #[must_use]
 pub fn degenerate_backbone(pos_nm: &Positions, es: &EdgeSet, tol_nm: f64) -> Vec<DegenerateStep> {
     let n = es.edges.len().min(es.class.len());
@@ -668,9 +648,7 @@ pub fn degenerate_backbone_default(pos_nm: &Positions, es: &EdgeSet) -> Vec<Dege
 /// Per-crossover strain, for spotting designs PyfuRNAce could not close.
 #[derive(Debug, Clone, Copy)]
 pub struct CrossoverRow {
-    /// First vertex.
     pub i: usize,
-    /// Second vertex.
     pub j: usize,
     /// Length, nm.
     pub length_nm: f64,
@@ -714,13 +692,9 @@ pub fn crossover_report(
 /// The three (four with `.top`) sibling files of a design, resolved from a stem.
 #[derive(Debug, Clone)]
 pub struct DesignPaths {
-    /// `<stem>.dat`
     pub dat: PathBuf,
-    /// `<stem>_forces.txt`
     pub forces: PathBuf,
-    /// `<stem>.txt`
     pub txt: PathBuf,
-    /// `<stem>.top`
     pub top: PathBuf,
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 
-const ORIGAMI_BASE_PK: &str = "Structure:\n((((..[[[[[[..))))\nPseudoknots info:\n\
+const ONE_LOOP_PK: &str = "Structure:\n((((..[[[[[[..))))\nPseudoknots info:\n\
          {'1': {'ind_fwd': [(72, 77)], 'ind_rev': [(117, 122)], 'E': -8.5, 'dE': 0.5}}\n\n\
          Blueprint:\n";
 
@@ -11,8 +11,8 @@ fn write(name: &str, body: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn parses_the_origami_base_entry() {
-    let p = write("base.txt", ORIGAMI_BASE_PK);
+fn parses_a_one_loop_entry() {
+    let p = write("base.txt", ONE_LOOP_PK);
     let f = read_pseudoknots(&p).unwrap();
     assert_eq!(f.kissing_loops.len(), 1);
     assert!(f.incomplete.is_empty());
@@ -258,4 +258,142 @@ fn kl_pair_list_filters_by_openness() {
     let all = vec![open, closed];
     assert_eq!(kl_pair_list(&all, false).len(), 6);
     assert_eq!(kl_pair_list(&all, true).len(), 3);
+}
+
+#[test]
+fn the_sequence_line_is_read_from_the_same_place_as_the_dot_bracket() {
+    // Both readers skip blank lines and take the first whitespace-free run, so a file
+    // whose two blocks are formatted differently must still pair them correctly.
+    let text = "Sequence:\n\n  ACGUACGU  trailing\nStructure:\n((((....))))\n";
+    assert_eq!(crate::io::pyfurnace_pk::sequence_from_text(text).as_deref(), Some("ACGUACGU"));
+    assert_eq!(crate::io::pyfurnace_pk::structure_from_text(text).as_deref(), Some("((((....))))"));
+    assert_eq!(crate::io::pyfurnace_pk::sequence_from_text("Structure:\n....\n"), None);
+}
+
+#[test]
+fn a_wobble_is_not_a_pair_for_loop_matching() {
+    use crate::io::pyfurnace_pk::is_watson_crick;
+    assert!(is_watson_crick('A', 'U') && is_watson_crick('G', 'C'));
+    assert!(is_watson_crick('u', 'a'), "case is not significant");
+    // The instruction this encodes: wobbles in kissing loops are usually too weak to
+    // form, so they are not evidence of a partner.
+    assert!(!is_watson_crick('G', 'U') && !is_watson_crick('U', 'G'));
+}
+
+#[test]
+fn the_longest_run_is_antiparallel_and_reports_where_it_starts() {
+    use crate::io::pyfurnace_pk::longest_wc_run;
+    // A palindromic core inside a longer loop: the run is the core, not the whole loop.
+    let (bp, i, _) = longest_wc_run("AUCGCGAAA", "AUCGCGAAA");
+    assert_eq!(bp, 6, "UCGCGA is self-complementary");
+    assert_eq!(i, 1, "the run starts after the leading A");
+    // Two distinct four-mers that are exact complements end to end.
+    assert_eq!(longest_wc_run("GCAC", "GUGC").0, 4);
+    assert!(longest_wc_run("AAAA", "AAAA").0 < 2, "no complement at all");
+}
+
+#[test]
+fn an_undetermined_loop_is_refused_rather_than_matched_through_placeholders() {
+    use crate::io::pyfurnace_pk::{classify_unpaired, PseudoknotFile, RawPkEntry, UnpairedKlMatch};
+    // `N` must not pair anything: a placeholder-bearing loop would otherwise match every
+    // other unassigned region in the design and invent partners wholesale.
+    let mut pkf = PseudoknotFile {
+        sequence: Some("NNNNGCACNNNNGUGC".to_string()),
+        structure: Some("................".to_string()),
+        ..Default::default()
+    };
+    for (key, r) in [("a", (0, 3)), ("b", (4, 7)), ("c", (12, 15))] {
+        pkf.incomplete
+            .push((key.to_string(), RawPkEntry { ind_fwd: vec![r], ..Default::default() }));
+    }
+    let u = classify_unpaired(&pkf);
+    let by = |k: &str| u.iter().find(|x| x.key == k).unwrap().seq_match.clone().unwrap();
+    assert!(matches!(by("a"), UnpairedKlMatch::Undetermined { placeholders: 4 }));
+    match (by("b"), by("c")) {
+        (
+            UnpairedKlMatch::Unique { partner: pb, bp: nb, flanks: fb },
+            UnpairedKlMatch::Unique { partner: pc, bp: nc, flanks: fc },
+        ) => {
+            assert_eq!((pb.as_str(), nb), ("c", 4));
+            assert_eq!((pc.as_str(), nc), ("b", 4));
+            // Whole range is the duplex here, so no linker either side.
+            assert_eq!((fb, fc), ((0, 0), (0, 0)));
+        }
+        other => panic!("expected a unique couple, got {other:?}"),
+    }
+}
+
+#[test]
+fn identical_palindromic_loops_read_as_self_complementary_not_as_a_couple() {
+    use crate::io::pyfurnace_pk::{classify_unpaired, PseudoknotFile, RawPkEntry, UnpairedKlMatch};
+    // Three identical self-complementary loops. Scoring them against each other would
+    // report a tie that says nothing; the palindrome is the finding, and it says the
+    // partner is on ANOTHER copy - which is why a single copy leaves them unpaired.
+    let mut pkf = PseudoknotFile {
+        sequence: Some("AUCGCGAAA".repeat(3)),
+        structure: Some(".".repeat(27)),
+        ..Default::default()
+    };
+    for (n, key) in ["x", "y", "z"].iter().enumerate() {
+        let a = n * 9;
+        pkf.incomplete.push((
+            (*key).to_string(),
+            RawPkEntry { ind_fwd: vec![(a, a + 8)], ..Default::default() },
+        ));
+    }
+    for u in classify_unpaired(&pkf) {
+        match u.seq_match.clone().unwrap() {
+            UnpairedKlMatch::SelfComplementary { bp, flanks } => {
+                assert_eq!((bp, flanks), (6, (1, 2)), "6 bp core with 1 and 2 nt linkers");
+            }
+            other => panic!("{}: expected self-complementary, got {other:?}", u.key),
+        }
+    }
+}
+
+#[test]
+fn an_absent_sequence_gives_no_verdict_rather_than_no_complement() {
+    use crate::io::pyfurnace_pk::{classify_unpaired, PseudoknotFile, RawPkEntry};
+    let mut pkf = PseudoknotFile { structure: Some("....".to_string()), ..Default::default() };
+    pkf.incomplete
+        .push(("a".to_string(), RawPkEntry { ind_fwd: vec![(0, 3)], ..Default::default() }));
+    let u = classify_unpaired(&pkf);
+    assert!(u[0].seq_match.is_none(), "an absent sequence is an absent measurement");
+}
+
+#[test]
+fn a_unique_couple_reports_where_its_duplex_sits_inside_the_declared_range() {
+    use crate::io::pyfurnace_pk::{classify_unpaired, PseudoknotFile, RawPkEntry, UnpairedKlMatch};
+    // The RUN LENGTH alone cannot build anything: a caller needs the offset to know which
+    // nucleotides form the duplex and which are linker. Discarding it was what left a
+    // uniquely-partnered arm unusable as an assembly join site, so it is pinned here.
+    //
+    // `a` = AA GCAC, `b` = GUGC CCC: the complementary run is GCAC/GUGC, two bases into
+    // `a` and at the very start of `b`.
+    //
+    // The linker is C rather than A because `GUGCAAA` carries `UGCA`, which is its own
+    // complement - and self-complementarity is tested FIRST, so the classifier correctly
+    // reported that loop as palindromic instead of partnered. An accidental palindrome in
+    // a linker is a real hazard in fixtures, not a quirk of this one.
+    let mut pkf = PseudoknotFile {
+        sequence: Some("AAGCACGUGCCCC".to_string()),
+        structure: Some(".............".to_string()),
+        ..Default::default()
+    };
+    for (key, r) in [("a", (0, 5)), ("b", (6, 12))] {
+        pkf.incomplete
+            .push((key.to_string(), RawPkEntry { ind_fwd: vec![r], ..Default::default() }));
+    }
+    let u = classify_unpaired(&pkf);
+    let by = |k: &str| u.iter().find(|x| x.key == k).unwrap().seq_match.clone().unwrap();
+    match (by("a"), by("b")) {
+        (
+            UnpairedKlMatch::Unique { bp: na, flanks: fa, .. },
+            UnpairedKlMatch::Unique { bp: nb, flanks: fb, .. },
+        ) => {
+            assert_eq!((na, fa), (4, (2, 0)), "a: 2 linker bases before a 4 bp core");
+            assert_eq!((nb, fb), (4, (0, 3)), "b: a 4 bp core then 3 linker bases");
+        }
+        other => panic!("expected a unique couple, got {other:?}"),
+    }
 }

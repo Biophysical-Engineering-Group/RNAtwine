@@ -1,17 +1,9 @@
 //! Stiffness continuation for kissing loops built far from their cage rests.
 //!
-//! A motif cage on a loop built 1-2 nm open starts near 1e6 pN nm and its gradient
-//! dominates the first L-BFGS-B steps. When any caged loop's built geometry is farther
-//! than [`CAGE_RAMP_TRIGGER_NM`] from one of its cage rests, the cage, weld and branch
-//! stiffnesses are scaled through [`CAGE_RAMP_STAGES`] with a bounded relax per stage,
-//! then restored exactly for the final relax. Cage rest lengths never change.
-//!
-//! A second, independent continuation runs over the same loop: a duplex rest retargeted
-//! by `duplex_rest_source = "aform"` walks from its built length to the ideal across
-//! [`DUPLEX_REST_STAGE_FRACTIONS`]. That schedule is a fraction of a DISTANCE, not a
-//! stiffness scale, and it owns its own stage count — the loop runs over the union of the
-//! two and moves whichever still has a stage. The rest walk does not need a cage: on a
-//! design with no caged loop the stages run for the rests alone.
+//! When any caged loop's built geometry is farther than [`CAGE_RAMP_TRIGGER_NM`] from a
+//! cage rest, the cage, weld and branch stiffnesses are scaled through [`CAGE_RAMP_STAGES`],
+//! then restored exactly; rests never change. An independent continuation walks `aform`
+//! duplex rests from built to ideal over [`DUPLEX_REST_STAGE_FRACTIONS`], cage or not.
 //!
 //! Long-form notes: docs/numerics.md
 
@@ -20,11 +12,8 @@ use std::collections::BTreeMap;
 use crate::model::build::RelaxationCase;
 use crate::model::Termination;
 
-/// Largest |built - rest| over a loop's cage edges, nm, above which the ramp runs.
-///
-/// On the reference panel a loop pre-closed on the KL motif sits at 0.286-0.292 nm,
-/// a coarse-built loop at 0.55 nm, a pre-closed bKL at 0.82 nm and an open loop at
-/// 1.7-11 nm; 0.4 nm is the geometric midpoint of the first gap.
+/// Largest |built - rest| over a loop's cage edges, nm, above which the ramp runs: the
+/// geometric midpoint of the gap between pre-closed and coarse-built loops in the reference designs.
 pub const CAGE_RAMP_TRIGGER_NM: f64 = 0.4;
 
 /// Stiffness scale of each ramp stage, in order; the final relax runs at 1.
@@ -33,16 +22,9 @@ pub const CAGE_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 /// Iteration cap of one ramp stage. A stage is a warm start, not a result.
 pub const CAGE_RAMP_STAGE_MAXITER: usize = 3000;
 
-/// Fraction of the built -> ideal duplex rest move applied at each stage of this
-/// continuation, in order; the final relax runs at 1.
-///
-/// A **different quantity** from the cage ramp's stiffness scale, and deliberately not
-/// derived from it: the stiffness scale spans three decades because a cage gradient is
-/// what has to be tamed, whereas a rest that has to travel up to 4.4 nm needs the
-/// distance spread evenly, so this is linear in the stage index. Its LENGTH is its own
-/// too — a design with no cage walks these fractions alone, so the count is written here
-/// rather than borrowed from [`CAGE_RAMP_STAGES`]. The two schedules run over the union
-/// of their stages; where only one of them has a stage, the other simply does not move.
+/// Fraction of the built -> ideal duplex rest move applied at each stage, in order; the
+/// final relax runs at 1. Linear, because a rest travelling up to 4.4 nm needs the distance
+/// spread evenly, and its own length, since a design with no cage walks it alone.
 pub const DUPLEX_REST_STAGE_FRACTIONS: [f64; 3] = [0.25, 0.50, 0.75];
 
 /// Which duplex rests the continuation moves, and between which values.
@@ -66,16 +48,10 @@ impl RestPlan {
     }
 }
 
-/// The continuation plan for a case's retargeted duplex rests, plus `extra`.
-///
-/// Reads the ideal off the model, where `build_elastic` already wrote it, and the built
-/// length off the case's retarget record: the plan is the interval between them, not a
-/// re-measurement. Empty under `duplex_rest_source = "built"` with an empty `extra`.
-///
-/// `extra` carries any other `(edge, length it rested at before)` move the assembly made
-/// — the cage-boundary brace's, today. An edge already in the retarget record keeps that
-/// record's starting length, which is its BUILT one, so a rest two passes moved still
-/// walks from where the design drew it and is written once.
+/// The continuation plan for a case's retargeted duplex rests, plus `extra`: from the built
+/// length in the retarget record to the ideal already on the model. `extra` carries other
+/// `(edge, previous rest)` moves (the cage-boundary brace); an edge in both keeps its BUILT
+/// start and is written once.
 #[must_use]
 pub fn rest_plan(case: &RelaxationCase, extra: &[(usize, f64)]) -> RestPlan {
     let m = &case.model.stretch;
@@ -94,10 +70,8 @@ pub fn rest_plan(case: &RelaxationCase, extra: &[(usize, f64)]) -> RestPlan {
     p
 }
 
-/// Put every planned rest at `built + frac * (ideal - built)`.
-///
-/// `frac = 1.0` writes the ideal exactly rather than an interpolation of it, so the final
-/// relax runs on the assembled value the way the stiffness ramp does.
+/// Put every planned rest at `built + frac * (ideal - built)`; `frac = 1.0` writes the
+/// ideal exactly.
 pub fn set_rest_fraction(model: &mut crate::solve::ElasticModel, plan: &RestPlan, frac: f64) {
     for (k, &i) in plan.edges.iter().enumerate() {
         model.stretch.rest_len[i] = if frac >= 1.0 {
@@ -113,7 +87,6 @@ pub fn set_rest_fraction(model: &mut crate::solve::ElasticModel, plan: &RestPlan
 pub struct RestStage {
     /// Fraction of the built -> ideal move applied at this stage.
     pub frac: f64,
-    /// Iterations the stage took.
     pub n_iter: usize,
     /// Energy at the stage's end, under the interpolated rests — not comparable to the
     /// final energy.
@@ -182,9 +155,7 @@ impl RampPlan {
     }
 }
 
-/// Measure every caged loop's cage against the built geometry.
-///
-/// Reads the case only; a plan that does not run leaves the fold untouched.
+/// Measure every caged loop's cage against the built geometry; reads the case only.
 #[must_use]
 pub fn plan(case: &RelaxationCase, trigger_nm: f64) -> RampPlan {
     let m = &case.model.stretch;
@@ -211,7 +182,6 @@ pub fn plan(case: &RelaxationCase, trigger_nm: f64) -> RampPlan {
 pub struct RampStage {
     /// Stiffness scale on the cage edges.
     pub scale: f64,
-    /// Iterations the stage took.
     pub n_iter: usize,
     /// Energy at the stage's end, under the scaled stiffness — not comparable to the
     /// final energy.

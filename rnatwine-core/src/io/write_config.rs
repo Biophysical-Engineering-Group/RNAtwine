@@ -3,6 +3,8 @@
 //! Header, box line, and trailing columns are carried through unmodified.
 //!
 //! `a1`/`a3` are not derivable from backbone positions alone: supply `pos_built` to refit them via a per-nucleotide rotation, otherwise they are copied unchanged.
+//!
+//! Long-form notes: docs/term_reference.md
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -115,7 +117,7 @@ pub fn render_configuration_from_str(
     Ok(out)
 }
 
-/// Normalise with Python's `v / max(norm(v), 1e-12)` floor.
+/// Normalise as `v / max(norm(v), 1e-12)`.
 fn unit(v: Vec3) -> Vec3 {
     let n = crate::geom::norm(v).max(1e-12);
     [v[0] / n, v[1] / n, v[2] / n]

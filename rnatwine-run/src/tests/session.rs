@@ -93,6 +93,7 @@ fn the_export_summary_line_carries_all_four_numbers() {
         seq_source: "from the .top".into(),
         crossover_steps: (20, 17, 2, 1),
         crossover_notes: Vec::new(),
+        placement_census: vec![("stacks", 22), ("linkers", 11)],
         // The propagated walk is not the default, so the fixture carries no
         // `prop` row; `stack_runs` is one entry per coarse segment, unspanned.
         stack_prop: Vec::new(),
@@ -279,4 +280,181 @@ fn the_view_and_the_exporter_ask_for_the_same_options() {
         rnatwine_pdb::ExportOptions::default(),
         "this test is only meaningful while the two can differ"
     );
+}
+
+// ── growing an assembly one unit at a time ───────────────────────────────
+
+#[test]
+fn a_unit_placed_clear_of_the_structure_reads_no_overlap() {
+    // The accessibility test: zero means the unit can go there without starting inside
+    // what is already built.
+    let existing = Positions::from_rows(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]]);
+    let clear = [[20.0, 0.0, 0.0], [20.5, 0.0, 0.0]];
+    assert_eq!(crate::session::overlap_count(&existing, &clear), 0);
+}
+
+#[test]
+fn a_unit_placed_inside_the_structure_counts_each_buried_nucleotide() {
+    // Counted per NUCLEOTIDE of the new unit rather than per pair: what matters is how
+    // much of the unit is buried, and one blocking neighbour buries a nucleotide.
+    let existing = Positions::from_rows(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]]);
+    let on_top = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [30.0, 0.0, 0.0]];
+    assert_eq!(crate::session::overlap_count(&existing, &on_top), 2);
+}
+
+#[test]
+fn accessibility_uses_the_reports_own_clash_distance() {
+    // Reusing the report's constant rather than inventing a radius: a placement the
+    // report would call a clash is a placement growth refuses.
+    let c = rnatwine_core::analysis::report::CLASH_CUTOFF_NM;
+    let existing = Positions::from_rows(&[[0.0, 0.0, 0.0]]);
+    assert_eq!(crate::session::overlap_count(&existing, &[[c * 0.99, 0.0, 0.0]]), 1);
+    assert_eq!(crate::session::overlap_count(&existing, &[[c * 1.01, 0.0, 0.0]]), 0);
+}
+
+#[test]
+fn a_growth_run_is_reproducible_from_its_seed() {
+    // The arm order is the only randomness in a run, so one seed must give one run.
+    let order = |seed: u64| {
+        let mut r = crate::session::Rng::new(seed);
+        let mut v: Vec<usize> = (0..24).collect();
+        r.shuffle(&mut v);
+        v
+    };
+    assert_eq!(order(7), order(7), "the same seed must give the same arm order");
+    assert_ne!(order(7), order(8), "different seeds should differ");
+    let mut sorted = order(7);
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..24).collect::<Vec<_>>(), "a shuffle must be a permutation");
+}
+
+#[test]
+fn every_arm_is_tried_first_for_some_seed() {
+    // The FIRST arm that clears is the one taken, so a shuffle that never moved the first
+    // element would quietly bias which arm a unit attaches through.
+    let mut first: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    for seed in 0..200 {
+        let mut r = crate::session::Rng::new(seed);
+        let mut v: Vec<usize> = (0..5).collect();
+        r.shuffle(&mut v);
+        first.insert(v[0]);
+    }
+    assert_eq!(first.len(), 5, "every arm should be tried first for some seed: {first:?}");
+}
+
+#[test]
+fn mean_residue_mass_reads_the_four_bases_and_averages_unknowns() {
+    use crate::session::mean_residue_mass;
+    assert!(
+        (mean_residue_mass("AGCU").unwrap() - (329.21 + 345.21 + 305.18 + 306.17) / 4.0).abs()
+            < 1e-9
+    );
+    assert!((mean_residue_mass("aaaa").unwrap() - 329.21).abs() < 1e-9);
+    assert!((mean_residue_mass("N").unwrap() - mean_residue_mass("AGCU").unwrap()).abs() < 1e-9);
+    assert!(mean_residue_mass("").is_none());
+}
+
+#[test]
+fn a_concentration_converts_to_the_occupancy_over_the_same_sphere() {
+    use crate::session::occupancy_for_mg_ml;
+    // 1000 nucleotides of 321.44 g/mol in a sphere of V nm^3: concentration N m / (N_A V)
+    // and occupancy 0.5 N / V must describe the same structure.
+    let (n, m, v) = (1000.0, 321.44, 2.0e6_f64);
+    let mg_ml = n * m / 6.022_140_76e23 / (v * 1e-24);
+    let occ = occupancy_for_mg_ml(mg_ml, m);
+    assert!((occ - 0.5 * n / v).abs() < 1e-12, "{occ} vs {}", 0.5 * n / v);
+    // and the round figure the flag help quotes: 50 mg/mL is about 4.7 %
+    assert!((occupancy_for_mg_ml(50.0, 321.44) - 0.0468).abs() < 5e-4);
+}
+
+#[test]
+fn growth_positions_round_trip_through_a_pos_file() {
+    use crate::session::{read_positions_nm, write_positions_nm};
+    let rows = vec![[1.25, -2.5, 3.0], [0.000_001, 12.345_678, -0.5]];
+    let pos = rnatwine_core::geom::Positions::from_rows(&rows);
+    let p = scratch("pos_round_trip").join("x.pos");
+    write_positions_nm(&p, &pos, 1, 2).expect("write");
+    let back = read_positions_nm(&p).expect("read");
+    assert_eq!(back.len(), 2);
+    for i in 0..2 {
+        for k in 0..3 {
+            assert!((back.row(i)[k] - pos.row(i)[k]).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn c1_prime_sites_are_read_from_an_mmcif_in_file_order_and_in_nm() {
+    use crate::session::positions_from_cif_c1;
+    let cif = "data_x\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n\
+_atom_site.label_atom_id\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n\
+ATOM 1 P P 1.0 2.0 3.0\nATOM 2 C C1' 10.0 20.0 30.0\nATOM 3 C \"C1'\" -5.0 0.0 5.0\n#\n";
+    let p = scratch("cif_c1").join("x.cif");
+    std::fs::write(&p, cif).expect("write");
+    let pos = positions_from_cif_c1(&p).expect("read");
+    assert_eq!(pos.len(), 2);
+    assert_eq!(pos.row(0), [1.0, 2.0, 3.0]);
+    assert_eq!(pos.row(1), [-0.5, 0.0, 0.5]);
+}
+
+#[test]
+fn the_growth_estimate_matches_the_runs_it_was_fitted_on() {
+    use crate::session::{growth_copies_within, growth_time_estimate};
+    // 3-arm (197 nt) grown 2 -> 110 one unit at a time took 11.8 h; 4-arm (252 nt) 2 -> 104
+    // took 11.8 h. The fit is pooled over both tiles, so each lands within its ~30% spread.
+    for (nt, to, hours) in [(197usize, 110usize, 11.8f64), (252, 104, 11.8)] {
+        let e = growth_time_estimate(nt, 2, to, 1);
+        assert_eq!(e.relaxes, to - 2);
+        let h = e.seconds / 3600.0;
+        assert!(
+            (h / hours - 1.0).abs() < 0.35,
+            "{nt} nt to {to}: estimated {h:.1} h against {hours} h"
+        );
+        assert!(e.low_s < e.seconds && e.seconds < e.high_s);
+    }
+    // chunking: fewer relaxes, less time
+    let (one, five) = (growth_time_estimate(252, 1, 100, 1), growth_time_estimate(252, 1, 100, 5));
+    assert!(five.relaxes * 5 >= 99 && five.relaxes < one.relaxes && five.seconds < one.seconds);
+    // the inverse agrees with the forward estimate
+    let n = growth_copies_within(252, 1, one.seconds, 1);
+    assert!((99..=101).contains(&n), "{n}");
+    assert_eq!(growth_time_estimate(252, 50, 50, 1).relaxes, 0);
+}
+
+#[test]
+fn loop_roles_resolve_given_over_saved_over_the_default_and_refuse_a_stranger() {
+    use rnatwine_core::model::loop_roles::{Role, Roles, Source};
+    // A synthetic design with two declared loops, in a fresh scratch directory so the
+    // roles file written beside it starts absent.
+    let fx = rnatwine_fixture::labelled("session-loop-roles", "closed");
+    let mut f = DesignFiles::discover(&fx.dat).expect("discover");
+    let flags = Flags::adopted();
+    let base = crate::session::loop_roles(&f, &flags).expect("default roles");
+    assert_eq!(base.len(), 2, "both declared loops take a role");
+    assert!(base.iter().all(|l| l.source == Source::Default && l.role == l.default));
+    let key = base[0].key.clone();
+    let flip = if base[0].role == Role::Close { Role::Open } else { Role::Close };
+    // saved beats the default
+    let mut saved = base.clone();
+    saved[0].role = flip;
+    crate::session::save_roles(&f, &saved).expect("save");
+    let s = crate::session::loop_roles(&f, &flags).expect("saved roles");
+    assert_eq!((s[0].role, s[0].source), (flip, Source::Saved));
+    // given beats saved
+    let mut g = Roles::new();
+    g.insert(key.clone(), Role::Join);
+    f.roles = Some(g);
+    let s = crate::session::loop_roles(&f, &flags).expect("given roles");
+    assert_eq!((s[0].role, s[0].source), (Role::Join, Source::Given));
+    // a loop the design does not declare is refused, by name
+    let mut bad = Roles::new();
+    bad.insert("no_such_loop".into(), Role::Open);
+    f.roles = Some(bad);
+    let e = crate::session::loop_roles(&f, &flags).expect_err("a stranger is refused");
+    assert!(format!("{e:#}").contains("no_such_loop"), "{e:#}");
+    // the legacy rule closes every loop nobody named
+    f.roles = None;
+    std::fs::remove_file(crate::session::roles_path(&f)).expect("remove roles file");
+    let legacy = crate::session::loop_roles(&f, &Flags::legacy_python()).expect("legacy");
+    assert!(legacy.iter().all(|l| l.role == Role::Close));
 }

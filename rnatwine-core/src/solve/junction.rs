@@ -1,7 +1,5 @@
 //! Junctions between helical stacks: how they are found, classified (`coaxial` /
-//! `crossover` / `linker`), and assigned a rest angle.
-//!
-//! `COAXIAL_K_THETA` is reporting only - it never enters the energy.
+//! `crossover` / `linker`), and assigned a rest angle. `COAXIAL_K_THETA` is reporting only.
 //!
 //! A single design's coaxial angles must not be read as strain; pass
 //! `reference_angles` from an undeformed sibling, or rest angles fall back to
@@ -150,10 +148,8 @@ pub fn bp_frames(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Mat3> {
     out
 }
 
-/// Unit helical axis of a stack, fitted as a screw axis (frame-to-frame rotation).
-///
-/// Its accuracy on inter-stack angles is weaker than that suggests (domain rule 7);
-/// use `reference_angles` rather than reading this directly as strain.
+/// Unit helical axis of a stack, fitted as a screw axis (frame-to-frame rotation). Weak on
+/// inter-stack angles: use `reference_angles` rather than reading it as strain.
 #[must_use]
 pub fn stack_axis(pos: &Positions, pairs: &[(usize, usize)]) -> Vec3 {
     let mids = bp_midpoints(pos, pairs);
@@ -176,13 +172,12 @@ pub fn stack_axis(pos: &Positions, pairs: &[(usize, usize)]) -> Vec3 {
     if axes.is_empty() {
         return fallback();
     }
-    // Resolve the eigenvector sign ambiguity against the first estimate, then
-    // average. Python: `A *= np.sign(A @ A[0])[:, None]`.
+    // Resolve the eigenvector sign ambiguity against the first estimate, then average.
     let first = axes[0];
     let mut acc = [0.0; 3];
     for a in &axes {
-        // `np.sign(0.0)` is 0.0, which zeroes that row; reproduced exactly rather
-        // than defaulting an exactly-orthogonal estimate to +1.
+        // A zero dot product zeroes that row (sign 0), reproduced exactly rather than defaulting
+        // to +1.
         let s = {
             let d = dot(*a, first);
             if d > 0.0 {
@@ -428,11 +423,8 @@ pub fn junction_report(junctions: &[Junction]) -> Vec<JunctionReportRow> {
 /// One row of [`junction_report`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct JunctionReportRow {
-    /// First stack.
     pub body_a: usize,
-    /// Second stack.
     pub body_b: usize,
-    /// Classification.
     pub kind: JunctionKind,
     /// Unpaired linker length.
     pub n_linker: usize,

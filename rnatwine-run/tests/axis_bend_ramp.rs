@@ -2,7 +2,7 @@
 //! attached, the calibrated stiffness comes back exactly for the final relax, and the
 //! gradient ratio is measured from the built geometry under that stiffness.
 //!
-//! Registry-gated: prints a SKIP notice when `RNATWINE_DESIGNS` is unset.
+//! Every design here is generated, so the checks hold with no registry configured.
 
 use rnatwine_core::config::Flags;
 use rnatwine_core::model::build::{build_case, CaseOptions};
@@ -11,10 +11,10 @@ use rnatwine_core::solve::axisbend::{
     AXIS_BEND_RAMP_STAGES, AXIS_BEND_RAMP_STAGE_MAXITER, K_AXIS_BEND,
 };
 
-mod common;
+use rnatwine_fixture as fx;
 
-fn case_for(name: &str, flags: &Flags) -> Option<rnatwine_core::model::build::RelaxationCase> {
-    let d = common::optional_design(name)?;
+fn case_for(name: &str, flags: &Flags) -> rnatwine_core::model::build::RelaxationCase {
+    let d = fx::labelled("axis-bend-ramp", name);
     let mut o = CaseOptions::new();
     o.min_kl_bp = Some(flags.min_bp);
     o.kl_template_source = flags.kl_template_source;
@@ -22,7 +22,7 @@ fn case_for(name: &str, flags: &Flags) -> Option<rnatwine_core::model::build::Re
     o.kl_bkl_motif = flags.kl_bkl_motif;
     o.kl_flank_motif = flags.kl_flank_motif;
     o.elastic.crossover_rest_source = flags.crossover_rest_source;
-    Some(build_case(&d.dat, &d.forces, &d.txt, &o).expect("builds"))
+    build_case(&d.dat, &d.forces, &d.txt, &o).expect("builds")
 }
 
 fn fold(
@@ -50,10 +50,8 @@ fn fold(
 fn the_ramp_runs_every_stage_and_hands_back_the_calibrated_stiffness() {
     let mut flags = Flags::adopted();
     flags.axis_bend = true;
-    let mut seen = 0;
-    for name in ["origami_base", "3HT"] {
-        let Some(mut case) = case_for(name, &flags) else { continue };
-        seen += 1;
+    for name in ["closed", "bare"] {
+        let mut case = case_for(name, &flags);
         let (r, st) = fold(&mut case);
         assert_eq!(st.axis_bend_ramp.len(), AXIS_BEND_RAMP_STAGES.len(), "{name}");
         for (s, &scale) in st.axis_bend_ramp.iter().zip(AXIS_BEND_RAMP_STAGES.iter()) {
@@ -79,9 +77,6 @@ fn the_ramp_runs_every_stage_and_hands_back_the_calibrated_stiffness() {
             r.relax.termination_label()
         );
     }
-    if seen == 0 {
-        eprintln!("{}", rnatwine_core::registry::skip_notice("the axis-bend ramp check"));
-    }
 }
 
 #[test]
@@ -89,10 +84,7 @@ fn without_the_flag_there_is_no_term_and_no_ramp() {
     let flags = Flags::adopted();
     let mut off = flags.clone();
     off.axis_bend = false;
-    let Some(mut case) = case_for("origami_base", &off) else {
-        eprintln!("{}", rnatwine_core::registry::skip_notice("the axis-bend ramp off check"));
-        return;
-    };
+    let mut case = case_for("closed", &off);
     let mut st = AssemblyState::default();
     pipeline::fold_plain_observed(
         &mut case,

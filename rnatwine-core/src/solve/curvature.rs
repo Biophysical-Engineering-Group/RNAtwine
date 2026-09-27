@@ -1,14 +1,9 @@
 //! Helix curvature: how far the duplex axis turns per base-pair step.
 //!
-//! The truss constrains only distances inside a step, and a step can turn without
-//! changing any of them, so axis curvature is otherwise unpriced. Stiffness comes from
-//! the dsRNA bending persistence length; above [`CURV_THRESHOLD_DEG`] a quartic wall
-//! rises to [`CURV_CEILING_DEG`], the largest turn the atomistic exporter can build.
-//!
-//! [`CurvScale`] chooses the scale the rate is read at, and it is the choice that
-//! decides whether the wall prices coherent bending or site roughness.
-//!
-//! Angles are radians internally and degrees at the reporting surface.
+//! A step can turn the axis without changing any truss distance, so curvature is otherwise
+//! unpriced. Stiffness comes from the dsRNA persistence length; above [`CURV_THRESHOLD_DEG`]
+//! a quartic wall rises to [`CURV_CEILING_DEG`]. Radians internally, degrees at the
+//! reporting surface.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -27,33 +22,18 @@ pub const LP_NM: f64 = 60.0;
 /// dsRNA bending modulus, pN*nm^2: `B = kT * Lp`.
 pub const B_BEND: f64 = KT_PN_NM * LP_NM;
 
-/// Weight of the middle axis estimate in the three-term comb, `-2 cos(2 * twist)`.
-///
-/// The single-window axis carries a bend-phase error at TWICE the helical frequency
-/// (period 5.5 steps), which is what makes a raw rung-cross-product reading swing
-/// between 0 and 2x the true curvature. Weights `(1, w, 1)` at one-step spacing sum
-/// that harmonic to `w + 2 cos(2 * twist)`, so this value cancels it identically.
-/// From `model::aform::TWIST_DEG` = 32.73 deg, which is the twist the rung phase
-/// advances by per step. Guarded against that constant by
-/// `the_comb_weight_is_the_second_harmonic_of_the_a_form_twist`.
-///
-/// The measured screw twist of `aform::s_fwd` is 32.7009 deg, which would give
-/// -0.832_504; the 0.2% difference moves the gain by 3e-4 and the declared A-form
-/// target is the documented value, so it is the one taken.
+/// Weight of the middle axis estimate in the three-term comb, `-2 cos(2 * twist)`: weights
+/// `(1, w, 1)` cancel the single-window bend-phase error at twice the helical frequency. From
+/// `model::aform::TWIST_DEG` = 32.73 deg (guarded by a unit test).
 pub const AXIS_COMB_W: f64 = -0.830_656_828_7;
 
-/// Consecutive base pairs one PER-STEP curvature reading spans.
-///
-/// Three rungs per axis estimate, three estimates per comb, two combs per reading.
-/// A kink at one step therefore reaches readings up to two steps either side of it.
+/// Consecutive base pairs one PER-STEP curvature reading spans; a kink at one step reaches
+/// readings up to two steps either side.
 pub const CURV_WINDOW_BP: usize = 6;
 
-/// Consecutive base pairs one COHERENT curvature reading spans — one helical turn.
-///
-/// A-form advances 32.73 deg of twist per step, so 11 steps is 360 deg and a window
-/// this long averages the rung phase over a whole turn. The two combs it reduces to
-/// sit 6 steps apart ([`CurvScale::baseline_steps`]), which is the length the net
-/// axis turn is divided by.
+/// Consecutive base pairs one COHERENT curvature reading spans: one helical turn (11 steps
+/// of 32.73 deg). Its two combs sit 6 steps apart ([`CurvScale::baseline_steps`]), the
+/// length the net axis turn is divided by.
 pub const CURV_COHERENT_WINDOW_BP: usize = 11;
 
 /// Longest window either scale uses, for stack array sizing.
@@ -65,25 +45,16 @@ const CURV_AXES_MAX: usize = CURV_WINDOW_MAX_BP - 2;
 /// Combs at [`CURV_WINDOW_MAX_BP`]: one per three consecutive window axes.
 const CURV_COMBS_MAX: usize = CURV_WINDOW_MAX_BP - 4;
 
-/// What the calibrated observable is reduced to before the wall reads it.
-///
-/// Both scales use the SAME comb axis estimator and the SAME derived threshold and
-/// ceiling; they differ only in how far apart the two combs a reading compares are.
+/// What the calibrated observable is reduced to before the wall reads it; both scales share
+/// the comb estimator, threshold and ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CurvScale {
-    /// Adjacent combs: the axis turn across ONE base-pair step.
-    ///
-    /// HIGH-PASS. Independent per-site scatter of 0.005 nm on a straight built stack
-    /// reads as a median 7.5 deg/step, and on a bent stack the per-window readings sum
-    /// to many times the net axis turn, so the wall prices site roughness rather than
-    /// coherent bending. Kept for comparison, not for use.
+    /// Adjacent combs: the axis turn across ONE step. HIGH-PASS (per-site scatter reads as
+    /// curvature); kept for comparison, not for use.
     PerStep,
-    /// The window's NET axis turn divided by the steps between the two combs.
-    ///
-    /// The per-step readings of a window are rotation vectors whose sum telescopes to
-    /// this endpoint difference, so this is the mean rate of the window's actual axis
-    /// turn rather than the sum of per-window magnitudes. Incoherent site scatter
-    /// cancels in that sum; a coherent bend does not.
+    /// The window's NET axis turn divided by the steps between the two combs: the per-step
+    /// rotation vectors telescope to this, so incoherent site scatter cancels and a coherent
+    /// bend does not.
     #[default]
     Coherent,
 }
@@ -92,7 +63,6 @@ impl CurvScale {
     /// Every accepted name, in the order a panel offers them.
     pub const NAMES: [&'static str; 2] = ["coherent", "per_step"];
 
-    /// The config name.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -141,105 +111,50 @@ impl CurvScale {
 /// Shortest stack that yields a PER-STEP reading, base pairs — one window's worth.
 pub const MIN_CURV_BP: usize = CURV_WINDOW_BP;
 
-/// Gain of the comb observable against true axis curvature.
-///
-/// Median over bend phase of the reading on a duplex bent at a known uniform rate,
-/// 0.5 to 8 deg/bp. Folded into [`K_CURV`] as `1 / gain^2`, as `twist::TWIST_OBS_GAIN` is.
+/// Gain of the comb observable against true axis curvature (median over bend phase, 0.5 to
+/// 8 deg/bp); folded into [`K_CURV`] as `1 / gain^2`, as `twist::TWIST_OBS_GAIN` is.
 pub const CURV_OBS_GAIN: f64 = 0.995;
 
 /// Per-step curvature stiffness, pN*nm/rad^2: `B / h`, in the observable's coordinate.
 pub const K_CURV: f64 = (B_BEND / RISE_NM) / (CURV_OBS_GAIN * CURV_OBS_GAIN);
 
-/// Curvature the harmonic carries alone, degrees per step.
-///
-/// The thermal scale at the scale that matters for back-mapping: an 11-bp segment
-/// (3.09 nm) has rms bend `sqrt(L / Lp)` = 13.0 deg, or 1.18 deg per step spread
-/// coherently. Below this a stack is doing nothing a duplex does not do at 300 K.
+/// Curvature the harmonic carries alone, degrees per step: the thermal rms bend of an 11-bp
+/// segment, `sqrt(L / Lp)` = 13.0 deg, spread coherently (1.18 deg per step).
 pub const CURV_THRESHOLD_DEG: f64 = 1.2;
 
-/// Curvature the wall makes prohibitive, degrees per step.
-///
-/// Inner-fibre compression, which binds well before arc injectivity does. Bending at
-/// curvature `k` scales every axial spacing at radial offset `r` on the inside of the
-/// bend by `(1 - k*r)`. The one covalent distance here with an established physical
-/// floor is the backbone step: `units::COVALENT_STEP_LOWER_NM` 0.40 against
-/// `units::COVALENT_STEP_MEDIAN_NM` 0.51 leaves 21.57% of compression available.
-/// Requiring no more than that of the extreme fibre of the ATOMISTIC duplex — the
-/// criterion is whether a PDB can be built, not whether coarse sites can be placed —
-/// at its measured radial extent 1.102 nm (largest heavy-atom offset from the axis
-/// over the 11-bp pieces of an exported duplex, the same quantity
-/// `rnatwine_pdb::place`'s `radial_extent` takes):
-///
-/// `k <= 0.215_686 / 1.102 = 0.195_7 rad/nm`, and `h * k = 0.055_0 rad = 3.15 deg`.
-///
-/// Applying the same allowance at the COARSE backbone radius 0.755 nm instead would
-/// give 4.60 deg/step; the atomistic fibre is the back-mappable one and is taken.
-/// `rnatwine_pdb::place::bend_bound_deg`'s arc-injectivity limit is 7.8-8.3 deg/step
-/// over 4 to 11 bp, so compression binds first by a factor of ~2.5.
+/// Curvature the wall makes prohibitive, degrees per step: inner-fibre compression of the
+/// ATOMISTIC duplex binds first (`(1 - k*r)` against the backbone step's 21.57% allowance),
+/// so at the exported radial extent 1.102 nm `k <= 0.195_7 rad/nm` and `h * k = 3.15 deg`.
+/// `rnatwine_pdb::place::bend_bound_deg` is ~2.5x looser.
 pub const CURV_CEILING_DEG: f64 = 3.15;
 
 /// Wall energy at the ceiling, pN*nm — 100 kT, a barrier rather than a constraint.
 pub const CURV_WALL_CEIL_PN_NM: f64 = 100.0 * KT_PN_NM;
 
-/// Rung-cross-product norm at which a window's axis is numerically absent, nm^2.
-///
-/// Below this the cross product is round-off and even its sign is meaningless. It is a
-/// floor on the arithmetic, not the criterion for using a window — that is
-/// [`AXIS_COND_LO`], which sits at 1.44e-4 nm^2, six decades above it.
+/// Rung-cross-product norm at which a window's axis is numerically absent, nm^2: a floor on
+/// the arithmetic, six decades below the conditioning criterion [`AXIS_COND_LO`].
 pub const CURV_DEGENERATE_NM2: f64 = 1.0e-10;
 
-/// Cross product of two consecutive rung differences on an ideal A-form step, nm^2.
-///
-/// The unit the axis-estimate conditioning is measured in. Derived from the five duplex
-/// parameters: the rung's axial component is common to both rungs and cancels in the
-/// difference, so `|g| = 4 r_bb sin(delta/2) sin(tau/2)` = 0.5550 nm and the two
-/// differences are separated by the twist `tau`, giving `|g|^2 sin(tau)`. Guarded
-/// against `model::helixfit`'s constants by
-/// `the_a_form_cross_product_is_the_conditioning_unit`.
+/// Cross product of two consecutive rung differences on an ideal A-form step, nm^2, the unit
+/// of axis-estimate conditioning: `|g| = 4 r_bb sin(delta/2) sin(tau/2)` = 0.5550 nm, giving
+/// `|g|^2 sin(tau)`.
 pub const AXIS_CROSS_AFORM_NM2: f64 = 0.166_565;
 
-/// Thermal twist fluctuation of one base-pair step, degrees.
-///
-/// `sqrt(kT h / C)` from the twist term's own torsional modulus
-/// [`crate::solve::twist::C_TORSION`] and rise: the angle a duplex step's twist wanders
-/// by at 300 K. A-form's 32.73 deg is 10.8 of these.
+/// Thermal twist fluctuation of one base-pair step, degrees: `sqrt(kT h / C)` from
+/// [`crate::solve::twist::C_TORSION`] and the rise.
 pub const TWIST_THERMAL_SIGMA_DEG: f64 = 3.037_2;
 
-/// Conditioning at and below which a window carries no axis and is not priced.
-///
-/// The angle between two consecutive rung differences IS the local helical twist, and
-/// the cross product of them is the window axis. At zero twist the two are parallel: the
-/// axis has no direction, and the cross product REVERSES as the twist passes through
-/// zero, so the reading jumps to 180 deg/step and the energy with it. Measured on a
-/// synthetic stack built at 8 deg of twist per step, a 0.02 nm displacement of one site
-/// takes the reading from 0 to 180 deg/step and adds 2954 pN*nm per window — a
-/// discontinuity the line search cannot cross, and the reason a harmonic on this
-/// observable tore two panel designs apart while the wall, whose gradient is zero almost
-/// everywhere, never met it.
-///
-/// Placed at ONE thermal twist fluctuation ([`TWIST_THERMAL_SIGMA_DEG`]): a step whose
-/// twist is within one fluctuation of zero is within one fluctuation of reversing, so
-/// its axis sign is not determined. Expressed in units of [`AXIS_CROSS_AFORM_NM2`], and
-/// guarded by `the_taper_band_is_the_thermal_twist_fluctuation`.
+/// Conditioning at and below which a window carries no axis and is not priced: at zero twist
+/// the cross product reverses and the reading jumps to 180 deg/step. ONE thermal twist
+/// fluctuation ([`TWIST_THERMAL_SIGMA_DEG`]), in units of [`AXIS_CROSS_AFORM_NM2`].
 pub const AXIS_COND_LO: f64 = 0.000_866_98;
 
-/// Conditioning at and above which a window is priced at full stiffness.
-///
-/// Five thermal fluctuations of twist, 15.19 deg per step — a twist that far from zero
-/// is not a fluctuation. A-form's own conditioning is 1.0 by construction, 9.4x above
-/// this edge, so no window of a duplex the design drew is tapered at all: measured
-/// across the ten-design panel, the smallest BUILT conditioning is reported on the
-/// `axis bend` line.
+/// Conditioning at and above which a window is priced at full stiffness: five thermal twist
+/// fluctuations. A-form sits at 1.0, 9.4x above, so no drawn duplex window is tapered.
 pub const AXIS_COND_HI: f64 = 0.106_557;
 
-/// Stages the wall's ceiling energy is raised through before the final relax.
-///
-/// Same shape and the same three decades as [`crate::solve::cageramp::CAGE_RAMP_STAGES`],
-/// for the same reason: the wall is stiff enough that a structure which has to reorganise
-/// globally cannot do it with the wall already rigid. The line search collapses at the
-/// first step and the run exits near its built coordinates. Softening the wall by three
-/// decades lets the reorganisation happen, then the wall is restored to full strength for
-/// the final relax, which is the one that is reported.
+/// Stages the wall's ceiling energy is raised through before the final relax (as
+/// [`crate::solve::cageramp::CAGE_RAMP_STAGES`]); the final relax runs at full strength.
 pub const CURV_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 
 /// Iteration cap per ramp stage, as [`crate::solve::cageramp::CAGE_RAMP_STAGE_MAXITER`].
@@ -250,18 +165,14 @@ pub const CURV_RAMP_STAGE_MAXITER: usize = 3000;
 pub struct CurvRampStage {
     /// Multiplier on [`CURV_WALL_CEIL_PN_NM`] this stage ran at.
     pub scale: f64,
-    /// Iterations the stage took.
     pub n_iter: usize,
     /// Energy at the end of the stage, pN*nm.
     pub energy: f64,
-    /// How the stage terminated.
     pub termination: crate::model::Termination,
 }
 
-/// One curvature reading: the pair indices `(a, b)` its window spans.
-///
-/// Fixed capacity so the energy path allocates nothing; `n_bp` says how much of
-/// `pairs` is live and comes from [`CurvScale::window_bp`].
+/// One curvature reading: the pair indices its window spans. Fixed capacity so the energy
+/// path allocates nothing; `n_bp` says how much of `pairs` is live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CurvWindow {
     /// The window's base pairs, 5' to 3' along the segment.
@@ -271,13 +182,11 @@ pub struct CurvWindow {
 }
 
 impl CurvWindow {
-    /// The live base pairs.
     #[must_use]
     pub fn bp(&self) -> &[(usize, usize)] {
         &self.pairs[..self.n_bp]
     }
 
-    /// Combs this window reduces to.
     #[must_use]
     pub fn n_combs(&self) -> usize {
         self.n_bp - 4
@@ -290,11 +199,9 @@ impl CurvWindow {
     }
 }
 
-/// Windows to restrain, and the base-pair steps each reading spans.
-///
-/// The span runs between the two reduced combs' centres, so a reading names interior
-/// steps of its stack; the outermost two steps of every stack carry none.
-/// `exclude_pairs` drops a window touching any of them.
+/// Windows to restrain, and the base-pair steps each reading spans (between the two
+/// reduced combs' centres, so the outermost two steps of a stack carry none). `exclude_pairs`
+/// drops a window touching any of them.
 #[must_use]
 pub fn curv_windows(
     segments: &[Vec<(usize, usize)>],
@@ -324,19 +231,9 @@ pub fn curv_windows(
     out
 }
 
-/// Cut each stack where its BUILT reading says the duplex register does not continue.
-///
-/// The seam merge joins two stacks that stack end to end at the built geometry, but end-
-/// to-end stacking does not make the pairing register continue: where it does not, a
-/// window spanning the join reads a turn no duplex step makes — 87 to 95 deg/step on the
-/// panel's largest designs. Such a window is not a bend to be priced or a bend to be
-/// declined; the stack simply ends there. Cutting the run at the step the reading is
-/// attributed to leaves each piece a single register, which is what the observable and
-/// the rod energy both assume.
-///
-/// Cuts are found at [`CurvScale::PerStep`], the finest attribution available: a
-/// coherent window spans six steps and cannot say which one broke. Returns the split
-/// segments and the number of cuts made.
+/// Cut each stack where its BUILT reading says the duplex register does not continue: a window
+/// across such a seam join reads a turn no duplex step makes. Cuts use [`CurvScale::PerStep`];
+/// returns the split segments and the number of cuts.
 #[must_use]
 pub fn split_at_register_breaks(
     segments: &[Vec<(usize, usize)>],
@@ -398,12 +295,9 @@ fn d_unit_dot(u_hat: Vec3, u_len: f64, t: Vec3) -> Vec3 {
     scale(sub(t, scale(u_hat, s)), 1.0 / u_len)
 }
 
-/// Smoothstep taper on one axis estimate's conditioning, and its derivative.
-///
-/// C1 at both edges — value and slope both zero at [`AXIS_COND_LO`] and both flat at
-/// [`AXIS_COND_HI`] — so a window entering or leaving the band moves the energy and the
-/// gradient continuously. A hard cut would not: it would step the energy by the whole of
-/// that window's contribution.
+/// Smoothstep taper on one axis estimate's conditioning, and its derivative: C1 at
+/// [`AXIS_COND_LO`] and [`AXIS_COND_HI`], so a window entering or leaving the band moves
+/// the energy and gradient continuously.
 fn cond_taper(r: f64) -> (f64, f64) {
     if r <= AXIS_COND_LO {
         return (0.0, 0.0);
@@ -416,10 +310,8 @@ fn cond_taper(r: f64) -> (f64, f64) {
     (x * x * (3.0 - 2.0 * x), 6.0 * x * (1.0 - x) / span)
 }
 
-/// The comb axes of one window and the intermediate vectors its gradient needs.
-///
-/// Every array is sized for [`CURV_WINDOW_MAX_BP`]; only the leading entries a window
-/// of `n_bp` pairs defines are written.
+/// The comb axes of one window and the intermediate vectors its gradient needs; arrays are
+/// sized for [`CURV_WINDOW_MAX_BP`], only the leading entries written.
 pub(crate) struct WindowAxes {
     /// Rung vectors of the window's pairs.
     rung: [Vec3; CURV_WINDOW_MAX_BP],
@@ -464,9 +356,8 @@ pub(crate) fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes>
     for (t, &(a, b)) in w.bp().iter().enumerate() {
         rung[t] = sub(pos.row(b), pos.row(a));
     }
-    // Rung DIFFERENCES are what carry the axis: they cancel the base-pair inclination
-    // exactly, and stay transverse under any twist profile, so the observable is blind
-    // to twist by construction rather than by calibration.
+    // Rung DIFFERENCES carry the axis: they cancel the base-pair inclination exactly and stay
+    // transverse under any twist, so the observable is blind to twist by construction.
     let mut g = [[0.0; 3]; CURV_WINDOW_MAX_BP - 1];
     for t in 0..n_bp - 1 {
         g[t] = sub(rung[t + 1], rung[t]);
@@ -497,12 +388,9 @@ pub(crate) fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes>
     Some(WindowAxes { rung, g, ahat, alen, cond, taper, dtaper, chat, clen, weight })
 }
 
-/// Curvature of one window, radians PER STEP, or `None` at a degenerate window.
-///
-/// The angle between the first and last comb divided by the steps between their
-/// centres. At [`CurvScale::PerStep`] that divisor is 1 and the reading is the turn
-/// across a single step; at [`CurvScale::Coherent`] it is the window's net axis turn
-/// spread over its baseline.
+/// Curvature of one window, radians PER STEP, or `None` at a degenerate window: the angle
+/// between the first and last comb divided by the steps between their centres (1 at
+/// [`CurvScale::PerStep`]).
 #[must_use]
 pub fn curvature(pos: &Positions, w: &CurvWindow) -> Option<f64> {
     let a = window_axes(pos, w)?;
@@ -515,11 +403,8 @@ pub(crate) fn curvature_from_axes(a: &WindowAxes, w: &CurvWindow) -> f64 {
     angle_from_cos(dot(a.chat[0], a.chat[last])) / w.baseline_steps() as f64
 }
 
-/// Scatter one window's `dE/d(phi)` into a `3N` gradient buffer.
-///
-/// The chain runs comb -> window axis -> rung difference -> rung -> site; the two combs
-/// share their middle two axes, so those slots accumulate from both. Shared by every
-/// energy function wrapped around the observable, so a term supplies only `de_dphi`.
+/// Scatter one window's `dE/d(phi)` into a `3N` gradient buffer: comb -> window axis -> rung
+/// difference -> rung -> site, the two combs sharing their middle two axes.
 pub(crate) fn scatter_gradient(a: &WindowAxes, w: &CurvWindow, de_dphi: f64, grad: &mut [f64]) {
     let (n_axes, last) = (w.n_bp - 2, w.n_combs() - 1);
     let base = w.baseline_steps() as f64;
@@ -562,10 +447,8 @@ pub(crate) fn scatter_gradient(a: &WindowAxes, w: &CurvWindow, de_dphi: f64, gra
     scatter_rung_diff(w, &dg, coef, grad);
 }
 
-/// Carry `coef * d(f)/d(g)` from the rung differences down to the sites.
-///
-/// `g_t = rung_t+1 - rung_t` and `rung_t = pos[b_t] - pos[a_t]`, so a rung difference
-/// reaches four sites and an interior rung is reached by two differences.
+/// Carry `coef * d(f)/d(g)` from the rung differences down to the sites (each difference
+/// reaches four sites).
 fn scatter_rung_diff(w: &CurvWindow, dg: &[Vec3], coef: f64, grad: &mut [f64]) {
     let mut dr = [[0.0; 3]; CURV_WINDOW_MAX_BP];
     for t in 0..w.n_bp - 1 {
@@ -580,12 +463,9 @@ fn scatter_rung_diff(w: &CurvWindow, dg: &[Vec3], coef: f64, grad: &mut [f64]) {
     }
 }
 
-/// Scatter `de_dweight * d(weight)/dx` into a `3N` gradient buffer.
-///
-/// The window's energy is `weight * E(phi)` and the weight is the product of the axis
-/// tapers, so this is the other half of the product rule. Every factor is finite:
-/// `d|g x g'|/dg = g' x a_hat` carries no reciprocal, and the taper's own derivative is
-/// zero outside the band, so a window fully off contributes exactly nothing here.
+/// Scatter `de_dweight * d(weight)/dx` into a `3N` gradient buffer: the other half of the
+/// product rule for `weight * E(phi)`. Every factor is finite (`d|g x g'|/dg = g' x a_hat`)
+/// and the taper derivative is zero outside the band.
 pub(crate) fn scatter_weight_gradient(
     a: &WindowAxes,
     w: &CurvWindow,
@@ -621,36 +501,20 @@ pub(crate) fn scatter_weight_gradient(
     }
 }
 
-/// Angle between two unit vectors from their dot product, via the half-chord.
-///
-/// `2 asin(|u - v| / 2)` keeps the derivative finite at zero, which `acos` does not —
-/// and zero is exactly where ideal A-form sits.
+/// Angle between two unit vectors from their dot product, via the half-chord: finite
+/// derivative at zero, where ideal A-form sits, which `acos` lacks.
 fn angle_from_cos(c: f64) -> f64 {
     let q = (2.0 - 2.0 * c).max(0.0);
     2.0 * (q.sqrt() / 2.0).min(1.0).asin()
 }
 
-/// Wall and harmonic energy at curvature `phi`, and `dE/d(phi)`.
-///
-/// Three pieces, C1 at both joins:
+/// Wall and harmonic energy at curvature `phi`, and `dE/d(phi)`. Three pieces, C1 at both joins:
 ///
 /// - `phi <= thr`: the harmonic alone.
-/// - `thr < phi <= ceil`: plus `e_ceil * x^4` with `x` the overshoot in ceiling widths.
-///   Quartic so value and slope are both zero at the threshold.
-/// - `phi > ceil`: plus `e_ceil` and a LINEAR continuation at the slope the quartic has
-///   at the ceiling.
+/// - `thr < phi <= ceil`: plus `e_ceil * x^4`, `x` the overshoot in ceiling widths.
+/// - `phi > ceil`: plus `e_ceil` and a LINEAR continuation at the quartic's ceiling slope.
 ///
-/// The linear tail is what makes the wall searchable, and it is not optional. Continuing
-/// the quartic past the ceiling puts 2e9 pN*nm at 95 deg/step, and L-BFGS's line search
-/// cannot descend from a trial point like that: measured on this panel, an unbounded
-/// quartic made the largest design exit after ONE iteration with a grad ratio of 0.975 -
-/// no progress at all - even though its BUILT geometry was fully compliant, because the
-/// first trial step the search evaluated landed in the tail. With the tail linear the
-/// same curvature costs 8.0e4 pN*nm and the gradient is capped at `4 e_ceil / span`
-/// (5.0e4 pN*nm/rad), which the search can descend.
-///
-/// A linear tail still excludes the impossible: 100 kT at the ceiling rising without
-/// bound is a barrier no relaxation crosses, and the ceiling itself is unchanged.
+/// The linear tail keeps trial points within reach of the line search.
 fn wall_energy(phi: f64, k: f64, thr: f64, ceil: f64, e_ceil: f64) -> (f64, f64) {
     let mut e = 0.5 * k * phi * phi;
     let mut de = k * phi;
@@ -686,9 +550,8 @@ pub struct CurvatureTerm {
     /// (see [`CurvatureTerm::new`]).
     pub thr_i: Vec<f64>,
     pub ceil_i: Vec<f64>,
-    /// Windows whose onset was moved up because the built geometry already exceeded the
-    /// ceiling, as `(window index, built curvature in degrees)`. Never silent: the
-    /// pipeline reports the count and the CLI lists them.
+    /// Windows whose onset was moved up because the built geometry already exceeded the ceiling,
+    /// `(window index, built curvature in degrees)`; reported, never silent.
     pub exempt: Vec<(usize, f64)>,
     /// Wall energy at the ceiling, pN*nm.
     pub e_ceil: f64,
@@ -697,21 +560,10 @@ pub struct CurvatureTerm {
 }
 
 impl CurvatureTerm {
-    /// Build over `segments`, resting at zero curvature.
-    ///
-    /// `pos_built` is the as-built geometry, and it decides one thing: a window whose
-    /// BUILT curvature already exceeds the ceiling gets its onset moved up to that built
-    /// value, with the wall keeping its width. The reason is that such a window is not a
-    /// deformation the relax produced - the design placed it, almost always because the
-    /// design intends a bulge, nick or motif that `case.segments` has merged into a plain
-    /// Watson-Crick run. Pricing it would put the whole of iteration 0's gradient into one
-    /// step (measured: 100% of |g|_inf on one panel design), the line search would
-    /// collapse, and nothing else in the model would ever be exercised. Same pattern as
-    /// resting twist at the built value rather than at ideal A-form.
-    ///
-    /// The onset is NEVER moved below the derived values, so a window that starts
-    /// compliant is capped exactly as derived. Exempted windows are recorded in
-    /// [`Self::exempt`] and reported, never silently dropped.
+    /// Build over `segments`, resting at zero curvature. A window whose BUILT curvature already
+    /// exceeds the ceiling (usually a bulge, nick or motif merged into a plain run) gets its onset
+    /// moved up to that value, wall width kept, so it does not take all of the first gradient;
+    /// never moved below the derived values (see [`Self::exempt`]).
     #[must_use]
     pub fn new(
         n_nt: usize,
@@ -760,13 +612,11 @@ impl CurvatureTerm {
         self.exempt.len()
     }
 
-    /// Number of restrained windows.
     #[must_use]
     pub fn len(&self) -> usize {
         self.windows.len()
     }
 
-    /// Whether the term restrains nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.windows.is_empty()

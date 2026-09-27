@@ -1,12 +1,8 @@
-//! Domains as rigid bodies with a per-stack bend on top: six parameters per domain, two
-//! per helical stack, three per unpaired nucleotide left loose. Ungrouping the domains
-//! gives the same model eight parameters per stack, which is the bending polish.
-//!
-//! The two bend parameters are a Cartesian vector in degrees of TOTAL stack bend, not
-//! degrees per base pair, and the map they drive is isometric only up to
-//! [`crate::model::bending::MAX_DEG_PER_BP`] - which this solver reports and does not
-//! enforce, since the port's L-BFGS takes no bounds. The model holds its own copy of the
-//! network, so no rest is recomputed from a reduced iterate.
+//! Domains as rigid bodies with a per-stack bend on top: six parameters per domain, two per
+//! helical stack, three per unpaired nucleotide left loose; ungrouped, eight per stack (the
+//! bending polish). The bend parameters are a Cartesian vector in degrees of TOTAL stack
+//! bend; the map is isometric only up to [`crate::model::bending::MAX_DEG_PER_BP`], which
+//! is reported, not enforced (this L-BFGS takes no bounds).
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -18,18 +14,12 @@ use crate::solve::elastic::{ElasticModel, RelaxResult};
 use crate::solve::lbfgs::{self, Options};
 use crate::solve::rigid::{so3_exp, so3_right_jacobian, AttachReport};
 
-/// Nucleotide-to-Angstrom factor of the canonical bend frame.
-///
-/// The bend model is written in Angstrom to match `model::aform`; everything else here
-/// is nm, so the canonical geometry is scaled on the way in and the result on the way
-/// out. Both directions use this one constant.
+/// Nucleotide-to-Angstrom factor of the canonical bend frame: the bend model is in
+/// Angstrom, everything else here in nm, and both directions use this one constant.
 const ANG_PER_NM: f64 = 10.0;
 
-/// Floor on a domain's lever arm, nm, so a degenerate domain cannot divide by zero.
-///
-/// Upstream's own value. A domain that reaches it has its rotations scaled by `1e3` rather
-/// than damped, so the floor biting is a defect to find, not a safeguard that worked -
-/// [`DomainBendModel::domain_scales`] records how one measurement was voided that way.
+/// Floor on a domain's lever arm, nm (upstream's value). A domain that reaches it has its
+/// rotations scaled by `1e3` rather than damped, so the floor biting is a defect.
 const DOMAIN_LEVER_FLOOR_NM: f64 = 1.0e-3;
 
 /// One helical stack as the reduced model sees it.
@@ -38,7 +28,6 @@ struct Stack {
     /// Nucleotide indices, the `i` strand then the `j` strand - the order the bend map's
     /// rows are in, so a row index is a position in this list.
     idx: Vec<usize>,
-    /// Base pairs in the stack.
     n_bp: usize,
     /// The stack's own helix fit, mapping canonical coordinates into the design frame.
     rot: Mat3,
@@ -52,17 +41,11 @@ struct Stack {
 
 /// Domains rigid, stacks bendable, loose nucleotides free.
 ///
-/// Parameter layout, in this order: `6 * n_dom` (three rotation in radians, three
-/// translation in nm), `2 * n_stack` (a bend vector in degrees), `3 * n_loose` (nm), and
-/// `6 * n_copy` when the model carries an assembled copy partition.
-///
-/// A copy block is a rigid motion of a whole copy applied ON TOP of everything its
-/// domains did — the domain counts scale with the copy count, so a whole-copy motion is
-/// otherwise reachable only as a coordinated motion of every one of that copy's domains.
-/// With no partition there is no block and the layout is the one that preceded it.
+/// Parameter layout: `6 * n_dom` (rotation in radians, translation in nm), `2 * n_stack`
+/// (bend vector, degrees), `3 * n_loose` (nm), then `6 * n_copy` for an assembled copy
+/// partition: a rigid motion of each whole copy, applied on top of its domains.
 #[derive(Debug, Clone)]
 pub struct DomainBendModel {
-    /// The underlying network.
     pub elastic: ElasticModel,
     /// Reference coordinates the reduced parameters are defined against.
     pub pos0: Positions,
@@ -165,18 +148,9 @@ impl DomainBendModel {
         ids
     }
 
-    /// Per-parameter length scales for preconditioning, used as `q = z * scales`.
-    ///
-    /// A rotation parameter is in radians and moves a nucleotide by (lever arm) nm per
-    /// radian; a translation parameter is already in nm. Unscaled, the two differ by the
-    /// domain's radius and domains differ from each other by their size, so no single
-    /// line-search step length suits both. Dividing each rotation by its lever arm puts
-    /// every parameter on a common nm footing. Bend degrees and loose nm are left at `1`.
-    ///
-    /// The lever arm is measured over the domain's NUCLEOTIDES. Per-stack centroid offsets
-    /// are identically zero for a single-stack domain, which sends those rotations to
-    /// `DOMAIN_LEVER_FLOOR_NM` and scales them by `1e3` - the opposite of the intent, and
-    /// the defect that voided an earlier upstream measurement.
+    /// Per-parameter length scales for preconditioning, `q = z * scales`: each rotation divided
+    /// by its domain's lever arm (nm per radian, measured over the domain's NUCLEOTIDES); bend
+    /// degrees and loose nm stay at `1`.
     #[must_use]
     pub fn domain_scales(&self) -> Vec<f64> {
         let mut s = vec![1.0; self.n_param()];
@@ -203,13 +177,9 @@ impl DomainBendModel {
                 *v = inv;
             }
         }
-        // A copy's rotation takes the same lever-arm rule, measured over the copy's own
-        // nucleotides. Both of its blocks are then divided by the number of domains the
-        // copy carries, which is the redundancy the block is built on: a rigid motion of
-        // a copy is the motion its domains would make together, so one copy parameter
-        // stands for that many domain parameters and its gradient is their sum. Left
-        // undivided the copy block enters the line search an order of magnitude above
-        // every other block, and the step length that suits it suits nothing else.
+        // A copy's rotation takes the same lever-arm rule over the copy's nucleotides, and both
+        // its blocks are divided by the copy's domain count: one copy parameter stands for that
+        // many domain parameters and its gradient is their sum.
         let co = self.copy_offset();
         let per_copy = self.domains_per_copy();
         for c in 0..self.n_copy() {
@@ -294,10 +264,8 @@ impl DomainBendModel {
         pos
     }
 
-    /// Nucleotide coordinates before any copy block moves them.
-    ///
-    /// The copy transform is rigid, so this is also the geometry the copy gradient's
-    /// lever arms are measured from.
+    /// Nucleotide coordinates before any copy block moves them; the copy gradient's lever arms
+    /// are measured from this geometry.
     fn layout(&self, q: &[f64]) -> Positions {
         let mut pos = self.pos0.clone();
         for d in 0..self.n_dom() {
@@ -331,11 +299,8 @@ impl DomainBendModel {
         pos
     }
 
-    /// Energy and its gradient with respect to the reduced parameters.
-    ///
-    /// Analytic throughout except the bend map's own Jacobian, which is central
-    /// differences over [`bending::bend_core`] with the `(bx, by)`-independent setup
-    /// hoisted out.
+    /// Energy and its gradient with respect to the reduced parameters: analytic except the bend
+    /// map's own Jacobian, central differences over [`bending::bend_core`].
     pub fn energy_gradient(&mut self, q: &[f64]) -> (f64, Vec<f64>) {
         let pre = self.layout(q);
         let pos = if self.n_copy() == 0 {
@@ -354,10 +319,9 @@ impl DomainBendModel {
         };
         let (e, gc) = self.elastic.energy_gradient(&pos);
         let mut g = vec![0.0; self.n_param()];
-        // The copy block first, from the Cartesian gradient at the final coordinates and
-        // the lever arms of the geometry it moved; then the same gradient pulled back
-        // through each copy's rotation, which is what every block below differentiates
-        // against. Both are identities when there is no copy block.
+        // The copy block first, from the Cartesian gradient and the lever arms of the geometry it
+        // moved; then that gradient pulled back through each copy's rotation for every block below.
+        // Both are identities without a copy block.
         let co = self.copy_offset();
         let gc = if self.n_copy() == 0 {
             gc
@@ -459,11 +423,8 @@ impl DomainBendModel {
         (e, g)
     }
 
-    /// Per-stack bend magnitude and curvature at one iterate.
-    ///
-    /// `at_limit` counts stacks past [`MAX_DEG_PER_BP`], where the bend map stops being
-    /// isometric. Upstream keeps them inside it with a box bound; this solver has none,
-    /// so the count is the measurement that says whether the missing bound bit.
+    /// Per-stack bend magnitude and curvature at one iterate; `at_limit` counts stacks past
+    /// [`MAX_DEG_PER_BP`], where the bend map stops being isometric.
     #[must_use]
     pub fn shape(&self, q: &[f64]) -> BendShape {
         let bo = self.bend_offset();
@@ -490,10 +451,8 @@ pub struct BendShape {
     pub n_at_limit: usize,
 }
 
-/// One [`Stack`] per segment: its helix fit, its canonical bend setup and its centroid.
-///
-/// Shared by both constructors, so the two differ only in how stacks are grouped and what
-/// happens to the unpaired nucleotides - never in the bend map itself.
+/// One [`Stack`] per segment: its helix fit, canonical bend setup and centroid. Shared by
+/// both constructors, so they never differ in the bend map.
 fn build_stacks(segments: &[Vec<(usize, usize)>], pos0: &Positions) -> crate::Result<Vec<Stack>> {
     let p = helixfit::HelixParams::default();
     let mut stacks: Vec<Stack> = Vec::with_capacity(segments.len());
@@ -525,22 +484,12 @@ fn build_stacks(segments: &[Vec<(usize, usize)>], pos0: &Positions) -> crate::Re
     Ok(stacks)
 }
 
-/// Build the reduced model with each stack its own body and every unpaired nucleotide
-/// keeping three coordinates.
-///
-/// The per-stack limit of [`build_domain_bend`]: eight parameters per stack (six rigid,
-/// two bend) and three per unpaired nucleotide, with no domain grouping and no attachment
-/// pass. Every configuration the domain-grouped model can reach, this one can reach too -
-/// a domain's stacks simply take the same six rigid parameters - so an energy it returns
-/// is never above the domain-grouped model's at the same coordinates.
-///
-/// The bend is anchored on the stack's own built centroid rather than on its first helical
-/// turn. Per stack that differs from upstream by a rigid motion for each bend value, and
-/// here each stack carries its own six rigid parameters, so the two conventions reach the
-/// same set of coordinates and differ only in the iterate path.
+/// Build the reduced model with each stack its own body and every unpaired nucleotide free:
+/// the per-stack limit of [`build_domain_bend`], never above its energy at the same
+/// coordinates, the bend anchored on the stack's built centroid.
 ///
 /// # Errors
-/// Propagates the helix fit and bend setup, which fail on a degenerate stack.
+/// Propagates the helix fit and bend setup.
 pub fn build_bendable(
     elastic: ElasticModel,
     segments: &[Vec<(usize, usize)>],
@@ -571,19 +520,9 @@ pub fn build_bendable(
     })
 }
 
-/// Build the reduced model: stacks from `segments`, domains from `groups`.
-///
-/// `groups` must index `segments` - the SAME list the stacks are taken from. Upstream
-/// derives its groups from one stack list and applies them to another, and the indices
-/// then name different helices; see `docs/term_reference.md`.
-///
-/// Unpaired nucleotides are bound to the domain their backbone reaches, by the same pass
-/// the per-stack drive uses, so a cage pull becomes a torque on a domain rather than
-/// travel along a loop's own tether.
-///
-/// `copies` is the assembly's nucleotide partition, one entry per copy. Each entry gains
-/// six rigid parameters of its own, applied on top of whatever that copy's domains did;
-/// an empty list adds no block and leaves the model the one that preceded it.
+/// Build the reduced model: stacks from `segments`, domains from `groups` (which must index
+/// the SAME `segments`); unpaired nucleotides join the domain their backbone reaches, and each
+/// `copies` entry adds six rigid parameters.
 ///
 /// # Errors
 /// Propagates the helix fit and bend setup, which fail on a degenerate stack.
@@ -689,15 +628,10 @@ pub fn build_domain_bend(
     ))
 }
 
-/// Minimise over the reduced parameters, returning the iterate as well.
-///
-/// The bend block carries no box bound: the port's L-BFGS takes none, and
-/// [`DomainBendModel::shape`] reports whether any stack left the isometric regime.
-///
-/// With `precondition` the solve runs in `z = q / scales`
-/// ([`DomainBendModel::domain_scales`]), so a unit step in any coordinate displaces matter
-/// by a comparable distance. The iterate returned is always in `q`, and the reported
-/// gradient norm is always the UNSCALED one, so the two arms stay comparable.
+/// Minimise over the reduced parameters, returning the iterate as well. The bend block has
+/// no box bound ([`DomainBendModel::shape`] reports isometry). With `precondition` the
+/// solve runs in `z = q / scales`; the returned iterate is in `q` and the reported gradient
+/// norm is the unscaled one.
 pub fn relax_dombend_q(
     model: &mut DomainBendModel,
     q_init: Option<&[f64]>,
@@ -759,43 +693,23 @@ pub fn relax_dombend_q(
     )
 }
 
-/// Iteration cap of one stage of the domain-bend drive when a config does not set one.
-///
-/// A cap, not a target, and the same value as [`crate::solve::rigid::RIGID_STAGE_MAXITER`]
-/// for the same reason: upstream runs each stage to its own solver termination.
+/// Iteration cap of one stage of the domain-bend drive when a config sets none: a cap, not
+/// a target, as [`crate::solve::rigid::RIGID_STAGE_MAXITER`].
 pub const DOM_BEND_MAXITER: usize = 400_000;
 
-/// Iterations between two progress tests inside a stage.
-///
-/// The test runs on an [`crate::solve::lbfgs::Observer`] rather than by restarting the
-/// minimiser every block, which is how upstream blocks its own ramp: a restart discards
-/// the correction-pair memory, and measured on the panel that costs 3-4x the whole solve
-/// at this block size. Watching in flight costs one extra `positions` call per block,
-/// which is under 1% at 200.
+/// Iterations between two progress tests inside a stage. The test watches in flight (an
+/// [`crate::solve::lbfgs::Observer`]) because restarting the minimiser per block discards
+/// its correction-pair memory.
 pub const DOM_BEND_STAGE_BLOCK: usize = 200;
 
 /// Fraction of a stage's opening energy-drop rate below which the stage is stopped.
 ///
-/// Measured, not chosen. Over every stage of every design in the panel - 2422 blocks -
-/// the worst fraction of a stage's OWN energy drop that this test forgoes is flat in the
-/// threshold from 0.14% at 1e-4 to 4.35% at 3.146e-3, and jumps to 18.9% at the next
-/// block above it. The value is the end of that plateau, rounded down to two figures. The
-/// energy drop is the ground truth here because it is the only per-stage quantity with a
-/// denominator that is not noise: on ten of the twelve designs the drive's stages have no
-/// pose excursion at all, so a pose-relative criterion divides by its own rounding.
-///
-/// Two alternatives were measured on the same blocks, at the threshold where each forgoes
-/// the same ~3%: the reduced `|g|_inf` ratio cuts 60.2% of the drive's iterations and the
-/// per-block RMSD - upstream's own `stall_nm` - cuts 42.0%, against this test's 65.5%
-/// there and 75.3% at the plateau's end. The rate is also the least noisy of the three:
-/// 30.4% of its block-to-block steps rise, against 45.8% and 43.7%.
+/// The energy drop this test forgoes is flat (0.14% at 1e-4 to 4.35% at 3.146e-3) and jumps
+/// to 18.9% above it; the value is the end of that plateau, rounded down.
 pub const DOM_BEND_STAGE_STALL: f64 = 3.1e-3;
 
-/// One progress block inside a stage.
-///
-/// `rmsd_nm` and the energy drop are over THIS block; `n_iter` is cumulative within the
-/// stage. `rg_nm` is the whole structure's radius of gyration, the cheap witness of
-/// whether the stage is still folding.
+/// One progress block inside a stage. `rmsd_nm` and the energy drop are over THIS block;
+/// `n_iter` is cumulative within the stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BendBlockRow {
     /// Iterations used in the stage by the end of this block.
@@ -892,21 +806,16 @@ pub struct BendStageReport {
     /// `(domain, stack bend, loose nucleotide)`. A drive that cannot rotate anything
     /// shows here as a domain block orders of magnitude under the others.
     pub grad_split_built: (f64, f64, f64),
-    /// Reduced gradient infinity norm at the BUILT pose over FOUR blocks - domain
-    /// rotation, domain translation, stack bend, loose nucleotide - before and after
-    /// [`DomainBendModel::domain_scales`]. The rotation block is separated from the
-    /// translation block here because the preconditioner scales only the rotations, and a
-    /// domain entry attained by a translation hides the whole effect. Recorded whether or
-    /// not the preconditioner is on, so both arms carry the same measurement.
+    /// Reduced gradient infinity norm at the BUILT pose over FOUR blocks (domain rotation,
+    /// domain translation, stack bend, loose nucleotide), before the preconditioner, which
+    /// scales only the rotations.
     pub grad_blocks_built: [f64; 4],
     /// The same four norms after the scales are applied.
     pub grad_blocks_scaled: [f64; 4],
-    /// Copies carrying six rigid parameters of their own. `0` without a copy partition,
-    /// which is every single-copy design.
+    /// Copies carrying six rigid parameters of their own; `0` without a copy partition.
     pub n_copy: usize,
-    /// Copy-block reduced gradient infinity norm at the BUILT pose, as
-    /// `[rot, tra, rot_scaled, tra_scaled]`. Held apart from the four blocks above so a
-    /// design with no copy block reads unchanged.
+    /// Copy-block reduced gradient infinity norm at the BUILT pose,
+    /// `[rot, tra, rot_scaled, tra_scaled]`.
     pub grad_copy_built: [f64; 4],
     /// `|S g_q|_2 / |g_cart|_2` at the built geometry: how much of the Cartesian descent
     /// available there lies along the collective coordinates, on a common nm footing.
@@ -1075,13 +984,9 @@ fn rmsd_nm(a: &Positions, b: &Positions) -> f64 {
     (acc / n as f64).sqrt()
 }
 
-/// Watches a stage in flight and stops it once it stops paying for itself.
-///
-/// Every [`DOM_BEND_STAGE_BLOCK`] iterations it marks the energy, the gradient and the
-/// geometry, and compares the block's energy drop per iteration against the rate the
-/// stage opened at. `Control::Stop` ends the solve with no result, which is the
-/// documented way to take a partial geometry: the iterate is not a minimum, and the
-/// observer's own copy of it is what the stage hands on, labelled `stalled`.
+/// Watches a stage in flight and stops it once it stops paying for itself: every
+/// [`DOM_BEND_STAGE_BLOCK`] iterations it compares the block's energy drop per iteration
+/// with the stage's opening rate. On `Control::Stop` the stage hands on the observer's copy.
 struct StallWatch<'a> {
     model: &'a std::cell::RefCell<&'a mut DomainBendModel>,
     scales: &'a [f64],
@@ -1133,12 +1038,8 @@ impl lbfgs::Observer for StallWatch<'_> {
 }
 
 /// Run one stage, stopping early when its energy drop per iteration falls below
-/// `stall_frac` of the rate the stage opened at.
-///
-/// Relative to the stage's own opening rate rather than absolute, because the stages
-/// differ by four decades in energy and the designs by two in size, so no absolute rate
-/// means the same thing on two of them. `stall_frac <= 0` runs the stage to its solver
-/// termination or its cap, which is the unwatched behaviour.
+/// `stall_frac` of the rate it opened at (relative, since stages and designs differ by
+/// decades). `stall_frac <= 0` runs the stage to termination or its cap.
 fn run_stage(
     dm: &mut DomainBendModel,
     q_in: &[f64],
@@ -1244,9 +1145,8 @@ fn run_stage(
     StageRun { res, q, exit, rate_first, rate_last, trace }
 }
 
-/// Ratio of the largest to the smallest block norm - the conditioning the
-/// preconditioner exists to remove. Zero blocks are skipped, so an empty block does not
-/// report an infinite spread.
+/// Ratio of the largest to the smallest block norm, the conditioning the preconditioner
+/// removes; zero blocks are skipped.
 fn spread(v: &[f64]) -> f64 {
     let lo = v.iter().filter(|x| **x > 0.0).fold(f64::INFINITY, |m, x| m.min(*x));
     let hi = v.iter().fold(0.0_f64, |m, x| m.max(*x));
@@ -1257,15 +1157,9 @@ fn spread(v: &[f64]) -> f64 {
     }
 }
 
-/// Fraction of the Cartesian descent at one configuration that lies in the reduced
-/// subspace, `|S g_q|_2 / |g_cart|_2`.
-///
-/// The reduced problem minimises the SAME energy over a subspace of the Cartesian one, so
-/// its gradient is the Cartesian gradient contracted with the subspace's own directions.
-/// Scaling by [`DomainBendModel::domain_scales`] puts those directions on a common nm
-/// footing, which is what makes the ratio a number rather than a mixture of units. The
-/// scale columns are not orthonormalised, so this is a scale-consistent measure of the
-/// collective descent available and not exactly the cosine of a subspace angle.
+/// Fraction of the Cartesian descent in the reduced subspace, `|S g_q|_2 / |g_cart|_2`, with
+/// directions scaled by [`DomainBendModel::domain_scales`]; the columns are not
+/// orthonormalised, so this is not exactly a subspace-angle cosine.
 fn descent_fraction(model: &mut DomainBendModel, q: &[f64]) -> f64 {
     let pos = model.positions(q);
     let cart = model.elastic.energy_gradient(&pos).1;
@@ -1299,9 +1193,6 @@ fn grad_blocks(model: &mut DomainBendModel, q: &[f64], scales: &[f64]) -> [f64; 
 }
 
 /// Reduced gradient infinity norm over the copy block: `(rotation, translation)`.
-///
-/// Reported apart from the four above so that a single-copy design, which has no copy
-/// block, reads exactly as it did before the block existed.
 fn grad_copy(model: &mut DomainBendModel, q: &[f64], scales: &[f64]) -> (f64, f64) {
     let (co, nc) = (model.copy_offset(), model.n_copy());
     let g: Vec<f64> = model.energy_gradient(q).1.iter().zip(scales).map(|(g, s)| g * s).collect();
@@ -1322,17 +1213,10 @@ fn grad_split(model: &mut DomainBendModel, q: &[f64]) -> (f64, f64, f64) {
     (inf(&g[..bo]), inf(&g[bo..lo]), inf(&g[lo..co]))
 }
 
-/// Run the domain-bend drive over a cage schedule and return the geometry to hand the
-/// fold.
-///
-/// The schedule runs on a CLONE of `model`, so no scaled stiffness can survive into the
-/// relax that follows; [`BendStageReport::cage_k_drift`] is the assertion of that and is
-/// measured on the caller's model either side of the call. `schedule`'s last entry is the
-/// assembled stiffness, so the handoff is never taken from a scaled cage.
-///
-/// A pose whose energy is not finite, or is above the built energy on the caller's own
-/// model, is refused and `pos_built` returned - the reduced problem is a restriction of
-/// the full one, so it cannot legitimately end above where it started.
+/// Run the domain-bend drive over a cage schedule and return the geometry to hand the fold.
+/// The schedule runs on a CLONE of `model` ([`BendStageReport::cage_k_drift`] asserts none
+/// escapes) and ends at the assembled stiffness; a non-finite pose or one above the built
+/// energy is refused and `pos_built` returned.
 ///
 /// # Errors
 /// Propagates [`build_domain_bend`].
@@ -1445,12 +1329,8 @@ pub fn dombend_positions(
     Ok((if accepted { pos } else { pos_built.clone() }, report))
 }
 
-/// Iteration budget of the bending polish when a config does not set one.
-///
-/// Upstream's own `bend_after` default. Unlike the drive's per-stage cap this one is a
-/// budget rather than a formality: the stage carries `8` parameters per stack against the
-/// drive's `6` per domain, so it has more directions to search. A stage that spends it is
-/// labelled `iteration_cap` and reported as such.
+/// Iteration budget of the bending polish when a config sets none; unlike the drive's
+/// per-stage cap, a stage can genuinely spend it.
 pub const BEND_POLISH_MAXITER: usize = 60_000;
 
 /// What the bending polish did.
@@ -1520,17 +1400,9 @@ impl PolishReport {
     }
 }
 
-/// Relax the incoming geometry over per-stack rigid-plus-bend coordinates.
-///
-/// Upstream's `bend_after` hand-off. The reduced coordinates are a restriction of the full
-/// Cartesian problem, so this cannot reach a configuration a Cartesian relax could not -
-/// what it changes is the conditioning: one bend parameter moves a whole helix coherently,
-/// where the Cartesian problem has to assemble the same motion out of thousands of site
-/// displacements and stalls before it does.
-///
-/// Runs on a CLONE of `model`, so the relax that follows sees exactly the stiffnesses the
-/// assembly wrote. A polished geometry whose energy is not finite, or is above the
-/// incoming one on the caller's own model, is refused and `pos_in` returned.
+/// Relax the incoming geometry over per-stack rigid-plus-bend coordinates, a restriction of
+/// the Cartesian problem that only improves conditioning. Runs on a CLONE of `model`; a
+/// non-finite result or one above the incoming energy is refused and `pos_in` returned.
 ///
 /// # Errors
 /// Propagates [`build_bendable`].

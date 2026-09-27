@@ -1,7 +1,6 @@
 //! Fitting a helical stack to an ideal A-form duplex and rigidly aligning it to a design's coordinates.
 //!
-//! `calibrate`'s least-squares refinement of the five shape parameters is not
-//! ported; [`fit_segment`] uses fixed parameters instead.
+//! The five shape parameters are fixed; [`fit_segment`] does no least-squares refinement.
 //!
 //! `AFORM_RISE_NM` here (0.2800) differs from `solve::twist::RISE_NM` (0.281) and
 //! must not be unified — doing so changes exporter geometry or solved energy.
@@ -75,7 +74,6 @@ impl HelixParams {
 pub struct HelixFit {
     /// Which stack this is, or `None` for an unlabelled fit.
     pub stack: Option<usize>,
-    /// Base pairs fitted.
     pub n_bp: usize,
     /// Maps canonical -> design frame.
     pub rotation: Mat3,
@@ -149,15 +147,10 @@ pub struct DuplexRests {
     pub diagonal_b_nm: f64,
 }
 
-/// The three duplex rest lengths measured on [`ideal_duplex`] at `p`.
-///
-/// Derived, not tabulated: change a shape parameter and these follow. Under
-/// [`HelixParams::default`] the rung agrees with [`crate::units::KL_TARGET_NM`], which is
-/// reached independently as the formed kissing-loop separation; the test
-/// `the_derived_rung_agrees_with_the_kissing_loop_target` holds that agreement within
-/// 1e-3 nm and prints the measured difference.
-///
-/// Two base pairs are enough: no duplex rest spans more than one base-pair step.
+/// The three duplex rest lengths measured on [`ideal_duplex`] at `p`, derived rather than
+/// tabulated. Under [`HelixParams::default`] the rung agrees with
+/// [`crate::units::KL_TARGET_NM`] within 1e-3 nm (a unit test holds it). Two base pairs
+/// suffice: no duplex rest spans more than one step.
 #[must_use]
 pub fn duplex_rests(p: HelixParams) -> DuplexRests {
     let (a, b) = ideal_duplex(2, p).expect("2 bp is in range");
@@ -171,24 +164,16 @@ pub fn duplex_rests(p: HelixParams) -> DuplexRests {
     }
 }
 
-/// Covalent step along one strand of an ideal A-form duplex, nm.
-///
-/// Derived from [`ideal_duplex`] like [`duplex_rests`], so a change to the five shape
-/// parameters follows through. Under [`HelixParams::default`] it is the length a design
-/// tool's own straight duplex draws, which is why a step that departs from it is a
-/// statement about the drawing rather than about A-form.
+/// Covalent step along one strand of an ideal A-form duplex, nm, derived from
+/// [`ideal_duplex`]: the length a design tool's straight duplex draws.
 #[must_use]
 pub fn strand_step_nm(p: HelixParams) -> f64 {
     let (a, _) = ideal_duplex(2, p).expect("2 bp is in range");
     norm(sub(a[1], a[0]))
 }
 
-/// Turning angle at the middle site of three consecutive sites on one strand of an
-/// ideal A-form duplex, radians.
-///
-/// The rest angle a bending triple inside a duplex run takes. Measured on the ideal
-/// duplex rather than tabulated: the bend term's angle convention is the turn between
-/// successive step vectors, so it is read the same way here.
+/// Turning angle at the middle site of three consecutive sites on one strand of an ideal
+/// A-form duplex, radians: the rest angle of a bending triple inside a duplex run.
 #[must_use]
 pub fn strand_turn_rad(p: HelixParams) -> f64 {
     let (a, _) = ideal_duplex(3, p).expect("3 bp is in range");

@@ -2,6 +2,8 @@
 //!
 //! These passes run in a fixed order inside [`crate::export::export`] and each
 //! is allowed to claim only nucleotides no earlier pass took.
+//!
+//! Long-form notes: docs/pdb_export.md
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,28 +24,23 @@ use crate::residues::{
 /// Placed atoms, nucleotide index -> residue.
 pub type Placed = BTreeMap<usize, Residue>;
 
-/// Ideal O3'(i)-P(i+1) bond, Angstrom.
-///
-/// The acceptance test for any exported chain.
+/// Ideal O3'(i)-P(i+1) bond, Angstrom: the acceptance test for any exported chain.
 pub const O3P_IDEAL_ANG: f64 = 1.60;
 
-/// Longest stack, in base pairs, that [`crate::export::export`] fits as ONE bent arc.
-///
-/// Above this it's cut into `ceil(len / 11)` pieces; a single arc can't follow a bend past that, and the grid search fails **silently** otherwise.
+/// Longest stack, in base pairs, that [`crate::export::export`] fits as ONE bent arc; longer
+/// stacks are cut into `ceil(len / 11)` pieces (the grid search fails **silently** past it).
 pub const STACK_ARC_MAX_BP: usize = 11;
 
-/// A hairpin motif whose placed C1' sites land further than this from the relaxed coordinates is rejected.
-///
-/// 8.0 Å catches wrong-side-of-closing-pair placements only; good hairpins can sit 5-6 Å away, so don't lower this to "tighten" the export.
+/// A hairpin motif whose placed C1' sites land further than this from the relaxed sites is
+/// rejected: 8.0 A catches wrong-side placements only (good hairpins sit 5-6 A away).
 pub const HAIRPIN_MAX_SITE_DEV_ANG: f64 = 8.0;
 
 /// How far, in nucleotide index, to look for a donor stack when orienting a
 /// short paired run.
 pub const SHORT_RUN_DONOR_WINDOW: usize = 4;
 
-/// Hairpin-loop motif chain, by loop length.
-///
-/// Chain T is `AGAAAU` (GNRA tetraloop), chain U is `AUUCGU` (UUCG); each includes its closing base pair.
+/// Hairpin-loop motif chain, by loop length: chain T is `AGAAAU` (GNRA), chain U `AUUCGU`
+/// (UUCG), each including its closing base pair.
 #[must_use]
 pub fn loop_motif_chain(n: usize) -> Option<char> {
     match n {
@@ -61,64 +58,38 @@ pub const PHASE_GRID: [f64; 8] = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 3
 /// `min_frac` handed to `apply_bend`.
 pub const BEND_MIN_FRAC: f64 = 0.5;
 
-/// Longest piece [`stack_pieces`] emits, bp.
-///
-/// A piece is one PLANAR arc, so one spanning more than a helical turn collects
-/// ideal-vs-relaxed twist mismatch no bend can absorb. Equal to
-/// [`STACK_ARC_MAX_BP`], which makes a straight stack split into the same pieces
-/// the legacy equal-length rule gives it.
+/// Longest piece [`stack_pieces`] emits, bp: a piece is one PLANAR arc, and past a helical
+/// turn it collects twist mismatch no bend can absorb.
 pub const STACK_PIECE_MAX_BP: usize = STACK_ARC_MAX_BP;
 
-/// Shortest piece [`stack_pieces`] emits, bp.
-///
-/// Below four pairs a piece's own C1' cloud no longer pins a bend direction. No
-/// piece is dropped for being short, unlike the legacy split.
+/// Shortest piece [`stack_pieces`] emits, bp; below four a piece's C1' cloud pins no bend direction.
 pub const STACK_PIECE_MIN_BP: usize = 4;
 
-/// Local axis direction change, degrees, at which a stack is a DISCONTINUITY.
-///
-/// Measured with [`screw_kink_profile`], which reads three base pairs either
-/// side. A continuous A-form chain redirects its axis by at most the turning
-/// budget spread over several pairs, so a change this large at a single pair is
-/// not curvature the chain can follow — on the reference set the joins the fit
-/// was forced to break carry 41.5 deg median (max 62.8) here, against 4.0 deg
-/// at the joins it kept. 20 degrees sits in that gap, an order of magnitude
-/// above the kept-join median.
+/// Local axis direction change, degrees, at which a stack is a DISCONTINUITY, by
+/// [`screw_kink_profile`]: joins the fit was forced to break carry 41.5 deg median against
+/// 4.0 deg at kept joins on the reference set; 20 sits in that gap.
 pub const STACK_KINK_BREAK_DEG: f64 = 20.0;
 
-/// Coarse-axis turning one piece may carry, degrees.
-///
-/// A planar arc follows a space curve only while the osculating plane holds
-/// still, and that plane rotates with the turning; 22.5 deg is half the
-/// 45-degree plane rotation past which no single arc can follow the axis.
+/// Coarse-axis turning one piece may carry, degrees: a planar arc follows a space curve only
+/// while the osculating plane holds still, and 22.5 is half the 45-degree plane rotation past
+/// which no single arc follows the axis.
 pub const STACK_PIECE_TURN_BUDGET_DEG: f64 = 22.5;
 
-/// Window of the one-turn average applied to the pair-midpoint trace, bp.
-///
-/// Raw pair midpoints spiral about the helix axis, so a tangent taken from them
-/// measures the spiral and not the bend.
+/// Window of the one-turn average applied to the pair-midpoint trace, bp: raw midpoints
+/// spiral about the axis, so their tangent measures the spiral, not the bend.
 pub const STACK_TURN_WINDOW_BP: usize = 11;
 
-/// Headroom between a piece's tightest arc radius and its cloud radius.
-///
-/// Read it as inner-face compression. Bending a solid body onto an arc of local
-/// radius `R` scales the step of a fibre at radial offset `r` by `(R - r) / R`,
-/// so a margin of `R / r_max = 1.25` already squeezes the extreme fibre's
-/// backbone step to a fifth of its straight length; at 1.0 that fibre lands on
-/// the centre of curvature and the piece folds through itself. Measured against
-/// the fold — the first bend at which two atoms three or more pairs apart come
-/// within 3 A — this bound sits at 0.6 to 0.9 of the folding bend
-/// (`the_bend_bound_is_below_the_fold`). It is deliberately the binding limit
-/// rather than a safety net: see `docs/pdb_export.md` for what it costs.
+/// Headroom between a piece's tightest arc radius and its cloud radius. Bending onto radius
+/// `R` scales a fibre at offset `r` by `(R - r) / R`, so at 1.0 the piece folds through
+/// itself; the bound sits at 0.6-0.9 of the folding bend and is deliberately binding (see
+/// `docs/pdb_export.md`).
 pub const BEND_TUBE_MARGIN: f64 = 1.25;
 
 /// Total bend no piece may exceed whatever its length, degrees.
 pub const BEND_ARC_CAP_DEG: f64 = 120.0;
 
-/// Radians per unit on the chained fit's rigid rotation parameters.
-///
-/// The four `CHAIN_*_SCALE` values put one Powell unit at roughly one Angstrom
-/// of cloud motion, which is the scale its initial bracket assumes.
+/// Radians per unit on the chained fit's rigid rotation parameters; the four `CHAIN_*_SCALE`
+/// values put one Powell unit at about one Angstrom of cloud motion.
 pub const CHAIN_ROT_SCALE_RAD: f64 = 0.01;
 
 /// Angstrom per unit on the chained fit's rigid translation parameters.
@@ -139,74 +110,39 @@ pub const CHAIN_FTOL: f64 = 1e-6;
 /// Powell evaluation cap for the chained fit, per parameter.
 pub const CHAIN_MAXFEV_PER_PARAM: usize = 400;
 
-/// Objective penalty per degree a piece's bend runs past its bound, Angstrom.
-///
-/// The bend is CLAMPED to the bound as well, so the penalty only stops Powell
-/// exploring a flat region it cannot profit from.
+/// Objective penalty per degree a piece's bend runs past its bound, Angstrom; the bend is
+/// also CLAMPED, so this only stops Powell exploring a flat region.
 pub const CHAIN_BOUND_PENALTY_ANG_PER_DEG: f64 = 1.0;
 
-/// C1' rmsd, Angstrom, above which a chained body BREAKS at its middle join.
-///
-/// A chain of ideal A-form pieces has a FIXED arc length of `RISE_ANG` per base
-/// pair, so it cannot cover a coarse trace that asks for more. The obstruction
-/// is the ACCUMULATED excess, [`StackChainFit::arc_excess_ang`], which reaches
-/// +11.7 A across a 35-bp stack on the reference set. The local step rise itself
-/// is A-form at the median in every design ([`StackChainFit::screw_rise_med`],
-/// 2.78-2.85 A per design; the per-stack 90th percentile has a median of
-/// 2.91-3.07 per design and a per-design largest value of 3.31 to 4.26, and the
-/// largest single step anywhere is 4.29) while the 7PTQ deposit gives median
-/// 2.66 / max 4.51 by the same measure, so this is not a stretch at any one
-/// step — it is the accumulation over a long stack. Forcing
-/// one chain across it puts the far end tens of Angstrom from its sites: a helix
-/// in the wrong place, which is a worse export than a tear at a join. So a body
-/// that misses by more than this splits in half and each half is chained on its
-/// own free placement, recursively, down to single pieces. Every join inside a
-/// body stays continuous, only the breaks the trace forces are paid for, and
-/// [`StackChainFit::n_bodies`] counts them.
-///
-/// [`StackChainFit::rms_one_body`] records the unbroken fit's residual, so every
-/// break is auditable against the threshold it tripped. Most trip it by a wide
-/// margin (4.0 to 27.4 A across the ten widest on the reference set, the 27.4
-/// being a 31-bp stack); two 13-bp stacks land at 3.002
-/// and 3.009 A, so two of the 24 breaks there are decided at the margin. This is
-/// NOT a tolerance to widen to make those two disappear: a stack that trips it
-/// is a coarse-geometry finding, not an exporter one.
+/// C1' rmsd, Angstrom, above which a chained body BREAKS at its middle join, recursively. A
+/// chain of ideal pieces has a FIXED arc length of `RISE_ANG` per pair, so the obstruction is
+/// the accumulated excess ([`StackChainFit::arc_excess_ang`]). NOT a tolerance to widen: a
+/// stack that trips it is a coarse-geometry finding.
 pub const CHAIN_REJECT_RMS_ANG: f64 = 3.0;
 
-/// Objective value returned when `apply_bend` fails inside the minimisation.
-///
-/// The error is kept and raised after Powell returns; this value only keeps the
-/// search finite until then.
+/// Objective value returned when `apply_bend` fails inside the minimisation; the error is
+/// raised after Powell returns.
 const CHAIN_FAIL_OBJ: f64 = 1.0e9;
 
 /// One backbone step that crosses a piece boundary inside a chained stack.
-///
-/// Emitted so the claim "no in-stack defect sits at a continuous join" is
-/// checkable against the exported PDB rather than asserted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StackJoin {
     /// The 5' nucleotide of the step, i.e. the one holding the O3'.
     pub nt5: usize,
-    /// The chain broke here, so the step is a free rigid join like every join on
-    /// the legacy path. `false` means the step is continuous by construction.
+    /// The chain broke here (a free rigid join); `false` means continuous by construction.
     pub broke: bool,
     /// Angle between the local screw axes either side of the join, degrees
-    /// ([`screw_kink_deg`]); 0.0 when the join is too near a stack end to
-    /// measure. A kink test on local geometry, not on a windowed trace.
+    /// ([`screw_kink_deg`]); 0.0 when too near a stack end to measure.
     pub kink_deg: f64,
     /// Local screw rise at the join's own step, Angstrom; 0.0 when unmeasurable.
     pub screw_rise_ang: f64,
 }
 
-/// What [`stack_atoms`] measured while fitting one helical piece.
-///
-/// `rms_bent` means different things on the two paths: under [`stack_atoms`] the
-/// piece had its own free superposition, so it is a best-case per-piece number;
-/// under [`stack_chain`] the piece is pinned to its neighbours, so it is the
-/// deviation the whole-stack fit actually leaves there.
+/// What [`stack_atoms`] measured while fitting one helical piece. `rms_bent` is a
+/// best-case per-piece number under [`stack_atoms`] (free superposition) and the deviation
+/// the whole-stack fit leaves under [`stack_chain`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StackFit {
-    /// Base pairs in the piece.
     pub n_bp: usize,
     /// C1' RMSD of the STRAIGHT duplex against the relaxed sites.
     pub rms_straight: f64,
@@ -221,16 +157,12 @@ pub struct StackFit {
 /// What [`stack_chain`] measured while fitting one whole helical stack.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StackChainFit {
-    /// Base pairs in the stack.
     pub n_bp: usize,
     /// Pieces [`stack_pieces`] cut it into.
     pub n_pieces: usize,
     /// Total turning of the coarse axis across the stack, degrees.
     pub turn_deg: f64,
-    /// Median local screw rise over the stack's steps, Angstrom
-    /// ([`screw_steps`]). This replaced a one-turn windowed-chord estimate,
-    /// which was not local — one anomalous step inflated every window
-    /// containing it — and was a single sample on a 12-pair stack.
+    /// Median local screw rise over the stack's steps, Angstrom ([`screw_steps`]).
     pub screw_rise_med: f64,
     /// 90th percentile of the local screw rise, Angstrom.
     pub screw_rise_p90: f64,
@@ -245,23 +177,16 @@ pub struct StackChainFit {
     /// Pairs whose local axis direction change exceeds
     /// [`STACK_KINK_BREAK_DEG`] — the discontinuities inside this stack.
     pub n_kink: usize,
-    /// C1' rmsd of the whole stack fitted as ONE unbroken body, Angstrom.
-    ///
-    /// This is the number [`CHAIN_REJECT_RMS_ANG`] was compared against, so a
-    /// stack with `n_bodies > 1` is auditable: the break was taken because this
-    /// exceeded the threshold, and by how much is visible here.
+    /// C1' rmsd of the whole stack fitted as ONE unbroken body, Angstrom: the number
+    /// [`CHAIN_REJECT_RMS_ANG`] was compared against, so every break is auditable.
     pub rms_one_body: f64,
     /// Whole-stack C1' RMSD against the coarse sites, Angstrom.
     pub rms_c1: f64,
-    /// The same at the greedy starting parameters, before the joint Powell. The
-    /// gap between this and `rms_c1` is what fitting the whole stack together
-    /// bought over fitting the pieces in order.
+    /// The same at the greedy starting parameters, before the joint Powell.
     pub rms_init: f64,
     /// Largest single C1' deviation, Angstrom.
     pub max_dev_ang: f64,
-    /// C1' deviation at the stack's FIRST base pair, Angstrom, as an rms over its
-    /// two C1' atoms. Reported beside `drift_last_ang` because a chained fit that
-    /// has drifted shows it at one end.
+    /// C1' deviation at the stack's FIRST base pair, Angstrom (rms over its two C1').
     pub drift_first_ang: f64,
     /// The same at the stack's LAST base pair.
     pub drift_last_ang: f64,
@@ -275,15 +200,12 @@ pub struct StackChainFit {
     pub nfev: usize,
     /// Powell's SciPy `warnflag`: 0 success, 1 maxfev, 2 maxiter, 3 nan.
     pub status: u8,
-    /// Chained bodies the stack was fitted as. **1 means one continuous helix**;
-    /// more means [`CHAIN_REJECT_RMS_ANG`] forced `n_bodies - 1` breaks, each a
-    /// free rigid join and so a candidate backbone defect.
+    /// Chained bodies the stack was fitted as: **1 means one continuous helix**; each extra body
+    /// is a break forced by [`CHAIN_REJECT_RMS_ANG`], a free rigid join and candidate defect.
     pub n_bodies: usize,
 }
 
-/// Replace a residue's base ring with `want`'s, keeping its sugar exactly.
-///
-/// Returns `None` if the swap cannot be done, so the caller keeps what it had.
+/// Replace a residue's base ring with `want`'s, keeping its sugar exactly; `None` if it cannot.
 #[must_use]
 pub fn swap_base_ring(
     residue: &[(String, Vec3)],
@@ -320,10 +242,8 @@ pub fn swap_base_ring(
     Some(out)
 }
 
-/// One piece's ideal A-form duplex as a flat atom cloud, with its C1' targets.
-///
-/// Row order is strand A pair 0 upward then strand B pair 0 upward, and both
-/// [`stack_atoms`] and [`stack_chain`] index into it by row: do not reorder it.
+/// One piece's ideal A-form duplex as a flat atom cloud, with its C1' targets. Rows run strand A
+/// pair 0 upward then strand B; [`stack_atoms`] and [`stack_chain`] index by row, so never reorder.
 pub(crate) struct PieceCloud {
     /// Every atom of both strands, ideal local coordinates.
     pub(crate) cloud: Vec<Vec3>,
@@ -338,8 +258,6 @@ pub(crate) struct PieceCloud {
 }
 
 /// Build one piece's ideal duplex and target list.
-///
-/// Propagates the duplex builder's errors.
 pub(crate) fn piece_cloud(
     seg: &[(usize, usize)],
     pos_ang: &[Vec3],
@@ -402,13 +320,8 @@ pub(crate) fn piece_cloud(
     Ok(PieceCloud { cloud, owner, c1_rows, tgt, residues_a })
 }
 
-/// Full-atom coordinates for one helical stack, bent onto its relaxed trace.
-///
-/// One free superposition per call, so a caller that splits a long stack and
-/// calls this per piece leaves the joins unconstrained; [`stack_chain`] is the
-/// path that does not.
-///
-/// Bend axis sign follows `oriented_axis`; propagates the duplex builder and `apply_bend` errors.
+/// Full-atom coordinates for one helical stack, bent onto its relaxed trace; one free
+/// superposition per call, so the joins are unconstrained ([`stack_chain`] constrains them).
 pub fn stack_atoms(
     seg: &[(usize, usize)],
     pos_ang: &[Vec3],
@@ -425,7 +338,7 @@ pub fn stack_atoms(
     let PieceCloud { cloud, owner, c1_rows, tgt, residues_a } =
         piece_cloud(seg, pos_ang, seq, lib)?;
 
-    // Deterministic bend axis (see `stack_atoms`); `axis_flip` inverts it for parity tests only, never in production.
+    // Deterministic bend axis (see `stack_atoms`); `axis_flip` inverts it, for tests only.
     let mut axis = oriented_axis(&cloud, &residues_a);
     if axis_flip {
         axis = axis.map(|a| [-a[0], -a[1], -a[2]]);
@@ -461,9 +374,8 @@ pub fn stack_atoms(
     Ok((out, Some(StackFit { n_bp: n, rms_straight, rms_bent, bend_deg: deg, phase_deg: ph })))
 }
 
-/// The bend axis for a stack's atom cloud, with a **reproducible sign**.
-///
-/// Magnitude is the leading SVD direction; sign is fixed by pointing from the first strand-A C1' toward the last (the SVD's own sign is arbitrary).
+/// The bend axis for a stack's atom cloud: the leading SVD direction, signed from the first
+/// strand-A C1' toward the last for reproducibility.
 fn oriented_axis(cloud: &[Vec3], residues_a: &[Residue]) -> Option<Vec3> {
     let (vt, _) = rnatwine_core::linalg::svd_right_centred(cloud);
     let ax = normalized(vt[0], 1e-12)?;
@@ -482,22 +394,10 @@ fn oriented_axis(cloud: &[Vec3], residues_a: &[Residue]) -> Option<Vec3> {
 
 // ── chained stack fit ───────────────────────────────────────────────────────
 
-/// Local SCREW rise and axis for each base-pair step of a stack.
-///
-/// Entry `k` describes the step from pair `k` to pair `k + 1`, so a stack of `n`
-/// pairs yields `n - 2` entries. The step's rigid motion is the Kabsch fit of
-/// `[a_k, b_k, a_k+1, b_k+1]` onto `[a_k+1, b_k+1, a_k+2, b_k+2]`; the axis is
-/// that rotation's own axis and the rise is the translation projected on it,
-/// signed positive along the axis.
-///
-/// This is the measurement to trust for rise. It is LOCAL — three consecutive
-/// pairs and nothing else — so it cannot be inflated by a kink, a coaxial seam
-/// or a stack-definition boundary elsewhere in the stack, and it is immune to
-/// the pair-midpoint spiral by construction rather than by averaging it away.
-/// A windowed midpoint trace is not: dividing a one-turn CHORD by eleven
-/// reports whatever displacement lies between the window's ends, axial or not,
-/// and over-reads by up to 0.9 A per base pair on a stack holding one anomalous
-/// step. That estimator was removed for exactly that reason.
+/// Local SCREW rise and axis for each base-pair step of a stack: entry `k` is the Kabsch fit
+/// of `[a_k, b_k, a_k+1, b_k+1]` onto the next pair's atoms (`n - 2` entries), rotation axis
+/// as the axis and translation along it as the rise. Local, so a kink elsewhere cannot
+/// inflate it, and immune to the midpoint spiral.
 #[must_use]
 pub fn screw_steps(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Vec<(f64, Vec3)> {
     let n = seg.len();
@@ -524,13 +424,9 @@ pub fn screw_steps(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Vec<(f64, Vec3)>
         .collect()
 }
 
-/// Quantiles and arc-length mismatch of a stack's local screw rise.
-///
-/// Returns `(median, p90, max, arc_excess)`; `arc_excess` is
-/// `sum_steps(rise - RISE_ANG)` in Angstrom — the total arc length the coarse
-/// trace asks for beyond what a chain of ideal A-form pieces can deliver, which
-/// is the quantity that actually obstructs a chained fit. Zeros for a stack
-/// shorter than three pairs.
+/// Quantiles and arc-length mismatch of a stack's local screw rise: `(median, p90, max,
+/// arc_excess)`, with `arc_excess = sum_steps(rise - RISE_ANG)` in Angstrom. Zeros for a
+/// stack shorter than three pairs.
 #[must_use]
 pub fn screw_rise_stats(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> (f64, f64, f64, f64) {
     let steps = screw_steps(seg, pos_ang);
@@ -544,16 +440,8 @@ pub fn screw_rise_stats(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> (f64, f64, 
     (q(0.5), q(0.9), r[r.len() - 1], excess)
 }
 
-/// Axis direction change at each pair of a stack, degrees, from local screw axes.
-///
-/// Entry `b` is the angle between the screw axis of the step ENDING at pair `b`
-/// and the one STARTING there — steps `b - 2` and `b`, which share no pair, so
-/// the two axes are independent. Unmeasurable pairs (the two at each end) are
-/// 0.0.
-///
-/// This is the kink test. It reads three pairs either side and nothing more, so
-/// unlike a windowed midpoint trace it cannot mistake a direction change for the
-/// midpoint spiral, nor smear a one-step kink across eleven pairs.
+/// Axis direction change at each pair of a stack, degrees (the kink test): entry `b` compares
+/// the screw axes of steps `b - 2` and `b`; the two end pairs read 0.0.
 #[must_use]
 pub fn screw_kink_profile(steps: &[(f64, Vec3)], n: usize) -> Vec<f64> {
     let mut out = vec![0.0f64; n];
@@ -574,20 +462,10 @@ pub fn screw_kink_deg(seg: &[(usize, usize)], pos_ang: &[Vec3], boundary: usize)
     Some(dot(before.1, after.1).clamp(-1.0, 1.0).acos().to_degrees())
 }
 
-/// Per-pair turning of a stack's coarse axis, degrees, and the pairs it measures.
-///
-/// The trace is the pair midpoints averaged over a FULL [`STACK_TURN_WINDOW_BP`]
-/// window. The average is what makes this a bend measurement at all: raw
-/// midpoints spiral about the axis at one turn per window and their tangents
-/// measure the spiral, not the bend. The window must be full — a truncated one
-/// at a stack end leaves the spiral in, and on a straight 12-bp stack that reads
-/// as 165 degrees of turning that is not there.
-///
-/// So the profile is measurable only at pairs `half + 1 ..= n - half - 2`; the
-/// returned vector has one entry per pair and is EXTENDED to the ends with its
-/// nearest measured value. The second return is that measured span, inclusive,
-/// which is what a caller should sum to report a stack's turning; `None` means
-/// the stack is too short to separate bend from spiral and every entry is zero.
+/// Per-pair turning of a stack's coarse axis, degrees, and the pairs it measures. The trace is
+/// the pair midpoints averaged over a FULL [`STACK_TURN_WINDOW_BP`] window, measurable only at
+/// pairs `half + 1 ..= n - half - 2` (`None` when too short) and extended to the ends with the
+/// nearest value.
 #[must_use]
 pub fn coarse_turning(
     seg: &[(usize, usize)],
@@ -629,15 +507,9 @@ pub fn coarse_turning(
     (out, Some((lo, hi)))
 }
 
-/// Piece boundaries for [`stack_chain`], as half-open pair-index ranges.
-///
-/// Each pair carries a load `max(turning / STACK_PIECE_TURN_BUDGET_DEG, 1 /
-/// STACK_PIECE_MAX_BP)` and the stack is cut at equal CUMULATIVE load. The
-/// `max` is what makes one rule serve both limits: a straight stack's load is
-/// the length floor alone, so it splits into `ceil(len / 11)` near-equal pieces
-/// exactly as the legacy rule does, while a curved region's turning dominates
-/// and the pieces there shrink. Lengths stay inside
-/// `[STACK_PIECE_MIN_BP, STACK_PIECE_MAX_BP]` and no piece is ever dropped.
+/// Piece boundaries for [`stack_chain`], half-open pair ranges: each pair carries a load
+/// `max(turning / STACK_PIECE_TURN_BUDGET_DEG, 1 / STACK_PIECE_MAX_BP)` and the stack is cut at
+/// equal cumulative load, so curved regions get shorter pieces.
 #[must_use]
 pub fn stack_pieces(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Vec<(usize, usize)> {
     let n = seg.len();
@@ -688,15 +560,9 @@ fn equal_load_cuts(n: usize, cum: &[f64], count: usize) -> Vec<(usize, usize)> {
     out
 }
 
-/// Largest total bend, degrees, a piece of `n_bp` base pairs may be asked for.
-///
-/// `bending::apply_bend` offsets every atom NORMAL to the arc, so the map stays
-/// injective only while the tightest local radius `RISE_ANG / (bend * peak
-/// compliance weight)` exceeds `radial_extent_ang`; at equality the inner face
-/// of the helix lands on the centre of curvature and the piece folds through
-/// itself. The bound is that equality with [`BEND_TUBE_MARGIN`] of headroom,
-/// capped at [`BEND_ARC_CAP_DEG`]. It scales with length, so a short piece is
-/// held tighter than a long one.
+/// Largest total bend, degrees, a piece of `n_bp` base pairs may be asked for: `apply_bend` is
+/// injective only while the tightest radius exceeds `radial_extent_ang`, so the bound is that
+/// equality with [`BEND_TUBE_MARGIN`], capped at [`BEND_ARC_CAP_DEG`].
 #[must_use]
 pub fn bend_bound_deg(n_bp: usize, radial_extent_ang: f64) -> f64 {
     // Peak of the compliance profile, worst case over the phase grid: the
@@ -731,7 +597,6 @@ fn radial_extent(cloud: &[Vec3], axis: Option<Vec3>) -> f64 {
 struct Piece {
     /// Half-open pair-index range inside the stack.
     span: (usize, usize),
-    /// The piece's ideal local duplex.
     pc: PieceCloud,
     /// Rows of the FIRST base pair, both strands: the bend's rigid part there is
     /// what a downstream piece is pinned against.
@@ -746,14 +611,12 @@ struct Piece {
     axis: Option<Vec3>,
     /// This piece's bend bound, degrees, from [`bend_bound_deg`].
     bound_deg: f64,
-    /// C1' rmsd of the straight piece after a free superposition; a diagnostic,
-    /// not part of the fit.
+    /// C1' rmsd of the straight piece after a free superposition; diagnostic only.
     rms_straight: f64,
     /// The grid search's bend and phase, the fit's starting point.
     start: (f64, f64),
 }
 
-/// Build one piece of a chained stack.
 fn build_piece(
     slice: &[(usize, usize)],
     span: (usize, usize),
@@ -790,22 +653,9 @@ fn build_piece(
     })
 }
 
-/// The grid search's best `(bend, phase)` for one piece: the fit's STARTING
-/// point, and only that.
-///
-/// Same grid `stack_atoms` searches, coarse in phase and capped at 45 degrees in
-/// bend, and the free superposition here is only how a starting value is scored.
-/// The ceiling does not carry into the answer: the chained fit that decides
-/// coordinates treats both parameters as continuous and bounds the bend by
-/// [`bend_bound_deg`] alone, so a piece that wants 86 degrees starts at 45 and
-/// ends where the geometry allows. Refining each piece continuously here first
-/// was tried and is worse on the reference set — 79 defects against 74 on the
-/// most curved design — because a piece pre-fitted to its own sites in isolation
-/// starts the chain in a pose the whole-stack objective then has to undo.
-///
-/// `stack_atoms` keeps its own copy of this loop: its coordinates are a parity
-/// contract, so it does not share code that could reorder a floating-point
-/// operation.
+/// The grid search's best `(bend, phase)` for one piece, the chained fit's STARTING point only.
+/// `stack_atoms` keeps its own copy of this loop so its floating-point operation order never
+/// changes.
 fn grid_start(pc: &PieceCloud, axis: Option<Vec3>) -> Result<(f64, f64)> {
     let cloud_pos = Positions::from_rows(&pc.cloud);
     let mut best: Option<(f64, f64, f64)> = None;
@@ -845,14 +695,9 @@ struct Chain {
     n_at_bound: usize,
 }
 
-/// Place the first `n_use` pieces of the chain for one parameter vector.
-///
-/// `x` is `[rotvec(3), translation(3), (bend, phase) per piece]` in the
-/// `CHAIN_*_SCALE` units. Piece 0 is placed by the free rigid part on top of
-/// `m_init`, rotating about `pivot`; every later piece is pinned by
-/// [`join_placement`] and has no rigid freedom of its own. A prefix is what the
-/// greedy starting pass scores, since a piece's placement depends on the pieces
-/// before it and on nothing after.
+/// Place the first `n_use` pieces of the chain for one parameter vector `x = [rotvec(3),
+/// translation(3), (bend, phase) per piece]` (`CHAIN_*_SCALE` units): piece 0 by the rigid part
+/// on top of `m_init` about `pivot`, every later piece by [`join_placement`].
 fn chain_eval(
     pieces: &[Piece],
     m_init: (Mat3, Vec3),
@@ -931,17 +776,8 @@ fn chain_eval(
     Ok(Chain { bent, place, used, dev, rms, penalty, n_at_bound })
 }
 
-/// Refine each piece's `(bend, phase)` in chain order, one piece at a time.
-///
-/// A piece is scored on its OWN sites with the chain upstream held, so this is
-/// the greedy fit: it buys continuity and lets error accumulate toward the far
-/// end. It exists because the joint fit cannot start from the grid values alone
-/// — chained, those leave a 35-bp stack tens of Angstrom from its sites, far
-/// outside what Powell recovers in twenty parameters — so the joint pass starts
-/// here instead and removes the accumulated drift.
-///
-/// Piece 0 keeps its grid `(bend, phase)` and the free superposition `m_init`
-/// was built from.
+/// Refine each piece's `(bend, phase)` in chain order on its own sites, upstream held: the
+/// joint fit cannot start from the grid values alone. Piece 0 keeps its grid values.
 fn greedy_start(
     pieces: &[Piece],
     m_init: (Mat3, Vec3),
@@ -993,12 +829,9 @@ fn greedy_start(
     Ok(x)
 }
 
-/// The world placement that pins `cur` to `prev`'s terminal base-pair frame
-/// advanced by one ideal A-form step.
-///
-/// Both ends are read as the rigid part of the bend at that pair — a Kabsch fit
-/// of the pair's ideal atoms onto its bent ones — so the join holds whatever
-/// bend either piece carries, and `cur` gets no rigid freedom.
+/// The world placement that pins `cur` to `prev`'s terminal base-pair frame advanced one ideal
+/// A-form step; each end frame is a Kabsch fit of the pair's ideal atoms onto its bent ones,
+/// so the join holds whatever bend either piece carries.
 fn join_placement(
     prev: &Piece,
     prev_bent: &Positions,
@@ -1034,11 +867,9 @@ struct Body {
     res: crate::powell::PowellResult,
 }
 
-/// Fit one contiguous run of pieces as a SINGLE chained body.
-///
-/// Piece 0 of the run takes a free rigid placement, superposed from its grid
-/// bend; every later piece is pinned to its predecessor. The greedy pass sets
-/// the starting bends and the joint pass removes the drift it leaves.
+/// Fit one contiguous run of pieces as a SINGLE chained body: piece 0 placed freely from its
+/// grid bend, every later piece pinned to its predecessor; the greedy pass sets the starting
+/// bends and the joint pass removes their drift.
 fn fit_body(pieces: &[Piece], base: usize) -> Result<Body> {
     let np = pieces.len();
     let mut x0 = vec![0.0f64; 6 + 2 * np];
@@ -1069,9 +900,8 @@ fn fit_body(pieces: &[Piece], base: usize) -> Result<Body> {
 
     let x1 = greedy_start(pieces, m_init, pivot, &x0)?;
 
-    // `apply_bend` can only fail on a degenerate axis or cloud, which
-    // `build_piece` has already exercised; the error is kept and raised rather
-    // than swallowed inside the search.
+    // `apply_bend` can only fail on a degenerate axis or cloud (already exercised by
+    // `build_piece`); the error is kept and raised, not swallowed.
     let mut err: Option<crate::error::Error> = None;
     let mut f = |x: &[f64]| -> f64 {
         match chain_eval(pieces, m_init, pivot, x, np) {
@@ -1106,21 +936,9 @@ fn fit_body(pieces: &[Piece], base: usize) -> Result<Body> {
     Ok(Body { base, chain, rms_init, res })
 }
 
-/// Fit a run of pieces, breaking at the middle join when the coarse trace
-/// cannot be covered by one chain.
-///
-/// The acceptance test is the body's C1' rmsd against the coarse sites
-/// ([`CHAIN_REJECT_RMS_ANG`]) and nothing else. Policing the raw O3'-P step at
-/// each join instead was tried and is worse: `repair::close_backbone` runs after
-/// placement and closes the seam deformation a bend leaves, so a body rejected
-/// on the raw step gives up a join the export could have held. Measured on the
-/// reference set, that variant broke 36 joins instead of 19 on the most curved
-/// design and left 80 defects instead of 74.
-///
-/// Bisection rather than a scan over join positions: the test does not localise
-/// which join to break, and halving reaches the few breaks a stack with
-/// accumulated arc-length excess needs in `log2(pieces)` fits. A run of one piece is always accepted — there
-/// is no join left to break.
+/// Fit a run of pieces, breaking at the middle join when one chain cannot cover the coarse
+/// trace. The acceptance test is the body's C1' rmsd ([`CHAIN_REJECT_RMS_ANG`]) alone; a run of
+/// one piece is accepted.
 fn fit_run(pieces: &[Piece], base: usize, out: &mut Vec<Body>) -> Result<f64> {
     let body = fit_body(pieces, base)?;
     let rms = body.chain.rms;
@@ -1134,22 +952,10 @@ fn fit_run(pieces: &[Piece], base: usize, out: &mut Vec<Body>) -> Result<f64> {
     Ok(rms)
 }
 
-/// Full-atom coordinates for one helical stack, fitted as chained bodies.
-///
-/// [`stack_pieces`] splits the stack on turning; inside a body, piece 0 takes a
-/// rigid placement and every later piece starts from its predecessor's terminal
-/// base-pair frame advanced by one ideal A-form step, so a join is continuous by
-/// construction rather than by agreement between two independent fits. A body's
-/// rigid placement and every piece's `(bend, phase)` are minimised TOGETHER
-/// against that body's coarse C1' sites with `powell::minimize_powell`, from a
-/// greedy piece-by-piece start. Fitting greedily alone would buy the same
-/// continuity and leave drift at the far end, which is why the objective spans
-/// the body.
-///
-/// A stack is ONE body unless [`CHAIN_REJECT_RMS_ANG`] forces a break; see
-/// there for why an unrepresentable coarse trace has to be paid for somewhere.
-///
-/// Propagates the duplex builder and `apply_bend` errors.
+/// Full-atom coordinates for one helical stack, fitted as chained bodies: inside a body every
+/// piece after the first starts from its predecessor's terminal frame advanced one A-form step,
+/// so joins are continuous by construction, and placement plus every `(bend, phase)` are
+/// minimised together (`powell::minimize_powell`) from a greedy start.
 pub fn stack_chain(
     seg: &[(usize, usize)],
     pos_ang: &[Vec3],
@@ -1198,7 +1004,6 @@ pub fn stack_chain(
         })
         .collect();
 
-    // Emit atoms and per-piece fits in stack order; `bodies` is already in it.
     let mut out = Placed::new();
     let mut fits: Vec<StackFit> = Vec::with_capacity(np);
     let (mut ss, mut cnt, mut max_dev) = (0.0f64, 0usize, 0.0f64);
@@ -1269,9 +1074,8 @@ pub fn stack_chain(
     Ok((out, fits, Some(chain), joins))
 }
 
-/// Place a hairpin loop by superposing a library motif on the closing pair.
-///
-/// Returns an empty map when no motif exists for the loop length, the closing pair is absent, or a sanity gate rejects a motif on the wrong side.
+/// Place a hairpin loop by superposing a library motif on the closing pair; empty when no motif
+/// fits the loop length, the closing pair is absent, or a sanity gate rejects the placement.
 #[must_use]
 pub fn place_hairpin(
     loop_idx: &[usize],
@@ -1332,7 +1136,6 @@ pub fn place_hairpin(
         out.insert(nt, atoms);
     }
 
-    // The sanity gate; see the doc comment.
     let dev = loop_idx
         .iter()
         .filter_map(|nt| atom(&out[nt], "C1'").map(|c| dist(*c, pos_ang[*nt])))
@@ -1343,9 +1146,8 @@ pub fn place_hairpin(
     out
 }
 
-/// Place unpaired nucleotides between two placed neighbours.
-///
-/// Superposes one monomer per nucleotide on its relaxed C1' site, oriented toward the neighbours' P/O3'; not a torsion-closing builder (see [`crate::repair::backbone_defects`]).
+/// Place unpaired nucleotides between two placed neighbours: one monomer per nucleotide on its
+/// relaxed C1' site, oriented toward the neighbours' P/O3' (not a torsion-closing builder).
 pub fn place_linker(
     idx: &[usize],
     prev_nt: Option<usize>,
@@ -1408,9 +1210,8 @@ pub fn place_linker(
     Ok(out)
 }
 
-/// Place 1-2 bp paired runs by inheriting the base frame of the helix they abut.
-///
-/// A lone pair has no axis of its own, so the donor pair is chosen by distance (8.0 Å cutoff) from already-placed pairs, not by index, since the index-nearest pair can be across a crossover.
+/// Place 1-2 bp paired runs by inheriting the base frame of the helix they abut: the donor pair
+/// is the nearest placed pair by distance (8.0 A cutoff), not by index, which can cross a crossover.
 pub fn place_short_paired_runs(
     case: &RelaxationCase,
     placed: &Placed,
@@ -1575,9 +1376,8 @@ pub fn place_short_paired_runs(
     Ok((out, n_done))
 }
 
-/// Place single-A loop-outs that cross the major groove.
-///
-/// Each has no partner; it's placed at its relaxed C1' site, oriented to bridge its flanking stack and A:A pair anchors (17.2 Å apart).
+/// Place single-A loop-outs that cross the major groove, each at its relaxed C1' site, oriented
+/// to bridge its flanking stack and A:A pair anchors (17.2 A apart).
 pub fn place_loop_outs(
     placed: &Placed,
     pos_ang: &[Vec3],

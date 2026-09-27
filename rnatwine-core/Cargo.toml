@@ -21,6 +21,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 toml.workspace = true
 
 [dev-dependencies]
+rnatwine-fixture = { path = "../rnatwine-fixture" }
 serde = { workspace = true }
 # `float_roundtrip` is REQUIRED, not a nicety. serde_json's default float parser
 # takes a fast approximate path that is NOT correctly rounded: measured over the

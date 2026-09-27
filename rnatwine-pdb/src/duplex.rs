@@ -1,9 +1,11 @@
 //! An A-form duplex generator that carries a rigid-body frame forward
 //! (`F <- F @ S`, origin `o += t @ F`) and places each library residue into
-//! the frame unchanged, returning per-residue dicts.
+//! the frame unchanged, returning per-residue maps.
 //!
 //! The row-vector convention is load-bearing: a transposed or Euler-based
 //! reformulation changes the O3'-P bond length, so it must be kept as written.
+//!
+//! Long-form notes: docs/pdb_export.md
 
 use std::collections::BTreeMap;
 
@@ -103,8 +105,8 @@ mod tests {
         let mean = d.iter().sum::<f64>() / d.len() as f64;
         let sd = (d.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / d.len() as f64).sqrt();
         // Spread is finite-precision storage of the step matrices, not noise; bond is uniform to ~1 milliangstrom, not exact.
-        assert!((mean - 1.594_719).abs() < 1e-4, "O3'-P mean {mean:.6} A, Python gives 1.594719");
-        assert!((sd - 1.0571e-3).abs() < 1e-5, "O3'-P sd {sd:.4e}, Python gives 1.0571e-3");
+        assert!((mean - 1.594_719).abs() < 1e-4, "O3'-P mean {mean:.6} A, reference 1.594719");
+        assert!((sd - 1.0571e-3).abs() < 1e-5, "O3'-P sd {sd:.4e}, reference 1.0571e-3");
     }
 
     #[test]

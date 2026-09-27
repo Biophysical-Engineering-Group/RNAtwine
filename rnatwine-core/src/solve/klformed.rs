@@ -22,7 +22,7 @@ pub const OPEN_LOOP_MAX_ANG: f64 = 20.0;
 /// Must not be reduced below the true fixed point; a lower cap yields unconverged geometry.
 pub const POSE_MAX_ITER: usize = 200_000;
 
-/// Convergence: max coordinate move per step, nm. Python: `POSE_TOL_NM`.
+/// Convergence: max coordinate move per step, nm.
 pub const POSE_TOL_NM: f64 = 1.0e-7;
 
 /// Treat clasp welds like body-loop welds. **Default OFF.**
@@ -39,7 +39,7 @@ pub const SEED_OPEN_LOOPS: bool = false;
 pub const OPEN_APPROACH_FRAC: f64 = 1.0;
 
 /// A reference loop's rung must be within this of [`KL_CONTROL_RUNG_NM`] to count
-/// as FORMED, in **Angstrom**. Python: `REFERENCE_RUNG_TOL_ANG`.
+/// as FORMED, in **Angstrom**.
 pub const REFERENCE_RUNG_TOL_ANG: f64 = 0.3;
 
 /// The control construct's rung separation, read from the model constants.
@@ -315,7 +315,7 @@ pub fn retarget_welds(
 
 /// Derive the formed pose and retarget the welds on it. Not on the adopted path.
 ///
-/// `SEED_OPEN_LOOPS` and `OPEN_AS_CLOSED` must stay default-OFF; only the closed-loop route is ported.
+/// `SEED_OPEN_LOOPS` and `OPEN_AS_CLOSED` must stay default-OFF; only the closed-loop route is implemented.
 pub fn apply_formed_rest(
     model: &mut ElasticModel,
     pos_built: &Positions,
@@ -328,7 +328,7 @@ pub fn apply_formed_rest(
     (rp, rw)
 }
 
-/// `np.median`.
+/// Median: mean of the two central values on an even count.
 fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = v.len();

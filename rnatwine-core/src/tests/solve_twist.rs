@@ -387,28 +387,31 @@ fn one_turn_built_geometry_costs_exactly_zero() {
 }
 
 #[test]
-fn built_stems_of_a_registry_design_read_a_form_twist_in_one_turn_mode() {
-    // A-form is 32.3 deg/step (11.15 bp/turn); the midpoint chord reads ~37 on
-    // the same stems.
-    let Some(reg) = crate::registry::from_env() else {
-        println!("{}", crate::registry::skip_notice("the one-turn built-stem reading"));
-        return;
-    };
-    let Some(d) = reg.get("origami_plus2") else {
-        println!("{}", crate::registry::skip_notice("the one-turn built-stem reading"));
-        return;
-    };
-    let (dat, forces, txt) = d.triple();
-    let case =
-        crate::model::build::build_case(dat, forces, txt, &crate::model::build::CaseOptions::new())
-            .expect("builds");
+fn built_stems_of_an_ideal_design_read_a_form_twist_in_one_turn_mode() {
+    // A-form is 32.7 deg/step (11.0 bp/turn) by construction; the midpoint chord reads
+    // several degrees higher on the same stems, which is why the one-turn observable
+    // exists. Measured on a design whose stems ARE the model's own ideal duplex, so the
+    // reading is the observable's, not a particular export's.
+    let f = rnatwine_fixture::two_loops("twist-one-turn", rnatwine_fixture::Declare::Both);
+    let case = crate::model::build::build_case(
+        &f.dat,
+        &f.forces,
+        &f.txt,
+        &crate::model::build::CaseOptions::new(),
+    )
+    .expect("builds");
     let long: Vec<Vec<(usize, usize)>> =
         case.segments.iter().filter(|s| s.len() >= MIN_ONE_TURN_BP).cloned().collect();
     assert!(!long.is_empty(), "no stem of {MIN_ONE_TURN_BP} bp or more");
     let t = one_turn_term(&case.pos_built, &long);
     let tw = t.twist_deg(&case.pos_built);
     let mean = tw.iter().sum::<f64>() / tw.len() as f64;
-    assert!((mean - 32.3).abs() < 1.0, "mean one-turn twist {mean} deg over {} steps", tw.len());
+    let want = crate::model::helixfit::AFORM_TWIST_DEG;
+    assert!(
+        (mean - want).abs() < 0.05,
+        "mean one-turn twist {mean} deg over {} steps, against the ideal {want}",
+        tw.len()
+    );
 }
 
 // ── the twist band ──────────────────────────────────────────────────────────

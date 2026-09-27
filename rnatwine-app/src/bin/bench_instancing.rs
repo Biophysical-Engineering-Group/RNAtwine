@@ -1,25 +1,11 @@
-//! Per-frame CPU cost of rebuilding instance buffers, and vertex counts for
-//! the impostor vs. mesh instancing strategies.
+//! Per-frame CPU cost of rebuilding instance buffers, and per-strategy vertex counts.
 //!
-//! # What can and cannot be measured here
+//! Without a GPU adapter wall-clock frame time cannot be measured, so this reports what
+//! needs none: exact vertex counts per instancing strategy (impostor vs. mesh), the CPU cost
+//! of rebuilding the instance buffers, and instance and draw-call counts. `--gpu` takes the
+//! wall-clock path when an adapter exists (`cargo run --release -p rnatwine-app --bin bench-instancing`).
 //!
-//! `MTLCreateSystemDefaultDevice()` returns NULL and wgpu finds no adapter on
-//! machines with no GPU, so wall-clock GPU frame time cannot be measured there;
-//! this binary reports what does not need a GPU instead:
-//!
-//! * **Vertex count per frame** for each instancing strategy: exact and
-//!   hardware-independent.
-//! * **Per-frame CPU cost** of rebuilding the instance buffers, which is what
-//!   an interactive recolour or selection change costs every frame. On the
-//!   impostor path this is the only per-frame CPU work.
-//! * **Instance and draw-call counts**, which bound command-submission cost.
-//!
-//! Run on a machine with a display to get wall-clock frame times; the
-//! `--gpu` flag takes that path when an adapter exists.
-//!
-//! ```text
-//! cargo run --release -p rnatwine-app --bin bench-instancing
-//! ```
+//! Long-form notes: docs/app.md
 
 use anyhow::Result;
 use rnatwine_app::build_draw::{self, ViewOptions};

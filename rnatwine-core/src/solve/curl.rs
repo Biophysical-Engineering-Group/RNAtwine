@@ -87,7 +87,7 @@ pub fn smoothed_axis(pos: &Positions, seg: &[(usize, usize)], turn_bp: usize) ->
         return Some(u);
     }
     let w = turn_bp.min(m.len());
-    // numpy `convolve(..., mode="valid")`: len(M) - w + 1 outputs.
+    // Valid-mode convolution: len(M) - w + 1 outputs.
     if m.len() < w || m.len() - w + 1 < 2 {
         return None;
     }

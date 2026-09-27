@@ -1,13 +1,9 @@
-//! Steric acceptance criteria on the coordinates an export delivers: heavy-atom
-//! contacts, and the restrained bond angles of the crossover steps.
+//! Steric acceptance criteria on the coordinates an export delivers: heavy-atom contacts,
+//! and the restrained bond angles of the crossover steps.
 //!
-//! A contact pair excludes hydrogens, the same residue and sequence-adjacent
-//! residues, so a covalent step can never read as a clash. Counts come with a
-//! per-1000-residue density, which is the only form in which designs of different
-//! size compare. The neighbour search is a uniform-cell grid, not a double loop.
-//!
-//! Judge an export by these numbers as well as the O3'-P tolerance: a backbone step
-//! can sit at 1.60 A and still drive two residues through each other.
+//! A contact pair excludes hydrogens, the same residue and sequence-adjacent residues. Counts
+//! come with a per-1000-residue density, the only form in which designs of different size
+//! compare. A backbone step can sit at 1.60 A and still drive two residues through each other.
 //!
 //! Long-form notes: docs/pdb_export.md
 
@@ -21,12 +17,9 @@ use rnatwine_core::units::{COAXIAL_STEP_MID_NM, COAXIAL_STEP_RUNG_DEG};
 use crate::crossover_unit::{self, InternalTargets};
 use crate::residues::Residue;
 
-/// A heavy-atom pair closer than this, Angstrom, is a contact.
-///
-/// Not a van der Waals radius: the closest non-bonded heavy-atom approach anywhere in
-/// PDB 7PTQ is 2.42 A and in 7PTL 2.56 A (this module's own measure, hydrogens absent
-/// from both deposits), so 2.6 A is the separation two deposited nucleotides essentially
-/// never cross. Six pairs in 7PTQ and one in 7PTL fall under it.
+/// A heavy-atom pair closer than this, Angstrom, is a contact. Not a van der Waals radius:
+/// the closest non-bonded heavy-atom approach is 2.42 A in PDB 7PTQ and 2.56 A in 7PTL
+/// (hydrogens absent), so deposited nucleotides essentially never cross 2.6 A.
 pub const CONTACT_NEAR_ANG: f64 = 2.6;
 
 /// A heavy-atom pair closer than this, Angstrom, is a SEVERE contact: closer than any
@@ -34,23 +27,17 @@ pub const CONTACT_NEAR_ANG: f64 = 2.6;
 /// geometry explains one.
 pub const CONTACT_SEVERE_ANG: f64 = 2.2;
 
-/// Search radius of the neighbour grid, Angstrom.
-///
-/// Above [`CONTACT_NEAR_ANG`] so `closest_ang` is a real number on a clean structure
-/// rather than "nothing under the threshold"; the grid cell is this wide.
+/// Search radius (and grid cell width) of the neighbour grid, Angstrom; above
+/// [`CONTACT_NEAR_ANG`] so `closest_ang` is a real number on a clean structure.
 pub const CONTACT_SEARCH_ANG: f64 = 4.0;
 
-/// Residues this far apart in sequence or less are exempt: `|i - j| <= 1`.
-///
-/// The covalent step between consecutive residues puts O3' and P 1.6 A apart by
-/// construction, and the sugar atoms either side of it closer than 2.6 A.
+/// Residues this far apart in sequence or less are exempt (`|i - j| <= 1`): a covalent step
+/// puts O3' and P 1.6 A apart and the sugar atoms either side closer than 2.6 A.
 pub const CONTACT_SKIP_SEQ: usize = 1;
 
-/// What a nucleotide does in the fold. The contact breakdown is by the pair of roles,
-/// so a junction problem can be told from a duplex-packing problem.
-///
-/// Assigned by [`residue_roles`] with the precedence this declaration order gives:
-/// a nucleotide bounding a crossover step is `Crossover` whatever else it is.
+/// What a nucleotide does in the fold; contacts are broken down by role pair, so a junction
+/// problem can be told from a duplex-packing problem. Precedence is declaration order: a
+/// nucleotide bounding a crossover step is `Crossover` whatever else it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     /// Bounds a helix-jumping backbone step.
@@ -229,10 +216,8 @@ pub struct AngleStats {
 }
 
 impl AngleStats {
-    /// One line with all three order statistics beside the deposits' own range.
-    ///
-    /// The deposited crossovers span 3.40-6.48 degrees of worst deviation by this same
-    /// measure, so a median far above that is distortion the exporter introduced.
+    /// One line with all three order statistics beside the deposits' own range: deposited
+    /// crossovers span 3.40-6.48 degrees of worst deviation by this measure.
     #[must_use]
     pub fn line(&self) -> String {
         if self.n_steps == 0 {
@@ -251,20 +236,13 @@ impl AngleStats {
     }
 }
 
-/// Which nucleotides play which role, from the case's own pairing and the coordinates
-/// being exported.
+/// Which nucleotides play which role, from the case's own pairing and the coordinates being
+/// exported.
 ///
-/// The classification is the acceptance diagnostic's, read on this structure: a
-/// helix-jumping step is one whose two nucleotides pair into non-adjacent partners and
-/// whose two pair midpoints fail the coaxial test at
-/// [`COAXIAL_STEP_MID_NM`] / [`COAXIAL_STEP_RUNG_DEG`] — the same two limits the coarse
-/// model uses, on the coordinates being delivered rather than the built ones, since a
-/// seam the relax opened is not a seam here either. A nucleotide bounding a step of two
-/// classes takes the higher-precedence one; see [`Role`].
-///
-/// Kissing-loop pairs come from `case.kissing_loops` and are removed from the nested
-/// set, so a forces file that lists them alongside the stem pairs classifies the same
-/// as one that does not.
+/// A helix-jumping step pairs into non-adjacent partners and fails the coaxial test at
+/// [`COAXIAL_STEP_MID_NM`] / [`COAXIAL_STEP_RUNG_DEG`], read on the delivered coordinates.
+/// Kissing-loop pairs come from `case.kissing_loops` and are removed from the nested set, so
+/// a forces file listing them classifies the same as one that does not.
 #[must_use]
 pub fn residue_roles(case: &RelaxationCase, pos_ang: &[Vec3]) -> Vec<Role> {
     let n = case.n_nt();
@@ -382,16 +360,11 @@ pub fn is_hydrogen(name: &str) -> bool {
         .is_some_and(|c| c.eq_ignore_ascii_case(&'H') || c.eq_ignore_ascii_case(&'D'))
 }
 
-/// Every heavy-atom contact of one structure, on a uniform-cell grid.
+/// Every heavy-atom contact of one structure, on a uniform-cell grid (linear in atoms).
 ///
-/// `atoms[i]` is nucleotide `i`, `None` when unplaced. `roles` must be parallel to it;
-/// pass [`residue_roles`]'s output. Pairs inside one residue and within
-/// [`CONTACT_SKIP_SEQ`] in sequence are exempt — but only within one molecule: two
-/// strands numbered consecutively are sequence-near and covalently unrelated, and
-/// exempting their contact would hide a real overlap.
-///
-/// Cost is linear in atoms: [`CONTACT_SEARCH_ANG`]-wide cells, 27 cells scanned per
-/// atom, no all-pairs loop anywhere.
+/// `atoms[i]` is nucleotide `i`, `None` when unplaced; `roles` is [`residue_roles`]'s output.
+/// Pairs inside one residue and within [`CONTACT_SKIP_SEQ`] in sequence are exempt only within
+/// one molecule: consecutive numbering across strands is not a covalent relation.
 #[must_use]
 pub fn contacts(atoms: &[Option<Residue>], roles: &[Role], strands: &Strands) -> StericReport {
     // The flat heavy-atom list; `owner` is the nucleotide, parallel to `pt`.
@@ -443,8 +416,7 @@ pub fn contacts(atoms: &[Option<Residue>], roles: &[Role], strands: &Strands) ->
                         continue;
                     };
                     for &b in bucket {
-                        // Each unordered pair once, and never inside or across a
-                        // covalent step.
+                        // Each unordered pair once, never inside or across a covalent step.
                         if b <= a
                             || (owner[b].abs_diff(owner[a]) <= CONTACT_SKIP_SEQ
                                 && strands.same_strand(owner[a], owner[b]))
@@ -506,11 +478,9 @@ pub fn contact_csv(rep: &StericReport) -> String {
     s
 }
 
-/// Score every crossover step's restrained bond angles on the delivered coordinates.
-///
-/// Reuses [`crossover_unit::angle_deviation_as_given`], the same angle list
-/// [`crossover_unit::UNIT_ANGLE_MAX_DEG`] rejects a fit by, so a deposited crossover and
-/// an exported one are scored identically.
+/// Score every crossover step's restrained bond angles on the delivered coordinates, with
+/// [`crossover_unit::angle_deviation_as_given`] (the list [`crossover_unit::UNIT_ANGLE_MAX_DEG`]
+/// rejects a fit by), so deposited and exported crossovers score identically.
 #[must_use]
 pub fn crossover_angle_stats(
     atoms: &[Option<Residue>],
@@ -544,8 +514,7 @@ pub fn crossover_angle_stats(
     }
 }
 
-/// Linear-interpolated quantile of a SORTED slice — NumPy's default method, so a
-/// mirrored Python diagnostic reports the same number.
+/// Linear-interpolated quantile of a SORTED slice (the common default definition).
 #[must_use]
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {

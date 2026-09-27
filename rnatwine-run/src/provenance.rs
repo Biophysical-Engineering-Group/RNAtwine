@@ -1,23 +1,9 @@
 //! Stamps an exported artefact (PDB or `.dat`) with the parameters it was run under.
 //!
-//! Both stamps carry the same text as `crate::knobs::provenance_lines`, so a PDB
-//! and a `.dat` from one run cannot disagree.
-//!
-//! The PDB stamp goes inside the file, as `REMARK 250` records — a record type
-//! the PDB format defines, so it is legal to every reader.
-//!
-//! The `.dat` stamp goes in a SIDECAR, `<name>.dat.provenance.txt`, and never
-//! in the configuration. An earlier version appended it to the `E =` line, on
-//! the reasoning that no parser reads that line. That was wrong, and the
-//! failure was not subtle: an oxDNA configuration has no comment syntax, its
-//! three header lines are positional, and with the stamp present
-//! `oxDNA_analysis_tools.describe` reports **five** configurations in a
-//! single-frame file (one, once removed). oxView then pairs a misparsed frame
-//! against the topology and rejects the two as incompatible, so a relaxed
-//! structure could not be viewed at all.
-//!
-//! A stamp that makes the artefact unreadable is worse than no stamp, so the
-//! configuration a run writes is now exactly what a configuration should be.
+//! Both stamps carry the text of `crate::knobs::provenance_lines`, so a PDB and a `.dat`
+//! from one run cannot disagree. The PDB stamp is `REMARK 250` records; the `.dat` stamp is a
+//! SIDECAR, `<name>.dat.provenance.txt`, never in the configuration: an oxDNA configuration
+//! has no comment syntax and its header lines are positional, so readers misparse a stamped one.
 //!
 //! Long-form notes: docs/app.md
 
@@ -25,9 +11,7 @@ use rnatwine_core::config::Flags;
 
 use crate::knobs;
 
-/// PDB `REMARK` records naming the run's parameter set.
-///
-/// Emitted as `REMARK 250`, truncated to 80 columns.
+/// PDB `REMARK 250` records naming the run's parameter set, truncated to 80 columns.
 #[must_use]
 pub fn pdb_remarks(f: &Flags) -> Vec<String> {
     let mut out = Vec::new();
@@ -39,9 +23,7 @@ pub fn pdb_remarks(f: &Flags) -> Vec<String> {
     out
 }
 
-/// The single line appended to a `.dat`'s `E =` header line.
-///
-/// Deviations are semicolon-joined, never dropped.
+/// The run's parameter set as one line (deviations semicolon-joined, never dropped).
 #[must_use]
 pub fn dat_stamp(f: &Flags) -> String {
     let d = knobs::diff_from_adopted(f);
@@ -57,10 +39,8 @@ pub fn dat_stamp(f: &Flags) -> String {
     )
 }
 
-/// Where a configuration's provenance sidecar goes: `<dat path>.provenance.txt`.
-///
-/// Derived by appending rather than by replacing the extension, so it can never
-/// collide with another file of the design (`<stem>.top`, `<stem>.txt`).
+/// Where a configuration's provenance sidecar goes: `<dat path>.provenance.txt`, appended
+/// rather than replacing the extension so it never collides with another design file.
 #[must_use]
 pub fn dat_provenance_path(dat_path: &std::path::Path) -> std::path::PathBuf {
     let mut name = dat_path.as_os_str().to_os_string();
@@ -68,18 +48,14 @@ pub fn dat_provenance_path(dat_path: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
-/// Write the provenance sidecar beside a `.dat`.
-///
-/// Overwrites, so re-running into the same path cannot leave a stale stamp
-/// describing different flags than the configuration next to it.
+/// Write the provenance sidecar beside a `.dat`, overwriting so a re-run cannot leave a
+/// stale stamp.
 ///
 /// # Errors
 /// Filesystem failures.
 pub fn write_dat_provenance(dat_path: &std::path::Path, f: &Flags) -> std::io::Result<()> {
-    // The same lines the PDB carries as `REMARK 250`, so a `.dat` and a PDB
-    // from one run cannot disagree. They already state the adopted-or-not
-    // verdict and name each deviating flag, so [`dat_stamp`]'s one-line form
-    // would only repeat them here.
+    // The same lines the PDB carries as `REMARK 250`; they already name each deviating flag, so
+    // [`dat_stamp`]'s one-line form would only repeat them.
     let mut body = String::new();
     for l in knobs::provenance_lines(f) {
         body.push_str("# ");
@@ -91,7 +67,7 @@ pub fn write_dat_provenance(dat_path: &std::path::Path, f: &Flags) -> std::io::R
 
 /// Insert `REMARK` records into a rendered PDB, directly after `TITLE`.
 ///
-/// Post-processes rendered text since `render_pdb`'s output must stay byte-identical to Python's.
+/// Post-processes rendered text, since `render_pdb`'s own output must stay byte-stable.
 #[must_use]
 pub fn stamp_pdb(text: &str, f: &Flags) -> String {
     let remarks = pdb_remarks(f);
@@ -130,6 +106,25 @@ pub fn stamp_pdb(text: &str, f: &Flags) -> String {
 /// Filesystem failures.
 pub fn stamp_pdb_file(path: &std::path::Path, f: &Flags) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path)?;
+    // An mmCIF carries the SAME stamp as a comment block: `REMARK 250` is not legal mmCIF, and
+    // a non-adopted run has to say so inside the artefact it produced.
+    let is_cif =
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cif"));
+    if is_cif {
+        let mut lines = text.lines();
+        let head = lines.next().unwrap_or("data_rnatwine");
+        let mut out = format!("{head}\n");
+        for l in pdb_remarks(f) {
+            out.push_str("# ");
+            out.push_str(l.trim_start_matches("REMARK 250 "));
+            out.push('\n');
+        }
+        for l in lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+        return std::fs::write(path, out);
+    }
     std::fs::write(path, stamp_pdb(&text, f))
 }
 

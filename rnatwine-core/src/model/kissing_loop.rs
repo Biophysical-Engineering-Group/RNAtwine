@@ -16,83 +16,64 @@ use crate::model::build::{Strand, TemplateEntry};
 use crate::solve::elastic::{ElasticModel, MaxDev};
 use crate::units::{KL_TARGET_NM, K_KL_PHYSICAL};
 
-/// Cumulative twist profile of a correctly formed 6-bp KL, degrees.
-///
-/// Measured via [`kl_geometry`]'s unsigned angle to rung 1; saturates at 180 deg.
+/// Cumulative twist profile of a correctly formed 6-bp KL, degrees, by [`kl_geometry`]'s
+/// unsigned angle to rung 1 (saturates at 180 deg).
 pub const KL_REFERENCE_TWIST_DEG: [f64; 6] = [0.0, 31.5, 62.8, 93.5, 122.5, 145.0];
 
-/// Phase gate tolerance, nm.
-///
-/// Rungs must be satisfied within this before diagonals (which lock phase) engage.
+/// Phase gate tolerance, nm: rungs must be within it before the phase-locking diagonals engage.
 pub const PHASE_LOCK_TOL_NM: f64 = 0.15;
 
-/// Rung-distance spread above which a loop is HINGED.
-///
-/// Gates on hinge, not openness — imposing diagonals on a hinged loop prevents closure.
+/// Rung-distance spread above which a loop is HINGED; gates on hinge, not openness, since
+/// diagonals on a hinged loop prevent closure.
 pub const HINGE_SPREAD_NM: f64 = 0.70;
 
-/// Unused by this model; kept for parity with the constant's source.
-///
-/// Distinct from the solver threshold (1.636 nm) and exporter threshold (1.500 nm); must stay separate.
+/// Unused by this model; distinct from the solver (1.636 nm) and exporter (1.500 nm)
+/// thresholds, and must stay separate.
 pub const KL_FORMED_MAX_NM: f64 = 1.15;
 
-/// Stiffness of KL-to-stem interface braces, pN/nm.
-///
-/// Calibrated to A-form helix rigidity, well below `K_STACK`.
+/// Stiffness of KL-to-stem interface braces, pN/nm, at A-form helix rigidity (below `K_STACK`).
 pub const KL_STEM_K: f64 = 5.0e4;
 
-/// Stem base pairs braced back from the interface.
-///
-/// Two fixes relative orientation; one pair leaves the KL free to pivot about it.
+/// Stem base pairs braced back from the interface: two fix the orientation, one lets the KL pivot.
 pub const KL_STEM_DEPTH: usize = 2;
 
-/// Brace length above which `long_scale` applies, nm. Python: `LONG_BRACE_NM`.
+/// Brace length above which `long_scale` applies, nm.
 pub const LONG_BRACE_NM: f64 = 1.5;
 
-/// Energy an open-loop brace may store in the as-built geometry, pN·nm.
-///
-/// 4.28 pN·nm is 1 kT; exceeding a few kT means the brace altered the input structure.
+/// Energy an open-loop brace may store in the as-built geometry, pN·nm (1 kT = 4.28); a few
+/// kT means the brace altered the input structure.
 pub const OPEN_BRACE_E_CAP: f64 = 12.0;
 
-/// Deviation from `KL_TARGET_NM` above which brace rest lengths stop trusting a
-/// loop's own geometry.
-///
-/// Equal to [`PHASE_LOCK_TOL_NM`]; a wider bar would weld the interface open at zero energy.
+/// Deviation from `KL_TARGET_NM` above which brace rests stop trusting a loop's own geometry;
+/// equal to [`PHASE_LOCK_TOL_NM`], as a wider bar would weld the interface open.
 pub const SELF_REST_TOL_NM: f64 = PHASE_LOCK_TOL_NM;
 
 /// Separation at which two unpaired nucleotides facing each other across a
 /// helix are treated as a non-canonical pair, nm.
 pub const NONCANONICAL_PAIR_TOL_NM: f64 = 0.12;
 
-/// Stiffness for the intra-half braces of [`add_kl_half_rigid`], pN/nm.
-///
-/// Numerically equal to [`KL_STEM_K`]; select on the edge block, never on `k` alone.
+/// Stiffness for the intra-half braces of [`add_kl_half_rigid`], pN/nm; numerically equal
+/// to [`KL_STEM_K`], so select on the edge block, never on `k` alone.
 pub const KL_HALF_K: f64 = 5.0e4;
 
-/// Accepted KL half lengths, nt: the loop's six plus its A:A-paired flank nucleotides.
-///
-/// 9 nt for a hairpin half (two flanks 5', one 3': both halves of a KL, the hairpin
-/// side B of a bKL) or 6 nt for a bKL's bulge half, which has no flank member (the
-/// helix 5' of it abuts the loop directly, `model::bkl_motif`).
+/// Accepted KL half lengths, nt: the loop's six plus its A:A-paired flank nucleotides. 9 nt
+/// for a hairpin half (two flanks 5', one 3') and 6 nt for a bKL's bulge half, which has no
+/// flank member.
 pub const HALF_NT_ACCEPTED: [usize; 2] = [6, 9];
 
-/// Terminal base pairs of the abutting stem that a KL unit is welded to.
-///
-/// Two is the minimum fixing all six relative degrees of freedom.
+/// Terminal stem base pairs a KL unit is welded to: two is the minimum fixing all six DOF.
 pub const KL_FIXTURE_TERMINAL_BP: usize = 2;
 
-/// Stiffness of the fixture welds, pN/nm.
-///
-/// Deliberately off-round to stay outside the 2% match window of `K_STACK`/`K_DIAGONAL_BEND`.
+/// Stiffness of the fixture welds, pN/nm, deliberately off-round to stay outside the 2% match
+/// window of `K_STACK`/`K_DIAGONAL_BEND`.
 pub const KL_FIXTURE_K: f64 = 4.8e4;
 
 /// Bulge backbone rest length, short step, nm.
 pub const BULGE_REST_SHORT_NM: f64 = 0.700;
 /// Bulge backbone rest length, long step, nm.
 pub const BULGE_REST_LONG_NM: f64 = 0.830;
-/// Only steps longer than this are corrected, nm.
-///
-/// Between the 0.557 nm stacked step and the 0.861 nm bulge step, so correct bulges are untouched.
+/// Only steps longer than this are corrected, nm: between the 0.557 nm stacked step and the
+/// 0.861 nm bulge step, so correct bulges are untouched.
 pub const BULGE_REST_MIN_NM: f64 = 0.60;
 
 /// KL library rung separation from the 3HT control, nm.
@@ -109,35 +90,28 @@ pub const KL_DEPOSITED_DIAG_A_NM: f64 = 1.369;
 /// Deposited KL diagonal B, nm.
 pub const KL_DEPOSITED_DIAG_B_NM: f64 = 0.790;
 
-/// Rung separation of the baked 3HT motif, nm; the built-in default template.
-///
-/// Not [`crate::units::KL_TARGET_NM`] — that's the formed-test target, this is a rest length.
+/// Rung separation of the baked 3HT motif, nm, the built-in default template: a rest length,
+/// not [`crate::units::KL_TARGET_NM`] (the formed-test target).
 pub const KL_3HT_RUNG_NM: f64 = 1.022_160_000_000_002;
-/// Diagonal A (`(i,k)-(j,k+1)`) of the baked 3HT motif, nm.
-///
-/// The longer of the two diagonal families; the A/B asymmetry is the handedness.
+/// Diagonal A (`(i,k)-(j,k+1)`) of the baked 3HT motif, nm: the longer family; the A/B
+/// asymmetry is the handedness.
 pub const KL_3HT_DIAG_A_NM: f64 = 1.267_819_763_859_528_5;
-/// Diagonal B (`(i,k+1)-(j,k)`) of the baked 3HT motif, nm.
-///
-/// The shorter of the two diagonal families.
+/// Diagonal B (`(i,k+1)-(j,k)`) of the baked 3HT motif, nm: the shorter family.
 pub const KL_3HT_DIAG_B_NM: f64 = 0.832_646_181_981_227_2;
 
-/// Intra-half separations along one loop half, nm, indexed from `d = 1`.
-///
-/// Order fixes append order (float summation) in [`kl_template_intra`]; negative means compression.
+/// Intra-half separations along one loop half, nm, from `d = 1`; order fixes append order in
+/// [`kl_template_intra`], negative means compression.
 pub const KL_DEPOSITED_INTRA_NM: [(usize, f64); 5] =
     [(1, 0.5511), (2, 1.0628), (3, 1.5078), (4, 1.8629), (5, 2.1019)];
 
 /// Twist per step in the deposits, degrees.
 pub const KL_TWIST_PER_STEP_DEPOSITED_DEG: f64 = 29.0;
-/// Twist per step in the coarse model, degrees.
-///
-/// The gap against [`KL_TWIST_PER_STEP_DEPOSITED_DEG`] caps the coarse template's twist.
+/// Twist per step in the coarse model, degrees; its gap against
+/// [`KL_TWIST_PER_STEP_DEPOSITED_DEG`] caps the coarse template's twist.
 pub const KL_TWIST_PER_STEP_MODEL_DEG: f64 = 22.5;
 
-/// Uses the live constant (3.0e4 pN/nm) rather than the documented 30 pN/nm reading.
-///
-/// The two readings are `units::K_KL_PHYSICAL` and `units::K_KL_ENERGY_DERIVED`.
+/// Uses the live constant `units::K_KL_PHYSICAL` (3.0e4 pN/nm), not
+/// `units::K_KL_ENERGY_DERIVED` (30 pN/nm).
 #[must_use]
 pub fn stiffness_note() -> &'static str {
     "A kissing loop is a handful of hydrogen bonds. Setting its spring constant \
@@ -186,9 +160,8 @@ pub fn kl_template(pos_ref: &Positions, kl_ref: &[(usize, usize)]) -> Vec<Templa
     t
 }
 
-/// A template from deposited-structure geometry rather than a coarse lift.
-///
-/// Same shape as [`kl_template`], so [`apply_template`] maps it unchanged.
+/// A template from deposited-structure geometry rather than a coarse lift, shaped like
+/// [`kl_template`] so [`apply_template`] maps it unchanged.
 #[must_use]
 pub fn kl_template_deposited(n_bp: usize) -> Vec<TemplateEntry> {
     let mut t = Vec::new();
@@ -202,10 +175,8 @@ pub fn kl_template_deposited(n_bp: usize) -> Vec<TemplateEntry> {
     t
 }
 
-/// The baked 3HT motif as a template — the built-in default, needing no design.
-///
-/// Ranked below an explicit reference and a self-sourced loop; not bit-identical
-/// to [`kl_template`] (compare via parity check, not equality).
+/// The baked 3HT motif as a template: the built-in default, needing no design. Not
+/// bit-identical to [`kl_template`].
 #[must_use]
 pub fn kl_template_3ht(n_bp: usize) -> Vec<TemplateEntry> {
     let mut t = Vec::with_capacity(if n_bp == 0 { 0 } else { n_bp + 2 * (n_bp - 1) });
@@ -254,9 +225,8 @@ pub fn truncate_template(template: &[TemplateEntry], n_bp: usize) -> Result<Vec<
     Ok(out)
 }
 
-/// Separate a template into `(rungs, diagonals)`, both in template order.
-///
-/// A rung joins the same base-pair index on both strands; a diagonal joins different indices.
+/// Separate a template into `(rungs, diagonals)`, in template order: a rung joins the same
+/// base-pair index on both strands, a diagonal different ones.
 #[must_use]
 pub fn split_template(template: &[TemplateEntry]) -> (Vec<TemplateEntry>, Vec<TemplateEntry>) {
     let rungs = template.iter().copied().filter(|t| t.a.1 == t.b.1).collect();
@@ -264,7 +234,6 @@ pub fn split_template(template: &[TemplateEntry]) -> (Vec<TemplateEntry>, Vec<Te
     (rungs, diags)
 }
 
-/// How many base pairs a template spans.
 #[must_use]
 pub fn template_span(template: &[TemplateEntry]) -> usize {
     template.iter().map(|t| t.a.1.max(t.b.1)).max().map_or(0, |m| m + 1)
@@ -279,9 +248,8 @@ fn site(kl: &[(usize, usize)], s: Strand, k: usize) -> usize {
     }
 }
 
-/// One edge produced by [`apply_template`] or a cage builder.
-///
-/// A tuple rather than an append onto a model, so the caller controls order; see [`append_edges`].
+/// One edge produced by [`apply_template`] or a cage builder, as a tuple so the caller
+/// controls append order (see [`append_edges`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KlEdge {
     /// Lower-index endpoint as emitted (not normalised — edge order is part of the contract).
@@ -341,16 +309,13 @@ pub struct KlGeometry {
     pub rise_i: Vec<f64>,
     /// Strand rise along the `j` side, nm.
     pub rise_j: Vec<f64>,
-    /// Cumulative twist: the **unsigned** angle of each rung to rung 1, degrees.
-    ///
-    /// Saturates at 180 deg (unsigned `arccos`) — cannot distinguish +170 from -170.
+    /// Cumulative twist: the **unsigned** angle of each rung to rung 1, degrees; saturates at 180
+    /// (cannot distinguish +170 from -170).
     pub twist_deg: Vec<f64>,
 }
 
 impl KlGeometry {
-    /// Worst rung gap, nm.
-    ///
-    /// Uses the MAX, never the mean: a mean-distance test can report a partially open loop as closed.
+    /// Worst rung gap, nm: the MAX, since a mean can report a partially open loop as closed.
     #[must_use]
     pub fn max_gap_nm(&self) -> f64 {
         self.pair_distances.iter().copied().fold(0.0_f64, f64::max)
@@ -381,7 +346,7 @@ impl KlGeometry {
     }
 }
 
-/// `|v|` with **plain** arithmetic, matching `numpy.linalg.norm`.
+/// `|v|` with **plain** arithmetic.
 ///
 /// Differs from [`crate::geom::norm`] (fused multiply-add) by up to 1 ulp, amplified near
 /// `acos(1.0)` to `~sqrt(eps)` — [`kl_geometry`]'s twist relies on this distinction.
@@ -398,9 +363,8 @@ fn dist_np(pos: &Positions, i: usize, j: usize) -> f64 {
     norm_np(sub(pos.row(j), pos.row(i)))
 }
 
-/// Diagnose whether a KL is a proper antiparallel duplex.
-///
-/// Check both pair distances and twist — rungs can be correct while twist is off by tens of degrees.
+/// Diagnose whether a KL is a proper antiparallel duplex from pair distances and twist:
+/// rungs can be right while twist is off by tens of degrees.
 #[must_use]
 pub fn kl_geometry(pos: &Positions, kl: &[(usize, usize)]) -> KlGeometry {
     let pair_distances: Vec<f64> = kl.iter().map(|&(i, j)| dist_np(pos, i, j)).collect();
@@ -433,9 +397,8 @@ pub fn kl_geometry(pos: &Positions, kl: &[(usize, usize)]) -> KlGeometry {
     KlGeometry { pair_distances, rise_i, rise_j, twist_deg }
 }
 
-/// RMS deviation of a KL's twist profile from a formed reference, degrees.
-///
-/// Below ~5 deg: correctly formed. Above ~20 deg: closed to the right distance, wrong register.
+/// RMS deviation of a KL's twist profile from a formed reference, degrees: below ~5 formed,
+/// above ~20 closed at the right distance in the wrong register.
 #[must_use]
 pub fn twist_error_with(pos: &Positions, kl: &[(usize, usize)], reference: &[f64]) -> f64 {
     let tw = kl_geometry(pos, kl).twist_deg;
@@ -453,9 +416,8 @@ pub fn twist_error(pos: &Positions, kl: &[(usize, usize)]) -> f64 {
     twist_error_with(pos, kl, &KL_REFERENCE_TWIST_DEG)
 }
 
-/// True when a loop is HINGED — closed at one end, splayed at the other.
-///
-/// Judged on rung-distance **spread** (see [`HINGE_SPREAD_NM`]), not openness; fewer than 3 pairs is never hinged.
+/// True when a loop is HINGED (closed at one end, splayed at the other), judged on rung-distance
+/// **spread** ([`HINGE_SPREAD_NM`]); fewer than 3 pairs is never hinged.
 #[must_use]
 pub fn is_hinged_with(pos: &Positions, kl_pairs: &[(usize, usize)], spread_nm: f64) -> bool {
     if kl_pairs.len() < 3 {
@@ -470,9 +432,8 @@ pub fn is_hinged(pos: &Positions, kl_pairs: &[(usize, usize)]) -> bool {
     is_hinged_with(pos, kl_pairs, HINGE_SPREAD_NM)
 }
 
-/// True when every RUNG of `template` is satisfied within `tol_nm`.
-///
-/// "Connected" means distance only — phase may still be wrong. Judged on rungs alone deliberately.
+/// True when every RUNG of `template` is satisfied within `tol_nm`: "connected" is distance
+/// only, and phase may still be wrong.
 #[must_use]
 pub fn template_is_connected(
     pos: &Positions,
@@ -619,7 +580,6 @@ pub fn add_bulge_pairs(
 pub struct BulgeRestRecord {
     /// Lower endpoint of the retargeted edge.
     pub u: usize,
-    /// Upper endpoint.
     pub v: usize,
     /// Rest length before, nm.
     pub before_nm: f64,
@@ -629,11 +589,8 @@ pub struct BulgeRestRecord {
 
 /// Retarget over-stretched backbone steps at A:A bulges to library geometry.
 ///
-/// Mutates `model.stretch.rest_len` (not `bend.l_avg`, computed from `pos0`); operates on
-/// **KL-unit runs**, not isolated nucleotides, since the two leading steps need different lengths.
-/// `protect` lists steps (normalised) the motif cage has rested on the deposit distance;
-/// they are left alone, the motif being the one authority on a step between two of its
-/// sites (the library lengths here were fitted on another footing).
+/// Mutates `model.stretch.rest_len`, over **KL-unit runs** (the two leading steps need
+/// different lengths). Steps in `protect` are the motif cage's and are left alone.
 pub fn correct_bulge_rest(
     model: &mut ElasticModel,
     runs: &[Vec<usize>],
@@ -806,7 +763,7 @@ pub fn kl_stem_template(
     Some(out)
 }
 
-/// `np.median` — the mean of the two middle elements on an even count.
+/// Median: the mean of the two middle elements on an even count.
 fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = v.len();
@@ -820,12 +777,10 @@ fn median(v: &mut [f64]) -> f64 {
     }
 }
 
-/// Brace each kissing loop to the stem it caps, as a rigid A-form step.
-///
-/// Fixes relative position AND orientation (an angle term alone leaves twist a zero-energy
-/// mode). An open loop (worst rung beyond `KL_TARGET_NM + SELF_REST_TOL_NM`) sources rest
-/// lengths from `template_geometry` instead, capped by [`OPEN_BRACE_E_CAP`]. A brace
-/// touching a `governed` site is not added.
+/// Brace each kissing loop to the stem it caps, as a rigid A-form step (an angle term alone
+/// leaves twist a zero-energy mode). An open loop sources rest lengths from
+/// `template_geometry`, capped by [`OPEN_BRACE_E_CAP`]. A brace touching a `governed` site
+/// is not added.
 #[allow(clippy::too_many_arguments)]
 pub fn add_kl_stem_braces(
     model: &mut ElasticModel,
@@ -1214,7 +1169,6 @@ pub fn kl_unit_pinned_members(
 /// What [`add_kl_fixture`], [`add_kl_half_rigid`] and [`add_kl_stem_braces`] report back.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CageReport {
-    /// Edges appended.
     pub n_edges: usize,
     /// Unpaired flank members left out of the cage (`kl_release_flank`).
     pub n_flank_released: usize,
@@ -1370,10 +1324,8 @@ pub fn normalised_edge_set(model: &ElasticModel) -> HashSet<(usize, usize)> {
     model.stretch.edges.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect()
 }
 
-/// Append edges, keeping **all four** per-edge arrays the same length.
-///
-/// New edges are uncapped (`inf`), so these braces are purely harmonic; forgetting to extend
-/// `max_dev` here only surfaces as a broadcast error later, once another term creates one.
+/// Append edges, keeping **all four** per-edge arrays the same length. New edges are
+/// uncapped, so these braces are purely harmonic.
 pub fn append_edges(model: &mut ElasticModel, new: &[KlEdge]) {
     if new.is_empty() {
         return;
@@ -1400,7 +1352,6 @@ pub const KL_WAS_CLOSED_MAX_NM: f64 = 1.5;
 /// One loop's entry in the KL-formed metric.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlFormed {
-    /// The loop's assignment key.
     pub key: String,
     /// Mean rung distance, **Angstrom** (the metric's own unit).
     pub mean_distance_ang: f64,
@@ -1413,10 +1364,9 @@ pub struct KlFormed {
     pub was_closed: bool,
 }
 
-/// The per-loop KL-formed metric.
-///
-/// A twist-register test (5 deg tolerance), not distance; judge on gap and twist together.
-/// Reporting uses the **mean** rung distance — openness elsewhere uses the max.
+/// The per-loop KL-formed metric: a twist-register test (5 deg tolerance), not distance, so
+/// judge on gap and twist together. Reporting uses the **mean** rung distance (openness
+/// elsewhere uses the max).
 #[must_use]
 pub fn kl_formed_report(
     pos_relaxed: &Positions,
@@ -1453,9 +1403,7 @@ pub fn kl_formed_count(report: &[KlFormed]) -> (usize, usize) {
     (report.iter().filter(|r| r.formed).count(), report.len())
 }
 
-/// Central-difference gradient check, shared by the term tests.
-///
-/// Reports error relative to the largest gradient component over the probe, not per-coordinate.
+/// Central-difference gradient check, error relative to the largest gradient component.
 #[cfg(test)]
 pub(crate) fn max_rel_fd_error<F>(
     pos: &Positions,

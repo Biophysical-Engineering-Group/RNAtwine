@@ -1,31 +1,18 @@
-//! The draw-staleness state machine, as a headless seam.
+//! The draw-staleness state machine, as a headless seam testable without a GPU.
 //!
-//! `RnatwineApp` cannot be constructed in a test — `RnatwineApp::new` needs a live
-//! wgpu render state — so the rule for *when* geometry is rebuilt and uploaded
-//! lives here, where it can be tested without a GPU.
+//! "The CPU data is stale" and "the GPU has not seen the current CPU data" are separate
+//! facts, so hoisting the rebuild cannot silently stop the upload. The upload debt is
+//! settled only by the code that performs the upload (egui may skip `prepare`), and is
+//! idempotent: a doubled `prepare` cannot leave it set nor a skipped one clear it.
 //!
-//! Two facts must not share one boolean: "the CPU data is stale" and "the GPU has
-//! not seen the current CPU data". [`DrawState`] splits them, so hoisting the
-//! rebuild earlier in the frame cannot silently stop the upload.
-//!
-//! The upload debt is settled by the code that performs the upload, not by the
-//! code that hopes one will happen: egui may skip `prepare` entirely, and a frame
-//! that bails between the paint site and `renderer.upload` must leave the debt
-//! owed. [`UploadDebt`] uses interior mutability because `prepare` takes `&self`.
-//! `is_owed`/`settle` is a debt, not an event: idempotent, so a doubled `prepare`
-//! cannot leave the flag set and a skipped one cannot clear it.
+//! Long-form notes: docs/app.md
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// The GPU's outstanding upload, shared with the paint callback.
-///
-/// Shared and interior-mutable: `app.rs` raises the debt from `&mut self`
-/// while rebuilding, and `CallbackTrait::prepare` (which takes `&self`) is
-/// the only code that may clear it, since it is the only code that calls
-/// `renderer.upload(...)`.
-///
-/// `Relaxed` ordering is sufficient: this flag guards no other memory.
+/// The GPU's outstanding upload, shared with the paint callback: raised by `app.rs` while
+/// rebuilding, cleared only by `CallbackTrait::prepare`, the one caller of
+/// `renderer.upload(...)`. `Relaxed` suffices: this flag guards no other memory.
 #[derive(Debug, Clone, Default)]
 pub struct UploadDebt(Arc<AtomicBool>);
 
@@ -43,9 +30,7 @@ impl UploadDebt {
         self.0.store(true, Ordering::Relaxed);
     }
 
-    /// Whether an upload is still outstanding.
-    ///
-    /// Does **not** consume it.
+    /// Whether an upload is still outstanding. Does **not** consume it.
     #[must_use]
     pub fn is_owed(&self) -> bool {
         self.0.load(Ordering::Relaxed)
@@ -91,19 +76,15 @@ impl DrawState {
         self.upload.is_owed()
     }
 
-    /// A handle on the upload debt, to hand to the paint callback.
-    ///
-    /// A handle rather than a `bool` snapshot: it cannot be left un-settled
-    /// by a frame that ends up not uploading anything.
+    /// A handle on the upload debt for the paint callback; unlike a `bool` snapshot it cannot
+    /// be left un-settled by a frame that uploads nothing.
     #[must_use]
     pub fn upload_debt(&self) -> UploadDebt {
         self.upload.clone()
     }
 
-    /// Record that the CPU-side data has just been rebuilt.
-    ///
-    /// Returns whether a rebuild actually happened. Raises the upload debt:
-    /// callers must not infer "needs upload" from dirtiness read after this call.
+    /// Record that the CPU-side data has just been rebuilt; returns whether it was. Raises the
+    /// upload debt, so do not infer "needs upload" from dirtiness read after this call.
     pub fn rebuilt(&mut self) -> bool {
         if !self.dirty {
             return false;

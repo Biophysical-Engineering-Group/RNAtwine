@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_two_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_six_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -65,7 +65,13 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_two_fields() {
     // reduced pre-solve is an adopted default and is pinned OFF in the parity set, since
     // the Python references were generated with no pre-solve. `motif_lock` IS here for
     // the same reason: it is an adopted default and the references predate the design
-    // export entirely. A twenty-second means an adopted default leaked into the legacy set
+    // export entirely. `assembly_place_all_joins` IS here: an adopted default, pinned OFF
+    // so the earlier placement stays reachable. `assembly_reference` IS here: fold-first
+    // (relaxed) is adopted, the legacy set places from the built copy. `loop_roles_default`
+    // IS here: the adopted rule opens loops drawn wide apart, the legacy set closes every
+    // loop as the Python did. A twenty-seventh means
+    // an adopted default
+    // leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
@@ -76,6 +82,9 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_two_fields() {
         differ,
         [
             "assembly_expand",
+            "assembly_palindromic_sites",
+            "assembly_place_all_joins",
+            "assembly_reference",
             "axis_bend",
             "backbone_wall",
             "coaxial_seam_stack",
@@ -92,6 +101,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_two_fields() {
             "kl_flank_motif",
             "kl_template_source",
             "kl_weld_motif",
+            "loop_roles_default",
             "motif_lock",
             "motif_lock_validate",
             "stack_fit",
@@ -234,7 +244,19 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `motif_boundary_brace` (ideal-duplex rests where a cage meets its helix): 132.
     // `motif_capsule` (a steric envelope of the caged motif's own width): 133.
     // `assembly_expand` (open the copies out to clearance before relaxing): 134.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 134);
+    // `assembly_palindromic_sites` (join a half-declared palindromic loop): 135.
+    // `assembly_join_duplex` (straight register for a synthesised join): 136.
+    // `min_kl_bp` (closing-restraint floor, split off the stack floor): 137.
+    // `assembly_join_parent_frame` (place an aKL partner by its parent helix): 138.
+    // `akl_pairing_repair` (temporary: restore an alphaKL loop-out's pairing): 143.
+    // (`min_kl_bp` retired 2026-09-26 - RETIRED_FLAGS - so the counts below drop by one.)
+    // `assembly_clearance` (open seated copies to contact clearance): 144.
+    // `kl_coax_axis` (KL stems restrained on their axes at the deposits' angle): 145.
+    // `assembly_place_all_joins` (place each copy by all its joins to placed copies): 146.
+    // (Nine more retired 2026-09-26 - RETIRED_FLAGS - the three `rigid_seed*`,
+    // `assembly_clearance`, `assembly_stage_shells`, `assembly_join_parent_frame`,
+    // `linker_rebuild`, `backbone_rest_ideal` and `akl_pairing_repair`: 137.)
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 137);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -292,7 +314,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 89, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 92, "the in-scope flag count moved");
 }
 
 #[test]
@@ -356,8 +378,13 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 FlagValue::Text("deposit".to_string())
             }
             FlagValue::Text(t) if s.name == "assembly_reference" => {
-                assert_ne!(t, "relaxed");
-                FlagValue::Text("relaxed".to_string())
+                // Poked to the NON-adopted value: fold-first is the default.
+                assert_ne!(t, "built");
+                FlagValue::Text("built".to_string())
+            }
+            FlagValue::Text(t) if s.name == "loop_roles_default" => {
+                assert_ne!(t, "close");
+                FlagValue::Text("close".to_string())
             }
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
@@ -403,9 +430,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        87,
-        "rendered {} keys; 87 in-scope flags render unconditionally \
-             (89 minus the two reference paths, which are None here)",
+        90,
+        "rendered {} keys; 90 in-scope flags render unconditionally \
+             (92 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -413,7 +440,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 89);
+    assert_eq!(f.to_toml_table().len(), 92);
 }
 
 #[test]
@@ -486,12 +513,10 @@ fn the_domain_bend_drive_refuses_a_zero_budget_and_a_second_pre_solve() {
     assert!(e.contains("dom_bend_maxiter = 0") && e.contains("dom_bend = false"), "{e}");
     // Two reduced pre-solves over overlapping coordinates: only the second's pose
     // reaches the continuations, so one handoff in the report would be dead.
-    for other in ["rigid_seed", "rigid_stage"] {
-        let e = Config::from_toml(&format!("[flags]\ndom_bend = true\n{other} = true\n"))
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("dom_bend") && e.contains(other), "{e}");
-    }
+    let e = Config::from_toml("[flags]\ndom_bend = true\nrigid_stage = true\n")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("dom_bend") && e.contains("rigid_stage"), "{e}");
     let c = Config::from_toml("[flags]\ndom_bend = true\n").expect("dom_bend alone");
     assert!(c.flags.dom_bend);
     assert_eq!(c.flags.dom_bend_maxiter, crate::solve::dombend::DOM_BEND_MAXITER);
@@ -607,6 +632,10 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         motif_lock: true,
         motif_lock_validate: true,
         assembly_expand: true,
+        assembly_palindromic_sites: true,
+        assembly_place_all_joins: true,
+        assembly_reference: crate::config::AssemblyReference::Relaxed,
+        loop_roles_default: crate::config::LoopRoleDefault::Drawn,
         ..l
     };
     assert_eq!(restored, Flags::adopted());
@@ -705,29 +734,6 @@ fn axis_bend_together_with_the_curvature_wall_is_refused() {
 }
 
 #[test]
-fn a_rigid_seed_with_no_iteration_budget_is_refused() {
-    // Zero iterations hands the fold the geometry it already builds, so the flag would
-    // report a seed that did nothing; that run is `rigid_seed = false`.
-    let e = Config::from_toml("[flags]\nrigid_seed = true\nrigid_seed_maxiter = 0\n").unwrap_err();
-    let m = e.to_string();
-    assert!(m.contains("rigid_seed") && m.contains("rigid_seed_maxiter"), "{m}");
-    assert!(m.contains("rigid_seed = false"), "the refusal must name the way out: {m}");
-    // A budget is accepted - but the seed is a SECOND reduced pre-solve and the domain
-    // drive is now an adopted default, so a config asking for the seed must turn the
-    // drive off in the same breath. That is the pre-solve refusal working, not a new rule.
-    assert!(Config::from_toml(
-        "[flags]\nrigid_seed = true\nrigid_seed_maxiter = 25\ndom_bend = false\n"
-    )
-    .is_ok());
-    let both = Config::from_toml("[flags]\nrigid_seed = true\nrigid_seed_maxiter = 25\n")
-        .unwrap_err()
-        .to_string();
-    assert!(both.contains("rigid_seed") && both.contains("dom_bend"), "{both}");
-    // A zero budget with the seed off is not a contradiction: nothing reads it.
-    assert!(Config::from_toml("[flags]\nrigid_seed_maxiter = 0\n").is_ok());
-}
-
-#[test]
 fn the_declared_motif_widening_without_the_selection_is_refused() {
     // The widening names a population the selection never reads, so a config asking for
     // it alone would report a set of cells it never held. Refused at load, as every
@@ -750,4 +756,63 @@ fn ss_linker_free_without_the_backbone_wall_is_refused() {
     let m = e.to_string();
     assert!(m.contains("ss_linker_free") && m.contains("backbone_wall"), "{m}");
     assert!(Config::from_toml("[flags]\nss_linker_free = true\n").is_ok());
+}
+
+#[test]
+fn a_retired_flag_is_refused_with_its_reason() {
+    let mut t = toml::Table::new();
+    t.insert("min_kl_bp".into(), toml::Value::Integer(4));
+    let e = Flags::from_toml(&t).expect_err("a retired flag is not silently accepted");
+    let msg = e.to_string();
+    assert!(msg.contains("retired") && msg.contains("Delete the line"), "{msg}");
+    assert!(flag_spec("min_kl_bp").is_none(), "a retired flag is no longer a flag");
+    assert!(!OUT_OF_SCOPE_FLAGS.contains(&"min_kl_bp"), "retired is not out of scope");
+}
+
+#[test]
+fn every_flag_retired_with_the_experimental_trials_is_refused_by_name() {
+    // A config naming any of them is refused with its own reason, whatever value it
+    // gives; none is still a flag, and none is out of scope.
+    for (name, value) in [
+        ("rigid_seed", "true"),
+        ("rigid_seed_maxiter", "400000"),
+        ("rigid_seed_merge_stacked", "false"),
+        ("assembly_clearance", "false"),
+        ("assembly_stage_shells", "false"),
+        ("assembly_join_parent_frame", "false"),
+        ("linker_rebuild", "false"),
+        ("backbone_rest_ideal", "false"),
+        ("akl_pairing_repair", "true"),
+    ] {
+        let why = retired_flag(name).unwrap_or_else(|| panic!("{name} is not in RETIRED_FLAGS"));
+        let e = Config::from_toml(&format!("[flags]\n{name} = {value}\n"))
+            .expect_err("a retired flag is refused");
+        let msg = e.to_string();
+        assert!(msg.contains(name) && msg.contains(why), "{name}: {msg}");
+        assert!(msg.contains("Delete the line"), "{name}: {msg}");
+        assert!(flag_spec(name).is_none(), "{name} is still a flag");
+        assert!(!OUT_OF_SCOPE_FLAGS.contains(&name), "{name}: retired is not out of scope");
+    }
+    assert_eq!(RETIRED_FLAGS.len(), 10);
+}
+
+#[test]
+fn a_config_starts_from_the_adopted_flags_whatever_it_names() {
+    // An empty config, and one naming a single flag, are the adopted set (plus that flag):
+    // a config that does not name a flag runs the same physics as no config at all.
+    assert_eq!(Config::from_toml("").expect("empty").flags, Flags::adopted());
+    let c = Config::from_toml("[flags]\naxis_bend = false\n").expect("one flag");
+    assert_eq!(c.flags, Flags { axis_bend: false, ..Flags::adopted() });
+    let e = Config::from_toml("[flags]\nmin_kl_bp = 4\n").expect_err("retired is still refused");
+    assert!(e.to_string().contains("retired"), "{e}");
+}
+
+#[test]
+fn a_config_carries_its_loop_roles_and_refuses_a_bad_one() {
+    use crate::model::loop_roles::Role;
+    let c = Config::from_toml("[loops]\n\"1\" = \"close\"\n\"0_2\" = \"join\"\n").expect("loops");
+    let l = c.loops.expect("a [loops] table");
+    assert_eq!((l["1"], l["0_2"]), (Role::Close, Role::Join));
+    assert!(Config::from_toml("[loops]\n\"1\" = \"shut\"\n").is_err());
+    assert!(Config::from_toml("").expect("empty").loops.is_none());
 }

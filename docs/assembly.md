@@ -1,11 +1,9 @@
 # Multi-copy assembly
 
-A design meant to be used as several copies joined into a closed shape cannot say so in
-its own export: the pseudoknot annotation names index ranges in one molecule, so a
-connector whose partner lives in another copy has to be declared as if it folded back on
-itself. Solving that declaration solves a different structure.
-
-The `[assembly]` block says what the export cannot.
+A design meant to be used as several joined copies cannot say so in its own export: the
+pseudoknot annotation names index ranges in one molecule, so a connector whose partner
+lives in another copy is declared as if it folded back on itself. The `[assembly]` block
+in a run config says what the export cannot.
 
 ```toml
 [assembly]
@@ -21,16 +19,55 @@ b = { copy = 0, site = "8" }
 ```
 
 `site` is the design's own pseudoknot key. `a` contributes the forward half of its
-pseudoknot and `b` the reverse half, so the pairing runs antiparallel exactly as the
-design's own declaration does, and the two ends may name different keys.
+pseudoknot and `b` the reverse half, so the pairing runs antiparallel as the design's own
+declaration does; the two ends may name different keys.
 
-`copies` is any `N >= 1`. Nothing in the code, the tests or the constants knows a
-particular ring size: the per-copy turn is `360 / copies` and the number of steps a join
-reaches forward comes from the join list. A ring of any size is a config change.
+`copies` is any `N >= 1`. Nothing in the code knows a ring size: the per-copy turn is
+`360 / copies` and how far a join reaches comes from the join list. No `[assembly]` block
+is one copy with its pseudoknots as declared; `copies = 1` with every join inside copy 0
+is the same thing written down.
 
-No `[assembly]` block at all is one copy with its pseudoknots exactly as declared, which
-is every design's existing behaviour — the same case, the same solve, the same export.
-`copies = 1` with both ends of every join in copy 0 is that behaviour written down.
+Every config starts from the adopted flags, so a `[flags]` block names only what it
+changes.
+
+In the app the same block is edited in the Assemble tab (Tile / copies, Tube / sheet) and
+can be saved per design as `<design>.setups/<name>.toml` ([app.md](app.md)).
+
+## Kissing-loop roles
+
+pyFuRNAce declares every kissing loop as two halves on one strand, whether the halves pair
+with each other (a clasp, a lid) or with the matching half on another copy (a connector).
+Nothing in the export tells the two apart, and closing a connector on a lone tile folds the
+tile. So every declared loop has a role (`model::loop_roles`):
+
+| role | meaning |
+|---|---|
+| `close` | the halves pair with each other on the tile: a closing restraint |
+| `open` | left free: no closing restraint |
+| `join` | a connector to another copy: free on a lone tile, joined between copies in an assembly |
+
+Per loop, the role comes from, in order: the run's `[loops]` table (a config, or the app's
+edits); the design's saved `<name>.loops.toml` beside its `.dat`; the `loop_roles_default`
+flag. `"drawn"` (adopted) opens a loop whose halves are drawn more than 10 nm apart and
+closes the rest; `"close"` closes every loop. The 10 nm rule stands in for a reachability
+test the model does not have. A role naming a loop the design does not declare is refused.
+
+```toml
+[loops]            # in a run config, or alone in <name>.loops.toml
+"1" = "close"
+"2" = "open"
+"3" = "join"
+```
+
+Every solve (CLI and app; lone tile, copies, lattice, growth) builds through one
+constructor, `session::build_options`, so the rule is applied the same way everywhere. A
+loop left open is reported as `KL left open` and is not counted in the `KL formed`
+fraction. `rnatwine loops <design>` lists the loops, those needing a decision first;
+`--role 1=close --save` writes the roles file.
+
+**Join partners.** In the copies setup each joined site pairs, on the next copy, with
+itself by default or with another joined site (`assembly_ui::Layout::partners`), so a
+cross-site join is set up without writing the join list by hand.
 
 ## Refusals
 
@@ -39,84 +76,153 @@ Read at config load, so a contradictory block never reaches a solve:
 - `copies = 0`
 - a join naming a copy the run does not have
 - a join whose two ends are the same site of the same copy
-- one `(copy, site)` supplying the forward — or the reverse — half of two joins: a loop
+- one `(copy, site)` supplying the forward, or the reverse, half of two joins: a loop
   has one partner
-- `copies > 1` with no joins, which is several unconnected copies rather than an assembly
+- `copies > 1` with no joins (several unconnected copies are not an assembly)
+- `[assembly.lattice]` together with `[[assembly.join]]`
+- an odd `rows` for a closed tube
 - an unknown key anywhere in the block
 
 A join naming a pseudoknot key the design does not declare is refused when the model is
-built, where the design's own key list is in hand to name in the message.
+built, where the design's key list is in hand to name in the message.
 
 ## What is built
 
-Each copy is a separate molecule, so the copies are strands and no backbone edge, bending
-triple, exported chain or O3'-P measurement crosses between them — see `strands.md`.
+Each copy is a separate molecule, so copies are strands: no backbone edge, bending
+triple, exported chain or O3'-P measurement crosses between them ([strands.md](strands.md)).
 
-For each copy the coordinates, the pairing, the pseudoknot list, the dot-bracket, the
-strand boundaries and the design export are replicated with that copy's index offset.
-Then, for each join:
+For each copy the coordinates, pairing, pseudoknot list, dot-bracket, strand boundaries
+and design export are replicated at that copy's index offset. Then, for each join:
 
 - the intra-copy pairs of both named pseudoknots are removed from the copies that name
-  them, so a site in a join is never also closed internally;
+  them, so a joined site is never also closed internally;
 - the inter-copy pairing is added as a kissing loop of the same length, keyed
   `<site>#<copy>-><site>#<copy>`;
-- the joined sites' brackets are cleared from the replicated dot-bracket, because the
-  format cannot name a partner in another copy and leaving them would declare a pairing
-  the model does not carry. The pairing travels on the loop list instead.
+- the joined sites' brackets are cleared from the replicated dot-bracket, which cannot
+  name a partner in another copy. The pairing travels on the loop list instead.
 
-Nothing else changes. The cage, the register template and the formed test come from the
-motif library entry the loop's own length selects, so a joined site is restrained exactly
-as the intra-copy one it replaces.
+The cage, register template and formed test come from the motif-library entry the loop's
+length selects, so a joined site is restrained exactly as the intra-copy loop it replaces.
+`assembly_join_duplex` (off) forces the plain A-form duplex register on every join instead
+of choosing it by arm type; `assembly_palindromic_sites` lets a join name a half-declared
+loop whose own sequence is self-complementary.
 
 ## Placement
 
-The copies are placed from the join geometry. Nothing in the construction knows a ring
-size, an axis or a radius, and nothing assumes the assembly closes.
+Copies are placed from the join geometry. Nothing in the construction knows a ring size,
+an axis or a radius, and nothing assumes the assembly closes.
 
-Copy 0 keeps the design's own coordinates. The walk then repeatedly takes the first join
-in declaration order with exactly one end already placed, and carries the other copy:
+`assembly_reference` chooses the single-copy geometry copies are placed from: `"relaxed"`
+(adopted) is one copy relaxed under the same flags with its joined sites unrestrained,
+its own loops closed; `"built"` is the drawn coordinates. Either way the copies are built
+from the drawn geometry, so every rest length is the drawn one, and the transform from the
+geometry not in force is reported beside the one in force.
 
-- the motif entry the loop length selects supplies a **register template**, its two
-  halves in one frame — half I then half J, `2 * n_bp` rows, `J(k)` pairing `I(k)`. That
-  template is the library's statement of where a partner loop sits relative to a donor
-  loop; the entries carry no separate partner-half transform and none is invented here.
-- the donating half of that template is superposed on the donating loop as the design
-  drew it, which puts the template in the world;
+Copy 0 keeps its coordinates. The walk repeatedly takes the first join in declaration
+order with exactly one end placed and carries the other copy:
+
+- the motif entry the loop length selects supplies a register template, both halves in
+  one frame (half I then half J, `2 * n_bp` rows, `J(k)` pairing `I(k)`);
+- the donating half of that template is superposed on the donating loop as drawn, which
+  puts the template in the world;
 - the receiving half, read off the same frame, is where the partner belongs;
 - the moving copy is the rigid fit of its own loop onto those points.
 
-Every join between the same two copies enters that one fit, so a copy reached by a
-reciprocal pair, or by three connectors at a branch point, is placed by least squares
-over all of them. The walk counts nothing: a cycle, a chain and a tree are the same
-traversal over different join lists.
+With `assembly_place_all_joins` (adopted) every join between the moving copy and any
+placed copy enters that one fit, so a copy reached by a reciprocal pair, by three
+connectors at a branch point, or closing a 2x2 block of a lattice is placed by least
+squares over all of them. Off, a copy is fitted only to joins with the copy the walk
+reached it from, a second one admitted only while the fit stays within one rung.
 
-A join reaching two copies the walk has already placed is never used. That is the
+A join reaching two already-placed copies is never used for placement. That is the
 wrap-around of a ring, and how far its halves end up apart is the **closure
-measurement** — reported as the turn and RMS of the rigid mismatch and as the
-separation of the join's own pairs, against the separation the motif rests them at and
-against the mean over the joins the walk did use. A join graph with no cycle produces no
-such join, and the report then says closure is not applicable rather than printing a
-number for it.
+measurement**: the turn and RMS of the rigid mismatch and the separation of the join's
+pairs, against the motif's rest separation and the mean over the joins the walk used. A
+join graph with no cycle has no such join, and the report says closure is not applicable.
 
-Copies no join reaches from copy 0 are a disconnected join list. Each further
-component's lowest copy is offset clear of the bounding box already occupied, and the
-notice says so, because a separation is not a join.
+Copies no join reaches from copy 0 form further components; each component's lowest copy
+is offset clear of the occupied bounding box, with a notice, because a separation is not a
+join.
 
-Placement is computed in nanometres and the coordinates it writes are in oxDNA units;
-the translation is converted and the rotation is not.
+**Rings.** When the join graph is exactly the ordered cycle 0-1-...-(n-1)-0
+(`AssemblySpec::is_single_ring`) and `assembly_expand` is on (adopted), the copies start
+from a ring construction. Every other join graph starts from the placement walk. A lattice
+never takes the ring step; a notice says so if the flag is on.
+
+Placement is computed in nanometres and written in oxDNA units; the translation is
+converted, the rotation is not.
+
+## Lattices: tubes and sheets
+
+A checkerboard lattice of one tile is declared instead of a join list:
+
+```toml
+[assembly.lattice]
+rows = 12          # around a tube (even for a closed tube), or across a sheet
+length = 6         # tiles along each row
+closed = true      # false: an open sheet
+seam = 0           # the seam's axial offset in tiles; 0 is a straight tube
+up_site = "2"      # joins a tile to the row above, half a tile along
+down_site = "1"    # joins a tile to the row below, half a tile along
+face = "back"      # which side faces out of a tube: back (default) | front
+inflate = 1.2      # start cylinder radius over the lattice's own (default 1.2)
+template = "staged"  # staged (default) | folded | drawn
+```
+
+The lattice generates its own joins (`model::lattice`), tile `(r, t)` being copy
+`r * length + t`, and a written config keeps the lattice rather than the expanded join
+list. A closed tube needs an even row count: the stagger would otherwise force a half-tile
+step at the seam that the tile cannot make.
+
+**The start.** A lattice never starts from the placement walk or the ring step: the walk's
+seated poses are compromises between a tile's joins and do not compose into a flat
+lattice. One template tile is placed on the lattice by pure translations read from
+directly joined pairs in the first rows (each read in the template's own frame), and a
+tube is wrapped rigidly tile by tile onto a cylinder of `inflate` times the closing
+circumference, `face` outward. The copies are built as every assembly is, so the rest
+lengths do not depend on the start.
+
+**The template.** `staged` is one copy taken through the cage and axis-bend ramps, before
+the final relax. `folded` is the fully relaxed copy, which is bent, so translated copies
+collide once rolled. `drawn` is the design's own tile, loops open. The defaults
+(`staged`, `face = "back"`, `seam = 0`) are the settings that gave the lowest energy and
+fewest clashes where the alternatives were compared.
+
+**The score.** A relaxed lattice is scored on its interior (`analysis::lattice_score`,
+printed by `relax` and `export-pdb`, shown in the app's Results tab). Interior means tiles
+one from each row end (two when a row is at least eight tiles long) and, for a sheet, one
+row from each edge. It reports:
+
+- interior joins formed (the report's register test) and their median twist error;
+- each interior tile's rigid-fit RMSD and half-to-half bend-twist against the free tile
+  (one copy relaxed with its joined sites unrestrained);
+- site pairs closer than `CONTACT_NM` (0.6 nm) between tiles that share no join, over the
+  whole lattice, which is how a tube folded through itself shows;
+- for a tube, a least-squares cylinder through the interior tile centres, with its
+  circumference and flattened width (half the circumference, what an AFM image of a
+  collapsed tube measures).
+
+All on the model's coarse sites.
+
+## Dendrimer growth
+
+`rnatwine grow` and the app's Dendrimer setup add one unit (or a chunk of units) at a time,
+each attaching to an accessible free arm, relaxing between additions. Growth stops at a
+copy count (0 for no limit), a time limit, or both; it can hold a target density (RNA
+concentration in mg/mL, or an occupied volume fraction, over the sphere matching the
+radius of gyration). Snapshots write `copies_NNNN.cif`, `.toml` (the join list) and
+`.pos` (exact coarse positions) plus a `growth.csv` row per unit; a run resumes from a
+snapshot's `.toml` and `.pos`. See `rnatwine grow --help` for every option.
 
 ## Reading the report
 
 Inter-copy joins are reported apart from the loops the design closes inside one copy:
 they are the population the assembly created, and a pooled figure describes neither. Per
-join the report gives the rung gap against its own target, the twist-register error, the
-cage misfit — the RMS and worst deviation of the loop's own cage edges from the motif
-distances they rest on — and the angle the two stems the loop joins make, where 180
-degrees is straight.
+join the report gives the rung gap against its target, the twist-register error, the cage
+misfit (RMS and worst deviation of the loop's own cage edges from their motif distances),
+and the angle between the two stems the loop joins (180 degrees is straight).
 
-Total energy scales with the copy count and cannot be compared across copy counts, so the
-report also gives **per-copy strain**: `(E_N - N * E_1) / N`, where `E_1` is one copy
-relaxed under the same flags with the joined sites left unrestrained. That reference
-carries the copy's own internal energy and no join, so the difference is what the joins
-cost. It is solved in the same run, and the report names it, because a reader cannot
-reconstruct the subtraction from a single run's output otherwise.
+Total energy scales with the copy count, so the report also gives **per-copy strain**:
+`(E_N - N * E_1) / N`, where `E_1` is one copy relaxed under the same flags with its joined
+sites unrestrained. That reference carries the copy's internal energy and no join, so the
+difference is what the joins cost. It is solved in the same run and named in the report.

@@ -1,10 +1,8 @@
 //! Saturating three-point angle restraint at every crossover, pulling each toward
 //! the natural out-of-plane angle a free crossover prefers.
 //!
-//! The only adopted term nonzero at the built geometry: origami lattices force
-//! crossovers parallel, so the folded state carries real strain by design.
-//!
-//! Instantiated twice, as the crossover term and the KL coaxial-alignment term.
+//! The only adopted term nonzero at the built geometry (lattices force crossovers parallel).
+//! Instantiated twice: the crossover term and the KL coaxial-alignment term.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -14,41 +12,31 @@ use crate::geom::{dot, norm, sub, Positions, Vec3};
 use crate::linalg::{mean, scale};
 use crate::solve::junction::{Junction, JunctionKind};
 
-/// Base pairs at each end used to define a centroid.
-///
-/// 6 bp averages out the base-pair-midpoint spiral while leaving a usable lever arm.
+/// Base pairs at each end used to define a centroid (averages out the midpoint spiral).
 pub const N_REF_BP: usize = 6;
 
-/// Skip stacks shorter than this.
-///
-/// Below ~8 bp a centroid pair does not define a direction reliably.
+/// Skip stacks shorter than this: below ~8 bp a centroid pair does not define a direction.
 pub const MIN_STACK_BP: usize = 8;
 
-/// Maximum built bend, degrees, before a crossover triple is rejected as invalid.
-///
-/// Forced-parallel crossovers bend only a few degrees; genuine ones stay well under this.
+/// Maximum built bend, degrees, before a crossover triple is rejected; forced-parallel
+/// crossovers bend only a few degrees.
 pub const MAX_BUILT_BEND_DEG: f64 = 75.0;
 
-/// Lower edge of the flat-bottom band, degrees of bend away from collinear.
-///
-/// Must not include PX/aptamer tiles - a different motif, non-parallel.
+/// Lower edge of the flat-bottom band, degrees of bend away from collinear. Must not include
+/// PX/aptamer tiles (a different, non-parallel motif).
 pub const NATURAL_BEND_LO_DEG: f64 = 8.2;
 
 /// Upper edge of the flat-bottom band, degrees.
 pub const NATURAL_BEND_HI_DEG: f64 = 33.6;
 
-/// Stiffness outside the band, pN*nm/rad^2.
-///
-/// Geometric mean of two independent estimates; the equipartition one is an upper bound.
+/// Stiffness outside the band, pN*nm/rad^2: geometric mean of two independent estimates
+/// (the equipartition one is an upper bound).
 pub const CROSSOVER_K_BAND: f64 = 1235.0;
-/// Stiffness of the KL coaxial-alignment restraint, pN*nm/rad^2.
-///
-/// Set at the continuous-duplex value: a formed KL plus its flanking stems is modeled as one helix.
+/// Stiffness of the KL coaxial-alignment restraint, pN*nm/rad^2, at the continuous-duplex
+/// value: a formed KL plus its flanking stems is modelled as one helix.
 pub const KL_COAX_K: f64 = 979.0;
 
-/// Saturation cap for the KL coaxial term, kcal/mol.
-///
-/// Same reasoning as the crossover term: bounds invented strain no real stack could store.
+/// Saturation cap for the KL coaxial term, kcal/mol (bounds strain no real stack could store).
 pub const KL_COAX_CAP_KCAL: f64 = 3.4;
 
 /// Default saturation cap for the crossover term, kcal/mol.
@@ -159,7 +147,7 @@ pub fn find_crossover_angles(
             rejected.push(RejectedRecord {
                 bodies: (a, b),
                 built_angle_deg,
-                // Python rounds half-to-even, Rust half-away-from-zero here; diagnostic field only.
+                // Rounds half away from zero; diagnostic field only.
                 reason: format!("arms not antiparallel (bend {:.0} deg)", 180.0 - built_angle_deg),
             });
             continue;
@@ -199,18 +187,14 @@ pub struct CrossoverAngle {
     pub rejected: Vec<RejectedRecord>,
     /// Rest angle, radians (`pi - rest_bend`).
     pub rest: f64,
-    /// Flat-bottom band in **bend** radians, `(lo, hi)`, when active; zero
-    /// energy and gradient inside it. Measured worse than the single-angle
-    /// form empirically, but the adopted path runs with the band ON.
+    /// Flat-bottom band in **bend** radians, `(lo, hi)`, when active: zero energy and gradient
+    /// inside it. The adopted path runs with the band ON.
     pub band: Option<(f64, f64)>,
     /// Stiffness, pN*nm/rad^2, times the caller's scale.
     pub k: f64,
-    /// Saturation cap in pN*nm, times the caller's scale; `None` is a pure quadratic
-    /// outside the band, with restoring torque at every deviation.
-    ///
-    /// Per instance, which is how the two instances are kept apart: the KL coaxial term
-    /// is constructed with its own [`KL_COAX_CAP_KCAL`] and never reads the crossover
-    /// flag.
+    /// Saturation cap in pN*nm, times the caller's scale; `None` is a pure quadratic outside the
+    /// band. Per instance: the KL coaxial term is built with its own [`KL_COAX_CAP_KCAL`] and
+    /// never reads the crossover flag.
     pub cap: Option<f64>,
     /// Nucleotide count, for gradient sizing.
     pub n_nt: usize,
@@ -277,13 +261,11 @@ impl CrossoverAngle {
         }
     }
 
-    /// Number of restrained triples.
     #[must_use]
     pub fn len(&self) -> usize {
         self.recs.len()
     }
 
-    /// Whether the term restrains nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.recs.is_empty()
@@ -300,9 +282,8 @@ impl CrossoverAngle {
             .collect()
     }
 
-    /// Energy, writing the gradient into a zeroed `3N` buffer.
-    ///
-    /// Distributes each centroid's force evenly over its nucleotides (the mean's derivative).
+    /// Energy, writing the gradient into a zeroed `3N` buffer; each centroid's force is spread
+    /// evenly over its nucleotides.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() || self.k <= 0.0 || self.cap.is_some_and(|c| c <= 0.0) {
             return 0.0;
@@ -378,8 +359,6 @@ impl CrossoverAngle {
     }
 
     /// The slot name this instance reports through [`crate::solve::Term`].
-    ///
-    /// The two instances differ only in this label plus their records.
     #[must_use]
     pub fn slot_name(&self) -> &'static str {
         self.slot
@@ -407,7 +386,7 @@ pub struct KlSpec {
     pub pairs: Vec<(usize, usize)>,
 }
 
-/// What [`kl_coaxial_records`] found, for the parity record and the skip decision.
+/// What [`kl_coaxial_records`] found, for the diagnostic record and the skip decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlCoaxInfo {
     /// Records built.
@@ -421,9 +400,8 @@ pub struct KlCoaxInfo {
     pub built: Vec<f64>,
 }
 
-/// Build `stemA | KL | stemB` triples, one per kissing loop.
-///
-/// Rest angle is measured from formed loops (not assumed 180 deg); anchoring is per nucleotide, not per base-pair midpoint.
+/// Build `stemA | KL | stemB` triples, one per kissing loop. The rest angle is measured from
+/// formed loops (not assumed 180 deg); anchoring is per nucleotide, not per midpoint.
 #[must_use]
 pub fn kl_coaxial_records(
     pos: &Positions,
@@ -536,8 +514,7 @@ pub fn kl_coaxial_records(
     (recs, info)
 }
 
-/// Median, matching `numpy.median` (mean of two central values on even count).
-/// Returns `None` for an empty slice (numpy returns NaN with a warning).
+/// Median (mean of the two central values on an even count); `None` for an empty slice.
 fn median(v: &[f64]) -> Option<f64> {
     if v.is_empty() {
         return None;
@@ -585,6 +562,232 @@ pub fn kl_coaxial_term(
         "kl_coax",
     );
     (Some(t), info)
+}
+
+/// Rest of the KL stem-axis angle, degrees: the angle between the two hairpin stems' helix
+/// axes, each pointing away from the loop (180 = coaxial). Measured with [`stem_axis`] on 18
+/// kissing loops on the heavy-atom centre-of-mass footing: PDB 7PTQ (4 loops, mean 168.0),
+/// 7PTS (4, 168.8), 7PTL (5, 164.4) and 7PTK (5, 164.2); pooled 166.1. The layout draws
+/// every such loop straight (180.0).
+pub const KL_COAX_AXIS_REST_DEG: f64 = 166.1;
+
+/// A stem's helix axis from its base pairs, innermost (next to the loop) first.
+///
+/// Consecutive rung differences `d_k = r_{k+1} - r_k` are perpendicular to the axis of an
+/// ideal helix whatever the base-pair inclination, so `S = sum_k d_k x d_{k+1}` lies along
+/// it. Returns `S`, unnormalised; `None` below three pairs.
+#[must_use]
+pub fn stem_axis(pos: &Positions, stem: &[(usize, usize)]) -> Option<Vec3> {
+    if stem.len() < 3 {
+        return None;
+    }
+    let r: Vec<Vec3> = stem.iter().map(|&(i, j)| sub(pos.row(j), pos.row(i))).collect();
+    let d: Vec<Vec3> = r.windows(2).map(|w| sub(w[1], w[0])).collect();
+    let mut s = [0.0; 3];
+    for w in d.windows(2) {
+        s = crate::linalg::add(s, crate::linalg::cross(w[0], w[1]));
+    }
+    Some(s)
+}
+
+/// A hairpin stem's stacked pairs, walked outward from `inner` (the pair closing the loop,
+/// `i < j`): each next pair is `(i - 1, j + 1)` paired to each other. Stops at the first
+/// break - a bulge, a crossover, a junction or the stem's end - or at `max_pairs`.
+#[must_use]
+pub fn stacked_stem(
+    pm: &std::collections::HashMap<usize, usize>,
+    inner: (usize, usize),
+    max_pairs: usize,
+) -> Vec<(usize, usize)> {
+    let mut out = vec![inner];
+    let (mut i, mut j) = inner;
+    while out.len() < max_pairs && i > 0 {
+        if pm.get(&(i - 1)) != Some(&(j + 1)) {
+            break;
+        }
+        i -= 1;
+        j += 1;
+        out.push((i, j));
+    }
+    out
+}
+
+/// One kissing loop's two hairpin stems, as [`KlAxisTerm`] restrains them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KlAxisRecord {
+    /// Stem A's base pairs, innermost first.
+    pub a: Vec<(usize, usize)>,
+    /// Stem B's base pairs, innermost first.
+    pub b: Vec<(usize, usize)>,
+    /// Sign that turns stem A's [`stem_axis`] to point away from the loop, fixed at build.
+    pub sign_a: f64,
+    /// The same for stem B.
+    pub sign_b: f64,
+}
+
+/// KL coaxial restraint on the stem AXES, held at [`KL_COAX_AXIS_REST_DEG`]. Replaces the
+/// centroid angle of [`kl_coaxial_term`], which reads a sideways offset of the loop duplex as
+/// a bend (a layout-straight loop reads 151.3 there).
+#[derive(Debug, Clone)]
+pub struct KlAxisTerm {
+    /// One record per loop.
+    pub recs: Vec<KlAxisRecord>,
+    /// Rest angle, rad.
+    pub rest: f64,
+    /// Stiffness, pN*nm/rad^2.
+    pub k: f64,
+    /// Saturation cap, pN*nm; `None` is the pure quadratic.
+    pub cap: Option<f64>,
+    /// Loops left unrestrained because a stem has fewer than three stacked pairs.
+    pub n_short: usize,
+}
+
+impl KlAxisTerm {
+    /// Build from the centroid records' stems: each stem is its STACKED pairs outward from the
+    /// loop, at most `n_stem` ([`stacked_stem`]); `pos` fixes each axis's orientation once. A
+    /// loop with a stem under three stacked pairs is skipped and counted in `n_short`.
+    #[must_use]
+    pub fn from_records(
+        pos: &Positions,
+        pairs: &[(usize, usize)],
+        recs: &[AngleRecord],
+        n_stem: usize,
+        k_theta: f64,
+        cap_kcal: Option<f64>,
+        scale_factor: f64,
+    ) -> Self {
+        let pm: std::collections::HashMap<usize, usize> =
+            pairs.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
+        let stem = |far: &[usize]| -> Vec<(usize, usize)> {
+            far.iter()
+                .filter_map(|&i| pm.get(&i).and_then(|&j| (i < j).then_some((i, j))))
+                .min_by_key(|&(i, j)| (j - i, i))
+                .map(|inner| stacked_stem(&pm, inner, n_stem))
+                .unwrap_or_default()
+        };
+        let mut out = Vec::new();
+        let mut n_short = 0;
+        for r in recs {
+            let (a, b) = (stem(&r.far_a), stem(&r.far_b));
+            if a.len() < 3 || b.len() < 3 {
+                n_short += 1;
+                continue;
+            }
+            let km = centroid_of(pos, &r.mid);
+            let orient = |st: &[(usize, usize)], far: &[usize]| -> Option<f64> {
+                let s = stem_axis(pos, st)?;
+                if norm(s) < 1e-9 {
+                    return None;
+                }
+                Some(if dot(s, sub(centroid_of(pos, far), km)) >= 0.0 { 1.0 } else { -1.0 })
+            };
+            if let (Some(sa), Some(sb)) = (orient(&a, &r.far_a), orient(&b, &r.far_b)) {
+                out.push(KlAxisRecord { a, b, sign_a: sa, sign_b: sb });
+            }
+        }
+        Self {
+            recs: out,
+            n_short,
+            rest: KL_COAX_AXIS_REST_DEG.to_radians(),
+            k: k_theta * scale_factor,
+            cap: cap_kcal.map(|c| c * PN_NM_PER_KCAL * scale_factor),
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.recs.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.recs.is_empty()
+    }
+
+    /// The stem-axis angle of every record at `pos`, degrees.
+    #[must_use]
+    pub fn angles_deg(&self, pos: &Positions) -> Vec<f64> {
+        self.recs
+            .iter()
+            .filter_map(|r| {
+                let u = scale(stem_axis(pos, &r.a)?, r.sign_a);
+                let v = scale(stem_axis(pos, &r.b)?, r.sign_b);
+                let c = (dot(u, v) / (norm(u) * norm(v))).clamp(-1.0, 1.0);
+                Some(c.acos().to_degrees())
+            })
+            .collect()
+    }
+
+    /// Add `dE/dS` for one stem's axis sum back onto its sites.
+    fn scatter(pos: &Positions, stem: &[(usize, usize)], g_s: Vec3, g: &mut [f64]) {
+        let r: Vec<Vec3> = stem.iter().map(|&(i, j)| sub(pos.row(j), pos.row(i))).collect();
+        let d: Vec<Vec3> = r.windows(2).map(|w| sub(w[1], w[0])).collect();
+        let mut gd = vec![[0.0; 3]; d.len()];
+        // g.(a x b) = a.(b x g) = b.(g x a)
+        for k in 0..d.len().saturating_sub(1) {
+            gd[k] = crate::linalg::add(gd[k], crate::linalg::cross(d[k + 1], g_s));
+            gd[k + 1] = crate::linalg::add(gd[k + 1], crate::linalg::cross(g_s, d[k]));
+        }
+        let mut gr = vec![[0.0; 3]; r.len()];
+        for (k, v) in gd.iter().enumerate() {
+            gr[k + 1] = crate::linalg::add(gr[k + 1], *v);
+            gr[k] = sub(gr[k], *v);
+        }
+        for (&(i, j), v) in stem.iter().zip(&gr) {
+            for a in 0..3 {
+                g[3 * j + a] += v[a];
+                g[3 * i + a] -= v[a];
+            }
+        }
+    }
+}
+
+impl crate::solve::Term for KlAxisTerm {
+    fn name(&self) -> &'static str {
+        "kl_coax"
+    }
+
+    fn energy_gradient(&mut self, pos: &Positions, g: &mut [f64]) -> f64 {
+        if self.recs.is_empty() || self.k <= 0.0 || self.cap.is_some_and(|c| c <= 0.0) {
+            return 0.0;
+        }
+        let mut e = 0.0;
+        for r in &self.recs {
+            let (Some(sa), Some(sb)) = (stem_axis(pos, &r.a), stem_axis(pos, &r.b)) else {
+                continue;
+            };
+            let (na, nb) = (norm(sa), norm(sb));
+            if na < 1e-12 || nb < 1e-12 {
+                continue;
+            }
+            let u = scale(sa, r.sign_a / na);
+            let v = scale(sb, r.sign_b / nb);
+            let c = dot(u, v).clamp(-1.0 + 1e-12, 1.0 - 1e-12);
+            let d = c.acos() - self.rest;
+            let de_dth = match self.cap {
+                Some(cap) => {
+                    let ex = (-0.5 * self.k * d * d / cap).exp();
+                    e += cap * (1.0 - ex);
+                    self.k * d * ex
+                }
+                None => {
+                    e += 0.5 * self.k * d * d;
+                    self.k * d
+                }
+            };
+            let f = de_dth * (-1.0 / (1.0 - c * c).max(1e-12).sqrt());
+            // c = u.v with u = sign_a * S_a/|S_a|: dc/dS_a = sign_a (v - c u) / |S_a|
+            let g_sa = scale(sub(v, scale(u, c)), f * r.sign_a / na);
+            let g_sb = scale(sub(u, scale(v, c)), f * r.sign_b / nb);
+            Self::scatter(pos, &r.a, g_sa, g);
+            Self::scatter(pos, &r.b, g_sb, g);
+        }
+        e
+    }
+
+    fn box_clone(&self) -> Box<dyn crate::solve::Term> {
+        Box::new(self.clone())
+    }
 }
 
 #[cfg(test)]

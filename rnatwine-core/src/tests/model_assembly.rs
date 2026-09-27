@@ -34,11 +34,13 @@ fn fixture() -> CaseInputs {
             kissing_loops: vec![x, y],
             incomplete: Vec::new(),
             structure: Some(".".repeat(N)),
+            sequence: None,
         },
         strands: Strands::single(N),
         strand_notices: Vec::new(),
         export: None,
         export_notices: Vec::new(),
+        unstacked_loops: Vec::new(),
     }
 }
 
@@ -49,7 +51,7 @@ fn ring(copies: usize) -> AssemblySpec {
             b: JoinSite { copy: (k + 1) % copies, site: "x".into() },
         })
         .collect();
-    AssemblySpec { copies, joins }
+    AssemblySpec { copies, joins, lattice: None }
 }
 
 #[test]
@@ -194,6 +196,48 @@ fn a_placed_join_sits_at_the_motif_separation_and_the_closing_one_is_only_measur
 }
 
 #[test]
+fn placing_by_all_joins_seats_the_ring_closing_copy_by_both_of_its_joins() {
+    // Without it the walk places each copy from ONE neighbour and the ring's last join is
+    // only measured. With it the last copy is fitted to its joins with BOTH placed
+    // neighbours at once, so every join places a copy and none is left to measure.
+    let base = fixture();
+    let old = replicate(&base, &ring(5), PlacementOptions::default()).expect("a ring").1;
+    let all = PlacementOptions { place_all_joins: true, ..PlacementOptions::default() };
+    let new = replicate(&base, &ring(5), all).expect("a ring").1;
+    assert_eq!(old.closure.len(), 1, "the earlier rule measures the closing join");
+    assert!(new.closure.is_empty(), "every join places a copy: {:?}", new.closure);
+}
+
+#[test]
+fn only_an_ordered_single_ring_takes_the_ring_step() {
+    assert!(ring(5).is_single_ring());
+    assert!(ring(3).is_single_ring());
+    // a chain, a tree and a lattice are not rings
+    let chain = AssemblySpec { copies: 4, joins: ring(4).joins[..3].to_vec(), lattice: None };
+    assert!(!chain.is_single_ring());
+    let lat = crate::model::lattice::Lattice {
+        rows: 4,
+        length: 3,
+        closed: true,
+        seam: 0,
+        up_site: "2".into(),
+        down_site: "1".into(),
+        face: crate::model::lattice::Face::Back,
+        inflate: 1.2,
+        template: crate::model::lattice::Template::Staged,
+    };
+    assert!(!AssemblySpec::from_lattice(lat).expect("a tube").is_single_ring());
+    // a ring numbered out of order is not the ring the construction turns copy by copy
+    let mut shuffled = ring(5);
+    for j in &mut shuffled.joins {
+        for s in [&mut j.a, &mut j.b] {
+            s.copy = [0, 2, 4, 1, 3][s.copy];
+        }
+    }
+    assert!(!shuffled.is_single_ring());
+}
+
+#[test]
 fn a_join_graph_with_no_cycle_has_no_closure_to_report() {
     // A branch point with three joins, and no wrap-around. The placement must not
     // require a cycle, and must not invent a residual where there is nothing to close.
@@ -218,6 +262,7 @@ fn a_join_graph_with_no_cycle_has_no_closure_to_report() {
                 b: JoinSite { copy: 3, site: "z".into() },
             },
         ],
+        lattice: None,
     };
     let (out, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a branch point");
     assert!(plan.closure.is_empty(), "an acyclic join list closes on nothing: {:?}", plan.closure);
@@ -250,6 +295,7 @@ fn a_reciprocal_pair_places_one_copy_from_both_of_its_joins() {
                 b: JoinSite { copy: 0, site: "y".into() },
             },
         ],
+        lattice: None,
     };
     let (_, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
     let step = plan.placement.iter().find(|p| p.copy == 1).expect("copy 1 is placed");
@@ -284,6 +330,7 @@ fn a_copy_reached_by_three_joins_is_placed_by_the_same_step_as_one_reached_by_on
                 b: JoinSite { copy: 1, site: "z".into() },
             },
         ],
+        lattice: None,
     };
     let (_, plan) =
         replicate(&base, &spec, PlacementOptions::default()).expect("three joins onto one copy");
@@ -306,6 +353,7 @@ fn a_copy_no_join_reaches_is_offset_clear_rather_than_stacked() {
             a: JoinSite { copy: 0, site: "x".into() },
             b: JoinSite { copy: 1, site: "x".into() },
         }],
+        lattice: None,
     };
     let (out, plan) =
         replicate(&base, &spec, PlacementOptions::default()).expect("a disconnected spec");
@@ -363,6 +411,7 @@ fn a_join_naming_a_pseudoknot_the_design_does_not_declare_is_refused() {
             a: JoinSite { copy: 0, site: "x".into() },
             b: JoinSite { copy: 1, site: "nowhere".into() },
         }],
+        lattice: None,
     };
     let e = replicate(&base, &spec, PlacementOptions::default())
         .expect_err("an unknown site must not build");
@@ -395,6 +444,7 @@ fn a_two_copy_dimer_is_two_molecules_with_both_sites_joined() {
                 b: JoinSite { copy: 0, site: "y".into() },
             },
         ],
+        lattice: None,
     };
     let (out, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
     assert_eq!(plan.joins.len(), 2);
@@ -420,15 +470,35 @@ fn bent_reference() -> Positions {
 fn the_relaxed_reference_places_the_copies_and_the_built_one_is_kept_as_a_measurement() {
     let base = fixture();
     let relaxed = bent_reference();
-    let popts = PlacementOptions { use_relaxed: true, relaxed: Some(&relaxed), expand: false };
+    let popts = PlacementOptions {
+        use_relaxed: true,
+        relaxed: Some(&relaxed),
+        expand: false,
+        palindromic_sites: false,
+        join_duplex: true,
+        place_all_joins: false,
+        lattice_template: None,
+    };
     let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
     assert_eq!(plan.reference, "relaxed");
     assert_eq!(plan.alt_reference, "built");
-    // Copy 0 is the reference itself, untransformed: the assembly is cut from the
-    // geometry it was fitted from, not from the design's own coordinates.
+    // Copy 0 STARTS as the reference itself, untransformed: the solve begins from the
+    // geometry the copies were fitted from.
+    let start = plan.start_nm.as_ref().expect("a relaxed reference supplies the start");
+    assert_eq!(start.len(), out.conf.n());
     for i in 0..N {
-        let d = crate::geom::norm(sub(out.conf.pos_nm().row(i), relaxed.row(i)));
-        assert!(d < 1e-9, "copy 0 nucleotide {i} is {d:e} nm off the reference");
+        let d = crate::geom::norm(sub(start.row(i), relaxed.row(i)));
+        assert!(d < 1e-9, "copy 0 nucleotide {i} starts {d:e} nm off the reference");
+    }
+    // But the case is BUILT on the drawn copy, rigidly aligned onto the reference, so
+    // every rest read from coordinates is the drawn one: copy 0's internal distances are
+    // the design's own, not the bent reference's.
+    let drawn = base.conf.pos_nm();
+    let built = out.conf.pos_nm();
+    for (i, j) in [(0, N - 1), (1, N / 2), (3, N - 4)] {
+        let want = crate::geom::norm(sub(drawn.row(i), drawn.row(j)));
+        let got = crate::geom::norm(sub(built.row(i), built.row(j)));
+        assert!((want - got).abs() < 1e-9, "copy 0 {i}-{j}: built {got} vs drawn {want}");
     }
     // The built geometry is still placed from, and it says something different — that
     // difference is the whole reason the reference is a choice.
@@ -444,7 +514,15 @@ fn the_relaxed_reference_places_the_copies_and_the_built_one_is_kept_as_a_measur
 fn the_built_reference_keeps_the_relaxed_one_as_the_measurement() {
     let base = fixture();
     let relaxed = bent_reference();
-    let popts = PlacementOptions { use_relaxed: false, relaxed: Some(&relaxed), expand: false };
+    let popts = PlacementOptions {
+        use_relaxed: false,
+        relaxed: Some(&relaxed),
+        expand: false,
+        palindromic_sites: false,
+        join_duplex: true,
+        place_all_joins: false,
+        lattice_template: None,
+    };
     let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
     assert_eq!(plan.reference, "built");
     assert_eq!(plan.alt_reference, "relaxed");
@@ -467,7 +545,15 @@ fn with_no_reference_at_all_only_the_built_placement_exists() {
 #[test]
 fn asking_to_place_from_a_relaxed_copy_that_was_never_solved_is_refused() {
     let base = fixture();
-    let popts = PlacementOptions { use_relaxed: true, relaxed: None, expand: false };
+    let popts = PlacementOptions {
+        use_relaxed: true,
+        relaxed: None,
+        expand: false,
+        palindromic_sites: false,
+        join_duplex: true,
+        place_all_joins: false,
+        lattice_template: None,
+    };
     let e = replicate(&base, &ring(3), popts).expect_err("no geometry to fit onto");
     let e = e.to_string();
     assert!(e.contains("assembly_reference"), "the message does not name the flag: {e}");
@@ -477,7 +563,224 @@ fn asking_to_place_from_a_relaxed_copy_that_was_never_solved_is_refused() {
 fn a_reference_with_the_wrong_nucleotide_count_is_refused_naming_both() {
     let base = fixture();
     let short = Positions::from_rows(&(0..N - 1).map(|i| base.conf.com.row(i)).collect::<Vec<_>>());
-    let popts = PlacementOptions { use_relaxed: true, relaxed: Some(&short), expand: false };
+    let popts = PlacementOptions {
+        use_relaxed: true,
+        relaxed: Some(&short),
+        expand: false,
+        palindromic_sites: false,
+        join_duplex: true,
+        place_all_joins: false,
+        lattice_template: None,
+    };
     let e = replicate(&base, &ring(3), popts).expect_err("a mismatched reference").to_string();
     assert!(e.contains("19") && e.contains("20"), "both counts must be named: {e}");
+}
+
+/// A tile whose only connectors are half-declared palindromic loops: three identical
+/// self-complementary arms, nothing declared as a partner. This is the shape that could
+/// not be assembled at all before palindromic sites existed.
+fn palindromic_tile() -> CaseInputs {
+    // AUCGCGAAA: core UCGCGA with ONE flank 5' and TWO 3' - the inverted kissing loop.
+    palindromic_tile_arm("AUCGCGAAA")
+}
+
+/// The same tile with a caller-chosen 9-nucleotide arm, so the flank arrangement that
+/// selects the join register can be varied without changing anything else.
+fn palindromic_tile_arm(arm: &str) -> CaseInputs {
+    assert_eq!(arm.len(), 9, "the fixture's arms are 9-mers");
+    // 30 nucleotides: three 9-mers at 0, 10, 20 with a spacer between.
+    const M: usize = 30;
+    let rows: Vec<[f64; 3]> =
+        (0..M).map(|i| [(i % 10) as f64 * 0.5, (i / 10) as f64, 0.0]).collect();
+    let com = Positions::from_rows(&rows);
+    let conf = Configuration {
+        com: com.clone(),
+        a1: com.clone(),
+        a3: com.clone(),
+        box_size: [100.0, 100.0, 100.0],
+        time: 0.0,
+    };
+    let mut pkf = pk::PseudoknotFile {
+        // Each arm is AUCGCGAAA, whose core UCGCGA is a 6 bp palindrome.
+        sequence: Some(format!("{arm}A{arm}A{arm}")),
+        structure: Some(".".repeat(M)),
+        ..Default::default()
+    };
+    for (n, key) in ["p1", "p2", "p3"].iter().enumerate() {
+        let a = n * 10;
+        pkf.incomplete.push((
+            (*key).to_string(),
+            pk::RawPkEntry { ind_fwd: vec![(a, a + 8)], e: Some(-10.9), ..Default::default() },
+        ));
+    }
+    CaseInputs {
+        conf,
+        pairs: Vec::new(),
+        pkf,
+        strands: Strands::single(M),
+        strand_notices: Vec::new(),
+        export: None,
+        export_notices: Vec::new(),
+        unstacked_loops: Vec::new(),
+    }
+}
+
+#[test]
+fn a_join_on_a_palindromic_half_declaration_is_refused_without_the_flag() {
+    // The refusal is the pre-existing behaviour, and it is what made a set of identical
+    // connectors unassemblable: there is no reverse half to pair.
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "p1".into() },
+            b: JoinSite { copy: 1, site: "p1".into() },
+        }],
+        lattice: None,
+    };
+    let popts = PlacementOptions {
+        use_relaxed: false,
+        relaxed: None,
+        expand: false,
+        palindromic_sites: false,
+        join_duplex: true,
+        place_all_joins: false,
+        lattice_template: None,
+    };
+    let err = replicate(&palindromic_tile(), &spec, popts).expect_err("must refuse");
+    let msg = format!("{err}");
+    assert!(msg.contains("does not declare"), "unexpected refusal: {msg}");
+}
+
+#[test]
+fn an_inverted_palindromic_cap_takes_the_duplex_register_by_default() {
+    // Flanks 1/2: the shorter flank is 5'. An inverted cap does not stack coaxially, so it
+    // takes linker + ideal duplex + linker without the override flag. Choosing by length
+    // alone gave it the coaxial deposit motif.
+    let (inputs, plan) = replicate(&palindromic_tile(), &self_join_p1(), register_opts(false))
+        .expect("a palindromic join");
+    assert!(
+        plan.motif_sources.iter().any(|s| s.starts_with("ideal duplex")),
+        "expected the duplex register for an inverted cap, got {:?}",
+        plan.motif_sources
+    );
+    // Its stems do not stack, so the coaxial weld and flank cages must skip it.
+    assert_eq!(inputs.unstacked_loops, vec!["p1#0->p1#1".to_string()]);
+}
+
+#[test]
+fn a_coaxial_palindromic_cap_takes_the_library_entry_by_default() {
+    // AAUCGCGAA: the same six-pair core with the LONGER flank 5' (2/1), the arrangement of
+    // a coaxial 5'-AA-core-A-3' loop. That keeps the library motif for its length.
+    let (inputs, plan) =
+        replicate(&palindromic_tile_arm("AAUCGCGAA"), &self_join_p1(), register_opts(false))
+            .expect("a palindromic join");
+    assert!(
+        !plan.motif_sources.iter().any(|s| s.starts_with("ideal duplex")),
+        "expected the library register for a coaxial cap, got {:?}",
+        plan.motif_sources
+    );
+    assert!(inputs.unstacked_loops.is_empty(), "a coaxial cap keeps its weld");
+}
+
+#[test]
+fn the_duplex_override_forces_the_straight_register_on_a_coaxial_cap() {
+    let (_, plan) =
+        replicate(&palindromic_tile_arm("AAUCGCGAA"), &self_join_p1(), register_opts(true))
+            .expect("a palindromic join");
+    assert!(
+        plan.motif_sources.iter().any(|s| s.starts_with("ideal duplex")),
+        "expected the forced duplex register, got {:?}",
+        plan.motif_sources
+    );
+}
+
+fn self_join_p1() -> AssemblySpec {
+    AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "p1".into() },
+            b: JoinSite { copy: 1, site: "p1".into() },
+        }],
+        lattice: None,
+    }
+}
+
+fn register_opts(join_duplex: bool) -> PlacementOptions<'static> {
+    PlacementOptions {
+        use_relaxed: false,
+        relaxed: None,
+        expand: false,
+        palindromic_sites: true,
+        join_duplex,
+        place_all_joins: false,
+        lattice_template: None,
+    }
+}
+
+#[test]
+fn a_palindromic_site_pairs_its_core_only_and_gets_a_duplex_register() {
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "p1".into() },
+            b: JoinSite { copy: 1, site: "p1".into() },
+        }],
+        lattice: None,
+    };
+    let popts = PlacementOptions {
+        use_relaxed: false,
+        relaxed: None,
+        expand: false,
+        palindromic_sites: true,
+        join_duplex: true,
+        place_all_joins: false,
+        lattice_template: None,
+    };
+    let (_, plan) = replicate(&palindromic_tile(), &spec, popts).expect("a palindromic join");
+    let j = plan.joins.iter().find(|j| j.key.starts_with("p1#0")).expect("the join");
+    // SIX pairs, not nine: the flanking A and AA are linkers, not duplex.
+    assert_eq!(j.n_bp, 6, "the pairing is the palindromic core, not the whole loop");
+    assert!(j.inter_copy, "the partner is on the other copy");
+    // And the register must NOT be a deposit kissing loop: these arms have swapped flanks,
+    // so a motif's inter-stem angle would fix a splay they do not have.
+    assert!(
+        plan.motif_sources.iter().any(|s| s.starts_with("ideal duplex")),
+        "expected an ideal-duplex register, got {:?}",
+        plan.motif_sources
+    );
+    assert!(
+        !plan.motif_sources.iter().any(|s| s.contains("motif")),
+        "a palindromic join must not borrow a KL motif: {:?}",
+        plan.motif_sources
+    );
+}
+
+#[test]
+fn a_branch_point_may_carry_a_join_on_every_arm() {
+    // Valence three: one parent with a child on each of its three palindromic arms. A
+    // dendrimer is this shape repeated, so a placement that assumed one join in and one
+    // out per copy could not express it.
+    let spec = AssemblySpec {
+        copies: 4,
+        joins: (0..3)
+            .map(|i| Join {
+                a: JoinSite { copy: 0, site: format!("p{}", i + 1) },
+                b: JoinSite { copy: i + 1, site: "p1".into() },
+            })
+            .collect(),
+        lattice: None,
+    };
+    let popts = PlacementOptions {
+        use_relaxed: false,
+        relaxed: None,
+        expand: false,
+        palindromic_sites: true,
+        join_duplex: true,
+        place_all_joins: false,
+        lattice_template: None,
+    };
+    let (out, plan) = replicate(&palindromic_tile(), &spec, popts).expect("a branch point");
+    assert_eq!(plan.joins.len(), 3, "three joins on one copy");
+    assert_eq!(out.conf.n(), 4 * 30, "four copies of the tile");
+    assert!(plan.joins.iter().all(|j| j.inter_copy && j.n_bp == 6));
 }

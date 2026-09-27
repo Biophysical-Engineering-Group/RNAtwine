@@ -1,15 +1,9 @@
-//! All-atom steric relief: after placement and closure, open heavy-atom overlaps by
-//! minimising a restrained atomistic objective over every placed atom.
+//! All-atom steric relief: open heavy-atom overlaps after placement and closure.
 //!
-//! Four groups, all in units of their own restraint width so the objective is
-//! dimensionless: a repulsive-only soft core on non-bonded heavy-atom pairs, harmonic
-//! bond lengths and bond angles at the residue library's ideal geometry, and harmonic
-//! positional restraints to the placed coordinates. The repulsion is quadratic in the
-//! overlap, not `1/r^12`: an atom pair 0.27 A apart has to be able to escape, and an
-//! inverse power gives it an unusable gradient.
-//!
-//! The minimiser is the core crate's L-BFGS-B ([`rnatwine_core::solve::lbfgs`]);
-//! [`crate::powell`] is a direction-set method and cannot carry 10^5 variables.
+//! Four groups, each in units of its own restraint width: a repulsive-only soft core on
+//! non-bonded heavy-atom pairs (quadratic in the overlap, so a deep overlap can escape),
+//! harmonic bond lengths and angles at the library's ideal geometry, and harmonic positional
+//! restraints to the placed coordinates. Minimised by the core crate's L-BFGS-B.
 //!
 //! Long-form notes: docs/pdb_export.md, "All-atom steric relief"
 
@@ -27,22 +21,12 @@ use crate::repair::BOND_TARGET_ANG;
 use crate::residues::{monomer_primed, Residue};
 use crate::steric::is_hydrogen;
 
-/// Target separation of a non-bonded heavy-atom pair, Angstrom.
-///
-/// Measured on the deposits, not taken from a van der Waals table. Over the 18 367
-/// non-bonded heavy-atom pairs of PDB 7PTQ and 7PTL inside 4 A (hydrogens absent from
-/// both, same and adjacent residues excluded, the acceptance measure's own exemptions),
-/// the distribution's lower edge is: 7 pairs below 2.6 A, 36 below 2.7, 212 below 2.8,
-/// closest 2.42 A. Its pooled 0.1th percentile is 2.666 A, which is this constant.
-///
-/// Two properties make it the right target rather than
-/// [`crate::steric::CONTACT_NEAR_ANG`] itself.
-/// It clears the criterion by 0.07 A, and the repulsion is soft — at equilibrium
-/// against the positional group a relieved pair sits `displacement / 100` inside the
-/// target (see [`RELIEF_POS_SD_ANG`]), so a target AT the criterion would leave a tail
-/// of pairs a hundredth of an Angstrom under it. And it stays below the hydrogen-bond
-/// shell, which the same distribution puts at 2.7-2.9 A: a target at the 1st percentile
-/// (2.79 A) would push on 212 real deposited contacts.
+/// Target separation of a non-bonded heavy-atom pair, Angstrom: the pooled 0.1th percentile
+/// of the non-bonded heavy-atom pairs inside 4 A in PDB 7PTQ and 7PTL (same and adjacent
+/// residues excluded), not a van der Waals table. It clears
+/// [`crate::steric::CONTACT_NEAR_ANG`] by 0.07 A, since a relieved pair sits
+/// `displacement / 100` inside the target (see [`RELIEF_POS_SD_ANG`]), and stays below the
+/// hydrogen-bond shell at 2.7-2.9 A.
 pub const RELIEF_TARGET_ANG: f64 = 2.666;
 
 /// Restraint width of the repulsion, Angstrom: [`crate::crossover_unit::UNIT_REPULSE_SD_ANG`]'s
@@ -58,22 +42,15 @@ pub const RELIEF_BOND_SD_ANG: f64 = 0.02;
 pub const RELIEF_ANGLE_SD_DEG: f64 = 3.0;
 
 /// Restraint width of a sugar stereocentre's signed volume, cubic Angstrom:
-/// [`crate::crossover_unit::UNIT_CHIRAL_SD_ANG3`]'s value. The four sugar volumes are
-/// 2.5-2.8 A^3 and a mirror image is 5 A^3 away, so an inversion is 17 sigma.
-///
-/// Part of the bonded group, not a fourth: bonds and angles alone leave a centre free
-/// to invert through a planar arrangement, and a measured run without this term
-/// inverted eight to nine centres per design.
+/// [`crate::crossover_unit::UNIT_CHIRAL_SD_ANG3`]'s value; a mirror image is 17 sigma away.
+/// Part of the bonded group: bonds and angles alone leave a centre free to invert through
+/// a planar arrangement.
 pub const RELIEF_CHIRAL_SD_ANG3: f64 = 0.3;
 
-/// Restraint width of an atom's position, Angstrom.
-///
-/// Chosen so the positional group is never what decides whether an overlap opens:
-/// against the repulsion's `1 / 0.05^2` it is `1 / 0.5^2`, a stiffness ratio of 100 to
-/// 1, so 0.3 A of residual overlap outweighs 0.3 A of displacement by two orders of
-/// magnitude — while against the bond group's `1 / 0.02^2` it is 625 to 1 the other
-/// way, so covalent geometry is never traded for space. Measured at 0.25, 0.5 and
-/// 1.0 A: see the note in `docs/pdb_export.md`.
+/// Restraint width of an atom's position, Angstrom. Against the repulsion's `1 / 0.05^2`
+/// this is 100 to 1 softer, so an overlap always outweighs the displacement opening it;
+/// against the bond group's `1 / 0.02^2` it is 625 to 1 the other way, so covalent geometry
+/// is never traded for space. See `docs/pdb_export.md`.
 pub const RELIEF_POS_SD_ANG: f64 = 0.5;
 
 /// Two atoms of one residue closer than this in the ideal monomer are bonded,
@@ -81,10 +58,8 @@ pub const RELIEF_POS_SD_ANG: f64 = 0.5;
 /// non-bonded (1-3) pair is 2.29 A, so the two populations do not touch.
 pub const RELIEF_BOND_MAX_ANG: f64 = 1.9;
 
-/// Non-bonded pairs are listed out to [`RELIEF_TARGET_ANG`] plus this, Angstrom, and
-/// the list is rebuilt every round. A pair starting beyond the list cutoff cannot
-/// reach the target inside one round, and the report's contact counts are measured
-/// from scratch afterwards rather than read off the list.
+/// Non-bonded pairs are listed out to [`RELIEF_TARGET_ANG`] plus this, Angstrom, and the
+/// list is rebuilt every round; the report's contact counts are measured from scratch.
 pub const RELIEF_LIST_BUFFER_ANG: f64 = 0.9;
 
 /// Pairs separated by three bonds or fewer are exempt from the repulsion: their
@@ -98,16 +73,14 @@ pub const RELIEF_ROUNDS: usize = 3;
 /// L-BFGS-B iteration cap per round.
 pub const RELIEF_MAXITER: usize = 2000;
 
-/// L-BFGS-B projected-gradient tolerance. Loose against the solver's own default
-/// (`1e-10`): the objective carries 10^5 variables and its gradient never reaches
-/// that, so the default would spend the iteration cap on a converged structure.
+/// L-BFGS-B projected-gradient tolerance, loose against the solver's `1e-10`: with 10^5
+/// variables the default would spend the iteration cap on a converged structure.
 pub const RELIEF_GTOL: f64 = 1.0e-4;
 
 /// L-BFGS-B relative-objective tolerance.
 pub const RELIEF_FTOL: f64 = 1.0e-12;
 
-/// L-BFGS-B correction-pair memory. Ten pairs on 10^5 variables is 26 MB; the
-/// solver's default of 30 buys nothing on an objective this well conditioned.
+/// L-BFGS-B correction-pair memory (ten pairs on 10^5 variables is 26 MB).
 pub const RELIEF_MAXCOR: usize = 10;
 
 /// What one round did.
@@ -131,13 +104,9 @@ pub struct ReliefRound {
     pub exit: String,
     /// Rebuilding this round's non-bonded pair list, milliseconds.
     pub pairs_ms: f64,
-    /// Time inside the objective over the round, milliseconds. `minimize_ms` minus this is
-    /// the solver's own vector work, which is what bounds the win from making the
-    /// objective faster.
+    /// Time inside the objective over the round, milliseconds.
     pub energy_ms: f64,
-    /// The minimisation itself, milliseconds. Divided by `n_fev` this is the cost of
-    /// one objective-and-gradient evaluation plus its share of the solver's own
-    /// vector work.
+    /// The minimisation itself, milliseconds.
     pub minimize_ms: f64,
 }
 
@@ -166,16 +135,13 @@ pub struct ReliefReport {
     pub bond_worst: (f64, f64),
     /// Worst restrained bond-angle deviation before and after, degrees.
     pub angle_worst: (f64, f64),
-    /// Where those four numbers sit: `(bond before, angle before, bond after, angle
-    /// after)`. A wildly deviating restraint is a target on the wrong atoms far more
-    /// often than a broken structure, and this is how the two are told apart.
+    /// Where those four numbers sit: `(bond before, angle before, bond after, angle after)`;
+    /// a wildly deviating restraint is usually a target on the wrong atoms.
     pub worst_at: (String, String, String, String),
-    /// Sugar stereocentres whose signed volume disagrees in sign with the ideal
-    /// monomer's, before and after. The AFTER number must not exceed the before one;
-    /// it is the pass's chirality guard.
+    /// Sugar stereocentres inverted against the ideal monomer, before and after: the pass's
+    /// chirality guard (after must not exceed before).
     pub inverted: (usize, usize),
-    /// Flattening, the restraint lists and the exemption search, milliseconds. Paid
-    /// once, before the first round.
+    /// Flattening, restraint lists and exemption search, milliseconds (paid once).
     pub setup_ms: f64,
     /// [`relieve`] end to end, milliseconds.
     pub total_ms: f64,
@@ -282,14 +248,10 @@ fn flatten(placed: &Placed) -> Atoms {
     a
 }
 
-/// The ideal residue geometry as restraint lists, derived from the monomer library.
-///
-/// A bond is any monomer atom pair inside [`RELIEF_BOND_MAX_ANG`]; an angle is any two
-/// bonds sharing a central atom. That covers the base ring and its substituents as well
-/// as the sugar-phosphate, so relief cannot open space by flattening a base — and it is
-/// read off the library rather than hand-listed, so a library change cannot leave a
-/// stale table behind. `targets`' own tables are the same values by construction and are
-/// used for the atoms the monomer's own naming does not reach.
+/// The ideal residue geometry as restraint lists, read off the monomer library: a bond is
+/// any atom pair inside [`RELIEF_BOND_MAX_ANG`], an angle any two bonds sharing a centre.
+/// That covers the base ring as well as the sugar-phosphate, so relief cannot open space
+/// by flattening a base. `targets`' tables cover the atoms the monomer's naming does not reach.
 struct Ideal {
     /// `(name_a, name_b, target)`, Angstrom.
     bonds: Vec<(String, String, f64)>,
@@ -353,9 +315,8 @@ fn ideal_for(monomer: &Residue) -> Ideal {
     Ideal { bonds, angles, chiral }
 }
 
-/// Sugar stereocentres as `(centre, a, b, c)`; `N` is the glycosidic nitrogen. The
-/// same four [`crate::crossover_unit`] restrains, so the two objectives cannot disagree
-/// about which centres matter.
+/// Sugar stereocentres as `(centre, a, b, c)`; `N` is the glycosidic nitrogen. The same
+/// four [`crate::crossover_unit`] restrains.
 const CHIRAL_CENTRES: [(&str, &str, &str, &str); 4] = [
     ("C1'", "O4'", "C2'", "N"),
     ("C2'", "C1'", "C3'", "O2'"),
@@ -483,10 +444,8 @@ fn restraints(
     Restraints { bond, angle, chiral, adj, bond_at, angle_at }
 }
 
-/// Pairs three bonds apart or fewer, by breadth-first search on the bond graph.
-///
-/// Returned sorted, for `binary_search`: a set of this size (about five per atom) costs
-/// several times the coordinates in a `BTreeSet` and is only ever queried.
+/// Pairs three bonds apart or fewer, by breadth-first search on the bond graph; returned
+/// sorted for `binary_search` (a `BTreeSet` this size costs several times the coordinates).
 fn excluded(adj: &[Vec<usize>]) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = Vec::new();
     for src in 0..adj.len() {
@@ -660,14 +619,10 @@ fn energy(
 /// Atoms one worker must be given before another is used.
 const RELIEF_PAR_MIN_ATOMS: usize = 4000;
 
-/// Workers below which the objective runs serially, whatever the machine offers.
-///
-/// The parallel form evaluates each term once per atom it touches — about 2.8 times the
-/// serial term count — and pays one scoped-thread fan-out per evaluation, so it needs
-/// enough workers to earn the redundancy back. Measured against the serial objective
-/// across the design panel: below this the parallel form is 3-13% SLOWER end to end,
-/// at and above it 11% faster on the relief pass. Raising it costs nothing but speed
-/// on large structures; the worker count never changes the result.
+/// Workers below which the objective runs serially. The parallel form evaluates each term
+/// once per atom it touches (about 2.8 times the serial count) and pays a fan-out per
+/// evaluation; measured, it is slower below this and faster at and above it. The worker
+/// count never changes the result.
 const RELIEF_PAR_MIN_WORKERS: usize = 8;
 
 /// Term indices grouped by the atom they touch.
@@ -687,11 +642,8 @@ impl Csr {
     }
 }
 
-/// Group `(atom, term, role)` triples by atom, keeping term order inside each atom.
-///
-/// A counting sort: the input is generated in term order and, within a term, in the
-/// order [`energy`] applies that term's gradient contributions, and appending to each
-/// atom's run preserves both — which is what makes the parallel walk reproduce the
+/// Group `(atom, term, role)` triples by atom, keeping term order inside each atom. A
+/// counting sort over input in [`energy`]'s order, so the parallel walk reproduces the
 /// serial accumulation sequence.
 fn csr_from(n_atom: usize, triples: &[(u32, u32, u8)]) -> Csr {
     let mut off = vec![0u32; n_atom + 1];
@@ -713,15 +665,10 @@ fn csr_from(n_atom: usize, triples: &[(u32, u32, u8)]) -> Csr {
 
 /// Which restraints and pairs touch each atom, in the order [`energy`] visits them.
 ///
-/// The gradient is a scatter-add, so a parallel evaluation must not split the term
-/// lists and fold partial gradient buffers: a slot's sum would be re-associated and its
-/// last bits would move with the chunk count, which moves the minimiser's path and so
-/// the exported coordinates. Instead each atom is owned by exactly one worker, which
-/// walks that atom's incident terms in the global order — bonds, angles, chiral,
-/// positional, pairs — so every gradient slot accumulates in exactly the sequence the
-/// serial objective used. The price is that a term is evaluated once per atom it
-/// touches, which is why the parallel form only pays off above
-/// [`RELIEF_PAR_MIN_ATOMS`] atoms per worker.
+/// The gradient is a scatter-add, so folding partial buffers would re-associate sums and
+/// move the exported coordinates with the chunk count. Instead each atom is owned by one
+/// worker, which walks its incident terms in the global order (bonds, angles, chiral,
+/// positional, pairs), so every slot accumulates exactly as in the serial objective.
 struct Incidence {
     bond: Csr,
     angle: Csr,
@@ -730,9 +677,8 @@ struct Incidence {
     /// Start of each scalar group in the per-term energy scratch:
     /// `(angles, chiral, pairs, end)`. Bonds start at zero.
     off: (usize, usize, usize, usize),
-    /// Workers the objective fans out to, or 1 to run it serially. Decided here, once
-    /// per round: reading the environment and the core count is far too expensive to
-    /// repeat on every one of the round's thousands of evaluations.
+    /// Workers the objective fans out to, or 1 to run it serially; decided once per round,
+    /// since reading the environment per evaluation is far too expensive.
     workers: usize,
 }
 
@@ -883,14 +829,10 @@ fn grad_atom(
 
 /// One term's energy contribution, by its index in the concatenated scalar scratch.
 ///
-/// A term the objective skips contributes `0.0`. Adding it back is a bitwise no-op: the
-/// accumulators start at `+0.0` and every contribution is non-negative, so the running
-/// sum is never `-0.0`, the one value `+ 0.0` would change.
-///
-/// Each expression is written exactly as [`energy`] writes it, weight first and
-/// left-associated. `w * dev * dev` and `dev * dev / sd.powi(2)` are the same algebra
-/// and different arithmetic — they disagree in the last bit for most deviations, which
-/// is enough to move the minimiser onto a different path.
+/// A skipped term contributes `0.0`, a bitwise no-op since every sum starts at `+0.0` and
+/// only non-negative terms are added. Each expression is written exactly as [`energy`]
+/// writes it, weight first and left-associated: `w * dev * dev` and `dev * dev / sd.powi(2)`
+/// differ in the last bit, which is enough to move the minimiser onto another path.
 fn term_energy(
     i: usize,
     x: &[f64],
@@ -945,13 +887,10 @@ fn term_energy(
     w_rep * over * over
 }
 
-/// [`energy`] evaluated across workers, bit-identical to it for any worker count.
-///
-/// Each worker owns a block of atoms (whose gradient slots it alone writes, walking
-/// each atom's terms in the serial order) and a block of the per-term energy scratch.
-/// The three energy groups are then folded from that scratch in term-index order, so
-/// the sums are re-associated nowhere. `es` is caller-owned so the allocation is paid
-/// once per round rather than once per evaluation.
+/// [`energy`] evaluated across workers, bit-identical to it for any worker count: each
+/// worker owns a block of atoms and of the per-term energy scratch, and the energy groups
+/// are folded from the scratch in term-index order. `es` is caller-owned so its
+/// allocation is paid once per round.
 fn energy_par(
     x: &[f64],
     g: &mut [f64],
@@ -1039,13 +978,9 @@ fn worst_bonded(x: &[f64], r: &Restraints) -> (f64, f64, String, String) {
     (wb, wa, name(&r.bond_at, kb), name(&r.angle_at, ka))
 }
 
-/// Sugar stereocentres whose signed volume disagrees in SIGN with the ideal
-/// monomer's, on one coordinate vector: an inverted centre.
-///
-/// Measured against the ideal, not against the placed coordinates: a placed centre can
-/// already be inverted (a rotation fit is free to produce one), and a before/after sign
-/// change would then count correcting it as an inversion. Reported both before and
-/// after so the pass is judged on what it left, not on what it moved.
+/// Sugar stereocentres whose signed volume disagrees in SIGN with the ideal monomer's.
+/// Measured against the ideal, not the placed coordinates, which can already be inverted;
+/// reported before and after so the pass is judged on what it left.
 fn inverted(r: &Restraints, x: &[f64]) -> usize {
     let get = |k: usize| [x[3 * k], x[3 * k + 1], x[3 * k + 2]];
     r.chiral
@@ -1057,14 +992,10 @@ fn inverted(r: &Restraints, x: &[f64]) -> usize {
 }
 
 /// Open every heavy-atom overlap the restraints allow, writing the result back into
-/// `placed`.
-///
-/// `seq` supplies each nucleotide's base, so the ideal geometry is that base's monomer —
-/// the same library the crossover closure's own targets are measured on.
-///
-/// The fold is held by the positional group: relief moves atoms, never bodies. A
-/// non-zero `n_inverted` in the report means the objective was not sufficient and the
-/// result must not be shipped.
+/// `placed`. `seq` selects each nucleotide's monomer (the library the crossover closure's
+/// targets are measured on). The fold is held by the positional group: relief moves atoms,
+/// never bodies. A non-zero `n_inverted` in the report means the result must not be
+/// shipped.
 #[must_use]
 pub fn relieve(
     placed: &mut Placed,
@@ -1079,12 +1010,8 @@ pub fn relieve(
 
 /// [`relieve`] with a [`crate::progress::Observer`] watching its rounds.
 ///
-/// `None` when the observer asked to stop: `placed` is then left exactly as it came in,
-/// since the coordinates are only written back once every round has run.
-///
-/// Bit-identical to [`relieve`] for an observer that always continues — the observer
-/// reads the iterate and never writes it, and `lbfgs::minimize` is itself
-/// `minimize_observed` under a no-op observer.
+/// `None` when the observer asked to stop; `placed` is then untouched. Bit-identical to
+/// [`relieve`] for an observer that always continues.
 #[must_use]
 pub fn relieve_observed(
     placed: &mut Placed,
@@ -1135,9 +1062,8 @@ pub fn relieve_observed(
         );
         let minimize_ms = t_min.elapsed().as_secs_f64() * 1.0e3;
         let energy_ms = in_energy.get();
-        // A stopped round has no result to keep: its iterate is not a minimum, and
-        // `placed` has not been written to yet, so the caller still holds the placed
-        // coordinates intact.
+        // A stopped round's iterate is not a minimum, and `placed` has not been written yet, so
+        // the caller still holds the placed coordinates.
         let lbfgs::Outcome::Completed(out) = out else { return None };
         a.x.clone_from(&out.x);
         let (e1, rep1, pos1) = energy_par(&a.x, &mut g, &r, &pairs, &a.x0, &inc, &mut es);
@@ -1207,11 +1133,8 @@ pub fn relieve_observed(
     })
 }
 
-/// Turns the minimiser's per-iterate callback into a relief progress report.
-///
-/// Reports every [`crate::progress::RELIEF_REPORT_EVERY`] iterations rather than every
-/// one: a round runs thousands, and the channel behind the observer costs more than the
-/// iterate does.
+/// Turns the minimiser's per-iterate callback into a relief progress report, every
+/// [`crate::progress::RELIEF_REPORT_EVERY`] iterations (the channel costs more than an iterate).
 struct RoundWatch<'a> {
     obs: &'a mut dyn crate::progress::Observer,
     round: usize,

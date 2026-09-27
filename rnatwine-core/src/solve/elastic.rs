@@ -22,12 +22,10 @@ pub struct StretchEdges {
 }
 
 impl StretchEdges {
-    /// Edge count.
     #[must_use]
     pub fn len(&self) -> usize {
         self.edges.len()
     }
-    /// True when there are no edges.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.edges.is_empty()
@@ -50,12 +48,10 @@ pub struct BendTriples {
 }
 
 impl BendTriples {
-    /// Triple count.
     #[must_use]
     pub fn len(&self) -> usize {
         self.triples.len()
     }
-    /// True when there are no triples.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.triples.is_empty()
@@ -88,8 +84,7 @@ impl MaxDev {
         }
     }
 
-    /// True when no edge is capped, so the caller can take the plain harmonic
-    /// path.
+    /// True when no edge is capped, so the caller can take the plain harmonic path.
     #[must_use]
     pub fn is_inactive(&self) -> bool {
         match self {
@@ -106,12 +101,9 @@ impl MaxDev {
     }
 }
 
-/// A covalent wall on one stretch edge, in the unit of `rest_len`.
-///
-/// The edge stays harmonic while `lo <= L - rest <= hi`; beyond either limit a second
-/// quadratic of stiffness `k` in the overshoot is ADDED to the harmonic, so the energy
-/// and force are continuous at the limit (C1) and the force keeps growing, the opposite
-/// of the saturating [`MaxDev`] cap. `lo` is negative, `hi` positive.
+/// A covalent wall on one stretch edge, in the unit of `rest_len`: harmonic while
+/// `lo <= L - rest <= hi` (`lo` negative), and beyond either limit a quadratic of stiffness
+/// `k` in the overshoot is ADDED, C1 at the limit, the opposite of the saturating [`MaxDev`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WallBand {
     /// Lower limit of the harmonic band, as a deviation from rest (negative).
@@ -144,9 +136,8 @@ pub struct OptionalTerms {
     /// Inline soft self-repulsion onset distance; `None` disables repulsion.
     pub contact_gap: Option<f64>,
 
-    /// Volumetric exclusion between helices as capsule chains.
-    /// The only steric term in the solved energy; segment (not point)
-    /// exclusion avoids a point-based term going non-monotone for parallel duplexes.
+    /// Volumetric exclusion between helices as capsule chains: the only steric term in the
+    /// solved energy.
     pub capsule: Option<Box<dyn Term>>,
 
     /// Saturating three-point crossover angle restraint toward
@@ -154,41 +145,33 @@ pub struct OptionalTerms {
     /// Not zero at the built geometry: crossovers are forced parallel by construction.
     pub crossover: Option<Box<dyn Term>>,
 
-    /// KL coaxial-alignment restraint.
-    /// Holds `stemA | KL | stemB` collinear so a formed loop and its
-    /// flanking helices behave as one unit.
+    /// KL coaxial-alignment restraint: holds `stemA | KL | stemB` collinear.
     pub kl_coax: Option<Box<dyn Term>>,
 
-    /// Per-step twist restraint.
-    /// Required for torsional stiffness: without it the stack truss has a
-    /// zero-energy twist mode and re-winds at ~0 kT.
-    /// Concrete, as `curvature` and `axis_bend` are: the band continuation reaches in to
-    /// soften the wall stiffness between stages, which a boxed `dyn Term` would hide.
+    /// Per-step twist restraint; without it the stack truss re-winds at ~0 kT. Concrete (as
+    /// `curvature` and `axis_bend` are) so the band continuation can soften its wall between
+    /// stages.
     pub twist: Option<crate::solve::twist::TwistTerm>,
 
-    /// Crossover propeller restraint.
-    /// Prices relative rotation at a crossover's ball-joint edge, which
-    /// otherwise costs ~0 kT; uses a finite-difference gradient, like `curl`.
+    /// Crossover propeller restraint: prices relative rotation at a crossover's ball-joint
+    /// edge; finite-difference gradient, like `curl`.
     pub propeller: Option<Box<dyn Term>>,
 
     /// KL pose registration: restrains a loop pair's full relative pose
     /// against a formed loop, at any range.
     pub kl_register: Option<Box<dyn Term>>,
 
-    /// Half-to-half KL pose restraint.
-    /// Anchors one half and restrains the other to the formed-loop template's
-    /// ideal spacing, catching pose error a whole-unit Kabsch fit hides.
+    /// Half-to-half KL pose restraint: anchors one half and restrains the other to the
+    /// template's ideal spacing.
     pub kl_pose: Option<Box<dyn Term>>,
 
-    /// Bend balance across a rigid KL.
-    /// Restrains only the difference between the flanking stems' angles,
-    /// leaving total bend free; not zero at the built geometry if asymmetric.
+    /// Bend balance across a rigid KL: restrains only the difference between the flanking
+    /// stems' angles; not zero at built geometry if asymmetric.
     pub bend_balance: Option<Box<dyn Term>>,
 
-    /// Per-step axis curvature: harmonic to the persistence length, then a wall
-    /// at the largest turn the atomistic exporter can build.
-    /// Appended LAST in [`TERM_ORDER`] so the other terms' accumulation order — and
-    /// so their bit-for-bit sum — is untouched by its arrival.
+    /// Per-step axis curvature: harmonic to the persistence length, then a wall at the largest
+    /// turn the atomistic exporter can build. LAST in [`TERM_ORDER`], so attaching it leaves
+    /// the other terms' accumulation order unchanged.
     pub curvature: Option<crate::solve::curvature::CurvatureTerm>,
 
     /// Helix roll about a neighbour at a crossover, the mode that rolls a
@@ -196,10 +179,8 @@ pub struct OptionalTerms {
     /// Gradient is a deliberate frozen-axis finite difference; do not swap for an analytic axis-tracking version.
     pub curl: Option<Box<dyn Term>>,
 
-    /// Per-step axis curvature as a two-sided harmonic about the BUILT curvature,
-    /// calibrated so the whole model's bending persistence length is dsRNA's.
-    /// Appended after `curvature` in [`TERM_ORDER`], for the same reason: nothing
-    /// already attached changes accumulation order when it arrives.
+    /// Per-step axis curvature as a two-sided harmonic about the BUILT curvature, calibrated
+    /// to dsRNA's persistence length; after `curvature` in [`TERM_ORDER`] for the same reason.
     pub axis_bend: Option<crate::solve::axisbend::AxisBendTerm>,
 }
 
@@ -222,8 +203,6 @@ pub const TERM_ORDER: [&str; 11] = [
 
 impl OptionalTerms {
     /// Every attached term, in [`TERM_ORDER`].
-    /// `&mut` because [`Term::energy_gradient`] takes `&mut self`; stateful
-    /// terms mutate as they evaluate.
     fn attached_mut(&mut self) -> Vec<&mut dyn Term> {
         // Explicit list (not a loop) so the borrow checker sees disjoint field borrows; order must match TERM_ORDER.
         let mut out: Vec<&mut dyn Term> = Vec::with_capacity(TERM_ORDER.len());
@@ -289,9 +268,7 @@ pub struct ElasticModel {
     /// `(N, 3)` reference configuration. Rest lengths and rest angles are taken
     /// from this unless overridden.
     pub pos0: Positions,
-    /// Stretch edges.
     pub stretch: StretchEdges,
-    /// Bending triples.
     pub bend: BendTriples,
     /// Repulsion stiffness.
     pub k_rep: f64,
@@ -301,24 +278,20 @@ pub struct ElasticModel {
     /// the edge list is allowed: an edge past the end has no wall, so edges appended after
     /// the walls were set are unwalled. Empty means no edge is walled.
     pub wall: Vec<Option<WallBand>>,
-    /// Per-edge ABSOLUTE stretch ceiling, parallel to `stretch.edges`; an entry past the
-    /// end or `None` leaves that edge two-sided at its own rest.
-    ///
-    /// Where set, the edge's harmonic reads `max(0, L - ceiling)` instead of `L - rest`:
-    /// zero force below the ceiling, quadratic above it, and the ceiling does not move
-    /// with the rest the design's drawing happened to imply. Empty means every edge is
-    /// two-sided, which is the default and reproduces the pre-existing energy exactly.
+    /// Per-edge ABSOLUTE stretch ceiling, parallel to `stretch.edges`; `None` or past the end
+    /// leaves the edge two-sided at its own rest. Where set, the harmonic reads
+    /// `max(0, L - ceiling)`, independent of the drawn rest.
     pub ss_ceiling: Vec<Option<f64>>,
     /// The optional physics terms.
     pub terms: OptionalTerms,
+    /// One gradient buffer per attached term, kept between evaluations so a large
+    /// assembly does not allocate and page in fresh buffers on every one.
+    scratch: Vec<Vec<f64>>,
 }
 
 /// What [`ElasticModel::energy_gradient_full`] returns.
-/// A named struct keeps the optional pieces from being positional, and
-/// makes `per_vertex: None` distinguishable from an all-zero split.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnergyGradient {
-    /// Total energy.
     pub energy: f64,
     /// Flat `3N` gradient, row-major.
     pub grad: Vec<f64>,
@@ -396,7 +369,6 @@ impl ElasticModel {
                     v.len()
                 )))
             }
-            // Distance between the edge's two vertices in `pos0`.
             None => edges.iter().map(|&(a, b)| pos0.dist(a, b)).collect(),
         };
 
@@ -422,6 +394,7 @@ impl ElasticModel {
             wall: Vec::new(),
             ss_ceiling: Vec::new(),
             terms: OptionalTerms::default(),
+            scratch: Vec::new(),
         })
     }
 
@@ -439,17 +412,10 @@ impl ElasticModel {
         Ok(covalent.iter().filter(|&&c| c).count())
     }
 
-    /// Turn the edges flagged in `ss` into softened one-sided springs under an absolute
-    /// band, and return how many were changed.
-    ///
-    /// Three things happen to a flagged edge: its stiffness is multiplied by `k_ratio`,
-    /// its harmonic becomes one-sided above the absolute `ceiling`, and its wall entry is
-    /// replaced by an absolute lower limit at `floor` (upper limit infinite — the
-    /// one-sided harmonic IS the upper limit, and a second quadratic at `wall_k` there
-    /// would make the softening unobservable).
-    ///
-    /// Call AFTER [`Self::set_covalent_wall`], which replaces the whole wall list.
-    /// Errors when `ss` is longer than the edge list.
+    /// Turn the edges flagged in `ss` into softened one-sided springs and return how many changed:
+    /// stiffness times `k_ratio`, harmonic above the absolute `ceiling`, the wall replaced by an
+    /// absolute lower limit at `floor`. Call AFTER [`Self::set_covalent_wall`], which replaces the
+    /// whole wall list. Errors when `ss` is longer than the edge list.
     pub fn set_ss_linker_edges(
         &mut self,
         ss: &[bool],
@@ -597,19 +563,58 @@ impl ElasticModel {
         }
 
         // Each term gets a zeroed scratch buffer added in whole, to keep summation order fixed.
-        let mut scratch = vec![0.0; n * 3];
-        for t in self.terms.attached_mut() {
-            scratch.iter_mut().for_each(|x| *x = 0.0);
-            let e = t.energy_gradient(pos, &mut scratch);
-            e_total += e;
-            for (g, s) in grad.iter_mut().zip(scratch.iter()) {
-                *g += *s;
+        let attached = self.terms.attached_mut();
+        let parallel = !per_vertex
+            && n >= PARALLEL_TERMS_MIN_NT
+            && attached.len() > 1
+            && std::thread::available_parallelism().map_or(1, std::num::NonZero::get) > 1;
+        if parallel {
+            // The same per-term buffers, filled concurrently, then added in the serial order.
+            let mut bufs = std::mem::take(&mut self.scratch);
+            bufs.resize_with(attached.len(), Vec::new);
+            let filled: Vec<(&'static str, f64)> = std::thread::scope(|sc| {
+                let handles: Vec<_> = attached
+                    .into_iter()
+                    .zip(bufs.iter_mut())
+                    .map(|(t, buf)| {
+                        sc.spawn(move || {
+                            buf.clear();
+                            buf.resize(n * 3, 0.0);
+                            let e = t.energy_gradient(pos, buf);
+                            (t.name(), e)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                    .collect()
+            });
+            for ((name, e), buf) in filled.into_iter().zip(bufs.iter()) {
+                e_total += e;
+                for (g, s) in grad.iter_mut().zip(buf.iter()) {
+                    *g += *s;
+                }
+                if itemise {
+                    terms.push((name, e));
+                }
             }
-            if itemise {
-                terms.push((t.name(), e));
-            }
-            if per_vertex {
-                t.per_vertex_energy(pos, &mut ev);
+            self.scratch = bufs;
+        } else {
+            let mut scratch = vec![0.0; n * 3];
+            for t in attached {
+                scratch.iter_mut().for_each(|x| *x = 0.0);
+                let e = t.energy_gradient(pos, &mut scratch);
+                e_total += e;
+                for (g, s) in grad.iter_mut().zip(scratch.iter()) {
+                    *g += *s;
+                }
+                if itemise {
+                    terms.push((t.name(), e));
+                }
+                if per_vertex {
+                    t.per_vertex_energy(pos, &mut ev);
+                }
             }
         }
 
@@ -635,10 +640,7 @@ impl ElasticModel {
 
     /// Stretch energy, gradient and per-vertex split.
     ///
-    /// Harmonic in the deviation from rest, **or** force-capped where
-    /// [`MaxDev`] says so: harmonic within `±max_dev`, then LINEAR in the
-    /// deviation beyond, matched in value **and** slope, so the force saturates at
-    /// `k_edge * max_dev` instead of growing without bound.
+    /// Harmonic in the deviation from rest, **or** force-capped where [`MaxDev`] says so:
     ///
     /// ```text
     /// |dev| <= cap:   E = 1/2 k dev^2                  dE/dL = k dev
@@ -646,16 +648,9 @@ impl ElasticModel {
     ///                                                  dE/dL = k cap sign(dev)
     /// ```
     ///
-    /// At `|dev| = cap` the two agree in value (`1/2 k cap^2`) and in slope
-    /// (`k cap`), which is the property [`crate::solve::gradcheck`] tests at the
-    /// knee — the easy one to get wrong.
-    ///
-    /// `MaxDev::get` returns `Option<f64>` per edge and this loop is a `match`,
-    /// so an uncapped edge never touches an infinite value.
-    ///
-    /// A walled edge ([`WallBand`]) adds `1/2 k_wall over^2` and `k_wall over` to the
-    /// value and slope above, where `over` is the deviation's overshoot past the band;
-    /// both are zero inside the band, so an unwalled or in-band edge is untouched.
+    /// Value and slope agree at `|dev| = cap` (tested by [`crate::solve::gradcheck`] at the
+    /// knee). A walled edge ([`WallBand`]) adds `1/2 k_wall over^2` for the overshoot past its
+    /// band.
     fn stretch_energy_gradient(
         &self,
         pos: &Positions,
@@ -822,21 +817,14 @@ impl ElasticModel {
     }
 }
 
-/// Gradient ratio above which a `ConvergedFunction` exit is a stall, not a minimum.
-///
-/// L-BFGS-B's function-reduction test (`factr * epsmch`) fires whenever one step gains
-/// less than ~2e-9 of |F|, which a stiff, non-smooth or gradient-inconsistent landscape
-/// can produce far from stationarity; the label still reads `converged` (SciPy parity).
-/// Chosen from the function-reduction exits of the eight-design panel under the adopted
-/// flags and three variants (ramp off; weld off; weld and ramp off) plus the legacy set:
-/// the twelve runs with no hard clash and every loop formed exited at ratios 2.0e-7 to
-/// 4.09e-5 (the largest on a two-loop design, both loops formed at 0.04 deg); the four
-/// that had stalled — 22 hard clashes with a loop unformed after 1115 iterations, 9
-/// clashes with 6 loops unformed, and two legacy-template runs left at 96 and 3056 pN nm
-/// — exited at 9.22e-5, 2.45e-3, 4.97e-4 and 1.55e-4. The threshold is the geometric
-/// midpoint of the gap between 4.09e-5 and 9.22e-5. A converged exit with hard clashes
-/// at a low ratio is a clash-laden minimum, not a stall; read the clash count for that.
+/// Gradient ratio above which a `ConvergedFunction` exit is a stall, not a minimum: the
+/// function-reduction test can fire far from stationarity. Set in the gap between clean exits
+/// (up to 4.09e-5) and stalled ones (from 9.22e-5) on the reference set.
 pub const STALL_GRAD_RATIO: f64 = 6.0e-5;
+
+/// Assemblies at least this many nucleotides evaluate their attached terms on separate
+/// threads (bit-identical: fixed buffer order); below it the thread start costs more.
+pub const PARALLEL_TERMS_MIN_NT: usize = 4000;
 
 /// The outcome of a relaxation.
 #[derive(Debug, Clone)]
@@ -844,7 +832,6 @@ pub struct RelaxResult {
     /// Whether the final energy is finite. This is **not** the minimiser's
     /// `success` flag.
     pub ok: bool,
-    /// The relaxed coordinates.
     pub pos: Positions,
     /// Final energy.
     pub energy: f64,
@@ -857,9 +844,7 @@ pub struct RelaxResult {
     /// The same norm at the starting structure, so the ratio is available
     /// without a second evaluation.
     pub grad_norm0: f64,
-    /// Iterations.
     pub n_iter: usize,
-    /// Objective evaluations.
     pub n_fev: usize,
     /// The minimiser's message. Its **text** is load-bearing: `termination`
     /// classifies by matching against it.

@@ -1,13 +1,9 @@
 //! The editable parameter specification, as data rather than as widget code.
 //!
-//! Covers every in-scope field of `rnatwine_core::config::Flags` except the two
-//! reference paths, with widget kind, clamp range and panel group. The name,
-//! label and tooltip prose come from that field's
-//! `rnatwine_core::config::FLAGS` entry, which is also what [`get`] and [`set`]
-//! read and write through — there is no second copy of a flag's type here.
-//!
-//! [`validate`] round-trips edits through the real TOML reader, since clamps
-//! alone cannot guarantee a config the reader would accept.
+//! Covers every field of `rnatwine_core::config::Flags` except the two reference paths;
+//! name, label and tooltip prose come from that field's `FLAGS` entry.
+//! [`validate`] round-trips edits through the real TOML reader, since clamps alone
+//! cannot guarantee a config the reader would accept.
 //!
 //! Long-form notes: docs/app.md
 
@@ -47,13 +43,17 @@ pub enum Group {
     /// Junction-local corrections: bulge rungs, seam braces, and holding a declared
     /// motif at its own exported geometry.
     Junctions,
+    /// How copies of a tile are placed and joined into an assembly.
+    Assembly,
     /// Not physics — the L-BFGS-B driver.
     Solver,
+    /// Temporary corrections and off-by-default trials, kept reachable for comparison.
+    Experimental,
 }
 
 impl Group {
     /// Every group, in panel order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::KlRegisterPose,
         Self::KlGeometry,
         Self::StackingAForm,
@@ -61,7 +61,9 @@ impl Group {
         Self::Sterics,
         Self::BendingCurl,
         Self::Junctions,
+        Self::Assembly,
         Self::Solver,
+        Self::Experimental,
     ];
 
     /// Panel heading.
@@ -75,7 +77,9 @@ impl Group {
             Self::Sterics => "Sterics (capsules)",
             Self::BendingCurl => "Bending, curl and propeller",
             Self::Junctions => "Junctions — bulges and seams",
+            Self::Assembly => "Assembly placement",
             Self::Solver => "Solver (not physics)",
+            Self::Experimental => "Experimental",
         }
     }
 
@@ -113,9 +117,18 @@ impl Group {
                 "Local corrections at bulges and seams: A:A rungs, and the two rest-length \
                  retargets that read the edge list after them."
             }
+            Self::Assembly => {
+                "Where copies start and how their joins are registered. Placement runs inside \
+                 the build, so these change the starting structure; a lattice (tube or sheet) \
+                 ignores the ring step."
+            }
             Self::Solver => {
                 "Changing this cannot change the minimum, only whether the run reaches it. A \
                  capped run is NOT converged."
+            }
+            Self::Experimental => {
+                "Trials that are off by default, kept so an earlier result can be \
+                 reproduced."
             }
         }
     }
@@ -197,7 +210,7 @@ pub struct Knob {
 const LABEL_OVERRIDES: &[(&str, &str)] = &[("k_rep", "k_rep  (capsule cylinder stiffness)")];
 
 impl Knob {
-    /// The flag name, which is also the TOML key and the Python flag name.
+    /// The flag name, which is also the TOML key.
     #[must_use]
     pub fn name(&self) -> &'static str {
         self.spec.name
@@ -262,6 +275,9 @@ pub const CURVATURE_SCALES: &[&str] = &rnatwine_core::solve::curvature::CurvScal
 
 /// The two staged-drive cage schedules, in the order the panel offers them.
 pub const STAGE_SCHEDULES: &[&str] = &rnatwine_core::solve::rigid::StageSchedule::NAMES;
+
+/// The two rules for a loop role nobody named.
+pub const LOOP_ROLE_DEFAULTS: &[&str] = &rnatwine_core::config::LoopRoleDefault::NAMES;
 
 /// The two single-copy geometries an assembly can place its copies from.
 pub const ASSEMBLY_REFERENCES: &[&str] = &rnatwine_core::config::AssemblyReference::NAMES;
@@ -485,6 +501,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("kl_coax_axis"),
+            group: G::KlGeometry,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("kl_coaxial_n_stem"),
             group: G::KlGeometry,
             kind: Kind::Int { min: 0, max: 40 },
@@ -695,6 +719,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("degenerate_step_repair"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("motif_boundary_brace"),
             group: G::Junctions,
             kind: Kind::Bool,
@@ -887,32 +919,6 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
-            spec: spec("rigid_seed"),
-            group: G::Solver,
-            kind: Kind::Bool,
-            unit: "",
-            provenance: P::Measured,
-            changes_the_case: false,
-        },
-        // Clamped at 1, not 0: the reader refuses a zero budget with the seed on, and a
-        // spinner offering 0 would offer a config that cannot load.
-        Knob {
-            spec: spec("rigid_seed_maxiter"),
-            group: G::Solver,
-            kind: Kind::Int { min: 1, max: 5_000_000 },
-            unit: "iterations",
-            provenance: P::Measured,
-            changes_the_case: false,
-        },
-        Knob {
-            spec: spec("rigid_seed_merge_stacked"),
-            group: G::Solver,
-            kind: Kind::Bool,
-            unit: "",
-            provenance: P::CodeDefault,
-            changes_the_case: false,
-        },
-        Knob {
             spec: spec("rigid_stage"),
             group: G::Solver,
             kind: Kind::Bool,
@@ -920,8 +926,8 @@ pub fn knobs() -> Vec<Knob> {
             provenance: P::Measured,
             changes_the_case: false,
         },
-        // Clamped at 1 for the same reason as the seed's budget: a zero stage budget is
-        // refused at config load, so a spinner must not offer it.
+        // Clamped at 1, not 0: a zero stage budget is refused at config load, so a spinner
+        // offering 0 would offer a config that cannot load.
         Knob {
             spec: spec("rigid_stage_maxiter"),
             group: G::Solver,
@@ -990,8 +996,32 @@ pub fn knobs() -> Vec<Knob> {
         },
         // The placement runs inside the build, so changing either of these rebuilds the case.
         Knob {
+            spec: spec("assembly_palindromic_sites"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("assembly_join_duplex"),
+            group: G::Experimental,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("assembly_place_all_joins"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("assembly_expand"),
-            group: G::Solver,
+            group: G::Assembly,
             kind: Kind::Bool,
             unit: "",
             provenance: P::Measured,
@@ -999,8 +1029,16 @@ pub fn knobs() -> Vec<Knob> {
         },
         Knob {
             spec: spec("assembly_reference"),
-            group: G::Solver,
+            group: G::Assembly,
             kind: Kind::Choice(ASSEMBLY_REFERENCES),
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("loop_roles_default"),
+            group: G::KlRegisterPose,
+            kind: Kind::Choice(LOOP_ROLE_DEFAULTS),
             unit: "",
             provenance: P::Measured,
             changes_the_case: true,

@@ -3,6 +3,8 @@
 //! [`build`] is a pure function of `(scene, options)`. The built geometry is drawn
 //! as a thin pale-grey backbone behind the relaxed structure in the same frame,
 //! toggled by [`ViewOptions::show_built`].
+//!
+//! Long-form notes: docs/app.md
 
 use crate::render::{CylinderInstance, DrawData, SphereInstance};
 use rnatwine_run::colour::{self, palette, Rgb};
@@ -73,6 +75,11 @@ impl Default for ViewOptions {
         }
     }
 }
+
+/// The two halves of a highlighted kissing loop: the 5' half, and the half it pairs with.
+pub const HALF_A_HEX: u32 = 0x00FF_8C1A;
+/// See [`HALF_A_HEX`].
+pub const HALF_B_HEX: u32 = 0x0033_CCFF;
 
 /// Radius multiplier applied to a selected or highlighted nucleotide.
 pub const HIGHLIGHT_SCALE: f32 = 2.1;
@@ -201,13 +208,36 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
         });
     }
 
+    // A highlighted KL colours its two halves apart, so which half pairs with which reads
+    // at a glance even when they are drawn far apart.
+    let mut half_of = vec![0u8; scene.n_nt];
+    if let Some(u) = opts.highlight_kl.and_then(|k| scene.kl_units.get(k as usize)) {
+        for &(a, b) in &u.pairs {
+            if (a as usize) < scene.n_nt {
+                half_of[a as usize] = 1;
+            }
+            if (b as usize) < scene.n_nt {
+                half_of[b as usize] = 2;
+            }
+        }
+    }
+    let (half_a, half_b) = (colour::srgb_hex(HALF_A_HEX), colour::srgb_hex(HALF_B_HEX));
+
     // ── nucleotide spheres ───────────────────────────────────────────────────
     for i in 0..scene.n_nt {
         let em = emphasised[i];
         data.spheres.push(SphereInstance {
             centre: scene.pos[i],
             radius: if em { opts.sphere_radius * HIGHLIGHT_SCALE } else { opts.sphere_radius },
-            colour: if Some(i as u32) == opts.selected { select_col } else { dim(cols[i], em) },
+            colour: if Some(i as u32) == opts.selected {
+                select_col
+            } else {
+                match half_of[i] {
+                    1 => half_a,
+                    2 => half_b,
+                    _ => dim(cols[i], em),
+                }
+            },
             id: i as u32,
         });
     }

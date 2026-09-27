@@ -1,10 +1,10 @@
-//! Headless rendering to a PNG, and GPU picking readback.
-//!
-//! Shares [`crate::render::Renderer`] and [`crate::build_draw::build`] with the
-//! interactive path.
+//! Headless rendering to a PNG, and GPU picking readback, sharing [`crate::render::Renderer`]
+//! and [`crate::build_draw::build`] with the interactive path.
 //!
 //! `copy_texture_to_buffer` requires `bytes_per_row` to be a multiple of 256; widths not
 //! a multiple of 64 (RGBA8) need a padded staging buffer and per-row copy on readback.
+//!
+//! Long-form notes: docs/app.md
 
 use anyhow::{Context, Result};
 

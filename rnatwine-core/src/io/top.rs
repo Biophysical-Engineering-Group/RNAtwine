@@ -5,28 +5,14 @@ use std::path::Path;
 
 /// Reads bases from an oxDNA topology file, handling both file formats.
 ///
-/// **New format**: line 1 is a header, line 2 is the sequence, strands
-/// separated by whitespace. **Legacy format**: one nucleotide per line, base
-/// in column 2. Returns an empty vec when neither shape parses, so an
-/// unreadable file yields an empty vec rather than an error.
+/// **New format**: line 1 is a header, line 2 the sequence, strands separated by whitespace;
+/// only tokens that are entirely bases are kept, so `type=RNA circular=false` never enters
+/// the sequence. **Legacy format**: one nucleotide per line, base in column 2. Returns an
+/// empty vec when neither shape parses.
 ///
-/// The new-format line looks like
-///
-/// ```text
-/// GGGACUCAUCC...GGGUUCC type=RNA circular=false
-/// ```
-///
-/// so joining *all* whitespace-separated tokens would drag `type=RNA` and
-/// `circular=false` into the sequence and fail the base-set check. Only
-/// tokens that are entirely bases are kept; multi-strand files repeat that
-/// pattern per strand and concatenate in file order.
-///
-/// A design's sequence may carry degenerate placeholders. Those are **not**
-/// bases under this filter, so a placeholder-bearing token is dropped
-/// whole — see [`read_sequence_iupac`].
-///
-/// This reader exists for parity and reproduces the upstream reader exactly, bugs
-/// included; it is not the one to read a real design's sequence with.
+/// A placeholder-bearing token is dropped whole (see [`read_sequence_iupac`]). Reproduces
+/// the upstream reader exactly, bugs included; not the one to read a real design's sequence
+/// with.
 #[must_use]
 pub fn read_sequence(top_path: impl AsRef<Path>) -> Vec<char> {
     read_sequence_impl(top_path, "ACGUTacgut")
@@ -36,37 +22,25 @@ pub fn read_sequence(top_path: impl AsRef<Path>) -> Vec<char> {
 /// codes, and `X` for an external kissing loop.
 pub const IUPAC_ALPHABET: &str = "ACGUTWMRYKSDHVBNXacgutwmrykshdvbnx";
 
-/// Whether a symbol read over [`IUPAC_ALPHABET`] is a placeholder rather than a
-/// determined base.
-///
-/// The predicate, not a third alphabet: one reader accepts every symbol the exporter can
-/// write, and a caller that cares whether the design is sequence-degenerate asks here. A
-/// narrower reader answers the same question by returning NOTHING for a design carrying a
-/// code it does not list, which reads as "no sequence" rather than "degenerate".
+/// Whether a symbol read over [`IUPAC_ALPHABET`] is a placeholder rather than a determined
+/// base. A predicate, not a third alphabet: a narrower reader would return NOTHING for a
+/// code it does not list, reading as "no sequence" rather than "degenerate".
 #[must_use]
 pub fn is_placeholder(base: char) -> bool {
     !matches!(base.to_ascii_uppercase(), 'A' | 'C' | 'G' | 'U')
 }
 
-/// A design's sequence over [`IUPAC_ALPHABET`], strands concatenated in file order,
-/// `T` folded to `U`.
-///
-/// The reader to use on a real design. [`read_sequence`]'s four-base filter drops a
-/// placeholder-bearing token whole, and a filter listing only `N` and `K` does the same
-/// to one panel design carrying `R` and `S` — in both cases returning an empty sequence
-/// rather than a short one.
+/// A design's sequence over [`IUPAC_ALPHABET`], strands concatenated in file order, `T`
+/// folded to `U`: the reader to use on a real design. A narrower filter drops a
+/// placeholder-bearing token whole, returning an empty sequence rather than a short one.
 #[must_use]
 pub fn read_sequence_iupac(top_path: impl AsRef<Path>) -> Vec<char> {
     read_strand_sequences_iupac(top_path).concat().chars().collect()
 }
 
-/// One string per strand of the topology, over [`IUPAC_ALPHABET`], `T` folded to `U`.
-///
-/// Unlike [`read_sequence`] this keeps the strands apart and accepts the full degenerate
-/// alphabet, both of which a grid mapping needs: it is resolved strand by strand, and one
-/// panel design carries `R` and `S`, which the four-base reader drops — returning an empty
-/// sequence for that design rather than a short one. [`read_sequence_iupac`] is this
-/// reader with the strands concatenated. Returns an empty vec when nothing parses.
+/// One string per strand of the topology, over [`IUPAC_ALPHABET`], `T` folded to `U`; the
+/// strands kept apart for a grid mapping. [`read_sequence_iupac`] is this reader with the
+/// strands concatenated. Returns an empty vec when nothing parses.
 #[must_use]
 pub fn read_strand_sequences_iupac(top_path: impl AsRef<Path>) -> Vec<String> {
     let Ok(text) = fs::read_to_string(top_path) else {
@@ -111,15 +85,11 @@ pub struct StrandHeader {
     pub lengths: Vec<usize>,
 }
 
-/// Read a topology file's strand lengths.
+/// Read a topology file's strand lengths. **New format**: one sequence line per strand;
+/// **legacy format**: `strand_id base 3' 5'` per line, ids in first-seen order (the
+/// coordinates' continuous numbering).
 ///
-/// **New format**: one sequence line per strand, so a line's base tokens give that
-/// strand's length. **Legacy format**: `strand_id base 3' 5'` per line, so a run of one
-/// strand id gives its length; ids are taken in first-seen order, matching the
-/// continuous nucleotide numbering the coordinates use.
-///
-/// `None` when the file cannot be read or declares no nucleotides at all — absent is
-/// normal for a design whose export omitted it, and the caller falls back.
+/// `None` when the file cannot be read or declares no nucleotides; the caller falls back.
 #[must_use]
 pub fn read_strand_header(top_path: impl AsRef<Path>) -> Option<StrandHeader> {
     let text = fs::read_to_string(top_path).ok()?;
@@ -258,7 +228,7 @@ mod tests {
         let p = write("placeholder.top", "8 1 5->3\nNNNKUUCG type=RNA circular=false \n");
         assert!(
             read_sequence(&p).is_empty(),
-            "Python's base-set check rejects an N/K token, so the sequence is empty"
+            "the base-set check rejects an N/K token, so the sequence is empty"
         );
         assert_eq!(read_sequence_iupac(&p), "NNNKUUCG".chars().collect::<Vec<_>>());
     }

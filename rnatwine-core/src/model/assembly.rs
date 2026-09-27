@@ -1,10 +1,8 @@
 //! Several copies of one design, joined through its own pseudoknot sites.
 //!
-//! A copy is a molecule, so the copies are strands and nothing is covalently bonded
-//! across them. A join replaces a pseudoknot the design declares inside one copy with a
-//! pairing between two copies; the cage, the register template and the formed test come
-//! from the same motif library entry the loop length already selects, so a joined site
-//! is restrained exactly as the intra-copy one it replaces.
+//! Copies are separate strands, never covalently bonded. A join replaces a pseudoknot declared
+//! inside one copy with a pairing between two, restrained by the same motif library entry
+//! (cage, register template, formed test) as the intra-copy loop it replaces.
 //!
 //! Long-form notes: docs/assembly.md
 
@@ -27,11 +25,9 @@ pub struct JoinSite {
     pub site: String,
 }
 
-/// One declared join.
-///
-/// `a` contributes the forward half of its pseudoknot (`ind_fwd`) and `b` the reverse
-/// half (`ind_rev`), so the pairing runs antiparallel exactly as the design's own
-/// declaration does. The two ends may name different keys and may name the same copy.
+/// One declared join: `a` contributes the forward half of its pseudoknot (`ind_fwd`) and
+/// `b` the reverse half (`ind_rev`), antiparallel as the design declares. The ends may name
+/// different keys and the same copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Join {
     /// The forward-half end.
@@ -40,21 +36,23 @@ pub struct Join {
     pub b: JoinSite,
 }
 
-/// The `[assembly]` block.
-///
-/// Absent means one copy and no rewriting, which is every design's existing behaviour.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The `[assembly]` block; absent means one copy and no rewriting.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AssemblySpec {
     /// How many copies. Any `N >= 1`.
     pub copies: usize,
     /// The joins, in declaration order.
     pub joins: Vec<Join>,
+    /// The checkerboard lattice the joins were generated from, when they were. A lattice
+    /// starts from its own construction (`lattice::lattice_start`) instead of the
+    /// placement walk's poses, and never through the ring step.
+    pub lattice: Option<crate::model::lattice::Lattice>,
 }
 
 impl Default for AssemblySpec {
     /// One copy, no joins — the identity.
     fn default() -> Self {
-        Self { copies: 1, joins: Vec::new() }
+        Self { copies: 1, joins: Vec::new(), lattice: None }
     }
 }
 
@@ -67,11 +65,35 @@ impl AssemblySpec {
     /// [`Self::check`] refuses.
     pub fn from_toml(t: &toml::Table) -> Result<Self> {
         for k in t.keys() {
-            if k != "copies" && k != "join" {
+            if k != "copies" && k != "join" && k != "lattice" {
                 return Err(Error::Inconsistent(format!(
-                    "unknown key {k:?} in [assembly]; expected copies or join"
+                    "unknown key {k:?} in [assembly]; expected copies, join or lattice"
                 )));
             }
+        }
+        if let Some(lt) = t.get("lattice") {
+            let lt = lt
+                .as_table()
+                .ok_or_else(|| Error::Inconsistent("assembly.lattice must be a table".into()))?;
+            if t.contains_key("join") {
+                return Err(Error::Inconsistent(
+                    "[assembly] declares both a lattice and [[assembly.join]]: the lattice \
+                     generates its own joins, so give one or the other"
+                        .into(),
+                ));
+            }
+            let spec = Self::from_lattice(crate::model::lattice::Lattice::from_toml(lt)?)?;
+            if let Some(c) = t.get("copies") {
+                if c.as_integer() != Some(spec.copies as i64) {
+                    return Err(Error::Inconsistent(format!(
+                        "assembly.copies = {c} but the lattice has {} rows x {} tiles = {} copies",
+                        spec.lattice.as_ref().map_or(0, |l| l.rows),
+                        spec.lattice.as_ref().map_or(0, |l| l.length),
+                        spec.copies
+                    )));
+                }
+            }
+            return Ok(spec);
         }
         let copies = t
             .get("copies")
@@ -105,7 +127,35 @@ impl AssemblySpec {
                 joins.push(Join { a: end(jt, "a", n)?, b: end(jt, "b", n)? });
             }
         }
-        let out = Self { copies, joins };
+        let out = Self { copies, joins, lattice: None };
+        out.check()?;
+        Ok(out)
+    }
+
+    /// Whether the joins make exactly the ordered ring 0-1-...-(n-1)-0, with any number of
+    /// joins between neighbours and none elsewhere: the only shape the ring construction
+    /// (copy `k` turned `k` times about one axis) describes. Three copies at least.
+    #[must_use]
+    pub fn is_single_ring(&self) -> bool {
+        let n = self.copies;
+        if n < 3 {
+            return false;
+        }
+        let edges: BTreeSet<(usize, usize)> =
+            self.joins.iter().map(|j| norm_pair(j.a.copy, j.b.copy)).collect();
+        let cycle: BTreeSet<(usize, usize)> = (0..n).map(|k| norm_pair(k, (k + 1) % n)).collect();
+        edges == cycle
+    }
+
+    /// The assembly a lattice describes: its copies and its generated joins.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for a lattice [`crate::model::lattice::Lattice::check`]
+    /// refuses, or a join list [`Self::check`] refuses.
+    pub fn from_lattice(lat: crate::model::lattice::Lattice) -> Result<Self> {
+        lat.check()?;
+        let joins = lat.joins().into_iter().map(|j| j.join).collect();
+        let out = Self { copies: lat.copies(), joins, lattice: Some(lat) };
         out.check()?;
         Ok(out)
     }
@@ -115,6 +165,12 @@ impl AssemblySpec {
     pub fn to_toml_table(&self) -> toml::Table {
         let mut t = toml::Table::new();
         t.insert("copies".into(), toml::Value::Integer(self.copies as i64));
+        if let Some(l) = &self.lattice {
+            // The lattice IS the join list: writing it keeps the config readable and makes
+            // it regenerate the same joins on reload.
+            t.insert("lattice".into(), toml::Value::Table(l.to_toml_table()));
+            return t;
+        }
         let joins: Vec<toml::Value> = self
             .joins
             .iter()
@@ -249,11 +305,8 @@ fn end(jt: &toml::Table, which: &str, n: usize) -> Result<JoinSite> {
 pub struct JoinPlan {
     /// The key the assembled loop carries, and the key its metrics are reported under.
     pub key: String,
-    /// The forward-half end.
     pub a: JoinSite,
-    /// The reverse-half end.
     pub b: JoinSite,
-    /// Base pairs in the join.
     pub n_bp: usize,
     /// Whether the two ends are in different copies.
     pub inter_copy: bool,
@@ -262,10 +315,8 @@ pub struct JoinPlan {
 /// One copy as the placement put it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedCopy {
-    /// Copy index.
     pub copy: usize,
-    /// The already-placed copy this one was fitted against. `None` for a copy no join
-    /// reaches from one: it keeps the design's own coordinates, or a clearance offset.
+    /// The already-placed copy this one was fitted against; `None` for a copy no join reaches.
     pub from: Option<usize>,
     /// Keys of the joins whose motif geometry the fit used.
     pub joins: Vec<String>,
@@ -278,14 +329,10 @@ pub struct PlacedCopy {
     pub rise_nm: f64,
 }
 
-/// A join whose two ends were both already placed, and how far its halves ended up.
-///
-/// The placement never uses one, so every figure here is measured. A ring's wrap-around
-/// join is the case that matters: it says whether the copies the path laid down come
-/// back to where the last join needs them.
+/// A join whose two ends were both already placed, and how far its halves ended up: the
+/// closure measurement (a ring's wrap-around join).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosureResidual {
-    /// The join's key.
     pub key: String,
     /// Turn of the rigid mismatch between where the receiving half is and where the
     /// motif puts it, degrees. Zero closes.
@@ -301,67 +348,9 @@ pub struct ClosureResidual {
     pub target_rung_nm: f64,
 }
 
-/// How far into one another the copies of an assembly sit.
-///
-/// Read before and after a dilation, this is what says whether the copies were bodies in
-/// contact or bodies interleaved. `enclosed` is the one that separates the two cases: a
-/// ring of tiles meeting edge to edge holds few or no foreign sites inside a copy's own
-/// box, while two barrels threaded through each other hold most of one copy inside the
-/// other.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Interlock {
-    /// Closest pair of copy centroids, nm.
-    pub min_centroid_nm: f64,
-    /// Closest inter-copy site pair, nm.
-    pub min_site_nm: f64,
-    /// Inter-copy site pairs within [`CONTACT_NM`].
-    pub contacts: usize,
-    /// Sites lying inside another copy's own oriented bounding box.
-    pub enclosed: usize,
-}
-
-/// The dilation that opened the seated copies out of one another, and the rule that sized it.
-///
-/// A join seats one copy against another through an interface about a nanometre wide, so
-/// two copies whose bodies are wider than that interface can end up threaded through each
-/// other rather than merely touching. The dilation moves each copy's centroid away from
-/// the assembly centroid and leaves its orientation and its internal geometry alone: the
-/// joins open, nothing else changes, and the solve closes them from the outside rather
-/// than escaping from an overlap.
-///
-/// The factor is measured, not chosen, and the criterion is the copies' own shape rather
-/// than a sphere around it: the smallest dilation at which no site of any copy lies inside
-/// another copy's oriented bounding box, that box being the principal axes and extents of
-/// the coordinates being placed. Copies that only touch are already clear by that test and
-/// are left where the placement put them.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Expansion {
-    /// Factor the copy centroids were dilated by. Above 1 whenever this is recorded.
-    pub factor: f64,
-    /// Half-extents of one copy's own oriented bounding box, nm, longest first.
-    pub copy_box_nm: Vec3,
-    /// The closest pair of centroids, which is the pair the report names.
-    pub tightest: (usize, usize),
-    /// The interlock the placement left.
-    pub before: Interlock,
-    /// The interlock after the dilation.
-    pub after: Interlock,
-    /// Furthest any one copy travelled, nm.
-    pub max_shift_nm: f64,
-}
-
-/// What a placement reads, and what it does with the arrangement afterwards.
-///
-/// `relaxed` is one copy relaxed with the joined sites left unrestrained — the same solve
-/// a per-copy strain figure takes its `E_1` from. It matters because a layout engine draws
-/// a connector cell straight whatever bend its motif carries, so a transform derived from
-/// the built coordinates is derived from corners that were never bent.
-///
-/// Whichever geometry is not used is still placed from and its transform reported as a
-/// measurement, so the two answers are read together.
-///
-/// Every field defaults to the untransformed choice, so a caller with nothing to say
-/// builds the placement that ran before either option existed.
+/// What a placement reads, and what it does with the arrangement afterwards. `relaxed` is one
+/// copy relaxed with the joined sites unrestrained (a layout draws a connector straight); the
+/// unused geometry is placed too and its transform reported.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlacementOptions<'a> {
     /// Whether the relaxed geometry places the copies. `false` places them from the
@@ -370,9 +359,22 @@ pub struct PlacementOptions<'a> {
     /// One copy relaxed with the joined sites unrestrained, nm, in the design's own
     /// nucleotide order. `None` when no such solve ran.
     pub relaxed: Option<&'a Positions>,
-    /// Whether to open the arrangement out to clearance once the copies are seated — see
-    /// [`Expansion`]. Inert for one copy, and for an arrangement already clear.
+    /// One copy through the pre-relax ramps only (a lattice's `Staged` template), nm, in the
+    /// design's own nucleotide order. `None` when no lattice asked for it.
+    pub lattice_template: Option<&'a Positions>,
+    /// Whether a single ring of copies is laid out on a ring from the design's own
+    /// geometry (`ring_placement`) instead of at the walk's seated poses. Inert for
+    /// anything but a single ring, and for a lattice.
     pub expand: bool,
+    /// Whether a join may name a HALF-DECLARED loop whose own sequence is palindromic: its
+    /// reverse half is its own sequence, so the partner is the same range on another copy.
+    pub palindromic_sites: bool,
+    /// Whether a synthesised join takes the plain duplex register (`true`) or the
+    /// library entry for its own length (`false`).
+    pub join_duplex: bool,
+    /// Whether each copy is placed by every join it has with copies already placed, with no
+    /// agreement limit (`assembly_place_all_joins`).
+    pub place_all_joins: bool,
 }
 
 /// What [`replicate`] built.
@@ -397,21 +399,22 @@ pub struct AssemblyPlan {
     pub intra_keys: Vec<String>,
     /// How each copy was placed, in placement order.
     pub placement: Vec<PlacedCopy>,
-    /// Joins the placement did not use — every cycle in the join graph closes on one.
-    ///
-    /// Measured on the SEATED arrangement, before any expansion: once the copies are
-    /// opened out every join is stretched by construction and a closure figure read there
-    /// would describe the dilation rather than the placement.
+    /// Joins the placement did not use (every cycle closes on one), measured on the SEATED
+    /// arrangement before the ring step replaces the poses.
     pub closure: Vec<ClosureResidual>,
-    /// The dilation applied after seating, when one was. `None` when the flag is off, when
-    /// there is one copy, or when the copies were already clear of one another.
-    pub expansion: Option<Expansion>,
     /// Mean pair separation over the joins the placement did use, nm.
     pub placed_rung_nm: f64,
     /// Motif library entries the partner-half geometry came from, one per loop length.
     pub motif_sources: Vec<String>,
     /// What the placement and the rewrite did.
     pub notices: Vec<String>,
+    /// Where the solve starts, nm, when that is not the case's own coordinates: copies placed from
+    /// a relaxed single copy START folded while every rest is built from the drawn copy, so no
+    /// internal strain is erased. `None` when the copies are cut from the drawn geometry.
+    pub start_nm: Option<Positions>,
+    /// The lattice the joins were generated from, when they were; what
+    /// `analysis::lattice_score` scores the relaxed structure against.
+    pub lattice: Option<crate::model::lattice::Lattice>,
 }
 
 impl AssemblyPlan {
@@ -422,24 +425,14 @@ impl AssemblyPlan {
     }
 }
 
-/// Build `spec.copies` copies of `base`, with the declared joins replacing the
-/// pseudoknots they name.
-///
-/// The copies are placed from the join geometry, one join at a time along the join
-/// graph — see [`place_copies`]. Nothing in the construction knows a ring size, and a
-/// join reaching two copies the path already placed is measured rather than used.
-///
-/// `popts` chooses which single-copy geometry that walk reads and which one the copies are
-/// cut from; the other is placed from as well and reported as a measurement. It also
-/// chooses whether the seated arrangement is then opened out to clearance — see
-/// [`Expansion`]. The order matters: the closure measurement is taken on the seated
-/// arrangement and the coordinates are written from the opened one.
+/// Build `spec.copies` copies of `base`, with the declared joins replacing the pseudoknots
+/// they name. Copies are placed one join at a time along the join graph (`place_copies`); a
+/// join reaching two placed copies is measured, on the seated arrangement.
 ///
 /// # Errors
-/// [`Error::Inconsistent`] when a join names a pseudoknot key the design does not
-/// declare, when the two halves of a join have different lengths, when the motif
-/// library describes no loop of that length, when a relaxed reference is asked for and
-/// none was supplied, or when the one supplied has a different nucleotide count.
+/// [`Error::Inconsistent`] for an undeclared pseudoknot key, halves of different lengths,
+/// a length the motif library does not describe, or a missing or mismatched relaxed
+/// reference.
 pub fn replicate(
     base: &CaseInputs,
     spec: &AssemblySpec,
@@ -448,8 +441,57 @@ pub fn replicate(
     spec.check()?;
     let n = spec.copies;
     let l = base.conf.n();
-    let declared: BTreeMap<&str, &KissingLoop> =
-        base.pkf.kissing_loops.iter().map(|k| (k.key.as_str(), k)).collect();
+    // A palindromic half-declaration becomes a joinable site: the pairing is the loop's
+    // complementary CORE against the same core on the partner copy; flanks stay linkers.
+    let named: std::collections::BTreeSet<&str> =
+        spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
+    let mut duplex_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut synthesised: Vec<KissingLoop> = Vec::new();
+    if popts.palindromic_sites {
+        let unpaired = crate::io::pyfurnace_pk::classify_unpaired(&base.pkf);
+        for (u, (_, raw)) in unpaired.iter().zip(base.pkf.incomplete.iter()) {
+            if !named.contains(u.key.as_str()) {
+                continue;
+            }
+            // Both cases that locate a duplex are usable. A UNIQUELY PARTNERED loop's site is built
+            // from ITS OWN core; which loop and copy it pairs is the join list's to say, and pairing
+            // it inside one copy would fold the tile shut.
+            let Some((a, _)) = u.range else { continue };
+            // The REGISTER follows the arm type, from where the paired core sits in the declared loop
+            // (`flanks` = unpaired nucleotides 5' and 3' of the core): a palindromic cap with its SHORTER
+            // flank 5' is the INVERTED kissing loop (linker + ideal duplex + linker, coaxial stack
+            // lost); a palindromic cap with the longer flank 5' and a uniquely partnered couple keep
+            // the library motif for their length. `join_duplex` forces the straight register on every
+            // synthesised join.
+            let (core, inverted) = match u.seq_match.as_ref() {
+                Some(crate::io::pyfurnace_pk::UnpairedKlMatch::SelfComplementary {
+                    bp,
+                    flanks,
+                }) => ((a + flanks.0, a + flanks.0 + bp - 1), flanks.0 < flanks.1),
+                Some(crate::io::pyfurnace_pk::UnpairedKlMatch::Unique { bp, flanks, .. }) => {
+                    ((a + flanks.0, a + flanks.0 + bp - 1), false)
+                }
+                _ => continue,
+            };
+            synthesised.push(KissingLoop::from_ranges(
+                u.key.clone(),
+                core,
+                core,
+                raw.e.unwrap_or(0.0),
+                raw.d_e.unwrap_or(0.0),
+            ));
+            if popts.join_duplex || inverted {
+                duplex_keys.insert(u.key.clone());
+            }
+        }
+    }
+    let declared: BTreeMap<&str, &KissingLoop> = base
+        .pkf
+        .kissing_loops
+        .iter()
+        .chain(synthesised.iter())
+        .map(|k| (k.key.as_str(), k))
+        .collect();
     for j in &spec.joins {
         for e in [&j.a, &j.b] {
             if !declared.contains_key(e.site.as_str()) {
@@ -491,13 +533,36 @@ pub fn replicate(
         (false, None) => (built, None, "built", ""),
         (true, None) => unreachable!("the None arm above returns"),
     };
-    let geoms = join_geometry(&spec.joins, &declared)?;
-    let mut place = place_copies(&conf.pos_nm(), n, &geoms);
-    let alt = other.as_ref().map(|c| place_copies(&c.pos_nm(), n, &geoms));
-    // After the closure measurement inside the walk and before any coordinate is written:
-    // the measurement describes the seated arrangement, and the coordinates describe the
-    // opened one the solve starts from.
-    if popts.expand {
+    let geoms = join_geometry(&spec.joins, &declared, &duplex_keys)?;
+    let unstacked_loops: Vec<String> =
+        geoms.iter().filter(|g| g.source == "ideal duplex").map(|g| g.key.clone()).collect();
+    let mut place = place_copies(&conf.pos_nm(), n, &geoms, popts.place_all_joins)?;
+    // The other geometry is placed only to be COMPARED against, so a failure there is
+    // reported rather than ending the build.
+    let alt = match other.as_ref() {
+        Some(c) => match place_copies(&c.pos_nm(), n, &geoms, popts.place_all_joins) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                place.notices.push(format!(
+                    "the {alt_reference} single copy could not be placed for comparison ({e}); \
+                     the placement from the {reference} copy is unaffected"
+                ));
+                None
+            }
+        },
+        None => None,
+    };
+    // After the closure measurement inside the walk and before any coordinate is written. A
+    // lattice starts from its own construction, never through the ring step, which would lay
+    // every copy on one ring.
+    if spec.lattice.is_some() && popts.expand {
+        place.notices.push(
+            "a lattice starts from its own construction; the ring step is for single rings \
+             and was not applied"
+                .to_string(),
+        );
+    }
+    if popts.expand && spec.lattice.is_none() && spec.is_single_ring() {
         let pos_nm = conf.pos_nm();
         let mut out_sites: Vec<usize> = Vec::new();
         let mut in_sites: Vec<usize> = Vec::new();
@@ -526,46 +591,103 @@ pub fn replicate(
             ));
         }
     }
-    let expansion: Option<Expansion> = None;
-    if let Some(e) = expansion {
-        place.notices.push(format!(
-            "the seated copies were opened out about the assembly centroid by x{:.3}: {} site(s) \
-             of one copy sat inside another copy's own bounding box (half-extents {:.2} x {:.2} x \
-             {:.2} nm), and {} after. Closest centroid pair, copies {} and {}, {:.3} -> {:.3} nm; \
-             inter-copy site pairs within {CONTACT_NM:.1} nm {} -> {}; closest inter-copy site \
-             {:.3} -> {:.3} nm. Orientations and internal geometry are untouched and the furthest \
-             a copy moved is {:.3} nm, so every join starts stretched and is closed by the solve \
-             rather than by the construction",
-            e.factor,
-            e.before.enclosed,
-            e.copy_box_nm[0],
-            e.copy_box_nm[1],
-            e.copy_box_nm[2],
-            e.after.enclosed,
-            e.tightest.0,
-            e.tightest.1,
-            e.before.min_centroid_nm,
-            e.after.min_centroid_nm,
-            e.before.contacts,
-            e.after.contacts,
-            e.before.min_site_nm,
-            e.after.min_site_nm,
-            e.max_shift_nm
-        ));
-    }
 
     // ── coordinates ─────────────────────────────────────────────────────────
     // `com` is in oxDNA units and the placement is in nanometres, so a translation
     // crosses the unit conversion; the rotation does not.
     let (mut com, mut a1, mut a3) = (Vec::new(), Vec::new(), Vec::new());
-    for k in 0..n {
-        let (rot, tr) = place.poses[k];
-        let tr_ox = scale(tr, 1.0 / crate::units::OXU_TO_NM);
-        for i in 0..l {
-            com.push(add(mat_vec(&rot, conf.com.row(i)), tr_ox));
-            a1.push(mat_vec(&rot, conf.a1.row(i)));
-            a3.push(mat_vec(&rot, conf.a3.row(i)));
+    let mut start_nm: Option<Positions> = None;
+    if popts.use_relaxed {
+        // Placed and started from the relaxed copy; BUILT from the drawn copy, rigidly
+        // aligned onto the relaxed one so the two coordinate sets sit together.
+        let relaxed_nm = conf.pos_nm();
+        let drawn: Vec<Vec3> = base.conf.pos_nm().rows().collect();
+        let folded: Vec<Vec3> = relaxed_nm.rows().collect();
+        let (ra, ta) = rigid_align(&drawn, &folded);
+        let mut start = Vec::with_capacity(n * l);
+        for k in 0..n {
+            let (rot, tr) = place.poses[k];
+            let r = matmul(&rot, &ra);
+            let t_ox = scale(add(mat_vec(&rot, ta), tr), 1.0 / crate::units::OXU_TO_NM);
+            for i in 0..l {
+                com.push(add(mat_vec(&r, base.conf.com.row(i)), t_ox));
+                a1.push(mat_vec(&r, base.conf.a1.row(i)));
+                a3.push(mat_vec(&r, base.conf.a3.row(i)));
+                start.push(add(mat_vec(&rot, relaxed_nm.row(i)), tr));
+            }
         }
+        start_nm = Some(Positions::from_rows(&start));
+    } else {
+        for k in 0..n {
+            let (rot, tr) = place.poses[k];
+            let tr_ox = scale(tr, 1.0 / crate::units::OXU_TO_NM);
+            for i in 0..l {
+                com.push(add(mat_vec(&rot, conf.com.row(i)), tr_ox));
+                a1.push(mat_vec(&rot, conf.a1.row(i)));
+                a3.push(mat_vec(&rot, conf.a3.row(i)));
+            }
+        }
+    }
+    let folded_start = start_nm.is_some();
+    if let Some(lat) = &spec.lattice {
+        // The lattice's own start, built from copy 0 and the joined pairs of the first rows
+        // as the placement seated them, from the template geometry the lattice names.
+        let posed = |geom: &Positions, poses: &[(Mat3, Vec3)]| {
+            let mut rows = Vec::with_capacity(n * l);
+            for &(rot, tr) in poses.iter().take(n) {
+                for i in 0..l {
+                    rows.push(add(mat_vec(&rot, geom.row(i)), tr));
+                }
+            }
+            Positions::from_rows(&rows)
+        };
+        let staged = match (lat.template, popts.lattice_template) {
+            (crate::model::lattice::Template::Staged, Some(s)) if s.len() == l => {
+                let sc = reoriented(base, s);
+                let sp = place_copies(&sc.pos_nm(), n, &geoms, popts.place_all_joins)?;
+                Some(posed(&sc.pos_nm(), &sp.poses))
+            }
+            (crate::model::lattice::Template::Staged, _) => {
+                place.notices.push(
+                    "no staged single copy was solved, so the lattice start is built from the \
+                     fully relaxed copy instead"
+                        .to_string(),
+                );
+                None
+            }
+            _ => None,
+        };
+        let placed = match (lat.template, staged) {
+            (_, Some(p)) => p,
+            (
+                crate::model::lattice::Template::Staged | crate::model::lattice::Template::Folded,
+                None,
+            ) => match &start_nm {
+                Some(s) => s.clone(),
+                None => posed(&conf.pos_nm(), &place.poses),
+            },
+            (crate::model::lattice::Template::Drawn, None) => {
+                let drawn = base.conf.pos_nm();
+                if !popts.use_relaxed {
+                    posed(&drawn, &place.poses)
+                } else if let Some(a) = alt.as_ref() {
+                    posed(&drawn, &a.poses)
+                } else {
+                    place.notices.push(
+                        "the drawn tile could not be placed on its own, so the lattice start \
+                         reads its steps from the relaxed copy's placement"
+                            .to_string(),
+                    );
+                    match &start_nm {
+                        Some(s) => s.clone(),
+                        None => posed(&conf.pos_nm(), &place.poses),
+                    }
+                }
+            }
+        };
+        let ls = crate::model::lattice::lattice_start(lat, &placed, &lat.joins())?;
+        place.notices.push(ls.line(lat));
+        start_nm = Some(ls.pos_nm);
     }
 
     // ── pairing ─────────────────────────────────────────────────────────────
@@ -635,10 +757,8 @@ pub fn replicate(
         kls.push(kl);
     }
 
-    // ── the dot-bracket ─────────────────────────────────────────────────────
-    // Replicated per copy with the joined sites' brackets cleared: the format cannot
-    // name a partner in another copy, so leaving them bracketed would declare a pairing
-    // the model does not carry. The pairing itself travels on the loop list above.
+    // The dot-bracket, replicated per copy with the joined sites' brackets cleared: the format
+    // cannot name a partner in another copy, and the pairing travels on the loop list above.
     let structure = base.pkf.structure.as_deref().map(|s| replicate_structure(s, &declared, spec));
 
     // ── the design export ───────────────────────────────────────────────────
@@ -667,6 +787,14 @@ pub fn replicate(
             place.closure.len()
         ));
     }
+    if folded_start {
+        notices.push(
+            "the copies START from the relaxed single copy, folded, but the case is built on \
+             the drawn copy aligned onto it, so every rest read from coordinates is the drawn \
+             one and each copy keeps its own internal strain"
+                .to_string(),
+        );
+    }
     let (alt_placement, alt_closure) =
         alt.map_or_else(|| (Vec::new(), Vec::new()), |a| (a.placement, a.closure));
     let plan = AssemblyPlan {
@@ -680,10 +808,11 @@ pub fn replicate(
         intra_keys,
         placement: place.placement,
         closure: place.closure,
-        expansion,
         placed_rung_nm: place.placed_rung_nm,
         motif_sources: place.motif_sources,
         notices: notices.clone(),
+        start_nm,
+        lattice: spec.lattice.clone(),
     };
 
     let inputs = CaseInputs {
@@ -697,6 +826,9 @@ pub fn replicate(
         pairs: pairs.into_iter().collect(),
         pkf: pk::PseudoknotFile {
             kissing_loops: kls,
+            // The replicated sequence is not assembled here, so no sequence verdict is
+            // offered for an assembly rather than one derived from a single copy.
+            sequence: None,
             incomplete: base.pkf.incomplete.clone(),
             structure,
         },
@@ -704,17 +836,13 @@ pub fn replicate(
         strand_notices: notices,
         export,
         export_notices: base.export_notices.clone(),
+        unstacked_loops,
     };
     Ok((inputs, plan))
 }
 
-/// The design's configuration with its sites moved onto `relaxed`.
-///
-/// `a1`/`a3` are not derivable from site positions, so they are carried by the same
-/// per-nucleotide local rotation fit the relaxed-`.dat` writer uses, then re-orthonormalised
-/// — the fit is least-squares and leaves the pair slightly off-perpendicular. The sites
-/// cross the unit conversion on the way in: a relaxed geometry is in nanometres and a
-/// configuration is in oxDNA units.
+/// The design's configuration with its sites moved onto `relaxed` (nm in, oxDNA units out);
+/// `a1`/`a3` follow the per-nucleotide local rotation fit, then are re-orthonormalised.
 fn reoriented(base: &CaseInputs, relaxed: &Positions) -> crate::io::elastic_build::Configuration {
     let rot = crate::analysis::report::local_rotations(
         &base.conf.pos_nm(),
@@ -748,12 +876,9 @@ fn unit(v: Vec3) -> Vec3 {
     [v[0] / n, v[1] / n, v[2] / n]
 }
 
-/// One join reduced to what the placement reads.
-///
-/// The two halves are in pair-index order and in BASE indices: `fwd[t]` pairs `rev[t]`,
-/// which is also the motif's `I(t)` pairs `J(t)`. `fwd` belongs to the join's `a` end
-/// and `rev` to its `b` end, the design's own declaration, not the lower-index-first
-/// normalisation the assembled loop's pair list carries.
+/// One join reduced to what the placement reads. Halves are in pair-index order and BASE
+/// indices (`fwd[t]` pairs `rev[t]`, the motif's `I(t)` and `J(t)`); `fwd` is the join's
+/// `a` end as declared.
 struct JoinGeom {
     /// The key the assembled loop carries, as [`JoinPlan::key`] spells it.
     key: String,
@@ -781,7 +906,11 @@ struct JoinGeom {
 /// # Errors
 /// [`Error::Inconsistent`] when a join's halves differ in length, or when the motif
 /// library describes no loop of that length.
-fn join_geometry(joins: &[Join], declared: &BTreeMap<&str, &KissingLoop>) -> Result<Vec<JoinGeom>> {
+fn join_geometry(
+    joins: &[Join],
+    declared: &BTreeMap<&str, &KissingLoop>,
+    duplex_keys: &std::collections::BTreeSet<String>,
+) -> Result<Vec<JoinGeom>> {
     let mut out = Vec::with_capacity(joins.len());
     for j in joins {
         let (ka, kb) = (&declared[j.a.site.as_str()], &declared[j.b.site.as_str()]);
@@ -799,6 +928,31 @@ fn join_geometry(joins: &[Join], declared: &BTreeMap<&str, &KissingLoop>) -> Res
             )));
         }
         let n_bp = span(f);
+        // A PALINDROMIC site is not a kissing loop and must not be given one's geometry: swapped
+        // flanks disrupt the coaxial stack, so the model is a plain duplex over the matched run
+        // with the flanks left free, not the deposit's inter-stem angle.
+        if duplex_keys.contains(&j.a.site) || duplex_keys.contains(&j.b.site) {
+            let (ta, tb) = crate::model::helixfit::ideal_duplex(
+                n_bp,
+                crate::model::helixfit::HelixParams::default(),
+            )?;
+            let rung = {
+                let (p, q) = (ta[0], tb[0]);
+                ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+            };
+            out.push(JoinGeom {
+                key: format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy),
+                donor: j.a.copy,
+                receiver: j.b.copy,
+                fwd: (f.0..=f.1).collect(),
+                rev: (r.0..=r.1).rev().collect(),
+                tpl_fwd: ta,
+                tpl_rev: tb,
+                rung_nm: rung,
+                source: "ideal duplex",
+            });
+            continue;
+        }
         lib::check_loop_size(&j.a.site, n_bp)?;
         let entry = lib::covering(n_bp).expect("checked above");
         // The register template is the entry's two halves in one frame, `2 * n_bp_motif`
@@ -835,35 +989,17 @@ struct Placement {
 
 /// Place the copies by walking the join graph, one step at a time.
 ///
-/// Copy 0 keeps the design's own coordinates. The walk then repeatedly takes the first
-/// join in declaration order with exactly one end already placed and carries the other
-/// copy: the motif's donating half is superposed on the donating loop as built, the
-/// receiving half is read off that same frame, and the receiving copy is the rigid fit
-/// of its own loop onto those points. ONE join places a copy, and every other join that
-/// reaches it is then measured rather than used.
-///
-/// Several joins between the same two copies enter that one fit together, so a copy
-/// reached by a reciprocal pair or by three connectors is placed by least squares over
-/// all of them - but only while they agree. A join is admitted only if the fit
-/// including it stays inside the separation the motif rests a pair at; past that the
-/// copy is not placed at the interface at all, and a compromise that satisfies neither
-/// join starts BOTH cages strained, which the solver cannot descend from. The join is
-/// then measured like any other. The threshold is the motif's own rung and not a tuned
-/// number: it is the width of the interface the placement is trying to make.
-///
-/// Nothing here counts the joins a copy carries. A copy reached by one join, by a
-/// reciprocal pair or by three is the same step, so a join list describing a cycle, a
-/// chain or a branch point walks identically and the shape of the assembly is a
-/// property of the list and not of this function.
-///
-/// A join whose two ends are both placed is never used; how far its halves end up apart
-/// is the closure measurement. A graph with no cycle produces none, which is the honest
-/// answer for a chain or a tree: there is no wrap-around to close.
-///
-/// Copies no join reaches from copy 0 are a disconnected join graph. Each such
-/// component's lowest copy is offset clear of the bounding box already occupied and its
-/// own component is then placed from it, so the coordinates are never degenerate.
-fn place_copies(pos: &Positions, copies: usize, geoms: &[JoinGeom]) -> Placement {
+/// Copy 0 keeps the design's coordinates. Each step takes the first join with exactly one end
+/// placed and fits the receiving copy's loop onto the motif half superposed on the donating
+/// loop. Without `all_joins`, further joins to that copy enter the fit only while within the
+/// motif's rung separation; with it, every join to a placed copy is fitted together. Joins
+/// between two placed copies are measured (the closure); an unreached component is offset clear.
+fn place_copies(
+    pos: &Positions,
+    copies: usize,
+    geoms: &[JoinGeom],
+    all_joins: bool,
+) -> Result<Placement> {
     const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let mut poses: Vec<Option<(Mat3, Vec3)>> = vec![None; copies];
     let mut placement: Vec<PlacedCopy> = Vec::new();
@@ -904,28 +1040,35 @@ fn place_copies(pos: &Positions, copies: usize, geoms: &[JoinGeom]) -> Placement
                 (g.1.receiver, g.1.donor)
             };
             let anchor = poses[from].expect("the anchor is placed");
+            // `all_joins` (assembly_place_all_joins): the new copy is fitted to its joins with
+            // EVERY placed copy, and the one-rung agreement gate below is lifted.
+            let (multi, admit) = (all_joins, all_joins);
             let candidates: Vec<usize> = (0..geoms.len())
                 .filter(|&i| {
+                    let (d, r) = (geoms[i].donor, geoms[i].receiver);
                     !used[i]
-                        && (geoms[i].donor == from && geoms[i].receiver == to
-                            || geoms[i].donor == to && geoms[i].receiver == from)
+                        && (d == from && r == to
+                            || d == to && r == from
+                            || multi
+                                && (d == to && r != to && poses[r].is_some()
+                                    || r == to && d != to && poses[d].is_some()))
                 })
                 .collect();
             let (mut group, mut src, mut dst) = (Vec::new(), Vec::new(), Vec::new());
             let (mut rot, mut tr) = (IDENTITY, [0.0; 3]);
             for i in candidates {
-                let (s, d) = slot(pos, &geoms[i], from, anchor);
+                let placed_end =
+                    if geoms[i].donor != to { geoms[i].donor } else { geoms[i].receiver };
+                let (s, d) = slot(pos, &geoms[i], placed_end, poses[placed_end].expect("placed"));
                 let (try_src, try_dst): (Vec<Vec3>, Vec<Vec3>) = (
                     src.iter().copied().chain(s).collect(),
                     dst.iter().copied().chain(d).collect(),
                 );
                 let (r, t) = rigid_align(&try_src, &try_dst);
                 let res = rmsd(&try_src, &try_dst, &r, t);
-                // A join joins the fit only while the fit stays inside the separation
-                // the motif itself rests a pair at. Past that the copy is not placed at
-                // the interface at all, and a compromise that satisfies neither join
-                // starts both cages strained; the join is measured instead.
-                if !group.is_empty() && res >= geoms[i].rung_nm {
+                // A join enters the fit only while the fit stays within the motif's own rung separation;
+                // past that it is measured instead.
+                if !group.is_empty() && res >= geoms[i].rung_nm && !admit {
                     continue;
                 }
                 group.push(i);
@@ -988,75 +1131,19 @@ fn place_copies(pos: &Positions, copies: usize, geoms: &[JoinGeom]) -> Placement
     for g in geoms {
         motif_sources.insert(format!("{} for {} bp", g.source, g.fwd.len()));
     }
-    Placement {
+    Ok(Placement {
         poses,
         placement,
         closure,
         placed_rung_nm,
         motif_sources: motif_sources.into_iter().collect(),
         notices,
-    }
+    })
 }
 
 /// Gap left between the bounding boxes of two components no join connects, nm.
 const CLEARANCE_NM: f64 = 2.0;
 
-/// Distance within which two coarse sites of different copies count as in contact, nm.
-///
-/// A reporting scale, not the criterion: a kissing interface legitimately holds a handful
-/// of pairs this close, so the count says how much of one copy is against another and the
-/// enclosure count below says whether it is inside it.
-pub const CONTACT_NM: f64 = 1.0;
-
-/// Largest dilation the clearance search will consider.
-///
-/// A factor this size has already moved the copies far past any interface the joins can
-/// pull back, so a search that reaches it has not found a separating arrangement and the
-/// placement is left alone rather than opened to a geometry the solve cannot recover.
-
-/// Relative width the clearance search narrows the factor to.
-
-/// One copy's own oriented bounding box: principal axes of its coordinates and the
-/// half-extent along each.
-struct CopyBox {
-    /// Centroid of the copy's sites, in the coordinates the box was measured in.
-    centre: Vec3,
-    /// Principal directions, longest first.
-    axes: [Vec3; 3],
-    /// Half-extent along each axis, nm.
-    half: Vec3,
-}
-
-/// The oriented bounding box of a point cloud, from its own principal axes.
-fn copy_box(rows: &[Vec3]) -> CopyBox {
-    let centre = crate::linalg::mean(rows);
-    let (axes, _) = crate::linalg::svd_right_centred(rows);
-    let mut half = [0.0_f64; 3];
-    for &p in rows {
-        let d = sub(p, centre);
-        for k in 0..3 {
-            half[k] = half[k].max(dot(d, axes[k]).abs());
-        }
-    }
-    CopyBox { centre, axes, half }
-}
-
-/// Open the seated copies out until no copy holds any part of another inside its own box.
-///
-/// The criterion is the copies' own shape: a site of one copy inside another copy's
-/// oriented bounding box is the two bodies threaded together, which is the state the solve
-/// cannot descend out of. Copies that merely meet at an interface score zero on it and are
-/// left exactly where the placement put them, which is what keeps a ring of tiles
-/// unaffected while a pair of interleaved barrels is pulled apart.
-///
-/// A dilation about the assembly centroid scales every pairwise separation alike, so one
-/// factor settles every pair; it is found by bisection because enclosure is a count over
-/// the point cloud and not a closed form. Only the translation of each pose changes, so
-/// orientations and internal geometry are untouched and the joins keep the relative
-/// attitude the motif gave them.
-///
-/// Returns `None` — leaving `poses` alone — for fewer than two copies, for an arrangement
-/// already clear, and when no factor inside [`MAX_DILATION`] separates the copies.
 /// The direction a point cloud varies least in - the plane normal of a planar tile.
 fn smallest_principal_axis(rows: &[Vec3]) -> Vec3 {
     let (axes, _) = crate::linalg::svd_right_centred(rows);
@@ -1092,31 +1179,11 @@ impl RingPose {
     }
 }
 
-/// Lay `copies` out on a ring from the DESIGN'S OWN geometry, using no join fitting.
-///
-/// This is the original construction, restored verbatim from the session archive after
-/// it was replaced by a join-walking placement. What makes it work is its SHAPE, not its
-/// parameters: it takes only the tile and the copy count, and emits every pose as one
-/// rotation applied k times about the design's own smallest principal axis. Nothing is
-/// fitted, nothing is walked, and no copy is aligned onto another - so nothing can
-/// accumulate and no junction can end up carrying the whole mismatch. The joins are an
-/// OUTCOME, measured afterwards and left to the solve to satisfy.
-///
-/// Every attempt to improve on it by starting from join-fitted poses and correcting them
-/// - distributing the closure residual, dilating to clearance, projecting onto an exact
-/// N-fold turn, equalising radii - reproduced neither its symmetry nor its planarity,
-/// because a correction cannot restore what the starting point destroyed.
-///
-/// The ring centre is fixed by the tile's two connectors: projected into the plane normal
-/// to the axis, the outgoing and incoming connector centroids must subtend the per-copy
-/// turn `phi` at it, which puts it on their perpendicular bisector at `len/(2 tan(phi/2))`.
-/// Both offsets along that bisector are geometrically valid; the one kept is the one that
-/// actually carries the incoming connector onto the outgoing one under a POSITIVE turn,
-/// which is a test rather than a handedness argument.
-///
-/// WHAT THIS COSTS, and it must be reported rather than buried: closure is exact BY
-/// CONSTRUCTION, so a placement-time closure residual is not a measurement of anything.
-/// Read closure off the RELAXED structure.
+/// Lay `copies` out on a ring from the DESIGN'S OWN geometry, with no join fitting: one
+/// rotation applied `k` times about the design's smallest principal axis, the centre on the
+/// perpendicular bisector of the two connector centroids at `len/(2 tan(phi/2))`, on the side a
+/// POSITIVE turn carries incoming onto outgoing. Closure is exact by construction, so read it
+/// off the RELAXED structure.
 fn ring_placement(
     pos: &Positions,
     out_sites: &[usize],
@@ -1183,11 +1250,10 @@ fn ring_placement(
     let radius_nm = norm(sub(q_out, centre));
     RingPose { axis, centre, turn_deg, tile_turn_deg, radius_nm }
 }
-/// The half `anchor_copy` does not own, and where the motif puts it.
-///
-/// Returns `(source, target)`: the moving copy's own loop sites in base coordinates,
-/// and the points the motif's other half occupies once its matching half is superposed
-/// on the anchored loop. A rigid fit of one onto the other is the placement.
+
+/// The half `anchor_copy` does not own, and where the motif puts it: `(source, target)`,
+/// the moving copy's own loop sites and the motif's other half superposed on the anchored
+/// loop. A rigid fit of one onto the other is the placement.
 fn slot(
     pos: &Positions,
     g: &JoinGeom,
@@ -1214,10 +1280,8 @@ fn turn_of(r: &Mat3) -> f64 {
     (0.5 * (r[0][0] + r[1][1] + r[2][2] - 1.0)).clamp(-1.0, 1.0).acos().to_degrees()
 }
 
-/// Turn and rise of the transform carrying pose `a` onto pose `b`.
-///
-/// The rise is the translation resolved along the rotation's own axis, so it is the
-/// screw pitch of one step and is zero for a placement that stays in a plane.
+/// Turn and rise of the transform carrying pose `a` onto pose `b`; the rise is the translation
+/// along the rotation's own axis (the screw pitch), zero for a planar placement.
 fn screw(a: (Mat3, Vec3), b: (Mat3, Vec3)) -> (f64, f64) {
     let rel = matmul(&b.0, &transpose(&a.0));
     let tr = sub(b.1, mat_vec(&rel, a.1));
@@ -1310,10 +1374,8 @@ fn replicate_structure(
     out
 }
 
-/// The design export with every cell's sites moved into each copy's index range.
-///
-/// Site coordinates are the cell's own internal geometry and are distances, so they
-/// travel unchanged; the row label is offset so two copies' cells do not share a name.
+/// The design export with every cell's sites moved into each copy's index range; site
+/// coordinates are internal distances and travel unchanged, the row label is offset.
 fn replicate_export(
     e: &crate::io::pyfurnace_json::Export,
     copies: usize,

@@ -1,14 +1,9 @@
 //! Two-sided harmonic on helix-axis curvature, resting at the BUILT curvature.
 //!
-//! Reuses [`crate::solve::curvature`]'s calibrated comb observable and its gradient
-//! chain; only the energy wrapped around them differs from the wall's. Read at
-//! [`crate::solve::curvature::CurvScale::PerStep`] whatever `curvature_scale` says,
-//! because the rod energy is a sum over STEPS.
-//!
-//! Stiffness is a persistence length the truss does not already supply, not the whole
-//! 60 nm of dsRNA: energy terms add at fixed deformation. The relax reaches full
-//! stiffness through [`AXIS_BEND_RAMP_STAGES`], so a reported stage energy is a scaled
-//! one and only the final relax carries the calibrated constant.
+//! Reuses [`crate::solve::curvature`]'s comb observable and gradient chain, always at
+//! [`crate::solve::curvature::CurvScale::PerStep`]. Stiffness is the persistence length the
+//! truss does not already supply; the relax reaches it through [`AXIS_BEND_RAMP_STAGES`], so
+//! only the final relax carries the calibrated constant.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -20,21 +15,10 @@ use crate::solve::curvature::{
 
 /// Persistence length this term ADDS, nm.
 ///
-/// The calibration target is the persistence length of the WHOLE model, 60 nm, and the
-/// stack truss already supplies part of it: constrained relaxation of a straight 44-bp
-/// stack at the adopted `k_stack_scale` reads 14.4 nm. Energy terms add at fixed
-/// deformation, so the DERIVED value is the remainder, `60 - 14.4 = 45.6`.
-///
-/// Shipped at 38.9, which is 15% below that, because the two contributions are not
-/// additive in practice: the term also suppresses the cheap local mode, so the truss
-/// delivers more under it than it does alone. Measured totals are 67.0 nm at the derived
-/// value against 60.4 nm here, both at a 5-degree bend; the number that is asserted is
-/// the measured total, at two amplitudes, by
+/// The whole model targets dsRNA's 60 nm and the truss alone gives 14.4 nm, so the derived
+/// remainder is 45.6; 38.9 is used because the term also suppresses the truss's cheap local
+/// mode. The measured total (60.4 nm at a 5-degree bend) is asserted by
 /// `the_axis_bend_term_delivers_the_dsrna_persistence_length`.
-///
-/// Raising the truss instead does not work: `k_stack_scale` rescales the rung and both
-/// diagonals but not [`crate::units::K_BACKBONE`], which becomes limiting, so 4x the
-/// truss stiffness buys about 1.8x the bending stiffness.
 pub const AXIS_BEND_LP_NM: f64 = 38.9;
 
 /// Bending modulus this term adds, pN*nm^2: `EI = Lp * kT`.
@@ -45,32 +29,17 @@ pub const AXIS_BEND_EI: f64 = AXIS_BEND_LP_NM * KT_PN_NM;
 /// Divided by the squared observable gain, as [`crate::solve::curvature::K_CURV`] is.
 pub const K_AXIS_BEND: f64 = (AXIS_BEND_EI / RISE_NM) / (CURV_OBS_GAIN * CURV_OBS_GAIN);
 
-/// The reduction the term reads the observable at, and it is not configurable.
-///
-/// Elastic-rod energy is `sum_steps 0.5 (EI/h) kappa_step^2`, so one reading per step is
-/// the sum the calibration is a persistence length of. The coherent reduction spans six
-/// steps per reading over overlapping windows, which would count each step about six
-/// times and leave the constant no longer an `EI`. It is also LOW-PASS, and a local kink
-/// — the deformation this term exists to price — is exactly what it averages away.
+/// The reduction the term reads the observable at, not configurable: rod energy is
+/// `sum_steps 0.5 (EI/h) kappa_step^2`, one reading per step, and the coherent reduction is
+/// low-pass and would average away the local kinks this term prices.
 pub const AXIS_BEND_SCALE: CurvScale = CurvScale::PerStep;
 
-/// Stiffness scale of each stage the harmonic is softened through before the final relax.
-///
-/// Same shape and the same three decades as
-/// [`crate::solve::curvature::CURV_RAMP_STAGES`] and
-/// [`crate::solve::cageramp::CAGE_RAMP_STAGES`], for the reason the wall's constant
-/// records: a curvature restraint at full strength is stiff enough that a structure which
-/// has to reorganise globally cannot do it — the line search collapses at the first step
-/// and the run exits near its built coordinates. Measured, on the one panel design that
-/// travels: 136 iterations against 56418 for a design of comparable size that does not.
-///
-/// The final relax runs at [`K_AXIS_BEND`] exactly, so the reported energy and the
-/// persistence-length calibration are the fully stiff term's, not a stage's.
+/// Stiffness scale of each stage the harmonic is softened through before the final relax,
+/// as [`crate::solve::curvature::CURV_RAMP_STAGES`]; the final relax runs at [`K_AXIS_BEND`]
+/// exactly.
 pub const AXIS_BEND_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 
-/// Iteration cap of one ramp stage, as
-/// [`crate::solve::curvature::CURV_RAMP_STAGE_MAXITER`]. A stage is a warm start, not a
-/// result, so a stage that hits the cap is reported rather than retried.
+/// Iteration cap of one ramp stage; a stage that hits it is reported, not retried.
 pub const AXIS_BEND_RAMP_STAGE_MAXITER: usize = 3000;
 
 /// What one axis-bend continuation stage did, mirroring
@@ -79,13 +48,10 @@ pub const AXIS_BEND_RAMP_STAGE_MAXITER: usize = 3000;
 pub struct AxisBendRampStage {
     /// Multiplier on [`K_AXIS_BEND`] this stage ran at.
     pub scale: f64,
-    /// Iterations the stage took.
     pub n_iter: usize,
-    /// Energy at the end of the stage, pN*nm. Under the SCALED stiffness, so it is not
-    /// comparable to the final energy or to another stage's.
+    /// Energy at the end of the stage, pN*nm, under the SCALED stiffness.
     pub energy: f64,
-    /// How the stage terminated. Reported per stage, so a stage that stalled at the cap
-    /// is visible instead of being hidden by the final relax's own label.
+    /// How the stage terminated, reported per stage.
     pub termination: crate::model::Termination,
 }
 
@@ -106,7 +72,6 @@ impl AxisBendRampStage {
 /// Harmonic on per-step axis curvature about the built curvature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AxisBendTerm {
-    /// The restrained windows.
     pub windows: Vec<CurvWindow>,
     /// The base-pair step each window is attributed to, as pair indices in its stack.
     pub steps: Vec<(usize, usize)>,
@@ -121,54 +86,24 @@ pub struct AxisBendTerm {
     pub dropped: Vec<(usize, f64)>,
 }
 
-/// Built curvature above which a window is dropped rather than rested, degrees per step.
-///
-/// A rod energy describes a duplex, and no duplex step bends this far: the reading comes
-/// from a window straddling a junction that the coaxial-seam merge stitched into one
-/// segment, or from a splayed pair the unformed-loop exclusion did not reach. Resting a
-/// two-sided harmonic there would hold that geometry in place at full stiffness, and the
-/// near-degenerate rung cross products give it a gradient large enough to break the line
-/// search — measured, on two panel designs, as an abnormal termination at 100x the
-/// flags-off energy with built rests reading 87-95 deg/step.
-///
-/// One value with the curvature wall's ceiling, which is the same statement about the
-/// same observable. The wall meets these windows by moving its onset to the built value
-/// ([`crate::solve::curvature::CurvatureTerm::exempt`]); a harmonic has no onset to move,
-/// so it drops them and reports how many.
+/// Built curvature above which a window is dropped rather than rested, degrees per step:
+/// the curvature wall's ceiling. No duplex step bends this far; such a reading straddles a
+/// junction or a splayed pair, and a harmonic resting there breaks the line search. The
+/// wall moves its onset instead ([`crate::solve::curvature::CurvatureTerm::exempt`]).
 pub const AXIS_BEND_BUILT_MAX_DEG: f64 = crate::solve::curvature::CURV_CEILING_DEG;
 
 /// Built curvature below which a window rests at ZERO rather than at its built reading,
-/// degrees per step.
+/// degrees per step: the curvature wall's roughness threshold.
 ///
-/// Two reasons, and both are load-bearing.
-///
-/// Physically this is the curvature wall's roughness threshold: below it a reading is the
-/// observable's own scatter on a straight built stack, not a bend the design drew, and
-/// resting there would rest on noise.
-///
-/// Numerically it is what keeps the term differentiable. The observable is an UNSIGNED
-/// magnitude, so `(kappa - kappa_rest)^2` is smooth at `kappa = 0` only when
-/// `kappa_rest = 0`; with any nonzero rest the chain carries `d(theta)/d(cos) = -1/sin
-/// theta` against a numerator that no longer vanishes, and the gradient diverges as a
-/// window passes through zero curvature. Every window of a pyFuRNAce design starts there.
-/// Measured: with rests left at their built values (largest 0.001 deg/step, i.e. numerically
-/// nonzero), two panel designs terminated abnormally with a torn backbone — on one, helical
-/// steps reaching 2.240 nm against a 1.016 nm deposit envelope; on the other, helical steps
-/// stayed inside the envelope at 0.806 nm and the tearing was in its LINKER steps, which
-/// reached 2.576 nm. The failure persisted at 1/100th of the stiffness — a diagnosis of the
-/// gradient, not of the constant. A window that genuinely builds above this threshold keeps
-/// its rest and sits far from the singular point.
+/// Load-bearing numerically: the observable is an UNSIGNED magnitude, so
+/// `(kappa - kappa_rest)^2` is smooth at `kappa = 0` only when `kappa_rest = 0`; any nonzero
+/// rest makes the gradient diverge as a window passes through zero curvature.
 pub const AXIS_BEND_REST_FLOOR_DEG: f64 = crate::solve::curvature::CURV_THRESHOLD_DEG;
 
 impl AxisBendTerm {
-    /// Build over `segments`, resting each window at its built curvature.
-    ///
-    /// Rest is the BUILT curvature, not zero. pyFuRNAce draws straight helices, so the
-    /// two coincide to 1.3e-3 deg/step on a straight stack and the choice is invisible
-    /// there; where they differ the design has drawn a bend, and a term resting at zero
-    /// would fight the input rather than price departures from it. It is also what keeps
-    /// the term from behaving as a second copy of the curvature wall, whose harmonic
-    /// rests at zero — a config asking for both is refused.
+    /// Build over `segments`, resting each window at its built curvature, not zero: where a
+    /// design draws a bend, a zero rest would fight the input, and it would duplicate the
+    /// curvature wall (a config asking for both is refused).
     #[must_use]
     pub fn new(
         n_nt: usize,
@@ -186,9 +121,8 @@ impl AxisBendTerm {
         let (mut windows, mut steps, mut rest, mut dropped) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (idx, (w, s)) in ws.iter().enumerate() {
-            // A degenerate window has no reading to rest on, so it is dropped with the
-            // implausible ones rather than rested at zero — a rest of zero on a window
-            // that is merely degenerate at build would fight it the moment it is not.
+            // A degenerate window has no reading to rest on, so it is dropped rather than rested at
+            // zero.
             let Some(r) = curvature(pos_built, w) else {
                 dropped.push((idx, f64::NAN));
                 continue;
@@ -204,34 +138,25 @@ impl AxisBendTerm {
         Self { windows, steps, rest, k: K_AXIS_BEND * scale_factor, n_nt, dropped }
     }
 
-    /// Number of restrained windows.
     #[must_use]
     pub fn len(&self) -> usize {
         self.windows.len()
     }
 
-    /// Whether the term restrains nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.windows.is_empty()
     }
 
-    /// Largest built rest curvature, degrees per step — 0.0 when there are no windows.
-    ///
-    /// Reported beside the term's window count: a large value says the design drew a
-    /// bend the term is now holding, which is not the same claim as a straight stack.
+    /// Largest built rest curvature, degrees per step; 0.0 when there are no windows.
     #[must_use]
     pub fn max_rest_deg(&self) -> f64 {
         self.rest.iter().copied().fold(0.0_f64, |m, r| m.max(r.to_degrees()))
     }
 
-    /// Conditioning of the axis estimate at `pos`: `(windows tapered, windows fully
-    /// off, smallest axis conditioning, smallest comb norm)`.
-    ///
-    /// The first two are the windows the term is holding at less than, and at none of,
-    /// full stiffness because their duplex register has untwisted. Both are zero on
-    /// built geometry a design tool drew, and a nonzero count after a relax says how
-    /// much of the stack set the term let go of.
+    /// Conditioning of the axis estimate at `pos`: `(windows tapered, windows fully off,
+    /// smallest axis conditioning, smallest comb norm)`. The counts are zero on drawn geometry;
+    /// after a relax they say how much of the stack set the term let go of.
     #[must_use]
     pub fn conditioning(&self, pos: &Positions) -> (usize, usize, f64, f64) {
         let (mut tapered, mut off) = (0, 0);

@@ -307,3 +307,58 @@ fn no_ss_ceiling_reproduces_the_two_sided_energy_bit_for_bit() {
         assert_eq!(ga.to_bits(), gb.to_bits(), "at {d} nm");
     }
 }
+
+/// A test term with a nonlinear, position-dependent energy spread over every coordinate.
+#[derive(Debug, Clone)]
+struct Wobble(f64);
+
+impl Term for Wobble {
+    fn name(&self) -> &'static str {
+        "wobble"
+    }
+    fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
+        let mut e = 0.0;
+        for i in 0..pos.len() {
+            let p = pos.row(i);
+            let s = (self.0 * p[0]).sin() * (p[1] + 0.3 * p[2]);
+            e += s * s;
+            grad[3 * i] += 2.0 * s * self.0 * (self.0 * p[0]).cos() * (p[1] + 0.3 * p[2]);
+            grad[3 * i + 1] += 2.0 * s * (self.0 * p[0]).sin();
+            grad[3 * i + 2] += 2.0 * s * 0.3 * (self.0 * p[0]).sin();
+        }
+        e
+    }
+    fn box_clone(&self) -> Box<dyn Term> {
+        Box::new(self.clone())
+    }
+}
+
+#[test]
+fn terms_evaluated_in_parallel_give_the_serial_bits() {
+    let n = PARALLEL_TERMS_MIN_NT + 17;
+    let rows: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = i as f64 * 0.37;
+            [t.cos() * 3.0 + 0.001 * i as f64, t.sin() * 3.0, 0.34 * i as f64]
+        })
+        .collect();
+    let pos0 = Positions::from_rows(&rows);
+    let edges: Vec<(usize, usize)> = (0..n - 1).map(|i| (i, i + 1)).collect();
+    let k = vec![crate::units::K_BACKBONE; edges.len()];
+    let mut m = ElasticModel::new(pos0, edges, &k, None, vec![], &[], None).expect("model");
+    m.terms.capsule = Some(Box::new(Wobble(0.7)));
+    m.terms.crossover = Some(Box::new(Wobble(1.3)));
+    m.terms.kl_coax = Some(Box::new(Wobble(2.9)));
+    let moved: Vec<[f64; 3]> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| [r[0] + 0.01 * (i % 7) as f64, r[1] - 0.02, r[2]])
+        .collect();
+    let pos = Positions::from_rows(&moved);
+    // per_vertex forces the serial path; without it this size takes the parallel one.
+    let serial = m.energy_gradient_full(&pos, true, true);
+    let parallel = m.energy_gradient_full(&pos, false, true);
+    assert_eq!(serial.energy.to_bits(), parallel.energy.to_bits());
+    assert!(serial.grad.iter().zip(&parallel.grad).all(|(a, b)| a.to_bits() == b.to_bits()));
+    assert_eq!(serial.terms, parallel.terms, "the itemisation keeps the serial order");
+}

@@ -2,6 +2,8 @@
 //!
 //! Reference geometry must be measured from an unstrained design, never from the
 //! design being relaxed.
+//!
+//! Long-form notes: docs/term_reference.md
 
 use crate::geom::{norm, sub, Positions, Vec3};
 
@@ -45,7 +47,7 @@ pub fn smoothed_axis(mids: &[Vec3], turn_bp: usize) -> Option<(Vec3, Vec3)> {
     if w == 0 || mids.len() < w {
         return None;
     }
-    // numpy `convolve(..., mode="valid")`: len - w + 1 outputs.
+    // Valid-mode convolution: len - w + 1 outputs.
     let n_out = mids.len() - w + 1;
     if n_out < 2 {
         return None;

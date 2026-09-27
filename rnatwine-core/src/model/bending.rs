@@ -2,6 +2,8 @@
 //!
 //! Units: Angstrom, matching `model::aform`. [`bend_axis_only`] is the exception —
 //! it takes and returns rise in nm, for comparing against a relaxed model's axis.
+//!
+//! Long-form notes: docs/pdb_export.md
 
 use crate::error::{Error, Result};
 use crate::geom::{sub, Positions, Vec3};
@@ -137,7 +139,7 @@ pub fn apply_bend(
 
     let zmin = q.iter().fold(f64::INFINITY, |m, v| m.min(v[2]));
     let zmax = q.iter().fold(f64::NEG_INFINITY, |m, v| m.max(v[2]));
-    // Grid must be `n_bp + 2`; see the panic risk noted on `apply_bend`.
+    // Grid must be `n_bp + 2` (see `bend_prepare`).
     let n_bp = 2.max(((zmax - zmin) / rise).floor() as usize + 2);
     let (theta, c) = centreline(n_bp, total_bend_deg, min_frac, minor_phase_deg, rise)?;
 
@@ -153,8 +155,7 @@ pub fn apply_bend(
         // `zmin +` restores the input's own origin.
         out.push([cx + v[0] * th.cos(), v[1], zmin + cz - v[0] * th.sin()]);
     }
-    // Python: `bent @ R + centre`, i.e. R-transpose applied on the left, undoing the
-    // earlier rotation.
+    // `R`-transpose on the left undoes the earlier rotation.
     let rt = transpose(&r);
     let final_rows: Vec<Vec3> =
         out.iter().map(|&v| crate::linalg::add(mat_vec(&rt, v), centre)).collect();
@@ -207,13 +208,11 @@ pub struct BendPre {
 }
 
 impl BendPre {
-    /// Points the map covers.
     #[must_use]
     pub fn len(&self) -> usize {
         self.y.len()
     }
 
-    /// Whether the map covers no points.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.y.is_empty()

@@ -55,8 +55,13 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + dom_bend_precondition + dom_bend_stage_stall = 77, + motif_lock = 78,
     // + akl_unit = 79, + dom_bend_copy_domain + assembly_reference = 81,
     // + motif_lock_validate + motif_boundary_brace + motif_capsule = 84,
-    // + assembly_expand.
-    assert_eq!(knobs().len(), 86, "the editable-knob count moved");
+    // + assembly_expand = 85, + assembly_palindromic_sites = 86,
+    // + assembly_join_duplex = 87, + min_kl_bp, + assembly_join_parent_frame, + backbone_rest_ideal, + linker_rebuild, + degenerate_step_repair,
+    // + assembly_place_all_joins; - min_kl_bp (retired); + loop_roles_default = 98;
+    // - rigid_seed, rigid_seed_maxiter, rigid_seed_merge_stacked, assembly_stage_shells,
+    // assembly_join_parent_frame, assembly_clearance, backbone_rest_ideal, linker_rebuild,
+    // akl_pairing_repair (retired) = 89.
+    assert_eq!(knobs().len(), 89, "the editable-knob count moved");
     assert_eq!(NOT_KNOBS.len(), 3);
 }
 
@@ -256,12 +261,12 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
             validate(&f).expect("the wall validates once the harmonic is off");
             continue;
         }
-        // The same shape for the two older reduced pre-solves. `dom_bend` is adopted and
-        // subsumes both, so turning one of them on alone asks for two pre-solves over the
-        // same coordinates and is refused. A caller that wants the older one turns the
-        // drive off in the same edit, and the refusal says so. Asserted rather than
-        // skipped, so the interaction stays specified here as the others are.
-        if k.name() == "rigid_seed" || k.name() == "rigid_stage" {
+        // The same shape for the older reduced pre-solve. `dom_bend` is adopted and
+        // subsumes it, so turning it on alone asks for two pre-solves over the same
+        // coordinates and is refused. A caller that wants the older one turns the drive
+        // off in the same edit, and the refusal says so. Asserted rather than skipped, so
+        // the interaction stays specified here as the others are.
+        if k.name() == "rigid_stage" {
             let e = validate(&f)
                 .expect_err("a second reduced pre-solve alongside dom_bend must be refused")
                 .to_string();
@@ -394,10 +399,11 @@ fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
 
 #[test]
 fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
-    // `min_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif`, `kl_flank_motif`,
-    // `crossover_rest_source`, `duplex_rest_source`, `motif_lock`,
-    // `motif_lock_unpaired`, `assembly_reference` and `assembly_expand` rebuild the
-    // case: all of them reach `build_case`, the last two through the placement inside it. Every other knob
+    // `min_bp`, `min_kl_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif`,
+    // `kl_flank_motif`, `crossover_rest_source`, `duplex_rest_source`, `motif_lock`,
+    // `motif_lock_unpaired`, `assembly_reference`, `assembly_expand`,
+    // `assembly_palindromic_sites` and `assembly_join_duplex` rebuild the case: all of them
+    // reach `build_case`, the last four through the placement inside it. Every other knob
     // only affects the solve.
     let c: Vec<&str> = knobs().iter().filter(|k| k.changes_the_case).map(|k| k.name()).collect();
     // In `knobs()` declaration order, which is panel order — not sorted.
@@ -414,8 +420,13 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
             "motif_lock",
             "motif_lock_unpaired",
             "motif_lock_validate",
+            "degenerate_step_repair",
+            "assembly_palindromic_sites",
+            "assembly_join_duplex",
+            "assembly_place_all_joins",
             "assembly_expand",
-            "assembly_reference"
+            "assembly_reference",
+            "loop_roles_default"
         ],
         "the case-rebuilding knob set changed"
     );
@@ -590,6 +601,7 @@ fn a_written_assembly_block_reloads_as_the_same_spec() {
                 b: JoinSite { copy: (k + 1) % 3, site: "1".into() },
             })
             .collect(),
+        lattice: None,
     };
     let text = to_config_toml_with(&Flags::adopted(), Some(&spec));
     let back = Config::from_toml(&text).expect("the app's own output must reload");

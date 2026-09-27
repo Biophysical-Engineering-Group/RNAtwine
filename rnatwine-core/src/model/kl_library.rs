@@ -1,10 +1,8 @@
 //! The kissing-loop motif library: which deposited motif describes a loop of a given
 //! length, and the refusal when none does.
 //!
-//! Selection is by motif family and loop length, never by length alone assumed. Each
-//! entry declares the loop length it describes; a loop shorter than an entry is caged on
-//! the shortest entry that covers it, truncated as every template is, and a loop longer
-//! than every entry is refused by name rather than part-caged.
+//! Selection is by motif family and loop length. A loop shorter than an entry is caged on the
+//! shortest covering entry, truncated; a loop longer than every entry is refused by name.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -14,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::model::build::TemplateEntry;
 use crate::model::kissing_loop::KlEdge;
 use crate::model::kl_motif::{FlankCageReport, MotifRefs, WeldCageReport};
-use crate::model::{kl120_motif, kl_motif};
+use crate::model::{akl_motif, kl120_motif, kl_motif};
 
 /// A weld cage builder: `(key, kl_pairs, pairs, have, k, max_gap)`.
 type WeldFn = fn(
@@ -48,6 +46,10 @@ pub struct MotifEntry {
     pub deposit: &'static str,
     /// Coarse sites the entry bakes, loop and stem together.
     pub n_sites: usize,
+    /// Sites of [`MotifEntry::n_sites`] that belong to an abutting stem rather than to
+    /// the loop. Zero for an orphan-helix motif, which abuts no stem; the rest is
+    /// `2 * n_bp`, so the two numbers account for every baked site.
+    pub n_stem_sites: usize,
     /// Unpaired flank sites the entry bakes.
     pub n_flank: usize,
     /// All-pairs cage over the loop sites.
@@ -82,12 +84,28 @@ impl MotifEntry {
 
 /// The library, shortest loop first. Hand-written: a motif is added by writing an entry,
 /// not by a macro over the modules.
-pub static KL_MOTIFS: [MotifEntry; 2] = [
+pub static KL_MOTIFS: [MotifEntry; 3] = [
+    MotifEntry {
+        n_bp: akl_motif::N_BP,
+        source: "aKL motif",
+        deposit: "author model",
+        n_sites: akl_motif::N_SITES,
+        n_stem_sites: 0,
+        n_flank: 0,
+        loop_template: akl_motif::loop_template,
+        register_template: akl_motif::register_template,
+        twist_profile_deg: akl_motif::rung_angle_profile,
+        rung_nm: akl_motif::rung_nm,
+        ext_site: akl_motif::ext_site,
+        weld_edges: akl_motif::weld_edges,
+        flank_edges: akl_motif::flank_edges,
+    },
     MotifEntry {
         n_bp: kl_motif::N_BP,
         source: "KL motif",
         deposit: "7PTQ",
         n_sites: kl_motif::N_SITES,
+        n_stem_sites: 8,
         n_flank: kl_motif::N_FLANK,
         loop_template: kl_motif::loop_template,
         register_template: kl_motif::register_template,
@@ -102,6 +120,7 @@ pub static KL_MOTIFS: [MotifEntry; 2] = [
         source: "KL120 motif",
         deposit: "1BJ2",
         n_sites: kl120_motif::N_SITES,
+        n_stem_sites: 4,
         n_flank: 0,
         loop_template: kl120_motif::loop_template,
         register_template: kl120_motif::register_template,
@@ -115,9 +134,12 @@ pub static KL_MOTIFS: [MotifEntry; 2] = [
 
 /// The default entry - the one a loop the library does not describe by length is reported
 /// against, and the one whose references a case carries before any loop is assigned.
+///
+/// Named by length, not by position: the array is ordered shortest first, so a shorter
+/// entry added at the front must not silently become every unassigned loop's reference.
 #[must_use]
 pub fn default_entry() -> &'static MotifEntry {
-    &KL_MOTIFS[0]
+    exact(kl_motif::N_BP).expect("the library always carries the six-base-pair entry")
 }
 
 /// Loop lengths the library describes, ascending.

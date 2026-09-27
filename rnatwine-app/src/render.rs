@@ -1,10 +1,11 @@
-//! GPU layer: pipelines, instance buffers, offscreen target, pick buffer.
+//! GPU layer: pipelines, instance buffers, offscreen target, pick buffer. Knows spheres,
+//! cylinders and ids only; meaning lives in `rnatwine_run::scene`.
 //!
-//! Representation-agnostic: knows spheres, cylinders and ids; meaning lives in `rnatwine_run::scene`.
+//! Spheres default to ray-traced impostors (4 verts/sphere, 14/bond, analytic intersection
+//! in the fragment shader; an instanced mesh path via [`SphereMode`]). Depth is
+//! `Depth32Float`: impostors write `frag_depth`, which a 24-bit target visibly quantises.
 //!
-//! Sphere rendering defaults to ray-traced impostors (4 verts/sphere, 14/bond, analytic intersection in the fragment shader); an instanced mesh path is available via [`SphereMode`].
-//!
-//! Depth target is `Depth32Float`: impostor shaders write `frag_depth` explicitly, and a 24-bit fixed-point target visibly quantises those writes at sphere-cylinder joints.
+//! Long-form notes: docs/app.md
 
 use std::borrow::Cow;
 
@@ -31,7 +32,6 @@ pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unor
 pub struct Uniforms {
     /// View matrix, column-major.
     pub view: [[f32; 4]; 4],
-    /// Projection matrix.
     pub proj: [[f32; 4]; 4],
     /// Their product.
     pub view_proj: [[f32; 4]; 4],
@@ -88,11 +88,9 @@ pub struct CylinderInstance {
     pub b: [f32; 3],
     /// Padding to keep `colour_a` 16-byte aligned.
     pub _pad: f32,
-    /// Colour at `a`.
     pub colour_a: [f32; 3],
     /// Nucleotide index at `a`.
     pub id_a: u32,
-    /// Colour at `b`.
     pub colour_b: [f32; 3],
     /// Nucleotide index at `b`.
     pub id_b: u32,
@@ -211,7 +209,6 @@ impl GrowBuffer {
 pub struct DrawData {
     /// Spheres, drawn first.
     pub spheres: Vec<SphereInstance>,
-    /// Cylinders.
     pub cylinders: Vec<CylinderInstance>,
 }
 

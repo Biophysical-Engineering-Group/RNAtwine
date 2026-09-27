@@ -11,11 +11,8 @@ use crate::solve::neighbor::{pairs_within, VerletList};
 use crate::solve::ElasticModel;
 use std::collections::{BTreeMap, HashSet};
 
-/// Repulsion onset, nm.
-///
-/// Sits below the designed-contact distance so correct geometry is never
-/// pushed apart; only closer approaches are penalised. Raise it only together
-/// with [`designed_contacts`].
+/// Repulsion onset, nm: below the designed-contact distance so correct geometry is never
+/// pushed apart. Raise it only together with [`designed_contacts`].
 pub const CONTACT_GAP_NM: f64 = 0.42;
 
 /// Repulsion stiffness, pN/nm.
@@ -52,7 +49,7 @@ pub const D_FLOOR_NM: f64 = 0.20;
 /// Which functional form the repulsion takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
-    /// `0.5 k (gap - d)^2`. Bounded, the original, and `for_model`'s default.
+    /// `0.5 k (gap - d)^2`. Bounded; `for_model`'s default.
     #[default]
     Quadratic,
     /// `eps ((gap/d)^n - 1)`, linearised below [`D_FLOOR_NM`]. Divergent, so
@@ -118,7 +115,6 @@ pub struct ContactTerm {
     /// Pairs never repelled: the model's bonded/triple pairs and, in
     /// [`DesignedMode::Exclude`], its designed contacts.
     pub exclude: HashSet<(usize, usize)>,
-    /// Which functional form.
     pub mode: Mode,
     /// Softcore exponent.
     pub n_soft: i32,
@@ -126,9 +122,8 @@ pub struct ContactTerm {
     pub eps_soft: f64,
     /// Softcore inward linearisation distance.
     pub d_floor: f64,
-    /// Designed pairs with their own onsets, in [`DesignedMode::Floor`].
-    /// A `BTreeMap` rather than a hash map: iteration order affects the last
-    /// bits of the summed total.
+    /// Designed pairs with their own onsets, in [`DesignedMode::Floor`]; a `BTreeMap` because
+    /// iteration order affects the summed total.
     pub floors: BTreeMap<(usize, usize), f64>,
     verlet: VerletList,
 }
@@ -187,13 +182,11 @@ impl ContactTerm {
         self.verlet.pairs(pos, &self.exclude)
     }
 
-    /// Rebuild count.
     #[must_use]
     pub fn n_rebuild(&self) -> usize {
         self.verlet.n_rebuild
     }
 
-    /// Evaluation count.
     #[must_use]
     pub fn n_eval(&self) -> usize {
         self.verlet.n_eval
@@ -309,9 +302,7 @@ impl ContactTerm {
         pairs_within(pos, cut).into_iter().filter(|pair| !self.exclude.contains(pair)).count()
     }
 
-    /// Does the cached list give the same answer as a fresh one?
-    ///
-    /// Checks that the Verlet skin logic isn't silently dropping contacts.
+    /// Whether the cached list gives the same answer as a fresh one (the Verlet skin check).
     #[must_use]
     pub fn verify_cache(&mut self, pos: &Positions, tol: f64) -> bool {
         let (e_cached, g_cached) = self.energy_gradient(pos);

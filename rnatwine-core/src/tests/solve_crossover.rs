@@ -438,3 +438,126 @@ fn inside_the_band_uncapped_is_still_free() {
         assert!(g.iter().all(|&x| x == 0.0));
     }
 }
+
+/// Two right-handed hairpin stems of `m` pairs whose axes, each pointing away from the
+/// loop at the origin, meet at `180 - bend_deg`. Numbered as real hairpins: side A's pair
+/// `k` (0 = closing the loop) is `(m - 1 - k, m + k)`, side B's the same offset by `2m`.
+fn two_stems(m: usize, bend_deg: f64) -> (Positions, Vec<(usize, usize)>, AngleRecord) {
+    let (rise, twist, rad) = (0.28, 32.7_f64.to_radians(), 0.9);
+    let half = bend_deg.to_radians() / 2.0;
+    let mut rows: Vec<Vec3> = vec![[0.0; 3]; 4 * m];
+    let mut pairs = Vec::new();
+    for (side, sgn) in [(0usize, 1.0_f64), (1, -1.0)] {
+        let ax = [sgn * half.cos(), half.sin(), 0.0];
+        let e1 = [0.0, 0.0, 1.0];
+        let e2 = crate::linalg::cross(ax, e1);
+        for k in 0..m {
+            let c0 = scale(ax, 1.0 + rise * k as f64);
+            let ph = twist * k as f64;
+            let at = |p: f64| {
+                crate::linalg::add(
+                    c0,
+                    crate::linalg::add(scale(e1, rad * p.cos()), scale(e2, rad * p.sin())),
+                )
+            };
+            let (i, j) = (side * 2 * m + m - 1 - k, side * 2 * m + m + k);
+            rows[i] = at(ph);
+            rows[j] = at(ph + 2.6);
+            pairs.push((i, j));
+        }
+    }
+    let rec = AngleRecord {
+        far_a: (0..2 * m).collect(),
+        mid: vec![m - 1, m, 3 * m - 1, 3 * m],
+        far_b: (2 * m..4 * m).collect(),
+        built_angle_deg: 0.0,
+        bodies: None,
+        kl: None,
+    };
+    (Positions::from_rows(&rows), pairs, rec)
+}
+
+#[test]
+fn stem_axes_of_coaxial_stems_read_straight_and_a_bend_reads_as_its_angle() {
+    for (bend, want) in [(0.0, 180.0), (20.0, 160.0)] {
+        let (pos, pairs, rec) = two_stems(6, bend);
+        let t = KlAxisTerm::from_records(
+            &pos,
+            &pairs,
+            std::slice::from_ref(&rec),
+            6,
+            KL_COAX_K,
+            None,
+            1.0,
+        );
+        assert_eq!(t.len(), 1);
+        let a = t.angles_deg(&pos)[0];
+        assert!((a - want).abs() < 1e-6, "bend {bend}: stems read {a}, want {want}");
+    }
+}
+
+#[test]
+fn the_axis_term_gradient_matches_central_differences() {
+    let (pos, pairs, rec) = two_stems(6, 27.0);
+    for cap in [None, Some(KL_COAX_CAP_KCAL)] {
+        let t = KlAxisTerm::from_records(
+            &pos,
+            &pairs,
+            std::slice::from_ref(&rec),
+            6,
+            KL_COAX_K,
+            cap,
+            6.0,
+        );
+        let eg = |p: &Positions| {
+            let mut tt = t.clone();
+            let mut g = vec![0.0; 3 * p.len()];
+            let e = crate::solve::Term::energy_gradient(&mut tt, p, &mut g);
+            (e, g)
+        };
+        let ginf = eg(&pos).1.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
+        assert!(ginf > 1.0, "cap {cap:?}: the fixture exerts no force ({ginf:e})");
+        let (worst, rel) =
+            crate::solve::termcheck::central_difference_max_abs(&pos, eg, 1e-6, None);
+        assert!(
+            rel < 1e-6,
+            "cap {cap:?}: worst gradient error {worst:e}, {rel:e} of |g|inf {ginf:e}"
+        );
+    }
+}
+
+#[test]
+fn a_stem_is_walked_only_through_stacked_pairs_and_stops_at_its_end_or_reach() {
+    use std::collections::HashMap;
+    // closing pair (10, 20), stacked to (8, 22); (7, 23) missing (a bulge), (6, 24) beyond it
+    let pm: HashMap<usize, usize> =
+        [(10, 20), (9, 21), (8, 22), (6, 24)].iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
+    assert_eq!(stacked_stem(&pm, (10, 20), 8), vec![(10, 20), (9, 21), (8, 22)]);
+    assert_eq!(stacked_stem(&pm, (10, 20), 2), vec![(10, 20), (9, 21)]);
+    // a 1 bp stem is just its closing pair
+    let pm1: HashMap<usize, usize> = [(5, 9), (9, 5)].into_iter().collect();
+    assert_eq!(stacked_stem(&pm1, (5, 9), 8), vec![(5, 9)]);
+}
+
+#[test]
+fn a_loop_on_a_stem_under_three_stacked_pairs_is_skipped_and_counted() {
+    let (pos, mut pairs, rec) = two_stems(6, 10.0);
+    // break side A after its second pair: drop pair k = 2, (6 - 1 - 2, 6 + 2) = (3, 8)
+    pairs.retain(|&p| p != (3, 8));
+    let t =
+        KlAxisTerm::from_records(&pos, &pairs, std::slice::from_ref(&rec), 6, KL_COAX_K, None, 1.0);
+    assert_eq!((t.len(), t.n_short), (0, 1));
+    // a reach longer than the stems is harmless: the walk stops at the 6th pair
+    let (pos, pairs, rec) = two_stems(6, 10.0);
+    let t = KlAxisTerm::from_records(
+        &pos,
+        &pairs,
+        std::slice::from_ref(&rec),
+        10,
+        KL_COAX_K,
+        None,
+        1.0,
+    );
+    assert_eq!((t.len(), t.n_short), (1, 0));
+    assert_eq!(t.recs[0].a.len(), 6);
+}

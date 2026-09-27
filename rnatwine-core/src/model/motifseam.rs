@@ -1,12 +1,8 @@
 //! Brace the base-pair step where a caged motif meets its flanking helix.
 //!
-//! A cage declares distances between two of its OWN sites only and the stack machinery
-//! rests a step on the design's drawing, so a member with exactly one endpoint inside a
-//! cage has no rest from either authority. This module gives those members the ideal
-//! A-form duplex: lengths in nm, bend rest angles in radians.
-//!
-//! Only members that straddle are touched, so a cage keeps every structure wholly inside
-//! it and the helix keeps every structure wholly outside it.
+//! A cage declares distances between its OWN sites only, and the stack machinery rests a
+//! step on the drawing, so a member with one endpoint inside a cage has no rest from either.
+//! This module gives those straddling members the ideal A-form duplex (nm, radians).
 //!
 //! Long-form notes: docs/physics.md
 
@@ -17,11 +13,9 @@ use crate::geom::Positions;
 use crate::model::helixfit::{duplex_rests, strand_step_nm, strand_turn_rad, HelixParams};
 use crate::solve::elastic::ElasticModel;
 
-/// A base-pair step with one pair wholly inside a cage and the other wholly outside.
-///
-/// `lo` and `hi` are in the builder's step orientation, `lo = (i, j)` and
-/// `hi = (i + 1, j - 1)`, so the two cross-diagonals are named the same way the builder
-/// names them: twist-dominant `(lo.0, hi.1)`, bend-sensitive `(hi.0, lo.1)`.
+/// A base-pair step with one pair wholly inside a cage and the other wholly outside, in the
+/// builder's orientation `lo = (i, j)`, `hi = (i + 1, j - 1)`: twist-dominant diagonal
+/// `(lo.0, hi.1)`, bend-sensitive `(hi.0, lo.1)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundaryStep {
     /// The `(i, j)` pair of the step.
@@ -51,10 +45,8 @@ pub struct BoundaryBrace {
     pub max_move_nm: f64,
     /// Largest `|built rest - ideal|` written over a bending triple, degrees.
     pub max_angle_move_deg: f64,
-    /// `(edge index, the length the rest carried before)` per stretch member written, so
-    /// the rest continuation can walk the move rather than applying it at once. A
-    /// boundary backbone step can be drawn more than 11 nm long, and pulling it to the
-    /// ideal in one go kills the line search at the first iteration.
+    /// `(edge index, previous rest)` per stretch member written, so the rest continuation can
+    /// walk a long move (a boundary step can be drawn over 11 nm) rather than apply it at once.
     pub from_built: Vec<(usize, f64)>,
     /// Pairs with exactly ONE endpoint caged. A cage edge crosses such a pair, so the
     /// step has no side to call outside and is not braced. Never silent.
@@ -75,12 +67,9 @@ impl BoundaryBrace {
     }
 }
 
-/// Base-pair steps that cross a cage boundary.
-///
-/// `sites` is the nucleotide set the declared-motif cages govern. A step qualifies when
-/// one of its two pairs has both endpoints in `sites` and the other has neither; a pair
-/// split across the boundary is counted and skipped, because neither of its sides is the
-/// outside.
+/// Base-pair steps that cross a cage boundary: one pair has both endpoints in `sites` (the
+/// declared-motif cages' nucleotides) and the other neither. A pair split across the
+/// boundary is counted and skipped.
 #[must_use]
 pub fn boundary_steps(
     pairs: &[(usize, usize)],
@@ -111,14 +100,9 @@ pub fn boundary_steps(
 /// Write the ideal duplex onto every straddling member of every boundary step.
 ///
 /// A member whose rest moves further than `min_stage_move_nm` is recorded on
-/// [`BoundaryBrace::from_built`] for the rest continuation to walk, on the same threshold
-/// and for the same reason the duplex retarget stages its own moves; a shorter move is
-/// applied at once, like every other rest correction.
-///
-/// `pairs` is the design's pair list, `sites` the caged nucleotides, `k_diag_t` and
-/// `k_diag_b` the builder's two diagonal stiffnesses and `k_backbone` its backbone
-/// stiffness — used only where a member is MISSING and has to be appended, which a
-/// design whose boundary step is a complete duplex step never needs.
+/// [`BoundaryBrace::from_built`] for the rest continuation to walk; a shorter move is
+/// applied at once. `k_diag_t`, `k_diag_b` and `k_backbone` are used only where a member is
+/// MISSING and has to be appended.
 ///
 /// # Errors
 /// Propagates from [`ElasticModel::append_bend_triples`].
@@ -192,9 +176,8 @@ pub fn brace(
         }
     }
 
-    // The bending triples the step's four nucleotides centre, on both strands. A triple
-    // is braced only where its three nucleotides are three consecutive base pairs, which
-    // is what makes the ideal duplex the authority on its angle.
+    // The bending triples the step's four nucleotides centre, on both strands, braced only
+    // where the three nucleotides are three consecutive base pairs.
     let partner: HashMap<usize, usize> =
         pairs.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
     let mut triple_of: HashMap<(usize, usize, usize), usize> = HashMap::new();

@@ -1,11 +1,10 @@
 //! The outer KL-to-stem linker step: rest-length and stiffness retargeting.
 //!
-//! `apply_linker` is disabled by default and is not part of the adopted
-//! pipeline configuration.
+//! `apply_linker` is disabled by default and not on the adopted path. A backbone spring at
+//! k = 2631 pN/nm resting at 8.30 A against a normal 5.09 A step makes a long bond at the
+//! KL-stem seam, and stretches the step before it.
 //!
-//! A backbone spring at k = 2631 pN/nm resting at 8.30 A against a normal
-//! 5.09 A step produces a long bond at the KL-stem seam; the step before it
-//! is also stretched relative to an ordinary backbone step.
+//! Long-form notes: docs/term_reference.md
 
 use crate::io::pyfurnace_pk::KissingLoop;
 use crate::solve::elastic::ElasticModel;

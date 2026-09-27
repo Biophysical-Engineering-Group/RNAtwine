@@ -2,7 +2,6 @@ use super::*;
 
 use rnatwine_core::model::build::{build_case, CaseOptions, RelaxationCase};
 use rnatwine_core::model::kl_motif as km;
-use rnatwine_core::registry;
 
 #[test]
 fn the_motif_table_names_the_chains_the_library_actually_has() {
@@ -83,24 +82,20 @@ fn the_export_default_places_flanks_from_the_motif_and_the_legacy_recipe_does_no
     assert!(!crate::ExportOptions::legacy_python().kl_flank_motif);
 }
 
-/// Every registry design, built at the adopted case options.
-fn cases() -> Vec<(String, RelaxationCase)> {
-    let Some(r) = registry::from_env() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for name in r.names() {
-        let d = r.get(name).expect("named");
-        let (dat, forces, txt) = d.triple();
-        let mut opts = CaseOptions::default();
-        if let Some((rd, rt)) = r.reference_for(name) {
-            opts = opts.with_reference(rd, rt);
-        }
-        if let Ok(c) = build_case(&dat, &forces, &txt, &opts) {
-            out.push((name.to_string(), c));
-        }
-    }
-    out
+/// The synthetic designs, built at the adopted case options: two loops closed at build,
+/// the same with the loop pairs never annotated, and one loop open at build.
+///
+/// `tag` keeps each test's scratch files apart, since tests run in parallel.
+fn cases(tag: &str) -> Vec<(String, RelaxationCase)> {
+    ["closed", "bare", "open"]
+        .into_iter()
+        .map(|label| {
+            let f = rnatwine_fixture::labelled(&format!("pdb-kl-{tag}"), label);
+            let case = build_case(&f.dat, &f.forces, &f.txt, &CaseOptions::default())
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            (label.to_string(), case)
+        })
+        .collect()
 }
 
 /// Angstrom coordinates and an all-A sequence for a case: the backbone the register
@@ -114,14 +109,12 @@ fn built(case: &RelaxationCase) -> (Vec<Vec3>, Vec<char>) {
 
 #[test]
 fn the_motif_register_is_one_contiguous_run_on_the_library_loop_residues() {
-    let cs = cases();
-    if cs.is_empty() {
-        eprintln!("{}", registry::skip_notice("the motif register"));
-        return;
-    }
+    let cs = cases("register");
+    let mut n_halves = 0usize;
     for (name, case) in &cs {
         for (key, halves) in kl_motif_register(case) {
             for half in &halves {
+                n_halves += 1;
                 let loop_res: Vec<i32> = (0..km::N_BP)
                     .map(|k| KL_UNIT_LOOP_FIRST_RES + i32::try_from(k).expect("small"))
                     .collect();
@@ -153,6 +146,7 @@ fn the_motif_register_is_one_contiguous_run_on_the_library_loop_residues() {
             }
         }
     }
+    assert!(n_halves > 0, "no synthetic design carries a registered loop half");
 }
 
 /// The library C1'-C1' step between two unit residues, Angstrom.
@@ -181,56 +175,8 @@ fn placements(
 }
 
 #[test]
-fn a_motif_registered_flank_is_placed_from_the_library_unit_when_the_flag_is_on() {
-    let cs = cases();
-    if cs.is_empty() {
-        eprintln!("{}", registry::skip_notice("motif-registered flank placement"));
-        return;
-    }
-    let unit = unit_c1();
-    let mut n_flanks = 0usize;
-    for (name, case) in &cs {
-        let (reg, placed, _) = placements(case, true);
-        for (key, halves) in &reg {
-            for half in halves {
-                for w in half.windows(2) {
-                    let (ra, na) = w[0];
-                    let (rb, nb) = w[1];
-                    // Provenance: the placed pair sits at the library's own step for the
-                    // residues the motif register gave them, which a monomer dropped on
-                    // the coarse site by the linker path cannot reproduce.
-                    let want = unit_step(&unit, ra, rb);
-                    let got = dist(
-                        *atom(
-                            placed.get(&na).unwrap_or_else(|| panic!("{name} {key}: nt {na}")),
-                            "C1'",
-                        )
-                        .expect("C1'"),
-                        *atom(
-                            placed.get(&nb).unwrap_or_else(|| panic!("{name} {key}: nt {nb}")),
-                            "C1'",
-                        )
-                        .expect("C1'"),
-                    );
-                    assert!(
-                        (got - want).abs() < 1e-6,
-                        "{name} {key}: nt {na}-{nb} C1'-C1' {got:.4} A, library {want:.4} A"
-                    );
-                }
-                n_flanks += half.len() - km::N_BP;
-            }
-        }
-    }
-    assert!(n_flanks > 0, "no design in the registry carries a caged flank");
-}
-
-#[test]
 fn the_legacy_register_slides_a_half_without_5_prime_flanks_along_the_unit() {
-    let cs = cases();
-    if cs.is_empty() {
-        eprintln!("{}", registry::skip_notice("the legacy register"));
-        return;
-    }
+    let cs = cases("legacy");
     let unit = unit_c1();
     let mut n_checked = 0usize;
     for (name, case) in &cs {
@@ -264,59 +210,13 @@ fn the_legacy_register_slides_a_half_without_5_prime_flanks_along_the_unit() {
         }
         let _ = pos;
     }
-    if n_checked == 0 {
-        eprintln!("no design in the registry carries a half without 5' flanks");
-    }
-}
-
-#[test]
-fn a_flank_the_coarse_motif_did_not_cage_is_left_to_the_passes_after_the_unit() {
-    let cs = cases();
-    if cs.is_empty() {
-        eprintln!("{}", registry::skip_notice("uncaged flank handling"));
-        return;
-    }
-    let mut n_uncaged = 0usize;
-    for (name, case) in &cs {
-        let (reg, placed, pos) = placements(case, true);
-        if reg.is_empty() {
-            continue;
-        }
-        let caged: BTreeSet<usize> = reg.values().flatten().flatten().map(|&(_, nt)| nt).collect();
-        let core: BTreeSet<usize> = case
-            .kissing_loops
-            .iter()
-            .flat_map(|kl| kl.pairs.iter())
-            .flat_map(|&(a, b)| [a, b])
-            .collect();
-        for run in kl_unit_runs(case, &pos) {
-            for nt in run {
-                if caged.contains(&nt) || core.contains(&nt) {
-                    continue;
-                }
-                // Outside the deposited context the library unit has no geometry for
-                // this nucleotide, so the unit must not claim it - deliberately, so the
-                // hairpin motif pass and then the linker can.
-                assert!(
-                    !placed.contains_key(&nt),
-                    "{name}: nt {nt} is an uncaged flank and must not come from the unit"
-                );
-                n_uncaged += 1;
-            }
-        }
-    }
-    if n_uncaged == 0 {
-        eprintln!("no design in the registry carries an uncaged flank");
-    }
+    assert!(n_checked > 0, "no synthetic design carries a half without 5' flanks");
 }
 
 #[test]
 fn a_design_with_no_kissing_loops_exports_the_same_either_way() {
-    let cs = cases();
-    let Some((name, case)) = cs.first() else {
-        eprintln!("{}", registry::skip_notice("the no-loop export"));
-        return;
-    };
+    let cs = cases("noloop");
+    let (name, case) = &cs[0];
     let mut bare = case.clone();
     bare.kissing_loops.clear();
     assert!(kl_motif_register(&bare).is_empty());

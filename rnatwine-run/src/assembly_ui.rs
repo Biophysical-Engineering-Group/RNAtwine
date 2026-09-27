@@ -1,10 +1,8 @@
-//! The multimer panel's logic, with no GUI in it: which connectors a design declares,
-//! the two join layouts a front end offers, and the checks that refuse a contradictory
-//! setup before a solve starts.
+//! The multimer panel's logic, with no GUI in it: which connectors a design declares, the
+//! two join layouts a front end offers, and the checks that refuse a contradictory setup.
 //!
-//! The generated join list is a convenience over `[[assembly.join]]`, never a
-//! replacement: [`infer`] recovers the controls from a file when it can and says so
-//! when it cannot, so a branching topology stays loadable and editable as a file.
+//! The generated join list is a convenience over `[[assembly.join]]`, never a replacement:
+//! [`infer`] recovers the controls from a file when it can and says so when it cannot.
 //!
 //! Long-form notes: docs/assembly.md
 
@@ -37,11 +35,9 @@ impl Topology {
     }
 }
 
-/// The panel's own state: a copy count, the promoted sites, and the topology.
-///
-/// A site NOT named here stays internal, which is the design's own behaviour — so an
-/// empty `promoted` with `copies = 1` is the identity and writes no `[assembly]` block
-/// at all.
+/// The panel's own state: a copy count, the promoted sites, and the topology. A site NOT
+/// named here stays internal, so an empty `promoted` with `copies = 1` is the identity and
+/// writes no `[assembly]` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     /// Copies to build.
@@ -50,24 +46,28 @@ pub struct Layout {
     pub promoted: Vec<String>,
     /// Ring or chain.
     pub topology: Topology,
+    /// For a promoted site, the site it pairs with on the NEXT copy when that is not itself:
+    /// copy `k`'s `site` joins copy `k + 1`'s `partners[site]`. Absent is the same site.
+    pub partners: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Layout {
-    /// One copy, nothing promoted — the identity, and what a design with no assembly
-    /// block has always done.
+    /// One copy, nothing promoted: the identity.
     fn default() -> Self {
-        Self { copies: 1, promoted: Vec::new(), topology: Topology::Ring }
+        Self {
+            copies: 1,
+            promoted: Vec::new(),
+            topology: Topology::Ring,
+            partners: std::collections::BTreeMap::new(),
+        }
     }
 }
 
 impl Layout {
-    /// The `[assembly]` block this layout means, or `None` for the identity.
-    ///
-    /// The copy loop is outermost and the site loop inner, so a two-site pentamer comes
-    /// out as `0-1` for each site, then `1-2` for each, and so on. Both ends of a join
-    /// name the same site: promoting a connector makes copy `k`'s forward half pair
-    /// with copy `k + 1`'s reverse half of the same loop, which is the pairing the
-    /// design already declares, moved between copies.
+    /// The `[assembly]` block this layout means, or `None` for the identity. Copy loop outer,
+    /// site loop inner. Both ends of a join name the same site: copy `k`'s forward half pairs
+    /// copy `k + 1`'s reverse half of the same loop, the design's own pairing moved between
+    /// copies.
     #[must_use]
     pub fn to_spec(&self) -> Option<AssemblySpec> {
         if self.copies <= 1 || self.promoted.is_empty() {
@@ -82,36 +82,41 @@ impl Layout {
             for site in &self.promoted {
                 joins.push(Join {
                     a: JoinSite { copy: k, site: site.clone() },
-                    b: JoinSite { copy: (k + 1) % self.copies, site: site.clone() },
+                    b: JoinSite {
+                        copy: (k + 1) % self.copies,
+                        site: self.partners.get(site).unwrap_or(site).clone(),
+                    },
                 });
             }
         }
-        Some(AssemblySpec { copies: self.copies, joins })
+        Some(AssemblySpec { copies: self.copies, joins, lattice: None })
     }
 }
 
-/// Recover a [`Layout`] from a join list, when the generator reproduces it exactly.
-///
-/// `None` for anything the two controls cannot express — a branching topology, joins
-/// between different sites, an irregular copy order. The caller must then keep the file's
-/// own list and say the controls do not describe it, rather than silently rewriting it.
+/// Recover a [`Layout`] from a join list, when the generator reproduces it exactly. `None`
+/// for anything the controls cannot express (branching, cross-site joins, irregular order);
+/// the caller then keeps the file's own list and says the controls do not describe it.
 #[must_use]
 pub fn infer(spec: &AssemblySpec) -> Option<Layout> {
-    // Sites in order of first appearance, from the joins that name one site at both
-    // ends. A join across two different sites is outside the generator by definition.
+    // Sites in order of first appearance, from joins naming one site at both ends; a site may
+    // pair with a different one on the next copy, but always the same one.
     let mut promoted: Vec<String> = Vec::new();
+    let mut partners = std::collections::BTreeMap::new();
     for j in &spec.joins {
-        if j.a.site != j.b.site {
-            return None;
+        match partners.get(&j.a.site) {
+            Some(p) if p != &j.b.site => return None,
+            _ => {}
         }
+        partners.insert(j.a.site.clone(), j.b.site.clone());
         if !promoted.iter().any(|s| s == &j.a.site) {
             promoted.push(j.a.site.clone());
         }
     }
+    partners.retain(|a, b| a != b);
     // A wrap-around join from the last copy back to the first is what makes it a ring.
     let wraps = spec.joins.iter().any(|j| j.a.copy + 1 == spec.copies && j.b.copy == 0);
     let topology = if wraps { Topology::Ring } else { Topology::Chain };
-    let layout = Layout { copies: spec.copies, promoted, topology };
+    let layout = Layout { copies: spec.copies, promoted, topology, partners };
     // Regenerated and compared in full, order included: the inference is a guess and
     // this is what turns it into a fact.
     (layout.to_spec().as_ref() == Some(spec)).then_some(layout)
@@ -161,11 +166,8 @@ impl Connector {
     }
 }
 
-/// Every connector a design declares, fully declared ones first, each in file order.
-///
-/// Read from the design's own `.txt`, so the panel offers what exists rather than what
-/// the user remembers. A promoted connector is almost always an `Internal` one: promoting
-/// it is what moves a pairing the design closes inside a copy out between copies.
+/// Every connector a design declares, fully declared ones first, each in file order, read
+/// from the design's own `.txt`.
 ///
 /// # Errors
 /// Propagates the pseudoknot reader.
@@ -186,15 +188,10 @@ pub fn connectors(files: &DesignFiles) -> Result<Vec<Connector>> {
     Ok(out)
 }
 
-/// Refuse a setup that cannot mean anything, naming the problem.
+/// Refuse a setup that cannot mean anything, naming the problem. Every message is returned,
+/// not just the first; an empty result means the build will accept the spec.
 ///
-/// Every message is returned, not just the first: a panel that reports one error at a
-/// time makes the user solve a puzzle. An empty result means the spec is one the build
-/// will accept.
-///
-/// Three checks beyond [`AssemblySpec::check`]'s own (which covers zero copies, a copy
-/// index the run does not have, a join of a site to itself, a `(copy, site, half)` used
-/// twice, and several copies with nothing joining them):
+/// Three checks beyond [`AssemblySpec::check`]'s own:
 ///
 /// - a site the design does not declare, which would otherwise fail deep in the build;
 /// - a copy no join reaches, which is separate solves wearing one config;
@@ -222,9 +219,8 @@ pub fn validate(spec: &AssemblySpec, declared: &[Connector], topology: Topology)
             if have.is_empty() { "none".to_string() } else { have.join(", ") }
         ));
     }
-    // A promoted site listed twice is the same site supplying two forward halves, which
-    // `check` already refuses — but only once a spec exists. The panel's own list is
-    // checked here so the message names the control rather than the generated join.
+    // A promoted site listed twice is refused by `check` only once a spec exists; checked here
+    // so the message names the control rather than the generated join.
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for j in &spec.joins {
         *seen.entry(j.a.site.as_str()).or_default() += 1;

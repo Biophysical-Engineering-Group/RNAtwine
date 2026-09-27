@@ -37,14 +37,14 @@ These were run on macOS/arm64 and passed:
   facts, and they are what this workflow gates on — consistent with the rule in
   the bullet above: gate on the exit status, never on a count scraped from output.
 * `cargo build --workspace --release` — clean.
-* `cargo test --workspace --release` — **713 passing, 0 failed, 12 ignored**,
-  both with the parity reference dumps and a design registry present and without
-  them. **But without them 103 of the 713 assert nothing**: they print `SKIP:` and
-  return, which cargo counts as a pass. CI runs on a clean checkout with no design
-  registry, so CI's green means 610 real assertions plus 103 skips. With
-  `RNATWINE_DESIGNS` set the split is 634 asserting / 79 skipping. Counts are
-  measured single-threaded; a parallel run miscounts the skips. See README.md,
-  "Parity references".
+* `cargo test --workspace --release` — **1065 passing, 0 failed, 2 ignored**,
+  measured single-threaded, and identical with `RNATWINE_DESIGNS` and
+  `RNATWINE_ASSEMBLY_CONFIGS` set or unset. **The shipped suite never reads design
+  data**, reference dumps or assembly configs: every test runs on synthetic designs
+  written by `rnatwine-fixture`, or on files in this repository. Nothing skips, so
+  CI's green on a clean checkout is every test asserting. Tests that need the
+  designs the program was developed on are kept with that data, outside this
+  repository.
 * `cargo tree -p rnatwine-cli` — contains **no** `eframe`/`wgpu`/`egui`/`rfd`/
   `winit`. The `headless` job's guard step was checked both ways: the regex
   matches 10 lines of `cargo tree -p rnatwine-app` (so it can fail) and 0 lines
@@ -61,8 +61,12 @@ These were run on macOS/arm64 and passed:
   same sequence gave 6.1 MB; this is the re-measured figure.)
 * Both YAML files parse (PyYAML `safe_load`); job/step/matrix structure listed
   and every step is a well-formed mapping.
-* `cargo test --workspace --release -- --ignored` — the 11 slow tests:
-  **11 passing, 0 failed** (with the dumps present).
+* `cargo test --workspace --release -- --ignored` — the 2 ignored tests, both on
+  synthetic data: **1 passing, 1 failed.**
+  `what_bracing_a_seam_is_worth_as_persistence_length` passes;
+  `an_iteration_cap_below_what_the_design_needs_reports_iteration_cap`
+  (`rnatwine-run/tests/params_rerun.rs`) fails because its uncapped solve terminates
+  `abnormal` where the test asserts `converged`. Neither reads design data.
 * Every path referenced by either workflow exists in the repo.
 
 ## Verified by inspection only
@@ -150,15 +154,13 @@ time out but may be slow enough to notice.
 *Fix:* none needed; if it becomes annoying, split `elastic_parity` into its own
 job.
 
-**7. A parity test panics instead of skipping.**
-The reference dumps are not in the repo and every parity test is supposed to skip
-without them. Ten test files were audited and five needed fixing (`kl_parity`,
-`parser_parity`, `structural_parity`, `export_parity`, `writer_parity` each had
-an all-or-nothing assertion that is correct WITH the data and vacuous without
-it). If one was missed, CI fails with a panic naming a missing `.json` or an
-`assert!(checked >= N)`.
-*Fix:* guard that assertion on the refs directory existing, as those five now do
-— `if !refs_present() { return; }` after the loop.
+**7. A test reads data the repository does not ship.**
+The shipped suite reads no design data, no reference dumps and no assembly configs,
+and nothing in it skips. A test added later that reads `RNATWINE_DESIGNS`, or a file
+outside the repository, would pass on a machine that has the data and fail on CI (or,
+if written to skip, read green while asserting nothing).
+*Fix:* write it on a synthetic design from `rnatwine-fixture`; a test that genuinely
+needs a real design belongs with the dev tests beside the data, not in this repository.
 
 **8. `Swatinem/rust-cache@v2` cache miss on first run.**
 Not a failure — the first run of each job populates the cache and is slow (the

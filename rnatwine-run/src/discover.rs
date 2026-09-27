@@ -16,12 +16,10 @@ use rnatwine_core::units::{KL_TARGET_NM, OXU_TO_NM};
 
 use crate::session::DesignFiles;
 
-/// Tolerance on a formed kissing-loop pair distance, nm.
-/// Matches the `build_case` default so this module and the builder cannot drift apart.
+/// Tolerance on a formed kissing-loop pair distance, nm; the `build_case` default.
 pub const KL_TOL_NM: f64 = 0.15;
 
-/// Minimum base pairs for a dot-bracket helix to be a template candidate.
-/// Must match the value `build_case` passes to `pk_helices_from_structure`.
+/// Minimum base pairs for a dot-bracket helix template candidate; the `build_case` value.
 pub const TEMPLATE_MIN_BP: usize = 6;
 
 /// Where a design's KL template will come from when it is built.
@@ -61,9 +59,8 @@ impl TemplateSource {
             Self::DotBracket { n_closed, n_total } => {
                 format!("dot-bracket ({n_closed}/{n_total} helices closed)")
             }
-            // Must not print "needs a reference" here — it does not; see the
-            // variant docs.
-            Self::Baked3ht => "baked 3HT motif (built-in default)".into(),
+            // Not "needs a reference": it does not.
+            Self::Baked3ht => "baked 3HT motif (the coarse family's fallback)".into(),
         }
     }
 }
@@ -71,12 +68,10 @@ impl TemplateSource {
 /// Whether this design can be handed to `build_case` as-is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loadability {
-    /// It will build with no reference. Carries the template branch that will
-    /// supply the geometry.
+    /// It will build with no reference, from this template branch.
     Ready(TemplateSource),
-    /// It will not build regardless of a reference, and this is why.
-    /// Always reported: an unreadable `.dat` or an out-of-range pseudoknot pair must
-    /// surface to the user. A half-declared entry is not one of these — it builds.
+    /// It will not build regardless of a reference, and this is why. Always reported; a
+    /// half-declared entry is not one of these, it builds.
     Blocked {
         /// What went wrong, in the words the builder or the parser used.
         reason: String,
@@ -84,8 +79,7 @@ pub enum Loadability {
 }
 
 impl Loadability {
-    /// Whether a click will produce a structure rather than an error.
-    /// Only [`Self::Blocked`] is not loadable; a design with no closed loop still builds via the baked motif.
+    /// Whether a click will produce a structure rather than an error (only [`Self::Blocked`] cannot).
     #[must_use]
     pub fn is_loadable(&self) -> bool {
         match self {
@@ -98,14 +92,10 @@ impl Loadability {
 /// A sibling design that could supply a coarse KL template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceCandidate {
-    /// The sibling's name.
     pub name: String,
-    /// Its `.dat`.
     pub dat: PathBuf,
-    /// Its `.txt`.
     pub txt: PathBuf,
-    /// What this candidate IS — nucleotide count and which template branch would
-    /// supply the geometry. Descriptive, with no claim that it is the right pick.
+    /// What this candidate IS: nucleotide count and the template branch it would supply.
     pub what: String,
 }
 
@@ -129,8 +119,7 @@ pub struct Design {
     pub dir: PathBuf,
     /// Nucleotides, from the parsed `.dat`.
     pub n_nt: usize,
-    /// Whether a `.top` is present. Absent is normal: `origami_plus2` ships
-    /// without one.
+    /// Whether a `.top` is present. Absent is normal.
     pub has_top: bool,
     /// Whether the recovered sequence carries `N`/`K` placeholders.
     /// If so, export draws a random pair-consistent sequence rather than the designed one.
@@ -147,10 +136,8 @@ pub struct Design {
     pub n_unpaired_partner_in_structure: usize,
     /// Whether it will build, and which motif it resolved to.
     pub loadability: Loadability,
-    /// Siblings in this scan that could donate a coarse template, for a design
-    /// that would otherwise fall back to the baked 3HT motif.
-    ///
-    /// Ordered deterministically; the first entry carries no endorsement.
+    /// Siblings in this scan that could donate a coarse template to a design that would
+    /// otherwise fall back to the baked 3HT motif; ordered deterministically, no endorsement.
     pub references: Vec<ReferenceCandidate>,
 }
 
@@ -191,9 +178,7 @@ impl Design {
 /// Always reported, never silently dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Incomplete {
-    /// The stem the fragments share.
     pub name: String,
-    /// Where they are.
     pub dir: PathBuf,
     /// Members of the triple that are present.
     pub present: Vec<String>,
@@ -217,22 +202,19 @@ impl Incomplete {
 /// What a folder contains.
 #[derive(Debug, Clone, Default)]
 pub struct Scan {
-    /// The folder that was scanned.
     pub root: PathBuf,
     /// Complete designs, sorted by name.
     pub designs: Vec<Design>,
     /// Partial `<stem>` groups, sorted by name.
     pub incomplete: Vec<Incomplete>,
-    /// Subdirectories that were looked into. Reported so a user pointing at the
-    /// wrong level can see the scanner did descend.
+    /// Subdirectories looked into, so a user pointing at the wrong level sees the scan descend.
     pub dirs_scanned: usize,
     /// Wall time, seconds.
     pub elapsed_s: f64,
 }
 
 impl Scan {
-    /// Designs with no closed loop of their own, which resolve to the baked 3HT motif.
-    /// Reporting, not gating: nothing here stops a design folding.
+    /// Designs with no closed loop of their own, which resolve to the baked 3HT motif (reporting only).
     #[must_use]
     pub fn on_baked_default(&self) -> Vec<&Design> {
         self.designs
@@ -241,8 +223,7 @@ impl Scan {
             .collect()
     }
 
-    /// Designs carrying at least one unpaired kissing loop, in scan order.
-    /// Reporting, not gating: an unpaired loop stops nothing from building.
+    /// Designs carrying at least one unpaired kissing loop, in scan order (reporting only).
     #[must_use]
     pub fn with_unpaired_kl(&self) -> Vec<&Design> {
         self.designs.iter().filter(|d| d.n_unpaired_kl > 0).collect()
@@ -255,12 +236,9 @@ impl Scan {
     }
 }
 
-/// The files a design cannot load without, as suffix patterns.
-///
-/// `_forces.txt` is NOT among them: it lists one mutual trap per base pair and the
-/// `.txt` dot-bracket carries the same pairing, so it is derived when absent. It is
-/// still recognised while grouping files by stem, where `_forces.txt` must be tested
-/// before `.txt` or every forces file gets misnamed.
+/// The files a design cannot load without, as suffix patterns. `_forces.txt` is derived
+/// from the `.txt` when absent, but grouping still tests it before `.txt` or every forces
+/// file gets misnamed.
 const REQUIRED: [(&str, &str); 2] = [(".dat", "<stem>.dat"), (".txt", "<stem>.txt")];
 
 /// Group one directory's files by design stem.
@@ -327,10 +305,8 @@ pub fn scan(root: impl AsRef<Path>) -> Scan {
     for dir in &dirs {
         for (stem, flags) in group_by_stem(dir) {
             let [dat, forces, txt, top] = flags;
-            // `_forces.txt` is not required to load: it holds one mutual trap per base
-            // pair, and `io::elastic_build::mutual_traps` derives that same set from the
-            // `.txt` dot-bracket when the file is absent. So a `.dat` plus a `.txt` is a
-            // complete design, and an export without the forces file is not incomplete.
+            // `_forces.txt` is not required: `mutual_traps` derives the same set from the `.txt`
+            // dot-bracket, so a `.dat` plus a `.txt` is a complete design.
             if dat && txt {
                 designs.push(inspect(dir, &stem, top));
             } else if dat || forces || txt {
@@ -364,6 +340,7 @@ fn inspect(dir: &Path, stem: &str, has_top: bool) -> Design {
         forces: dir.join(format!("{stem}_forces.txt")),
         txt: dir.join(format!("{stem}.txt")),
         top: has_top.then(|| dir.join(format!("{stem}.top"))),
+        roles: None,
     };
 
     let blocked = |files: DesignFiles, reason: String| Design {
@@ -481,9 +458,8 @@ fn dot_bracket_template(pkf: &pk::PseudoknotFile, pos: &Positions, n_nt: usize) 
     }
 }
 
-/// Offer each design that needs a reference a sibling from the same scan to
-/// borrow a template from.
-/// A default the user can override: the browser shows the chosen sibling and stays visible.
+/// Offer each design that needs a reference a sibling from the same scan; a default the
+/// user can override, shown in the browser.
 fn attach_offers(designs: &mut [Design]) {
     let mut cands: Vec<(usize, String, usize, bool)> = designs
         .iter()
@@ -514,8 +490,7 @@ fn attach_offers(designs: &mut [Design]) {
         })
         .collect();
 
-    // Attached only to designs resolving to the baked default: a design with
-    // its own closed loop already has the better source.
+    // Only designs resolving to the baked default: one with its own closed loop has the better source.
     for d in designs.iter_mut() {
         if matches!(&d.loadability, Loadability::Ready(t) if t.is_baked_default()) {
             d.references = references.clone();

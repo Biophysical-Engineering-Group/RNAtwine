@@ -1,43 +1,25 @@
 //! Whether a declared motif's own geometry is physical enough to cage.
 //!
-//! Caging a cell asserts that the export's coordinates for it are the shape the design
-//! means. That assertion is only as good as the coordinates, and an export can ship a
-//! cell with sites it never placed, backbone steps no bond can span, or "pairs" further
-//! apart than two nucleotides of one ladder rung. Holding such a cell reproduces the
-//! defect faithfully and reports a small RMSD while doing it.
-//!
-//! Every bound here is derived from the model's own ideal A-form duplex or from a
-//! constant already measured off deposits; none is chosen for a design. None of the
-//! checks needs a reference structure or any knowledge of the intended fold — they ask
-//! only whether the declared geometry could be a nucleic acid at all.
-//!
-//! On failure the caller REFUSES the cage and says which check failed with its numbers.
-//! Nothing here repairs coordinates: a refusal is the right outcome for an unphysical
-//! input, and a partial cage is not.
+//! A cage reproduces its input faithfully, so a cell with missing sites, impossible backbone
+//! steps or impossible pair widths would be held as a defect. Every bound comes from the
+//! ideal A-form duplex or a deposit-measured constant; on failure the caller REFUSES the
+//! cage and nothing is repaired.
 //!
 //! Long-form notes: docs/physics.md
 
 use crate::io::pyfurnace_json::MotifCell;
 use crate::model::helixfit::{duplex_rests, strand_step_nm, HelixParams};
 
-/// Closest two sites of an ideal A-form duplex come without being covalent neighbours.
-///
-/// The bend-sensitive cross-diagonal: shorter than the rung, and shorter than the
-/// two-step distance along either strand. It is the floor a declared pair has to clear,
-/// because two sites called a pair cannot sit closer than two unbonded sites of a plain
-/// duplex do.
+/// Closest two sites of an ideal A-form duplex come without being covalent neighbours (the
+/// bend-sensitive cross-diagonal): the floor a declared pair has to clear.
 #[must_use]
 pub fn ideal_closest_non_neighbour_nm(p: HelixParams) -> f64 {
     duplex_rests(p).diagonal_b_nm
 }
 
-/// Widest two sites can be and still be called a base pair, nm.
-///
-/// The ideal rung plus one ideal strand step: a "pair" wider than a rung by more than a
-/// whole nucleotide's own step along the ladder is not a pair, it is two sites a rung
-/// apart in different steps. Deliberately generous — the cells this runs on are the ones
-/// whose pairing is NOT A-form, so the band has to admit sheared, Hoogsteen and wobble
-/// geometry and reject only what no pair can be.
+/// Widest two sites can be and still be called a base pair, nm: the ideal rung plus one
+/// ideal strand step. Deliberately generous, to admit sheared, Hoogsteen and wobble geometry
+/// and reject only what no pair can be.
 #[must_use]
 pub fn widest_pair_nm(p: HelixParams) -> f64 {
     duplex_rests(p).rung_nm + strand_step_nm(p)
@@ -124,7 +106,7 @@ impl MotifDefect {
 /// What the checks measured on one declared cell, whether or not it passed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotifVerdict {
-    /// The cell's report label. Carries no design name.
+    /// The cell's report label.
     pub label: String,
     /// Sites the cell covers.
     pub n_sites: usize,
@@ -159,11 +141,9 @@ impl MotifVerdict {
     }
 }
 
-/// Measure one declared cell against the physical bounds.
-///
-/// `sites` are global nucleotide indices, so two sites are covalent neighbours exactly
-/// when their indices differ by one; a cell's two strands are not adjacent in that
-/// numbering, which is what keeps a strand break out of the backbone-step measurement.
+/// Measure one declared cell against the physical bounds. `sites` are global indices, so
+/// two sites are covalent neighbours exactly when their indices differ by one, which keeps
+/// a strand break out of the backbone-step measurement.
 #[must_use]
 pub fn check(cell: &MotifCell, p: HelixParams) -> MotifVerdict {
     let mut v = MotifVerdict {

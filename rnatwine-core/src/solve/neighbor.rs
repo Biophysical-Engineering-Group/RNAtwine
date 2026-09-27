@@ -1,8 +1,5 @@
-//! Fixed-radius pair search — a grid-based replacement for a k-d tree.
-//!
-//! A uniform grid of cell size `r` reduces a fixed-radius query to 27 cell
-//! visits with no tree descent. Rebuilt every call via counting sort, `O(N)`
-//! with no per-node allocation.
+//! Fixed-radius pair search on a uniform grid of cell size `r`: 27 cell visits per query, no
+//! tree descent, rebuilt every call by counting sort (`O(N)`, no per-node allocation).
 //!
 //! [`pairs_within`] is set-equal, not order-equal, to `scipy.cKDTree.query_pairs`.
 //!

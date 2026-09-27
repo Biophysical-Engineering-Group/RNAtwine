@@ -1,11 +1,9 @@
 //! Native desktop application for RNAtwine: load a design, solve, view in 3D, export PDB.
 //!
 //! egui for the shell, wgpu for the molecular viewer; the headless pipeline lives in
-//! [`rnatwine_run`] and is re-exported below.
-//!
-//! Nothing here computes physics: every number comes from `rnatwine-core`, plus one
-//! `energy_gradient_full` at the relaxed geometry for the per-vertex strain map, which
-//! is truss strain only ([`scene::Scene::strain_caveat`] is the UI label).
+//! [`rnatwine_run`] and is re-exported below. Nothing here computes physics: every number
+//! comes from `rnatwine-core`, plus one `energy_gradient_full` for the per-vertex strain map
+//! (truss strain only; [`scene::Scene::strain_caveat`] is the UI label).
 //!
 //! Long-form notes: docs/app.md
 
@@ -16,6 +14,7 @@
 pub use eframe::wgpu;
 
 pub mod app;
+pub mod assemble;
 pub mod atomistic;
 pub mod build_draw;
 pub mod drawstate;

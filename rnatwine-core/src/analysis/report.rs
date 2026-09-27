@@ -1,9 +1,10 @@
-//! Post-relaxation assessment: reports KL formation, clashes, RMSD, and disturbed stacks together.
+//! Post-relaxation assessment: KL formation, clashes, RMSD and disturbed stacks together.
 //!
-//! `kl_formed` is a twist-register test at [`TWIST_TOL_DEG`], not a distance test: a loop can close every rung gap and still read unformed if underwound.
-//! [`RelaxationReport::kl_split`] separates loops already paired in the export from loops the solver had to close.
+//! `kl_formed` is a twist-register test at [`TWIST_TOL_DEG`], not a distance test: a loop
+//! can close every rung gap and still read unformed if underwound.
+//! [`RelaxationReport::kl_split`] separates pre-closed loops from travelled ones.
 //!
-//! Per-loop detail is a `Vec<KlDetail>` in `case.kissing_loops` order, not parallel maps; [`RelaxationReport::kl_formed_map`] recovers a key-to-value view.
+//! Long-form notes: docs/term_reference.md
 
 use std::collections::HashMap;
 
@@ -17,35 +18,28 @@ use crate::solve::elastic::RelaxResult;
 use crate::solve::junction::stack_axis;
 
 /// Chain separation below which a close pair is a bonded neighbour, not a clash.
-///
-/// Python: `clashes(..., min_chain_sep=12)`.
 pub const MIN_CHAIN_SEP: usize = 12;
 
-/// Reporting cutoff for the non-bonded pair list, nm. Python: `cutoff_nm=0.60`.
+/// Reporting cutoff for the non-bonded pair list, nm.
 pub const CLASH_CUTOFF_NM: f64 = 0.60;
 
 /// Distance below which a non-bonded contact is interpenetration, nm.
-///
-/// Python: the `c[2] < 0.45` filter inside `check`.
 pub const CLASH_HARD_NM: f64 = 0.45;
 
 /// Twist-register tolerance for [`KlDetail::formed`], degrees.
-/// Python: `check(..., twist_tol_deg=5.0)`.
 pub const TWIST_TOL_DEG: f64 = 5.0;
 
 /// Per-stack rise change above which a stack counts as disturbed, nm.
 pub const RISE_TOL_NM: f64 = 0.02;
 
-/// Worst built rung distance at or below which a loop was already paired in the export, nm.
-///
-/// Max, not mean: a mean-based test can call a loop closed while its cage is still braced open.
+/// Worst built rung distance at or below which a loop was already paired in the export, nm:
+/// max, not mean, since a mean can call a loop closed while its cage is braced open.
 pub const KL_WAS_CLOSED_MAX_NM: f64 = 1.5;
 
-/// Kabsch superposition: `mobile` rotated and translated onto `target`. No
-/// scaling; reflection is corrected, so this is a proper rotation.
+/// Kabsch superposition: `mobile` rotated and translated onto `target`, no scaling, reflection
+/// corrected.
 ///
 /// # Panics
-///
 /// Debug-asserts equal lengths.
 #[must_use]
 pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
@@ -67,8 +61,7 @@ pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
     Positions::from_rows(&moved)
 }
 
-/// The rotation carrying already-centred `src` onto already-centred `dst`.
-///
+/// The rotation carrying already-centred `src` onto already-centred `dst`:
 /// `R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of `H = srcᵀ dst`.
 #[must_use]
 pub(crate) fn kabsch_rotation_pub(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
@@ -77,7 +70,6 @@ pub(crate) fn kabsch_rotation_pub(src_centred: &[Vec3], dst_centred: &[Vec3]) ->
 
 #[must_use]
 fn kabsch_rotation(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
-    // H = src^T dst, a 3x3.
     let mut h: Mat3 = [[0.0; 3]; 3];
     for (a, b) in src_centred.iter().zip(dst_centred.iter()) {
         for i in 0..3 {
@@ -101,7 +93,6 @@ fn kabsch_rotation(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
             u[i][k] = s * ut_rows[k][i];
         }
     }
-    // V with v_k in column k.
     let mut vmat: Mat3 = [[0.0; 3]; 3];
     for k in 0..3 {
         for i in 0..3 {
@@ -121,9 +112,8 @@ fn kabsch_rotation(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
     }
 }
 
-/// Project onto principal axes, so a flat origami lies in the xy plane. `reference` supplies the frame when given; otherwise `pos` is its own reference.
-///
-/// Axis signs are arbitrary and not reproducible between runs; this is a viewing transform only, and no metric in [`check`] reads it. A caller needing a reproducible sign must fix one itself.
+/// Project onto principal axes, so a flat origami lies in the xy plane (`reference` supplies
+/// the frame when given). Axis signs are arbitrary: a viewing transform only, read by no metric.
 #[must_use]
 pub fn principal_frame(pos: &Positions, reference: Option<&Positions>) -> Positions {
     let refp = reference.unwrap_or(pos);
@@ -131,7 +121,7 @@ pub fn principal_frame(pos: &Positions, reference: Option<&Positions>) -> Positi
     let c = crate::linalg::mean(&rrows);
     let centred: Vec<Vec3> = rrows.iter().map(|&r| sub(r, c)).collect();
     let (vt, _sig) = crate::linalg::svd_right(&centred);
-    // Python: `(pos - c) @ Vt.T`, whose row i is `[vt[0].d, vt[1].d, vt[2].d]`.
+    // Row i is `[vt[0].d, vt[1].d, vt[2].d]`.
     let out: Vec<Vec3> = pos
         .rows()
         .map(|p| {
@@ -180,22 +170,20 @@ pub fn clashes_with(
         if paired {
             continue;
         }
-        // Python: `np.linalg.norm(pos[j] - pos[i])`.
         out.push(Clash { i, j, d_nm: crate::geom::norm(sub(pos.row(j), pos.row(i))) });
     }
     out.sort_by(|a, b| a.d_nm.partial_cmp(&b.d_nm).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
-/// [`clashes_with`] at Python's defaults ([`MIN_CHAIN_SEP`], [`CLASH_CUTOFF_NM`]).
+/// [`clashes_with`] at [`MIN_CHAIN_SEP`] and [`CLASH_CUTOFF_NM`].
 #[must_use]
 pub fn clashes(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Clash> {
     clashes_with(pos, pairs, MIN_CHAIN_SEP, CLASH_CUTOFF_NM)
 }
 
-/// Per-stack change in rise per base pair, nm. Zero means the stack moved as a unit; nonzero means it stretched along its own axis.
-///
-/// Segments shorter than two base pairs return 0.0, never NaN.
+/// Per-stack change in rise per base pair, nm: zero means the stack moved as a unit, nonzero
+/// that it stretched; segments shorter than two pairs read 0.0.
 #[must_use]
 pub fn stack_rise_change(
     pos_built: &Positions,
@@ -228,12 +216,9 @@ pub fn stack_rise_change(
 /// (built +31 deg/step, relaxed -36) reads several hundred.
 pub const WINDING_DEFECT_DEG: f64 = 180.0;
 
-/// Axis curvature of every restrained window, degrees per step, at one geometry.
-///
-/// The observable `solve::curvature` restrains, re-derived here so the report carries it
-/// whether or not the term is attached. `scale` must match the term's, or the report
-/// describes a different reduction from the one the wall priced. Windows are in
-/// `segments` order.
+/// Axis curvature of every restrained window, degrees per step, at one geometry, in
+/// `segments` order; re-derived so the report carries it whether or not the term is
+/// attached. `scale` must match the term's.
 #[must_use]
 pub fn stack_curvature_deg(
     pos: &Positions,
@@ -259,15 +244,11 @@ pub fn curvature_quantiles(deg: &[f64]) -> (f64, f64, f64) {
     (q(0.5), q(0.9), v[v.len() - 1])
 }
 
-/// ABSOLUTE backbone step-length distribution of one class, nm.
-///
-/// Absolute, not a deviation from rest: a step the design drew long carries a long rest,
-/// so a rest-relative test reports it as satisfied. That is the population these numbers
-/// exist to expose, and it is why they are reported beside the rest-relative band count
-/// rather than instead of it.
+/// ABSOLUTE backbone step-length distribution of one class, nm. Absolute because a step
+/// drawn long carries a long rest and a rest-relative test reports it satisfied; reported
+/// beside the rest-relative band count.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StepStats {
-    /// Steps in the class.
     pub n: usize,
     /// Median length, nm; 0.0 for an empty class.
     pub median: f64,
@@ -304,10 +285,8 @@ impl StepStats {
     }
 }
 
-/// Backbone step lengths split by whether BOTH endpoints are paired.
-///
-/// The two classes have different deposit envelopes and different physics — a paired step
-/// is a duplex step, an unpaired one is a hinge — so a pooled figure describes neither.
+/// Backbone step lengths split by whether BOTH endpoints are paired: a duplex step and a
+/// hinge have different envelopes and physics.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StepSplit {
     /// Steps with both endpoints paired in the dot-bracket.
@@ -344,14 +323,10 @@ pub fn step_split(
     }
 }
 
-/// Per-stack net twist deviation, degrees: the sum over the stack's steps of the
-/// per-step twist change from built to relaxed, each wrapped to `(-180, 180]`.
-///
-/// Measured about the one-turn chord for a stack of `twist::MIN_ONE_TURN_BP` or more
-/// and about the whole-stack chord below it (`twist::one_turn_chord` clamps), the same
-/// observable the adopted twist term restrains, so the number says what the term
-/// priced — or, for a stack under the term's floor, what it did not. A stack of fewer
-/// than two pairs has no step and reads 0.0.
+/// Per-stack net twist deviation, degrees: the sum over the stack's steps of the per-step
+/// twist change from built to relaxed, each wrapped to `(-180, 180]`, about the same chord
+/// the twist term restrains (`twist::one_turn_chord`). A stack of fewer than two pairs
+/// reads 0.0.
 #[must_use]
 pub fn stack_net_twist_deviation(
     pos_built: &Positions,
@@ -378,23 +353,20 @@ pub fn stack_net_twist_deviation(
         .collect()
 }
 
-/// Everything measured about one kissing loop.
-/// **Read `formed` together with `gap_ang` and `twist_error_deg`** — `formed`
-/// is a register test, and a loop can close every rung and still read `false`.
+/// Everything measured about one kissing loop. **Read `formed` together with `gap_ang` and
+/// `twist_error_deg`**: a loop can close every rung and still read `false`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlDetail {
     /// The loop's assignment key, e.g. `"0_3"`.
     pub key: String,
-    /// Mean rung distance at the scored geometry, **Angstrom** (Python multiplies
-    /// the nm mean by 10).
+    /// Mean rung distance at the scored geometry, **Angstrom**.
     pub gap_ang: f64,
     /// RMS twist-register deviation from the reference profile, degrees.
     pub twist_error_deg: f64,
     /// `twist_error_deg < twist_tol_deg`. A REGISTER test, not a distance test.
     pub formed: bool,
-    /// True when the loop was already paired in the export; false when the solver
-    /// had to close it. The two populations fail differently and must not be
-    /// averaged — see [`RelaxationReport::kl_split`].
+    /// True when the loop was already paired in the export, false when the solver had to close it;
+    /// the two populations must not be averaged (see [`RelaxationReport::kl_split`]).
     pub was_closed: bool,
     /// What this loop's twist profile and gap target came from: `"constants"`,
     /// `"KL motif"` or `"bKL motif"`. Loops of one case can differ.
@@ -419,14 +391,12 @@ pub struct KlSplit {
 /// The outcome of one relaxation, scored against the as-built structure.
 #[derive(Debug, Clone)]
 pub struct RelaxationReport {
-    /// Nucleotide count.
     pub n_nt: usize,
     /// Final energy, pN*nm.
     pub energy_final: f64,
     /// `termination == Converged`. **Not** "the solver returned" — a capped run
     /// is not converged.
     pub converged: bool,
-    /// The three-outcome label.
     pub termination: Termination,
     /// Final over starting L-infinity gradient norm ([`RelaxResult::grad_ratio`]):
     /// how far the minimiser actually got, whatever the label says.
@@ -434,7 +404,6 @@ pub struct RelaxationReport {
     /// A `converged` that is not a minimum ([`RelaxResult::stalled`]): the
     /// function-reduction exit with the ratio above `solve::elastic::STALL_GRAD_RATIO`.
     pub stalled: bool,
-    /// Iterations taken.
     pub n_iter: usize,
     /// RMS displacement from the built structure after superposition, nm.
     pub rmsd_nm: f64,
@@ -451,12 +420,8 @@ pub struct RelaxationReport {
     /// Median rest length of the crossover edges, nm; NaN when there are none.
     pub crossover_rest_nm: f64,
     /// Duplex edges (rung and cross-diagonal) rested off their built length by
-    /// `duplex_rest_source = "aform"`. Always 0 under `"built"`.
-    ///
-    /// Read beside `validate`'s malformed-rung count: that count is how many pairs the
-    /// build drew outside the A-form rung band, this is how many rests were moved to
-    /// close them, and the two disagree wherever a malformed pair's rung edge was
-    /// omitted (a caged kissing loop's pairs) or a cross-diagonal moved without its rung.
+    /// `duplex_rest_source = "aform"`; always 0 under `"built"`. Read beside `validate`'s
+    /// malformed-rung count, which it need not equal.
     pub duplex_rest_retargeted: usize,
     /// Largest built -> ideal move over those edges, nm; 0.0 when none moved.
     pub duplex_rest_max_move_nm: f64,
@@ -486,7 +451,10 @@ pub struct RelaxationReport {
     /// loops with no partner, restrained by nothing. **Not** in `kl` and so not in
     /// [`Self::kl_total`] — an unpaired KL is not a loop that failed to form.
     pub unpaired_kl: Vec<UnpairedKl>,
-    /// Number of helix segments.
+    /// Declared loops built WITHOUT a closing restraint (their role is open or join, or an
+    /// assembly's reference copy frees a joined site). Not in `kl` and so not in
+    /// [`Self::kl_total`]: a loop left open on purpose did not fail to form.
+    pub kl_left_open: Vec<String>,
     pub stacks_total: usize,
     /// Segments whose rise per base pair moved by more than `rise_tol_nm`.
     pub stacks_disturbed: usize,
@@ -503,8 +471,7 @@ pub struct RelaxationReport {
     pub rise_change_nm: Vec<f64>,
     /// Non-bonded contacts closer than [`CLASH_HARD_NM`].
     pub n_clashes_045: usize,
-    /// Closest non-bonded contact, nm; NaN when none is within
-    /// [`CLASH_CUTOFF_NM`].
+    /// Closest non-bonded contact, nm; NaN when none is within [`CLASH_CUTOFF_NM`].
     pub closest_nonbonded_nm: f64,
     /// Every contact within [`CLASH_CUTOFF_NM`], sorted by distance.
     pub clash_pairs: Vec<Clash>,
@@ -512,8 +479,7 @@ pub struct RelaxationReport {
     /// `KL_TARGET_NM`, or the KL motif rung when the case carries motif references. A
     /// loop on the bKL motif has its own on [`KlDetail::gap_target_ang`].
     pub kl_gap_target_ang: f64,
-    /// Per-window axis curvature at the scored geometry, degrees
-    /// ([`stack_curvature_deg`]).
+    /// Per-window axis curvature at the scored geometry, degrees ([`stack_curvature_deg`]).
     pub curvature_deg: Vec<f64>,
     /// The same at the as-built geometry.
     pub curvature_built_deg: Vec<f64>,
@@ -529,9 +495,8 @@ pub struct RelaxationReport {
     /// The same at the scored geometry. **The fold metric.** An energy that fell while
     /// these angles did not move is not a fold, and a clash count says nothing about it.
     pub pose: DomainPose,
-    /// Equal-thirds reduction of the same two geometries, `(built, scored)`: the
-    /// fallback partition, reported alongside so a topology split that finds a different
-    /// number of bodies can still be compared against a thirds measurement.
+    /// Equal-thirds reduction of the same two geometries, `(built, scored)`, reported so a
+    /// topology split with a different body count can still be compared.
     pub pose_thirds: (DomainPose, DomainPose),
 }
 
@@ -549,15 +514,13 @@ impl RelaxationReport {
         self.kl.iter().filter(|k| k.formed).count()
     }
 
-    /// Loops scored.
     #[must_use]
     pub fn kl_total(&self) -> usize {
         self.kl.len()
     }
 
-    /// Formed counts split by loop history: a loop already paired in the export
-    /// and one the solver had to travel are different outcomes, and reporting
-    /// one number for both can make a good result read as a bad one.
+    /// Formed counts split by loop history: already paired in the export versus travelled, which
+    /// are different outcomes.
     #[must_use]
     pub fn kl_split(&self) -> KlSplit {
         let mut s = KlSplit {
@@ -578,10 +541,21 @@ impl RelaxationReport {
         s
     }
 
-    /// The unpaired-KL line for the relax report: how many kissing loops have no partner,
-    /// and which. `None` when there are none, so a design without any reports as before.
-    ///
-    /// Belongs beside the `KL formed` line, never inside its fraction.
+    /// The unpaired-KL line: how many kissing loops have no partner, and which; `None` when
+    /// there are none. Belongs beside the `KL formed` line, never inside its fraction.
+    #[must_use]
+    pub fn kl_left_open_line(&self) -> Option<String> {
+        (!self.kl_left_open.is_empty()).then(|| {
+            format!(
+                "KL left open      {} ({})   [role open or join: no closing restraint, NOT part \
+                 of the KL formed fraction above]",
+                self.kl_left_open.len(),
+                self.kl_left_open.join(", ")
+            )
+        })
+    }
+
+    /// The unpaired loops, one line; `None` when there are none.
     #[must_use]
     pub fn unpaired_kl_line(&self) -> Option<String> {
         if self.unpaired_kl.is_empty() {
@@ -590,9 +564,15 @@ impl RelaxationReport {
         let keys: Vec<String> = self
             .unpaired_kl
             .iter()
-            .map(|u| match u.range {
-                Some((a, b)) => format!("{} [{a}-{b}] {}", u.key, u.class.as_str()),
-                None => format!("{} [no range] {}", u.key, u.class.as_str()),
+            .map(|u| {
+                // The sequence verdict is appended, not substituted: `class` says whether the range is paired
+                // inside THIS copy, the verdict which loop it could pair with at all.
+                let seq =
+                    u.seq_match.as_ref().map(|m| format!(", {}", m.describe())).unwrap_or_default();
+                match u.range {
+                    Some((a, b)) => format!("{} [{a}-{b}] {}{seq}", u.key, u.class.as_str()),
+                    None => format!("{} [no range] {}{seq}", u.key, u.class.as_str()),
+                }
             })
             .collect();
         Some(format!(
@@ -604,13 +584,9 @@ impl RelaxationReport {
         ))
     }
 
-    /// The line for unpaired entries whose range the dot-bracket DOES pair to another
-    /// region: this model drops an interaction the design declares. `None` when there are
-    /// none.
-    ///
-    /// Worded so it cannot be read as a restatement of [`Self::unpaired_kl_line`] — a
-    /// loop with nowhere to go and a loop whose partner is programmed elsewhere are
-    /// different findings.
+    /// The line for unpaired entries whose range the dot-bracket DOES pair to another region:
+    /// an interaction the design declares and this model drops. `None` when there are none; a
+    /// different finding from [`Self::unpaired_kl_line`].
     #[must_use]
     pub fn unpaired_kl_partner_line(&self) -> Option<String> {
         let with: Vec<&UnpairedKl> = self
@@ -638,33 +614,32 @@ impl RelaxationReport {
         ))
     }
 
-    /// Python's `kl_formed` dict.
+    /// Per-loop `formed`, by key.
     #[must_use]
     pub fn kl_formed_map(&self) -> HashMap<String, bool> {
         self.kl.iter().map(|k| (k.key.clone(), k.formed)).collect()
     }
 
-    /// Python's `kl_distance_ang` dict.
+    /// Per-loop rung gap, Angstrom, by key.
     #[must_use]
     pub fn kl_distance_ang_map(&self) -> HashMap<String, f64> {
         self.kl.iter().map(|k| (k.key.clone(), k.gap_ang)).collect()
     }
 
-    /// Python's `kl_twist_error_deg` dict.
+    /// Per-loop twist error, degrees, by key.
     #[must_use]
     pub fn kl_twist_error_deg_map(&self) -> HashMap<String, f64> {
         self.kl.iter().map(|k| (k.key.clone(), k.twist_error_deg)).collect()
     }
 
-    /// Python's `kl_was_closed` dict.
+    /// Per-loop `was_closed`, by key.
     #[must_use]
     pub fn kl_was_closed_map(&self) -> HashMap<String, bool> {
         self.kl.iter().map(|k| (k.key.clone(), k.was_closed)).collect()
     }
 
-    /// One-line summary.
-    ///
-    /// The label is spelled out — `PLATEAU AT CAP`, `ABNORMAL TERMINATION` — because "capped" read as "converged" is the misreading this module exists to prevent.
+    /// One-line summary. The label is spelled out (`PLATEAU AT CAP`, `ABNORMAL TERMINATION`) so
+    /// "capped" is never read as "converged".
     #[must_use]
     pub fn summary(&self) -> String {
         let label = match self.termination {
@@ -712,7 +687,7 @@ impl RelaxationReport {
     }
 }
 
-/// Tolerances [`check`] scores against. Python passes these as keyword arguments.
+/// Tolerances [`check`] scores against.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CheckOptions {
     /// Twist-register tolerance, degrees. Default [`TWIST_TOL_DEG`].
@@ -734,9 +709,8 @@ impl Default for CheckOptions {
     }
 }
 
-/// Assess a relaxation result against the as-built structure.
-///
-/// `termination` must be `'converged' | 'iteration_cap' | 'abnormal'`; only `'converged'` counts - a capped run is not a gradient-converged minimum.
+/// Assess a relaxation result against the as-built structure. `termination` is `'converged' |
+/// 'iteration_cap' | 'abnormal'`; only `'converged'` is a gradient-converged minimum.
 #[must_use]
 pub fn check(
     case: &RelaxationCase,
@@ -747,9 +721,8 @@ pub fn check(
     let pos_b = &case.pos_built;
     let pos_r = &result.pos;
 
-    // The pose partition is a property of the design, so it is derived once and both
-    // geometries are measured on the SAME domains — a split re-derived at the relaxed
-    // geometry would move the bodies and the angles together and read as no change.
+    // The pose partition is a property of the design, derived once so both geometries are
+    // measured on the SAME domains.
     let (pose_dom, pose_src) = case_pose_domains(case);
     let thirds = sequence_thirds(pos_b.len());
 
@@ -815,9 +788,10 @@ pub fn check(
     let kl: Vec<KlDetail> = case
         .kissing_loops
         .iter()
+        .filter(|l| !case.unrestrained_loops.contains_key(&l.key))
         .map(|loop_| {
             let (reference, gap_target_nm, reference_source) = per_loop(&loop_.key);
-            // Python: `np.mean([...])` — sum in pair order, then divide.
+            // Sum in pair order, then divide.
             let sum: f64 = loop_
                 .pairs
                 .iter()
@@ -888,6 +862,7 @@ pub fn check(
         step_abs_relaxed: step_split(pos_r, &case.edges, &case.edge_class, &case.pairs),
         kl,
         unpaired_kl: case.unpaired_loops.clone(),
+        kl_left_open: case.unrestrained_loops.keys().cloned().collect(),
         stacks_total: case.segments.len(),
         stacks_disturbed: rise.iter().filter(|&&r| r > opts.rise_tol_nm).count(),
         worst_rise_change_nm: if rise.is_empty() {
@@ -916,9 +891,7 @@ pub fn check(
     }
 }
 
-/// Did the solver stop because it ran out of iterations?
-///
-/// Read from L-BFGS-B's own termination message, not by comparing `n_iter` against an assumed cap.
+/// Did the solver stop because it ran out of iterations? Read from L-BFGS-B's own message.
 #[must_use]
 pub fn hit_iteration_cap(message: &str) -> bool {
     let m = message.to_uppercase();
@@ -931,9 +904,8 @@ pub fn termination(message: &str, ok: bool, grad_norm: Option<f64>) -> Terminati
     Termination::classify(hit_iteration_cap(message), message, ok, grad_norm)
 }
 
-/// Per-nucleotide rotation carrying the built neighbourhood onto the new one.
-///
-/// Kabsch fit over a local window; fewer than three neighbours falls back to the identity.
+/// Per-nucleotide rotation carrying the built neighbourhood onto the new one: a Kabsch fit over
+/// a local window, the identity with fewer than three neighbours.
 #[must_use]
 pub fn local_rotations(
     pos_built: &Positions,
@@ -967,15 +939,13 @@ pub fn local_rotations(
         let cb = crate::linalg::mean(&b);
         let ac: Vec<Vec3> = a.iter().map(|&v| sub(v, ca)).collect();
         let bc: Vec<Vec3> = b.iter().map(|&v| sub(v, cb)).collect();
-        // The Kabsch rotation taking A onto B — see `kabsch_rotation`.
         out[i] = kabsch_rotation(&ac, &bc);
     }
     out
 }
 
-/// Signed volume of the first four domain centroids. UNRELIABLE: do not gate on the sign without checking the centroids are not coplanar.
-///
-/// Use [`kl_antiparallel`] instead to detect a loop closed in the wrong orientation. Returns NaN with fewer than four domains.
+/// Signed volume of the first four domain centroids. UNRELIABLE (coplanar centroids); use
+/// [`kl_antiparallel`] to detect a wrongly oriented loop. NaN with fewer than four domains.
 #[must_use]
 pub fn domain_chirality(pos: &Positions, domains: &[Vec<usize>]) -> f64 {
     if domains.len() < 4 {
@@ -992,9 +962,8 @@ pub fn domain_chirality(pos: &Positions, domains: &[Vec<usize>]) -> f64 {
     det(&m)
 }
 
-/// Dot product of the two loop halves' axes. A formed KL is near -1.
-///
-/// Each vector follows its own strand's 5'->3' direction, not pair-list position - the pair list runs `(a, b)` with `a` ascending, `b` descending.
+/// Dot product of the two loop halves' axes (a formed KL is near -1), each along its own
+/// strand's 5'->3' direction, not pair-list position.
 #[must_use]
 pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64 {
     let a: Vec<usize> = kl_pairs.iter().map(|&(i, _)| i).collect();
@@ -1020,19 +989,12 @@ pub fn kl_antiparallel(pos: &Positions, kl_pairs: &[(usize, usize)]) -> f64 {
 
 // ─── domain pose ────────────────────────────────────────────────────────────
 
-/// Smallest arc, in nucleotides, that enters the pose metric as a domain.
-///
-/// Cutting the chain at a travelled loop's own sites leaves the loop arcs themselves
-/// behind as 30-40 nt fragments; they are parts of the interface, not bodies whose
-/// orientation says anything about the fold.
+/// Smallest arc, in nucleotides, that enters the pose metric as a domain; shorter arcs are
+/// interface fragments, not bodies.
 pub const POSE_DOMAIN_MIN_NT: usize = 100;
 
-/// Ratio of first to second singular value below which a domain's principal axis is
-/// not a direction.
-///
-/// A globular body has no axis, and reporting one as though it did would put a
-/// meaningless angle in the acceptance test. Reported as `axis_defined = false`
-/// rather than suppressed, so a design whose domains are not rod-like says so.
+/// Ratio of first to second singular value below which a domain's principal axis is not a
+/// direction (reported as `axis_defined = false`).
 pub const POSE_AXIS_MIN_RATIO: f64 = 1.5;
 
 /// One domain's principal axis at one geometry.
@@ -1060,11 +1022,8 @@ impl DomainAxis {
     }
 }
 
-/// Domains above which [`DomainPose::compact`] prints angle quantiles instead of the
-/// full pairwise list.
-///
-/// Four domains is six angles, which still reads; the solver's own partition runs to
-/// dozens and its full list is not a report line.
+/// Domains above which [`DomainPose::compact`] prints angle quantiles instead of the full
+/// pairwise list.
 pub const POSE_PAIR_LIST_MAX: usize = 4;
 
 /// How the domains entering a [`DomainPose`] were derived.
@@ -1074,14 +1033,10 @@ pub enum PoseDomainSource {
     /// re-merged through the cages of the loops already formed and through crossover
     /// edges. The design's own declared interactions, so no geometry enters the split.
     TravelledArcs,
-    /// Equal contiguous thirds of the chain. The fallback, and what the first
-    /// diagnosis of this design was measured with, so the two are comparable.
+    /// Equal contiguous thirds of the chain; the fallback.
     SequenceThirds,
-    /// The SOLVER's own partition: helical stacks of at least `min_bp` base pairs,
-    /// grouped by mechanical connectivity through
-    /// [`crate::solve::junction::domain_groups`]. This is the decomposition the
-    /// domain-bend drive moves as rigid bodies, so a pose measured on it is a pose of
-    /// the bodies that actually turn.
+    /// The SOLVER's own partition: helical stacks of at least `min_bp` pairs grouped by
+    /// [`crate::solve::junction::domain_groups`], the bodies the domain-bend drive moves.
     SolverDomains,
 }
 
@@ -1097,14 +1052,10 @@ impl PoseDomainSource {
     }
 }
 
-/// Domain orientations and structure size at one geometry.
-///
-/// The pairwise angles are the fold coordinate: a design whose parts must swing
-/// together reads near 0 degrees while they are still parallel, whatever its energy.
-/// Angles are unsigned and in `[0, 90]`, because a principal axis has no sign.
+/// Domain orientations and structure size at one geometry. The pairwise angles, unsigned in
+/// `[0, 90]`, are the fold coordinate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DomainPose {
-    /// Where the domains came from.
     pub source: PoseDomainSource,
     /// One entry per domain, in chain order.
     pub domains: Vec<DomainAxis>,
@@ -1135,13 +1086,8 @@ impl DomainPose {
         )
     }
 
-    /// One line, with the pairwise angles reduced to median/p90/max once the partition
-    /// has more than [`POSE_PAIR_LIST_MAX`] domains.
-    ///
-    /// A partition of D domains has D(D-1)/2 angles, so the full list stops being
-    /// readable well before it stops being meaningful; the quantiles are over the same
-    /// numbers `pair_angles_deg` holds, and the largest pair is named beside them so the
-    /// line still identifies WHICH pair is turning.
+    /// One line, with the pairwise angles reduced to median/p90/max (largest pair named) once
+    /// the partition has more than [`POSE_PAIR_LIST_MAX`] domains.
     #[must_use]
     pub fn compact(&self) -> String {
         if self.domains.len() <= POSE_PAIR_LIST_MAX {
@@ -1194,10 +1140,8 @@ pub fn radius_of_gyration(pos: &Positions, idx: &[usize]) -> f64 {
     (s / rows.len() as f64).sqrt()
 }
 
-/// Largest distance between any two nucleotides, nm.
-///
-/// The full pairwise maximum, not twice the largest radius from the centroid: the two
-/// differ on a bent structure, and the count this is compared against is the diameter.
+/// Largest distance between any two nucleotides, nm: the full pairwise maximum, not twice
+/// the largest radius from the centroid.
 #[must_use]
 pub fn max_pairwise_nm(pos: &Positions) -> f64 {
     let n = pos.len();
@@ -1214,10 +1158,8 @@ pub fn max_pairwise_nm(pos: &Positions) -> f64 {
     worst
 }
 
-/// Measure the pose of a given domain partition at one geometry.
-///
-/// Domains with fewer than two nucleotides are dropped rather than given a degenerate
-/// axis; the indices in `pair_angles_deg` refer to the domains that survive.
+/// Measure the pose of a given domain partition at one geometry; domains under two nucleotides
+/// are dropped, and `pair_angles_deg` indexes the survivors.
 #[must_use]
 pub fn domain_pose(
     pos: &Positions,
@@ -1260,10 +1202,7 @@ pub fn domain_pose(
     }
 }
 
-/// Equal contiguous thirds of a chain of `n` nucleotides.
-///
-/// The remainder goes to the last third; an exact split is not what the measurement
-/// depends on.
+/// Equal contiguous thirds of a chain of `n` nucleotides; the remainder goes to the last.
 #[must_use]
 pub fn sequence_thirds(n: usize) -> Vec<Vec<usize>> {
     if n < 3 {
@@ -1273,17 +1212,9 @@ pub fn sequence_thirds(n: usize) -> Vec<Vec<usize>> {
     vec![(0..k).collect(), (k..2 * k).collect(), (2 * k..n).collect()]
 }
 
-/// Domains for the pose metric, from the design's own declared interactions.
-///
-/// Cut the chain at every site of every loop that still has to travel, then re-connect
-/// what the design already holds together: the cage edges of the loops formed at build,
-/// and the crossover edges. The components are the bodies whose relative orientation
-/// the travelled loops have to change, and nothing geometric enters the split.
-///
-/// Returns the components of at least [`POSE_DOMAIN_MIN_NT`] nucleotides, ordered by
-/// their lowest nucleotide index. Fewer than two of those means the split says nothing,
-/// and the caller should fall back to [`sequence_thirds`] - which is what
-/// [`case_pose_domains`] does.
+/// Domains for the pose metric, from the design's declared interactions: the chain cut at every
+/// site of every loop still to travel, re-connected through formed cages and crossover edges.
+/// Components of at least [`POSE_DOMAIN_MIN_NT`] by lowest index; fewer than two means fall back.
 #[must_use]
 pub fn travelled_arc_domains(case: &RelaxationCase) -> Vec<Vec<usize>> {
     let n = case.pos_built.len();
@@ -1345,11 +1276,8 @@ pub fn travelled_arc_domains(case: &RelaxationCase) -> Vec<Vec<usize>> {
     groups
 }
 
-/// The domain partition the report scores, and where it came from.
-///
-/// [`travelled_arc_domains`] when it separates at least two bodies, and equal thirds
-/// otherwise. A design with nothing left to travel has one body by that construction,
-/// which is the correct answer and not a failure of the split.
+/// The domain partition the report scores, and where it came from: [`travelled_arc_domains`]
+/// when it separates at least two bodies, equal thirds otherwise.
 #[must_use]
 pub fn case_pose_domains(case: &RelaxationCase) -> (Vec<Vec<usize>>, PoseDomainSource) {
     let arcs = travelled_arc_domains(case);
@@ -1360,13 +1288,9 @@ pub fn case_pose_domains(case: &RelaxationCase) -> (Vec<Vec<usize>>, PoseDomainS
     }
 }
 
-/// The SOLVER's domain partition, as nucleotide lists.
-///
-/// Stacks come from [`crate::solve::rigid::helix_segments`] at `min_bp` and are grouped
-/// by [`crate::solve::junction::domain_groups`] over THAT list - the same pair of calls
-/// the domain-bend drive makes, so the pose is measured on the bodies it moves. Domains
-/// of fewer than [`POSE_DOMAIN_MIN_NT`] nucleotides are dropped, which is what keeps a
-/// lone short helix out of the pairwise angles.
+/// The SOLVER's domain partition, as nucleotide lists: the same
+/// [`crate::solve::rigid::helix_segments`] and [`crate::solve::junction::domain_groups`]
+/// calls the domain-bend drive makes, minus domains under [`POSE_DOMAIN_MIN_NT`].
 #[must_use]
 pub fn solver_pose_domains(case: &RelaxationCase, min_bp: usize) -> Vec<Vec<usize>> {
     let segs = crate::solve::rigid::helix_segments(&case.pairs, min_bp);
@@ -1390,14 +1314,10 @@ pub fn solver_pose_domains(case: &RelaxationCase, min_bp: usize) -> Vec<Vec<usiz
     out
 }
 
-/// How far a caged loop sits from the motif geometry its cage rests on.
-///
-/// The cage's own edges carry the motif's distances, so the deviation of those edges at
-/// the relaxed geometry is the misfit between what the design asks of the loop and what
-/// the motif prefers — the mechanistic quantity a gap or a register angle is a view of.
+/// How far a caged loop sits from the motif geometry its cage rests on: the deviation of
+/// the cage's own edges at the relaxed geometry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CageMisfit {
-    /// The loop key.
     pub key: String,
     /// Cage edges measured.
     pub n_edges: usize,
@@ -1409,9 +1329,7 @@ pub struct CageMisfit {
     pub worst_edge: (usize, usize),
 }
 
-/// [`CageMisfit`] of every caged loop at `pos`, in cage-map order.
-///
-/// Empty under a template that lays no cage, which is every template but the motif.
+/// [`CageMisfit`] of every caged loop at `pos`, in cage-map order (empty without motif cages).
 #[must_use]
 pub fn cage_misfit(case: &RelaxationCase, pos: &Positions) -> Vec<CageMisfit> {
     let st = &case.model.stretch;
@@ -1443,14 +1361,9 @@ pub fn cage_misfit(case: &RelaxationCase, pos: &Positions) -> Vec<CageMisfit> {
     out
 }
 
-/// The angle between the two stems a kissing loop joins, degrees; 180 is straight.
-///
-/// Each stem's direction is the unit vector from the centroid of the base pairs nearest
-/// the loop to the centroid of the next ones along, pointing AWAY from the loop, so two
-/// coaxial stems read 180 and a folded-back pair reads 0. `n_bp` base pairs go into each
-/// centroid; a segment shorter than `2 * n_bp` is not measured, and a loop fewer than two
-/// segments reach is not measured at all. Where more than two reach it, the two whose
-/// ends sit closest to the loop in sequence are taken.
+/// The angle between the two stems a kissing loop joins, degrees (180 straight): each direction
+/// runs between centroids of `n_bp` pairs away from the loop; a segment under `2 * n_bp` is not
+/// measured, and of several segments the two closest in sequence are taken.
 #[must_use]
 pub fn inter_stem_angle_deg(
     case: &RelaxationCase,
@@ -1465,9 +1378,8 @@ pub fn inter_stem_angle_deg(
         if seg.len() < 2 * n_bp {
             continue;
         }
-        // Each end's sequence distance to the nearest loop nucleotide. The closer end is
-        // the near end, and the segment counts only if that end is adjacent to the loop
-        // rather than merely somewhere else in the design.
+        // Each end's sequence distance to the nearest loop nucleotide: the closer end is the near end,
+        // and the segment counts only if it is adjacent to the loop.
         let (d_first, d_last) = (seq_gap(seg[0], &nts), seq_gap(seg[seg.len() - 1], &nts));
         let d = d_first.min(d_last);
         if d > STEM_ADJACENT_NT {
@@ -1491,11 +1403,8 @@ pub fn inter_stem_angle_deg(
     Some((dot(a, b) / (na * nb)).clamp(-1.0, 1.0).acos().to_degrees())
 }
 
-/// How far a stem end sits from a loop in sequence, along whichever of its two
-/// nucleotides is nearer. A stem that closes the loop reads 1.
-///
-/// Sequence distance, not a spatial one: the abutting stem is the one the strand runs
-/// into on leaving the loop, and a stem that happens to pass nearby is not it.
+/// How far a stem end sits from a loop in sequence (not space), along its nearer
+/// nucleotide; a stem that closes the loop reads 1.
 fn seq_gap(bp: (usize, usize), nts: &std::collections::BTreeSet<usize>) -> usize {
     [bp.0, bp.1]
         .iter()
@@ -1522,12 +1431,9 @@ pub struct CopyStep {
     pub rmsd_nm: f64,
 }
 
-/// Every copy superposed on the next, cyclically, in whatever geometry is passed.
-///
-/// A ring's turns sum to a multiple of 360 degrees exactly when it closes, so the sum
-/// and its residual are the closure measurement on solved coordinates. The residual is
-/// only a closure statement for a join graph that IS a cycle; the caller knows that from
-/// the plan and this function does not assume it.
+/// Every copy superposed on the next, cyclically. A ring's turns sum to a multiple of 360
+/// degrees exactly when it closes; the residual is a closure statement only for a join
+/// graph that is a cycle, which the caller knows.
 #[must_use]
 pub fn copy_steps(pos: &Positions, copies: usize, copy_nt: usize) -> Vec<CopyStep> {
     if copies < 2 || copy_nt == 0 || pos.len() < copies * copy_nt {

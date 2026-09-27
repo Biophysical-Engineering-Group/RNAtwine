@@ -3,6 +3,8 @@
 //! Labels are ordered by each component's minimum vertex index, not by
 //! discovery order, because downstream code indexes by label and depends on
 //! this numbering.
+//!
+//! Long-form notes: docs/numerics.md
 
 /// Disjoint-set union with union-by-size and full path compression.
 #[derive(Debug, Clone)]

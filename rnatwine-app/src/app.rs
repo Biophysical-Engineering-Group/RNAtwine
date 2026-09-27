@@ -1,13 +1,10 @@
-//! The egui shell: the interactive viewer, its controls, and the panel that
-//! reports what the metrics say.
+//! The egui shell: the interactive viewer, its controls, and the panel reporting the metrics.
 //!
-//! 3D rendering goes through [`egui_wgpu::CallbackTrait`]: `prepare` uploads the
-//! uniform block and instance buffers, `paint` records the draws into egui's
-//! render pass, keeping the molecular view inside the egui layout.
+//! 3D rendering goes through `egui_wgpu::CallbackTrait`: `prepare` uploads uniform and
+//! instance buffers; `paint` records the draws. The side panel reports gap and twist error
+//! per `FailureMode`, never a bare `formed`; the strain legend says **truss strain**.
 //!
-//! The side panel reports gap and twist error per [`FailureMode`] rather than a
-//! bare `formed` boolean, and the strain legend is captioned **truss strain**
-//! since `per_vertex` is not a partition of total energy once object terms attach.
+//! Long-form notes: docs/app.md
 
 use std::sync::Arc;
 
@@ -68,6 +65,15 @@ fn describe_nucleotide(scene: &Scene, i: u32) -> String {
 fn ui_colour(c: [f32; 3]) -> Color32 {
     let s = to_srgb8(c);
     Color32::from_rgb(s[0], s[1], s[2])
+}
+
+/// `s` cut to `n` characters with an ellipsis; the caller puts the full text on hover.
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}...", s.chars().take(n.saturating_sub(3)).collect::<String>())
+    }
 }
 
 fn ui_hex(hex: u32) -> Color32 {
@@ -138,7 +144,6 @@ pub enum Representation {
     Atomistic,
 }
 
-/// The application.
 pub struct RnatwineApp {
     loaded: Option<Loaded>,
     /// Error from the last load attempt, shown rather than swallowed.
@@ -146,14 +151,12 @@ pub struct RnatwineApp {
     camera: Camera,
     view: ViewOptions,
     representation: Representation,
-    /// Currently selected nucleotide.
     selection: Option<u32>,
     /// Cached instance data; rebuilt only when the view options or selection
     /// change, never on a camera move.
     draw: Arc<DrawData>,
-    /// Whether the instance data is current, and whether the GPU has it.
-    /// Two facts, deliberately not one boolean: whether the data is current and
-    /// whether the GPU has it. See [`crate::drawstate`].
+    /// Whether the instance data is current, and whether the GPU has it — deliberately
+    /// two facts, not one boolean. See [`crate::drawstate`].
     draw_state: DrawState,
     /// The ball-and-stick structure for the current run, the placement behind it, and
     /// the key saying what it is a valid export of. Cleared on any new solve or run;
@@ -171,6 +174,32 @@ pub struct RnatwineApp {
     /// The multimer setup: copies, promoted connectors, topology, and the join list
     /// they generate.
     assembly: AssemblyState,
+    /// The per-unit table of the last growth run, if any.
+    growth: Option<Vec<rnatwine_run::session::GrowthStep>>,
+    /// What a growth run would be asked to do.
+    growth_params: rnatwine_run::session::GrowthParams,
+    /// Dendrimer settings the growth parameters do not carry.
+    dendrimer: crate::assemble::DendrimerUi,
+    /// Which Assemble setup is showing.
+    assemble_mode: crate::assemble::AssembleMode,
+    /// The tube/sheet setup.
+    lattice_ui: crate::assemble::LatticeUi,
+    /// The loop table's UI state.
+    loop_ui: crate::assemble::LoopTableUi,
+    /// The Assemble tab has left its start screen for the loaded design.
+    assemble_started: bool,
+    /// The name typed for saving a setup.
+    setup_name: String,
+    /// Every declared loop of the loaded design with its resolved role.
+    loops: Vec<rnatwine_core::model::loop_roles::LoopInfo>,
+    /// What `loops` was resolved from; re-resolved when it changes.
+    loops_sig: Option<String>,
+    /// Why the loop roles could not be resolved.
+    loops_error: Option<String>,
+    /// The KL unit highlighted in the view (picked in the loop table or the view).
+    highlight_kl: Option<u32>,
+    /// Whether the Results tab shows the A/B comparison at all.
+    compare_open: bool,
     /// How atoms are coloured: CPK by element (default), or by the coarse view's
     /// [`ColourMode`] ramp, which lets a strain/shift map survive the switch.
     atom_colouring: crate::atomistic::AtomColouring,
@@ -178,7 +207,6 @@ pub struct RnatwineApp {
     atom_ball_scale: f32,
     /// Which fixture the load menu will open.
     pick: String,
-    /// Status line.
     status: String,
 
     /// The design triple discovered from a file-dialog pick.
@@ -200,14 +228,12 @@ pub struct RnatwineApp {
     /// Which side-panel tab is showing.
     tab: Tab,
 
-    // ── phase 6: the folder browser ─────────────────────────────────────────
+    // ── the folder browser ─────────────────────────────────────────────
     /// The scanned folder, when one has been picked. This is the app's primary
     /// entry path; single-file opening is kept as a secondary one.
     scan: Option<Scan>,
     /// Remembered across launches, so the app reopens where the user left off.
     prefs: Prefs,
-    /// Whether the browser row for a reference-needing design uses the scanner's
-    /// offered sibling. Off means the user supplies one; unset, the design is not solvable.
 
     /// Every completed solve this session, bounded. A re-run adds to this; it never overwrites.
     history: History,
@@ -308,21 +334,18 @@ impl AssemblyState {
 /// The side panel's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    /// The folder browser: scan a directory, see every design in it, click one
-    /// to load. The app's primary entry path.
-    Browser,
-    /// Design loading and the file triple.
-    Design,
+    /// The folder browser and single-design open, the KL template reference and the
+    /// solve controls. The app's entry path.
+    Designs,
     /// The adopted config and the tuned constants.
     Parameters,
-    /// The four metrics, termination and the KL table.
+    /// Copies joined by a list, a lattice (tube or sheet), or dendrimer growth.
+    Assemble,
+    /// The current run's metrics and loop table, this session's runs with an opt-in
+    /// A/B, and saving and export.
     Results,
-    /// This session's runs, and the A/B between two of them.
-    Compare,
     /// Colour mode, visibility and framing.
     View,
-    /// Copies, promoted connectors and the topology that joins them.
-    Assembly,
 }
 
 impl RnatwineApp {
@@ -355,6 +378,19 @@ impl RnatwineApp {
             atomistic_intent: AtomisticIntent::View,
             solve_serial: 0,
             assembly: AssemblyState::default(),
+            growth: None,
+            growth_params: rnatwine_run::session::GrowthParams::default(),
+            dendrimer: crate::assemble::DendrimerUi::default(),
+            assemble_mode: crate::assemble::AssembleMode::default(),
+            lattice_ui: crate::assemble::LatticeUi::default(),
+            loop_ui: crate::assemble::LoopTableUi::default(),
+            assemble_started: false,
+            setup_name: String::new(),
+            loops: Vec::new(),
+            loops_sig: None,
+            loops_error: None,
+            highlight_kl: None,
+            compare_open: false,
             // Default colouring is the nucleotide ramp, not CPK, kept on the constant so it's
             // testable without a GPU.
             atom_colouring: crate::atomistic::ATOM_COLOURING_DEFAULT,
@@ -369,7 +405,7 @@ impl RnatwineApp {
             flags: Flags::adopted(),
             last_export: None,
             atomistic_note: None,
-            tab: Tab::Browser,
+            tab: Tab::Designs,
             scan: None,
             prefs: Prefs::default(),
             history: History::new(),
@@ -431,7 +467,7 @@ impl RnatwineApp {
         }
         self.scan = Some(scan);
         self.load_error = None;
-        self.tab = Tab::Browser;
+        self.tab = Tab::Designs;
     }
 
     /// Open the folder picker. **This is the app's front door.**
@@ -497,6 +533,10 @@ impl RnatwineApp {
         self.atoms = None;
         // A promotion list names THIS design's connectors, so it cannot carry over.
         self.assembly = AssemblyState::default();
+        self.loop_ui = crate::assemble::LoopTableUi::default();
+        self.assemble_started = false;
+        self.loops_sig = None;
+        self.highlight_kl = None;
         self.prefs.last_design = Some(name.to_string());
         self.prefs.save();
     }
@@ -504,6 +544,8 @@ impl RnatwineApp {
     /// The folder browser. Every row states size, declared KL count, and whether a
     /// reference is needed, before the click.
     fn browser_panel(&mut self, ui: &mut egui::Ui) {
+        // Captured before the row closures borrow `self`.
+        let self_contained = self.flags.kl_template_source.is_self_contained();
         ui.horizontal(|ui| {
             if ui
                 .button(RichText::new("Open folder...").strong())
@@ -629,22 +671,36 @@ impl RnatwineApp {
                         // Every ready design resolves to a KL template and the row names it; a design
                         // on the built-in default template is shown the same as any other.
                         Loadability::Ready(t) => {
-                            ui.colored_label(
-                                ui_hex(palette::BLUE),
-                                format!("ready — KL template from {}", t.label()),
-                            );
-                            if t.is_baked_default() && !refs.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("override available from: {refs}"))
-                                        .small()
-                                        .weak(),
-                                )
-                                .on_hover_text(
-                                    "The baked 3HT motif is the default and needs nothing. \
+                            // The scan resolves the COARSE family's template chain: this
+                            // design's own closed loop, a sibling's, else the baked 3HT
+                            // motif. Under a self-contained family none of that is in
+                            // use - the template is the deposited motif for every design,
+                            // and naming a closed loop here describes a chain the run
+                            // will not take. It read as the template switching per
+                            // design when it never varies.
+                            if self_contained {
+                                // Nothing per-design to say: the template is the same
+                                // for every one of them, and the family is already on
+                                // the Parameters tab.
+                                ui.colored_label(ui_hex(palette::BLUE), "ready");
+                            } else {
+                                ui.colored_label(
+                                    ui_hex(palette::BLUE),
+                                    format!("ready — KL template from {}", t.label()),
+                                );
+                                if t.is_baked_default() && !refs.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("override available from: {refs}"))
+                                            .small()
+                                            .weak(),
+                                    )
+                                    .on_hover_text(
+                                        "The baked 3HT motif is the default and needs nothing. \
                                      A sibling's formed loop is an alternative if you have \
                                      reason to prefer one — nothing measured says which \
                                      sibling is right, so none is picked for you.",
-                                );
+                                    );
+                                }
                             }
                         }
                         Loadability::Blocked { reason } => {
@@ -680,7 +736,7 @@ impl RnatwineApp {
 
         if let Some(name) = clicked {
             self.adopt_from_browser(&name);
-            self.tab = Tab::Design;
+            self.tab = Tab::Designs;
         }
     }
 
@@ -723,11 +779,16 @@ impl RnatwineApp {
                 self.atoms = None;
                 // A promotion list names THIS design's connectors, so it cannot carry over.
                 self.assembly = AssemblyState::default();
+                self.loop_ui = crate::assemble::LoopTableUi::default();
+                self.assemble_started = false;
+                self.loops_sig = None;
+                self.highlight_kl = None;
                 // The design name is part of every history row so comparing arms across
                 // two different designs cannot happen silently.
                 self.history.clear();
                 self.showing = None;
                 self.compare_with = None;
+                self.compare_open = false;
             }
             Err(e) => {
                 self.load_error = Some(format!("{e:#}"));
@@ -757,10 +818,15 @@ impl RnatwineApp {
                 "not solving: this assembly setup is contradictory — {}",
                 self.assembly.errors.join("; ")
             ));
-            self.tab = Tab::Assembly;
+            self.tab = Tab::Assemble;
             return;
         }
         let assembly = self.assembly.spec.clone();
+        self.spawn_solve(f, assembly);
+    }
+
+    /// Spawn a solve of `assembly` (`None`: the tile alone) under the current flags.
+    fn spawn_solve(&mut self, f: DesignFiles, assembly: Option<AssemblySpec>) {
         self.status = match &assembly {
             None => format!("solving {} ({})...", f.name, knobs::arm_label(&self.flags)),
             Some(a) => {
@@ -774,6 +840,36 @@ impl RnatwineApp {
             self.reference.clone(),
             assembly,
         ));
+    }
+
+    /// Spawn a GROWTH run: units added one at a time, relaxed between.
+    ///
+    /// Unlike a solve this needs no join list - growth PRODUCES one - so the assembly
+    /// panel's setup is not consulted and its errors do not block it.
+    fn start_growth(&mut self) {
+        let Some(f) = self.files.clone() else { return };
+        if self.job.is_some() {
+            return;
+        }
+        if let Some(e) = knobs::validate(&self.flags).err() {
+            self.flag_error = Some(e.clone());
+            self.load_error = Some(format!(
+                "not growing: these flags are not a config the reader would accept - {e}"
+            ));
+            self.tab = Tab::Parameters;
+            return;
+        }
+        let g = self.growth_params.clone();
+        self.status = format!(
+            "growing {} to {} copies, seed {}, density weight {:.2} ({})...",
+            f.name,
+            if g.copies == 0 { "unlimited".to_string() } else { g.copies.to_string() },
+            g.seed,
+            g.density_weight,
+            knobs::arm_label(&self.flags)
+        );
+        self.load_error = None;
+        self.job = Some(SolveHandle::spawn_grown(f, self.flags.clone(), self.reference.clone(), g));
     }
 
     /// Show a recorded run in the viewer.
@@ -830,6 +926,77 @@ impl RnatwineApp {
         }
     }
 
+    /// Adopt a finished solve: scene, history entry, caches, tab.
+    ///
+    /// Shared by a plain solve and by a growth run, so a grown structure cannot end up
+    /// half-adopted - showing new geometry against the previous run's metrics, say.
+    fn adopt_solved(&mut self, s: Box<rnatwine_run::session::Solved>) {
+        let scene = rnatwine_run::scene::build_scene(
+            &s.files.name,
+            &s.case,
+            &s.pos,
+            &s.report,
+            s.energy,
+            &s.per_vertex,
+            &[],
+        );
+        self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
+
+        // Recorded before adopting, so the previous run survives this one. The
+        // flags recorded are `s.flags` — the set this solve actually ran under,
+        // not the live ones, which may have since been edited.
+        let entry = history::Entry {
+            id: 0,
+            design: s.files.name.clone(),
+            arm: knobs::arm_label(&s.flags),
+            adopted: knobs::is_adopted(&s.flags),
+            flags: s.flags.clone(),
+            pos: s.pos.clone(),
+            pos_built: s.case.pos_built.clone(),
+            report: s.report.clone(),
+            energy: s.energy,
+            build_s: s.build_s,
+            solve_s: s.solve_s,
+        };
+        let previous = self.history.latest().map(|e| e.id);
+        let id = self.history.push(entry, self.showing);
+
+        self.status = format!(
+            "{}: run #{id} ({}) — built in {:.2} s, solved in {:.2} s. {} run(s) kept.",
+            s.files.name,
+            knobs::arm_label(&s.flags),
+            s.build_s,
+            s.solve_s,
+            self.history.len()
+        );
+        self.loaded = Some(Loaded { scene, build_s: s.build_s, solve_s: s.solve_s });
+        self.solved = Some(s);
+        // A structure built against an earlier solve can never satisfy this
+        // one's export key, whatever else happens to match.
+        self.solve_serial += 1;
+        self.showing = Some(id);
+        // The A/B is opt-in: a new run never switches it on. `previous` only offers the
+        // last run as the one-click comparison in the runs list.
+        let _ = previous;
+        self.selection = None;
+        self.draw_state.mark_dirty();
+        // These atoms belong to the previous coordinates; dropping the cache stops
+        // the atomistic view showing the last run's geometry under this run's metrics.
+        self.atoms = None;
+        // Fall back to the coarse view: a full-atom rebuild costs several times the
+        // solve it follows. The view is one click away, and Export builds its own atoms.
+        if self.representation == Representation::Atomistic {
+            self.representation = Representation::Coarse;
+            self.atomistic_note = Some(
+                "Switched to the coarse view for this run — the atomistic rebuild \
+                     costs several times the solve. Pick Atomistic again to rebuild it."
+                    .to_string(),
+            );
+        }
+        self.tab = Tab::Results;
+        self.job = None;
+    }
+
     /// Drain the worker. Called once per frame.
     fn poll_solve(&mut self) {
         let Some(job) = &mut self.job else { return };
@@ -846,75 +1013,7 @@ impl RnatwineApp {
                     );
                 }
             }
-            Some(SolveOutcome::Done(s)) => {
-                let scene = rnatwine_run::scene::build_scene(
-                    &s.files.name,
-                    &s.case,
-                    &s.pos,
-                    &s.report,
-                    s.energy,
-                    &s.per_vertex,
-                    &[],
-                );
-                self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
-
-                // Recorded before adopting, so the previous run survives this one. The
-                // flags recorded are `s.flags` — the set this solve actually ran under,
-                // not the live ones, which may have since been edited.
-                let entry = history::Entry {
-                    id: 0,
-                    design: s.files.name.clone(),
-                    arm: knobs::arm_label(&s.flags),
-                    adopted: knobs::is_adopted(&s.flags),
-                    flags: s.flags.clone(),
-                    pos: s.pos.clone(),
-                    pos_built: s.case.pos_built.clone(),
-                    report: s.report.clone(),
-                    energy: s.energy,
-                    build_s: s.build_s,
-                    solve_s: s.solve_s,
-                };
-                let previous = self.history.latest().map(|e| e.id);
-                let id = self.history.push(entry, self.showing);
-
-                self.status = format!(
-                    "{}: run #{id} ({}) — built in {:.2} s, solved in {:.2} s. {} run(s) kept.",
-                    s.files.name,
-                    knobs::arm_label(&s.flags),
-                    s.build_s,
-                    s.solve_s,
-                    self.history.len()
-                );
-                self.loaded = Some(Loaded { scene, build_s: s.build_s, solve_s: s.solve_s });
-                self.solved = Some(s);
-                // A structure built against an earlier solve can never satisfy this
-                // one's export key, whatever else happens to match.
-                self.solve_serial += 1;
-                self.showing = Some(id);
-                // Defaults the comparison to the run before this one.
-                self.compare_with = previous;
-                self.selection = None;
-                self.draw_state.mark_dirty();
-                // These atoms belong to the previous coordinates; dropping the cache stops
-                // the atomistic view showing the last run's geometry under this run's metrics.
-                self.atoms = None;
-                // Fall back to the coarse view rather than rebuilding the atomistic one.
-                // A full-atom rebuild costs several times the solve it follows (tens of
-                // seconds on the largest designs against a few for the solve), so a run
-                // launched from the atomistic view would otherwise stall on geometry the
-                // user has not asked to see yet. The view is one click away, and the
-                // Export button builds its own atoms regardless of the representation.
-                if self.representation == Representation::Atomistic {
-                    self.representation = Representation::Coarse;
-                    self.atomistic_note = Some(
-                        "Switched to the coarse view for this run — the atomistic rebuild \
-                         costs several times the solve. Pick Atomistic again to rebuild it."
-                            .to_string(),
-                    );
-                }
-                self.tab = if previous.is_some() { Tab::Compare } else { Tab::Results };
-                self.job = None;
-            }
+            Some(SolveOutcome::Done(s)) => self.adopt_solved(s),
             Some(SolveOutcome::Cancelled { n_iter }) => {
                 // No geometry, and the panel says so rather than showing the previous
                 // result as though it were this run's.
@@ -927,6 +1026,45 @@ impl RnatwineApp {
             Some(SolveOutcome::Failed(e)) => {
                 self.load_error = Some(e);
                 self.status = "solve FAILED".into();
+                self.job = None;
+            }
+            Some(SolveOutcome::Grew(g)) => {
+                let g = *g;
+                // Growth PRODUCED this connectivity, so it becomes the live join list:
+                // the panel and the structure on screen then describe the same assembly,
+                // and Export writes something reproducible. `infer` fails for a tree,
+                // which is not an error - it is what `custom` is for.
+                self.assembly.spec = Some(g.spec.clone());
+                self.assembly.custom = true;
+                if let Some(l) = assembly_ui::infer(&g.spec) {
+                    self.assembly.layout = l;
+                    self.assembly.custom = false;
+                }
+                let mut deg: std::collections::BTreeMap<usize, usize> =
+                    std::collections::BTreeMap::new();
+                for j in &g.spec.joins {
+                    *deg.entry(j.a.copy).or_insert(0) += 1;
+                    *deg.entry(j.b.copy).or_insert(0) += 1;
+                }
+                let branch = deg.values().filter(|&&d| d >= 3).count();
+                let tips = deg.values().filter(|&&d| d == 1).count();
+                let (n, njoin) = (g.spec.copies, g.spec.joins.len());
+                let stopped = g.stopped.clone();
+                self.growth = Some(g.steps.clone());
+                self.adopt_solved(Box::new(g.solved));
+                // Written AFTER adoption, which sets its own status: a chain is called a
+                // chain, because a viewer cannot tell one from a tree by eye at this size.
+                self.status = format!(
+                    "grew {n} copies: {njoin} join(s), {branch} branch point(s), \
+                     {tips} tip(s){}. {stopped}",
+                    if branch == 0 { "  [A CHAIN, not a tree]" } else { "" }
+                );
+            }
+            Some(SolveOutcome::NothingToGrow) => {
+                self.status = "this design has no self-complementary free arm to grow \
+                               through: growth needs a half-declared loop whose own \
+                               sequence is palindromic"
+                    .into();
                 self.job = None;
             }
         }
@@ -1090,7 +1228,7 @@ impl RnatwineApp {
             let running = self.job.is_some();
             let ok = self.flag_error.is_none();
             let first = self.history.is_empty();
-            let label = if first { "Solve" } else { "Re-run with these parameters" };
+            let label = self.relax_label();
             if ui
                 .add_enabled(!running && ok, egui::Button::new(label))
                 .on_disabled_hover_text(if running {
@@ -1099,15 +1237,13 @@ impl RnatwineApp {
                     "The parameters are not a config the reader would accept — see the \
                      Parameters tab."
                 })
-                .on_hover_text(if first {
-                    "Solve this design with the parameters in the Parameters tab."
-                } else {
-                    "Solves again with the current parameters. The previous result is KEPT \
-                     and both appear in the Compare tab."
-                })
+                .on_hover_text(
+                    "The same as the Relax button at the top: relaxes what the Assemble tab is \
+                     set up for. Every result is kept in the runs list in Results.",
+                )
                 .clicked()
             {
-                self.start_solve();
+                self.start_relax();
             }
             if !first {
                 ui.label(
@@ -1143,9 +1279,14 @@ impl RnatwineApp {
             );
             ui.spinner();
         }
+    }
 
-        let Some(solved) = &self.solved else { return };
-        ui.separator();
+    /// Saving the run and exporting structures: the Results tab.
+    fn export_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(solved) = &self.solved else {
+            ui.label("Nothing to save or export yet.");
+            return;
+        };
         ui.heading("Save and export");
         if ui.button("Save run (.rtrun)").clicked() {
             if let Some(p) = rfd::FileDialog::new()
@@ -1266,8 +1407,8 @@ impl RnatwineApp {
             if ui
                 .add_enabled(!adopted_now, egui::Button::new("Reset to adopted"))
                 .on_hover_text(
-                    "configs/adopted.toml's [flags] block — the standing baseline every \
-                     parity number was measured at.",
+                    "configs/adopted.toml's [flags] block — the baseline the reference energies \
+                     are measured at.",
                 )
                 .on_disabled_hover_text("Already on the adopted path.")
                 .clicked()
@@ -1427,11 +1568,10 @@ impl RnatwineApp {
         ui.separator();
         ui.label(
             RichText::new(
-                "Out-of-scope terms are absent, not disabled: this port does not implement \
-                 them, and a config naming one is refused rather than silently ignored. The \
-                 RETRACTED kl_relax_ends export option and the stack_axis_flip test hook are \
-                 not exposed anywhere, and multistart is removed upstream — the approved \
-                 route is one deterministic relax from the built geometry.",
+                "Out-of-scope terms are absent, not disabled: they are not implemented, and a \
+                 config naming one is refused rather than silently ignored. The RETRACTED \
+                 kl_relax_ends export option and the stack_axis_flip test hook are not exposed \
+                 anywhere; the approved route is one deterministic relax from the built geometry.",
             )
             .small()
             .italics(),
@@ -1771,51 +1911,237 @@ impl RnatwineApp {
         }
     }
 
-    /// The Assembly panel: copy count, promoted connectors, topology, and the join
-    /// list they generate.
     #[allow(clippy::too_many_lines)]
-    fn assembly_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Assembly");
-        ui.label(
-            RichText::new(
-                "Several copies of this design, joined through its own connectors. A \
-                 connector not promoted below stays internal, which is what a design \
-                 with no assembly block has always done.",
-            )
-            .small()
-            .italics(),
-        );
+    /// The Assemble tab: one of three setups.
+    fn assemble_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::assemble::{AssembleMode, LatticeAction};
         let Some(files) = self.files.clone() else {
-            ui.separator();
+            ui.label("No design loaded.");
+            return;
+        };
+        let saved = rnatwine_run::setups::list_setups(&files);
+        if !self.assemble_started {
+            if let Some(c) = crate::assemble::start_screen(ui, &files.name, &saved) {
+                self.assemble_started = true;
+                self.apply_start_choice(c);
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button("<").on_hover_text("Back to: what are you building?").clicked() {
+                self.assemble_started = false;
+            }
+            ui.selectable_value(&mut self.assemble_mode, AssembleMode::Copies, "Tile / copies");
+            ui.selectable_value(&mut self.assemble_mode, AssembleMode::Lattice, "Tube / sheet");
+            ui.selectable_value(&mut self.assemble_mode, AssembleMode::Dendrimer, "Dendrimer");
+        });
+        let can_save = match self.assemble_mode {
+            AssembleMode::Dendrimer => {
+                Err("A dendrimer run is not a config: its settings are not saved as a setup yet.")
+            }
+            AssembleMode::Lattice => self
+                .lattice_ui
+                .to_lattice()
+                .map(|_| ())
+                .map_err(|_| "The lattice settings are not valid yet."),
+            AssembleMode::Copies => Ok(()),
+        };
+        if let Some(c) = crate::assemble::setups_row(ui, &saved, &mut self.setup_name, can_save) {
+            self.apply_start_choice(c);
+        }
+        ui.separator();
+        if self.assembly.read_for.as_ref() != Some(&files.name) {
+            self.assembly.for_design(&files);
+        }
+        let copy_nt = self.copy_nt();
+        let busy = self.job.is_some();
+        match self.assemble_mode {
+            AssembleMode::Copies => self.assembly_panel(ui),
+            AssembleMode::Lattice => {
+                let sites: Vec<String> =
+                    self.assembly.connectors.iter().map(|c| c.key.clone()).collect();
+                match crate::assemble::lattice_controls(
+                    ui,
+                    &mut self.lattice_ui,
+                    &sites,
+                    copy_nt,
+                    busy,
+                ) {
+                    LatticeAction::None => {}
+                    LatticeAction::Relax => self.start_lattice_relax(),
+                    LatticeAction::ExportStart => self.export_lattice_start(),
+                }
+            }
+            AssembleMode::Dendrimer => {
+                if crate::assemble::dendrimer_controls(
+                    ui,
+                    &mut self.growth_params,
+                    &mut self.dendrimer,
+                    copy_nt,
+                    busy,
+                ) {
+                    self.start_growth();
+                }
+                self.growth_summary(ui);
+            }
+        }
+    }
+
+    /// Nucleotides in one copy of the loaded design.
+    fn copy_nt(&self) -> Option<usize> {
+        if let Some(s) = &self.solved {
+            if s.files.name == self.files.as_ref()?.name {
+                return Some(
+                    s.case.assembly.as_ref().map_or(s.case.pos_built.len(), |p| p.copy_nt),
+                );
+            }
+        }
+        let dat = std::fs::read_to_string(&self.files.as_ref()?.dat).ok()?;
+        Some(dat.lines().filter(|l| l.split_whitespace().count() == 9).count())
+    }
+
+    /// Relax the lattice the tube/sheet panel describes.
+    fn start_lattice_relax(&mut self) {
+        match self
+            .lattice_ui
+            .to_lattice()
+            .and_then(|l| AssemblySpec::from_lattice(l).map_err(|e| e.to_string()))
+        {
+            // Solved directly: the lattice's join list is not the Tile / copies setup, and
+            // adopting it there would leave that panel holding a tube.
+            Ok(spec) => {
+                let Some(f) = self.files.clone() else { return };
+                if self.job.is_some() {
+                    return;
+                }
+                if let Some(e) = knobs::validate(&self.flags).err() {
+                    self.flag_error = Some(e.clone());
+                    self.load_error = Some(format!(
+                        "not relaxing: these flags are not a config the reader would accept — {e}"
+                    ));
+                    return;
+                }
+                self.spawn_solve(f, Some(spec));
+            }
+            Err(e) => self.load_error = Some(format!("not relaxing: {e}")),
+        }
+    }
+
+    /// Write the lattice's starting structure, unrelaxed.
+    fn export_lattice_start(&mut self) {
+        let Some(f) = self.files.clone() else { return };
+        let spec = match self
+            .lattice_ui
+            .to_lattice()
+            .and_then(|l| AssemblySpec::from_lattice(l).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => {
+                self.load_error = Some(format!("not exporting: {e}"));
+                return;
+            }
+        };
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter("mmCIF", &["cif"])
+            .set_file_name(format!("{}_lattice_start.cif", f.name))
+            .save_file()
+        else {
+            return;
+        };
+        self.status = "building the lattice start...".into();
+        match rnatwine_run::session::export_assembly_start(
+            &f,
+            &self.flags,
+            self.reference.as_ref(),
+            &spec,
+            &out,
+        ) {
+            Ok(_) => self.status = format!("lattice start written to {}", out.display()),
+            Err(e) => self.load_error = Some(format!("lattice start: {e:#}")),
+        }
+    }
+
+    fn assembly_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(files) = self.files.clone() else {
             ui.label("No design loaded.");
             return;
         };
         if self.assembly.read_for.as_ref() != Some(&files.name) {
             self.assembly.for_design(&files);
         }
-
-        ui.separator();
-        ui.heading("Connectors this design declares");
-        if self.assembly.connectors.is_empty() {
-            ui.colored_label(
-                ui_hex(palette::AMBER),
-                "None. Without a declared pseudoknot there is nothing to join copies \
-                 through, so this design cannot be assembled.",
-            );
+        self.refresh_loops();
+        if let Some(e) = &self.loops_error {
+            ui.colored_label(ui_hex(palette::RED), format!("loop roles: {e}"));
         }
-        // Promotion is a checkbox per declared connector, so the user picks from what
-        // exists rather than from memory, and sees what the design already does with it.
+        let saved = rnatwine_run::session::roles_path(&files);
+        let saved = saved.exists().then_some(saved);
+        let edited = self.roles_edited();
+        let acts = crate::assemble::loop_table(
+            ui,
+            &mut self.loop_ui,
+            &self.loops,
+            saved.as_deref(),
+            edited,
+        );
         let mut changed = false;
-        let keys: Vec<(String, String)> =
-            self.assembly.connectors.iter().map(|c| (c.key.clone(), c.line())).collect();
-        for (key, line) in keys {
-            let mut on = self.assembly.layout.promoted.iter().any(|s| s == &key);
-            if ui.checkbox(&mut on, &line).changed() {
-                if on {
-                    self.assembly.layout.promoted.push(key);
-                } else {
-                    self.assembly.layout.promoted.retain(|s| s != &key);
+        let roles_moved = acts.iter().any(|a| {
+            matches!(a, crate::assemble::LoopAction::Set(..) | crate::assemble::LoopAction::Revert)
+        });
+        if !acts.is_empty() {
+            self.apply_loop_actions(acts);
+        }
+        // Half-declared sites: a connector with no partner in the design, so it can only
+        // join another copy.
+        let halves: Vec<(String, String)> = self
+            .assembly
+            .connectors
+            .iter()
+            .filter(|c| matches!(c.status, assembly_ui::ConnectorStatus::Unpaired(_)))
+            .map(|c| (c.key.clone(), c.line()))
+            .collect();
+        let half_keys: Vec<String> = halves.iter().map(|(k, _)| k.clone()).collect();
+        let mut halves_moved = false;
+        if !halves.is_empty() {
+            ui.separator();
+            ui.label(
+                RichText::new(format!(
+                    "Half-declared sites ({}): connectors only, joined between copies when ticked",
+                    halves.len()
+                ))
+                .strong(),
+            );
+            egui::ScrollArea::vertical().id_salt("halves").max_height(140.0).show(ui, |ui| {
+                for (key, line) in &halves {
+                    let mut on = self.assembly.layout.promoted.iter().any(|s| s == key);
+                    if ui.checkbox(&mut on, line).changed() {
+                        if on {
+                            self.assembly.layout.promoted.push(key.clone());
+                        } else {
+                            self.assembly.layout.promoted.retain(|s| s != key);
+                        }
+                        halves_moved = true;
+                    }
                 }
+            });
+        }
+        // The joined sites ARE the loops whose role is join, plus the ticked halves; only
+        // re-derived on an edit, so a join list loaded from a file is not replaced by looking.
+        if roles_moved || halves_moved {
+            let mut want: Vec<String> = self
+                .loops
+                .iter()
+                .filter(|l| l.role == rnatwine_core::model::loop_roles::Role::Join)
+                .map(|l| l.key.clone())
+                .collect();
+            want.extend(
+                self.assembly.layout.promoted.iter().filter(|k| half_keys.contains(k)).cloned(),
+            );
+            if want != self.assembly.layout.promoted || halves_moved {
+                self.assembly.layout.promoted = want;
+                self.assembly.layout.partners.retain(|a, b| {
+                    self.assembly.layout.promoted.contains(a)
+                        && self.assembly.layout.promoted.contains(b)
+                });
                 changed = true;
             }
         }
@@ -1825,7 +2151,10 @@ impl RnatwineApp {
         let mut copies = self.assembly.layout.copies;
         if ui
             .add(egui::Slider::new(&mut copies, 1..=24).text("copies"))
-            .on_hover_text("One N per run, deliberately: this is a setup, not a sweep.")
+            .on_hover_text(
+                "1 is the tile alone (join loops stay free). Above 1, the join loops and \
+                 ticked sites connect each copy to the next.",
+            )
             .changed()
         {
             self.assembly.layout.copies = copies;
@@ -1851,6 +2180,34 @@ impl RnatwineApp {
                 }
             }
         });
+        let joined = self.assembly.layout.promoted.clone();
+        if self.assembly.layout.copies > 1 && joined.len() > 1 {
+            ui.label(RichText::new("Each joined site pairs with, on the next copy:").strong())
+                .on_hover_text(
+                    "Usually itself. A different site on the next copy makes a cross-site join.",
+                );
+            for k in &joined {
+                let cur =
+                    self.assembly.layout.partners.get(k).cloned().unwrap_or_else(|| k.clone());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{k:>6}  ->")).monospace());
+                    egui::ComboBox::from_id_salt(("partner", k.as_str()))
+                        .selected_text(&cur)
+                        .show_ui(ui, |ui| {
+                            for p in &joined {
+                                if ui.selectable_label(&cur == p, p).clicked() && &cur != p {
+                                    if p == k {
+                                        self.assembly.layout.partners.remove(k);
+                                    } else {
+                                        self.assembly.layout.partners.insert(k.clone(), p.clone());
+                                    }
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+            }
+        }
         if changed {
             self.assembly.regenerate();
         }
@@ -1937,13 +2294,343 @@ impl RnatwineApp {
         });
     }
 
+    /// The last growth run's summary.
+    fn growth_summary(&self, ui: &mut egui::Ui) {
+        if let Some(steps) = &self.growth {
+            ui.separator();
+            ui.label(format!("last growth: {} unit(s) added", steps.len()));
+            let genuine = steps.iter().filter(|st| st.grad_ratio < 1e-5).count();
+            ui.label(format!(
+                "  {genuine} of {} reached a genuine minimum (gradient ratio under 1e-5)",
+                steps.len()
+            ));
+            let forced = steps.iter().filter(|st| st.forced > 0).count();
+            if forced > 0 {
+                ui.colored_label(
+                    ui_hex(palette::RED),
+                    format!(
+                        "  {forced} unit(s) were FORCED: every site was rejected and the \
+                         least bad was taken, so those start with real overlap"
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Re-resolve the loop roles when the design, the default rule or the given roles moved.
+    fn refresh_loops(&mut self) {
+        let Some(f) = &self.files else {
+            self.loops.clear();
+            self.loops_sig = None;
+            return;
+        };
+        let sig =
+            format!("{}|{}|{:?}", f.dat.display(), self.flags.loop_roles_default.as_str(), f.roles);
+        if self.loops_sig.as_deref() == Some(sig.as_str()) {
+            return;
+        }
+        match rnatwine_run::session::loop_roles(f, &self.flags) {
+            Ok(l) => {
+                self.loops = l;
+                self.loops_error = None;
+            }
+            Err(e) => {
+                self.loops.clear();
+                self.loops_error = Some(format!("{e:#}"));
+            }
+        }
+        self.loops_sig = Some(sig);
+    }
+
+    /// Roles edited this session and not yet saved with the design.
+    fn roles_edited(&self) -> bool {
+        self.files.as_ref().and_then(|f| f.roles.as_ref()).is_some_and(|r| !r.is_empty())
+    }
+
+    fn apply_loop_actions(&mut self, acts: Vec<crate::assemble::LoopAction>) {
+        use crate::assemble::LoopAction;
+        for a in acts {
+            match a {
+                LoopAction::Set(keys, role) => {
+                    if let Some(f) = self.files.as_mut() {
+                        let r = f.roles.get_or_insert_with(Default::default);
+                        for k in keys {
+                            r.insert(k, role);
+                        }
+                    }
+                }
+                LoopAction::Focus(k) => self.focus_loop(&k),
+                LoopAction::Centre(k) => {
+                    self.focus_loop(&k);
+                    if let (Some(l), Some(u)) = (&self.loaded, self.highlight_kl) {
+                        if let Some(u) = l.scene.kl_units.get(u as usize) {
+                            let pts: Vec<[f32; 3]> = u
+                                .members
+                                .iter()
+                                .filter_map(|&m| l.scene.pos.get(m as usize).copied())
+                                .collect();
+                            if !pts.is_empty() {
+                                let n = pts.len() as f32;
+                                self.camera.target = [
+                                    pts.iter().map(|p| p[0]).sum::<f32>() / n,
+                                    pts.iter().map(|p| p[1]).sum::<f32>() / n,
+                                    pts.iter().map(|p| p[2]).sum::<f32>() / n,
+                                ];
+                            }
+                        }
+                    }
+                }
+                LoopAction::Save => {
+                    self.refresh_loops();
+                    if let Some(f) = self.files.clone() {
+                        match rnatwine_run::session::save_roles(&f, &self.loops) {
+                            Ok(p) => {
+                                if let Some(f) = self.files.as_mut() {
+                                    f.roles = None;
+                                }
+                                self.loops_sig = None;
+                                self.status = format!("loop roles saved to {}", p.display());
+                            }
+                            Err(e) => self.load_error = Some(format!("{e:#}")),
+                        }
+                    }
+                }
+                LoopAction::Revert => {
+                    if let Some(f) = self.files.as_mut() {
+                        f.roles = None;
+                    }
+                }
+            }
+        }
+        self.refresh_loops();
+    }
+
+    /// Each loop's key beside its two halves, over the 3D view, with a line joining the
+    /// halves of a loop drawn apart. Every loop on a design with few; otherwise the loops
+    /// needing a decision and the focused one. Copy 0's only, in an assembly.
+    fn paint_loop_keys(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(l) = &self.loaded else { return };
+        if self.loop_ui.hide_labels
+            || self.representation != Representation::Coarse
+            || !self.view.show_relaxed
+        {
+            return;
+        }
+        let vp = self.camera.view_projection(rect.aspect_ratio(), l.scene.bounds.radius());
+        let to_screen = |p: [f32; 3]| -> Option<egui::Pos2> {
+            let q = vp.project_point(p)?;
+            (q[0].abs() <= 1.05 && q[1].abs() <= 1.05 && q[2].abs() <= 1.0).then(|| {
+                egui::pos2(
+                    rect.center().x + q[0] * rect.width() * 0.5,
+                    rect.center().y - q[1] * rect.height() * 0.5,
+                )
+            })
+        };
+        let painter = ui.painter_at(rect);
+        let focus = self.loop_ui.focus.as_deref();
+        let few = self.loops.len() <= 40;
+        let centroid = |idx: &mut dyn Iterator<Item = u32>| -> Option<[f32; 3]> {
+            let (mut c, mut n) = ([0.0f32; 3], 0.0f32);
+            for m in idx {
+                let p = *l.scene.pos.get(m as usize)?;
+                c = [c[0] + p[0], c[1] + p[1], c[2] + p[2]];
+                n += 1.0;
+            }
+            (n > 0.0).then(|| [c[0] / n, c[1] / n, c[2] / n])
+        };
+        for u in &l.scene.kl_units {
+            let (base, copy) = match u.key.split_once('#') {
+                Some((b, c)) => (b, Some(c)),
+                None => (u.key.as_str(), None),
+            };
+            if copy.is_some_and(|c| c != "0") {
+                continue;
+            }
+            let info = self.loops.iter().find(|x| x.key == base);
+            let is_focus = focus == Some(base);
+            let decision = info.is_some_and(|x| x.drawn_open() || x.role != x.default);
+            if !(is_focus || few || decision) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (
+                centroid(&mut u.pairs.iter().map(|p| p.0)),
+                centroid(&mut u.pairs.iter().map(|p| p.1)),
+            ) else {
+                continue;
+            };
+            let open = info.is_some_and(|x| !x.role.closes());
+            let col = if is_focus {
+                Color32::from_rgb(255, 210, 70)
+            } else if open {
+                Color32::from_rgb(130, 200, 255)
+            } else {
+                Color32::from_gray(215)
+            };
+            let (sa, sb) = (to_screen(a), to_screen(b));
+            if let (true, Some(pa), Some(pb)) = (crate::assemble::dist3(a, b) > 2.0, sa, sb) {
+                painter.line_segment(
+                    [pa, pb],
+                    egui::Stroke::new(if is_focus { 2.0 } else { 1.0 }, col.gamma_multiply(0.7)),
+                );
+            }
+            let size = if is_focus { 15.0 } else { 11.5 };
+            let spots: Vec<egui::Pos2> = match (sa, sb) {
+                (Some(pa), Some(pb)) if pa.distance(pb) < 24.0 => vec![pa.lerp(pb, 0.5)],
+                (pa, pb) => [pa, pb].into_iter().flatten().collect(),
+            };
+            for p in spots {
+                let g =
+                    painter.layout_no_wrap(base.to_string(), egui::FontId::monospace(size), col);
+                let r =
+                    egui::Rect::from_center_size(p + egui::vec2(0.0, -14.0), g.size()).expand(2.0);
+                painter.rect_filled(r, egui::CornerRadius::same(3), Color32::from_black_alpha(170));
+                painter.galley(r.min + egui::vec2(2.0, 2.0), g, col);
+            }
+        }
+    }
+
+    /// Highlight a loop in the view (copy 0's, in an assembly).
+    fn focus_loop(&mut self, key: &str) {
+        self.loop_ui.focus = Some(key.to_string());
+        self.highlight_kl = self
+            .loaded
+            .as_ref()
+            .and_then(|l| {
+                l.scene.kl_units.iter().position(|u| {
+                    u.key == key || u.key.strip_prefix(key).is_some_and(|r| r.starts_with('#'))
+                })
+            })
+            .and_then(|i| u32::try_from(i).ok());
+        self.draw_state.mark_dirty();
+    }
+
+    /// What the Relax button will run, in words.
+    fn relax_label(&self) -> String {
+        use crate::assemble::AssembleMode;
+        match self.assemble_mode {
+            AssembleMode::Lattice => {
+                let l = &self.lattice_ui;
+                format!(
+                    "Relax {} {} x {}",
+                    if l.closed { "tube" } else { "sheet" },
+                    l.rows,
+                    l.length
+                )
+            }
+            AssembleMode::Dendrimer => "Grow dendrimer".to_string(),
+            AssembleMode::Copies => match &self.assembly.spec {
+                None => "Relax tile".to_string(),
+                Some(s) => format!("Relax {} copies", s.copies),
+            },
+        }
+    }
+
+    /// Relax what the Assemble tab is set up for.
+    fn start_relax(&mut self) {
+        use crate::assemble::AssembleMode;
+        match self.assemble_mode {
+            AssembleMode::Lattice => self.start_lattice_relax(),
+            AssembleMode::Dendrimer => {
+                if self.dendrimer.snapshots && self.dendrimer.snapshot_dir.is_none() {
+                    self.load_error = Some(
+                        "not growing: choose a snapshot folder in Assemble > Dendrimer, or turn snapshots off"
+                            .to_string(),
+                    );
+                    return;
+                }
+                self.start_growth();
+            }
+            AssembleMode::Copies => self.start_solve(),
+        }
+    }
+
+    /// Show the design as pyFuRNAce drew it, unrelaxed, built under the current flags and
+    /// loop roles. Earlier runs stay in the runs list.
+    fn reset_to_drawing(&mut self) {
+        let Some(f) = self.files.clone() else { return };
+        match rnatwine_run::loader::load_built_files(&f, &self.flags, self.reference.as_ref()) {
+            Ok(l) => {
+                self.loaded = Some(l);
+                self.solved = None;
+                self.atoms = None;
+                self.selection = None;
+                self.highlight_kl = None;
+                self.representation = Representation::Coarse;
+                self.draw_state.mark_dirty();
+                self.status = format!("{}: the pyFuRNAce drawing, not relaxed", f.name);
+                self.load_error = None;
+            }
+            Err(e) => self.load_error = Some(format!("reset: {e:#}")),
+        }
+    }
+
+    /// Act on the start screen or the saved-setups row.
+    fn apply_start_choice(&mut self, c: crate::assemble::StartChoice) {
+        use crate::assemble::{AssembleMode, StartChoice};
+        match c {
+            StartChoice::Mode(mode, alone) => {
+                self.assemble_mode = mode;
+                if alone {
+                    self.assembly.adopt(None);
+                }
+            }
+            StartChoice::Load(p) => self.load_config_from(&p),
+            StartChoice::Save(name) => {
+                let Some(f) = self.files.clone() else { return };
+                let spec = if self.assemble_mode == AssembleMode::Lattice {
+                    match self
+                        .lattice_ui
+                        .to_lattice()
+                        .and_then(|l| AssemblySpec::from_lattice(l).map_err(|e| e.to_string()))
+                    {
+                        Ok(s) => Some(s),
+                        Err(e) => {
+                            self.load_error = Some(format!("not saved: {e}"));
+                            return;
+                        }
+                    }
+                } else {
+                    self.assembly.spec.clone()
+                };
+                match rnatwine_run::setups::save_setup(
+                    &f,
+                    &name,
+                    &self.flags,
+                    spec.as_ref(),
+                    f.roles.as_ref(),
+                ) {
+                    Ok(p) => {
+                        self.status = format!("setup saved: {}", p.display());
+                        self.load_error = None;
+                    }
+                    Err(e) => self.load_error = Some(format!("not saved: {e:#}")),
+                }
+            }
+        }
+    }
+
     /// Open a config and adopt its `[flags]` and `[assembly]` blocks.
     fn load_config_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new().add_filter("TOML", &["toml"]).pick_file() else {
             return;
         };
+        self.load_config_from(&p);
+    }
+
+    /// Adopt a config file's `[flags]`, `[assembly]` and `[loops]`. A lattice goes to the
+    /// Tube / sheet panel, a join list to Tile / copies.
+    fn load_config_from(&mut self, p: &std::path::Path) {
+        let p = p.to_path_buf();
         match Config::load(&p) {
-            Ok(c) => {
+            Ok(mut c) => {
+                if let Some(l) = c.assembly.as_ref().and_then(|a| a.lattice.clone()) {
+                    self.lattice_ui = crate::assemble::LatticeUi::from_lattice(&l);
+                    self.assemble_mode = crate::assemble::AssembleMode::Lattice;
+                    c.assembly = None;
+                } else if c.assembly.is_some() {
+                    self.assemble_mode = crate::assemble::AssembleMode::Copies;
+                }
+                self.assemble_started = true;
                 self.flags = c.flags;
                 self.flag_error = knobs::validate(&self.flags).err();
                 if let Some(f) = self.files.clone() {
@@ -1952,6 +2639,27 @@ impl RnatwineApp {
                     }
                 }
                 let n = c.assembly.as_ref().map_or(0, |a| a.joins.len());
+                // The config's [loops] are this run's given roles; a declared loop its join
+                // list joins shows as join.
+                let full: Vec<String> = self
+                    .assembly
+                    .connectors
+                    .iter()
+                    .filter(|k| k.status == assembly_ui::ConnectorStatus::Internal)
+                    .map(|k| k.key.clone())
+                    .collect();
+                let mut roles = c.loops.clone().unwrap_or_default();
+                for j in c.assembly.iter().flat_map(|a| a.joins.iter()) {
+                    for site in [&j.a.site, &j.b.site] {
+                        if full.contains(site) {
+                            roles
+                                .insert(site.clone(), rnatwine_core::model::loop_roles::Role::Join);
+                        }
+                    }
+                }
+                if let Some(f) = self.files.as_mut() {
+                    f.roles = (!roles.is_empty()).then_some(roles);
+                }
                 self.assembly.adopt(c.assembly);
                 self.status = format!(
                     "config loaded from {}: parameters{}",
@@ -1979,7 +2687,15 @@ impl RnatwineApp {
         else {
             return;
         };
-        let text = knobs::to_config_toml_with(&self.flags, self.assembly.spec.as_ref());
+        let mut text = knobs::to_config_toml_with(&self.flags, self.assembly.spec.as_ref());
+        if let Some(r) =
+            self.files.as_ref().and_then(|f| f.roles.as_ref()).filter(|r| !r.is_empty())
+        {
+            text.push_str("\n[loops]\n");
+            for (k, role) in r {
+                text.push_str(&format!("{k:?} = \"{}\"\n", role.as_str()));
+            }
+        }
         match std::fs::write(&p, text) {
             Ok(()) => self.status = format!("config saved to {}", p.display()),
             Err(e) => self.load_error = Some(format!("writing {}: {e}", p.display())),
@@ -1998,6 +2714,16 @@ impl RnatwineApp {
         ui.separator();
         ui.heading("Metrics");
         Self::metrics_panel(ui, scene);
+        if let Some(sc) = self.solved.as_ref().and_then(|s| s.lattice_score()) {
+            ui.separator();
+            ui.heading("Lattice");
+            match sc {
+                Ok(sc) => crate::assemble::score_view(ui, &sc),
+                Err(e) => {
+                    ui.colored_label(ui_hex(palette::AMBER), format!("not scored: {e}"));
+                }
+            }
+        }
         ui.separator();
         ui.heading("Kissing loops");
         Self::kl_panel(ui, scene);
@@ -2123,8 +2849,9 @@ impl RnatwineApp {
                 ui.label(tag);
                 ui.colored_label(
                     if e.adopted { ui.visuals().text_color() } else { ui_hex(palette::AMBER) },
-                    &e.arm,
-                );
+                    short(&e.arm, 32),
+                )
+                .on_hover_text(&e.arm);
                 let t = e.report.termination;
                 ui.colored_label(
                     if t == rnatwine_core::model::Termination::Converged && !e.report.stalled {
@@ -2166,21 +2893,30 @@ impl RnatwineApp {
         }
         if let Some(id) = set_a {
             self.compare_with = Some(id);
+            self.compare_open = true;
         }
 
-        // A/B comparison view.
+        // A/B comparison view: ONLY when asked for, by "compare to" on a run.
+        if !self.compare_open {
+            ui.label(
+                RichText::new(
+                    "Press \"compare to\" on a run to compare it with the run on screen.",
+                )
+                .small()
+                .italics(),
+            );
+            return;
+        }
         let Some(b_id) = self.showing.or_else(|| self.history.latest().map(|e| e.id)) else {
             return;
         };
-        let a_id = self
-            .compare_with
-            .filter(|id| *id != b_id)
-            .or_else(|| self.history.previous_to(b_id).map(|e| e.id));
-        let Some(a_id) = a_id else {
+        let Some(a_id) = self.compare_with.filter(|id| *id != b_id) else {
             ui.separator();
-            ui.label(
-                "Only one run so far. Change a parameter and press Re-run to get a comparison.",
-            );
+            ui.label("The run chosen to compare is the one on screen. View another run, or pick a different one.");
+            if ui.button("close comparison").clicked() {
+                self.compare_open = false;
+                self.compare_with = None;
+            }
             return;
         };
         let (Some(a), Some(b)) = (self.history.get(a_id), self.history.get(b_id)) else {
@@ -2189,7 +2925,17 @@ impl RnatwineApp {
         let c = rnatwine_run::history::compare(a, b);
 
         ui.separator();
-        ui.heading(format!("A: {}   vs   B: {}", c.a_label, c.b_label));
+        ui.horizontal(|ui| {
+            ui.heading("Comparison");
+            if ui.button("close").clicked() {
+                self.compare_open = false;
+                self.compare_with = None;
+            }
+        });
+        ui.label(RichText::new(format!("A: {}", short(&c.a_label, 60))).monospace())
+            .on_hover_text(&c.a_label);
+        ui.label(RichText::new(format!("B: {}", short(&c.b_label, 60))).monospace())
+            .on_hover_text(&c.b_label);
         if let Some(cav) = &c.caveat {
             ui.colored_label(ui_hex(palette::AMBER), format!("CAVEAT: {cav}"));
         }
@@ -2454,6 +3200,7 @@ impl RnatwineApp {
         if let Some(l) = &self.loaded {
             let mut opts = self.view.clone();
             opts.selected = self.selection;
+            opts.highlight_kl = self.highlight_kl.or(opts.highlight_kl);
             let atomistic = self.representation == Representation::Atomistic;
             self.draw = Arc::new(match (atomistic, self.atoms.as_ref()) {
                 (true, Some(v)) => {
@@ -2672,15 +3419,32 @@ impl eframe::App for RnatwineApp {
         egui::containers::Panel::top("top").show(root, |ui| {
             ui.horizontal(|ui| {
                 for (t, label) in [
-                    (Tab::Browser, "Browser"),
-                    (Tab::Design, "Design"),
+                    (Tab::Designs, "Designs"),
                     (Tab::Parameters, "Parameters"),
+                    (Tab::Assemble, "Assemble"),
                     (Tab::Results, "Results"),
-                    (Tab::Compare, "Compare"),
                     (Tab::View, "View"),
-                    (Tab::Assembly, "Assembly"),
                 ] {
                     ui.selectable_value(&mut self.tab, t, label);
+                }
+                ui.separator();
+                let idle = self.job.is_none() && self.files.is_some();
+                if ui
+                    .add_enabled(idle, egui::Button::new(RichText::new(self.relax_label()).strong()))
+                    .on_hover_text(
+                        "Relax what the Assemble tab is set up for: the tile alone, copies, a \
+                         tube or sheet, or dendrimer growth.",
+                    )
+                    .clicked()
+                {
+                    self.start_relax();
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new("Reset"))
+                    .on_hover_text("Show the design as pyFuRNAce drew it, unrelaxed. Earlier runs stay in Results.")
+                    .clicked()
+                {
+                    self.reset_to_drawing();
                 }
                 ui.separator();
                 // Both directions are real selections: switching representation is a
@@ -2721,27 +3485,43 @@ impl eframe::App for RnatwineApp {
                     ui.spinner();
                 }
                 ui.separator();
-                ui.label(&self.status);
+                // Truncated to the bar: a long run label must not widen the window's
+                // layout. The full text is on hover.
+                ui.add(egui::Label::new(&self.status).truncate()).on_hover_text(&self.status);
             });
         });
 
-        egui::containers::Panel::right("side").default_size(400.0).show(root, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if let Some(e) = &self.load_error {
-                    ui.colored_label(ui_hex(palette::RED), format!("FAILED:\n{e}"));
-                    ui.separator();
-                }
-                match self.tab {
-                    Tab::Browser => self.browser_panel(ui),
-                    Tab::Design => self.design_panel(ui),
-                    Tab::Parameters => self.parameter_panel(ui),
-                    Tab::Results => self.results_panel(ui),
-                    Tab::Compare => self.compare_panel(ui),
-                    Tab::View => self.view_panel(ui),
-                    Tab::Assembly => self.assembly_panel(ui),
-                }
-            });
-        });
+        // The side panel is bounded: no label, however long, may push the view narrower
+        // than the panel's maximum allows.
+        egui::containers::Panel::right("side").default_size(420.0).size_range(320.0..=640.0).show(
+            root,
+            |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if let Some(e) = &self.load_error {
+                        ui.colored_label(ui_hex(palette::RED), format!("FAILED:\n{e}"));
+                        ui.separator();
+                    }
+                    ui.set_max_width(ui.available_width());
+                    match self.tab {
+                        Tab::Designs => {
+                            self.browser_panel(ui);
+                            ui.separator();
+                            self.design_panel(ui);
+                        }
+                        Tab::Parameters => self.parameter_panel(ui),
+                        Tab::Assemble => self.assemble_panel(ui),
+                        Tab::Results => {
+                            self.results_panel(ui);
+                            ui.separator();
+                            self.export_panel(ui);
+                            ui.separator();
+                            self.compare_panel(ui);
+                        }
+                        Tab::View => self.view_panel(ui),
+                    }
+                });
+            },
+        );
 
         egui::containers::CentralPanel::default().show(root, |ui| {
             let (rect, response) =
@@ -2779,6 +3559,27 @@ impl eframe::App for RnatwineApp {
                     let tol = self.view.sphere_radius * 1.6;
                     self.selection =
                         crate::build_draw::pick_cpu(&l.scene, o, dir, tol).map(|(i, _)| i);
+                    // A nucleotide in a kissing loop finds the loop's row in the loop table.
+                    let unit = self
+                        .selection
+                        .and_then(|i| l.scene.kl_of.get(i as usize).copied().flatten());
+                    self.highlight_kl = unit;
+                    if let (Some(i), Some(u)) = (self.selection, unit.and_then(|u| l.scene.kl_units.get(u as usize))) {
+                        let base = u.key.split('#').next().unwrap_or(&u.key);
+                        if let Some(info) = self.loops.iter().find(|x| x.key == base) {
+                            let [(a0, a1), (b0, b1)] = info.halves;
+                            self.status = format!(
+                                "nt {i}: kissing loop {base} ({}), halves nt {a0}-{a1} and {b0}-{b1}, drawn {:.1} nm apart",
+                                info.role.as_str(),
+                                info.drawn_nm
+                            );
+                        }
+                    }
+                    if let Some(u) = unit.and_then(|u| l.scene.kl_units.get(u as usize)) {
+                        self.loop_ui.focus =
+                            Some(u.key.split('#').next().unwrap_or(&u.key).to_string());
+                        self.loop_ui.scroll_to_focus = true;
+                    }
                     self.draw_state.mark_dirty();
                 }
             }
@@ -2809,6 +3610,7 @@ impl eframe::App for RnatwineApp {
                     upload,
                 },
             ));
+            self.paint_loop_keys(ui, rect);
         });
     }
 }

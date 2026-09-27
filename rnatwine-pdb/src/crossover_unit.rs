@@ -1,31 +1,11 @@
 //! Crossover-linkage closure with the deposit backbone prior.
 //!
-//! For each crossover step `i -> i+1` (the case's `crossov`-class covalent edges), the
-//! sugar-phosphate atoms of the two flanking nucleotides are refitted with the bases,
-//! glycosidic bonds and C1' atoms held immovable. The fit minimises, over the Cartesian
-//! coordinates of the mobile atoms, a restrained objective: every covalent bond and
-//! bond angle the mobile atoms take part in (targets measured on the residue library's
-//! own A-form monomer, plus the three inter-residue linkage angles), the four sugar
-//! stereocentres (signed volumes, so the pucker can change but the sugar cannot
-//! invert), a soft repulsion from every already placed atom, and a soft prior toward
-//! the deposit torsion library — nucleotide `i` in its C2'-endo family, nucleotide
-//! `i+1` in whichever of the two alpha/gamma families fits better. The minimiser is
-//! the crate's own Powell ([`crate::powell`]); no new dependency.
-//!
-//! A solution is accepted only when the O3'-P bond lands inside the closure tolerance
-//! and no moved atom sits within [`UNIT_CLASH_ANG`] of a placed atom it is not bonded
-//! to; otherwise the two nucleotides are left untouched and the existing phosphate
-//! rotation ([`crate::repair::close_backbone`], [`crate::repair::repair_crossover_linkage`])
-//! handles the step.
-//!
-//! The two crossovers of one junction interdigitate, so an unfitted neighbour's own
-//! mobile atoms — still in their open A-form pose — are not obstacles: they are left out
-//! of the repulsion and the clash check until that step has itself been fitted, and the
-//! steps rejected on the first sweep are retried once every neighbour is final.
-//!
-//! Provenance of the prior: 88 crossovers in PDB 7PTQ, 7QDU, 7PTS, 7PTL, 7PTK; the
-//! deposit torsion library (circular mean / sd) is embedded in [`FAMILIES`].
-//! Long-form notes: docs/pdb_export.md, "Crossover linkage from the deposit prior".
+//! For each crossover step `i -> i+1`, the sugar-phosphate atoms of the two flanking
+//! nucleotides are refitted with bases, glycosidic bonds and C1' held immovable, restrained
+//! toward bond/angle/chirality targets, a repulsion from placed atoms, and the deposit
+//! torsion library (88 crossovers in PDB 7PTQ, 7QDU, 7PTS, 7PTL, 7PTK).
+//! A solution is accepted only within tolerance and clear of clashes; otherwise the existing
+//! phosphate rotation handles the step. Long-form notes: docs/pdb_export.md
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -42,8 +22,7 @@ use crate::residues::{atom, set_atom, Residue};
 pub const UNIT_BOND_SD_ANG: f64 = 0.02;
 /// Bond-angle restraint width, degrees.
 pub const UNIT_ANGLE_SD_DEG: f64 = 3.0;
-/// Stereocentre signed-volume restraint width, cubic Angstrom (the sugar volumes are
-/// 2.5-2.8 A^3; a mirror image is 5 A^3 away, i.e. 17 sigma).
+/// Stereocentre signed-volume restraint width, cubic Angstrom.
 pub const UNIT_CHIRAL_SD_ANG3: f64 = 0.3;
 /// Below this separation a non-bonded pair (graph distance >= 4, or another residue)
 /// is penalised, Angstrom.
@@ -72,9 +51,8 @@ pub const UNIT_FTOL: f64 = 1e-4;
 /// Powell evaluation cap per family.
 pub const UNIT_MAXFEV: usize = 200_000;
 
-/// C3'-O3'-P angle target, degrees. The four inter-residue linkage angles are the means
-/// over the 543 bonded backbone steps of PDB 7PTQ chain C (O3'-P within 1.60 +/- 0.15 A;
-/// sd 0.4-0.7 deg), the same deposit the torsion library draws on.
+/// C3'-O3'-P angle target, degrees. The four inter-residue linkage angles are means over
+/// PDB 7PTQ chain C backbone steps, the same deposit the torsion library draws on.
 pub const LINK_C3_O3_P_DEG: f64 = 120.5;
 /// O3'-P-O5' angle target, degrees (7PTQ chain C mean).
 pub const LINK_O3_P_O5_DEG: f64 = 103.8;
@@ -83,8 +61,7 @@ pub const LINK_P_O5_C5_DEG: f64 = 120.7;
 /// O3'-P-OP1 / O3'-P-OP2 angle target, degrees (7PTQ chain C mean over both oxygens).
 pub const LINK_O3_P_OP_DEG: f64 = 108.1;
 
-/// Mobile atoms of nucleotide `i` (the 3' side of the first helix). `OP1`/`OP2` also
-/// match the `O1P`/`O2P` notation.
+/// Mobile atoms of nucleotide `i`. `OP1`/`OP2` also match the `O1P`/`O2P` notation.
 pub const MOBILE_I: [&str; 10] =
     ["C4'", "C3'", "O3'", "C2'", "O2'", "C5'", "O5'", "P", "OP1", "OP2"];
 /// Mobile atoms of nucleotide `i+1`.
@@ -96,7 +73,6 @@ pub type TorsionStat = (f64, f64);
 /// One alpha/gamma family of the deposit torsion library.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TorsionFamily {
-    /// Family name.
     pub name: &'static str,
     /// Crossovers in the family.
     pub n: usize,
@@ -230,8 +206,7 @@ pub struct InternalTargets {
 }
 
 impl InternalTargets {
-    /// Measure every target on `monomer` (a residue-library entry with `'` names).
-    ///
+    /// Measure every target on `monomer` (a residue-library entry with `'` names);
     /// `None` when the monomer lacks an atom a target needs.
     #[must_use]
     pub fn from_monomer(monomer: &Residue) -> Option<Self> {
@@ -256,9 +231,8 @@ impl InternalTargets {
     }
 }
 
-/// [`InternalTargets`] measured on the monomer library's G, which is what
-/// [`close_crossovers`] restrains a fit to and therefore what a diagnostic must score
-/// against for the two numbers to be comparable.
+/// [`InternalTargets`] measured on the monomer library's G, the same reference
+/// [`close_crossovers`] fits against, so a diagnostic score is comparable to it.
 ///
 /// # Errors: propagates the residue library; [`crate::Error::Library`] when the monomer
 /// lacks an atom a target needs.
@@ -522,13 +496,9 @@ type Key = (Side, String);
 /// Where [`fit_step`]'s objective reads one atom from: a row of the mobile vector it
 /// varies, or a row of the fixed table.
 ///
-/// The restraint lists are built on [`Key`] and resolved to slots once, before the
-/// minimisation. The objective is evaluated thousands of times per family and reads
-/// two to four atoms per restraint, so a `BTreeMap<(Side, String), _>` lookup per read
-/// — a string comparison per tree level — costs an order of magnitude more than the
-/// arithmetic it feeds. Resolving to a slot changes only where a coordinate is fetched
-/// from, never which coordinate or in what order, so the objective is unchanged to the
-/// bit.
+/// Resolved once before the minimisation rather than looked up by key on each of the
+/// thousands of evaluations; resolving to a slot never changes which coordinate is read
+/// or in what order, so the objective is unchanged to the bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
     /// Index into the mobile-atom vector the minimiser varies.
@@ -540,9 +510,7 @@ enum Slot {
 /// What one accepted or rejected fit produced.
 #[derive(Debug, Clone)]
 pub struct StepFit {
-    /// Family name.
     pub family: &'static str,
-    /// Final objective.
     pub objective: f64,
     /// Evaluations over both families.
     pub nfev: usize,
@@ -742,8 +710,6 @@ pub fn fit_step(
 
     // ── the objective ─────────────────────────────────────────────────────────
     let x0: Vec<f64> = mobile.iter().flat_map(|k| coords[k]).collect();
-    // One pass over `coords` resolves every atom the restraints name to a [`Slot`];
-    // from here the objective indexes arrays instead of searching a tree.
     let mut fixed_v: Vec<Vec3> = Vec::new();
     let mut slot_of: BTreeMap<Key, Slot> = BTreeMap::new();
     for (k, v) in &coords {
@@ -783,10 +749,9 @@ pub fn fit_step(
         }
         t
     };
-    // The families are independent fits from the same start, scored against each other
-    // only after both have run, so they go out concurrently and are folded back in
-    // family order. The pick below is a strict-improvement test, so the fold order
-    // decides ties exactly as the sequential loop did.
+    // The families are independent fits from the same start, scored against each other only
+    // after both have run, so they go out concurrently and are folded back in family order.
+    // The pick below is a strict-improvement test, so the fold order decides ties.
     let fits = crate::par::map_indexed(FAMILIES.len(), |k| {
         let stats = FAMILIES[k].stats();
         let mut f = |x: &[f64]| -> f64 {

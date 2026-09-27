@@ -1,10 +1,10 @@
 //! `rnatwine-core` — elastic relaxation of RNA origami designs.
 //!
-//! Implements the physics terms activated by `configs/adopted.toml` plus the
-//! defaults-ON settings of `pipeline.build_solve_model`: dovetail, junctwist,
-//! smoothbend, stackjoin, cxlinker, dxbalance, coaxchain, nick steps, bulgestep,
-//! twistrepeat, klseam, bkl_elbow, bulge_kl and branch_kl templates are not
-//! implemented. Relaxation is one deterministic pass; there is no multistart.
+//! Implements the physics terms `configs/adopted.toml` activates, plus the defaults-ON
+//! settings of `pipeline.build_solve_model`. Relaxation is one deterministic pass; there is
+//! no multistart.
+//!
+//! Long-form notes: docs/term_reference.md
 
 #![forbid(unsafe_code)]
 

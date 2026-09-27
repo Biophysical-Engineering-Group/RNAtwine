@@ -1,10 +1,8 @@
 //! The adopted model assembly and the deterministic fold driver.
 //!
-//! Mutates `case.model` in place; the plain fold relaxes that model, not this
-//! function's return value.
-//!
-//! Assembly is idempotent, guarded by build flags on `crate::solve::ElasticModel`,
-//! and term attachment order matters.
+//! Mutates `case.model` in place (the plain fold relaxes that model, not a return value).
+//! Assembly is idempotent, guarded by build flags on `crate::solve::ElasticModel`, and term
+//! attachment order matters.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -47,6 +45,7 @@ pub struct AssemblyState {
     pub kl_fixtured: bool,
     /// Covalent walls set on the backbone-class edges.
     pub walled: bool,
+
     /// Single-stranded linker edges softened. Not idempotent — the stiffness is
     /// multiplied, so a second application would soften twice.
     pub ss_linker_set: bool,
@@ -59,41 +58,24 @@ pub struct AssemblyState {
     /// The truss scale actually applied.
     pub k_stack_scale: Option<f64>,
 
-    /// `_n_seam`.
     pub n_seam: usize,
-    /// Coaxial restraint edges. Python keeps no counter for these.
+    /// Coaxial restraint edges.
     pub n_coaxial: usize,
-    /// `_n_bulge`.
     pub n_bulge: usize,
-    /// `_n_bulge_rest`.
     pub n_bulge_rest: usize,
-    /// `_n_crossover_rest`.
     pub n_crossover_rest: usize,
-    /// `_n_kl_stem`.
     pub n_kl_stem: usize,
-    /// `_n_kl_fixture`.
     pub n_kl_fixture: usize,
-    /// `_n_kl_flank_released`.
     pub n_kl_flank_released: usize,
-    /// `_n_kl_half`.
     pub n_kl_half: usize,
-    /// `_n_kl_half_flank_released`.
     pub n_kl_half_flank_released: usize,
-    /// `_n_k_diag_bend`.
     pub n_k_diag_bend: usize,
-    /// `_n_k_stack`.
     pub n_k_stack: usize,
-    /// `_n_klreg`.
     pub n_klreg: usize,
-    /// `_n_klpose`.
     pub n_klpose: usize,
-    /// `_n_bend_balance`.
     pub n_bend_balance: usize,
-    /// `_n_curl`.
     pub n_curl: usize,
-    /// `_n_propeller`.
     pub n_propeller: usize,
-    /// `_n_twist`.
     pub n_twist: usize,
     /// The band the twist penalty holds inside; `None` under `twist_band = false`.
     pub twist_band: Option<crate::solve::twist::TwistBand>,
@@ -103,9 +85,8 @@ pub struct AssemblyState {
     pub twist_band_ramp: Vec<crate::solve::twist::TwistBandRampStage>,
     /// Curvature windows restrained.
     pub n_curvature: usize,
-    /// Base-pair length of every stack the curvature term was offered, longest first.
-    /// The segment set is seam-merged unless `segment_split_declared` is on, so this is
-    /// what that flag moves.
+    /// Base-pair length of every stack the curvature term was offered, longest first
+    /// (seam-merged unless `segment_split_declared`).
     pub curvature_stacks_bp: Vec<usize>,
     /// `(above threshold, above ceiling)` curvature windows at the built geometry.
     pub curvature_built: (usize, usize),
@@ -123,14 +104,12 @@ pub struct AssemblyState {
     /// Windows the axis-bend term declined, as `(index, built deg/step)`; NaN is a
     /// degenerate window. Never silent: these are stacks the model is NOT holding.
     pub axis_bend_dropped: Vec<(usize, f64)>,
-    /// Cuts made where a seam-merged run's BUILT reading says the pairing register does
-    /// not continue. Each one ends a stack the curvature-family terms would otherwise
-    /// have read across a junction.
+    /// Cuts made where a seam-merged run's BUILT reading says the pairing register does not
+    /// continue.
     pub n_register_cuts: usize,
-    /// Conditioning of the axis estimate at the BUILT geometry, as
-    /// `(windows tapered, windows fully off, smallest axis conditioning, smallest comb
-    /// norm)`. A design tool's own duplexes read 1.0, so anything smaller is a stack
-    /// whose register does not continue.
+    /// Conditioning of the axis estimate at the BUILT geometry: `(windows tapered, windows off,
+    /// smallest axis conditioning, smallest comb norm)`. A design tool's own duplexes read 1.0,
+    /// so anything smaller is a stack whose register does not continue.
     pub axis_bend_cond_built: (usize, usize, f64, f64),
     /// Backbone edges softened and given an absolute ceiling as single-stranded linkers.
     pub n_ss_linker: usize,
@@ -170,37 +149,21 @@ pub struct AssemblyState {
     pub n_seam_stack_klcoax: usize,
     /// Seams whose diagonals the seam-brace finder would also have braced.
     pub n_seam_stack_brace: usize,
-    /// The formed-pose relaxation's report and the weld retarget's, when
-    /// `kl_formed_rest` ran.
-    ///
-    /// Check `PoseReport::converged` before trusting the fold: a capped pose
-    /// is not the formed geometry, so the retargeted welds do not rest on
-    /// formed geometry either.
+    /// The formed-pose relaxation's report and the weld retarget's, when `kl_formed_rest` ran.
+    /// Check `PoseReport::converged`: a capped pose is not formed geometry, and neither are
+    /// the welds retargeted on it.
     pub kl_formed_rest: Option<(kfm::PoseReport, kfm::WeldReport)>,
-    /// What the bounded rigid-body seed did; `None` under `rigid_seed = false`.
-    ///
-    /// Check `SeedReport::accepted`: a refused seed means the fold started from the built
-    /// geometry, so the run is the flags-off run whatever the flag says.
-    pub rigid_seed: Option<crate::solve::rigid::SeedReport>,
     /// What the staged rigid-body drive did; `None` under `rigid_stage = false`.
     pub rigid_stage: Option<crate::solve::rigid::StageReport>,
     /// What the domain-bend drive did; `None` under `dom_bend = false`.
     pub dom_bend: Option<crate::solve::dombend::BendStageReport>,
-    /// What the bending polish did; `None` under `bend_polish = false`.
-    ///
-    /// Check `PolishReport::accepted`: a refused polish means the stage handed on the
-    /// geometry it was given, so the run is the flag-off run whatever the flag says.
+    /// What the bending polish did; `None` under `bend_polish = false`. A refused polish
+    /// (`PolishReport::accepted`) handed on the geometry it was given.
     pub bend_polish: Option<crate::solve::dombend::PolishReport>,
-    /// RMS displacement, without superposition, between a supplied starting geometry and
-    /// the design's own built coordinates, nm; `None` when the fold started at built.
-    ///
-    /// Reported because the rests did NOT move with it: this number is how far the start
-    /// was from the geometry every rest was derived from.
+    /// RMS displacement, without superposition, of a supplied start from the built coordinates,
+    /// nm (the rests did not move with it); `None` when the fold started at built.
     pub start_from_rmsd_nm: Option<f64>,
-    /// What the KL-diagonal boost delivered, when it ran.
-    ///
-    /// Carries the stiffness read back off the model, not the constant that
-    /// was requested.
+    /// What the KL-diagonal boost delivered, read back off the model; `None` when it did not run.
     pub kl_diag: Option<kld::DiagReport>,
 }
 
@@ -212,16 +175,9 @@ pub fn seam_segments(case: &RelaxationCase) -> Vec<Vec<(usize, usize)>> {
     crate::solve::rigid::helix_segments(&case.pairs, bld::SEAM_SEGMENT_MIN_BP)
 }
 
-/// The stack set the curvature-family terms read, and the number of register cuts made.
-///
-/// Two steps. A design-coaxial seam makes two stacks one helix, so the merged run is
-/// what a window may span — unless `segment_split_declared` declines the merge. Then
-/// every run is cut where its BUILT reading says the register does not continue
-/// ([`crate::solve::curvature::split_at_register_breaks`]), which is where the merge
-/// joined two stacks that stack end to end without continuing.
-///
-/// Shared by the curvature wall and the axis-bend term: the two differ in the energy,
-/// the rest and the reduction, never in what they are offered.
+/// The stack set the curvature-family terms read, and the number of register cuts: seam-merged
+/// runs (unless `segment_split_declared`), cut where the BUILT reading breaks register. Shared
+/// by the curvature wall and the axis-bend term.
 #[must_use]
 pub fn curvature_family_segments(
     case: &RelaxationCase,
@@ -302,11 +258,8 @@ pub fn build_solve_model(
         state.walled = true;
     }
 
-    // ── single-stranded linker steps ──
-    // After the wall, which replaces the whole wall list. A step with ONE unpaired
-    // endpoint is the hinge's ANCHOR, not the hinge, and keeps the duplex treatment;
-    // this is the same `paired` predicate the ssRNA bend rigidity applies at unpaired
-    // triple centres, read from the dot-bracket pair list.
+    // After the wall, which replaces the whole wall list. A step with ONE unpaired endpoint is
+    // the hinge's ANCHOR and keeps the duplex treatment (the ssRNA bend rigidity's `paired` test).
     if flags.ss_linker_free && !state.ss_linker_set {
         let paired: std::collections::HashSet<usize> =
             case.pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
@@ -350,8 +303,12 @@ pub fn build_solve_model(
         );
         // A seam inside a KL coaxial stem run is that term's to hold.
         let klcoax_runs: Vec<std::collections::BTreeSet<usize>> = if flags.kl_coaxial {
-            let specs: Vec<cx::KlSpec> =
-                case.kissing_loops.iter().map(|k| cx::KlSpec { pairs: k.pairs.clone() }).collect();
+            let specs: Vec<cx::KlSpec> = case
+                .kissing_loops
+                .iter()
+                .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
+                .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
+                .collect();
             let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
             let (recs, _) = cx::kl_coaxial_records(
                 &p0,
@@ -420,8 +377,7 @@ pub fn build_solve_model(
         seams = mine;
     }
 
-    // Every built-rest brace below yields to the motif on a governed site; the set is
-    // empty under every other template, so those paths append exactly as before.
+    // Every built-rest brace below yields to the motif on a governed site.
     let governed = case.cage.governed.clone();
 
     // Must run before the k_stack_scale rescale, which matches on k_edge == K_STACK and would rescale a later brace too.
@@ -482,12 +438,8 @@ pub fn build_solve_model(
     }
 
     // ── the cage/helix boundary as a stack step ──
-    // The same treatment the seam block above gives a design-declared seam, for the same
-    // reason: a step the model rests on the drawing, given the ideal duplex. AFTER the
-    // two rest corrections, which are generic and read the edge list, so on a straddling
-    // member this has the last word and their own reports are what they always were;
-    // before the two rescales, which match the builder's raw stiffnesses and would
-    // otherwise catch anything appended here.
+    // The ideal duplex on the straddling members, as the seam block does. AFTER the two rest
+    // corrections (so it has the last word) and before the two rescales.
     if flags.motif_boundary_brace && !state.motif_braced {
         let sites: std::collections::BTreeSet<usize> =
             case.motif_lock.locked.iter().flat_map(|m| m.sites.iter().copied()).collect();
@@ -613,11 +565,18 @@ pub fn build_solve_model(
     // ── KL register and pose ──
     if flags.kl_register {
         // The motif path supplies the template; otherwise reference_kl/reference_pos borrow a
-        // sibling design's formed loop, the only template when this design has none of its own.
+        // sibling's formed loop. A loop deliberately left free gets no closing restraint of ANY
+        // kind: with register and pose but no cage it is still pulled shut.
+        let restrained_kls: Vec<_> = case
+            .kissing_loops
+            .iter()
+            .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
+            .cloned()
+            .collect();
         let fixed = case.kl_motif.as_ref().map(|m| {
             klr::register_templates_fixed(
                 &p0,
-                &case.kissing_loops,
+                &restrained_kls,
                 crate::units::KL_TARGET_NM,
                 klr::CLOSED_FACTOR,
                 &m.register_template,
@@ -631,7 +590,7 @@ pub fn build_solve_model(
             .kl_motif
             .as_ref()
             .map(|m| {
-                case.kissing_loops
+                restrained_kls
                     .iter()
                     .enumerate()
                     .filter_map(|(i, k)| {
@@ -643,14 +602,14 @@ pub fn build_solve_model(
         let rt = match &fixed {
             Some(info) => klr::KLRegisterTerm::from_info_with(
                 info.clone(),
-                &case.kissing_loops,
+                &restrained_kls,
                 klr::K_REGISTER,
                 flags.kl_register_scale,
                 &loop_templates,
             ),
             None => klr::KLRegisterTerm::new(
                 &p0,
-                &case.kissing_loops,
+                &restrained_kls,
                 crate::units::KL_TARGET_NM,
                 klr::K_REGISTER,
                 flags.kl_register_scale,
@@ -667,7 +626,7 @@ pub fn build_solve_model(
         let pt = match fixed {
             Some(info) => klr::KLPoseTerm::from_info_with(
                 info,
-                &case.kissing_loops,
+                &restrained_kls,
                 klr::K_POSE,
                 flags.kl_pose_scale,
                 true,
@@ -675,7 +634,7 @@ pub fn build_solve_model(
             ),
             None => klr::KLPoseTerm::new(
                 &p0,
-                &case.kissing_loops,
+                &restrained_kls,
                 crate::units::KL_TARGET_NM,
                 klr::K_POSE,
                 flags.kl_pose_scale,
@@ -846,9 +805,44 @@ pub fn build_solve_model(
     }
 
     // Rest angle comes from the design's own already-formed loops; skipped when none exist.
-    if flags.kl_coaxial {
-        let specs: Vec<cx::KlSpec> =
-            case.kissing_loops.iter().map(|k| cx::KlSpec { pairs: k.pairs.clone() }).collect();
+    if flags.kl_coaxial && flags.kl_coax_axis {
+        // The stem axes, not the centroids: needs no formed loop, since its rest is the
+        // deposits' and not the design's.
+        let specs: Vec<cx::KlSpec> = case
+            .kissing_loops
+            .iter()
+            .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
+            .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
+            .collect();
+        let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
+        let (recs, _) = cx::kl_coaxial_records(
+            &p0,
+            &case.pairs,
+            &specs,
+            &bp,
+            flags.kl_coaxial_n_stem,
+            crate::units::KL_TARGET_NM,
+            0.5,
+        );
+        let t = cx::KlAxisTerm::from_records(
+            &p0,
+            &case.pairs,
+            &recs,
+            flags.kl_coaxial_n_stem,
+            cx::KL_COAX_K,
+            Some(cx::KL_COAX_CAP_KCAL),
+            flags.kl_coaxial_scale,
+        );
+        state.n_kl_coax = t.len();
+        case.model.terms.kl_coax =
+            (!t.is_empty()).then(|| Box::new(t) as Box<dyn crate::solve::Term>);
+    } else if flags.kl_coaxial {
+        let specs: Vec<cx::KlSpec> = case
+            .kissing_loops
+            .iter()
+            .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
+            .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
+            .collect();
         let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
         let (t, info) = cx::kl_coaxial_term(
             &p0,
@@ -988,14 +982,13 @@ fn note_dropped(cage: &mut bld::CageCoverage, family: &'static str, n: usize) {
     }
 }
 
-/// `np.isclose(a, b, rtol=r)` with `atol = 0`: relative-only comparison.
+/// Relative-only comparison: `|a - b| <= rtol * |b|`.
 fn close_rel(a: f64, b: f64, rtol: f64) -> bool {
     (a - b).abs() <= rtol * b.abs()
 }
 
-/// Append plain stretch edges to a model, keeping `max_dev` the same length.
-///
-/// New edges are uncapped (`np.inf`), so a brace is purely harmonic and cannot yield.
+/// Append plain stretch edges to a model, keeping `max_dev` the same length. New edges are
+/// uncapped, so a brace is purely harmonic and cannot yield.
 fn append_struts(
     model: &mut crate::solve::ElasticModel,
     edges: &[(usize, usize)],
@@ -1020,9 +1013,7 @@ fn append_struts(
 pub struct Trial {
     /// Always 0 on the plain route: one deterministic start.
     pub trial: usize,
-    /// Final energy.
     pub energy: f64,
-    /// Iterations taken.
     pub n_iter: usize,
     /// Infinity norm of the final gradient.
     pub grad_norm: f64,
@@ -1046,7 +1037,6 @@ pub struct Trial {
 /// The plain route's result: the relaxed positions and the trial record.
 #[derive(Debug)]
 pub struct FoldResult {
-    /// The relaxed coordinates.
     pub pos: Positions,
     /// Index of the winning trial. Always 0 here.
     pub best: usize,
@@ -1061,7 +1051,7 @@ pub struct FoldResult {
     pub duplex_rest: Option<cageramp::RestReport>,
 }
 
-/// `fold(case, route="plain")`: the only route - one deterministic relax from the built geometry.
+/// The only route: one deterministic relax from the built geometry.
 ///
 /// Errors propagate from [`build_solve_model`] and from the relaxation.
 pub fn fold_plain(
@@ -1095,20 +1085,11 @@ pub enum FoldOutcome {
     },
 }
 
-/// [`fold_plain`] with an observer, for progress reporting and cancellation.
-///
-/// The model assembly step runs first and is not observable.
-///
-/// `start_from` replaces the geometry the relaxation STARTS at, and nothing else. Every
-/// rest length, edge class, segment, cage and reference in `case` was derived from the
-/// design file by [`crate::model::build::build_case`] and is left exactly as assembled,
-/// so two runs of one design differing only in `start_from` minimise the SAME energy
-/// function and their energies are comparable. Deriving rests from the supplied
-/// coordinates instead would make every such comparison meaningless, which is why the
-/// two are kept apart here and asserted in the tests.
+/// [`fold_plain`] with an observer, for progress reporting and cancellation (the model
+/// assembly is not observable). `start_from` replaces only the geometry the relaxation STARTS
+/// at, so runs differing only in `start_from` minimise the SAME energy.
 ///
 /// # Errors
-///
 /// [`crate::Error::Inconsistent`] when `start_from` has a different nucleotide count
 /// from the design, and from [`build_solve_model`] and the relaxation.
 pub fn fold_plain_observed<O>(
@@ -1141,15 +1122,9 @@ where
                 p0.len()
             )));
         }
-        if flags.rigid_seed || flags.rigid_stage || flags.dom_bend {
-            return Err(crate::Error::Inconsistent(
-                "start_from with rigid_seed, rigid_stage or dom_bend supplies a starting \
-                 geometry and computes another one: the pre-solve overwrites what was \
-                 supplied, so one of the two is discarded and the report names a start the \
-                 relax did not use. Pick one"
-                    .into(),
-            ));
-        }
+        // The pre-solves BEGIN at `start`, so a supplied geometry is where they start from. Every
+        // REST, template and domain partition still comes from `p0`, so the energy minimised is
+        // unchanged.
         start = s.clone();
         state.start_from_rmsd_nm = Some({
             let mut acc = 0.0;
@@ -1161,29 +1136,8 @@ where
         });
     }
 
-    // ── rigid-body seed ──
-    // Ahead of every continuation, so each ramp stage starts from the seeded pose rather
-    // than re-deriving one. The reduced solve runs on a copy of the model at the
-    // assembled stiffness and returns coordinates only: no rest is recomputed from the
-    // seeded pose, and `case.model` is what the ramps and the final relax see.
-    if flags.rigid_seed {
-        let (seeded, rep) = crate::solve::rigid::seed_positions(
-            &mut case.model,
-            &case.pairs,
-            &p0,
-            flags.min_bp,
-            flags.rigid_seed_merge_stacked,
-            flags.rigid_seed_maxiter,
-        );
-        start = seeded;
-        state.rigid_seed = Some(rep);
-    }
-
-    // ── staged rigid-body drive ──
-    // Same place in the pipeline as the seed, and refused together with it at config
-    // load. The domains and the pose partition come from the design's own topology, and
-    // the cage edges are the ones the stiffness continuation below also scales - one
-    // restraint, two schedules, never a second cage.
+    // Staged rigid-body drive, ahead of every continuation: the reduced solve runs on a copy and
+    // returns coordinates only; its cage edges are the ones the stiffness continuation scales.
     if flags.rigid_stage {
         let groups = crate::solve::junction::domain_groups(
             &p0,
@@ -1207,9 +1161,10 @@ where
         let (staged, rep) = crate::solve::rigid::stage_positions(
             &mut case.model,
             &case.pairs,
-            &p0,
+            &start,
             flags.min_bp,
-            flags.rigid_seed_merge_stacked,
+            // No sequence-adjacent stack fusion: `groups` supplies the domain bodies.
+            false,
             Some(&groups),
             &case.edges,
             &case.edge_class,
@@ -1233,10 +1188,8 @@ where
     }
 
     // ── domain-bend drive ──
-    // The same place in the pipeline as the seed and the staged drive, and refused
-    // together with either at config load. Stacks and domains come from ONE list -
-    // helix_segments at min_bp, then domain_groups over that list - so a group index names
-    // the helix it is applied to.
+    // Stacks and domains come from ONE list (helix_segments at min_bp, then domain_groups over
+    // it), so a group index names the helix it is applied to.
     if flags.dom_bend {
         let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
         let groups =
@@ -1255,9 +1208,8 @@ where
         // pose of what moved.
         let pose_dom = crate::analysis::report::solver_pose_domains(case, flags.min_bp);
         let schedule = flags.dom_bend_schedule.scales();
-        // One rigid body per assembled copy, on top of its domains. The copies are laid
-        // down contiguously, so a copy's nucleotides are one block of the index range.
-        // Empty without an assembly, which leaves the drive exactly as it was.
+        // One rigid body per assembled copy, on top of its domains; copies are contiguous in the
+        // index range. Empty without an assembly.
         let copies: Vec<Vec<usize>> = match &case.assembly {
             Some(a) if flags.dom_bend_copy_domain && a.copies > 1 => {
                 (0..a.copies).map(|k| (k * a.copy_nt..(k + 1) * a.copy_nt).collect()).collect()
@@ -1268,7 +1220,7 @@ where
             &mut case.model,
             &segs,
             &groups,
-            &p0,
+            &start,
             &case.edges,
             &case.edge_class,
             &travelling,
@@ -1282,9 +1234,7 @@ where
             &pose_dom,
             crate::analysis::report::PoseDomainSource::SolverDomains,
         )?;
-        // The drive ran on a copy, so the relax below must see exactly the stiffnesses the
-        // assembly wrote. Asserted rather than trusted: a scaled cage surviving the handoff
-        // would make every metric after it describe a different model.
+        // The drive ran on a copy; asserted, as for the staged drive.
         assert!(
             rep.cage_k_drift == 0.0,
             "dom_bend changed the fold's own cage stiffness by {:.3e} pN/nm",
@@ -1295,11 +1245,8 @@ where
     }
 
     // ── bending polish ──
-    // Between the reduced pre-solves and every continuation, and independent of all three
-    // of them: upstream runs this hand-off whether or not a reduced pre-solve preceded it.
-    // The stacks are the same list the drive's bodies come from, and each keeps its own six
-    // rigid parameters here, so the stage relaxes junction and linker strain the drive's
-    // shared domain parameters hold fixed.
+    // Between the reduced pre-solves and every continuation, and independent of both. Each
+    // stack keeps six rigid parameters, so junction and linker strain can relax.
     if flags.bend_polish {
         let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
         let (polished, rep) = crate::solve::dombend::polish_positions(
@@ -1319,10 +1266,8 @@ where
         flags.kl_cage_ramp.then(|| cageramp::plan(case, cageramp::CAGE_RAMP_TRIGGER_NM));
     let mut ramp_report =
         cage_plan.as_ref().map(|p| cageramp::RampReport::new(p, cageramp::CAGE_RAMP_TRIGGER_NM));
-    // The second continuation over the same stages: a retargeted duplex rest walks from
-    // its built length to the A-form ideal. Empty unless `duplex_rest_source = "aform"`
-    // moved a rest by more than the rung band, which is why the `"built"` arm reaches
-    // the stage loop with exactly the state it had before this continuation existed.
+    // The second continuation over the same stages: a retargeted duplex rest walks from its
+    // built length to the A-form ideal; empty unless `aform` moved a rest past the rung band.
     let rest = cageramp::rest_plan(case, &state.motif_brace.from_built);
     let cage_runs = cage_plan.as_ref().is_some_and(cageramp::RampPlan::runs);
     let cage_edges: &[usize] = cage_plan.as_ref().map_or(&[], |p| p.edges.as_slice());
@@ -1346,10 +1291,8 @@ where
             maxfun: cageramp::CAGE_RAMP_STAGE_MAXITER * 2,
             ..Options::default()
         };
-        // Two independent schedules with their own stage counts, run over the union of
-        // their stages: a schedule that has run out simply stops moving, and neither
-        // indexes the other's length. They happen to be the same length today, which is
-        // exactly the coincidence a shared index would hide.
+        // Two independent schedules run over the union of their stages: one that has run out stops
+        // moving, and neither indexes the other's length.
         let n_stage = (usize::from(cage_runs) * cageramp::CAGE_RAMP_STAGES.len())
             .max(usize::from(rest.runs()) * cageramp::DUPLEX_REST_STAGE_FRACTIONS.len());
         for s in 0..n_stage {
@@ -1411,11 +1354,8 @@ where
     }
 
     // ── curvature wall continuation ──
-    // The wall is stiff enough that a design needing global reorganisation cannot do it
-    // with the wall already rigid: measured, one panel design put 100% of iteration 0's
-    // |g|_inf into the curvature term and exited after 4 iterations at its built
-    // coordinates. Soften by three decades, reorganise, restore. Restored by copy from
-    // the constant, never divided back, so the final relax runs on the assembled value.
+    // A design needing global reorganisation cannot do it against a rigid wall: soften by three
+    // decades, reorganise, restore by copy from the constant.
     let mut curv_ramp: Vec<cvm::CurvRampStage> = Vec::new();
     if case.model.terms.curvature.is_some() {
         let stage_opt = Options {
@@ -1467,11 +1407,8 @@ where
     state.curvature_ramp = curv_ramp;
 
     // ── axis-bend continuation ──
-    // Same argument as the wall's, on the same observable: a harmonic calibrated to
-    // dsRNA's persistence length cannot be reorganised against, so soften it by three
-    // decades, let the structure travel, and restore. Restored by copy from the
-    // assembled stiffness, never divided back, so the final relax runs on the
-    // calibrated constant.
+    // As for the wall: soften three decades, let the structure travel, restore by copy from the
+    // assembled stiffness.
     let mut axis_ramp: Vec<abm::AxisBendRampStage> = Vec::new();
     if let Some(k_full) = case.model.terms.axis_bend.as_ref().map(|t| t.k) {
         let stage_opt = Options {
@@ -1515,10 +1452,8 @@ where
     state.axis_bend_ramp = axis_ramp;
 
     // ── twist band continuation ──
-    // The band is narrowed onto the structure, not faded in: a stage at full width bands
-    // nothing reachable, and each halving finds no step more than its own half-width
-    // outside. Restored by copy from the assembled band, never widened back, so the final
-    // relax runs on the deposit edges.
+    // The band is narrowed onto the structure, not faded in, and restored by copy from the
+    // assembled band, so the final relax runs on the deposit edges.
     let mut band_ramp: Vec<twm::TwistBandRampStage> = Vec::new();
     if let Some(band_full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
         let stage_opt = Options {
@@ -1580,16 +1515,13 @@ where
             return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
         }
     };
-    // After a ramp the record's starting values are the built geometry's under the full
-    // stiffness, so `grad_ratio` measures the whole solve, not the last stage. Every
-    // continuation is listed: a ratio whose denominator depended on which of them ran
-    // would not be comparable across flag settings, which is what it is read for.
+    // After a ramp the record's starting values are the built geometry's under full stiffness,
+    // so `grad_ratio` measures the whole solve whichever continuations ran.
     if ramp_report.as_ref().is_some_and(cageramp::RampReport::ran)
         || rest_report.is_some()
         || curv_ramp_ran
         || axis_ramp_ran
         || band_ramp_ran
-        || state.rigid_seed.is_some()
         || state.rigid_stage.is_some()
         || state.dom_bend.is_some()
         || state.bend_polish.is_some()
@@ -1634,11 +1566,9 @@ where
     })))
 }
 
-/// End both continuations: cage stiffness back to its assembled values, retargeted
-/// duplex rests at the ideal exactly.
-///
-/// Called on every exit from the stage loop, including the error and cancel paths, so a
-/// case handed back to a caller never carries a staged value.
+/// End both continuations: cage stiffness back to its assembled values, retargeted duplex
+/// rests at the ideal exactly. Called on every exit from the stage loop (error and cancel
+/// included), so a returned case never carries a staged value.
 fn restore_continuation(
     case: &mut RelaxationCase,
     cage_runs: bool,
@@ -1654,11 +1584,6 @@ fn restore_continuation(
     }
 }
 
-/// Put the axis-bend term's stiffness at `k`.
-///
-/// Every exit from the stage loop calls this with the assembled value, including the
-/// error and cancel paths, so a case handed back to a caller never carries a staged
-/// stiffness.
 /// Widen the twist band to `scale` times its assembled half-widths, wall stiffness
 /// untouched. `scale = 1.0` writes the assembled edges back exactly rather than dividing
 /// a widened pair back down.
@@ -1669,6 +1594,8 @@ fn set_twist_band_width(case: &mut RelaxationCase, full: &twm::TwistBand, scale:
     }
 }
 
+/// Put the axis-bend term's stiffness at `k`. Every exit from the stage loop calls this
+/// with the assembled value, so a case handed back never carries a staged stiffness.
 fn set_axis_bend_k(case: &mut RelaxationCase, k: f64) {
     if let Some(t) = case.model.terms.axis_bend.as_mut() {
         t.k = k;

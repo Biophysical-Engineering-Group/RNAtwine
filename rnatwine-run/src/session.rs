@@ -1,10 +1,6 @@
 //! What the shell does when you press a button: find a design's files, solve it
 //! off the UI thread, save the run, write a relaxed `.dat`, export a PDB.
-//!
 //! Headless and unit-tested - nothing here depends on egui.
-//!
-//! Solving stays single-threaded across designs: parallel gradient reduction
-//! would change floating-point summation order that the parity suite depends on.
 //!
 //! Long-form notes: docs/app.md
 
@@ -28,7 +24,6 @@ use crate::runfile::{RampRow, RunFile, Summary};
 /// The file triple (plus optional `.top`) that defines a design.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesignFiles {
-    /// Design name, from the stem.
     pub name: String,
     /// `<stem>.dat` — the coordinates.
     pub dat: PathBuf,
@@ -36,16 +31,16 @@ pub struct DesignFiles {
     pub forces: PathBuf,
     /// `<stem>.txt` — the structure and pseudoknot block.
     pub txt: PathBuf,
-    /// `<stem>.top` — the topology, **optional**. `origami_plus2` has none, and
-    /// the export falls back to the `.txt` sequence block or a random
-    /// pair-consistent draw.
+    /// `<stem>.top`, the topology, **optional**: without it the export falls back to the `.txt`
+    /// sequence block or a random pair-consistent draw.
     pub top: Option<PathBuf>,
+    /// Loop roles GIVEN for this run - a config's `[loops]` table, or the app's edits. Per loop
+    /// they take precedence over the design's saved roles file.
+    pub roles: Option<rnatwine_core::model::loop_roles::Roles>,
 }
 
 impl DesignFiles {
-    /// Find a design's siblings from any one of its files.
-    ///
-    /// Missing required files are all named at once, not just the first.
+    /// Find a design's siblings from any one of its files, naming every missing one at once.
     pub fn discover(picked: &Path) -> Result<Self> {
         let dir = picked.parent().unwrap_or_else(|| Path::new("."));
         let file = picked.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -62,10 +57,8 @@ impl DesignFiles {
         let txt = dir.join(format!("{stem}.txt"));
         let top = dir.join(format!("{stem}.top"));
 
-        // `_forces.txt` is NOT required: it holds one mutual trap per base pair at a
-        // single stiffness, and the `.txt` dot-bracket carries the same pairing, so
-        // `io::elastic_build::mutual_traps` derives it when the file is absent. An
-        // export without it is a complete input.
+        // `_forces.txt` is NOT required: `io::elastic_build::mutual_traps` derives the same
+        // traps from the `.txt` dot-bracket.
         let mut missing = Vec::new();
         for (label, p) in [("<stem>.dat", &dat), ("<stem>.txt", &txt)] {
             if !p.exists() {
@@ -88,31 +81,25 @@ impl DesignFiles {
             txt,
             // Absent is normal, not an error.
             top: top.exists().then_some(top),
+            roles: None,
         })
     }
 
-    /// The sequence recovered from the `.top`, or empty when there is none.
-    ///
-    /// Uses the IUPAC reader: the four-base reader silently returns `[]` for a design
-    /// whose topology carries any degenerate code.
+    /// The sequence recovered from the `.top`, or empty when there is none. Uses the IUPAC
+    /// reader, which keeps a degenerate code the four-base reader would drop.
     #[must_use]
     pub fn sequence(&self) -> Vec<char> {
         self.top.as_ref().map_or_else(Vec::new, rnatwine_core::io::top::read_sequence_iupac)
     }
 
-    /// Whether the recovered sequence carries a placeholder — meaning the
-    /// design is sequence-degenerate and an export will draw a random
-    /// pair-consistent sequence rather than use a designed one.
-    ///
-    /// Every degenerate code counts, not just `N` and `K`: a design carrying `R` or `S`
-    /// is as undetermined at that position as one carrying `N`.
+    /// Whether the recovered sequence carries a placeholder (any degenerate code): the design is
+    /// sequence-degenerate and an export draws a random pair-consistent sequence.
     #[must_use]
     pub fn has_placeholders(&self) -> bool {
         self.sequence().iter().copied().any(rnatwine_core::io::top::is_placeholder)
     }
 
-    /// Read the `.top` and `.txt` as text, for the exporter's sequence
-    /// resolution.
+    /// Read the `.top` and `.txt` as text, for the exporter's sequence resolution.
     #[must_use]
     pub fn texts(&self) -> (Option<String>, Option<String>) {
         (
@@ -125,18 +112,14 @@ impl DesignFiles {
 /// A progress report from the solver.
 #[derive(Debug, Clone, Copy)]
 pub struct Progress {
-    /// Iterations completed.
     pub n_iter: usize,
-    /// Objective evaluations.
     pub n_fev: usize,
-    /// Energy at this iterate.
     pub energy: f64,
     /// **Infinity** norm of the gradient — the same norm the final report uses,
     /// so a reader is not comparing two different quantities.
     pub grad_inf: f64,
 }
 
-/// What the worker produced.
 pub enum SolveOutcome {
     /// The solve finished. Carries everything the UI needs.
     Done(Box<Solved>),
@@ -147,33 +130,34 @@ pub enum SolveOutcome {
     },
     /// The solve failed. The message is shown, not swallowed.
     Failed(String),
+    /// A growth run finished. Carries the per-unit table and the join list it
+    /// PRODUCED, which is what makes the structure reproducible.
+    Grew(Box<Grown>),
+    /// The design has no self-complementary free arm to grow through.
+    NothingToGrow,
 }
 
-/// A finished solve.
 pub struct Solved {
-    /// The design's files.
     pub files: DesignFiles,
-    /// The flags it ran under.
+    /// Every declared loop and the role it was solved under.
+    pub loops: Vec<rnatwine_core::model::loop_roles::LoopInfo>,
     pub flags: Flags,
     /// The case, rebuilt and assembled — kept so an export needs no second build.
     pub case: RelaxationCase,
     /// The relaxed coordinates, nm.
     pub pos: Positions,
-    /// The report.
     pub report: RelaxationReport,
     /// Per-vertex truss strain at the relaxed geometry.
     pub per_vertex: Vec<f64>,
-    /// Total energy at the relaxed geometry, from the same evaluation as
-    /// `per_vertex` — so the map and its caption cannot describe different
-    /// geometries.
+    /// Total energy at the relaxed geometry, from the same evaluation as `per_vertex`, so the
+    /// map and its caption describe one geometry.
     pub energy: f64,
     /// `build_case` wall time, seconds.
     pub build_s: f64,
     /// Fold wall time, seconds.
     pub solve_s: f64,
-    /// What the assembly actually built, including the delivered KL-diagonal
-    /// stiffness and whether the formed-rest pose converged. Neither fact is
-    /// recoverable from the coordinates or flags alone.
+    /// What the assembly built, including the delivered KL-diagonal stiffness and whether the
+    /// formed-rest pose converged; neither is recoverable from coordinates or flags.
     pub state: AssemblyState,
     /// What the stiffness ramp measured and did; `None` under `kl_cage_ramp = false`.
     pub ramp: Option<rnatwine_core::solve::cageramp::RampReport>,
@@ -184,13 +168,8 @@ pub struct Solved {
     pub copy_baseline: Option<CopyBaseline>,
 }
 
-/// ONE copy relaxed under the run's own flags with the joined sites left unrestrained.
-///
-/// Two things read it and both need the same solve, so it is run once: the placement fits
-/// the copies from this geometry under `assembly_reference = "relaxed"`, and the per-copy
-/// strain figure subtracts its energy as `E_1`. The copy carries its own internal
-/// restraints and nothing pulls a joined site anywhere, so the corners hold their motif
-/// angles while the connectors stay free.
+/// ONE copy relaxed under the run's own flags with the joined sites unrestrained: the
+/// `assembly_reference = "relaxed"` placement source and the per-copy strain's `E_1`.
 #[derive(Debug, Clone)]
 pub struct CopyBaseline {
     /// Relaxed coordinates of the one copy, nm, in the design's own nucleotide order.
@@ -203,6 +182,21 @@ pub struct CopyBaseline {
 }
 
 impl Solved {
+    /// The interior score of a relaxed tube or sheet; `None` for anything else.
+    #[must_use]
+    pub fn lattice_score(
+        &self,
+    ) -> Option<rnatwine_core::error::Result<rnatwine_core::analysis::lattice_score::LatticeScore>>
+    {
+        let lat = self.case.assembly.as_ref()?.lattice.as_ref()?;
+        Some(rnatwine_core::analysis::lattice_score::score_lattice(
+            lat,
+            &self.pos,
+            self.copy_baseline.as_ref().map(|b| &b.pos),
+            &self.report.kl,
+        ))
+    }
+
     /// A run file for this solve.
     #[must_use]
     pub fn to_runfile(&self, reference: Option<(PathBuf, PathBuf)>) -> RunFile {
@@ -237,8 +231,7 @@ struct WorkerObserver {
     preview: Arc<Mutex<Option<Vec<f64>>>>,
     /// Iterations between preview snapshots.
     every: usize,
-    /// Iterations between progress messages. A 22916-iteration solve would send
-    /// 22916 messages otherwise, which costs more than the solve.
+    /// Iterations between progress messages; one message per iterate costs more than the solve.
     report_every: usize,
     counter: Arc<AtomicUsize>,
 }
@@ -280,26 +273,20 @@ pub struct SolveHandle {
     cancel: Arc<AtomicBool>,
     preview: Arc<Mutex<Option<Vec<f64>>>>,
     snapshots: Arc<AtomicUsize>,
-    /// The most recent progress seen, so a UI that polls at frame rate does not
-    /// lose messages between frames.
+    /// The most recent progress seen, so a UI polling at frame rate loses nothing.
     pub last: Option<Progress>,
     /// Set once the result has been taken.
     finished: bool,
 }
 
 impl SolveHandle {
-    /// Start a solve on a worker thread.
-    ///
-    /// Returns immediately. Poll with [`SolveHandle::poll`].
+    /// Start a solve on a worker thread; returns immediately, poll with [`SolveHandle::poll`].
     #[must_use]
     pub fn spawn(files: DesignFiles, flags: Flags, reference: Option<(PathBuf, PathBuf)>) -> Self {
         Self::spawn_assembled(files, flags, reference, None)
     }
 
-    /// [`SolveHandle::spawn`] with an `[assembly]` block applied to the design first.
-    ///
-    /// `None` is [`SolveHandle::spawn`] exactly, so a run that names no assembly is
-    /// unchanged down to the last bit.
+    /// [`SolveHandle::spawn`] with an `[assembly]` block applied first; `None` is `spawn` exactly.
     #[must_use]
     pub fn spawn_assembled(
         files: DesignFiles,
@@ -333,6 +320,32 @@ impl SolveHandle {
         Self { progress: prx, result: rrx, cancel, preview, snapshots, last: None, finished: false }
     }
 
+    /// Spawn a GROWTH run, units added one at a time and relaxed between, reporting like
+    /// [`Self::spawn_assembled`]; the result carries the join list the run PRODUCED.
+    #[must_use]
+    pub fn spawn_grown(
+        files: DesignFiles,
+        flags: Flags,
+        reference: Option<(PathBuf, PathBuf)>,
+        params: GrowthParams,
+    ) -> Self {
+        let (ptx, prx) = mpsc::channel();
+        let (rtx, rrx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let preview = Arc::new(Mutex::new(None));
+        let snapshots = Arc::new(AtomicUsize::new(0));
+
+        let c = Arc::clone(&cancel);
+        let pv = Arc::clone(&preview);
+        let sn = Arc::clone(&snapshots);
+        std::thread::spawn(move || {
+            let out = run_grow(&files, &flags, reference.as_ref(), params, &ptx, &c, &pv, &sn);
+            let _ = rtx.send(out);
+        });
+
+        Self { progress: prx, result: rrx, cancel, preview, snapshots, last: None, finished: false }
+    }
+
     /// Ask the solve to stop at its next iterate.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -344,9 +357,7 @@ impl SolveHandle {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    /// Drain progress messages and check for a result. Non-blocking.
-    ///
-    /// Returns `Some` exactly once, when the worker finishes.
+    /// Drain progress messages and check for a result, non-blocking; `Some` exactly once.
     pub fn poll(&mut self) -> Option<SolveOutcome> {
         // Drain every queued progress message, keeping only the newest. A
         // disconnected channel ends the drain like an empty one.
@@ -365,9 +376,8 @@ impl SolveHandle {
         }
     }
 
-    /// The most recent mid-solve geometry snapshot, if any.
-    ///
-    /// Not a result: an unscored free-variable vector from some iterate - callers must label it as a preview.
+    /// The most recent mid-solve geometry snapshot, if any: an unscored iterate, to be labelled
+    /// as a preview.
     #[must_use]
     pub fn preview(&self) -> Option<Vec<f64>> {
         self.preview.lock().ok().and_then(|g| g.clone())
@@ -385,7 +395,6 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     if let Some((rd, rt)) = reference {
         opts = opts.with_reference(rd.clone(), rt.clone());
     }
-    opts.min_kl_bp = Some(flags.min_bp);
     // Carried on `Flags` since the CLI, app and run file all pass it around; if
     // it did not reach this call it would silently fall back to `coarse`.
     opts.kl_template_source = flags.kl_template_source;
@@ -397,7 +406,115 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     opts.motif_lock = flags.motif_lock;
     opts.motif_lock_unpaired = flags.motif_lock_unpaired;
     opts.motif_lock_validate = flags.motif_lock_validate;
+    opts.degenerate_step_repair = flags.degenerate_step_repair;
     opts
+}
+
+/// The design's saved loop-roles file: `<name>.loops.toml` beside its `.dat`.
+#[must_use]
+pub fn roles_path(files: &DesignFiles) -> PathBuf {
+    files.dat.with_file_name(format!("{}.loops.toml", files.name))
+}
+
+/// The design's saved loop roles, `None` when it has no roles file.
+///
+/// # Errors
+/// When the file exists but is not a `[loops]` table of roles.
+pub fn read_saved_roles(
+    files: &DesignFiles,
+) -> Result<Option<rnatwine_core::model::loop_roles::Roles>> {
+    let p = roles_path(files);
+    if !p.exists() {
+        return Ok(None);
+    }
+    let t: toml::Table = std::fs::read_to_string(&p)
+        .with_context(|| format!("reading {}", p.display()))?
+        .parse()
+        .with_context(|| format!("parsing {}", p.display()))?;
+    let l = t
+        .get("loops")
+        .and_then(toml::Value::as_table)
+        .with_context(|| format!("{}: no [loops] table", p.display()))?;
+    Ok(Some(
+        rnatwine_core::model::loop_roles::roles_from_toml(l)
+            .with_context(|| p.display().to_string())?,
+    ))
+}
+
+/// Write `loops`' roles to the design's roles file (only the loops worth writing - see
+/// [`rnatwine_core::model::loop_roles::roles_to_save`]).
+///
+/// # Errors
+/// When the file cannot be written.
+pub fn save_roles(
+    files: &DesignFiles,
+    loops: &[rnatwine_core::model::loop_roles::LoopInfo],
+) -> Result<PathBuf> {
+    let keep = rnatwine_core::model::loop_roles::roles_to_save(loops);
+    let mut s = format!(
+        "# Kissing-loop roles for {}, written by RNAtwine.\n\
+         # close: the halves pair with each other on the tile. open: left free.\n\
+         # join: a connector to another copy (free on a lone tile).\n\
+         # A loop not listed takes the default rule (loop_roles_default).\n[loops]\n",
+        files.name
+    );
+    for l in loops.iter().filter(|l| keep.contains_key(&l.key)) {
+        s.push_str(&format!(
+            "{:?} = \"{}\"   # halves drawn {:.1} nm apart\n",
+            l.key,
+            l.role.as_str(),
+            l.drawn_nm
+        ));
+    }
+    let p = roles_path(files);
+    std::fs::write(&p, s).with_context(|| format!("writing {}", p.display()))?;
+    Ok(p)
+}
+
+/// Every declared loop of the design and its role: given (`files.roles`), else saved,
+/// else `flags.loop_roles_default`.
+///
+/// # Errors
+/// When the design cannot be read, its roles file is malformed, or a given or saved role
+/// names a loop the design does not declare.
+pub fn loop_roles(
+    files: &DesignFiles,
+    flags: &Flags,
+) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
+    let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let saved = read_saved_roles(files)?;
+    Ok(rnatwine_core::model::loop_roles::resolve(
+        &inputs,
+        flags.loop_roles_default,
+        saved.as_ref(),
+        files.roles.as_ref(),
+    )
+    .with_context(|| format!("loop roles for {}", files.name))?)
+}
+
+/// The build options for `copies` copies of `files` under `flags`: the flag-carried
+/// choices and the loop roles. The ONE constructor every build goes through.
+///
+/// # Errors
+/// As [`loop_roles`].
+pub fn build_options(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    copies: usize,
+) -> Result<CaseOptions> {
+    Ok(options_for(flags, reference, &loop_roles(files, flags)?, copies))
+}
+
+fn options_for(
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    loops: &[rnatwine_core::model::loop_roles::LoopInfo],
+    copies: usize,
+) -> CaseOptions {
+    let mut o = case_options(flags, reference);
+    o.skip_kl_keys = rnatwine_core::model::loop_roles::skip_keys(loops, copies);
+    o
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -426,9 +543,7 @@ type Wiring<'a> = (
     &'a Arc<AtomicUsize>,
 );
 
-/// Build, assemble, fold and score a design, on the calling thread.
-///
-/// Shared by the worker thread, CLI and tests. Returns `Ok(None)` if cancelled.
+/// Build, assemble, fold and score a design on the calling thread; `Ok(None)` if cancelled.
 pub fn solve_blocking(
     files: &DesignFiles,
     flags: &Flags,
@@ -439,9 +554,1061 @@ pub fn solve_blocking(
     solve_blocking_spec(files, flags, reference, &BuildSpec::Design, start_from, wiring)
 }
 
-/// [`solve_blocking`] with an `[assembly]` block applied to the design first.
+/// One unit added to a growing assembly.
+#[derive(Debug, Clone)]
+pub struct GrowthStep {
+    /// How many copies the assembly has after this step.
+    pub copies: usize,
+    /// The arm the unit attached through: parent copy, parent site, the unit's own site. The
+    /// parent copy says whether growth branches or extends a chain.
+    pub attached: (usize, String, String),
+    /// Free arms trial-placed before one was accepted.
+    pub tried: usize,
+    /// Free arms rejected because the unit would have overlapped what is already there.
+    pub blocked: usize,
+    /// Radius of gyration after this unit was added and relaxed, nm. Growth prefers the
+    /// candidate that keeps it smallest.
+    pub rg_nm: f64,
+    /// Overlapping nucleotides the ACCEPTED placement started with; zero is a clear fit.
+    pub accepted: usize,
+    /// The SMALLEST overlap among the placements this step rejected, or zero.
+    pub min_blocked: usize,
+    /// Zero when the unit was placed clear; otherwise every site rejected it and this is the
+    /// overlap of the least-bad placement, taken so growth can continue.
+    pub forced: usize,
+    /// Free arms available at the start of this step.
+    pub free_arms: usize,
+    /// The relaxed energy after the unit was added.
+    pub energy: f64,
+    /// Gradient ratio - read THIS, not the termination label.
+    pub grad_ratio: f64,
+    /// Hard clashes after relaxing.
+    pub clashes: usize,
+    /// Placements relaxed this round before one reached a minimum (or the cap was hit);
+    /// 1 when the best-scored placement relaxed cleanly.
+    pub attempts: usize,
+    /// Wall time for the step, seconds.
+    pub secs: f64,
+}
+
+/// The result of growing an assembly one unit at a time.
+pub struct Grown {
+    /// The last relaxed state.
+    pub solved: Solved,
+    /// The join list the growth PRODUCED: which arm each unit actually attached to.
+    pub spec: AssemblySpec,
+    pub steps: Vec<GrowthStep>,
+    /// Whether growth stopped because NO free arm could take a unit without overlapping
+    /// the structure. That is a physical result - steric arrest - and not an error.
+    pub arrested: bool,
+    /// Why growth stopped, for the report.
+    pub stopped: String,
+}
+
+/// Whether two half-declared arms may pair: a uniquely partnered arm pairs its declared
+/// partner only; two palindromic arms pair when they carry the same core, compared by run
+/// length and flanks as a proxy for equal sequence.
+fn may_pair(
+    a: &str,
+    b: &str,
+    uniq: &std::collections::BTreeMap<String, String>,
+    pal: &std::collections::BTreeMap<String, (usize, (usize, usize))>,
+) -> bool {
+    if let Some(p) = uniq.get(a) {
+        return p == b;
+    }
+    if let Some(p) = uniq.get(b) {
+        return p == a;
+    }
+    match (pal.get(a), pal.get(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// The growth worker, mirroring [`run_solve`].
+fn run_grow(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    p: GrowthParams,
+    tx: &mpsc::Sender<Progress>,
+    cancel: &Arc<AtomicBool>,
+    preview: &Arc<Mutex<Option<Vec<f64>>>>,
+    snapshots: &Arc<AtomicUsize>,
+) -> SolveOutcome {
+    let wiring = Some((tx, cancel, preview, snapshots));
+    let target = match p.target_mg_ml {
+        Some(c) => match occupancy_target_for_design(files, c) {
+            Ok((occ, _)) => Some(occ),
+            Err(e) => return SolveOutcome::Failed(format!("{e:#}")),
+        },
+        None => p.target_occupancy,
+    };
+    let start = match &p.resume {
+        Some((jp, fp)) => match read_growth_start(jp, fp) {
+            Ok((s, _)) => Some(s),
+            Err(e) => return SolveOutcome::Failed(format!("{e:#}")),
+        },
+        None => None,
+    };
+    match grow_units(
+        files,
+        flags,
+        reference,
+        p.copies,
+        p.seconds,
+        p.seed,
+        p.max_overlap,
+        p.site_sample,
+        p.density_weight,
+        target,
+        p.conformers,
+        p.chunk,
+        p.snapshot.as_ref().map(|(d, n)| (d.as_path(), *n)),
+        wiring,
+        start,
+    ) {
+        Ok(Some(g)) => SolveOutcome::Grew(Box::new(g)),
+        Ok(None) => SolveOutcome::NothingToGrow,
+        Err(e) => SolveOutcome::Failed(format!("{e:#}")),
+    }
+}
+
+/// What a growth run is asked to do.
+#[derive(Debug, Clone)]
+pub struct GrowthParams {
+    /// Stop at this many copies.
+    pub copies: usize,
+    /// Stop after this many seconds, whichever comes first.
+    pub seconds: Option<f64>,
+    /// The seed: a run is reproducible from it.
+    pub seed: u64,
+    /// Overlap a site's best orientation may start with, as a fraction of a unit.
+    pub max_overlap: f64,
+    /// How many free sites a round scores before choosing.
+    pub site_sample: usize,
+    /// 1.0 most compact, 0.0 least strained.
+    pub density_weight: f64,
+    /// How many conformations a new unit may arrive in.
+    pub conformers: usize,
+    /// Hold the occupied volume fraction here instead of minimising the radius of
+    /// gyration. `None` keeps the one-sided compactness objective.
+    pub target_occupancy: Option<f64>,
+    /// Units added per relaxation: 1 relaxes after every unit.
+    pub chunk: usize,
+    /// A density target in mg/mL, converted to an occupancy from the design's own
+    /// sequence at run time; takes the place of `target_occupancy` when set.
+    pub target_mg_ml: Option<f64>,
+    /// Write a structure, its join list and exact positions every `n` copies into this
+    /// folder.
+    pub snapshot: Option<(PathBuf, usize)>,
+    /// Resume from a snapshot: its join list (`.toml`) and positions (`.pos` exact, or an
+    /// exported `.cif`, approximate).
+    pub resume: Option<(PathBuf, PathBuf)>,
+}
+
+impl Default for GrowthParams {
+    fn default() -> Self {
+        Self {
+            copies: 20,
+            seconds: None,
+            seed: 0,
+            max_overlap: 0.25,
+            site_sample: 16,
+            density_weight: 0.3,
+            conformers: 1,
+            target_occupancy: None,
+            chunk: 1,
+            target_mg_ml: None,
+            snapshot: None,
+            resume: None,
+        }
+    }
+}
+
+/// The join list a growth run produced, as a config the CLI reads back; written beside a
+/// snapshot, it makes that snapshot independently reproducible.
+#[must_use]
+pub fn joins_toml(spec: &AssemblySpec) -> String {
+    let mut t = format!(
+        "# Written by `rnatwine grow`: which arm each unit actually attached to.\n\n\
+         [assembly]\ncopies = {}\n",
+        spec.copies
+    );
+    for j in &spec.joins {
+        t.push_str(&format!(
+            "\n[[assembly.join]]\na = {{ copy = {}, site = \"{}\" }}\n\
+             b = {{ copy = {}, site = \"{}\" }}\n",
+            j.a.copy, j.a.site, j.b.copy, j.b.site
+        ));
+    }
+    t.push_str("\n[flags]\nassembly_palindromic_sites = true\n");
+    t
+}
+
+/// Where a RESUMED growth run starts: an assembly already grown.
+pub struct GrowthStart {
+    /// Units in the assembly.
+    pub copies: usize,
+    /// The join list it was grown with, in order.
+    pub joins: Vec<rnatwine_core::model::assembly::Join>,
+    /// Its positions, nm, copy-major (`copy * unit + nucleotide`).
+    pub pos: rnatwine_core::geom::Positions,
+}
+
+/// Write coarse positions, nm, one `x y z` line per nucleotide in model order.
+pub fn write_positions_nm(
+    path: &std::path::Path,
+    pos: &rnatwine_core::geom::Positions,
+    copies: usize,
+    unit: usize,
+) -> std::io::Result<()> {
+    let mut t = format!(
+        "# rnatwine coarse positions, nm, model order; {copies} copies of {unit} nucleotides\n"
+    );
+    for r in pos.rows() {
+        t.push_str(&format!("{:.6} {:.6} {:.6}\n", r[0], r[1], r[2]));
+    }
+    std::fs::write(path, t)
+}
+
+/// Read positions written by [`write_positions_nm`].
+pub fn read_positions_nm(path: &std::path::Path) -> Result<rnatwine_core::geom::Positions> {
+    let text = std::fs::read_to_string(path)?;
+    let mut rows = Vec::new();
+    for (k, l) in text.lines().enumerate() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let v: Vec<f64> = l
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map_err(|e| anyhow::anyhow!("{}: line {}: {e}", path.display(), k + 1))?;
+        if v.len() != 3 {
+            anyhow::bail!("{}: line {}: expected x y z", path.display(), k + 1);
+        }
+        rows.push([v[0], v[1], v[2]]);
+    }
+    Ok(rnatwine_core::geom::Positions::from_rows(&rows))
+}
+
+/// Approximate coarse positions, nm, from an exported mmCIF: each nucleotide's C1' atom,
+/// in model order. Accurate only to the export's fit residual; a snapshot's `.pos` file
+/// is exact, so resume from that whenever there is one.
+pub fn positions_from_cif_c1(path: &std::path::Path) -> Result<rnatwine_core::geom::Positions> {
+    let text = std::fs::read_to_string(path)?;
+    let mut cols: Vec<&str> = Vec::new();
+    let mut rows = Vec::new();
+    for l in text.lines() {
+        if let Some(c) = l.strip_prefix("_atom_site.") {
+            cols.push(c.trim());
+            continue;
+        }
+        if cols.is_empty() || !(l.starts_with("ATOM") || l.starts_with("HETATM")) {
+            continue;
+        }
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let at = |name: &str| cols.iter().position(|c| *c == name).and_then(|i| f.get(i).copied());
+        let atom = at("label_atom_id").or_else(|| at("auth_atom_id")).unwrap_or("");
+        if atom.trim_matches('"') != "C1'" {
+            continue;
+        }
+        let xyz: Vec<f64> = ["Cartn_x", "Cartn_y", "Cartn_z"]
+            .iter()
+            .map(|c| {
+                at(c)
+                    .ok_or_else(|| anyhow::anyhow!("{}: no {c} column", path.display()))
+                    .and_then(|v| v.parse::<f64>().map_err(Into::into))
+            })
+            .collect::<Result<_>>()?;
+        rows.push([xyz[0] / 10.0, xyz[1] / 10.0, xyz[2] / 10.0]);
+    }
+    if rows.is_empty() {
+        anyhow::bail!("{}: no C1' atoms", path.display());
+    }
+    Ok(rnatwine_core::geom::Positions::from_rows(&rows))
+}
+
+/// A density target in mg/mL as the occupancy growth holds, from the design's own
+/// sequence: `(occupancy, mean residue mass g/mol)`.
 ///
-/// `None` — no block in the config — is [`solve_blocking`] exactly.
+/// # Errors
+/// When the design's `.txt` cannot be read or carries no sequence.
+pub fn occupancy_target_for_design(files: &DesignFiles, mg_ml: f64) -> Result<(f64, f64)> {
+    let text = std::fs::read_to_string(&files.txt)
+        .with_context(|| format!("reading {}", files.txt.display()))?;
+    let seq = rnatwine_core::io::pyfurnace_pk::sequence_from_text(&text)
+        .context("a density target in mg/mL needs the design's sequence, and its .txt has none")?;
+    let m = mean_residue_mass(&seq).context("the design's sequence is empty")?;
+    Ok((occupancy_for_mg_ml(mg_ml, m), m))
+}
+
+/// Where a resumed growth starts, from a snapshot's join list and positions. The flag is
+/// whether the positions are exact (`.pos`) rather than an export's C1' sites.
+///
+/// # Errors
+/// When either file cannot be read or the join list has no `[assembly]` table.
+pub fn read_growth_start(joins: &Path, from: &Path) -> Result<(GrowthStart, bool)> {
+    let t: toml::Table = std::fs::read_to_string(joins)
+        .with_context(|| format!("reading {}", joins.display()))?
+        .parse()
+        .with_context(|| format!("parsing {}", joins.display()))?;
+    let a = t
+        .get("assembly")
+        .and_then(|v| v.as_table())
+        .with_context(|| format!("{}: no [assembly] table", joins.display()))?;
+    let spec = rnatwine_core::model::assembly::AssemblySpec::from_toml(a)?;
+    let exact = from.extension().is_some_and(|e| e == "pos");
+    let pos = if exact { read_positions_nm(from)? } else { positions_from_cif_c1(from)? };
+    Ok((GrowthStart { copies: spec.copies, joins: spec.joins, pos }, exact))
+}
+
+/// Seconds one growth relax takes per attempt at `nt` nucleotides, `C * nt^B`, fitted on 825
+/// growth steps (985-28,224 nt); scatter about it is a factor ~1.33 per step.
+pub const GROWTH_STEP_C: f64 = 2.730e-4;
+/// The exponent of [`GROWTH_STEP_C`].
+pub const GROWTH_STEP_B: f64 = 1.480;
+/// Mean placement attempts per growth step in the same runs.
+pub const GROWTH_ATTEMPTS_MEAN: f64 = 1.06;
+
+/// A growth run's time, estimated before it starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GrowthEstimate {
+    /// Relaxations the run will do.
+    pub relaxes: usize,
+    /// Central estimate, seconds.
+    pub seconds: f64,
+    /// Low and high ends (x0.7, x1.4): the tile-to-tile spread of the calibration.
+    pub low_s: f64,
+    /// See `low_s`.
+    pub high_s: f64,
+}
+
+/// Estimate the wall time to grow from `from` copies to `to`, relaxing every `chunk`
+/// units, for a tile of `copy_nt` nucleotides. See [`GROWTH_STEP_C`] for what it rests on.
+#[must_use]
+pub fn growth_time_estimate(
+    copy_nt: usize,
+    from: usize,
+    to: usize,
+    chunk: usize,
+) -> GrowthEstimate {
+    let chunk = chunk.max(1);
+    let (mut n, mut t, mut k) = (from.max(1), 0.0, 0usize);
+    while n < to {
+        n = (n + chunk).min(to);
+        t += GROWTH_STEP_C * ((n * copy_nt) as f64).powf(GROWTH_STEP_B) * GROWTH_ATTEMPTS_MEAN;
+        k += 1;
+    }
+    GrowthEstimate { relaxes: k, seconds: t, low_s: 0.7 * t, high_s: 1.4 * t }
+}
+
+/// How many copies a run reaches in `seconds` (central estimate), from `from`.
+#[must_use]
+pub fn growth_copies_within(copy_nt: usize, from: usize, seconds: f64, chunk: usize) -> usize {
+    let chunk = chunk.max(1);
+    let (mut n, mut t) = (from.max(1), 0.0);
+    loop {
+        let next = n + chunk;
+        let dt =
+            GROWTH_STEP_C * ((next * copy_nt) as f64).powf(GROWTH_STEP_B) * GROWTH_ATTEMPTS_MEAN;
+        if t + dt > seconds || next > 100_000 {
+            return n;
+        }
+        t += dt;
+        n = next;
+    }
+}
+
+/// Mean residue mass, g/mol, of an RNA sequence: nucleoside monophosphates in the chain
+/// (A 329.21, G 345.21, C 305.18, U 306.17). Letters outside ACGU (N, T) count at the
+/// mean of the four. `None` for an empty sequence.
+#[must_use]
+pub fn mean_residue_mass(seq: &str) -> Option<f64> {
+    let (mut m, mut n) = (0.0, 0usize);
+    for c in seq.chars().filter(|c| c.is_ascii_alphabetic()) {
+        m += match c.to_ascii_uppercase() {
+            'A' => 329.21,
+            'G' => 345.21,
+            'C' => 305.18,
+            'U' => 306.17,
+            _ => (329.21 + 345.21 + 305.18 + 306.17) / 4.0,
+        };
+        n += 1;
+    }
+    (n > 0).then(|| m / n as f64)
+}
+
+/// The occupied volume fraction equivalent to an RNA concentration of `mg_ml` for residues
+/// of mean mass `residue_da` g/mol. Both are read over the same Rg-matched sphere, so the
+/// 0.5 nm^3 per nucleotide cancels out of any comparison made in mg/mL.
+#[must_use]
+pub fn occupancy_for_mg_ml(mg_ml: f64, residue_da: f64) -> f64 {
+    const AVOGADRO: f64 = 6.022_140_76e23;
+    // mg/mL = g/L, and 1 L = 1e24 nm^3.
+    mg_ml * 1e-24 * 0.5 * AVOGADRO / residue_da
+}
+
+/// Occupied volume fraction: 0.5 nm^3 per nucleotide inside the uniform sphere whose radius
+/// of gyration matches the structure's (R = Rg * sqrt(5/3)).
+fn occupancy(pos: &rnatwine_core::geom::Positions) -> f64 {
+    let n = pos.rows().count() as f64;
+    let r = radius_of_gyration(pos) * (5.0f64 / 3.0).sqrt();
+    let v = 4.0 / 3.0 * std::f64::consts::PI * r * r * r;
+    if v > 0.0 {
+        0.5 * n / v
+    } else {
+        0.0
+    }
+}
+
+/// Radius of gyration, nm - the compactness measure growth is steered by.
+fn radius_of_gyration(pos: &rnatwine_core::geom::Positions) -> f64 {
+    let n = pos.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let mut c = [0.0f64; 3];
+    for i in 0..n {
+        let r = pos.row(i);
+        c[0] += r[0];
+        c[1] += r[1];
+        c[2] += r[2];
+    }
+    for v in &mut c {
+        *v /= n as f64;
+    }
+    let mut s2 = 0.0;
+    for i in 0..n {
+        let r = pos.row(i);
+        s2 += (r[0] - c[0]).powi(2) + (r[1] - c[1]).powi(2) + (r[2] - c[2]).powi(2);
+    }
+    (s2 / n as f64).sqrt()
+}
+
+/// A seeded xorshift, so a growth run is reproducible from its seed.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        // Zero is a fixed point of xorshift, so it must not be the state.
+        Self(
+            seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+                | 1,
+        )
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    /// Fisher-Yates, so every arm order is equally likely.
+    fn shuffle<T>(&mut self, v: &mut [T]) {
+        for i in (1..v.len()).rev() {
+            let j = (self.next_u64() % (i as u64 + 1)) as usize;
+            v.swap(i, j);
+        }
+    }
+}
+
+/// How many nucleotides of `newc` sit within the report's clash cutoff of `existing`;
+/// zero means the unit can be placed there without starting inside the structure.
+fn overlap_count(
+    existing: &rnatwine_core::geom::Positions,
+    newc: &[rnatwine_core::geom::Vec3],
+) -> usize {
+    use rnatwine_core::analysis::report::CLASH_CUTOFF_NM;
+    let c2 = CLASH_CUTOFF_NM * CLASH_CUTOFF_NM;
+    let mut n = 0;
+    for &a in newc {
+        for j in 0..existing.len() {
+            let b = existing.row(j);
+            let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < c2 {
+                n += 1;
+                break;
+            }
+        }
+    }
+    n
+}
+
+/// Placements a growth round relaxes before settling for the best of them.
+pub const GROWTH_ATTEMPTS: usize = 4;
+
+/// A growth relax whose final/starting gradient ratio is at or below this reached a
+/// minimum; the same criterion the reports use to read a stall.
+pub const GROWTH_OK_GRAD_RATIO: f64 = 6e-5;
+
+/// Grow an assembly ONE UNIT AT A TIME, relaxing between units, each unit attaching to an
+/// accessible free arm. When no free arm can take a unit without overlap, growth stops with
+/// `arrested` set: steric arrest, a physical result and a lower bound, not a failure.
+///
+/// # Errors
+/// As [`solve_blocking_spec`].
+pub fn grow_units(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    max_copies: usize,
+    seconds: Option<f64>,
+    seed: u64,
+    max_overlap_frac: f64,
+    site_sample: usize,
+    density_weight: f64,
+    target_occupancy: Option<f64>,
+    conformers: usize,
+    chunk: usize,
+    snapshot: Option<(&std::path::Path, usize)>,
+    wiring: Option<Wiring<'_>>,
+    start: Option<GrowthStart>,
+) -> Result<Option<Grown>> {
+    use rnatwine_core::geom::Positions;
+    use rnatwine_core::io::pyfurnace_pk as pk;
+
+    let t_start = std::time::Instant::now();
+    // The arms a unit can bind through: half-declared loops whose sequence locates a duplex.
+    // A PALINDROMIC arm can take any arm carrying the same core; a UNIQUELY PARTNERED arm
+    // pairs exactly one other loop.
+    let pkf = pk::read_pseudoknots(&files.txt)?;
+    let classified = pk::classify_unpaired(&pkf);
+    let mut uniq: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut pal: std::collections::BTreeMap<String, (usize, (usize, usize))> =
+        std::collections::BTreeMap::new();
+    for u in &classified {
+        match u.seq_match.as_ref() {
+            Some(pk::UnpairedKlMatch::Unique { partner, .. }) => {
+                uniq.insert(u.key.clone(), partner.clone());
+            }
+            Some(pk::UnpairedKlMatch::SelfComplementary { bp, flanks }) => {
+                pal.insert(u.key.clone(), (*bp, *flanks));
+            }
+            _ => {}
+        }
+    }
+    let sites_all: Vec<String> = classified
+        .iter()
+        .filter(|u| uniq.contains_key(&u.key) || pal.contains_key(&u.key))
+        .map(|u| u.key.clone())
+        .collect();
+    if sites_all.is_empty() {
+        return Ok(None);
+    }
+    // (parent arm, child arm) -> the parent's arm and the child's whole copy, as BUILT.
+    // At most nine entries for a three-armed tile, built on demand and then reused.
+    let mut register: std::collections::BTreeMap<
+        (String, String),
+        (Vec<rnatwine_core::geom::Vec3>, Vec<rnatwine_core::geom::Vec3>),
+    > = std::collections::BTreeMap::new();
+
+    // Each arm's nucleotide range within ONE copy, so a unit can be carried to its
+    // parent's relaxed INTERFACE rather than to the parent's average pose.
+    let ranges: std::collections::BTreeMap<String, (usize, usize)> = pkf
+        .incomplete
+        .iter()
+        .filter_map(|(k, v)| {
+            v.ind_fwd.first().or_else(|| v.ind_rev.first()).map(|&r| (k.clone(), r))
+        })
+        .collect();
+
+    // A resumed run offsets the seed by its starting size, so it does not replay the
+    // site order the original run drew for its first units.
+    let mut rng = Rng::new(seed.wrapping_add(start.as_ref().map_or(0, |s| s.copies as u64)));
+    let inputs =
+        rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let l = inputs.conf.com.len();
+
+    let tolerance = (max_overlap_frac.clamp(0.0, 1.0) * l as f64).round() as usize;
+
+    // One copy, relaxed: the structure the first unit attaches to.
+    let Some(first) = solve_blocking_spec(files, flags, reference, &BuildSpec::Design, None, None)?
+    else {
+        return Ok(None);
+    };
+    let mut prev: Positions = first.pos.clone();
+    let mut solved = first;
+    let mut joins: Vec<rnatwine_core::model::assembly::Join> = Vec::new();
+    let mut steps: Vec<GrowthStep> = Vec::new();
+    let mut arrested = false;
+    let mut stopped = format!("reached the requested {max_copies} copies");
+
+    // A RESUMED run starts from an assembly already grown, relaxed once from those positions
+    // so the first new unit attaches to a minimum even when the positions are approximate.
+    let mut n_first = 2usize;
+    if let Some(st) = start {
+        if st.pos.len() != st.copies * l {
+            anyhow::bail!(
+                "resume: {} positions for {} copies of a {l}-nucleotide unit (expected {})",
+                st.pos.len(),
+                st.copies,
+                st.copies * l
+            );
+        }
+        let spec = AssemblySpec { copies: st.copies, joins: st.joins.clone(), lattice: None };
+        let Some(re) = solve_blocking_spec(
+            files,
+            flags,
+            reference,
+            &BuildSpec::Assembled(&spec),
+            Some(&st.pos),
+            wiring,
+        )?
+        else {
+            return Ok(None);
+        };
+        println!(
+            "resumed           {} copies, {} join(s): re-relaxed to energy {:.6}, grad ratio {:.2e}, {} hard clashes",
+            st.copies,
+            st.joins.len(),
+            re.energy,
+            re.report.grad_ratio,
+            re.report.n_clashes_045
+        );
+        prev = re.pos.clone();
+        solved = re;
+        joins = st.joins;
+        n_first = st.copies + 1;
+    }
+    // `max_copies` 0 grows without a copy limit; a time budget, if given, still applies.
+    let n_last = if max_copies == 0 { usize::MAX } else { max_copies };
+    // CHUNKED growth: `chunk` units are placed one after another, each against the structure
+    // including the chunk's earlier units, and relaxed once at the last. Units inside a chunk
+    // carry NaN energy and gradient in the step table.
+    let chunk = chunk.max(1);
+    let mut pending = 0usize;
+    let mut last_snap = n_first.saturating_sub(1);
+    let mut csv_rows = 0usize;
+
+    for n in n_first..=n_last {
+        let t_step = std::time::Instant::now();
+        // Every arm not already carrying a join. The unit's OWN arm is a free choice too:
+        // all of these loops share a sequence, so any arm can pair any other.
+        let used: std::collections::BTreeSet<(usize, &str)> = joins
+            .iter()
+            .flat_map(|j| [(j.a.copy, j.a.site.as_str()), (j.b.copy, j.b.site.as_str())])
+            .collect();
+
+        // Candidates are scored by the RADIUS OF GYRATION THEY PRODUCE and the most compact
+        // acceptable one taken. A kissing loop forms in REGISTER, so the tile's arms are the only
+        // orientational freedom.
+        let mut sites: Vec<(usize, String)> = Vec::new();
+        for kk in 0..n - 1 {
+            for ss in &sites_all {
+                if !used.contains(&(kk, ss.as_str())) {
+                    sites.push((kk, ss.clone()));
+                }
+            }
+        }
+        let free_arms = sites.len();
+        rng.shuffle(&mut sites);
+
+        // Arrival conformations: `None` is the BUILT tile; the others are relaxed copies already in
+        // the assembly, reused as starting points to widen the search.
+        let mut donors: Vec<Option<usize>> = vec![None];
+        if conformers > 1 {
+            let mut pool: Vec<usize> = (0..n - 1).collect();
+            rng.shuffle(&mut pool);
+            pool.truncate(conformers - 1);
+            donors.extend(pool.into_iter().map(Some));
+        }
+        // Bounded because the structure gains free arms as it grows: sampling keeps the per-round
+        // cost flat and the choice random; a larger sample buys a more compact pick.
+        sites.truncate(site_sample.max(1));
+
+        let mut tried = 0usize;
+        let mut blocked = 0usize;
+        let accepted: usize;
+        let mut min_blocked: Option<usize> = None;
+        // Every acceptable placement, scored once the round's range is known: the two measures
+        // are normalised across this round's candidates so the weight balances the rankings.
+        let mut cands: Vec<(f64, usize, (usize, String, String), Positions)> = Vec::new();
+        let mut fallback: Option<(usize, (usize, String, String), Positions)> = None;
+
+        for (kk, psite) in &sites {
+            for csite in &sites_all {
+                if !may_pair(psite, csite, &uniq, &pal) {
+                    continue;
+                }
+                tried += 1;
+                // The child's geometry relative to a parent arm depends only on which arm pairs with
+                // which, so the nine combinations are built once and reused.
+                let key = (psite.clone(), csite.clone());
+                if !register.contains_key(&key) {
+                    let probe = AssemblySpec {
+                        copies: 2,
+                        joins: vec![rnatwine_core::model::assembly::Join {
+                            a: rnatwine_core::model::assembly::JoinSite {
+                                copy: 0,
+                                site: psite.clone(),
+                            },
+                            b: rnatwine_core::model::assembly::JoinSite {
+                                copy: 1,
+                                site: csite.clone(),
+                            },
+                        }],
+                        lattice: None,
+                    };
+                    let opts = build_options(files, flags, reference, probe.copies)?;
+                    match rnatwine_core::model::build::build_case_assembled(
+                        &inputs,
+                        &probe,
+                        &opts,
+                        copy_reference(flags, None),
+                    ) {
+                        Ok(c) => {
+                            let (a, b) = ranges.get(psite.as_str()).copied().unwrap_or((0, l - 1));
+                            let arm: Vec<_> = (a..=b).map(|i| c.pos_built.row(i)).collect();
+                            let child: Vec<_> = (l..2 * l).map(|i| c.pos_built.row(i)).collect();
+                            register.insert(key.clone(), (arm, child));
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                let Some((arm_built, child_built)) = register.get(&key) else { continue };
+                let (a, b) = ranges.get(psite.as_str()).copied().unwrap_or((0, l - 1));
+                let (ca, cb) = ranges.get(csite.as_str()).copied().unwrap_or((0, l - 1));
+                let dst: Vec<_> = (kk * l + a..=kk * l + b).map(|i| prev.row(i)).collect();
+                let (rot, tr) = rnatwine_core::linalg::rigid_align(arm_built, &dst);
+                for &donor in &donors {
+                    // A donor copy is re-seated by superimposing ITS OWN PAIRING ARM on the built child's arm,
+                    // so the duplex lands where the probe put it and the REGISTER stays exact.
+                    let body: Vec<rnatwine_core::geom::Vec3> = match donor {
+                        None => child_built.clone(),
+                        Some(j) => {
+                            let d: Vec<_> = (j * l..(j + 1) * l).map(|i| prev.row(i)).collect();
+                            let d_arm: Vec<_> = (ca..=cb).map(|i| d[i]).collect();
+                            let c_arm: Vec<_> = (ca..=cb).map(|i| child_built[i]).collect();
+                            let (r2, t2) = rnatwine_core::linalg::rigid_align(&d_arm, &c_arm);
+                            d.iter()
+                                .map(|&q| {
+                                    let v = rnatwine_core::linalg::mat_vec(&r2, q);
+                                    [v[0] + t2[0], v[1] + t2[1], v[2] + t2[2]]
+                                })
+                                .collect()
+                        }
+                    };
+                    let unit: Vec<_> = body
+                        .iter()
+                        .map(|&q| {
+                            let v = rnatwine_core::linalg::mat_vec(&rot, q);
+                            [v[0] + tr[0], v[1] + tr[1], v[2] + tr[2]]
+                        })
+                        .collect();
+                    let ov = overlap_count(&prev, &unit);
+                    let mut rows: Vec<_> = prev.rows().collect();
+                    rows.extend(unit);
+                    let pos = Positions::from_rows(&rows);
+                    let pick = (*kk, psite.clone(), csite.clone());
+                    if ov <= tolerance {
+                        // With a target, the density term is the DISTANCE from the target occupancy; without one
+                        // it is the radius of gyration.
+                        let d = match target_occupancy {
+                            Some(t) => (occupancy(&pos) - t).abs(),
+                            None => radius_of_gyration(&pos),
+                        };
+                        cands.push((d, ov, pick, pos));
+                    } else {
+                        blocked += 1;
+                        min_blocked = min_blocked.map_or(Some(ov), |m: usize| Some(m.min(ov)));
+                        if fallback.as_ref().is_none_or(|(b, _, _)| ov < *b) {
+                            fallback = Some((ov, pick, pos));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Interior preference against the strain of getting there (a one-sided density objective
+        // has no equilibrium). `order` is every placement this round may try, best first; a failed
+        // relax is dropped and the next tried, up to GROWTH_ATTEMPTS.
+        let mut order: Vec<(usize, usize, (usize, String, String), Positions)> = Vec::new();
+        if !cands.is_empty() {
+            let w = density_weight.clamp(0.0, 1.0);
+            let (rg_lo, rg_hi) =
+                cands.iter().fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c.0), b.max(c.0)));
+            let (ov_lo, ov_hi) =
+                cands.iter().fold((usize::MAX, 0usize), |(a, b), c| (a.min(c.1), b.max(c.1)));
+            // A degenerate range contributes nothing rather than dividing by zero, so a
+            // round whose candidates agree on one measure is decided by the other.
+            let norm = |v: f64, lo: f64, hi: f64| {
+                if hi - lo > 1e-12 {
+                    (v - lo) / (hi - lo)
+                } else {
+                    0.0
+                }
+            };
+            let mut scored: Vec<(f64, usize, (usize, String, String), Positions)> = cands
+                .drain(..)
+                .map(|(rg, ov, pick, pos)| {
+                    let s = w * norm(rg, rg_lo, rg_hi)
+                        + (1.0 - w) * norm(ov as f64, ov_lo as f64, ov_hi as f64);
+                    (s, ov, pick, pos)
+                })
+                .collect();
+            // Stable, so ties keep the shuffled site order and a seed stays reproducible.
+            scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+            order.extend(scored.into_iter().map(|(_, ov, pick, pos)| (ov, 0, pick, pos)));
+        } else if let Some((ov, pick, pos)) = fallback.take() {
+            // Every site rejected: take the least bad and move on. The relaxation absorbs
+            // moderate overlap, and stopping would end a run that can still grow.
+            order.push((ov, ov, pick, pos));
+        }
+
+        if order.is_empty() {
+            arrested = true;
+            stopped = format!(
+                "STERIC ARREST at {} copies: all {} free arm(s) would put the next unit \
+                 inside the structure. A lower bound - accessibility is judged on this \
+                 relaxed snapshot, and a fluctuating structure could open one",
+                n - 1,
+                free_arms
+            );
+            // Units already placed in an unfinished chunk are relaxed before stopping, so
+            // the returned structure is a relaxed one with every recorded join.
+            if pending > 0 {
+                let spec = AssemblySpec { copies: n - 1, joins: joins.clone(), lattice: None };
+                if let Some(fin) = solve_blocking_spec(
+                    files,
+                    flags,
+                    reference,
+                    &BuildSpec::Assembled(&spec),
+                    Some(&prev),
+                    wiring,
+                )? {
+                    if let Some(st) = steps.last_mut() {
+                        st.energy = fin.report.energy_final;
+                        st.grad_ratio = fin.report.grad_ratio;
+                        st.clashes = fin.report.n_clashes_045;
+                    }
+                    solved = fin;
+                }
+            }
+            break;
+        }
+
+        // Inside a chunk: take the best placement, add it unrelaxed, and choose the next
+        // unit against the structure as it now stands.
+        let relax_now = chunk == 1 || n == n_last || (n + 1 - n_first) % chunk == 0;
+        if !relax_now {
+            let (ov, forced_ov, (k, psite, csite), start) =
+                order.into_iter().next().expect("order is non-empty here");
+            joins.push(rnatwine_core::model::assembly::Join {
+                a: rnatwine_core::model::assembly::JoinSite { copy: k, site: psite.clone() },
+                b: rnatwine_core::model::assembly::JoinSite { copy: n - 1, site: csite.clone() },
+            });
+            prev = start;
+            pending += 1;
+            steps.push(GrowthStep {
+                copies: n,
+                attached: (k, psite, csite),
+                tried,
+                blocked,
+                accepted: ov,
+                rg_nm: radius_of_gyration(&prev),
+                min_blocked: min_blocked.unwrap_or(0),
+                forced: forced_ov,
+                free_arms,
+                energy: f64::NAN,
+                grad_ratio: f64::NAN,
+                clashes: 0,
+                secs: t_step.elapsed().as_secs_f64(),
+                attempts: 0,
+            });
+            continue;
+        }
+
+        // Relax the best placement, discarding any that does not reach a minimum; when every
+        // attempt fails, the closest (lowest gradient ratio) is kept and growth continues.
+        let n_try = order.len().min(GROWTH_ATTEMPTS);
+        let mut attempts = 0usize;
+        let mut best: Option<(Solved, (usize, String, String), usize, usize)> = None;
+        for (ov, forced_ov, pick, start) in order.into_iter().take(n_try) {
+            attempts += 1;
+            let (k, psite, csite) = pick.clone();
+            let mut trial = joins.clone();
+            trial.push(rnatwine_core::model::assembly::Join {
+                a: rnatwine_core::model::assembly::JoinSite { copy: k, site: psite },
+                b: rnatwine_core::model::assembly::JoinSite { copy: n - 1, site: csite },
+            });
+            let spec = AssemblySpec { copies: n, joins: trial, lattice: None };
+            // Wired on every unit: a growth run lasts minutes to hours, and wiring only the
+            // final relax leaves a viewer blank and Cancel inert until then.
+            let w = wiring;
+            let Some(next) = solve_blocking_spec(
+                files,
+                flags,
+                reference,
+                &BuildSpec::Assembled(&spec),
+                Some(&start),
+                w,
+            )?
+            else {
+                return Ok(None);
+            };
+            let ok = next.report.grad_ratio <= GROWTH_OK_GRAD_RATIO;
+            let better =
+                best.as_ref().is_none_or(|(b, ..)| next.report.grad_ratio < b.report.grad_ratio);
+            if better {
+                best = Some((next, pick, ov, forced_ov));
+            }
+            if ok {
+                break;
+            }
+        }
+        let Some((next, (k, psite, csite), ov, forced_ov)) = best else {
+            unreachable!("order is non-empty, so at least one attempt ran");
+        };
+        accepted = ov;
+        let forced = forced_ov;
+
+        // The join the growth CHOSE, recorded now that it is settled.
+        joins.push(rnatwine_core::model::assembly::Join {
+            a: rnatwine_core::model::assembly::JoinSite { copy: k, site: psite.clone() },
+            b: rnatwine_core::model::assembly::JoinSite { copy: n - 1, site: csite.clone() },
+        });
+        prev = next.pos.clone();
+        pending = 0;
+        steps.push(GrowthStep {
+            copies: n,
+            attached: (k, psite, csite),
+            tried,
+            blocked,
+            accepted,
+            rg_nm: radius_of_gyration(&next.pos),
+            min_blocked: min_blocked.unwrap_or(0),
+            forced,
+            free_arms,
+            energy: next.report.energy_final,
+            grad_ratio: next.report.grad_ratio,
+            clashes: next.report.n_clashes_045,
+            secs: t_step.elapsed().as_secs_f64(),
+            attempts,
+        });
+        // Snapshots carry their own join list and are written as mmCIF (PDB fields overflow at this
+        // size); a snapshot failure is reported and stepped over.
+        if let Some((dir, every)) = snapshot {
+            // Crossing a multiple of `every`, not landing on one: with chunks the relaxed
+            // copy counts step by `chunk` and may skip the exact multiple.
+            if every > 0 && n / every > last_snap / every {
+                last_snap = n;
+                let here = AssemblySpec { copies: n, joins: joins.clone(), lattice: None };
+                let stem = dir.join(format!("copies_{n:04}"));
+                if let Err(e) = std::fs::create_dir_all(dir) {
+                    eprintln!("snapshot dir {}: {e}", dir.display());
+                }
+                if let Err(e) = std::fs::write(stem.with_extension("toml"), joins_toml(&here)) {
+                    eprintln!("snapshot joins at {n} copies: {e}");
+                }
+                // The exact coarse positions, so the run can be resumed from this snapshot.
+                if let Err(e) = write_positions_nm(&stem.with_extension("pos"), &next.pos, n, l) {
+                    eprintln!("snapshot positions at {n} copies: {e}");
+                }
+                match export_pdb(files, &next.case, &next.pos, flags, stem.with_extension("cif")) {
+                    Ok(_) => println!("snapshot          {n} copies -> {}", stem.display()),
+                    Err(e) => eprintln!("snapshot cif at {n} copies: {e}"),
+                }
+            }
+            // One CSV row per unit, so progress is readable without parsing the log.
+            let csv = dir.join("growth.csv");
+            let header = !csv.exists();
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&csv) {
+                use std::io::Write;
+                if header {
+                    let _ = f.write_all(
+                        b"copies,onto,parent_site,child_site,tried,blocked,accepted_overlap,forced,rg_nm,energy,grad_ratio,clashes,secs,attempts\n",
+                    );
+                }
+                for st in &steps[csv_rows..] {
+                    let _ = f.write_all(
+                        format!(
+                            "{},{},{},{},{},{},{},{},{:.4},{:.6},{:.3e},{},{:.1},{}\n",
+                            st.copies,
+                            st.attached.0,
+                            st.attached.1,
+                            st.attached.2,
+                            st.tried,
+                            st.blocked,
+                            st.accepted,
+                            st.forced,
+                            st.rg_nm,
+                            st.energy,
+                            st.grad_ratio,
+                            st.clashes,
+                            st.secs,
+                            st.attempts
+                        )
+                        .as_bytes(),
+                    );
+                }
+            }
+        }
+
+        csv_rows = steps.len();
+        solved = next;
+
+        if let Some(budget) = seconds {
+            if t_start.elapsed().as_secs_f64() > budget {
+                stopped = format!(
+                    "wall-clock budget of {budget:.0} s reached at {n} copies, with growth \
+                     still possible"
+                );
+                break;
+            }
+        }
+    }
+
+    let spec = AssemblySpec { copies: steps.last().map_or(1, |s| s.copies), joins, lattice: None };
+    Ok(Some(Grown { solved, spec, steps, arrested, stopped }))
+}
+
+/// [`solve_blocking_assembled`] with a progress line on stderr every `every_s` seconds:
+/// elapsed time, iterations, energy and gradient norm. A shorter solve prints nothing.
+///
+/// # Errors
+/// As [`solve_blocking_assembled`].
+pub fn solve_with_progress(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+    every_s: f64,
+) -> Result<Solved> {
+    let (tx, rx) = mpsc::channel::<Progress>();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let preview = Arc::new(Mutex::new(None));
+    let counter = Arc::new(AtomicUsize::new(0));
+    let t0 = std::time::Instant::now();
+    let printer = std::thread::spawn(move || {
+        let mut last = 0.0f64;
+        for p in rx {
+            let t = t0.elapsed().as_secs_f64();
+            if t - last >= every_s {
+                last = t;
+                eprintln!(
+                    "progress          {:>7.0} s   iteration {:>7}   energy {:>16.6}   |g| {:.2e}",
+                    t, p.n_iter, p.energy, p.grad_inf
+                );
+            }
+        }
+    });
+    let out = solve_blocking_assembled(
+        files,
+        flags,
+        reference,
+        assembly,
+        None,
+        Some((&tx, &cancel, &preview, &counter)),
+    );
+    drop(tx);
+    let _ = printer.join();
+    out?.context("the solve reported a cancel nothing requested")
+}
+
+/// [`solve_blocking`] with an `[assembly]` block applied first (`None`: unchanged).
 ///
 /// # Errors
 /// As [`solve_blocking`], plus the assembly's own checks.
@@ -464,18 +1631,13 @@ pub enum BuildSpec<'a> {
     Design,
     /// Several copies of the design, joined through its own pseudoknot sites.
     Assembled(&'a AssemblySpec),
-    /// ONE copy with these pseudoknot keys left unrestrained. The strain-free
-    /// reference an assembly's per-copy figure is measured against: the copy carries its
-    /// own internal restraints and nothing pulls the joined sites anywhere, so its
-    /// relaxed energy is what one copy costs before any join.
+    /// ONE copy with these pseudoknot keys left unrestrained: the strain-free reference an
+    /// assembly's per-copy figure is measured against.
     Unrestrained(&'a [String]),
 }
 
-/// Relax ONE copy under `flags` with every joined site left unrestrained.
-///
-/// `None` whenever there is nothing an assembly could read it for — a single copy, for
-/// which the total energy is already per-copy and the design's own coordinates are the
-/// only geometry there is.
+/// Relax ONE copy under `flags` with every joined site left unrestrained; `None` for a
+/// single copy, which has nothing to measure against.
 ///
 /// # Errors
 /// As [`solve_blocking_spec`] on the one-copy build.
@@ -492,9 +1654,8 @@ pub fn copy_baseline(
         spec.joins.iter().flat_map(|j| [j.a.site.clone(), j.b.site.clone()]).collect();
     keys.sort_unstable();
     keys.dedup();
-    // No wiring: this solve is one copy of a design the caller is about to solve N of, so
-    // its iterates are not the run's progress and cancelling it would report the
-    // assembly as cancelled.
+    // No wiring: this solve's iterates are not the run's progress, and cancelling it would
+    // report the assembly as cancelled.
     let solved =
         solve_blocking_spec(files, flags, reference, &BuildSpec::Unrestrained(&keys), None, None)?
             .context("the one-copy reference solve was cancelled, which needs an observer")?;
@@ -505,12 +1666,9 @@ pub fn copy_baseline(
     }))
 }
 
-/// Which single-copy geometry the placement reads, from the flags and what was solved.
-///
-/// The baseline is passed whether or not it is in force, so the placement can measure the
-/// transform the geometry it did NOT use implies and report the two side by side. No
-/// baseline means one copy, which has nothing to place: the flag then names a choice that
-/// does not arise rather than one that was ignored.
+/// Which single-copy geometry the placement reads, from the flags and what was solved. The
+/// baseline is passed either way so the placement can report the unused geometry's
+/// transform beside the used one.
 #[must_use]
 pub fn copy_reference<'a>(
     flags: &Flags,
@@ -521,7 +1679,49 @@ pub fn copy_reference<'a>(
         use_relaxed: flags.assembly_reference == AssemblyReference::Relaxed && baseline.is_some(),
         relaxed: baseline.map(|b| &b.pos),
         expand: flags.assembly_expand,
+        palindromic_sites: flags.assembly_palindromic_sites,
+        join_duplex: flags.assembly_join_duplex,
+        place_all_joins: flags.assembly_place_all_joins,
+        lattice_template: None,
     }
+}
+
+/// Write an assembly's STARTING structure, built and placed but not relaxed, for checking
+/// a start by eye before paying for the relax.
+///
+/// # Errors
+/// When the build fails or the export cannot be written.
+pub fn export_assembly_start(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    out: &Path,
+) -> Result<ExportSummary> {
+    let baseline = copy_baseline(files, flags, reference, spec)?;
+    let staged = if spec
+        .lattice
+        .as_ref()
+        .is_some_and(|l| l.template == rnatwine_core::model::lattice::Template::Staged)
+    {
+        let mut f1 = flags.clone();
+        f1.plain_maxiter = 1;
+        copy_baseline(files, &f1, reference, spec)?
+    } else {
+        None
+    };
+    let opts = build_options(files, flags, reference, spec.copies)?;
+    let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let mut popts = copy_reference(flags, baseline.as_ref());
+    popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+    let case = build_case_assembled(&inputs, spec, &opts, popts)
+        .with_context(|| format!("build_case({})", files.name))?;
+    let start = case
+        .assembly
+        .as_ref()
+        .and_then(|p| p.start_nm.clone())
+        .unwrap_or_else(|| case.pos_built.clone());
+    export_pdb(files, &case, &start, flags, out)
 }
 
 /// [`solve_blocking`] over an explicit [`BuildSpec`].
@@ -542,22 +1742,47 @@ pub fn solve_blocking_spec(
         BuildSpec::Assembled(spec) => copy_baseline(files, flags, reference, spec)?,
         BuildSpec::Design | BuildSpec::Unrestrained(_) => None,
     };
+    // A lattice's Staged template: the same one-copy solve through its pre-relax ramps only (the
+    // final relax cut to one iteration).
+    let staged = match build {
+        BuildSpec::Assembled(spec)
+            if spec
+                .lattice
+                .as_ref()
+                .is_some_and(|l| l.template == rnatwine_core::model::lattice::Template::Staged) =>
+        {
+            let mut f1 = flags.clone();
+            f1.plain_maxiter = 1;
+            copy_baseline(files, &f1, reference, spec)?
+        }
+        _ => None,
+    };
 
     let t0 = std::time::Instant::now();
-    let mut opts = case_options(flags, reference);
+    let loops = loop_roles(files, flags)?;
+    let copies = match build {
+        BuildSpec::Assembled(s) => s.copies,
+        _ => 1,
+    };
+    let mut opts = options_for(flags, reference, &loops, copies);
     let mut case = match build {
         BuildSpec::Design => build_case(&files.dat, &files.forces, &files.txt, &opts),
         BuildSpec::Unrestrained(keys) => {
-            opts.skip_kl_keys = (*keys).to_vec();
+            opts.skip_kl_keys.extend(keys.iter().cloned());
             build_case(&files.dat, &files.forces, &files.txt, &opts)
         }
         BuildSpec::Assembled(spec) => {
             let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
-            build_case_assembled(&inputs, spec, &opts, copy_reference(flags, baseline.as_ref()))
+            let mut popts = copy_reference(flags, baseline.as_ref());
+            popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+            build_case_assembled(&inputs, spec, &opts, popts)
         }
     }
     .with_context(|| format!("build_case({})", files.name))?;
     let build_s = t0.elapsed().as_secs_f64();
+    // Copies placed from a relaxed single copy start folded; their rests stay drawn.
+    let assembled_start = case.assembly.as_ref().and_then(|p| p.start_nm.clone());
+    let start_from = start_from.or(assembled_start.as_ref());
 
     let t1 = std::time::Instant::now();
     let mut state = AssemblyState::default();
@@ -600,6 +1825,7 @@ pub fn solve_blocking_spec(
     let eg = case.model.energy_gradient_full(&out.pos, true, false);
 
     Ok(Some(Solved {
+        loops,
         files: files.clone(),
         flags: flags.clone(),
         case,
@@ -609,7 +1835,6 @@ pub fn solve_blocking_spec(
         energy: eg.energy,
         build_s,
         solve_s,
-        // Assembly record carries the delivered KL-diagonal stiffness and formed-rest convergence.
         state,
         ramp: out.ramp,
         duplex_rest: out.duplex_rest,
@@ -617,16 +1842,9 @@ pub fn solve_blocking_spec(
     }))
 }
 
-/// Write the relaxed structure as an oxDNA `.dat`, copying the header and box line
-/// from the design's own `.dat` verbatim.
-///
-/// Writes a STANDARD oxDNA configuration, with the flags recorded in a sidecar.
-///
-/// The configuration carries no provenance of its own: it has no comment syntax
-/// to carry it in, and an earlier version that appended a comment to the `E =`
-/// header made the file unreadable to oxView and to `oxDNA_analysis_tools`.
-/// See [`crate::provenance`]. The flags land in
-/// `<out>.provenance.txt` instead.
+/// Write the relaxed structure as a STANDARD oxDNA `.dat`, header and box line copied from
+/// the design's own `.dat`. A comment in the `E =` header makes the file unreadable to
+/// oxView, so the flags land in `<out>.provenance.txt` (see [`crate::provenance`]).
 pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
     let out = out.as_ref();
     let text = rnatwine_core::io::write_config::render_configuration(
@@ -645,12 +1863,9 @@ pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
     Ok(())
 }
 
-/// The four numbers an export must be judged by.
-///
-/// Never the atom count alone: a torn backbone has the same atom count as a correct structure.
+/// The four numbers an export must be judged by, never the atom count alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportSummary {
-    /// Atoms written.
     pub n_atoms: usize,
     /// Fraction of O3'-P steps inside 1.45-1.75 A — **the headline number**.
     pub in_tolerance: f64,
@@ -667,15 +1882,16 @@ pub struct ExportSummary {
     /// One line per crossover step the prior did not close: nucleotide, O3'-P before and
     /// after, the best fit's family, objective and closest contact, and the reason.
     pub crossover_notes: Vec<String>,
+    /// Which placement pass claimed how many nucleotides, in pass order; each takes only what
+    /// earlier ones left, except the KL passes, which overwrite.
+    pub placement_census: Vec<(&'static str, usize)>,
     /// Per-piece helical-stack fits, in export order.
     pub stack_fit: Vec<rnatwine_pdb::place::StackFit>,
     /// Per-stack chained fits, in export order. Empty under `stack_fit = "grid"`.
     pub stack_chain: Vec<rnatwine_pdb::place::StackChainFit>,
-    /// Every in-stack backbone step crossing a piece boundary, with whether the
-    /// chain broke there.
+    /// In-stack backbone steps crossing a piece boundary, and whether the chain broke there.
     pub stack_joins: Vec<rnatwine_pdb::place::StackJoin>,
-    /// Per-stack frame-propagated fits, in export order. Empty unless
-    /// `stack_fit = "propagated"`.
+    /// Per-stack frame-propagated fits; empty unless `stack_fit = "propagated"`.
     pub stack_prop: Vec<rnatwine_pdb::propagate::PropFit>,
     /// Exporter stacks as `(n_bp, coarse segments joined)`; an entry above one
     /// spans that many design-coaxial seams plus one.
@@ -704,11 +1920,17 @@ impl ExportSummary {
         )
     }
 
-    /// The helical-stack fit, aggregated: how the stacks were cut, and how far the
-    /// placed C1' atoms sit from the coarse sites they were fitted to.
-    ///
-    /// The per-piece rmsd is the number to watch. A piece far from its sites is a
-    /// piece the arc could not represent, whatever the backbone tolerance says.
+    /// The placement census as one line: which pass owns the atoms. A residue the linker
+    /// pass claimed carries no pairing, whatever `case.pairs` says.
+    #[must_use]
+    pub fn placement_line(&self) -> String {
+        let parts: Vec<String> =
+            self.placement_census.iter().map(|(n, c)| format!("{n} {c}")).collect();
+        format!("placement: {}", parts.join(" | "))
+    }
+
+    /// The helical-stack fit, aggregated: how the stacks were cut and how far the placed C1'
+    /// atoms sit from their coarse sites. The per-piece rmsd is the number to watch.
     #[must_use]
     pub fn stack_line(&self) -> String {
         if self.stack_fit.is_empty() {
@@ -726,10 +1948,8 @@ impl ExportSummary {
             let capped = self.stack_chain.iter().filter(|c| c.status != 0).count();
             let held = self.stack_chain.iter().map(|c| c.n_at_bound).sum::<usize>();
             let broken: usize = self.stack_chain.iter().map(|c| c.n_bodies - 1).sum();
-            // Local screw rise, not a windowed chord: the chord over-reads
-            // wherever a stack holds one anomalous step. `arc_excess` is what
-            // actually obstructs a chain — the arc length the coarse trace asks
-            // for beyond RISE_ANG per step, summed over the stack.
+            // Local screw rise, not a windowed chord (which over-reads one anomalous step); `arc_excess`
+            // is the arc length the coarse trace asks for beyond RISE_ANG per step, summed.
             let excess = self
                 .stack_chain
                 .iter()
@@ -760,12 +1980,9 @@ impl ExportSummary {
         s
     }
 
-    /// What the per-stack fit selector chose, aggregated by stack length and by how
-    /// far the stack's coarse axis turns. Empty string in every other fit mode.
-    ///
-    /// The criterion is `rnatwine_pdb::export::score_stack_fit`'s: fewer in-stack
-    /// backbone steps outside the export tolerance wins, whole-stack C1' rmsd breaks
-    /// the tie.
+    /// What the per-stack fit selector chose, by stack length and axis turn; empty in every
+    /// other fit mode. Fewer in-stack backbone steps outside tolerance wins, whole-stack C1'
+    /// rmsd breaks the tie (`rnatwine_pdb::export::score_stack_fit`).
     #[must_use]
     pub fn stack_pick_line(&self) -> String {
         if self.stack_picks.is_empty() {
@@ -811,12 +2028,10 @@ impl ExportSummary {
         s
     }
 
-    /// The per-piece and per-stack fit as CSV, for a diagnostic dump.
-    ///
-    /// Three row kinds share the header: `piece`, `stack`, and `join` (one per
-    /// in-stack backbone step crossing a piece boundary, `index` its 5'
-    /// nucleotide and `n_bodies` 1 when the chain broke there, 0 when the step
-    /// is continuous by construction).
+    /// The per-piece and per-stack fit as CSV, for a diagnostic dump. Row kinds `piece`, `stack`
+    /// and `join` (one per in-stack backbone step crossing a piece boundary, `index` its 5'
+    /// nucleotide, `n_bodies` 1 when the chain broke there, 0 when continuous by
+    /// construction).
     #[must_use]
     pub fn stack_fit_csv(&self) -> String {
         let mut s = String::from(
@@ -891,12 +2106,9 @@ impl ExportSummary {
         s
     }
 
-    /// The steric criteria: contact counts with their densities and the closest
-    /// approach, then the role-pair breakdown, then the crossover bond angles.
-    ///
-    /// Reported together with `line()`, never instead of it: the O3'-P tolerance and
-    /// the contact count are independent failure modes and a structure can pass one
-    /// while failing the other.
+    /// The steric criteria: contact counts and densities, closest approach, role-pair
+    /// breakdown and crossover bond angles. Reported with `line()`, never instead of it: the
+    /// two are independent failure modes.
     #[must_use]
     pub fn steric_lines(&self) -> Vec<String> {
         let mut v = vec![self.steric.line()];
@@ -908,12 +2120,9 @@ impl ExportSummary {
         v
     }
 
-    /// What the alpha-kissing-loop pass placed, skipped and assumed.
-    ///
-    /// Empty when the flag is off. The bound-state-on-unpaired count is printed on the
-    /// same line as the placements it qualifies: the template evidences the interface
-    /// bound, and a free connector on a folded tile is not in that state, so a placement
-    /// on one is an assumption and must not read as a measurement.
+    /// What the alpha-kissing-loop pass placed, skipped and assumed; empty when the flag is
+    /// off. Placements on an unpaired connector are an assumption (the template evidences the
+    /// bound state) and are counted on the same line.
     #[must_use]
     pub fn akl_lines(&self) -> Vec<String> {
         if !self.akl.ran {
@@ -1017,7 +2226,7 @@ pub fn export_pdb(
     )
     .with_context(|| format!("exporting {}", out.as_ref().display()))?;
 
-    // Added after the writer, not inside: `render_pdb` output is byte-parity tested.
+    // Added after the writer, not inside it: `render_pdb` output is tested byte for byte.
     crate::provenance::stamp_pdb_file(out.as_ref(), flags)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
 
@@ -1030,12 +2239,8 @@ pub fn export_title(files: &DesignFiles) -> String {
     format!("RNAtwine {}", files.name)
 }
 
-/// The export options a run's flags imply.
-///
-/// The one place the mapping lives, so the structure the 3D view builds and the one the
-/// Export button writes cannot be placed under different options. Everything else stays
-/// at its default: `kl_relax_ends` is RETRACTED and `stack_axis_flip` is test-only, and
-/// neither is a modelling choice a front end may surface.
+/// The export options a run's flags imply, the one place the mapping lives so the 3D view
+/// and Export place alike. `kl_relax_ends` and `stack_axis_flip` stay at their defaults.
 #[must_use]
 pub fn export_options(flags: &Flags) -> rnatwine_pdb::ExportOptions {
     rnatwine_pdb::ExportOptions {
@@ -1050,11 +2255,8 @@ pub fn export_options(flags: &Flags) -> rnatwine_pdb::ExportOptions {
     }
 }
 
-/// Write a PDB from a structure that has already been placed, and summarise it.
-///
-/// The Export button's path when the 3D view already holds a current structure: it runs
-/// the writer and the measurements and nothing else. `key` must have been checked
-/// against the live one first — see [`ExportKey`].
+/// Write a PDB from an already-placed structure and summarise it. `key` must have been
+/// checked against the live one first; see [`ExportKey`].
 ///
 /// # Errors
 /// As [`export_pdb`], minus the placement's own failures.
@@ -1104,6 +2306,19 @@ fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummar
                 )
             })
             .collect(),
+        placement_census: {
+            let e = &rep.export;
+            vec![
+                ("stacks", e.n_from_stacks),
+                ("short paired runs", e.n_from_short_runs),
+                ("rigid KL units", e.n_kl_units),
+                ("aKL units", e.akl_unit.n_nt),
+                ("AA bulges", e.n_aa_bulges),
+                ("loop-outs", e.n_loop_outs),
+                ("hairpins", e.n_from_loops),
+                ("linkers", e.n_from_linkers),
+            ]
+        },
         stack_fit: rep.export.stack_fit.clone(),
         stack_prop: rep.export.stack_prop.clone(),
         stack_runs: rep.export.stack_runs.clone(),
@@ -1129,10 +2344,8 @@ pub fn to_angstrom(pos_nm: &Positions) -> Vec<[f64; 3]> {
         .collect()
 }
 
-/// Build the ball-and-stick structure for the viewer.
-///
-/// Under the run's own [`export_options`], so the structure on screen is the one the
-/// Export button would write. Propagates the exporter's errors.
+/// Build the ball-and-stick structure for the viewer under the run's own
+/// [`export_options`], so it is the structure the Export button would write.
 pub fn atomistic_for(
     files: &DesignFiles,
     case: &RelaxationCase,
@@ -1151,45 +2364,23 @@ pub fn atomistic_for(
 
 // ── reusing the viewed structure for the export ──────────────────────────────
 
-/// What a built atomistic structure is a valid export of.
-///
-/// The Export button writes the structure the 3D view already holds only when this key
-/// matches the live one, so a stale view can never reach a file. Between them the
-/// fields and [`ViewStructure::is_current_for`]'s coordinate test cover everything the
-/// written bytes are a function of:
-///
-/// - `solve` is a serial the front end increments for each completed solve, so equal
-///   serials mean the very same [`Solved`] — hence the very same [`RelaxationCase`],
-///   which supplies the pairs, segments, strands and KL declarations the placement
-///   reads and the chain breaks the writer emits.
-/// - `design` is the name the `TITLE` record carries.
-/// - `opts` is every export option that moves an atom; see [`export_options`].
-/// - `flags` is the parameter set the `REMARK 250` provenance records name.
-/// - `seq` is the resolved sequence, re-resolved from the design's files at export
-///   time, so an edited `.top` or a redrawn degenerate sequence invalidates the key.
-///
-/// What it does NOT cover is anything that mutates a `Solved` in place under a fixed
-/// serial. Nothing in the app does: the case's topology is read-only after the build,
-/// and the only `&mut` use of it re-evaluates the model's scratch buffers.
+/// What a built atomistic structure is a valid export of: the Export button writes the
+/// structure the 3D view holds only when this key matches the live one. With
+/// [`ViewStructure::is_current_for`]'s coordinate test it covers every byte written: `solve`
+/// (one serial per completed solve), `design`, `opts`, `flags` and `seq`. Nothing may mutate
+/// a `Solved` in place under a fixed serial.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportKey {
-    /// Which completed solve the coordinates came from.
     pub solve: u64,
-    /// The design's name.
     pub design: String,
-    /// Every export option that moves an atom.
     pub opts: rnatwine_pdb::ExportOptions,
-    /// The flags the provenance records name.
     pub flags: Flags,
-    /// The resolved sequence.
     pub seq: Vec<char>,
 }
 
 impl ExportKey {
-    /// The key a structure built from `case` under `flags` must carry to be written.
-    ///
-    /// Re-reads the design's `.top` and `.txt` and re-resolves the sequence, which is
-    /// the cheap part of an export — under a millisecond on the designs measured.
+    /// The key a structure built from `case` under `flags` must carry to be written; re-reads
+    /// the design's `.top` and `.txt`.
     ///
     /// # Errors
     /// Propagates the exporter's sequence resolution.
@@ -1225,11 +2416,8 @@ pub struct ViewStructure {
 }
 
 impl ViewStructure {
-    /// Whether this structure may be written as the export of these coordinates.
-    ///
-    /// Two tests, both exact. The key must match, and the coordinates the placement
-    /// actually read must be bitwise identical to the ones being exported — the second
-    /// holds even if a caller mismanages the solve serial.
+    /// Whether this structure may be written as the export of these coordinates: the key must
+    /// match and the coordinates the placement read must be bitwise identical to these.
     #[must_use]
     pub fn is_current_for(&self, key: &ExportKey, pos_nm: &Positions) -> bool {
         &self.key == key && self.placed.pos_ang == to_angstrom(pos_nm)
@@ -1303,12 +2491,8 @@ impl rnatwine_pdb::progress::Observer for BuildObserver {
     }
 }
 
-/// A ball-and-stick build running on a worker thread.
-///
-/// The same shape as [`SolveHandle`]: spawn, poll once a frame, read `last` for the
-/// status line. The build is off the UI thread because steric relief alone is seconds
-/// to minutes, and a synchronous build gives the user a frozen window with nothing to
-/// read.
+/// A ball-and-stick build on a worker thread, shaped like [`SolveHandle`]: steric relief
+/// alone takes seconds to minutes.
 pub struct AtomisticHandle {
     progress: Receiver<ExportProgress>,
     result: Receiver<AtomisticOutcome>,
@@ -1320,9 +2504,7 @@ pub struct AtomisticHandle {
 }
 
 impl AtomisticHandle {
-    /// Start a build on a worker thread.
-    ///
-    /// `solve` is the serial that goes into the structure's [`ExportKey`].
+    /// Start a build on a worker thread; `solve` is the serial for the structure's [`ExportKey`].
     #[must_use]
     pub fn spawn(job: AtomisticJob, solve: u64) -> Self {
         let (ptx, prx) = mpsc::channel();
@@ -1346,9 +2528,7 @@ impl AtomisticHandle {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    /// Drain progress messages and check for a result. Non-blocking.
-    ///
-    /// Returns `Some` exactly once, when the worker finishes.
+    /// Drain progress messages and check for a result, non-blocking; `Some` exactly once.
     pub fn poll(&mut self) -> Option<AtomisticOutcome> {
         while let Ok(p) = self.progress.try_recv() {
             self.last = Some(p);
@@ -1366,21 +2546,15 @@ impl AtomisticHandle {
     }
 }
 
-/// Everything a ball-and-stick build needs, owned.
-///
-/// The case is CLONED out of the [`Solved`] rather than shared: `Box<dyn Term>` is
-/// `Send` but not `Sync`, so a worker thread can own a case and cannot borrow one. A
-/// clone is also what makes the worker's case value-identical to the solved one — a
-/// rebuild from the design files would be a different object whenever the files moved
-/// under it.
+/// Everything a ball-and-stick build needs, owned. The case is CLONED out of the
+/// [`Solved`]: `Box<dyn Term>` is `Send` but not `Sync`, so a worker can own a case but
+/// not borrow one.
 pub struct AtomisticJob {
-    /// The design's files.
     pub files: DesignFiles,
     /// The case the solve built.
     pub case: RelaxationCase,
     /// The relaxed coordinates, nm.
     pub pos: Positions,
-    /// The flags the solve ran under.
     pub flags: Flags,
 }
 
@@ -1411,9 +2585,8 @@ fn run_atomistic(
     }
 }
 
-/// Place a solved design for the viewer, watched by `obs`.
-///
-/// `Ok(None)` when the observer asked to stop. Shared by the worker and the tests.
+/// Place a solved design for the viewer, watched by `obs`; `Ok(None)` when the observer asked
+/// to stop.
 ///
 /// # Errors
 /// Propagates the exporter's sequence resolution and placement passes.

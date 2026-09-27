@@ -25,15 +25,15 @@ use crate::residues::{atom, atom_either, prime, Residue};
 ///
 /// `stack_atoms` must not build these as ideal duplex stacks - the KL loop geometry differs.
 pub const KL_MOTIFS: [(&str, char, usize, usize); 10] = [
-    ("180KL", 'K', 2, 11),     // add_KL,        13-residue chain
-    ("120KL", 'L', 2, 7),      // add_KLbend,     9 residues
-    ("bKL_a", 'V', 1, 11),     // add_bkla,      11 residues
-    ("bKL_b", 'W', 1, 4),      // add_bklb,       4 residues
-    ("alphaKL_a", 'I', 1, 17), // add_APKa,      17 residues
-    ("alphaKL_b", 'J', 1, 8),  // add_APKb,       8 residues
-    ("90KL_a", 'G', 1, 9),     // add_ninetya,    9 residues
-    ("90KL_b", 'Z', 1, 4),     // add_ninetyb,    4 residues
-    ("tetraloop", 'T', 1, 5),  // add_tetraloop, GNRA
+    ("180KL", 'K', 2, 11),
+    ("120KL", 'L', 2, 7),
+    ("bKL_a", 'V', 1, 11),
+    ("bKL_b", 'W', 1, 4),
+    ("alphaKL_a", 'I', 1, 17),
+    ("alphaKL_b", 'J', 1, 8),
+    ("90KL_a", 'G', 1, 9),
+    ("90KL_b", 'Z', 1, 4),
+    ("tetraloop", 'T', 1, 5),
     ("tetraloop_uucg", 'U', 1, 5),
 ];
 
@@ -56,9 +56,8 @@ pub const KL_UNIT_FIRST_RES: i32 = 3;
 /// Chain K residue number of the first LOOP nucleotide of a design KL half.
 ///
 /// The unit spans nine library residues, `KL_UNIT_FIRST_RES ..= KL_UNIT_FIRST_RES + 8`:
-/// two unpaired 5' flank nucleotides, the six loop nucleotides, one unpaired 3' flank.
-/// That is the deposited `((..[[[[[[.))` context, and the offsets below are the motif's
-/// own site order (`rnatwine_core::model::kl_motif`).
+/// two unpaired 5' flank nucleotides, six loop nucleotides, one unpaired 3' flank - the
+/// deposited `((..[[[[[[.))` context (see `rnatwine_core::model::kl_motif`).
 pub const KL_UNIT_LOOP_FIRST_RES: i32 = KL_UNIT_FIRST_RES + 2;
 
 /// Library residues between the first loop nucleotide and the 3' flank.
@@ -66,7 +65,7 @@ pub const KL_UNIT_LOOP_NT: i32 = 6;
 
 /// A KL counts as FORMED when its worst pair gap is at or below this.
 ///
-/// Python: `KL_FORMED_GAP_MAX_ANG`. Compare `model/kissing_loop.KL_FORMED_MAX_NM`.
+/// Compare `model::kissing_loop::KL_FORMED_MAX_NM` (same threshold, in nm).
 pub const KL_FORMED_GAP_MAX_ANG: f64 = 15.0;
 
 /// Distance of an outer KL nucleotide from its coarse site above which
@@ -91,9 +90,8 @@ pub const BOND_TARGET_ANG: f64 = 1.60;
 
 /// The reference unit: per `(half, library residue)`, per base variant, the atoms.
 ///
-/// Keyed by library residue, not by the reference loop's own nucleotides, so a unit
-/// residue the reference loop's design context lacks is still available to a target
-/// half that has it.
+/// Keyed by library residue, not the reference loop's own nucleotides, so a residue missing
+/// from the reference's context is still available to a target half.
 pub type RefUnit = BTreeMap<(usize, i32), BTreeMap<String, Residue>>;
 
 /// Per-KL diagnostics from [`place_kl_rigid`].
@@ -186,15 +184,13 @@ pub type HalfSites = Vec<(i32, usize)>;
 /// The two halves of every loop the deposited motif's context describes, registered
 /// against the library unit by the motif's own site order.
 ///
-/// Half I (the `(a, _)` side of `KissingLoop::pairs`) first, then half J, each 5'->3'
-/// and each ordered by nucleotide index. Loop nucleotides take
-/// [`KL_UNIT_LOOP_FIRST_RES`] onward. A flank nucleotide is included ONLY where
-/// [`klmotif::flank_sites`] cages it: the coarse cage is the deposited
-/// `((..[[[[[[.))` context and nothing else, so outside it the library unit has no
-/// geometry to offer and the flank is left to the passes that follow.
+/// Half I (the `(a, _)` side of `KissingLoop::pairs`) first, then half J, each 5'->3' and
+/// ordered by nucleotide index. Loop nucleotides take [`KL_UNIT_LOOP_FIRST_RES`] onward. A
+/// flank nucleotide is included only where [`klmotif::flank_sites`] cages it - outside that
+/// cage the library unit has no geometry to offer.
 ///
-/// A loop is absent from the map when it is not a full six-pair loop or its loop
-/// nucleotides are not consecutive on both strands - the motif's site order assumes both.
+/// Absent from the map when the loop is not a full six-pair loop or its loop nucleotides
+/// are not consecutive on both strands - the motif's site order assumes both.
 #[must_use]
 pub fn kl_motif_register(case: &RelaxationCase) -> BTreeMap<String, [HalfSites; 2]> {
     let mut out: BTreeMap<String, [HalfSites; 2]> = BTreeMap::new();
@@ -217,7 +213,6 @@ pub fn kl_motif_register(case: &RelaxationCase) -> BTreeMap<String, [HalfSites; 
     out
 }
 
-/// `true` when the indices step by one.
 fn consecutive(v: &[usize]) -> bool {
     v.windows(2).all(|w| w[1] == w[0] + 1)
 }
@@ -242,7 +237,7 @@ fn half_sites(lp: &[usize], f5: (Option<usize>, Option<usize>), f3: Option<usize
 /// Every loop's two halves as `(library residue, nucleotide)`, motif-registered where
 /// the context allows and laid onto the detected unit run in order where it does not.
 ///
-/// The run order is the legacy register: library residues from [`KL_UNIT_FIRST_RES`]
+/// The run order is the fallback register: library residues from [`KL_UNIT_FIRST_RES`]
 /// against `kl_unit_runs`, which lands on the motif's order only when the run happens to
 /// carry both 5' flank nucleotides. Halves are ordered by first nucleotide in both
 /// registers, so a reference half and a target half always pair like with like.
@@ -316,11 +311,10 @@ fn ref_c1(by_base: &BTreeMap<String, Residue>) -> Option<Vec3> {
 
 /// One rigid whole-KL reference object, in library geometry.
 ///
-/// `register` says which library residue each half's nucleotides carry; a loop it does
-/// not name cannot be the reference. `whole_unit` realises every library residue of the
-/// unit span, not only those the reference loop's own design context mapped, so a target
-/// half is never truncated by the reference's shape. Every base variant is kept: reusing
-/// one loop's sequence for all would stamp wrong bases onto other loops.
+/// `register` says which library residue each half's nucleotides carry; a loop it does not
+/// name cannot be the reference. `whole_unit` realises every library residue of the unit
+/// span, not only those the reference's own context mapped, so a target half is never
+/// truncated; every base variant is kept so no loop gets another's bases stamped on.
 #[must_use]
 pub fn kl_reference_unit(
     case: &RelaxationCase,
@@ -392,11 +386,10 @@ pub fn kl_reference_unit(
 
 /// Place each formed KL as ONE rigid library unit, aligned on its interface.
 ///
-/// Skips loops that are not formed. `flank_motif` registers each half against the
-/// deposited motif's site order, so the loop nucleotides take the library's loop
-/// residues and a caged flank takes the library's flank residue; without it the library
-/// residues are laid onto the detected unit run in order. `kl_relax_ends` is retracted
-/// and must never default on - it breaks flanking bonds instead of fixing overlaps.
+/// Skips loops that are not formed. `flank_motif` registers each half against the deposited
+/// motif's site order; without it, residues are laid onto the detected unit run in order.
+/// `kl_relax_ends` is retracted and must never default on - it breaks flanking bonds instead
+/// of fixing overlaps.
 #[must_use]
 pub fn place_kl_rigid(
     case: &RelaxationCase,
@@ -767,7 +760,7 @@ pub fn place_aa_bulges(
 /// Rigidly refit each whole-KL body, then relax its six DOF.
 ///
 /// Only nucleotides inside a body move; the interface cannot distort by
-/// construction. Uses [`crate::powell::minimize_powell`], a Powell port.
+/// construction. Uses [`crate::powell::minimize_powell`], a Powell's-method minimizer.
 #[must_use]
 pub fn refit_kl_bodies(
     placed: &Placed,

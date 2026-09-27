@@ -37,10 +37,8 @@ pub const AKL_LOOP_NT: usize = 1 + AKL_CORE_NT + 4;
 
 /// Conserved base immediately 5' of the pairing positions, inside the bulge.
 pub const AKL_OPEN_BASE: char = 'G';
-/// Conserved four-base tail closing the bulge.
-///
-/// `AAAU` is the form every present connector takes; `CAAU` is admitted on the author's
-/// statement that it occurs and is exercised by no design in the registry.
+/// Conserved four-base tail closing the bulge. `CAAU` is admitted on the author's statement
+/// that it occurs.
 pub const AKL_CLOSING_TAILS: [&str; 2] = ["AAAU", "CAAU"];
 
 /// Template index of the anchor pair's partner-strand nucleotide.
@@ -88,9 +86,8 @@ impl AklSite {
 pub struct AklFit {
     /// The site's key.
     pub key: String,
-    /// Residual of the fit onto the four flanking nucleotides, Angstrom. Carries the
-    /// wobble-versus-Watson-Crick difference: the flanks are placed A-form by the stack
-    /// pass, and the template's closing pair is a wobble.
+    /// Residual of the fit onto the four flanking nucleotides, Angstrom; carries the
+    /// wobble-versus-Watson-Crick difference between the template and the A-form flanks.
     pub anchor_rmsd_ang: f64,
     /// O3'-P into the first bulge nucleotide, Angstrom, as placed and before closure.
     pub seam5_ang: f64,
@@ -111,9 +108,8 @@ pub struct AklReport {
     pub n_placed: usize,
     /// Nucleotides emitted.
     pub n_nt: usize,
-    /// Placements of the interface-bound template onto a site the design leaves
-    /// UNPAIRED. An assumption, not a measurement: the template evidences the bound
-    /// state only, and a free connector on a folded tile is not in it.
+    /// Placements of the interface-bound template onto a site the design leaves UNPAIRED:
+    /// an assumption, since the template evidences the bound state only.
     pub n_bound_state_on_unpaired: usize,
     /// Candidates skipped for overlapping a loop, branched or declared-motif cage, by
     /// nucleotide span: key, nucleotides shared.
@@ -123,9 +119,8 @@ pub struct AklReport {
     pub skipped_claimed: Vec<(String, usize)>,
     /// Candidates skipped because a flanking nucleotide the fit needs was not placed.
     pub skipped_unplaced_flank: Vec<String>,
-    /// Fully-declared kissing loops carrying this scaffold. The bound placement needs
-    /// the partner half, which no design in the registry declares, so these are reported
-    /// and left to the kissing-loop passes rather than placed here.
+    /// Fully-declared kissing loops carrying this scaffold. The bound placement needs the
+    /// partner half, so these are reported and left to the kissing-loop passes.
     pub bound_declarations: Vec<String>,
     /// Residual of the ideal-duplex core onto the template's own core scaffold,
     /// Angstrom. A template property, identical for every site.
@@ -153,14 +148,10 @@ impl AklReport {
     }
 }
 
-/// The scaffold, with the four pairing positions rebuilt from an ideal A-form strand.
-///
-/// Returns the thirteen residues and the residual of that rebuild, Angstrom. The model's
-/// own interface is not usable geometry — three of its four pairs are narrower than its
-/// own Watson-Crick stem pairs and two carry donor-acceptor contacts below 2.2 A — so
-/// only the core's PLACEMENT relative to the scaffold is read off it. The ideal strand's
-/// base identity is immaterial: every library monomer shares one C1'-centred sugar frame
-/// and only sugar and phosphate atoms are fitted.
+/// The scaffold, with the four pairing positions rebuilt from an ideal A-form strand;
+/// returns the thirteen residues and the rebuild residual, Angstrom. The model's own
+/// interface is not usable geometry (pairs too narrow, contacts below 2.2 A), so only the
+/// core's PLACEMENT relative to the scaffold is read off it.
 pub fn akl_template(lib: &BTreeMap<char, Residue>) -> Result<(Vec<Residue>, f64)> {
     let (mut res, _types) = read_pdb_residues(AKL_UNIT_PDB, "")?;
     if res.len() != AKL_UNIT_NT {
@@ -195,16 +186,11 @@ pub fn akl_template(lib: &BTreeMap<char, Residue>) -> Result<(Vec<Residue>, f64)
     Ok((res, rmsd))
 }
 
-/// Set a scaffold residue's base from the design's own identity.
-///
-/// The scaffold supplies sugar and phosphate, the library supplies the base ring, and the
-/// two are related by a fit on the shared sugar atoms — so a design nucleotide never
-/// inherits the template's chemistry.
-///
-/// Atom names are PRIMED, as every other placement pass writes them. Emitting the
-/// library's own asterisk spelling instead costs nothing visible in the file — the writer
-/// normalises — but the relief pass matches its ideal-geometry table by name and would
-/// silently give these residues no bonded restraints at all.
+/// Set a scaffold residue's base from the design's own identity: the scaffold supplies
+/// sugar and phosphate, the library the base ring, related by a fit on the shared sugar
+/// atoms. Atom names are PRIMED, as every other placement pass writes them: the relief
+/// pass matches its ideal-geometry table by name and would otherwise give these residues
+/// no bonded restraints.
 #[must_use]
 pub fn thread_base(
     scaffold: &Residue,
@@ -236,10 +222,8 @@ pub fn thread_base(
     )
 }
 
-/// What the pass reads off a design.
-///
-/// Taken as data rather than as a whole case so the matcher can be exercised on a
-/// topology without building one.
+/// What the pass reads off a design, taken as data rather than a whole case so the
+/// matcher can be exercised on a topology without building one.
 #[derive(Debug, Clone)]
 pub struct AklContext<'a> {
     /// Every annotated base pair.
@@ -257,10 +241,8 @@ pub struct AklContext<'a> {
 }
 
 impl<'a> AklContext<'a> {
-    /// Read the context off a case.
-    ///
-    /// The cage span is the union of the motif cages' governed sites and every locked
-    /// motif's own site list — never a cell's type name, which is a catch-all.
+    /// Read the context off a case. The cage span is the union of the motif cages' governed
+    /// sites and every locked motif's own site list, never a cell's type name.
     #[must_use]
     pub fn of(case: &'a RelaxationCase) -> Self {
         let mut caged = case.cage.governed.clone();
@@ -291,14 +273,11 @@ fn partners(pairs: &[(usize, usize)], n: usize) -> Vec<usize> {
 
 /// Whether a declared pairing run sits in an aKL bulge, and the site if it does.
 ///
-/// The test is topology plus the conserved scaffold, in this order: the run is unpaired
-/// and [`AKL_CORE_NT`] long; the unpaired run containing it extends exactly one
-/// nucleotide 5' and four 3'; both flanking nucleotides are paired and their partners are
-/// ADJACENT, which is what makes the run a bulge in one duplex rather than a hairpin
-/// loop; the 5' nucleotide is [`AKL_OPEN_BASE`]; the 3' four spell a member of
-/// [`AKL_CLOSING_TAILS`]. The pairing positions themselves are never read — they are the
-/// connector's programmable part, and keying on them would work on today's designs and
-/// fall back silently on the next one.
+/// Topology plus the conserved scaffold, in order: the run is unpaired and [`AKL_CORE_NT`]
+/// long; its unpaired run extends exactly one nucleotide 5' and four 3'; both flanking
+/// nucleotides are paired to ADJACENT partners (a bulge, not a hairpin loop); the 5' base is
+/// [`AKL_OPEN_BASE`]; the 3' four spell a member of [`AKL_CLOSING_TAILS`]. The pairing
+/// positions are never read: they are the connector's programmable part.
 fn site_at(
     key: &str,
     range: (usize, usize),
@@ -355,12 +334,9 @@ fn site_at(
 }
 
 /// Every free connector carrying the aKL scaffold, and the keys of any fully-declared
-/// loop that carries it too.
-///
-/// A half-declared entry ([`RelaxationCase::unpaired_loops`]) is a connector with no
-/// partner in the design. A fully-declared one would be a bound interface; its placement
-/// needs the partner half and is not made here, so its key is returned separately rather
-/// than dropped.
+/// loop that carries it too. A half-declared entry ([`RelaxationCase::unpaired_loops`]) is a
+/// connector with no partner; a fully-declared one is a bound interface, whose placement
+/// needs the partner half, so its key is returned rather than dropped.
 #[must_use]
 pub fn akl_sites(ctx: &AklContext, seq: &[char]) -> (Vec<AklSite>, Vec<String>) {
     let part = partners(ctx.pairs, seq.len());
@@ -390,13 +366,10 @@ pub fn akl_sites(ctx: &AklContext, seq: &[char]) -> (Vec<AklSite>, Vec<String>) 
     (free, bound)
 }
 
-/// Place the half-unit at every matched site.
-///
-/// Fits on the four flanking nucleotides `placed` already holds and emits the bulge only,
-/// so no stem nucleotide is overwritten and the unit inherits the parent helix's pose.
-/// Every placement here puts the interface-BOUND template on a site the design leaves
-/// unpaired; that is an assumption about what a free connector looks like, and the report
-/// counts it as one.
+/// Place the half-unit at every matched site. Fits on the four flanking nucleotides
+/// `placed` already holds and emits the bulge only, so the unit inherits the parent
+/// helix's pose. Putting the interface-BOUND template on an unpaired site is an
+/// assumption, and the report counts it as one.
 pub fn place_akl_units(
     ctx: &AklContext,
     placed: &Placed,

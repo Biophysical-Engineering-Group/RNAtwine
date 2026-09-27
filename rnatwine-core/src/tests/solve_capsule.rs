@@ -427,3 +427,53 @@ fn the_envelope_prices_a_helix_driven_into_it() {
     assert!(hit > far, "driving the motif into a helix must cost: {hit} vs {far}");
     assert!(hit > 0.0);
 }
+
+#[test]
+fn the_neighbour_list_gives_the_full_loops_bits_through_small_steps_and_jumps() {
+    // Four duplexes: two touching, two far off, so the list holds a strict subset.
+    let (p1, mut segs) = two_duplexes(12, 2.1);
+    let (p2, s2) = two_duplexes(12, 2.1);
+    let n1 = p1.len();
+    let mut rows: Vec<[f64; 3]> = (0..n1).map(|i| p1.row(i)).collect();
+    rows.extend((0..p2.len()).map(|i| {
+        let r = p2.row(i);
+        [r[0] + 10.0, r[1], r[2]]
+    }));
+    segs.extend(s2.iter().map(|sg| sg.iter().map(|&(a, b)| (a + n1, b + n1)).collect::<Vec<_>>()));
+    let pos0 = Positions::from_rows(&rows);
+    let mut t = term(&pos0, &segs, false);
+    let n = pos0.len();
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut rnd = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % 2_000_001) as f64 / 1_000_000.0 - 1.0
+    };
+    let mut x = rows.clone();
+    for step in 0..60 {
+        // mostly small moves; every 15th step a jump past the skin; the far pair walks in
+        let amp = if step % 15 == 14 { 0.9 } else { 0.02 };
+        for (i, r) in x.iter_mut().enumerate() {
+            for v in r.iter_mut() {
+                *v += amp * rnd();
+            }
+            if i >= n1 {
+                r[0] -= 0.1;
+            }
+        }
+        let pos = Positions::from_rows(&x);
+        let mut g_full = vec![0.0; n * 3];
+        let mut g_list = vec![0.0; n * 3];
+        let e_full = t.accumulate(&pos, &mut g_full);
+        let e_list = t.accumulate_listed(&pos, &mut g_list);
+        assert_eq!(e_full.to_bits(), e_list.to_bits(), "energy differs at step {step}");
+        assert!(
+            g_full.iter().zip(&g_list).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "gradient differs at step {step}"
+        );
+    }
+    assert!(t.list.n_rebuild >= 4, "the jumps force rebuilds: {}", t.list.n_rebuild);
+    assert!(t.list.n_rebuild < t.list.n_eval, "small steps reuse the list");
+    assert!(t.list.idx.len() < t.data.pairs.len(), "the list is a strict subset of the pairs");
+}

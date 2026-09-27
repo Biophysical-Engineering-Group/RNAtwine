@@ -1,22 +1,17 @@
 //! The motif cage on a loop that is closed at the built geometry: caged at build, and
 //! formed under the shipped defaults once solved.
 //!
-//! Registry-gated: prints a SKIP notice when `RNATWINE_DESIGNS` is unset.
+//! The design is generated, so the cage solve runs with no registry configured.
 
 use rnatwine_core::config::Flags;
 use rnatwine_run::session::{self, DesignFiles};
 
-mod common;
-
-/// The one-loop fixture whose loop measures closed at build.
-const DESIGN: &str = "origami_base";
+use rnatwine_fixture as fx;
 
 #[test]
 fn a_loop_closed_at_build_is_caged_and_reads_formed_at_the_defaults() {
-    let Some(d) = common::optional_design(DESIGN) else {
-        eprintln!("{}", rnatwine_core::registry::skip_notice("the closed-at-build cage solve"));
-        return;
-    };
+    // A design whose loop measures closed at the built geometry.
+    let d = fx::two_loops("motif-cage", fx::Declare::Both);
     let files = DesignFiles::discover(&d.dat).expect("discover");
     let s = session::solve_blocking(&files, &Flags::adopted(), None, None, None)
         .expect("solve")
@@ -42,7 +37,9 @@ fn a_loop_closed_at_build_is_caged_and_reads_formed_at_the_defaults() {
         );
     }
     assert_eq!(r.n_clashes_045, 0, "hard clashes");
-    assert_eq!((r.kl_formed_n(), r.kl_total()), (1, 1));
+    // Every loop the design declares is counted, and every one of them reads formed.
+    let n = s.case.kissing_loops.len();
+    assert_eq!((r.kl_formed_n(), r.kl_total()), (n, n));
     for k in &r.kl {
         assert!(k.was_closed, "{}: pre-closed population", k.key);
         assert!(k.formed, "{}: twist error {} deg", k.key, k.twist_error_deg);

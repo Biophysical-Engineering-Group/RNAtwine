@@ -21,12 +21,8 @@ pub const K_PROPELLER: f64 = 2.0 * 3.4 * 6.9477
 /// Adopted `propeller_scale`, paired with curl at 0.5.
 pub const PROPELLER_SCALE_WITH_CURL: f64 = 0.25;
 
-/// Minimum stack length, bp, to restrain.
-///
-/// A short stack has no reliable axis: the base-pair-midpoint spiral dominates
-/// below about one helical turn.
-///
-/// Distinct from [`crate::solve::curl::MIN_AXIS_BP`] and
+/// Minimum stack length, bp, to restrain: below about one helical turn the midpoint spiral
+/// dominates the axis. Distinct from [`crate::solve::curl::MIN_AXIS_BP`] and
 /// [`crate::solve::crossover::MIN_STACK_BP`] (both 8); do not unify.
 pub const MIN_STACK_BP: usize = 6;
 
@@ -36,20 +32,15 @@ pub const PROPELLER_FD_H: f64 = 1e-5;
 /// Smoothing window for the stack-axis fit, bp — one helical turn.
 pub const STACK_AXIS_WINDOW_BP: usize = 11;
 
-/// How many closest base-pair candidates to consider when picking the shaft.
-///
-/// A cap, not the full `n_a * n_b` grid.
+/// How many closest base-pair candidates to consider when picking the shaft (a cap).
 pub const SHAFT_CANDIDATES: usize = 64;
 
 /// Minimum angle, degrees, between a base-pair vector and the shaft for the pair to
 /// count as transverse.
 pub const TRANSVERSE_MIN_DEG: f64 = 45.0;
 
-/// Stack axis by a line fit to one-turn-smoothed (11 bp) base-pair midpoints.
-///
-/// Smoothing is required: raw midpoints spiral around the axis.
-///
-/// Distinct from [`crate::solve::junction::stack_axis`] (screw fit) and
+/// Stack axis by a line fit to one-turn-smoothed (11 bp) base-pair midpoints; raw midpoints
+/// spiral. Distinct from [`crate::solve::junction::stack_axis`] (screw fit) and
 /// [`crate::solve::curl::exact_axis`] (second-difference); do not unify.
 #[must_use]
 pub fn stack_axis(pos: &Positions, seg: &[(usize, usize)]) -> Option<Vec3> {
@@ -84,9 +75,7 @@ pub fn stack_axis(pos: &Positions, seg: &[(usize, usize)]) -> Option<Vec3> {
 /// angle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropellerRecord {
-    /// First stack.
     pub body_a: usize,
-    /// Second stack.
     pub body_b: usize,
     /// Base pair on stack A defining its reference vector.
     pub pair_a: (usize, usize),
@@ -98,10 +87,9 @@ pub struct PropellerRecord {
     pub rest: f64,
 }
 
-/// One record per crossover: the two stacks, their reference vectors and rest angle.
-///
-/// Base-pair vectors must be transverse to the shaft ([`TRANSVERSE_MIN_DEG`]); a
-/// crossover with no qualifying pair is left unrestrained rather than restrained on an ill-conditioned angle.
+/// One record per crossover: the two stacks, their reference vectors and rest angle. A
+/// crossover with no pair transverse to the shaft ([`TRANSVERSE_MIN_DEG`]) is left
+/// unrestrained rather than restrained on an ill-conditioned angle.
 #[must_use]
 pub fn propeller_pairs(
     pos: &Positions,
@@ -171,9 +159,8 @@ pub fn propeller_pairs(
     out
 }
 
-/// Signed relative propeller angle for one record, radians.
-///
-/// Folded onto `(-90, 90]` to remove the strand-order sign ambiguity (`phi` vs `phi +/- 180`).
+/// Signed relative propeller angle for one record, radians, folded onto `(-90, 90]` to remove
+/// the strand-order ambiguity (`phi` vs `phi +/- 180`).
 #[must_use]
 pub fn phi(
     pos: &Positions,
@@ -201,16 +188,31 @@ pub fn phi(
     Some(p)
 }
 
+/// A departure between two [`phi`] values, wrapped onto `(-90, 90]` degrees: [`phi`] is
+/// folded onto a HALF turn, and a full-turn wrap makes a pair crossing the fold jump by 180
+/// deg, a step a relax started there cannot leave. A departure already inside is returned
+/// unchanged, bit for bit.
+#[must_use]
+pub fn wrap_half_turn(d: f64) -> f64 {
+    let d = d.sin().atan2(d.cos());
+    let half = std::f64::consts::FRAC_PI_2;
+    if d > half {
+        d - std::f64::consts::PI
+    } else if d <= -half {
+        d + std::f64::consts::PI
+    } else {
+        d
+    }
+}
+
 /// Harmonic restraint on relative propeller twist, resting at the built geometry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropellerTerm {
-    /// The records.
     pub recs: Vec<PropellerRecord>,
     /// Stiffness times scale.
     pub k: f64,
     /// Finite-difference step, nm.
     pub h: f64,
-    /// Nucleotide count.
     pub n_nt: usize,
 }
 
@@ -234,13 +236,11 @@ impl PropellerTerm {
         }
     }
 
-    /// Number of records.
     #[must_use]
     pub fn len(&self) -> usize {
         self.recs.len()
     }
 
-    /// Whether the term restrains nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.recs.is_empty()
@@ -255,9 +255,7 @@ impl PropellerTerm {
             .collect()
     }
 
-    /// Signed departure from the built angle, degrees.
-    ///
-    /// Wrapped by `atan2(sin d, cos d)`, not by a modulo.
+    /// Signed departure from the built angle, degrees, wrapped by `atan2(sin d, cos d)`.
     #[must_use]
     pub fn deviation_deg(&self, pos: &Positions) -> Vec<f64> {
         self.recs
@@ -266,7 +264,7 @@ impl PropellerTerm {
                 None => 0.0,
                 Some(p) => {
                     let d = p - r.rest;
-                    d.sin().atan2(d.cos()).to_degrees()
+                    wrap_half_turn(d).to_degrees()
                 }
             })
             .collect()
@@ -283,17 +281,15 @@ impl PropellerTerm {
                 None => 0.0,
                 Some(p) => {
                     let d = p - r.rest;
-                    let d = d.sin().atan2(d.cos());
+                    let d = wrap_half_turn(d);
                     0.5 * self.k * d * d
                 }
             })
             .collect()
     }
 
-    /// Energy, writing the gradient into a zeroed `3N` buffer.
-    ///
-    /// Batched central differences; a nucleotide shared by two records'
-    /// same slot double-counts by design, matching unbatched semantics.
+    /// Energy, writing the gradient into a zeroed `3N` buffer, by batched central differences
+    /// (a nucleotide shared by two records' same slot double-counts, as unbatched).
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() {
             return 0.0;

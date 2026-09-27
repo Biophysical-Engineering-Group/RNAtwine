@@ -4,6 +4,8 @@
 //! Matrices act on **row** vectors: `x' = x * S + t`. Use [`row_mul`]/[`apply_step`];
 //! `crate::linalg::mat_vec` is column-convention and gives the transposed rotation here.
 //! Values are measured constants, not derived from ideal helical parameters.
+//!
+//! Long-form notes: docs/pdb_export.md
 
 use crate::geom::{dot, norm, Vec3};
 use crate::linalg::{cross, mat_vec, normalized, rotation_axis, transpose, Mat3};

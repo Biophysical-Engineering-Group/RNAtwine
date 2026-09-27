@@ -2,6 +2,8 @@
 //!
 //! Stored as a hand-written two-line JSON file, read leniently: a missing,
 //! truncated, or corrupt file yields [`Prefs::default`] rather than an error.
+//!
+//! Long-form notes: docs/app.md
 
 use std::path::{Path, PathBuf};
 

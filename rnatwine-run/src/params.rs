@@ -1,10 +1,8 @@
-//! What the parameter panel shows, as data rather than as widget code.
+//! What the parameter panel shows, as data rather than as widget code, kept headless so
+//! provenance claims are unit-tested against `rnatwine_core::units`.
 //!
-//! Kept headless so provenance claims are unit-tested against
-//! `rnatwine_core::units` rather than typed into a `ui.label`.
-//!
-//! Out-of-scope flags, `kl_relax_ends`, `stack_axis_flip`, and multistart
-//! are deliberately not exposed here.
+//! Out-of-scope flags, `kl_relax_ends`, `stack_axis_flip`, and multistart are deliberately
+//! not exposed here.
 //!
 //! Long-form notes: docs/app.md
 
@@ -18,9 +16,8 @@ pub enum Provenance {
     /// `build_solve_model`'s or `fold`'s own signature default; no
     /// measurement stands behind the number.
     CodeDefault,
-    /// Set by `configs/adopted.toml`'s `[flags]` block — the standing
-    /// baseline every parity number is measured at. A designer's decision,
-    /// not a fit.
+    /// Set by `configs/adopted.toml`'s `[flags]` block — the baseline the
+    /// reference numbers are measured at. A designer's decision, not a fit.
     AdoptedConfig,
     /// Tuned by measurement against a stated target, with the measurement
     /// recorded.
@@ -90,11 +87,10 @@ pub fn constants() -> Vec<Row> {
             value: u::K_KL_PHYSICAL,
             unit: "pN/nm",
             provenance: Provenance::Measured,
-            note: "The LIVE value. Its own docstring argues for 30 pN/nm from an \
-                   energy premise and an early brief said 60; a sweep closed the KL to \
-                   10.22 A at every value, but only 30 and below left the flanking stems \
-                   at A-form rise. Ported as the live 3.0e4 — the disagreement is \
-                   upstream and is recorded, not resolved here.",
+            note: "The LIVE value. Its own upstream docstring argues for 30 pN/nm from an energy \
+                   premise; a sweep closed the KL to 10.22 A at every value, but only 30 and \
+                   below left the flanking stems at A-form rise. The live 3.0e4 is kept — the \
+                   disagreement is upstream and is recorded, not resolved here.",
         },
         Row {
             name: "K_STACK",
@@ -126,8 +122,7 @@ pub fn constants() -> Vec<Row> {
             value: u::EI_SSRNA,
             unit: "pN*nm^2",
             provenance: Provenance::FittedUntracedTarget,
-            note: "Lp * kT with Lp ~ 1.5 nm. The Python source flags that Lp as \
-                   unverified against primary literature.",
+            note: "Lp * kT with Lp ~ 1.5 nm. That Lp is unverified against primary literature.",
         },
         Row {
             name: "KL_TARGET_NM",
@@ -151,8 +146,9 @@ pub fn constants() -> Vec<Row> {
             provenance: Provenance::ReproducedDefect,
             note: "Misses genuine crossovers whose steps fall just under 1.2 oU. With zero \
                    crossover edges the network starts at exactly zero energy with no defect \
-                   to redistribute. Kept for parity; 1.15 classifies them. Read only under \
-                   crossover_rest_source = inferred; deposit classifies by topology.",
+                   to redistribute. Kept as the reproduced upstream value; 1.15 classifies them. \
+                   Read only under crossover_rest_source = inferred; deposit classifies by \
+                   topology.",
         },
         Row {
             name: "CROSSOVER_REST_NM",
@@ -230,7 +226,7 @@ pub fn tuned_flags() -> Vec<Row> {
             provenance: Provenance::Measured,
             note: "Tuned against deposited structures together with k_diagonal_bend \
                    and curl_scale; the legacy value is 1/30. The staged route's 1.0 is \
-                   not reachable here — multistart is removed upstream.",
+                   not reachable here.",
         },
     ]
 }
@@ -245,10 +241,9 @@ pub const K_REP_CAVEAT: &str =
 
 /// The note the panel shows above the constants table.
 pub const CONSTANTS_ARE_COMPILE_TIME: &str =
-    "These are compile-time constants, not controls. Rust reads them at the use site, so \
-     a runtime change could not take effect — and a config asking for a different value \
-     is REFUSED rather than silently ignored. Changing one needs a rebuild, and \
-     invalidates every parity number the port measured.";
+    "These are compile-time constants, not controls. They are read at the use site, so a runtime \
+     change could not take effect — and a config asking for a different value is REFUSED rather \
+     than silently ignored. Changing one needs a rebuild and moves every reference energy.";
 
 #[cfg(test)]
 #[path = "tests/params.rs"]

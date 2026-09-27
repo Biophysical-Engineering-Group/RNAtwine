@@ -2,10 +2,8 @@
 //! every covalent step outside the deposited step envelope and every base pair whose rung
 //! departs from the A-form target.
 //!
-//! Judged against the constants below, never against an edge's own `rest_len`: a step the
-//! design tool drew long carries a long rest, so a rest-relative test reports it as
-//! satisfied. Nucleotide indices are 0-based here and printed 1-based by the CLI, which is
-//! the deposit residue numbering.
+//! Never judged against an edge's own `rest_len` (a step drawn long carries a long rest).
+//! Indices are 0-based here and printed 1-based by the CLI (the deposit numbering).
 //!
 //! Long-form notes: docs/physics.md
 
@@ -21,45 +19,29 @@ use crate::units::{
     KL_TARGET_NM,
 };
 
-/// Absolute upper reach of a covalent step inside one helix, a loop or a linker, nm.
-///
-/// [`COVALENT_STEP_UPPER_NM`], the deposit envelope's upper limit: pooled 99th percentile
-/// 0.699 nm and 99.5th 0.742 nm over the 1226 deposited covalent steps that are not
-/// helix-jumping. It sits above the stretched flank-into-loop step of a deposited kissing
-/// loop (0.715 nm mean, 0.683-0.754 nm over eight loop halves), which is the longest
-/// non-jumping step a real structure is known to make.
+/// Absolute upper reach of a covalent step inside one helix, a loop or a linker, nm:
+/// [`COVALENT_STEP_UPPER_NM`], above the longest non-jumping step a deposited structure
+/// makes (the stretched flank-into-loop step of a kissing loop).
 pub const REACH_INTRA_NM: f64 = COVALENT_STEP_UPPER_NM;
 
-/// Absolute upper reach of a covalent step that jumps between helices, nm.
-///
-/// A helix-jumping step is a second population and needs its own limit, or every
-/// crossover reads as unreachable: `CROSSOVER_REST_NM + 3 * CROSSOVER_REST_SD_NM`, the
-/// three-sigma envelope of the deposited crossover step (0.920 +- 0.066 nm).
+/// Absolute upper reach of a helix-jumping covalent step, nm: the three-sigma envelope of
+/// the deposited crossover step (`CROSSOVER_REST_NM + 3 * CROSSOVER_REST_SD_NM`).
 pub const REACH_CROSSOVER_NM: f64 = CROSSOVER_REST_NM + 3.0 * CROSSOVER_REST_SD_NM;
 
-/// Absolute lower limit of any covalent step, nm: [`COVALENT_STEP_LOWER_NM`], the pooled
-/// 1st percentile of the same deposit envelope (12 of 1226 steps below it, minimum
-/// 0.346 nm). Applied to every class, since nothing about a crossover raises its floor.
+/// Absolute lower limit of any covalent step, nm ([`COVALENT_STEP_LOWER_NM`]), for every
+/// class alike.
 pub const STEP_FLOOR_NM: f64 = COVALENT_STEP_LOWER_NM;
 
 /// Rung length of an A-form base pair on the centre-of-mass footing, nm: [`KL_TARGET_NM`].
 pub const RUNG_TARGET_NM: f64 = KL_TARGET_NM;
 
-/// Tolerance on [`RUNG_TARGET_NM`], nm.
-///
-/// Largest departure a deposited base pair shows on this footing: 0.0141 nm over the six
-/// loop rungs of the deposited kissing-loop motif and 0.0195 nm over its four
-/// stem-terminal pairs, rounded up. A design that draws every rung at the target is
-/// therefore clean by construction, and the tolerance still admits a real pair.
+/// Tolerance on [`RUNG_TARGET_NM`], nm: the largest departure a deposited base pair shows
+/// on this footing (0.0195 nm), rounded up.
 pub const RUNG_TOL_NM: f64 = 0.02;
 
-/// What kind of covalent step this is, from the built pairing alone.
-///
-/// Reported beside every step defect because the two reach limits are chosen by
-/// [`EdgeClass`], which under the adopted build also applies a coaxial test: a step whose
-/// partners are not adjacent but whose two base pairs share one axis is a coaxial seam and
-/// stays intra-helical. This field is the pairing without that test, so the two columns
-/// together say which population a step belongs to.
+/// What kind of covalent step this is, from the built pairing alone, without the coaxial
+/// test [`EdgeClass`] also applies; the two columns together say which population a step
+/// belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepTopology {
     /// Both nucleotides paired, partners adjacent: a step along one helix.
@@ -382,7 +364,6 @@ pub fn validate_edges(
 pub struct ExportedStep {
     /// Lower 0-based nucleotide index.
     pub i: usize,
-    /// Upper 0-based nucleotide index.
     pub j: usize,
     /// The diagnostic's own class label, carried through verbatim.
     pub class: String,
@@ -391,16 +372,10 @@ pub struct ExportedStep {
 }
 
 /// Parse a per-step export diagnostic table: comma-separated, one header line, columns
-/// found by name (`res_i`, `res_j`, `cls`, and a `*_defect` column).
-///
-/// Residue numbers are 1-based in the file and 0-based in the returned rows. Rows whose
-/// defect cell is empty (the residue was absent from the export) are dropped, not
-/// counted as clean. No quoted-field handling: the tables this reads have none.
-///
-/// `path` is carried for the error message only; the caller does the reading.
+/// found by name (`res_i`, `res_j`, `cls`, and a `*_defect` column). Residues are 1-based in
+/// the file and 0-based in the rows; rows with an empty defect cell are dropped.
 ///
 /// # Errors
-///
 /// When the table is empty or lacks one of the four columns.
 pub fn parse_export_steps(path: &Path, text: &str) -> Result<Vec<ExportedStep>> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -461,7 +436,7 @@ pub struct Scoreboard {
     /// Exported defects not on a built step defect, but with a nucleotide in a malformed
     /// rung. Counted apart so the strict number is never inflated by it.
     pub explained_by_rung: usize,
-    /// Exported defects with no built defect at all. The gap the programme closes.
+    /// Exported defects with no built defect at all.
     pub unexplained: usize,
     /// `unexplained` split by the diagnostic's own class.
     pub unexplained_by_class: BTreeMap<String, usize>,

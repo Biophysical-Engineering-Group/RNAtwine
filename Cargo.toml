@@ -6,6 +6,7 @@ members = [
     "rnatwine-run",
     "rnatwine-app",
     "rnatwine-cli",
+    "rnatwine-fixture",
 ]
 
 [workspace.package]

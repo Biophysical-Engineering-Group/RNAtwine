@@ -1,9 +1,6 @@
 //! The renderable model: a solved case plus its report, reduced to per-nucleotide
 //! scalars and a classified bond list.
 //!
-//! `BondKind` has five variants distinguishing base-pair rungs and kissing-loop
-//! outcomes from ordinary backbone.
-//!
 //! `kl_formed` is a twist-register test, not a distance test: a closed-gap loop
 //! can still fail on register, so `KlUnit` carries gap and twist error separately.
 //!
@@ -26,7 +23,7 @@ use crate::math::{cross, dot, length, Vec3};
 pub enum BondKind {
     /// Intra-helical covalent step.
     Backbone,
-    /// Covalent step that jumps between helices — Python's `"crossov"`.
+    /// Covalent step that jumps between helices (the `"crossov"` class).
     Crossover,
     /// A base pair.
     Rung,
@@ -35,15 +32,13 @@ pub enum BondKind {
     /// A kissing-loop pair that does not. See the module docs: this is a
     /// register failure, which is usually **not** a distance failure.
     KlUnformed,
-    /// A bulged kissing loop recovered from the dot-paren rather than declared
-    /// in the pseudoknot dict; undeclared pseudoknot pairs would otherwise draw
-    /// as ordinary rungs.
+    /// A bulged kissing loop recovered from the dot-paren rather than declared; undeclared
+    /// pseudoknot pairs would otherwise draw as ordinary rungs.
     Bkl,
 }
 
 impl BondKind {
-    /// Cylinder radius, nm. Set from the HTML viewer's stick radii, which are in
-    /// Angstrom there (1.05 / 0.30 / 0.55) and nm here.
+    /// Cylinder radius, nm (the HTML viewer's stick radii, converted from Angstrom).
     #[must_use]
     pub fn radius_nm(self) -> f32 {
         match self {
@@ -91,15 +86,13 @@ pub struct Bond {
     pub i: u32,
     /// Higher-indexed endpoint.
     pub j: u32,
-    /// Draw class.
     pub kind: BondKind,
     /// Index into [`Scene::kl_units`] when this bond belongs to a KL.
     pub kl: Option<u32>,
 }
 
-/// How a kissing loop failed to form, when it did.
-///
-/// Small twist error means mis-registered contact; large twist error means it travelled — averaging conflates both.
+/// How a kissing loop failed to form, when it did. Small twist error means a mis-registered
+/// contact; large means it travelled, so the two are never averaged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FailureMode {
     /// Passes the twist-register test.
@@ -108,8 +101,7 @@ pub enum FailureMode {
     MisRegistered,
     /// Register off by more than [`TRAVELLED_TWIST_DEG`]: the loop travelled.
     Travelled,
-    /// The rung gap itself is still open. Distinguished from the two above
-    /// because those have *closed* gaps.
+    /// The rung gap itself is still open (the two above have closed gaps).
     GapOpen,
 }
 
@@ -126,14 +118,12 @@ impl FailureMode {
     }
 }
 
-/// Twist error above which a failure is classed as [`FailureMode::Travelled`].
-///
-/// A reporting split only — `report::check`'s 5-degree `formed` test is unchanged.
+/// Twist error above which a failure is classed as [`FailureMode::Travelled`]; a reporting
+/// split only, `report::check`'s 5-degree `formed` test is unchanged.
 pub const TRAVELLED_TWIST_DEG: f64 = 45.0;
 
-/// A rung gap above this (A) counts as still open. `report::check` closes
-/// loops to 10.03 A, so a gap near this threshold is a genuinely open loop,
-/// not a mis-registered one.
+/// A rung gap above this (A) counts as still open; `report::check` closes loops to
+/// 10.03 A, so a gap this wide is genuinely open, not mis-registered.
 pub const GAP_OPEN_ANG: f64 = 14.0;
 
 /// One kissing loop, as the UI needs it.
@@ -154,9 +144,8 @@ pub struct KlUnit {
     pub formed: bool,
     /// Whether the loop was already closed in the export (`dE == 1.0`).
     pub was_closed: bool,
-    /// Whether the loop is in the case's *open* list — geometry-derived, from
-    /// the max rung gap. Openness never comes from `dE`; `dE == 0.0` occurs on
-    /// closed loops in the wild.
+    /// Whether the loop is in the case's *open* list, from the max rung gap. Openness never
+    /// comes from `dE`: `dE == 0.0` occurs on closed loops.
     pub declared_open: bool,
 }
 
@@ -189,17 +178,15 @@ impl KlUnit {
     }
 }
 
-/// Per-population KL statistics. Reported per [`FailureMode`] rather than
-/// pooled, so registration failures and travel failures are never averaged together.
+/// Per-population KL statistics, per [`FailureMode`] so failure kinds are never pooled.
 #[derive(Debug, Clone, Default)]
 pub struct KlStats {
     /// `(mode, count, mean gap A, mean twist error deg)`.
     pub by_mode: Vec<(FailureMode, usize, f64, f64)>,
 }
 
-/// One bulged kissing loop recovered from the dot-paren rather than declared.
-///
-/// Distinct from `KlUnit`: carries no `KlDetail`, no `formed` boolean — never scored by `report::check`.
+/// One bulged kissing loop recovered from the dot-paren rather than declared. Carries no
+/// `KlDetail` and no `formed` boolean: never scored by `report::check`.
 #[derive(Debug, Clone)]
 pub struct BklUnit {
     /// Its base pairs.
@@ -207,9 +194,8 @@ pub struct BklUnit {
     /// Mean pair distance, Angstrom, at the geometry `detect_bkls` was given.
     /// `None` when the detector was called without coordinates.
     pub mean_pair_ang: Option<f64>,
-    /// Strand-rise asymmetry, Angstrom. The robust geometric marker
-    /// distinguishing a bKL from a standard KL; a pair-distance window alone
-    /// is not sufficient to classify them.
+    /// Strand-rise asymmetry, Angstrom: the geometric marker that tells a bKL from a standard
+    /// KL, which a pair-distance window alone cannot.
     pub rise_asymmetry_ang: Option<f64>,
 }
 
@@ -272,7 +258,6 @@ impl ColourMode {
         ]
     }
 
-    /// Menu label.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -286,9 +271,7 @@ impl ColourMode {
     }
 }
 
-/// Window half-width for the curvature map, in nucleotides.
-///
-/// Below `W = 3` the map reads as blank — adjacent-triple angles barely change.
+/// Window half-width for the curvature map, nucleotides; below 3 the map reads as blank.
 pub const BEND_W: usize = 3;
 
 /// A consecutive-index step longer than this (nm) is a strand break, not a
@@ -299,19 +282,16 @@ pub const BREAK_NM: f64 = 0.9;
 pub struct Scene {
     /// Design name, for titles and filenames.
     pub name: String,
-    /// Nucleotide count.
     pub n_nt: usize,
     /// Relaxed coordinates in the canonical viewing frame, nm, `f32`.
     pub pos: Vec<Vec3>,
-    /// Built coordinates in the **same** frame — projected with the relaxed
-    /// structure as the reference so the overlay is a like-for-like comparison
-    /// rather than two independently-framed structures.
+    /// Built coordinates in the **same** frame, projected with the relaxed structure as the
+    /// reference so the overlay compares like for like.
     pub pos_built: Vec<Vec3>,
     /// Classified bonds at the relaxed geometry.
     pub bonds: Vec<Bond>,
     /// Backbone-only bond list, for the built overlay.
     pub backbone_bonds: Vec<Bond>,
-    /// Kissing loops.
     pub kl_units: Vec<KlUnit>,
     /// Undeclared bulged kissing loops, recovered from the dot-paren.
     pub bkl_units: Vec<BklUnit>,
@@ -327,9 +307,8 @@ pub struct Scene {
     pub energy_total: f64,
     /// Curvature change, degrees, per nucleotide.
     pub bend_change_deg: Vec<f32>,
-    /// Nucleotides whose curvature could not be measured (within `BEND_W` of a
-    /// strand break or an array end). These are **not** unbent, so they are
-    /// tracked and drawn in the neutral grey instead of ramp-cold.
+    /// Nucleotides whose curvature could not be measured (within `BEND_W` of a break or an
+    /// end): **not** unbent, so drawn in neutral grey rather than ramp-cold.
     pub bend_unmeasured: Vec<bool>,
     /// Displacement from built, nm, per nucleotide.
     pub displacement_nm: Vec<f32>,
@@ -339,16 +318,14 @@ pub struct Scene {
     pub displacement_spread: f32,
     /// Hard clashes from the report, indices and distances.
     pub clashes: Vec<Clash>,
-    /// The canonical frame the coarse coordinates were mapped into.
-    ///
-    /// Carried so other points (e.g. PDB atoms) can be brought into the same frame; `Self::pos` is principal-axis projected, so raw coordinates would be misplaced.
+    /// The canonical frame the coarse coordinates were mapped into, so other points (e.g. PDB
+    /// atoms) can be brought into the same frame.
     pub frame: crate::camera::CanonicalFrame,
     /// The report itself, for the metrics panel.
     pub report_summary: ReportSummary,
     /// World-space bounds of the relaxed structure.
     pub bounds: Bounds,
-    /// Axis flips the canonical frame applied, and the nucleotide that decided
-    /// each. Surfaced so a run that framed differently says so.
+    /// Axis flips the canonical frame applied, surfaced so a run that framed differently says so.
     pub frame_flips: [f64; 3],
     /// Nucleotide that fixed each axis sign.
     pub frame_reference_nt: [Option<usize>; 3],
@@ -358,7 +335,6 @@ pub struct Scene {
 /// alone — a low energy with 60 clashes is not a good structure.
 #[derive(Debug, Clone)]
 pub struct ReportSummary {
-    /// Final energy.
     pub energy: f64,
     /// `'converged' | 'iteration_cap' | 'abnormal'`. Capped is not converged.
     pub termination: String,
@@ -366,7 +342,6 @@ pub struct ReportSummary {
     pub termination_label: String,
     /// A `converged` that stalled (`RelaxResult::stalled`).
     pub stalled: bool,
-    /// Iterations taken.
     pub n_iter: usize,
     /// KLs formed / total.
     pub kl_formed: (usize, usize),
@@ -379,8 +354,7 @@ pub struct ReportSummary {
     /// **Hard** clashes, under `CLASH_HARD_NM` = 0.45 nm — `report.n_clashes_045`,
     /// not `clash_pairs.len()`, which counts the wider 0.60 nm reporting cutoff.
     pub n_clashes: usize,
-    /// Contacts between 0.45 and 0.60 nm — close, but not hard clashes. Reported
-    /// separately rather than pooled, for the reason above.
+    /// Contacts between 0.45 and 0.60 nm: close, but not hard clashes.
     pub n_contacts_soft: usize,
     /// Kabsch-aligned RMSD from built, nm.
     pub rmsd_nm: f64,
@@ -393,9 +367,8 @@ pub struct ReportSummary {
 }
 
 impl Scene {
-    /// The label that must accompany any strain colouring.
-    ///
-    /// `per_vertex` is not a partition of total energy — only stretch, bending, and point-contact terms are split.
+    /// The label that must accompany any strain colouring: `per_vertex` is not a partition of
+    /// total energy, only stretch, bending and point-contact terms are split.
     #[must_use]
     pub fn strain_caveat(&self) -> String {
         let pct = if self.energy_total.abs() > 0.0 {
@@ -410,9 +383,8 @@ impl Scene {
         )
     }
 
-    /// What the shift-from-built ramp encodes: units and its cap.
-    ///
-    /// Colour is the **percentile rank** of |pos_relaxed - pos_built| in nm, not the raw distance — comparable across designs but not proportional in hue.
+    /// What the shift-from-built ramp encodes: the **percentile rank** of the displacement in
+    /// nm, not the raw distance, so hue is comparable across designs but not proportional.
     #[must_use]
     pub fn displacement_caveat(&self) -> String {
         let (lo, hi) = self
@@ -507,9 +479,8 @@ impl Scene {
             .collect()
     }
 
-    /// A strain cap that does not renormalise every structure to its own worst
-    /// value. Uses a high percentile of the observed strain, floored, so two
-    /// designs stay comparable while a single outlier does not flatten the map.
+    /// A strain cap from a high percentile of the observed strain, floored, so designs stay
+    /// comparable while a single outlier does not flatten the map.
     #[must_use]
     pub fn strain_cap(&self) -> f32 {
         let mut v: Vec<f32> = self.strain.iter().copied().filter(|x| x.is_finite()).collect();
@@ -531,9 +502,8 @@ impl Scene {
     }
 }
 
-/// Build a scene from a solved case.
-///
-/// `energy_total` and `per_vertex` must come from the same `energy_gradient_full` call, so the strain map and caption agree.
+/// Build a scene from a solved case. `energy_total` and `per_vertex` must come from the same
+/// `energy_gradient_full` call, so the strain map and caption agree.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn build_scene(
@@ -679,7 +649,6 @@ pub fn build_scene(
         }
     }
 
-    // ── per-nucleotide scalars ───────────────────────────────────────────────
     let stack_of = stack_assignment(n, &case.segments);
     let strain: Vec<f32> = per_vertex.iter().map(|&x| x as f32).collect();
     let strain_sum: f64 = per_vertex.iter().sum();
@@ -772,9 +741,7 @@ fn stack_assignment(n: usize, segments: &[Vec<(usize, usize)>]) -> Vec<i32> {
     out
 }
 
-/// Indices `i` where the step `i -> i+1` exceeds [`BREAK_NM`].
-///
-/// Detected once from the built coordinates and reused for both geometries.
+/// Indices `i` where the step `i -> i+1` exceeds [`BREAK_NM`], from the built coordinates.
 fn break_set(p: &[[f64; 3]]) -> Vec<bool> {
     let n = p.len();
     let mut b = vec![false; n];
@@ -787,9 +754,8 @@ fn break_set(p: &[[f64; 3]]) -> Vec<bool> {
     b
 }
 
-/// Turn angle across a +/-`w` window, degrees, and a per-index measured flag.
-///
-/// Triples spanning a break, or within `w` of an end, are unmeasured — never "unbent".
+/// Turn angle across a +/-`w` window, degrees, and a per-index measured flag; triples
+/// spanning a break or within `w` of an end are unmeasured, never "unbent".
 fn curvature(p: &[[f64; 3]], breaks: &[bool], w: usize) -> (Vec<f64>, Vec<bool>) {
     let n = p.len();
     let mut t = vec![0.0f64; n];
@@ -821,7 +787,6 @@ fn to_f32(v: [f64; 3]) -> Vec3 {
 }
 
 /// Orthonormal basis with `z` along `axis`, for cylinder orientation.
-/// Exported because both the mesh and impostor paths need it.
 #[must_use]
 pub fn basis_from_axis(axis: Vec3) -> (Vec3, Vec3) {
     let z = axis;

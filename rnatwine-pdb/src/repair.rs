@@ -1,9 +1,9 @@
 //! Backbone closure, crossover-linkage repair, and the acceptance measurement.
 //!
-//! Bases are never moved: both repairs here touch only the sugar-phosphate.
-//! Base stacking is preserved; the interface population is genuinely
-//! non-parallel and must not be forced flat.
-//! wrong.
+//! Bases are never moved: both repairs touch only the sugar-phosphate. Base stacking is
+//! preserved; the interface population is genuinely non-parallel and must not be forced flat.
+//!
+//! Long-form notes: docs/pdb_export.md
 
 use std::collections::BTreeMap;
 
@@ -110,7 +110,7 @@ pub fn o3p_statistics(steps: &[(usize, f64)]) -> (f64, f64) {
     }
     let mut v: Vec<f64> = steps.iter().map(|&(_, d)| d).collect();
     v.sort_by(|a, b| a.partial_cmp(b).expect("finite distances"));
-    // numpy's median: the MEAN of the two central values on an even count.
+    // Median: the MEAN of the two central values on an even count.
     let n = v.len();
     let median = if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) };
     let in_tol = v.iter().filter(|&&d| d > 1.45 && d < 1.75).count() as f64 / n as f64;

@@ -1,10 +1,8 @@
 //! Headless RNAtwine pipeline: discover designs, load, solve, save, export.
 //!
-//! Shared by the GUI and CLI; this crate must not depend on `eframe`, `wgpu`, `egui`
-//! or `rfd`, checked by CI and `scripts/check-headless.sh`.
-//!
-//! Never show `kl_formed` alone - it is a twist-register test, not a distance test.
-//! The per-vertex split is truss strain only, not a partition of total energy.
+//! Shared by the GUI and CLI; must not depend on `eframe`, `wgpu`, `egui` or `rfd` (checked by
+//! CI and `scripts/check-headless.sh`). Never show `kl_formed` alone (a twist-register test),
+//! and the per-vertex split is truss strain only, not a partition of total energy.
 //!
 //! Long-form notes: docs/app.md
 
@@ -25,5 +23,6 @@ pub mod provenance;
 pub mod runfile;
 pub mod scene;
 pub mod session;
+pub mod setups;
 
 pub use scene::{ColourMode, Scene};

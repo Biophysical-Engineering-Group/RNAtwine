@@ -196,7 +196,7 @@ fn skip_pairs_drops_rungs_and_the_touching_diagonals() {
 }
 
 #[test]
-fn infer_crossover_rest_beats_the_median_on_origami_2() {
+fn infer_crossover_rest_beats_the_median_on_a_skewed_sample() {
     let cx = [1.147, 1.147, 1.402, 1.731];
     let inferred = infer_crossover_rest(&cx, INFER_CROSSOVER_TOL_NM);
     assert!((inferred - 1.147).abs() < 1e-12, "got {inferred}");
@@ -219,9 +219,9 @@ fn degenerate_steps_are_flagged() {
 
 #[test]
 fn design_paths_get_the_forces_suffix_right() {
-    let p = DesignPaths::from_stem("/x/y/origami_base");
-    assert!(p.forces.ends_with("origami_base_forces.txt"));
-    assert!(p.txt.ends_with("origami_base.txt"));
+    let p = DesignPaths::from_stem("/x/y/demo");
+    assert!(p.forces.ends_with("demo_forces.txt"));
+    assert!(p.txt.ends_with("demo.txt"));
 }
 
 #[test]

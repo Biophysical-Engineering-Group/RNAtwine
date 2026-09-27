@@ -1,7 +1,12 @@
 use super::*;
 
 fn layout(copies: usize, sites: &[&str], topology: Topology) -> Layout {
-    Layout { copies, promoted: sites.iter().map(|s| (*s).to_string()).collect(), topology }
+    Layout {
+        copies,
+        promoted: sites.iter().map(|s| (*s).to_string()).collect(),
+        topology,
+        partners: std::collections::BTreeMap::new(),
+    }
 }
 
 fn declared(keys: &[&str]) -> Vec<Connector> {
@@ -95,6 +100,7 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
                 b: JoinSite { copy: 2, site: "2".into() },
             },
         ],
+        lattice: None,
     };
     assert_eq!(infer(&branching), None, "a branch is not a ring or a chain");
 
@@ -104,8 +110,28 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
             a: JoinSite { copy: 0, site: "1".into() },
             b: JoinSite { copy: 1, site: "2".into() },
         }],
+        lattice: None,
     };
-    assert_eq!(infer(&across_sites), None, "the generator never joins two different sites");
+    // One site pairing a DIFFERENT one on the next copy is a partner, and is recovered.
+    let l = infer(&across_sites).expect("a uniform cross-site join is a partner");
+    assert_eq!(l.partners.get("1").map(String::as_str), Some("2"));
+    assert_eq!(l.to_spec().as_ref(), Some(&across_sites));
+    // A mapping that changes from step to step is not.
+    let drifting = AssemblySpec {
+        copies: 3,
+        joins: vec![
+            Join {
+                a: JoinSite { copy: 0, site: "1".into() },
+                b: JoinSite { copy: 1, site: "2".into() },
+            },
+            Join {
+                a: JoinSite { copy: 1, site: "1".into() },
+                b: JoinSite { copy: 2, site: "3".into() },
+            },
+        ],
+        lattice: None,
+    };
+    assert_eq!(infer(&drifting), None, "a partner that changes per step is outside the generator");
 
     // Right joins, wrong order: the comparison is on the list, order included, because
     // the file's order is what a reader sees.
@@ -146,6 +172,7 @@ fn a_copy_no_join_reaches_is_refused() {
             a: JoinSite { copy: 0, site: "1".into() },
             b: JoinSite { copy: 1, site: "1".into() },
         }],
+        lattice: None,
     };
     let errs = validate(&spec, &declared(&["1"]), Topology::Chain);
     assert!(errs.iter().any(|e| e.contains("copy 2") || e.contains("copies 2")), "{errs:?}");
