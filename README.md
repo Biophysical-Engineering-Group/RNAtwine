@@ -21,7 +21,7 @@ the same numbers by construction.
 ## Install
 
 ```bash
-pip install rnatwine
+pip install .            # from a checkout; the wheel is not on PyPI yet
 rnatwine --version
 rnatwine relax mydesign.dat --pdb mydesign_relaxed.pdb
 ```
@@ -43,13 +43,11 @@ is GUI-free.
 
 ### From pyFuRNAce
 
-```bash
-pip install "pyfurnace[relax]"
-```
-
-installs this CLI together with `oxdna-analysis-tools`. pyFuRNAce writes the
-`_forces.txt` mutual-trap file only when OAT imports; RNAtwine does not need that
-file (see below), but reads it when present.
+pyFuRNAce's Relax page runs this CLI on a single structure and lets you choose which
+kissing loops close; it needs rnatwine 0.2 or newer on `PATH`, or its path in
+`RNATWINE_BIN`. pyFuRNAce writes the `_forces.txt` mutual-trap file only when
+`oxdna-analysis-tools` imports; RNAtwine does not need that file, but reads it when
+present.
 
 ## Build
 

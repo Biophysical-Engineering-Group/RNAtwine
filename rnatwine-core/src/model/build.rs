@@ -206,8 +206,9 @@ pub struct RelaxationCase {
     /// and absent from `kissing_loops` and every count derived from it. A
     /// [`pk::UnpairedKlClass::PartnerInStructure`] entry is an interaction the model omits.
     pub unpaired_loops: Vec<pk::UnpairedKl>,
-    /// The subset judged open at build, by geometry (see [`KissingLoop::is_open`]). Their
-    /// pairs carry no stack edges and join no segment.
+    /// The subset open at build: by geometry (see [`KissingLoop::is_open`]), or because
+    /// the loop's role does not close it. Their pairs carry no stack edges and join no
+    /// segment.
     pub open_loops: Vec<KissingLoop>,
     pub cage: CageCoverage,
     /// The KL template, 16 entries per 6-bp loop.
@@ -223,8 +224,9 @@ pub struct RelaxationCase {
     /// or both halves fuse into one rigid body.
     pub segments: Vec<Vec<(usize, usize)>>,
 
-    /// Open loops deliberately left WITHOUT a closing restraint (via `skip_kl_keys` / `min_kl_bp`),
-    /// key -> `n_bp`. Must be excluded from any success test: open by intent, not by failure.
+    /// Loops deliberately left WITHOUT a closing restraint (their role, or the legacy loop
+    /// floor), key -> `n_bp`. Must be excluded from any success test: open by intent, not by
+    /// failure.
     pub unrestrained_loops: BTreeMap<String, usize>,
 
     /// Open loops given RUNGS ONLY by the phase gate, key -> number of diagonals dropped.
@@ -1031,10 +1033,15 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // [`RelaxationCase::unpaired_loops`]).
     let unpaired_loops = pk::classify_unpaired(pkf);
 
+    // A loop whose role does not close it (`skip_kl_keys`) is open whatever the drawing
+    // shows: its pairs are dropped, so a loop drawn closed can be opened, or joined to
+    // another copy in its place.
+    let skip_keys: HashSet<&str> = opts.skip_kl_keys.iter().map(String::as_str).collect();
+    let role_open = |k: &KissingLoop| skip_keys.contains(k.key.as_str());
     let open_loops: Vec<KissingLoop> =
-        kls.iter().filter(|k| k.open_by_geometry_default(&pos)).cloned().collect();
+        kls.iter().filter(|k| k.open_by_geometry_default(&pos) || role_open(k)).cloned().collect();
     let closed: Vec<&KissingLoop> =
-        kls.iter().filter(|k| !k.open_by_geometry_default(&pos)).collect();
+        kls.iter().filter(|k| !k.open_by_geometry_default(&pos) && !role_open(k)).collect();
 
     let mut unrestrained: BTreeMap<String, usize> = BTreeMap::new();
     let mut phase_free: BTreeMap<String, usize> = BTreeMap::new();
@@ -1043,16 +1050,25 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // or not; every other template cages open loops only.
     let motif_on = opts.kl_template_source == TemplateChoice::Motif;
     let min_bp_kl = opts.min_kl_bp.unwrap_or(0);
-    let skip_keys: HashSet<&str> = opts.skip_kl_keys.iter().map(String::as_str).collect();
-    let gated = |k: &KissingLoop| skip_keys.contains(k.key.as_str()) || k.pairs.len() < min_bp_kl;
+    let gated = |k: &KissingLoop| role_open(k) || k.pairs.len() < min_bp_kl;
     let mut cage = CageCoverage::default();
     let mut caged: Vec<&KissingLoop> = Vec::new();
     for k in &kls {
+        if role_open(k) && !k.open_by_geometry_default(&pos) {
+            unrestrained.insert(k.key.clone(), k.pairs.len());
+            cage.uncaged.insert(
+                k.key.clone(),
+                "closed at build; its role opens it, so its pairs are dropped".into(),
+            );
+            continue;
+        }
         if k.open_by_geometry_default(&pos) {
             if gated(k) {
                 unrestrained.insert(k.key.clone(), k.pairs.len());
-                cage.uncaged
-                    .insert(k.key.clone(), "open; in skip_kl_keys or below min_kl_bp".into());
+                cage.uncaged.insert(
+                    k.key.clone(),
+                    "open; its role does not close it, or below the legacy loop floor".into(),
+                );
                 continue;
             }
         } else if !motif_on {
@@ -1065,10 +1081,8 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             );
             continue;
         } else if gated(k) {
-            cage.uncaged.insert(
-                k.key.clone(),
-                "closed at build; in skip_kl_keys or below min_kl_bp".into(),
-            );
+            cage.uncaged
+                .insert(k.key.clone(), "closed at build; below the legacy loop floor".into());
             continue;
         } else {
             cage.closed_at_build.push(k.key.clone());

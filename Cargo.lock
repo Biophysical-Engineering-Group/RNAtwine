@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "rnatwine-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "rnatwine-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2633,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "rnatwine-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rnatwine-fixture",
  "serde",
@@ -2644,25 +2644,23 @@ dependencies = [
 
 [[package]]
 name = "rnatwine-fixture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rnatwine-core",
 ]
 
 [[package]]
 name = "rnatwine-pdb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rnatwine-core",
  "rnatwine-fixture",
- "serde",
- "serde_json",
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "rnatwine-run"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rnatwine-core",

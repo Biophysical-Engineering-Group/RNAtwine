@@ -275,6 +275,28 @@ pub fn roles_to_save(loops: &[LoopInfo]) -> Roles {
         .collect()
 }
 
+/// Every loop as tab-separated rows under a header, in declaration order, for programs that
+/// read the roles (`rnatwine loops --tsv`). Halves are 0-based inclusive nucleotide ranges,
+/// the 5' half first; `drawn_nm` is the distance between the halves' centres in the drawing.
+#[must_use]
+pub fn loops_tsv(loops: &[LoopInfo]) -> String {
+    let mut s =
+        String::from("key\tbp\tdrawn_nm\tdefault\trole\tsource\ta_start\ta_end\tb_start\tb_end\n");
+    for l in loops {
+        let [(a0, a1), (b0, b1)] = l.halves;
+        s.push_str(&format!(
+            "{}\t{}\t{:.3}\t{}\t{}\t{}\t{a0}\t{a1}\t{b0}\t{b1}\n",
+            l.key,
+            l.bp,
+            l.drawn_nm,
+            l.default.as_str(),
+            l.role.as_str(),
+            l.source.as_str()
+        ));
+    }
+    s
+}
+
 #[cfg(test)]
 #[path = "../tests/model_loop_roles.rs"]
 mod tests;

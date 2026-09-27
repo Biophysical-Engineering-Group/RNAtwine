@@ -95,3 +95,22 @@ fn only_drawn_open_or_unclosed_loops_are_saved() {
     );
     assert!(!s.contains_key("0_1"));
 }
+
+#[test]
+fn the_tsv_lists_every_loop_in_declaration_order_with_its_halves() {
+    let mut l = vec![info("0_1", 0.6, Role::Close), info("1", 12.25, Role::Close)];
+    l[0].halves = [(10, 15), (40, 45)];
+    l[1].halves = [(3, 8), (90, 95)];
+    let t = loops_tsv(&l);
+    let rows: Vec<Vec<&str>> = t.lines().map(|r| r.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 3, "a header and one row per loop, drawn-closed loops included");
+    assert_eq!(
+        rows[0],
+        [
+            "key", "bp", "drawn_nm", "default", "role", "source", "a_start", "a_end", "b_start",
+            "b_end"
+        ]
+    );
+    assert_eq!(rows[1], ["0_1", "6", "0.600", "close", "close", "default", "10", "15", "40", "45"]);
+    assert_eq!(rows[2], ["1", "6", "12.250", "open", "close", "given", "3", "8", "90", "95"]);
+}

@@ -12,8 +12,3 @@ thiserror.workspace = true
 
 [dev-dependencies]
 rnatwine-fixture = { path = "../rnatwine-fixture" }
-# `float_roundtrip` is NOT optional: without it 9.6% of the coordinate literals in
-# the Python reference dumps parse 1 ulp off, which turns an exact-agreement test
-# into a tolerance test. Measured during the port's Phase 1 elastic-core track.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
-serde = { workspace = true }

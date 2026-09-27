@@ -68,6 +68,10 @@ enum Command {
         /// Write the resolved roles to `<name>.loops.toml` beside the design.
         #[arg(long)]
         save: bool,
+        /// Print every loop as tab-separated rows with a header, for other programs: key,
+        /// bp, drawn_nm, default, role, source, and the two halves' 0-based inclusive ranges.
+        #[arg(long)]
+        tsv: bool,
     },
     /// Solve a design and report the four metrics.
     Relax {
@@ -304,8 +308,8 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Inventory { design } => inventory(&design),
-        Command::Loops { design, config, set, role, save } => {
-            loops_cmd(&design, config.as_deref(), &set, &role, save)
+        Command::Loops { design, config, set, role, save, tsv } => {
+            loops_cmd(&design, config.as_deref(), &set, &role, save, tsv)
         }
         Command::Relax {
             design,
@@ -577,8 +581,9 @@ fn loops_cmd(
     set: &[String],
     roles: &[String],
     save: bool,
+    tsv: bool,
 ) -> Result<()> {
-    use rnatwine_core::model::loop_roles::{decision_order, Role};
+    use rnatwine_core::model::loop_roles::{decision_order, loops_tsv, Role};
     let mut files = design_files(design, config)?;
     let flags = load_flags(config, set)?;
     for r in roles {
@@ -590,6 +595,14 @@ fn loops_cmd(
             .insert(k.trim().to_string(), Role::parse(v.trim())?);
     }
     let loops = session::loop_roles(&files, &flags)?;
+    if tsv {
+        print!("{}", loops_tsv(&loops));
+        if save {
+            let p = session::save_roles(&files, &loops)?;
+            eprintln!("roles written     {}", p.display());
+        }
+        return Ok(());
+    }
     let (top, rest) = decision_order(&loops);
     println!(
         "{}: {} declared loop(s); default rule \"{}\"; saved roles {}",

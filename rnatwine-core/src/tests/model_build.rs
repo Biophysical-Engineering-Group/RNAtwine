@@ -411,3 +411,31 @@ fn with_no_caged_motif_the_plan_is_applied_whole() {
     assert_eq!(got.n_boundary, 0);
     assert_eq!(model.stretch.rest_len, vec![1.0, 1.0, 1.0]);
 }
+
+#[test]
+fn a_loop_drawn_closed_whose_role_opens_it_loses_its_pairs() {
+    let f = fixture::two_loops("role-opens-a-closed-loop", fixture::Declare::Both);
+    let base = build_case(&f.dat, &f.forces, &f.txt, &CaseOptions::new()).expect("build");
+    let k = base.kissing_loops.first().expect("a declared loop").clone();
+    assert!(!k.open_by_geometry_default(&base.pos_built), "the fixture's loop is drawn closed");
+    assert!(base.unrestrained_loops.is_empty() && base.cage.caged.contains(&k.key));
+
+    let mut o = CaseOptions::new();
+    o.skip_kl_keys = vec![k.key.clone()];
+    let open = build_case(&f.dat, &f.forces, &f.txt, &o).expect("build with the loop open");
+    assert!(open.unrestrained_loops.contains_key(&k.key), "reported as left open");
+    assert!(open.open_loops.iter().any(|l| l.key == k.key));
+    assert!(!open.cage.caged.contains(&k.key));
+    for &(i, j) in &k.pairs {
+        let joined = open.edges.iter().any(|&(a, b)| (a, b) == (i, j) || (a, b) == (j, i));
+        assert!(!joined, "the loop's pair {i}-{j} is still an edge");
+        let in_segment =
+            open.segments.iter().flatten().any(|&(a, b)| (a, b) == (i, j) || (a, b) == (j, i));
+        assert!(!in_segment, "the loop's pair {i}-{j} still joins a helix segment");
+    }
+    // The other loop is untouched.
+    let other = base.kissing_loops.iter().find(|l| l.key != k.key).expect("a second loop");
+    assert!(
+        open.cage.caged.contains(&other.key) && !open.unrestrained_loops.contains_key(&other.key)
+    );
+}
