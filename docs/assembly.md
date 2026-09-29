@@ -127,7 +127,27 @@ When it applies, each terminal junction whose moving pieces carry a joined site 
 drawn and pivoted (both turns when they differ), every combination at most 16, and the
 lowest-energy converged solve is kept. The assembly block lists every state with its energy
 and gradient ratio and marks the one kept; a state whose solve stalls is never kept while
-another converged. A single state is named with `[[assembly.pivot]]`, which solves only it:
+another converged.
+
+The conformers are independent solves and run side by side (`junction_state_workers`; 0,
+adopted, chooses with `session::conformer_workers`): one at a time for an assembled model of
+4000 nucleotides or more, whose every solve already spreads its terms over several threads,
+and below that up to half the cores the machine reports, never more than there are
+conformers. The kept result does not depend on how many run at once. Memory is not the limit
+(about 15 kB per nucleotide per conformer).
+
+`junction_state_cut` (3, adopted; 0 solves every one) abandons a conformer whose energy at the
+end of the rigid-body drive (`dom_bend`) exceeds that many times the lowest there among it and
+the conformers before it in the search's order. It waits for those, so which are abandoned
+depends on neither timing nor the worker count. An abandoned conformer is listed with its
+ratio and never scored. The checkpoint and the ratio come from two dimer searches (12
+conformers, 2026-09-29): at the end of the drive the kept conformer was the lowest in both;
+four were abandoned, at 15.5x, and the worst of the rest sat at 2.8x. Earlier checkpoints
+misrank (at the end of the staged relax one kept conformer sat 2.4x behind), and a relax's energy only falls, so no conformer can be proven worse mid-relax: the
+cut is a margin, not a bound. Without `dom_bend` no conformer reaches the checkpoint and every
+one is solved.
+
+A single state is named with `[[assembly.pivot]]`, which solves only it:
 
 ```toml
 [[assembly.pivot]]

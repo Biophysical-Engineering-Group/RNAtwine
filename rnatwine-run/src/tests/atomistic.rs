@@ -42,7 +42,7 @@ fn residue_colouring_uses_the_supplied_ramp_and_element_colouring_ignores_it() {
     // ramp colour.
     let per_atom_residue: Vec<Rgb> = s.atoms.iter().map(|a| ramp[a.residue as usize]).collect();
     let per_atom_element: Vec<Rgb> = s.atoms.iter().map(|a| a.element.colour()).collect();
-    assert_eq!(per_atom_residue[0], per_atom_residue[1], "one colour per residue");
+    assert_eq!(per_atom_residue[0], per_atom_residue[1], "one color per residue");
     assert_ne!(
         per_atom_element[0], per_atom_element[1],
         "CPK varies within a residue, so it cannot encode a per-nucleotide map"

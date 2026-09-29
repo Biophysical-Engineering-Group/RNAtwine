@@ -277,3 +277,74 @@ fn kl_formed_reports_gap_closed_and_register_wrong_as_not_formed() {
     assert!(!rep[0].formed);
     assert_eq!(kl_formed_count(&rep), (0, 1));
 }
+
+/// Two duplexes, each with a nine-nucleotide bulge in its first strand whose middle four are
+/// one half of a four-pair loop: `(((` G core AAAU `(((` then the partner strand closing all six
+/// pairs, twice; the loop pairs core 1 with core 2. Bulge 1 is 3..=11 (core 4..=7), closed by
+/// (2, 24) and (12, 23); bulge 2 is 30..=38 (core 31..=34), closed by (29, 51) and (39, 50).
+fn akl_fixture() -> (Vec<(usize, usize)>, KissingLoop) {
+    let mut pairs = Vec::new();
+    for base in [0usize, 27] {
+        for k in 0..3 {
+            pairs.push((base + k, base + 26 - k));
+            pairs.push((base + 12 + k, base + 23 - k));
+        }
+    }
+    let kl = KissingLoop::from_ranges("a", (4, 7), (31, 34), 0.0, 0.0);
+    pairs.extend(kl.pairs.iter().copied());
+    (pairs, kl)
+}
+
+/// An arm's unit: its bulge, the two closing nucleotides either side, their two partners.
+fn unit(bulge: std::ops::RangeInclusive<usize>, partners: [usize; 2]) -> Vec<usize> {
+    let mut v: Vec<usize> = (bulge.start() - 1..=bulge.end() + 1).chain(partners).collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn an_alpha_kissing_loop_half_is_its_bulge_and_closing_pairs_open_or_closed() {
+    let (pairs, kl) = akl_fixture();
+    let n = 54;
+    let units = akl_units(n, &pairs, std::slice::from_ref(&kl));
+    assert_eq!(units, vec![unit(3..=11, [23, 24]), unit(30..=38, [50, 51])]);
+    // Open (its pairs not in the design's list) or closed, the same units.
+    let stems: Vec<(usize, usize)> =
+        pairs.iter().copied().filter(|p| !kl.pairs.contains(p)).collect();
+    assert_eq!(akl_units(n, &stems, std::slice::from_ref(&kl)), units);
+    // A six-pair loop is not an alpha kissing loop.
+    let six = KissingLoop::from_ranges("s", (3, 8), (30, 35), 0.0, 0.0);
+    assert!(akl_units(n, &stems, &[six]).is_empty());
+}
+
+#[test]
+fn the_half_braces_hold_each_alpha_arm_whole_with_nothing_released() {
+    let (pairs, kl) = akl_fixture();
+    let n = 54;
+    let rows: Vec<[f64; 3]> =
+        (0..n).map(|i| [0.6 * i as f64, (i % 3) as f64, 0.2 * (i % 5) as f64]).collect();
+    let pos = Positions::from_rows(&rows);
+    // One edge, so the model builds; the braces are counted on their own.
+    let mut model =
+        ElasticModel::new(pos.clone(), vec![(0, 1)], &[1.0], None, Vec::new(), &[], None)
+            .expect("model");
+    let loops = std::slice::from_ref(&kl);
+    let rep =
+        add_kl_half_rigid(&mut model, &pos, &pairs, loops, 1.0, 1.5, true, true, &BTreeSet::new());
+    // Two units of thirteen: 78 braces each, none released as flank.
+    assert_eq!((rep.n_edges, rep.n_flank_released), (2 * 78, 0));
+}
+
+#[test]
+fn a_four_pair_half_outside_the_bulge_shape_gives_no_unit() {
+    let (pairs, a) = akl_fixture();
+    let stems: Vec<(usize, usize)> =
+        pairs.iter().copied().filter(|p| !a.pairs.contains(p)).collect();
+    // Core one nucleotide further 3': two unpaired 5' of it, three 3'. The other half fits.
+    let off = KissingLoop::from_ranges("b", (5, 8), (31, 34), 0.0, 0.0);
+    assert_eq!(akl_units(54, &stems, &[off]), vec![unit(30..=38, [50, 51])]);
+    // The same bulge closed as a hairpin (its flanking nucleotides paired to each other).
+    let hairpin: Vec<(usize, usize)> = vec![(0, 14), (1, 13), (2, 12)];
+    let kl = KissingLoop::from_ranges("h", (4, 7), (31, 34), 0.0, 0.0);
+    assert!(akl_units(54, &hairpin, &[kl]).is_empty());
+}

@@ -18,6 +18,7 @@ pub mod assemble;
 pub mod atomistic;
 pub mod build_draw;
 pub mod drawstate;
+pub mod import_ui;
 pub mod offscreen;
 pub mod prefs;
 pub mod raster;

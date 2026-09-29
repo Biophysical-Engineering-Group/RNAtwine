@@ -236,7 +236,7 @@ fn the_export_key_separates_every_field_it_claims_to_cover() {
         ExportKey {
             opts: rnatwine_pdb::ExportOptions {
                 steric_relief: !base.opts.steric_relief,
-                ..base.opts
+                ..base.opts.clone()
             },
             ..base.clone()
         },
@@ -491,7 +491,7 @@ fn every_term_is_invariant_under_a_rigid_motion_once_the_propeller_shaft_is_live
     flags.propeller_live_shaft = true;
     let solved = solve_blocking_spec(&files, &flags, None, &BuildSpec::Design, None, None)
         .expect("solves")
-        .expect("not cancelled");
+        .expect("not canceled");
     let mut model = solved.case.model.clone();
     let p = solved.pos.clone();
     let (c, s, c2, s2) = (0.6_f64.cos(), 0.6_f64.sin(), 1.1_f64.cos(), 1.1_f64.sin());
@@ -515,4 +515,100 @@ fn every_term_is_invariant_under_a_rigid_motion_once_the_propeller_shaft_is_live
             "{name}: {a} before, {b} after a rigid motion"
         );
     }
+}
+
+#[test]
+fn isomer_choices_stay_with_their_design_and_are_cleared_for_another() {
+    assert_eq!(isomers_on_open("1, 3", Some("tile"), "tile"), ("1, 3".to_string(), Vec::new()));
+    assert_eq!(
+        isomers_on_open("1, 3", Some("tile"), "other"),
+        (String::new(), vec!["1".to_string(), "3".to_string()])
+    );
+    // The first design opened: nothing was chosen for it yet.
+    assert_eq!(isomers_on_open("1", None, "tile"), (String::new(), vec!["1".to_string()]));
+    assert_eq!(isomers_on_open("", Some("tile"), "other"), (String::new(), Vec::new()));
+}
+
+#[test]
+fn a_conformer_search_names_what_is_solving_and_keeps_the_lowest_converged_as_it_will() {
+    let mut s = StateSearch {
+        n: 4,
+        running: vec![1],
+        label: "as drawn".into(),
+        done: Vec::new(),
+        cut: 3.0,
+    };
+    assert_eq!(s.short(), "conformer 1 of 4");
+    assert!(s.line().contains("solving 1 (as drawn); none scored yet"), "{}", s.line());
+    assert!(s.line().ends_with("after all 4, the lowest-energy converged conformer is kept"));
+    let sc = |k: usize, e: f64, c: bool| StateScore {
+        k,
+        label: format!("s{k}"),
+        energy: e,
+        converged: c,
+        abandoned: None,
+    };
+    // A stalled conformer lower than every converged one is not the best while any converged,
+    // and an abandoned one is never scored.
+    s.done = vec![
+        sc(1, 510.0, true),
+        sc(2, 490.0, false),
+        StateScore {
+            k: 3,
+            label: "s3".into(),
+            energy: f64::NAN,
+            converged: false,
+            abandoned: Some(15.5),
+        },
+    ];
+    s.running = vec![4];
+    assert_eq!(s.best().map(|b| b.label.as_str()), Some("s1"));
+    let l = s.line();
+    assert!(l.contains("2 scored, 1 stalled, lowest so far s1 (E 510.000)"), "{l}");
+    assert!(l.contains("1 abandoned (over 3x the lowest after the rigid-body drive)"), "{l}");
+    // Several at once: the view follows the first.
+    s.running = vec![2, 3, 4];
+    assert_eq!(s.short(), "conformer 2 of 4");
+    assert!(s.line().contains("solving 3 at once (2, 3, 4; the view follows 2)"), "{}", s.line());
+    // None converged yet: the lowest overall, called out as unconverged.
+    s.done = vec![sc(1, 510.0, false), sc(2, 500.0, false)];
+    assert!(s.line().contains("lowest so far s2 (E 500.000, not converged)"), "{}", s.line());
+}
+
+#[test]
+fn the_cut_compares_a_conformer_only_with_itself_and_those_before_it() {
+    use Checkpoint::{At, Never, Pending};
+    // Drive energies measured on a dimer search, thousands: conformers 5, 6, 8 and 9 go at 3x,
+    // 2 and 3 (2.8x the first) stay, and the later low ones never compare with what follows.
+    let e = [65.8, 188.5, 183.9, 38.5, 599.4, 595.4, 38.6, 604.3, 596.8];
+    let at: Vec<Checkpoint> = e.iter().map(|&x| At(x)).collect();
+    let cut: Vec<usize> = (0..9).filter(|&k| cut_ratio(&at, k, 3.0).is_some()).collect();
+    assert_eq!(cut, [4, 5, 7, 8]);
+    assert_eq!((0..9).filter(|&k| cut_ratio(&at, k, 2.5).is_some()).count(), 6);
+    // Off, not reached, or a conformer before it that never reaches the checkpoint.
+    assert!((0..9).all(|k| cut_ratio(&at, k, 0.0).is_none()));
+    assert_eq!(cut_ratio(&[At(10.0), Pending], 1, 3.0), None);
+    assert_eq!(cut_ratio(&[Never, At(10.0)], 1, 3.0), None);
+    assert!(
+        cut_ratio(&[At(10.0), Never, At(31.0)], 2, 3.0).is_some_and(|r| (r - 3.1).abs() < 1e-12)
+    );
+    // A non-positive lowest energy abandons nothing.
+    assert_eq!(cut_ratio(&[At(0.0), At(5.0)], 1, 3.0), None);
+}
+
+#[test]
+fn conformers_solve_side_by_side_only_when_each_solve_takes_one_core() {
+    // A small dimer on 18 cores: 9 at once, never more than there are conformers.
+    assert_eq!(conformer_workers(0, 9, 1120, 18).0, 9);
+    assert_eq!(conformer_workers(0, 3, 1120, 18).0, 3);
+    assert_eq!(conformer_workers(0, 9, 1120, 4).0, 2);
+    assert_eq!(conformer_workers(0, 9, 1120, 1).0, 1);
+    // At the threaded-terms size and above: one at a time, whatever the cores.
+    let big = rnatwine_core::solve::elastic::PARALLEL_TERMS_MIN_NT;
+    assert_eq!(conformer_workers(0, 9, big, 64).0, 1);
+    assert!(conformer_workers(0, 9, big, 64).1.contains("already runs on several threads"));
+    assert_eq!(conformer_workers(0, 9, usize::MAX, 64).0, 1, "an unreadable size counts as large");
+    // A number is used as given, capped at the conformers.
+    assert_eq!(conformer_workers(4, 9, big, 64).0, 4);
+    assert_eq!(conformer_workers(12, 9, 1120, 64).0, 9);
 }

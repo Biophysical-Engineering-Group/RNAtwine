@@ -102,6 +102,22 @@ pub fn isomer_keys(list: &str) -> Vec<&str> {
     list.split(',').map(str::trim).filter(|k| !k.is_empty()).collect()
 }
 
+/// `list` (a `clasp_isomer_other` value) with `key` named (`other`) or not: order kept, every
+/// key once, joined with ", ". The loop table's isomer toggle edits the flag through this.
+#[must_use]
+pub fn with_isomer(list: &str, key: &str, other: bool) -> String {
+    let mut keys: Vec<&str> = Vec::new();
+    for k in isomer_keys(list) {
+        if k != key && !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    if other {
+        keys.push(key);
+    }
+    keys.join(", ")
+}
+
 /// One clasp hairpin turned for the other isomer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HairpinTurn {

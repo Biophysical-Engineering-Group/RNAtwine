@@ -141,3 +141,30 @@ fn bond_classes_have_distinct_radii_and_colours() {
     assert_ne!(BondKind::Crossover.fixed_colour(), BondKind::Rung.fixed_colour());
     assert!(BondKind::Backbone.fixed_colour().is_none(), "backbone must take the ramp");
 }
+
+#[test]
+fn a_live_iterate_is_superposed_on_the_drawing_and_one_of_another_size_is_refused() {
+    let built: Vec<crate::math::Vec3> =
+        (0..6).map(|i| [i as f32, (i % 2) as f32, (i % 3) as f32 * 0.5]).collect();
+    // The drawing turned a quarter turn about z and moved: after the fit it is the drawing.
+    let x: Vec<f64> = built
+        .iter()
+        .flat_map(|p| [-f64::from(p[1]) + 4.0, f64::from(p[0]) - 2.0, f64::from(p[2]) + 1.0])
+        .collect();
+    let (pos, disp) = live_frame(&built, &x).expect("same size");
+    for (a, b) in pos.iter().zip(&built) {
+        assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-4), "{a:?} vs {b:?}");
+    }
+    assert!(disp.iter().all(|&d| d < 1e-4), "{disp:?}");
+    // One nucleotide moved 1 nm off a rigid copy: it carries most of the displacement.
+    let mut y = x.clone();
+    y[3 * 5 + 2] += 1.0;
+    let (_, d2) = live_frame(&built, &y).expect("same size");
+    let top = d2.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i);
+    assert_eq!(top, Some(5));
+    // Two copies' iterate against one copy's drawing, or a non-finite one: not drawable.
+    assert!(live_frame(&built, &[x.clone(), x.clone()].concat()).is_none());
+    y[0] = f64::NAN;
+    assert!(live_frame(&built, &y).is_none());
+    assert!(live_frame(&[], &[]).is_none());
+}

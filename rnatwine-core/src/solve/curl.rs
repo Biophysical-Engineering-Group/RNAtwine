@@ -2,8 +2,11 @@
 //! circumference a crossover leaves - harmonically at the built azimuth,
 //! leaving propeller twist comparatively free.
 //!
-//! The gradient freezes the helix axis per call; this must not be "fixed",
-//! and `curl_term = true` stalls on box-type designs - keep default `false`.
+//! The gradient freezes the helix axis per call; this must not be "fixed": every result
+//! descends it. It is only an approximation of the energy, and where the approximation is
+//! most of what is left a relax stalls. The curl polish ([`crate::pipeline`]) then continues
+//! a stalled final relax with the exact gradient ([`CurlTerm::consistent`]); a relax that
+//! converges never sees it.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -217,6 +220,9 @@ pub struct CurlTerm {
     /// Per-record stiffness factors, empty for all 1: set by
     /// [`crate::model::clasp::weights`] on a clasp's stems.
     pub weights: Vec<f64>,
+    /// Differentiate the true energy, the axis refitted per evaluation, instead of the
+    /// frozen-axis energy: the curl polish only. False from [`Self::new`].
+    pub consistent: bool,
 }
 
 impl CurlTerm {
@@ -242,6 +248,7 @@ impl CurlTerm {
             n_nt: pos_built.len(),
             rest_deg,
             weights: Vec::new(),
+            consistent: false,
         }
     }
 
@@ -355,6 +362,9 @@ impl CurlTerm {
         if self.recs.is_empty() {
             return 0.0;
         }
+        if self.consistent {
+            return self.accumulate_consistent(pos, g);
+        }
         let axes = self.axes(pos);
         let e: f64 = self.e_batch(pos, &axes).iter().sum();
         let h = self.h;
@@ -394,6 +404,48 @@ impl CurlTerm {
         e
     }
 
+    /// Record `i`'s true energy, its axis refitted.
+    fn e_one(&self, pos: &Positions, i: usize) -> f64 {
+        let r = &self.recs[i];
+        let Some(u) = smoothed_axis(pos, &self.segments[r.body_a], self.min_bp) else {
+            return 0.0;
+        };
+        let Some(a) = azimuth(pos, r.pair_a, r.pair_b, u) else {
+            return 0.0;
+        };
+        let d = wrap180(a.to_degrees() - self.rest_deg[i]).to_radians();
+        0.5 * self.k * d * d * self.weights.get(i).copied().unwrap_or(1.0)
+    }
+
+    /// The true energy's gradient: per record, central differences (step `h`) over every
+    /// nucleotide its energy reads, the four flanking ones and those its axis is fitted from.
+    /// About ten times the frozen-axis cost; run only by the curl polish.
+    pub fn accumulate_consistent(&self, pos: &Positions, g: &mut [f64]) -> f64 {
+        let h = self.h;
+        let mut pw = pos.clone();
+        let mut e = 0.0;
+        for (i, r) in self.recs.iter().enumerate() {
+            e += self.e_one(pos, i);
+            let mut nts = r.axis_nt.clone();
+            nts.extend([r.pair_a.0, r.pair_a.1, r.pair_b.0, r.pair_b.1]);
+            nts.sort_unstable();
+            nts.dedup();
+            for &x in &nts {
+                for a in 0..3 {
+                    let k = x * 3 + a;
+                    let s = pw.as_mut_slice()[k];
+                    pw.as_mut_slice()[k] = s + h;
+                    let ep = self.e_one(&pw, i);
+                    pw.as_mut_slice()[k] = s - h;
+                    let em = self.e_one(&pw, i);
+                    pw.as_mut_slice()[k] = s;
+                    g[k] += (ep - em) / (2.0 * h);
+                }
+            }
+        }
+        e
+    }
+
     /// Energy and gradient, allocating the gradient.
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
@@ -420,6 +472,12 @@ impl crate::solve::Term for CurlTerm {
         let n = self.weights.iter().filter(|&&w| w != 1.0).count();
         self.weights.clear();
         n
+    }
+
+    fn set_consistent_gradient(&mut self, on: bool) -> bool {
+        let changed = self.consistent != on && !self.recs.is_empty();
+        self.consistent = on;
+        changed
     }
 }
 

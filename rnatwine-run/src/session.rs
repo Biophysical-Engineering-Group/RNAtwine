@@ -222,9 +222,124 @@ impl Solved {
     }
 }
 
+/// What a running solve tells the view besides its iterates: the stage it is in, and for an
+/// assembly the model its iterates are positions of (several copies, which the one-copy
+/// drawing on screen is not).
+/// One finished conformer of a conformer search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateScore {
+    /// Its place in the search, from 1.
+    pub k: usize,
+    pub label: String,
+    /// The energy conformers are ranked on: the soft-clasp fold's when the clasp rule ran,
+    /// else the final energy. `NaN` when abandoned.
+    pub energy: f64,
+    /// Its gradient ratio is at most the stall threshold; only converged conformers can be
+    /// kept while any converged.
+    pub converged: bool,
+    /// Abandoned at the end of the rigid-body drive, this many times the lowest energy there
+    /// among it and the conformers before it ([`Flags::junction_state_cut`]); never scored.
+    pub abandoned: Option<f64>,
+}
+
+/// A conformer (junction-state) search in progress: every stacking state is solved, several
+/// at once, and the lowest-energy converged one is kept ([`solve_junction_states`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StateSearch {
+    /// Conformers to solve.
+    pub n: usize,
+    /// Those solving now, by place (from 1); the view follows the first.
+    pub running: Vec<usize>,
+    /// The label of the one the view follows.
+    pub label: String,
+    /// Every conformer finished so far, in place order.
+    pub done: Vec<StateScore>,
+    /// The abandon ratio in force, 0 for none.
+    pub cut: f64,
+}
+
+impl StateSearch {
+    /// The best conformer so far under the search's own rule: the lowest energy among the
+    /// converged scored ones, or among all scored when none converged yet.
+    #[must_use]
+    pub fn best(&self) -> Option<&StateScore> {
+        let scored = || self.done.iter().filter(|s| s.abandoned.is_none());
+        let any = scored().any(|s| s.converged);
+        scored().filter(|s| !any || s.converged).min_by(|a, b| a.energy.total_cmp(&b.energy))
+    }
+
+    /// Short form for the line over the view: `conformer 3 of 8`, the one drawn.
+    #[must_use]
+    pub fn short(&self) -> String {
+        format!("conformer {} of {}", self.running.first().copied().unwrap_or(0), self.n)
+    }
+
+    /// The status line: what is solving, how many are scored or abandoned, the best so far,
+    /// and the rule.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let run = match self.running.as_slice() {
+            [] => "none solving".to_string(),
+            [k] => format!("solving {k} ({})", self.label),
+            ks => format!(
+                "solving {} at once ({}; the view follows {})",
+                ks.len(),
+                ks.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+                ks[0]
+            ),
+        };
+        let mut t = format!("conformer search, {} conformers: {run}; ", self.n);
+        let scored = self.done.iter().filter(|s| s.abandoned.is_none()).count();
+        let abandoned = self.done.len() - scored;
+        let stalled = self.done.iter().filter(|s| s.abandoned.is_none() && !s.converged).count();
+        match self.best() {
+            None => t.push_str("none scored yet"),
+            Some(b) => t.push_str(&format!(
+                "{scored} scored{}, lowest so far {} (E {:.3}{})",
+                if stalled > 0 { format!(", {stalled} stalled") } else { String::new() },
+                b.label,
+                b.energy,
+                if b.converged { "" } else { ", not converged" }
+            )),
+        }
+        if abandoned > 0 {
+            t.push_str(&format!(
+                "; {abandoned} abandoned (over {}x the lowest after the rigid-body drive)",
+                self.cut
+            ));
+        }
+        t.push_str(&format!(
+            "; after all {}, the lowest-energy converged conformer is kept",
+            self.n
+        ));
+        t
+    }
+}
+
+/// Asked at the end of a fold's rigid-body drive with the drive's last energy; `false`
+/// abandons the fold ([`solve_junction_states`]'s cut).
+pub type Gate = Arc<dyn Fn(f64) -> bool + Send + Sync>;
+
+#[derive(Default)]
+pub struct Live {
+    /// The checkpoint gate, when a conformer search installed one.
+    pub gate: Option<Gate>,
+    /// A conformer search's progress, when the relax is one (`None` otherwise).
+    pub search: Option<StateSearch>,
+    /// Build [`Self::start`] for an assembly: a view is watching. The CLI's progress printer
+    /// leaves it off and pays nothing for it.
+    pub want_start: bool,
+    /// The fold's current stage ("final relax"); empty before the first.
+    pub phase: String,
+    /// The assembled model at the geometry its fold starts from, drawn as the reference
+    /// ([`crate::scene::Scene::pos_built`]) its live iterates are superposed on. Taken once.
+    pub start: Option<Box<crate::scene::Scene>>,
+}
+
 /// The observer the worker installs: polls the cancel flag, publishes progress
 /// and periodically snapshots the geometry for the live preview.
 struct WorkerObserver {
+    live: Arc<Mutex<Live>>,
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<Progress>,
     /// Free-vertex coordinates at the last snapshot, for the live preview.
@@ -234,6 +349,8 @@ struct WorkerObserver {
     /// Iterations between progress messages; one message per iterate costs more than the solve.
     report_every: usize,
     counter: Arc<AtomicUsize>,
+    /// The last iterate's energy, which a checkpoint gate is asked about.
+    last_energy: f64,
 }
 
 impl Observer for WorkerObserver {
@@ -241,6 +358,7 @@ impl Observer for WorkerObserver {
         if self.cancel.load(Ordering::Relaxed) {
             return Control::Stop;
         }
+        self.last_energy = p.energy;
         if p.n_iter.is_multiple_of(self.report_every) {
             // A closed channel means the UI is gone; the send result is
             // deliberately ignored rather than treated as a reason to stop.
@@ -251,13 +369,32 @@ impl Observer for WorkerObserver {
                 grad_inf: p.grad_inf,
             });
         }
-        if p.n_iter.is_multiple_of(self.every) {
+        if p.n_iter.is_multiple_of(self.every) && !p.x.is_empty() {
             if let Ok(mut g) = self.preview.lock() {
                 *g = Some(p.x.to_vec());
             }
             self.counter.fetch_add(1, Ordering::Relaxed);
         }
         Control::Continue
+    }
+
+    fn wants_x(&self, n_iter: usize) -> bool {
+        n_iter.is_multiple_of(self.every)
+    }
+
+    fn on_phase(&mut self, phase: &str) {
+        if let Ok(mut l) = self.live.lock() {
+            l.phase = phase.to_string();
+        }
+    }
+
+    fn on_checkpoint(&mut self, _name: &str) -> Control {
+        // Taken out of the lock: the gate may wait on the conformers before this one.
+        let gate = self.live.lock().ok().and_then(|l| l.gate.clone());
+        match gate {
+            Some(g) if !g(self.last_energy) => Control::Stop,
+            _ => Control::Continue,
+        }
     }
 }
 
@@ -273,6 +410,7 @@ pub struct SolveHandle {
     cancel: Arc<AtomicBool>,
     preview: Arc<Mutex<Option<Vec<f64>>>>,
     snapshots: Arc<AtomicUsize>,
+    live: Arc<Mutex<Live>>,
     /// The most recent progress seen, so a UI polling at frame rate loses nothing.
     pub last: Option<Progress>,
     /// Set once the result has been taken.
@@ -299,25 +437,33 @@ impl SolveHandle {
         let cancel = Arc::new(AtomicBool::new(false));
         let preview = Arc::new(Mutex::new(None));
         let snapshots = Arc::new(AtomicUsize::new(0));
+        let live = Arc::new(Mutex::new(Live { want_start: true, ..Live::default() }));
 
         let c = Arc::clone(&cancel);
         let pv = Arc::clone(&preview);
         let sn = Arc::clone(&snapshots);
+        let lv = Arc::clone(&live);
         std::thread::spawn(move || {
             let out = run_solve(
                 &files,
                 &flags,
                 reference.as_ref(),
                 assembly.as_ref(),
-                &ptx,
-                &c,
-                &pv,
-                &sn,
+                (&ptx, &c, &pv, &sn, &lv),
             );
             let _ = rtx.send(out);
         });
 
-        Self { progress: prx, result: rrx, cancel, preview, snapshots, last: None, finished: false }
+        Self {
+            progress: prx,
+            result: rrx,
+            cancel,
+            preview,
+            snapshots,
+            live,
+            last: None,
+            finished: false,
+        }
     }
 
     /// Spawn a GROWTH run, units added one at a time and relaxed between, reporting like
@@ -334,16 +480,28 @@ impl SolveHandle {
         let cancel = Arc::new(AtomicBool::new(false));
         let preview = Arc::new(Mutex::new(None));
         let snapshots = Arc::new(AtomicUsize::new(0));
+        let live = Arc::new(Mutex::new(Live { want_start: true, ..Live::default() }));
 
         let c = Arc::clone(&cancel);
         let pv = Arc::clone(&preview);
         let sn = Arc::clone(&snapshots);
+        let lv = Arc::clone(&live);
         std::thread::spawn(move || {
-            let out = run_grow(&files, &flags, reference.as_ref(), params, &ptx, &c, &pv, &sn);
+            let out =
+                run_grow(&files, &flags, reference.as_ref(), params, (&ptx, &c, &pv, &sn, &lv));
             let _ = rtx.send(out);
         });
 
-        Self { progress: prx, result: rrx, cancel, preview, snapshots, last: None, finished: false }
+        Self {
+            progress: prx,
+            result: rrx,
+            cancel,
+            preview,
+            snapshots,
+            live,
+            last: None,
+            finished: false,
+        }
     }
 
     /// Ask the solve to stop at its next iterate.
@@ -387,6 +545,33 @@ impl SolveHandle {
     #[must_use]
     pub fn n_snapshots(&self) -> usize {
         self.snapshots.load(Ordering::Relaxed)
+    }
+
+    /// The stage the fold is in ("final relax"), prefixed by the conformer when the relax is a
+    /// conformer search ("conformer 3 of 8, final relax"); empty before the first.
+    #[must_use]
+    pub fn phase(&self) -> String {
+        self.live
+            .lock()
+            .map(|l| match &l.search {
+                Some(s) if l.phase.is_empty() => s.short(),
+                Some(s) => format!("{}, {}", s.short(), l.phase),
+                None => l.phase.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// The conformer search's progress, when the relax is one.
+    #[must_use]
+    pub fn search(&self) -> Option<StateSearch> {
+        self.live.lock().ok().and_then(|l| l.search.clone())
+    }
+
+    /// The assembled model the live iterates belong to, once, when an assembly's fold starts
+    /// (each unit of a growth run, each junction state of a search, sends its own).
+    #[must_use]
+    pub fn take_start_scene(&self) -> Option<crate::scene::Scene> {
+        self.live.lock().ok().and_then(|mut l| l.start.take()).map(|b| *b)
     }
 }
 
@@ -523,12 +708,9 @@ fn run_solve(
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     assembly: Option<&AssemblySpec>,
-    tx: &mpsc::Sender<Progress>,
-    cancel: &Arc<AtomicBool>,
-    preview: &Arc<Mutex<Option<Vec<f64>>>>,
-    snapshots: &Arc<AtomicUsize>,
+    wiring: Wiring<'_>,
 ) -> SolveOutcome {
-    let wiring = Some((tx, cancel, preview, snapshots));
+    let wiring = Some(wiring);
     match solve_blocking_assembled(files, flags, reference, assembly, None, wiring) {
         Ok(Some(s)) => SolveOutcome::Done(Box::new(s)),
         Ok(None) => SolveOutcome::Cancelled { n_iter: 0 },
@@ -541,6 +723,7 @@ type Wiring<'a> = (
     &'a Arc<AtomicBool>,
     &'a Arc<Mutex<Option<Vec<f64>>>>,
     &'a Arc<AtomicUsize>,
+    &'a Arc<Mutex<Live>>,
 );
 
 /// Build, assemble, fold and score a design on the calling thread; `Ok(None)` if cancelled.
@@ -632,12 +815,9 @@ fn run_grow(
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     p: GrowthParams,
-    tx: &mpsc::Sender<Progress>,
-    cancel: &Arc<AtomicBool>,
-    preview: &Arc<Mutex<Option<Vec<f64>>>>,
-    snapshots: &Arc<AtomicUsize>,
+    wiring: Wiring<'_>,
 ) -> SolveOutcome {
-    let wiring = Some((tx, cancel, preview, snapshots));
+    let wiring = Some(wiring);
     let target = match p.target_mg_ml {
         Some(c) => match occupancy_target_for_design(files, c) {
             Ok((occ, _)) => Some(occ),
@@ -1602,6 +1782,7 @@ pub fn solve_with_progress(
     let cancel = Arc::new(AtomicBool::new(false));
     let preview = Arc::new(Mutex::new(None));
     let counter = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(Mutex::new(Live::default()));
     let t0 = std::time::Instant::now();
     let printer = std::thread::spawn(move || {
         let mut last = 0.0f64;
@@ -1622,7 +1803,7 @@ pub fn solve_with_progress(
         reference,
         assembly,
         None,
-        Some((&tx, &cancel, &preview, &counter)),
+        Some((&tx, &cancel, &preview, &counter, &live)),
     );
     drop(tx);
     let _ = printer.join();
@@ -1657,6 +1838,19 @@ pub enum BuildSpec<'a> {
     Unrestrained(&'a [String], &'a [rnatwine_core::model::junction_state::JunctionPivot]),
 }
 
+/// `clasp_isomer_other` once `next` is opened after `previous`: kept for the same design,
+/// cleared for another, since its keys name the previous design's loops (a loop of the same
+/// name in the next design is a different loop). Returns the value and, when something was
+/// cleared, the keys that were.
+#[must_use]
+pub fn isomers_on_open(value: &str, previous: Option<&str>, next: &str) -> (String, Vec<String>) {
+    if previous == Some(next) {
+        return (value.to_string(), Vec::new());
+    }
+    let keys = rnatwine_core::model::clasp::isomer_keys(value);
+    (String::new(), keys.into_iter().map(str::to_string).collect())
+}
+
 /// Relax ONE copy under `flags` with every joined site left unrestrained; `None` for a
 /// single copy, which has nothing to measure against.
 ///
@@ -1668,6 +1862,21 @@ pub fn copy_baseline(
     reference: Option<&(PathBuf, PathBuf)>,
     spec: &AssemblySpec,
 ) -> Result<Option<CopyBaseline>> {
+    copy_baseline_cancellable(files, flags, reference, spec, None)
+}
+
+/// [`copy_baseline`] stopped by `cancel` (an error once it is set: the reference is not
+/// reached). Its iterates are not the run's progress and are never published.
+///
+/// # Errors
+/// As [`copy_baseline`], or cancelled.
+pub fn copy_baseline_cancellable(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Option<CopyBaseline>> {
     if spec.copies < 2 {
         return Ok(None);
     }
@@ -1675,17 +1884,22 @@ pub fn copy_baseline(
         spec.joins.iter().flat_map(|j| [j.a.site.clone(), j.b.site.clone()]).collect();
     keys.sort_unstable();
     keys.dedup();
-    // No wiring: this solve's iterates are not the run's progress, and cancelling it would
-    // report the assembly as cancelled.
+    // Its own wiring, sharing only the run's cancel flag: this solve's iterates are not the
+    // run's progress, and nothing of it is published.
+    let (tx, _rx) = mpsc::channel();
+    let (preview, snapshots) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)));
+    let live = Arc::new(Mutex::new(Live::default()));
+    let quiet = Arc::new(AtomicBool::new(false));
+    let c = cancel.unwrap_or(&quiet);
     let solved = solve_blocking_spec(
         files,
         flags,
         reference,
         &BuildSpec::Unrestrained(&keys, &spec.pivots),
         None,
-        None,
+        Some((&tx, c, &preview, &snapshots, &live)),
     )?
-    .context("the one-copy reference solve was cancelled, which needs an observer")?;
+    .context("the one-copy reference solve was canceled")?;
     Ok(Some(CopyBaseline {
         pos: solved.pos.clone(),
         energy: solved.energy,
@@ -1784,12 +1998,67 @@ pub fn junction_states(
     Ok(states)
 }
 
-/// Solve an assembly once per junction state and keep the lowest energy among the solves that
-/// converged (the lowest overall, with a notice, when none did). The kept result carries a
-/// notice listing every state and its energy.
+/// Where a conformer stands at the rigid-body checkpoint, for the cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Checkpoint {
+    /// Not reached yet.
+    Pending,
+    /// Reached, at this energy.
+    At(f64),
+    /// Finished (or failed, or was cancelled) without reaching it.
+    Never,
+}
+
+/// Each conformer's checkpoint and whether it is solving (0 waiting, 1 solving, 2 finished),
+/// shared by the search's workers, its gates and its monitor.
+type Board = Arc<(Mutex<(Vec<Checkpoint>, Vec<u8>)>, std::sync::Condvar)>;
+
+/// The cut's decision for conformer `k` once every conformer before it has reached the
+/// checkpoint or finished: `Some(ratio)` to abandon it, its energy over the lowest among it and
+/// those before it. `cut` 0 abandons nothing, and neither does a non-positive lowest energy.
+fn cut_ratio(at: &[Checkpoint], k: usize, cut: f64) -> Option<f64> {
+    let Checkpoint::At(e) = at[k] else { return None };
+    let lo = at[..=k]
+        .iter()
+        .filter_map(|c| if let Checkpoint::At(x) = c { Some(*x) } else { None })
+        .fold(f64::INFINITY, f64::min);
+    let r = e / lo;
+    (cut > 0.0 && lo > 0.0 && r > cut).then_some(r)
+}
+
+/// How many conformers of `n` to solve at once, and why: `set` (the flag) when at least 1;
+/// otherwise one at a time for an assembled model of `nt` nucleotides at or above
+/// [`rnatwine_core::solve::elastic::PARALLEL_TERMS_MIN_NT`], whose every solve already spreads
+/// its terms over several threads, and up to half of `cores` below it, where a solve takes one.
+#[must_use]
+pub fn conformer_workers(set: usize, n: usize, nt: usize, cores: usize) -> (usize, String) {
+    let n = n.max(1);
+    if set > 0 {
+        return (set.min(n), format!("{} at once as set", set.min(n)));
+    }
+    if nt >= rnatwine_core::solve::elastic::PARALLEL_TERMS_MIN_NT {
+        return (
+            1,
+            format!("one at a time: each solve of {nt} nt already runs on several threads"),
+        );
+    }
+    let w = (cores / 2).max(1).min(n);
+    (w, format!("{w} at once: {nt}-nt solves take one core each, at most half of {cores} cores"))
+}
+
+/// Solve an assembly once per junction state (a conformer) and keep the lowest energy among
+/// the solves that converged (the lowest overall, with a notice, when none did). The kept
+/// result carries a notice listing every conformer and its energy.
+///
+/// Conformers solve several at a time ([`conformer_workers`]), each an independent solve, so
+/// the result does not depend on how many. With [`Flags::junction_state_cut`] above 0, a
+/// conformer whose energy at the end of the rigid-body drive exceeds that many times the lowest
+/// there among it and the conformers BEFORE it is abandoned: it waits for those, so which are
+/// abandoned depends on neither timing nor the worker count. The view is fed from the
+/// lowest-numbered conformer still solving.
 ///
 /// # Errors
-/// As [`solve_blocking_spec`] on any state.
+/// As [`solve_blocking_spec`] on any conformer (the first, by place, that failed).
 pub fn solve_junction_states(
     files: &DesignFiles,
     flags: &Flags,
@@ -1799,52 +2068,255 @@ pub fn solve_junction_states(
     start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
+    use std::sync::Condvar;
     let mut inner = flags.clone();
     inner.assembly_junction_states = rnatwine_core::config::JunctionStates::Off;
-    let mut solved: Vec<(String, Solved)> = Vec::new();
-    for st in states {
-        let mut s = spec.clone();
-        s.pivots = st.clone();
-        let Some(out) = solve_blocking_spec(
-            files,
-            &inner,
-            reference,
-            &BuildSpec::Assembled(&s),
-            start_from,
-            wiring,
-        )?
-        else {
-            return Ok(None);
-        };
-        let label = if st.is_empty() {
-            "as drawn".to_string()
-        } else {
-            st.iter().map(|p| format!("{:?} {:+}", p.steps, p.turn)).collect::<Vec<_>>().join(", ")
-        };
-        solved.push((label, out));
-    }
+    let n = states.len();
+    let cut = flags.junction_state_cut;
+    // The assembled size, from the drawing's one line per nucleotide; unreadable counts as large.
+    let nt = std::fs::read_to_string(&files.dat).map_or(usize::MAX, |t| {
+        t.lines().skip(3).filter(|l| !l.trim().is_empty()).count() * spec.copies.max(1)
+    });
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let (workers, why) = conformer_workers(flags.junction_state_workers, n, nt, cores);
     let stall = rnatwine_core::solve::elastic::STALL_GRAD_RATIO;
     let converged = |s: &Solved| s.report.grad_ratio <= stall;
-    let any_converged = solved.iter().any(|(_, s)| converged(s));
     // Ranked on the fold's energy: under the clasp rule the conformer is chosen while the clasp
     // stems are soft, and the matured energy that follows describes that choice, not a new one.
     let rank = |s: &Solved| s.state.clasp_fold.as_ref().map_or(s.energy, |f| f.energy);
+    let labels: Vec<String> = states
+        .iter()
+        .map(|st| {
+            if st.is_empty() {
+                "as drawn".to_string()
+            } else {
+                st.iter()
+                    .map(|p| format!("{:?} {:+}", p.steps, p.turn))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        })
+        .collect();
+
+    // Each conformer's own wiring: its cancel (set by the run's), channel, preview and live
+    // state, which the monitor below forwards to the run's for the one the view follows.
+    let want_start = wiring.is_some_and(|(_, _, _, _, l)| l.lock().is_ok_and(|l| l.want_start));
+    let cancels: Vec<Arc<AtomicBool>> = (0..n).map(|_| Arc::new(AtomicBool::new(false))).collect();
+    let (txs, rxs): (Vec<_>, Vec<_>) = (0..n).map(|_| mpsc::channel::<Progress>()).unzip();
+    let previews: Vec<Arc<Mutex<Option<Vec<f64>>>>> =
+        (0..n).map(|_| Arc::new(Mutex::new(None))).collect();
+    let counters: Vec<Arc<AtomicUsize>> = (0..n).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+    let board: Board =
+        Arc::new((Mutex::new((vec![Checkpoint::Pending; n], vec![0; n])), Condvar::new()));
+    let abandoned: Arc<Mutex<Vec<Option<f64>>>> = Arc::new(Mutex::new(vec![None; n]));
+    let lives: Vec<Arc<Mutex<Live>>> = (0..n)
+        .map(|k| {
+            let (b, ab) = (Arc::clone(&board), Arc::clone(&abandoned));
+            let gate: Gate = Arc::new(move |e: f64| {
+                let (m, cv) = &*b;
+                let Ok(mut g) = m.lock() else { return true };
+                g.0[k] = Checkpoint::At(e);
+                cv.notify_all();
+                if cut <= 0.0 {
+                    return true;
+                }
+                while g.0[..k].contains(&Checkpoint::Pending) {
+                    let Ok(next) = cv.wait(g) else { return true };
+                    g = next;
+                }
+                match cut_ratio(&g.0, k, cut) {
+                    Some(r) => {
+                        if let Ok(mut a) = ab.lock() {
+                            a[k] = Some(r);
+                        }
+                        false
+                    }
+                    None => true,
+                }
+            });
+            Arc::new(Mutex::new(Live { want_start, gate: Some(gate), ..Live::default() }))
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<Result<Option<Solved>>>>> =
+        (0..n).map(|_| Mutex::new(None)).collect();
+
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::SeqCst);
+                if k >= n {
+                    break;
+                }
+                if let Ok(mut g) = board.0.lock() {
+                    g.1[k] = 1;
+                }
+                let mut s = spec.clone();
+                s.pivots = states[k].clone();
+                let out = solve_blocking_spec(
+                    files,
+                    &inner,
+                    reference,
+                    &BuildSpec::Assembled(&s),
+                    start_from,
+                    Some((&txs[k], &cancels[k], &previews[k], &counters[k], &lives[k])),
+                );
+                if let Ok(mut r) = results[k].lock() {
+                    *r = Some(out);
+                }
+                if let Ok(mut g) = board.0.lock() {
+                    if g.0[k] == Checkpoint::Pending {
+                        g.0[k] = Checkpoint::Never;
+                    }
+                    g.1[k] = 2;
+                }
+                board.1.notify_all();
+            });
+        }
+        // The monitor: the run's Cancel reaches every conformer, and the view is fed from the
+        // lowest-numbered one solving.
+        let mut seen = vec![0usize; n];
+        let mut focus = usize::MAX;
+        loop {
+            let (status, done_all) = match board.0.lock() {
+                Ok(g) => (g.1.clone(), g.1.iter().all(|&x| x == 2)),
+                Err(_) => break,
+            };
+            if let Some((tx, cancel, preview, snapshots, live)) = wiring {
+                if cancel.load(Ordering::Relaxed) {
+                    cancels.iter().for_each(|c| c.store(true, Ordering::Relaxed));
+                }
+                let running: Vec<usize> = (0..n).filter(|&k| status[k] == 1).collect();
+                let f = running.first().copied();
+                for (k, rx) in rxs.iter().enumerate() {
+                    let mut last = None;
+                    while let Ok(p) = rx.try_recv() {
+                        last = Some(p);
+                    }
+                    if let (Some(p), Some(fk)) = (last, f) {
+                        if k == fk {
+                            let _ = tx.send(p);
+                        }
+                    }
+                }
+                if let Some(fk) = f {
+                    let c = counters[fk].load(Ordering::Relaxed);
+                    if c != seen[fk] || fk != focus {
+                        seen[fk] = c;
+                        if let (Ok(src), Ok(mut dst)) = (previews[fk].lock(), preview.lock()) {
+                            if src.is_some() {
+                                dst.clone_from(&src);
+                                snapshots.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    focus = fk;
+                }
+                let (phase, start) = match f.map(|fk| lives[fk].lock()) {
+                    Some(Ok(mut l)) => (l.phase.clone(), l.start.take()),
+                    _ => (String::new(), None),
+                };
+                let ab = abandoned.lock().map(|a| a.clone()).unwrap_or_default();
+                let res: Vec<Option<StateScore>> = (0..n)
+                    .map(|k| {
+                        if status[k] != 2 {
+                            return None;
+                        }
+                        if let Some(r) = ab[k] {
+                            return Some(StateScore {
+                                k: k + 1,
+                                label: labels[k].clone(),
+                                energy: f64::NAN,
+                                converged: false,
+                                abandoned: Some(r),
+                            });
+                        }
+                        let g = results[k].lock().ok()?;
+                        match g.as_ref()? {
+                            Ok(Some(out)) => Some(StateScore {
+                                k: k + 1,
+                                label: labels[k].clone(),
+                                energy: rank(out),
+                                converged: converged(out),
+                                abandoned: None,
+                            }),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                if let Ok(mut l) = live.lock() {
+                    l.phase = phase;
+                    if start.is_some() {
+                        l.start = start;
+                    }
+                    l.search = Some(StateSearch {
+                        n,
+                        running: running.iter().map(|k| k + 1).collect(),
+                        label: f.map(|fk| labels[fk].clone()).unwrap_or_default(),
+                        done: res.into_iter().flatten().collect(),
+                        cut,
+                    });
+                }
+            }
+            if done_all {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+
+    if wiring.is_some_and(|(_, c, _, _, _)| c.load(Ordering::Relaxed)) {
+        return Ok(None);
+    }
+    let ab = abandoned.lock().map(|a| a.clone()).unwrap_or_default();
+    let mut solved: Vec<(usize, Solved)> = Vec::new();
+    for (k, r) in results.into_iter().enumerate() {
+        match r.into_inner().ok().flatten() {
+            Some(Ok(Some(out))) => solved.push((k, out)),
+            Some(Ok(None)) if ab[k].is_some() => {}
+            Some(Ok(None)) | None => return Ok(None),
+            Some(Err(e)) => return Err(e.context(format!("conformer {} ({})", k + 1, labels[k]))),
+        }
+    }
+    let any_converged = solved.iter().any(|(_, s)| converged(s));
     let ranked_on_fold = solved.iter().any(|(_, s)| s.state.clasp_fold.is_some());
     let best = (0..solved.len())
-        .filter(|&k| !any_converged || converged(&solved[k].1))
+        .filter(|&i| !any_converged || converged(&solved[i].1))
         .min_by(|&a, &b| rank(&solved[a].1).total_cmp(&rank(&solved[b].1)))
         .unwrap_or(0);
+    let n_ab = ab.iter().filter(|a| a.is_some()).count();
     let mut lines = vec![format!(
-        "junction states: {} solved (terminal four-way junctions whose moving pieces carry a joined \
-         site, each drawn or pivoted); kept the lowest {}energy{}",
+        "junction states: {} solved{} (terminal four-way junctions whose moving pieces carry a \
+         joined site, each drawn or pivoted; {why}); kept the lowest {}energy{}",
         solved.len(),
+        if n_ab > 0 {
+            format!(
+                ", {n_ab} abandoned over {cut}x the lowest energy after the rigid-body drive \
+                 among themselves and the conformers before them"
+            )
+        } else {
+            String::new()
+        },
         if ranked_on_fold { "fold (soft-clasp) " } else { "" },
-        if any_converged { " among the converged solves" } else { " - NONE CONVERGED, read it as unconverged" }
+        if any_converged {
+            " among the converged solves"
+        } else {
+            " - NONE CONVERGED, read it as unconverged"
+        }
     )];
-    for (k, (label, s)) in solved.iter().enumerate() {
+    let kept = solved[best].0;
+    for k in 0..n {
+        if let Some(r) = ab[k] {
+            lines.push(format!(
+                "  {:<44} abandoned after the rigid-body drive at {r:.2}x",
+                labels[k]
+            ));
+            continue;
+        }
+        let Some((_, s)) = solved.iter().find(|(i, _)| *i == k) else { continue };
         lines.push(format!(
             "  {:<44} {}E {:>12.3}  grad ratio {:.2e}{}{}",
-            label,
+            labels[k],
             s.state
                 .clasp_fold
                 .as_ref()
@@ -1852,7 +2324,7 @@ pub fn solve_junction_states(
             s.energy,
             s.report.grad_ratio,
             if converged(s) { "" } else { "  (stalled)" },
-            if k == best { "  <- kept" } else { "" }
+            if k == kept { "  <- kept" } else { "" }
         ));
     }
     let (_, mut out) = solved.swap_remove(best);
@@ -1931,8 +2403,23 @@ pub fn solve_blocking_spec(
     }
     // Ahead of the build, because the placement inside it fits the copies onto this
     // geometry. `None` for everything that assembles nothing, which is every design run.
+    // Named in the view, and stopped by the run's Cancel, though its iterates are not drawn.
     let baseline = match build {
-        BuildSpec::Assembled(spec) => copy_baseline(files, flags, reference, spec)?,
+        BuildSpec::Assembled(spec) => {
+            let cancel = wiring.map(|(_, c, _, _, live)| {
+                if spec.copies > 1 {
+                    if let Ok(mut l) = live.lock() {
+                        l.phase = "one-copy reference solve".into();
+                    }
+                }
+                c
+            });
+            match copy_baseline_cancellable(files, flags, reference, spec, cancel) {
+                Ok(b) => b,
+                Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
         BuildSpec::Design | BuildSpec::Unrestrained(..) => None,
     };
     // A lattice's Staged template: the same one-copy solve through its pre-relax ramps only (the
@@ -1978,17 +2465,33 @@ pub fn solve_blocking_spec(
     // Copies placed from a relaxed single copy start folded; their rests stay drawn.
     let assembled_start = case.assembly.as_ref().and_then(|p| p.start_nm.clone());
     let start_from = start_from.or(assembled_start.as_ref());
+    // An assembly's iterates are positions of every copy, so the view needs the assembled
+    // model to draw them on: built here, at the fold's start, on the worker. Not for one copy,
+    // which the drawing on screen already is.
+    if let Some((_, _, _, _, live)) = wiring {
+        let wanted = live.lock().is_ok_and(|l| l.want_start);
+        if wanted && case.assembly.as_ref().is_some_and(|a| a.copies > 1) {
+            let start = start_from.cloned().unwrap_or_else(|| case.pos_built.clone());
+            if let Ok(s) = crate::loader::scene_at(&files.name, &case, flags, &start) {
+                if let Ok(mut l) = live.lock() {
+                    l.start = Some(Box::new(s));
+                }
+            }
+        }
+    }
 
     let t1 = std::time::Instant::now();
     let mut state = AssemblyState::default();
-    let outcome = if let Some((tx, cancel, preview, snapshots)) = wiring {
+    let outcome = if let Some((tx, cancel, preview, snapshots, live)) = wiring {
         let mut obs = WorkerObserver {
+            live: Arc::clone(live),
             cancel: Arc::clone(cancel),
             tx: tx.clone(),
             preview: Arc::clone(preview),
             every: PREVIEW_EVERY,
             report_every: REPORT_EVERY,
             counter: Arc::clone(snapshots),
+            last_energy: f64::NAN,
         };
         pipeline::fold_plain_observed(&mut case, flags, &mut state, start_from, &mut obs)
     } else {
@@ -2345,11 +2848,11 @@ impl ExportSummary {
         for k in &a.skipped_unplaced_flank {
             v.push(format!("  skipped {k}: a flanking nucleotide the fit needs is unplaced"));
         }
-        if !a.bound_declarations.is_empty() {
+        if !a.unmatched_declarations.is_empty() {
             v.push(format!(
-                "  {} fully-declared loop(s) carry this scaffold and are left to the KL passes: {}",
-                a.bound_declarations.len(),
-                a.bound_declarations.join(", ")
+                "  {} declared four-pair loop(s) with a half off the aKL scaffold, not placed as aKL units: {}",
+                a.unmatched_declarations.len(),
+                a.unmatched_declarations.join(", ")
             ));
         }
         for f in &a.fits {
@@ -2409,7 +2912,7 @@ pub fn export_pdb(
 ) -> Result<ExportSummary> {
     let pos_ang = to_angstrom(pos_nm);
     let (top, txt) = files.texts();
-    let opts = export_options(flags);
+    let opts = export_options_for(files, case, flags);
     let rep = rnatwine_pdb::export_pdb(
         case,
         &pos_ang,
@@ -2432,6 +2935,124 @@ pub fn export_pdb(
 #[must_use]
 pub fn export_title(files: &DesignFiles) -> String {
     format!("RNAtwine {}", files.name)
+}
+
+/// [`export_options`] plus the grafts of an imported design: its locked motifs'
+/// (`<stem>.locks.toml`) residues from the atoms read (`<stem>.locked_atoms.pdb`), carried
+/// onto the current sites. A design with no lock file gets [`export_options`] unchanged.
+#[must_use]
+pub fn export_options_for(
+    files: &DesignFiles,
+    case: &RelaxationCase,
+    flags: &Flags,
+) -> rnatwine_pdb::ExportOptions {
+    let mut o = export_options(flags);
+    o.grafts = import_grafts(&files.dat, case);
+    o.loop_source = import_loop_atoms(&files.dat, case);
+    o
+}
+
+/// Residues of an import's atom side file by design index: chain `A` + k holds indices
+/// `10000 k` on, residue number = index within the block + 1.
+fn atoms_by_index(
+    text: &str,
+) -> std::collections::BTreeMap<usize, rnatwine_pdb::residues::Residue> {
+    let mut by_res: std::collections::BTreeMap<usize, rnatwine_pdb::residues::Residue> =
+        Default::default();
+    for l in text.lines().filter(|l| l.starts_with("ATOM") && l.len() >= 54) {
+        let (Ok(num), Ok(x), Ok(y), Ok(z)) = (
+            l[22..26].trim().parse::<usize>(),
+            l[30..38].trim().parse::<f64>(),
+            l[38..46].trim().parse::<f64>(),
+            l[46..54].trim().parse::<f64>(),
+        ) else {
+            continue;
+        };
+        let block = l.as_bytes()[21].saturating_sub(b'A') as usize;
+        let Some(i) = (block * 10_000 + num).checked_sub(1) else { continue };
+        by_res.entry(i).or_default().push((l[12..16].trim().to_string(), [x, y, z]));
+    }
+    by_res
+}
+
+/// An imported design's residues outside its stems as read (`<stem>.loop_atoms.pdb`), with
+/// every site as imported; `None` when the design has no such file.
+#[must_use]
+pub fn import_loop_atoms(
+    dat: &Path,
+    case: &RelaxationCase,
+) -> Option<rnatwine_pdb::place::SourceAtoms> {
+    let stem = dat.file_stem()?.to_string_lossy().into_owned();
+    let text =
+        std::fs::read_to_string(dat.with_file_name(format!("{stem}.loop_atoms.pdb"))).ok()?;
+    let n = case.pos_built.len();
+    let residues: std::collections::BTreeMap<usize, rnatwine_pdb::residues::Residue> =
+        atoms_by_index(&text).into_iter().filter(|(i, a)| *i < n && !a.is_empty()).collect();
+    (!residues.is_empty()).then(|| rnatwine_pdb::place::SourceAtoms {
+        residues,
+        built_ang: (0..n).map(|i| case.pos_built.row(i).map(|v| v * 10.0)).collect(),
+    })
+}
+
+/// The grafts declared beside an imported design; empty when there are none or they do not read.
+#[must_use]
+pub fn import_grafts(dat: &Path, case: &RelaxationCase) -> Vec<rnatwine_pdb::place::Graft> {
+    let locks = rnatwine_core::io::locks::path_beside(dat);
+    let stem = dat.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let atoms_path = dat.with_file_name(format!("{stem}.locked_atoms.pdb"));
+    let (Ok(lt), Ok(at)) = (std::fs::read_to_string(&locks), std::fs::read_to_string(&atoms_path))
+    else {
+        return Vec::new();
+    };
+    let Ok(table) = lt.parse::<toml::Table>() else { return Vec::new() };
+    let by_res = atoms_by_index(&at);
+    let n = case.pos_built.len();
+    let idx =
+        |v: &toml::Value| v.as_integer().and_then(|i| usize::try_from(i).ok()).filter(|&i| i < n);
+    // A ligand's contact residues and their pair partners keep their measured atoms.
+    let mut partner = vec![usize::MAX; n];
+    for &(i, j) in &case.pairs {
+        if i < n && j < n {
+            partner[i] = j;
+            partner[j] = i;
+        }
+    }
+    let manifest = crate::source_numbering::manifest_beside(dat);
+    let contacts: std::collections::BTreeSet<usize> = std::fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("ligand").and_then(toml::Value::as_array).cloned())
+        .into_iter()
+        .flatten()
+        .flat_map(|e| {
+            let c = e.get("contacts").and_then(toml::Value::as_array).cloned().unwrap_or_default();
+            c.iter().filter_map(idx).collect::<Vec<_>>()
+        })
+        .flat_map(|i| [i, partner[i]])
+        .filter(|&i| i < n)
+        .collect();
+    table
+        .get("lock")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let sites: Vec<usize> =
+                e.get("sites")?.as_array()?.iter().map(idx).collect::<Option<_>>()?;
+            Some(rnatwine_pdb::place::Graft {
+                frame_at_ang: sites
+                    .iter()
+                    .map(|&i| case.pos_built.row(i).map(|v| v * 10.0))
+                    .collect(),
+                residues: sites
+                    .iter()
+                    .filter_map(|i| by_res.get(i).map(|a| (*i, a.clone())))
+                    .collect(),
+                replace: sites.iter().copied().filter(|i| contacts.contains(i)).collect(),
+                frame_sites: sites,
+            })
+        })
+        .collect()
 }
 
 /// The export options a run's flags imply, the one place the mapping lives so the 3D view
@@ -2511,6 +3132,8 @@ fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummar
                 ("AA bulges", e.n_aa_bulges),
                 ("loop-outs", e.n_loop_outs),
                 ("hairpins", e.n_from_loops),
+                ("from input atoms", e.n_from_input),
+                ("input atoms over templates", e.n_input_over_templates),
                 ("linkers", e.n_from_linkers),
             ]
         },
@@ -2553,7 +3176,7 @@ pub fn atomistic_for(
         &to_angstrom(pos_nm),
         top.as_deref(),
         txt.as_deref(),
-        &export_options(flags),
+        &export_options_for(files, case, flags),
     )
 }
 
@@ -2586,7 +3209,7 @@ impl ExportKey {
         solve: u64,
     ) -> Result<Self> {
         let (top, txt) = files.texts();
-        let opts = export_options(flags);
+        let opts = export_options_for(files, case, flags);
         let (seq, _) = rnatwine_pdb::export::resolve_sequence(
             case,
             top.as_deref(),
@@ -2757,10 +3380,20 @@ impl AtomisticJob {
     /// Clone the inputs a build needs out of a finished solve.
     #[must_use]
     pub fn of(solved: &Solved) -> Self {
+        Self::of_geometry(solved, Geometry::Relaxed)
+    }
+
+    /// The build of `solved` from its relaxed coordinates, or from the as-built ones the relax
+    /// started from (the pre-relax structure, rebuilt at the design's own positions).
+    #[must_use]
+    pub fn of_geometry(solved: &Solved, geometry: Geometry) -> Self {
         Self {
             files: solved.files.clone(),
             case: solved.case.clone(),
-            pos: solved.pos.clone(),
+            pos: match geometry {
+                Geometry::Built => solved.case.pos_built.clone(),
+                Geometry::Relaxed => solved.pos.clone(),
+            },
             flags: solved.flags.clone(),
         }
     }

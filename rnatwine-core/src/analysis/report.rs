@@ -663,7 +663,7 @@ impl RelaxationReport {
         };
         format!(
             "{} nt | E {:.4} ({}, {} iter) | RMSD {:.3} nm | crossovers {:.2}-{:.2} A | \
-             KLs formed {}/{} (pre {}/{}, travelled {}/{}){} | stacks disturbed {}/{}, winding \
+             KLs formed {}/{} (pre {}/{}, traveled {}/{}){} | stacks disturbed {}/{}, winding \
              defects {} | clashes<0.45nm {}",
             self.n_nt,
             self.energy_final,
@@ -1045,7 +1045,7 @@ impl PoseDomainSource {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::TravelledArcs => "travelled-loop arcs",
+            Self::TravelledArcs => "traveled-loop arcs",
             Self::SequenceThirds => "sequence thirds",
             Self::SolverDomains => "solver domains",
         }

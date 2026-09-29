@@ -46,6 +46,41 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Make a design folder from a structure with no pyFuRNAce annotation: an atomistic PDB or
+    /// mmCIF, or an oxRNA configuration (`.top` + `.dat`). Pairs and kissing loops are read from
+    /// the geometry and sequence unless given; a manifest records where everything came from.
+    Import {
+        /// A `.pdb` / `.cif`, or a `.top` and a `.dat` (a lone `.dat` finds its `.top`).
+        #[arg(required = true, num_args = 1..=2)]
+        input: Vec<PathBuf>,
+        /// Design name (default: the input's file stem).
+        #[arg(long)]
+        name: Option<String>,
+        /// Output folder (default: `<input dir>/<name>`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Configuration of a trajectory to read, from 0.
+        #[arg(long, default_value_t = 0)]
+        frame: usize,
+        /// Dot-bracket to use instead of inferring pairs: a string or a file. `()` stems, other
+        /// brackets kissing loops, `&` between strands.
+        #[arg(long)]
+        dot_bracket: Option<String>,
+        /// Sequence to use instead of the input's, same length: a string or a file.
+        #[arg(long)]
+        sequence: Option<String>,
+        /// Skip the clean rebuild at the imported positions and its quality comparison.
+        #[arg(long = "no-rebuild")]
+        no_rebuild: bool,
+        /// A connector site, `KEY=FIRST-LAST` by design index or `KEY=CHAIN:FIRST-LAST` by the
+        /// PDB's numbering; repeatable.
+        #[arg(long = "site", value_name = "KEY=RANGE")]
+        sites: Vec<String>,
+        /// Decline the lock holding any of these design indices, `FIRST-LAST` or one index;
+        /// repeatable. The region then takes the model's own restraints.
+        #[arg(long = "unlock", value_name = "RANGE")]
+        unlock: Vec<String>,
+    },
     /// Read a design's files and report its topology, without solving.
     Inventory {
         /// Any file of the design; siblings are found from the stem.
@@ -115,6 +150,10 @@ enum Command {
         /// Also export an atomistic PDB from the relaxed coordinates.
         #[arg(long)]
         pdb: Option<PathBuf>,
+        /// With `--pdb`, for an imported design: write the input's chain IDs and residue
+        /// numbers, and its ligands carried with their pockets.
+        #[arg(long = "source-numbering")]
+        source_numbering: bool,
     },
     /// Export an atomistic PDB.
     ExportPdb {
@@ -134,6 +173,10 @@ enum Command {
         /// Export from the as-built coordinates instead of solving first.
         #[arg(long)]
         built: bool,
+        /// For an imported design: write the input's chain IDs and residue numbers, and its
+        /// ligands carried with their pockets.
+        #[arg(long = "source-numbering")]
+        source_numbering: bool,
         /// Write the per-piece and per-stack helical fit here as CSV.
         #[arg(long = "stack-fit-csv", value_name = "PATH")]
         stack_fit_csv: Option<PathBuf>,
@@ -304,9 +347,206 @@ enum Command {
     },
 }
 
+/// `rnatwine import`: write the design folder and print what was found.
+/// The input-versus-rebuild table `import` ends with.
+fn print_comparison(
+    src: &rnatwine_run::import::Input,
+    r: &rnatwine_run::import::ImportReport,
+) -> Result<()> {
+    use rnatwine_pdb::quality::Quality;
+    let c = rnatwine_run::import::rebuild_and_compare(src, r, &Flags::adopted())?;
+    println!(
+        "\nquality          input versus the rebuild at the imported positions ({})",
+        c.rebuild_path.display()
+    );
+    println!("  {}", Quality::header());
+    if let Some(q) = &c.input {
+        println!("  {}", q.row("input"));
+    }
+    println!("  {}", c.rebuild.row("rebuild (pre-relax)"));
+    if let Some(x) = c.c1_rms {
+        println!("  C1' rms input to rebuild {x:.2} A");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)] // one per command-line option
+fn import_cmd(
+    input: &[PathBuf],
+    name: Option<String>,
+    out: Option<PathBuf>,
+    frame: usize,
+    dot_bracket: Option<String>,
+    sequence: Option<String>,
+    sites: &[String],
+    unlock: &[String],
+    rebuild: bool,
+) -> Result<()> {
+    use rnatwine_run::import;
+    let src = import::Input::from_paths(input)?;
+    let text_or_file = |s: Option<String>| -> Result<Option<String>> {
+        Ok(match s {
+            Some(v) if std::path::Path::new(&v).is_file() => Some(std::fs::read_to_string(&v)?),
+            v => v,
+        })
+    };
+    let sites = sites
+        .iter()
+        .map(|s| {
+            s.split_once('=')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                .with_context(|| format!("--site {s:?}: expected KEY=RANGE"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let opts = import::ImportOptions {
+        name,
+        out_dir: out,
+        frame,
+        dot_bracket: text_or_file(dot_bracket)?.map(|t| {
+            // A file may carry a header or the sequence line; keep the structure line.
+            t.lines()
+                .map(str::trim)
+                .rfind(|l| !l.is_empty() && l.chars().all(|c| "().[]{}<>&".contains(c)))
+                .unwrap_or(t.trim())
+                .to_string()
+        }),
+        sequence,
+        sites,
+        unlock: unlock
+            .iter()
+            .map(|s| import::parse_unlock(s))
+            .collect::<Result<Vec<_>>>()?
+            .concat(),
+    };
+    let r = import::import(&src, &opts)?;
+    println!(
+        "imported {} -> {}",
+        input.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" + "),
+        r.paths.dat.parent().map_or(String::new(), |p| p.display().to_string())
+    );
+    println!(
+        "nucleotides      {} in {} strand(s) {:?}",
+        r.n_nt,
+        r.strand_lengths.len(),
+        r.strand_lengths
+    );
+    if let Some((m, x)) = r.fit_rms {
+        println!(
+            "template fit     median {m:.3} A, max {x:.3} A{}",
+            if r.oxrna_export { " (oxRNA export)" } else { "" }
+        );
+    }
+    if let Some((m, k)) = r.links {
+        println!(
+            "O3'-P links      median {m:.2} A, {k} stretched (> {} A)",
+            import::STRETCHED_LINK_A
+        );
+    }
+    println!("pairs            {} ({} stem pairs)", r.pair_source, r.stems.len());
+    println!("kissing loops    {}", r.loops.len());
+    for (k, l) in r.loops.iter().enumerate() {
+        let src = if r.pair_source == "inferred" { l.source.word() } else { r.pair_source };
+        let d = r.loop_drawn_nm[k];
+        let role = if d > rnatwine_core::model::loop_roles::OPEN_LOOP_NM {
+            ", opens by default"
+        } else {
+            ""
+        };
+        let class =
+            r.loop_class[k].map_or("no KL context", rnatwine_core::io::kl_context::KlClass::word);
+        let how = if r.loop_context[k] == "as found" {
+            String::new()
+        } else {
+            format!(", {}", r.loop_context[k])
+        };
+        println!(
+            "  {:<3} {}-{} / {}-{}  {class} ({src}, drawn {d:.1} nm apart{role}{how})",
+            k + 1,
+            l.fwd.0,
+            l.fwd.1,
+            l.rev.0,
+            l.rev.1
+        );
+    }
+    for h in &r.halves {
+        println!("  site {} {}-{}", h.key, h.range.0, h.range.1);
+    }
+    if !r.candidates.is_empty() {
+        println!("unpaired hairpin loops (connector candidates; name them with --site):");
+        for (a, b) in &r.candidates {
+            println!("  {a}-{b}");
+        }
+    }
+    for l in &r.locks {
+        println!(
+            "locked           {} nt at their imported geometry ({}): {}-{}",
+            l.sites.len(),
+            l.reason,
+            l.sites[0],
+            l.sites[l.sites.len() - 1]
+        );
+    }
+    if !r.context_released.is_empty() {
+        println!("not kissing loops (crossing pairs in no KL context; released, and locked where the structure has atoms):");
+        for ((f, q), why) in &r.context_released {
+            println!("  {}-{} / {}-{}  {why}", f.0, f.1, q.0, q.1);
+        }
+    }
+    if !r.seq_ambiguous.is_empty() {
+        println!("loop sequences with more than one free partner (stamped? assign with --site or a dot-bracket):");
+        for (f, q) in &r.seq_ambiguous {
+            println!("  {}-{} ~ {}-{}", f.0, f.1, q.0, q.1);
+        }
+    }
+    if !r.crossing_left.is_empty() {
+        println!("crossing helices not taken as loops: {}", r.crossing_left.len());
+    }
+    if !r.ambiguous.is_empty() {
+        println!("close calls between a stem and a crossing helix (review): {:?}", r.ambiguous);
+    }
+    for b in &r.breaks {
+        println!("strand break after {}: {}", b.after, b.reason);
+    }
+    for n in &r.notes {
+        println!("note: {n}");
+    }
+    for p in &r.patches {
+        println!("INPUT PATCHED    {p}");
+    }
+    println!("manifest         {}", r.manifest.display());
+    if let Some(l) = &r.ligands {
+        println!("ligands          {}", l.display());
+    }
+    if rebuild {
+        print_comparison(&src, &r)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Import {
+            input,
+            name,
+            out,
+            frame,
+            dot_bracket,
+            sequence,
+            no_rebuild,
+            sites,
+            unlock,
+        } => import_cmd(
+            &input,
+            name,
+            out,
+            frame,
+            dot_bracket,
+            sequence,
+            &sites,
+            &unlock,
+            !no_rebuild,
+        ),
         Command::Inventory { design } => inventory(&design),
         Command::Loops { design, config, set, role, save, tsv } => {
             loops_cmd(&design, config.as_deref(), &set, &role, save, tsv)
@@ -321,6 +561,7 @@ fn main() -> Result<()> {
             save,
             write_dat,
             pdb,
+            source_numbering,
         } => {
             // `--kl-template X` is exactly `--set kl_template_source=X`, appended
             // so an explicit `--set` of the same key wins by position.
@@ -337,19 +578,28 @@ fn main() -> Result<()> {
                 save.as_deref(),
                 write_dat.as_deref(),
                 pdb.as_deref(),
+                source_numbering,
             )
         }
-        Command::ExportPdb { design, out, config, set, reference, built, stack_fit_csv } => {
-            export_pdb(
-                &design,
-                &out,
-                config.as_deref(),
-                &set,
-                reference.as_deref(),
-                if built { Geometry::Built } else { Geometry::Relaxed },
-                stack_fit_csv.as_deref(),
-            )
-        }
+        Command::ExportPdb {
+            design,
+            out,
+            config,
+            set,
+            reference,
+            built,
+            source_numbering,
+            stack_fit_csv,
+        } => export_pdb(
+            &design,
+            &out,
+            config.as_deref(),
+            &set,
+            reference.as_deref(),
+            if built { Geometry::Built } else { Geometry::Relaxed },
+            stack_fit_csv.as_deref(),
+            source_numbering,
+        ),
         Command::Report { run } => report_from_run(&run),
         Command::Validate { design, config, set, reference, csv, export_steps, worst } => validate(
             &design,
@@ -988,7 +1238,11 @@ fn relax(
     save: Option<&Path>,
     write_dat: Option<&Path>,
     pdb: Option<&Path>,
+    source_numbering: bool,
 ) -> Result<()> {
+    if source_numbering && pdb.is_none() {
+        bail!("--source-numbering applies to the --pdb export; give --pdb too");
+    }
     let files = design_files(design, config)?;
     let flags = load_flags(config, set)?;
     let assembly = load_assembly(config)?;
@@ -1039,6 +1293,9 @@ fn relax(
     if let Some(p) = pdb {
         let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, p)?;
         println!("\nPDB export ({})", p.display());
+        if source_numbering {
+            print_source_numbering(p, &files.dat, &solved.case.pos_built, &solved.pos)?;
+        }
         println!("  {}", e.line());
         println!("  {}", e.placement_line());
         println!("  {}", e.crossover_line());
@@ -1074,7 +1331,7 @@ fn ab(
 
     let solve_arm = |flags: &Flags| -> Result<Entry> {
         let s = session::solve_blocking(&files, flags, refs.as_ref(), None, None)?
-            .context("cancelled without an observer")?;
+            .context("canceled without an observer")?;
         Ok(Entry {
             id: 0,
             design: files.name.clone(),
@@ -1114,6 +1371,21 @@ fn ab(
 
 // ── export-pdb ───────────────────────────────────────────────────────────────
 
+/// Apply [`rnatwine_run::source_numbering`] to `out` and say what it did.
+fn print_source_numbering(
+    out: &Path,
+    dat: &Path,
+    built: &rnatwine_core::geom::Positions,
+    now: &rnatwine_core::geom::Positions,
+) -> Result<()> {
+    let a = rnatwine_run::source_numbering::apply(out, dat, built, now)?;
+    println!(
+        "source numbering {} residues renumbered from the input; {} ligand(s), {} atoms, carried with their pockets",
+        a.n_residues, a.n_ligands, a.n_ligand_atoms
+    );
+    Ok(())
+}
+
 fn export_pdb(
     design: &Path,
     out: &Path,
@@ -1122,6 +1394,7 @@ fn export_pdb(
     reference: Option<&Path>,
     geometry: Geometry,
     stack_fit_csv: Option<&Path>,
+    source_numbering: bool,
 ) -> Result<()> {
     // A run file short-circuits the solve: rebuild the case from the recorded
     // paths, re-attach the recorded coordinates, export.
@@ -1144,6 +1417,9 @@ fn export_pdb(
         // The exported REMARK records use the flags stored in the run file, not
         // any flags given on the command line.
         let e = session::export_pdb(&files, &case, pos, &run.flags, out)?;
+        if source_numbering {
+            print_source_numbering(out, &files.dat, &case.pos_built, pos)?;
+        }
         println!("{} ({:?}, from a saved run — not re-solved)", files.name, geometry);
         print_arm(&run.flags);
         println!("  {}", e.line());
@@ -1171,6 +1447,9 @@ fn export_pdb(
             let case = rebuild_case(&files, &flags, refs.as_ref(), assembly.as_ref())?;
             let pos = case.pos_built.clone();
             let e = session::export_pdb(&files, &case, &pos, &flags, out)?;
+            if source_numbering {
+                print_source_numbering(out, &files.dat, &case.pos_built, &pos)?;
+            }
             println!("{} (built geometry, not relaxed)", files.name);
             println!("  {}", e.line());
             println!("  {}", e.placement_line());
@@ -1203,6 +1482,9 @@ fn export_pdb(
             print_loop_roles(&solved.loops);
             print_junction_states(&solved);
             let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, out)?;
+            if source_numbering {
+                print_source_numbering(out, &files.dat, &solved.case.pos_built, &solved.pos)?;
+            }
             println!("\nPDB export ({})", out.display());
             println!("  {}", e.line());
             println!("  {}", e.placement_line());
@@ -1371,7 +1653,7 @@ fn report_from_run(run: &Path) -> Result<()> {
             k.gap_ang,
             k.twist_error_deg,
             if k.formed { "formed " } else { "NOT reg" },
-            if k.was_closed { "pre-closed" } else { "travelled" }
+            if k.was_closed { "pre-closed" } else { "traveled" }
         );
     }
     Ok(())
@@ -1488,6 +1770,12 @@ fn print_motif_lock(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
             ml::AFORM_RUNG_BAND_NM
         );
     }
+    if rep.n_measured > 0 {
+        println!(
+            "  imported locks  {} cell(s) with measured geometry, caged as read (the drawn-motif check does not apply)",
+            rep.n_measured
+        );
+    }
     if !rep.verdicts.is_empty() {
         println!(
             "  geometry check  {} candidate(s) measured against the model's own ideal duplex, \
@@ -1505,7 +1793,7 @@ fn print_motif_lock(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
                 |(lo, hi)| format!("{} pair(s) {lo:.4}-{hi:.4} nm", v.n_pairs),
             );
             println!(
-                "    {:<14} {:>4} nt; {steps}; {pw}; closest non-neighbour {:.4} nm",
+                "    {:<14} {:>4} nt; {steps}; {pw}; closest non-neighbor {:.4} nm",
                 v.label, v.n_sites, v.closest_non_neighbour_nm
             );
             println!("    {:<14} {}", "", v.line());
@@ -1566,7 +1854,7 @@ fn termination_caveat(t: &str, stalled: bool) -> String {
             "   [CAPPED — this is NOT converged; the run hit its iteration limit]".to_string()
         }
         "abnormal" => "   [ABNORMAL — suspect whatever the energy says]".to_string(),
-        _ => "   [unrecognised label]".to_string(),
+        _ => "   [unrecognized label]".to_string(),
     }
 }
 
@@ -1978,6 +2266,19 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
                 .join("; ")
         );
     }
+    if let Some(p) = &st.curl_polish {
+        println!(
+            "curl polish       stalled final relax continued with curl's exact gradient: E {:.3} -> \
+             {:.3}, grad ratio {:.2e} -> {:.2e}, {} iteration(s), sites moved {:.3} nm rms, {}",
+            p.energy_before,
+            p.energy_after,
+            p.grad_ratio_before,
+            p.grad_ratio_after,
+            p.n_iter,
+            p.rms_move_nm,
+            if p.kept { "kept" } else { "discarded" }
+        );
+    }
     if !st.stall_kicks.is_empty() {
         println!(
             "stall kicks       {} tried on a stalled final relax, {} kept [every site displaced; a kick \
@@ -2010,6 +2311,14 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             ))
         );
     }
+    if st.n_capsule_chain_pairs > 0 {
+        println!(
+            "capsule chains    {} pair(s) along one coaxial chain, more than {} stacking steps \
+             apart, repel (capsule_chain_local): a chain cannot fold back through itself",
+            st.n_capsule_chain_pairs,
+            rnatwine_core::solve::capsule::CHAIN_OVERLAP_STEPS
+        );
+    }
     if st.n_capsule_unfloored > 0 {
         println!(
             "capsule floors    {} pair(s) between copies given the full contact distance [copies \\
@@ -2024,7 +2333,7 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
         println!(
             "motif envelope    {} caged motif(s) given {} capsule(s) over {} nucleotide(s), \
              radius {} nm [half the closest approach between two of the motif's own declared \
-             sites that are not covalent neighbours — the largest radius at which its declared \
+             sites that are not covalent neighbors — the largest radius at which its declared \
              geometry does not overlap itself]; {} eligible capsule pair(s) touch one",
             st.n_motif_envelope,
             caps,
@@ -2534,7 +2843,7 @@ fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f6
     }
     if sp.travelled_total > 0 {
         println!(
-            "  travelled       {}/{} formed   [these had to MOVE, not merely re-register — \
+            "  traveled       {}/{} formed   [these had to MOVE, not merely re-register — \
              a different failure]",
             sp.travelled_formed, sp.travelled_total
         );
@@ -2549,7 +2858,7 @@ fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f6
             k.gap_ang,
             k.twist_error_deg,
             if k.formed { "formed " } else { "NOT reg" },
-            if k.was_closed { "pre-closed" } else { "travelled" },
+            if k.was_closed { "pre-closed" } else { "traveled" },
             if mixed { format!("   [{}]", k.reference) } else { String::new() }
         );
     }

@@ -62,8 +62,10 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // assembly_join_parent_frame, assembly_clearance, backbone_rest_ideal, linker_rebuild,
     // akl_pairing_repair (retired) = 89; + assembly_junction_states = 90;
     // + propeller_live_shaft = 91; + clasp_scale, clasp_retighten = 93;
-    // + axis_bend_onset_deg, stall_kicks, stall_kick_nm = 96 (clasp_isomer_other is not one).
-    assert_eq!(knobs().len(), 96, "the editable-knob count moved");
+    // + axis_bend_onset_deg, stall_kicks, stall_kick_nm = 96 (clasp_isomer_other is not one);
+    // + curl_polish = 97, + capsule_chain_local = 98;
+    // + junction_state_workers, junction_state_cut = 100.
+    assert_eq!(knobs().len(), 100, "the editable-knob count moved");
     assert_eq!(NOT_KNOBS.len(), 4);
 }
 
@@ -280,6 +282,31 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
             validate(&f).expect("the older pre-solve validates once the drive is off");
             continue;
         }
+        // Curl off leaves the adopted polish nothing to polish: refused, and the refusal says
+        // to turn the polish off in the same edit.
+        if k.name() == "curl_term" && !f.curl_term && f.curl_polish {
+            let e = validate(&f).expect_err("the polish without curl must be refused").to_string();
+            assert!(
+                e.contains("curl_term") && e.contains("curl_polish"),
+                "the refusal must name both flags: {e}"
+            );
+            f.curl_polish = false;
+            validate(&f).expect("curl off validates once the polish is off");
+            continue;
+        }
+        // Capsules off leave the chain-local rule nothing to narrow: refused the same way.
+        if k.name() == "capsules" && !f.capsules && f.capsule_chain_local {
+            let e = validate(&f)
+                .expect_err("the chain rule without capsules must be refused")
+                .to_string();
+            assert!(
+                e.contains("capsules = false") && e.contains("capsule_chain_local"),
+                "the refusal must name both flags: {e}"
+            );
+            f.capsule_chain_local = false;
+            validate(&f).expect("capsules off validates once the chain rule is off");
+            continue;
+        }
         validate(&f)
             .unwrap_or_else(|e| panic!("{} failed to validate after an edit: {e}", k.name()));
         let back =
@@ -486,8 +513,8 @@ fn the_adopted_values_are_the_ones_the_config_file_names() {
     // Independent of `Flags::adopted()`: these are the literals in
     // configs/adopted.toml.
     let a = Flags::adopted();
-    assert_eq!(get(&a, "curl_scale"), Some(Value::Float(0.1)));
-    assert_eq!(get(&a, "propeller_scale"), Some(Value::Float(0.25)));
+    assert_eq!(get(&a, "curl_scale"), Some(Value::Float(0.05)));
+    assert_eq!(get(&a, "propeller_scale"), Some(Value::Float(0.15)));
     assert_eq!(get(&a, "k_diagonal_bend"), Some(Value::OptFloat(Some(8065.0))));
     assert_eq!(get(&a, "k_stack_scale"), Some(Value::Float(0.25)));
     assert_eq!(get(&a, "kl_bend_balance_k"), Some(Value::Float(8.0e4)));
@@ -523,6 +550,7 @@ fn a_saved_parameter_file_reloads_through_the_real_config_reader() {
     let mut f = Flags::adopted();
     f.k_stack_scale = 0.2;
     f.capsules = false;
+    f.capsule_chain_local = false;
     f.k_diagonal_bend = None;
     f.kl_stem_k = Some(1.0e4);
 

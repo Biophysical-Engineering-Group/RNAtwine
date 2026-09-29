@@ -148,7 +148,7 @@ fn main() -> Result<()> {
         println!(
             "\nPer-frame CPU instance rebuild at that size: {build_ms:.2} ms against a\n\
              {BUDGET_MS:.2} ms 60 Hz budget ({:.0}% of it). A camera move costs nothing —\n\
-             only the uniform block changes — so this is the cost of a COLOUR or\n\
+             only the uniform block changes — so this is the cost of a COLOR or\n\
              SELECTION change, not of orbiting.",
             build_ms / BUDGET_MS * 100.0
         );

@@ -289,7 +289,7 @@ fn watching_the_rounds_does_not_move_a_single_atom() {
     let strands = Strands::single(seq.len());
     let plain = relieve(&mut a, &seq, &lib, &strands);
     let mut w = Watch { rounds: Vec::new(), iterates: 0, stop_after: None };
-    let watched = relieve_observed(&mut b, &seq, &lib, &strands, &mut w).expect("not cancelled");
+    let watched = relieve_observed(&mut b, &seq, &lib, &strands, &mut w).expect("not canceled");
     assert_eq!(a, b, "the observed path moved an atom the plain path did not");
     assert_eq!(plain.rmsd_ang.to_bits(), watched.rmsd_ang.to_bits());
     assert_eq!(plain.rounds.len(), watched.rounds.len());
@@ -309,6 +309,34 @@ fn a_stop_returns_nothing_and_leaves_the_placed_coordinates_untouched() {
     let strands = Strands::single(seq.len());
     let mut w = Watch { rounds: Vec::new(), iterates: 0, stop_after: Some(0) };
     assert!(relieve_observed(&mut a, &seq, &lib, &strands, &mut w).is_none());
-    assert_eq!(a, before, "a cancelled relief wrote coordinates back anyway");
+    assert_eq!(a, before, "a canceled relief wrote coordinates back anyway");
     assert_eq!(w.rounds, vec![0], "it stopped at the round it was asked to");
+}
+
+#[test]
+fn a_held_residue_stays_put_and_the_other_opens_the_contact_alone() {
+    // The severe-contact fixture with residue 0 held: it must not move at all, and the
+    // contact still opens, by residue 2 moving further.
+    let at = 2usize;
+    let (mut free, seq, lib) = two(at, shift_for(at, 2.0));
+    let mut held = free.clone();
+    let s1 = Strands::single(seq.len());
+    let _ = relieve(&mut free, &seq, &lib, &s1);
+    let hold: BTreeSet<usize> = [0].into_iter().collect();
+    let before = held[&0].clone();
+    let rep = relieve_holding(&mut held, &seq, &lib, &s1, &hold, &mut crate::progress::NoObserver)
+        .expect("not canceled");
+    assert_eq!(held[&0], before, "a held residue moved");
+    assert!(rep.ran && closest(&held, at) > 2.4, "the contact is still {} A", closest(&held, at));
+    // And with nothing held, the holding path is the plain one, bit for bit.
+    let (mut a, _, _) = two(at, shift_for(at, 2.0));
+    let _ = relieve_holding(
+        &mut a,
+        &seq,
+        &lib,
+        &s1,
+        &BTreeSet::new(),
+        &mut crate::progress::NoObserver,
+    );
+    assert_eq!(a, free);
 }

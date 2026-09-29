@@ -64,7 +64,7 @@ fn clashes_excludes_chain_neighbours_pairs_and_their_neighbourhood() {
     let p = Positions::from_rows(&rows);
     let cl = clashes(&p, &[(0, 20)]);
     let keys: Vec<(usize, usize)> = cl.iter().map(|c| (c.i, c.j)).collect();
-    assert!(!keys.contains(&(0, 1)), "chain neighbour reported");
+    assert!(!keys.contains(&(0, 1)), "chain neighbor reported");
     assert!(!keys.contains(&(0, 20)), "base pair reported");
     assert!(keys.contains(&(0, 25)), "genuine clash missed: {keys:?}");
     // Sorted by distance, ascending.
@@ -86,7 +86,7 @@ fn the_pair_neighbourhood_exclusion_reaches_one_step_either_side() {
     let cl = clashes(&p, &[(0, 20)]);
     assert!(
         !cl.iter().any(|c| (c.i, c.j) == (1, 19)),
-        "the diagonal neighbour of a base pair was reported as a clash"
+        "the diagonal neighbor of a base pair was reported as a clash"
     );
 }
 

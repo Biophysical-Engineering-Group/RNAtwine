@@ -257,12 +257,22 @@ pub fn read_sequence(text: &str) -> Vec<char> {
         return Vec::new();
     }
     // Keep only all-base tokens - strand annotations after each sequence would otherwise be dragged in.
-    let toks: Vec<&str> = lines[1]
-        .split_whitespace()
-        .filter(|t| {
-            !t.is_empty() && !t.contains('=') && t.chars().all(|c| "ACGUTacgut".contains(c))
-        })
-        .collect();
+    let bases = |l: &str| -> Vec<String> {
+        l.split_whitespace()
+            .filter(|t| {
+                !t.is_empty() && !t.contains('=') && t.chars().all(|c| "ACGUTacgut".contains(c))
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    // The new format (`N S 5->3` header): one line per strand, 5' to 3', all of them. Any other
+    // header keeps the first line alone, as the Python reader does (see the legacy test).
+    let new_format = lines[0].split_whitespace().any(|t| t == "5->3");
+    let toks: Vec<String> = if new_format {
+        lines[1..].iter().flat_map(|l| bases(l)).collect()
+    } else {
+        bases(lines[1])
+    };
     if !toks.is_empty() {
         return toks
             .concat()
@@ -298,7 +308,9 @@ pub fn read_sequence(text: &str) -> Vec<char> {
 pub fn sequence_block(txt: &str, n_expected: usize) -> Option<Vec<char>> {
     let lines: Vec<&str> = txt.split('\n').collect();
     let i = lines.iter().position(|l| *l == "Sequence:")?;
-    let raw = lines.get(i + 1)?.trim().split_whitespace().next()?;
+    // `&` separates strands.
+    let raw: String =
+        lines.get(i + 1)?.split_whitespace().next()?.chars().filter(|&c| c != '&').collect();
     if raw.chars().count() == n_expected && raw.chars().all(|c| "ACGU".contains(c)) {
         Some(raw.chars().collect())
     } else {
@@ -309,6 +321,17 @@ pub fn sequence_block(txt: &str, n_expected: usize) -> Option<Vec<char>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multi_strand_topology_and_sequence_block_read_every_strand() {
+        let top = "7 2 5->3\nACGU type=RNA circular=false\nGGC type=RNA circular=false\n";
+        assert_eq!(read_sequence(top).iter().collect::<String>(), "ACGUGGC");
+        let txt = ">d\nSequence:\nACGU&GGC\nStructure:\n....&...\n";
+        assert_eq!(
+            sequence_block(txt, 7).map(|s| s.iter().collect::<String>()),
+            Some("ACGUGGC".into())
+        );
+    }
 
     #[test]
     fn the_pcg64_stream_matches_numpy() {

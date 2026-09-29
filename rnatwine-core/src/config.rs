@@ -272,6 +272,10 @@ pub struct Flags {
     pub k_rep: f64,
     /// Volumetric helix exclusion.
     pub capsules: bool,
+    /// Along one coaxial chain or helix, exempt from repelling only capsules within
+    /// [`crate::solve::capsule::CHAIN_OVERLAP_STEPS`] stacking steps of each other, so a chain
+    /// cannot fold back through itself. Adopted (on); the legacy set exempts a whole chain.
+    pub capsule_chain_local: bool,
     /// KL coaxial-alignment restraint.
     pub kl_coaxial: bool,
     /// Per-step twist penalty.
@@ -370,7 +374,7 @@ pub struct Flags {
     pub steric_relief: bool,
     /// Place a template half-unit at every declared alpha-kissing-loop connector instead
     /// of leaving its bulge to the generic linker. Exporter-only: no coarse term,
-    /// constant or rest is touched and `relax` is unaffected. OFF by default; see the
+    /// constant or rest is touched and `relax` is unaffected. Adopted (on); see the
     /// flag's note for the template's authority and what its placement assumes.
     pub akl_unit: bool,
     /// Rest the loop-to-stem welds on a FORMED pose, not the compressed layout.
@@ -408,6 +412,14 @@ pub struct Flags {
     pub stall_kicks: usize,
     /// Standard deviation of each site's displacement in a stall kick, nm.
     pub stall_kick_nm: f64,
+    /// Continue a stalled final relax with curl's exact gradient, before any stall kick.
+    pub curl_polish: bool,
+    /// Conformers of a junction-state search solved at once; 0 chooses from the model's size
+    /// and the machine's cores (`session::conformer_workers`).
+    pub junction_state_workers: usize,
+    /// A conformer whose energy at the end of the rigid-body drive exceeds this many times the
+    /// lowest there (among it and the conformers before it) is abandoned; 0 solves every one.
+    pub junction_state_cut: f64,
     /// Curl scale.
     pub curl_scale: f64,
     /// Bend-balance stiffness.
@@ -557,6 +569,9 @@ impl Default for Flags {
             // `fold`'s 6000.0 wins over `build_solve_model`'s None.
             k_rep: 6000.0,
             capsules: true,
+            // Adopted 2026-09-29: a whole-chain exemption let a coaxial stack fold back
+            // through itself at a one-pair step, where no bending window reaches.
+            capsule_chain_local: true,
             kl_coaxial: true,
             twist_term: true,
             // OFF by default: derived, but worsens designs with ladders (clashes, stretched helical
@@ -608,9 +623,10 @@ impl Default for Flags {
             stack_axis_smooth: 4.0,
             export_seam_span: false,
             steric_relief: true,
-            // The template is a model rather than a deposit and its placement on a free
-            // connector is an assumption, so it is asked for rather than assumed.
-            akl_unit: false,
+            // Adopted 2026-09-29: without it every alpha-kissing-loop arm is a generic linker.
+            // The template is a model rather than a deposit, and the report counts each
+            // placement on a free arm as assumed; see the flag's note.
+            akl_unit: true,
             // Term is OFF unless a config asks for it.
             kl_formed_rest: false,
             kl_diag_scale: None,
@@ -626,6 +642,9 @@ impl Default for Flags {
             axis_bend_onset_deg: 2.2,
             stall_kicks: 3,
             stall_kick_nm: 0.03,
+            curl_polish: true,
+            junction_state_workers: 0,
+            junction_state_cut: 3.0,
             curl_scale: crate::units::CURL_SCALE,
             kl_bend_balance_k: 8.0e4,
             kl_coaxial_n_stem: 6,
@@ -725,6 +744,7 @@ impl Flags {
             axis_bend_onset_deg: 0.0,
             stall_kicks: 0,
             stall_kick_nm: 0.03,
+            curl_polish: false,
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
@@ -737,11 +757,13 @@ impl Flags {
             k_stack_scale: crate::units::K_STACK_SCALE_LEGACY,
             k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND_LEGACY),
             curl_scale: crate::units::CURL_SCALE_LEGACY,
+            propeller_scale: crate::units::PROPELLER_SCALE_LEGACY,
             backbone_wall: false,
             coaxial_seam_stack: false,
             kl_flank_motif: false,
             steric_relief: false,
             akl_unit: false,
+            capsule_chain_local: false,
             // Off: this geometry reads no design export, and the two cage-boundary flags read the
             // export's cages.
             motif_lock: false,
@@ -972,8 +994,25 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "THE ONLY STERIC TERM IN THE ADOPTED SOLVED ENERGY. Turning it off removes \
              exclusion entirely and the clash counts should rise. Uses pseudo-segments so a \
-             travelling clasp, whose nucleotides are unpaired in the input, still has an \
+             traveling clasp, whose nucleotides are unpaired in the input, still has an \
              exclusion volume.",
+        ),
+    },
+    FlagSpec {
+        name: "capsule_chain_local",
+        get: |f| FlagValue::Bool(f.capsule_chain_local),
+        set: |f, v| v.boolean().map(|x| f.capsule_chain_local = x),
+        help: "solve::capsule::chain_reach — along one coaxial chain, only capsules within \
+               seven stacking steps of each other may overlap",
+        note: Some(
+            "ON in the adopted set since 2026-09-29 (off in the legacy set). Capsules on one \
+             helix or one coaxial chain were exempt from repelling each other however far \
+             apart along it they sat, so a stack whose seam no bending window reaches (a \
+             one-pair step at a kinked junction) could fold back through itself. Now two of \
+             its helix capsules are exempt only within seven stacking steps, one helix \
+             diameter; strand and motif capsules keep the whole-chain exemption. Pairs \
+             overlapping as drawn are floored at their drawn separation like every other, so \
+             the built geometry carries no new energy.",
         ),
     },
     FlagSpec {
@@ -1029,7 +1068,7 @@ pub static FLAGS: &[FlagSpec] = &[
              this term curvature costs nothing and a stack can reach turns the atomistic \
              exporter cannot build. Harmonic stiffness is B/h with B = kT*Lp (Lp ~ 60 nm); \
              above 1.2 deg/step a quartic wall rises to 100 kT at 3.15 deg/step, the \
-             inner-fibre compression limit of the atomistic duplex. DEFAULT OFF: on some panel \
+             inner-fiber compression limit of the atomistic duplex. DEFAULT OFF: on some panel \
              designs it leaves the relax unconverged at ~1e6 pN*nm with more at-bound export \
              pieces and broken joins than without it, so the coarse model cannot satisfy the \
              derived ceiling there. OFF leaves every other energy exactly as it is — the term is \
@@ -1301,7 +1340,7 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "bld::build_elastic — where a crossover edge's rest length comes from",
         note: Some(
             "deposit (the DEFAULT and the adopted setting) rests every crossover edge on \
-             units::CROSSOVER_REST_NM = 0.920 nm, the centre-of-mass crossover span of 88 \
+             units::CROSSOVER_REST_NM = 0.920 nm, the center-of-mass crossover span of 88 \
              crossovers in five deposited RNA-origami structures (PDB 7PTQ, 7QDU, 7PTS, 7PTL, \
              7PTK; sd 0.066 nm), and finds crossovers by TOPOLOGY: a covalent step whose two \
              nucleotides pair into different, non-coaxial helices, whatever its built span. \
@@ -1428,7 +1467,7 @@ pub static FLAGS: &[FlagSpec] = &[
              site the cage would cover has a finite declared coordinate; every covalent \
              step of the declared geometry lies inside the deposit envelope \
              [COVALENT_STEP_LOWER_NM, COVALENT_STEP_UPPER_NM]; and every declared pair lies \
-             between the ideal duplex's own closest non-neighbour approach (its \
+             between the ideal duplex's own closest non-neighbor approach (its \
              bend-sensitive diagonal) and the ideal rung plus one ideal strand step, with \
              no two unbonded, unpaired sites closer than the report's hard-clash cutoff. \
              Every bound is derived from the model's own ideal A-form duplex or from a \
@@ -1448,7 +1487,7 @@ pub static FLAGS: &[FlagSpec] = &[
             "A caged motif's cage declares distances between two of its OWN sites only, and \
              the stack machinery rests a base-pair step on the geometry the design drew. A \
              member of the step where the two meet — the two backbone steps, the two \
-             cross-diagonals, the bending triples centred on its four nucleotides — therefore \
+             cross-diagonals, the bending triples centered on its four nucleotides — therefore \
              has exactly one endpoint inside the cage and a rest from neither authority, so it \
              keeps whatever length the layout happened to draw. Because the covalent wall's band \
              is expressed as a deviation from an edge's OWN rest, a boundary step drawn long is \
@@ -1474,7 +1513,7 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.motif_capsule = x),
         help: "solve::capsule — a steric envelope for each caged motif",
         note: Some(
-            "solve::capsule builds its chains along HELIX centrelines, so a caged motif — \
+            "solve::capsule builds its chains along HELIX centerlines, so a caged motif — \
              which is not a helix — is covered only by the free-strand capsules the \
              full-coverage pass lays over whatever no helix reached, and those inherit the \
              COAXIAL CHAIN of the flanking helix they emerge from. Same chain means the pair \
@@ -1483,7 +1522,7 @@ pub static FLAGS: &[FlagSpec] = &[
              excludes volume against everything except itself — the cage already declares every \
              distance inside it — while the sequence-separation test still lets the immediate \
              covalent flank touch. The radius is not chosen: it is half the closest approach \
-             between two of the motif's own DECLARED sites that are not covalent neighbours \
+             between two of the motif's own DECLARED sites that are not covalent neighbors \
              (solve::capsule::motif_radius_nm), the largest radius at which the motif's declared \
              geometry does not read as overlapping itself. OFF by default: see the \
              Flags::default note for the solve it produces and the continuation that would \
@@ -1503,7 +1542,7 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "deposit (the DEFAULT) refits the sugar-phosphate atoms of the two nucleotides \
              flanking each crossover step with their bases, glycosidic bonds and C1' atoms \
-             held, under bond/angle/stereocentre restraints, a repulsion from placed atoms \
+             held, under bond/angle/stereocenter restraints, a repulsion from placed atoms \
              and a soft prior toward the deposit torsion library (88 crossovers in PDB 7PTQ, \
              7QDU, 7PTS, 7PTL, 7PTK); a fit that clashes or does not close falls back to the \
              phosphate rotation. rotate (the legacy setting) runs the phosphate rotation \
@@ -1540,7 +1579,7 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "rnatwine-pdb propagate::AXIS_SMOOTH_LAMBDA — smoothing on the walked coarse axis",
         note: Some(
             "Read only under stack_fit = \"propagated\". The axis nodes are fitted by \
-             minimising sum |node - raw|^2 + this * sum |second difference|^2, so the weight \
+             minimizing sum |node - raw|^2 + this * sum |second difference|^2, so the weight \
              is dimensionless and 0 walks the raw recovered axis. A straight axis is a fixed \
              point at any weight. Too little lets coarse-site noise into base-pair geometry; \
              too much and the export stops following the model, so the value is set by \
@@ -1556,11 +1595,11 @@ pub static FLAGS: &[FlagSpec] = &[
                structure",
         note: Some(
             "ON by default, and exporter-only: the coarse model cannot see this failure \
-             mode at all. Its hard-clash test is 0.45 nm between centre-of-mass sites and \
+             mode at all. Its hard-clash test is 0.45 nm between center-of-mass sites and \
              reports zero clashes on structures whose exported all-atom geometry holds \
              hundreds of heavy-atom pairs closer than 2.6 A — the separation deposited RNA \
              essentially never crosses (7 of 18 367 non-bonded pairs in PDB 7PTQ and 7PTL, \
-             closest 2.42 A). The pass minimises, over every placed atom, a repulsive-only \
+             closest 2.42 A). The pass minimizes, over every placed atom, a repulsive-only \
              soft core on non-bonded heavy-atom pairs (1-2, 1-3 and 1-4 pairs exempt), \
              harmonic bond lengths and bond angles at the residue library's ideal geometry, \
              and harmonic positional restraints to the placed coordinates. The positional \
@@ -1577,13 +1616,17 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "rnatwine-pdb akl_unit::place_akl_units — a template half-unit at each \
                alpha-kissing-loop connector",
         note: Some(
-            "OFF by default, on its provenance and on what its placement assumes. \
+            "ON in the adopted set since 2026-09-29 (off in the legacy set), so an alpha \
+             kissing loop's arms export as such rather than as generic linkers; each arm is \
+             placed on its own flanks, a declared loop arm by arm like a half-declared \
+             connector. The provenance and the assumption below still hold, and the export \
+             report counts every placement on an arm the solve leaves unpaired. \
              PROVENANCE: the template is a hand-built MODEL of an alpha-kissing-loop dimer, \
              reported as validated at AFM resolution — so the assembly is evidenced but the \
              ATOMIC geometry is not experimentally determined. That is weaker than the \
              cryo-EM-derived loop and branched-loop templates (PDB 7PTQ, 8TVZ), which are \
              deposits, and stronger than a layout export's drawing, which stamps one \
-             idealised width on every declared pair of a design without spread. The dimer's \
+             idealized width on every declared pair of a design without spread. The dimer's \
              two halves were aligned BY HAND, so no inter-unit transform is read off it; \
              only half the motif is used, and the partner's placement follows from the \
              A-form core. The four pairing positions are NOT copied: in the source three of \
@@ -1819,6 +1862,51 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "junction_state_workers",
+        get: |f| FlagValue::Uint(f.junction_state_workers),
+        set: |f, v| v.uint().map(|x| f.junction_state_workers = x),
+        help: "session::solve_junction_states - conformers of a junction-state search solved at \
+               once; 0 (adopted) chooses from the model's size and the machine's cores",
+        note: Some(
+            "Each conformer is an independent solve, so the kept result does not depend on this; \
+             it sets how many cores the search takes. 0 chooses: one at a time for an assembled \
+             model of 4000 nucleotides or more, whose every solve already spreads its terms \
+             over several threads (elastic::PARALLEL_TERMS_MIN_NT); below that, where a solve \
+             takes one core, up to half the cores the machine reports. A number is used as \
+             given. Memory is not the limit: a conformer takes about 15 kB per nucleotide.",
+        ),
+    },
+    FlagSpec {
+        name: "junction_state_cut",
+        get: |f| FlagValue::Float(f.junction_state_cut),
+        set: |f, v| v.float().map(|x| f.junction_state_cut = x),
+        help: "session::solve_junction_states - abandon a conformer above this many times the \
+               lowest energy at the end of the rigid-body drive; 0 solves every conformer",
+        note: Some(
+            "Compared with the lowest among the conformer and those before it in the search's \
+             order, so which conformers are abandoned depends on neither timing nor \
+             junction_state_workers. 3 from two dimer searches (12 conformers): the kept \
+             conformer was the lowest at that point in both; under this rule four were \
+             abandoned, at 15.5x, and the worst of the rest sat at 2.8x. Earlier checkpoints misrank: at the end of the staged \
+             relax the kept conformer sat 2.4x behind. An abandoned conformer is listed with \
+             its ratio and never scored. Inert without dom_bend, like the other settings of a \
+             stage that is off: no conformer reaches the checkpoint, so every one is solved.",
+        ),
+    },
+    FlagSpec {
+        name: "curl_polish",
+        get: |f| FlagValue::Bool(f.curl_polish),
+        set: |f, v| v.boolean().map(|x| f.curl_polish = x),
+        help: "pipeline - continues a stalled final relax with curl's exact gradient",
+        note: Some(
+            "Curl descends a frozen-axis gradient, an approximation of its energy; where that \
+             approximation is most of the gradient left, the relax stalls. A stalled final relax \
+             (gradient ratio above the converged range) is then continued with the exact gradient, \
+             before any stall kick, and kept on the same rule as a kick. A relax that converges \
+             is never touched.",
+        ),
+    },
+    FlagSpec {
         name: "curl_scale",
         get: |f| FlagValue::Float(f.curl_scale),
         set: |f, v| v.float().map(|x| f.curl_scale = x),
@@ -1827,10 +1915,11 @@ pub static FLAGS: &[FlagSpec] = &[
             "HAZARD, not a preference: CurlTerm's frozen-axis finite-difference gradient is NOT \
              conservative, so a line search assuming g.d < 0 implies descent can stall. Raising \
              this makes an abnormal termination more likely — check the termination label, not \
-             only the energy. The adopted 0.1 (units::CURL_SCALE) was tuned against deposited \
-             structures together with k_stack_scale and k_diagonal_bend; the legacy value is \
-             0.5. Curl must still outprice propeller rather than silence it: K_CURL * 0.1 \
-             stays above K_PROPELLER * propeller_scale.",
+             only the energy. The adopted 0.05 (units::CURL_SCALE) was tuned against deposited \
+             structures together with k_stack_scale and k_diagonal_bend, and halved from 0.1 on \
+             a screen against 7PTL, 7PTK and EMD-13592; the legacy value is 0.5. Curl \
+             must still outprice propeller rather than silence it: K_CURL * curl_scale stays \
+             above K_PROPELLER * propeller_scale (70 against 37 adopted).",
         ),
     },
     FlagSpec {
@@ -1948,7 +2037,7 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "L-BFGS-B iteration cap on the plain route",
         note: Some(
             "Not physics: this cannot move the minimum, only whether the run reaches it. A run \
-             that stops here is labelled iteration_cap and is NOT converged. Designs of a few \
+             that stops here is labeled iteration_cap and is NOT converged. Designs of a few \
              hundred nucleotides can need 20000+, so a low cap silently returns a non-minimum.",
         ),
     },
@@ -1958,9 +2047,10 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.float().map(|x| f.propeller_scale = x),
         help: "PropellerTerm scale",
         note: Some(
-            "The adopted 0.25 keeps the effective propeller stiffness (K_PROPELLER * 0.25) \
-             below the effective curl stiffness (K_CURL * curl_scale) on purpose: curl must \
-             outprice propeller, not silence it.",
+            "The adopted 0.15 (0.25 before 2026-09-29, and in the legacy set) keeps the \
+             effective propeller stiffness (K_PROPELLER * 0.15) below the effective curl \
+             stiffness (K_CURL * curl_scale) on purpose: curl must outprice propeller, not \
+             silence it.",
         ),
     },
     FlagSpec {
@@ -2027,7 +2117,7 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "motif (the DEFAULT and the adopted setting) cages EVERY loop — closed at build \
              or open — on every pair among its 12 sites at the deposited kissing-loop \
-             motif's centre-of-mass distances (model::kl_motif, from PDB 7PTQ); a closed \
+             motif's center-of-mass distances (model::kl_motif, from PDB 7PTQ); a closed \
              loop's built rung and diagonal stack edges are omitted so the cage is the only \
              restraint on those pairs. The same coordinates are the register/pose Kabsch \
              template and the formed test's twist profile and gap target; it needs no \
@@ -2051,7 +2141,7 @@ pub static FLAGS: &[FlagSpec] = &[
             "ON by default. With kl_template_source = motif, cages each caged loop's 12 \
              sites (every loop, closed at build or open) together with the two terminal base \
              pairs of each abutting stem (20 sites, \
-             190 pairs) at the motif's centre-of-mass distances, so the loop is locked to the \
+             190 pairs) at the motif's center-of-mass distances, so the loop is locked to the \
              stem ends, weld twist included, without a twist-term weld step. The unpaired \
              flank between loop and stem is not caged (kl_release_flank governs it). A stem \
              with fewer than two pairs is caged as far as it exists and reported. Refused with \
@@ -2171,7 +2261,7 @@ pub static FLAGS: &[FlagSpec] = &[
              the per_step reduction whatever curvature_scale says, because the rod energy \
              is a sum over steps. The relax reaches full stiffness through \
              AXIS_BEND_RAMP_STAGES (1e-3, 1e-2, 1e-1), each stage capped and reported, \
-             because a structure that has to reorganise globally cannot do it against the \
+             because a structure that has to reorganize globally cannot do it against the \
              calibrated constant. Attaching the term also splits every stack at its \
              register breaks, so that splitting is part of the default path. Refused \
              together with curvature_wall, whose harmonic prices the same observable about \
@@ -2230,7 +2320,7 @@ pub static FLAGS: &[FlagSpec] = &[
              relax, and the first two are what let it rotate anything. (1) Stacks are grouped \
              into DOMAINS by mechanical connectivity (solve::junction::domain_groups: crossover and inter-stack \
              backbone edges plus coaxial junctions), so a domain turns as one body instead \
-             of each helix turning against its neighbours. (2) Every unpaired nucleotide is \
+             of each helix turning against its neighbors. (2) Every unpaired nucleotide is \
              bound to the domain its backbone reaches, so a cage pull becomes a TORQUE on \
              that domain; unbound, the loop travels along its own tether and the domain \
              never moves - the report prints the reduced gradient either way and the two \
@@ -2250,7 +2340,7 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Per STAGE, not for the whole drive, and a cap rather than a target: upstream \
              runs each stage to its own solver termination. Defaults to plain_maxiter's \
-             value. A stage that spends its budget is labelled iteration_cap, which is a \
+             value. A stage that spends its budget is labeled iteration_cap, which is a \
              truncated warm start and not a failure. Refused at 0 together with \
              rigid_stage = true: zero iterations per stage would hand back the built \
              geometry and make the flag a silent no-op, which rigid_stage = false already \
@@ -2285,7 +2375,7 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.dom_bend = x),
         help: "solve::dombend::dombend_positions - a domain-bend drive before the fold",
         note: Some(
-            "ON by default. The upstream parameterisation, which rigid_stage is the \
+            "ON by default. The upstream parameterization, which rigid_stage is the \
              bend-free restriction of: six parameters per DOMAIN (three rotation in radians, \
              three translation in nm), TWO per helical stack (a Cartesian bend vector in \
              degrees of total stack bend, driving an isometric bend of that helix), and three \
@@ -2361,13 +2451,13 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "A stage is stopped once its energy drop per iteration falls below this \
              fraction of the rate it opened at, measured over blocks of \
-             DOM_BEND_STAGE_BLOCK iterations by an observer riding the minimiser - so \
+             DOM_BEND_STAGE_BLOCK iterations by an observer riding the minimizer - so \
              nothing is restarted and the correction-pair memory is never discarded. \
              Relative to the stage's own opening rate rather than absolute: the stages \
              differ by four decades in energy and the designs by two in size, so no \
              absolute rate means the same thing on two of them. The default is the end of \
              the plateau of the panel's worst forgone-work curve, which is measured, not \
-             chosen - see DOM_BEND_STAGE_STALL. A stage stopped this way is labelled \
+             chosen - see DOM_BEND_STAGE_STALL. A stage stopped this way is labeled \
              iteration_cap, since it is a bounded stop short of a minimum, and the drive's \
              own exit column says stalled. 0 runs every stage to its solver termination or \
              its cap.",
@@ -2403,7 +2493,7 @@ pub static FLAGS: &[FlagSpec] = &[
         get: |f| FlagValue::Bool(f.assembly_join_duplex),
         set: |f, v| v.boolean().map(|x| f.assembly_join_duplex = x),
         help: "model::assembly::join_geometry - force the plain A-form duplex register on \
-               every synthesised join, overriding the choice by arm type",
+               every synthesized join, overriding the choice by arm type",
         note: Some(
             "FALSE, the default, chooses the register by ARM TYPE from where the paired core \
              sits in the declared loop. A palindromic cap whose shorter flank is 5' is the \
@@ -2450,7 +2540,7 @@ pub static FLAGS: &[FlagSpec] = &[
              solves; \"all\" extends it to larger assemblies, \"off\" (the legacy set) disables \
              it. A four-way junction stacks its four helix ends in two pairings; the \
              drawing fixes one, and a copy joined through a loop on one of the junction's arms \
-             can favour the other (the junction pivots, every end staying stacked). TRUE builds \
+             can favor the other (the junction pivots, every end staying stacked). TRUE builds \
              each terminal junction whose moving pieces carry a joined site in both states \
              (model::junction_state::pivot - the other state from the drawn junction's own stack \
              and crossover geometry), solves every combination (at most 16), and keeps the \
@@ -2485,7 +2575,7 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Inert unless a config declares more than one copy, and inert again for an \
              arrangement already clear. A join seats one copy against another through an \
-             interface a few nanometres wide, so two copies whose bodies are wider than that \
+             interface a few nanometers wide, so two copies whose bodies are wider than that \
              interface start inside one another. The solve then has to escape an overlap rather \
              than close a gap. This dilates the copy centroids about the assembly centroid until \
              every pairwise separation reaches the sum of the two copies' radii, leaving each \
@@ -2549,7 +2639,7 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Per STAGE, not for the whole drive, and a cap rather than a target: upstream \
              runs each stage to its own solver termination. A stage that spends its budget is \
-             labelled iteration_cap, which is a truncated warm start and not a failure. \
+             labeled iteration_cap, which is a truncated warm start and not a failure. \
              Refused at 0 together with dom_bend = true: zero iterations per stage would hand \
              back the built geometry and make the flag a silent no-op, which dom_bend = false \
              already expresses.",
@@ -2586,7 +2676,7 @@ pub static FLAGS: &[FlagSpec] = &[
              this one is a budget rather than a formality: the stage carries eight parameters \
              per stack against the drive's six per domain, so it has more directions to \
              search and a design can genuinely spend the budget. A stage that does is \
-             labelled iteration_cap and reported as such. Refused at 0 together with \
+             labeled iteration_cap and reported as such. Refused at 0 together with \
              bend_polish = true: zero iterations would hand back the geometry the stage was \
              given and make the flag a silent no-op, which bend_polish = false already \
              expresses.",
@@ -2643,6 +2733,24 @@ impl Flags {
                 self.stall_kicks, self.stall_kick_nm
             )));
         }
+        if !(self.junction_state_cut == 0.0
+            || (self.junction_state_cut >= 1.0 && self.junction_state_cut.is_finite()))
+        {
+            return Err(Error::Inconsistent(format!(
+                "junction_state_cut = {} is not a ratio a conformer can be abandoned at: 0 solves \
+                 every conformer, and a cut is at least 1 (below that it would abandon the \
+                 lowest)",
+                self.junction_state_cut
+            )));
+        }
+        if self.curl_polish && !self.curl_term {
+            return Err(Error::Inconsistent(
+                "curl_polish = true continues a stalled relax with curl's exact gradient, and \
+                 with curl_term = false there is no curl term to polish. Set curl_polish = false \
+                 as well"
+                    .into(),
+            ));
+        }
         if self.kl_template_source != crate::model::build::TemplateChoice::Motif
             && (self.kl_weld_motif || self.kl_bkl_motif)
         {
@@ -2698,6 +2806,14 @@ impl Flags {
                 on.join(" and "),
                 fix.join(" and ")
             )));
+        }
+        if self.capsule_chain_local && !self.capsules {
+            return Err(Error::Inconsistent(
+                "capsule_chain_local = true (the default) with capsules = false narrows an \
+                 exemption of a steric term that is not built. Set capsules = true, or \
+                 capsule_chain_local = false as well"
+                    .into(),
+            ));
         }
         if self.motif_capsule && !self.capsules {
             return Err(Error::Inconsistent(
@@ -3041,7 +3157,7 @@ impl Config {
                 other => {
                     return Err(Error::Inconsistent(format!(
                         "constant {other:?} cannot be rebound; constants are read at the use \
-                         site, so an unrecognised path would be a silent no-op"
+                         site, so an unrecognized path would be a silent no-op"
                     )))
                 }
             };

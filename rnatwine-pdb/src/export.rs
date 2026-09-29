@@ -25,7 +25,7 @@ use crate::residues::{self, Residue};
 use crate::seq::RandomSequenceReport;
 
 /// Knobs on [`export`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExportOptions {
     /// Run the backbone closure pass.
     pub close_bonds: bool,
@@ -59,8 +59,16 @@ pub struct ExportOptions {
     /// by default. Off leaves the structure exactly as the closure passes left it.
     pub steric_relief: bool,
     /// Place a template half-unit at each declared alpha-kissing-loop connector; see
-    /// [`crate::akl_unit`]. Off by default, leaving those bulges to the generic linker.
+    /// [`crate::akl_unit`]. Off in [`ExportOptions::default`], leaving those bulges to the generic
+    /// linker; the adopted flag set turns it on.
     pub akl_unit: bool,
+    /// Residues whose atoms are given rather than built: an imported motif locked at its
+    /// geometry ([`crate::place::place_graft`]). Empty for a pyFuRNAce design.
+    pub grafts: Vec<crate::place::Graft>,
+    /// An imported design's residues outside its stems, as read ([`crate::place::SourceAtoms`]):
+    /// a run whose sites still fit the input is placed from them over any template, and a run
+    /// no template places always is. `None` for a pyFuRNAce design or an oxRNA configuration.
+    pub loop_source: Option<crate::place::SourceAtoms>,
 }
 
 impl Default for ExportOptions {
@@ -78,6 +86,8 @@ impl Default for ExportOptions {
             export_seam_span: false,
             kl_flank_motif: true,
             steric_relief: true,
+            grafts: Vec::new(),
+            loop_source: None,
         }
     }
 }
@@ -265,6 +275,11 @@ pub struct ExportReport {
     /// Claimed by the generic linker pass. **Nonzero is normal**: check KL coverage via
     /// `n_kl_units` against `kl_unit_runs`, never this count.
     pub n_from_linkers: usize,
+    /// Leftover runs placed from an imported design's own atoms instead of the linker.
+    pub n_from_input: usize,
+    /// Template-placed residues of an imported design replaced by its own atoms, their sites
+    /// still fitting the input ([`crate::place::SOURCE_FIT_TOL_ANG`]).
+    pub n_input_over_templates: usize,
     pub n_placed: usize,
     /// Bodies moved by the rigid refit.
     pub n_kl_refit: usize,
@@ -704,6 +719,25 @@ pub fn export_observed(
         placed.extend(at);
     }
 
+    // Imported motifs locked at their geometry: after the stacks and loop units, which keep
+    // their own residues, and before the loop and linker passes, which would rebuild these.
+    let mut grafted = std::collections::BTreeSet::new();
+    // A grafted residue whose atoms carry another base than the design (an input read under a
+    // replaced sequence) gets the design's base on its own glycosidic frame.
+    let retype = |got: Placed| -> Placed {
+        got.into_iter()
+            .map(|(i, a)| match seq.get(i).map(char::to_ascii_uppercase) {
+                Some(w @ ('A' | 'C' | 'G' | 'U')) => (i, place::retype_in_frame(&a, w, &lib)),
+                _ => (i, a),
+            })
+            .collect()
+    };
+    for g in &opts.grafts {
+        let got = retype(place::place_graft(g, &placed, pos_ang));
+        grafted.extend(got.keys().copied());
+        placed.extend(got);
+    }
+
     // ── 4. bulges and loop-outs ─────────────────────────────────────────────
     let aa =
         kl::place_aa_bulges(case, &placed, pos_ang, seq, &lib, &variants, opts.kl_flank_motif)?;
@@ -740,7 +774,22 @@ pub fn export_observed(
         leftover.push(r);
     }
     let mut n_other = 0usize;
+    let mut n_input = 0usize;
+    let mut from_input = std::collections::BTreeSet::new();
     for r in &leftover {
+        // An imported design's run, carried from its atoms by the run's sites and its flanks'.
+        if let Some(src) =
+            opts.loop_source.as_ref().filter(|s| r.iter().all(|i| s.residues.contains_key(i)))
+        {
+            let g = place::source_graft(src, r, &case.strands, false);
+            let got = retype(place::place_graft(&g, &placed, pos_ang));
+            if got.len() == r.len() {
+                n_input += got.len();
+                from_input.extend(got.keys().copied());
+                placed.extend(got);
+                continue;
+            }
+        }
         let got = place::place_linker(
             r,
             case.strands.prev(r[0]),
@@ -768,6 +817,33 @@ pub fn export_observed(
         n_refit = moved.len();
         refit_rep = rep;
         placed.extend(moved);
+    }
+    // An imported design's loops where their sites still sit as read (before a relax, all of
+    // them): its own atoms over the templates, after the refit so nothing moves them.
+    let mut n_over = 0usize;
+    if let Some(src) = &opts.loop_source {
+        let idx: Vec<usize> =
+            src.residues.keys().copied().filter(|i| *i < n && !grafted.contains(i)).collect();
+        let runs: Vec<Vec<usize>> =
+            place::contiguous_runs(&idx).iter().flat_map(|r| case.strands.split_run(r)).collect();
+        for r in runs {
+            let sites = place::run_with_flanks(&r, &case.strands);
+            let then: Vec<Vec3> =
+                sites.iter().filter_map(|&i| src.built_ang.get(i).copied()).collect();
+            let now: Vec<Vec3> = sites.iter().filter_map(|&i| pos_ang.get(i).copied()).collect();
+            if place::fit_residual(&then, &now) > place::SOURCE_FIT_TOL_ANG {
+                continue;
+            }
+            let got = retype(place::place_graft(
+                &place::source_graft(src, &r, &case.strands, true),
+                &placed,
+                pos_ang,
+            ));
+            if got.len() == r.len() {
+                n_over += got.keys().filter(|i| !from_input.contains(*i)).count();
+                placed.extend(got);
+            }
+        }
     }
     timings.refit_ms = lap();
     if obs.on_stage(Stage::Refit) == Control::Stop {
@@ -820,7 +896,9 @@ pub fn export_observed(
     // Last, so it works on the delivered geometry, and before `settle`, so the
     // crossover records report the O3'-P the file carries.
     let relief = if opts.steric_relief {
-        match crate::relief::relieve_observed(&mut placed, seq, &lib, &case.strands, obs) {
+        // Grafted residues are measured geometry around what the model does not see (a ligand):
+        // relief moves the rest around them.
+        match crate::relief::relieve_holding(&mut placed, seq, &lib, &case.strands, &grafted, obs) {
             Some(r) => r,
             None => return Ok(None),
         }
@@ -845,6 +923,8 @@ pub fn export_observed(
         n_loop_outs: n_lo,
         n_from_loops: n_loop,
         n_from_linkers: n_other,
+        n_from_input: n_input,
+        n_input_over_templates: n_over,
         n_placed: placed.len(),
         n_kl_refit: n_refit,
         n_closed: closure.n_adjusted,

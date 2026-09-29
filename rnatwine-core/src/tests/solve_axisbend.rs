@@ -356,7 +356,7 @@ fn cut_seam(model: &mut ElasticModel, pairs: &[(usize, usize)], t: usize) {
     let centres = [a1, a2, b1, b2];
     let keep: Vec<usize> =
         (0..model.bend.len()).filter(|&k| !centres.contains(&model.bend.triples[k].1)).collect();
-    assert_eq!(keep.len(), model.bend.len() - 4, "all four centres must have been there");
+    assert_eq!(keep.len(), model.bend.len() - 4, "all four centers must have been there");
     model.bend.triples = keep.iter().map(|&k| model.bend.triples[k]).collect();
     model.bend.k_bend = keep.iter().map(|&k| model.bend.k_bend[k]).collect();
     model.bend.rest_angle = keep.iter().map(|&k| model.bend.rest_angle[k]).collect();
@@ -404,7 +404,7 @@ fn what_bracing_a_seam_is_worth_as_persistence_length() {
             .into_iter()
             .filter(|t| [a1, a2, b1, b2].contains(&t.1))
             .collect();
-        assert_eq!(want.len(), 4, "four centres, one per nucleotide of the step");
+        assert_eq!(want.len(), 4, "four centers, one per nucleotide of the step");
         let base = m.bend.len();
         m.append_bend_triples(&want, &vec![units::EI_STRAND; want.len()]).expect("append");
         for t in base..m.bend.len() {

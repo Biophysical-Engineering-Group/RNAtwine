@@ -115,7 +115,8 @@ unchanged; the qualifier `converged (stalled: grad ratio 9.2e-5)` and
 `Termination::STALL_CAVEAT` are printed wherever the label is: the CLI report, the run file
 (`Summary::stalled`, `Summary::grad_ratio`; a file without them reads `false` / `NaN`), the
 app's metrics and history rows, and the A/B. After a continuation the ratio is taken
-against the built geometry under full stiffness.
+against the built geometry under full stiffness. A stall from curl's frozen-axis gradient is
+the one the curl polish addresses ([physics.md](physics.md)); the kicks follow it.
 
 ### Parallel term evaluation
 

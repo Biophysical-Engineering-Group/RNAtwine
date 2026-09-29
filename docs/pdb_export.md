@@ -21,7 +21,11 @@ correct by construction and places it on that trace, in this order:
 3. **Kissing loops** (`kl::place_kl_rigid`): one rigid library unit per loop, so the
    two-fold interface survives exactly and the difference from the coarse trace appears at
    the outer ends. Runs after the stacks and overwrites stack atoms where they overlap.
-   Then the alpha kissing-loop half-units (`akl_unit`, off by default).
+   Then the alpha kissing-loop half-units (`akl_unit`, adopted), one per arm.
+   Then an imported design's **grafts** (`place::place_graft`): locked motifs placed from the
+   atoms they were read with ([docs/pdb_import.md](pdb_import.md)). After the kissing-loop refit, an
+   imported design's loops and single strands whose sites still fit the input are placed
+   from its atoms over the templates, and a run no template places always is.
 4. **Bulges and loop-outs** (`kl::place_aa_bulges`, `place::place_loop_outs`).
 5. **Hairpins** (`place::place_hairpin`), then **everything else** (`place::place_linker`:
    one monomer at its relaxed C1', oriented at its neighbours). A free run spanning a
@@ -32,7 +36,8 @@ correct by construction and places it on that trace, in this order:
    **backbone closure** (`repair::close_backbone`) and **crossover linkage repair**
    (`repair::repair_crossover_linkage`): only the flexible backbone moves; bases stay where
    the helix and the motifs put them.
-8. **All-atom steric relief** (`relief::relieve`, on by default).
+8. **All-atom steric relief** (`relief::relieve`, on by default). Grafted residues are held
+   fixed (`relief::relieve_holding`); everything else moves around them.
 
 **The order is the algorithm.** Each pass may claim only nucleotides no earlier pass took,
 so reordering two passes silently changes who owns a contested nucleotide.
@@ -315,7 +320,17 @@ correct adenine and skips the base swap.
 
 ---
 
-## Alpha kissing-loop half-units (`akl_unit`, off by default)
+## Coordinates that do not fit a PDB
+
+A PDB coordinate column holds -999.999 to 9999.999 A (`write::PDB_COORD_RANGE`); past that a
+value runs into the next column and the file is misread. When a model reaches beyond it (a
+large tile in its design frame can), `write_pdb` translates the whole model to centre its
+bounding box on the origin and records the translation after the title
+(`write::SHIFT_REMARK`); ligands carried under `--source-numbering` move with it. A model too
+large even centred (about 2000 A along an axis) is refused with a pointer to `.cif`, which has
+no such limit and always keeps the model's own frame.
+
+## Alpha kissing-loop half-units (`akl_unit`, adopted 2026-09-29)
 
 An alpha kissing loop is a four-base-pair inter-unit interface presented inside a
 nine-nucleotide bulge. Without a template its bulge falls to the generic linker path, and the
@@ -347,6 +362,11 @@ design's own sequence (scaffold sugar-phosphate, library base ring, related by a
 shared sugar atoms). Atom names are primed, which the relief pass needs to find their bonded
 restraints.
 
+**Sites** are every half-declared connector and each half of a fully declared loop of four
+pairs, whether the solve pairs it (closed or joined) or a role opened it. The template is one
+arm's side of the interface, so a declared loop is placed arm by arm, each on its own flanks,
+and its halves are matched without the loop's own pairs.
+
 **Site matching is by topology and the conserved scaffold, never by the pairing sequence**: a
 declared pairing run that is unpaired and exactly four long; its unpaired run extends exactly
 one nucleotide 5' and four 3'; both flanking nucleotides paired with adjacent partners (a
@@ -356,14 +376,15 @@ back silently to the linker path on a new connector; keying on the scaffold fail
 
 A candidate is dropped if any of its nine nucleotides is governed by a loop, branched or
 declared-motif cage (by nucleotide span: `CageCoverage::governed` plus each locked motif's
-sites, never a type name) or already claimed; both skip classes are counted. On a single tile
-every aKL connector is unpaired, while the template evidences the bound state only, so each
-such placement is counted as `N bound-state-on-UNPAIRED (assumed, not measured)`. A fully
-declared bound pair with this scaffold goes through the kissing-loop path and is reported by
-key.
+sites, never a type name) or already claimed; both skip classes are counted. The template
+evidences the bound state only, so each placement on an arm the solve leaves unpaired (a
+half-declared connector, or a declared loop a role opened) is counted as
+`N bound-state-on-UNPAIRED (assumed, not measured)`; an arm of a loop the solve pairs is not.
+A declared four-pair loop with a half off the scaffold is placed by neither path and is
+reported by key.
 
 `AklReport` carries candidates, placements, nucleotides emitted, the bound-state-on-unpaired
-count, the core rebuild residual, skip classes, bound declarations, and per placement the
+count, the core rebuild residual, skip classes, unmatched declarations, and per placement the
 anchor-fit residual (not a defect: the flanks are A-form, the template's closing pair a
 wobble) and the two seam O3'-P distances. The coarse model is untouched.
 

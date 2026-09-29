@@ -46,6 +46,14 @@ axis_bend_onset_deg = 2.2
 # three times; a kick is kept only if it converges or ends lower at the same status.
 stall_kicks = 3
 stall_kick_nm = 0.03
+# Before any kick, a stalled final relax is continued with curl's exact gradient (curl descends a
+# frozen-axis approximation, which is what stalls it where little else is left).
+curl_polish = true
+# A dimer's conformers solved side by side when each solve takes one core (0: chosen from the
+# model's size and the machine's cores), and one far behind at the end of the rigid-body drive
+# abandoned (2026-09-29).
+junction_state_workers = 0
+junction_state_cut = 3.0
 coax_chain = false
 contact_mode = "quadratic"
 crossover_band = true
@@ -55,8 +63,13 @@ crossover_rest_source = "deposit"
 crossover_unit = "deposit"
 stack_fit = "chained"
 steric_relief = true
+# Alpha-kissing-loop arms from the template half-unit, not the generic linker (2026-09-29).
+akl_unit = true
+# Along one coaxial chain only capsules within seven stacking steps may overlap (2026-09-29).
+capsule_chain_local = true
 crossover_scale = 8.0
-curl_scale = 0.1
+# Curl halved and propeller softened on a screen against 7PTL, 7PTK and EMD-13592 (2026-09-29).
+curl_scale = 0.05
 curl_term = true
 k_diagonal_bend = 8065.0
 k_rep = 6000.0
@@ -133,7 +146,7 @@ kl_template_source = "motif"
 kl_weld_motif = true
 min_bp = 6
 plain_maxiter = 400000
-propeller_scale = 0.25
+propeller_scale = 0.15
 propeller_term = true
 seam_braces = true
 twist_axis = "one_turn"

@@ -38,6 +38,7 @@ twist_axis         = "midpoint" # the observable twist_scale = 16.0 was calibrat
 axis_bend          = false      # not inherited: the adopted path defaults it ON
 clasp_scale        = 1.0        # likewise: the recipe predates weak clasp hinges
 stall_kicks        = 0          # likewise: the recipe predates stall kicks
+curl_polish        = false      # likewise: and the curl polish
 crossover_uncapped = false      # likewise
 ss_linker_free     = false
 

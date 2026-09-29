@@ -398,7 +398,7 @@ fn a_single_stack_domain_takes_its_lever_arm_from_its_nucleotides() {
         let want =
             ids.iter().fold(0.0_f64, |m, &nt| m.max(crate::geom::norm(sub(dm.pos0.row(nt), c))));
         assert!((lever - want).abs() < 1e-12, "lever {lever} against {want}");
-        assert!(want > 1.0, "the fixture stack should be more than a nanometre long");
+        assert!(want > 1.0, "the fixture stack should be more than a nanometer long");
     }
 }
 
@@ -462,7 +462,8 @@ fn a_stage_whose_progress_collapses_exits_before_its_cap() {
     let q0 = dm.zero_params();
     // The same stage twice: once run to the solver's own termination, once with a
     // progress test that fires. Only the exit label and the iteration count may differ.
-    let full = run_stage(&mut dm, &q0, 20_000, 0, 0.0, true);
+    let full =
+        run_stage(&mut dm, &q0, 20_000, 0, 0.0, true, &mut lbfgs::NoObserver).expect("not stopped");
     // Two iterations to a block: this fixture reaches its own minimum inside one
     // 200-iteration block, so a production-sized block would leave nothing to test. The
     // block must also be SMALL against the stage, not merely smaller than it — the rate
@@ -472,7 +473,8 @@ fn a_stage_whose_progress_collapses_exits_before_its_cap() {
     // test passed in release and failed in debug on that alone. Two iterations give at
     // least four boundaries either way, which is a property of the policy rather than of
     // the arithmetic.
-    let cut = run_stage(&mut dm, &q0, 20_000, 2, 0.5, true);
+    let cut =
+        run_stage(&mut dm, &q0, 20_000, 2, 0.5, true, &mut lbfgs::NoObserver).expect("not stopped");
     assert!(cut.trace.len() >= 2, "the rate test needs two blocks to compare: {:?}", cut.trace);
     assert_eq!(full.exit, StageExit::Solver);
     assert_eq!(cut.exit, StageExit::Stalled, "the progress test never fired");

@@ -165,8 +165,8 @@ fn the_brace_rests_the_bending_triples_that_straddle_on_the_ideal_turning_angle(
             .iter()
             .position(|&(a, b, d)| b == c && a.min(d) == c - 1 && a.max(d) == c + 1)
             .expect("triple present");
-        assert!((model.bend.rest_angle[t] - turn).abs() < 1e-12, "centre {c}");
-        assert!((model.bend.l_avg[t] - step).abs() < 1e-12, "centre {c}");
+        assert!((model.bend.rest_angle[t] - turn).abs() < 1e-12, "center {c}");
+        assert!((model.bend.l_avg[t] - step).abs() < 1e-12, "center {c}");
     }
     // A triple wholly inside the cage keeps the cage's geometry.
     let inside = model

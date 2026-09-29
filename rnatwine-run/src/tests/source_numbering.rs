@@ -1,0 +1,156 @@
+use super::*;
+
+fn numbering(ids: &[(&str, i64, char)]) -> SourceNumbering {
+    SourceNumbering {
+        residues: ids
+            .iter()
+            .map(|&(c, n, i)| SourceResidue { chain: c.into(), number: n, icode: i })
+            .collect(),
+        ligands: Vec::new(),
+    }
+}
+
+/// Three residues of two atoms each, as the writer lays them out.
+const WRITTEN: &str = "TITLE     t
+ATOM      1  P     G A   1       1.000   2.000   3.000  1.00  0.00           P
+ATOM      2  C1'   G A   1       1.500   2.000   3.000  1.00  0.00           C
+ATOM      3  P     A A   2       4.000   2.000   3.000  1.00  0.00           P
+ATOM      4  C1'   A A   2       4.500   2.000   3.000  1.00  0.00           C
+TER
+ATOM      5  P     U B   3       7.000   2.000   3.000  1.00  0.00           P
+ATOM      6  C1'   U B   3       7.500   2.000   3.000  1.00  0.00           C
+TER
+END
+";
+
+#[test]
+fn origin_entries_read_chain_number_and_insertion_code() {
+    assert_eq!(
+        parse_origin("A:4000 G"),
+        Some(SourceResidue { chain: "A".into(), number: 4000, icode: ' ' })
+    );
+    assert_eq!(
+        parse_origin("AB:-3X U"),
+        Some(SourceResidue { chain: "AB".into(), number: -3, icode: 'X' })
+    );
+    assert_eq!(parse_origin("config 7"), None);
+}
+
+#[test]
+fn a_pdb_takes_the_input_numbering_and_keeps_its_coordinates() {
+    let sn = numbering(&[("C", 4041, ' '), ("C", 4042, 'A'), ("D", 1, ' ')]);
+    let (out, a) = renumber_pdb(WRITTEN, &sn, &[]).expect("renumbers");
+    assert_eq!(a, Applied { n_residues: 3, n_ligands: 0, n_ligand_atoms: 0 });
+    let atoms: Vec<&str> = out.lines().filter(|l| l.starts_with("ATOM")).collect();
+    assert_eq!(&atoms[0][21..27], "C4041 ");
+    assert_eq!(&atoms[3][21..27], "C4042A");
+    assert_eq!(&atoms[5][21..27], "D   1 ");
+    for (a, b) in atoms.iter().zip(WRITTEN.lines().filter(|l| l.starts_with("ATOM"))) {
+        assert_eq!((&a[..21], &a[27..]), (&b[..21], &b[27..]), "only the identity columns change");
+    }
+}
+
+#[test]
+fn a_pdb_refuses_what_its_columns_cannot_hold_and_a_count_mismatch() {
+    assert!(renumber_pdb(
+        WRITTEN,
+        &numbering(&[("AA", 1, ' '), ("A", 2, ' '), ("A", 3, ' ')]),
+        &[]
+    )
+    .is_err());
+    assert!(renumber_pdb(
+        WRITTEN,
+        &numbering(&[("A", 10_000, ' '), ("A", 2, ' '), ("A", 3, ' ')]),
+        &[]
+    )
+    .is_err());
+    assert!(renumber_pdb(WRITTEN, &numbering(&[("A", 1, ' '), ("A", 2, ' ')]), &[]).is_err());
+}
+
+#[test]
+fn a_ligand_follows_its_pocket_rigidly() {
+    // A pocket of four sites turned 90 degrees about z and moved: the ligand turns and moves
+    // with it, keeping its distances to the pocket.
+    let built =
+        Positions::from_rows(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    let turn = |v: [f64; 3]| [-v[1] + 2.0, v[0] - 1.0, v[2] + 0.5];
+    let now = Positions::from_rows(&(0..4).map(|i| turn(built.row(i))).collect::<Vec<_>>());
+    let lig = CarriedLigand {
+        name: "LIG".into(),
+        chain: "B".into(),
+        number: 1,
+        icode: ' ',
+        atoms: vec![("C1".into(), "C".into(), [3.0, 4.0, 5.0])],
+        pocket: vec![0, 1, 2, 3],
+    };
+    let got = carry(&[lig], &built, &now);
+    // Sites are nm and atoms A: the turn's shift is 10x in A.
+    let want = [-4.0 + 20.0, 3.0 - 10.0, 5.0 + 5.0];
+    for k in 0..3 {
+        assert!((got[0][0].2[k] - want[k]).abs() < 1e-9, "{:?} vs {want:?}", got[0][0].2);
+    }
+}
+
+#[test]
+fn ligands_are_appended_before_end_in_a_pdb_and_as_rows_in_an_mmcif() {
+    let mut sn = numbering(&[("A", 1, ' '), ("A", 2, ' '), ("B", 3, ' ')]);
+    sn.ligands.push(CarriedLigand {
+        name: "ROS".into(),
+        chain: "B".into(),
+        number: 3000,
+        icode: ' ',
+        atoms: Vec::new(),
+        pocket: Vec::new(),
+    });
+    let lig = vec![vec![("C1".to_string(), "C".to_string(), [1.0, 2.0, 3.0])]];
+    let (pdb, a) = renumber_pdb(WRITTEN, &sn, &lig).expect("pdb");
+    assert_eq!((a.n_ligands, a.n_ligand_atoms), (1, 1));
+    let tail: Vec<&str> = pdb.lines().rev().take(3).collect();
+    assert_eq!(tail[0], "END");
+    assert!(tail[2].starts_with("HETATM    7  C1  ROS B3000"), "{:?}", tail[2]);
+    let cif = "data_rnatwine\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n_atom_site.label_atom_id\n\
+_atom_site.label_comp_id\n_atom_site.label_asym_id\n_atom_site.label_entity_id\n_atom_site.label_seq_id\n_atom_site.Cartn_x\n\
+_atom_site.Cartn_y\n_atom_site.Cartn_z\n_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n_atom_site.auth_asym_id\n\
+_atom_site.auth_seq_id\n_atom_site.pdbx_PDB_model_num\n\
+ATOM 1 P P G 1 1 1 1.000 2.000 3.000 1.00 0.00 1 1 1\nATOM 2 P P A 1 1 2 4.000 2.000 3.000 1.00 0.00 1 2 1\n\
+ATOM 3 P P U 2 1 3 7.000 2.000 3.000 1.00 0.00 2 3 1\n#\n";
+    let (c, _) = renumber_cif(cif, &sn, &lig).expect("cif");
+    let rows: Vec<Vec<&str>> = c
+        .lines()
+        .filter(|l| l.starts_with("ATOM") || l.starts_with("HETATM"))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let n_cols = c.lines().filter(|l| l.starts_with("_atom_site.")).count();
+    assert!(rows.iter().all(|r| r.len() == n_cols), "every row matches the header");
+    assert_eq!((rows[2][13], rows[2][14], rows[2][15]), ("B", "3", "?"));
+    assert_eq!((rows[3][0], rows[3][1], rows[3][13], rows[3][14]), ("HETATM", "4", "B", "3000"));
+}
+
+#[test]
+fn a_translated_model_takes_its_ligands_along() {
+    // The writer moved the model by (100, -200, 0.5) to fit the columns and said so.
+    let shifted = WRITTEN.replacen(
+        "TITLE     t\n",
+        &format!("TITLE     t\n{} 100.000 -200.000 0.500 A\n", rnatwine_pdb::write::SHIFT_REMARK),
+        1,
+    );
+    let mut sn = numbering(&[("A", 1, ' '), ("A", 2, ' '), ("B", 3, ' ')]);
+    sn.ligands.push(CarriedLigand {
+        name: "ROS".into(),
+        chain: "L".into(),
+        number: 1,
+        icode: ' ',
+        atoms: Vec::new(),
+        pocket: Vec::new(),
+    });
+    let lig = vec![vec![("C1".to_string(), "C".to_string(), [1.0, 2.0, 3.0])]];
+    let (out, _) = renumber_pdb(&shifted, &sn, &lig).expect("renumbers");
+    let h = out.lines().find(|l| l.starts_with("HETATM")).expect("the ligand");
+    let x: Vec<f64> =
+        (0..3).map(|k| h[30 + 8 * k..38 + 8 * k].trim().parse().expect("number")).collect();
+    assert_eq!(x, [101.0, -198.0, 3.5]);
+    assert!(
+        out.lines().any(|l| l.starts_with(rnatwine_pdb::write::SHIFT_REMARK)),
+        "the remark stays"
+    );
+}

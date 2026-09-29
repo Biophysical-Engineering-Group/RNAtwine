@@ -360,5 +360,5 @@ fn terms_evaluated_in_parallel_give_the_serial_bits() {
     let parallel = m.energy_gradient_full(&pos, false, true);
     assert_eq!(serial.energy.to_bits(), parallel.energy.to_bits());
     assert!(serial.grad.iter().zip(&parallel.grad).all(|(a, b)| a.to_bits() == b.to_bits()));
-    assert_eq!(serial.terms, parallel.terms, "the itemisation keeps the serial order");
+    assert_eq!(serial.terms, parallel.terms, "the itemization keeps the serial order");
 }

@@ -155,6 +155,43 @@ pub trait Observer {
     /// Called once per accepted iterate, AFTER the convergence tests. [`Control::Stop`] ends
     /// the solve as [`Outcome::Cancelled`]; it cannot cancel an iterate that already converged.
     fn on_iterate(&mut self, p: &Progress<'_>) -> Control;
+
+    /// Whether this observer reads [`Progress::x`] at iterate `n_iter`. A driver that has to
+    /// build `x` (a reduced solve mapping its parameters to positions) skips that work, and
+    /// passes an empty `x`, when this is false.
+    fn wants_x(&self, _n_iter: usize) -> bool {
+        true
+    }
+
+    /// The fold names the stage it starts next ("final relax"), for a progress display.
+    fn on_phase(&mut self, _phase: &str) {}
+
+    /// The fold reached a named checkpoint ("rigid-body drive", at its end); `Stop` abandons
+    /// the fold there, which then returns cancelled. The energy is the observer's own last
+    /// iterate's.
+    fn on_checkpoint(&mut self, _name: &str) -> Control {
+        Control::Continue
+    }
+}
+
+/// A borrowed observer observes as its referent, so one of unknown size can be handed on as
+/// `&mut dyn Observer`.
+impl<O: Observer + ?Sized> Observer for &mut O {
+    fn on_iterate(&mut self, p: &Progress<'_>) -> Control {
+        (**self).on_iterate(p)
+    }
+
+    fn wants_x(&self, n_iter: usize) -> bool {
+        (**self).wants_x(n_iter)
+    }
+
+    fn on_phase(&mut self, phase: &str) {
+        (**self).on_phase(phase);
+    }
+
+    fn on_checkpoint(&mut self, name: &str) -> Control {
+        (**self).on_checkpoint(name)
+    }
 }
 
 /// An observer that watches nothing, for the plain [`minimize`] path.
@@ -165,6 +202,11 @@ impl Observer for NoObserver {
     #[inline]
     fn on_iterate(&mut self, _p: &Progress<'_>) -> Control {
         Control::Continue
+    }
+
+    #[inline]
+    fn wants_x(&self, _n_iter: usize) -> bool {
+        false
     }
 }
 

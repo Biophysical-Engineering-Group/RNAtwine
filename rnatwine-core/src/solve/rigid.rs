@@ -412,7 +412,7 @@ impl AttachReport {
     pub fn line(&self) -> String {
         format!(
             "{} of {} unpaired nt attached to a body ({} by backbone tiebreak), {} left loose; \
-             travelling-loop nt attached {}/{}",
+             traveling-loop nt attached {}/{}",
             self.n_attached,
             self.n_free_before,
             self.n_tiebreak,

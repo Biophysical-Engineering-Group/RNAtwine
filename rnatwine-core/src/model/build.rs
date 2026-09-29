@@ -1016,7 +1016,16 @@ impl CaseInputs {
         let top_path = dat_path.with_extension("top");
         let (strands, strand_notices) =
             Strands::resolve(Some(&top_path), Some(txt_path), conf.n())?;
-        let (export, export_notices) = crate::io::pyfurnace_json::read(dat_path);
+        let (mut export, mut export_notices) = crate::io::pyfurnace_json::read(dat_path);
+        // An imported design declares its locks beside it; a pyFuRNAce export wins.
+        if export.is_none() {
+            if let Some((e, notes)) =
+                crate::io::locks::read_beside(dat_path, &conf, pkf.sequence.as_deref())
+            {
+                export = e;
+                export_notices = notes;
+            }
+        }
         Ok(Self {
             conf,
             pairs,

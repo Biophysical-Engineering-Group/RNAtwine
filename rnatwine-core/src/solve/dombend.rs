@@ -639,6 +639,59 @@ pub fn relax_dombend_q(
     maxiter: usize,
     precondition: bool,
 ) -> (RelaxResult, Vec<f64>) {
+    relax_dombend_q_observed(model, q_init, gtol, maxiter, precondition, &mut lbfgs::NoObserver)
+        .expect("NoObserver cannot cancel; see lbfgs::Outcome")
+}
+
+/// Hands an outer observer each iterate of a reduced solve as positions, built only when it
+/// reads them ([`lbfgs::Observer::wants_x`]); records a stop it asks for.
+struct Forward<'a, 'o> {
+    model: &'a std::cell::RefCell<&'a mut DomainBendModel>,
+    scales: &'a [f64],
+    outer: &'o mut dyn lbfgs::Observer,
+    cancelled: bool,
+}
+
+impl Forward<'_, '_> {
+    fn forward(&mut self, p: &lbfgs::Progress<'_>) -> lbfgs::Control {
+        let flat;
+        let x: &[f64] = if self.outer.wants_x(p.n_iter) {
+            let q: Vec<f64> = p.x.iter().zip(self.scales).map(|(z, s)| z * s).collect();
+            flat = self.model.borrow().positions(&q);
+            flat.as_slice()
+        } else {
+            &[]
+        };
+        let c = self.outer.on_iterate(&lbfgs::Progress {
+            n_iter: p.n_iter,
+            n_fev: p.n_fev,
+            energy: p.energy,
+            grad_inf: p.grad_inf,
+            x,
+        });
+        if c == lbfgs::Control::Stop {
+            self.cancelled = true;
+        }
+        c
+    }
+}
+
+impl lbfgs::Observer for Forward<'_, '_> {
+    fn on_iterate(&mut self, p: &lbfgs::Progress<'_>) -> lbfgs::Control {
+        self.forward(p)
+    }
+}
+
+/// [`relax_dombend_q`] reporting to `outer`, which sees the iterate as positions; `None`
+/// when `outer` stopped it (no result, as [`lbfgs::Outcome::Cancelled`]).
+pub fn relax_dombend_q_observed(
+    model: &mut DomainBendModel,
+    q_init: Option<&[f64]>,
+    gtol: f64,
+    maxiter: usize,
+    precondition: bool,
+    outer: &mut dyn lbfgs::Observer,
+) -> Option<(RelaxResult, Vec<f64>)> {
     let q0 = q_init.map_or_else(|| model.zero_params(), <[f64]>::to_vec);
     let e0 = model.energy_gradient(&q0).0;
     let s = if precondition { model.domain_scales() } else { vec![1.0; model.n_param()] };
@@ -652,12 +705,14 @@ pub fn relax_dombend_q(
         ..Options::default()
     };
     let mut work = q0.clone();
-    let res = lbfgs::minimize(
+    let cell = std::cell::RefCell::new(&mut *model);
+    let mut fwd = Forward { model: &cell, scales: &s, outer, cancelled: false };
+    let out = lbfgs::minimize_observed(
         |z: &[f64], g: &mut [f64]| {
             for ((w, zi), si) in work.iter_mut().zip(z).zip(&s) {
                 *w = zi * si;
             }
-            let (e, gg) = model.energy_gradient(&work);
+            let (e, gg) = cell.borrow_mut().energy_gradient(&work);
             for ((gi, ggi), si) in g.iter_mut().zip(&gg).zip(&s) {
                 *gi = ggi * si;
             }
@@ -665,7 +720,14 @@ pub fn relax_dombend_q(
         },
         &z0,
         &opt,
+        &mut fwd,
     );
+    let res = match out {
+        lbfgs::Outcome::Completed(r) => *r,
+        lbfgs::Outcome::Cancelled { .. } => return None,
+    };
+    let mut guard = cell.borrow_mut();
+    let model: &mut DomainBendModel = &mut guard;
     let x: Vec<f64> = res.x.iter().zip(&s).map(|(z, s)| z * s).collect();
     let (e, g) = model.energy_gradient(&x);
     let pos = model.positions(&x);
@@ -674,7 +736,7 @@ pub fn relax_dombend_q(
     let up = msg.to_uppercase();
     let hit_cap = up.contains("ITERATION") && up.contains("LIMIT");
     let ok = res.exit.success();
-    (
+    Some((
         RelaxResult {
             ok,
             pos,
@@ -690,7 +752,7 @@ pub fn relax_dombend_q(
             per_vertex_energy: None,
         },
         x,
-    )
+    ))
 }
 
 /// Iteration cap of one stage of the domain-bend drive when a config sets none: a cap, not
@@ -987,7 +1049,9 @@ fn rmsd_nm(a: &Positions, b: &Positions) -> f64 {
 /// Watches a stage in flight and stops it once it stops paying for itself: every
 /// [`DOM_BEND_STAGE_BLOCK`] iterations it compares the block's energy drop per iteration
 /// with the stage's opening rate. On `Control::Stop` the stage hands on the observer's copy.
-struct StallWatch<'a> {
+struct StallWatch<'a, 'o> {
+    /// The fold's own observer, seeing every iterate first ([`Forward`]).
+    fwd: Forward<'a, 'o>,
     model: &'a std::cell::RefCell<&'a mut DomainBendModel>,
     scales: &'a [f64],
     block: usize,
@@ -1001,8 +1065,11 @@ struct StallWatch<'a> {
     trace: Vec<BendBlockRow>,
 }
 
-impl lbfgs::Observer for StallWatch<'_> {
+impl lbfgs::Observer for StallWatch<'_, '_> {
     fn on_iterate(&mut self, p: &lbfgs::Progress<'_>) -> lbfgs::Control {
+        if self.fwd.forward(p) == lbfgs::Control::Stop {
+            return lbfgs::Control::Stop;
+        }
         if p.n_iter < self.n_mark + self.block {
             return lbfgs::Control::Continue;
         }
@@ -1040,6 +1107,7 @@ impl lbfgs::Observer for StallWatch<'_> {
 /// Run one stage, stopping early when its energy drop per iteration falls below
 /// `stall_frac` of the rate it opened at (relative, since stages and designs differ by
 /// decades). `stall_frac <= 0` runs the stage to termination or its cap.
+/// `outer` sees every iterate as positions; `None` when it stopped the stage.
 fn run_stage(
     dm: &mut DomainBendModel,
     q_in: &[f64],
@@ -1047,12 +1115,21 @@ fn run_stage(
     block: usize,
     stall_frac: f64,
     precondition: bool,
-) -> StageRun {
+    outer: &mut dyn lbfgs::Observer,
+) -> Option<StageRun> {
     let gtol = Options::default().gtol;
     if !(block > 0 && stall_frac > 0.0 && block < maxiter) {
-        let (res, q) = relax_dombend_q(dm, Some(q_in), gtol, maxiter, precondition);
+        let (res, q) =
+            relax_dombend_q_observed(dm, Some(q_in), gtol, maxiter, precondition, outer)?;
         let exit = if res.n_iter >= maxiter { StageExit::Cap } else { StageExit::Solver };
-        return StageRun { res, q, exit, rate_first: f64::NAN, rate_last: f64::NAN, trace: vec![] };
+        return Some(StageRun {
+            res,
+            q,
+            exit,
+            rate_first: f64::NAN,
+            rate_last: f64::NAN,
+            trace: vec![],
+        });
     }
     let q0 = q_in.to_vec();
     let s = if precondition { dm.domain_scales() } else { vec![1.0; dm.n_param()] };
@@ -1071,6 +1148,7 @@ fn run_stage(
     let cell = std::cell::RefCell::new(&mut *dm);
     let (z, n_iter, n_fev, exit, msg, ok, rate_first, rate_last, trace) = {
         let mut watch = StallWatch {
+            fwd: Forward { model: &cell, scales: &s, outer, cancelled: false },
             model: &cell,
             scales: &s,
             block,
@@ -1105,6 +1183,7 @@ fn run_stage(
                 let e = if hit { StageExit::Cap } else { StageExit::Solver };
                 (r.x, r.n_iter, r.n_fev, e, r.exit.message(), r.exit.success())
             }
+            lbfgs::Outcome::Cancelled { .. } if watch.fwd.cancelled => return None,
             lbfgs::Outcome::Cancelled { n_iter, n_fev } => (
                 watch.z_mark.clone(),
                 n_iter,
@@ -1142,7 +1221,7 @@ fn run_stage(
         stalled: exit == StageExit::Stalled,
         per_vertex_energy: None,
     };
-    StageRun { res, q, exit, rate_first, rate_last, trace }
+    Some(StageRun { res, q, exit, rate_first, rate_last, trace })
 }
 
 /// Ratio of the largest to the smallest block norm, the conditioning the preconditioner
@@ -1216,7 +1295,8 @@ fn grad_split(model: &mut DomainBendModel, q: &[f64]) -> (f64, f64, f64) {
 /// Run the domain-bend drive over a cage schedule and return the geometry to hand the fold.
 /// The schedule runs on a CLONE of `model` ([`BendStageReport::cage_k_drift`] asserts none
 /// escapes) and ends at the assembled stiffness; a non-finite pose or one above the built
-/// energy is refused and `pos_built` returned.
+/// energy is refused and `pos_built` returned. `outer` sees every iterate as positions and
+/// each stage's name; `Ok(None)` when it stopped the drive.
 ///
 /// # Errors
 /// Propagates [`build_domain_bend`].
@@ -1238,7 +1318,8 @@ pub fn dombend_positions(
     precondition: bool,
     pose_domains: &[Vec<usize>],
     pose_source: crate::analysis::report::PoseDomainSource,
-) -> crate::Result<(Positions, BendStageReport)> {
+    outer: &mut dyn lbfgs::Observer,
+) -> crate::Result<Option<(Positions, BendStageReport)>> {
     use crate::analysis::report::domain_pose;
     let energy_built = model.energy_gradient_full(pos_built, false, false).energy;
     let k_before: Vec<f64> = cage_edges.iter().map(|&i| model.stretch.k_edge[i]).collect();
@@ -1267,14 +1348,18 @@ pub fn dombend_positions(
     let mut stages: Vec<BendStageRow> = Vec::new();
     let mut q = dm.zero_params();
     let mut pos = pos_built.clone();
-    for &scale in schedule {
+    for (k, &scale) in schedule.iter().enumerate() {
         for (j, &i) in cage_edges.iter().enumerate() {
             dm.elastic.stretch.k_edge[i] = k_before[j] * scale;
         }
+        outer.on_phase(&format!("rigid-body drive, stage {} of {}", k + 1, schedule.len()));
         // Warm start in the SAME reduced coordinates: the ITERATE is carried over, not
         // just the coordinates, since restarting from zero would discard the pose.
         let t_stage = std::time::Instant::now();
-        let run = run_stage(&mut dm, &q, maxiter, block, stall_frac, precondition);
+        let Some(run) = run_stage(&mut dm, &q, maxiter, block, stall_frac, precondition, outer)
+        else {
+            return Ok(None);
+        };
         let wall_s = t_stage.elapsed().as_secs_f64();
         q = run.q;
         pos = run.res.pos.clone();
@@ -1326,7 +1411,7 @@ pub fn dombend_positions(
         accepted,
         cage_k_drift,
     };
-    Ok((if accepted { pos } else { pos_built.clone() }, report))
+    Ok(Some((if accepted { pos } else { pos_built.clone() }, report)))
 }
 
 /// Iteration budget of the bending polish when a config sets none; unlike the drive's

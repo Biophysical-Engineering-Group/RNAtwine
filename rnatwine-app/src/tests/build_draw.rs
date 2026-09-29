@@ -194,7 +194,7 @@ fn highlighting_a_kl_emphasises_both_halves_not_one() {
         .filter(|x| x.id != u32::MAX && x.radius > ViewOptions::default().sphere_radius * 1.5)
         .map(|x| x.id)
         .collect();
-    assert_eq!(big, vec![2, 5], "both halves of the KL must be emphasised");
+    assert_eq!(big, vec![2, 5], "both halves of the KL must be emphasized");
 }
 
 #[test]

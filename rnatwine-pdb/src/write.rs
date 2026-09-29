@@ -184,9 +184,62 @@ pub fn write_cif(
     Ok(n)
 }
 
-/// Write ATOM records to `path`; returns the atom count.
+/// The range a PDB coordinate column holds at three decimals (`{:8.3}`), A.
+pub const PDB_COORD_RANGE: (f64, f64) = (-999.999, 9999.999);
+
+/// The line a PDB carries when its model was translated to fit the coordinate columns,
+/// followed by the translation in A. [`read_shift`] reads it back.
+pub const SHIFT_REMARK: &str = "REMARK 999 MODEL TRANSLATED TO FIT THE PDB COLUMNS BY";
+
+/// The translation that fits every coordinate of `atoms` in the PDB columns: `None` when they
+/// already fit, as they are; otherwise the one centring the bounding box on the origin.
 ///
-/// # Errors: [`Error::Io`] if the file cannot be created or written.
+/// # Errors
+/// [`Error::Inconsistent`] when even centred the model spans more than the columns hold
+/// (about 2000 A): write `.cif`, which has no such limit.
+pub fn pdb_shift(atoms: &[Option<Residue>]) -> Result<Option<[f64; 3]>> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for (_, x) in atoms.iter().flatten().flatten() {
+        for k in 0..3 {
+            lo[k] = lo[k].min(x[k]);
+            hi[k] = hi[k].max(x[k]);
+        }
+    }
+    let (min, max) = PDB_COORD_RANGE;
+    // Compared at the precision written, so a value that prints as -999.999 fits.
+    let fits =
+        |v: f64| (v * 1000.0).round() / 1000.0 >= min && (v * 1000.0).round() / 1000.0 <= max;
+    if (0..3).all(|k| !lo[k].is_finite() || (fits(lo[k]) && fits(hi[k]))) {
+        return Ok(None);
+    }
+    let d: [f64; 3] =
+        std::array::from_fn(|k| if lo[k].is_finite() { -0.5 * (lo[k] + hi[k]) } else { 0.0 });
+    if let Some(k) = (0..3).find(|&k| !(fits(lo[k] + d[k]) && fits(hi[k] + d[k]))) {
+        return Err(Error::Inconsistent(format!(
+            "the model spans {:.0} A along axis {k}, more than a PDB's coordinate columns hold \
+             even centred ({:.0} A); write .cif instead",
+            hi[k] - lo[k],
+            -2.0 * min
+        )));
+    }
+    Ok(Some(d))
+}
+
+/// The translation a PDB's [`SHIFT_REMARK`] records, if it carries one.
+#[must_use]
+pub fn read_shift(text: &str) -> Option<[f64; 3]> {
+    let line = text.lines().find(|l| l.starts_with(SHIFT_REMARK))?;
+    let v: Vec<f64> =
+        line[SHIFT_REMARK.len()..].split_whitespace().filter_map(|t| t.parse().ok()).collect();
+    (v.len() >= 3).then(|| [v[0], v[1], v[2]])
+}
+
+/// Write ATOM records to `path`; returns the atom count. A model with a coordinate beyond
+/// what the columns hold is translated to fit ([`pdb_shift`]) and says so in a
+/// [`SHIFT_REMARK`] line after the title.
+///
+/// # Errors: [`Error::Io`] if the file cannot be created or written; [`Error::Inconsistent`]
+/// if the model is too large for a PDB even centred.
 pub fn write_pdb(
     path: impl AsRef<std::path::Path>,
     atoms: &[Option<Residue>],
@@ -196,7 +249,28 @@ pub fn write_pdb(
     restraint: &BTreeMap<usize, Restraint>,
 ) -> Result<usize> {
     let path = path.as_ref();
-    let (text, n) = render_pdb(atoms, seq, chain_breaks, title, restraint);
+    let (text, n) = match pdb_shift(atoms)? {
+        None => render_pdb(atoms, seq, chain_breaks, title, restraint),
+        Some(d) => {
+            let moved: Vec<Option<Residue>> = atoms
+                .iter()
+                .map(|a| {
+                    a.as_ref().map(|r| {
+                        r.iter()
+                            .map(|(n, x)| (n.clone(), std::array::from_fn(|k| x[k] + d[k])))
+                            .collect()
+                    })
+                })
+                .collect();
+            let (t, n) = render_pdb(&moved, seq, chain_breaks, title, restraint);
+            let cut = t.find('\n').map_or(0, |i| i + 1);
+            let remark = format!(
+                "{SHIFT_REMARK} {:.3} {:.3} {:.3} A; the .cif keeps the model's own frame\n",
+                d[0], d[1], d[2]
+            );
+            (format!("{}{remark}{}", &t[..cut], &t[cut..]), n)
+        }
+    };
     let mut fh = std::fs::File::create(path)
         .map_err(|source| Error::Io { path: path.display().to_string(), source })?;
     fh.write_all(text.as_bytes())
@@ -207,6 +281,39 @@ pub fn write_pdb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_beyond_the_columns_is_centred_and_says_so_and_one_within_is_untouched() {
+        let at = |v: [f64; 3]| Some(vec![("P".to_string(), v)]);
+        let inside = vec![at([-999.999, 0.0, 12.5]), at([9999.999, 3.0, 4.0])];
+        assert_eq!(pdb_shift(&inside).expect("fits"), None);
+        // Past the columns: 1160 A along y, reaching -1104 A.
+        let big = vec![at([-333.1, -1104.4, -132.2]), at([86.4, 55.9, 232.4])];
+        let d = pdb_shift(&big).expect("fits once centred").expect("a shift");
+        assert!((d[1] - 524.25).abs() < 1e-9 && (d[0] - 123.35).abs() < 1e-9);
+        let dir = std::env::temp_dir().join(format!("rnatwine_shift_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let f = dir.join("big.pdb");
+        write_pdb(&f, &big, &['G', 'G'], &[], "t", &BTreeMap::new()).expect("written");
+        let text = std::fs::read_to_string(&f).expect("read");
+        assert_eq!(text.lines().nth(1).map(|l| l.starts_with(SHIFT_REMARK)), Some(true));
+        let back = read_shift(&text).expect("the remark reads back");
+        assert!((0..3).all(|k| (back[k] - d[k]).abs() < 1e-3));
+        // Every coordinate field is a well-formed number in its own columns.
+        for l in text.lines().filter(|l| l.starts_with("ATOM")) {
+            for k in 0..3 {
+                let s = &l[30 + 8 * k..38 + 8 * k];
+                assert!(
+                    s.trim().parse::<f64>().is_ok() && s.starts_with(' ') || s.starts_with('-'),
+                    "{l}"
+                );
+            }
+        }
+        // Too large even centred: refused, pointing at .cif.
+        let huge = vec![at([-1500.0, 0.0, 0.0]), at([1500.0, 0.0, 0.0])];
+        assert!(pdb_shift(&huge).is_err_and(|e| e.to_string().contains(".cif")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn one(name: &str, v: [f64; 3]) -> Residue {
         vec![(name.to_string(), v)]

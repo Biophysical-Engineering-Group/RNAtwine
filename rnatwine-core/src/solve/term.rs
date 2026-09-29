@@ -38,6 +38,13 @@ pub trait Term: std::fmt::Debug + Send {
     fn clear_weights(&mut self) -> usize {
         0
     }
+
+    /// Switch a term whose descent gradient approximates its energy's to the exact one, or
+    /// back: the curl polish ([`crate::pipeline`]). Returns whether that changed anything, false
+    /// for a term without such a mode.
+    fn set_consistent_gradient(&mut self, _on: bool) -> bool {
+        false
+    }
 }
 
 impl Clone for Box<dyn Term> {

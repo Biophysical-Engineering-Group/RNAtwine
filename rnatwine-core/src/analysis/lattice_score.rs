@@ -83,7 +83,7 @@ impl LatticeScore {
         ));
         if let Some(c) = &self.cylinder {
             out.push(format!(
-                "cylinder          interior tile centres: radius {:.2} nm, circumference {:.1} nm, \
+                "cylinder          interior tile centers: radius {:.2} nm, circumference {:.1} nm, \
                  flattened width {:.1} nm, scatter {:.2} nm",
                 c.radius_nm, c.circumference_nm, c.flattened_width_nm, c.rms_nm
             ));

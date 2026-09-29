@@ -588,6 +588,12 @@ loop carries no stack edges (its rungs and diagonals would cement it open).
   distances at `KL_HALF_K` = 5.0e4 pN/nm, so an open half keeps its shape while travelling.
   It must run before any force-capped term (which sizes `max_dev` to the edge list).
   `KL_HALF_K` equals `KL_STEM_K` numerically, so select on the edge block, never on `k`.
+  An alpha kissing loop (four pairs) is braced arm by arm as a thirteen-nucleotide unit,
+  its nine-nucleotide bulge with the two closing pairs (`akl_units`, the exporter's template
+  span), with no flank released: the whole bulge is the motif. Open or closed, every arm is
+  braced; a role decides a loop's pairs, never its shape. The unit is not welded to the stacks
+  beyond it (`add_kl_fixture` sees hairpin and bKL halves only): a bulge sits mid-helix, and a
+  weld both ways would stiffen the helix through it.
 - `append_edges` keeps all four per-edge arrays the same length and appends uncapped (`inf`).
 
 **A:A bulges.** A 180-degree kissing loop is one coaxial helix through the A:A bulge, but the
@@ -807,6 +813,17 @@ synthetic helix index).
   checks helix identity only pairs each strand capsule with the helix it is attached to and
   leaves the energy stuck against an unresolvable torque. `groups` also drops pairs within one
   coaxial chain; a capsule with an empty group is kept against everything.
+- **Along a chain (`capsule_chain_local`, adopted 2026-09-29).** The helix and group
+  exemptions keep a stack from repelling itself at its own seams, but held along a whole chain
+  they let a chain fold back through itself: at a one-pair step whose drawn kink cuts the
+  bending windows (the register cuts), nothing else held the angle, and a closed tile folded
+  one hairpin through the next. `chain_reach` walks `CHAIN_OVERLAP_STEPS` = 7 stacking steps
+  out from each helix capsule (a covalent link is a step, a pair one place; seven A-form rises
+  make one helix diameter), and two capsules of one helix or chain are exempt only when one
+  lies within the other's reach. Strand and motif capsules keep the whole exemption. On a
+  straight helix the new pairs sit beyond contact and carry no energy; a pair already closer
+  as drawn is floored at its drawn separation, like every other pair. The report's `capsule
+  chains` line counts the pairs added. Legacy set: off.
 
 **Caged-motif envelopes (`motif_capsule`, off).** A caged motif is not a helix, so it is
 covered only by free-strand capsules, which inherit the coaxial chain of the helix they
@@ -986,7 +1003,9 @@ preserved). It is the exact derivative of the frozen-axis energy (`e_batch`) and
 approximation of `CurlTerm::energy`, which refits per evaluation. An analytic axis-tracking
 gradient would descend a different path and change every result. `h = 1e-5`: the energy is a
 wrapped arctangent, and at 1e-6 cancellation outweighs the truncation saved. On some designs
-`curl_term = true` stalls where `false` converges; do not change the default to work around it.
+`curl_term = true` stalls where `false` converges; do not change the default to work around it:
+`curl_polish` continues a stalled final relax with the exact gradient
+(`accumulate_consistent`), and a relax that converges never runs it.
 
 - `K_CURL` = 1400 pN*nm/rad^2, calibrated from base stacking, substantially stiffer than
   `K_PROPELLER`. Do not raise it without checking a kissing loop can still close.
@@ -1368,7 +1387,9 @@ never on gap.
 ### `propeller.rs`: crossover propeller
 
 Signed relative rotation of two stacks about a crossover shaft, harmonic at the built value;
-pivot and separation untouched. Deliberately soft (`propeller_scale` 0.25 against curl's 0.5):
+pivot and separation untouched. Deliberately soft (`propeller_scale` 0.15 adopted, 0.25 legacy,
+against curl's 0.05 adopted and 0.5 legacy; curl still outprices it, 70 against 37). The
+recorded ratio below is at the legacy pairing:
 `K_CURL / (K_PROPELLER * PROPELLER_SCALE_WITH_CURL)` = 1400 / 62 = 22.57, bare curl against
 effective propeller (`CURL_TO_PROPELLER_RATIO`).
 

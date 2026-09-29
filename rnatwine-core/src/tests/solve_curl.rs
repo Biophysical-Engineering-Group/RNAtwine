@@ -277,3 +277,68 @@ fn stacks_too_far_apart_to_face_each_other_yield_no_record() {
     let t = term_for(&pos, &segs);
     assert!(t.is_empty(), "a {MAX_FACING_NM} nm facing cut should drop a 6 nm separation");
 }
+
+#[test]
+fn the_consistent_gradient_is_the_true_energys_and_the_default_is_untouched() {
+    // The frozen-axis test's geometry: stack B rolled, stack A tilted so its refitted axis moves.
+    let (pos, segs) = crossover_fixture(11, 2.3, 40.0);
+    let mut t = term_for(&pos, &segs);
+    let mut p = pos.clone();
+    let th = 12.0_f64.to_radians();
+    for &(i, j) in &segs[1] {
+        for x in [i, j] {
+            let r = p.row(x);
+            p.set_row(
+                x,
+                [r[0] * th.cos() - r[1] * th.sin(), r[0] * th.sin() + r[1] * th.cos(), r[2]],
+            );
+        }
+    }
+    for (n, &(i, j)) in segs[0].iter().enumerate() {
+        for x in [i, j] {
+            let r = p.row(x);
+            p.set_row(x, [r[0] + 0.004 * n as f64, r[1], r[2]]);
+        }
+    }
+    let (e_frozen, g_frozen) = t.energy_gradient(&p);
+    assert!(
+        crate::solve::Term::set_consistent_gradient(&mut t, true),
+        "a term with records switches"
+    );
+    let (e, g) = t.energy_gradient(&p);
+    assert_eq!(e.to_bits(), t.energy(&p).to_bits(), "the energy is the true energy");
+    assert_eq!(e.to_bits(), e_frozen.to_bits(), "only the gradient changes");
+    let h = 1e-7;
+    let mut worst = 0.0_f64;
+    let mut scale = 0.0_f64;
+    for i in t.touched() {
+        for c in 0..3 {
+            let mut q = p.clone();
+            let orig = q.as_mut_slice()[i * 3 + c];
+            q.as_mut_slice()[i * 3 + c] = orig + h;
+            let ep = t.energy(&q);
+            q.as_mut_slice()[i * 3 + c] = orig - h;
+            let em = t.energy(&q);
+            worst = worst.max(((ep - em) / (2.0 * h) - g[i * 3 + c]).abs());
+            scale = scale.max(g[i * 3 + c].abs());
+        }
+    }
+    assert!(scale > 1e-3, "the fixture must leave the term active, |g| {scale:e}");
+    assert!(
+        worst < 1e-4 * scale.max(1.0),
+        "exact for the true energy, residual {worst:e} of {scale:e}"
+    );
+    // Axis-only nucleotides, zero in the frozen gradient, carry a derivative now.
+    let flank = t.flank();
+    let axis_only = t.touched().into_iter().filter(|i| !flank.contains(i)).collect::<Vec<_>>();
+    assert!(axis_only
+        .iter()
+        .any(|&i| (0..3).any(|c| g[i * 3 + c].abs() > 1e-3 && g_frozen[i * 3 + c] == 0.0)));
+    // And back: the frozen gradient, bit for bit.
+    assert!(crate::solve::Term::set_consistent_gradient(&mut t, false));
+    let (_, g_back) = t.energy_gradient(&p);
+    assert!(g_back.iter().zip(&g_frozen).all(|(a, b)| a.to_bits() == b.to_bits()));
+    // A term with no records has nothing to switch.
+    let mut none = term_for(&crossover_fixture(4, 2.3, 0.0).0, &crossover_fixture(4, 2.3, 0.0).1);
+    assert!(none.is_empty() && !crate::solve::Term::set_consistent_gradient(&mut none, true));
+}

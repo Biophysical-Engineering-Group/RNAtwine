@@ -80,7 +80,7 @@ fn main() -> Result<()> {
     // identical either way.
     match rnatwine_app::offscreen::Headless::new() {
         Ok(hl) => println!("GPU adapter: {} ({})\n", hl.adapter_name, hl.backend),
-        Err(e) => println!("no GPU adapter ({e}); rendering on the CPU rasteriser\n"),
+        Err(e) => println!("no GPU adapter ({e}); rendering on the CPU rasterizer\n"),
     }
 
     let dir = out_dir();

@@ -112,7 +112,7 @@ impl FailureMode {
         match self {
             Self::Formed => "formed",
             Self::MisRegistered => "mis-registered",
-            Self::Travelled => "travelled",
+            Self::Travelled => "traveled",
             Self::GapOpen => "gap open",
         }
     }
@@ -405,7 +405,7 @@ impl Scene {
         }
         format!(
             "shift from built = |relaxed - built| per nucleotide, PERCENTILE-RANKED — \
-             span {lo:.3}-{hi:.3} nm, mean {mean:.3} nm. The colour is the rank, not the \
+             span {lo:.3}-{hi:.3} nm, mean {mean:.3} nm. The color is the rank, not the \
              distance; this is displacement, NOT the truss strain the strain mode shows"
         )
     }
@@ -795,6 +795,70 @@ pub fn basis_from_axis(axis: Vec3) -> (Vec3, Vec3) {
     let x = crate::math::normalize_or(cross(r, z), [1.0, 0.0, 0.0]);
     let y = cross(z, x);
     (x, y)
+}
+
+/// The drawn coordinates for a mid-solve iterate `x`: `x` (nm, three per nucleotide, in
+/// order) superposed on `built`, so the view holds still while the structure moves, and each
+/// nucleotide's distance from `built` after the fit. `None` when `x` is not `built.len()`
+/// nucleotides, as for an assembly drawn against one copy's drawing, or not finite.
+#[must_use]
+pub fn live_frame(built: &[Vec3], x: &[f64]) -> Option<(Vec<Vec3>, Vec<f32>)> {
+    let n = built.len();
+    if n == 0 || x.len() != 3 * n || x.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let mobile: Vec<[f64; 3]> = x.as_chunks::<3>().0.to_vec();
+    let target: Vec<[f64; 3]> =
+        built.iter().map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]).collect();
+    let aligned = rnatwine_core::analysis::report::kabsch_align(
+        &rnatwine_core::geom::Positions::from_rows(&mobile),
+        &rnatwine_core::geom::Positions::from_rows(&target),
+    );
+    let mut pos = Vec::with_capacity(n);
+    let mut disp = Vec::with_capacity(n);
+    for (i, t) in target.iter().enumerate() {
+        let a = aligned.row(i);
+        let d = [a[0] - t[0], a[1] - t[1], a[2] - t[2]];
+        pos.push([a[0] as f32, a[1] as f32, a[2] as f32]);
+        disp.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32);
+    }
+    Some((pos, disp))
+}
+
+impl Scene {
+    /// Draw the mid-solve iterate `x` in place of the current coordinates ([`live_frame`]).
+    /// Displacement is recomputed from it; clashes, which describe the old geometry, are
+    /// cleared; strain and bend stay those of the geometry the scene was built at. `false`,
+    /// and the scene unchanged, when `x` does not match it.
+    pub fn show_iterate(&mut self, x: &[f64]) -> bool {
+        let Some((pos, disp)) = live_frame(&self.pos_built, x) else {
+            return false;
+        };
+        let (rank, spread) = colour::percentile_ranks(&disp);
+        self.pos = pos;
+        self.displacement_nm = disp;
+        self.displacement_rank = rank;
+        self.displacement_spread = spread;
+        self.clashes.clear();
+        true
+    }
+
+    /// Make the drawn coordinates the reference too: displacement then reads from them, and a
+    /// live iterate is superposed on them ([`Self::show_iterate`]).
+    pub fn rebase_on_drawn(&mut self) {
+        self.pos_built = self.pos.clone();
+        self.displacement_nm = vec![0.0; self.pos.len()];
+        let (rank, spread) = colour::percentile_ranks(&self.displacement_nm);
+        self.displacement_rank = rank;
+        self.displacement_spread = spread;
+    }
+
+    /// Exchange the drawn and built coordinates: a relaxed scene then draws the geometry its
+    /// relax started from, and a second call draws the relaxed one again. Displacement is
+    /// symmetric and stays valid; clashes still describe the relaxed geometry.
+    pub fn swap_geometry(&mut self) {
+        std::mem::swap(&mut self.pos, &mut self.pos_built);
+    }
 }
 
 #[cfg(test)]

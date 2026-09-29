@@ -22,14 +22,55 @@ Nothing in the app computes physics: every number comes from `rnatwine-core`, pl
 
 ### Top bar
 
-The five tabs, then **Relax** and **Reset**, then the representation (**Coarse** /
+The five tabs, then **Relax** and **Reset**, **Cancel** while a relax runs, **Relaxed** /
+**Initial** once a result is on screen, then the representation (**Coarse** /
 **Ball-and-stick**).
 
 - **Relax** runs whatever the Assemble tab is set up for and says so: "Relax tile",
   "Relax 6 copies", "Relax tube 12 x 6", "Grow dendrimer". The Designs tab's solve
   button is the same action.
 - **Reset** shows the design as pyFuRNAce drew it, built under the current flags and loop
-  roles, unrelaxed. Earlier runs stay in Results.
+  roles, unrelaxed. Earlier runs stay in Results. Opening a design does the same, so its
+  loops can be picked before any relax. The drawing is built on a worker thread (the
+  largest designs take seconds); a result for a
+  design no longer open is dropped.
+- **Cancel** stops the relax at its next iterate. No result is kept; the last live iterate
+  stays on screen, labelled as one.
+- **Relaxed** / **Initial** switch a result between its relaxed geometry and the one its
+  relax started from, in the same frame (`Scene::swap_geometry`); clashes, which describe
+  the relaxed geometry, are hidden on the initial one.
+- **The line over the view** (`shown.rs`) says what is drawn: the initial model, a relaxed
+  run (or assembly and its copies), the initial geometry of a run, or a relax in progress
+  or stopped, which are never called results and are drawn in amber. It adds "settings
+  changed since" when the flags, loop roles or assembly set up differ from what the drawn
+  model was built or solved under; a run redrawn from the runs list carries no settings and
+  is never called out of date.
+- **Live view.** While a relax runs, its latest snapshot is drawn at most four times a
+  second, superposed on the drawing so the view holds still (`scene::live_frame`), with
+  displacement recomputed and clashes cleared; strain and bend colours stay the drawing's.
+  The line names the fold's stage ("rigid-body drive, stage 2 of 3", "final relax"), which
+  the fold reports through `lbfgs::Observer::on_phase`. The rigid-body drive (`dom_bend`)
+  reports its iterates as positions too (`dombend::Forward`), built only when the observer
+  reads them (`Observer::wants_x`), so it is drawn live and Cancel stops it. For an
+  assembly the worker first sends the assembled model at the fold's start
+  (`session::Live::start`, built by `loader::scene_at`, only when a view asked:
+  `Live::want_start`), and the view switches to it; each growth unit and each junction state
+  sends its own. The UI repaints four times a second while a worker runs, so it does not
+  compete with the solve; input events still repaint at once.
+- **Conformer search.** A dimer's junction-state search (`session::solve_junction_states`)
+  publishes `session::StateSearch`: the status line reads which conformers are solving (the
+  search runs several side by side; see docs/assembly.md), how many are scored (and stalled)
+  or abandoned, the lowest so far under the search's own rule (lowest energy among the
+  converged), and that the lowest converged is kept after all of them; the line over the view
+  prefixes the stage with `conformer k of n`, the lowest-numbered one solving, which is the one
+  drawn; the Designs panel lists every finished conformer, its energy or its abandon ratio. Each conformer starts with a one-copy
+  reference solve, named in the view and stopped by Cancel (`copy_baseline_cancellable`),
+  its iterates not drawn.
+- **Opening another design** (`forget_design`, the same on every open path) drops its
+  results, runs list, exports, assembly set-up, loop table and other-isomer choices, all of
+  which name that design's loops or connectors; reopening the same design keeps the isomer
+  choices. **Reset** also clears the other-isomer choices: the drawing has every clasp in its
+  drawn isomer.
 - **Ball-and-stick** is the full-atom view of the current run's coordinates, built once
   and cached, so switching representation re-solves and re-exports nothing. The build can
   be cancelled; a cancelled build keeps no structure.
@@ -38,7 +79,7 @@ The five tabs, then **Relax** and **Reset**, then the representation (**Coarse**
 
 | tab | holds |
 |---|---|
-| Designs | folder browser (rescan, registry picker when `RNATWINE_DESIGNS` is set), open a single design, the KL template reference (choose / clear), solve and cancel |
+| Designs | folder browser (rescan, registry picker when `RNATWINE_DESIGNS` is set), open a single design, import a structure (PDB, mmCIF or oxRNA; the import dialog, `import_ui.rs`, see [pdb_import.md](pdb_import.md)), the KL template reference (choose / clear), solve and cancel |
 | Parameters | the knobs by group, collapsed, with an amber count on a changed group; load/save a parameter `.toml`; reset to adopted; the compiled constants. The `Assembly placement` group holds the placement flags, `Experimental` the off-by-default trials |
 | Assemble | the start screen, saved setups, and three setups: Tile / copies, Tube / sheet, Dendrimer (below) |
 | Results | metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`); save/load run (`.rtrun`), write relaxed `.dat`, export atomistic PDB; this session's runs, with the opt-in comparison |
@@ -130,8 +171,8 @@ dendrimer.
   `spawn_grown`) runs the fold on a `std::thread` and streams `Progress` through an `mpsc`
   channel. Cancellation is a shared `AtomicBool` polled once per iterate. A cancelled
   solve returns no geometry (`SolveOutcome::Cancelled` has no positions field). The live
-  preview is a copy taken at intervals and labelled "mid-solve preview"; it is not a
-  minimum, is not scored, and is never promoted to a result.
+  preview is a copy taken every `PREVIEW_EVERY` iterations and drawn as a live iterate; it
+  is not a minimum, is not scored, and is never promoted to a result.
 - **Threading and determinism.** For a model of at least `PARALLEL_TERMS_MIN_NT`
   nucleotides the attached energy terms are evaluated concurrently
   (`std::thread::scope`), each into its own zeroed buffer, and the buffers are added in

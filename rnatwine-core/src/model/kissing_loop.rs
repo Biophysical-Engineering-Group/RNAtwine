@@ -58,8 +58,71 @@ pub const KL_HALF_K: f64 = 5.0e4;
 
 /// Accepted KL half lengths, nt: the loop's six plus its A:A-paired flank nucleotides. 9 nt
 /// for a hairpin half (two flanks 5', one 3') and 6 nt for a bKL's bulge half, which has no
-/// flank member.
+/// flank member. An alpha kissing loop's halves are braced as whole units instead
+/// ([`akl_units`]).
 pub const HALF_NT_ACCEPTED: [usize; 2] = [6, 9];
+
+/// The halves of every alpha kissing loop (a loop of [`crate::model::akl_motif::N_BP`] pairs)
+/// as rigid units, sorted: each half's four pairing positions sit inside a nine-nucleotide
+/// bulge of one duplex, one nucleotide 5' of them and four 3', and the unit is that bulge
+/// with its two closing pairs, thirteen nucleotides, the exporter's template span. Held as
+/// one body it keeps the arm's shape and its pose on its own helix, with no weld to the
+/// stacks beyond. Read on topology alone, the loop's own pairs not counted as pairing: the
+/// unpaired run around a half must be exactly that bulge, closed on both sides by pairs to
+/// adjacent partners. A half of any other shape gives no unit. Open or closed, a loop's
+/// halves are listed: its role decides its pairs, not its shape.
+#[must_use]
+pub fn akl_units(
+    n: usize,
+    pairs: &[(usize, usize)],
+    kissing_loops: &[KissingLoop],
+) -> Vec<Vec<usize>> {
+    let akl: Vec<&KissingLoop> =
+        kissing_loops.iter().filter(|k| k.pairs.len() == crate::model::akl_motif::N_BP).collect();
+    if akl.is_empty() {
+        return Vec::new();
+    }
+    let norm = |a: usize, b: usize| (a.min(b), a.max(b));
+    let own: HashSet<(usize, usize)> =
+        akl.iter().flat_map(|k| k.pairs.iter().map(|&(a, b)| norm(a, b))).collect();
+    let mut partner = vec![usize::MAX; n];
+    for &(a, b) in pairs {
+        if a < n && b < n && !own.contains(&norm(a, b)) {
+            partner[a] = b;
+            partner[b] = a;
+        }
+    }
+    let paired = |i: usize| partner[i] != usize::MAX;
+    let mut out = Vec::new();
+    for k in akl {
+        for (c0, c1) in [k.fwd_range, k.rev_range] {
+            if c1 >= n || c1 < c0 || c1 - c0 + 1 != crate::model::akl_motif::N_BP {
+                continue;
+            }
+            if (c0..=c1).any(paired) {
+                continue;
+            }
+            let (mut lo, mut hi) = (c0, c1);
+            while lo > 0 && !paired(lo - 1) {
+                lo -= 1;
+            }
+            while hi + 1 < n && !paired(hi + 1) {
+                hi += 1;
+            }
+            if lo + 1 != c0 || hi != c1 + 4 || lo == 0 || hi + 1 >= n {
+                continue;
+            }
+            let (p5, p3) = (partner[lo - 1], partner[hi + 1]);
+            if p5.abs_diff(p3) != 1 {
+                continue;
+            }
+            let mut unit: Vec<usize> = (lo - 1..=hi + 1).chain([p5, p3]).collect();
+            unit.sort_unstable();
+            out.push(unit);
+        }
+    }
+    out
+}
 
 /// Terminal stem base pairs a KL unit is welded to: two is the minimum fixing all six DOF.
 pub const KL_FIXTURE_TERMINAL_BP: usize = 2;
@@ -1256,7 +1319,10 @@ pub fn add_kl_half_rigid(
     release_flank: bool,
     governed: &BTreeSet<usize>,
 ) -> CageReport {
-    let runs = half_runs(pos, pairs, kissing_loops);
+    // The hairpin and bKL halves, then each alpha kissing loop's arm as one unit.
+    let akl = akl_units(pos.len(), pairs, kissing_loops);
+    let runs: Vec<Vec<usize>> =
+        half_runs(pos, pairs, kissing_loops).into_iter().chain(akl.iter().cloned()).collect();
     if runs.is_empty() {
         return CageReport::default();
     }
@@ -1288,7 +1354,8 @@ pub fn add_kl_half_rigid(
         if idx.len() < 4 || !idx.iter().any(|i| target_nt.contains(i)) {
             continue;
         }
-        if release_flank {
+        // An alpha kissing loop's arm is its motif whole: nothing in it is a releasable flank.
+        if release_flank && !akl.contains(run) {
             // Release the unpaired flank, or this term's all-pairs brace over the run
             // would tie it to all others, freezing the junction register gap.
             let (keep, drop) = kl_unit_pinned_members(pos, pairs, kissing_loops, &idx);

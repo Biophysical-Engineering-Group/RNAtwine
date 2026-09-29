@@ -95,9 +95,11 @@ is `1/2 k_bend theta^2 / l` with `l` in oU, the continuum form `1/2 EI theta^2 /
 
 ### Adopted physics values
 
-`K_DIAGONAL_BEND` = 8065.0, `CURL_SCALE` = 0.1 and `K_STACK_SCALE` = 0.25 are what
+`K_DIAGONAL_BEND` = 8065.0, `CURL_SCALE` = 0.05 and `K_STACK_SCALE` = 0.25 are what
 `configs/adopted.toml` sets for `k_diagonal_bend`, `curl_scale` and `k_stack_scale`. They
-were tuned together against deposited structures and are the single source
+were tuned together against deposited structures (curl halved from 0.1, and
+`propeller_scale` lowered from 0.25 to 0.15, on a 2026-09-29 screen against 7PTL, 7PTK and
+EMD-13592) and are the single source
 `Flags::adopted()`, `Flags::default()` and `pipeline::K_STACK_SCALE_DEFAULT` read. They are
 tuned values, not measurements; the knob keeps `Measured` provenance, so a departure is
 reported as leaving 8065.0.
@@ -424,7 +426,7 @@ stack where the cap stays active suggests a motif the segmentation is missing.
 ### Clasps: weak hinges and two isomers (`model/clasp.rs`, `pipeline.rs`)
 
 A clasp is a kissing loop the relax has to pull shut, because it is drawn open (its worst drawn
-rung beyond `KL_WAS_CLOSED_MAX_NM` = 1.5 nm, the report's "travelled" test), or one joined to
+rung beyond `KL_WAS_CLOSED_MAX_NM` = 1.5 nm, the report's "traveled" test), or one joined to
 another copy; a loop left open by its role is neither. Its stems are the stacks holding the
 first paired nucleotide within `CLASP_STEM_REACH` = 3 steps outside each loop half.
 
@@ -456,6 +458,19 @@ ramp, then phased in at full stiffness with the onset at 8, 4 and 2 times its ta
 bent failed in its first iterations. The adopted 2.2 deg/step is the softest onset that removed
 the young barrel tile's kinks without failing a start; onsets from 1.0 to 3.0 left the other test
 designs where the seam fix alone puts them.
+
+### Curl polish (`pipeline.rs`, `solve/curl.rs`)
+
+Curl descends a frozen-axis gradient, an approximation of its energy that every result depends
+on (see [term_reference.md](term_reference.md)). Where little else is left, on a structure
+imported nearly at rest for instance, the approximation is most of the gradient and the relax
+stalls. With `curl_polish` (adopted), a final relax whose gradient ratio stays above
+`STALL_GRAD_RATIO` is continued from its end with curl's exact gradient
+(`CurlTerm::accumulate_consistent`: per record, central differences over the flanking and axis
+nucleotides, about ten times the frozen cost), before any stall kick, and kept on the kicks'
+rule. A kept polish leaves curl exact for the rest of the fold. A relax that converges never
+runs it, so its result is unchanged. The report gives the energy, the gradient ratio, the
+iterations and how far the sites moved.
 
 ### Stall kicks (`pipeline.rs`)
 

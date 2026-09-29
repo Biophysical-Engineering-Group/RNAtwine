@@ -53,6 +53,22 @@ pub struct StallKick {
     pub kept: bool,
 }
 
+/// The curl polish: a stalled final relax continued with curl's exact gradient.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CurlPolish {
+    /// Energy and gradient ratio of the stalled result.
+    pub energy_before: f64,
+    pub grad_ratio_before: f64,
+    /// Energy and gradient ratio the polish ended at.
+    pub energy_after: f64,
+    pub grad_ratio_after: f64,
+    pub n_iter: usize,
+    /// Root-mean-square displacement of the sites from the stalled result, nm.
+    pub rms_move_nm: f64,
+    /// Whether the polished result replaced the stalled one (the stall kicks' rule).
+    pub kept: bool,
+}
+
 /// Seed of the stall kicks' displacements, so a run is reproducible.
 pub const STALL_KICK_SEED: u64 = 1;
 
@@ -150,6 +166,9 @@ pub struct AssemblyState {
     pub n_crossover: usize,
     /// Capsule pairs after same-chain exclusion.
     pub n_capsule_pairs: usize,
+    /// Of those, pairs along one chain beyond [`cap::CHAIN_OVERLAP_STEPS`] that repel only under
+    /// `capsule_chain_local`.
+    pub n_capsule_chain_pairs: usize,
     /// Capsule floors removed between copies of an assembly.
     pub n_capsule_unfloored: usize,
     /// Keys of the clasps whose stems the fold softened (`model::clasp`).
@@ -163,6 +182,8 @@ pub struct AssemblyState {
     pub clasp_isomer_turns: Vec<crate::model::clasp::HairpinTurn>,
     /// The progressive axis-bend law's phase-in stages; `scale` is the onset multiplier.
     pub axis_bend_phase_in: Vec<crate::solve::axisbend::AxisBendRampStage>,
+    /// The curl polish of a stalled final relax, when one ran.
+    pub curl_polish: Option<CurlPolish>,
     /// Every stall kick tried on the final relax, in order.
     pub stall_kicks: Vec<StallKick>,
     /// What the cage/helix boundary brace wrote.
@@ -1014,6 +1035,7 @@ pub fn build_solve_model(
         state.n_motif_envelope = n_envelope;
         state.n_capsule_unfloored = n_unfloored;
         state.n_capsule_pairs = t.data.pairs.len();
+        state.n_capsule_chain_pairs = t.n_chain_pairs;
         state.motif_capsule_caps = t.motif_caps.clone();
         state.n_motif_capsule_nt = t.n_motif_nt;
         state.n_motif_capsule_pairs = t.n_motif_pairs;
@@ -1053,7 +1075,7 @@ fn capsule_term(
     };
     // `k_rep` reaches the capsule term as its cylinder stiffness — the
     // only route by which the default touches the solved energy.
-    let build = |groups| {
+    let build = |groups, reach| {
         cap::CapsuleContact::with_motifs(
             p0,
             &pseudo,
@@ -1066,13 +1088,20 @@ fn capsule_term(
             true,
             cap::SINGLE_STRAND_RADIUS_NM,
             groups,
+            reach,
             &motifs,
         )
     };
     // Groups are keyed to the capsule list, so build once ungrouped first to get it.
-    let ungrouped = build(None);
+    let ungrouped = build(None, None);
     let groups = cap::capsule_groups(&ungrouped.data, &pseudo, &chains);
-    let mut t = build(Some(groups));
+    // Along its own chain a capsule is exempt only near itself, so no chain folds through itself.
+    let reach = flags.capsule_chain_local.then(|| {
+        let n = p0.len();
+        let linked = |i: usize| i + 1 < n && case.strands.same_strand(i, i + 1);
+        cap::chain_reach(&ungrouped.data, &pseudo, &linked, cap::CHAIN_OVERLAP_STEPS)
+    });
+    let mut t = build(Some(groups), reach);
     // Copies have no drawn separation to floor at: only a rigid placement.
     let n_unfloored = case
         .assembly
@@ -1280,10 +1309,12 @@ where
             let all: Vec<&crate::io::pyfurnace_pk::KissingLoop> =
                 case.kissing_loops.iter().chain(case.open_loops.iter()).collect();
             if let Some(k) = keys.iter().find(|k| !all.iter().any(|l| l.key == **k)) {
+                let mut declared: Vec<&str> = all.iter().map(|l| l.key.as_str()).collect();
+                declared.sort_unstable();
+                declared.dedup();
                 return Err(crate::Error::Inconsistent(format!(
                     "clasp_isomer_other names loop {k:?}, which the design does not declare; \
-                     its loops are {:?}",
-                    all.iter().map(|l| l.key.as_str()).collect::<Vec<_>>()
+                     its loops are {declared:?}"
                 )));
             }
             let named: Vec<&crate::io::pyfurnace_pk::KissingLoop> =
@@ -1375,7 +1406,7 @@ where
             }
             _ => Vec::new(),
         };
-        let (driven, rep) = crate::solve::dombend::dombend_positions(
+        let Some((driven, rep)) = crate::solve::dombend::dombend_positions(
             &mut case.model,
             &segs,
             &groups,
@@ -1392,7 +1423,16 @@ where
             flags.dom_bend_precondition,
             &pose_dom,
             crate::analysis::report::PoseDomainSource::SolverDomains,
-        )?;
+            &mut &mut *obs,
+        )?
+        else {
+            return Ok(FoldOutcome::Cancelled { n_iter: 0, n_fev: 0 });
+        };
+        // A checkpoint an observer may end the fold at: the conformer search compares
+        // conformers here (`session::solve_junction_states`).
+        if obs.on_checkpoint("rigid-body drive") == crate::solve::lbfgs::Control::Stop {
+            return Ok(FoldOutcome::Cancelled { n_iter: 0, n_fev: 0 });
+        }
         // The drive ran on a copy; asserted, as for the staged drive.
         assert!(
             rep.cage_k_drift == 0.0,
@@ -1468,6 +1508,7 @@ where
                     rr.fractions.push(frac);
                 }
             }
+            obs.on_phase(&format!("staged relax, stage {} of {n_stage}", s + 1));
             let outcome = crate::solve::elastic::relax_observed(
                 &mut case.model,
                 Some(&start),
@@ -1526,6 +1567,7 @@ where
             if let Some(t) = case.model.terms.curvature.as_mut() {
                 t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM * scale;
             }
+            obs.on_phase("curvature ramp");
             match crate::solve::elastic::relax_observed(
                 &mut case.model,
                 Some(&start),
@@ -1582,6 +1624,7 @@ where
         }
         for &scale in &abm::AXIS_BEND_RAMP_STAGES {
             set_axis_bend_k(case, k_full * scale);
+            obs.on_phase("axis-bend ramp");
             match crate::solve::elastic::relax_observed(
                 &mut case.model,
                 Some(&start),
@@ -1616,6 +1659,7 @@ where
         if phase_in {
             for &m in &abm::AXIS_BEND_ONSET_PHASE_IN {
                 set_axis_bend_onset_mul(case, m);
+                obs.on_phase("bend-stiffening phase-in");
                 match crate::solve::elastic::relax_observed(
                     &mut case.model,
                     Some(&start),
@@ -1662,6 +1706,7 @@ where
         };
         for &scale in &twm::TWIST_BAND_RAMP_WIDTHS {
             set_twist_band_width(case, &band_full, scale);
+            obs.on_phase("twist-band ramp");
             match crate::solve::elastic::relax_observed(
                 &mut case.model,
                 Some(&start),
@@ -1700,6 +1745,7 @@ where
         maxfun: flags.plain_maxiter * 2,
         ..Options::default()
     };
+    obs.on_phase("final relax");
     let mut r = match crate::solve::elastic::relax_observed(
         &mut case.model,
         Some(&start),
@@ -1731,6 +1777,69 @@ where
         r.stalled = r.stall_by_ratio();
     }
 
+    // ── curl polish: continue a stalled final relax with curl's exact gradient ──
+    // Descending the frozen-axis gradient, a relax stalls where that approximation is most of
+    // the gradient left. Only a stalled result is polished, so a converging run is untouched;
+    // a kept polish leaves curl exact for anything after it (the kicks included).
+    state.curl_polish = None;
+    if flags.curl_polish {
+        let eg0 = case.model.energy_gradient_full(&p0, false, false);
+        let stalled = |x: &crate::solve::elastic::RelaxResult| {
+            x.stalled || x.grad_ratio() > crate::solve::elastic::STALL_GRAD_RATIO
+        };
+        // Every term switched, not only the first (so no short-circuiting `any`).
+        let mut switched = false;
+        if stalled(&r) {
+            for t in case.model.terms.attached_mut() {
+                switched |= t.set_consistent_gradient(true);
+            }
+        }
+        if switched {
+            obs.on_phase("curl polish");
+            let mut r2 = match crate::solve::elastic::relax_observed(
+                &mut case.model,
+                Some(&r.pos),
+                &[],
+                None,
+                &opt,
+                false,
+                obs,
+            )? {
+                crate::solve::elastic::RelaxOutcome::Completed(x) => *x,
+                crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev } => {
+                    return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
+                }
+            };
+            r2.energy0 = eg0.energy;
+            r2.grad_norm0 = eg0.grad_inf();
+            r2.stalled = r2.stall_by_ratio();
+            let (s1, s2) = (stalled(&r), stalled(&r2));
+            let kept = (s1 && !s2) || (s1 == s2 && r2.energy < r.energy);
+            let sq: f64 = r
+                .pos
+                .rows()
+                .zip(r2.pos.rows())
+                .map(|(a, b)| (0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>())
+                .sum();
+            state.curl_polish = Some(CurlPolish {
+                energy_before: r.energy,
+                grad_ratio_before: r.grad_ratio(),
+                energy_after: r2.energy,
+                grad_ratio_after: r2.grad_ratio(),
+                n_iter: r2.n_iter,
+                rms_move_nm: (sq / r.pos.len().max(1) as f64).sqrt(),
+                kept,
+            });
+            if kept {
+                r = r2;
+            } else {
+                for t in case.model.terms.attached_mut() {
+                    t.set_consistent_gradient(false);
+                }
+            }
+        }
+    }
+
     // ── stall kicks: restart a stalled final relax from its own end, every site displaced ──
     if flags.stall_kicks > 0 {
         let eg0 = case.model.energy_gradient_full(&p0, false, false);
@@ -1756,6 +1865,7 @@ where
                 })
                 .collect();
             let kicked = Positions::from_rows(&rows);
+            obs.on_phase("stall kick");
             let mut r2 = match crate::solve::elastic::relax_observed(
                 &mut case.model,
                 Some(&kicked),
@@ -1795,6 +1905,7 @@ where
         for t in case.model.terms.attached_mut() {
             t.clear_weights();
         }
+        obs.on_phase("clasp retightening");
         r = match crate::solve::elastic::relax_observed(
             &mut case.model,
             Some(&r.pos),

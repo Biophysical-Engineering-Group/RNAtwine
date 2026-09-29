@@ -483,3 +483,64 @@ fn the_screw_rise_reads_a_form_on_an_ideal_duplex_and_is_local() {
         );
     }
 }
+
+#[test]
+fn a_graft_places_its_free_residues_and_replaces_only_those_it_names() {
+    // Three sites moved rigidly by a translation: the graft's atoms follow. Residue 1 was
+    // placed earlier: kept unless named in `replace`.
+    let at = |x: f64| vec![("P".to_string(), [x, 0.0, 0.0]), ("C1'".to_string(), [x, 1.0, 0.0])];
+    let frame: Vec<Vec3> = vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
+    let now: Vec<Vec3> = frame.iter().map(|v| [v[0] + 10.0, v[1], v[2]]).collect();
+    let mut g = Graft {
+        frame_sites: vec![0, 1, 2],
+        frame_at_ang: frame,
+        residues: vec![(0, at(0.0)), (1, at(5.0)), (2, at(0.5))],
+        replace: Vec::new(),
+    };
+    let mut placed = Placed::new();
+    placed.insert(1, at(99.0));
+    let got = place_graft(&g, &placed, &now);
+    assert_eq!(got.keys().copied().collect::<Vec<_>>(), [0, 2]);
+    assert!((got[&0][0].1[0] - 10.0).abs() < 1e-9 && (got[&2][1].1[1] - 1.0).abs() < 1e-9);
+    g.replace = vec![1];
+    let got = place_graft(&g, &placed, &now);
+    assert_eq!(got.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);
+    assert!((got[&1][0].1[0] - 15.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_base_is_read_from_its_atoms_and_retyped_on_its_own_glycosidic_frame() {
+    let lib = crate::residues::rnalib().expect("library");
+    for b in ['A', 'C', 'G', 'U'] {
+        assert_eq!(base_of(&crate::residues::monomer_primed(&lib, b).expect("monomer")), Some(b));
+    }
+    // A G turned by 90 degrees about its C1'-N9 bond, then retyped to U: the sugar and backbone
+    // are untouched and the new ring lies on the old ring's plane and side.
+    let g = crate::residues::monomer_primed(&lib, 'G').expect("G");
+    let at = |r: &Residue, n: &str| r.iter().find(|(a, _)| a == n).map(|(_, v)| *v).expect(n);
+    let u = retype_in_frame(&g, 'U', &lib);
+    assert_eq!(base_of(&u), Some('U'));
+    for n in ["P", "O5'", "C1'", "C2'", "O2'", "O3'"] {
+        assert_eq!(at(&u, n), at(&g, n), "{n} moved");
+    }
+    let d = |x: Vec3, y: Vec3| {
+        ((x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2) + (x[2] - y[2]).powi(2)).sqrt()
+    };
+    assert!(d(at(&u, "N1"), at(&g, "N9")) < 0.1, "glycosidic N on the old one");
+    assert!(
+        d(at(&u, "C2"), at(&g, "C4")) < 0.4 && d(at(&u, "C6"), at(&g, "C8")) < 0.4,
+        "ring on the old ring's side"
+    );
+    assert_eq!(retype_in_frame(&g, 'G', &lib), g, "same base: unchanged");
+}
+
+#[test]
+fn a_rigid_motion_leaves_no_fit_residual_and_a_reshaping_does() {
+    let a: Vec<Vec3> = vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 4.0, 0.0], [1.0, 1.0, 3.0]];
+    let b: Vec<Vec3> = a.iter().map(|v| [-v[1] + 2.0, v[0] - 7.0, v[2] + 1.0]).collect();
+    assert!(fit_residual(&a, &b) < 1e-9);
+    let mut c = b.clone();
+    c[3][2] += 4.0;
+    assert!(fit_residual(&a, &c) > SOURCE_FIT_TOL_ANG);
+    assert!(fit_residual(&a[..2], &b[..2]).is_infinite());
+}

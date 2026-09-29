@@ -164,6 +164,56 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
     load_built_files(&files, &Flags::adopted(), refs.as_ref())
 }
 
+/// `case` drawn at `pos` as a start: the solve model built on a copy of the case, `pos` also
+/// the reference ([`crate::scene::Scene::pos_built`]) a live iterate is superposed on, so
+/// displacement reads from it. How a running assembly is drawn before its first iterate.
+///
+/// # Errors
+/// Propagates the model build.
+pub fn scene_at(
+    name: &str,
+    case: &rnatwine_core::model::RelaxationCase,
+    flags: &Flags,
+    pos: &rnatwine_core::geom::Positions,
+) -> Result<crate::scene::Scene> {
+    let mut case = case.clone();
+    let mut state = AssemblyState::default();
+    pipeline::build_solve_model(&mut case, flags, &mut state)
+        .with_context(|| format!("build_solve_model({name})"))?;
+    let eg = case.model.energy_gradient_full(pos, true, false);
+    let relax = rnatwine_core::solve::elastic::RelaxResult {
+        ok: true,
+        pos: pos.clone(),
+        energy: eg.energy,
+        energy0: eg.energy,
+        grad_norm: eg.grad_inf(),
+        grad_norm0: eg.grad_inf(),
+        n_iter: 0,
+        n_fev: 1,
+        message: "the start of a running fold, not relaxed",
+        termination: rnatwine_core::model::Termination::Converged,
+        stalled: false,
+        per_vertex_energy: eg.per_vertex.clone(),
+    };
+    let report = check(
+        &case,
+        &relax,
+        None,
+        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
+    );
+    let mut scene = build_scene(
+        name,
+        &case,
+        pos,
+        &report,
+        eg.energy,
+        &eg.per_vertex.clone().unwrap_or_default(),
+        &[],
+    );
+    scene.rebase_on_drawn();
+    Ok(scene)
+}
+
 /// A design's scene at its BUILT geometry - the layout engine's drawing, not relaxed -
 /// built under `flags` and the design's loop roles, as a solve would build it.
 ///

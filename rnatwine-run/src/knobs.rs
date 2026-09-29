@@ -706,6 +706,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("curl_polish"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("crossover_rest"),
             group: G::Crossovers,
             kind: Kind::Bool,
@@ -796,6 +804,14 @@ pub fn knobs() -> Vec<Knob> {
         // ── sterics ─────────────────────────────────────────────────────────
         Knob {
             spec: spec("capsules"),
+            group: G::Sterics,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("capsule_chain_local"),
             group: G::Sterics,
             kind: Kind::Bool,
             unit: "",
@@ -1077,6 +1093,22 @@ pub fn knobs() -> Vec<Knob> {
             unit: "",
             provenance: P::Measured,
             changes_the_case: true,
+        },
+        Knob {
+            spec: spec("junction_state_workers"),
+            group: G::Assembly,
+            kind: Kind::Int { min: 0, max: 16 },
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("junction_state_cut"),
+            group: G::Assembly,
+            kind: Kind::Num { min: 0.0, max: 20.0, speed: 0.1 },
+            unit: "x",
+            provenance: P::Measured,
+            changes_the_case: false,
         },
         Knob {
             spec: spec("assembly_expand"),

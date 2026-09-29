@@ -223,6 +223,7 @@ fn a_parameter_set_saved_by_the_app_is_one_the_cli_can_load() {
     let dir = scratch();
     let mut f = Flags::adopted();
     f.capsules = false;
+    f.capsule_chain_local = false;
     f.k_stack_scale = 0.2;
     f.kl_fixture_k = Some(5.0e4);
 

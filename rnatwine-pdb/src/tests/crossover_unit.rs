@@ -286,7 +286,7 @@ fn settle_sorts_unclosed_steps_into_rotation_or_unreachable() {
     assert_eq!(rep.records[0].method, StepMethod::Rotation, "closed by a later pass");
     assert!((rep.records[0].after - 1.60).abs() < 0.05);
     assert_eq!(rep.records[1].method, StepMethod::Unreachable);
-    assert_eq!(rep.records[2].method, StepMethod::Prior, "a prior closure is never relabelled");
+    assert_eq!(rep.records[2].method, StepMethod::Prior, "a prior closure is never relabeled");
     assert_eq!((rep.n_prior, rep.n_rotation, rep.n_unreachable), (1, 1, 1));
     assert!(rep.counts_line().contains("closed-by-prior 1 / closed-by-rotation 1 / unreachable 1"));
 }

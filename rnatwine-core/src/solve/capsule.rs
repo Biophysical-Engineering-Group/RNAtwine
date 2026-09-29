@@ -186,12 +186,28 @@ pub fn eligible_pairs(
     data: &CapsuleData,
     groups: Option<&[BTreeSet<usize>]>,
 ) -> Vec<(usize, usize)> {
+    pairs_with(data, groups, None)
+}
+
+/// [`eligible_pairs`], with the same-helix and same-group exemptions limited to capsules
+/// within `reach` of each other when a reach table is given ([`chain_reach`]).
+fn pairs_with(
+    data: &CapsuleData,
+    groups: Option<&[BTreeSet<usize>]>,
+    reach: Option<&[Option<BTreeSet<usize>>]>,
+) -> Vec<(usize, usize)> {
+    // Whether an exemption holds between two capsules: always without a reach table, and
+    // between two helix capsules only when one lies within the other's reach.
+    let near = |a: usize, b: usize| match reach.map(|r| (&r[a], &r[b])) {
+        Some((Some(ra), Some(_))) => data.cap_nt[b].iter().any(|i| ra.contains(i)),
+        _ => true,
+    };
     let n = data.caps.len();
     let mut out = Vec::new();
     for a in 0..n {
         let na = &data.cap_nt[a];
         for b in (a + 1)..n {
-            if data.cap_helix[a] == data.cap_helix[b] {
+            if data.cap_helix[a] == data.cap_helix[b] && near(a, b) {
                 continue;
             }
             let nb = &data.cap_nt[b];
@@ -203,7 +219,11 @@ pub fn eligible_pairs(
             }
             if let Some(g) = groups {
                 let (ga, gb) = (&g[a], &g[b]);
-                if !ga.is_empty() && !gb.is_empty() && ga.intersection(gb).next().is_some() {
+                if !ga.is_empty()
+                    && !gb.is_empty()
+                    && ga.intersection(gb).next().is_some()
+                    && near(a, b)
+                {
                     continue;
                 }
             }
@@ -251,6 +271,86 @@ pub fn pairs_excluding_groups(
     groups: &[BTreeSet<usize>],
 ) -> Vec<(usize, usize)> {
     eligible_pairs(data, Some(groups))
+}
+
+/// Stacking steps along a coaxial chain within which two of its helix capsules may overlap.
+///
+/// Seven steps of the A-form rise ([`crate::solve::twist::RISE_NM`]) make one helix diameter,
+/// twice [`HELIX_RADIUS_NM`]: capsules farther apart along a straight or smoothly bent chain
+/// never touch, and meet only where the chain folds back on itself.
+pub const CHAIN_OVERLAP_STEPS: usize = 7;
+
+/// For each helix capsule, the nucleotides within `steps` stacking steps of it; `None` for a
+/// strand or motif capsule, which keeps its group's whole exemption.
+///
+/// A step is one covalent link (`linked(i)`: `i` joins `i + 1`) and a pair of `segments` is one
+/// place, so a step along a stack advances one base pair, and a stack stacked end to end on the
+/// next through a covalent link is one step further on.
+#[must_use]
+pub fn chain_reach(
+    data: &CapsuleData,
+    segments: &[Vec<(usize, usize)>],
+    linked: &dyn Fn(usize) -> bool,
+    steps: usize,
+) -> Vec<Option<BTreeSet<usize>>> {
+    let n = data.n_nt;
+    let mut partner = vec![usize::MAX; n];
+    for &(a, b) in segments.iter().flatten() {
+        if a < n && b < n {
+            partner[a] = b;
+            partner[b] = a;
+        }
+    }
+    let enter = |i: usize, seen: &mut BTreeSet<usize>, next: &mut Vec<usize>| {
+        for x in [i, partner[i]] {
+            if x != usize::MAX && seen.insert(x) {
+                next.push(x);
+            }
+        }
+    };
+    data.cap_nt
+        .iter()
+        .enumerate()
+        .map(|(c, nt)| {
+            let helix = data.cap_motif.get(c).copied().flatten().is_none()
+                && !nt.is_empty()
+                && nt.iter().all(|&i| i < n && partner[i] != usize::MAX);
+            if !helix {
+                return None;
+            }
+            let mut seen = BTreeSet::new();
+            let mut front = Vec::new();
+            for &i in nt {
+                enter(i, &mut seen, &mut front);
+            }
+            for _ in 0..steps {
+                let mut next = Vec::new();
+                for &i in &front {
+                    if i + 1 < n && linked(i) {
+                        enter(i + 1, &mut seen, &mut next);
+                    }
+                    if i > 0 && linked(i - 1) {
+                        enter(i - 1, &mut seen, &mut next);
+                    }
+                }
+                front = next;
+            }
+            Some(seen)
+        })
+        .collect()
+}
+
+/// Eligible pairs with the same-helix and same-group exemptions limited to capsules within
+/// `reach` of each other ([`chain_reach`]): farther along its own chain than that, a capsule
+/// repels the rest of the chain, so a chain cannot fold back through itself. The other two
+/// tests of [`eligible_pairs`] still apply; `reach` holds one entry per capsule.
+#[must_use]
+pub fn pairs_along_chains(
+    data: &CapsuleData,
+    groups: &[BTreeSet<usize>],
+    reach: &[Option<BTreeSet<usize>>],
+) -> Vec<(usize, usize)> {
+    pairs_with(data, Some(groups), Some(reach))
 }
 
 /// Consecutive runs of nucleotides that no capsule covers.
@@ -454,6 +554,9 @@ pub struct CapsuleContact {
     pub groups: Option<Vec<BTreeSet<usize>>>,
     /// Pairs before group exclusion, for diagnostics.
     pub n_pairs_before_group: usize,
+    /// Pairs on one coaxial chain or helix, farther apart than [`CHAIN_OVERLAP_STEPS`], that
+    /// the whole-chain exemption would have dropped; zero without a reach table.
+    pub n_chain_pairs: usize,
     /// How many rest distances were floored below `r_a + r_b`.
     pub n_floored: usize,
     /// How many floors between copies of an assembly were removed
@@ -534,6 +637,7 @@ impl CapsuleContact {
             cover_all,
             strand_radius_nm,
             groups,
+            None,
             &[],
         )
     }
@@ -558,6 +662,7 @@ impl CapsuleContact {
         cover_all: bool,
         strand_radius_nm: f64,
         groups: Option<Vec<BTreeSet<usize>>>,
+        reach: Option<Vec<Option<BTreeSet<usize>>>>,
         motifs: &[MotifEnvelope],
     ) -> Self {
         let mut data = build_capsules(pos0, segments, min_bp, bp_per_capsule, radius_nm, TURN_BP);
@@ -625,8 +730,15 @@ impl CapsuleContact {
         }
         let n_pairs_before_group = data.pairs.len();
         let groups = groups.filter(|g| g.len() == data.caps.len());
+        let reach = reach.filter(|r| r.len() == data.caps.len());
+        let mut n_chain_pairs = 0;
         if let Some(g) = &groups {
             data.pairs = pairs_excluding_groups(&data, g);
+            if let Some(r) = &reach {
+                let whole = data.pairs.len();
+                data.pairs = pairs_along_chains(&data, g, r);
+                n_chain_pairs = data.pairs.len() - whole;
+            }
         }
 
         let mut me = Self {
@@ -636,6 +748,7 @@ impl CapsuleContact {
             d_built: Vec::new(),
             groups,
             n_pairs_before_group,
+            n_chain_pairs,
             n_floored: 0,
             n_unfloored_between_copies: 0,
             n_strand_caps,

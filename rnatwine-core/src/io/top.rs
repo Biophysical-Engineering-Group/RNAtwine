@@ -176,6 +176,108 @@ fn read_sequence_impl(top_path: impl AsRef<Path>, alphabet: &str) -> Vec<char> {
     out
 }
 
+/// A topology's nucleotides, strand by strand from 5' to 3', as indices into the
+/// configuration that goes with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopologyOrder {
+    /// Base per configuration index, over [`IUPAC_ALPHABET`] (upper case).
+    pub bases: Vec<char>,
+    /// Each strand's configuration indices, 5' to 3'.
+    pub strands: Vec<Vec<usize>>,
+    /// The legacy one-nucleotide-per-line format, which lists strands 3' to 5'.
+    pub legacy: bool,
+    /// Strands closed on themselves, by their index in `strands`; opened at their lowest index.
+    pub circular: Vec<usize>,
+}
+
+impl TopologyOrder {
+    /// Configuration indices in 5'-to-3' strand order: position `k` of the reordered design
+    /// holds configuration nucleotide `order()[k]`.
+    #[must_use]
+    pub fn order(&self) -> Vec<usize> {
+        self.strands.iter().flatten().copied().collect()
+    }
+}
+
+/// Read a topology's strand order, new or legacy format.
+///
+/// # Errors
+/// [`crate::Error::Format`] when the file reads as neither format, or a legacy file's
+/// neighbour columns do not describe strands.
+pub fn read_topology_order(top_path: impl AsRef<Path>) -> crate::Result<TopologyOrder> {
+    let path = top_path.as_ref();
+    let text = fs::read_to_string(path).map_err(|e| crate::Error::io(path, e))?;
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let bad = |m: &str| crate::Error::format(path, m.to_string());
+    let header = lines.first().ok_or_else(|| bad("empty topology"))?;
+    let rows: Vec<Vec<&str>> =
+        lines.iter().skip(1).map(|l| l.split_whitespace().collect()).collect();
+    let legacy = !rows.is_empty() && rows.iter().all(|f| f.len() >= 4 && f[1].chars().count() == 1);
+    if !legacy {
+        if !header.contains("5->3") && header.split_whitespace().count() < 2 {
+            return Err(bad("neither a legacy nor a new-format topology"));
+        }
+        let (mut bases, mut strands, mut next) = (Vec::new(), Vec::new(), 0usize);
+        for f in &rows {
+            let seq: String = f
+                .iter()
+                .filter(|t| !t.contains('=') && t.chars().all(|c| IUPAC_ALPHABET.contains(c)))
+                .copied()
+                .collect();
+            if seq.is_empty() {
+                continue;
+            }
+            let n = seq.chars().count();
+            bases.extend(seq.chars().map(|c| c.to_ascii_uppercase()));
+            strands.push((next..next + n).collect());
+            next += n;
+        }
+        if bases.is_empty() {
+            return Err(bad("no sequence lines"));
+        }
+        return Ok(TopologyOrder { bases, strands, legacy: false, circular: Vec::new() });
+    }
+    // Legacy rows: `strand base n3 n5`, neighbours as configuration indices, -1 for none.
+    let n = rows.len();
+    let idx = |t: &str| t.parse::<i64>().map_err(|_| bad("a neighbour column is not an index"));
+    let (mut bases, mut n3, mut n5) = (Vec::with_capacity(n), vec![None; n], vec![None; n]);
+    for (k, f) in rows.iter().enumerate() {
+        bases.push(f[1].chars().next().unwrap_or('N').to_ascii_uppercase());
+        let (a, b) = (idx(f[2])?, idx(f[3])?);
+        n3[k] = usize::try_from(a).ok().filter(|&v| v < n);
+        n5[k] = usize::try_from(b).ok().filter(|&v| v < n);
+    }
+    let mut seen = vec![false; n];
+    let (mut strands, mut circular) = (Vec::new(), Vec::new());
+    let walk = |start: usize, seen: &mut Vec<bool>| -> crate::Result<Vec<usize>> {
+        let mut s = vec![start];
+        seen[start] = true;
+        while let Some(nx) = n3[*s.last().expect("non-empty")] {
+            if seen[nx] {
+                if nx == start {
+                    break;
+                }
+                return Err(bad("a nucleotide is on two strands"));
+            }
+            seen[nx] = true;
+            s.push(nx);
+        }
+        Ok(s)
+    };
+    for k in 0..n {
+        if n5[k].is_none() && !seen[k] {
+            strands.push(walk(k, &mut seen)?);
+        }
+    }
+    for k in 0..n {
+        if !seen[k] {
+            circular.push(strands.len());
+            strands.push(walk(k, &mut seen)?);
+        }
+    }
+    Ok(TopologyOrder { bases, strands, legacy: true, circular })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +343,29 @@ mod tests {
         assert_eq!(read_sequence_iupac(&p), "GRSUUC".chars().collect::<Vec<_>>());
         assert!(read_sequence(&p).is_empty());
         assert_eq!(read_sequence_iupac(&p).iter().filter(|&&c| is_placeholder(c)).count(), 2);
+    }
+
+    #[test]
+    fn a_legacy_topology_is_read_5_prime_to_3_prime_by_its_neighbour_columns() {
+        // oxDNA legacy lists a strand 3' to 5': row k's 3' neighbour is k - 1.
+        let d = std::env::temp_dir().join("rnatwine-top-order");
+        let _ = std::fs::create_dir_all(&d);
+        let p = d.join("legacy.top");
+        std::fs::write(&p, "5 2\n1 G -1 1\n1 C 0 2\n1 A 1 -1\n2 U -1 4\n2 G 3 -1\n")
+            .expect("write");
+        let t = read_topology_order(&p).expect("reads");
+        assert!(t.legacy);
+        assert_eq!(t.strands, vec![vec![2, 1, 0], vec![4, 3]], "5' end first");
+        assert_eq!(t.order(), [2, 1, 0, 4, 3]);
+        assert_eq!(t.bases, ['G', 'C', 'A', 'U', 'G']);
+        let q = d.join("new.top");
+        std::fs::write(&q, "5 2 5->3\nGCA type=RNA circular=false\nUG type=RNA circular=false\n")
+            .expect("write");
+        let u = read_topology_order(&q).expect("reads");
+        assert_eq!((u.legacy, u.strands.clone()), (false, vec![vec![0, 1, 2], vec![3, 4]]));
+        let c = d.join("circ.top");
+        std::fs::write(&c, "3 1\n1 A 2 1\n1 C 0 2\n1 G 1 0\n").expect("write");
+        let v = read_topology_order(&c).expect("reads");
+        assert_eq!((v.strands.clone(), v.circular.clone()), (vec![vec![0, 2, 1]], vec![0]));
     }
 }

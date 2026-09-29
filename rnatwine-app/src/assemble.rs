@@ -544,6 +544,8 @@ pub enum LoopAction {
     Save,
     /// Drop this session's edits.
     Revert,
+    /// Close this loop in its other isomer (`true`) or as drawn (`clasp_isomer_other`).
+    Isomer(String, bool),
 }
 
 const ROW_H: f32 = 20.0;
@@ -565,11 +567,19 @@ fn role_cell(ui: &mut egui::Ui, l: &LoopInfo, out: &mut Vec<LoopAction>) {
     }
 }
 
+const ISOMER_HINT: &str = "Close this loop in its other isomer: each hairpin carrying one of its \
+    halves starts turned 180 degrees about its own stem, and a join through it places the partner \
+    copy from the loop interface turned 180 degrees about the loop duplex's axis. Like hands \
+    clasped with the other thumb on top. On the deposited barrel tile the clasp in this isomer \
+    gives the younger conformer (7PTK); on its clasp-joined dimer, the arrangement of 9ZCC. Takes \
+    effect on the next relax.";
+
 fn loop_row(
     ui: &mut egui::Ui,
     l: &LoopInfo,
     focused: bool,
     scroll: bool,
+    other: bool,
     out: &mut Vec<LoopAction>,
 ) {
     ui.horizontal(|ui| {
@@ -604,8 +614,12 @@ fn loop_row(
         )
         .on_hover_text("Distance between the two halves in the pyFuRNAce drawing.");
         role_cell(ui, l, out);
+        if ui.selectable_label(other, "other isomer").on_hover_text(ISOMER_HINT).clicked() {
+            out.push(LoopAction::Focus(l.key.clone()));
+            out.push(LoopAction::Isomer(l.key.clone(), !other));
+        }
         if focused
-            && ui.small_button("centre").on_hover_text("Turn the view to this loop.").clicked()
+            && ui.small_button("center").on_hover_text("Turn the view to this loop.").clicked()
         {
             out.push(LoopAction::Centre(l.key.clone()));
         }
@@ -627,8 +641,11 @@ pub fn loop_table(
     loops: &[LoopInfo],
     saved_file: Option<&std::path::Path>,
     edited: bool,
+    isomer_other: &str,
 ) -> Vec<LoopAction> {
     let mut out = Vec::new();
+    let others = rnatwine_core::model::clasp::isomer_keys(isomer_other);
+    let other = |l: &LoopInfo| others.contains(&l.key.as_str());
     let n = |r: Role| loops.iter().filter(|l| l.role == r).count();
     ui.heading("Kissing loops");
     ui.label(
@@ -642,6 +659,14 @@ pub fn loop_table(
         ))
         .small(),
     );
+    if !others.is_empty() {
+        ui.label(
+            RichText::new(format!("Closed in the other isomer: {}", others.join(", ")))
+                .small()
+                .color(AMBER),
+        )
+        .on_hover_text(ISOMER_HINT);
+    }
     ui.horizontal(|ui| {
         let mut show = !t.hide_labels;
         if ui
@@ -666,7 +691,14 @@ pub fn loop_table(
         ui.label(RichText::new(format!("{} match(es)", hits.len())).small());
         egui::ScrollArea::vertical().id_salt("loops_found").max_height(260.0).show(ui, |ui| {
             for l in hits {
-                loop_row(ui, l, focus.as_deref() == Some(l.key.as_str()), scroll, &mut out);
+                loop_row(
+                    ui,
+                    l,
+                    focus.as_deref() == Some(l.key.as_str()),
+                    scroll,
+                    other(l),
+                    &mut out,
+                );
             }
         });
     } else {
@@ -680,7 +712,14 @@ pub fn loop_table(
             egui::ScrollArea::vertical().id_salt("loops_top").max_height(260.0).show(ui, |ui| {
                 for &i in &top {
                     let l = &loops[i];
-                    loop_row(ui, l, focus.as_deref() == Some(l.key.as_str()), scroll, &mut out);
+                    loop_row(
+                        ui,
+                        l,
+                        focus.as_deref() == Some(l.key.as_str()),
+                        scroll,
+                        other(l),
+                        &mut out,
+                    );
                 }
             });
             if top.len() > 1 {
@@ -722,7 +761,14 @@ pub fn loop_table(
                 sa.show_rows(ui, ROW_H, rest.len(), |ui, range| {
                     for &i in &rest[range] {
                         let l = &loops[i];
-                        loop_row(ui, l, focus.as_deref() == Some(l.key.as_str()), false, &mut out);
+                        loop_row(
+                            ui,
+                            l,
+                            focus.as_deref() == Some(l.key.as_str()),
+                            false,
+                            other(l),
+                            &mut out,
+                        );
                     }
                 });
             });

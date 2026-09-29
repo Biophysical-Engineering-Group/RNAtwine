@@ -289,6 +289,7 @@ fn term_with(
         true,
         SINGLE_STRAND_RADIUS_NM,
         None,
+        None,
         motifs,
     );
     let groups = capsule_groups(&ungrouped.data, segs, &[]);
@@ -304,6 +305,7 @@ fn term_with(
         true,
         SINGLE_STRAND_RADIUS_NM,
         Some(groups),
+        None,
         motifs,
     )
 }
@@ -476,4 +478,101 @@ fn the_neighbour_list_gives_the_full_loops_bits_through_small_steps_and_jumps() 
     assert!(t.list.n_rebuild >= 4, "the jumps force rebuilds: {}", t.list.n_rebuild);
     assert!(t.list.n_rebuild < t.list.n_eval, "small steps reuse the list");
     assert!(t.list.idx.len() < t.data.pairs.len(), "the list is a strict subset of the pairs");
+}
+
+// ── capsules along a chain ───────────────────────────────────────────────────
+
+/// A term over `segs` in ONE coaxial chain, with the chain-local rule when `linked` is given.
+fn chain_term(
+    pos: &Positions,
+    segs: &[Vec<(usize, usize)>],
+    linked: Option<&dyn Fn(usize) -> bool>,
+) -> CapsuleContact {
+    let build = |groups, reach| {
+        CapsuleContact::with_motifs(
+            pos,
+            segs,
+            6,
+            HELIX_RADIUS_NM,
+            K_CYL,
+            BP_PER_CAPSULE,
+            false,
+            FLOOR_MARGIN_NM,
+            false,
+            SINGLE_STRAND_RADIUS_NM,
+            groups,
+            reach,
+            &[],
+        )
+    };
+    let d = build(None, None).data;
+    let groups = capsule_groups(&d, segs, &[(0..segs.len()).collect()]);
+    let reach = linked.map(|l| chain_reach(&d, segs, l, CHAIN_OVERLAP_STEPS));
+    build(Some(groups), reach)
+}
+
+#[test]
+fn reach_counts_a_pair_as_one_place_and_stops_at_a_strand_break() {
+    // A three-pair stem (0, 9) (1, 8) (2, 7) closing a loop 3..=6; one capsule over (0, 9).
+    let segs = vec![vec![(0, 9), (1, 8), (2, 7)]];
+    let d = CapsuleData {
+        cap_nt: vec![vec![0, 9], vec![4], vec![1, 8]],
+        cap_motif: vec![None, None, Some(0)],
+        n_nt: 10,
+        ..CapsuleData::default()
+    };
+    let all = |_: usize| true;
+    let r = chain_reach(&d, &segs, &all, 1);
+    assert_eq!(
+        r[0],
+        Some([0, 1, 8, 9].into_iter().collect()),
+        "one step: the next pair, both strands"
+    );
+    assert_eq!(r[1], None, "a strand capsule keeps the group's exemption");
+    assert_eq!(r[2], None, "so does a motif capsule");
+    assert_eq!(chain_reach(&d, &segs, &all, 2)[0], Some([0, 1, 2, 7, 8, 9].into_iter().collect()));
+    // Broken after 0 and after 8: nothing is reachable from the pair (0, 9).
+    let broken = |i: usize| i != 0 && i != 8;
+    assert_eq!(chain_reach(&d, &segs, &broken, 3)[0], Some([0, 9].into_iter().collect()));
+}
+
+#[test]
+fn a_chain_folded_back_on_itself_repels_beyond_its_neighbours() {
+    // Two duplexes side by side, 1.2 nm apart (interpenetrating), in one coaxial chain and
+    // joined covalently at one end: a chain folded back through itself.
+    let n = 11;
+    let (pos, segs) = two_duplexes(n, 1.2);
+    // Strands 0..n, n..2n (first duplex), 2n..3n, 3n..4n; the fold joins 2n - 1 to 2n.
+    let linked = |i: usize| !(i + 1).is_multiple_of(n) || i + 1 == 2 * n;
+    let whole = chain_term(&pos, &segs, None);
+    assert!(whole.data.pairs.is_empty(), "the whole-chain exemption drops every pair");
+    assert_eq!(whole.energy_gradient(&pos).0, 0.0);
+    let local = chain_term(&pos, &segs, Some(&linked));
+    assert!(local.n_chain_pairs > 0 && local.n_chain_pairs == local.data.pairs.len());
+    let (e, _) = local.energy_gradient(&pos);
+    assert!(e > 0.0, "the folded chain now repels itself");
+    // No eligible pair lies within the reach: next to the fold, the two may still overlap.
+    let d = &local.data;
+    let r = chain_reach(d, &segs, &linked, CHAIN_OVERLAP_STEPS);
+    for &(a, b) in &d.pairs {
+        let ra = r[a].as_ref().expect("helix capsule");
+        assert!(!d.cap_nt[b].iter().any(|i| ra.contains(i)), "pair {a}-{b} is within reach");
+    }
+    let rel = central_difference_max_rel(&pos, |p| local.energy_gradient(p), 1e-6, None);
+    assert!(rel < 1e-6, "max relative gradient error {rel:e}");
+}
+
+#[test]
+fn a_straight_helix_gains_eligible_pairs_but_no_energy() {
+    // One 40-pair duplex: capsules more than seven steps apart are now eligible, and all of
+    // them sit beyond contact.
+    let (pos, segs) = two_duplexes(40, 30.0);
+    let one = vec![segs[0].clone()];
+    let linked = |i: usize| !(i + 1).is_multiple_of(40);
+    let t = chain_term(&pos, &one, Some(&linked));
+    assert!(t.n_chain_pairs > 0);
+    let (e, g) = t.energy_gradient(&pos);
+    assert_eq!(e, 0.0);
+    assert!(g.iter().all(|&x| x == 0.0));
+    assert_eq!(chain_term(&pos, &one, None).data.pairs.len(), 0);
 }

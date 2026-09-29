@@ -3,6 +3,9 @@
 //! topology, and the `.json` design declaration.
 
 pub mod elastic_build;
+pub mod infer;
+pub mod kl_context;
+pub mod locks;
 pub mod pyfurnace_json;
 pub mod pyfurnace_pk;
 pub mod top;
@@ -22,3 +25,4 @@ pub use pyfurnace_pk::{
 };
 pub use top::read_sequence;
 pub mod write_config;
+pub mod write_design;

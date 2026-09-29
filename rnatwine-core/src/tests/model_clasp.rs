@@ -146,3 +146,13 @@ fn the_other_isomer_turns_each_clasp_hairpin_once_about_its_own_stem() {
     let (full, _) = other_isomer_start(&pos, &segments, &[&k], 360.0);
     assert!((0..40).all(|i| (0..3).all(|c| (full.row(i)[c] - pos.row(i)[c]).abs() < 1e-9)));
 }
+
+#[test]
+fn the_isomer_list_is_edited_one_key_at_a_time_and_never_repeats_a_key() {
+    assert_eq!(with_isomer("", "1", true), "1");
+    assert_eq!(with_isomer("1", "5", true), "1, 5");
+    assert_eq!(with_isomer("1, 5", "1", true), "5, 1", "re-naming moves it to the end, once");
+    assert_eq!(with_isomer("1, 5, 1", "1", false), "5");
+    assert_eq!(with_isomer("5", "5", false), "");
+    assert_eq!(isomer_keys(&with_isomer(" 1 ,, 5 ", "7", true)), ["1", "5", "7"]);
+}

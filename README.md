@@ -215,6 +215,7 @@ long form is in `docs/`. `cargo doc --open` gives per-item documentation.
 | [docs/physics.md](docs/physics.md) | units and boundaries, tuned constants and their sources, upstream behaviours reproduced on purpose |
 | [docs/numerics.md](docs/numerics.md) | L-BFGS-B, Levenberg-Marquardt, Powell, gradient checking, the neighbour grid |
 | [docs/pdb_export.md](docs/pdb_export.md) | helix construction, placement pass order, backbone repair, steric relief, residue libraries |
+| [docs/pdb_import.md](docs/pdb_import.md) | `rnatwine import`: reading a PDB, mmCIF or bare oxRNA configuration into a design; pair and loop inference, locks, the manifest, what it was checked against |
 | [docs/assembly.md](docs/assembly.md) | multi-copy assemblies: loop roles, joins, placement, tubes and sheets |
 | [docs/strands.md](docs/strands.md) | strand boundaries and what they cut |
 | [docs/registry.md](docs/registry.md) | the `RNATWINE_DESIGNS` format, the reference mapping, `[goldens]` |

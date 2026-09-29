@@ -71,6 +71,9 @@ pub struct AklSite {
     pub partner5: usize,
     /// Partner of [`Self::close3`].
     pub partner3: usize,
+    /// One arm of a loop the design declares in full and pairs (closed or joined): the
+    /// template's interface-bound state is then the declared one, not an assumption.
+    pub bound: bool,
 }
 
 impl AklSite {
@@ -119,9 +122,9 @@ pub struct AklReport {
     pub skipped_claimed: Vec<(String, usize)>,
     /// Candidates skipped because a flanking nucleotide the fit needs was not placed.
     pub skipped_unplaced_flank: Vec<String>,
-    /// Fully-declared kissing loops carrying this scaffold. The bound placement needs the
-    /// partner half, so these are reported and left to the kissing-loop passes.
-    pub bound_declarations: Vec<String>,
+    /// Fully-declared loops of four pairs with a half that does not carry the scaffold,
+    /// so neither half is placed here: by key.
+    pub unmatched_declarations: Vec<String>,
     /// Residual of the ideal-duplex core onto the template's own core scaffold,
     /// Angstrom. A template property, identical for every site.
     pub core_fit_rmsd_ang: f64,
@@ -230,9 +233,10 @@ pub struct AklContext<'a> {
     pub pairs: &'a [(usize, usize)],
     /// Half-declared pseudoknot entries: connectors with no partner in the design.
     pub unpaired: &'a [UnpairedKl],
-    /// Fully-declared kissing loops, scanned only to report a bound aKL rather than
-    /// place one.
+    /// Every fully-declared kissing loop, opened ones included.
     pub declared: &'a [KissingLoop],
+    /// Of those, the ones a role opened: arms with no partner in this solve.
+    pub open: &'a [KissingLoop],
     /// Nucleotides a loop, branched or declared-motif cage already governs, by SPAN.
     pub caged: BTreeSet<usize>,
     /// Molecule boundaries: the connector's run and its two closing pairs are one
@@ -253,6 +257,7 @@ impl<'a> AklContext<'a> {
             pairs: &case.pairs,
             unpaired: &case.unpaired_loops,
             declared: &case.kissing_loops,
+            open: &case.open_loops,
             caged,
             strands: &case.strands,
         }
@@ -330,40 +335,58 @@ fn site_at(
         close3,
         partner5,
         partner3,
+        bound: false,
     })
 }
 
-/// Every free connector carrying the aKL scaffold, and the keys of any fully-declared
-/// loop that carries it too. A half-declared entry ([`RelaxationCase::unpaired_loops`]) is a
-/// connector with no partner; a fully-declared one is a bound interface, whose placement
-/// needs the partner half, so its key is returned rather than dropped.
+/// Every arm carrying the aKL scaffold: each half-declared connector
+/// ([`RelaxationCase::unpaired_loops`]), and each half of a fully-declared loop of
+/// [`AKL_CORE_NT`] pairs, paired by the solve or opened by its role. The template is one
+/// arm's side of the interface, so a declared loop is placed arm by arm too, each on its own
+/// flanks; its halves are read without the loop's own pairs, which would otherwise make them
+/// paired. Also returns the keys of declared four-pair loops with a half the scaffold does
+/// not match, which are left unplaced here.
 #[must_use]
 pub fn akl_sites(ctx: &AklContext, seq: &[char]) -> (Vec<AklSite>, Vec<String>) {
-    let part = partners(ctx.pairs, seq.len());
-    let mut free = Vec::new();
+    // `open` is a subset of `declared`: each loop once, bound unless a role opened it.
+    let opened: BTreeSet<&str> = ctx.open.iter().map(|k| k.key.as_str()).collect();
+    let four: Vec<(&KissingLoop, bool)> = ctx
+        .declared
+        .iter()
+        .chain(ctx.open.iter().filter(|k| !ctx.declared.iter().any(|d| d.key == k.key)))
+        .map(|k| (k, !opened.contains(k.key.as_str())))
+        .filter(|(k, _)| k.pairs.len() == AKL_CORE_NT)
+        .collect();
+    let norm = |&(a, b): &(usize, usize)| if a <= b { (a, b) } else { (b, a) };
+    let own: BTreeSet<(usize, usize)> =
+        four.iter().flat_map(|(k, _)| k.pairs.iter().map(norm)).collect();
+    let stems: Vec<(usize, usize)> =
+        ctx.pairs.iter().copied().filter(|p| !own.contains(&norm(p))).collect();
+    let part = partners(&stems, seq.len());
+    let mut sites = Vec::new();
     for u in ctx.unpaired {
         if let Some(r) = u.range {
             if let Some(s) = site_at(&u.key, r, seq, &part, ctx.strands) {
-                free.push(s);
+                sites.push(s);
             }
         }
     }
-    // A bound declaration's own pairs make its range paired, so `site_at` cannot match
-    // it; the scaffold is tested directly instead, on the forward half's range.
-    let mut bound = Vec::new();
-    for kl in ctx.declared {
-        let (a, b) = kl.fwd_range;
-        if b < a || b >= seq.len() || b - a + 1 != AKL_CORE_NT || a == 0 || b + 5 >= seq.len() {
-            continue;
-        }
-        let tail: String = (b + 1..=b + 4).map(|i| seq[i].to_ascii_uppercase()).collect();
-        if seq[a - 1].to_ascii_uppercase() == AKL_OPEN_BASE
-            && AKL_CLOSING_TAILS.contains(&tail.as_str())
-        {
-            bound.push(kl.key.clone());
+    let mut unmatched = Vec::new();
+    for (k, bound) in four {
+        let arms: Vec<AklSite> = [("5'", k.fwd_range), ("3'", k.rev_range)]
+            .iter()
+            .filter_map(|&(side, r)| {
+                site_at(&format!("{} {side}", k.key), r, seq, &part, ctx.strands)
+            })
+            .map(|s| AklSite { bound, ..s })
+            .collect();
+        if arms.len() == 2 {
+            sites.extend(arms);
+        } else {
+            unmatched.push(k.key.clone());
         }
     }
-    (free, bound)
+    (sites, unmatched)
 }
 
 /// Place the half-unit at every matched site. Fits on the four flanking nucleotides
@@ -376,8 +399,8 @@ pub fn place_akl_units(
     seq: &[char],
     lib: &BTreeMap<char, Residue>,
 ) -> Result<(Placed, AklReport)> {
-    let (sites, bound) = akl_sites(ctx, seq);
-    let mut rep = AklReport { ran: true, bound_declarations: bound, ..Default::default() };
+    let (sites, unmatched) = akl_sites(ctx, seq);
+    let mut rep = AklReport { ran: true, unmatched_declarations: unmatched, ..Default::default() };
     rep.n_candidates = sites.len();
     if sites.is_empty() {
         return Ok((Placed::new(), rep));
@@ -458,9 +481,9 @@ pub fn place_akl_units(
         });
         rep.n_placed += 1;
         rep.n_nt += emitted.len();
-        // Every site the matcher reaches is a free connector: a bound one is declared in
-        // full and never appears in `unpaired_loops`.
-        rep.n_bound_state_on_unpaired += 1;
+        if !s.bound {
+            rep.n_bound_state_on_unpaired += 1;
+        }
         out.extend(emitted);
     }
     Ok((out, rep))

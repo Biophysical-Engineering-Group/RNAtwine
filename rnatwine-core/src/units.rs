@@ -121,13 +121,18 @@ pub const K_DIAGONAL_BEND_UNSOFTENED: f64 = 919.0;
 pub const MIN_BP: usize = 6;
 /// `curl_scale` from `configs/adopted.toml`: curl softening applied to bending
 /// stiffness, tuned with [`K_DIAGONAL_BEND`] and [`K_STACK_SCALE`] against
-/// deposited structures.
-pub const CURL_SCALE: f64 = 0.1;
+/// deposited structures, then halved from 0.1 (2026-09-29) on a screen of curl, propeller
+/// and crossover scales scored against 7PTL, 7PTK and EMD-13592, where it was the
+/// one scale that moved all three.
+pub const CURL_SCALE: f64 = 0.05;
 /// `curl_scale` in the legacy set.
 pub const CURL_SCALE_LEGACY: f64 = 0.5;
 /// `propeller_scale` from `configs/adopted.toml`: curl must outprice propeller,
-/// not silence it.
-pub const PROPELLER_SCALE: f64 = 0.25;
+/// not silence it (`K_CURL * CURL_SCALE` = 70 against `K_PROPELLER * 0.15` = 37 pN nm/rad^2).
+/// 0.15 from the same screen as [`CURL_SCALE`]; 0.25 before.
+pub const PROPELLER_SCALE: f64 = 0.15;
+/// `propeller_scale` in the legacy set.
+pub const PROPELLER_SCALE_LEGACY: f64 = 0.25;
 /// `k_diagonal_bend` from `configs/adopted.toml`, pN/nm: the bend-sensitive
 /// diagonal stiffness, tuned against deposited structures together with
 /// [`CURL_SCALE`] and [`K_STACK_SCALE`]. Applies to the diagonal edges only;

@@ -33,9 +33,9 @@ fn the_adopted_flags_differ_from_the_bare_signature_defaults() {
     assert_eq!(a.k_diagonal_bend, Some(8065.0));
     // And the four the config pins at values that currently equal the code
     // defaults — a guard against either codebase drifting.
-    assert_eq!(a.curl_scale, 0.1);
+    assert_eq!(a.curl_scale, 0.05);
     assert_eq!(a.k_stack_scale, 0.25);
-    assert_eq!(a.propeller_scale, 0.25);
+    assert_eq!(a.propeller_scale, 0.15);
     assert_eq!(a.kl_bend_balance_k, 8.0e4);
 }
 

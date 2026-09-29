@@ -161,7 +161,7 @@ fn a_ray_through_the_viewport_centre_hits_the_target() {
     let cam = Camera::framing(&Bounds::of(&[[-3.0; 3], [3.0; 3]]), 0.9);
     let (o, d) = cam.ray(0.0, 0.0, 1.6);
     let hit = ray_point_distance(o, d, cam.target).expect("target behind camera");
-    assert!(hit.0 < 1e-4, "centre ray missed the target by {}", hit.0);
+    assert!(hit.0 < 1e-4, "center ray missed the target by {}", hit.0);
 }
 
 #[test]

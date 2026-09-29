@@ -1146,6 +1146,179 @@ pub fn place_hairpin(
     out
 }
 
+/// An imported motif's residues, placed from the atoms read rather than built.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Graft {
+    /// The motif's sites (design indices), whose superposition carries the atoms.
+    pub frame_sites: Vec<usize>,
+    /// Where those sites sat when the atoms were read, A.
+    pub frame_at_ang: Vec<Vec3>,
+    /// Residues to place, design index -> heavy atoms in the reading frame, A.
+    pub residues: Vec<(usize, Residue)>,
+    /// Residues placed from their atoms even when an earlier pass placed them: a ligand
+    /// pocket's paired nucleotides, whose pairs the ideal helix would push into the ligand.
+    pub replace: Vec<usize>,
+}
+
+/// The base a residue's atoms carry, read from its ring and exocyclic atoms (primed names).
+#[must_use]
+pub fn base_of(res: &[(String, Vec3)]) -> Option<char> {
+    let has = |n: &str| res.iter().any(|(a, _)| a == n);
+    if has("N9") {
+        (has("O6") || has("N2")).then_some('G').or_else(|| has("N6").then_some('A'))
+    } else if has("N1") && has("C6") {
+        has("N4").then_some('C').or_else(|| has("O4").then_some('U'))
+    } else {
+        None
+    }
+}
+
+/// `res` with its base changed to `want`, the new ring laid on the old one's glycosidic frame
+/// (C1', the glycosidic N and the two ring atoms bonded to it: N9 C4 C8 for a purine, N1 C2 C6
+/// for a pyrimidine), sugar and backbone exactly as given. Unlike [`swap_base_ring`], which
+/// takes the library's glycosidic torsion, this keeps the measured base orientation. `res`
+/// unchanged when it already carries `want` or its frame atoms are missing.
+#[must_use]
+pub fn retype_in_frame(res: &Residue, want: char, lib: &BTreeMap<char, Residue>) -> Residue {
+    let Some(have) = base_of(res) else { return res.clone() };
+    if have == want {
+        return res.clone();
+    }
+    let frame = |b: char| {
+        if matches!(b, 'A' | 'G') {
+            ["C1'", "N9", "C4", "C8"]
+        } else {
+            ["C1'", "N1", "C2", "C6"]
+        }
+    };
+    let Ok(mono) = monomer_primed(lib, want) else { return res.clone() };
+    let pick = |r: &Residue, names: [&str; 4]| -> Option<Vec<Vec3>> {
+        names.iter().map(|n| atom(r, n).copied()).collect()
+    };
+    let (Some(p), Some(q)) = (pick(&mono, frame(want)), pick(res, frame(have))) else {
+        return res.clone();
+    };
+    let (r, c) = rnatwine_core::solve::klregister::kabsch(&p, &q);
+    let carry = |v: Vec3| -> Vec3 {
+        std::array::from_fn(|k| r[k][0] * v[0] + r[k][1] * v[1] + r[k][2] * v[2] + c[k])
+    };
+    let sugar = |n: &str| n.ends_with('\'') || matches!(n, "P" | "OP1" | "OP2" | "OP3");
+    res.iter()
+        .filter(|(n, _)| sugar(n))
+        .cloned()
+        .chain(mono.iter().filter(|(n, _)| !sugar(n)).map(|(n, v)| (n.clone(), carry(*v))))
+        .collect()
+}
+
+/// An imported design's residues outside its stems (loops, kissing-loop halves, junction and
+/// single strands) as read. [`crate::export`] places a run of them from these atoms wherever
+/// the run's sites still sit in the input's shape ([`SOURCE_FIT_TOL_ANG`]), and always for a
+/// run no template places.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SourceAtoms {
+    /// Design index -> heavy atoms in the reading frame, A.
+    pub residues: BTreeMap<usize, Residue>,
+    /// Every site where it sat when the atoms were read, A.
+    pub built_ang: Vec<Vec3>,
+}
+
+/// Sites each side of a run whose superposition, with the run's own, carries its atoms.
+pub const SOURCE_FLANK_SITES: usize = 2;
+
+/// A run's sites still sit in the input's shape when their superposition onto the input's
+/// leaves at most this rms, A. Before a relax it is 0; a relax reshapes a kissing loop's
+/// sites 3.0-3.4 A and a 26-nt stem window 1.6 A.
+pub const SOURCE_FIT_TOL_ANG: f64 = 1.0;
+
+/// Rms residual, A, of the rigid superposition of `from` onto `to` (equal lengths, three or
+/// more points); infinite otherwise.
+#[must_use]
+pub fn fit_residual(from: &[Vec3], to: &[Vec3]) -> f64 {
+    if from.len() != to.len() || from.len() < 3 {
+        return f64::INFINITY;
+    }
+    let (r, c) = rnatwine_core::solve::klregister::kabsch(from, to);
+    let s: f64 = from
+        .iter()
+        .zip(to)
+        .map(|(x, y)| {
+            (0..3)
+                .map(|k| (r[k][0] * x[0] + r[k][1] * x[1] + r[k][2] * x[2] + c[k] - y[k]).powi(2))
+                .sum::<f64>()
+        })
+        .sum();
+    (s / from.len() as f64).sqrt()
+}
+
+/// `run` with up to [`SOURCE_FLANK_SITES`] covalent neighbours on each side: the sites that
+/// carry the run's source atoms.
+#[must_use]
+pub fn run_with_flanks(
+    run: &[usize],
+    strands: &rnatwine_core::model::strands::Strands,
+) -> Vec<usize> {
+    let mut sites = run.to_vec();
+    let (Some(&first), Some(&last)) = (run.first(), run.last()) else { return sites };
+    let (mut a, mut b) = (first, last);
+    for _ in 0..SOURCE_FLANK_SITES {
+        if let Some(p) = strands.prev(a) {
+            sites.push(p);
+            a = p;
+        }
+        if let Some(q) = strands.next(b) {
+            sites.push(q);
+            b = q;
+        }
+    }
+    sites
+}
+
+/// The graft carrying `run`'s source atoms by its sites and their flanks.
+#[must_use]
+pub fn source_graft(
+    src: &SourceAtoms,
+    run: &[usize],
+    strands: &rnatwine_core::model::strands::Strands,
+    replace: bool,
+) -> Graft {
+    let sites = run_with_flanks(run, strands);
+    Graft {
+        frame_at_ang: sites.iter().filter_map(|&i| src.built_ang.get(i).copied()).collect(),
+        residues: run.iter().filter_map(|i| src.residues.get(i).map(|a| (*i, a.clone()))).collect(),
+        replace: if replace { run.to_vec() } else { Vec::new() },
+        frame_sites: sites,
+    }
+}
+
+/// The residues of `g` no earlier pass placed (and those of `g.replace` whatever placed them),
+/// carried rigidly from the reading frame onto
+/// `pos_ang` by the superposition of the motif's sites. Empty when a site is out of range or
+/// fewer than three sites fix the frame.
+#[must_use]
+pub fn place_graft(g: &Graft, placed: &Placed, pos_ang: &[Vec3]) -> Placed {
+    let mut out = Placed::new();
+    if g.frame_sites.len() < 3
+        || g.frame_sites.len() != g.frame_at_ang.len()
+        || g.frame_sites.iter().any(|&i| i >= pos_ang.len())
+    {
+        return out;
+    }
+    let now: Vec<Vec3> = g.frame_sites.iter().map(|&i| pos_ang[i]).collect();
+    let (r, c) = rnatwine_core::solve::klregister::kabsch(&g.frame_at_ang, &now);
+    let carry = |v: Vec3| -> Vec3 {
+        std::array::from_fn(|k| r[k][0] * v[0] + r[k][1] * v[1] + r[k][2] * v[2] + c[k])
+    };
+    for (i, atoms) in &g.residues {
+        if *i < pos_ang.len()
+            && (!placed.contains_key(i) || g.replace.contains(i))
+            && !atoms.is_empty()
+        {
+            out.insert(*i, atoms.iter().map(|(n, x)| (n.clone(), carry(*x))).collect());
+        }
+    }
+    out
+}
+
 /// Place unpaired nucleotides between two placed neighbours: one monomer per nucleotide on its
 /// relaxed C1' site, oriented toward the neighbours' P/O3' (not a torsion-closing builder).
 pub fn place_linker(

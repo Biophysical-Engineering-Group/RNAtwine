@@ -23,9 +23,9 @@ twist_axis         = "one_turn"
 kl_cage_ramp       = true
 
 curl_term        = true
-curl_scale       = 0.1
+curl_scale       = 0.05
 propeller_term   = true
-propeller_scale  = 0.25
+propeller_scale  = 0.15
 k_diagonal_bend  = 8065.0
 k_stack_scale    = 0.25
 
@@ -38,8 +38,8 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
     let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
     assert_eq!(c.flags, Flags::adopted(), "the embedded copy has drifted from Flags::adopted()");
     assert!(c.flags.kl_release_flank, "adopted.toml turns this ON");
-    assert_eq!(c.flags.curl_scale, 0.1);
-    assert_eq!(c.flags.propeller_scale, 0.25);
+    assert_eq!(c.flags.curl_scale, 0.05);
+    assert_eq!(c.flags.propeller_scale, 0.15);
     assert_eq!(c.flags.k_diagonal_bend, Some(8065.0));
     assert!((c.flags.k_stack_scale - 0.25).abs() < 1e-15);
     assert_eq!(c.flags.kl_bend_balance_k, 8.0e4);
@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_nine_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_four_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -73,7 +73,11 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_nine_fields() {
     // states in the adopted set, the legacy set keeps every junction drawn. `clasp_scale` IS
     // here: clasp hinges are weak in the adopted set, uniform in the legacy one.
     // `axis_bend_onset_deg` and `stall_kicks` ARE here: progressive helix stiffening and stall
-    // kicks are adopted, the legacy set stays harmonic and never kicks. A thirtieth means an
+    // kicks are adopted, the legacy set stays harmonic and never kicks. `curl_polish` IS here:
+    // the adopted set polishes a curl stall, the legacy set does not; and `akl_unit`: the
+    // adopted export places alpha-kissing-loop arms, the legacy one does not.
+    // `propeller_scale` IS here: 0.15 adopted, the legacy set pinned at the 0.25 its
+    // references carry. A thirty-fifth means an
     // adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
@@ -84,6 +88,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_nine_fields() {
     assert_eq!(
         differ,
         [
+            "akl_unit",
             "assembly_expand",
             "assembly_junction_states",
             "assembly_palindromic_sites",
@@ -92,11 +97,13 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_nine_fields() {
             "axis_bend",
             "axis_bend_onset_deg",
             "backbone_wall",
+            "capsule_chain_local",
             "clasp_scale",
             "coaxial_seam_stack",
             "crossover_rest_source",
             "crossover_uncapped",
             "crossover_unit",
+            "curl_polish",
             "curl_scale",
             "dom_bend",
             "duplex_rest_source",
@@ -110,6 +117,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_nine_fields() {
             "loop_roles_default",
             "motif_lock",
             "motif_lock_validate",
+            "propeller_scale",
             "stack_fit",
             "stall_kicks",
             "steric_relief",
@@ -127,7 +135,9 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_twenty_nine_fields() {
     assert_eq!(l.curl_scale, 0.5);
     assert!((a.k_stack_scale - 0.25).abs() < 1e-15);
     assert_eq!(a.k_diagonal_bend, Some(8065.0));
-    assert_eq!(a.curl_scale, 0.1);
+    assert_eq!(a.curl_scale, 0.05);
+    assert_eq!(l.propeller_scale, 0.25);
+    assert_eq!(a.propeller_scale, 0.15);
 }
 
 #[test]
@@ -267,7 +277,11 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `propeller_live_shaft` (the propeller shaft read from the current coordinates): 139.
     // `clasp_scale`, `clasp_retighten` (the two-stage clasp fold): 141.
     // `clasp_isomer_other`, `axis_bend_onset_deg`, `stall_kicks`, `stall_kick_nm`: 145.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 145);
+    // `curl_polish` (a stalled final relax continued with curl's exact gradient): 146.
+    // `capsule_chain_local` (only capsules near each other along a chain may overlap): 147.
+    // `junction_state_workers`, `junction_state_cut` (the conformer search side by side, and
+    // its cut at the end of the rigid-body drive): 149.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 149);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -307,7 +321,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
     for f in fields.keys() {
         assert!(
             flag_spec(f).is_some(),
-            "Flags field {f:?} has no FLAGS entry, so it does not parse, does not serialise, \
+            "Flags field {f:?} has no FLAGS entry, so it does not parse, does not serialize, \
              and a saved run reloads it at its default"
         );
     }
@@ -325,7 +339,9 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 100, "the in-scope flag count moved");
+    // + curl_polish: 101, + capsule_chain_local: 102;
+    // + junction_state_workers, junction_state_cut: 104.
+    assert_eq!(fields.len(), 104, "the in-scope flag count moved");
 }
 
 #[test]
@@ -449,9 +465,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        98,
-        "rendered {} keys; 98 in-scope flags render unconditionally \
-             (100 minus the two reference paths, which are None here)",
+        102,
+        "rendered {} keys; 102 in-scope flags render unconditionally \
+             (104 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -459,7 +475,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 100);
+    assert_eq!(f.to_toml_table().len(), 104);
 }
 
 #[test]
@@ -646,6 +662,7 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         k_stack_scale: crate::units::K_STACK_SCALE,
         k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
         curl_scale: crate::units::CURL_SCALE,
+        propeller_scale: crate::units::PROPELLER_SCALE,
         // The last three: adopted defaults, pinned off in the parity set.
         dom_bend: true,
         motif_lock: true,
@@ -659,6 +676,9 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         clasp_scale: 0.01,
         axis_bend_onset_deg: 2.2,
         stall_kicks: 3,
+        curl_polish: true,
+        akl_unit: true,
+        capsule_chain_local: true,
         ..l
     };
     assert_eq!(restored, Flags::adopted());
@@ -672,7 +692,10 @@ fn the_shipped_coax_off_config_uses_the_built_in_template_and_pins_its_calibrati
     assert!(!c.flags.kl_weld_motif, "the formed rest and the motif weld cage both rest the welds");
     // The built-in motif, as on the adopted path: no reference design is read.
     assert_eq!(c.flags.kl_template_source, crate::model::build::TemplateChoice::Motif);
-    assert!(c.flags.clasp_scale == 1.0 && c.flags.stall_kicks == 0, "predates both");
+    assert!(
+        c.flags.clasp_scale == 1.0 && c.flags.stall_kicks == 0 && !c.flags.curl_polish,
+        "predates all three"
+    );
     assert_eq!(c.flags.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
 }
 
@@ -904,4 +927,25 @@ fn a_single_numeric_loop_key_is_accepted_for_the_other_isomer() {
     assert_eq!(c.flags.clasp_isomer_other, "1");
     let c = Config::from_toml("[flags]\nclasp_isomer_other = \"1, 5\"\n").expect("a list");
     assert_eq!(crate::model::clasp::isomer_keys(&c.flags.clasp_isomer_other), ["1", "5"]);
+}
+
+#[test]
+fn the_curl_polish_refuses_a_model_without_curl() {
+    let e = Config::from_toml("[flags]\ncurl_term = false\n").expect_err("adopted polish, no curl");
+    let e = e.to_string();
+    assert!(e.contains("curl_polish") && e.contains("curl_term = false"), "{e}");
+    assert!(Config::from_toml("[flags]\ncurl_term = false\ncurl_polish = false\n").is_ok());
+    assert!(Flags::adopted().curl_polish && !Flags::legacy_python().curl_polish);
+}
+
+#[test]
+fn the_chain_local_capsule_rule_refuses_a_model_without_capsules() {
+    let e =
+        Config::from_toml("[flags]\ncapsules = false\n").expect_err("adopted rule, no capsules");
+    let e = e.to_string();
+    assert!(e.contains("capsule_chain_local") && e.contains("capsules = false"), "{e}");
+    assert!(Config::from_toml(
+        "[flags]\ncapsules = false\ncapsule_chain_local = false\nmotif_capsule = false\n"
+    )
+    .is_ok());
 }

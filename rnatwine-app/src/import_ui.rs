@@ -1,0 +1,318 @@
+//! The import dialog: a structure or an oxRNA configuration read into a design, with what the
+//! importer found laid out to accept or decline before the design opens.
+//!
+//! Everything it shows and does is the run layer's ([`rnatwine_run::import`]): the dialog
+//! only chooses options and re-imports. A loop is declined by clearing its pairs from the
+//! dot-bracket ([`import::clear_pairs`]), a lock by [`ImportOptions::unlock`], so a design
+//! opened from here is exactly what `rnatwine import` writes with the same choices.
+
+use std::path::PathBuf;
+
+use egui::{Color32, RichText};
+use rnatwine_core::config::Flags;
+use rnatwine_core::io::kl_context::KlClass;
+use rnatwine_run::import::{self, ImportHandle, ImportOptions, Imported, Input, Lock};
+
+/// What the dialog asks the app to do.
+pub enum Action {
+    /// Open the imported design, any file of its folder.
+    Open(PathBuf),
+}
+
+/// The dialog's state, from the first import to the design opening.
+pub struct ImportUi {
+    /// False once closed; the app then drops the dialog.
+    pub open: bool,
+    input: Input,
+    opts: ImportOptions,
+    job: Option<ImportHandle>,
+    done: Option<Imported>,
+    error: Option<String>,
+    /// The dot-bracket as edited; starts as the one the import wrote.
+    db_text: String,
+    keep_loop: Vec<bool>,
+    keep_lock: Vec<bool>,
+    /// Locks declined on the last import, shown so they can be taken back.
+    declined: Vec<Lock>,
+    keep_declined: Vec<bool>,
+}
+
+const PATCH: Color32 = Color32::from_rgb(215, 70, 40);
+
+impl ImportUi {
+    /// Import `input` with default options on a worker thread and open the dialog on it.
+    #[must_use]
+    pub fn start(input: Input) -> Self {
+        let mut s = Self {
+            open: true,
+            input,
+            opts: ImportOptions::default(),
+            job: None,
+            done: None,
+            error: None,
+            db_text: String::new(),
+            keep_loop: Vec::new(),
+            keep_lock: Vec::new(),
+            declined: Vec::new(),
+            keep_declined: Vec::new(),
+        };
+        s.run();
+        s
+    }
+
+    fn run(&mut self) {
+        self.error = None;
+        self.job =
+            Some(ImportHandle::spawn(self.input.clone(), self.opts.clone(), Flags::adopted()));
+    }
+
+    fn adopt(&mut self, x: Imported) {
+        let r = &x.report;
+        self.db_text = r.dot_bracket.clone();
+        self.keep_loop = vec![true; r.loops.len()];
+        self.keep_lock = vec![true; r.locks.len()];
+        self.declined = r.locks_declined.clone();
+        self.keep_declined = vec![false; self.declined.len()];
+        self.done = Some(x);
+    }
+
+    /// The options a re-import would use ([`import::options_with`]).
+    fn next_options(&self) -> ImportOptions {
+        let Some(x) = &self.done else { return self.opts.clone() };
+        let c = import::Choices {
+            dot_bracket: self.db_text.clone(),
+            keep_loop: self.keep_loop.clone(),
+            keep_lock: self.keep_lock.clone(),
+            restore_declined: self.keep_declined.clone(),
+        };
+        import::options_with(&self.opts, &x.report, &c)
+    }
+
+    /// Draw the dialog; call once per frame while [`Self::open`].
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<Action> {
+        if let Some(job) = &mut self.job {
+            match job.poll() {
+                Some(Ok(x)) => {
+                    self.job = None;
+                    self.adopt(x);
+                }
+                Some(Err(e)) => {
+                    self.job = None;
+                    self.error = Some(e);
+                }
+                None => ctx.request_repaint(),
+            }
+        }
+        let mut open = self.open;
+        let mut action = None;
+        egui::Window::new("Import structure").open(&mut open).default_width(760.0).show(
+            ctx,
+            |ui| {
+                egui::ScrollArea::vertical().max_height(620.0).show(ui, |ui| {
+                    action = self.body(ui);
+                });
+            },
+        );
+        self.open = open && action.is_none();
+        action
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        ui.label(RichText::new(self.input_label()).monospace());
+        if self.job.is_some() {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new());
+                ui.label("importing, then rebuilding at the imported positions to compare...");
+            });
+            return None;
+        }
+        if let Some(e) = &self.error {
+            ui.label(RichText::new(format!("import failed: {e}")).color(PATCH));
+        }
+        let Some(x) = &self.done else { return None };
+        let r = &x.report;
+        ui.label(format!(
+            "{}: {} nt, {} strand(s), pairs from {}{}{} -> {}",
+            r.name,
+            r.n_nt,
+            r.strand_lengths.len(),
+            r.pair_source,
+            if r.oxrna_export { ", read as oxRNA's own export" } else { "" },
+            r.links
+                .map_or(String::new(), |(m, k)| format!(", O3'-P median {m:.2} A, {k} stretched")),
+            r.paths.dat.parent().map_or(String::new(), |p| p.display().to_string()),
+        ));
+        for p in &r.patches {
+            ui.label(RichText::new(format!("INPUT PATCHED  {p}")).color(PATCH).strong());
+        }
+        if !r.patches.is_empty() {
+            ui.label("A patched import is one to check against the input, and usually to fix at the source.");
+        }
+        egui::CollapsingHeader::new(format!("Gaps: {} strand break(s)", r.breaks.len()))
+            .default_open(!r.breaks.is_empty() && r.breaks.len() <= 12)
+            .show(ui, |ui| {
+                for b in &r.breaks {
+                    ui.label(
+                        RichText::new(format!("after {:>5}  {}", b.after, b.reason)).monospace(),
+                    );
+                }
+            });
+        if !r.notes.is_empty() {
+            egui::CollapsingHeader::new(format!("Notes ({})", r.notes.len())).show(ui, |ui| {
+                for n in &r.notes {
+                    ui.label(n);
+                }
+            });
+        }
+
+        ui.separator();
+        ui.label(RichText::new("Dot-bracket").strong()).on_hover_text(
+            "() stems, other brackets kissing loops, & between strands. Edit it and re-import to \
+             change what pairs; its length and breaks must stay the input's.",
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut self.db_text)
+                .code_editor()
+                .desired_rows(4)
+                .desired_width(f32::INFINITY),
+        );
+
+        ui.separator();
+        ui.label(
+            RichText::new(format!("Kissing loops ({}): untick to decline", r.loops.len())).strong(),
+        );
+        egui::Grid::new("import_loops").striped(true).show(ui, |ui| {
+            for h in ["keep", "#", "halves", "class", "from", "drawn", "context"] {
+                ui.label(RichText::new(h).small());
+            }
+            ui.end_row();
+            for (k, l) in r.loops.iter().enumerate() {
+                ui.checkbox(&mut self.keep_loop[k], "");
+                ui.label((k + 1).to_string());
+                ui.label(
+                    RichText::new(format!("{}-{} / {}-{}", l.fwd.0, l.fwd.1, l.rev.0, l.rev.1))
+                        .monospace(),
+                );
+                ui.label(r.loop_class.get(k).copied().flatten().map_or("none", KlClass::word));
+                ui.label(l.source.word());
+                ui.label(format!("{:.1} nm", r.loop_drawn_nm.get(k).copied().unwrap_or(f64::NAN)));
+                ui.label(r.loop_context.get(k).map_or("", String::as_str));
+                ui.end_row();
+            }
+        });
+        let unresolved = r.ambiguous.len()
+            + r.seq_ambiguous.len()
+            + r.crossing_left.len()
+            + r.context_released.len();
+        if !r.halves.is_empty() || !r.candidates.is_empty() || unresolved > 0 {
+            egui::CollapsingHeader::new(format!(
+                "Connector sites {}, candidates {}, unresolved {}",
+                r.halves.len(),
+                r.candidates.len(),
+                unresolved
+            ))
+            .show(ui, |ui| {
+                for h in &r.halves {
+                    ui.label(format!("site {}: {}-{}", h.key, h.range.0, h.range.1));
+                }
+                for c in &r.candidates {
+                    ui.label(format!(
+                        "candidate connector: {}-{} (name it with a site to use it)",
+                        c.0, c.1
+                    ));
+                }
+                for (f, q) in &r.seq_ambiguous {
+                    ui.label(format!("ambiguous sequence loop: {}-{} ~ {}-{}", f.0, f.1, q.0, q.1));
+                }
+                for ((f, q), why) in &r.context_released {
+                    ui.label(format!(
+                        "not a kissing loop: {}-{} / {}-{}: {why}",
+                        f.0, f.1, q.0, q.1
+                    ));
+                }
+                for (h, n) in &r.crossing_left {
+                    ui.label(format!("crossing helix at {}-{} left unpaired ({n} bp)", h.0, h.1));
+                }
+                for a in &r.ambiguous {
+                    ui.label(format!("ambiguous pair left out: {}-{}", a.0, a.1));
+                }
+            });
+        }
+
+        ui.separator();
+        ui.label(
+            RichText::new(format!(
+                "Locked regions ({}): kept at their imported geometry; untick to decline",
+                r.locks.len() + self.declined.len()
+            ))
+            .strong(),
+        );
+        egui::Grid::new("import_locks").striped(true).show(ui, |ui| {
+            for (k, l) in r.locks.iter().enumerate() {
+                ui.checkbox(&mut self.keep_lock[k], "");
+                ui.label(RichText::new(import::site_ranges(&l.sites)).monospace());
+                ui.label(format!("{} ({} unexplained contacts)", l.reason, l.contacts.len()));
+                ui.end_row();
+            }
+            for (k, l) in self.declined.iter().enumerate() {
+                ui.checkbox(&mut self.keep_declined[k], "");
+                ui.label(RichText::new(import::site_ranges(&l.sites)).monospace());
+                ui.label(RichText::new(format!("declined: {}", l.reason)).italics());
+                ui.end_row();
+            }
+        });
+
+        ui.separator();
+        ui.label(
+            RichText::new("Quality: the input against its rebuild at the imported positions")
+                .strong(),
+        );
+        match &x.comparison {
+            Ok(c) => {
+                let mut rows = vec![rnatwine_pdb::quality::Quality::header()];
+                if let Some(q) = &c.input {
+                    rows.push(q.row("input"));
+                }
+                rows.push(c.rebuild.row("rebuild (pre-relax)"));
+                if let Some(v) = c.c1_rms {
+                    rows.push(format!("C1' rms input to rebuild {v:.2} A"));
+                }
+                ui.label(RichText::new(rows.join("\n")).monospace());
+                ui.label(RichText::new(c.rebuild_path.display().to_string()).small());
+            }
+            Err(e) => {
+                ui.label(RichText::new(format!("no comparison: {e}")).color(PATCH));
+            }
+        }
+
+        ui.separator();
+        let dat = r.paths.dat.clone();
+        let next = self.next_options();
+        let changed = next != self.opts;
+        let (mut reimport, mut open) = (false, false);
+        ui.horizontal(|ui| {
+            reimport = ui
+                .add_enabled(changed, egui::Button::new("Re-import with these choices"))
+                .on_disabled_hover_text(
+                    "Nothing changed: edit the dot-bracket or untick a loop or lock.",
+                )
+                .clicked();
+            open = ui
+                .add_enabled(!changed, egui::Button::new(RichText::new("Open design").strong()))
+                .on_disabled_hover_text("Re-import first, so the design written is the one shown.")
+                .clicked();
+        });
+        if reimport {
+            self.opts = next;
+            self.run();
+        }
+        open.then_some(Action::Open(dat))
+    }
+
+    fn input_label(&self) -> String {
+        match &self.input {
+            Input::Structure(p) => p.display().to_string(),
+            Input::Oxrna { top, dat } => format!("{} + {}", top.display(), dat.display()),
+        }
+    }
+}

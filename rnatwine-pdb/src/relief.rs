@@ -7,7 +7,7 @@
 //!
 //! Long-form notes: docs/pdb_export.md, "All-atom steric relief"
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rnatwine_core::geom::Vec3;
 use rnatwine_core::model::Strands;
@@ -161,7 +161,7 @@ impl ReliefReport {
             "steric relief: {} atoms, {} bond / {} angle / \
              {} chiral | {} pairs exempt | {} round(s), {it} iteration(s), {fev} \
              evaluation(s) | rmsd from placed {:.3} A (largest move {:.3}) | worst bond \
-             {:.4} -> {:.4} A, worst angle {:.1} -> {:.1} deg | {} inverted stereocentre(s) left",
+             {:.4} -> {:.4} A, worst angle {:.1} -> {:.1} deg | {} inverted stereocenter(s) left",
             self.n_atoms,
             self.n_bonds,
             self.n_angles,
@@ -179,7 +179,7 @@ impl ReliefReport {
             "\n  worst before: bond {} at {}, angle {} at {} | worst after: bond at {}, angle at {}",
             self.bond_worst.0, self.worst_at.0, self.angle_worst.0, self.worst_at.1,
             self.worst_at.2, self.worst_at.3
-        ) + &format!(" | inverted stereocentres {} -> {}", self.inverted.0, self.inverted.1)
+        ) + &format!(" | inverted stereocenters {} -> {}", self.inverted.0, self.inverted.1)
             + &format!(" | {:.0} ms total, setup {:.0} ms", self.total_ms, self.setup_ms)
     }
 
@@ -194,8 +194,8 @@ impl ReliefReport {
                 format!(
                     "round {k}: {} pair(s) | E {:.1} -> {:.1} | repulsion {:.1} -> {:.1} | \
                      positional {:.1} | {} iteration(s), {} evaluation(s), {} | pair list \
-                     {:.0} ms, minimise {:.0} ms ({:.2} ms/evaluation, {:.0} evaluation/s), \
-                     objective {:.0} ms ({:.0}% of minimise, {:.3} ms/evaluation)",
+                     {:.0} ms, minimize {:.0} ms ({:.2} ms/evaluation, {:.0} evaluation/s), \
+                     objective {:.0} ms ({:.0}% of minimize, {:.3} ms/evaluation)",
                     r.n_pairs,
                     r.e_start,
                     r.e_end,
@@ -1020,8 +1020,30 @@ pub fn relieve_observed(
     strands: &Strands,
     obs: &mut dyn crate::progress::Observer,
 ) -> Option<ReliefReport> {
+    relieve_holding(placed, seq, lib, strands, &BTreeSet::new(), obs)
+}
+
+/// [`relieve_observed`] with the residues `hold` kept exactly where they are: the rest move
+/// around them. Their gradient is zeroed on every evaluation, so L-BFGS never steps them
+/// (its search direction is built from gradient and step differences that stay zero there).
+/// An empty `hold` is bit-identical to [`relieve_observed`].
+#[must_use]
+pub fn relieve_holding(
+    placed: &mut Placed,
+    seq: &[char],
+    lib: &BTreeMap<char, Residue>,
+    strands: &Strands,
+    hold: &BTreeSet<usize>,
+    obs: &mut dyn crate::progress::Observer,
+) -> Option<ReliefReport> {
     let t_start = std::time::Instant::now();
     let mut a = flatten(placed);
+    let held: Vec<usize> =
+        a.at.iter()
+            .enumerate()
+            .filter(|(_, (i, _))| hold.contains(i))
+            .flat_map(|(k, _)| [3 * k, 3 * k + 1, 3 * k + 2])
+            .collect();
     let r = restraints(&a, seq, lib, strands);
     let exempt = excluded(&r.adj);
     let setup_ms = t_start.elapsed().as_secs_f64() * 1.0e3;
@@ -1053,6 +1075,9 @@ pub fn relieve_observed(
             |x: &[f64], gr: &mut [f64]| {
                 let t = std::time::Instant::now();
                 let e = energy_par(x, gr, &r, &pairs, &a.x0, &inc, &mut es).0;
+                for &k in &held {
+                    gr[k] = 0.0;
+                }
                 in_energy.set(in_energy.get() + t.elapsed().as_secs_f64() * 1.0e3);
                 e
             },

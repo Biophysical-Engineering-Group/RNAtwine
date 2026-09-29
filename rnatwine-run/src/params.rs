@@ -155,7 +155,7 @@ pub fn constants() -> Vec<Row> {
             value: u::CROSSOVER_REST_NM,
             unit: "nm",
             provenance: Provenance::Measured,
-            note: "Centre-of-mass crossover span of 88 crossovers in five deposited \
+            note: "Center-of-mass crossover span of 88 crossovers in five deposited \
                    RNA-origami structures (PDB 7PTQ, 7QDU, 7PTS, 7PTL, 7PTK), sd 0.066 nm. \
                    Every crossover edge rests here under crossover_rest_source = deposit; the \
                    builder places them at 1.111 nm.",

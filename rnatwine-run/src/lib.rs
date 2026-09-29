@@ -14,6 +14,7 @@ pub mod camera;
 pub mod colour;
 pub mod discover;
 pub mod history;
+pub mod import;
 pub mod knobs;
 pub mod loader;
 pub mod math;
@@ -24,5 +25,7 @@ pub mod runfile;
 pub mod scene;
 pub mod session;
 pub mod setups;
+pub mod shown;
+pub mod source_numbering;
 
 pub use scene::{ColourMode, Scene};

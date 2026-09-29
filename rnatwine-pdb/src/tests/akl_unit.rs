@@ -44,7 +44,14 @@ static ONE_STRAND: std::sync::LazyLock<rnatwine_core::model::Strands> =
 
 /// A context carrying only what the matcher reads.
 fn ctx_with<'a>(pairs: &'a [(usize, usize)], unpaired: &'a [UnpairedKl]) -> AklContext<'a> {
-    AklContext { pairs, unpaired, declared: &[], caged: BTreeSet::new(), strands: &ONE_STRAND }
+    AklContext {
+        pairs,
+        unpaired,
+        declared: &[],
+        open: &[],
+        caged: BTreeSet::new(),
+        strands: &ONE_STRAND,
+    }
 }
 
 /// A bulge site, as a `(sequence, dot-bracket, declared range)` triple.
@@ -224,4 +231,42 @@ fn the_pass_is_inert_when_no_site_matches() {
     assert!(rep.ran, "the pass ran");
     assert_eq!(rep.n_candidates, 0);
     assert_eq!(rep.n_bound_state_on_unpaired, 0);
+}
+
+#[test]
+fn a_fully_declared_loop_of_four_pairs_is_placed_arm_by_arm_bound_or_open() {
+    // Two bulge sites on one strand, their cores declared as one loop of four pairs.
+    let (s1, d1, r1) = bulge("GCAC", "AAAU");
+    let (s2, d2, r2) = bulge("GUGC", "CAAU");
+    let seq: Vec<char> = format!("{s1}{s2}").chars().collect();
+    let off = s1.len();
+    let r2 = (r2.0 + off, r2.1 + off);
+    let stems = pairs_of(&format!("{d1}{d2}"));
+    let kl = KissingLoop::from_ranges("7".to_string(), r1, r2, 0.0, 0.0);
+    // Closed or joined: its pairs are the design's, and both arms are bound sites.
+    let with_kl: Vec<(usize, usize)> =
+        stems.iter().copied().chain(kl.pairs.iter().copied()).collect();
+    let loops = [kl.clone()];
+    let bound = AklContext { declared: &loops, ..ctx_with(&with_kl, &[]) };
+    let (sites, unmatched) = akl_sites(&bound, &seq);
+    assert!(unmatched.is_empty(), "{unmatched:?}");
+    assert_eq!(
+        sites.iter().map(|s| (s.key.as_str(), s.core, s.bound)).collect::<Vec<_>>(),
+        [("7 5'", r1, true), ("7 3'", r2, true)]
+    );
+    // Opened by its role: the pairs are gone, the arms are free sites. A case lists an opened
+    // loop among its declared ones too; it is still two arms, not four.
+    let open = AklContext { declared: &loops, open: &loops, ..ctx_with(&stems, &[]) };
+    let (sites, _) = akl_sites(&open, &seq);
+    assert_eq!(sites.iter().map(|s| s.bound).collect::<Vec<_>>(), [false, false]);
+    let only_open = AklContext { open: &loops, ..ctx_with(&stems, &[]) };
+    assert_eq!(akl_sites(&only_open, &seq).0.len(), 2);
+    // A four-pair loop with a half off the scaffold is reported, and neither half placed.
+    let (s3, d3, r3) = negative_control("GUGC", "AAAU");
+    let seq3: Vec<char> = format!("{s1}{s3}").chars().collect();
+    let r3 = (r3.0 + off, r3.1 + off);
+    let stems3 = pairs_of(&format!("{d1}{d3}"));
+    let off_loop = [KissingLoop::from_ranges("9".to_string(), r1, r3, 0.0, 0.0)];
+    let c3 = AklContext { open: &off_loop, ..ctx_with(&stems3, &[]) };
+    assert_eq!(akl_sites(&c3, &seq3), (Vec::new(), vec!["9".to_string()]));
 }

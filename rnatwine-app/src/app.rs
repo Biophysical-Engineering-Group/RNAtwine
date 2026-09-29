@@ -31,6 +31,7 @@ use rnatwine_run::scene::{ColourMode, FailureMode, Scene};
 use rnatwine_run::session::{
     self, AtomisticOutcome, DesignFiles, ExportSummary, SolveHandle, SolveOutcome, Solved,
 };
+use rnatwine_run::shown::Shown;
 
 /// A one-line description of a selected nucleotide.
 /// A KL member reports gap and twist together, never a bare boolean.
@@ -165,8 +166,15 @@ pub struct RnatwineApp {
     atoms: Option<Box<session::ViewStructure>>,
     /// The running ball-and-stick build, if any.
     atomistic_job: Option<session::AtomisticHandle>,
+    /// The import dialog, while open.
+    import_ui: Option<crate::import_ui::ImportUi>,
     /// Why that build is running: to show, or to show and then write to this path.
     atomistic_intent: AtomisticIntent,
+    /// Which coordinates the full-atom view and the PDB export are built from: the relaxed
+    /// ones, or the as-built (pre-relax) ones the relax started from.
+    atoms_geometry: session::Geometry,
+    /// The geometry choice moved where the view could not rebuild at once; rebuild next frame.
+    atoms_restart: bool,
     /// Serial of the solve `solved` holds — the identity half of [`session::ExportKey`].
     /// Incremented for each completed solve, so a structure built under an earlier one
     /// can never satisfy a later one's key.
@@ -198,6 +206,19 @@ pub struct RnatwineApp {
     loops_error: Option<String>,
     /// The KL unit highlighted in the view (picked in the loop table or the view).
     highlight_kl: Option<u32>,
+    /// What the viewport is drawing, for the line above it.
+    shown: Option<Shown>,
+    /// What was shown before a relax's live frames took over, restored when none was drawn.
+    shown_before_live: Option<Shown>,
+    /// The settings a running relax started under, for its result's line.
+    job_settings: Option<String>,
+    /// Live snapshots of the running relax already drawn, and when the last was.
+    live_seen: usize,
+    live_at: Option<std::time::Instant>,
+    /// A relaxed scene is drawing the geometry its relax started from (`Scene::swap_geometry`).
+    showing_start: bool,
+    /// The drawing being built on a worker thread, when a design opens or on Reset.
+    drawing: Option<DrawingJob>,
     /// Whether the Results tab shows the A/B comparison at all.
     compare_open: bool,
     /// How atoms are coloured: CPK by element (default), or by the coarse view's
@@ -375,7 +396,10 @@ impl RnatwineApp {
             draw_state: DrawState::new(),
             atoms: None,
             atomistic_job: None,
+            import_ui: None,
             atomistic_intent: AtomisticIntent::View,
+            atoms_geometry: session::Geometry::Relaxed,
+            atoms_restart: false,
             solve_serial: 0,
             assembly: AssemblyState::default(),
             growth: None,
@@ -390,6 +414,13 @@ impl RnatwineApp {
             loops_sig: None,
             loops_error: None,
             highlight_kl: None,
+            shown: None,
+            shown_before_live: None,
+            job_settings: None,
+            live_seen: 0,
+            live_at: None,
+            showing_start: false,
+            drawing: None,
             compare_open: false,
             // Default colouring is the nucleotide ramp, not CPK, kept on the constant so it's
             // testable without a GPU.
@@ -527,18 +558,14 @@ impl RnatwineApp {
             }
         }
 
+        let cleared = self.forget_design(&files.name);
+        if !cleared.is_empty() {
+            self.status.push_str(&cleared);
+        }
         self.files = Some(files);
-        self.solved = None;
-        self.last_export = None;
-        self.atoms = None;
-        // A promotion list names THIS design's connectors, so it cannot carry over.
-        self.assembly = AssemblyState::default();
-        self.loop_ui = crate::assemble::LoopTableUi::default();
-        self.assemble_started = false;
-        self.loops_sig = None;
-        self.highlight_kl = None;
         self.prefs.last_design = Some(name.to_string());
         self.prefs.save();
+        self.draw_on_open();
     }
 
     /// The folder browser. Every row states size, declared KL count, and whether a
@@ -756,6 +783,25 @@ impl RnatwineApp {
         self.adopt(&p);
     }
 
+    /// Pick a structure or an oxRNA configuration and open the import dialog on it.
+    fn import_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new()
+            .add_filter("PDB or mmCIF", &["pdb", "cif", "mmcif", "ent"])
+            .add_filter("oxRNA configuration (a .top beside it)", &["dat", "oxdna"])
+            .set_title("Import a structure")
+            .pick_file()
+        else {
+            return;
+        };
+        match rnatwine_run::import::Input::from_paths(&[p]) {
+            Ok(input) => self.import_ui = Some(crate::import_ui::ImportUi::start(input)),
+            Err(e) => {
+                self.load_error = Some(format!("{e:#}"));
+                self.status = "import failed".into();
+            }
+        }
+    }
+
     fn adopt(&mut self, path: &std::path::Path) {
         match DesignFiles::discover(path) {
             Ok(f) => {
@@ -771,24 +817,11 @@ impl RnatwineApp {
                         seq.len()
                     ));
                 }
+                s.push_str(&self.forget_design(&f.name));
                 self.status = s;
                 self.files = Some(f);
                 self.load_error = None;
-                self.solved = None;
-                self.last_export = None;
-                self.atoms = None;
-                // A promotion list names THIS design's connectors, so it cannot carry over.
-                self.assembly = AssemblyState::default();
-                self.loop_ui = crate::assemble::LoopTableUi::default();
-                self.assemble_started = false;
-                self.loops_sig = None;
-                self.highlight_kl = None;
-                // The design name is part of every history row so comparing arms across
-                // two different designs cannot happen silently.
-                self.history.clear();
-                self.showing = None;
-                self.compare_with = None;
-                self.compare_open = false;
+                self.draw_on_open();
             }
             Err(e) => {
                 self.load_error = Some(format!("{e:#}"));
@@ -908,6 +941,9 @@ impl RnatwineApp {
             &[],
         );
         self.status = format!("showing run #{} — {}", e.id, e.arm);
+        let copies = s.case.assembly.as_ref().map_or(1, |a| a.copies);
+        self.showing_start = false;
+        self.shown = Some(Shown::Relaxed { run: e.id, copies, settings: None });
         self.loaded = Some(Loaded { scene, build_s: e.build_s, solve_s: e.solve_s });
         self.showing = Some(id);
         self.selection = None;
@@ -969,8 +1005,13 @@ impl RnatwineApp {
             s.solve_s,
             self.history.len()
         );
+        let copies = s.case.assembly.as_ref().map_or(1, |a| a.copies);
         self.loaded = Some(Loaded { scene, build_s: s.build_s, solve_s: s.solve_s });
         self.solved = Some(s);
+        let settings = self.job_settings.take();
+        self.end_live("done", 0);
+        self.showing_start = false;
+        self.shown = Some(Shown::Relaxed { run: id, copies, settings });
         // A structure built against an earlier solve can never satisfy this
         // one's export key, whatever else happens to match.
         self.solve_serial += 1;
@@ -1004,26 +1045,38 @@ impl RnatwineApp {
         // whatever the last input event left on screen.
         let outcome = job.poll();
         let last = job.last;
+        let search = job.search();
+        if self.job_settings.is_none() {
+            // The first frame after the relax started: nothing could have changed in between.
+            self.job_settings = Some(self.settings_sig());
+        }
         match outcome {
             None => {
                 if let Some(p) = last {
-                    self.status = format!(
-                        "solving: iteration {}, E = {:.6}, |grad|inf = {:.3e}",
+                    let now = format!(
+                        "iteration {}, E = {:.6}, |grad|inf = {:.3e}",
                         p.n_iter, p.energy, p.grad_inf
                     );
+                    self.status = match search {
+                        Some(s) => format!("{}  |  {now}", s.line()),
+                        None => format!("solving: {now}"),
+                    };
                 }
+                self.live_update();
             }
             Some(SolveOutcome::Done(s)) => self.adopt_solved(s),
             Some(SolveOutcome::Cancelled { n_iter }) => {
+                self.end_live("canceled", n_iter);
                 // No geometry, and the panel says so rather than showing the previous
                 // result as though it were this run's.
                 self.status = format!(
-                    "CANCELLED after {n_iter} iterations. No result: the iterate reached is \
+                    "CANCELED after {n_iter} iterations. No result: the iterate reached is \
                      not a minimum and has not been scored."
                 );
                 self.job = None;
             }
             Some(SolveOutcome::Failed(e)) => {
+                self.end_live("failed", last.map_or(0, |p| p.n_iter));
                 self.load_error = Some(e);
                 self.status = "solve FAILED".into();
                 self.job = None;
@@ -1061,6 +1114,7 @@ impl RnatwineApp {
                 );
             }
             Some(SolveOutcome::NothingToGrow) => {
+                self.end_live("stopped", 0);
                 self.status = "this design has no self-complementary free arm to grow \
                                through: growth needs a half-declared loop whose own \
                                sequence is palindromic"
@@ -1084,6 +1138,16 @@ impl RnatwineApp {
                 .clicked()
             {
                 self.open_dialog();
+            }
+            if ui
+                .button("Import structure...")
+                .on_hover_text(
+                    "Read a PDB or mmCIF, or an oxRNA .top + .dat, into a design: pairs, loops and \
+                     locks inferred for you to accept or decline, then opened.",
+                )
+                .clicked()
+            {
+                self.import_dialog();
             }
         });
         // The registry picker. Empty unless `RNATWINE_DESIGNS` names a folder of
@@ -1262,6 +1326,24 @@ impl RnatwineApp {
             }
         });
         if let Some(job) = &self.job {
+            if let Some(s) = job.search() {
+                ui.label(s.line());
+                for d in &s.done {
+                    let what = match d.abandoned {
+                        Some(r) => format!("abandoned after the rigid-body drive ({r:.1}x)"),
+                        None => format!(
+                            "E {:>12.3}{}",
+                            d.energy,
+                            if d.converged { "" } else { "  (stalled)" }
+                        ),
+                    };
+                    ui.label(
+                        RichText::new(format!("  {}. {:<36} {what}", d.k, d.label))
+                            .monospace()
+                            .small(),
+                    );
+                }
+            }
             if let Some(p) = job.last {
                 ui.label(format!(
                     "iteration {}  E = {:.6}  |grad|inf = {:.3e}  ({} evaluations)",
@@ -1337,8 +1419,14 @@ impl RnatwineApp {
         // key, which re-resolves the sequence from disk — runs once, in
         // `start_atomistic`, not once per frame.
         let cached = self.atoms.is_some();
+        ui.horizontal(|ui| {
+            ui.label("atoms from");
+            if geometry_choice(ui, &mut self.atoms_geometry) {
+                self.atoms_restart = true;
+            }
+        });
         let export = ui
-            .button("Export atomistic PDB")
+            .button(format!("Export atomistic PDB ({})", geometry_word(self.atoms_geometry)))
             .on_hover_text(if cached {
                 "A ball-and-stick structure is built for this run, so this writes it \
                  directly — no second pipeline run — unless it has gone stale."
@@ -1351,7 +1439,10 @@ impl RnatwineApp {
             let name = solved.files.name.clone();
             if let Some(p) = rfd::FileDialog::new()
                 .add_filter("PDB", &["pdb"])
-                .set_file_name(format!("{name}.pdb"))
+                .set_file_name(match self.atoms_geometry {
+                    session::Geometry::Built => format!("{name}.pre-relax.pdb"),
+                    session::Geometry::Relaxed => format!("{name}.pdb"),
+                })
                 .save_file()
             {
                 self.start_atomistic(AtomisticIntent::Export(p));
@@ -1502,7 +1593,7 @@ impl RnatwineApp {
             ui.label(
                 RichText::new(
                     "Anything written from these flags — run file, PDB, relaxed .dat — says so \
-                     in the file. An artefact that looked like an adopted-path result would be \
+                     in the file. An artifact that looked like an adopted-path result would be \
                      read as one months from now.",
                 )
                 .small()
@@ -1798,9 +1889,23 @@ impl RnatwineApp {
         self.atoms = None;
         self.atomistic_intent = intent;
         self.atomistic_note = None;
-        self.status = format!("building ball-and-stick for {}...", s.files.name);
-        self.atomistic_job =
-            Some(session::AtomisticHandle::spawn(session::AtomisticJob::of(s), self.solve_serial));
+        self.status = format!(
+            "building ball-and-stick for {} ({})...",
+            s.files.name,
+            geometry_word(self.atoms_geometry)
+        );
+        self.atomistic_job = Some(session::AtomisticHandle::spawn(
+            session::AtomisticJob::of_geometry(s, self.atoms_geometry),
+            self.solve_serial,
+        ));
+    }
+
+    /// The coordinates the full-atom view and the export are built from.
+    fn atoms_pos<'a>(&self, s: &'a session::Solved) -> &'a rnatwine_core::geom::Positions {
+        match self.atoms_geometry {
+            session::Geometry::Built => &s.case.pos_built,
+            session::Geometry::Relaxed => &s.pos,
+        }
     }
 
     /// Whether the cached structure may be drawn and written as this run's export.
@@ -1811,7 +1916,7 @@ impl RnatwineApp {
     fn atoms_are_current(&self) -> bool {
         let (Some(v), Some(s)) = (&self.atoms, &self.solved) else { return false };
         match session::ExportKey::of(&s.files, &s.case, &s.flags, self.solve_serial) {
-            Ok(k) => v.is_current_for(&k, &s.pos),
+            Ok(k) => v.is_current_for(&k, self.atoms_pos(s)),
             // The key could not be computed — the design's files have moved or stopped
             // parsing. Refusing to reuse is the safe answer.
             Err(_) => false,
@@ -1838,6 +1943,12 @@ impl RnatwineApp {
 
     /// Drain the ball-and-stick worker. Called once per frame.
     fn poll_atomistic(&mut self) {
+        if std::mem::take(&mut self.atoms_restart)
+            && self.representation == Representation::Atomistic
+            && self.solved.is_some()
+        {
+            self.start_atomistic(AtomisticIntent::View);
+        }
         let Some(job) = &mut self.atomistic_job else { return };
         let outcome = job.poll();
         let last = job.last.clone();
@@ -1855,7 +1966,7 @@ impl RnatwineApp {
                 self.atomistic_job = None;
                 self.atomistic_intent = AtomisticIntent::View;
                 self.representation = Representation::Coarse;
-                self.status = "ball-and-stick build CANCELLED. No structure: a placement \
+                self.status = "ball-and-stick build CANCELED. No structure: a placement \
                                stopped part-way is not one that may be drawn or written."
                     .into();
             }
@@ -1892,8 +2003,8 @@ impl RnatwineApp {
             if b.structure.residues_within(s.case.pos_built.len()) {
                 ""
             } else {
-                ". SOME RESIDUE INDICES EXCEED THE COARSE MODEL — per-residue colouring \
-                 falls back to element colours for those atoms"
+                ". SOME RESIDUE INDICES EXCEED THE COARSE MODEL — per-residue coloring \
+                 falls back to element colors for those atoms"
             }
         ));
         self.load_error = None;
@@ -2082,6 +2193,7 @@ impl RnatwineApp {
             &self.loops,
             saved.as_deref(),
             edited,
+            &self.flags.clasp_isomer_other,
         );
         let mut changed = false;
         let roles_moved = acts.iter().any(|a| {
@@ -2400,6 +2512,17 @@ impl RnatwineApp {
                         f.roles = None;
                     }
                 }
+                LoopAction::Isomer(k, other) => {
+                    self.flags.clasp_isomer_other = rnatwine_core::model::clasp::with_isomer(
+                        &self.flags.clasp_isomer_other,
+                        &k,
+                        other,
+                    );
+                    self.status = format!(
+                        "loop {k} closes {} on the next relax",
+                        if other { "in its other isomer" } else { "as drawn" }
+                    );
+                }
             }
         }
         self.refresh_loops();
@@ -2547,21 +2670,259 @@ impl RnatwineApp {
     /// Show the design as pyFuRNAce drew it, unrelaxed, built under the current flags and
     /// loop roles. Earlier runs stay in the runs list.
     fn reset_to_drawing(&mut self) {
+        let name = self.files.as_ref().map(|f| f.name.clone()).unwrap_or_default();
+        // The drawing has every clasp in its drawn isomer: the other-isomer choices go.
+        let had = std::mem::take(&mut self.flags.clasp_isomer_other);
+        self.status = if had.trim().is_empty() {
+            format!("{name}: building the drawing...")
+        } else {
+            format!("{name}: other-isomer choice ({had}) cleared; building the drawing...")
+        };
+        self.show_drawing(false, true);
+    }
+
+    /// Build the open design as drawn, under the current flags and loop roles, on a worker
+    /// thread ([`Self::poll_drawing`] draws it): the model loops are picked on before any relax.
+    /// A large design takes seconds, which the UI thread must not.
+    fn show_drawing(&mut self, frame_camera: bool, reset: bool) {
         let Some(f) = self.files.clone() else { return };
-        match rnatwine_run::loader::load_built_files(&f, &self.flags, self.reference.as_ref()) {
-            Ok(l) => {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (flags, reference) = (self.flags.clone(), self.reference.clone());
+        let name = f.name.clone();
+        std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let r = rnatwine_run::loader::load_built_files(&f, &flags, reference.as_ref())
+                .map(|l| (l, t0.elapsed().as_secs_f64()))
+                .map_err(|e| format!("{e:#}"));
+            // A closed channel means the design was closed or replaced meanwhile.
+            let _ = tx.send(r);
+        });
+        self.drawing =
+            Some(DrawingJob { name, frame_camera, reset, settings: self.settings_sig(), rx });
+    }
+
+    /// Draw a finished drawing build. One for a design no longer open is dropped.
+    fn poll_drawing(&mut self) {
+        let Some(d) = &self.drawing else { return };
+        let got = match d.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the drawing build stopped without a result".into())
+            }
+        };
+        let Some(d) = self.drawing.take() else { return };
+        if self.files.as_ref().map(|f| f.name.as_str()) != Some(d.name.as_str()) {
+            return;
+        }
+        match got {
+            Ok((l, t)) => {
+                if d.frame_camera {
+                    self.camera = Camera::framing(&l.scene.bounds, 42_f32.to_radians());
+                }
                 self.loaded = Some(l);
                 self.solved = None;
                 self.atoms = None;
                 self.selection = None;
                 self.highlight_kl = None;
                 self.representation = Representation::Coarse;
+                self.showing_start = false;
+                self.shown = Some(Shown::Initial { settings: d.settings });
                 self.draw_state.mark_dirty();
-                self.status = format!("{}: the pyFuRNAce drawing, not relaxed", f.name);
-                self.load_error = None;
+                if d.reset {
+                    self.status = format!(
+                        "{}: the pyFuRNAce drawing, not relaxed (built in {t:.2} s)",
+                        d.name
+                    );
+                    self.load_error = None;
+                } else {
+                    self.status = self.status.replace("; building the drawing...", "");
+                    self.status.push_str(&format!("; showing the drawing (built in {t:.2} s)"));
+                }
             }
-            Err(e) => self.load_error = Some(format!("reset: {e:#}")),
+            Err(e) if d.reset => self.load_error = Some(format!("reset: {e}")),
+            Err(e) => {
+                self.loaded = None;
+                self.shown = None;
+                self.load_error = Some(format!("opened, but the drawing could not be built: {e}"));
+            }
         }
+    }
+
+    /// Drop everything that belongs to the open design before `new` replaces it, the same on
+    /// every open path: results, runs, exports, the assembly set up (back to a single tile:
+    /// mode, joins, tube and growth settings), the loop table and the other-isomer choices (all of which name THIS design's loops or connectors). Reopening
+    /// the same design keeps the isomer choices. Returns a note for the status line.
+    fn forget_design(&mut self, new: &str) -> String {
+        let (iso, cleared) = rnatwine_run::session::isomers_on_open(
+            &self.flags.clasp_isomer_other,
+            self.files.as_ref().map(|p| p.name.as_str()),
+            new,
+        );
+        self.flags.clasp_isomer_other = iso;
+        self.solved = None;
+        self.last_export = None;
+        self.atoms = None;
+        // Back to a single tile: the Assemble tab's mode and its tube and growth set-ups
+        // are this design's too, not only the join list.
+        self.assembly = AssemblyState::default();
+        self.assemble_mode = crate::assemble::AssembleMode::default();
+        self.lattice_ui = crate::assemble::LatticeUi::default();
+        self.dendrimer = crate::assemble::DendrimerUi::default();
+        self.loop_ui = crate::assemble::LoopTableUi::default();
+        self.assemble_started = false;
+        self.loops.clear();
+        self.loops_sig = None;
+        self.loops_error = None;
+        self.highlight_kl = None;
+        self.selection = None;
+        // The design name is part of every history row so comparing arms across two
+        // different designs cannot happen silently.
+        self.history.clear();
+        self.showing = None;
+        self.compare_with = None;
+        self.compare_open = false;
+        self.shown = None;
+        self.showing_start = false;
+        self.drawing = None;
+        if cleared.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; other-isomer choice for loop(s) {} cleared (they named the previous design's \
+                 loops)",
+                cleared.join(", ")
+            )
+        }
+    }
+
+    /// After a design opens: draw it as drawn, so its loops can be picked before any relax.
+    fn draw_on_open(&mut self) {
+        self.loaded = None;
+        self.shown = None;
+        self.status.push_str("; building the drawing...");
+        self.show_drawing(true, false);
+    }
+
+    /// What the model on screen depends on beyond the design itself (flags, loop roles, the
+    /// assembly set up) as one comparable string, so the view can say when it is out of date.
+    fn settings_sig(&self) -> String {
+        format!(
+            "{}|{:?}|{:?}|{:?}",
+            knobs::to_config_toml(&self.flags),
+            self.files.as_ref().map(|f| &f.roles),
+            self.assemble_mode,
+            self.assembly.spec
+        )
+    }
+
+    /// Draw the running relax's latest snapshot, at most four times a second. An iterate that
+    /// does not match the model on screen (an assembly relaxed from one copy's drawing) is not
+    /// drawn, and the line says so.
+    fn live_update(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+        let Some(job) = &self.job else { return };
+        let n = job.n_snapshots();
+        let n_iter = job.last.map_or(0, |p| p.n_iter);
+        let phase = job.phase();
+        // An assembly's iterates are positions of every copy: draw them on the assembled
+        // model the worker sends as its fold starts (one per growth unit or junction state).
+        if let Some(scene) = job.take_start_scene() {
+            if !matches!(self.shown, Some(Shown::Live { .. })) {
+                self.shown_before_live = self.shown.clone();
+            }
+            self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
+            self.loaded = Some(Loaded { scene, build_s: 0.0, solve_s: 0.0 });
+            self.atoms = None;
+            self.selection = None;
+            self.highlight_kl = None;
+            self.showing_start = false;
+            self.representation = Representation::Coarse;
+            self.shown = Some(Shown::Live { n_iter, drawn: true, phase: phase.clone() });
+            self.draw_state.mark_dirty();
+        }
+        if n == self.live_seen || self.live_at.is_some_and(|t| t.elapsed() < EVERY) {
+            if let Some(Shown::Live { n_iter: k, phase: p, .. }) = &mut self.shown {
+                *k = n_iter;
+                *p = phase;
+            }
+            return;
+        }
+        let Some(x) = job.preview() else { return };
+        self.live_seen = n;
+        self.live_at = Some(std::time::Instant::now());
+        if !matches!(self.shown, Some(Shown::Live { .. })) {
+            self.shown_before_live = self.shown.clone();
+        }
+        let mut drawn = false;
+        if let Some(l) = self.loaded.as_mut() {
+            if self.showing_start {
+                l.scene.swap_geometry();
+                self.showing_start = false;
+            }
+            drawn = l.scene.show_iterate(&x);
+        }
+        if drawn {
+            self.representation = Representation::Coarse;
+            self.draw_state.mark_dirty();
+        }
+        self.shown = Some(Shown::Live { n_iter, drawn, phase });
+    }
+
+    /// A relax ended without a result: a drawn live iterate stays, labeled as such; otherwise
+    /// the view is what it was before the relax.
+    fn end_live(&mut self, why: &str, n_iter: usize) {
+        self.shown = match self.shown.take() {
+            Some(Shown::Live { drawn: true, n_iter: k, .. }) => {
+                Some(Shown::Stopped { n_iter: n_iter.max(k), why: why.into() })
+            }
+            Some(Shown::Live { drawn: false, .. }) => self.shown_before_live.take(),
+            other => other,
+        };
+        self.shown_before_live = None;
+        self.job_settings = None;
+        self.live_seen = 0;
+        self.live_at = None;
+    }
+
+    /// Switch a relaxed scene between its relaxed geometry and the one its relax started from.
+    fn set_showing_start(&mut self, start: bool) {
+        if start == self.showing_start {
+            return;
+        }
+        let Some(l) = self.loaded.as_mut() else { return };
+        l.scene.swap_geometry();
+        self.showing_start = start;
+        self.shown = match self.shown.take() {
+            Some(Shown::Relaxed { run, copies, settings }) if start => {
+                Some(Shown::RelaxStart { run, copies, settings })
+            }
+            Some(Shown::RelaxStart { run, copies, settings }) if !start => {
+                Some(Shown::Relaxed { run, copies, settings })
+            }
+            other => other,
+        };
+        self.draw_state.mark_dirty();
+    }
+
+    /// The line saying what the viewport is drawing, over its top left corner.
+    fn paint_view_label(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(s) = &self.shown else { return };
+        let mut text = s.label(&self.settings_sig());
+        if self.representation == Representation::Atomistic {
+            text.push_str(&format!("  |  ball-and-stick: {}", geometry_word(self.atoms_geometry)));
+        }
+        let colour =
+            if s.provisional() { Color32::from_rgb(255, 196, 84) } else { Color32::from_gray(235) };
+        let painter = ui.painter_at(rect);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), colour);
+        let at = rect.left_top() + egui::vec2(12.0, 10.0);
+        let bg = egui::Rect::from_min_size(
+            at - egui::vec2(7.0, 4.0),
+            galley.size() + egui::vec2(14.0, 8.0),
+        );
+        painter.rect_filled(bg, 4.0, Color32::from_black_alpha(170));
+        painter.galley(at, galley, colour);
     }
 
     /// Act on the start screen or the saved-setups row.
@@ -3049,7 +3410,7 @@ impl RnatwineApp {
         };
         let scene = &l.scene;
         let mut dirty = false;
-        egui::ComboBox::from_label("colour by")
+        egui::ComboBox::from_label("color by")
             .selected_text(self.view.colour_mode.label())
             .show_ui(ui, |ui| {
                 for m in ColourMode::all() {
@@ -3074,10 +3435,10 @@ impl RnatwineApp {
             let note = match self.atom_colouring {
                 crate::atomistic::AtomColouring::Residue => {
                     "The full-atom view carries this ramp: every atom takes its \
-                     nucleotide's colour."
+                     nucleotide's color."
                 }
                 crate::atomistic::AtomColouring::Element => {
-                    "NOT APPLIED to the full-atom view, which is currently coloured \
+                    "NOT APPLIED to the full-atom view, which is currently colored \
                      by element (CPK). The caption above describes the coarse ramp \
                      only."
                 }
@@ -3116,17 +3477,17 @@ impl RnatwineApp {
                 .selectable_value(
                     &mut self.atom_colouring,
                     crate::atomistic::AtomColouring::Element,
-                    "colour by element (CPK)",
+                    "color by element (CPK)",
                 )
                 .changed();
             adirty |= ui
                 .selectable_value(
                     &mut self.atom_colouring,
                     crate::atomistic::AtomColouring::Residue,
-                    "colour by the nucleotide ramp",
+                    "color by the nucleotide ramp",
                 )
                 .on_hover_text(
-                    "Carries the colour mode above into the atomistic view, so a shift or \
+                    "Carries the color mode above into the atomistic view, so a shift or \
                      strain map survives the representation switch.",
                 )
                 .changed();
@@ -3201,6 +3562,9 @@ impl RnatwineApp {
             let mut opts = self.view.clone();
             opts.selected = self.selection;
             opts.highlight_kl = self.highlight_kl.or(opts.highlight_kl);
+            if self.showing_start {
+                opts.show_clashes = false;
+            }
             let atomistic = self.representation == Representation::Atomistic;
             self.draw = Arc::new(match (atomistic, self.atoms.as_ref()) {
                 (true, Some(v)) => {
@@ -3402,8 +3766,19 @@ impl eframe::App for RnatwineApp {
         // repaints on input and the progress readout appears frozen.
         self.poll_solve();
         self.poll_atomistic();
-        if self.job.is_some() || self.atomistic_job.is_some() {
-            root.ctx().request_repaint();
+        self.poll_drawing();
+        let act = self.import_ui.as_mut().and_then(|d| d.show(root.ctx()));
+        if self.import_ui.as_ref().is_some_and(|d| !d.open) {
+            self.import_ui = None;
+        }
+        if let Some(crate::import_ui::Action::Open(p)) = act {
+            self.adopt(&p);
+            self.tab = Tab::Designs;
+        }
+        if self.job.is_some() || self.atomistic_job.is_some() || self.drawing.is_some() {
+            // Four frames a second keep the readout and the live view current without the UI
+            // thread competing with the solve; input events still repaint at once.
+            root.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
 
         // Geometry is rebuilt here, before any panel draws, so it happens once per frame
@@ -3440,11 +3815,34 @@ impl eframe::App for RnatwineApp {
                     self.start_relax();
                 }
                 if ui
-                    .add_enabled(idle, egui::Button::new("Reset"))
+                    .add_enabled(idle && self.drawing.is_none(), egui::Button::new("Reset"))
                     .on_hover_text("Show the design as pyFuRNAce drew it, unrelaxed. Earlier runs stay in Results.")
                     .clicked()
                 {
                     self.reset_to_drawing();
+                }
+                if let Some(job) = &self.job {
+                    if ui
+                        .add_enabled(!job.cancelling(), egui::Button::new("Cancel"))
+                        .on_hover_text(
+                            "Stop the relax at its next iterate. Nothing is kept as a result; \
+                             the last live iterate stays on screen, labeled as such.",
+                        )
+                        .clicked()
+                    {
+                        job.cancel();
+                    }
+                }
+                if self.job.is_none()
+                    && matches!(self.shown, Some(Shown::Relaxed { .. } | Shown::RelaxStart { .. }))
+                {
+                    let mut start = self.showing_start;
+                    ui.selectable_value(&mut start, false, "Relaxed")
+                        .on_hover_text("Draw the relaxed structure.");
+                    ui.selectable_value(&mut start, true, "Initial").on_hover_text(
+                        "Draw the geometry this relax started from, in the same frame.",
+                    );
+                    self.set_showing_start(start);
                 }
                 ui.separator();
                 // Both directions are real selections: switching representation is a
@@ -3463,13 +3861,17 @@ impl eframe::App for RnatwineApp {
                     .add_enabled(have, egui::Button::new(label))
                     .on_disabled_hover_text("Solve a design first.")
                     .on_hover_text(
-                        "Full-atom view of THIS run's coordinates. Built once and cached, \
-                         so switching back and forth costs nothing.",
+                        "Full-atom view of THIS run's coordinates, relaxed or pre-relax (the \
+                         choice beside). Built once and cached, so switching back and forth \
+                         costs nothing.",
                     )
                     .clicked()
                 {
                     self.representation = Representation::Atomistic;
                     self.start_atomistic(AtomisticIntent::View);
+                }
+                if have && geometry_choice(ui, &mut self.atoms_geometry) {
+                    self.atoms_restart = true;
                 }
                 if let Some(job) = &self.atomistic_job {
                     if ui
@@ -3527,6 +3929,15 @@ impl eframe::App for RnatwineApp {
             let (rect, response) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
             if self.loaded.is_none() {
+                if self.drawing.is_some() {
+                    ui.painter_at(rect).text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Building the drawing...",
+                        egui::FontId::proportional(16.0),
+                        Color32::from_gray(200),
+                    );
+                }
                 return;
             }
 
@@ -3611,6 +4022,39 @@ impl eframe::App for RnatwineApp {
                 },
             ));
             self.paint_loop_keys(ui, rect);
+            self.paint_view_label(ui, rect);
         });
+    }
+}
+
+/// The relaxed / pre-relax choice for the full-atom view and the export. True when it moved.
+/// A drawing being built on a worker thread ([`RnatwineApp::show_drawing`]).
+struct DrawingJob {
+    /// The design it is for; a result for a design no longer open is dropped.
+    name: String,
+    /// Frame the camera on it (a design just opened) or keep the view (Reset).
+    frame_camera: bool,
+    reset: bool,
+    /// The settings it was built under, for the line over the view.
+    settings: String,
+    rx: std::sync::mpsc::Receiver<Result<(Loaded, f64), String>>,
+}
+
+fn geometry_choice(ui: &mut egui::Ui, g: &mut session::Geometry) -> bool {
+    let before = *g;
+    ui.selectable_value(g, session::Geometry::Relaxed, "relaxed")
+        .on_hover_text("Atoms built from the relaxed coordinates.");
+    ui.selectable_value(g, session::Geometry::Built, "pre-relax").on_hover_text(
+        "Atoms built from the as-built coordinates the relax started from: the design exactly \
+         as drawn, rebuilt on A-form helices with a continuous backbone.",
+    );
+    *g != before
+}
+
+/// The word for a geometry in a status line or a button.
+fn geometry_word(g: session::Geometry) -> &'static str {
+    match g {
+        session::Geometry::Built => "pre-relax",
+        session::Geometry::Relaxed => "relaxed",
     }
 }

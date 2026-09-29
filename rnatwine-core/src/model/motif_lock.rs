@@ -117,6 +117,8 @@ pub struct MotifLockReport {
     pub pair_widths_nm: Vec<f64>,
     /// Why nothing happened, when nothing did. Never an error.
     pub notices: Vec<String>,
+    /// Cells from an import's lock file: measured geometry, caged without the drawn-motif check.
+    pub n_measured: usize,
 }
 
 impl MotifLockReport {
@@ -221,8 +223,14 @@ pub fn plan(
             continue;
         }
         // Last of the skips, so a verdict is recorded only for a cell that would otherwise have
-        // been caged.
-        if validate {
+        // been caged. The check catches an unphysical DRAWN motif; an imported lock's geometry is
+        // the structure as measured, whose non-helical steps and stacks lie outside the ideal
+        // duplex's bands (the deposits' within-strand steps reach 1.20 nm), so it is not checked.
+        let measured = export.version == crate::io::locks::LOCKS_VERSION;
+        if measured {
+            out.report.n_measured += 1;
+        }
+        if validate && !measured {
             let v = crate::model::motif_check::check(
                 cell,
                 crate::model::helixfit::HelixParams::default(),

@@ -95,7 +95,7 @@ impl MotifDefect {
                 widest_pair_nm(HelixParams::default())
             ),
             Self::SelfClash { n, closest_nm } => format!(
-                "{n} non-neighbour site pair(s) closer than the {:.2} nm hard-clash cutoff \
+                "{n} non-neighbor site pair(s) closer than the {:.2} nm hard-clash cutoff \
                  (closest {closest_nm:.4} nm)",
                 crate::analysis::report::CLASH_HARD_NM
             ),
