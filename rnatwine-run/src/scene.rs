@@ -502,6 +502,39 @@ impl Scene {
     }
 }
 
+/// The nucleotide `i` pairs with in `bonds`: its base-pair partner, else its kissing-loop
+/// partner. `None` for an unpaired nucleotide.
+#[must_use]
+pub fn pair_partner(bonds: &[Bond], i: usize) -> Option<usize> {
+    let i = u32::try_from(i).ok()?;
+    let other = |b: &Bond| match (b.i == i, b.j == i) {
+        (true, _) => Some(b.j),
+        (_, true) => Some(b.i),
+        _ => None,
+    };
+    let kl = |k: BondKind| matches!(k, BondKind::KlFormed | BondKind::KlUnformed);
+    bonds
+        .iter()
+        .filter(|b| b.kind == BondKind::Rung)
+        .find_map(other)
+        .or_else(|| bonds.iter().filter(|b| kl(b.kind)).find_map(other))
+        .map(|p| p as usize)
+}
+
+/// Where a view centred on nucleotide `i` looks: midway between it and `partner`, or at `i`
+/// alone. `None` when `i` (or the partner) is not in `pos`.
+#[must_use]
+pub fn pair_centre(pos: &[Vec3], i: usize, partner: Option<usize>) -> Option<Vec3> {
+    let a = *pos.get(i)?;
+    Some(match partner {
+        Some(p) => {
+            let b = *pos.get(p)?;
+            [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
+        }
+        None => a,
+    })
+}
+
 /// Build a scene from a solved case. `energy_total` and `per_vertex` must come from the same
 /// `energy_gradient_full` call, so the strain map and caption agree.
 #[must_use]

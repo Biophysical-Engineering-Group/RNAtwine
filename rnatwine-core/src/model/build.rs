@@ -197,6 +197,11 @@ pub struct RelaxationCase {
     pub model: ElasticModel,
     /// The as-built coordinates, nm.
     pub pos_built: Positions,
+    /// One copy of the design as built, after its layout repair (and, for an assembly, in
+    /// its junction state): the frame its orientation vectors `a1`/`a3` belong to, which a
+    /// relaxed `.dat` rotates for every copy ([`crate::io::write_config::render_copies_from_str`]).
+    /// For a design relaxed alone, its `com` is `pos_built` in oxDNA units.
+    pub copy_frame: crate::io::elastic_build::Configuration,
     pub edges: Vec<(usize, usize)>,
     /// Per-edge class, parallel to `edges`.
     pub edge_class: Vec<EdgeClass>,
@@ -260,6 +265,20 @@ impl RelaxationCase {
     #[must_use]
     pub fn n_nt(&self) -> usize {
         self.pos_built.len()
+    }
+
+    /// The declared loops that carry a closing restraint: every loop but those its role (or
+    /// the legacy loop floor) leaves unrestrained. A term that acts across a loop's two
+    /// halves as if they were joined (the bend balance across the motif, the capsule
+    /// pseudo-segment and chain link through it) is built from these; a half's own braces,
+    /// which hold its motif and its pose on its stem whatever the role, are not.
+    #[must_use]
+    pub fn closing_loops(&self) -> Vec<KissingLoop> {
+        self.kissing_loops
+            .iter()
+            .filter(|k| !self.unrestrained_loops.contains_key(&k.key))
+            .cloned()
+            .collect()
     }
 
     /// Kissing loops that carry a closing restraint: the open ones minus those deliberately
@@ -1596,6 +1615,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     Ok(RelaxationCase {
         model,
         pos_built: pos,
+        copy_frame: conf.clone(),
         edges,
         edge_class: cls,
         pairs,
@@ -1671,6 +1691,9 @@ pub fn build_case_assembled(
     if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
         case.linker_notices = notes;
     }
+    // The copies were cut from this one: its frame, not the placed copies', is the one the
+    // design's orientation vectors belong to.
+    case.copy_frame = inputs.conf.clone();
     case.assembly = Some(plan);
     Ok(case)
 }

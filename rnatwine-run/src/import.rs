@@ -6,7 +6,7 @@
 //!   ([`rnatwine_pdb::oxframe`]); a configuration carries its frames.
 //! - **Strands.** A configuration's topology gives them (legacy files reordered 5' to 3'). In
 //!   a PDB a strand ends at a chain change or a residue with no frame, and, between residues
-//!   not numbered in sequence ([`in_sequence`]), at a site step over [`BREAK_SITE_STEP_NM`] or
+//!   not numbered in sequence (`in_sequence`), at a site step over [`BREAK_SITE_STEP_NM`] or
 //!   an O3'-P link over [`BREAK_LINK_A`]. Residues numbered in sequence within a chain are one
 //!   strand however far apart: the numbering is the input's statement of its chains, and the
 //!   rebuild closes the link. Chains are never joined. oxRNA's own PDBs are

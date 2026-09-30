@@ -37,3 +37,11 @@ fn a_live_or_stopped_iterate_is_never_called_a_result() {
     );
     assert!(stop.provisional());
 }
+
+#[test]
+fn an_edited_shape_says_it_is_not_relaxed_and_is_provisional() {
+    let one = Shown::Edited { edits: 1 };
+    assert_eq!(one.label(""), "EDITED (1 edit), not relaxed: the shape carried across the edit");
+    assert!(Shown::Edited { edits: 3 }.label("").starts_with("EDITED (3 edits)"));
+    assert!(one.provisional());
+}

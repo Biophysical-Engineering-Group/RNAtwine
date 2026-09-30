@@ -1211,7 +1211,7 @@ pub fn retype_in_frame(res: &Residue, want: char, lib: &BTreeMap<char, Residue>)
 }
 
 /// An imported design's residues outside its stems (loops, kissing-loop halves, junction and
-/// single strands) as read. [`crate::export`] places a run of them from these atoms wherever
+/// single strands) as read. [`crate::export`](mod@crate::export) places a run of them from these atoms wherever
 /// the run's sites still sit in the input's shape ([`SOURCE_FIT_TOL_ANG`]), and always for a
 /// run no template places.
 #[derive(Debug, Clone, PartialEq, Default)]

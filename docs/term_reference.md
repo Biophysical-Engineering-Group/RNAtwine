@@ -168,6 +168,18 @@ pure translation); `a3` is re-orthogonalised against `a1`, since template roundi
 them off perpendicular and oxView expects a right-handed frame. A particle-count mismatch or
 fewer than three header lines is `Error::Format`.
 
+`render_copies_from_str` is the writer a relaxed structure goes through
+(`session::write_relaxed_dat`), for one copy or an assembly's several laid out copy after copy.
+Its orientation frame is one copy as built, `RelaxationCase::copy_frame`: the design after its
+layout repair, and for an assembly in its junction state, before any copy is placed. Each copy's
+rotations are fitted from that frame onto the copy's own relaxed rows, with only the pairs
+inside the copy as neighbours, so a copy's placement cannot enter its vectors. A copy's
+built geometry would not do: it is placed from the relaxed single copy, not the frame the
+template's vectors belong to (on a 6HB-C dimer, whose second copy sits turned 180 degrees,
+copy 0's vectors put 45% of copy 1's stem nucleotides' `a1` toward their partners; the
+fitted ones, all). For one copy the output is `render_configuration_from_str`'s with the
+frame's positions as `pos_built`, byte for byte.
+
 ---
 
 ## Model construction
@@ -787,7 +799,9 @@ Restrains only the difference between the two flanking stems' angles to the thro
 chord, leaving total bend free (a curving layout is not fought). The signal is
 `s = u1·c + u2·c`, `u1`, `u2` the stems' directions at the seam and `c` the chord between the
 terminal pairs; `u2` points outward the other way, so a symmetric bend gives `s = 0`. A stem's
-direction uses `NSTEP` (4) steps inward; a shorter stem is omitted, not guessed. A degenerate
+direction uses `NSTEP` (4) steps inward; a shorter stem is omitted, not guessed. Sites are
+built for closing loops only (`closing_loops`): an open loop's chord is the gap to its
+partner, and balancing the stems on it swings them toward each other. A degenerate
 site reports `NaN` from `imbalances`, not zero. Each midpoint receives half the vector
 derivative. `K_BEND_BALANCE` is in [physics.md](physics.md). The long bond at the KL-stem seam
 comes from `kl_release_flank` plus the linker rest (`solve::kllinker`), not from this term.
@@ -800,8 +814,8 @@ distance, monotone in separation. It is the only steric term in the solved energ
 repulsion is non-monotone and can reach zero cost when helices interpenetrate).
 `uncovered_runs` finds backbone no helix capsule covers (unpaired runs, and segments shorter
 than `min_bp`, which have no reliable centreline but occupy space);
-`segments_with_closable_loops` gives a kissing loop a pseudo-segment so a travelling clasp
-carries volume; `add_strand_capsules` covers the rest at the single-strand radius (nodes are
+`segments_with_closable_loops` gives a kissing loop that closes (`closing_loops`, via
+`pipeline::capsule_segments`) a pseudo-segment so a travelling clasp carries volume; `add_strand_capsules` covers the rest at the single-strand radius (nodes are
 nucleotide positions; a single nucleotide gets a zero-length capsule; each run its own
 synthetic helix index).
 
@@ -853,8 +867,9 @@ solve cannot relieve it from the built geometry: the final relax went from 246 i
   sparsely; `WRow` rows stay sparse); capsules join consecutive sampled nodes; stacks shorter
   than `min_bp` are skipped. Per-pair rest distance is `2r` floored at the built separation, so
   a design's own tighter packing is penalised only if it closes further.
-- `segments_with_closable_loops` adds one pseudo-segment per kissing loop (loop nucleotides
-  are unpaired and absent from `segments` at any threshold); a 6-bp loop needs `min_bp <= 6`,
+- `segments_with_closable_loops` adds one pseudo-segment per closing kissing loop (loop
+  nucleotides are unpaired and absent from `segments` at any threshold; a loop left open has
+  no pair helix, and its halves may be far apart); a 6-bp loop needs `min_bp <= 6`,
   the default. Its pairs are already rungs 0..n-1, consecutive steps as a segment assumes.
 - `capsule_groups`: two helices stacked end to end in one coaxial chain must share a group or
   they repel at the junction. A strand capsule inherits its parent chain (nearest covalently

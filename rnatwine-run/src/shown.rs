@@ -20,6 +20,9 @@ pub enum Shown {
     /// A relax that ended without a result (`why`: canceled, failed), its last live iterate
     /// on screen.
     Stopped { n_iter: usize, why: String },
+    /// An edited design (Adjust) at the shape carried across its last edit, not relaxed;
+    /// `edits` made since the design was opened.
+    Edited { edits: usize },
 }
 
 /// `12345` as `12,345`.
@@ -76,6 +79,10 @@ impl Shown {
                 why.to_uppercase(),
                 grouped(*n_iter)
             ),
+            Self::Edited { edits } => format!(
+                "EDITED ({edits} edit{}), not relaxed: the shape carried across the edit",
+                if *edits == 1 { "" } else { "s" }
+            ),
         };
         match self {
             Self::Initial { settings } if changed(Some(settings)) => {
@@ -95,7 +102,7 @@ impl Shown {
     /// warning colour, since the geometry is not a minimum.
     #[must_use]
     pub fn provisional(&self) -> bool {
-        matches!(self, Self::Live { .. } | Self::Stopped { .. })
+        matches!(self, Self::Live { .. } | Self::Stopped { .. } | Self::Edited { .. })
     }
 }
 

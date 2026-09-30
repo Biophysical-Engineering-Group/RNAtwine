@@ -26,8 +26,10 @@ anyhow.workspace = true
 # validated reader. A hand-rolled header format would be a second dialect of the
 # thing the schema exists to keep single.
 toml.workspace = true
+# The Adjust worker (`adjust.rs`) speaks one JSON object per line with the user's pyFuRNAce.
+# Both crates are already in the build through rnatwine-core.
+serde = { workspace = true }
+serde_json.workspace = true
 
 [dev-dependencies]
 rnatwine-fixture = { path = "../rnatwine-fixture" }
-serde_json.workspace = true
-serde = { workspace = true }

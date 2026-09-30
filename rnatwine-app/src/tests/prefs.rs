@@ -14,6 +14,7 @@ fn a_folder_written_is_a_folder_read_back() {
     let want = Prefs {
         last_folder: Some(PathBuf::from("/home/someone/rna/my_designs")),
         last_design: Some("my_design".into()),
+        pyfurnace_python: Some(PathBuf::from("/opt/conda/envs/pyfurnace/bin/python")),
     };
     assert!(want.save_to(&p));
     assert_eq!(Prefs::load_from(&p), want);
@@ -59,6 +60,7 @@ fn a_path_with_a_quote_or_backslash_survives_the_round_trip() {
     let want = Prefs {
         last_folder: Some(PathBuf::from(r#"/tmp/we"ird\path"#)),
         last_design: Some(r#"a"b"#.into()),
+        pyfurnace_python: None,
     };
     assert!(want.save_to(&p));
     assert_eq!(Prefs::load_from(&p), want);
@@ -85,4 +87,16 @@ fn the_default_location_is_under_a_config_directory() {
     if let Some(p) = Prefs::path() {
         assert!(p.ends_with("rnatwine/prefs.json"), "{}", p.display());
     }
+}
+
+#[test]
+fn a_file_from_before_the_python_field_still_reads() {
+    let d = scratch("two_fields");
+    let p = d.join("prefs.json");
+    std::fs::write(&p, "{\n  \"last_folder\": \"/data\",\n  \"last_design\": \"tile\"\n}\n")
+        .unwrap();
+    let got = Prefs::load_from(&p);
+    assert_eq!(got.last_design.as_deref(), Some("tile"));
+    assert_eq!(got.pyfurnace_python, None);
+    std::fs::remove_dir_all(&d).ok();
 }

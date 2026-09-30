@@ -164,6 +164,42 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
     load_built_files(&files, &Flags::adopted(), refs.as_ref())
 }
 
+/// The assembly `spec` of `files`' design as a scene at `pos` (every copy, assembled order,
+/// nm), or at the placed drawing when `pos` is `None`, with the positions it is drawn at. For
+/// a view only: the copies are placed from the drawn copy, with no one-copy solve, so the
+/// scene's own start geometry is not the one an assembled relax would build.
+///
+/// # Errors
+/// When the design or the assembly does not build, or `pos` has another nucleotide count.
+pub fn assembled_scene_at(
+    files: &crate::session::DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &rnatwine_core::model::assembly::AssemblySpec,
+    pos: Option<&rnatwine_core::geom::Positions>,
+) -> Result<(Loaded, rnatwine_core::geom::Positions)> {
+    let t0 = std::time::Instant::now();
+    let inputs =
+        rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let mut opts = crate::session::build_options(files, flags, reference, spec.copies)?;
+    opts.junction_pivots = spec.pivots.clone();
+    let popts = crate::session::copy_reference(flags, None);
+    let case = rnatwine_core::model::build::build_case_assembled(&inputs, spec, &opts, popts)
+        .with_context(|| format!("build_case_assembled({})", files.name))?;
+    let at = pos.cloned().unwrap_or_else(|| case.pos_built.clone());
+    if at.len() != case.n_nt() {
+        anyhow::bail!(
+            "{} x{}: {} positions for {} nucleotides",
+            files.name,
+            spec.copies,
+            at.len(),
+            case.n_nt()
+        );
+    }
+    let scene = scene_at(&files.name, &case, flags, &at)?;
+    Ok((Loaded { scene, build_s: t0.elapsed().as_secs_f64(), solve_s: 0.0 }, at))
+}
+
 /// `case` drawn at `pos` as a start: the solve model built on a copy of the case, `pos` also
 /// the reference ([`crate::scene::Scene::pos_built`]) a live iterate is superposed on, so
 /// displacement reads from it. How a running assembly is drawn before its first iterate.
@@ -223,6 +259,19 @@ pub fn load_built_files(
     flags: &Flags,
     refs: Option<&(PathBuf, PathBuf)>,
 ) -> Result<Loaded> {
+    load_built_with_positions(files, flags, refs).map(|(l, _)| l)
+}
+
+/// [`load_built_files`], also returning the drawn coordinates in the solver's own frame
+/// (nm), which a relax's start geometry is given in; the scene's are in its viewing frame.
+///
+/// # Errors
+/// As [`load_built_files`].
+pub fn load_built_with_positions(
+    files: &crate::session::DesignFiles,
+    flags: &Flags,
+    refs: Option<&(PathBuf, PathBuf)>,
+) -> Result<(Loaded, rnatwine_core::geom::Positions)> {
     let name = files.name.as_str();
     let opts = crate::session::build_options(files, flags, refs, 1)?;
     let t0 = std::time::Instant::now();
@@ -266,5 +315,5 @@ pub fn load_built_files(
         &eg.per_vertex.clone().unwrap_or_default(),
         &[],
     );
-    Ok(Loaded { scene, build_s, solve_s: 0.0 })
+    Ok((Loaded { scene, build_s, solve_s: 0.0 }, case.pos_built))
 }

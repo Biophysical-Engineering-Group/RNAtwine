@@ -108,6 +108,44 @@ enum Command {
         #[arg(long)]
         tsv: bool,
     },
+    /// Change stem, dovetail or linker lengths through pyFuRNAce (found at run time; RNAtwine
+    /// does not depend on it) and write the edited design. With `--relax`, relax the design,
+    /// then after each edit relax again from the shape carried across it, as the app's Adjust
+    /// tab does, reporting each relax.
+    Adjust {
+        /// Any file of a pyFuRNAce design (its `.json` is what is edited).
+        design: PathBuf,
+        /// An edit, `NT:DELTA`: at nucleotide NT (0-based, `.top` order), add (+) or remove
+        /// (-) DELTA base pairs in a stem or dovetail, or unpaired nucleotides in a linker.
+        /// Repeatable; applied in order, each NT in the numbering the edits before it left.
+        #[arg(long = "edit", value_name = "NT:DELTA", required = true)]
+        edits: Vec<String>,
+        /// Bases for what is added: a pair with the clicked strand's base first (`GC`), or a
+        /// linker base. Default: a copy of the clicked one.
+        #[arg(long)]
+        bases: Option<String>,
+        /// Folder the edited design is written to (not the design's own).
+        #[arg(long)]
+        out: PathBuf,
+        /// Name of the edited design; default the design's.
+        #[arg(long)]
+        name: Option<String>,
+        /// The Python with pyFuRNAce; default: found (`RNATWINE_PYFURNACE_PYTHON`, conda, PATH).
+        #[arg(long)]
+        python: Option<PathBuf>,
+        /// Relax before the first edit and after each, from the carried shape.
+        #[arg(long)]
+        relax: bool,
+        /// Run config, as for `relax`.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Override one flag, as for `relax`.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// With `--relax`, write the last relaxed structure as a PDB.
+        #[arg(long)]
+        pdb: Option<PathBuf>,
+    },
     /// Solve a design and report the four metrics.
     Relax {
         /// Any file of the design.
@@ -551,6 +589,20 @@ fn main() -> Result<()> {
         Command::Loops { design, config, set, role, save, tsv } => {
             loops_cmd(&design, config.as_deref(), &set, &role, save, tsv)
         }
+        Command::Adjust { design, edits, bases, out, name, python, relax, config, set, pdb } => {
+            adjust_cmd(
+                &design,
+                &edits,
+                bases.as_deref(),
+                &out,
+                name.as_deref(),
+                python.as_deref(),
+                relax,
+                config.as_deref(),
+                &set,
+                pdb.as_deref(),
+            )
+        }
         Command::Relax {
             design,
             config,
@@ -783,10 +835,6 @@ fn load_flags(config: Option<&Path>, set: &[String]) -> Result<Flags> {
     apply_overrides(base, set)
 }
 
-/// The `[assembly]` block of a config file, if there is one.
-///
-/// Read from the same file and the same reader `load_flags` uses — an assembly is per-run
-/// configuration, not a second mechanism.
 /// A design's files with the run config's `[loops]` roles attached, so every command
 /// that takes a config resolves loop roles the same way.
 fn design_files(design: &Path, config: Option<&Path>) -> Result<DesignFiles> {
@@ -895,6 +943,10 @@ fn loops_cmd(
     Ok(())
 }
 
+/// The `[assembly]` block of a config file, if there is one.
+///
+/// Read from the same file and the same reader `load_flags` uses — an assembly is per-run
+/// configuration, not a second mechanism.
 fn load_assembly(config: Option<&Path>) -> Result<Option<AssemblySpec>> {
     let Some(p) = config else { return Ok(None) };
     let c = Config::load(p).with_context(|| format!("reading {}", p.display()))?;
@@ -1287,8 +1339,11 @@ fn relax(
     }
     if let Some(p) = write_dat {
         // Carries the provenance stamp on its `E =` header line.
-        session::write_relaxed_dat(&solved, p)?;
+        let top = session::write_relaxed_dat(&solved, p)?;
         println!("relaxed .dat      {}", p.display());
+        if let Some(t) = top {
+            println!("its topology      {}", t.display());
+        }
     }
     if let Some(p) = pdb {
         let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, p)?;
@@ -1303,6 +1358,113 @@ fn relax(
             println!("    {n}");
         }
         println!("  {}", e.stack_line());
+    }
+    Ok(())
+}
+
+/// One relax's metrics on a line: energy, grad ratio, iterations, loops, clashes, time.
+fn relax_line(s: &Solved) -> String {
+    let r = &s.report;
+    format!(
+        "E {:.6}, grad ratio {:.2e}{}, {} iterations, KL {}/{}, {} hard clashes, {:.2} s",
+        r.energy_final,
+        r.grad_ratio,
+        if r.grad_ratio < 6.0e-5 { "" } else { " (not converged)" },
+        r.n_iter,
+        r.kl_formed_n(),
+        r.kl_total(),
+        r.n_clashes_045,
+        s.solve_s
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn adjust_cmd(
+    design: &Path,
+    edits: &[String],
+    bases: Option<&str>,
+    out: &Path,
+    name: Option<&str>,
+    python: Option<&Path>,
+    relax: bool,
+    config: Option<&Path>,
+    set: &[String],
+    pdb: Option<&Path>,
+) -> Result<()> {
+    use rnatwine_run::adjust;
+    if pdb.is_some() && !relax {
+        bail!("--pdb writes the last relaxed structure; give --relax too");
+    }
+    let files = design_files(design, config)?;
+    let json = adjust::design_json(&files)?;
+    let here = files.dat.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
+    std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    if here.as_deref() == Some(out.canonicalize()?.as_path()) {
+        bail!("--out is the design's own folder; the edited design must go elsewhere");
+    }
+    let steps: Vec<(usize, i64)> = edits
+        .iter()
+        .map(|e| {
+            let (nt, d) =
+                e.split_once(':').with_context(|| format!("--edit {e:?}: not NT:DELTA"))?;
+            Ok((nt.trim().parse()?, d.trim().parse()?))
+        })
+        .collect::<Result<_>>()?;
+    let flags = load_flags(config, set)?;
+    if relax && load_assembly(config)?.is_some() {
+        bail!(
+            "{} sets up an assembly, and `adjust --relax` relaxes the tile alone; adjust an \
+             assembly in the app's Adjust tab, or give a config without [assembly]",
+            config.map_or_else(String::new, |p| p.display().to_string())
+        );
+    }
+    let (found, tried) = adjust::find_pyfurnace(python);
+    let Some(found) = found else {
+        let t: Vec<String> =
+            tried.iter().map(|(p, why)| format!("  {}: {why}", p.display())).collect();
+        bail!(
+            "no Python with pyFuRNAce found; name one with --python or {}. Tried:\n{}",
+            adjust::PYTHON_ENV,
+            t.join("\n")
+        );
+    };
+    println!("{}", found.line());
+    let name = name.unwrap_or(&files.name).to_string();
+    let mut w = adjust::Worker::start(&found.python)?;
+    let n0 = w.open(&json, out, &name)?;
+    adjust::copy_roles(&files, out, &name)?;
+    let mut work = DesignFiles::discover(&out.join(format!("{name}.dat")))?;
+    work.roles.clone_from(&files.roles);
+    println!("design            {} ({n0} nt), working copy in {}", files.name, out.display());
+
+    let mut current = None;
+    if relax {
+        let s = session::solve_blocking(&work, &flags, None, None, None)?
+            .context("the first relax was cancelled")?;
+        println!("relaxed           {}", relax_line(&s));
+        current = Some(s);
+    }
+    for (k, &(nt, delta)) in steps.iter().enumerate() {
+        let e = w.edit(nt, delta, bases)?;
+        println!("edit {:<12} {} ({} nt)", format!("{nt}:{delta:+}"), e.line(), e.n_nt);
+        let Some(prev) = current.take() else { continue };
+        let t0 = std::time::Instant::now();
+        let (_, drawn) = rnatwine_run::loader::load_built_with_positions(&work, &flags, None)?;
+        let start = adjust::carry_positions(&prev.pos, &e.map, &drawn)?;
+        let carried_s = t0.elapsed().as_secs_f64();
+        let s = session::solve_blocking(&work, &flags, None, Some(&start), None)?
+            .with_context(|| format!("the relax after edit {} was cancelled", k + 1))?;
+        println!(
+            "  relaxed from the carried shape ({carried_s:.2} s to carry): {}",
+            relax_line(&s)
+        );
+        current = Some(s);
+    }
+    let n = w.save(out, &name)?;
+    println!("written           {} ({n} nt), edits in {name}.edits.json", out.display());
+    if let (Some(p), Some(s)) = (pdb, current.as_ref()) {
+        let e = session::export_pdb(&work, &s.case, &s.pos, &s.flags, p)?;
+        println!("PDB               {}  {}", p.display(), e.line());
     }
     Ok(())
 }

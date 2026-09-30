@@ -260,3 +260,60 @@ fn a_degenerate_extent_does_not_divide_by_zero() {
         }
     }
 }
+
+#[test]
+fn follow_keeps_the_picture_when_the_scene_moves_rigidly() {
+    let mut cam = Camera::framing(&Bounds::of(&[[-3.0, -1.0, 0.0], [4.0, 2.0, 1.0]]), 0.7);
+    cam.orbit(0.13, -0.21);
+    cam.pan(0.05, 0.02);
+    let q = crate::math::quat_axis_angle([0.2, 0.9, -0.4], 1.1);
+    let m4 = crate::math::Mat4::from_quat(q);
+    let r = [
+        [m4.at(0, 0), m4.at(0, 1), m4.at(0, 2)],
+        [m4.at(1, 0), m4.at(1, 1), m4.at(1, 2)],
+        [m4.at(2, 0), m4.at(2, 1), m4.at(2, 2)],
+    ];
+    let t = [1.5, -2.0, 0.7];
+    let mv = |p: [f32; 3]| {
+        [
+            r[0][0] * p[0] + r[0][1] * p[1] + r[0][2] * p[2] + t[0],
+            r[1][0] * p[0] + r[1][1] * p[1] + r[1][2] * p[2] + t[1],
+            r[2][0] * p[0] + r[2][1] * p[1] + r[2][2] * p[2] + t[2],
+        ]
+    };
+    let before = cam.view_projection(1.3, 5.0);
+    let mut moved = cam.clone();
+    moved.follow(r, t);
+    let after = moved.view_projection(1.3, 5.0);
+    for p in [[0.0, 0.0, 0.0], [2.0, -1.0, 0.5], [-3.0, 1.5, -0.2]] {
+        let a = before.project_point(p).expect("in front of the camera");
+        let b = after.project_point(mv(p)).expect("in front of the camera");
+        for k in 0..3 {
+            assert!((a[k] - b[k]).abs() < 1e-4, "{p:?}: {a:?} vs {b:?}");
+        }
+    }
+}
+
+#[test]
+fn glide_closes_the_gap_smoothly_then_lands_and_keeps_the_orientation() {
+    let mut cam = Camera::framing(&Bounds::of(&[[-3.0, -1.0, 0.0], [4.0, 2.0, 1.0]]), 0.7);
+    cam.orbit(0.2, 0.1);
+    let (rot, dist) = (cam.rotation, cam.distance);
+    let to = [2.0, 1.0, -0.5];
+    let gap0 = length(sub(to, cam.target));
+    // One tau closes 1 - 1/e of the gap.
+    assert!(cam.glide_to(to, GLIDE_TAU_S));
+    let left = length(sub(to, cam.target)) / gap0;
+    assert!((left - (-1.0f32).exp()).abs() < 1e-4, "{left}");
+    // No time, no movement; then enough frames land it exactly.
+    let before = cam.target;
+    cam.glide_to(to, 0.0);
+    assert_eq!(cam.target, before);
+    let mut frames = 0;
+    while cam.glide_to(to, 1.0 / 60.0) {
+        frames += 1;
+        assert!(frames < 200, "never landed");
+    }
+    assert_eq!(cam.target, to);
+    assert_eq!((cam.rotation, cam.distance), (rot, dist));
+}

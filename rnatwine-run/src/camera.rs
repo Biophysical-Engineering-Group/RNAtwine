@@ -178,6 +178,9 @@ pub fn framing_aspects(bounds: &Bounds) -> [(ViewPreset, f32); 3] {
     ]
 }
 
+/// Time constant of [`Camera::glide_to`], s: most of a recentring is done in a third of a second.
+pub const GLIDE_TAU_S: f32 = 0.1;
+
 /// Turntable/arcball camera orbiting a target point. Orientation is a quaternion: Euler
 /// angles gimbal-lock looking straight down a flat structure's normal.
 #[derive(Debug, Clone)]
@@ -223,6 +226,37 @@ impl Camera {
         self.target = self.home.0;
         self.distance = self.home.1;
         self.rotation = [0.0, 0.0, 0.0, 1.0];
+    }
+
+    /// Glide the orbit target toward `to`: over `dt` seconds it closes `1 - e^(-dt / tau)` of
+    /// the gap, [`GLIDE_TAU_S`] being tau, and it lands on `to` once the gap is under a
+    /// thousandth of the eye distance. Rotation and distance are untouched. Returns whether it
+    /// is still moving, i.e. another frame is wanted.
+    pub fn glide_to(&mut self, to: Vec3, dt: f32) -> bool {
+        let gap = sub(to, self.target);
+        if length(gap) <= 1e-3 * self.distance.max(1e-6) {
+            self.target = to;
+            return false;
+        }
+        let k = 1.0 - (-dt.max(0.0) / GLIDE_TAU_S).exp();
+        self.target = add(self.target, scale(gap, k));
+        true
+    }
+
+    /// Move with the scene: when every drawn point moves by `x -> r x + t` (`r` a rotation,
+    /// rows `r[row][col]`), the camera moves the same way, so the picture on screen does not
+    /// change. For a scene rebuilt in a different frame, e.g. after an edit.
+    pub fn follow(&mut self, r: [[f32; 3]; 3], t: Vec3) {
+        let apply = |p: Vec3| {
+            [
+                r[0][0] * p[0] + r[0][1] * p[1] + r[0][2] * p[2] + t[0],
+                r[1][0] * p[0] + r[1][1] * p[1] + r[1][2] * p[2] + t[1],
+                r[2][0] * p[0] + r[2][1] * p[1] + r[2][2] * p[2] + t[2],
+            ]
+        };
+        self.target = apply(self.target);
+        self.home.0 = apply(self.home.0);
+        self.rotation = quat_normalize(quat_mul(crate::math::quat_from_mat3(r), self.rotation));
     }
 
     /// Re-fit to new bounds, keeping the current orientation.

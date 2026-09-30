@@ -52,6 +52,14 @@ flag. `"drawn"` (adopted) opens a loop whose halves are drawn more than 10 nm ap
 closes the rest; `"close"` closes every loop. The 10 nm rule stands in for a reachability
 test the model does not have. A role naming a loop the design does not declare is refused.
 
+A loop's role decides only what acts across its two halves. A loop left without a closing
+restraint (`RelaxationCase::closing_loops` excludes it) gets no pairs, no cage, no bend
+balance across the motif, and no capsule pseudo-segment or coaxial-chain link through it, so
+its two stems repel like any others. Each half keeps its own braces whatever the role: its
+motif's shape and its pose on its stem. Before 2026-09-29 the bend balance and the capsule
+were built for every declared loop, and the bend balance pulled open loops' halves toward
+each other (a default triangle's arms closed by a third).
+
 ```toml
 [loops]            # in a run config, or alone in <name>.loops.toml
 "1" = "close"

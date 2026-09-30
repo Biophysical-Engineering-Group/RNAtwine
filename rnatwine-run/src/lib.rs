@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adjust;
 pub mod assembly_ui;
 pub mod atomistic;
 pub mod camera;

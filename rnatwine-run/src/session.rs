@@ -166,6 +166,9 @@ pub struct Solved {
     /// The single copy the placement fitted from and the per-copy strain is measured
     /// against; `None` for every run that assembles nothing.
     pub copy_baseline: Option<CopyBaseline>,
+    /// The junction state this assembly was built in: the pivots named (empty for the drawn
+    /// state, and for a run that assembles nothing). After a conformer search, the kept one's.
+    pub pivots: Vec<rnatwine_core::model::junction_state::JunctionPivot>,
 }
 
 /// ONE copy relaxed under the run's own flags with the joined sites unrestrained: the
@@ -432,6 +435,43 @@ impl SolveHandle {
         reference: Option<(PathBuf, PathBuf)>,
         assembly: Option<AssemblySpec>,
     ) -> Self {
+        Self::spawn_inner(files, flags, reference, assembly, None)
+    }
+
+    /// [`SolveHandle::spawn`] starting from `start` (nm, the solver's frame, one row per
+    /// nucleotide) instead of the drawing. The energy minimised is the same: every rest still
+    /// comes from the drawing.
+    #[must_use]
+    pub fn spawn_from(
+        files: DesignFiles,
+        flags: Flags,
+        reference: Option<(PathBuf, PathBuf)>,
+        start: Positions,
+    ) -> Self {
+        Self::spawn_inner(files, flags, reference, None, Some(start))
+    }
+
+    /// [`SolveHandle::spawn_from`] for an assembly: `start` holds every copy, in assembled
+    /// order. The assembly is built as `assembly` says, in the junction state its pivots name;
+    /// pass the flags with the junction search off to relax that one state from `start`.
+    #[must_use]
+    pub fn spawn_assembled_from(
+        files: DesignFiles,
+        flags: Flags,
+        reference: Option<(PathBuf, PathBuf)>,
+        assembly: Option<AssemblySpec>,
+        start: Positions,
+    ) -> Self {
+        Self::spawn_inner(files, flags, reference, assembly, Some(start))
+    }
+
+    fn spawn_inner(
+        files: DesignFiles,
+        flags: Flags,
+        reference: Option<(PathBuf, PathBuf)>,
+        assembly: Option<AssemblySpec>,
+        start: Option<Positions>,
+    ) -> Self {
         let (ptx, prx) = mpsc::channel();
         let (rtx, rrx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -449,6 +489,7 @@ impl SolveHandle {
                 &flags,
                 reference.as_ref(),
                 assembly.as_ref(),
+                start.as_ref(),
                 (&ptx, &c, &pv, &sn, &lv),
             );
             let _ = rtx.send(out);
@@ -708,10 +749,11 @@ fn run_solve(
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     assembly: Option<&AssemblySpec>,
+    start: Option<&Positions>,
     wiring: Wiring<'_>,
 ) -> SolveOutcome {
     let wiring = Some(wiring);
-    match solve_blocking_assembled(files, flags, reference, assembly, None, wiring) {
+    match solve_blocking_assembled(files, flags, reference, assembly, start, wiring) {
         Ok(Some(s)) => SolveOutcome::Done(Box::new(s)),
         Ok(None) => SolveOutcome::Cancelled { n_iter: 0 },
         Err(e) => SolveOutcome::Failed(format!("{e:#}")),
@@ -2026,17 +2068,22 @@ fn cut_ratio(at: &[Checkpoint], k: usize, cut: f64) -> Option<f64> {
     (cut > 0.0 && lo > 0.0 && r > cut).then_some(r)
 }
 
+/// Assembled size, nucleotides, from which a junction-state search solves its conformers one
+/// at a time, each spreading its terms over the standing threads ([`rnatwine_core::solve::pool`]),
+/// rather than several at once on one core each.
+pub const CONFORMERS_ONE_AT_A_TIME_NT: usize = 4000;
+
 /// How many conformers of `n` to solve at once, and why: `set` (the flag) when at least 1;
 /// otherwise one at a time for an assembled model of `nt` nucleotides at or above
-/// [`rnatwine_core::solve::elastic::PARALLEL_TERMS_MIN_NT`], whose every solve already spreads
-/// its terms over several threads, and up to half of `cores` below it, where a solve takes one.
+/// [`CONFORMERS_ONE_AT_A_TIME_NT`], and up to half of `cores` below it. With more than one at
+/// once, each conformer's solve is serial ([`rnatwine_core::solve::pool::set_serial_on_this_thread`]).
 #[must_use]
 pub fn conformer_workers(set: usize, n: usize, nt: usize, cores: usize) -> (usize, String) {
     let n = n.max(1);
     if set > 0 {
         return (set.min(n), format!("{} at once as set", set.min(n)));
     }
-    if nt >= rnatwine_core::solve::elastic::PARALLEL_TERMS_MIN_NT {
+    if nt >= CONFORMERS_ONE_AT_A_TIME_NT {
         return (
             1,
             format!("one at a time: each solve of {nt} nt already runs on several threads"),
@@ -2144,6 +2191,8 @@ pub fn solve_junction_states(
     std::thread::scope(|sc| {
         for _ in 0..workers {
             sc.spawn(|| loop {
+                // Several conformers at once take a core each: their terms stay on it.
+                rnatwine_core::solve::pool::set_serial_on_this_thread(workers > 1);
                 let k = next.fetch_add(1, Ordering::SeqCst);
                 if k >= n {
                     break;
@@ -2537,20 +2586,49 @@ pub fn solve_blocking_spec(
         ramp: out.ramp,
         duplex_rest: out.duplex_rest,
         copy_baseline: baseline,
+        pivots: match build {
+            BuildSpec::Assembled(spec) => spec.pivots.clone(),
+            BuildSpec::Design | BuildSpec::Unrestrained(..) => Vec::new(),
+        },
     }))
 }
 
 /// Write the relaxed structure as a STANDARD oxDNA `.dat`, header and box line copied from
-/// the design's own `.dat`. A comment in the `E =` header makes the file unreadable to
-/// oxView, so the flags land in `<out>.provenance.txt` (see [`crate::provenance`]).
-pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
+/// the design's own `.dat`, every copy of an assembly in its order
+/// ([`rnatwine_core::io::write_config::render_copies_from_str`]), and beside it the matching
+/// topology, `<out>` with extension `.top`: the design's own, its strands repeated once per
+/// copy ([`rnatwine_core::io::top::replicate_topology`]). A comment in the `E =` header makes
+/// the file unreadable to oxView, so the flags land in `<out>.provenance.txt` (see
+/// [`crate::provenance`]). Returns the topology written: `None` when the design has no
+/// `.top`, or when that path is the design's own `.top` and the structure is one copy of it.
+///
+/// # Errors
+/// Before anything is written, when an assembly's topology would replace the design's own;
+/// then as the rendering and the writes fail.
+pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<Option<PathBuf>> {
     let out = out.as_ref();
-    let text = rnatwine_core::io::write_config::render_configuration(
+    let frame = &solved.case.copy_frame;
+    let copies = if frame.com.is_empty() { 1 } else { solved.pos.len() / frame.com.len() };
+    let top_out = out.with_extension("top");
+    let own = solved.files.top.as_ref().is_some_and(|t| {
+        top_out.exists() && std::fs::canonicalize(&top_out).ok() == std::fs::canonicalize(t).ok()
+    });
+    if own && copies > 1 {
+        bail!(
+            "{} would replace the design's own topology with one for {copies} copies; write the \
+             .dat under another name",
+            top_out.display()
+        );
+    }
+    let template = std::fs::read_to_string(&solved.files.dat)
+        .with_context(|| format!("reading {}", solved.files.dat.display()))?;
+    let text = rnatwine_core::io::write_config::render_copies_from_str(
         &solved.pos,
-        &solved.files.dat,
-        Some(&solved.case.pos_built),
+        &template,
+        frame,
         &solved.case.pairs,
     )
+    .map_err(|m| anyhow::anyhow!("{}: {m}", solved.files.dat.display()))
     .with_context(|| format!("rendering {}", out.display()))?;
     std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
     // After the configuration, so a failure here cannot cost the structure —
@@ -2558,7 +2636,13 @@ pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<()> {
     crate::provenance::write_dat_provenance(out, &solved.flags).with_context(|| {
         format!("writing {}", crate::provenance::dat_provenance_path(out).display())
     })?;
-    Ok(())
+    let Some(top) = solved.files.top.as_ref().filter(|_| !own) else { return Ok(None) };
+    let topo =
+        std::fs::read_to_string(top).with_context(|| format!("reading {}", top.display()))?;
+    let topo = rnatwine_core::io::top::replicate_topology(&topo, copies)
+        .map_err(|m| anyhow::anyhow!("{}: {m}", top.display()))?;
+    std::fs::write(&top_out, topo).with_context(|| format!("writing {}", top_out.display()))?;
+    Ok(Some(top_out))
 }
 
 /// The four numbers an export must be judged by, never the atom count alone.

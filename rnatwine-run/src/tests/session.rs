@@ -603,8 +603,8 @@ fn conformers_solve_side_by_side_only_when_each_solve_takes_one_core() {
     assert_eq!(conformer_workers(0, 3, 1120, 18).0, 3);
     assert_eq!(conformer_workers(0, 9, 1120, 4).0, 2);
     assert_eq!(conformer_workers(0, 9, 1120, 1).0, 1);
-    // At the threaded-terms size and above: one at a time, whatever the cores.
-    let big = rnatwine_core::solve::elastic::PARALLEL_TERMS_MIN_NT;
+    // From the one-at-a-time size: one at a time, whatever the cores.
+    let big = CONFORMERS_ONE_AT_A_TIME_NT;
     assert_eq!(conformer_workers(0, 9, big, 64).0, 1);
     assert!(conformer_workers(0, 9, big, 64).1.contains("already runs on several threads"));
     assert_eq!(conformer_workers(0, 9, usize::MAX, 64).0, 1, "an unreadable size counts as large");

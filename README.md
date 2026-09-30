@@ -5,15 +5,15 @@
 ideal helices that do not quite meet, so its kissing loops are left mismatched.
 RNAtwine treats the structure as an elastic truss and minimises its energy, so the
 loops close and the residual distortion is spread over the whole object instead of
-concentrated where the mismatch happened to be. Output: a relaxed `.dat`, a report,
-and optionally an all-atom PDB.
+concentrated where the mismatch happened to be. Output: a relaxed `.dat` with its `.top`,
+a report, and optionally an all-atom PDB.
 
 Two front ends over one pipeline:
 
 | | what it is | needs a GPU |
 |---|---|---|
-| `rnatwine` | headless CLI: solve, report, export, grow assemblies, A/B two parameter sets | no |
-| `rnatwine-app` | desktop viewer (egui + wgpu): load, solve, assemble, view in 3D, export | yes |
+| `rnatwine` | headless CLI: solve, report, export, import a PDB, grow assemblies, edit lengths through pyFuRNAce, A/B two parameter sets | no |
+| `rnatwine-app` | desktop viewer (egui + wgpu): load or import, solve, assemble, edit lengths and watch them relax, view in 3D, export | yes |
 
 Both call the `rnatwine-run` crate, so a scripted run and a click in the app produce
 the same numbers by construction.
@@ -123,13 +123,14 @@ rnatwine inventory my_design.dat                  # topology only, no solve
 rnatwine loops my_design.dat --save               # kissing-loop roles -> my_design.loops.toml
 rnatwine relax my_design.dat                      # solve and report
 rnatwine relax my_design.dat --config configs/adopted.toml \
-    --save out/d.rtrun --write-dat out/d_relaxed.dat --pdb out/d.pdb
+    --save out/d.rtrun --write-dat out/d_relaxed.dat --pdb out/d.pdb   # + out/d_relaxed.top
 rnatwine report out/d.rtrun                       # re-print a saved run
 rnatwine export-pdb out/d.rtrun out/d.pdb         # export from a run file (or a design)
 rnatwine validate my_design.dat                   # built geometry against covalent limits
 rnatwine ab my_design.dat --set kl_diag_scale=4.0 --expect "closes the clasp loop"
 rnatwine discover my_designs/                     # which designs in a folder will build
 rnatwine grow my_design.dat --copies 40 --target-mg-ml 50 --snapshot-dir out/grow
+rnatwine adjust my_design.dat --edit 407:+1 --relax --out out/adj   # length edits, via your pyFuRNAce
 ```
 
 `rnatwine <command> --help` documents every option. `--set key=value` overrides one
@@ -206,7 +207,8 @@ belongs there; `rnatwine-app` adds only the renderer and the shell.
 ## Documentation
 
 Each module has a short header with what it does and the facts a caller needs; the
-long form is in `docs/`. `cargo doc --open` gives per-item documentation.
+long form is in `docs/`. `cargo doc --open` gives per-item documentation. What changed in
+each release is in [CHANGELOG.md](CHANGELOG.md).
 
 | file | contents |
 |---|---|

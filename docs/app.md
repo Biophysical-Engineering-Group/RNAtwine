@@ -22,23 +22,24 @@ Nothing in the app computes physics: every number comes from `rnatwine-core`, pl
 
 ### Top bar
 
-The five tabs, then **Relax** and **Reset**, **Cancel** while a relax runs, **Relaxed** /
-**Initial** once a result is on screen, then the representation (**Coarse** /
-**Ball-and-stick**).
+**Relax** first, in blue, then the tabs, **Reset**, **Relaxed** / **Initial** once a result
+is on screen, then the representation (**Coarse** / **Full atom**).
 
 - **Relax** runs whatever the Assemble tab is set up for and says so: "Relax tile",
-  "Relax 6 copies", "Relax tube 12 x 6", "Grow dendrimer". The Designs tab's solve
-  button is the same action.
+  "Relax 6 copies", "Relax tube 12 x 6", "Grow dendrimer". While a relax runs the same
+  button, in red, is **Cancel relax**. The Designs tab's solve button is the same action.
 - **Reset** shows the design as pyFuRNAce drew it, built under the current flags and loop
   roles, unrelaxed. Earlier runs stay in Results. Opening a design does the same, so its
   loops can be picked before any relax. The drawing is built on a worker thread (the
   largest designs take seconds); a result for a
   design no longer open is dropped.
-- **Cancel** stops the relax at its next iterate. No result is kept; the last live iterate
-  stays on screen, labelled as one.
-- **Relaxed** / **Initial** switch a result between its relaxed geometry and the one its
-  relax started from, in the same frame (`Scene::swap_geometry`); clashes, which describe
-  the relaxed geometry, are hidden on the initial one.
+- **Cancel relax** stops the relax at its next iterate. No result is kept; the last live
+  iterate stays on screen, labelled as one.
+- **Relaxed** / **Initial** switch a result between its relaxed geometry and the design as
+  built from its drawing (`case.pos_built`), in the same frame (`Scene::swap_geometry`);
+  clashes, which describe the relaxed geometry, are hidden on the initial one. It is the one
+  geometry switch: the full-atom view and its PDB export follow it (`atoms_geometry`), and
+  the export is named `<name>.pdb` or `<name>.initial.pdb`.
 - **The line over the view** (`shown.rs`) says what is drawn: the initial model, a relaxed
   run (or assembly and its copies), the initial geometry of a run, or a relax in progress
   or stopped, which are never called results and are drawn in amber. It adds "settings
@@ -71,9 +72,10 @@ The five tabs, then **Relax** and **Reset**, **Cancel** while a relax runs, **Re
   which name that design's loops or connectors; reopening the same design keeps the isomer
   choices. **Reset** also clears the other-isomer choices: the drawing has every clasp in its
   drawn isomer.
-- **Ball-and-stick** is the full-atom view of the current run's coordinates, built once
-  and cached, so switching representation re-solves and re-exports nothing. The build can
-  be cancelled; a cancelled build keeps no structure.
+- **Full atom** is the full-atom view (drawn ball-and-stick) of the current run's
+  coordinates, relaxed or initial as the switch says, built once and cached, so switching
+  representation re-solves and re-exports nothing. The build can be cancelled; a cancelled
+  build keeps no structure.
 
 ### Tabs
 
@@ -82,8 +84,9 @@ The five tabs, then **Relax** and **Reset**, **Cancel** while a relax runs, **Re
 | Designs | folder browser (rescan, registry picker when `RNATWINE_DESIGNS` is set), open a single design, import a structure (PDB, mmCIF or oxRNA; the import dialog, `import_ui.rs`, see [pdb_import.md](pdb_import.md)), the KL template reference (choose / clear), solve and cancel |
 | Parameters | the knobs by group, collapsed, with an amber count on a changed group; load/save a parameter `.toml`; reset to adopted; the compiled constants. The `Assembly placement` group holds the placement flags, `Experimental` the off-by-default trials |
 | Assemble | the start screen, saved setups, and three setups: Tile / copies, Tube / sheet, Dendrimer (below) |
+| Adjust | stem, dovetail and linker length edits at the selected nucleotide, made by the user's pyFuRNAce and relaxed from the shape on screen (below) |
 | Results | metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`); save/load run (`.rtrun`), write relaxed `.dat`, export atomistic PDB; this session's runs, with the opt-in comparison |
-| View | colour mode, visibility, ball-and-stick settings, framing presets, legend, selection |
+| View | colour mode, visibility, full-atom settings, framing presets, legend, selection |
 
 ### The Assemble tab
 
@@ -123,6 +126,93 @@ relax is charged `GROWTH_STEP_C * nt^GROWTH_STEP_B` seconds times `GROWTH_ATTEMP
 measured growth runs, and the panel shows x0.7 to x1.4 of the central value as the range
 because that is the tile-to-tile spread of the fit. A run alone on the machine is usually
 faster than the calibration runs, which ran several at a time.
+
+### The Adjust tab
+
+Adjust changes lengths in a pyFuRNAce design: a base pair added to or removed from a stem
+or dovetail, or an unpaired nucleotide in a linker, at the nucleotide selected in the view.
+Moving the spacing between crossovers away from multiples of 11 bp is how a design is made
+to curve, so no length is refused for that reason; whether it relaxes well is for the relax
+to show. Kissing loops, tetraloops, aptamers and other template motifs are not editable, and
+neither is a design without a pyFuRNAce `.json` (an imported structure).
+
+**pyFuRNAce is not a dependency.** The edit is made by the user's own pyFuRNAce, run as a
+separate Python process (`rnatwine_run::adjust`). The tab looks for a Python that has it: the
+path in its Python field (kept in the preferences file), then `RNATWINE_PYFURNACE_PYTHON`,
+an active conda environment, `python3` and `python` on `PATH`, and the usual conda and
+Homebrew locations with their environments. Without one the tab says where it looked and
+nothing else in RNAtwine is affected. The found version is checked against the versions whose
+`.json` RNAtwine reads (`pyfurnace_json::SUPPORTED_VERSIONS`); another version still runs, and
+the tab says it is untested.
+
+**How an edit is made.** `rnatwine-run/python/pyfurnace_edit.py`, embedded in the binary and
+written to a temporary folder when a session starts, holds the design in memory and answers
+one JSON request per line. On opening it restores each cell's autopairing flag as the file
+has it (pyFuRNAce's own loader turns autopairing off on every cell with a saved pair map,
+which would freeze the pairs). An edit calls the cell's own length setter, writes the
+designed bases back (the setter leaves placeholders), turns autopairing on, checks that the
+design changed by exactly the nucleotides asked, and rewrites the working copy's `.json`,
+`.dat`, `.top` and `.txt`. A dovetail keeps its stored sign; a linker drawn right to left
+keeps its left end. A step that fails is rolled back with its reason, whether pyFuRNAce raises
+or the design changes by other than the nucleotides asked (pyFuRNAce can lengthen a length-0
+dovetail into a placeholder on a third strand without complaint); steps before it stand. A
+stem's last pair cannot be removed. A length-0 dovetail has no nucleotide to select, so it is
+not reachable from the view.
+Each reply carries the index map, old nucleotide to new (-1 for a removed one). About 0.05 s
+per edit on a 720-nt tile, 0.2 s at 4,000 nt, 1.7 s at 16,000 nt.
+
+**What is on screen afterwards.** The shape is carried across the edit
+(`adjust::carry_positions`): every nucleotide the edit keeps starts where it is on screen
+(the running relax's latest iterate, a finished relax, or the last carried shape), and each
+new one is placed from the new drawing by the rigid fit of its eight nearest kept
+neighbours. The view follows the scene into the new drawing's frame (`Camera::follow`), so
+nothing jumps. With "relax after each edit" on (the default) a relax starts from that shape
+at once, with the live view, replacing any relax still running; its result keeps the tab,
+the selection and the view. The line over the view says `EDITED`, not relaxed, until then.
+A relax started from a carried shape can reach a different minimum from one started from
+the drawing, so the result can depend on the order of the edits; Relax on the top bar
+relaxes the edited design from its drawing.
+
+**The view follows the selected pair.** With "keep the selected pair centred" on (the
+default), the orbit target glides (`Camera::glide_to`, time constant `GLIDE_TAU_S`) to the
+midpoint of the selected nucleotide and its partner (`scene::pair_partner`: its base pair,
+else its kissing-loop pair; the nucleotide alone when unpaired), and keeps following it as a
+relax moves it and as edits renumber it. Rotation and zoom are left alone, so they turn about
+the pair. A pan (right- or shift-drag) stops the following until the next click or edit.
+
+**Repeated clicks.** `+1` and `-1` (or the `+`/`=` and `-` keys) act on the selected
+nucleotide, which follows each edit. Clicks made while an edit is with pyFuRNAce wait, merged
+when they repeat the same change (`adjust::queue_click`), and are renumbered by that edit's
+map when it lands (`adjust::renumber_queue`). The base choice sets what is added: a copy of
+the clicked pair or base, or one named.
+
+**Files.** Edits go to a working copy in a hidden folder beside the design,
+`<design folder>/.rnatwine-adjust/<name>/`, which the design browser does not scan; the
+design itself is never written. The saved loop roles are copied with it (a length edit does
+not change the loop keys). Undo steps back one request at a time, the shape on screen with
+it. Save writes the edited design as a new folder beside the design's (`<name>_adj1`, ...),
+with `<name>.edits.json`, the edits that made it, which `pyfurnace_edit.py apply` replays
+onto the original. Stop adjusting reopens the design as it was. Opening another design ends
+the session.
+
+**With an assembly.** With copies or a tube or sheet set up in Assemble, the view shows the
+assembly and the edits carry it along; dendrimer growth, which adds units one relax at a
+time, is refused. A nucleotide in the view is copy `i / n` and the tile's nucleotide `i % n`;
+the edit is made to the tile, so every copy changes together, and the selection stays in
+the copy clicked. Each copy's shape is carried across the edit on its own
+(`adjust::carry_copies`, one copy's map lifted to all by `adjust::lift_map`). The drawing is
+the assembly placed from the drawn copy (`loader::assembled_scene_at`). The relax is the
+assembled relax Relax runs, from the carried shape: it keeps the junction state the last
+relax of the assembly chose (`Solved::pivots`, renumbered across each edit by
+`adjust::renumber_pivots`), relaxing that state alone; before any relax has chosen one, or
+when an edit breaks one of its strand steps, it searches the states as Relax does. Like
+Relax it first solves one copy alone to place the copies, which is most of an edit's cost on
+a large tile. Changing the Assemble setup takes effect at the next edit, which then starts
+from the new drawing.
+
+**Without the app.** `rnatwine adjust <design> --edit NT:DELTA ... --out DIR [--relax]
+[--pdb out.pdb]` runs the same path: each edit in turn, and with `--relax` a relax of the
+design first and one from the carried shape after each edit, each reported on one line.
 
 ### UI invariants
 
@@ -173,10 +263,10 @@ dendrimer.
   solve returns no geometry (`SolveOutcome::Cancelled` has no positions field). The live
   preview is a copy taken every `PREVIEW_EVERY` iterations and drawn as a live iterate; it
   is not a minimum, is not scored, and is never promoted to a result.
-- **Threading and determinism.** For a model of at least `PARALLEL_TERMS_MIN_NT`
-  nucleotides the attached energy terms are evaluated concurrently
-  (`std::thread::scope`), each into its own zeroed buffer, and the buffers are added in
-  the fixed serial term order. The summation order is therefore the same as a serial
+- **Threading and determinism.** A minimisation of at least `pool::POOL_MIN_NT`
+  nucleotides evaluates its attached energy terms on up to `POOL_WORKERS` threads that
+  stand for the minimisation (`solve::pool`), each term into its own zeroed buffer, and the
+  buffers are added in the fixed serial term order. The summation order is therefore the same as a serial
   evaluation and the result is bit-identical. Nothing reduces a gradient in parallel:
   floating-point addition is not associative, and a reassociated sum would make a real
   regression indistinguishable from rounding.
@@ -186,10 +276,16 @@ dendrimer.
   missing required file, not just the first.
 - **Sequence.** `DesignFiles::sequence` uses `io::top::read_sequence_iupac`; the four-base
   reader returns an empty sequence for any design with a degenerate code.
-- **Relaxed `.dat`.** `write_relaxed_dat` uses the design's own `.dat` as the template
-  (header and box copied verbatim, orientation vectors rotated to follow the relaxed
-  geometry) and stamps the `E =` line from `solved.flags`, the set the structure was
-  solved under.
+- **Relaxed `.dat`.** `write_relaxed_dat` uses the design's own `.dat` as the template:
+  header and box copied verbatim, rows repeated for every copy of an assembly, and each
+  nucleotide's orientation vectors turned from one copy as built (`case.copy_frame`, after
+  its layout repair and in its junction state) by the rotation of its neighbourhood onto
+  its own copy, so a copy's placement never enters (`write_config::render_copies_from_str`).
+  Beside it goes the matching topology, `<out>` with extension `.top`: the design's own,
+  its strands repeated per copy (`top::replicate_topology`); an assembly's is refused where
+  it would replace the design's own `.top`. The flags the structure was solved under go to
+  `<out>.provenance.txt`, since a comment in the `E =` line makes the file unreadable to
+  oxView.
 - **Export.** `ExportSummary` carries the four numbers an export is judged by, never the
   atom count alone: a torn backbone has the same atom count as a correct structure.
   Export options are the defaults. The provenance `REMARK` records are added after the

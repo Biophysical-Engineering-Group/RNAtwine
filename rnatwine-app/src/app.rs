@@ -33,6 +33,8 @@ use rnatwine_run::session::{
 };
 use rnatwine_run::shown::Shown;
 
+mod adjust;
+
 /// A one-line description of a selected nucleotide.
 /// A KL member reports gap and twist together, never a bare boolean.
 fn describe_nucleotide(scene: &Scene, i: u32) -> String {
@@ -140,7 +142,7 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
 pub enum Representation {
     /// The elastic model: one sphere per nucleotide.
     Coarse,
-    /// Ball-and-stick from atoms. Available once an [`crate::atomistic::AtomSource`]
+    /// Full atoms, drawn ball-and-stick. Available once an [`crate::atomistic::AtomSource`]
     /// is wired up; see that module.
     Atomistic,
 }
@@ -153,27 +155,26 @@ pub struct RnatwineApp {
     view: ViewOptions,
     representation: Representation,
     selection: Option<u32>,
+    /// The Adjust tab: length edits through pyFuRNAce, relaxed live.
+    adjust: adjust::AdjustUi,
     /// Cached instance data; rebuilt only when the view options or selection
     /// change, never on a camera move.
     draw: Arc<DrawData>,
     /// Whether the instance data is current, and whether the GPU has it — deliberately
     /// two facts, not one boolean. See [`crate::drawstate`].
     draw_state: DrawState,
-    /// The ball-and-stick structure for the current run, the placement behind it, and
+    /// The full-atom structure for the current run, the placement behind it, and
     /// the key saying what it is a valid export of. Cleared on any new solve or run;
     /// switching representation must not re-solve or re-export, and neither must
     /// exporting a structure that is already on screen.
     atoms: Option<Box<session::ViewStructure>>,
-    /// The running ball-and-stick build, if any.
+    /// The running full-atom build, if any.
     atomistic_job: Option<session::AtomisticHandle>,
     /// The import dialog, while open.
     import_ui: Option<crate::import_ui::ImportUi>,
     /// Why that build is running: to show, or to show and then write to this path.
     atomistic_intent: AtomisticIntent,
-    /// Which coordinates the full-atom view and the PDB export are built from: the relaxed
-    /// ones, or the as-built (pre-relax) ones the relax started from.
-    atoms_geometry: session::Geometry,
-    /// The geometry choice moved where the view could not rebuild at once; rebuild next frame.
+    /// The Relaxed / Initial switch moved while the full-atom view was on: rebuild next frame.
     atoms_restart: bool,
     /// Serial of the solve `solved` holds — the identity half of [`session::ExportKey`].
     /// Incremented for each completed solve, so a structure built under an earlier one
@@ -244,7 +245,7 @@ pub struct RnatwineApp {
     /// The last export's four numbers, kept so the panel can show them after
     /// the modal dialog closes.
     last_export: Option<ExportSummary>,
-    /// Atom count and bond-gap count from the last ball-and-stick build.
+    /// Atom count and bond-gap count from the last full-atom build.
     atomistic_note: Option<String>,
     /// Which side-panel tab is showing.
     tab: Tab,
@@ -271,7 +272,7 @@ pub struct RnatwineApp {
     only_changed: bool,
 }
 
-/// Why a ball-and-stick build is running.
+/// Why a full-atom build is running.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 enum AtomisticIntent {
     /// To put on screen.
@@ -362,6 +363,8 @@ enum Tab {
     Parameters,
     /// Copies joined by a list, a lattice (tube or sheet), or dendrimer growth.
     Assemble,
+    /// Stem, dovetail and linker length edits through pyFuRNAce, relaxed as they are made.
+    Adjust,
     /// The current run's metrics and loop table, this session's runs with an opt-in
     /// A/B, and saving and export.
     Results,
@@ -392,13 +395,13 @@ impl RnatwineApp {
             view: ViewOptions::default(),
             representation: Representation::Coarse,
             selection: None,
+            adjust: adjust::AdjustUi::default(),
             draw: Arc::new(DrawData::default()),
             draw_state: DrawState::new(),
             atoms: None,
             atomistic_job: None,
             import_ui: None,
             atomistic_intent: AtomisticIntent::View,
-            atoms_geometry: session::Geometry::Relaxed,
             atoms_restart: false,
             solve_serial: 0,
             assembly: AssemblyState::default(),
@@ -956,7 +959,7 @@ impl RnatwineApp {
         if self.representation == Representation::Atomistic {
             self.representation = Representation::Coarse;
             self.status.push_str(
-                "  [coarse view: ball-and-stick is built against the live solve's \
+                "  [coarse view: full atoms are built against the live solve's \
                  coordinates, not a stored run's]",
             );
         }
@@ -967,6 +970,7 @@ impl RnatwineApp {
     /// Shared by a plain solve and by a growth run, so a grown structure cannot end up
     /// half-adopted - showing new geometry against the previous run's metrics, say.
     fn adopt_solved(&mut self, s: Box<rnatwine_run::session::Solved>) {
+        self.adjust_note_solved(&s);
         let scene = rnatwine_run::scene::build_scene(
             &s.files.name,
             &s.case,
@@ -976,7 +980,23 @@ impl RnatwineApp {
             &s.per_vertex,
             &[],
         );
-        self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
+        // An Adjust relax keeps the view where it is: the camera follows the scene into its
+        // new frame. Any other relax frames the result.
+        let adjusting = std::mem::take(&mut self.adjust.relaxing);
+        let followed = adjusting
+            && self.loaded.as_ref().is_some_and(|old| {
+                old.scene.n_nt == scene.n_nt
+                    && rnatwine_run::adjust::scene_motion(
+                        &old.scene.pos,
+                        &scene.pos,
+                        (0..scene.n_nt).map(|i| (i, i)),
+                    )
+                    .map(|(r, t)| self.camera.follow(r, t))
+                    .is_some()
+            });
+        if !followed {
+            self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
+        }
 
         // Recorded before adopting, so the previous run survives this one. The
         // flags recorded are `s.flags` — the set this solve actually ran under,
@@ -1019,7 +1039,9 @@ impl RnatwineApp {
         // The A/B is opt-in: a new run never switches it on. `previous` only offers the
         // last run as the one-click comparison in the runs list.
         let _ = previous;
-        self.selection = None;
+        if !adjusting {
+            self.selection = None;
+        }
         self.draw_state.mark_dirty();
         // These atoms belong to the previous coordinates; dropping the cache stops
         // the atomistic view showing the last run's geometry under this run's metrics.
@@ -1034,7 +1056,9 @@ impl RnatwineApp {
                     .to_string(),
             );
         }
-        self.tab = Tab::Results;
+        if !adjusting {
+            self.tab = Tab::Results;
+        }
         self.job = None;
     }
 
@@ -1066,6 +1090,7 @@ impl RnatwineApp {
             }
             Some(SolveOutcome::Done(s)) => self.adopt_solved(s),
             Some(SolveOutcome::Cancelled { n_iter }) => {
+                self.adjust.relaxing = false;
                 self.end_live("canceled", n_iter);
                 // No geometry, and the panel says so rather than showing the previous
                 // result as though it were this run's.
@@ -1076,6 +1101,7 @@ impl RnatwineApp {
                 self.job = None;
             }
             Some(SolveOutcome::Failed(e)) => {
+                self.adjust.relaxing = false;
                 self.end_live("failed", last.map_or(0, |p| p.n_iter));
                 self.load_error = Some(e);
                 self.status = "solve FAILED".into();
@@ -1407,7 +1433,16 @@ impl RnatwineApp {
                 .save_file()
             {
                 match session::write_relaxed_dat(solved, &p) {
-                    Ok(()) => self.status = format!("relaxed .dat written to {}", p.display()),
+                    Ok(top) => {
+                        self.status = match top {
+                            Some(t) => format!(
+                                "relaxed .dat written to {}, its topology to {}",
+                                p.display(),
+                                t.display()
+                            ),
+                            None => format!("relaxed .dat written to {}", p.display()),
+                        };
+                    }
                     Err(e) => self.load_error = Some(format!("{e:#}")),
                 }
             }
@@ -1419,16 +1454,17 @@ impl RnatwineApp {
         // key, which re-resolves the sequence from disk — runs once, in
         // `start_atomistic`, not once per frame.
         let cached = self.atoms.is_some();
-        ui.horizontal(|ui| {
-            ui.label("atoms from");
-            if geometry_choice(ui, &mut self.atoms_geometry) {
-                self.atoms_restart = true;
-            }
-        });
+        ui.label(
+            RichText::new(format!(
+                "atoms from the {} geometry (the Relaxed / Initial switch on the top bar)",
+                geometry_word(self.atoms_geometry())
+            ))
+            .small(),
+        );
         let export = ui
-            .button(format!("Export atomistic PDB ({})", geometry_word(self.atoms_geometry)))
+            .button(format!("Export full-atom PDB ({})", geometry_word(self.atoms_geometry())))
             .on_hover_text(if cached {
-                "A ball-and-stick structure is built for this run, so this writes it \
+                "A full-atom structure is built for this run, so this writes it \
                  directly — no second pipeline run — unless it has gone stale."
             } else {
                 "Builds the full-atom structure, shows it, and writes it. Progress is \
@@ -1439,8 +1475,8 @@ impl RnatwineApp {
             let name = solved.files.name.clone();
             if let Some(p) = rfd::FileDialog::new()
                 .add_filter("PDB", &["pdb"])
-                .set_file_name(match self.atoms_geometry {
-                    session::Geometry::Built => format!("{name}.pre-relax.pdb"),
+                .set_file_name(match self.atoms_geometry() {
+                    session::Geometry::Built => format!("{name}.initial.pdb"),
                     session::Geometry::Relaxed => format!("{name}.pdb"),
                 })
                 .save_file()
@@ -1865,15 +1901,14 @@ impl RnatwineApp {
         }
     }
 
-    /// Start a ball-and-stick build on a worker thread, unless one is current already.
+    /// Start a full-atom build on a worker thread, unless one is current already.
     ///
     /// `intent` says what to do when it lands. Off the UI thread because steric relief
     /// alone runs for seconds to minutes: a synchronous build gives a frozen window,
     /// which is what the user reads as a hang.
     fn start_atomistic(&mut self, intent: AtomisticIntent) {
         if self.atomistic_job.is_some() {
-            self.status =
-                "a ball-and-stick build is already running; it will land in this view".into();
+            self.status = "a full-atom build is already running; it will land in this view".into();
             return;
         }
         let Some(s) = &self.solved else { return };
@@ -1890,19 +1925,29 @@ impl RnatwineApp {
         self.atomistic_intent = intent;
         self.atomistic_note = None;
         self.status = format!(
-            "building ball-and-stick for {} ({})...",
+            "building full atoms for {} ({})...",
             s.files.name,
-            geometry_word(self.atoms_geometry)
+            geometry_word(self.atoms_geometry())
         );
         self.atomistic_job = Some(session::AtomisticHandle::spawn(
-            session::AtomisticJob::of_geometry(s, self.atoms_geometry),
+            session::AtomisticJob::of_geometry(s, self.atoms_geometry()),
             self.solve_serial,
         ));
     }
 
+    /// Which coordinates the full-atom view and its export are built from: the ones the
+    /// Relaxed / Initial switch draws.
+    fn atoms_geometry(&self) -> session::Geometry {
+        if self.showing_start {
+            session::Geometry::Built
+        } else {
+            session::Geometry::Relaxed
+        }
+    }
+
     /// The coordinates the full-atom view and the export are built from.
     fn atoms_pos<'a>(&self, s: &'a session::Solved) -> &'a rnatwine_core::geom::Positions {
-        match self.atoms_geometry {
+        match self.atoms_geometry() {
             session::Geometry::Built => &s.case.pos_built,
             session::Geometry::Relaxed => &s.pos,
         }
@@ -1941,7 +1986,7 @@ impl RnatwineApp {
         }
     }
 
-    /// Drain the ball-and-stick worker. Called once per frame.
+    /// Drain the full-atom worker. Called once per frame.
     fn poll_atomistic(&mut self) {
         if std::mem::take(&mut self.atoms_restart)
             && self.representation == Representation::Atomistic
@@ -1966,7 +2011,7 @@ impl RnatwineApp {
                 self.atomistic_job = None;
                 self.atomistic_intent = AtomisticIntent::View;
                 self.representation = Representation::Coarse;
-                self.status = "ball-and-stick build CANCELED. No structure: a placement \
+                self.status = "full-atom build CANCELED. No structure: a placement \
                                stopped part-way is not one that may be drawn or written."
                     .into();
             }
@@ -1975,7 +2020,7 @@ impl RnatwineApp {
                 self.atomistic_intent = AtomisticIntent::View;
                 self.representation = Representation::Coarse;
                 self.load_error = Some(e);
-                self.status = "ball-and-stick build FAILED".into();
+                self.status = "full-atom build FAILED".into();
             }
         }
     }
@@ -2013,7 +2058,7 @@ impl RnatwineApp {
         self.atoms = Some(Box::new(v));
         self.draw_state.mark_dirty();
         self.status = format!(
-            "ball-and-stick built in {total:.0} ms ({relief:.0} ms of steric relief). \
+            "full atoms built in {total:.0} ms ({relief:.0} ms of steric relief). \
              An export of this run now writes from it."
         );
         match std::mem::take(&mut self.atomistic_intent) {
@@ -2628,6 +2673,43 @@ impl RnatwineApp {
     }
 
     /// What the Relax button will run, in words.
+    /// The top bar's first control: Relax what Assemble is set up for, or, while a relax
+    /// runs, Cancel it.
+    fn relax_button(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(150.0, 28.0);
+        let text = |t: String| RichText::new(t).strong().size(15.0).color(Color32::WHITE);
+        if let Some(job) = &self.job {
+            let b = egui::Button::new(text("Cancel relax".into()))
+                .fill(ui_hex(palette::RED))
+                .min_size(size);
+            if ui
+                .add_enabled(!job.cancelling(), b)
+                .on_hover_text(
+                    "Stop the relax at its next iterate. Nothing is kept as a result; the last \
+                     live iterate stays on screen, labeled as such.",
+                )
+                .clicked()
+            {
+                job.cancel();
+            }
+            ui.spinner();
+            return;
+        }
+        let b =
+            egui::Button::new(text(self.relax_label())).fill(ui_hex(palette::BLUE)).min_size(size);
+        if ui
+            .add_enabled(self.files.is_some(), b)
+            .on_disabled_hover_text("Open a design first.")
+            .on_hover_text(
+                "Relax what the Assemble tab is set up for: the tile alone, copies, a tube or \
+                 sheet, or dendrimer growth.",
+            )
+            .clicked()
+        {
+            self.start_relax();
+        }
+    }
+
     fn relax_label(&self) -> String {
         use crate::assemble::AssembleMode;
         match self.assemble_mode {
@@ -2831,10 +2913,25 @@ impl RnatwineApp {
             if !matches!(self.shown, Some(Shown::Live { .. })) {
                 self.shown_before_live = self.shown.clone();
             }
-            self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
+            // An Adjust relax keeps the view and the selection: the camera follows the scene
+            // into the model's frame. Any other run frames it.
+            let kept = self.adjust.relaxing
+                && self.loaded.as_ref().is_some_and(|old| {
+                    old.scene.n_nt == scene.n_nt
+                        && rnatwine_run::adjust::scene_motion(
+                            &old.scene.pos,
+                            &scene.pos,
+                            (0..scene.n_nt).map(|i| (i, i)),
+                        )
+                        .map(|(r, t)| self.camera.follow(r, t))
+                        .is_some()
+                });
+            if !kept {
+                self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
+                self.selection = None;
+            }
             self.loaded = Some(Loaded { scene, build_s: 0.0, solve_s: 0.0 });
             self.atoms = None;
-            self.selection = None;
             self.highlight_kl = None;
             self.showing_start = false;
             self.representation = Representation::Coarse;
@@ -2893,6 +2990,8 @@ impl RnatwineApp {
         let Some(l) = self.loaded.as_mut() else { return };
         l.scene.swap_geometry();
         self.showing_start = start;
+        // The full-atom view follows the switch.
+        self.atoms_restart = true;
         self.shown = match self.shown.take() {
             Some(Shown::Relaxed { run, copies, settings }) if start => {
                 Some(Shown::RelaxStart { run, copies, settings })
@@ -2910,7 +3009,7 @@ impl RnatwineApp {
         let Some(s) = &self.shown else { return };
         let mut text = s.label(&self.settings_sig());
         if self.representation == Representation::Atomistic {
-            text.push_str(&format!("  |  ball-and-stick: {}", geometry_word(self.atoms_geometry)));
+            text.push_str(&format!("  |  full atom, {}", geometry_word(self.atoms_geometry())));
         }
         let colour =
             if s.provisional() { Color32::from_rgb(255, 196, 84) } else { Color32::from_gray(235) };
@@ -3107,7 +3206,7 @@ impl RnatwineApp {
         }
         if let Some(n) = &self.atomistic_note {
             ui.separator();
-            ui.heading("Ball-and-stick");
+            ui.heading("Full atom");
             ui.label(n);
         }
         self.assembly_results(ui);
@@ -3465,10 +3564,10 @@ impl RnatwineApp {
             self.draw_state.mark_dirty();
         }
 
-        // Ball-and-stick controls, shown only when that representation is active.
+        // Full-atom controls, shown only when that representation is active.
         if self.representation == Representation::Atomistic {
             ui.separator();
-            ui.heading("Ball-and-stick");
+            ui.heading("Full atom");
             if let Some(n) = &self.atomistic_note {
                 ui.label(RichText::new(n).small().italics());
             }
@@ -3767,6 +3866,8 @@ impl eframe::App for RnatwineApp {
         self.poll_solve();
         self.poll_atomistic();
         self.poll_drawing();
+        self.poll_adjust();
+        self.adjust_track_view(root.ctx());
         let act = self.import_ui.as_mut().and_then(|d| d.show(root.ctx()));
         if self.import_ui.as_ref().is_some_and(|d| !d.open) {
             self.import_ui = None;
@@ -3775,7 +3876,11 @@ impl eframe::App for RnatwineApp {
             self.adopt(&p);
             self.tab = Tab::Designs;
         }
-        if self.job.is_some() || self.atomistic_job.is_some() || self.drawing.is_some() {
+        if self.job.is_some()
+            || self.atomistic_job.is_some()
+            || self.drawing.is_some()
+            || self.adjust.busy()
+        {
             // Four frames a second keep the readout and the live view current without the UI
             // thread competing with the solve; input events still repaint at once.
             root.ctx().request_repaint_after(std::time::Duration::from_millis(250));
@@ -3793,10 +3898,13 @@ impl eframe::App for RnatwineApp {
 
         egui::containers::Panel::top("top").show(root, |ui| {
             ui.horizontal(|ui| {
+                self.relax_button(ui);
+                ui.separator();
                 for (t, label) in [
                     (Tab::Designs, "Designs"),
                     (Tab::Parameters, "Parameters"),
                     (Tab::Assemble, "Assemble"),
+                    (Tab::Adjust, "Adjust"),
                     (Tab::Results, "Results"),
                     (Tab::View, "View"),
                 ] {
@@ -3805,49 +3913,30 @@ impl eframe::App for RnatwineApp {
                 ui.separator();
                 let idle = self.job.is_none() && self.files.is_some();
                 if ui
-                    .add_enabled(idle, egui::Button::new(RichText::new(self.relax_label()).strong()))
-                    .on_hover_text(
-                        "Relax what the Assemble tab is set up for: the tile alone, copies, a \
-                         tube or sheet, or dendrimer growth.",
-                    )
-                    .clicked()
-                {
-                    self.start_relax();
-                }
-                if ui
                     .add_enabled(idle && self.drawing.is_none(), egui::Button::new("Reset"))
                     .on_hover_text("Show the design as pyFuRNAce drew it, unrelaxed. Earlier runs stay in Results.")
                     .clicked()
                 {
                     self.reset_to_drawing();
                 }
-                if let Some(job) = &self.job {
-                    if ui
-                        .add_enabled(!job.cancelling(), egui::Button::new("Cancel"))
-                        .on_hover_text(
-                            "Stop the relax at its next iterate. Nothing is kept as a result; \
-                             the last live iterate stays on screen, labeled as such.",
-                        )
-                        .clicked()
-                    {
-                        job.cancel();
-                    }
-                }
+                ui.separator();
+                // One switch for the geometry drawn, coarse and full atom alike.
                 if self.job.is_none()
                     && matches!(self.shown, Some(Shown::Relaxed { .. } | Shown::RelaxStart { .. }))
                 {
                     let mut start = self.showing_start;
-                    ui.selectable_value(&mut start, false, "Relaxed")
-                        .on_hover_text("Draw the relaxed structure.");
+                    ui.selectable_value(&mut start, false, "Relaxed").on_hover_text(
+                        "Draw the relaxed structure: the coarse model, or full atoms built on it.",
+                    );
                     ui.selectable_value(&mut start, true, "Initial").on_hover_text(
-                        "Draw the geometry this relax started from, in the same frame.",
+                        "Draw the design as built from its drawing, before relaxing, in the same \
+                         frame: the coarse model, or full atoms built on it.",
                     );
                     self.set_showing_start(start);
+                    ui.separator();
                 }
-                ui.separator();
-                // Both directions are real selections: switching representation is a
-                // draw change only — it re-solves nothing and re-exports nothing,
-                // because the atoms are cached.
+                // Switching representation is a draw change only: it re-solves nothing and
+                // re-exports nothing, because the atoms are cached.
                 if ui
                     .selectable_value(&mut self.representation, Representation::Coarse, "Coarse")
                     .clicked()
@@ -3856,22 +3945,18 @@ impl eframe::App for RnatwineApp {
                 }
                 let have = self.solved.is_some();
                 let on = self.representation == Representation::Atomistic;
-                let label = if on { "* Ball-and-stick" } else { "Ball-and-stick" };
                 if ui
-                    .add_enabled(have, egui::Button::new(label))
-                    .on_disabled_hover_text("Solve a design first.")
+                    .add_enabled(have, egui::Button::selectable(on, "Full atom"))
+                    .on_disabled_hover_text("Relax a design first.")
                     .on_hover_text(
-                        "Full-atom view of THIS run's coordinates, relaxed or pre-relax (the \
-                         choice beside). Built once and cached, so switching back and forth \
-                         costs nothing.",
+                        "Full atoms for this run's coordinates, relaxed or initial as the switch \
+                         says. Built once and cached, so switching back and forth costs nothing.",
                     )
                     .clicked()
+                    && !on
                 {
                     self.representation = Representation::Atomistic;
                     self.start_atomistic(AtomisticIntent::View);
-                }
-                if have && geometry_choice(ui, &mut self.atoms_geometry) {
-                    self.atoms_restart = true;
                 }
                 if let Some(job) = &self.atomistic_job {
                     if ui
@@ -3912,6 +3997,7 @@ impl eframe::App for RnatwineApp {
                         }
                         Tab::Parameters => self.parameter_panel(ui),
                         Tab::Assemble => self.assemble_panel(ui),
+                        Tab::Adjust => self.adjust_panel(ui),
                         Tab::Results => {
                             self.results_panel(ui);
                             ui.separator();
@@ -3949,6 +4035,7 @@ impl eframe::App for RnatwineApp {
                 self.camera.orbit(d.x * 0.008, d.y * 0.008);
             } else if response.dragged() {
                 self.camera.pan(d.x, d.y);
+                self.adjust.centre_paused = true;
             }
             if response.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -4040,21 +4127,10 @@ struct DrawingJob {
     rx: std::sync::mpsc::Receiver<Result<(Loaded, f64), String>>,
 }
 
-fn geometry_choice(ui: &mut egui::Ui, g: &mut session::Geometry) -> bool {
-    let before = *g;
-    ui.selectable_value(g, session::Geometry::Relaxed, "relaxed")
-        .on_hover_text("Atoms built from the relaxed coordinates.");
-    ui.selectable_value(g, session::Geometry::Built, "pre-relax").on_hover_text(
-        "Atoms built from the as-built coordinates the relax started from: the design exactly \
-         as drawn, rebuilt on A-form helices with a continuous backbone.",
-    );
-    *g != before
-}
-
 /// The word for a geometry in a status line or a button.
 fn geometry_word(g: session::Geometry) -> &'static str {
     match g {
-        session::Geometry::Built => "pre-relax",
+        session::Geometry::Built => "initial",
         session::Geometry::Relaxed => "relaxed",
     }
 }

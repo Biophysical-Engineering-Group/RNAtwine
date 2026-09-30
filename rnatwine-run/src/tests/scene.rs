@@ -168,3 +168,25 @@ fn a_live_iterate_is_superposed_on_the_drawing_and_one_of_another_size_is_refuse
     assert!(live_frame(&built, &y).is_none());
     assert!(live_frame(&[], &[]).is_none());
 }
+
+fn bond(i: u32, j: u32, kind: BondKind) -> Bond {
+    Bond { i, j, kind, kl: None }
+}
+
+#[test]
+fn the_view_centres_between_a_nucleotide_and_its_partner() {
+    let bonds = vec![
+        bond(0, 1, BondKind::Backbone),
+        bond(1, 6, BondKind::Rung),
+        bond(2, 9, BondKind::KlFormed),
+        bond(3, 9, BondKind::Crossover),
+    ];
+    assert_eq!((pair_partner(&bonds, 1), pair_partner(&bonds, 6)), (Some(6), Some(1)));
+    // A kissing-loop pair counts when there is no base pair; covalent steps never do.
+    assert_eq!(pair_partner(&bonds, 2), Some(9));
+    assert_eq!((pair_partner(&bonds, 0), pair_partner(&bonds, 3)), (None, None));
+    let pos: Vec<[f32; 3]> = (0..10).map(|k| [k as f32, 0.0, 2.0 * k as f32]).collect();
+    assert_eq!(pair_centre(&pos, 1, Some(6)), Some([3.5, 0.0, 7.0]));
+    assert_eq!(pair_centre(&pos, 0, None), Some([0.0, 0.0, 0.0]));
+    assert_eq!(pair_centre(&pos, 1, Some(40)), None);
+}

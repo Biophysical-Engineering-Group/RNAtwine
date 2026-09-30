@@ -1,6 +1,7 @@
-//! Persisted user preferences: last folder scanned and last design loaded.
+//! Persisted user preferences: last folder scanned, last design loaded, and the Python the
+//! Adjust tab runs pyFuRNAce with.
 //!
-//! Stored as a hand-written two-line JSON file, read leniently: a missing,
+//! Stored as a hand-written flat JSON file, read leniently: a missing,
 //! truncated, or corrupt file yields [`Prefs::default`] rather than an error.
 //!
 //! Long-form notes: docs/app.md
@@ -14,6 +15,8 @@ pub struct Prefs {
     pub last_folder: Option<PathBuf>,
     /// The design last loaded from it, by name, so the browser can highlight it.
     pub last_design: Option<String>,
+    /// The Python the Adjust tab runs pyFuRNAce with, when the user named one.
+    pub pyfurnace_python: Option<PathBuf>,
 }
 
 impl Prefs {
@@ -71,22 +74,28 @@ impl Prefs {
         let f =
             self.last_folder.as_ref().map_or_else(String::new, |p| escape(&p.to_string_lossy()));
         let d = self.last_design.as_deref().map_or_else(String::new, escape);
-        format!("{{\n  \"last_folder\": \"{f}\",\n  \"last_design\": \"{d}\"\n}}\n")
+        let py = self
+            .pyfurnace_python
+            .as_ref()
+            .map_or_else(String::new, |p| escape(&p.to_string_lossy()));
+        format!(
+            "{{\n  \"last_folder\": \"{f}\",\n  \"last_design\": \"{d}\",\n  \"pyfurnace_python\": \"{py}\"\n}}\n"
+        )
     }
 
-    /// Parse the two fields out of the JSON, leniently.
+    /// Parse the fields out of the JSON, leniently.
     #[must_use]
     fn parse(text: &str) -> Self {
         let mut out = Self::default();
-        for (key, slot) in [("last_folder", 0), ("last_design", 1)] {
+        for (key, slot) in [("last_folder", 0), ("last_design", 1), ("pyfurnace_python", 2)] {
             let Some(v) = field(text, key) else { continue };
             if v.is_empty() {
                 continue;
             }
-            if slot == 0 {
-                out.last_folder = Some(PathBuf::from(v));
-            } else {
-                out.last_design = Some(v);
+            match slot {
+                0 => out.last_folder = Some(PathBuf::from(v)),
+                1 => out.last_design = Some(v),
+                _ => out.pyfurnace_python = Some(PathBuf::from(v)),
             }
         }
         out

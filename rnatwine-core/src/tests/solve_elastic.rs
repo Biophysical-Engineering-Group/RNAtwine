@@ -362,3 +362,45 @@ fn terms_evaluated_in_parallel_give_the_serial_bits() {
     assert!(serial.grad.iter().zip(&parallel.grad).all(|(a, b)| a.to_bits() == b.to_bits()));
     assert_eq!(serial.terms, parallel.terms, "the itemization keeps the serial order");
 }
+
+#[test]
+fn the_evaluator_gives_the_serial_bits_on_standing_threads() {
+    let n = crate::solve::pool::POOL_MIN_NT + 17;
+    let rows: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = i as f64 * 0.37;
+            [t.cos() * 3.0 + 0.001 * i as f64, t.sin() * 3.0, 0.34 * i as f64]
+        })
+        .collect();
+    let pos0 = Positions::from_rows(&rows);
+    let edges: Vec<(usize, usize)> = (0..n - 1).map(|i| (i, i + 1)).collect();
+    let k = vec![crate::units::K_BACKBONE; edges.len()];
+    let mut m = ElasticModel::new(pos0, edges, &k, None, vec![], &[], None).expect("model");
+    m.terms.capsule = Some(Box::new(Wobble(0.7)));
+    m.terms.crossover = Some(Box::new(Wobble(1.3)));
+    m.terms.kl_coax = Some(Box::new(Wobble(2.9)));
+    let moved: Vec<[f64; 3]> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| [r[0] + 0.01 * (i % 7) as f64, r[1] - 0.02, r[2]])
+        .collect();
+    let pos = Positions::from_rows(&moved);
+    let serial = m.energy_gradient_full(&pos, false, false);
+    // This size takes the standing threads wherever the machine has a second core.
+    let (pooled, again) = m.with_evaluator(|eval| (eval(&pos), eval(&pos0_like(&rows))));
+    assert_eq!(serial.energy.to_bits(), pooled.energy.to_bits());
+    assert!(serial.grad.iter().zip(&pooled.grad).all(|(a, b)| a.to_bits() == b.to_bits()));
+    let at_rows = m.energy_gradient_full(&pos0_like(&rows), false, false);
+    assert_eq!(at_rows.energy.to_bits(), again.energy.to_bits(), "a second evaluation");
+    assert!(at_rows.grad.iter().zip(&again.grad).all(|(a, b)| a.to_bits() == b.to_bits()));
+    // The terms are back on the model afterwards.
+    assert_eq!(m.terms.attached_mut().len(), 3);
+    assert_eq!(
+        m.energy_gradient_full(&pos, false, false).energy.to_bits(),
+        serial.energy.to_bits()
+    );
+}
+
+fn pos0_like(rows: &[[f64; 3]]) -> Positions {
+    Positions::from_rows(rows)
+}

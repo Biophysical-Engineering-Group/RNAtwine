@@ -638,6 +638,64 @@ impl ElasticModel {
         }
     }
 
+    /// Run `f` with an evaluation of this model's energy and gradient at a position set:
+    /// [`Self::energy_gradient_full`] without the per-vertex split or the itemisation. From
+    /// [`crate::solve::pool::POOL_MIN_NT`] nucleotides the attached terms run on threads that
+    /// stand for the call ([`crate::solve::pool`]), bit-identical to the serial evaluation.
+    /// The terms are with those threads while `f` runs, so `f` reaches the model only
+    /// through the evaluation it is handed.
+    pub fn with_evaluator<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn FnMut(&Positions) -> EnergyGradient) -> R,
+    ) -> R {
+        let n = self.n();
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let workers = crate::solve::pool::workers_for(n, self.terms.attached_mut().len(), cores);
+        if workers == 0 {
+            return f(&mut |p: &Positions| self.energy_gradient_full(p, false, false));
+        }
+        let mut terms = std::mem::take(&mut self.terms);
+        let gap = terms.contact_gap;
+        let out = {
+            let model: &Self = self;
+            crate::solve::pool::run(workers, terms.attached_mut(), n, |tp| {
+                f(&mut |p: &Positions| model.pooled_energy(p, gap, tp))
+            })
+        };
+        self.terms = terms;
+        out
+    }
+
+    /// [`Self::energy_gradient_full`]'s sums, with the attached terms on `tp`: stretch and
+    /// bending here while the threads take the terms, then the terms' buffers added in
+    /// attachment order, then contact. The model's own `terms` are empty meanwhile, so the
+    /// contact onset `gap` is passed in.
+    fn pooled_energy(
+        &self,
+        pos: &Positions,
+        gap: Option<f64>,
+        tp: &crate::solve::pool::TermPool<'_, '_>,
+    ) -> EnergyGradient {
+        tp.start(pos);
+        let n = pos.len();
+        let mut grad = vec![0.0; n * 3];
+        let mut e_total = 0.0;
+        e_total += self.stretch_energy_gradient(pos, &mut grad, None);
+        e_total += self.bend_energy_gradient(pos, &mut grad, None);
+        tp.finish(|e, buf| {
+            e_total += e;
+            for (g, s) in grad.iter_mut().zip(buf) {
+                *g += *s;
+            }
+        });
+        if let Some(gap) = gap.filter(|g| *g != 0.0) {
+            if self.k_rep > 0.0 {
+                e_total += self.inline_repulsion(pos, gap, &mut grad, None);
+            }
+        }
+        EnergyGradient { energy: e_total, grad, per_vertex: None, terms: None }
+    }
+
     /// Stretch energy, gradient and per-vertex split.
     ///
     /// Harmonic in the deviation from rest, **or** force-capped where [`MaxDev`] says so:
@@ -822,8 +880,11 @@ impl ElasticModel {
 /// (up to 4.09e-5) and stalled ones (from 9.22e-5) on the reference set.
 pub const STALL_GRAD_RATIO: f64 = 6.0e-5;
 
-/// Assemblies at least this many nucleotides evaluate their attached terms on separate
-/// threads (bit-identical: fixed buffer order); below it the thread start costs more.
+/// A single evaluation ([`ElasticModel::energy_gradient_full`]) of a model at least this many
+/// nucleotides evaluates its attached terms on threads started for it (bit-identical: fixed
+/// buffer order); below it the thread start costs more. A minimisation instead keeps threads
+/// standing for its whole run ([`ElasticModel::with_evaluator`], from
+/// [`crate::solve::pool::POOL_MIN_NT`]).
 pub const PARALLEL_TERMS_MIN_NT: usize = 4000;
 
 /// The outcome of a relaxation.
@@ -1017,25 +1078,26 @@ where
     let mut work = pos.clone();
     let res = {
         let free_ref = &free;
-        let model_ref = &mut *model;
         let work_ref = &mut work;
-        crate::solve::lbfgs::minimize_observed(
-            |x: &[f64], g: &mut [f64]| {
-                for (k, &i) in free_ref.iter().enumerate() {
-                    work_ref.set_row(i, [x[k * 3], x[k * 3 + 1], x[k * 3 + 2]]);
-                }
-                let out = model_ref.energy_gradient_full(work_ref, false, false);
-                for (k, &i) in free_ref.iter().enumerate() {
-                    g[k * 3] = out.grad[i * 3];
-                    g[k * 3 + 1] = out.grad[i * 3 + 1];
-                    g[k * 3 + 2] = out.grad[i * 3 + 2];
-                }
-                out.energy
-            },
-            &x0,
-            opt,
-            obs,
-        )
+        model.with_evaluator(|eval| {
+            crate::solve::lbfgs::minimize_observed(
+                |x: &[f64], g: &mut [f64]| {
+                    for (k, &i) in free_ref.iter().enumerate() {
+                        work_ref.set_row(i, [x[k * 3], x[k * 3 + 1], x[k * 3 + 2]]);
+                    }
+                    let out = eval(work_ref);
+                    for (k, &i) in free_ref.iter().enumerate() {
+                        g[k * 3] = out.grad[i * 3];
+                        g[k * 3 + 1] = out.grad[i * 3 + 1];
+                        g[k * 3 + 2] = out.grad[i * 3 + 2];
+                    }
+                    out.energy
+                },
+                &x0,
+                opt,
+                obs,
+            )
+        })
     };
     let res = match res {
         crate::solve::lbfgs::Outcome::Completed(r) => *r,

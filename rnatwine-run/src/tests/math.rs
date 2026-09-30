@@ -90,3 +90,28 @@ fn orthographic_also_maps_near_to_zero_and_far_to_one() {
     let f = p.project_point([0.0, 0.0, -21.0]).unwrap();
     assert!(close(n[2], 0.0) && close(f[2], 1.0), "{n:?} {f:?}");
 }
+
+#[test]
+fn quat_from_mat3_inverts_from_quat_in_every_branch() {
+    // One rotation per branch of the conversion: small angle (trace > 0), and near-half turns
+    // about each axis, where the trace is negative and the largest diagonal decides.
+    let cases = [
+        quat_axis_angle([0.3, -0.5, 0.8], 0.4),
+        quat_axis_angle([1.0, 0.1, 0.05], 3.0),
+        quat_axis_angle([0.1, 1.0, -0.05], 3.0),
+        quat_axis_angle([0.05, -0.1, 1.0], 3.0),
+    ];
+    for q in cases {
+        let m4 = Mat4::from_quat(q);
+        let m = [
+            [m4.at(0, 0), m4.at(0, 1), m4.at(0, 2)],
+            [m4.at(1, 0), m4.at(1, 1), m4.at(1, 2)],
+            [m4.at(2, 0), m4.at(2, 1), m4.at(2, 2)],
+        ];
+        let back = quat_from_mat3(m);
+        // q and -q are the same rotation.
+        let d = q.iter().zip(back).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let e = q.iter().zip(back).map(|(a, b)| (a + b).abs()).fold(0.0f32, f32::max);
+        assert!(d.min(e) < 1e-5, "{q:?} -> {back:?}");
+    }
+}

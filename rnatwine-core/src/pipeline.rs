@@ -749,8 +749,10 @@ pub fn build_solve_model(
 
     // Must sit at top level, not nested in another flag's block, or the flag no-ops.
     if flags.kl_bend_balance {
+        // A loop left open has no motif to balance across: its chord is the gap to its
+        // partner, and restraining the stems to it pulls the halves together.
         let sites =
-            bb::bend_sites(&p0, &case.pairs, &case.kissing_loops, &case.segments, bb::NSTEP);
+            bb::bend_sites(&p0, &case.pairs, &case.closing_loops(), &case.segments, bb::NSTEP);
         if !sites.is_empty() {
             state.n_bend_balance = sites.len();
             case.model.terms.bend_balance =
@@ -1045,6 +1047,23 @@ pub fn build_solve_model(
     Ok(())
 }
 
+/// [`capsule_segments`]: the capsule segments (pairs), and the coaxial chains over them
+/// (segment indices).
+pub type CapsuleSegments = (Vec<Vec<(usize, usize)>>, Vec<Vec<usize>>);
+
+/// The capsule term's segments and coaxial chains: the helix segments plus one
+/// pseudo-segment per loop that closes (so a clasp travelling to close carries exclusion
+/// volume), grouped into chains linked through those loops. A loop left open adds neither:
+/// its pairs are no helix, and its two stems repel like any others.
+#[must_use]
+pub fn capsule_segments(case: &RelaxationCase, p0: &Positions, min_bp: usize) -> CapsuleSegments {
+    let closing = case.closing_loops();
+    let kl_pairs: Vec<Vec<(usize, usize)>> = closing.iter().map(|k| k.pairs.clone()).collect();
+    let pseudo = cap::segments_with_closable_loops(&case.segments, &kl_pairs, min_bp);
+    let (chains, _unstacked) = cst::coax_chains(p0, &case.segments, &closing, true, true);
+    (pseudo, chains)
+}
+
 /// The volumetric helix exclusion term at helix capsule radius `radius` nm, with the count of
 /// motif envelopes it carries and of floors it removed between copies of an assembly.
 fn capsule_term(
@@ -1053,12 +1072,7 @@ fn capsule_term(
     p0: &Positions,
     radius: f64,
 ) -> (cap::CapsuleContact, usize, usize) {
-    // Same pseudo-segments as the other attach site, grouped by coaxial chain with same-chain pairs dropped.
-    let kl_pairs: Vec<Vec<(usize, usize)>> =
-        case.kissing_loops.iter().map(|k| k.pairs.clone()).collect();
-    let pseudo = cap::segments_with_closable_loops(&case.segments, &kl_pairs, flags.min_bp);
-    let (chains, _unstacked) =
-        cst::coax_chains(p0, &case.segments, &case.kissing_loops, true, true);
+    let (pseudo, chains) = capsule_segments(case, p0, flags.min_bp);
     // Each caged motif's own envelope, sized by its own declared geometry. A motif
     // that declares no usable spacing yields no envelope rather than a guessed one.
     let motifs: Vec<cap::MotifEnvelope> = if flags.motif_capsule {
@@ -2013,31 +2027,6 @@ fn restore_stiffness(model: &mut crate::solve::ElasticModel, edges: &[usize], k0
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_plain_routes_truss_scale_is_the_default_not_one() {
-        // `fold`'s None resolves to K_STACK_SCALE_DEFAULT, which is what reaches
-        // build_solve_model — NOT the staged route's 1.0.
-        assert!((K_STACK_SCALE_DEFAULT - 0.25).abs() < 1e-15);
-        assert!((K_STACK_SCALE_DEFAULT - crate::units::K_STACK_SCALE).abs() < 1e-15);
-        assert!((crate::units::K_STACK_SCALE_LEGACY - 1.0 / 30.0).abs() < 1e-15);
-        assert!((Flags::default().k_stack_scale - K_STACK_SCALE_DEFAULT).abs() < 1e-15);
-        assert!((K_STACK_SCALE_STAGED - 1.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn is_close_matches_numpys_relative_only_semantics() {
-        // rtol-only: atol is 0, and the asymmetry (rtol multiplies |b|, not |a|) is real.
-        assert!(close_rel(459.5, 459.5, 0.02));
-        assert!(close_rel(919.0 * 1.01, 919.0, 0.02));
-        assert!(!close_rel(919.0 * 1.03, 919.0, 0.02));
-        assert!(!close_rel(459.5, crate::units::K_STACK, 0.05));
-    }
-}
-
 /// The stall kicks' generator: splitmix64, and a Box-Muller normal from two of its draws.
 struct SplitMix64(u64);
 
@@ -2060,3 +2049,7 @@ impl SplitMix64 {
         ((-2.0 * u1.ln()).sqrt(), (2.0 * std::f64::consts::PI * u2).cos())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/pipeline.rs"]
+mod tests;

@@ -120,11 +120,24 @@ the one the curl polish addresses ([physics.md](physics.md)); the kicks follow i
 
 ### Parallel term evaluation
 
-For a model of at least `PARALLEL_TERMS_MIN_NT` (4000) nucleotides, with more than one
-attached term and more than one hardware thread, `energy_gradient` evaluates the attached
-terms concurrently, each into its own zeroed scratch buffer, then adds the buffers in the
-fixed serial term order. The result is bit-identical to serial evaluation. The per-vertex
-path (`energy_gradient_full` with per-vertex output) stays serial.
+A relax's minimisation (`relax_observed`) of at least `pool::POOL_MIN_NT` nucleotides, with more than one attached term and more than one hardware
+thread, evaluates through `ElasticModel::with_evaluator`: its attached terms move to up to
+`POOL_WORKERS` threads started once for the minimisation and joined at its end. Each
+evaluation copies the positions to them; they claim terms by an index tagged with the
+evaluation's number (so a thread late from one evaluation cannot take a term of the next),
+each term filling its own zeroed buffer, while the calling thread computes stretch and
+bending and then takes any term still unclaimed. The buffers are added in the fixed serial
+term order, so the result is bit-identical to serial evaluation. An idle thread spins for `POOL_SPIN` (30 us), then sleeps until the
+next evaluation wakes it: the minimiser's own work between evaluations is longer, and
+spinning through it cost twice the CPU for no measurable speed (6HB-C dimer: 92 s of CPU
+for a 30.0 s relax at 300 us, 47 s for 30.7 s at 30 us, 35.6 s for 36.0 s serial). A search solving several conformers at once marks
+its threads serial (`pool::set_serial_on_this_thread`) so no core is taken twice.
+
+Every other evaluation (`energy_gradient_full`: the domain-bend and rigid drives, reports)
+of a model of at least `PARALLEL_TERMS_MIN_NT` (4000) nucleotides evaluates its terms on
+threads started for that one evaluation, each into its own buffer, added in the same order;
+the per-vertex path stays serial. The domain-bend drive is not pooled: its stall watch reads
+the full energy mid-run, which needs the terms on the model.
 
 ---
 

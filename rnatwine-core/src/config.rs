@@ -1870,10 +1870,10 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Each conformer is an independent solve, so the kept result does not depend on this; \
              it sets how many cores the search takes. 0 chooses: one at a time for an assembled \
-             model of 4000 nucleotides or more, whose every solve already spreads its terms \
-             over several threads (elastic::PARALLEL_TERMS_MIN_NT); below that, where a solve \
-             takes one core, up to half the cores the machine reports. A number is used as \
-             given. Memory is not the limit: a conformer takes about 15 kB per nucleotide.",
+             model of 4000 nucleotides or more (session::CONFORMERS_ONE_AT_A_TIME_NT), each \
+             solve spreading its terms over the standing threads (solve::pool); below that, up \
+             to half the cores the machine reports, each solve on one core. A number is used as \
+             given; above 1, each solve takes one core. Memory is not the limit: a conformer takes about 15 kB per nucleotide.",
         ),
     },
     FlagSpec {
