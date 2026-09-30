@@ -89,7 +89,7 @@ is on screen, then the representation (**Coarse** / **Full atom**).
 | Parameters | the knobs by group, collapsed, with an amber count on a changed group; load/save a parameter `.toml`; reset to adopted; the compiled constants. The `Assembly placement` group holds the placement flags, `Experimental` the off-by-default trials |
 | Assemble | the start screen, saved setups, and three setups: Tile / copies, Tube / sheet, Dendrimer (below) |
 | Adjust | stem, dovetail and linker length edits at the selected nucleotide, made by the user's pyFuRNAce and relaxed from the shape on screen (below) |
-| Results | metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`); save/load run (`.rtrun`), write relaxed `.dat`, export atomistic PDB; this session's runs, with the opt-in comparison |
+| Results | metrics and the kissing-loop table; for a lattice the interior score (`analysis::lattice_score`); for an imported design, **Write pyFuRNAce .json** (its blueprint, with or without a relax; [pdb_import.md](pdb_import.md)); save/load run (`.rtrun`), write relaxed `.dat`, export atomistic PDB; this session's runs, with the opt-in comparison |
 | View | colour mode, visibility, full-atom settings, framing presets, legend, selection |
 
 ### The Assemble tab

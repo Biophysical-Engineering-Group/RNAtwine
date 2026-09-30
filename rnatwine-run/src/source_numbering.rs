@@ -73,7 +73,8 @@ fn parse_origin(s: &str) -> Option<SourceResidue> {
     Some(SourceResidue { chain: chain.to_string(), number, icode })
 }
 
-/// Read the numbering and ligands of the imported design whose `.dat` is `dat`.
+/// Read the numbering and ligands of the imported design whose `.dat` is `dat`. A design
+/// imported from an oxRNA configuration has neither.
 ///
 /// # Errors
 /// No manifest beside the design (it was not imported), or a manifest or ligand file that
@@ -90,6 +91,13 @@ pub fn read(dat: &Path) -> Result<SourceNumbering> {
         .get("origin")
         .and_then(toml::Value::as_array)
         .context("the manifest has no origin map")?;
+    // An oxRNA configuration's import names each nucleotide by its place in the
+    // configuration (`config N`): there is no input numbering to restore, and no ligands.
+    if !origin.is_empty()
+        && origin.iter().all(|v| v.as_str().is_some_and(|s| s.starts_with("config ")))
+    {
+        return Ok(SourceNumbering { residues: Vec::new(), ligands: Vec::new() });
+    }
     let residues = origin
         .iter()
         .enumerate()
@@ -422,6 +430,10 @@ pub fn renumber_cif(
 /// As [`read`], [`renumber_pdb`] and [`renumber_cif`], and file I/O.
 pub fn apply(out: &Path, dat: &Path, built_nm: &Positions, now_nm: &Positions) -> Result<Applied> {
     let sn = read(dat)?;
+    if sn.residues.is_empty() && sn.ligands.is_empty() {
+        // Imported from a configuration: the export keeps its own numbering.
+        return Ok(Applied::default());
+    }
     let lig = carry(&sn.ligands, built_nm, now_nm);
     let text =
         std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;

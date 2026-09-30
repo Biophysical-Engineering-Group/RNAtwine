@@ -154,3 +154,29 @@ fn a_translated_model_takes_its_ligands_along() {
         "the remark stays"
     );
 }
+
+#[test]
+fn a_design_imported_from_a_configuration_keeps_its_own_numbering() {
+    // An oxRNA configuration's import names each nucleotide `config N`: nothing to restore.
+    let dir = std::env::temp_dir().join(format!("rnatwine-sn-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dat = dir.join("x.dat");
+    std::fs::write(&dat, "t = 0\n").unwrap();
+    std::fs::write(
+        dir.join("x.import.toml"),
+        "origin = [\"config 0\", \"config 1\", \"config 2\"]\n",
+    )
+    .unwrap();
+    let sn = read(&dat).expect("reads");
+    assert!(sn.residues.is_empty() && sn.ligands.is_empty());
+    let out = dir.join("x_rebuild.pdb");
+    std::fs::write(&out, WRITTEN).unwrap();
+    let p = Positions::from_rows(&[[0.0; 3]; 3]);
+    assert_eq!(apply(&out, &dat, &p, &p).expect("applies"), Applied::default());
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), WRITTEN, "the export is left as written");
+    // a manifest mixing both forms is still read as an input's numbering, and refused
+    std::fs::write(dir.join("x.import.toml"), "origin = [\"config 0\", \"A:1 G\"]\n").unwrap();
+    assert!(read(&dat).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

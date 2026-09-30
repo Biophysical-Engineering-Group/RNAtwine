@@ -81,6 +81,20 @@ enum Command {
         #[arg(long = "unlock", value_name = "RANGE")]
         unlock: Vec<String>,
     },
+    /// Write a pyFuRNAce blueprint (`.json`) for an imported design, its kissing loops as
+    /// pyFuRNAce kissing-loop cells, with pyFuRNAce (found at run time). Drawn one row per
+    /// coaxial stack, or by pyFuRNAce's own drawing where that cannot be; the file is read
+    /// back and written only if it carries the design's strands, stems, loops and 3D.
+    PyfurnaceJson {
+        /// Any file of the imported design (its folder has `<name>.import.toml`).
+        design: PathBuf,
+        /// Output path (default: `<name>_pyfurnace.json` beside the design).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// The Python with pyFuRNAce; default: found (`RNATWINE_PYFURNACE_PYTHON`, conda, PATH).
+        #[arg(long)]
+        python: Option<PathBuf>,
+    },
     /// Read a design's files and report its topology, without solving.
     Inventory {
         /// Any file of the design; siblings are found from the stem.
@@ -597,6 +611,9 @@ fn main() -> Result<()> {
             &unlock,
             !no_rebuild,
         ),
+        Command::PyfurnaceJson { design, out, python } => {
+            pyfurnace_json_cmd(&design, out.as_deref(), python.as_deref())
+        }
         Command::Inventory { design } => inventory(&design),
         Command::Loops { design, config, set, role, save, tsv } => {
             loops_cmd(&design, config.as_deref(), &set, &role, save, tsv)
@@ -862,6 +879,39 @@ fn load_flags(config: Option<&Path>, set: &[String]) -> Result<Flags> {
 
 /// A design's files with the run config's `[loops]` roles attached, so every command
 /// that takes a config resolves loop roles the same way.
+fn pyfurnace_json_cmd(design: &Path, out: Option<&Path>, python: Option<&Path>) -> Result<()> {
+    use rnatwine_run::{adjust, blueprint};
+    let files = DesignFiles::discover(design)?;
+    let out = out.map_or_else(|| blueprint::default_path(&files.dat), Path::to_path_buf);
+    // What does not need pyFuRNAce is checked before looking for it.
+    blueprint::request(&files.dat)?;
+    let (found, tried) = adjust::find_pyfurnace(python);
+    let Some(f) = found else {
+        let t: Vec<String> =
+            tried.iter().map(|(p, why)| format!("  {}: {why}", p.display())).collect();
+        bail!(
+            "no Python with pyFuRNAce found; name one with --python or {}. Tried:\n{}",
+            adjust::PYTHON_ENV,
+            t.join("\n")
+        );
+    };
+    println!("{}", f.line());
+    let r = blueprint::write(&f.python, &files.dat, &out)?;
+    println!("design            {} ({} nt)", files.name, r.n_nt);
+    println!("blueprint         {}", r.line());
+    for l in &r.loops_left {
+        println!("  left out        {} {:?}/{:?}: {}", l.class, l.fwd, l.rev, l.why);
+    }
+    if !r.ok {
+        bail!(
+            "not written: the file pyFuRNAce read back differs from the design: {}",
+            r.problems.join("; ")
+        );
+    }
+    println!("written           {}", out.display());
+    Ok(())
+}
+
 fn design_files(design: &Path, config: Option<&Path>) -> Result<DesignFiles> {
     let mut f = DesignFiles::discover(design)?;
     if let Some(p) = config {
@@ -1576,6 +1626,9 @@ fn print_source_numbering(
     now: &rnatwine_core::geom::Positions,
 ) -> Result<()> {
     let a = rnatwine_run::source_numbering::apply(out, dat, built, now)?;
+    if a == rnatwine_run::source_numbering::Applied::default() {
+        return Ok(()); // imported from a configuration: nothing to restore
+    }
     println!(
         "source numbering {} residues renumbered from the input; {} ligand(s), {} atoms, carried with their pockets",
         a.n_residues, a.n_ligands, a.n_ligand_atoms

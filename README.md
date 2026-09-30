@@ -131,6 +131,7 @@ rnatwine ab my_design.dat --set kl_diag_scale=4.0 --expect "closes the clasp loo
 rnatwine discover my_designs/                     # which designs in a folder will build
 rnatwine grow my_design.dat --copies 40 --target-mg-ml 50 --snapshot-dir out/grow
 rnatwine adjust my_design.dat --edit 407:+1 --relax --out out/adj   # length edits (any design; --engine pyfurnace for yours)
+rnatwine pyfurnace-json imported/x.dat           # an import as a pyFuRNAce .json, kissing loops as motifs (needs pyFuRNAce)
 ```
 
 `rnatwine <command> --help` documents every option. `--set key=value` overrides one

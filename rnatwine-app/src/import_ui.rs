@@ -6,11 +6,12 @@
 //! dot-bracket ([`import::clear_pairs`]), a lock by [`ImportOptions::unlock`], so a design
 //! opened from here is exactly what `rnatwine import` writes with the same choices.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::{Color32, RichText};
 use rnatwine_core::config::Flags;
 use rnatwine_core::io::kl_context::KlClass;
+use rnatwine_run::blueprint;
 use rnatwine_run::import::{self, ImportHandle, ImportOptions, Imported, Input, Lock};
 
 /// What the dialog asks the app to do.
@@ -35,6 +36,94 @@ pub struct ImportUi {
     /// Locks declined on the last import, shown so they can be taken back.
     declined: Vec<Lock>,
     keep_declined: Vec<bool>,
+    /// The Python with pyFuRNAce the app is set to use, if any.
+    pub python: Option<PathBuf>,
+    json_button: PyfurnaceJsonButton,
+}
+
+/// "Write pyFuRNAce .json" for an imported design: asks where, writes it on a worker thread
+/// ([`blueprint::Job`]) and shows what was written. Used by the import dialog and the Results
+/// tab.
+#[derive(Default)]
+pub struct PyfurnaceJsonButton {
+    job: Option<(blueprint::Job, PathBuf)>,
+    /// The last result: true when written, and the line to show.
+    last: Option<(bool, String)>,
+}
+
+impl PyfurnaceJsonButton {
+    /// Draw the button and the last result for the design at `dat`.
+    pub fn show(&mut self, ui: &mut egui::Ui, dat: &Path, python: Option<&Path>, enabled: bool) {
+        if let Some((job, out)) = &self.job {
+            match job.poll() {
+                Some(Ok((f, r))) => {
+                    let mut line = format!("{} with {}", r.line(), f.line());
+                    for l in &r.loops_left {
+                        line.push_str(&format!(
+                            "\nleft out: {} {:?}/{:?}: {}",
+                            l.class, l.fwd, l.rev, l.why
+                        ));
+                    }
+                    self.last = Some(if r.ok {
+                        (true, format!("written {}\n{line}", out.display()))
+                    } else {
+                        (false, format!("not written: {}\n{line}", r.problems.join("; ")))
+                    });
+                    self.job = None;
+                }
+                Some(Err(e)) => {
+                    self.last = Some((false, e));
+                    self.job = None;
+                }
+                None => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
+            }
+        }
+        ui.horizontal(|ui| {
+            let click = ui
+                .add_enabled(
+                    enabled && self.job.is_none(),
+                    egui::Button::new("Write pyFuRNAce .json"),
+                )
+                .on_hover_text(
+                    "A pyFuRNAce blueprint of this design, its kissing loops as pyFuRNAce \
+                     kissing-loop cells, to open and edit in pyFuRNAce. Drawn one row per \
+                     coaxial stack (pyFuRNAce's own drawing where that cannot be), and every \
+                     cell carries the design's coordinates, so pyFuRNAce's 3D is this design's. The file is read back and \
+                     written only if it carries the same strands, stems and loops and the same \
+                     3D. Needs pyFuRNAce (the Python set in the Adjust tab, or found).",
+                )
+                .clicked();
+            if self.job.is_some() {
+                ui.add(egui::Spinner::new());
+                ui.label("writing the blueprint with pyFuRNAce...");
+            }
+            if click {
+                let def = blueprint::default_path(dat);
+                let mut d = rfd::FileDialog::new().add_filter("pyFuRNAce blueprint", &["json"]);
+                if let Some(dir) = def.parent() {
+                    d = d.set_directory(dir);
+                }
+                if let Some(name) = def.file_name() {
+                    d = d.set_file_name(name.to_string_lossy());
+                }
+                if let Some(out) = d.save_file() {
+                    self.last = None;
+                    self.job = Some((
+                        blueprint::Job::spawn(
+                            python.map(Path::to_path_buf),
+                            dat.to_path_buf(),
+                            out.clone(),
+                        ),
+                        out,
+                    ));
+                }
+            }
+        });
+        if let Some((ok, line)) = &self.last {
+            let t = RichText::new(line).small();
+            ui.label(if *ok { t } else { t.color(PATCH) });
+        }
+    }
 }
 
 const PATCH: Color32 = Color32::from_rgb(215, 70, 40);
@@ -55,6 +144,8 @@ impl ImportUi {
             keep_lock: Vec::new(),
             declined: Vec::new(),
             keep_declined: Vec::new(),
+            python: None,
+            json_button: PyfurnaceJsonButton::default(),
         };
         s.run();
         s
@@ -302,6 +393,7 @@ impl ImportUi {
                 .on_disabled_hover_text("Re-import first, so the design written is the one shown.")
                 .clicked();
         });
+        self.json_button.show(ui, &dat, self.python.as_deref(), !changed);
         if reimport {
             self.opts = next;
             self.run();

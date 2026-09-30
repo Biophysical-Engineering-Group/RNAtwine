@@ -327,6 +327,14 @@ pub fn coax_chains(
     (chains, unstacked)
 }
 
+/// The widest of a loop's kissing pairs at `pos`, nm (None when it has no pairs): above
+/// [`UNFORMED_CLASP_NM`] the loop is not formed there.
+#[must_use]
+pub fn clasp_gap_nm(pos: &Positions, kl: &KissingLoop) -> Option<f64> {
+    (!kl.pairs.is_empty())
+        .then(|| kl.pairs.iter().map(|&(x, y)| pos.dist(x, y)).fold(0.0f64, f64::max))
+}
+
 /// Chain links contributed by a clasp that is open at built geometry.
 ///
 /// A rest length taken from built geometry across it holds the clasp open, not straight — never use it directly.
@@ -339,14 +347,10 @@ pub fn unformed_bridges(
     let links = coax_links(pos, segments, kissing_loops, true);
     let mut out = Vec::new();
     for b in kl_bridges(pos, segments, kissing_loops, &links) {
-        if let Some(kl) = kissing_loops.iter().find(|k| k.key == b.key) {
-            if kl.pairs.is_empty() {
-                continue;
-            }
-            let gap = kl.pairs.iter().map(|&(x, y)| pos.dist(x, y)).fold(0.0f64, f64::max);
-            if gap > UNFORMED_CLASP_NM {
-                out.push((b.seg_a, b.seg_b));
-            }
+        let gap =
+            kissing_loops.iter().find(|k| k.key == b.key).and_then(|kl| clasp_gap_nm(pos, kl));
+        if gap.is_some_and(|g| g > UNFORMED_CLASP_NM) {
+            out.push((b.seg_a, b.seg_b));
         }
     }
     out

@@ -157,7 +157,97 @@ and the locked regions with a keep box each, and the quality table. A declined l
 from the dot-bracket and a declined lock is passed as `unlock` (`import::options_with`), so
 **Re-import with these choices** writes what `rnatwine import --dot-bracket ... --unlock ...`
 would. **Open design** opens the folder written, and is only offered once the choices shown
-are the ones written.
+are the ones written. **Write pyFuRNAce .json** beside it, offered on the same terms, writes
+the design's pyFuRNAce blueprint (below); so does the same button on the Results tab while an
+imported design is open, with or without a relax.
+
+## pyFuRNAce blueprint (`rnatwine-run/src/blueprint.rs`, `python/pyfurnace_blueprint.py`, `python/pyfurnace_rows.py`)
+
+```
+rnatwine pyfurnace-json <imported design> [--out FILE.json] [--python PY]
+```
+
+An imported design as a pyFuRNAce `.json`, to open and edit in pyFuRNAce, with its kissing
+loops as pyFuRNAce kissing-loop cells: pyFuRNAce's own reading of a structure
+(`Origami.from_structure`) keeps the stems but turns every kissing loop into plain strands.
+It runs with the user's pyFuRNAce, found as Adjust finds it (`--python`,
+`RNATWINE_PYFURNACE_PYTHON`, conda, PATH), and needs the import manifest for the loops and
+their classes; a pyFuRNAce design has its own `.json` and is refused.
+
+1. **Rows.** The design is drawn one row per coaxial stack (`pyfurnace_rows.py`). RNAtwine
+   finds the stacks from its build of the imported design, as a relax sees them
+   (`blueprint::stacks`): the helix segments, the segments stacked end to end (`coax_links`,
+   a bKL's projecting helix set apart), and the segments joined through a kissing loop
+   (`kl_bridges`), each loop marked formed when its widest kissing pair is within
+   `UNFORMED_CLASP_NM` (1.5 nm) in the input (`clasp_gap_nm`). Only a formed loop joins two
+   stacks into one row, whatever its role, so a bundle whose clasp is open in the input is
+   drawn split at the clasp, into rows at the top and bottom. Two segments the secondary
+   structure joins across an interior loop or bulge are drawn in one row with the unpaired
+   letters between them, where neither end is already stacked (an aptamer stays on its
+   helix's row). A stack whose segments cannot all continue one another is split into rows
+   where one of them faces back.
+
+   A row's stems are `Stem` cells, each oriented so the top line runs 5'->3' left to right:
+   from the strand walk, and from the facing ends' geometry where the strand says nothing (a
+   one-pair segment's two ends are the same pair). Every junction and row end is a drawn
+   cell giving what each line does there: continue with its unpaired letters, turn onto the
+   other line (a hairpin loop, drawn as a `KissingLoop180` / `KissingLoop120` half when it
+   is one, and as a `KissingDimer` when both halves of a formed 180KL meet in the row), end,
+   or leave the row. Rows are left-aligned, so every exit's column is known. pyFuRNAce joins
+   strand ends between consecutive rows in left-to-right order; where the order differs, or
+   a strand returns to its own row, a routing row of crossing strands goes between them, and
+   a strand between rows that are not consecutive passes down a bus of vertical cells at the
+   right end of each row between. Rows are ordered to keep connected rows close (a spectral
+   order, then adjacent swaps); crossings are not minimised. In a row with a `KissingDimer`
+   (five lines), the drawn cells are padded to its height, as pyFuRNAce carries a corner on
+   to a taller row's edge but not a strand that ends crossing a backbone. Cells drawn here
+   have pyFuRNAce's autopairing off: their pairs are the `Stem`s'.
+2. **Fallback.** Where RNAtwine could not find the stacks, the rows cannot be drawn, their
+   file fails the checks (step 5), or they leave out more loops than this drawing does, the
+   stems (the `()` pairs alone) are laid out by `from_structure`, pyFuRNAce's own drawing,
+   and the report says why (`layout`, `layout_note`). It may order the strands its own way;
+   each is matched to the design's by its letters. Where the drawing rewrote letters (it puts
+   S or K in short stems of undesigned N pairs) the stem's strands are given the design's
+   letters back.
+3. **Loops,** in the fallback. A hairpin half (a 180KL's or 120KL's, or a bKL's hairpin half,
+   whichever of its two halves fills a 9-nt hairpin loop) becomes a `KissingLoop180` /
+   `KissingLoop120` cell in place of its loop's cell and cap, facing the way the loop runs; flank letters other than
+   pyFuRNAce's `AA...A` are kept, that cell's autopairing off so pyFuRNAce does not pair them
+   across the loop. A bKL's strand half becomes the pairing carried by the layout's cell for
+   that strand, as pyFuRNAce designs draw a bKL's branch, with its partner's energy. A loop
+   either half of which cannot be written (another class, a half the layout splits between
+   cells) is left out whole and listed, never written half. The rows drawing follows the same
+   rules: a bKL's strand half is the pairing carried by the drawn cell of its strand.
+4. **3D.** Every cell carries its nucleotides' frames from the design's `.dat` (position, a1,
+   a3; each frame made orthonormal first, positions kept), each strand's dummy ends (where
+   pyFuRNAce joins the next piece) the frames of the nucleotides before and after it on the
+   design's strand, and every cell's coordinates locked, with `ss_assembly` off. pyFuRNAce
+   joins a piece by moving it so its dummy end lands on its neighbour; here every such move is
+   the identity, so pyFuRNAce's 3D is the design's however the blueprint is drawn. Without
+   this, its 3D from the drawing is a long rod with single-strand linkers (8.95 to 60.04 nm
+   RMSD to the import on three designs). A configuration's a1 and a3 as written may be off
+   orthogonal by 1e-3; carried as they were, that added up over the joins to 0.017 nm on a
+   4,251-nt design, hence the orthonormal frames.
+5. **Check.** The file is read back with pyFuRNAce and written only if it has the design's
+   strands, its stems exactly, exactly the loops written, and pyFuRNAce's own 3D export of it
+   within 0.01 nm RMSD (after superposition) of the design, every a1 within 0.999.
+
+Written to `<name>_pyfurnace.json` by default, never to `<name>.json`: RNAtwine reads that
+file as a pyFuRNAce drawing of the design, which this layout is not.
+
+On 2026-09-30, 27 imports (21 designs, 180 to 15,888 nt, from PDBs and from oxRNA
+configurations; 501 180KLs and 11 bKLs) were each drawn as rows with every loop written and
+none left out, pyFuRNAce's 3D export of each within 0.0000 nm of the design, in up to 8 s;
+none fell back. Routing rows ran from none (flat tiles and bundles) to 10 (the 15,888-nt
+design). Dev test `run_blueprint` writes four designs imported from their oxRNA
+configuration alone (one with an undesigned sequence; 7 bKLs among 21 loops in another) as
+rows, and two without their stacks, to hold the fallback to the same checks. The user opened
+blueprints with their 3D in pyFuRNAce, lengthened a stem there, and judged the rows easier to
+read than the tree. No import so far has a 120KL or an aKL: the 120KL cell is checked on a
+drawn hairpin pair only, and an aKL is left out.
+
+A design that comes from pyFuRNAce keeps its own `.json` throughout (Adjust replays its edits
+through pyFuRNAce on it), so only imports are drawn this way.
 
 ## Locks (`import.rs`, `rnatwine-core/src/io/locks.rs`)
 
@@ -246,7 +336,9 @@ append each ligand (`<name>.ligands.pdb`) carried by the superposition of its `c
 sites, its lock's, the frame its grafted pocket uses. The pre-relax rebuild stays in the
 input's frame, so it overlays the input directly; a relaxed model needs a superposition. A PDB
 refuses chain IDs longer than one character and residue numbers outside four columns; write
-`.cif` for those.
+`.cif` for those. A design imported from an oxRNA configuration has no input numbering (its
+`origin` entries are `config N`), so its exports keep their own and there is nothing to
+apply.
 
 ## Manifest (`<name>.import.toml`)
 

@@ -6,6 +6,23 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **An import as a pyFuRNAce `.json`.** `rnatwine pyfurnace-json`, and **Write pyFuRNAce
+  .json** in the import dialog and on the Results tab, write an imported design's pyFuRNAce
+  blueprint with its kissing loops as kissing-loop cells (180KL, 120KL, and a bKL's hairpin
+  cell and branch pairing), with the user's pyFuRNAce. The design is drawn one row per
+  coaxial stack, the stacks found by RNAtwine: a kissing loop joins two stacks only when it
+  is formed in the input, a stem continues on its row across an interior loop or bulge, a
+  formed 180KL inside a row is a `KissingDimer`, and strands between rows are routed between
+  them. Where that drawing cannot be made or fails the checks, pyFuRNAce's own drawing of the
+  structure is used, and the report says why. Every cell carries the design's coordinates,
+  joined as the design joins them, so pyFuRNAce's 3D is the design's (not the rod its drawing
+  alone gives). The file is read back and written only if it carries the design's strands,
+  stems and loops and pyFuRNAce's 3D export of it matches the design. A loop that cannot be
+  written is left out whole and listed.
+- **Fixed: importing an oxRNA `.top` + `.dat` exited with "origin entry 0 does not read"**
+  after writing the design, as the rebuild tried to restore a PDB input's residue numbering.
+  A configuration's import has none to restore; its exports keep their own.
+
 - **CI runs only on a published GitHub Release**, not on pushes or pull requests, and the
   executable release workflow (`release.yml`) is removed: the CLI installs with `pip`
   (`wheels.yml`, published to PyPI on a release), and the app is built from a checkout.

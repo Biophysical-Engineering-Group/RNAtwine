@@ -173,6 +173,8 @@ pub struct RnatwineApp {
     atomistic_geometry: session::Geometry,
     /// The import dialog, while open.
     import_ui: Option<crate::import_ui::ImportUi>,
+    /// The Results tab's "Write pyFuRNAce .json", for an imported design.
+    json_button: crate::import_ui::PyfurnaceJsonButton,
     /// Why that build is running: to show, or to show and then write to this path.
     atomistic_intent: AtomisticIntent,
     /// The Relaxed / Initial switch moved while the full-atom view was on: rebuild next frame.
@@ -403,6 +405,7 @@ impl RnatwineApp {
             atomistic_geometry: session::Geometry::Relaxed,
             atomistic_job: None,
             import_ui: None,
+            json_button: crate::import_ui::PyfurnaceJsonButton::default(),
             atomistic_intent: AtomisticIntent::View,
             atoms_restart: false,
             solve_serial: 0,
@@ -799,7 +802,11 @@ impl RnatwineApp {
             return;
         };
         match rnatwine_run::import::Input::from_paths(&[p]) {
-            Ok(input) => self.import_ui = Some(crate::import_ui::ImportUi::start(input)),
+            Ok(input) => {
+                let mut d = crate::import_ui::ImportUi::start(input);
+                d.python.clone_from(&self.prefs.pyfurnace_python);
+                self.import_ui = Some(d);
+            }
             Err(e) => {
                 self.load_error = Some(format!("{e:#}"));
                 self.status = "import failed".into();
@@ -1393,6 +1400,18 @@ impl RnatwineApp {
 
     /// Saving the run and exporting structures: the Results tab.
     fn export_panel(&mut self, ui: &mut egui::Ui) {
+        // An imported design's pyFuRNAce blueprint needs no relax, only the design.
+        let import = self
+            .files
+            .as_ref()
+            .map(|f| f.dat.clone())
+            .filter(|d| rnatwine_run::blueprint::manifest_path(d).is_some());
+        if let Some(dat) = import {
+            ui.heading("pyFuRNAce blueprint");
+            let python = self.prefs.pyfurnace_python.clone();
+            self.json_button.show(ui, &dat, python.as_deref(), true);
+            ui.separator();
+        }
         let Some(solved) = &self.solved else {
             ui.label("Nothing to save or export yet.");
             return;
