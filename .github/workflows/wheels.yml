@@ -11,17 +11,11 @@
 # workflow would mean a local `maturin build` and a released wheel could disagree.
 name: Wheels
 
+# Only an official release runs it: publishing a Release on GitHub (whose tag names the
+# version) builds, checks and publishes the wheels. Pushes and pull requests run nothing.
 on:
-  push:
-    tags: ["v*"]
-  # Buildable on demand without cutting a tag, so a packaging change can be
-  # checked before it is released.
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - "pyproject.toml"
-      - ".github/workflows/wheels.yml"
-      - "rnatwine-cli/**"
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -44,8 +38,8 @@ jobs:
 
       # `manylinux: auto` runs the Linux builds in a manylinux container so the
       # wheels are installable on older glibc than the runner's. The headless
-      # crates link nothing but libc, so no container packages are needed —
-      # contrast the GUI job in release.yml, which needs GTK and X11 headers.
+      # crates link nothing but libc, so no container packages are needed (the
+      # app, which needs GTK and X11 headers, is not packaged).
       - name: Build the wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -90,7 +84,7 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    # Tags only: a dispatch or PR run builds and verifies, it does not release.
+    # A release's tag starts with v; anything else builds and verifies without publishing.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, sdist]
     runs-on: ubuntu-latest

@@ -133,11 +133,20 @@ spinning through it cost twice the CPU for no measurable speed (6HB-C dimer: 92 
 for a 30.0 s relax at 300 us, 47 s for 30.7 s at 30 us, 35.6 s for 36.0 s serial). A search solving several conformers at once marks
 its threads serial (`pool::set_serial_on_this_thread`) so no core is taken twice.
 
-Every other evaluation (`energy_gradient_full`: the domain-bend and rigid drives, reports)
-of a model of at least `PARALLEL_TERMS_MIN_NT` (4000) nucleotides evaluates its terms on
-threads started for that one evaluation, each into its own buffer, added in the same order;
-the per-vertex path stays serial. The domain-bend drive is not pooled: its stall watch reads
-the full energy mid-run, which needs the terms on the model.
+The domain-bend drive pools the same way, one stage at a time
+(`DomainBendModel::with_evaluator`). Its gradient is split into the geometry (the layout and
+copy poses at the reduced parameters), the elastic model's energy at those positions, and the
+chain rule back to the parameters; for the stage the elastic model is lent to the evaluator
+(a model with no vertices, `ElasticModel::detached`, stands in), so the stage's minimisation
+and its stall watch, which reads the energy mid-run for the descent fraction, both evaluate
+through it. The evaluations, their order and every sum are the serial ones. On the 6HB-C
+dimer, the Pentagon ring x5 and the triangle (both loop sets) the drive's stages took 30-34%
+less time and the relaxed positions were byte-identical to the serial drive's.
+
+Every other evaluation (`energy_gradient_full`: the rigid drive, reports, the drive's
+single evaluations before its stages) of a model of at least `PARALLEL_TERMS_MIN_NT` (4000)
+nucleotides evaluates its terms on threads started for that one evaluation, each into its
+own buffer, added in the same order; the per-vertex path stays serial.
 
 ---
 

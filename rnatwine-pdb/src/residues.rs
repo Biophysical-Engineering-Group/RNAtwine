@@ -150,12 +150,13 @@ pub fn uses_asterisk(res: &[(String, Vec3)]) -> bool {
 
 // ── the full-atom motif library ─────────────────────────────────────────────
 /// Every threaded variant: `chain -> resnum -> base_type -> residue`.
+pub type LibraryVariants = BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>;
+
+/// Every threaded variant: `chain -> resnum -> base_type -> residue`.
 ///
 /// Keyed by `(chain, resnum, restype)`, not `(chain, resnum)`, to avoid merging.
-pub fn library_variants(
-    text: &str,
-) -> Result<BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>>> {
-    let mut per: BTreeMap<char, BTreeMap<i32, BTreeMap<String, Residue>>> = BTreeMap::new();
+pub fn library_variants(text: &str) -> Result<LibraryVariants> {
+    let mut per: LibraryVariants = BTreeMap::new();
     for (ln, line) in text.lines().enumerate() {
         let Some((ch, rn, rt, name, xyz)) = parse_atom_line(line, ln)? else {
             continue;
@@ -247,10 +248,13 @@ pub fn motif_residues<'a>(
     chains.get(&ch)
 }
 
+/// One ATOM/HETATM record: chain, residue number, residue name, atom name and position.
+type AtomRecord = (char, i32, String, String, Vec3);
+
 /// Parse one PDB ATOM/HETATM record. `Ok(None)` for any other line.
 ///
 /// Fixed-column per the PDB spec, byte-indexed since PDB is ASCII by definition.
-fn parse_atom_line(line: &str, ln: usize) -> Result<Option<(char, i32, String, String, Vec3)>> {
+fn parse_atom_line(line: &str, ln: usize) -> Result<Option<AtomRecord>> {
     if !(line.starts_with("ATOM") || line.starts_with("HETATM")) {
         return Ok(None);
     }

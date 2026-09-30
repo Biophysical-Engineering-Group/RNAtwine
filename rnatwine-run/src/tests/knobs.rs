@@ -66,7 +66,8 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + curl_polish = 97, + capsule_chain_local = 98;
     // + junction_state_workers, junction_state_cut = 100.
     assert_eq!(knobs().len(), 100, "the editable-knob count moved");
-    assert_eq!(NOT_KNOBS.len(), 4);
+    // + quick_start (set by the Adjust tab): 5.
+    assert_eq!(NOT_KNOBS.len(), 5);
 }
 
 #[test]

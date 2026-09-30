@@ -204,7 +204,7 @@ pub fn kl_bridges(
     let own = owner(segments);
     let n = pos.len();
     let mut par: Vec<usize> = (0..segments.len()).collect();
-    fn find(par: &mut Vec<usize>, mut x: usize) -> usize {
+    fn find(par: &mut [usize], mut x: usize) -> usize {
         while par[x] != x {
             par[x] = par[par[x]];
             x = par[x];

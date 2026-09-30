@@ -192,11 +192,13 @@ pub const PDB_COORD_RANGE: (f64, f64) = (-999.999, 9999.999);
 pub const SHIFT_REMARK: &str = "REMARK 999 MODEL TRANSLATED TO FIT THE PDB COLUMNS BY";
 
 /// The translation that fits every coordinate of `atoms` in the PDB columns: `None` when they
-/// already fit, as they are; otherwise the one centring the bounding box on the origin.
+/// already fit, as they are; otherwise the one centring the bounding box on the origin, or,
+/// along an axis where that does not fit (a span over about 2000 A), on the middle of the
+/// columns' range, which holds spans up to about 11000 A.
 ///
 /// # Errors
-/// [`Error::Inconsistent`] when even centred the model spans more than the columns hold
-/// (about 2000 A): write `.cif`, which has no such limit.
+/// [`Error::Inconsistent`] when the model spans more than the columns hold at all: write
+/// `.cif`, which has no such limit.
 pub fn pdb_shift(atoms: &[Option<Residue>]) -> Result<Option<[f64; 3]>> {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for (_, x) in atoms.iter().flatten().flatten() {
@@ -212,14 +214,19 @@ pub fn pdb_shift(atoms: &[Option<Residue>]) -> Result<Option<[f64; 3]>> {
     if (0..3).all(|k| !lo[k].is_finite() || (fits(lo[k]) && fits(hi[k]))) {
         return Ok(None);
     }
-    let d: [f64; 3] =
+    let mut d: [f64; 3] =
         std::array::from_fn(|k| if lo[k].is_finite() { -0.5 * (lo[k] + hi[k]) } else { 0.0 });
+    for k in 0..3 {
+        if lo[k].is_finite() && !(fits(lo[k] + d[k]) && fits(hi[k] + d[k])) {
+            d[k] = 0.5 * (min + max) - 0.5 * (lo[k] + hi[k]);
+        }
+    }
     if let Some(k) = (0..3).find(|&k| !(fits(lo[k] + d[k]) && fits(hi[k] + d[k]))) {
         return Err(Error::Inconsistent(format!(
             "the model spans {:.0} A along axis {k}, more than a PDB's coordinate columns hold \
-             even centred ({:.0} A); write .cif instead",
+             ({:.0} A); write .cif instead",
             hi[k] - lo[k],
-            -2.0 * min
+            max - min
         )));
     }
     Ok(Some(d))
@@ -309,8 +316,12 @@ mod tests {
                 );
             }
         }
-        // Too large even centred: refused, pointing at .cif.
-        let huge = vec![at([-1500.0, 0.0, 0.0]), at([1500.0, 0.0, 0.0])];
+        // Too large to centre on the origin: centred in the columns' range instead.
+        let wide = vec![at([-1500.0, 0.0, 0.0]), at([1500.0, 0.0, 0.0])];
+        let d = pdb_shift(&wide).expect("fits in the range").expect("a shift");
+        assert!((d[0] - 0.5 * (PDB_COORD_RANGE.0 + PDB_COORD_RANGE.1)).abs() < 1e-9 && d[1] == 0.0);
+        // Larger than the columns hold at all: refused, pointing at .cif.
+        let huge = vec![at([-6000.0, 0.0, 0.0]), at([6000.0, 0.0, 0.0])];
         assert!(pdb_shift(&huge).is_err_and(|e| e.to_string().contains(".cif")));
         std::fs::remove_dir_all(&dir).ok();
     }

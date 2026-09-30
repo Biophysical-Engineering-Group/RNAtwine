@@ -147,6 +147,9 @@ pub struct CurlRecord {
     pub rest: f64,
 }
 
+/// The closest base-pair midpoint distance across two stacks, and the pair of each giving it.
+type FacingPairs = (f64, (usize, usize), (usize, usize));
+
 /// One record per crossover: defining nucleotides plus the built curl azimuth.
 ///
 /// Requires helix A long enough to fit an axis plus the two flanking base pairs.
@@ -174,7 +177,7 @@ pub fn curl_pairs(
             continue;
         }
         // The facing base pairs: closest midpoint across the two stacks.
-        let mut best: Option<(f64, (usize, usize), (usize, usize))> = None;
+        let mut best: Option<FacingPairs> = None;
         for &pa in sa {
             let ma = scale(crate::linalg::add(pos_built.row(pa.0), pos_built.row(pa.1)), 0.5);
             for &pb in sb {

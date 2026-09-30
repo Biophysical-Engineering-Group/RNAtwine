@@ -163,13 +163,14 @@ pub struct RnatwineApp {
     /// Whether the instance data is current, and whether the GPU has it — deliberately
     /// two facts, not one boolean. See [`crate::drawstate`].
     draw_state: DrawState,
-    /// The full-atom structure for the current run, the placement behind it, and
-    /// the key saying what it is a valid export of. Cleared on any new solve or run;
-    /// switching representation must not re-solve or re-export, and neither must
-    /// exporting a structure that is already on screen.
-    atoms: Option<Box<session::ViewStructure>>,
-    /// The running full-atom build, if any.
+    /// The full-atom structures for the current run, one per geometry (relaxed and
+    /// initial), each with the placement behind it and the key saying what it is a valid
+    /// export of. Cleared on any new solve or run; switching representation or geometry
+    /// must not re-solve or re-place, and neither must exporting a structure already built.
+    atoms: session::PerGeometry<Box<session::ViewStructure>>,
+    /// The running full-atom build, if any, and the geometry it is building.
     atomistic_job: Option<session::AtomisticHandle>,
+    atomistic_geometry: session::Geometry,
     /// The import dialog, while open.
     import_ui: Option<crate::import_ui::ImportUi>,
     /// Why that build is running: to show, or to show and then write to this path.
@@ -398,7 +399,8 @@ impl RnatwineApp {
             adjust: adjust::AdjustUi::default(),
             draw: Arc::new(DrawData::default()),
             draw_state: DrawState::new(),
-            atoms: None,
+            atoms: session::PerGeometry::default(),
+            atomistic_geometry: session::Geometry::Relaxed,
             atomistic_job: None,
             import_ui: None,
             atomistic_intent: AtomisticIntent::View,
@@ -955,7 +957,7 @@ impl RnatwineApp {
         // Not rebuilt here: atomistic geometry is only reachable against the current
         // solve's `solved.pos`, not this history entry's `e.pos`. The atomistic view
         // falls back to coarse until this run is re-solved.
-        self.atoms = None;
+        self.atoms.clear();
         if self.representation == Representation::Atomistic {
             self.representation = Representation::Coarse;
             self.status.push_str(
@@ -1045,7 +1047,7 @@ impl RnatwineApp {
         self.draw_state.mark_dirty();
         // These atoms belong to the previous coordinates; dropping the cache stops
         // the atomistic view showing the last run's geometry under this run's metrics.
-        self.atoms = None;
+        self.atoms.clear();
         // Fall back to the coarse view: a full-atom rebuild costs several times the
         // solve it follows. The view is one click away, and Export builds its own atoms.
         if self.representation == Representation::Atomistic {
@@ -1453,7 +1455,7 @@ impl RnatwineApp {
         // The wording only, so it reads the cheap fact. The authoritative check — the
         // key, which re-resolves the sequence from disk — runs once, in
         // `start_atomistic`, not once per frame.
-        let cached = self.atoms.is_some();
+        let cached = self.atoms.get(self.atoms_geometry()).is_some();
         ui.label(
             RichText::new(format!(
                 "atoms from the {} geometry (the Relaxed / Initial switch on the top bar)",
@@ -1921,8 +1923,10 @@ impl RnatwineApp {
             }
             return;
         }
-        self.atoms = None;
+        // Only this geometry's structure is stale; the other one stays.
+        self.atoms.take(self.atoms_geometry());
         self.atomistic_intent = intent;
+        self.atomistic_geometry = self.atoms_geometry();
         self.atomistic_note = None;
         self.status = format!(
             "building full atoms for {} ({})...",
@@ -1959,7 +1963,9 @@ impl RnatwineApp {
     /// options, the flags and the resolved sequence, and then a bitwise comparison of
     /// the coordinates the placement actually read. See [`session::ExportKey`].
     fn atoms_are_current(&self) -> bool {
-        let (Some(v), Some(s)) = (&self.atoms, &self.solved) else { return false };
+        let (Some(v), Some(s)) = (self.atoms.get(self.atoms_geometry()), &self.solved) else {
+            return false;
+        };
         match session::ExportKey::of(&s.files, &s.case, &s.flags, self.solve_serial) {
             Ok(k) => v.is_current_for(&k, self.atoms_pos(s)),
             // The key could not be computed — the design's files have moved or stopped
@@ -1971,7 +1977,9 @@ impl RnatwineApp {
     /// Write the cached placement to `path`. Runs the writer and the measurements and
     /// nothing else.
     fn write_cached_pdb(&mut self, path: &std::path::Path) {
-        let (Some(v), Some(s)) = (&self.atoms, &self.solved) else { return };
+        let (Some(v), Some(s)) = (self.atoms.get(self.atoms_geometry()), &self.solved) else {
+            return;
+        };
         match session::export_pdb_from_placed(&s.files, &s.case, &v.placed, &s.flags, path) {
             Ok(e) => {
                 self.status = format!(
@@ -2055,7 +2063,11 @@ impl RnatwineApp {
         self.load_error = None;
         let relief = v.placed.report.timings.relief_ms;
         let total = v.placed.report.timings.stage_sum_ms();
-        self.atoms = Some(Box::new(v));
+        self.atoms.put(self.atomistic_geometry, Box::new(v));
+        // The switch moved while this built: build the geometry now on screen too.
+        if self.atomistic_geometry != self.atoms_geometry() {
+            self.atoms_restart = true;
+        }
         self.draw_state.mark_dirty();
         self.status = format!(
             "full atoms built in {total:.0} ms ({relief:.0} ms of steric relief). \
@@ -2804,7 +2816,7 @@ impl RnatwineApp {
                 }
                 self.loaded = Some(l);
                 self.solved = None;
-                self.atoms = None;
+                self.atoms.clear();
                 self.selection = None;
                 self.highlight_kl = None;
                 self.representation = Representation::Coarse;
@@ -2844,7 +2856,7 @@ impl RnatwineApp {
         self.flags.clasp_isomer_other = iso;
         self.solved = None;
         self.last_export = None;
-        self.atoms = None;
+        self.atoms.clear();
         // Back to a single tile: the Assemble tab's mode and its tube and growth set-ups
         // are this design's too, not only the join list.
         self.assembly = AssemblyState::default();
@@ -2931,7 +2943,7 @@ impl RnatwineApp {
                 self.selection = None;
             }
             self.loaded = Some(Loaded { scene, build_s: 0.0, solve_s: 0.0 });
-            self.atoms = None;
+            self.atoms.clear();
             self.highlight_kl = None;
             self.showing_start = false;
             self.representation = Representation::Coarse;
@@ -3665,7 +3677,7 @@ impl RnatwineApp {
                 opts.show_clashes = false;
             }
             let atomistic = self.representation == Representation::Atomistic;
-            self.draw = Arc::new(match (atomistic, self.atoms.as_ref()) {
+            self.draw = Arc::new(match (atomistic, self.atoms.get(self.atoms_geometry())) {
                 (true, Some(v)) => {
                     let s = &v.build.structure;
                     // Residue colours come from the same ramp the coarse view uses,

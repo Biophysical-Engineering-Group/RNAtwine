@@ -84,7 +84,7 @@ pub fn bend_sites(
             };
             // Walks outward (decreasing index) for a paired nucleotide inside a segment; index 0 terminates the walk but is still tested.
             let mut i = start as i64 - 1;
-            while i > 0 && (prs.get(&(i as usize)).is_none() || own.get(&(i as usize)).is_none()) {
+            while i > 0 && (!prs.contains_key(&(i as usize)) || !own.contains_key(&(i as usize))) {
                 i -= 1;
             }
             if i < 0 {

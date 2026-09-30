@@ -23,9 +23,17 @@
 //! register off with undetermined bases), refused if a pair of determined bases is not
 //! Watson-Crick.
 //!
+//! A bKL the sequence cannot find and the drawing does not pair (an input whose loop letters
+//! were stamped from a motif template, not designed) is still read from its context: a 180KL
+//! hairpin half and a bKL strand left over, drawn within [`CONTEXT_LOOP_DRAWN_NM`] at the bKL's
+//! register, each the other's nearest, are a bKL ([`context_loops`]); the letters are not asked
+//! to pair. Only the bKL: its strand, seven nucleotides between two same-direction helices,
+//! occurs in no other architecture, whereas two 9-nt hairpins drawn this close are as often
+//! two open 180KL halves side by side (two layers of an assembly) as a loop.
+//!
 //! Long-form notes: docs/pdb_import.md
 
-use crate::io::infer::InferredLoop;
+use crate::io::infer::{InferredLoop, LoopSource};
 
 /// The kissing-loop architectures ROAD designs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -74,6 +82,12 @@ const KL180_HALF: (usize, usize, usize, usize) = (9, 2, 1, 2);
 const KL120_HALF: (usize, usize, usize, usize) = (7, 0, 0, 1);
 const BKL_STRAND: (usize, usize, usize, usize) = (7, 0, 1, 2);
 const AKL_STRAND: (usize, usize, usize, usize) = (9, 1, 4, 4);
+
+/// A bKL's two halves drawn at most this far apart (centroids, nm) are drawn together. Over the
+/// imports so far (965 loops found by sequence or drawn pairs, repeat imports of a design
+/// included), 954 sit 0.59-1.37 nm apart; the other 11 are drawn open, one loop at 4.15 nm (two
+/// imports) and three near 150 nm (three imports).
+pub const CONTEXT_LOOP_DRAWN_NM: f64 = 1.5;
 
 /// Closing pairs a hairpin may get back, at most.
 pub const MAX_CLOSING_ADDED: usize = 2;
@@ -285,6 +299,107 @@ pub fn resolve(l: &InferredLoop, partner: &[usize], seq: &[char], linked: &[bool
         desc(&sf),
         desc(&sr)
     ))
+}
+
+/// The two halves of a bKL a whole unpaired run can hold, by its shape, with the half's offset
+/// and length in the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BklHalf {
+    Hairpin,
+    Strand,
+}
+
+impl BklHalf {
+    fn of(s: &HalfSite) -> Option<(Self, usize, usize)> {
+        let at = |sh: (usize, usize, usize, usize)| (sh.1, sh.0 - sh.1 - sh.2);
+        if s.hairpin && s.len == KL180_HALF.0 && s.run >= KL180_HALF.3 {
+            let (o, k) = at(KL180_HALF);
+            return Some((Self::Hairpin, o, k));
+        }
+        if !s.hairpin && s.len == BKL_STRAND.0 && s.run >= BKL_STRAND.3 {
+            let (o, k) = at(BKL_STRAND);
+            return Some((Self::Strand, o, k));
+        }
+        None
+    }
+}
+
+/// bKLs read from their context and the drawing alone, among the unpaired runs `free` leaves
+/// whole (`free[i]`: `i` is in no stem, loop or reserved site): a 180KL hairpin half and a bKL
+/// strand whose halves have centroids (`site`, nm) within [`CONTEXT_LOOP_DRAWN_NM`], each the
+/// other's nearest. The sequence is not read.
+#[must_use]
+pub fn context_loops(
+    partner: &[usize],
+    linked: &[bool],
+    free: &[bool],
+    site: &[[f64; 3]],
+) -> Vec<(InferredLoop, KlClass)> {
+    let n = partner.len();
+    let unpaired = |i: usize| partner[i] == usize::MAX;
+    // Whole unpaired runs, each once, and the half its shape holds.
+    let mut halves: Vec<((usize, usize), BklHalf)> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !unpaired(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < n && unpaired(j + 1) && linked.get(j).copied().unwrap_or(false) {
+            j += 1;
+        }
+        if let Some(s) = half_site((i, j), partner, linked) {
+            if s.bounds == (i - 1, j + 1) {
+                if let Some((kind, off, len)) = BklHalf::of(&s) {
+                    let h = (i + off, i + off + len - 1);
+                    if (h.0..=h.1).all(|k| free.get(k).copied().unwrap_or(false)) {
+                        halves.push((h, kind));
+                    }
+                }
+            }
+        }
+        i = j + 1;
+    }
+    let centroid = |h: (usize, usize)| {
+        let k = (h.1 - h.0 + 1) as f64;
+        std::array::from_fn::<f64, 3, _>(|c| (h.0..=h.1).map(|x| site[x][c]).sum::<f64>() / k)
+    };
+    let d = |a: (usize, usize), b: (usize, usize)| {
+        let (x, y) = (centroid(a), centroid(b));
+        ((x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2) + (x[2] - y[2]).powi(2)).sqrt()
+    };
+    // Each half's nearest half of the other kind, drawn together.
+    let nearest = |a: usize| -> Option<usize> {
+        (0..halves.len())
+            .filter(|&b| b != a)
+            .filter(|&b| {
+                let (ha, ka) = halves[a];
+                let (hb, kb) = halves[b];
+                ka != kb && ha.1 - ha.0 == hb.1 - hb.0
+            })
+            .map(|b| (d(halves[a].0, halves[b].0), b))
+            .filter(|&(x, _)| x <= CONTEXT_LOOP_DRAWN_NM)
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, b)| b)
+    };
+    let mut out = Vec::new();
+    for a in 0..halves.len() {
+        let Some(b) = nearest(a) else { continue };
+        if a < b && nearest(b) == Some(a) {
+            let (f, r) = if halves[a].0 .0 < halves[b].0 .0 { (a, b) } else { (b, a) };
+            {
+                let class = KlClass::Bkl;
+                let l = InferredLoop {
+                    fwd: halves[f].0,
+                    rev: halves[r].0,
+                    source: LoopSource::Context,
+                };
+                out.push((l, class));
+            }
+        }
+    }
+    out
 }
 
 /// `partner` for `n` nucleotides from `stems` (`usize::MAX` for unpaired).

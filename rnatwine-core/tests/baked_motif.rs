@@ -37,7 +37,7 @@ fn the_baked_motif_has_the_pythonic_entry_order() {
     }
     // The three families carry exactly three distinct values, with A longer
     // than B; that asymmetry is the handedness.
-    assert!(klm::KL_3HT_DIAG_A_NM > klm::KL_3HT_DIAG_B_NM);
+    const { assert!(klm::KL_3HT_DIAG_A_NM > klm::KL_3HT_DIAG_B_NM) };
     for k in 0..6 {
         assert_eq!(t[k].rest_nm, klm::KL_3HT_RUNG_NM);
     }

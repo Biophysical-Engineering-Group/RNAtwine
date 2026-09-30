@@ -112,3 +112,75 @@ fn a_half_reaching_a_strand_end_is_released() {
     let v = resolve(&l, &p, &['N'; 38], &linked);
     assert!(matches!(v, Verdict::Released(_)), "{v:?}");
 }
+
+/// A strand's stems from `()`, every nucleotide free that no stem holds, drawn on a line
+/// 0.6 nm per nucleotide except where `at` places a run's nucleotides at a point.
+fn drawn(
+    db: &str,
+    at: &[((usize, usize), [f64; 3])],
+) -> (Vec<usize>, Vec<bool>, Vec<bool>, Vec<[f64; 3]>) {
+    let c: Vec<char> = db.chars().collect();
+    let (mut st, mut stems) = (Vec::new(), Vec::new());
+    for (i, &x) in c.iter().enumerate() {
+        match x {
+            '(' => st.push(i),
+            ')' => stems.push((st.pop().expect("balanced"), i)),
+            _ => {}
+        }
+    }
+    let p = partner_of(c.len(), &stems);
+    let free: Vec<bool> = p.iter().map(|&q| q == usize::MAX).collect();
+    let mut site: Vec<[f64; 3]> = (0..c.len()).map(|i| [0.6 * i as f64, 0.0, 0.0]).collect();
+    for &((a, b), x) in at {
+        for s in &mut site[a..=b] {
+            *s = x;
+        }
+    }
+    (p, vec![true; c.len() - 1], free, site)
+}
+
+/// A 9-nt hairpin loop (its half at 6..=11) and, after it, a 7-nt strand between two
+/// closing helices (its half at 37..=42), ROAD's `))[[[[[[.))`: a bKL's context, with no
+/// pairs drawn.
+const BKL_CONTEXT: &str = "((((.........))))....((((((((....)))).......))))";
+
+#[test]
+fn a_bkl_context_drawn_together_is_a_bkl_whatever_its_letters() {
+    let db = BKL_CONTEXT;
+    let (h, s) = ((6, 11), (37, 42));
+    assert_eq!(&db[h.0 - 2..=h.1 + 1], ".........", "hairpin loop");
+    assert_eq!(&db[s.0..=s.1 + 1], ".......", "strand");
+    let (p, linked, free, site) = drawn(db, &[(h, [5.0, 5.0, 0.0]), (s, [5.0, 5.6, 0.0])]);
+    let got = context_loops(&p, &linked, &free, &site);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (l, class) = got[0];
+    assert_eq!((l.fwd, l.rev, class), (h, s, KlClass::Bkl));
+    // The same halves drawn apart are not read: the drawing does not say they meet.
+    let (p, linked, free, site) = drawn(db, &[(h, [5.0, 5.0, 0.0]), (s, [5.0, 9.0, 0.0])]);
+    assert!(context_loops(&p, &linked, &free, &site).is_empty());
+    // Nor a half already taken (not free).
+    let (p, linked, mut free, site) = drawn(db, &[(h, [5.0, 5.0, 0.0]), (s, [5.0, 5.6, 0.0])]);
+    free[8] = false;
+    assert!(context_loops(&p, &linked, &free, &site).is_empty());
+}
+
+#[test]
+fn a_context_loop_goes_to_the_nearest_of_two_candidates_and_only_when_mutual() {
+    // Two 9-nt hairpins and one bKL strand: the strand and the nearer hairpin make a bKL, and
+    // the other hairpin, drawn nearer that hairpin than the strand, stays out.
+    let db = "((((.........))))....((((.........))))....((((((((....)))).......))))";
+    let (h1, h2, s) = ((6, 11), (27, 32), (58, 63));
+    assert_eq!(&db[s.0..=s.1 + 1], ".......");
+    let (p, linked, free, site) =
+        drawn(db, &[(h1, [0.0, 0.0, 0.0]), (h2, [0.0, 1.0, 0.0]), (s, [0.0, 0.3, 0.0])]);
+    let got = context_loops(&p, &linked, &free, &site);
+    assert_eq!(
+        got.iter().map(|(l, c)| (l.fwd, l.rev, *c)).collect::<Vec<_>>(),
+        vec![(h1, s, KlClass::Bkl)]
+    );
+    // Two 9-nt hairpins alone drawn together are not read: open 180KL halves of two layers sit
+    // as close.
+    let db2 = "((((.........))))....((((.........))))";
+    let (p, linked, free, site) = drawn(db2, &[(h1, [0.0, 0.0, 0.0]), (h2, [0.0, 0.7, 0.0])]);
+    assert!(context_loops(&p, &linked, &free, &site).is_empty());
+}

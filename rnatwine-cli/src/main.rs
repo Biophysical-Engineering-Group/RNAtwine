@@ -113,7 +113,8 @@ enum Command {
     /// then after each edit relax again from the shape carried across it, as the app's Adjust
     /// tab does, reporting each relax.
     Adjust {
-        /// Any file of a pyFuRNAce design (its `.json` is what is edited).
+        /// Any file of the design. With `--engine pyfurnace`, a pyFuRNAce design (its `.json`
+        /// is what is edited).
         design: PathBuf,
         /// An edit, `NT:DELTA`: at nucleotide NT (0-based, `.top` order), add (+) or remove
         /// (-) DELTA base pairs in a stem or dovetail, or unpaired nucleotides in a linker.
@@ -130,12 +131,23 @@ enum Command {
         /// Name of the edited design; default the design's.
         #[arg(long)]
         name: Option<String>,
+        /// Who makes the edits: `native` (RNAtwine itself: any design, imports included) or
+        /// `pyfurnace` (the user's pyFuRNAce, on a design with its `.json`).
+        #[arg(long, default_value = "native", value_parser = ["native", "pyfurnace"])]
+        engine: String,
         /// The Python with pyFuRNAce; default: found (`RNATWINE_PYFURNACE_PYTHON`, conda, PATH).
+        /// With the native engine it is used, when found, only to write a saved pyFuRNAce
+        /// design's `.json`.
         #[arg(long)]
         python: Option<PathBuf>,
         /// Relax before the first edit and after each, from the carried shape.
         #[arg(long)]
         relax: bool,
+        /// With `--relax`, relax after each edit without the start-up stages, as the app's
+        /// Adjust tab does by default (the flag `quick_start`). The first relax, from the
+        /// drawing, runs them.
+        #[arg(long, requires = "relax")]
+        quick: bool,
         /// Run config, as for `relax`.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -589,20 +601,33 @@ fn main() -> Result<()> {
         Command::Loops { design, config, set, role, save, tsv } => {
             loops_cmd(&design, config.as_deref(), &set, &role, save, tsv)
         }
-        Command::Adjust { design, edits, bases, out, name, python, relax, config, set, pdb } => {
-            adjust_cmd(
-                &design,
-                &edits,
-                bases.as_deref(),
-                &out,
-                name.as_deref(),
-                python.as_deref(),
-                relax,
-                config.as_deref(),
-                &set,
-                pdb.as_deref(),
-            )
-        }
+        Command::Adjust {
+            design,
+            edits,
+            bases,
+            out,
+            name,
+            engine,
+            python,
+            relax,
+            quick,
+            config,
+            set,
+            pdb,
+        } => adjust_cmd(
+            &design,
+            &edits,
+            bases.as_deref(),
+            &out,
+            name.as_deref(),
+            &engine,
+            python.as_deref(),
+            relax,
+            quick,
+            config.as_deref(),
+            &set,
+            pdb.as_deref(),
+        ),
         Command::Relax {
             design,
             config,
@@ -913,10 +938,7 @@ fn loops_cmd(
             "none".into()
         }
     );
-    println!(
-        "  {:<8} {:>3} {:>9}  {:<6} {:<8} {}",
-        "loop", "bp", "drawn nm", "role", "from", "default"
-    );
+    println!("  {:<8} {:>3} {:>9}  {:<6} {:<8} default", "loop", "bp", "drawn nm", "role", "from");
     for &i in &top {
         let l = &loops[i];
         println!(
@@ -1177,7 +1199,7 @@ fn validate(
 
     let f = design_files(design, config)?;
     let flags = load_flags(config, set)?;
-    let reference = reference.map(|r| DesignFiles::discover(r)).transpose()?;
+    let reference = reference.map(DesignFiles::discover).transpose()?;
     let refs = reference.as_ref().map(|r| (r.dat.clone(), r.txt.clone()));
     // The build options every solve uses, so this checks the case a solve would fold.
     let opts = session::build_options(&f, &flags, refs.as_ref(), 1)?;
@@ -1385,8 +1407,10 @@ fn adjust_cmd(
     bases: Option<&str>,
     out: &Path,
     name: Option<&str>,
+    engine: &str,
     python: Option<&Path>,
     relax: bool,
+    quick: bool,
     config: Option<&Path>,
     set: &[String],
     pdb: Option<&Path>,
@@ -1396,7 +1420,7 @@ fn adjust_cmd(
         bail!("--pdb writes the last relaxed structure; give --relax too");
     }
     let files = design_files(design, config)?;
-    let json = adjust::design_json(&files)?;
+    let engine = adjust::Engine::parse(engine)?;
     let here = files.dat.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     if here.as_deref() == Some(out.canonicalize()?.as_path()) {
@@ -1410,7 +1434,8 @@ fn adjust_cmd(
             Ok((nt.trim().parse()?, d.trim().parse()?))
         })
         .collect::<Result<_>>()?;
-    let flags = load_flags(config, set)?;
+    let mut flags = load_flags(config, set)?;
+    flags.quick_start |= quick;
     if relax && load_assembly(config)?.is_some() {
         bail!(
             "{} sets up an assembly, and `adjust --relax` relaxes the tile alone; adjust an \
@@ -1419,19 +1444,25 @@ fn adjust_cmd(
         );
     }
     let (found, tried) = adjust::find_pyfurnace(python);
-    let Some(found) = found else {
-        let t: Vec<String> =
-            tried.iter().map(|(p, why)| format!("  {}: {why}", p.display())).collect();
-        bail!(
-            "no Python with pyFuRNAce found; name one with --python or {}. Tried:\n{}",
-            adjust::PYTHON_ENV,
-            t.join("\n")
-        );
-    };
-    println!("{}", found.line());
     let name = name.unwrap_or(&files.name).to_string();
-    let mut w = adjust::Worker::start(&found.python)?;
-    let n0 = w.open(&json, out, &name)?;
+    let (mut w, n0) = match (engine, &found) {
+        (adjust::Engine::Native, _) => adjust::Editor::open_native(&files, out, &name)?,
+        (adjust::Engine::Pyfurnace, Some(f)) => {
+            println!("{}", f.line());
+            adjust::Editor::open_pyfurnace(&f.python, &files, out, &name)?
+        }
+        (adjust::Engine::Pyfurnace, None) => {
+            let t: Vec<String> =
+                tried.iter().map(|(p, why)| format!("  {}: {why}", p.display())).collect();
+            bail!(
+                "no Python with pyFuRNAce found; name one with --python or {}, or use \
+                 --engine native. Tried:\n{}",
+                adjust::PYTHON_ENV,
+                t.join("\n")
+            );
+        }
+    };
+    println!("engine            {}", w.line());
     adjust::copy_roles(&files, out, &name)?;
     let mut work = DesignFiles::discover(&out.join(format!("{name}.dat")))?;
     work.roles.clone_from(&files.roles);
@@ -1455,13 +1486,17 @@ fn adjust_cmd(
         let s = session::solve_blocking(&work, &flags, None, Some(&start), None)?
             .with_context(|| format!("the relax after edit {} was cancelled", k + 1))?;
         println!(
-            "  relaxed from the carried shape ({carried_s:.2} s to carry): {}",
+            "  relaxed from the carried shape{} ({carried_s:.2} s to carry): {}",
+            if s.state.quick_start { ", quick (no start-up stages)" } else { "" },
             relax_line(&s)
         );
         current = Some(s);
     }
-    let n = w.save(out, &name)?;
+    let (n, note) = w.save(out, &name, found.as_ref().map(|f| f.python.as_path()))?;
     println!("written           {} ({n} nt), edits in {name}.edits.json", out.display());
+    if let Some(note) = note {
+        println!("                  {note}");
+    }
     if let (Some(p), Some(s)) = (pdb, current.as_ref()) {
         let e = session::export_pdb(&work, &s.case, &s.pos, &s.flags, p)?;
         println!("PDB               {}  {}", p.display(), e.line());
@@ -2213,6 +2248,12 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
     // First in the pipeline, so first here. Every stage, with its pose: a multi-stage
     // pre-solve that reported only its final energy would hide which stage moved the
     // structure and which only relaxed it.
+    if st.quick_start {
+        println!(
+            "quick start       from a supplied shape: the start-up stages were skipped \
+             (quick_start) and the final relax ran on the assembled model"
+        );
+    }
     if let Some(s) = &st.rigid_stage {
         for (k, l) in s.lines().iter().enumerate() {
             println!("{}{l}", if k == 0 { "rigid stage       " } else { "  " });

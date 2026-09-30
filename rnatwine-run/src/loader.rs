@@ -32,11 +32,14 @@ pub fn names() -> Vec<String> {
     registry().map_or_else(Vec::new, |r| r.names().into_iter().map(str::to_string).collect())
 }
 
+/// A registered design's `.dat`, forces `.txt`, structure `.txt` and optional reference pair.
+pub type RegistryPaths = (PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>);
+
 /// The `.dat`, forces `.txt`, structure `.txt` and optional reference pair for a named design.
 ///
 /// Returns `None` when unconfigured or unknown — the caller should skip, not panic.
 #[must_use]
-pub fn paths(name: &str) -> Option<(PathBuf, PathBuf, PathBuf, Option<(PathBuf, PathBuf)>)> {
+pub fn paths(name: &str) -> Option<RegistryPaths> {
     let r = registry()?;
     let d = r.get(name)?;
     let (dat, forces, txt) = d.triple();

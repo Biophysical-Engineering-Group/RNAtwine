@@ -16,11 +16,11 @@ name: CI
 # The split localises a break: `headless` is the solver or the CLI, `gui` is the
 # renderer or its system deps.
 
+# Only an official release runs it: publishing a Release on GitHub. Pushes and pull
+# requests run nothing.
 on:
-  push:
-    branches: ["**"]
-  pull_request:
-  workflow_dispatch:
+  release:
+    types: [published]
 
 env:
   CARGO_TERM_COLOR: always
@@ -62,28 +62,21 @@ jobs:
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
             libvulkan-dev
 
-      # NOT `-D warnings`, deliberately.
+      # NOT `-D warnings`, deliberately: the toolchain is `stable`, unpinned, and
+      # each release adds lints, so a clean tree would turn red on arrival of the
+      # next compiler rather than on a change to this code.
       #
-      # The workspace carries ~138 clippy STYLE warnings (needless_range_loop
-      # over `0..3` coordinate triples, too_many_arguments on term
-      # constructors, and similar). Most sit in ported physics code where the
-      # loop shape mirrors the Python original on purpose, and rewriting it as
-      # an iterator chain would make the two harder to compare — which is the
-      # basis of the parity work. Promoting all of them to errors would make CI
-      # red on arrival and invite the fix of silencing them wholesale.
+      # The tree is clean under clippy's default set: the two lints that describe
+      # choices rather than oversights (index loops in the physics code, argument
+      # counts on term constructors) are allowed once, with the reasons, in the
+      # workspace Cargo.toml's [workspace.lints.clippy]; every other warning was
+      # fixed, not silenced. A warning this step prints is therefore new.
       #
       # What this step DOES gate on is clippy's deny-by-default lints, the
-      # correctness class: those fail the build with no extra flag, because
-      # clippy already treats them as errors. The tree had exactly one
-      # (`absurd_extreme_comparisons` in `rnatwine-core/src/solve/kllinker.rs`,
-      # where `gap <= LINKER_MAX_INDEX_GAP` compares against a constant 0). It
-      # is now silenced at that one expression with the reasoning recorded in
-      # place, so this step passes on a clean checkout — measured locally: 0
-      # errors, 138 warnings.
-      #
-      # To tighten later, add lints one group at a time, e.g.
-      #     cargo clippy --workspace --all-targets -- -D clippy::correctness
-      # rather than turning the whole set on at once.
+      # correctness class: those fail the build with no extra flag. The one the
+      # tree had (`absurd_extreme_comparisons` in
+      # `rnatwine-core/src/solve/kllinker.rs`, against a constant 0) is silenced at
+      # that one expression with the reasoning recorded in place.
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets
 

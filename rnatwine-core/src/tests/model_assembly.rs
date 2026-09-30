@@ -137,7 +137,7 @@ fn the_joined_sites_intra_copy_pairs_are_gone_and_the_inter_copy_ones_are_presen
 #[test]
 fn the_copies_are_not_placed_on_top_of_each_other() {
     let base = fixture();
-    let (out, plan) = replicate(&base, &ring(5), PlacementOptions::default()).expect("a ring");
+    let (out, _) = replicate(&base, &ring(5), PlacementOptions::default()).expect("a ring");
     let pos = out.conf.pos_nm();
     let centroid = |k: usize| {
         let mut s = [0.0f64; 3];
@@ -470,7 +470,7 @@ fn bent_reference() -> Positions {
     let base = fixture();
     let mut rows: Vec<Vec3> = (0..N).map(|i| base.conf.com.row(i)).collect();
     for (i, r) in rows.iter_mut().enumerate() {
-        if i < 3 || i > 16 {
+        if !(3..=16).contains(&i) {
             r[2] += 0.8;
         }
     }

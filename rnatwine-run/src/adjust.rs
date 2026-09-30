@@ -16,6 +16,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rnatwine_core::geom::{Positions, Vec3};
+use rnatwine_core::io::design_edit::{EditableDesign, SiteKind};
 use rnatwine_core::model::junction_state::JunctionPivot;
 use serde::Deserialize;
 
@@ -187,6 +188,35 @@ pub struct Helix {
     pub to: Option<[usize; 2]>,
     /// Base pairs between the two.
     pub pairs: usize,
+    /// Whether `from` and `to` are known: the native engine counts the helix's pairs without
+    /// knowing pyFuRNAce's cells, and leaves both `None`.
+    #[serde(default = "yes")]
+    pub ends_known: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Helix {
+    /// `; helix 30 bp between crossovers (3,2) and (3,6)`, or `; helix 30 bp`.
+    fn describe(&self) -> String {
+        if !self.ends_known {
+            return format!("; helix {} bp", self.pairs);
+        }
+        let end = |e: &Option<[usize; 2]>| {
+            e.map_or_else(|| "the row's end".to_string(), |[r, c]| format!("({r},{c})"))
+        };
+        format!("; helix {} bp between {} and {}", self.pairs, end(&self.from), end(&self.to))
+    }
+}
+
+/// `Stem (3,3)`, or `helix` for a place with no pyFuRNAce cell.
+fn place(motif: &str, row: Option<usize>, col: Option<usize>) -> String {
+    match (row, col) {
+        (Some(r), Some(c)) => format!("{motif} ({r},{c})"),
+        _ => motif.to_string(),
+    }
 }
 
 /// What a nucleotide is and what can change there.
@@ -194,10 +224,11 @@ pub struct Helix {
 pub struct Cell {
     /// The nucleotide, in exported order.
     pub nt: usize,
-    /// Its pyFuRNAce cell.
-    pub row: usize,
-    pub col: usize,
-    /// The cell's motif class (`Stem`, `Dovetail`, `Motif`, `KissingLoop180`...).
+    /// Its pyFuRNAce cell; `None` for a design with no `.json` (an import).
+    pub row: Option<usize>,
+    pub col: Option<usize>,
+    /// The cell's motif class (`Stem`, `Dovetail`, `Motif`, `KissingLoop180`...), or for a
+    /// design with no cells what RNAtwine sees there (`helix`, `linker`).
     pub motif: String,
     /// The cell strand holding it, and its offset along that strand's sequence.
     pub strand: usize,
@@ -236,11 +267,10 @@ impl Cell {
     /// E.g. `Stem (3,3), 11 bp`, or `KissingDimer (3,4)` when not editable.
     #[must_use]
     pub fn label(&self) -> String {
+        let at = place(&self.motif, self.row, self.col);
         match self.length {
-            Some(n) if self.editable() => {
-                format!("{} ({},{}), {n} {}", self.motif, self.row, self.col, self.unit())
-            }
-            _ => format!("{} ({},{})", self.motif, self.row, self.col),
+            Some(n) if self.editable() => format!("{at}, {n} {}", self.unit()),
+            _ => at,
         }
     }
 }
@@ -248,9 +278,9 @@ impl Cell {
 /// What an edit did.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Edited {
-    /// The edited cell.
-    pub row: usize,
-    pub col: usize,
+    /// The edited cell (`None` without a `.json`).
+    pub row: Option<usize>,
+    pub col: Option<usize>,
     pub motif: String,
     /// `"pair"` or `"nt"`.
     pub kind: String,
@@ -270,6 +300,9 @@ pub struct Edited {
     pub n_nt: usize,
     /// Edits that can be undone.
     pub undo_depth: usize,
+    /// What else the edit changed, e.g. a locked stem cell released (native edits only).
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 impl Edited {
@@ -279,22 +312,18 @@ impl Edited {
         let unit = if self.kind == "pair" { "bp" } else { "nt" };
         let after = self.length_after.map_or_else(|| "?".into(), |n| n.to_string());
         let mut s = format!(
-            "{} ({},{}) {} -> {after} {unit}",
-            self.motif, self.row, self.col, self.length_before
+            "{} {} -> {after} {unit}",
+            place(&self.motif, self.row, self.col),
+            self.length_before
         );
         if let Some(h) = &self.helix {
-            let end = |e: &Option<[usize; 2]>| {
-                e.map_or_else(|| "the row's end".to_string(), |[r, c]| format!("({r},{c})"))
-            };
-            s.push_str(&format!(
-                "; helix {} bp between {} and {}",
-                h.pairs,
-                end(&h.from),
-                end(&h.to)
-            ));
+            s.push_str(&h.describe());
         }
         if let Some(why) = &self.stopped {
             s.push_str(&format!("; stopped after {} step(s): {why}", self.applied));
+        }
+        if let Some(note) = &self.note {
+            s.push_str(&format!("; {note}"));
         }
         s
     }
@@ -440,6 +469,302 @@ impl Drop for Worker {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Which engine makes Adjust's edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Engine {
+    /// RNAtwine's own ([`rnatwine_core::io::design_edit`]): every design, imports included, no
+    /// Python. On a pyFuRNAce design it gives pyFuRNAce's index map, sequence and structure,
+    /// and its drawing wherever pyFuRNAce's own can be stated without its grid.
+    #[default]
+    Native,
+    /// The user's pyFuRNAce, on a design with its `.json`.
+    Pyfurnace,
+}
+
+impl Engine {
+    /// The names `--engine` takes.
+    pub const NAMES: [&'static str; 2] = ["native", "pyfurnace"];
+
+    /// # Errors
+    /// A name not in [`Self::NAMES`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "native" => Ok(Self::Native),
+            "pyfurnace" => Ok(Self::Pyfurnace),
+            _ => bail!("engine {s:?}: one of {:?}", Self::NAMES),
+        }
+    }
+}
+
+/// RNAtwine's own edits of one design's working copy, with undo and an edits log.
+pub struct NativeEditor {
+    design: EditableDesign,
+    source: PathBuf,
+    out: PathBuf,
+    name: String,
+    /// The design and the log before each request that changed it.
+    undo: Vec<(EditableDesign, Vec<serde_json::Value>)>,
+    log: Vec<serde_json::Value>,
+}
+
+/// An open working copy under Adjust, edited by either engine. Both answer with the same
+/// [`Cell`] and [`Edited`], and give the same index map for the same edit.
+pub enum Editor {
+    Native(Box<NativeEditor>),
+    Pyfurnace(Worker),
+}
+
+impl Editor {
+    /// Open `files` for native edits: its working copy is written to `out` as `name`.
+    ///
+    /// # Errors
+    /// When the design does not read ([`EditableDesign::open`]) or `out` cannot be written.
+    pub fn open_native(files: &DesignFiles, out: &Path, name: &str) -> Result<(Self, usize)> {
+        let design = EditableDesign::open(&files.dat)
+            .with_context(|| format!("reading {} for editing", files.dat.display()))?;
+        // An earlier pyFuRNAce session's export would win over this copy's own files.
+        let stale = out.join(format!("{name}.json"));
+        if stale.exists() {
+            std::fs::remove_file(&stale)
+                .with_context(|| format!("removing {}", stale.display()))?;
+        }
+        design.write(out, name)?;
+        let n = design.n_nt();
+        let e = NativeEditor {
+            design,
+            source: files.dat.clone(),
+            out: out.to_path_buf(),
+            name: name.to_string(),
+            undo: Vec::new(),
+            log: Vec::new(),
+        };
+        Ok((Self::Native(Box::new(e)), n))
+    }
+
+    /// Open `files` in pyFuRNAce, run by `python`: its `.json` is loaded and the working copy
+    /// written to `out` as `name`.
+    ///
+    /// # Errors
+    /// No `.json` beside the design, or pyFuRNAce failing to start or load it.
+    pub fn open_pyfurnace(
+        python: &Path,
+        files: &DesignFiles,
+        out: &Path,
+        name: &str,
+    ) -> Result<(Self, usize)> {
+        let json = design_json(files)?;
+        let mut w = Worker::start(python)?;
+        let n = w.open(&json, out, name)?;
+        Ok((Self::Pyfurnace(w), n))
+    }
+
+    #[must_use]
+    pub fn engine(&self) -> Engine {
+        match self {
+            Self::Native(_) => Engine::Native,
+            Self::Pyfurnace(_) => Engine::Pyfurnace,
+        }
+    }
+
+    /// Who makes the edits, for the panel and the report.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Self::Native(_) => "edits by RNAtwine".into(),
+            Self::Pyfurnace(w) => format!("edits by pyFuRNAce {}", w.pyfurnace),
+        }
+    }
+
+    /// What nucleotide `nt` is, and what can change there.
+    ///
+    /// # Errors
+    /// `nt` outside the design, or the pyFuRNAce worker failing.
+    pub fn describe(&mut self, nt: usize) -> Result<Cell> {
+        match self {
+            Self::Pyfurnace(w) => w.describe(nt),
+            Self::Native(e) => e.describe(nt),
+        }
+    }
+
+    /// Add (`delta > 0`) or remove `delta.abs()` base pairs or linker nucleotides at `nt`,
+    /// and rewrite the working copy. `bases` as for [`Worker::edit`].
+    ///
+    /// # Errors
+    /// The first step refused, or the working copy not written.
+    pub fn edit(&mut self, nt: usize, delta: i64, bases: Option<&str>) -> Result<Edited> {
+        match self {
+            Self::Pyfurnace(w) => w.edit(nt, delta, bases),
+            Self::Native(e) => e.edit(nt, delta, bases),
+        }
+    }
+
+    /// Undo the last edit request; `(nucleotides, edits left to undo)`.
+    ///
+    /// # Errors
+    /// Nothing to undo.
+    pub fn undo(&mut self) -> Result<(usize, usize)> {
+        match self {
+            Self::Pyfurnace(w) => w.undo(),
+            Self::Native(e) => e.undo(),
+        }
+    }
+
+    /// Write the design as it now is into `out` as `name`, with `<name>.edits.json`. A native
+    /// save of a pyFuRNAce design also writes its `.json` when `pyfurnace` names a Python with
+    /// pyFuRNAce: the edits log replayed through it (the numbering is the same), so the saved
+    /// design opens in pyFuRNAce. Returns the nucleotide count and, for a native save, a note
+    /// on the `.json`.
+    ///
+    /// # Errors
+    /// When the files cannot be written.
+    pub fn save(
+        &mut self,
+        out: &Path,
+        name: &str,
+        pyfurnace: Option<&Path>,
+    ) -> Result<(usize, Option<String>)> {
+        match self {
+            Self::Pyfurnace(w) => Ok((w.save(out, name)?, None)),
+            Self::Native(e) => e.save(out, name, pyfurnace),
+        }
+    }
+}
+
+impl NativeEditor {
+    fn describe(&self, nt: usize) -> Result<Cell> {
+        let site = self.design.describe(nt).map_err(|e| anyhow!("{e}"))?;
+        let cell = self.design.cell(nt);
+        let (row, col) = (cell.map(|c| c.0), cell.map(|c| c.1));
+        let (kind, why, length, helix, what) = match &site.kind {
+            SiteKind::Pair { helix_pairs, .. } => (
+                Some("pair".to_string()),
+                String::new(),
+                Some(*helix_pairs),
+                Some(Helix { from: None, to: None, pairs: *helix_pairs, ends_known: false }),
+                "helix",
+            ),
+            SiteKind::Unpaired { run } => {
+                (Some("nt".into()), String::new(), Some(*run), None, "linker")
+            }
+            SiteKind::Fixed(why) => (None, why.clone(), None, None, "fixed"),
+        };
+        Ok(Cell {
+            nt,
+            row,
+            col,
+            motif: cell.map_or(what, |c| c.2).to_string(),
+            strand: site.strand,
+            offset: 0,
+            base: site.base.to_string(),
+            kind,
+            why,
+            length,
+            signed_length: None,
+            helix,
+        })
+    }
+
+    fn edit(&mut self, nt: usize, delta: i64, bases: Option<&str>) -> Result<Edited> {
+        let before = self.describe(nt)?;
+        let snapshot = (self.design.clone(), self.log.clone());
+        let o = self.design.edit(nt, delta, bases).map_err(|e| anyhow!("{e}"))?;
+        self.design.write(&self.out, &self.name)?;
+        self.undo.push(snapshot);
+        let step = if delta > 0 { 1 } else { -1 };
+        self.log.push(serde_json::json!({
+            "nt": nt,
+            "delta": step * i64::try_from(o.applied).unwrap_or(i64::MAX),
+            "bases": bases,
+        }));
+        let helix = o.nt_after.and_then(|a| self.describe(a).ok()).and_then(|c| c.helix);
+        Ok(Edited {
+            row: before.row,
+            col: before.col,
+            motif: before.motif,
+            kind: o.kind.to_string(),
+            applied: o.applied,
+            stopped: o.stopped,
+            map: o.map,
+            nt_after: o.nt_after,
+            length_before: o.length_before,
+            length_after: o.length_after,
+            helix,
+            n_nt: self.design.n_nt(),
+            undo_depth: self.undo.len(),
+            note: o.released.map(|l| {
+                format!("{l} released: editing it turns its pairing on, so it is no longer caged")
+            }),
+        })
+    }
+
+    fn undo(&mut self) -> Result<(usize, usize)> {
+        let (d, log) = self.undo.pop().context("nothing to undo")?;
+        self.design = d;
+        self.log = log;
+        self.design.write(&self.out, &self.name)?;
+        Ok((self.design.n_nt(), self.undo.len()))
+    }
+
+    fn save(
+        &mut self,
+        out: &Path,
+        name: &str,
+        pyfurnace: Option<&Path>,
+    ) -> Result<(usize, Option<String>)> {
+        self.design.write(out, name)?;
+        let log = serde_json::json!({
+            "source": self.source,
+            "engine": "rnatwine",
+            "rnatwine": env!("CARGO_PKG_VERSION"),
+            "edits": self.log,
+        });
+        let log_path = out.join(format!("{name}.edits.json"));
+        std::fs::write(&log_path, format!("{}\n", serde_json::to_string_pretty(&log)?))
+            .with_context(|| format!("writing {}", log_path.display()))?;
+        let json = self.source.with_extension("json");
+        let note = if !self.design.has_cells() || !json.exists() {
+            None
+        } else if let Some(py) = pyfurnace {
+            Some(match replay_json(py, &json, &log_path, out, name) {
+                Ok(()) => format!("{name}.json written by pyFuRNAce from the edits log"),
+                Err(e) => format!("no {name}.json: pyFuRNAce could not replay the edits ({e:#})"),
+            })
+        } else {
+            Some(format!("no {name}.json: pyFuRNAce was not found to write one"))
+        };
+        Ok((self.design.n_nt(), note))
+    }
+}
+
+/// The edits log `edits` replayed through pyFuRNAce on `json`, and only the `.json` of the
+/// result kept, as `out/<name>.json`: the drawing stays RNAtwine's.
+fn replay_json(python: &Path, json: &Path, edits: &Path, out: &Path, name: &str) -> Result<()> {
+    let tmp = std::env::temp_dir().join(format!("rnatwine-replay-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&tmp)?;
+    let script = tmp.join("pyfurnace_edit.py");
+    std::fs::write(&script, EDIT_SCRIPT)?;
+    let r = std::process::Command::new(python)
+        .arg(&script)
+        .arg("apply")
+        .arg(json)
+        .arg(edits)
+        .arg(&tmp)
+        .arg("--name")
+        .arg(name)
+        .output()
+        .with_context(|| format!("running {}", python.display()))?;
+    let done = if r.status.success() {
+        std::fs::copy(tmp.join(format!("{name}.json")), out.join(format!("{name}.json")))
+            .map(|_| ())
+            .context("copying the replayed .json")
+    } else {
+        let err = String::from_utf8_lossy(&r.stderr);
+        Err(anyhow!("{}", err.lines().last().unwrap_or("failed")))
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    done
 }
 
 /// The geometry an edited design's relax starts from, in the frame of `current`.

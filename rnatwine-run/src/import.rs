@@ -886,24 +886,26 @@ fn render_locks(locks: &[Lock]) -> String {
 }
 
 /// The locked residues' atoms as read, residue number = design index + 1, chain A.
-/// The imported atoms of residues `idx` in the input frame, as the session reads them back:
-/// chain `A` + k holds design indices `10000 k` on, residue number = index in the block + 1.
+/// The imported atoms of residues `idx` in the input frame, numbered as
+/// [`rnatwine_core::io::side_atoms`] says.
 fn atoms_pdb(st: &Staged, idx: &std::collections::BTreeSet<usize>, what: &str) -> String {
-    let mut s = format!("REMARK   1 imported atoms of the {what}, in the input frame; chain A + k, residue = design index - 10000 k + 1\n");
+    use rnatwine_core::io::side_atoms;
+    let mut s = format!("{}\n", side_atoms::remark(what));
     let mut serial = 0;
     for &i in idx {
         let res = match st.seq[i] {
             b @ ('A' | 'C' | 'G' | 'U') => b.to_string(),
             _ => "N".into(),
         };
+        let (chain, num) = side_atoms::chain_residue(i);
         for (name, x) in &st.atoms[i] {
             serial += 1;
             let nm = if name.len() < 4 { format!(" {name:<3}") } else { name.clone() };
             let el = name.chars().find(|c| c.is_ascii_alphabetic()).unwrap_or('X');
             let _ = writeln!(
                 s,
-                "ATOM  {:>5} {nm:<4} {res:>3} {}{:>4}    {:>8.3}{:>8.3}{:>8.3}  1.00  0.00           {el}",
-                serial % 100_000, char::from(b'A' + u8::try_from(i / 10_000).unwrap_or(25).min(25)), i % 10_000 + 1, x[0], x[1], x[2]
+                "ATOM  {:>5} {nm:<4} {res:>3} {chain}{num:>4}    {:>8.3}{:>8.3}{:>8.3}  1.00  0.00           {el}",
+                serial % 100_000, x[0], x[1], x[2]
             );
         }
     }
@@ -922,6 +924,17 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
         Input::Oxrna { top, dat } => stage_oxrna(top, dat, opts.frame)?,
     };
     let n = st.seq.len();
+    // The design folder keeps atoms as read in PDB-format side files, whose coordinate columns
+    // hold -999.999 to 9999.999 A: an mmCIF input beyond them is refused before anything is
+    // written.
+    let (min, max) = rnatwine_pdb::write::PDB_COORD_RANGE;
+    let fits = |v: f64| (min..=max).contains(&((v * 1000.0).round() / 1000.0));
+    if let Some(v) = st.atoms.iter().flatten().flat_map(|(_, x)| *x).find(|&v| !fits(v)) {
+        bail!(
+            "the input's coordinates reach {v:.0} A, past what the design folder's atom files hold \
+             ({min} to {max} A); translate the structure toward the origin and import it again"
+        );
+    }
     if let Some(s) = &opts.sequence {
         let text = if Path::new(s).is_file() { std::fs::read_to_string(s)? } else { s.clone() };
         let seq: Vec<char> = text
@@ -1021,6 +1034,30 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     }
     stems.sort_unstable();
     stems.dedup();
+    // Loops whose letters do not pair (stamped rather than designed) and whose halves are not
+    // drawn paired, read from their context and the drawing: halves of a class's shape drawn
+    // together, each the other's nearest ([`kl_context::context_loops`]).
+    let mut crossing_left = crossing_left;
+    if judge {
+        let partner = kl_context::partner_of(n, &stems);
+        let mut free: Vec<bool> = partner.iter().map(|&p| p == usize::MAX).collect();
+        let taken = kept.iter().flat_map(InferredLoop::pairs).flat_map(|(a, b)| [a, b]);
+        for i in taken.chain(reserved.iter().copied()) {
+            if let Some(f) = free.get_mut(i) {
+                *f = false;
+            }
+        }
+        for (l, class) in kl_context::context_loops(&partner, &linked, &free, &st.site_nm) {
+            let inside =
+                |i: usize| (l.fwd.0..=l.fwd.1).contains(&i) || (l.rev.0..=l.rev.1).contains(&i);
+            // A crossing contact between the two halves is this loop drawn off register.
+            crossing_left.retain(|((a, b), _)| !(inside(*a) && inside(*b)));
+            kept.push(l);
+            loop_class.push(Some(class));
+            loop_context
+                .push("read from its context and the drawing; the letters do not pair".into());
+        }
+    }
     let loops = kept;
     for h in &halves {
         if h.key.parse::<usize>().is_ok_and(|k| (1..=loops.len()).contains(&k))
@@ -1562,7 +1599,8 @@ pub struct Comparison {
     pub rebuild: rnatwine_pdb::quality::Quality,
     /// C1' rms between input and rebuild after superposition, A.
     pub c1_rms: Option<f64>,
-    /// The rebuild written, `<name>_rebuild.pdb` in the input's numbering.
+    /// The rebuild written in the input's numbering: `<name>_rebuild.cif` for an mmCIF input
+    /// or a model larger than a PDB holds, `<name>_rebuild.pdb` otherwise.
     pub rebuild_path: PathBuf,
 }
 
@@ -1581,7 +1619,23 @@ pub fn rebuild_and_compare(
     let opts = crate::session::build_options(&files, flags, None, 1)?;
     let case =
         rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)?;
-    let out = r.paths.dat.with_file_name(format!("{}_rebuild.pdb", r.name));
+    // An mmCIF input's numbering (chain IDs, residue numbers) may not fit a PDB's columns, and
+    // a model past the coordinate columns does not either: those are written as mmCIF.
+    let cif_in = matches!(src, Input::Structure(p) if p.extension().is_some_and(|e| {
+        e.eq_ignore_ascii_case("cif") || e.eq_ignore_ascii_case("mmcif")
+    }));
+    let (min, max) = rnatwine_pdb::write::PDB_COORD_RANGE;
+    let span_a = (0..3)
+        .map(|k| {
+            let v = (0..case.pos_built.len()).map(|i| case.pos_built.row(i)[k]);
+            let (lo, hi) =
+                v.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+            (hi - lo) * rnatwine_core::units::OXU_TO_ANG
+        })
+        .fold(0.0f64, f64::max);
+    // Atoms sit within a few A of their nucleotide's centre; 50 A covers them.
+    let ext = if cif_in || span_a + 50.0 > max - min { "cif" } else { "pdb" };
+    let out = r.paths.dat.with_file_name(format!("{}_rebuild.{ext}", r.name));
     crate::session::export_pdb(&files, &case, &case.pos_built, flags, &out)?;
     crate::source_numbering::apply(&out, &files.dat, &case.pos_built, &case.pos_built)?;
     let rebuilt = pdbread::read_structure(&std::fs::read_to_string(&out)?)?;

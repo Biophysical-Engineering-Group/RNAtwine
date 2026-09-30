@@ -196,7 +196,7 @@ fn the_band_is_free_inside_and_penalised_outside() {
         let t = term_for(&pos, &segs, band);
         let bend = 180.0 - built_angle(&t);
         let (e, g) = t.energy_gradient(&pos);
-        if bend >= NATURAL_BEND_LO_DEG && bend <= NATURAL_BEND_HI_DEG {
+        if (NATURAL_BEND_LO_DEG..=NATURAL_BEND_HI_DEG).contains(&bend) {
             saw_inside = true;
             // Inside the band: exactly zero energy and exactly zero gradient.
             assert_eq!(e, 0.0, "bend {bend} is inside the band");

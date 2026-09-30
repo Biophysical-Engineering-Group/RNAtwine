@@ -5,7 +5,7 @@
 //! Heavier cases are `#[ignore]`d and run with
 //! `cargo test --release -p rnatwine-app --test params_rerun -- --ignored --nocapture`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rnatwine_core::config::{Config, Flags};
 use rnatwine_run::history::{compare, Entry, History};
@@ -34,7 +34,7 @@ fn scratch() -> PathBuf {
     d
 }
 
-fn solve(dat: &PathBuf, flags: &Flags, reference: Option<&PathBuf>) -> Solved {
+fn solve(dat: &Path, flags: &Flags, reference: Option<&PathBuf>) -> Solved {
     let files = DesignFiles::discover(dat).expect("discover");
     let refs = reference.map(|r| {
         let f = DesignFiles::discover(r).expect("reference");

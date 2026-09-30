@@ -173,8 +173,8 @@ fn a_capped_relaxation_reports_unconverged_rather_than_claiming_success() {
 fn out_of_scope_flags_are_all_off() {
     // These four must stay default-OFF: flipping one would silently change
     // every reference number.
-    assert!(!OPEN_AS_CLOSED);
-    assert!(!SEED_OPEN_LOOPS);
+    const { assert!(!OPEN_AS_CLOSED) };
+    const { assert!(!SEED_OPEN_LOOPS) };
     assert_eq!(POSE_MAX_ITER, 200_000, "must not drop below the 65563 fixed point");
     assert!((OPEN_APPROACH_FRAC - 1.0).abs() < f64::EPSILON);
 }

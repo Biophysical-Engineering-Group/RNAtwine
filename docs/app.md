@@ -73,9 +73,13 @@ is on screen, then the representation (**Coarse** / **Full atom**).
   choices. **Reset** also clears the other-isomer choices: the drawing has every clasp in its
   drawn isomer.
 - **Full atom** is the full-atom view (drawn ball-and-stick) of the current run's
-  coordinates, relaxed or initial as the switch says, built once and cached, so switching
-  representation re-solves and re-exports nothing. The build can be cancelled; a cancelled
-  build keeps no structure.
+  coordinates, relaxed or initial as the switch says. Each geometry's structure is built
+  once and kept (`session::PerGeometry`), so switching representation, or Relaxed / Initial
+  after both have been shown, re-solves and re-places nothing; a new run drops both. A switch
+  while a build runs lets it land and then builds the geometry on screen. Each costs about
+  2 kB per nucleotide, both together about 4 kB (a 720-nt tile 1.4 MB each, a 4,251-nt
+  triangle 8.3 MB each; a 100,000-nt tube would hold about 0.4 GB for both). The build can be cancelled; a cancelled build keeps
+  no structure.
 
 ### Tabs
 
@@ -129,23 +133,51 @@ faster than the calibration runs, which ran several at a time.
 
 ### The Adjust tab
 
-Adjust changes lengths in a pyFuRNAce design: a base pair added to or removed from a stem
-or dovetail, or an unpaired nucleotide in a linker, at the nucleotide selected in the view.
+Adjust changes lengths in a design: a base pair added to or removed from a helix (a stem or
+a dovetail), or an unpaired nucleotide in a linker, at the nucleotide selected in the view.
 Moving the spacing between crossovers away from multiples of 11 bp is how a design is made
 to curve, so no length is refused for that reason; whether it relaxes well is for the relax
-to show. Kissing loops, tetraloops, aptamers and other template motifs are not editable, and
-neither is a design without a pyFuRNAce `.json` (an imported structure).
+to show. Kissing-loop halves, alpha kissing-loop bulges, hairpin loops, locked motifs, and
+every fixed motif a pyFuRNAce `.json` declares (tetraloops, aptamers...) are not editable.
 
-**pyFuRNAce is not a dependency.** The edit is made by the user's own pyFuRNAce, run as a
-separate Python process (`rnatwine_run::adjust`). The tab looks for a Python that has it: the
+**Two engines** ("Edits by", chosen before a session starts; `rnatwine adjust --engine`):
+
+- **RNAtwine** (the default; `rnatwine_core::io::design_edit`). Any design, imported
+  structures included, with no Python and no start-up wait. It edits the design's own files
+  (`.dat`, `.top`, `.txt` with its pseudoknot table, `_forces.txt`, the locks, and an import's
+  manifest, loop and locked atoms and ligands) and follows pyFuRNAce's own drawing rules
+  where they can be stated without its grid. A helix edit: the added pair takes the frames
+  of the pair whose place it takes, and everything that pair encloses moves inward by
+  pyFuRNAce's local helix step (32.73 deg, rise 0.3287 units); a removal is the inverse, and a
+  dovetail may go to length 0. No covalent step or stem pair changes; the misfit goes into
+  the pairs and nicks crossing from inside to outside, kissing loops above all, as in
+  pyFuRNAce's own redraw. A linker nucleotide is drawn one single-strand step from its
+  neighbour; where its loop has an open step (a nick, a strand end, or a step drawn longer
+  than 1.15 nm), the chain between the edit and that step moves one step, as pyFuRNAce redraws
+  such a loop; otherwise only the linker's run is redrawn between its two ends, every step
+  ideal. On a pyFuRNAce design the index map, sequence, strands, structure and pseudoknot
+  table are pyFuRNAce's own for the same edit; the drawing is too for the helix edits of
+  6HB-C (21 in the dev test, within 3e-6 units, and a dovetail taken to length 0 within
+  2e-5) and the linker edits of 3Arm_new (up to a rigid motion of the whole design, which
+  pyFuRNAce holds in space by another part). It differs
+  where pyFuRNAce's grid order closes a cycle on a covalent step (it stretches crossover
+  steps in Elephant) or draws a linker without an open step (in 4arm_droplet it stretched a
+  step to 1.49 units and put a new nucleotide on its neighbour); there the native drawing
+  keeps every covalent step. A pyFuRNAce `.json` is not written by this engine; see Files.
+- **pyFuRNAce**: the user's own pyFuRNAce redraws the design from its `.json` after each edit,
+  for a pyFuRNAce design only. It is also the only way to grow a dovetail back from length 0,
+  which has no nucleotide to select.
+
+**pyFuRNAce is not a dependency.** Its engine runs the user's own pyFuRNAce as a separate
+Python process (`rnatwine_run::adjust`). The tab looks for a Python that has it: the
 path in its Python field (kept in the preferences file), then `RNATWINE_PYFURNACE_PYTHON`,
 an active conda environment, `python3` and `python` on `PATH`, and the usual conda and
 Homebrew locations with their environments. Without one the tab says where it looked and
-nothing else in RNAtwine is affected. The found version is checked against the versions whose
+RNAtwine's own engine and everything else are unaffected. The found version is checked against the versions whose
 `.json` RNAtwine reads (`pyfurnace_json::SUPPORTED_VERSIONS`); another version still runs, and
 the tab says it is untested.
 
-**How an edit is made.** `rnatwine-run/python/pyfurnace_edit.py`, embedded in the binary and
+**How pyFuRNAce makes an edit.** `rnatwine-run/python/pyfurnace_edit.py`, embedded in the binary and
 written to a temporary folder when a session starts, holds the design in memory and answers
 one JSON request per line. On opening it restores each cell's autopairing flag as the file
 has it (pyFuRNAce's own loader turns autopairing off on every cell with a saved pair map,
@@ -159,7 +191,9 @@ dovetail into a placeholder on a third strand without complaint); steps before i
 stem's last pair cannot be removed. A length-0 dovetail has no nucleotide to select, so it is
 not reachable from the view.
 Each reply carries the index map, old nucleotide to new (-1 for a removed one). About 0.05 s
-per edit on a 720-nt tile, 0.2 s at 4,000 nt, 1.7 s at 16,000 nt.
+per edit on a 720-nt tile, 0.2 s at 4,000 nt, 1.7 s at 16,000 nt, after a start-up of about
+a second. Both engines answer with the same index map, and an edit repeated in one request
+(clicks merged) is the same as the single edits one after another.
 
 **What is on screen afterwards.** The shape is carried across the edit
 (`adjust::carry_positions`): every nucleotide the edit keeps starts where it is on screen
@@ -173,6 +207,20 @@ A relax started from a carried shape can reach a different minimum from one star
 the drawing, so the result can depend on the order of the edits; Relax on the top bar
 relaxes the edited design from its drawing.
 
+**Quick relax** (on by default, under "relax after each edit"; the flag `quick_start`). The
+shape on screen is already relaxed, so the relax after an edit skips the start-up stages -
+the rigid-body stage, the domain-bend drive, the bending polish and the cage, rest,
+curvature-wall, axis-bend and twist-band continuations - and goes straight to the final
+relax. The model is the same bit for bit (each stage writes its assembled values back when it
+ends), so only the start differs; the curl polish and the stall kicks still follow a stalled
+relax. On a +1 bp edit of 6HB-C the relax took 5.5 s instead of 9.0 (energy +0.19%), and on
+the type-1 dimer 13.1 s instead of 25.6 (+0.88%), both converged with every loop formed. An
+assembly's one-copy reference relax, from the drawing, runs every stage either way, and so
+does every conformer of a junction-state search (after an edit that breaks the kept state):
+a carried shape is in at most one of the states. Turn it off to run every stage after each
+edit. A supplied start is never given the `clasp_isomer_other` turn: it carries the
+isomers it was relaxed in.
+
 **The view follows the selected pair.** With "keep the selected pair centred" on (the
 default), the orbit target glides (`Camera::glide_to`, time constant `GLIDE_TAU_S`) to the
 midpoint of the selected nucleotide and its partner (`scene::pair_partner`: its base pair,
@@ -181,7 +229,7 @@ relax moves it and as edits renumber it. Rotation and zoom are left alone, so th
 the pair. A pan (right- or shift-drag) stops the following until the next click or edit.
 
 **Repeated clicks.** `+1` and `-1` (or the `+`/`=` and `-` keys) act on the selected
-nucleotide, which follows each edit. Clicks made while an edit is with pyFuRNAce wait, merged
+nucleotide, which follows each edit. Clicks made while an edit is being made wait, merged
 when they repeat the same change (`adjust::queue_click`), and are renumbered by that edit's
 map when it lands (`adjust::renumber_queue`). The base choice sets what is added: a copy of
 the clicked pair or base, or one named.
@@ -192,7 +240,19 @@ design itself is never written. The saved loop roles are copied with it (a lengt
 not change the loop keys). Undo steps back one request at a time, the shape on screen with
 it. Save writes the edited design as a new folder beside the design's (`<name>_adj1`, ...),
 with `<name>.edits.json`, the edits that made it, which `pyfurnace_edit.py apply` replays
-onto the original. Stop adjusting reopens the design as it was. Opening another design ends
+onto the original. A native save of a pyFuRNAce design also writes its `.json` when pyFuRNAce
+is found: the edits log replayed through it (the numbering is the same), keeping only the
+`.json`, so the saved design opens in pyFuRNAce with the same sequence, strands and
+structure; the drawing stays RNAtwine's. Without pyFuRNAce the save says it wrote no `.json`.
+The design's cells whose pairing is off travel as drawn locks (`<name>.locks.toml`, naming
+the export's `pyfurnace_version`, each with the cell's own shape from the `.json` as
+`coords_nm`), so they are caged and checked exactly as before: an unedited working copy of
+the triangle relaxes byte for byte as the design does. Because a drawn lock's cage holds its
+own shape, an edit may move part of one (a kissing dimer's two halves sit on different
+helices), and the relax closes it, as after pyFuRNAce's own redraw; an import's lock, whose
+shape is its structure as read, still refuses that. A Stem or Dovetail cell with its pairing
+off stays editable: editing it turns its pairing on, as pyFuRNAce's own edit does, so its lock
+is released (the edit's line says so) and the edited design's relax no longer cages it. Stop adjusting reopens the design as it was. Opening another design ends
 the session.
 
 **With an assembly.** With copies or a tube or sheet set up in Assemble, the view shows the
@@ -210,9 +270,10 @@ Relax it first solves one copy alone to place the copies, which is most of an ed
 a large tile. Changing the Assemble setup takes effect at the next edit, which then starts
 from the new drawing.
 
-**Without the app.** `rnatwine adjust <design> --edit NT:DELTA ... --out DIR [--relax]
-[--pdb out.pdb]` runs the same path: each edit in turn, and with `--relax` a relax of the
-design first and one from the carried shape after each edit, each reported on one line.
+**Without the app.** `rnatwine adjust <design> --edit NT:DELTA ... --out DIR [--relax
+[--quick]] [--pdb out.pdb]` runs the same path: each edit in turn, and with `--relax` a relax
+of the design first and one from the carried shape after each edit, each reported on one
+line; `--quick` makes those after the edits quick relaxes, as the tab's default.
 
 ### UI invariants
 

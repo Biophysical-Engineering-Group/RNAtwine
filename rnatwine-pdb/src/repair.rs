@@ -70,6 +70,9 @@ pub struct LinkageRecord {
     pub note: String,
 }
 
+/// O3'(i)-P(i+1) distances, each as `(index, distance)`.
+pub type StepDistances = Vec<(usize, f64)>;
+
 /// O3'(i)-P(i+1) per consecutive pair, and which fall outside tolerance.
 ///
 /// Returns `(all_steps, out_of_tolerance)`, each as `(index, distance)`.
@@ -78,7 +81,7 @@ pub fn backbone_defects(
     atoms: &[Option<Residue>],
     chain_breaks: &[usize],
     tol_ang: f64,
-) -> (Vec<(usize, f64)>, Vec<(usize, f64)>) {
+) -> (StepDistances, StepDistances) {
     let mut d = Vec::new();
     let mut bad = Vec::new();
     for i in 0..atoms.len().saturating_sub(1) {

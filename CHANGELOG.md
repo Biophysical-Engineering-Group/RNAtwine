@@ -1,7 +1,76 @@
 # Changelog
 
 Versions follow the workspace `Cargo.toml`; the app bundle and the Python wheel read it
-from there. A release is cut by pushing a tag `v<version>` (`.github/workflows/release.yml`).
+from there. A release is cut by publishing a GitHub Release tagged `v<version>`, which runs
+CI and publishes the wheels (`.github/workflows/`).
+
+## Unreleased
+
+- **CI runs only on a published GitHub Release**, not on pushes or pull requests, and the
+  executable release workflow (`release.yml`) is removed: the CLI installs with `pip`
+  (`wheels.yml`, published to PyPI on a release), and the app is built from a checkout.
+
+- **Import reads stamped bKLs.** A bKL whose loop letters do not pair (stamped from a motif
+  template) is read from its context and the drawing: a 180KL hairpin half and a bKL strand
+  drawn within 1.5 nm, each the other's nearest (`source = "context"`). Two such bKLs in one
+  ROAD design and one in another now import; every other design imports as before. Other
+  classes are not read this way (two open 180KL halves of two layers sit as close).
+- **Import of designs of 10000 nt or more.** The atom side files numbered residues 1-10000 per
+  chain block, so residue 10000 overran the PDB's residue field and moved that line's
+  coordinates; the rebuild then failed as too wide for a PDB. Blocks are now 9999
+  (`rnatwine_core::io::side_atoms`), and older files read as written, the overrun line
+  skipped. An mmCIF input gets an mmCIF rebuild, and so does a model wider than a PDB holds.
+  A PDB now holds models up to about 11000 A wide (centred in the columns' range when
+  centring on the origin does not fit), where it held about 2000 A.
+
+- **Adjust edits natively** (`rnatwine_core::io::design_edit`), the default engine: no Python,
+  no start-up wait, and imported designs are editable. Helix and linker edits follow
+  pyFuRNAce's own drawing rules where they need no grid: on a pyFuRNAce design the index map,
+  sequence, strands, structure and pseudoknot table are pyFuRNAce's own, and so is the
+  drawing for 6HB-C's stem and dovetail edits and 3Arm_new's linker edits. Where pyFuRNAce's
+  grid order stretches a covalent step (Elephant's crossovers, 4arm_droplet's linkers) the
+  native drawing keeps every step. A native save of a pyFuRNAce design writes its `.json`
+  through pyFuRNAce when found. The pyFuRNAce engine stays (`--engine pyfurnace`, and a choice
+  in the tab). Native edits can take a dovetail to length 0, as pyFuRNAce's own length
+  setter can; the pyFuRNAce engine still keeps a dovetail's last pair. A Stem or Dovetail cell
+  with its pairing off is editable, and editing it releases its lock, as pyFuRNAce's edit
+  turns its pairing on. A lock carried from a pyFuRNAce cell keeps the cell's own shape
+  (`coords_nm` in `<name>.locks.toml`), so an edit may move part of it (a kissing dimer's
+  halves) and the relax restores it; an unedited working copy relaxes byte for byte as the
+  design does.
+- **(result)** The rigid-body (domain-bend) drive can no longer bend a helix past what the
+  relax can take on. Each stack's bend passes through a soft-knee limiter: exact up to
+  10 deg/bp, then saturating smoothly (`x / sqrt(1 + x^2)`) at 15 deg/bp, where ideal
+  duplexes still keep every backbone step within 0.86-1.28 of its length. Before, a one-pair
+  edit of 6HB-C drove four stacks to 71 deg/bp and its relax failed (E 4330, 2 clashes); now
+  it relaxes to E 267.2 with none, and the edited 6HB-C dimer to 431.7 instead of 501.2.
+  Designs whose drive stays under 10 deg/bp (the triangle, 27 loops closed or its default
+  roles, 3HT) relax exactly as before; 6HB-C (which uses 12.4) moves by 0.005 nm or less
+  against 7PTL and 7PTK, and the type-1 dimer is unchanged against 9SD9 (1.771 nm).
+- **Quick relax in Adjust**, on by default: the relax after an edit, from the shape on
+  screen, skips the start-up stages and runs the final relax on the same model (the flag
+  `quick_start`; `rnatwine adjust --relax --quick`). On a +1 bp edit of 6HB-C 5.5 s instead
+  of 9.0 (energy +0.19%); on the type-1 dimer 13.1 s instead of 25.6 (+0.88%). A
+  junction-state search always runs every stage.
+- **The domain-bend drive runs on the standing term threads** (from 1,000 nt), as the main
+  relax does: its stages take 30-34% less time, bit-identical (6HB-C dimer, Pentagon ring x5,
+  the triangle with either loop set; relaxes 6-10% faster overall).
+- **Full atom keeps both geometries**: switching Relaxed / Initial shows the structure
+  already built for each instead of placing the atoms again (about 2 kB per nucleotide per
+  geometry, 4 kB for both).
+- **(result)** A relax from a supplied start measures its gradient ratio against the built
+  geometry, as after the start-up stages. Measured against the start, a quick relax from a
+  shape already relaxed read as stalled and the curl polish ran to the iteration cap (480 s on
+  a 6HB-C tile).
+- `quick_start` now applies only to a start the caller supplies: an assembly relaxed from its
+  drawing, whose copies are placed as a start of the fold's own, runs every stage whatever
+  the flag (with the flag set, the Pentagon ring had relaxed to E 10,265 instead of 701.95).
+- **(result)** A relax from a supplied start no longer turns `clasp_isomer_other`'s clasps:
+  the start already carries them, and turning it again put each named clasp back in its drawn
+  isomer. Only Adjust supplies a start.
+- Clippy's default lint set is clean. The two lints that describe choices (index loops in
+  the physics code, argument counts on term constructors) are allowed once, with the
+  reasons, in the workspace `Cargo.toml`.
 
 ## 0.3.0 — 2026-09-30
 

@@ -12,7 +12,7 @@ Two front ends over one pipeline:
 
 | | what it is | needs a GPU |
 |---|---|---|
-| `rnatwine` | headless CLI: solve, report, export, import a PDB, grow assemblies, edit lengths through pyFuRNAce, A/B two parameter sets | no |
+| `rnatwine` | headless CLI: solve, report, export, import a PDB, grow assemblies, edit lengths (natively, or through pyFuRNAce), A/B two parameter sets | no |
 | `rnatwine-app` | desktop viewer (egui + wgpu): load or import, solve, assemble, edit lengths and watch them relax, view in 3D, export | yes |
 
 Both call the `rnatwine-run` crate, so a scripted run and a click in the app produce
@@ -44,11 +44,11 @@ the optimiser), so its numbers would not match a released wheel.
 A prebuilt wheel carries the compiled CLI and needs none of the above. One wheel per
 platform serves every Python version (tag `py3-none-<platform>`); Linux
 x86_64/aarch64, macOS arm64/x86_64 and Windows x64 wheels are built by
-`.github/workflows/wheels.yml` on a `v*` tag.
+`.github/workflows/wheels.yml` when a Release is published on GitHub.
 
-The GUI is not in the wheel. `rnatwine-app` is a separate artifact built by
-`release.yml`; the wheel names only `rnatwine-cli`, whose dependency tree CI checks
-is GUI-free.
+The GUI is not in the wheel, and is not published prebuilt: build it from a checkout
+(below). The wheel names only `rnatwine-cli`, whose dependency tree CI checks is
+GUI-free.
 
 ### From pyFuRNAce
 
@@ -130,7 +130,7 @@ rnatwine validate my_design.dat                   # built geometry against coval
 rnatwine ab my_design.dat --set kl_diag_scale=4.0 --expect "closes the clasp loop"
 rnatwine discover my_designs/                     # which designs in a folder will build
 rnatwine grow my_design.dat --copies 40 --target-mg-ml 50 --snapshot-dir out/grow
-rnatwine adjust my_design.dat --edit 407:+1 --relax --out out/adj   # length edits, via your pyFuRNAce
+rnatwine adjust my_design.dat --edit 407:+1 --relax --out out/adj   # length edits (any design; --engine pyfurnace for yours)
 ```
 
 `rnatwine <command> --help` documents every option. `--set key=value` overrides one
@@ -171,17 +171,9 @@ On macOS, build a double-clickable bundle instead:
 
 ### Running it
 
-A bundle you build yourself opens without a dialog. A bundle downloaded from the
-Releases page is ad-hoc signed, not notarised, so macOS refuses the first open:
-
-1. Double-click the app. macOS refuses it, offering only **Move to Trash** and
-   **Done**. Click **Done**.
-2. Open **System Settings → Privacy & Security** and scroll to the **Security**
-   section at the bottom.
-3. Click **Open Anyway**, enter your password, then **OK**.
-
-The Open Anyway button appears only after macOS has refused the app, and stays for
-about an hour. Linux and Windows releases are plain executables.
+A bundle you build yourself opens without a dialog. No prebuilt app or executable
+is published: the CLI installs with `pip`, and the app is built from a checkout as
+above.
 
 The app's tabs, panels and controls are described in [docs/app.md](docs/app.md).
 

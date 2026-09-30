@@ -414,6 +414,9 @@ pub struct Flags {
     pub stall_kick_nm: f64,
     /// Continue a stalled final relax with curl's exact gradient, before any stall kick.
     pub curl_polish: bool,
+    /// From a supplied start shape, skip the start-up stages and run the final relax on the
+    /// assembled model at once. Inert when the relax starts from the drawing.
+    pub quick_start: bool,
     /// Conformers of a junction-state search solved at once; 0 chooses from the model's size
     /// and the machine's cores (`session::conformer_workers`).
     pub junction_state_workers: usize,
@@ -643,6 +646,7 @@ impl Default for Flags {
             stall_kicks: 3,
             stall_kick_nm: 0.03,
             curl_polish: true,
+            quick_start: false,
             junction_state_workers: 0,
             junction_state_cut: 3.0,
             curl_scale: crate::units::CURL_SCALE,
@@ -745,6 +749,7 @@ impl Flags {
             stall_kicks: 0,
             stall_kick_nm: 0.03,
             curl_polish: false,
+            quick_start: false,
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
@@ -1907,6 +1912,21 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "quick_start",
+        get: |f| FlagValue::Bool(f.quick_start),
+        set: |f, v| v.boolean().map(|x| f.quick_start = x),
+        help: "pipeline - from a supplied start shape, skip the start-up stages",
+        note: Some(
+            "For a relax that continues from a shape already relaxed, as Adjust's after an \
+             edit: the rigid-body stage, the domain-bend drive, the bending polish and the \
+             cage, rest, curvature-wall, axis-bend and twist-band continuations are skipped, \
+             and the final relax runs at once on the assembled model. The model is the one the \
+             stages hand on, bit for bit, since each writes its assembled values back when it \
+             ends; only the start differs. Inert when the relax starts from the drawing: no \
+             start shape, nothing skipped.",
+        ),
+    },
+    FlagSpec {
         name: "curl_scale",
         get: |f| FlagValue::Float(f.curl_scale),
         set: |f, v| v.float().map(|x| f.curl_scale = x),
@@ -2391,10 +2411,11 @@ pub static FLAGS: &[FlagSpec] = &[
              physics: the schedule runs on a COPY of the model, the last stage is at the \
              assembled stiffness, the reported cage drift is the assertion that nothing \
              scaled reaches the relax that follows, and a handoff pose above the built energy \
-             is refused. The one place it does not reproduce upstream: the bend block's box \
-             bound at MAX_DEG_PER_BP is absent, because this L-BFGS takes no bounds - \
-             every stage instead reports the largest per-base-pair bend and how many stacks \
-             passed that limit, which is the measurement that says whether the bound bit.",
+             is refused. Upstream bounds the bend block with a box at MAX_DEG_PER_BP (5 deg/bp); \
+             this L-BFGS takes no bounds, so the bend passes through a soft-knee limiter \
+             instead (dombend::bounded_bend): exact to 10 deg/bp, saturating at 15, where the \
+             bend map stops giving a helix the relax can take on. Every stage reports the \
+             largest per-base-pair bend and how many stacks the limiter holds near 15.",
         ),
     },
     FlagSpec {

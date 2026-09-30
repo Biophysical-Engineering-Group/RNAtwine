@@ -151,7 +151,7 @@ fn turn_sites(a: [f64; 3], b: [f64; 3], out: [f64; 3], n: usize) -> Vec<[f64; 3]
     let straight =
         || (1..=n).map(|k| add(a, scale(sub(b, a), k as f64 / (n + 1) as f64))).collect();
     let ratio = chord / want;
-    if !(ratio < (n + 1) as f64) {
+    if ratio.is_nan() || ratio >= (n + 1) as f64 {
         return straight();
     }
     // `sin(theta) / sin(theta / (n+1))` falls from `n+1` at zero to zero at pi, so bisect.
@@ -389,8 +389,11 @@ fn write_design(dir: &Path, name: &str, plan: &Plan) -> Fixture {
     }
 }
 
+/// A loop's two halves, `(fwd, rev)`, as inclusive index ranges.
+type LoopHalves = ((usize, usize), (usize, usize));
+
 /// The `Pseudoknots info` literal, in the export's own Python dict syntax.
-fn pk_dict(keys: &[String], ranges: &[((usize, usize), (usize, usize))], d: Declare) -> String {
+fn pk_dict(keys: &[String], ranges: &[LoopHalves], d: Declare) -> String {
     let entries: Vec<String> = keys
         .iter()
         .zip(ranges)

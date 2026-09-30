@@ -6,13 +6,16 @@ use crate::model::kl_motif::{
 };
 use crate::units::COVALENT_STEP_MEDIAN_NM;
 
+/// A duplex fixture: positions, stem pairs, edge classes and edges.
+type DuplexFixture = (Positions, Vec<(usize, usize)>, Vec<EdgeClass>, Vec<(usize, usize)>);
+
 /// A straight duplex of `n_bp` pairs at exactly the A-form rung and the median covalent
 /// step: strand I is `0..n_bp` along +z, strand J is `n_bp..2*n_bp` beside it, so pair `k`
 /// is `(k, 2*n_bp - 1 - k)` and the two strands run antiparallel as a real design does.
 ///
 /// The two strands are separate chains, so there is no step joining index `n_bp - 1` to
 /// `n_bp`: a duplex is two strands, and a joining step would be a hairpin turn.
-fn duplex(n_bp: usize) -> (Positions, Vec<(usize, usize)>, Vec<EdgeClass>, Vec<(usize, usize)>) {
+fn duplex(n_bp: usize) -> DuplexFixture {
     let rise = COVALENT_STEP_MEDIAN_NM;
     let mut rows = Vec::new();
     for k in 0..n_bp {
@@ -171,10 +174,12 @@ fn the_derived_limits_match_their_documented_formulae() {
     );
     // The reach limit must admit the stretched flank-into-loop step of a deposited loop,
     // or every motif-caged loop reads as design-placed.
-    assert!(
-        REACH_INTRA_NM > crate::model::kl_motif::KL_MOTIF_FLANK_STEP_INTO_LOOP_NM,
-        "intra reach must sit above the deposited flank step"
-    );
+    const {
+        assert!(
+            REACH_INTRA_NM > crate::model::kl_motif::KL_MOTIF_FLANK_STEP_INTO_LOOP_NM,
+            "intra reach must sit above the deposited flank step"
+        )
+    };
 }
 
 #[test]

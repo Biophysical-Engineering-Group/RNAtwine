@@ -179,7 +179,7 @@ fn a_zero_bend_build_bent_equals_the_trimmed_unbent_duplex() {
     let mut j = 0;
     for i in 0..full.len() {
         let (s, r) = (full.strand[i], full.resnum[i]);
-        let keep = (s == 'A' && r >= PAD_5P_NT + 1 && r <= PAD_5P_NT + seq.len())
+        let keep = (s == 'A' && r > PAD_5P_NT && r <= PAD_5P_NT + seq.len())
             || (s == 'B' && r >= 1 && r <= seq.len());
         if !keep {
             continue;

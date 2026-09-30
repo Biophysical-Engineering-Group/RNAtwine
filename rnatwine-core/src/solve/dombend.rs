@@ -1,14 +1,17 @@
 //! Domains as rigid bodies with a per-stack bend on top: six parameters per domain, two per
 //! helical stack, three per unpaired nucleotide left loose; ungrouped, eight per stack (the
 //! bending polish). The bend parameters are a Cartesian vector in degrees of TOTAL stack
-//! bend; the map is isometric only up to [`crate::model::bending::MAX_DEG_PER_BP`], which
-//! is reported, not enforced (this L-BFGS takes no bounds).
+//! bend. Each stack's vector passes through [`bounded_bend`], a soft-knee limiter that keeps
+//! its direction, leaves it exact below [`DRIVE_BEND_KNEE`] of the limit and saturates it
+//! smoothly at [`DRIVE_BEND_LIMIT_DEG_PER_BP`], past which the map no longer gives a helix
+//! the relax can take on; no parameter value hands on a stack bent past it. The L-BFGS here
+//! takes no bounds; the map is the bound.
 //!
 //! Long-form notes: docs/term_reference.md
 
 use crate::geom::{sub, Positions, Vec3};
 use crate::linalg::{add, cross, mat_vec, transpose, Mat3};
-use crate::model::bending::{self, BendPre, MAX_DEG_PER_BP, MIN_FRAC_FIXED};
+use crate::model::bending::{self, BendPre, MIN_FRAC_FIXED};
 use crate::model::helixfit;
 use crate::solve::elastic::{ElasticModel, RelaxResult};
 use crate::solve::lbfgs::{self, Options};
@@ -37,7 +40,61 @@ struct Stack {
     pre: BendPre,
     /// Centroid of the stack's built coordinates, nm.
     cen: Vec3,
+    /// Largest total bend the stack's parameters can apply, degrees ([`bend_limit_deg`]).
+    limit_deg: f64,
 }
+
+/// The drive's bend limit, degrees per base-pair step. Not [`bending::MAX_DEG_PER_BP`], which is where
+/// the map's width and contour errors reach about 1%: this is where the map stops giving a
+/// helix the relax can take on. Measured on ideal duplexes of 4 to 16 bp: at 15 deg/bp every
+/// backbone step is within 0.86-1.28 of its unbent length (inside the covalent band) and
+/// sites not neighbours on a strand stay at 0.52 of their unbent closest approach or more; by
+/// 20 deg/bp an 11-bp stack curls onto itself (0.31; 0.27 at 16 bp), and at 70, as an unbounded drive reached
+/// on a one-pair edit of a six-helix bundle, steps run 0.45-2.39.
+pub const DRIVE_BEND_LIMIT_DEG_PER_BP: f64 = 15.0;
+
+/// Where the bound starts to act, as a fraction of [`DRIVE_BEND_LIMIT_DEG_PER_BP`]: below it
+/// the drive's bend is the parameter itself, exactly, so a design that never bends a stack
+/// this far drives as it did before the bound existed.
+pub const DRIVE_BEND_KNEE: f64 = 2.0 / 3.0;
+
+/// A stack's largest total bend, degrees: [`DRIVE_BEND_LIMIT_DEG_PER_BP`] over each of its
+/// `n_bp - 1` steps, the measure [`DomainBendModel::shape`] reports per base pair.
+#[must_use]
+pub fn bend_limit_deg(n_bp: usize) -> f64 {
+    DRIVE_BEND_LIMIT_DEG_PER_BP * (n_bp.max(2) - 1) as f64
+}
+
+/// The bend a stack's parameters `p` (degrees of total bend) apply, and its Jacobian
+/// `d(applied)/d(p)`: a soft-knee limiter on the magnitude `r`, direction kept. Up to the
+/// knee `k = DRIVE_BEND_KNEE * limit` the bend is `p`, exactly; beyond it the magnitude is
+/// `k + w y / sqrt(1 + y^2)`, `w = limit - k`, `y = (r - k) / w`, which meets the identity
+/// with equal first and second derivatives (the curve is odd) and stays below `limit` for
+/// every `p`. Algebraic rather than `tanh`: its radial slope `(1 + y^2)^(-3/2)` falls off as a
+/// power, so a stack whose parameter has run far past the limit is still pulled back when the
+/// energy wants less bend. The Jacobian is `f (I - u u^T) + m' u u^T`, with `u = p / r`,
+/// `f = m / r` and `m'` that slope; the identity at and below the knee.
+#[must_use]
+pub fn bounded_bend(p: [f64; 2], limit: f64) -> ([f64; 2], [[f64; 2]; 2]) {
+    let r = p[0].hypot(p[1]);
+    let knee = DRIVE_BEND_KNEE * limit;
+    if r <= knee {
+        return (p, [[1.0, 0.0], [0.0, 1.0]]);
+    }
+    let w = limit - knee;
+    let y = (r - knee) / w;
+    let s = 1.0 / y.mul_add(y, 1.0).sqrt();
+    let m = w.mul_add(y * s, knee);
+    let f = m / r;
+    let dm = s * s * s;
+    let u = [p[0] / r, p[1] / r];
+    let d = dm - f;
+    let jac = [[f + d * u[0] * u[0], d * u[0] * u[1]], [d * u[1] * u[0], f + d * u[1] * u[1]]];
+    ([p[0] * f, p[1] * f], jac)
+}
+
+/// An evaluation of the elastic model: energy and Cartesian gradient at a position set.
+pub type Eval<'e> = dyn FnMut(&Positions) -> (f64, Vec<f64>) + 'e;
 
 /// Domains rigid, stacks bendable, loose nucleotides free.
 ///
@@ -228,7 +285,8 @@ impl DomainBendModel {
     fn stack_local(&self, k: usize, q: &[f64]) -> Vec<Vec3> {
         let s = &self.stacks[k];
         let off = self.bend_offset() + 2 * k;
-        let bent = bending::bend_core(q[off], q[off + 1], &s.pre);
+        let ([bx, by], _) = bounded_bend([q[off], q[off + 1]], s.limit_deg);
+        let bent = bending::bend_core(bx, by, &s.pre);
         // Canonical -> design frame, then centred on the stack's own built centroid: the
         // domain transform below rotates about the DOMAIN, so the stack's placement has
         // to be expressed as an offset from where it was built.
@@ -302,6 +360,44 @@ impl DomainBendModel {
     /// Energy and its gradient with respect to the reduced parameters: analytic except the bend
     /// map's own Jacobian, central differences over [`bending::bend_core`].
     pub fn energy_gradient(&mut self, q: &[f64]) -> (f64, Vec<f64>) {
+        let (pre, pos) = self.cartesian(q);
+        let (e, gc) = self.elastic.energy_gradient(&pos);
+        (e, self.reduce(q, &pre, gc))
+    }
+
+    /// [`Self::energy_gradient`] with the elastic model's energy and Cartesian gradient taken
+    /// from `eval` ([`Self::with_evaluator`]'s): the same arithmetic on the same values.
+    pub fn energy_gradient_via(&self, q: &[f64], eval: &mut Eval<'_>) -> (f64, Vec<f64>) {
+        let (pre, pos) = self.cartesian(q);
+        let (e, gc) = eval(&pos);
+        (e, self.reduce(q, &pre, gc))
+    }
+
+    /// Run `f` with this model and an evaluation of its elastic model
+    /// ([`ElasticModel::with_evaluator`]): from [`crate::solve::pool::POOL_MIN_NT`] nucleotides
+    /// the attached terms run on threads that stand for the call, bit-identical to
+    /// [`Self::energy_gradient`]. The elastic model is lent to the evaluation for the call and
+    /// a model with no vertices stands in its place, so `f`
+    /// reaches the energy only through the evaluation, as [`Self::energy_gradient_via`] does.
+    /// A panic in `f` leaves the stand-in; the drive's model is its own copy, dropped with it.
+    pub fn with_evaluator<R>(&mut self, f: impl FnOnce(&Self, &mut Eval<'_>) -> R) -> R {
+        let mut elastic = std::mem::replace(&mut self.elastic, ElasticModel::detached());
+        let out = {
+            let this: &Self = self;
+            elastic.with_evaluator(|eval| {
+                f(this, &mut |p: &Positions| {
+                    let o = eval(p);
+                    (o.energy, o.grad)
+                })
+            })
+        };
+        self.elastic = elastic;
+        out
+    }
+
+    /// The layout at `q` before the copy poses (`pre`) and after them (`pos`, the positions
+    /// the elastic model is evaluated at); both the same without a copy block.
+    fn cartesian(&self, q: &[f64]) -> (Positions, Positions) {
         let pre = self.layout(q);
         let pos = if self.n_copy() == 0 {
             pre.clone()
@@ -317,7 +413,12 @@ impl DomainBendModel {
             }
             p
         };
-        let (e, gc) = self.elastic.energy_gradient(&pos);
+        (pre, pos)
+    }
+
+    /// The gradient with respect to the reduced parameters at `q`, from the Cartesian one `gc`
+    /// at [`Self::cartesian`]'s positions, whose pre-copy layout is `pre`.
+    fn reduce(&self, q: &[f64], pre: &Positions, gc: Vec<f64>) -> Vec<f64> {
         let mut g = vec![0.0; self.n_param()];
         // The copy block first, from the Cartesian gradient and the lever arms of the geometry it
         // moved; then that gradient pulled back through each copy's rotation for every block below.
@@ -363,8 +464,8 @@ impl DomainBendModel {
             for &k in &self.groups[d] {
                 let s = &self.stacks[k];
                 let local = self.stack_local(k, q);
-                let (_, dbx, dby) =
-                    bending::bend_vector_jac(q[bo + 2 * k], q[bo + 2 * k + 1], &s.pre);
+                let ([bx, by], jb) = bounded_bend([q[bo + 2 * k], q[bo + 2 * k + 1]], s.limit_deg);
+                let (_, dbx, dby) = bending::bend_vector_jac(bx, by, &s.pre);
                 let (mut fsum, mut tau) = ([0.0_f64; 3], [0.0_f64; 3]);
                 let (mut gbx, mut gby) = (0.0_f64, 0.0_f64);
                 for (m, &nt) in s.idx.iter().enumerate() {
@@ -387,8 +488,9 @@ impl DomainBendModel {
                         gby += ry[c] * rtf[c] / ANG_PER_NM;
                     }
                 }
-                g[bo + 2 * k] = gbx;
-                g[bo + 2 * k + 1] = gby;
+                // Back through the bound: the gradient above is in the applied bend.
+                g[bo + 2 * k] = jb[0][0] * gbx + jb[1][0] * gby;
+                g[bo + 2 * k + 1] = jb[0][1] * gbx + jb[1][1] * gby;
                 // The stack's own rotation is the domain's, so its torque adds directly;
                 // its translation depends on the domain rotation through the lever arm
                 // from the domain centroid, which is the cross-product term.
@@ -420,35 +522,46 @@ impl DomainBendModel {
             g[lo + 3 * m + 1] = gc[3 * nt + 1];
             g[lo + 3 * m + 2] = gc[3 * nt + 2];
         }
-        (e, g)
+        g
     }
 
-    /// Per-stack bend magnitude and curvature at one iterate; `at_limit` counts stacks past
-    /// [`MAX_DEG_PER_BP`], where the bend map stops being isometric.
+    /// The applied bend per base pair at one iterate: its largest over the stacks, and how
+    /// many stacks the bound holds near the limit ([`NEAR_LIMIT_FRACTION`] of it or more).
     #[must_use]
     pub fn shape(&self, q: &[f64]) -> BendShape {
         let bo = self.bend_offset();
         let mut worst = 0.0_f64;
-        let mut n_at_limit = 0;
+        let mut n_near_limit = 0;
+        let mut ratio = 0.0_f64;
         for (k, s) in self.stacks.iter().enumerate() {
-            let mag = q[bo + 2 * k].hypot(q[bo + 2 * k + 1]);
-            let per_bp = mag / (s.n_bp.max(2) - 1) as f64;
+            let p = [q[bo + 2 * k], q[bo + 2 * k + 1]];
+            ratio = ratio.max(p[0].hypot(p[1]) / s.limit_deg);
+            let ([bx, by], _) = bounded_bend(p, s.limit_deg);
+            let per_bp = bx.hypot(by) / (s.n_bp.max(2) - 1) as f64;
             worst = worst.max(per_bp);
-            if per_bp > MAX_DEG_PER_BP {
-                n_at_limit += 1;
+            if per_bp >= NEAR_LIMIT_FRACTION * DRIVE_BEND_LIMIT_DEG_PER_BP {
+                n_near_limit += 1;
             }
         }
-        BendShape { max_deg_per_bp: worst, n_at_limit }
+        BendShape { max_deg_per_bp: worst, n_near_limit, max_param_over_limit: ratio }
     }
 }
+
+/// The fraction of [`DRIVE_BEND_LIMIT_DEG_PER_BP`] from which [`DomainBendModel::shape`]
+/// counts a stack as held near the limit: a stack there wants more bend than the drive gives.
+pub const NEAR_LIMIT_FRACTION: f64 = 0.9;
 
 /// What the bend block came to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BendShape {
-    /// Largest per-base-pair bend over the stacks, degrees.
+    /// Largest applied per-base-pair bend over the stacks, degrees; at most
+    /// [`DRIVE_BEND_LIMIT_DEG_PER_BP`].
     pub max_deg_per_bp: f64,
-    /// Stacks past [`MAX_DEG_PER_BP`], where the map is no longer isometric.
-    pub n_at_limit: usize,
+    /// Stacks at [`NEAR_LIMIT_FRACTION`] of [`DRIVE_BEND_LIMIT_DEG_PER_BP`] or more.
+    pub n_near_limit: usize,
+    /// The largest stack bend PARAMETER over its limit: how far past the limit the energy has
+    /// pushed a stack.
+    pub max_param_over_limit: f64,
 }
 
 /// One [`Stack`] per segment: its helix fit, canonical bend setup and centroid. Shared by
@@ -479,6 +592,7 @@ fn build_stacks(segments: &[Vec<(usize, usize)>], pos0: &Positions) -> crate::Re
             tra: fit.translation,
             pre,
             cen,
+            limit_deg: bend_limit_deg(seg.len()),
         });
     }
     Ok(stacks)
@@ -646,7 +760,7 @@ pub fn relax_dombend_q(
 /// Hands an outer observer each iterate of a reduced solve as positions, built only when it
 /// reads them ([`lbfgs::Observer::wants_x`]); records a stop it asks for.
 struct Forward<'a, 'o> {
-    model: &'a std::cell::RefCell<&'a mut DomainBendModel>,
+    model: &'a DomainBendModel,
     scales: &'a [f64],
     outer: &'o mut dyn lbfgs::Observer,
     cancelled: bool,
@@ -657,7 +771,7 @@ impl Forward<'_, '_> {
         let flat;
         let x: &[f64] = if self.outer.wants_x(p.n_iter) {
             let q: Vec<f64> = p.x.iter().zip(self.scales).map(|(z, s)| z * s).collect();
-            flat = self.model.borrow().positions(&q);
+            flat = self.model.positions(&q);
             flat.as_slice()
         } else {
             &[]
@@ -693,7 +807,6 @@ pub fn relax_dombend_q_observed(
     outer: &mut dyn lbfgs::Observer,
 ) -> Option<(RelaxResult, Vec<f64>)> {
     let q0 = q_init.map_or_else(|| model.zero_params(), <[f64]>::to_vec);
-    let e0 = model.energy_gradient(&q0).0;
     let s = if precondition { model.domain_scales() } else { vec![1.0; model.n_param()] };
     let z0: Vec<f64> = q0.iter().zip(&s).map(|(q, s)| q / s).collect();
     let opt = Options {
@@ -704,55 +817,56 @@ pub fn relax_dombend_q_observed(
         maxfun: maxiter * 2,
         ..Options::default()
     };
-    let mut work = q0.clone();
-    let cell = std::cell::RefCell::new(&mut *model);
-    let mut fwd = Forward { model: &cell, scales: &s, outer, cancelled: false };
-    let out = lbfgs::minimize_observed(
-        |z: &[f64], g: &mut [f64]| {
-            for ((w, zi), si) in work.iter_mut().zip(z).zip(&s) {
-                *w = zi * si;
-            }
-            let (e, gg) = cell.borrow_mut().energy_gradient(&work);
-            for ((gi, ggi), si) in g.iter_mut().zip(&gg).zip(&s) {
-                *gi = ggi * si;
-            }
-            e
-        },
-        &z0,
-        &opt,
-        &mut fwd,
-    );
-    let res = match out {
-        lbfgs::Outcome::Completed(r) => *r,
-        lbfgs::Outcome::Cancelled { .. } => return None,
-    };
-    let mut guard = cell.borrow_mut();
-    let model: &mut DomainBendModel = &mut guard;
-    let x: Vec<f64> = res.x.iter().zip(&s).map(|(z, s)| z * s).collect();
-    let (e, g) = model.energy_gradient(&x);
-    let pos = model.positions(&x);
-    let grad_inf = g.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let msg = res.exit.message();
-    let up = msg.to_uppercase();
-    let hit_cap = up.contains("ITERATION") && up.contains("LIMIT");
-    let ok = res.exit.success();
-    Some((
-        RelaxResult {
-            ok,
-            pos,
-            energy: e,
-            energy0: e0,
-            grad_norm: grad_inf,
-            grad_norm0: f64::NAN,
-            n_iter: res.n_iter,
-            n_fev: res.n_fev,
-            message: msg,
-            termination: crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_inf)),
-            stalled: false,
-            per_vertex_energy: None,
-        },
-        x,
-    ))
+    // The whole solve on one evaluation: the terms stand on their threads throughout.
+    model.with_evaluator(|model, eval| {
+        let e0 = model.energy_gradient_via(&q0, eval).0;
+        let mut work = q0.clone();
+        let mut fwd = Forward { model, scales: &s, outer, cancelled: false };
+        let out = lbfgs::minimize_observed(
+            |z: &[f64], g: &mut [f64]| {
+                for ((w, zi), si) in work.iter_mut().zip(z).zip(&s) {
+                    *w = zi * si;
+                }
+                let (e, gg) = model.energy_gradient_via(&work, eval);
+                for ((gi, ggi), si) in g.iter_mut().zip(&gg).zip(&s) {
+                    *gi = ggi * si;
+                }
+                e
+            },
+            &z0,
+            &opt,
+            &mut fwd,
+        );
+        let res = match out {
+            lbfgs::Outcome::Completed(r) => *r,
+            lbfgs::Outcome::Cancelled { .. } => return None,
+        };
+        let x: Vec<f64> = res.x.iter().zip(&s).map(|(z, s)| z * s).collect();
+        let (e, g) = model.energy_gradient_via(&x, eval);
+        let pos = model.positions(&x);
+        let grad_inf = g.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let msg = res.exit.message();
+        let up = msg.to_uppercase();
+        let hit_cap = up.contains("ITERATION") && up.contains("LIMIT");
+        let ok = res.exit.success();
+        Some((
+            RelaxResult {
+                ok,
+                pos,
+                energy: e,
+                energy0: e0,
+                grad_norm: grad_inf,
+                grad_norm0: f64::NAN,
+                n_iter: res.n_iter,
+                n_fev: res.n_fev,
+                message: msg,
+                termination: crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_inf)),
+                stalled: false,
+                per_vertex_energy: None,
+            },
+            x,
+        ))
+    })
 }
 
 /// Iteration cap of one stage of the domain-bend drive when a config sets none: a cap, not
@@ -955,7 +1069,8 @@ impl BendStageReport {
         for s in &self.stages {
             out.push(format!(
                 "cage x{:<8.4} ({:>9.1} pN/nm) {:>7} / {} iteration(s) [{}]  E {:>16.3}  \
-                 |g| {:.3e}  bend max {:.3} deg/bp, {} past the isometric limit",
+                 |g| {:.3e}  bend max {:.3} deg/bp, {} near the {DRIVE_BEND_LIMIT_DEG_PER_BP} limit \
+                 (parameter up to {:.2}x it)",
                 s.scale,
                 s.k_cage,
                 s.n_iter,
@@ -964,7 +1079,8 @@ impl BendStageReport {
                 s.energy,
                 s.grad_inf,
                 s.shape.max_deg_per_bp,
-                s.shape.n_at_limit
+                s.shape.n_near_limit,
+                s.shape.max_param_over_limit
             ));
             out.push(format!(
                 "    exit          {} at {} iteration(s) in {} block(s) over {:.2} s; \
@@ -1049,10 +1165,12 @@ fn rmsd_nm(a: &Positions, b: &Positions) -> f64 {
 /// Watches a stage in flight and stops it once it stops paying for itself: every
 /// [`DOM_BEND_STAGE_BLOCK`] iterations it compares the block's energy drop per iteration
 /// with the stage's opening rate. On `Control::Stop` the stage hands on the observer's copy.
-struct StallWatch<'a, 'o> {
+struct StallWatch<'a, 'o, 'e> {
     /// The fold's own observer, seeing every iterate first ([`Forward`]).
     fwd: Forward<'a, 'o>,
-    model: &'a std::cell::RefCell<&'a mut DomainBendModel>,
+    model: &'a DomainBendModel,
+    /// The stage's evaluation, shared with its minimisation (never at the same time).
+    eval: &'a std::cell::RefCell<&'a mut Eval<'e>>,
     scales: &'a [f64],
     block: usize,
     frac: f64,
@@ -1065,7 +1183,7 @@ struct StallWatch<'a, 'o> {
     trace: Vec<BendBlockRow>,
 }
 
-impl lbfgs::Observer for StallWatch<'_, '_> {
+impl lbfgs::Observer for StallWatch<'_, '_, '_> {
     fn on_iterate(&mut self, p: &lbfgs::Progress<'_>) -> lbfgs::Control {
         if self.fwd.forward(p) == lbfgs::Control::Stop {
             return lbfgs::Control::Stop;
@@ -1076,8 +1194,8 @@ impl lbfgs::Observer for StallWatch<'_, '_> {
         let span = p.n_iter - self.n_mark;
         let rate = (self.e_mark - p.energy) / span as f64;
         let q: Vec<f64> = p.x.iter().zip(self.scales).map(|(z, s)| z * s).collect();
-        let pos = self.model.borrow().positions(&q);
-        let frac = descent_fraction(&mut self.model.borrow_mut(), &q);
+        let pos = self.model.positions(&q);
+        let frac = descent_fraction(self.model, &q, &mut **self.eval.borrow_mut());
         self.trace.push(BendBlockRow {
             n_iter: p.n_iter,
             energy: p.energy,
@@ -1142,86 +1260,90 @@ fn run_stage(
         maxfun: maxiter * 2,
         ..Options::default()
     };
-    let e0 = dm.energy_gradient(&q0).0;
-    let pos0 = dm.positions(&q0);
-    // The reborrow lives only as long as this block, so `dm` is usable again after it.
-    let cell = std::cell::RefCell::new(&mut *dm);
-    let (z, n_iter, n_fev, exit, msg, ok, rate_first, rate_last, trace) = {
-        let mut watch = StallWatch {
-            fwd: Forward { model: &cell, scales: &s, outer, cancelled: false },
-            model: &cell,
-            scales: &s,
-            block,
-            frac: stall_frac,
-            e_mark: e0,
-            n_mark: 0,
-            pos_mark: pos0,
-            z_mark: z0.clone(),
-            rate_first: f64::NAN,
-            rate_last: f64::NAN,
-            trace: Vec::new(),
-        };
-        let mut work = q0.clone();
-        let out = lbfgs::minimize_observed(
-            |z: &[f64], g: &mut [f64]| {
-                for ((w, zi), si) in work.iter_mut().zip(z).zip(&s) {
-                    *w = zi * si;
+    // The whole stage on one evaluation: the terms stand on their threads throughout, and
+    // the stall watch's own evaluations share them.
+    dm.with_evaluator(|dm, eval| {
+        let eval = std::cell::RefCell::new(eval);
+        let e0 = dm.energy_gradient_via(&q0, &mut **eval.borrow_mut()).0;
+        let pos0 = dm.positions(&q0);
+        let (z, n_iter, n_fev, exit, msg, ok, rate_first, rate_last, trace) = {
+            let mut watch = StallWatch {
+                fwd: Forward { model: dm, scales: &s, outer, cancelled: false },
+                model: dm,
+                eval: &eval,
+                scales: &s,
+                block,
+                frac: stall_frac,
+                e_mark: e0,
+                n_mark: 0,
+                pos_mark: pos0,
+                z_mark: z0.clone(),
+                rate_first: f64::NAN,
+                rate_last: f64::NAN,
+                trace: Vec::new(),
+            };
+            let mut work = q0.clone();
+            let out = lbfgs::minimize_observed(
+                |z: &[f64], g: &mut [f64]| {
+                    for ((w, zi), si) in work.iter_mut().zip(z).zip(&s) {
+                        *w = zi * si;
+                    }
+                    let (e, gg) = dm.energy_gradient_via(&work, &mut **eval.borrow_mut());
+                    for ((gi, ggi), si) in g.iter_mut().zip(&gg).zip(&s) {
+                        *gi = ggi * si;
+                    }
+                    e
+                },
+                &z0,
+                &opt,
+                &mut watch,
+            );
+            let (z, n_iter, n_fev, exit, msg, ok) = match out {
+                lbfgs::Outcome::Completed(r) => {
+                    let hit = r.n_iter >= maxiter;
+                    let e = if hit { StageExit::Cap } else { StageExit::Solver };
+                    (r.x, r.n_iter, r.n_fev, e, r.exit.message(), r.exit.success())
                 }
-                let (e, gg) = cell.borrow_mut().energy_gradient(&work);
-                for ((gi, ggi), si) in g.iter_mut().zip(&gg).zip(&s) {
-                    *gi = ggi * si;
-                }
-                e
-            },
-            &z0,
-            &opt,
-            &mut watch,
-        );
-        let (z, n_iter, n_fev, exit, msg, ok) = match out {
-            lbfgs::Outcome::Completed(r) => {
-                let hit = r.n_iter >= maxiter;
-                let e = if hit { StageExit::Cap } else { StageExit::Solver };
-                (r.x, r.n_iter, r.n_fev, e, r.exit.message(), r.exit.success())
-            }
-            lbfgs::Outcome::Cancelled { .. } if watch.fwd.cancelled => return None,
-            lbfgs::Outcome::Cancelled { n_iter, n_fev } => (
-                watch.z_mark.clone(),
-                n_iter,
-                n_fev,
-                StageExit::Stalled,
-                "STOP: STAGE PROGRESS BELOW THE DRIVE'S OWN RATE TEST",
-                false,
-            ),
+                lbfgs::Outcome::Cancelled { .. } if watch.fwd.cancelled => return None,
+                lbfgs::Outcome::Cancelled { n_iter, n_fev } => (
+                    watch.z_mark.clone(),
+                    n_iter,
+                    n_fev,
+                    StageExit::Stalled,
+                    "STOP: STAGE PROGRESS BELOW THE DRIVE'S OWN RATE TEST",
+                    false,
+                ),
+            };
+            let StallWatch { rate_first, rate_last, trace, .. } = watch;
+            (z, n_iter, n_fev, exit, msg, ok, rate_first, rate_last, trace)
         };
-        let StallWatch { rate_first, rate_last, trace, .. } = watch;
-        (z, n_iter, n_fev, exit, msg, ok, rate_first, rate_last, trace)
-    };
-    let q: Vec<f64> = z.iter().zip(&s).map(|(z, s)| z * s).collect();
-    let (e, g) = cell.borrow_mut().energy_gradient(&q);
-    let pos = cell.borrow().positions(&q);
-    let grad_inf = g.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    // A stalled stage is a bounded stop short of a minimum, which is what iteration_cap
-    // already means; `exit` says which bound it was.
-    let termination = if exit == StageExit::Stalled {
-        crate::model::Termination::IterationCap
-    } else {
-        crate::model::Termination::classify(exit == StageExit::Cap, msg, ok, Some(grad_inf))
-    };
-    let res = RelaxResult {
-        ok,
-        pos,
-        energy: e,
-        energy0: e0,
-        grad_norm: grad_inf,
-        grad_norm0: f64::NAN,
-        n_iter,
-        n_fev,
-        message: msg,
-        termination,
-        stalled: exit == StageExit::Stalled,
-        per_vertex_energy: None,
-    };
-    Some(StageRun { res, q, exit, rate_first, rate_last, trace })
+        let q: Vec<f64> = z.iter().zip(&s).map(|(z, s)| z * s).collect();
+        let (e, g) = dm.energy_gradient_via(&q, &mut **eval.borrow_mut());
+        let pos = dm.positions(&q);
+        let grad_inf = g.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        // A stalled stage is a bounded stop short of a minimum, which is what iteration_cap
+        // already means; `exit` says which bound it was.
+        let termination = if exit == StageExit::Stalled {
+            crate::model::Termination::IterationCap
+        } else {
+            crate::model::Termination::classify(exit == StageExit::Cap, msg, ok, Some(grad_inf))
+        };
+        let res = RelaxResult {
+            ok,
+            pos,
+            energy: e,
+            energy0: e0,
+            grad_norm: grad_inf,
+            grad_norm0: f64::NAN,
+            n_iter,
+            n_fev,
+            message: msg,
+            termination,
+            stalled: exit == StageExit::Stalled,
+            per_vertex_energy: None,
+        };
+        Some(StageRun { res, q, exit, rate_first, rate_last, trace })
+    })
 }
 
 /// Ratio of the largest to the smallest block norm, the conditioning the preconditioner
@@ -1239,10 +1361,10 @@ fn spread(v: &[f64]) -> f64 {
 /// Fraction of the Cartesian descent in the reduced subspace, `|S g_q|_2 / |g_cart|_2`, with
 /// directions scaled by [`DomainBendModel::domain_scales`]; the columns are not
 /// orthonormalised, so this is not exactly a subspace-angle cosine.
-fn descent_fraction(model: &mut DomainBendModel, q: &[f64]) -> f64 {
+fn descent_fraction(model: &DomainBendModel, q: &[f64], eval: &mut Eval<'_>) -> f64 {
     let pos = model.positions(q);
-    let cart = model.elastic.energy_gradient(&pos).1;
-    let g = model.energy_gradient(q).1;
+    let cart = eval(&pos).1;
+    let g = model.energy_gradient_via(q, eval).1;
     let s = model.domain_scales();
     let red: f64 = g.iter().zip(&s).map(|(g, s)| (g * s) * (g * s)).sum::<f64>().sqrt();
     let full: f64 = cart.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -1343,7 +1465,7 @@ pub fn dombend_positions(
     let (copy_rot, copy_tra) = grad_copy(&mut dm, &q0, &ones);
     let (copy_rot_s, copy_tra_s) = grad_copy(&mut dm, &q0, &sc);
     let grad_copy_built = [copy_rot, copy_tra, copy_rot_s, copy_tra_s];
-    let descent_fraction_built = descent_fraction(&mut dm, &q0);
+    let descent_fraction_built = dm.with_evaluator(|dm, eval| descent_fraction(dm, &q0, eval));
 
     let mut stages: Vec<BendStageRow> = Vec::new();
     let mut q = dm.zero_params();
@@ -1465,14 +1587,15 @@ impl PolishReport {
                 self.grad_split_in.0, self.grad_split_in.1, self.grad_split_in.2
             ),
             format!(
-                "{:>7} / {} iteration(s) [{}]  |g| {:.3e}  bend max {:.3} deg/bp, {} past the \
-                 isometric limit; moved {:.4} nm RMS",
+                "{:>7} / {} iteration(s) [{}]  |g| {:.3e}  bend max {:.3} deg/bp, {} near the \
+                 {DRIVE_BEND_LIMIT_DEG_PER_BP} limit (parameter up to {:.2}x it); moved {:.4} nm RMS",
                 self.n_iter,
                 self.maxiter,
                 self.termination.as_str(),
                 self.grad_inf,
                 self.shape.max_deg_per_bp,
-                self.shape.n_at_limit,
+                self.shape.n_near_limit,
+                self.shape.max_param_over_limit,
                 self.rmsd_nm
             ),
             format!(

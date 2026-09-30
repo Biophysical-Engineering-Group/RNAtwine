@@ -25,6 +25,16 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
 
+# Clippy's default set is kept clean, except two lints that describe choices, not oversights.
+# The energy terms and geometry index several parallel arrays at once (`0..3` coordinate
+# triples, site ranges), in the index form of the equations they implement and of the Python
+# prototype they were ported from; zipped iterators would hide that correspondence. Term and
+# model constructors take the parameters their physics needs. Every member crate reads this
+# block (`[lints] workspace = true`).
+[workspace.lints.clippy]
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+
 # `lto = "fat"` and `codegen-units = 1` are for the solver: one hot gather/scatter
 # loop over an edge list calling term code across crate boundaries, where
 # cross-crate inlining is what LTO buys. `panic` stays at unwind: tests use

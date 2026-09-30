@@ -39,7 +39,7 @@ pub struct Positions {
 impl Positions {
     /// Wrap a flat row-major buffer. Errors unless `data.len() % 3 == 0`.
     pub fn from_flat(data: Vec<f64>) -> Result<Self> {
-        if data.len() % 3 != 0 {
+        if !data.len().is_multiple_of(3) {
             return Err(Error::Inconsistent(format!(
                 "positions buffer length {} is not a multiple of 3",
                 data.len()

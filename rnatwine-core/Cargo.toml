@@ -24,3 +24,6 @@ serde = { workspace = true }
 # rounded (1 ulp off on some literals). One ulp is harmless in a rest length and
 # not in a unit vector, where `acos` near 1.0 amplifies it to ~sqrt(eps).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

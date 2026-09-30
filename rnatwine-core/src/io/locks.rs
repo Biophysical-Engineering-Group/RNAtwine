@@ -7,6 +7,13 @@
 //! declared pairs), and a `reason`. The cage rests are the design's own `.dat` geometry, which
 //! for an import is the structure as read. A pyFuRNAce export beside the design wins.
 //!
+//! A native length edit of a pyFuRNAce design carries the export's cells with their pairing
+//! off in the same form ([`crate::io::design_edit`]): the file then names the export's
+//! `pyfurnace_version`, which marks the geometry as drawn rather than measured (so the build
+//! checks it as it checks the export's), and each lock keeps its cell's `motif` and `cell`
+//! and the cell's own shape (`coords_nm`, nm, one point per site in the order written), which
+//! the cage then holds instead of the structure's current geometry.
+//!
 //! Long-form notes: docs/pdb_import.md
 
 use std::collections::HashMap;
@@ -20,6 +27,11 @@ use crate::io::pyfurnace_json::{Export, MotifCell};
 pub fn path_beside(dat_path: &Path) -> PathBuf {
     let stem = dat_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     dat_path.with_file_name(format!("{stem}.locks.toml"))
+}
+
+/// A non-negative integer of a lock file.
+fn idx_any(v: &toml::Value) -> Option<usize> {
+    v.as_integer().and_then(|i| usize::try_from(i).ok())
 }
 
 /// The version string a lock-file export carries.
@@ -57,6 +69,8 @@ pub fn read_beside(
         }
     };
     let n = conf.n();
+    // Drawn cells carried from a pyFuRNAce export name its version; measured ones do not.
+    let drawn = table.get("pyfurnace_version").and_then(toml::Value::as_str).map(str::to_string);
     let seq: Vec<char> =
         sequence.map(|s| s.chars().filter(|&c| c != '&').collect()).unwrap_or_default();
     let idx =
@@ -73,8 +87,30 @@ pub fn read_beside(
             fail(&mut notes, format!("lock {} has no valid sites", k + 1));
             return Some((None, notes));
         };
-        sites.sort_unstable();
-        sites.dedup();
+        // A drawn cell's own shape (nm, in the order `sites` is written), when given.
+        let shape: Option<HashMap<usize, [f64; 3]>> =
+            e.get("coords_nm").and_then(toml::Value::as_array).and_then(|a| {
+                let pts: Option<Vec<[f64; 3]>> = a
+                    .iter()
+                    .map(|p| {
+                        let v: Vec<f64> = p
+                            .as_array()?
+                            .iter()
+                            .map(|x| x.as_float().or_else(|| x.as_integer().map(|i| i as f64)))
+                            .collect::<Option<_>>()?;
+                        <[f64; 3]>::try_from(v).ok()
+                    })
+                    .collect();
+                pts.filter(|p| p.len() == sites.len())
+                    .map(|p| sites.iter().copied().zip(p).collect())
+            });
+        // A drawn cell keeps its sites in the export's order, so its cage is built as the
+        // export's is; a measured lock's are sorted.
+        let distinct = sites.iter().collect::<std::collections::HashSet<_>>().len() == sites.len();
+        if shape.is_none() || !distinct {
+            sites.sort_unstable();
+            sites.dedup();
+        }
         let at: HashMap<usize, usize> = sites.iter().enumerate().map(|(p, &g)| (g, p)).collect();
         let mut pairs = Vec::new();
         for c in e.get("contacts").and_then(toml::Value::as_array).into_iter().flatten() {
@@ -95,26 +131,44 @@ pub fn read_beside(
         pairs.sort_unstable();
         pairs.dedup();
         let ox = crate::units::OXU_TO_NM;
+        let cell = e
+            .get("cell")
+            .and_then(toml::Value::as_array)
+            .map(|a| a.iter().map(idx_any).collect::<Vec<_>>());
+        let (row, col) = match cell.as_deref() {
+            Some([Some(r), Some(c)]) => (*r, *c),
+            _ => (k, 0),
+        };
         cells.push(MotifCell {
-            row: k,
-            col: 0,
-            motif_type: e
-                .get("reason")
-                .and_then(toml::Value::as_str)
-                .map_or("ImportedMotif".into(), |r| format!("ImportedMotif ({r})")),
+            row,
+            col,
+            motif_type: e.get("motif").and_then(toml::Value::as_str).map_or_else(
+                || {
+                    e.get("reason")
+                        .and_then(toml::Value::as_str)
+                        .map_or("ImportedMotif".into(), |r| format!("ImportedMotif ({r})"))
+                },
+                str::to_string,
+            ),
             autopairing: false,
-            coords_nm: sites.iter().map(|&g| conf.com.row(g).map(|x| x * ox)).collect(),
+            coords_nm: match &shape {
+                Some(m) if sites.iter().all(|g| m.contains_key(g)) => {
+                    sites.iter().map(|g| m[g]).collect()
+                }
+                _ => sites.iter().map(|&g| conf.com.row(g).map(|x| x * ox)).collect(),
+            },
             sequence: sites.iter().map(|&g| seq.get(g).copied().unwrap_or('N')).collect(),
             sites,
             pairs,
             n_missing_coords: 0,
+            lock_coords: false,
         });
     }
     notes.push(format!("{} imported motif lock(s) read from {}", cells.len(), path.display()));
     let n_cells = cells.len();
     Some((
         Some(Export {
-            version: LOCKS_VERSION.into(),
+            version: drawn.unwrap_or_else(|| LOCKS_VERSION.into()),
             cells,
             n_nt: n,
             n_sequence_verified: n_cells,

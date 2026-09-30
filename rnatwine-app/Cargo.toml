@@ -70,3 +70,6 @@ serde_json.workspace = true
 # Version must track wgpu 30's own naga, or it validates a different WGSL dialect
 # than the one that ships.
 naga = { version = "30.0", features = ["wgsl-in", "msl-out"] }
+
+[lints]
+workspace = true

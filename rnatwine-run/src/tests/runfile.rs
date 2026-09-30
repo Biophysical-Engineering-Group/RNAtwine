@@ -19,7 +19,7 @@ fn sample() -> RunFile {
         pos_built: built,
         summary: Summary {
             n_nt: 2,
-            energy: 4571.573_056,
+            energy: 4_571.573_056,
             termination: "abnormal".into(),
             stalled: false,
             grad_ratio: 2.3e-4,

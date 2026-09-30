@@ -952,6 +952,10 @@ fn fit_run(pieces: &[Piece], base: usize, out: &mut Vec<Body>) -> Result<f64> {
     Ok(rms)
 }
 
+/// What [`stack_chain`] returns: the placed residues, each piece's fit, the chain's fit when
+/// there is one, and the joins between pieces.
+pub type StackChain = (Placed, Vec<StackFit>, Option<StackChainFit>, Vec<StackJoin>);
+
 /// Full-atom coordinates for one helical stack, fitted as chained bodies: inside a body every
 /// piece after the first starts from its predecessor's terminal frame advanced one A-form step,
 /// so joins are continuous by construction, and placement plus every `(bend, phase)` are
@@ -962,7 +966,7 @@ pub fn stack_chain(
     seq: &[char],
     lib: &BTreeMap<char, Residue>,
     axis_flip: bool,
-) -> Result<(Placed, Vec<StackFit>, Option<StackChainFit>, Vec<StackJoin>)> {
+) -> Result<StackChain> {
     let n = seg.len();
     if n < 2 {
         // One base pair defines no rise or twist; `place_short_paired_runs` has

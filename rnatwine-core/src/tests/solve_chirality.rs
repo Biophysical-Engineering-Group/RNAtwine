@@ -101,7 +101,7 @@ fn a_reference_of_the_wrong_handedness_is_refused_not_warned_about() {
     let (bad_pos, bad_pairs) = kl(-1.0);
     let err = ChiralityTerm::for_loops(
         &pos,
-        &[pairs.clone()],
+        std::slice::from_ref(&pairs),
         &[false],
         Some((&bad_pos, &bad_pairs)),
         K_CHIRALITY,
@@ -126,8 +126,9 @@ fn openness_comes_from_geometry_and_an_all_open_design_is_refused() {
     // Openness is a geometric fact, not read from an annotation; with every
     // loop open there is no register to copy.
     let (pos, pairs) = kl(1.0);
-    let err = ChiralityTerm::for_loops(&pos, &[pairs.clone()], &[true], None, K_CHIRALITY)
-        .expect_err("all loops open");
+    let err =
+        ChiralityTerm::for_loops(&pos, std::slice::from_ref(&pairs), &[true], None, K_CHIRALITY)
+            .expect_err("all loops open");
     assert!(format!("{err}").contains("no formed KL"), "{err}");
     // Open loops are still restrained via the closed-loop reference, pulling them toward correct handedness.
     let two = vec![pairs.clone(), pairs.clone()];
@@ -137,7 +138,7 @@ fn openness_comes_from_geometry_and_an_all_open_design_is_refused() {
 }
 
 #[test]
-fn the_flip_cost_is_near_the_ten_kT_the_constant_was_calibrated_for() {
+fn the_flip_cost_is_near_the_ten_kt_the_constant_was_calibrated_for() {
     // K_CHIRALITY is calibrated so that a flipped step sits near 10 kT
     // (43 pN*nm) — thermally inaccessible without overwhelming bending.
     let (pos, pairs) = kl(1.0);

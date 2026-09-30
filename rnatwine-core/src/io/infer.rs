@@ -249,6 +249,9 @@ pub enum LoopSource {
     Sequence,
     /// A helix drawn closed that crosses the stems.
     Frames,
+    /// Two halves neither drawn paired nor found by sequence, read from where they sit and
+    /// that they are drawn together ([`crate::io::kl_context::context_loops`]).
+    Context,
 }
 
 impl LoopSource {
@@ -257,6 +260,7 @@ impl LoopSource {
         match self {
             Self::Sequence => "sequence",
             Self::Frames => "frames",
+            Self::Context => "context",
         }
     }
 }

@@ -271,12 +271,12 @@ fn a_single_kink_stays_within_its_window() {
     let d = readings(&kink(&pos, &pairs, at, 20.0), &pairs);
     // Window j spans pairs j..j+5, so only windows containing the kinked step read it.
     for (j, &x) in d.iter().enumerate() {
-        let touches = j <= at && at + 1 <= j + CURV_WINDOW_BP - 1;
+        let touches = j <= at && at < j + CURV_WINDOW_BP - 1;
         if !touches {
             assert!(x < 0.05, "window {j} reads {x} deg/step from a kink at step {at}");
         }
     }
-    let inside = d.iter().enumerate().filter(|(j, _)| *j <= at && at + 1 <= j + 5);
+    let inside = d.iter().enumerate().filter(|(j, _)| *j <= at && at < j + 5);
     assert!(inside.clone().count() > 0, "no window covers the kink");
     assert!(
         inside.map(|(_, &x)| x).fold(0.0_f64, f64::max) > 3.0,
@@ -290,7 +290,7 @@ fn the_wall_penalises_a_kink_and_not_a_straight_stack() {
     let (pos, pairs) = ideal_duplex(20);
     let segs = vec![pairs.clone()];
     let t = CurvatureTerm::new(pos.len(), &segs, &[], MIN_CURV_BP, 1.0, &pos, CurvScale::PerStep);
-    assert!(t.len() > 0);
+    assert!(!t.is_empty());
     let (e0, _) = t.energy_gradient(&pos);
     assert!(e0 < 1.0e-6, "straight stack costs {e0}");
     assert_eq!(t.exceedances(&pos), (0, 0));
@@ -457,15 +457,8 @@ fn gradient_matches_finite_differences_past_the_ceiling() {
 #[test]
 fn a_stack_shorter_than_a_window_is_unrestrained() {
     let (pos, pairs) = ideal_duplex(5);
-    let t = CurvatureTerm::new(
-        pos.len(),
-        &vec![pairs],
-        &[],
-        MIN_CURV_BP,
-        1.0,
-        &pos,
-        CurvScale::PerStep,
-    );
+    let t =
+        CurvatureTerm::new(pos.len(), &[pairs], &[], MIN_CURV_BP, 1.0, &pos, CurvScale::PerStep);
     assert!(t.is_empty());
 }
 
@@ -489,8 +482,8 @@ fn the_comb_weight_is_the_second_harmonic_of_the_a_form_twist() {
 /// Arc injectivity over 4 to 11 bp is 7.8-8.3 deg/step; compression binds first.
 #[test]
 fn the_ceiling_is_inside_the_exporters_bound() {
-    assert!(CURV_THRESHOLD_DEG < CURV_CEILING_DEG);
-    assert!(CURV_CEILING_DEG < 7.8, "ceiling {CURV_CEILING_DEG} is not inside the bend bound");
+    const { assert!(CURV_THRESHOLD_DEG < CURV_CEILING_DEG) };
+    const { assert!(CURV_CEILING_DEG < 7.8, "the ceiling is not inside the bend bound") };
     // The derivation in the constant's doc comment, recomputed.
     let allowance =
         1.0 - crate::units::COVALENT_STEP_LOWER_NM / crate::units::COVALENT_STEP_MEDIAN_NM;
@@ -599,7 +592,7 @@ fn the_coherent_wall_prices_a_bend_and_not_roughness() {
     let (pos, pairs) = ideal_duplex(35);
     let segs = vec![pairs.clone()];
     let t = CurvatureTerm::new(pos.len(), &segs, &[], MIN_CURV_BP, 1.0, &pos, CurvScale::Coherent);
-    assert!(t.len() > 0);
+    assert!(!t.is_empty());
     let (e0, _) = t.energy_gradient(&pos);
     assert!(e0 < 1.0e-6, "straight stack costs {e0}");
 
@@ -655,15 +648,8 @@ fn the_coherent_gradient_matches_finite_differences() {
 #[test]
 fn a_stack_shorter_than_a_coherent_window_is_unrestrained() {
     let (pos, pairs) = ideal_duplex(CURV_COHERENT_WINDOW_BP - 1);
-    let t = CurvatureTerm::new(
-        pos.len(),
-        &vec![pairs],
-        &[],
-        MIN_CURV_BP,
-        1.0,
-        &pos,
-        CurvScale::Coherent,
-    );
+    let t =
+        CurvatureTerm::new(pos.len(), &[pairs], &[], MIN_CURV_BP, 1.0, &pos, CurvScale::Coherent);
     assert!(
         t.is_empty(),
         "a {} bp stack has {} coherent window(s)",
@@ -737,7 +723,7 @@ fn the_taper_band_is_the_thermal_twist_fluctuation() {
     assert!((hi - AXIS_COND_HI).abs() / hi < 1.0e-3, "AXIS_COND_HI is not five sigma: {hi:.6e}");
     // The band must not reach a duplex the design tool drew, or the term would be
     // tapered on geometry it was calibrated against.
-    assert!(AXIS_COND_HI < 0.5, "the band reaches A-form conditioning, which is 1.0");
+    const { assert!(AXIS_COND_HI < 0.5, "the band reaches A-form conditioning, which is 1.0") };
 }
 
 #[test]
@@ -760,12 +746,13 @@ fn a_run_is_cut_where_its_built_register_does_not_continue() {
     let broken = Positions::from_rows(&rows);
     let ceil = crate::solve::axisbend::AXIS_BEND_BUILT_MAX_DEG;
 
-    let before = curv_windows(&[pairs.clone()], &[], CURV_WINDOW_BP, CurvScale::PerStep);
+    let before =
+        curv_windows(std::slice::from_ref(&pairs), &[], CURV_WINDOW_BP, CurvScale::PerStep);
     let n_over = before
         .iter()
         .filter(|(w, _)| curvature(&broken, w).is_none_or(|p| p.to_degrees() > ceil))
         .count();
-    let (split, n_cut) = split_at_register_breaks(&[pairs.clone()], &[], &broken, ceil);
+    let (split, n_cut) = split_at_register_breaks(std::slice::from_ref(&pairs), &[], &broken, ceil);
     let after = curv_windows(&split, &[], CURV_WINDOW_BP, CurvScale::PerStep);
     let worst_after = after
         .iter()
@@ -788,6 +775,6 @@ fn a_run_is_cut_where_its_built_register_does_not_continue() {
         "no window may still span the break: worst {worst_after:.3} deg/step"
     );
     // An unbroken run is left exactly as it was.
-    let (same, n0) = split_at_register_breaks(&[pairs.clone()], &[], &pos, ceil);
+    let (same, n0) = split_at_register_breaks(std::slice::from_ref(&pairs), &[], &pos, ceil);
     assert_eq!((same, n0), (vec![pairs], 0), "an ideal duplex must not be cut");
 }

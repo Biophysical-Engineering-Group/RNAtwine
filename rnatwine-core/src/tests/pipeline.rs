@@ -113,3 +113,78 @@ fn a_relax_leaves_an_open_loop_s_halves_where_the_layout_puts_them() {
         "the open loop's halves closed from {before:.2} to {after:.2} nm"
     );
 }
+
+/// Whether any start-up stage ran, by what the fold recorded.
+fn ran_a_stage(st: &AssemblyState, out: &FoldResult) -> bool {
+    st.rigid_stage.is_some()
+        || st.dom_bend.is_some()
+        || st.bend_polish.is_some()
+        || out.ramp.as_ref().is_some_and(cageramp::RampReport::ran)
+        || out.duplex_rest.is_some()
+        || !st.curvature_ramp.is_empty()
+        || !st.axis_bend_ramp.is_empty()
+        || !st.twist_band_ramp.is_empty()
+}
+
+#[test]
+fn quick_start_hands_the_final_relax_the_model_the_stages_leave() {
+    let first = {
+        let mut case = two_loops("pipeline-quick-first", false);
+        let mut st = AssemblyState::default();
+        fold_plain(&mut case, &Flags::adopted(), &mut st, None).expect("relax").pos
+    };
+    // Without the curl polish and the stall kicks, which follow the final relax and may leave
+    // curl on its exact gradient, the model a fold leaves is the one its final relax ran on.
+    let run = |tag: &str, quick: bool| {
+        let mut case = two_loops(tag, false);
+        let mut flags = Flags::adopted();
+        flags.quick_start = quick;
+        flags.curl_polish = false;
+        flags.stall_kicks = 0;
+        let mut st = AssemblyState::default();
+        let out = fold_plain(&mut case, &flags, &mut st, Some(&first)).expect("relax");
+        (case, st, out)
+    };
+    let (mut full_case, full_st, full_out) = run("pipeline-quick-full", false);
+    let (mut quick_case, quick_st, quick_out) = run("pipeline-quick-quick", true);
+    assert!(
+        ran_a_stage(&full_st, &full_out),
+        "the fixture should run a start-up stage, or this test is vacuous"
+    );
+    assert!(!full_st.quick_start);
+    assert!(quick_st.quick_start);
+    assert!(!ran_a_stage(&quick_st, &quick_out), "a quick start ran a stage: {quick_st:?}");
+    // Its gradient ratio is measured against the built geometry, as after the stages, not
+    // against the start it was handed (which is already relaxed).
+    let g_built = quick_case.model.energy_gradient_full(&quick_case.pos_built, false, false);
+    assert_eq!(quick_out.relax.grad_norm0.to_bits(), g_built.grad_inf().to_bits());
+    // So the two final relaxes ran on the same model, bit for bit: energy and gradient.
+    for x in [&first, &quick_out.pos] {
+        let a = full_case.model.energy_gradient_full(x, false, false);
+        let b = quick_case.model.energy_gradient_full(x, false, false);
+        assert_eq!(a.energy.to_bits(), b.energy.to_bits(), "{} vs {}", a.energy, b.energy);
+        assert!(a.grad.iter().zip(&b.grad).all(|(p, q)| p.to_bits() == q.to_bits()));
+    }
+}
+
+#[test]
+fn quick_start_changes_nothing_from_the_drawing() {
+    let run = |tag: &str, quick: bool| {
+        let mut case = two_loops(tag, false);
+        let mut flags = Flags::adopted();
+        flags.quick_start = quick;
+        let mut st = AssemblyState::default();
+        let out = fold_plain(&mut case, &flags, &mut st, None).expect("relax");
+        (st, out)
+    };
+    let (st0, a) = run("pipeline-quick-inert-a", false);
+    let (st1, b) = run("pipeline-quick-inert-b", true);
+    assert!(!st1.quick_start, "no start shape: nothing to skip");
+    assert_eq!(ran_a_stage(&st0, &a), ran_a_stage(&st1, &b));
+    assert_eq!(a.relax.energy.to_bits(), b.relax.energy.to_bits());
+    assert!(a
+        .pos
+        .rows()
+        .zip(b.pos.rows())
+        .all(|(p, q)| p.iter().zip(q).all(|(u, v)| u.to_bits() == v.to_bits())));
+}

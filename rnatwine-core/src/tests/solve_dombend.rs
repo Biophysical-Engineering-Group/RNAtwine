@@ -343,17 +343,100 @@ fn a_copy_rotation_is_scaled_by_its_own_lever_arm() {
 }
 
 #[test]
-fn a_bend_reaching_the_isometric_limit_is_counted_not_clamped() {
+fn no_parameter_bends_a_stack_past_the_isometric_limit() {
     let dm = fixture_dombend(&[vec![0, 1]]);
-    let mut q = dm.zero_params();
     let bo = dm.bend_offset();
-    // Total bend well past MAX_DEG_PER_BP * (n_bp - 1) on the first stack only.
-    q[bo] = MAX_DEG_PER_BP * (FIX_BP as f64 - 1.0) * 2.0;
-    let sh = dm.shape(&q);
-    assert_eq!(sh.n_at_limit, 1, "one stack is past the limit");
-    assert!(sh.max_deg_per_bp > MAX_DEG_PER_BP);
-    // The parameter is reported, not altered: this solver has no box bound.
-    assert!((q[bo] - MAX_DEG_PER_BP * (FIX_BP as f64 - 1.0) * 2.0).abs() < 1e-12);
+    let limit = bend_limit_deg(FIX_BP);
+    // From 2x the limit on the knee's curve is past NEAR_LIMIT_FRACTION.
+    for mult in [2.0, 10.0, 1.0e3, 1.0e8] {
+        let mut q = dm.zero_params();
+        // Far past the limit on the first stack only, in both components.
+        q[bo] = 0.6 * limit * mult;
+        q[bo + 1] = -0.8 * limit * mult;
+        let sh = dm.shape(&q);
+        // At most the limit: far out the saturation rounds to exactly it.
+        assert!(
+            sh.max_deg_per_bp <= DRIVE_BEND_LIMIT_DEG_PER_BP,
+            "x{mult}: {} deg/bp",
+            sh.max_deg_per_bp
+        );
+        assert!(sh.max_param_over_limit > 1.0, "x{mult}: the parameter itself is past the limit");
+        assert_eq!(sh.n_near_limit, 1, "x{mult}: the one stack held near the limit");
+        // And the geometry it hands on is the map's at that bounded bend, finite.
+        let pos = dm.positions(&q);
+        assert!(pos.rows().all(|r| r.iter().all(|v| v.is_finite())));
+    }
+    // A bend well inside the limit is counted as neither.
+    let mut q = dm.zero_params();
+    q[bo] = 0.3 * limit;
+    assert_eq!(dm.shape(&q).n_near_limit, 0);
+}
+
+#[test]
+fn the_bound_is_exact_below_the_knee_and_saturates_smoothly_above_it() {
+    let limit = 105.0;
+    let knee = DRIVE_BEND_KNEE * limit;
+    // At and below the knee the bend is the parameter, bit for bit, with the identity Jacobian.
+    for &p in &[[0.0, 0.0], [0.3, -0.2], [30.0, 40.0], [knee, 0.0]] {
+        assert_eq!(bounded_bend(p, limit), (p, [[1.0, 0.0], [0.0, 1.0]]), "{p:?}");
+    }
+    for &p in &[[60.0, 45.0], [-90.0, 20.0], [400.0, -900.0], [1.0e9, 3.0]] {
+        let ([bx, by], _) = bounded_bend(p, limit);
+        let (r, m) = (p[0].hypot(p[1]), bx.hypot(by));
+        assert!(m > knee && m <= limit && m <= r, "{p:?}: |applied| {m} for |p| {r}");
+        // Same direction.
+        assert!((bx * p[1] - by * p[0]).abs() < 1e-9 * r * r, "{p:?} turned");
+        assert!(bx * p[0] + by * p[1] > 0.0);
+    }
+    // Just past the knee the curve meets the identity to second order: y - y^3/2.
+    let e = 1e-3 * limit;
+    let ([bx, _], _) = bounded_bend([knee + e, 0.0], limit);
+    assert!((bx - (knee + e)).abs() < 1e-6, "{} vs {}", bx, knee + e);
+    // Far past the limit the radial slope still pulls back: (1 + y^2)^(-3/2).
+    let w = limit - knee;
+    let (_, jac) = bounded_bend([knee + 10.0 * w, 0.0], limit);
+    assert!((jac[0][0] - 101.0_f64.powf(-1.5)).abs() < 1e-12, "{}", jac[0][0]);
+}
+
+#[test]
+fn the_bound_s_jacobian_matches_finite_differences() {
+    let limit = 35.0;
+    let h = 1e-6;
+    for &p in &[[1e-9, 2e-9], [0.3, -0.2], [12.0, 5.0], [-30.0, 20.0], [80.0, -60.0], [400.0, 10.0]]
+    {
+        let (_, jac) = bounded_bend(p, limit);
+        for c in 0..2 {
+            let (mut hi, mut lo) = (p, p);
+            hi[c] += h;
+            lo[c] -= h;
+            let (bh, _) = bounded_bend(hi, limit);
+            let (bl, _) = bounded_bend(lo, limit);
+            for row in 0..2 {
+                let num = (bh[row] - bl[row]) / (2.0 * h);
+                assert!(
+                    (num - jac[row][c]).abs() < 1e-7,
+                    "{p:?} d{row}/d{c}: {num} vs {}",
+                    jac[row][c]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_stack_bend_block_matches_finite_differences_past_the_limit() {
+    // Where the bound bites, its Jacobian is far from the identity and the chain rule through
+    // it is what the gradient rests on.
+    let mut dm = fixture_dombend(&[vec![0, 1]]);
+    let mut q = probe(&dm);
+    let bo = dm.bend_offset();
+    let limit = bend_limit_deg(FIX_BP);
+    q[bo] = 1.4 * limit;
+    q[bo + 1] = -0.9 * limit;
+    q[bo + 2] = 0.7 * limit;
+    let hi = bo + 2 * dm.n_stack();
+    let (abs, rel) = block_err(&mut dm, &q, bo, hi, 1e-3);
+    assert!(rel < 1e-4, "stack bend past the limit: max rel err {rel:e} (abs {abs:e})");
 }
 
 #[test]
@@ -595,4 +678,125 @@ fn the_polish_leaves_the_callers_own_stiffnesses_untouched() {
     // surviving the handoff would make every metric after it describe a different model.
     assert_eq!(m.stretch.k_edge, k_before);
     assert_eq!(m.stretch.rest_len, rest_before);
+}
+
+/// A term that reads every coordinate, for the pooled drive's tests: two of them make a model
+/// the standing threads take.
+#[derive(Debug, Clone)]
+struct Wobble(f64);
+
+impl crate::solve::term::Term for Wobble {
+    fn name(&self) -> &'static str {
+        "wobble"
+    }
+    fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
+        let mut e = 0.0;
+        for i in 0..pos.len() {
+            let p = pos.row(i);
+            let s = (self.0 * p[0]).sin() * (p[1] + 0.3 * p[2]);
+            e += 1e-3 * s * s;
+            grad[3 * i] += 2e-3 * s * self.0 * (self.0 * p[0]).cos() * (p[1] + 0.3 * p[2]);
+            grad[3 * i + 1] += 2e-3 * s * (self.0 * p[0]).sin();
+            grad[3 * i + 2] += 2e-3 * s * 0.3 * (self.0 * p[0]).sin();
+        }
+        e
+    }
+    fn box_clone(&self) -> Box<dyn crate::solve::term::Term> {
+        Box::new(self.clone())
+    }
+}
+
+/// The fixture's two stacks with a chain of loose nucleotides after them, long enough that
+/// the drive's elastic model takes the standing threads, and two attached terms.
+fn pool_sized_dombend() -> DomainBendModel {
+    let (pos, segs, mut edges, mut cls) = fixture();
+    let n0 = pos.len();
+    let n = crate::solve::pool::POOL_MIN_NT + 23;
+    let mut rows: Vec<Vec3> = pos.rows().collect();
+    for i in n0..n {
+        let t = (i - n0) as f64 * 0.41;
+        rows.push([6.0 + 0.9 * t.cos(), 0.9 * t.sin(), 0.06 * (i - n0) as f64]);
+    }
+    for i in n0 - 1..n - 1 {
+        edges.push((i, i + 1));
+        cls.push(cls[0]);
+    }
+    let pos = Positions::from_rows(&rows);
+    let mut m = fixture_model(&pos, &edges);
+    m.terms.capsule = Some(Box::new(Wobble(0.7)));
+    m.terms.crossover = Some(Box::new(Wobble(1.9)));
+    let travelling = std::collections::BTreeSet::new();
+    build_domain_bend(m, &segs, &[vec![0], vec![1]], &pos, &edges, &cls, &travelling, &[])
+        .unwrap()
+        .0
+}
+
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+/// `f(m)` on a thread whose minimisations are serial (as a conformer search's are).
+fn on_a_serial_thread<M: Send, R: Send>(m: M, f: impl FnOnce(M) -> R + Send) -> R {
+    std::thread::scope(|sc| {
+        sc.spawn(move || {
+            crate::solve::pool::set_serial_on_this_thread(true);
+            f(m)
+        })
+        .join()
+        .unwrap()
+    })
+}
+
+#[test]
+fn the_pooled_evaluation_gives_the_serial_bits_and_returns_the_model() {
+    let mut dm = pool_sized_dombend();
+    let q = probe(&dm);
+    let (e, g) = dm.energy_gradient(&q);
+    let n = dm.elastic.n();
+    let (ep, gp) = dm.with_evaluator(|m, eval| m.energy_gradient_via(&q, eval));
+    assert_eq!(e.to_bits(), ep.to_bits());
+    assert_eq!(bits(&g), bits(&gp));
+    // The elastic model is back, terms and all.
+    assert_eq!((dm.elastic.n(), dm.elastic.terms.attached_mut().len()), (n, 2));
+    assert_eq!(dm.energy_gradient(&q).0.to_bits(), e.to_bits());
+}
+
+#[test]
+fn a_pooled_drive_stage_is_the_serial_one_bit_for_bit() {
+    // Runs whose evaluations pool where the machine has a second core, against the same runs on
+    // a thread the pool leaves serial: every iterate, so the result, must agree to the bit.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let dm = pool_sized_dombend();
+    assert!(
+        cores < 2 || crate::solve::pool::workers_for(dm.elastic.n(), 2, cores) > 0,
+        "the fixture is below the pool's size, so this test would compare serial with serial"
+    );
+    let q0 = probe(&dm);
+    let run_plain = |mut m: DomainBendModel| relax_dombend_q(&mut m, Some(&q0), 1e-10, 150, true);
+    let run_watched = |mut m: DomainBendModel| {
+        let r = run_stage(&mut m, &q0, 150, 20, 0.5, true, &mut lbfgs::NoObserver).unwrap();
+        (
+            r.res,
+            r.q,
+            r.exit,
+            r.trace.len(),
+            r.trace.iter().map(|t| t.descent_fraction.to_bits()).collect::<Vec<_>>(),
+        )
+    };
+    let (pooled, serial) = (run_plain(dm.clone()), on_a_serial_thread(dm.clone(), run_plain));
+    assert_eq!(bits(&pooled.1), bits(&serial.1), "the reduced iterate");
+    assert_eq!(bits(pooled.0.pos.as_slice()), bits(serial.0.pos.as_slice()));
+    assert_eq!(
+        (pooled.0.energy.to_bits(), pooled.0.n_iter),
+        (serial.0.energy.to_bits(), serial.0.n_iter)
+    );
+    let (wp, ws) = (run_watched(dm.clone()), on_a_serial_thread(dm.clone(), run_watched));
+    assert_eq!(bits(&wp.1), bits(&ws.1), "the watched stage's iterate");
+    assert_eq!(bits(wp.0.pos.as_slice()), bits(ws.0.pos.as_slice()));
+    assert_eq!(
+        (wp.0.energy.to_bits(), wp.0.n_iter, wp.2, wp.3),
+        (ws.0.energy.to_bits(), ws.0.n_iter, ws.2, ws.3)
+    );
+    assert!(wp.3 > 0, "the stall watch read at least one block, so its evaluations were compared");
+    assert_eq!(wp.4, ws.4, "the stall watch's descent fractions");
 }

@@ -922,7 +922,7 @@ fn energy_par(
             let (eb, et) = std::mem::take(&mut erest).split_at_mut(en);
             erest = et;
             s.spawn(move || {
-                for (li, out) in gb.chunks_exact_mut(3).enumerate() {
+                for (li, out) in gb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     out.copy_from_slice(&grad_atom(a0 + li, x, r, pairs, x0, inc));
                 }
                 for (li, out) in eb.iter_mut().enumerate() {

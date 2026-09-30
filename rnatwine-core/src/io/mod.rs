@@ -2,12 +2,14 @@
 //! `_forces.txt` mutual traps, the `.txt` annotation block, the `.top`
 //! topology, and the `.json` design declaration.
 
+pub mod design_edit;
 pub mod elastic_build;
 pub mod infer;
 pub mod kl_context;
 pub mod locks;
 pub mod pyfurnace_json;
 pub mod pyfurnace_pk;
+pub mod side_atoms;
 pub mod top;
 
 pub use elastic_build::{

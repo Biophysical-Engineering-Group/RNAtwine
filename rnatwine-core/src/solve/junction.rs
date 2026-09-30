@@ -129,10 +129,8 @@ pub fn bp_frames(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Mat3> {
     let mids = bp_midpoints(pos, pairs);
     let mut out = Vec::with_capacity(pairs.len());
     for (k, &(i, j)) in pairs.iter().enumerate() {
-        let x = normalized(sub(pos.row(j), pos.row(i)), 0.0).unwrap_or_else(|| {
-            // A zero-length pair vector yields a zero row rather than NaN.
-            [0.0, 0.0, 0.0]
-        });
+        // A zero-length pair vector yields a zero row rather than NaN.
+        let x = normalized(sub(pos.row(j), pos.row(i)), 0.0).unwrap_or([0.0, 0.0, 0.0]);
         let step =
             if k + 1 < pairs.len() { sub(mids[k + 1], mids[k]) } else { sub(mids[k], mids[k - 1]) };
         let proj = dot(step, x);
@@ -359,6 +357,9 @@ fn min_end_separation(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> f64 {
     best
 }
 
+/// What [`coaxial_stack_edges`] returns: the edges, their rest lengths (nm) and their stiffnesses.
+pub type CoaxialStackEdges = (Vec<(usize, usize)>, Vec<f64>, Vec<f64>);
+
 /// The stretch edges that hold coaxially stacked helix ends together.
 ///
 /// Restrains the nearest nucleotide pair, not base-pair midpoints; rejects
@@ -369,7 +370,7 @@ pub fn coaxial_stack_edges(
     rest_nm: Option<f64>,
     k_sep: f64,
     junctions: &[Junction],
-) -> crate::Result<(Vec<(usize, usize)>, Vec<f64>, Vec<f64>)> {
+) -> crate::Result<CoaxialStackEdges> {
     if let Some(r) = rest_nm {
         if (r - COAXIAL_MIDPOINT_SEP_NM).abs() < 1e-9 {
             return Err(crate::Error::Inconsistent(format!(

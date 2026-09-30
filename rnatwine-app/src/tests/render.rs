@@ -65,7 +65,7 @@ fn the_icosphere_is_a_closed_unit_sphere_at_every_subdivision() {
         // hole and back-face culling will show through it.
         let mut edges: std::collections::HashMap<(u32, u32), usize> =
             std::collections::HashMap::new();
-        for f in i.chunks_exact(3) {
+        for f in i.as_chunks::<3>().0 {
             for k in 0..3 {
                 let (a, b) = (f[k], f[(k + 1) % 3]);
                 let key = if a < b { (a, b) } else { (b, a) };
@@ -81,7 +81,7 @@ fn icosphere_faces_wind_outward() {
     // Back-face culling is ON for the mesh path, so inward-wound faces make
     // spheres render inside-out — which reads as a lighting bug.
     let (v, idx) = icosphere(1);
-    for f in idx.chunks_exact(3) {
+    for f in idx.as_chunks::<3>().0 {
         let (a, b, c) = (v[f[0] as usize], v[f[1] as usize], v[f[2] as usize]);
         let ab = rnatwine_run::math::sub(b, a);
         let ac = rnatwine_run::math::sub(c, a);

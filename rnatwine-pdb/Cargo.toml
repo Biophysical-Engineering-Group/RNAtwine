@@ -12,3 +12,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 rnatwine-fixture = { path = "../rnatwine-fixture" }
+
+[lints]
+workspace = true

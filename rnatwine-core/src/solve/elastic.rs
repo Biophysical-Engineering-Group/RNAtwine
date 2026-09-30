@@ -666,6 +666,23 @@ impl ElasticModel {
         out
     }
 
+    /// A model with no vertices, edges or terms: what
+    /// [`crate::solve::dombend::DomainBendModel::with_evaluator`] leaves in place of the model
+    /// it lends to an evaluation, until the call ends.
+    pub(crate) fn detached() -> Self {
+        Self {
+            pos0: Positions::from_rows(&[]),
+            stretch: StretchEdges::default(),
+            bend: BendTriples::default(),
+            k_rep: 0.0,
+            max_dev: MaxDev::None,
+            wall: Vec::new(),
+            ss_ceiling: Vec::new(),
+            terms: OptionalTerms::default(),
+            scratch: Vec::new(),
+        }
+    }
+
     /// [`Self::energy_gradient_full`]'s sums, with the attached terms on `tp`: stretch and
     /// bending here while the threads take the terms, then the terms' buffers added in
     /// attachment order, then contact. The model's own `terms` are empty meanwhile, so the

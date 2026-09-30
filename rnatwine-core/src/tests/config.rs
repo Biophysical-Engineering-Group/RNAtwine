@@ -281,7 +281,8 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `capsule_chain_local` (only capsules near each other along a chain may overlap): 147.
     // `junction_state_workers`, `junction_state_cut` (the conformer search side by side, and
     // its cut at the end of the rigid-body drive): 149.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 149);
+    // `quick_start` (a relax from a supplied shape without the start-up stages): 150.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 150);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -340,8 +341,8 @@ fn no_field_of_flags_is_missing_from_the_table() {
         fields.len()
     );
     // + curl_polish: 101, + capsule_chain_local: 102;
-    // + junction_state_workers, junction_state_cut: 104.
-    assert_eq!(fields.len(), 104, "the in-scope flag count moved");
+    // + junction_state_workers, junction_state_cut: 104, + quick_start: 105.
+    assert_eq!(fields.len(), 105, "the in-scope flag count moved");
 }
 
 #[test]
@@ -465,9 +466,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        102,
-        "rendered {} keys; 102 in-scope flags render unconditionally \
-             (104 minus the two reference paths, which are None here)",
+        103,
+        "rendered {} keys; 103 in-scope flags render unconditionally \
+             (105 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -475,7 +476,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 104);
+    assert_eq!(f.to_toml_table().len(), 105);
 }
 
 #[test]

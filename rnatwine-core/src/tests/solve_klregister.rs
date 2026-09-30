@@ -228,7 +228,7 @@ fn the_symmetric_pose_energy_matches_python_on_a_synthetic_loop() {
     let t = KLPoseTerm::new(&pos, &kls, KL_TARGET_NM, K_POSE, 2.0, CLOSED_FACTOR, None, None, true);
     let (e, _g) = t.energy_gradient(&pos);
     assert!(
-        (e - 1883.881_166_861_347_5).abs() < 1e-9,
+        (e - 1_883.881_166_861_347_5).abs() < 1e-9,
         "expected Python's 1883.8811668613475, got {e:.13}"
     );
 }

@@ -191,7 +191,7 @@ pub fn other_isomer_start(
             let (f, l) = (mids[0], mids[mids.len() - 1]);
             let mut u = [l[0] - f[0], l[1] - f[1], l[2] - f[2]];
             let nu = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
-            if !(nu > 0.0) {
+            if nu.is_nan() || nu <= 0.0 {
                 continue;
             }
             for t in &mut u {

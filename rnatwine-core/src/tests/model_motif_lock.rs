@@ -15,6 +15,7 @@ fn line_cell(first: usize, n: usize, step: f64, autopairing: bool) -> MotifCell 
         coords_nm: (0..n).map(|i| [i as f64 * step, 0.0, 0.0]).collect(),
         pairs: Vec::new(),
         n_missing_coords: 0,
+        lock_coords: false,
     }
 }
 

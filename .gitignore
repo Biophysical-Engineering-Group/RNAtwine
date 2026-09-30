@@ -30,3 +30,7 @@ out/*.dat
 # Measurement dumps written to the repository root
 /*.tsv
 /*.csv
+
+# Python caches (the pyFuRNAce worker under rnatwine-run/python)
+__pycache__/
+*.pyc

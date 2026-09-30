@@ -258,9 +258,12 @@ fn a_kissing_loop_gets_a_pseudo_segment_only_when_long_enough() {
 
 // ── caged-motif envelopes ────────────────────────────────────────────────────
 
+/// Positions, helix segments and the loose run's nucleotides.
+type LooseRunFixture = (Positions, Vec<Vec<(usize, usize)>>, Vec<usize>);
+
 /// Two parallel duplexes plus a loose run of nucleotides threaded between them, which is
 /// the shape a caged motif has: no helix covers it, so only the full-coverage pass does.
-fn duplexes_with_loose_run(sep: f64) -> (Positions, Vec<Vec<(usize, usize)>>, Vec<usize>) {
+fn duplexes_with_loose_run(sep: f64) -> LooseRunFixture {
     let (base, segs) = two_duplexes(8, sep);
     let mut rows: Vec<Vec3> = (0..base.len()).map(|i| base.row(i)).collect();
     let first = rows.len();

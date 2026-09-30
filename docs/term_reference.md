@@ -1450,8 +1450,20 @@ it fuses only coaxial stacks; whole-domain bodies come from `groups`
 `dom_bend` (on) runs a reduced solve before the fold: six parameters per **domain** (three
 rotation in radians, three translation in nm), two per helical stack (a Cartesian bend vector in
 degrees of total stack bend, driving an isometric bend of that helix), three per unpaired
-nucleotide left loose. The bend map is isometric only up to `bending::MAX_DEG_PER_BP`, which is
-reported, not enforced (L-BFGS here takes no bounds). The model holds its own copy of the network,
+nucleotide left loose. Each stack's bend vector passes through a soft-knee limiter
+(`dombend::bounded_bend`) that keeps its direction: exact up to 10 deg/bp
+(`DRIVE_BEND_KNEE` of the limit), then `k + w y / sqrt(1 + y^2)` in the magnitude, which meets
+the straight line with equal first and second derivatives and saturates at
+`DRIVE_BEND_LIMIT_DEG_PER_BP`, 15 deg/bp, so the drive can never hand the Cartesian solve a
+stack bent past it (L-BFGS here takes no bounds; the Python prototype used a box at 5). The
+limit is where the bend map stops giving a helix the relax can take on, measured on ideal
+duplexes of 4 to 16 bp: at 15 deg/bp backbone steps stay within 0.86-1.28 of unbent and
+non-neighbouring sites at 0.52 of their closest approach or more; by 20 an 11-bp stack curls
+onto itself (closest approach 0.31; 0.27 at 16 bp). It is not `bending::MAX_DEG_PER_BP` (5), where width and contour errors reach
+about 1%. Unbounded, the drive took a one-pair edit of 6HB-C to 71 deg/bp and its relax failed;
+6HB-C itself uses 12.4 and hinged designs such as the closed triangle under 2.2, so the knee
+leaves the latter exactly as they were. The algebraic curve rather than `tanh`: its slope falls
+off as a power, so a stack whose parameter has run past the limit is still pulled back. The model holds its own copy of the network,
 so no rest is recomputed from a reduced iterate. The bend model is written in Angstrom
 (`ANG_PER_NM` converts both ways).
 

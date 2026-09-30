@@ -612,3 +612,22 @@ fn conformers_solve_side_by_side_only_when_each_solve_takes_one_core() {
     assert_eq!(conformer_workers(4, 9, big, 64).0, 4);
     assert_eq!(conformer_workers(12, 9, 1120, 64).0, 9);
 }
+
+#[test]
+fn a_structure_is_kept_per_geometry_and_cleared_together() {
+    let mut c: PerGeometry<u32> = PerGeometry::default();
+    assert!(c.is_empty());
+    c.put(Geometry::Relaxed, 1);
+    c.put(Geometry::Built, 2);
+    // Switching reads the other slot; neither put dropped the other.
+    assert_eq!((c.get(Geometry::Relaxed), c.get(Geometry::Built)), (Some(&1), Some(&2)));
+    // A rebuild of one geometry replaces only that one.
+    c.put(Geometry::Built, 3);
+    assert_eq!((c.get(Geometry::Relaxed), c.get(Geometry::Built)), (Some(&1), Some(&3)));
+    assert_eq!(c.take(Geometry::Relaxed), Some(1));
+    assert_eq!((c.len(), c.get(Geometry::Built)), (1, Some(&3)));
+    // A new solve clears both.
+    c.put(Geometry::Relaxed, 4);
+    c.clear();
+    assert!(c.is_empty() && c.get(Geometry::Relaxed).is_none() && c.get(Geometry::Built).is_none());
+}

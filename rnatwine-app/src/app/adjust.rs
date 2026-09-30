@@ -75,7 +75,8 @@ struct Drawn {
 
 struct Started {
     files: DesignFiles,
-    pyfurnace: String,
+    /// Who makes the edits ([`adj::Editor::line`]).
+    engine: String,
     drawn: Drawn,
 }
 
@@ -84,11 +85,13 @@ enum Rep {
     Described(usize, Result<Cell, String>),
     Edited(Result<Box<(Edited, Drawn)>, String>),
     Undone(Result<Box<(usize, usize, Drawn)>, String>),
-    Saved(Result<(PathBuf, usize), String>),
+    /// The folder, its nucleotides, and a note on its `.json` (native saves).
+    Saved(Result<(PathBuf, usize, Option<String>), String>),
 }
 
-/// The worker thread: it owns the pyFuRNAce process, and rebuilds the working copy's drawing
-/// after each change so the UI thread never waits on either. Dropping this ends both.
+/// The worker thread: it owns the editor (RNAtwine's own, or the pyFuRNAce process), and
+/// rebuilds the working copy's drawing after each change so the UI thread never waits on
+/// either. Dropping this ends both.
 struct Session {
     tx: Sender<Req>,
     rx: Receiver<Rep>,
@@ -126,8 +129,11 @@ fn draw(
 }
 
 impl Session {
+    /// `python`: pyFuRNAce's Python, required for [`adj::Engine::Pyfurnace`]; with the native
+    /// engine it only writes a saved pyFuRNAce design's `.json`.
     fn start(
-        python: PathBuf,
+        engine: adj::Engine,
+        python: Option<PathBuf>,
         origin: DesignFiles,
         flags: Flags,
         reference: Reference,
@@ -136,11 +142,18 @@ impl Session {
         let (tx, requests) = mpsc::channel::<Req>();
         let (reply, rx) = mpsc::channel::<Rep>();
         std::thread::spawn(move || {
-            let opened = (|| -> anyhow::Result<(adj::Worker, DesignFiles)> {
-                let json = adj::design_json(&origin)?;
+            let opened = (|| -> anyhow::Result<(adj::Editor, DesignFiles)> {
                 let dir = adj::work_dir(&origin);
-                let mut w = adj::Worker::start(&python)?;
-                w.open(&json, &dir, &origin.name)?;
+                std::fs::create_dir_all(&dir)?;
+                let (w, _) = match (engine, &python) {
+                    (adj::Engine::Native, _) => {
+                        adj::Editor::open_native(&origin, &dir, &origin.name)?
+                    }
+                    (adj::Engine::Pyfurnace, Some(py)) => {
+                        adj::Editor::open_pyfurnace(py, &origin, &dir, &origin.name)?
+                    }
+                    (adj::Engine::Pyfurnace, None) => anyhow::bail!("pyFuRNAce was not found"),
+                };
                 let files = adj::working_files(&origin, &dir)?;
                 Ok((w, files))
             })();
@@ -151,9 +164,8 @@ impl Session {
                     return;
                 }
             };
-            let started = draw(&files, &flags, &reference, &assembly).map(|drawn| {
-                Box::new(Started { files: files.clone(), pyfurnace: w.pyfurnace.clone(), drawn })
-            });
+            let started = draw(&files, &flags, &reference, &assembly)
+                .map(|drawn| Box::new(Started { files: files.clone(), engine: w.line(), drawn }));
             let ok = started.is_ok();
             if reply.send(Rep::Started(started)).is_err() || !ok {
                 return;
@@ -174,10 +186,10 @@ impl Session {
                         }))
                     }
                     Req::Save { dir, name } => Rep::Saved(
-                        w.save(&dir, &name)
-                            .and_then(|n| {
+                        w.save(&dir, &name, python.as_deref())
+                            .and_then(|(n, note)| {
                                 adj::copy_roles(&files, &dir, &name)?;
-                                Ok((dir.clone(), n))
+                                Ok((dir.clone(), n, note))
                             })
                             .map_err(|e| msg(&e)),
                     ),
@@ -198,6 +210,8 @@ pub(super) struct AdjustUi {
     found: Option<Result<Found, String>>,
     /// The Python path typed in the tab.
     python_field: String,
+    /// Who makes the edits of the next session.
+    engine: adj::Engine,
     session: Option<Session>,
     /// The design being adjusted, and its working copy once the session has opened it.
     origin: Option<DesignFiles>,
@@ -216,6 +230,8 @@ pub(super) struct AdjustUi {
     bases: Option<String>,
     /// Relax after each edit, from the carried shape.
     relax_after: bool,
+    /// That relax without the start-up stages (`quick_start`).
+    quick: bool,
     /// Keep the selected pair in the middle of the view.
     centre: bool,
     /// The nucleotide the view is following and its partner; `None` after an edit, so the
@@ -251,6 +267,7 @@ impl Default for AdjustUi {
             search: None,
             found: None,
             python_field: String::new(),
+            engine: adj::Engine::Native,
             session: None,
             origin: None,
             work: None,
@@ -262,6 +279,7 @@ impl Default for AdjustUi {
             queued: Vec::new(),
             bases: None,
             relax_after: true,
+            quick: true,
             centre: true,
             centred_on: None,
             centre_paused: false,
@@ -294,7 +312,9 @@ impl AdjustUi {
         let fresh = Self {
             found: self.found.take(),
             python_field: std::mem::take(&mut self.python_field),
+            engine: self.engine,
             relax_after: self.relax_after,
+            quick: self.quick,
             centre: self.centre,
             bases: self.bases.take(),
             ..Self::default()
@@ -364,11 +384,16 @@ impl RnatwineApp {
                 Rep::Edited(r) => self.adjust_edited(r),
                 Rep::Undone(r) => self.adjust_undone(r),
                 Rep::Saved(r) => match r {
-                    Ok((dir, n)) => {
-                        self.adjust.saved = Some(format!(
+                    Ok((dir, n, note)) => {
+                        let mut m = format!(
                             "saved {n} nt to {}, with the edits that made it",
                             dir.display()
-                        ));
+                        );
+                        if let Some(note) = note {
+                            m.push_str("; ");
+                            m.push_str(&note);
+                        }
+                        self.adjust.saved = Some(m);
                     }
                     Err(e) => self.adjust.error = Some(format!("save: {e}")),
                 },
@@ -426,16 +451,16 @@ impl RnatwineApp {
             self.loaded = Some(s.drawn.loaded);
             self.selection = None;
             self.solved = None;
-            self.atoms = None;
+            self.atoms.clear();
             self.representation = Representation::Coarse;
             self.showing_start = false;
             self.draw_state.mark_dirty();
         }
         let origin = self.adjust.origin.clone().unwrap_or_else(|| s.files.clone());
         self.status = format!(
-            "{}: adjusting with pyFuRNAce {}; edits go to {}",
+            "{}: adjusting, {}; edits go to {}",
             s.files.name,
-            s.pyfurnace,
+            s.engine,
             adj::work_dir(&origin).display()
         );
         self.adjust.save_name = adj::next_save_name(&origin);
@@ -485,7 +510,7 @@ impl RnatwineApp {
         }
         self.loaded = Some(loaded);
         self.solved = None;
-        self.atoms = None;
+        self.atoms.clear();
         self.representation = Representation::Coarse;
         self.showing_start = false;
         self.highlight_kl = None;
@@ -547,13 +572,14 @@ impl RnatwineApp {
         }
         self.load_error = None;
         let name = f.name.clone();
+        // A quick relax skips the start-up stages; a junction-state search runs them anyway.
+        let mut flags = self.flags.clone();
+        flags.quick_start = self.adjust.quick;
         let (job, how) = match self.adjust.spec.clone() {
-            None => (
-                SolveHandle::spawn_from(f, self.flags.clone(), self.reference.clone(), start),
-                String::new(),
-            ),
+            None => {
+                (SolveHandle::spawn_from(f, flags, self.reference.clone(), start), String::new())
+            }
             Some(mut spec) => {
-                let mut flags = self.flags.clone();
                 let how = match &self.adjust.pivots {
                     // The state the last relax kept: relaxed alone, not searched again.
                     Some(p) => {
@@ -795,8 +821,10 @@ impl RnatwineApp {
     /// Why Adjust cannot start on what is open, if it cannot.
     fn adjust_blocked(&self) -> Option<String> {
         let f = self.files.as_ref()?;
-        if let Err(e) = adj::design_json(f) {
-            return Some(format!("{e:#}"));
+        if self.adjust.engine == adj::Engine::Pyfurnace {
+            if let Err(e) = adj::design_json(f) {
+                return Some(format!("{e:#}"));
+            }
         }
         if let Err(e) = self.adjust_assembly() {
             return Some(e);
@@ -812,9 +840,26 @@ impl RnatwineApp {
         ui.heading("Adjust");
         ui.label(
             "Add or remove base pairs in a stem or dovetail, or nucleotides in a linker, at the \
-             selected nucleotide. Your pyFuRNAce makes each edit; the shape on screen is carried \
-             across it and relaxed from there.",
+             selected nucleotide. The shape on screen is carried across each edit and relaxed \
+             from there.",
         );
+        ui.horizontal(|ui| {
+            ui.label("Edits by:");
+            let open = self.adjust.session.is_none();
+            ui.add_enabled_ui(open, |ui| {
+                ui.radio_value(&mut self.adjust.engine, adj::Engine::Native, "RNAtwine")
+                    .on_hover_text(
+                        "RNAtwine's own edits: any design, imports included, no Python. On a \
+                     pyFuRNAce design they give pyFuRNAce's numbering, sequence and structure, and \
+                     its drawing of stems and dovetails; a linker in a loop with no open step is \
+                     redrawn between its two ends.",
+                    );
+                ui.radio_value(&mut self.adjust.engine, adj::Engine::Pyfurnace, "pyFuRNAce")
+                    .on_hover_text(
+                        "Your pyFuRNAce redraws the design from its .json after each edit.",
+                    );
+            });
+        });
         ui.separator();
         if self.adjust.found.is_none() && self.adjust.search.is_none() {
             self.adjust_start_search();
@@ -827,10 +872,12 @@ impl RnatwineApp {
                 ui.label(RichText::new(f.line()).small());
             }
             Some(Err(e)) => {
-                ui.colored_label(
-                    ui_hex(palette::AMBER),
-                    "pyFuRNAce not found: edits cannot be made",
-                );
+                let what = if self.adjust.engine == adj::Engine::Pyfurnace {
+                    "pyFuRNAce not found: its edits cannot be made"
+                } else {
+                    "pyFuRNAce not found: a saved pyFuRNAce design gets no .json"
+                };
+                ui.colored_label(ui_hex(palette::AMBER), what);
                 let e = e.clone();
                 ui.collapsing("where it looked", |ui| {
                     ui.label(RichText::new(e).small().monospace());
@@ -868,7 +915,11 @@ impl RnatwineApp {
             return;
         }
         if self.adjust.work.is_none() {
-            ui.label("starting pyFuRNAce...");
+            ui.label(if self.adjust.engine == adj::Engine::Pyfurnace {
+                "starting pyFuRNAce..."
+            } else {
+                "opening the working copy..."
+            });
             return;
         }
         self.adjust_edit_ui(ui);
@@ -877,10 +928,12 @@ impl RnatwineApp {
     }
 
     fn adjust_start_ui(&mut self, ui: &mut egui::Ui) {
-        let ready = match &self.adjust.found {
+        let python = match &self.adjust.found {
             Some(Ok(f)) => Some(f.python.clone()),
             _ => None,
         };
+        let engine = self.adjust.engine;
+        let ready = engine == adj::Engine::Native || python.is_some();
         match (self.files.clone(), self.adjust_blocked()) {
             (None, _) => {
                 ui.label("Open a design first.");
@@ -889,16 +942,15 @@ impl RnatwineApp {
                 ui.colored_label(ui_hex(palette::AMBER), why);
             }
             (Some(f), None) => {
-                let go = ui.add_enabled(
-                    ready.is_some(),
-                    egui::Button::new(format!("Start adjusting {}", f.name)),
-                );
-                if go.clicked() {
-                    if let Some(python) = ready {
+                let go =
+                    ui.add_enabled(ready, egui::Button::new(format!("Start adjusting {}", f.name)));
+                if go.clicked() && ready {
+                    {
                         self.adjust.end();
                         self.adjust.origin = Some(f.clone());
                         let assembly = self.adjust_assembly().ok().flatten();
                         self.adjust.session = Some(Session::start(
+                            engine,
                             python,
                             f,
                             self.flags.clone(),
@@ -1019,6 +1071,17 @@ impl RnatwineApp {
             "Each relax starts from the shape on screen, so the result can depend on the order of \
              the edits. Relax on the top bar relaxes the edited design from its drawing.",
         );
+        ui.add_enabled_ui(self.adjust.relax_after, |ui| {
+            ui.checkbox(&mut self.adjust.quick, "quick relax (skip the start-up stages)")
+                .on_hover_text(
+                    "The relax after an edit goes straight to the final relax, on the same model: \
+                     the rigid-body drive, the bending polish and the stiffness, curvature, \
+                     axis-bend and twist-band ramps are skipped, since the shape on screen is \
+                     already relaxed. About 2-4x faster; the energy lands within about 1% of the \
+                     full relax from the same shape. Off runs every stage. When an edit breaks \
+                     the kept junction state, the states are searched and every stage runs.",
+                );
+        });
         if self.adjust.in_flight {
             let q: i64 = self.adjust.queued.iter().map(|q| q.1.abs()).sum();
             ui.label(if q > 0 {

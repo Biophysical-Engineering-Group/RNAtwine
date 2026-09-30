@@ -55,6 +55,8 @@ pub struct MotifCell {
     pub pairs: Vec<(usize, usize)>,
     /// Sites whose coordinate the export omitted, so the cell cannot be caged.
     pub n_missing_coords: usize,
+    /// The exporter holds this cell's geometry fixed (`lock_coords`): no length edit changes it.
+    pub lock_coords: bool,
 }
 
 impl MotifCell {
@@ -207,6 +209,7 @@ struct Grid {
 struct CellDecl {
     motif_type: String,
     autopairing: bool,
+    lock_coords: bool,
     /// Declared pairs in local grid positions.
     pairs: Vec<(Pos, Pos)>,
 }
@@ -568,6 +571,7 @@ impl Grid {
                 coords_nm: coords,
                 pairs,
                 n_missing_coords: missing,
+                lock_coords: decl.lock_coords,
             });
         }
         Export {
@@ -596,6 +600,7 @@ fn decl_of(cell: &serde_json::Value) -> CellDecl {
             .unwrap_or("unknown")
             .to_string(),
         autopairing: cell.get("autopairing").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        lock_coords: cell.get("lock_coords").and_then(serde_json::Value::as_bool).unwrap_or(false),
         pairs,
     }
 }

@@ -443,7 +443,7 @@ pub fn build_bent_with(
         Duplex { xyz: Vec::new(), names: Vec::new(), strand: Vec::new(), resnum: Vec::new() };
     for i in 0..d.len() {
         let (s, r) = (d.strand[i], d.resnum[i]);
-        let keep = (s == 'A' && r >= PAD_5P_NT + 1 && r <= PAD_5P_NT + n_seq)
+        let keep = (s == 'A' && r > PAD_5P_NT && r <= PAD_5P_NT + n_seq)
             || (s == 'B' && r >= 1 && r <= n_seq);
         if !keep {
             continue;
@@ -549,10 +549,13 @@ pub struct FitResult {
     pub duplex: Duplex,
 }
 
+/// One residue of a fit target: `(chain, residue number)` and its named atom positions.
+pub type TargetResidue = ((char, usize), Vec<(String, Vec3)>);
+
 /// Coarse grid then coordinate-descent refine. `target` maps `(chain, resnum) -> {atom: xyz}`;
 /// `strand_map` renames target keys onto the built duplex's `('A'|'B', 1..N)`.
 pub fn fit_fragment(
-    target: &[((char, usize), Vec<(String, Vec3)>)],
+    target: &[TargetResidue],
     seq: &str,
     strand_map: Option<&dyn Fn(char, usize) -> (char, usize)>,
     opts: &FitOptions,
@@ -580,7 +583,7 @@ pub fn fit_fragment(
     let mut km: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for i in 0..d0.len() {
         let (s, r) = (d0.strand[i], d0.resnum[i]);
-        let keep = (s == 'A' && r >= PAD_5P_NT + 1 && r <= PAD_5P_NT + n_seq)
+        let keep = (s == 'A' && r > PAD_5P_NT && r <= PAD_5P_NT + n_seq)
             || (s == 'B' && r >= 1 && r <= n_seq);
         if !keep {
             continue;
@@ -747,8 +750,8 @@ pub fn fit_ideal_is_exact(seq: &str) -> Result<FitResult> {
 /// Reshape a [`Duplex`] into the `(strand, resnum) -> [(atom, xyz)]` form
 /// [`fit_fragment`] takes. Preserves insertion order.
 #[must_use]
-pub fn duplex_as_target(d: &Duplex) -> Vec<((char, usize), Vec<(String, Vec3)>)> {
-    let mut out: Vec<((char, usize), Vec<(String, Vec3)>)> = Vec::new();
+pub fn duplex_as_target(d: &Duplex) -> Vec<TargetResidue> {
+    let mut out: Vec<TargetResidue> = Vec::new();
     for i in 0..d.len() {
         let key = (d.strand[i], d.resnum[i]);
         match out.iter_mut().find(|(k, _)| *k == key) {

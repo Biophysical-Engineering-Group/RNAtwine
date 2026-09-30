@@ -248,7 +248,7 @@ fn stiffness_matches_the_documented_worked_example() {
     let k = KissingLoop::from_ranges("1", (0, 5), (10, 15), -8.5, 0.5);
     let got = k.stiffness_pn_per_nm(0.3);
     // 2 * 8.5 * 6.9477 / 0.09 ~ 1312 pN/nm.
-    assert!((got - 1312.343_333_333_333_5).abs() < 1e-9, "got {got}");
+    assert!((got - 1_312.343_333_333_333_5).abs() < 1e-9, "got {got}");
 }
 
 #[test]

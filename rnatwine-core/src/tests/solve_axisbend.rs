@@ -188,7 +188,7 @@ fn lp_eff_with(
     if axis_bend {
         let segs = vec![pairs.clone()];
         let t = AxisBendTerm::new(model.n(), &segs, &[], 1.0, &model.pos0.clone());
-        assert!(t.len() > 0, "the reference stack must carry axis-bend windows");
+        assert!(!t.is_empty(), "the reference stack must carry axis-bend windows");
         model.terms.axis_bend = Some(t);
     }
     let pos0 = model.pos0.clone();
@@ -660,7 +660,7 @@ fn the_progressive_law_is_harmonic_near_rest_stiffer_past_the_onset_and_linear_f
 #[test]
 fn the_gradient_matches_a_finite_difference_under_the_progressive_law() {
     let (mut m, pairs) = ideal_stack(20, units::K_STACK_SCALE);
-    let mut t = AxisBendTerm::new(m.n(), &[pairs.clone()], &[], 1.0, &m.pos0);
+    let mut t = AxisBendTerm::new(m.n(), std::slice::from_ref(&pairs), &[], 1.0, &m.pos0);
     // An onset low enough that the arc probes all three branches of the law.
     let ks = 0.3_f64.to_radians();
     t.onset_inv2 = 1.0 / (ks * ks);

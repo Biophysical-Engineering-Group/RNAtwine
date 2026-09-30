@@ -1158,7 +1158,7 @@ pub fn knobs() -> Vec<Knob> {
 /// `Flags` fields that are deliberately not knobs, with the reason. Paired with
 /// [`knobs`] this accounts for every field, which is what the accounting test
 /// checks.
-pub const NOT_KNOBS: [(&str, &str); 4] = [
+pub const NOT_KNOBS: [(&str, &str); 5] = [
     (
         "coax_chain",
         "accepted from a config only as `false`, which is the only value it can take here: \
@@ -1176,6 +1176,12 @@ pub const NOT_KNOBS: [(&str, &str); 4] = [
         "clasp_isomer_other",
         "a per-loop choice naming loop keys, which a single text field would let the user \
          misspell; set in a config's [flags] block until the loop table offers it per loop",
+    ),
+    (
+        "quick_start",
+        "read only by a relax from a supplied start shape, which only Adjust makes; the \
+         Adjust tab's own checkbox sets it for that relax, and a Parameters checkbox would \
+         do nothing for a Relax from the drawing",
     ),
 ];
 

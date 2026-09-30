@@ -108,9 +108,22 @@ A dot-bracket given wins; else a `_forces.txt` beside a configuration; else infe
    unless a pair of determined bases in it is not Watson-Crick. What still fits no class is
    released and listed (`not_a_loop` in the manifest); a structure with atoms then locks it.
    A dot-bracket's loops are classified but kept as given. Every loop's class is recorded.
+5. **bKLs from context** (`kl_context::context_loops`). A bKL whose letters do not pair (an
+   input whose loop letters were stamped from a motif template, not designed) and whose
+   halves are not drawn close enough to pass the pair test is still read: a 180KL hairpin
+   half and a bKL strand left over, their halves' centroids within
+   `CONTEXT_LOOP_DRAWN_NM` (1.5 nm), each the other's nearest, are a bKL (`source =
+   "context"` in the manifest). Of 965 loops found by sequence or drawn pairs in the imports
+   so far, 954 sit 0.59-1.37 nm apart and the rest several nm or more (drawn open). Only the
+   bKL: its strand, 7 nt between two same-direction helices, occurs in no other
+   architecture, whereas two 9-nt hairpins drawn this close were two layers' open 180KL
+   halves side by side in both multilayer assemblies tried (six false loops before the rule
+   was limited to bKLs). The drawn geometry does not help: the true bKLs pass the pair test
+   on 0-2 of their 6 pairs, as the false 180KLs do.
 
 What cannot be recovered: a loop drawn open with an undetermined sequence (name it with
-`--site`), and pairs a design declares but draws apart.
+`--site`), a stamped loop of another class than the bKL, and pairs a design declares but draws
+apart.
 
 **Checked against** 36 imports, 2026-09-29: 18 pyFuRNAce configurations imported without
 their `.txt`, 14 of their PDBs, and four deposits (7PTK, 7PTL, 7PTQ, 7PTS) against their
@@ -185,7 +198,14 @@ within 0.13 A of its place in the pocket through a relax.
 ## Loops and single strands at export
 
 `import` writes every residue outside the stems (loops, kissing-loop halves, junction and
-single strands) as read, `<name>.loop_atoms.pdb`. At export, after the templates and the
+single strands) as read, `<name>.loop_atoms.pdb`, and a lock's residues,
+`<name>.locked_atoms.pdb` (`rnatwine-core/src/io/side_atoms.rs`): design index `i` is chain
+`A + i / 9999`, residue `i % 9999 + 1`, which fits the PDB's four-digit residue field. The
+first remark names the block; files written before used blocks of 10000, which put residue
+10000 of each block one column right (every design of 10000 nt or more), and read as they
+were written with that line skipped. These files keep the input's frame in PDB columns, so an
+mmCIF input with a coordinate outside -999.999 to 9999.999 A is refused before anything is
+written. At export, after the templates and the
 kissing-loop refit, each run of them is placed from those atoms, carried by the superposition
 of its sites and two flanking sites a side, wherever those sites still sit in the input's
 shape (`place::SOURCE_FIT_TOL_ANG`, 1.0 A rms); a run no template places is placed from them
@@ -200,7 +220,9 @@ atoms over templates`.
 ## Quality report (`rnatwine-pdb/src/quality.rs`)
 
 Unless `--no-rebuild`, `import` ends by rebuilding the design at its imported positions
-(`<name>_rebuild.pdb`, the pre-relax export in the input's numbering) and printing one row
+(`<name>_rebuild.pdb`, the pre-relax export in the input's numbering; `<name>_rebuild.cif`
+for an mmCIF input, whose chain IDs and residue numbers may not fit a PDB, or a model wider
+than a PDB's coordinate columns hold) and printing one row
 for the input and one for the rebuild, over the same residues in design order:
 
 - **links off**: O3'-P links within a strand more than 0.1 A from the exporter's ideal

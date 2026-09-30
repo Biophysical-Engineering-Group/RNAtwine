@@ -227,6 +227,8 @@ pub struct AssemblyState {
     /// RMS displacement, without superposition, of a supplied start from the built coordinates,
     /// nm (the rests did not move with it); `None` when the fold started at built.
     pub start_from_rmsd_nm: Option<f64>,
+    /// The start-up stages were skipped: a supplied start under `quick_start`.
+    pub quick_start: bool,
     /// What the KL-diagonal boost delivered, read back off the model; `None` when it did not run.
     pub kl_diag: Option<kld::DiagReport>,
 }
@@ -694,7 +696,7 @@ pub fn build_solve_model(
                 case.reference_pos.as_ref(),
             ),
         };
-        if rt.len() > 0 {
+        if !rt.is_empty() {
             state.n_klreg = rt.len();
             case.model.terms.kl_register = Some(Box::new(rt));
         }
@@ -720,7 +722,7 @@ pub fn build_solve_model(
                 true,
             ),
         };
-        if pt.len() > 0 {
+        if !pt.is_empty() {
             state.n_klpose = pt.len();
             case.model.terms.kl_pose = Some(Box::new(pt));
         }
@@ -804,7 +806,7 @@ pub fn build_solve_model(
             flags.clasp_scale,
         );
         state.n_clasp_softened += t.weights.iter().filter(|&&w| w != 1.0).count();
-        if t.len() > 0 {
+        if !t.is_empty() {
             state.n_curl = t.len();
             case.model.terms.curl = Some(Box::new(t));
         }
@@ -835,7 +837,7 @@ pub fn build_solve_model(
             flags.clasp_scale,
         );
         state.n_clasp_softened += t.weights.iter().filter(|&&w| w != 1.0).count();
-        if t.len() > 0 {
+        if !t.is_empty() {
             state.n_propeller = t.len();
             case.model.terms.propeller = Some(Box::new(t));
         }
@@ -876,7 +878,7 @@ pub fn build_solve_model(
             flags.twist_axis,
             band,
         );
-        if t.len() > 0 {
+        if !t.is_empty() {
             state.n_twist = t.len();
             state.twist_band = t.band;
             state.twist_band_built = t.outside_band(&p0);
@@ -904,7 +906,7 @@ pub fn build_solve_model(
             v.sort_unstable_by(|a, b| b.cmp(a));
             v
         };
-        if t.len() > 0 {
+        if !t.is_empty() {
             state.n_curvature = t.len();
             state.curvature_built = t.exceedances(&p0);
             state.curvature_exempt = t.exempt.clone();
@@ -1314,9 +1316,16 @@ where
         });
     }
 
+    // A supplied start is a shape already relaxed: its clasps are in their isomers, and under
+    // `quick_start` it is past what the start-up stages do.
+    let quick = flags.quick_start && start_from.is_some();
+    state.quick_start = quick;
+
     // ── clasp isomers: a named clasp starts with its hairpins turned for its other isomer ──
     // Only on a single copy; an assembly's copies are placed from the single copy's geometry,
-    // so they carry its isomer.
+    // so they carry its isomer. The keys are checked on every relax, but a supplied start is
+    // not turned: it is a shape relaxed in its isomers already (Adjust's, carried across an
+    // edit), and turning it again would put each named clasp back in its drawn isomer.
     if case.assembly.is_none() {
         let keys = crate::model::clasp::isomer_keys(&flags.clasp_isomer_other);
         if !keys.is_empty() {
@@ -1331,18 +1340,20 @@ where
                      its loops are {declared:?}"
                 )));
             }
-            let named: Vec<&crate::io::pyfurnace_pk::KissingLoop> =
-                all.into_iter().filter(|l| keys.contains(&l.key.as_str())).collect();
-            let (turned, turns) =
-                crate::model::clasp::other_isomer_start(&start, &case.segments, &named, 180.0);
-            start = turned;
-            state.clasp_isomer_turns = turns;
+            if start_from.is_none() {
+                let named: Vec<&crate::io::pyfurnace_pk::KissingLoop> =
+                    all.into_iter().filter(|l| keys.contains(&l.key.as_str())).collect();
+                let (turned, turns) =
+                    crate::model::clasp::other_isomer_start(&start, &case.segments, &named, 180.0);
+                start = turned;
+                state.clasp_isomer_turns = turns;
+            }
         }
     }
 
     // Staged rigid-body drive, ahead of every continuation: the reduced solve runs on a copy and
     // returns coordinates only; its cage edges are the ones the stiffness continuation scales.
-    if flags.rigid_stage {
+    if flags.rigid_stage && !quick {
         let groups = crate::solve::junction::domain_groups(
             &p0,
             &case.segments,
@@ -1394,7 +1405,7 @@ where
     // ── domain-bend drive ──
     // Stacks and domains come from ONE list (helix_segments at min_bp, then domain_groups over
     // it), so a group index names the helix it is applied to.
-    if flags.dom_bend {
+    if flags.dom_bend && !quick {
         let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
         let groups =
             crate::solve::junction::domain_groups(&p0, &segs, &case.edges, &case.edge_class, true);
@@ -1460,7 +1471,7 @@ where
     // ── bending polish ──
     // Between the reduced pre-solves and every continuation, and independent of both. Each
     // stack keeps six rigid parameters, so junction and linker strain can relax.
-    if flags.bend_polish {
+    if flags.bend_polish && !quick {
         let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
         let (polished, rep) = crate::solve::dombend::polish_positions(
             &mut case.model,
@@ -1484,14 +1495,18 @@ where
     let rest = cageramp::rest_plan(case, &state.motif_brace.from_built);
     let cage_runs = cage_plan.as_ref().is_some_and(cageramp::RampPlan::runs);
     let cage_edges: &[usize] = cage_plan.as_ref().map_or(&[], |p| p.edges.as_slice());
-    let mut rest_report = rest.runs().then(|| cageramp::RestReport {
+    let mut rest_report = (rest.runs() && !quick).then(|| cageramp::RestReport {
         n_edges: rest.edges.len(),
         max_move_nm: rest.max_move_nm,
         fractions: Vec::new(),
         with_cage: cage_runs,
         stages: Vec::new(),
     });
-    if cage_runs || rest.runs() {
+    if quick {
+        // The values every stage exit writes back.
+        restore_continuation(case, cage_runs, cage_edges, &k_assembled(case, cage_edges), &rest);
+        ramp_report = None;
+    } else if cage_runs || rest.runs() {
         // Stiffness is scaled and restored by copy, never divided back, so the final
         // stage runs on exactly the assembled values.
         let k0: Vec<f64> = if cage_runs {
@@ -1571,7 +1586,11 @@ where
     // A design needing global reorganisation cannot do it against a rigid wall: soften by three
     // decades, reorganise, restore by copy from the constant.
     let mut curv_ramp: Vec<cvm::CurvRampStage> = Vec::new();
-    if case.model.terms.curvature.is_some() {
+    if quick {
+        if let Some(t) = case.model.terms.curvature.as_mut() {
+            t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
+        }
+    } else if case.model.terms.curvature.is_some() {
         let stage_opt = Options {
             maxiter: cvm::CURV_RAMP_STAGE_MAXITER,
             maxfun: cvm::CURV_RAMP_STAGE_MAXITER * 2,
@@ -1625,7 +1644,11 @@ where
     // As for the wall: soften three decades, let the structure travel, restore by copy from the
     // assembled stiffness.
     let mut axis_ramp: Vec<abm::AxisBendRampStage> = Vec::new();
-    if let Some(k_full) = case.model.terms.axis_bend.as_ref().map(|t| t.k) {
+    if quick {
+        if case.model.terms.axis_bend.is_some() {
+            set_axis_bend_onset_mul(case, 1.0);
+        }
+    } else if let Some(k_full) = case.model.terms.axis_bend.as_ref().map(|t| t.k) {
         let stage_opt = Options {
             maxiter: abm::AXIS_BEND_RAMP_STAGE_MAXITER,
             maxfun: abm::AXIS_BEND_RAMP_STAGE_MAXITER * 2,
@@ -1712,7 +1735,11 @@ where
     // The band is narrowed onto the structure, not faded in, and restored by copy from the
     // assembled band, so the final relax runs on the deposit edges.
     let mut band_ramp: Vec<twm::TwistBandRampStage> = Vec::new();
-    if let Some(band_full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
+    if quick {
+        if let Some(full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
+            set_twist_band_width(case, &full, 1.0);
+        }
+    } else if let Some(band_full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
         let stage_opt = Options {
             maxiter: twm::TWIST_BAND_RAMP_STAGE_MAXITER,
             maxfun: twm::TWIST_BAND_RAMP_STAGE_MAXITER * 2,
@@ -1774,9 +1801,13 @@ where
             return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
         }
     };
-    // After a ramp the record's starting values are the built geometry's under full stiffness,
-    // so `grad_ratio` measures the whole solve whichever continuations ran.
-    if ramp_report.as_ref().is_some_and(cageramp::RampReport::ran)
+    // After a ramp, or from a supplied start, the record's starting values are the built
+    // geometry's under full stiffness, so `grad_ratio` measures the whole solve whichever
+    // continuations ran. Measured against a supplied start instead, a start already relaxed
+    // (a quick relax, Adjust's) has so small a gradient that a converged result reads as a
+    // stall, and the curl polish then runs on it to the iteration cap.
+    if start_from.is_some()
+        || ramp_report.as_ref().is_some_and(cageramp::RampReport::ran)
         || rest_report.is_some()
         || curv_ramp_ran
         || axis_ramp_ran
@@ -1980,6 +2011,11 @@ where
 /// End both continuations: cage stiffness back to its assembled values, retargeted duplex
 /// rests at the ideal exactly. Called on every exit from the stage loop (error and cancel
 /// included), so a returned case never carries a staged value.
+/// The cage edges' stiffness as assembled, for a restore when no stage scaled them.
+fn k_assembled(case: &RelaxationCase, cage_edges: &[usize]) -> Vec<f64> {
+    cage_edges.iter().map(|&i| case.model.stretch.k_edge[i]).collect()
+}
+
 fn restore_continuation(
     case: &mut RelaxationCase,
     cage_runs: bool,

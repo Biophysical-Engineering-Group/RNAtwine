@@ -30,7 +30,7 @@ impl Image {
     #[must_use]
     pub fn ink_fraction(&self, background: [u8; 3], tol: u8) -> f64 {
         let mut n = 0usize;
-        for px in self.rgba.chunks_exact(4) {
+        for px in self.rgba.as_chunks::<4>().0 {
             if (0..3).any(|k| px[k].abs_diff(background[k]) > tol) {
                 n += 1;
             }
@@ -42,7 +42,9 @@ impl Image {
     #[must_use]
     pub fn count_near(&self, want: [u8; 3], tol: u8) -> usize {
         self.rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| (0..3).all(|k| px[k].abs_diff(want[k]) <= tol))
             .count()
     }

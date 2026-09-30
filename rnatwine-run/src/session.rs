@@ -709,13 +709,13 @@ pub fn loop_roles(
 ) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
     let saved = read_saved_roles(files)?;
-    Ok(rnatwine_core::model::loop_roles::resolve(
+    rnatwine_core::model::loop_roles::resolve(
         &inputs,
         flags.loop_roles_default,
         saved.as_ref(),
         files.roles.as_ref(),
     )
-    .with_context(|| format!("loop roles for {}", files.name))?)
+    .with_context(|| format!("loop roles for {}", files.name))
 }
 
 /// The build options for `copies` copies of `files` under `flags`: the flag-carried
@@ -1266,6 +1266,17 @@ pub const GROWTH_ATTEMPTS: usize = 4;
 /// minimum; the same criterion the reports use to read a stall.
 pub const GROWTH_OK_GRAD_RATIO: f64 = 6e-5;
 
+/// A growth round's candidate join: parent copy, parent site, child site.
+type GrowthArm = (usize, String, String);
+/// A candidate placement: its density measure (then its combined score), its overlap count,
+/// its join and the positions with the new unit placed.
+type ScoredPlacement = (f64, usize, GrowthArm, Positions);
+/// A placement to try, in order: its overlap count, the overlap it is accepted at when forced
+/// (0 otherwise), its join and its positions.
+type OrderedPlacement = (usize, usize, GrowthArm, Positions);
+/// A tried placement: the relaxed result, its join, its overlap count and forced overlap.
+type GrowthAttempt = (Solved, GrowthArm, usize, usize);
+
 /// Grow an assembly ONE UNIT AT A TIME, relaxing between units, each unit attaching to an
 /// accessible free arm. When no free arm can take a unit without overlap, growth stops with
 /// `arrested` set: steric arrest, a physical result and a lower bound, not a failure.
@@ -1448,12 +1459,11 @@ pub fn grow_units(
 
         let mut tried = 0usize;
         let mut blocked = 0usize;
-        let accepted: usize;
         let mut min_blocked: Option<usize> = None;
         // Every acceptable placement, scored once the round's range is known: the two measures
         // are normalised across this round's candidates so the weight balances the rankings.
-        let mut cands: Vec<(f64, usize, (usize, String, String), Positions)> = Vec::new();
-        let mut fallback: Option<(usize, (usize, String, String), Positions)> = None;
+        let mut cands: Vec<ScoredPlacement> = Vec::new();
+        let mut fallback: Option<(usize, GrowthArm, Positions)> = None;
 
         for (kk, psite) in &sites {
             for csite in &sites_all {
@@ -1553,7 +1563,7 @@ pub fn grow_units(
         // Interior preference against the strain of getting there (a one-sided density objective
         // has no equilibrium). `order` is every placement this round may try, best first; a failed
         // relax is dropped and the next tried, up to GROWTH_ATTEMPTS.
-        let mut order: Vec<(usize, usize, (usize, String, String), Positions)> = Vec::new();
+        let mut order: Vec<OrderedPlacement> = Vec::new();
         if !cands.is_empty() {
             let w = density_weight.clamp(0.0, 1.0);
             let (rg_lo, rg_hi) =
@@ -1569,7 +1579,7 @@ pub fn grow_units(
                     0.0
                 }
             };
-            let mut scored: Vec<(f64, usize, (usize, String, String), Positions)> = cands
+            let mut scored: Vec<ScoredPlacement> = cands
                 .drain(..)
                 .map(|(rg, ov, pick, pos)| {
                     let s = w * norm(rg, rg_lo, rg_hi)
@@ -1625,7 +1635,7 @@ pub fn grow_units(
 
         // Inside a chunk: take the best placement, add it unrelaxed, and choose the next
         // unit against the structure as it now stands.
-        let relax_now = chunk == 1 || n == n_last || (n + 1 - n_first) % chunk == 0;
+        let relax_now = chunk == 1 || n == n_last || (n + 1 - n_first).is_multiple_of(chunk);
         if !relax_now {
             let (ov, forced_ov, (k, psite, csite), start) =
                 order.into_iter().next().expect("order is non-empty here");
@@ -1658,7 +1668,7 @@ pub fn grow_units(
         // attempt fails, the closest (lowest gradient ratio) is kept and growth continues.
         let n_try = order.len().min(GROWTH_ATTEMPTS);
         let mut attempts = 0usize;
-        let mut best: Option<(Solved, (usize, String, String), usize, usize)> = None;
+        let mut best: Option<GrowthAttempt> = None;
         for (ov, forced_ov, pick, start) in order.into_iter().take(n_try) {
             attempts += 1;
             let (k, psite, csite) = pick.clone();
@@ -1695,7 +1705,7 @@ pub fn grow_units(
         let Some((next, (k, psite, csite), ov, forced_ov)) = best else {
             unreachable!("order is non-empty, so at least one attempt ran");
         };
-        accepted = ov;
+        let accepted = ov;
         let forced = forced_ov;
 
         // The join the growth CHOSE, recorded now that it is settled.
@@ -2118,6 +2128,9 @@ pub fn solve_junction_states(
     use std::sync::Condvar;
     let mut inner = flags.clone();
     inner.assembly_junction_states = rnatwine_core::config::JunctionStates::Off;
+    // Every conformer runs the start-up stages: a supplied start is in at most one of the
+    // states searched, and the others move to theirs through the stages.
+    inner.quick_start = false;
     let n = states.len();
     let cut = flags.junction_state_cut;
     // The assembled size, from the drawing's one line per nucleotide; unreadable counts as large.
@@ -2513,6 +2526,15 @@ pub fn solve_blocking_spec(
     let build_s = t0.elapsed().as_secs_f64();
     // Copies placed from a relaxed single copy start folded; their rests stay drawn.
     let assembled_start = case.assembly.as_ref().and_then(|p| p.start_nm.clone());
+    // `quick_start` is for a start the caller supplies, a shape already relaxed; the copies
+    // placed here are a start of the fold's own, which the start-up stages are for.
+    let quick_flags;
+    let flags = if flags.quick_start && start_from.is_none() {
+        quick_flags = Flags { quick_start: false, ..flags.clone() };
+        &quick_flags
+    } else {
+        flags
+    };
     let start_from = start_from.or(assembled_start.as_ref());
     // An assembly's iterates are positions of every copy, so the view needs the assembled
     // model to draw them on: built here, at the fold's start, on the worker. Not for one copy,
@@ -2983,6 +3005,67 @@ pub enum Geometry {
     Relaxed,
 }
 
+/// One value per [`Geometry`]: the full-atom view keeps a structure for each, so the Relaxed /
+/// Initial switch shows one already built instead of placing the atoms again. Whoever holds it
+/// clears both when the solve they came from is replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerGeometry<T> {
+    relaxed: Option<T>,
+    built: Option<T>,
+}
+
+impl<T> Default for PerGeometry<T> {
+    fn default() -> Self {
+        Self { relaxed: None, built: None }
+    }
+}
+
+impl<T> PerGeometry<T> {
+    fn slot(&mut self, g: Geometry) -> &mut Option<T> {
+        match g {
+            Geometry::Relaxed => &mut self.relaxed,
+            Geometry::Built => &mut self.built,
+        }
+    }
+
+    /// The value held for `g`.
+    #[must_use]
+    pub fn get(&self, g: Geometry) -> Option<&T> {
+        match g {
+            Geometry::Relaxed => self.relaxed.as_ref(),
+            Geometry::Built => self.built.as_ref(),
+        }
+    }
+
+    /// Hold `v` for `g`, replacing what was held for it; the other geometry's is kept.
+    pub fn put(&mut self, g: Geometry, v: T) {
+        *self.slot(g) = Some(v);
+    }
+
+    /// Drop and return what is held for `g` alone.
+    pub fn take(&mut self, g: Geometry) -> Option<T> {
+        self.slot(g).take()
+    }
+
+    /// Drop both.
+    pub fn clear(&mut self) {
+        self.relaxed = None;
+        self.built = None;
+    }
+
+    /// How many geometries hold a value.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        usize::from(self.relaxed.is_some()) + usize::from(self.built.is_some())
+    }
+
+    /// Whether neither holds one.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Export an atomistic PDB; refuses coordinates that don't match the topology.
 ///
 /// `flags` is required - pass `Flags::adopted()` when exporting unsolved coordinates,
@@ -3036,24 +3119,24 @@ pub fn export_options_for(
     o
 }
 
-/// Residues of an import's atom side file by design index: chain `A` + k holds indices
-/// `10000 k` on, residue number = index within the block + 1.
+/// Residues of an import's atom side file by design index, numbered as
+/// [`rnatwine_core::io::side_atoms`] says (the file's remark names its block).
 fn atoms_by_index(
     text: &str,
 ) -> std::collections::BTreeMap<usize, rnatwine_pdb::residues::Residue> {
     let mut by_res: std::collections::BTreeMap<usize, rnatwine_pdb::residues::Residue> =
         Default::default();
+    use rnatwine_core::io::side_atoms;
+    let block = side_atoms::block_of(text.lines());
     for l in text.lines().filter(|l| l.starts_with("ATOM") && l.len() >= 54) {
-        let (Ok(num), Ok(x), Ok(y), Ok(z)) = (
-            l[22..26].trim().parse::<usize>(),
+        let (Some(i), Ok(x), Ok(y), Ok(z)) = (
+            side_atoms::index_of(l, block),
             l[30..38].trim().parse::<f64>(),
             l[38..46].trim().parse::<f64>(),
             l[46..54].trim().parse::<f64>(),
         ) else {
             continue;
         };
-        let block = l.as_bytes()[21].saturating_sub(b'A') as usize;
-        let Some(i) = (block * 10_000 + num).checked_sub(1) else { continue };
         by_res.entry(i).or_default().push((l[12..16].trim().to_string(), [x, y, z]));
     }
     by_res

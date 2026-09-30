@@ -156,17 +156,6 @@ fn arc_sites(
     (seg, sites, seq)
 }
 
-/// Worst O3'-P deviation from ideal over the in-stack steps of one strand.
-fn worst_step(placed: &Placed, nts: &[usize]) -> f64 {
-    let mut worst = 0.0f64;
-    for w in nts.windows(2) {
-        let (Some(x), Some(y)) = (placed.get(&w[0]), placed.get(&w[1])) else { continue };
-        let (Some(o3), Some(p)) = (atom(x, "O3'"), atom(y, "P")) else { continue };
-        worst = worst.max((dist(*o3, *p) - O3P_IDEAL_ANG).abs());
-    }
-    worst
-}
-
 #[test]
 fn a_strongly_curved_stack_comes_out_continuous() {
     let lib = rnalib().expect("library");
@@ -446,7 +435,6 @@ fn a_straight_stack_is_placed_as_the_grid_path_places_it() {
 
 #[test]
 fn the_screw_rise_reads_a_form_on_an_ideal_duplex_and_is_local() {
-    let lib = rnalib().expect("library");
     // Coarse sites taken from an ideal duplex's own C1' atoms: the local screw
     // rise must read A-form at every step.
     let (seg, sites, _seq) = arc_sites(22, 0.0, 0.0);

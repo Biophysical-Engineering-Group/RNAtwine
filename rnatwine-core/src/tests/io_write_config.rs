@@ -49,9 +49,9 @@ fn a_rotated_body_gets_rotated_orientation_vectors() {
     let built: Vec<Vec3> = (0..n).map(|k| [k as f64 * 0.5, 0.0, 0.0]).collect();
     let mut tmpl = String::from("t = 0\nb = 100.0 100.0 100.0\nE = 0 0 0\n");
     for b in &built {
-        let _ = write!(
+        let _ = writeln!(
             tmpl,
-            "{} {} {} 1.0 0.0 0.0 0.0 0.0 1.0\n",
+            "{} {} {} 1.0 0.0 0.0 0.0 0.0 1.0",
             b[0] / OXU_TO_NM,
             b[1] / OXU_TO_NM,
             b[2] / OXU_TO_NM
