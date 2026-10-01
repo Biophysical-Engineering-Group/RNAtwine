@@ -8,7 +8,11 @@ REQUEST.json: {"sequence": "...&...", "structure": "...", "loops": [{"class": "1
 "fwd": [a, b], "rev": [c, d]}, ...], "dat": "design.dat", "stacks": {...}}, loop ranges
 indexing the sequence without "&"; "dat" (optional) the design's oxDNA configuration, in the
 sequence's order; "stacks" (optional) the design's coaxial stacks as RNAtwine found them
-(`blueprint.rs`, `Stacks`).
+(`blueprint.rs`, `Stacks`); "own_json" (optional) a pyFuRNAce design's own `.json`.
+
+With "own_json" the design keeps its own drawing: that file is read, every cell given the
+coordinates of "dat" (a relax's configuration, say), and checked as below; "loops" are then
+the kissing loops the file itself has.
 
 With "stacks" and "dat", the design is first drawn one row per coaxial stack
 (`pyfurnace_rows.py`, beside this file). Where that drawing cannot be made, fails the checks
@@ -298,7 +302,11 @@ def carry_coords(origami, seq, frames):
 
     Each frame is made orthonormal first (a1 kept, a3 made normal to it): pyFuRNAce's joins
     take a frame's rotation to be orthonormal, and a configuration's a1 and a3 as written may
-    be off by 1e-3, which would add up over hundreds of joins. Positions are kept as given."""
+    be off by 1e-3, which would add up over hundreds of joins. Positions are kept as given.
+
+    A strand with no nucleotides (a Dovetail's crossover in a pyFuRNAce design) loses the join
+    frames pyFuRNAce's own build gave it: kept, they move the carried pieces after it (8.7 nm
+    RMSD on a 720-nt design's own `.json` carrying its own configuration; 0.000 without)."""
     a1 = frames[:, 1] / np.linalg.norm(frames[:, 1], axis=1, keepdims=True)
     a3 = frames[:, 2] - np.einsum("ij,ij->i", frames[:, 2], a1)[:, None] * a1
     a3 /= np.linalg.norm(a3, axis=1, keepdims=True)
@@ -327,6 +335,9 @@ def carry_coords(origami, seq, frames):
         st.coords = Coords(frames[ids].copy(), dummy_ends=(neighbour(ids[0] - step), neighbour(ids[-1] + step)))
     for row in origami._matrix:
         for m in row:
+            for st in m:
+                if len(str(st.sequence)) == 0:
+                    st.coords = Coords(np.empty((0, 3, 3)), dummy_ends=(np.array([]), np.array([])))
             m.lock_coords = True
     origami.ss_assembly = False
 
@@ -415,6 +426,29 @@ def drawn_as_rows(req, frames):
             "coordinates": coordinates, "data": data, "routing_rows": info["routing_rows"]}, None
 
 
+# A loop's class by the cell holding its first half; a half in a plain Motif (a design's own
+# drawn cell, as a pyFuRNAce design may draw a bKL) is reported as that.
+LOOP_CELLS = {"KissingLoop180": "180KL", "KissingDimer": "180KL", "KissingLoop120": "120KL",
+              "BranchedKissingLoop": "bKL", "BranchedDimer": "bKL", "AlphaKissingLoop": "aKL",
+              "AlphaKissingDimer": "aKL", "Motif": "in drawn cells"}
+
+
+def drawn_as_own(req, frames):
+    """A pyFuRNAce design's own drawing, carrying `frames`, checked."""
+    origami = pf.Origami.from_json(json.loads(Path(req["own_json"]).read_text(encoding="utf-8")))
+    if sorted(str(origami.sequence).split("&")) != sorted(req["sequence"].split("&")):
+        raise BlueprintError(f"{req['own_json']} does not have the design's strands")
+    perm = strand_map(req["sequence"], origami)
+    written = []
+    for a, b in sorted(loops_of(origami, perm)):
+        r, c, _, _ = locate(origami, perm[a[0]])
+        written.append({"class": LOOP_CELLS.get(type(origami[r, c]).__name__, type(origami[r, c]).__name__),
+                        "fwd": list(a), "rev": list(b)})
+    back, problems, coordinates, data = finish(origami, req, written, frames)
+    return {"layout": "own", "back": back, "written": written, "left": [], "restored": 0,
+            "coordinates": coordinates, "data": data, "routing_rows": 0, "problems": problems}
+
+
 def drawn_as_tree(req, frames):
     """pyFuRNAce's own drawing with the loops written into it, checked."""
     origami, written, left, restored = build(req)
@@ -429,11 +463,15 @@ def main(req_path, out_path):
     with contextlib.redirect_stdout(sys.stderr):
         frames = read_frames(req["dat"], len(req["sequence"].replace("&", ""))) if req.get("dat") else None
         chosen, note = None, req.get("stacks_note")
-        if req.get("stacks") and frames is not None:
+        if req.get("own_json"):
+            if frames is None:
+                raise BlueprintError("a design's own drawing is carried only with a configuration")
+            chosen = drawn_as_own(req, frames)
+        elif req.get("stacks") and frames is not None:
             chosen, note = drawn_as_rows(req, frames)
         elif frames is None:
             note = "no configuration to find the stacks in"
-        if chosen is None or chosen["left"]:
+        if chosen is None or (chosen["left"] and chosen["layout"] == "rows"):
             tree = drawn_as_tree(req, frames)
             if chosen is None or (not tree["problems"] and len(tree["left"]) < len(chosen["left"])):
                 if chosen is not None:

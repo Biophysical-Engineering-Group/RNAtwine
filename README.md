@@ -132,6 +132,7 @@ rnatwine discover my_designs/                     # which designs in a folder wi
 rnatwine grow my_design.dat --copies 40 --target-mg-ml 50 --snapshot-dir out/grow
 rnatwine adjust my_design.dat --edit 407:+1 --relax --out out/adj   # length edits (any design; --engine pyfurnace for yours)
 rnatwine pyfurnace-json imported/x.dat           # an import as a pyFuRNAce .json, kissing loops as motifs (needs pyFuRNAce)
+rnatwine pyfurnace-json my_design.dat --coords out/relaxed.dat   # the relaxed shape in a pyFuRNAce .json
 ```
 
 `rnatwine <command> --help` documents every option. `--set key=value` overrides one

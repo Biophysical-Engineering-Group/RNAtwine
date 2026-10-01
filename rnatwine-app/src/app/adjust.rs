@@ -257,6 +257,8 @@ pub(super) struct AdjustUi {
     error: Option<String>,
     save_name: String,
     saved: Option<String>,
+    /// The folder the last save wrote, so the name box does not call it taken.
+    saved_dir: Option<std::path::PathBuf>,
     /// The running relax is one this tab started: its result keeps the view and the tab.
     pub(super) relaxing: bool,
 }
@@ -293,6 +295,7 @@ impl Default for AdjustUi {
             error: None,
             save_name: String::new(),
             saved: None,
+            saved_dir: None,
             relaxing: false,
         }
     }
@@ -394,6 +397,12 @@ impl RnatwineApp {
                             m.push_str(&note);
                         }
                         self.adjust.saved = Some(m);
+                        // The folder just written now exists: offer the next free name, so
+                        // the field does not read as taken by someone else.
+                        if let Some(o) = &self.adjust.origin {
+                            self.adjust.save_name = adj::next_save_name(o);
+                        }
+                        self.adjust.saved_dir = Some(dir);
                     }
                     Err(e) => self.adjust.error = Some(format!("save: {e}")),
                 },
@@ -753,6 +762,7 @@ impl RnatwineApp {
         if s.tx.send(req).is_ok() {
             self.adjust.in_flight = true;
             self.adjust.saved = None;
+            self.adjust.saved_dir = None;
         }
     }
 
@@ -1131,8 +1141,11 @@ impl RnatwineApp {
         if let Some(t) = &target {
             ui.label(RichText::new(format!("to {}", t.display())).small());
         }
-        if name_ok && !free {
+        let just_saved = target.is_some() && target == self.adjust.saved_dir;
+        if name_ok && !free && !just_saved {
             ui.colored_label(ui_hex(palette::AMBER), "that folder exists; pick another name");
+        } else if just_saved {
+            ui.label(RichText::new("saved there; a new name saves another copy").small());
         }
         if ui
             .add_enabled(name_ok && free && !self.adjust.in_flight, egui::Button::new("Save"))

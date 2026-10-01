@@ -131,7 +131,7 @@ fn a_report_reads_and_summarises_by_class() {
         r.line(),
         "1 loop(s) as kissing-loop cells (1 180KL), 1 left out; 7 cells, pyFuRNAce's own drawing, \
          3 rows: RNAtwine could not find the stacks: x; 3D carried, pyFuRNAce's export 0.0000 nm \
-         RMSD to the design; 0.0 s"
+         RMSD to the coordinates carried; 0.0 s"
     );
     let rows: Report = serde_json::from_str(
         r#"{"ok": true, "problems": [], "rows": 9, "cells": {"Stem": 4},
@@ -147,4 +147,77 @@ fn a_report_reads_and_summarises_by_class() {
     let bad: Report =
         serde_json::from_str(r#"{"ok": false, "problems": ["unbalanced ')' at 3"]}"#).unwrap();
     assert!(!bad.ok && bad.loops_written.is_empty() && bad.coordinates.is_none());
+}
+
+/// A configuration of `n` nucleotides (three header lines, then one line each).
+fn config(path: &Path, n: usize) {
+    let mut s = String::from("t = 0\nb = 100 100 100\nE = 0 0 0\n");
+    for i in 0..n {
+        s.push_str(&format!("{i} 0 0 1 0 0 0 0 1 0 0 0 0 0 0\n"));
+    }
+    std::fs::write(path, s).unwrap();
+}
+
+#[test]
+fn another_configuration_is_carried_for_an_import_or_a_pyfurnace_design() {
+    let n = SEQ.len();
+    // an import: its own request, the coordinates swapped
+    let dir = scratch("coords_import");
+    let dat = design(&dir, Some(MANIFEST));
+    let relaxed = dir.join("relaxed.dat");
+    config(&relaxed, n);
+    let r = request_with_coords(&dat, &relaxed).unwrap();
+    assert_eq!((r.dat.as_path(), r.own_json.as_ref(), r.loops.len()), (relaxed.as_path(), None, 1));
+    // a pyFuRNAce design: no manifest, its own .json drawn as it is
+    let dir2 = scratch("coords_own");
+    let dat2 = design(&dir2, None);
+    std::fs::write(dat2.with_extension("json"), "{}").unwrap();
+    let relaxed2 = dir2.join("relaxed.dat");
+    config(&relaxed2, n);
+    let r2 = request_with_coords(&dat2, &relaxed2).unwrap();
+    assert_eq!(r2.own_json.as_deref(), Some(dat2.with_extension("json").as_path()));
+    assert!(r2.loops.is_empty() && r2.stacks.is_none());
+    let v: serde_json::Value = serde_json::to_value(&r2).unwrap();
+    assert_eq!(v["own_json"], serde_json::json!(dat2.with_extension("json").to_string_lossy()));
+    assert!(serde_json::to_value(&r).unwrap().get("own_json").is_none());
+    assert_eq!(relaxed_default_path(&dat2), dir2.join("hp_relaxed_pyfurnace.json"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn a_configuration_of_another_length_or_a_design_of_neither_kind_is_refused() {
+    let dir = scratch("coords_refused");
+    let dat = design(&dir, None);
+    let two = dir.join("two_copies.dat");
+    config(&two, 2 * SEQ.len());
+    std::fs::write(dat.with_extension("json"), "{}").unwrap();
+    let e = request_with_coords(&dat, &two).unwrap_err().to_string();
+    assert!(e.contains("several copies"), "{e}");
+    let one = dir.join("one.dat");
+    config(&one, SEQ.len());
+    std::fs::remove_file(dat.with_extension("json")).unwrap();
+    let e = request_with_coords(&dat, &one).unwrap_err().to_string();
+    assert!(e.contains("neither an import nor a pyFuRNAce design"), "{e}");
+    // never over the design's own .json, nor over the configuration carried
+    for out in [dat.with_extension("json"), one.clone()] {
+        let e = write_with_coords(Path::new("python3"), &dat, &one, &out).unwrap_err().to_string();
+        assert!(e.contains("another name"), "{e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_designs_own_drawing_reads_as_such() {
+    let r: Report = serde_json::from_str(
+        r#"{"ok": true, "problems": [], "rows": 7, "cells": {"Stem": 3},
+            "loops_written": [{"class": "180KL", "fwd": [8, 13], "rev": [33, 38]}],
+            "layout": "own", "seconds": 0.1}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        r.line(),
+        "1 loop(s) as kissing-loop cells (1 180KL), 0 left out; 3 cells, the design's own \
+         pyFuRNAce drawing, 7 rows; 0.1 s"
+    );
 }

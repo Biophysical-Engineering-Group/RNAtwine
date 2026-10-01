@@ -86,9 +86,15 @@ enum Command {
     /// coaxial stack, or by pyFuRNAce's own drawing where that cannot be; the file is read
     /// back and written only if it carries the design's strands, stems, loops and 3D.
     PyfurnaceJson {
-        /// Any file of the imported design (its folder has `<name>.import.toml`).
+        /// Any file of the imported design (its folder has `<name>.import.toml`), or, with
+        /// `--coords`, of a pyFuRNAce design.
         design: PathBuf,
-        /// Output path (default: `<name>_pyfurnace.json` beside the design).
+        /// Carry this configuration (a relax's `--write-dat`) instead of the design's own. A
+        /// pyFuRNAce design then keeps its own drawing, its own `.json` given these coordinates.
+        #[arg(long)]
+        coords: Option<PathBuf>,
+        /// Output path (default: `<name>_pyfurnace.json` beside the design, or
+        /// `<name>_relaxed_pyfurnace.json` with `--coords`).
         #[arg(long)]
         out: Option<PathBuf>,
         /// The Python with pyFuRNAce; default: found (`RNATWINE_PYFURNACE_PYTHON`, conda, PATH).
@@ -611,8 +617,8 @@ fn main() -> Result<()> {
             &unlock,
             !no_rebuild,
         ),
-        Command::PyfurnaceJson { design, out, python } => {
-            pyfurnace_json_cmd(&design, out.as_deref(), python.as_deref())
+        Command::PyfurnaceJson { design, coords, out, python } => {
+            pyfurnace_json_cmd(&design, coords.as_deref(), out.as_deref(), python.as_deref())
         }
         Command::Inventory { design } => inventory(&design),
         Command::Loops { design, config, set, role, save, tsv } => {
@@ -879,12 +885,29 @@ fn load_flags(config: Option<&Path>, set: &[String]) -> Result<Flags> {
 
 /// A design's files with the run config's `[loops]` roles attached, so every command
 /// that takes a config resolves loop roles the same way.
-fn pyfurnace_json_cmd(design: &Path, out: Option<&Path>, python: Option<&Path>) -> Result<()> {
+fn pyfurnace_json_cmd(
+    design: &Path,
+    coords: Option<&Path>,
+    out: Option<&Path>,
+    python: Option<&Path>,
+) -> Result<()> {
     use rnatwine_run::{adjust, blueprint};
     let files = DesignFiles::discover(design)?;
-    let out = out.map_or_else(|| blueprint::default_path(&files.dat), Path::to_path_buf);
+    let out = out.map_or_else(
+        || {
+            if coords.is_some() {
+                blueprint::relaxed_default_path(&files.dat)
+            } else {
+                blueprint::default_path(&files.dat)
+            }
+        },
+        Path::to_path_buf,
+    );
     // What does not need pyFuRNAce is checked before looking for it.
-    blueprint::request(&files.dat)?;
+    match coords {
+        Some(c) => blueprint::request_with_coords(&files.dat, c).map(|_| ())?,
+        None => blueprint::request(&files.dat).map(|_| ())?,
+    }
     let (found, tried) = adjust::find_pyfurnace(python);
     let Some(f) = found else {
         let t: Vec<String> =
@@ -896,8 +919,14 @@ fn pyfurnace_json_cmd(design: &Path, out: Option<&Path>, python: Option<&Path>) 
         );
     };
     println!("{}", f.line());
-    let r = blueprint::write(&f.python, &files.dat, &out)?;
+    let r = match coords {
+        Some(c) => blueprint::write_with_coords(&f.python, &files.dat, c, &out)?,
+        None => blueprint::write(&f.python, &files.dat, &out)?,
+    };
     println!("design            {} ({} nt)", files.name, r.n_nt);
+    if let Some(c) = coords {
+        println!("coordinates       {}", c.display());
+    }
     println!("blueprint         {}", r.line());
     for l in &r.loops_left {
         println!("  left out        {} {:?}/{:?}: {}", l.class, l.fwd, l.rev, l.why);

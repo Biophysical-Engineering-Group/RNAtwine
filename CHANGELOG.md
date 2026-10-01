@@ -19,6 +19,14 @@ CI and publishes the wheels (`.github/workflows/`).
   alone gives). The file is read back and written only if it carries the design's strands,
   stems and loops and pyFuRNAce's 3D export of it matches the design. A loop that cannot be
   written is left out whole and listed.
+- **Relaxed coordinates to pyFuRNAce.** **Write relaxed pyFuRNAce .json** on the Results tab,
+  and `rnatwine pyfurnace-json <design> --coords RELAXED.dat`, write the relaxed shape as a
+  pyFuRNAce `.json`: a pyFuRNAce design keeps its own drawing, an import is drawn one row per
+  coaxial stack, and every cell carries the relaxed coordinates. Written only if pyFuRNAce's
+  3D export of the file is the relaxed shape. Not for an assembly's relax (several copies).
+- **Fixed: Adjust's Save as said "that folder exists" after every save.** The save had
+  worked; the name still pointed at the folder it had just written. The name now moves on to
+  the next free one, and the folder just written is not reported as taken.
 - **Fixed: importing an oxRNA `.top` + `.dat` exited with "origin entry 0 does not read"**
   after writing the design, as the rebuild tried to restore a PDB input's residue numbering.
   A configuration's import has none to restore; its exports keep their own.

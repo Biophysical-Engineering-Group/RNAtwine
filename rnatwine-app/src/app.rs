@@ -175,6 +175,8 @@ pub struct RnatwineApp {
     import_ui: Option<crate::import_ui::ImportUi>,
     /// The Results tab's "Write pyFuRNAce .json", for an imported design.
     json_button: crate::import_ui::PyfurnaceJsonButton,
+    /// "Write relaxed pyFuRNAce .json" on the Results tab.
+    relaxed_json_button: crate::import_ui::PyfurnaceJsonButton,
     /// Why that build is running: to show, or to show and then write to this path.
     atomistic_intent: AtomisticIntent,
     /// The Relaxed / Initial switch moved while the full-atom view was on: rebuild next frame.
@@ -406,6 +408,7 @@ impl RnatwineApp {
             atomistic_job: None,
             import_ui: None,
             json_button: crate::import_ui::PyfurnaceJsonButton::default(),
+            relaxed_json_button: crate::import_ui::PyfurnaceJsonButton::default(),
             atomistic_intent: AtomisticIntent::View,
             atoms_restart: false,
             solve_serial: 0,
@@ -1467,6 +1470,10 @@ impl RnatwineApp {
                     Err(e) => self.load_error = Some(format!("{e:#}")),
                 }
             }
+        }
+        {
+            let python = self.prefs.pyfurnace_python.clone();
+            self.relaxed_json_button.show_relaxed(ui, solved, python.as_deref());
         }
         // Writes the structure the 3D view already holds when that structure is
         // current, and otherwise builds one and writes that. Either way the pipeline

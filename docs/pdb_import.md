@@ -165,6 +165,7 @@ imported design is open, with or without a relax.
 
 ```
 rnatwine pyfurnace-json <imported design> [--out FILE.json] [--python PY]
+rnatwine pyfurnace-json <design> --coords RELAXED.dat [--out FILE.json] [--python PY]
 ```
 
 An imported design as a pyFuRNAce `.json`, to open and edit in pyFuRNAce, with its kissing
@@ -234,6 +235,22 @@ their classes; a pyFuRNAce design has its own `.json` and is refused.
 
 Written to `<name>_pyfurnace.json` by default, never to `<name>.json`: RNAtwine reads that
 file as a pyFuRNAce drawing of the design, which this layout is not.
+
+**Relaxed coordinates** (`--coords`, and **Write relaxed pyFuRNAce .json** on the Results
+tab). Another configuration of the design, a relax's `--write-dat` say, is carried instead of
+its own (`blueprint::write_with_coords`): an import is drawn as above, its stacks still those
+of the imported design; a pyFuRNAce design keeps its own drawing, its own `.json` read and
+every cell given the new coordinates, and the file checked as in step 5 against that file's
+own strands, stems and loops. Written to `<name>_relaxed_pyfurnace.json` by default. The
+configuration must be the design's length, so an assembly's relax, which holds several
+copies, is refused. A pyFuRNAce design's Dovetail crossovers are strands with no nucleotides
+that keep the join frames of pyFuRNAce's own build; those are cleared when coordinates are
+carried, since kept they move every piece after them (8.7 nm RMSD on a 720-nt design
+carrying its own configuration; 0.000 without). On 2026-09-30 two designs' relaxes and three
+designs' own configurations (up to 31 loops, with Dovetails, `KissingDimer`s, drawn bKL cells
+and aKLs) were carried through their own `.json` within 0.0000 nm; dev test `run_blueprint`
+carries a deformed configuration (moves up to about 1 nm) through three designs' own `.json`
+and an import's rows.
 
 On 2026-09-30, 27 imports (21 designs, 180 to 15,888 nt, from PDBs and from oxRNA
 configurations; 501 180KLs and 11 bKLs) were each drawn as rows with every loop written and

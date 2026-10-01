@@ -19,6 +19,10 @@
 //! The file is written apart from the design's own `<name>.json`, which RNAtwine reads as a
 //! pyFuRNAce drawing of the design ([`default_path`]).
 //!
+//! Another configuration of the design, a relax's say, can be carried instead of its own
+//! ([`write_with_coords`]): an import is drawn as above, and a pyFuRNAce design keeps its own
+//! drawing, its own `.json` read and every cell given the new coordinates.
+//!
 //! Long-form notes: docs/pdb_import.md
 
 use std::collections::BTreeMap;
@@ -58,6 +62,9 @@ pub struct Request {
     /// Why there are no stacks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stacks_note: Option<String>,
+    /// A pyFuRNAce design's own `.json`, drawn as it is with the coordinates of `dat`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_json: Option<PathBuf>,
 }
 
 /// What the rows drawing needs from RNAtwine, indices into the sequence without `&`.
@@ -165,7 +172,8 @@ pub struct Report {
     /// The 3D check, when the coordinates were carried and the rest held.
     #[serde(default)]
     pub coordinates: Option<Coordinates>,
-    /// `"rows"` (one row per coaxial stack) or `"tree"` (pyFuRNAce's own drawing).
+    /// `"rows"` (one row per coaxial stack), `"tree"` (pyFuRNAce's own drawing of the
+    /// structure) or `"own"` (a pyFuRNAce design's own drawing).
     #[serde(default)]
     pub layout: String,
     /// Why the rows drawing was not used, when it was not.
@@ -188,9 +196,14 @@ impl Report {
         }
         let classes: Vec<String> = by.iter().map(|(c, n)| format!("{n} {c}")).collect();
         let three_d = self.coordinates.map_or_else(String::new, |c| {
-            format!("; 3D carried, pyFuRNAce's export {:.4} nm RMSD to the design", c.rmsd_nm)
+            format!(
+                "; 3D carried, pyFuRNAce's export {:.4} nm RMSD to the coordinates carried",
+                c.rmsd_nm
+            )
         });
-        let drawing = if self.layout == "rows" {
+        let drawing = if self.layout == "own" {
+            format!("the design's own pyFuRNAce drawing, {} rows", self.rows)
+        } else if self.layout == "rows" {
             format!("one row per coaxial stack, {} rows ({} routing)", self.rows, self.routing_rows)
         } else {
             let why = self.layout_note.as_deref().map_or_else(String::new, |n| format!(": {n}"));
@@ -234,21 +247,7 @@ pub fn request(dat: &Path) -> Result<Request> {
             dat.display()
         )
     })?;
-    let txt = dat.with_extension("txt");
-    let text =
-        std::fs::read_to_string(&txt).with_context(|| format!("reading {}", txt.display()))?;
-    let after = |key: &str| {
-        let mut it = text.lines();
-        it.by_ref().find(|l| l.trim() == key)?;
-        it.next().map(|l| l.trim().to_string())
-    };
-    let (Some(sequence), Some(structure)) = (after("Sequence:"), after("Structure:")) else {
-        bail!("{} has no Sequence: and Structure: lines", txt.display());
-    };
-    let n = sequence.chars().filter(|&c| c != '&').count();
-    if structure.chars().filter(|&c| c != '&').count() != n {
-        bail!("{}: sequence and structure differ in length", txt.display());
-    }
+    let (sequence, structure, n) = read_txt(dat)?;
     let m: toml::Table = toml::from_str(&std::fs::read_to_string(&manifest)?)
         .with_context(|| format!("reading {}", manifest.display()))?;
     let range = |v: Option<&toml::Value>| -> Option<[usize; 2]> {
@@ -271,7 +270,98 @@ pub fn request(dat: &Path) -> Result<Request> {
         Ok(s) => (Some(s), None),
         Err(e) => (None, Some(format!("RNAtwine could not find the stacks: {e:#}"))),
     };
-    Ok(Request { sequence, structure, loops, dat: dat.to_path_buf(), stacks, stacks_note })
+    Ok(Request {
+        sequence,
+        structure,
+        loops,
+        dat: dat.to_path_buf(),
+        stacks,
+        stacks_note,
+        own_json: None,
+    })
+}
+
+/// The design's sequence and structure from `<name>.txt`, and its length without `&`.
+fn read_txt(dat: &Path) -> Result<(String, String, usize)> {
+    let txt = dat.with_extension("txt");
+    let text =
+        std::fs::read_to_string(&txt).with_context(|| format!("reading {}", txt.display()))?;
+    let after = |key: &str| {
+        let mut it = text.lines();
+        it.by_ref().find(|l| l.trim() == key)?;
+        it.next().map(|l| l.trim().to_string())
+    };
+    let (Some(sequence), Some(structure)) = (after("Sequence:"), after("Structure:")) else {
+        bail!("{} has no Sequence: and Structure: lines", txt.display());
+    };
+    let n = sequence.chars().filter(|&c| c != '&').count();
+    if structure.chars().filter(|&c| c != '&').count() != n {
+        bail!("{}: sequence and structure differ in length", txt.display());
+    }
+    Ok((sequence, structure, n))
+}
+
+/// Where a blueprint carrying another configuration goes by default:
+/// `<name>_relaxed_pyfurnace.json` beside the design.
+#[must_use]
+pub fn relaxed_default_path(dat: &Path) -> PathBuf {
+    let stem = dat.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    dat.with_file_name(format!("{stem}_relaxed_pyfurnace.json"))
+}
+
+/// The request for the design at `dat` carrying the configuration `coords` (a relax's, in the
+/// design's nucleotide order): an import as [`request`] makes it, its stacks from the design;
+/// a pyFuRNAce design with its own `<name>.json`, drawn as that file draws it.
+///
+/// # Errors
+/// Neither an import nor a pyFuRNAce design, `coords` not the design's length (an assembly's
+/// relax holds several copies), or as [`request`].
+pub fn request_with_coords(dat: &Path, coords: &Path) -> Result<Request> {
+    let (_, _, n) = read_txt(dat)?;
+    let text =
+        std::fs::read_to_string(coords).with_context(|| format!("reading {}", coords.display()))?;
+    let m = text.lines().skip(3).filter(|l| !l.trim().is_empty()).count();
+    if m != n {
+        bail!(
+            "{} has {m} nucleotides, the design {n}: a blueprint is of one design, and an \
+             assembly's relax holds several copies",
+            coords.display()
+        );
+    }
+    if manifest_path(dat).is_some() {
+        let mut r = request(dat)?;
+        r.dat = coords.to_path_buf();
+        return Ok(r);
+    }
+    let own = dat.with_extension("json");
+    if !own.is_file() {
+        bail!("{} is neither an import nor a pyFuRNAce design with its own .json", dat.display());
+    }
+    let (sequence, structure, _) = read_txt(dat)?;
+    Ok(Request {
+        sequence,
+        structure,
+        loops: Vec::new(),
+        dat: coords.to_path_buf(),
+        stacks: None,
+        stacks_note: None,
+        own_json: Some(own),
+    })
+}
+
+/// [`write()`] carrying the configuration `coords` ([`request_with_coords`]).
+///
+/// # Errors
+/// As [`request_with_coords`] and [`write()`].
+pub fn write_with_coords(python: &Path, dat: &Path, coords: &Path, out: &Path) -> Result<Report> {
+    if out == dat.with_extension("json") || out == coords {
+        bail!(
+            "{} is the design's own .json or the configuration carried; write the blueprint \
+             under another name",
+            out.display()
+        );
+    }
+    write_request(python, &request_with_coords(dat, coords)?, out)
 }
 
 /// Write the blueprint for the design at `dat` to `out`, with pyFuRNAce under `python`. The
@@ -346,13 +436,23 @@ pub struct Job {
 }
 
 impl Job {
-    /// Find pyFuRNAce (`configured` first) and write the blueprint for `dat` to `out`.
+    /// Find pyFuRNAce (`configured` first) and write the blueprint for `dat` to `out`,
+    /// carrying the configuration `coords` when given ([`write_with_coords`]).
     #[must_use]
-    pub fn spawn(configured: Option<PathBuf>, dat: PathBuf, out: PathBuf) -> Self {
+    pub fn spawn(
+        configured: Option<PathBuf>,
+        dat: PathBuf,
+        coords: Option<PathBuf>,
+        out: PathBuf,
+    ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let r = (|| -> JobResult {
-                request(&dat).map_err(|e| format!("{e:#}"))?;
+                match &coords {
+                    Some(c) => request_with_coords(&dat, c).map(|_| ()),
+                    None => request(&dat).map(|_| ()),
+                }
+                .map_err(|e| format!("{e:#}"))?;
                 let (found, tried) = crate::adjust::find_pyfurnace(configured.as_deref());
                 let Some(f) = found else {
                     let t: Vec<String> =
@@ -363,7 +463,11 @@ impl Job {
                         t.join("; ")
                     ));
                 };
-                let rep = write(&f.python, &dat, &out).map_err(|e| format!("{e:#}"))?;
+                let rep = match &coords {
+                    Some(c) => write_with_coords(&f.python, &dat, c, &out),
+                    None => write(&f.python, &dat, &out),
+                }
+                .map_err(|e| format!("{e:#}"))?;
                 Ok((f, rep))
             })();
             let _ = tx.send(r);

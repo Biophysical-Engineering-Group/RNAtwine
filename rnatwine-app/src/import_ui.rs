@@ -41,12 +41,14 @@ pub struct ImportUi {
     json_button: PyfurnaceJsonButton,
 }
 
-/// "Write pyFuRNAce .json" for an imported design: asks where, writes it on a worker thread
-/// ([`blueprint::Job`]) and shows what was written. Used by the import dialog and the Results
-/// tab.
+/// "Write pyFuRNAce .json": for an imported design ([`Self::show`]), and for a relaxed one,
+/// an import or a pyFuRNAce design, carrying its relaxed coordinates ([`Self::show_relaxed`]).
+/// Asks where, writes it on a worker thread ([`blueprint::Job`]) and shows what was written.
+/// Used by the import dialog and the Results tab.
 #[derive(Default)]
 pub struct PyfurnaceJsonButton {
-    job: Option<(blueprint::Job, PathBuf)>,
+    /// The running job, where it writes, and the scratch folder of its relaxed `.dat`.
+    job: Option<(blueprint::Job, PathBuf, Option<PathBuf>)>,
     /// The last result: true when written, and the line to show.
     last: Option<(bool, String)>,
 }
@@ -54,30 +56,7 @@ pub struct PyfurnaceJsonButton {
 impl PyfurnaceJsonButton {
     /// Draw the button and the last result for the design at `dat`.
     pub fn show(&mut self, ui: &mut egui::Ui, dat: &Path, python: Option<&Path>, enabled: bool) {
-        if let Some((job, out)) = &self.job {
-            match job.poll() {
-                Some(Ok((f, r))) => {
-                    let mut line = format!("{} with {}", r.line(), f.line());
-                    for l in &r.loops_left {
-                        line.push_str(&format!(
-                            "\nleft out: {} {:?}/{:?}: {}",
-                            l.class, l.fwd, l.rev, l.why
-                        ));
-                    }
-                    self.last = Some(if r.ok {
-                        (true, format!("written {}\n{line}", out.display()))
-                    } else {
-                        (false, format!("not written: {}\n{line}", r.problems.join("; ")))
-                    });
-                    self.job = None;
-                }
-                Some(Err(e)) => {
-                    self.last = Some((false, e));
-                    self.job = None;
-                }
-                None => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
-            }
-        }
+        self.poll(ui);
         ui.horizontal(|ui| {
             let click = ui
                 .add_enabled(
@@ -88,42 +67,157 @@ impl PyfurnaceJsonButton {
                     "A pyFuRNAce blueprint of this design, its kissing loops as pyFuRNAce \
                      kissing-loop cells, to open and edit in pyFuRNAce. Drawn one row per \
                      coaxial stack (pyFuRNAce's own drawing where that cannot be), and every \
-                     cell carries the design's coordinates, so pyFuRNAce's 3D is this design's. The file is read back and \
-                     written only if it carries the same strands, stems and loops and the same \
-                     3D. Needs pyFuRNAce (the Python set in the Adjust tab, or found).",
+                     cell carries the design's coordinates, so pyFuRNAce's 3D is this design's. \
+                     The file is read back and written only if it carries the same strands, \
+                     stems and loops and the same 3D. Needs pyFuRNAce (the Python set in the \
+                     Adjust tab, or found).",
                 )
                 .clicked();
-            if self.job.is_some() {
-                ui.add(egui::Spinner::new());
-                ui.label("writing the blueprint with pyFuRNAce...");
-            }
+            self.spinner(ui);
             if click {
-                let def = blueprint::default_path(dat);
-                let mut d = rfd::FileDialog::new().add_filter("pyFuRNAce blueprint", &["json"]);
-                if let Some(dir) = def.parent() {
-                    d = d.set_directory(dir);
-                }
-                if let Some(name) = def.file_name() {
-                    d = d.set_file_name(name.to_string_lossy());
-                }
-                if let Some(out) = d.save_file() {
-                    self.last = None;
-                    self.job = Some((
-                        blueprint::Job::spawn(
-                            python.map(Path::to_path_buf),
-                            dat.to_path_buf(),
-                            out.clone(),
-                        ),
-                        out,
-                    ));
+                if let Some(out) = ask(&blueprint::default_path(dat)) {
+                    self.start(python, dat, None, out, None);
                 }
             }
         });
+        self.show_last(ui);
+    }
+
+    /// The relaxed design's coordinates in a pyFuRNAce `.json`: an import drawn as
+    /// [`Self::show`] draws it, a pyFuRNAce design in its own drawing. Not for an assembly,
+    /// whose relax holds several copies.
+    pub fn show_relaxed(
+        &mut self,
+        ui: &mut egui::Ui,
+        solved: &rnatwine_run::session::Solved,
+        python: Option<&Path>,
+    ) {
+        self.poll(ui);
+        let dat = &solved.files.dat;
+        let frame = &solved.case.copy_frame;
+        let copies = if frame.com.is_empty() { 1 } else { solved.pos.len() / frame.com.len() };
+        let why_not = if copies > 1 {
+            Some(format!("an assembly of {copies} copies: a blueprint is of one design"))
+        } else if blueprint::manifest_path(dat).is_none() && !dat.with_extension("json").is_file() {
+            Some("neither an import nor a pyFuRNAce design with its own .json".to_string())
+        } else {
+            None
+        };
+        ui.horizontal(|ui| {
+            let b = ui.add_enabled(
+                why_not.is_none() && self.job.is_none(),
+                egui::Button::new("Write relaxed pyFuRNAce .json"),
+            );
+            let b = match &why_not {
+                Some(w) => b.on_disabled_hover_text(w.as_str()),
+                None => b,
+            };
+            let click = b
+                .on_hover_text(
+                    "The relaxed shape in a pyFuRNAce .json, to open in pyFuRNAce: a pyFuRNAce \
+                     design keeps its own drawing, an import is drawn one row per coaxial \
+                     stack, and every cell carries the relaxed coordinates. The file is read \
+                     back and written only if pyFuRNAce's 3D export of it is the relaxed \
+                     shape. Needs pyFuRNAce (the Python set in the Adjust tab, or found).",
+                )
+                .clicked();
+            self.spinner(ui);
+            if click {
+                if let Some(out) = ask(&blueprint::relaxed_default_path(dat)) {
+                    let tmp = std::env::temp_dir().join(format!(
+                        "rnatwine-relaxed-{}-{}",
+                        std::process::id(),
+                        solved.files.name
+                    ));
+                    let coords = tmp.join(format!("{}.dat", solved.files.name));
+                    let wrote = std::fs::create_dir_all(&tmp)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|()| rnatwine_run::session::write_relaxed_dat(solved, &coords));
+                    match wrote {
+                        Ok(_) => self.start(python, dat, Some(coords), out, Some(tmp)),
+                        Err(e) => {
+                            let _ = std::fs::remove_dir_all(&tmp);
+                            self.last = Some((false, format!("the relaxed .dat: {e:#}")));
+                        }
+                    }
+                }
+            }
+        });
+        self.show_last(ui);
+    }
+
+    fn start(
+        &mut self,
+        python: Option<&Path>,
+        dat: &Path,
+        coords: Option<PathBuf>,
+        out: PathBuf,
+        tmp: Option<PathBuf>,
+    ) {
+        self.last = None;
+        let job = blueprint::Job::spawn(
+            python.map(Path::to_path_buf),
+            dat.to_path_buf(),
+            coords,
+            out.clone(),
+        );
+        self.job = Some((job, out, tmp));
+    }
+
+    fn poll(&mut self, ui: &egui::Ui) {
+        let Some((job, out, tmp)) = &self.job else { return };
+        let Some(result) = job.poll() else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            return;
+        };
+        self.last = Some(match result {
+            Ok((f, r)) => {
+                let mut line = format!("{} with {}", r.line(), f.line());
+                for l in &r.loops_left {
+                    line.push_str(&format!(
+                        "\nleft out: {} {:?}/{:?}: {}",
+                        l.class, l.fwd, l.rev, l.why
+                    ));
+                }
+                if r.ok {
+                    (true, format!("written {}\n{line}", out.display()))
+                } else {
+                    (false, format!("not written: {}\n{line}", r.problems.join("; ")))
+                }
+            }
+            Err(e) => (false, e),
+        });
+        if let Some(t) = tmp {
+            let _ = std::fs::remove_dir_all(t);
+        }
+        self.job = None;
+    }
+
+    fn spinner(&self, ui: &mut egui::Ui) {
+        if self.job.is_some() {
+            ui.add(egui::Spinner::new());
+            ui.label("writing the blueprint with pyFuRNAce...");
+        }
+    }
+
+    fn show_last(&self, ui: &mut egui::Ui) {
         if let Some((ok, line)) = &self.last {
             let t = RichText::new(line).small();
             ui.label(if *ok { t } else { t.color(PATCH) });
         }
     }
+}
+
+/// Where to write, from a save dialog opening at `def`.
+fn ask(def: &Path) -> Option<PathBuf> {
+    let mut d = rfd::FileDialog::new().add_filter("pyFuRNAce blueprint", &["json"]);
+    if let Some(dir) = def.parent() {
+        d = d.set_directory(dir);
+    }
+    if let Some(name) = def.file_name() {
+        d = d.set_file_name(name.to_string_lossy());
+    }
+    d.save_file()
 }
 
 const PATCH: Color32 = Color32::from_rgb(215, 70, 40);
