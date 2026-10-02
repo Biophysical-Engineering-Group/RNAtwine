@@ -186,6 +186,25 @@ above.
 
 The app's tabs, panels and controls are described in [docs/app.md](docs/app.md).
 
+## Working with an AI agent
+
+The repository carries a skill that teaches a coding agent to drive the CLI:
+[.claude/skills/rnatwine/SKILL.md](.claude/skills/rnatwine/SKILL.md). It is organised by
+task: relax a design and read the report, set loop roles and clasp isomers, build dimers,
+rings, tubes and sheets, import a PDB or mmCIF, compare a model with an experimental
+structure, edit lengths, grow dendrimers, run A/B tests, export for other tools. It comes
+with a helper script for batches, reports, configs and C1′ RMSD.
+
+- **Claude Code** loads it by itself in a session started anywhere in a clone. Ask in plain
+  language ("relax this design and show me the PDB", "build a dimer through loop 5") or
+  invoke it with `/rnatwine`.
+- **Other agents:** point them at this repository and ask them to read `SKILL.md` before
+  running anything. The format is plain Markdown with YAML front matter, which other
+  skill-aware agents read too.
+
+The agent still needs the `rnatwine` binary (see [Install](#install) or [Build](#build)),
+and it is told to ask before long runs and to hand back structures as PDB or mmCIF files.
+
 ## Repository layout
 
 ```
@@ -200,6 +219,7 @@ docs/               long-form reference (below).
 configs/            parameter files: adopted.toml (the defaults), coax_off.toml.
 assets/             application icon.
 scripts/            macOS bundling, headless dependency check.
+.claude/skills/     the agent skill for driving the CLI (above).
 ```
 
 `rnatwine-run` exists so the CLI links no GUI crate. A feature both front ends need

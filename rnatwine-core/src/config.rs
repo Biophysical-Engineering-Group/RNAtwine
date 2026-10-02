@@ -216,8 +216,7 @@ impl LoopRoleDefault {
 pub enum JunctionStates {
     /// Never: every junction keeps its drawn stacking.
     Off,
-    /// Two-copy assemblies only: at most 16 solves where it applies; with more states, the
-    /// drawn one alone.
+    /// Two-copy assemblies only.
     Dimers,
     /// Every assembly of two or more copies that is not a lattice.
     All,
@@ -2689,16 +2688,18 @@ pub static FLAGS: &[FlagSpec] = &[
                in every stacking state of the four-way junctions next to its joined sites and \
                keeps the lowest energy; \"off\" keeps every junction as drawn",
         note: Some(
-            "\"dimers\" by default: two-copy assemblies only, since the search costs up to 16 \
-             solves; \"all\" extends it to larger assemblies, \"off\" (the legacy set) disables \
+            "\"dimers\" by default: two-copy assemblies only, since the search costs one solve \
+             per state; \"all\" extends it to larger assemblies, \"off\" (the legacy set) disables \
              it. A four-way junction stacks its four helix ends in two pairings; the \
              drawing fixes one, and a copy joined through a loop on one of the junction's arms \
              can favor the other (the junction pivots, every end staying stacked). TRUE builds \
              each terminal junction whose moving pieces carry a joined site in both states \
              (model::junction_state::pivot - the other state from the drawn junction's own stack \
-             and crossover geometry), solves every combination (at most 16; with more, only \
-             the drawn state, and the notices say how many were skipped), and keeps the \
-             lowest-energy converged solve; the assembly notices list every state and its \
+             and crossover geometry), solves every combination, and keeps the \
+             lowest-energy converged solve. A junction whose pivot would open a loop the \
+             drawing closes within the copy is kept as drawn, not searched (the notices name \
+             the loop): the drawn stacking is the design's, and a state that breaks a closed \
+             loop is not one it folds to. Each state runs both stages of the relax; the assembly notices list every state and its \
              energy. A config naming [[assembly.pivot]] solves only the state it names. Single \
              copies and lattices are unchanged.",
         ),

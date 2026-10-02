@@ -2097,14 +2097,11 @@ pub fn copy_reference<'a>(
     }
 }
 
-/// Most junction states [`solve_junction_states`] will try.
-pub const MAX_JUNCTION_STATES: usize = 16;
-
 /// The stacking states worth solving for an assembly: every combination of the terminal
 /// four-way junctions with a moving piece that carries a joined site, each drawn or pivoted
-/// (one way, or both when the two turns differ). The drawn state comes first. One entry (the
-/// drawn state) when no junction qualifies, or when more than [`MAX_JUNCTION_STATES`] do: the
-/// drawn (parent) state is then the one solved, and [`junction_states_noted`] says so.
+/// (one way, or both when the two turns differ). The drawn state comes first. A junction whose
+/// pivot would open a loop the drawing closes within the copy is kept as drawn
+/// (`junction_options`). One entry (the drawn state) when no junction qualifies.
 ///
 /// # Errors
 /// The design does not read.
@@ -2115,9 +2112,9 @@ pub fn junction_states(
     Ok(junction_states_noted(files, spec)?.0)
 }
 
-/// [`junction_states`], and a line for each junction whose pivot opens a loop the drawing
-/// closes within the copy (its two halves in pieces the pivot moves apart): that state is
-/// still solved, its loop travelling to close.
+/// [`junction_states`], and a line for each junction kept as drawn because its pivot would
+/// open a loop the drawing closes within the copy (its two halves in pieces the pivot moves
+/// apart).
 ///
 /// # Errors
 /// As [`junction_states`].
@@ -2153,25 +2150,17 @@ pub fn junction_states_noted(
         }
         let within = inputs.pkf.kissing_loops.iter().filter(|k| !sites.contains(k.key.as_str()));
         let opened = closed_loops_split(&j, within, &drawn_nm);
-        if !opened.is_empty() {
-            opens.push(format!(
-                "junction {:?}: pivoting it opens loop(s) {} (closed in the drawing, halves in \
-                 pieces the pivot moves apart), which must travel to close in that state",
-                j.steps,
-                opened.join(", ")
-            ));
-        }
         // The two turns coincide for a junction drawn two-fold symmetric, as layouts draw them.
         let (mut plus, mut minus) = (inputs.conf.com.clone(), inputs.conf.com.clone());
         pivot(&mut plus, None, &j, 1)?;
         pivot(&mut minus, None, &j, -1)?;
         let differ =
             plus.as_slice().iter().zip(minus.as_slice()).any(|(a, b)| (a - b).abs() > 1e-6);
-        let mut opts = vec![None, Some(JunctionPivot { steps: j.steps, turn: 1 })];
-        if differ {
-            opts.push(Some(JunctionPivot { steps: j.steps, turn: -1 }));
+        let (opts, note) = junction_options(j.steps, differ, &opened);
+        opens.extend(note);
+        if opts.len() > 1 {
+            per_junction.push(opts);
         }
-        per_junction.push(opts);
     }
     let mut states: Vec<Vec<JunctionPivot>> = vec![Vec::new()];
     for opts in &per_junction {
@@ -2186,28 +2175,32 @@ pub fn junction_states_noted(
             })
             .collect();
     }
-    let (states, note) = capped_states(states, per_junction.len());
-    opens.extend(note);
     Ok((states, opens))
 }
 
-/// The states to solve: `states` when there are at most [`MAX_JUNCTION_STATES`], else the drawn
-/// (parent) state alone and a line saying how many were not tried. Many of the combinations
-/// are not reachable in a real design, and the drawn stacking is the one to model first.
-fn capped_states(
-    states: Vec<Vec<rnatwine_core::model::junction_state::JunctionPivot>>,
-    n_junctions: usize,
-) -> (Vec<Vec<rnatwine_core::model::junction_state::JunctionPivot>>, Option<String>) {
-    if states.len() <= MAX_JUNCTION_STATES {
-        return (states, None);
+/// The stackings a junction is solved in: drawn, and pivoted one way, or both when the turns
+/// differ. A junction whose pivot would open a loop the drawing closes (`opened`, the loops'
+/// keys) is kept as drawn, with a line saying so: the drawn (ground) stacking is the one the
+/// design means, and a state that breaks a closed loop is not one it can fold to.
+fn junction_options(
+    steps: [usize; 4],
+    differ: bool,
+    opened: &[&str],
+) -> (Vec<Option<rnatwine_core::model::junction_state::JunctionPivot>>, Option<String>) {
+    use rnatwine_core::model::junction_state::JunctionPivot;
+    if !opened.is_empty() {
+        let note = format!(
+            "junction {steps:?} kept as drawn, not searched: pivoting it would open loop(s) {} \
+             (closed in the drawing, halves in pieces the pivot moves apart)",
+            opened.join(", ")
+        );
+        return (vec![None], Some(note));
     }
-    let note = format!(
-        "{n_junctions} junctions next to the joined sites give {} stacking states, more than \
-         the {MAX_JUNCTION_STATES} the search tries: only the drawn state is solved. Name \
-         another to try with [[assembly.pivot]]",
-        states.len()
-    );
-    (vec![Vec::new()], Some(note))
+    let mut opts = vec![None, Some(JunctionPivot { steps, turn: 1 })];
+    if differ {
+        opts.push(Some(JunctionPivot { steps, turn: -1 }));
+    }
+    (opts, None)
 }
 
 /// Where a conformer stands at the rigid-body checkpoint, for the cut.
@@ -2723,8 +2716,29 @@ pub fn solve_blocking_spec(
             return solve_facing_offsets(files, flags, reference, build, wiring);
         }
     }
+    // Junction states: solve each stacking state of the junctions next to the joined sites
+    // and keep the lowest. Each state is an ordinary assembled solve with its pivots named,
+    // through both stages of its own: the search runs once, ahead of the stages, so the final
+    // stage never re-searches from another state's geometry.
+    let mut search_notes = Vec::new();
+    if let BuildSpec::Assembled(spec) = build {
+        if flags.assembly_junction_states.applies(spec.copies)
+            && spec.pivots.is_empty()
+            && spec.lattice.is_none()
+        {
+            let (states, opens) = junction_states_noted(files, spec)?;
+            if states.len() > 1 {
+                let out = solve_junction_states(
+                    files, flags, reference, spec, &states, start_from, wiring,
+                )?;
+                return Ok(out.map(|s| with_notices(s, opens)));
+            }
+            search_notes = opens;
+        }
+    }
     let Some(last) = flags.final_stage() else {
-        return solve_one(files, flags, reference, build, start_from, wiring);
+        return Ok(solve_one(files, flags, reference, build, start_from, wiring)?
+            .map(|s| with_notices(s, search_notes)));
     };
     let first = Flags { xo_stage: false, ..flags.clone() };
     let Some(s1) = solve_one(files, &first, reference, build, start_from, wiring)? else {
@@ -2749,7 +2763,7 @@ pub fn solve_blocking_spec(
     });
     // The run is described by the flags it was asked for; the stage's own are derived.
     s2.flags = flags.clone();
-    Ok(Some(s2))
+    Ok(Some(with_notices(s2, search_notes)))
 }
 
 /// The facing dimer relaxed from each of [`FACING_OFFSETS_NM`], the lowest final energy kept,
@@ -2800,24 +2814,6 @@ fn solve_one(
     start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
-    // Junction states: solve each stacking state of the junctions next to the joined sites
-    // and keep the lowest. Each state is an ordinary assembled solve with its pivots named.
-    let mut search_notes = Vec::new();
-    if let BuildSpec::Assembled(spec) = build {
-        if flags.assembly_junction_states.applies(spec.copies)
-            && spec.pivots.is_empty()
-            && spec.lattice.is_none()
-        {
-            let (states, opens) = junction_states_noted(files, spec)?;
-            if states.len() > 1 {
-                let out = solve_junction_states(
-                    files, flags, reference, spec, &states, start_from, wiring,
-                )?;
-                return Ok(out.map(|s| with_notices(s, opens)));
-            }
-            search_notes = opens;
-        }
-    }
     let Some(Built { mut case, loops, baseline, build_s, assembled_start }) =
         build_for(files, flags, reference, build, wiring)?
     else {
@@ -2912,7 +2908,7 @@ fn solve_one(
             },
             first_stage: None,
         },
-        search_notes,
+        Vec::new(),
     )))
 }
 

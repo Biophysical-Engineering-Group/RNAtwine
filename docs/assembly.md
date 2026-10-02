@@ -155,15 +155,16 @@ when the junctions are found, since they would join the pieces a junction separa
 
 When it applies, each terminal junction whose moving pieces carry a joined site is solved
 drawn and pivoted (both turns when they differ), every combination, and the lowest-energy
-converged solve is kept. With more than 16 combinations only the drawn (parent) state is
-solved, since most are not reachable in a real design; the notices give the count, and
-`[[assembly.pivot]]` names any other state to try. The assembly block lists every state with its energy
-and gradient ratio and marks the one kept; a state whose solve stalls is never kept while
-another converged.
+converged solve is kept. There is no cap on the number of states. The assembly block lists
+every state with its energy and gradient ratio and marks the one kept; a state whose solve
+stalls is never kept while another converged. Each state runs both stages of the relax (the
+final crossover stage included), so the search runs once.
 
-A pivot can open a loop the drawing closes within a copy: the loop's two halves sit in pieces
-the pivot moves apart (`junction_state::closed_loops_split`). That state is still solved, and
-the search says so for each junction. Separately, after the copies are placed, the assembly
+A junction whose pivot would open a loop the drawing closes within a copy (the loop's two
+halves in pieces the pivot moves apart, `junction_state::closed_loops_split`) is kept as
+drawn and not searched; the notices name the junction and the loop. The drawn stacking is the
+one the design means, and a state that breaks a closed loop is not one it folds to, so these
+states only cost solves. `[[assembly.pivot]]` still names any state to solve. Separately, after the copies are placed, the assembly
 block lists every loop the drawing closes within the tile (widest kissing pair within
 `UNFORMED_CLASP_NM`) that is open in a copy's rest geometry or its start, with both
 distances; such a loop must travel to close.

@@ -759,20 +759,20 @@ fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
 }
 
 #[test]
-fn more_junction_states_than_the_search_tries_solves_the_drawn_state_and_says_so() {
+fn a_junction_whose_pivot_opens_a_closed_loop_is_kept_as_drawn_and_says_so() {
     use rnatwine_core::model::junction_state::JunctionPivot;
-    let one = |k: usize| vec![JunctionPivot { steps: [k, k + 1, k + 2, k + 3], turn: 1 }];
-    let few: Vec<_> =
-        std::iter::once(Vec::new()).chain((0..MAX_JUNCTION_STATES - 1).map(one)).collect();
-    let (kept, note) = super::capped_states(few.clone(), 2);
-    assert_eq!((kept, note), (few, None), "at the cap every state is tried");
-    let many: Vec<_> =
-        std::iter::once(Vec::new()).chain((0..MAX_JUNCTION_STATES).map(one)).collect();
-    let (kept, note) = super::capped_states(many, 3);
-    assert_eq!(kept, vec![Vec::new()], "over the cap only the drawn state");
-    let note = note.expect("the skip is reported");
-    assert!(
-        note.contains("3 junctions") && note.contains(&format!("{}", MAX_JUNCTION_STATES + 1)),
-        "{note}"
+    let steps = [10, 11, 40, 41];
+    let (opts, note) = super::junction_options(steps, true, &[]);
+    assert_eq!(
+        opts,
+        vec![None, Some(JunctionPivot { steps, turn: 1 }), Some(JunctionPivot { steps, turn: -1 })],
+        "drawn first, then both turns"
     );
+    assert!(note.is_none());
+    let (opts, _) = super::junction_options(steps, false, &[]);
+    assert_eq!(opts.len(), 2, "one turn when the two coincide");
+    let (opts, note) = super::junction_options(steps, true, &["3", "4"]);
+    assert_eq!(opts, vec![None], "only the drawn stacking");
+    let note = note.expect("the junction left unsearched is reported");
+    assert!(note.contains("[10, 11, 40, 41]") && note.contains("3, 4"), "{note}");
 }

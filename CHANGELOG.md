@@ -6,6 +6,9 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **An agent skill for driving the CLI** (`.claude/skills/rnatwine/`): what to run for each
+  task, how to read the report, and a helper script for batches, reports, pinned configs and
+  C1' RMSD. Claude Code loads it in any session started in a clone; see the README.
 - **A final crossover stage.** After the relax, a second relax from its result
   (`xo_stage`, on by default) adds a directional bend at every crossover: each helix bends
   away from the helix it crosses to, about -8.4 degrees, the median of the 36 crossover
@@ -33,10 +36,15 @@ CI and publishes the wheels (`.github/workflows/`).
   3, 4 and 5 nm (`assembly_facing_offset_nm`). (result) The 6HB-C type-2 dimer: axis angle
   85 -> 30 degrees (deposit 31), 1.248 -> 0.891 nm mean distance to 9ZCC; the type-1 dimer
   1.771 -> 1.53 nm C1' RMSD to 9SD9. Three relaxes instead of one for these dimers.
-- **A dimer with more junction states than the search tries is relaxed in its drawn state.**
-  More than 16 combinations of pivoted junctions next to the joined sites failed the run; the
-  drawn (parent) stacking is now solved alone, most of the combinations being unreachable in
-  a real design, and the notices give the count and point to `[[assembly.pivot]]`.
+- **The junction-state search has no cap, and skips junctions that would break a closed
+  loop.** More than 16 combinations of pivoted junctions next to the joined sites used to fail
+  the run. Now a junction whose pivot would open a loop the drawing closes within the copy is
+  kept as drawn (the notices name it and the loop), and every combination of the rest is
+  solved.
+- **The junction-state search runs once, each state through both stages.** The final crossover
+  stage used to search again, every state starting from the kept state's relaxed geometry; the
+  pivoted states stalled there (E 2-4e4) and each ran to its cap, so a type-1 dimer offset took
+  13 minutes and could keep a different state from the first stage's.
 - Seven flags (`xo_stage`, `xo_final`, `xo_bend_k`, `xo_propeller_offset_deg`,
   `xo_propeller_scale`, `assembly_facing`, `assembly_facing_offset_nm`), six of them knobs;
   `xo_stage` with `xo_final`, a negative or non-finite stage stiffness, and a facing offset
