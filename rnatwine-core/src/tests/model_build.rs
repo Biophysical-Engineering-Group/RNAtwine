@@ -439,3 +439,35 @@ fn a_loop_drawn_closed_whose_role_opens_it_loses_its_pairs() {
         open.cage.caged.contains(&other.key) && !open.unrestrained_loops.contains_key(&other.key)
     );
 }
+
+#[test]
+fn a_loop_closed_in_the_drawing_and_open_in_a_copy_is_listed_for_that_copy() {
+    // one 20-nt copy, a 2-pair loop 2-3 / 12-13; two copies
+    let k = KissingLoop {
+        key: "7".into(),
+        pairs: vec![(2, 13), (3, 12)],
+        energy_kcal: f64::NAN,
+        d_e: 1.0,
+        fwd_range: (2, 3),
+        rev_range: (12, 13),
+    };
+    let drawn = Positions::from_rows(&[[0.0; 3]; 20]);
+    let mut built = Positions::from_rows(&[[0.0; 3]; 40]);
+    assert!(opened_within_copies(&[&k], &drawn, 2, 20, &built, None).is_empty());
+    // copy 1's half 32-33 moved 4 nm off
+    for i in 32..=33 {
+        built.set_row(i, [4.0, 0.0, 0.0]);
+    }
+    let start = Positions::from_rows(&[[0.0; 3]; 40]);
+    let lines = opened_within_copies(&[&k], &drawn, 2, 20, &built, Some(&start));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("loop 7#1 ") && lines[0].contains("4.00 nm in the rest geometry"),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("0.00 nm at the start"), "{lines:?}");
+    // a loop already open in the drawing is not one the assembly opened
+    let mut open = drawn.clone();
+    open.set_row(12, [3.0, 0.0, 0.0]);
+    assert!(opened_within_copies(&[&k], &open, 2, 20, &built, None).is_empty());
+}

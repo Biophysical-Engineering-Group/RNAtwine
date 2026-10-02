@@ -609,3 +609,18 @@ fn a_kl_coaxial_record_anchors_on_its_own_hairpins_not_a_nearer_bulge_elsewhere(
         r.far_b
     );
 }
+
+#[test]
+fn a_loop_half_is_anchored_just_inside_its_hairpins_closing_pair() {
+    // pairs 0-20 ... 3-17 enclose the half 8..=13; the closing pair is 3-17, so the anchor is 4
+    let mut pm = std::collections::HashMap::new();
+    for k in 0..4 {
+        pm.insert(k, 20 - k);
+        pm.insert(20 - k, k);
+    }
+    assert_eq!(super::closing_flank(&pm, 8, 13), Some(4));
+    // a half that starts right after its closing pair has no flank to anchor on
+    assert_eq!(super::closing_flank(&pm, 4, 13), None);
+    // a half no pair encloses
+    assert_eq!(super::closing_flank(&pm, 22, 25), None);
+}

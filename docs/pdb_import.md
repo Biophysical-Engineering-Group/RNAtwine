@@ -48,6 +48,26 @@ PDB and mmCIF (author chain and numbering). Atom names are normalized (`O3*` -> 
 hydrogens and water are dropped; common modified nucleotides read as their parent base.
 Everything else is a ligand, written to `<name>.ligands.pdb` in the input frame.
 
+A modified nucleotide is modelled as the unmodified RNA it stands in for (5MC as C, B8H as
+U, and so on): it pairs, stacks and joins motifs exactly as that base would, and the import
+says so as an input patch (`INPUT PATCHED`, and `patched = true` in the manifest). The
+modification itself is not modelled, and its extra atoms (a methyl, say) are not exported.
+
+A pseudouridine (PSU, and B8H, N1-methylpseudouridine) is uridine turned over about its
+N3-C6 axis, its base joined to C1' at C5. Its frame is fitted with each ring atom under the
+uridine name of the place it holds (N1 and C5, C2 and C4, O2 and O4 exchanged), so its
+stacking and pairing directions read as uridine's; fitted by its own names, its stacking
+direction comes out reversed. The atoms written back keep their deposited names.
+
+## Coordinates from another import (`rnatwine map-coords`)
+
+`map-coords` writes another import's configuration in this design's nucleotide order, so a
+deposited assembly can be scored (`rnatwine score`) or relaxed from (`rnatwine relax
+--start`) against the model of a design imported from one copy. Each nucleotide is found by
+chain, residue number and parent base in the two imports' origin maps; `--chains A,B` names
+the other import's chain for each copy. A residue with no match, or another base there, is
+refused by name. A configuration imported from oxRNA files has no chains to map by.
+
 ## Strands (`rnatwine-run/src/import.rs`)
 
 A configuration's topology gives them; a legacy topology (strands listed 3' to 5') is

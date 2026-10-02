@@ -56,6 +56,39 @@ impl FourWayJunction {
     pub fn moves(&self, i: usize) -> bool {
         self.bodies.iter().any(|b| b.binary_search(&i).is_ok())
     }
+
+    /// The moving piece holding nucleotide `i` (its end's index), or `None` for one that stays
+    /// put with the anchor.
+    #[must_use]
+    pub fn piece_of(&self, i: usize) -> Option<usize> {
+        self.bodies.iter().position(|b| b.binary_search(&i).is_ok())
+    }
+
+    /// Whether the pivot moves the nucleotides of `group` by different rigid motions (some in
+    /// different pieces, or some moved and some not), so pairing among them is pulled apart.
+    #[must_use]
+    pub fn splits(&self, group: impl IntoIterator<Item = usize>) -> bool {
+        let mut pieces = group.into_iter().map(|i| self.piece_of(i));
+        pieces.next().is_some_and(|first| pieces.any(|p| p != first))
+    }
+}
+
+/// Keys of the loops among `loops` formed at `pos_nm` (widest kissing pair within
+/// [`crate::solve::coaxstack::UNFORMED_CLASP_NM`]) whose two halves the pivot of `j` would
+/// pull apart: pivoting would open a loop the drawing closes.
+#[must_use]
+pub fn closed_loops_split<'a>(
+    j: &FourWayJunction,
+    loops: impl IntoIterator<Item = &'a crate::io::pyfurnace_pk::KissingLoop>,
+    pos_nm: &Positions,
+) -> Vec<&'a str> {
+    use crate::solve::coaxstack::{clasp_gap_nm, UNFORMED_CLASP_NM};
+    loops
+        .into_iter()
+        .filter(|k| clasp_gap_nm(pos_nm, k).is_some_and(|g| g <= UNFORMED_CLASP_NM))
+        .filter(|k| j.splits((k.fwd_range.0..=k.fwd_range.1).chain(k.rev_range.0..=k.rev_range.1)))
+        .map(|k| k.key.as_str())
+        .collect()
 }
 
 fn find(parent: &mut [usize], mut x: usize) -> usize {

@@ -42,6 +42,7 @@ fn a_pdb_reads_normalized_names_first_altloc_first_model_and_drops_water_and_hyd
     assert_eq!((s.residues[1].base, s.residues[1].id.name.as_str()), ('U', "PSU"));
     assert_eq!(s.ligands.len(), 1, "the ion is a ligand, the water is gone");
     assert_eq!(s.ligands[0].atoms[0].1, "MG");
+    assert_eq!(s.modified.get("PSU"), Some(&('U', 1)), "the modified residues are counted by name");
     for want in ["hydrogen", "water", "alternate-location", "PSU read as its parent base"] {
         assert!(s.notes.iter().any(|n| n.contains(want)), "notes {:?} lack {want}", s.notes);
     }
@@ -76,4 +77,32 @@ fn a_file_with_no_atoms_is_refused() {
 #[test]
 fn quoted_tokens_close_only_before_whitespace() {
     assert_eq!(cif_tokens(r#"ATOM "O3'" 'it''s' x"#), ["ATOM", "O3'", "it''s", "x"]);
+}
+
+#[test]
+fn a_residue_the_table_does_not_name_is_read_by_its_atoms() {
+    let sugar = ["P", "OP1", "OP2", "O5'", "C5'", "C4'", "O4'", "C3'", "O3'", "C2'", "C1'"];
+    let make = |names: &[&str]| -> crate::residues::Residue {
+        names.iter().enumerate().map(|(k, n)| ((*n).to_string(), [k as f64, 0.0, 0.0])).collect()
+    };
+    let with = |base: &[&str]| make(&[&sugar[..], base].concat());
+    let pur = ["N9", "C8", "N7", "C5", "C6", "N1", "C2", "N3", "C4"];
+    let pyr = ["N1", "C2", "O2", "N3", "C4", "C5", "C6"];
+    assert_eq!(base_from_atoms(&with(&[&pur[..], &["N6"]].concat())), Some('A'));
+    assert_eq!(base_from_atoms(&with(&[&pur[..], &["O6", "N2"]].concat())), Some('G'));
+    assert_eq!(
+        base_from_atoms(&with(&[&pyr[..], &["N4", "F2'"]].concat())),
+        Some('C'),
+        "a 2'-fluoro C"
+    );
+    assert_eq!(base_from_atoms(&with(&[&pyr[..], &["O4"]].concat())), Some('U'));
+    // not nucleotides: an ion, a base with no sugar, a sugar not in the backbone
+    assert_eq!(base_from_atoms(&make(&["MG"])), None);
+    assert_eq!(base_from_atoms(&make(&[&pyr[..], &["O4"]].concat())), None);
+    assert_eq!(
+        base_from_atoms(&make(&[
+            "C1'", "C4'", "O4'", "N1", "C2", "O2", "N3", "C4", "O4", "C5", "C6"
+        ])),
+        None
+    );
 }

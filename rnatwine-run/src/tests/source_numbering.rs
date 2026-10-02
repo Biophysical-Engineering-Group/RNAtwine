@@ -180,3 +180,51 @@ fn a_design_imported_from_a_configuration_keeps_its_own_numbering() {
     assert!(read(&dat).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An import's `.dat` and manifest in `dir`: one nucleotide line per origin entry, its x
+/// coordinate the entry's index plus `x0`.
+fn imported(dir: &Path, stem: &str, origins: &[&str], x0: f64) -> PathBuf {
+    let dat = dir.join(format!("{stem}.dat"));
+    let mut t = String::from("t = 0\nb = 100 100 100\nE = 0 0 0\n");
+    for k in 0..origins.len() {
+        t.push_str(&format!("{} 0 0 1 0 0 0 0 1 0 0 0 0 0 0\n", x0 + k as f64));
+    }
+    std::fs::write(&dat, t).unwrap();
+    let list: Vec<String> = origins.iter().map(|o| format!("{o:?}")).collect();
+    std::fs::write(
+        dir.join(format!("{stem}.import.toml")),
+        format!("origin = [{}]\n", list.join(", ")),
+    )
+    .unwrap();
+    dat
+}
+
+fn xs(text: &str) -> Vec<f64> {
+    text.lines().skip(3).map(|l| l.split_whitespace().next().unwrap().parse().unwrap()).collect()
+}
+
+#[test]
+fn a_configuration_maps_by_chain_residue_and_name_into_each_copy() {
+    let dir = std::env::temp_dir().join(format!("rnatwine-map-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mono = imported(&dir, "mono", &["A:1 G", "A:2 C", "A:3 U"], 0.0);
+    // the other import holds chain B first, then A, in its own order
+    let dimer =
+        imported(&dir, "dimer", &["B:1 G", "B:2 C", "B:3 U", "A:3 U", "A:1 G", "A:2 C"], 10.0);
+    let (one, n1) = map_configuration(&mono, &dimer, &[]).unwrap();
+    assert_eq!((n1, xs(&one)), (3, vec![14.0, 15.0, 13.0]), "chain A, in this design's order");
+    let (two, n2) = map_configuration(&mono, &dimer, &["B".into(), "A".into()]).unwrap();
+    assert_eq!((n2, xs(&two)), (6, vec![10.0, 11.0, 12.0, 14.0, 15.0, 13.0]));
+    assert!(two.starts_with("t = 0\nb = 100 100 100\nE = 0 0 0\n"));
+    // a modified residue matches its nucleotide
+    let methylated = imported(&dir, "methylated", &["A:1 G", "A:2 5MC", "A:3 U"], 20.0);
+    assert_eq!(xs(&map_configuration(&mono, &methylated, &[]).unwrap().0), vec![20.0, 21.0, 22.0]);
+    // a residue of another nucleotide, and one missing, are refused with what failed
+    let other = imported(&dir, "other", &["A:1 G", "A:2 A"], 0.0);
+    let e = map_configuration(&mono, &other, &[]).unwrap_err().to_string();
+    assert!(e.contains("A:2 is A there, C here") && e.contains("A:3 U not there"), "{e}");
+    // configurations imported from oxRNA files have nothing to map by
+    let conf = imported(&dir, "conf", &["config 0", "config 1", "config 2"], 0.0);
+    assert!(map_configuration(&mono, &conf, &[]).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

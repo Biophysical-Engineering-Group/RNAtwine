@@ -490,6 +490,7 @@ fn the_relaxed_reference_places_the_copies_and_the_built_one_is_kept_as_a_measur
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     };
     let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
     assert_eq!(plan.reference, "relaxed");
@@ -535,6 +536,7 @@ fn the_built_reference_keeps_the_relaxed_one_as_the_measurement() {
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     };
     let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
     assert_eq!(plan.reference, "built");
@@ -567,6 +569,7 @@ fn asking_to_place_from_a_relaxed_copy_that_was_never_solved_is_refused() {
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     };
     let e = replicate(&base, &ring(3), popts).expect_err("no geometry to fit onto");
     let e = e.to_string();
@@ -586,6 +589,7 @@ fn a_reference_with_the_wrong_nucleotide_count_is_refused_naming_both() {
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     };
     let e = replicate(&base, &ring(3), popts).expect_err("a mismatched reference").to_string();
     assert!(e.contains("19") && e.contains("20"), "both counts must be named: {e}");
@@ -662,6 +666,7 @@ fn a_join_on_a_palindromic_half_declaration_is_refused_without_the_flag() {
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     };
     let err = replicate(&palindromic_tile(), &spec, popts).expect_err("must refuse");
     let msg = format!("{err}");
@@ -733,6 +738,7 @@ fn register_opts(join_duplex: bool) -> PlacementOptions<'static> {
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     }
 }
 
@@ -756,6 +762,7 @@ fn a_palindromic_site_pairs_its_core_only_and_gets_a_duplex_register() {
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     };
     let (_, plan) = replicate(&palindromic_tile(), &spec, popts).expect("a palindromic join");
     let j = plan.joins.iter().find(|j| j.key.starts_with("p1#0")).expect("the join");
@@ -801,6 +808,7 @@ fn a_branch_point_may_carry_a_join_on_every_arm() {
         place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
+        ..PlacementOptions::default()
     };
     let (out, plan) = replicate(&palindromic_tile(), &spec, popts).expect("a branch point");
     assert_eq!(plan.joins.len(), 3, "three joins on one copy");
@@ -859,5 +867,67 @@ turn = -1
         let t: toml::Table =
             toml::from_str(&format!("copies = 1\n[[pivot]]\n{bad}\n")).expect("toml");
         assert!(AssemblySpec::from_toml(&t).is_err(), "{bad}");
+    }
+}
+
+fn joins(pairs: &[(usize, &str, usize, &str)]) -> Vec<Join> {
+    pairs
+        .iter()
+        .map(|&(ca, sa, cb, sb)| Join {
+            a: JoinSite { copy: ca, site: sa.into() },
+            b: JoinSite { copy: cb, site: sb.into() },
+        })
+        .collect()
+}
+
+#[test]
+fn only_a_dimer_joined_to_itself_through_one_loop_both_ways_is_placed_facing() {
+    let spec = |copies, j| AssemblySpec { copies, joins: j, lattice: None, pivots: Vec::new() };
+    assert_eq!(facing_site(&spec(2, joins(&[(0, "p", 1, "p"), (1, "p", 0, "p")]))), Some("p"));
+    assert_eq!(facing_site(&spec(2, joins(&[(0, "p", 1, "p")]))), None, "one way only");
+    assert_eq!(facing_site(&spec(2, joins(&[(0, "p", 1, "q"), (1, "q", 0, "p")]))), None);
+    assert_eq!(facing_site(&spec(2, joins(&[(0, "p", 1, "p"), (0, "p", 1, "p")]))), None);
+    assert_eq!(facing_site(&spec(3, joins(&[(0, "p", 1, "p"), (1, "p", 0, "p")]))), None);
+}
+
+/// A tile in the xy plane: two straight hairpin arms rising along `+y` from stem bases at
+/// `x = 0` and `x = 3`, each with its loop half in its top four sites, over a body below them.
+fn facing_tile() -> (Positions, (usize, usize), (usize, usize), [crate::model::arm_swing::Arm; 2]) {
+    let mut rows = Vec::new();
+    for x0 in [0.0, 3.0] {
+        rows.extend((0..10).map(|k| [x0, 0.25 * k as f64, 0.0]));
+    }
+    rows.extend((0..20).map(|k| [0.2 * k as f64 - 0.5, -3.0, 0.3 * (k % 3) as f64]));
+    let arm = |lo: usize, x0: f64| crate::model::arm_swing::Arm {
+        idx: lo..=lo + 9,
+        pivot: [x0, 0.0, 0.0],
+        axis: [0.0, 1.0, 0.0],
+    };
+    (Positions::from_rows(&rows), (6, 9), (16, 19), [arm(0, 0.0), arm(10, 3.0)])
+}
+
+#[test]
+fn a_facing_dimer_seats_each_half_the_offset_from_the_other_copys_complementary_half() {
+    let (pos, fwd, rev, [fa, ra]) = facing_tile();
+    let c = |p: &Positions, r: (usize, usize)| {
+        crate::linalg::mean(&(r.0..=r.1).map(|i| p.row(i)).collect::<Vec<_>>())
+    };
+    for d in FACING_OFFSETS_NM {
+        let (t, turns, pose) =
+            facing_geometry(&pos, fwd, rev, fa.clone(), ra.clone(), d).expect("two arms");
+        assert_eq!(turns.len(), 2);
+        assert!(turns.iter().all(|x| x.deg == FACING_SWING_DEG));
+        // The turns move the halves apart, along the line joining them.
+        let before = norm(sub(c(&pos, rev), c(&pos, fwd)));
+        let after = norm(sub(c(&t, rev), c(&t, fwd)));
+        assert!(after > before + 1.0, "{before} -> {after}");
+        // Copy 1's forward half faces copy 0's reverse half, and the other way round.
+        let f1 = apply(pose, c(&t, fwd));
+        let r1 = apply(pose, c(&t, rev));
+        assert!((norm(sub(f1, c(&t, rev))) - d).abs() < 1e-9, "{d}");
+        assert!((norm(sub(r1, c(&t, fwd))) - d).abs() < 1e-9, "{d}");
+        // And copy 1 sits out past the loop, away from copy 0's body (along +y here).
+        let body1 = apply(pose, c(&t, (20, 39)));
+        assert!(body1[1] > c(&t, fwd)[1] + d, "{body1:?}");
     }
 }

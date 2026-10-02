@@ -206,6 +206,10 @@ pub struct AssemblyState {
     pub n_seam_stack_dup: usize,
     /// Bending triples appended across those seams.
     pub n_seam_stack_bends: usize,
+    /// Crossover bend records (final crossover stage only).
+    pub n_xo_bend: usize,
+    /// Seams at a clasp stem's crossover, their stacking softened by `clasp_scale`.
+    pub n_seam_clasp_softened: usize,
     /// Seams that also carry a coaxial junction strut (`COAXIAL_K_SEP`), which stays.
     pub n_seam_stack_junction: usize,
     /// Seams that were found but left to the KL coaxial term: both pairs lie in one of
@@ -434,10 +438,45 @@ pub fn build_solve_model(
                 bld::K_DIAGONAL_BEND_SOFT,
                 &have,
             );
-            append_struts(&mut case.model, &st.edges, &st.rest, &st.k);
+            let mut st = st;
             let triples = stk::seam_bend_triples(&mine, &case.segments);
-            case.model
-                .append_bend_triples(&triples, &vec![crate::units::EI_STRAND; triples.len()])?;
+            let mut ei = vec![crate::units::EI_STRAND; triples.len()];
+            // The clasp rule: stacking across a seam at a clasp stem's crossover is softened
+            // with that crossover's other junction restraints.
+            let (_, stems) = clasp_stems(case, flags);
+            if stems.iter().any(|&x| x) {
+                let n = case.pos_built.len();
+                let bonded: std::collections::HashSet<(usize, usize)> = case
+                    .edges
+                    .iter()
+                    .zip(&case.edge_class)
+                    .filter(|(_, c)| {
+                        matches!(c, crate::io::EdgeClass::Backbone | crate::io::EdgeClass::Crossov)
+                    })
+                    .map(|(&(u, v), _)| (u.min(v), u.max(v)))
+                    .collect();
+                let quads: Vec<_> = mine.iter().map(|m| (m.p1.0, m.p1.1, m.p2.0, m.p2.1)).collect();
+                let at =
+                    crate::model::clasp::seams_at_stems(&quads, &case.segments, &stems, &bonded, n);
+                let mut soft_nt = std::collections::HashSet::new();
+                for (q, _) in quads.iter().zip(&at).filter(|(_, &a)| a) {
+                    let nts = [q.0, q.1, q.2, q.3];
+                    soft_nt.extend(nts);
+                    for (e, &(u, v)) in st.edges.iter().enumerate() {
+                        if nts.contains(&u) && nts.contains(&v) {
+                            st.k[e] *= flags.clasp_scale;
+                        }
+                    }
+                }
+                for (t, &(_, b, _)) in triples.iter().enumerate() {
+                    if soft_nt.contains(&b) {
+                        ei[t] *= flags.clasp_scale;
+                    }
+                }
+                state.n_seam_clasp_softened = at.iter().filter(|&&a| a).count();
+            }
+            append_struts(&mut case.model, &st.edges, &st.rest, &st.k);
+            case.model.append_bend_triples(&triples, &ei)?;
             state.n_seam_stack = mine.len();
             state.n_seam_stack_edges = st.edges.len();
             state.n_seam_stack_dup = dup;
@@ -766,21 +805,8 @@ pub fn build_solve_model(
     // The term blocks below rebuild their terms on every call, so the counts start afresh.
     state.clasps.clear();
     state.n_clasp_softened = 0;
-    let clasp_stems: Vec<bool> = if flags.clasp_scale == 1.0 {
-        Vec::new()
-    } else {
-        let joined: std::collections::HashSet<&str> = case
-            .assembly
-            .as_ref()
-            .map(|a| a.joins.iter().map(|j| j.key.as_str()).collect())
-            .unwrap_or_default();
-        let found =
-            crate::model::clasp::clasps(&case.kissing_loops, &case.pos_built, &joined, |k| {
-                case.unrestrained_loops.contains_key(k)
-            });
-        state.clasps = found.iter().map(|k| k.key.clone()).collect();
-        crate::model::clasp::stems(case.pos_built.len(), &case.segments, &found)
-    };
+    let (keys, clasp_stems) = clasp_stems(case, flags);
+    state.clasps = keys;
 
     // ── curl ──
     if flags.curl_term {
@@ -831,6 +857,13 @@ pub fn build_solve_model(
             prp::PROPELLER_FD_H,
         );
         t.live_shaft = flags.propeller_live_shaft;
+        if flags.xo_final {
+            // The final crossover stage rests every propeller record off the drawing.
+            let off = flags.xo_propeller_offset_deg.to_radians();
+            for r in &mut t.recs {
+                r.rest += off;
+            }
+        }
         t.weights = crate::model::clasp::weights(
             &t.recs.iter().map(|r| Some((r.body_a, r.body_b))).collect::<Vec<_>>(),
             &clasp_stems,
@@ -930,6 +963,29 @@ pub fn build_solve_model(
             state.axis_bend_dropped = t.dropped.clone();
             state.axis_bend_cond_built = t.conditioning(&p0);
             case.model.terms.axis_bend = Some(t);
+        }
+    }
+
+    // ── crossover bend (`solve::xobend`): the final crossover stage only ──
+    if flags.xo_final {
+        let runs = stk::merge_seam_segments(&case.segments, &seams);
+        let bonded: std::collections::HashSet<(usize, usize)> = case
+            .edges
+            .iter()
+            .zip(&case.edge_class)
+            .filter(|(_, c)| {
+                matches!(c, crate::io::EdgeClass::Backbone | crate::io::EdgeClass::Crossov)
+            })
+            .map(|(&(u, v), _)| (u.min(v), u.max(v)))
+            .collect();
+        let recs = crate::solve::xobend::records(&runs, &bonded, case.pos_built.len());
+        state.n_xo_bend = recs.len();
+        if !recs.is_empty() {
+            case.model.terms.xo_bend = Some(crate::solve::xobend::XoBendTerm::new(
+                recs,
+                crate::solve::xobend::XO_BEND_REST_DEG,
+                flags.xo_bend_k,
+            ));
         }
     }
 
@@ -1263,6 +1319,78 @@ pub enum FoldOutcome {
         /// Objective evaluations.
         n_fev: usize,
     },
+}
+
+/// Whether the fold ends at full clasp stiffness: [`fold_plain`]'s last solve, and the model
+/// [`score_at`] evaluates.
+fn retightens(flags: &Flags, state: &AssemblyState) -> bool {
+    flags.clasp_retighten && state.n_clasp_softened > 0
+}
+
+/// The energy at given coordinates, without solving: what [`score_at`] returns.
+#[derive(Debug, Clone)]
+pub struct Scored {
+    /// Energy at the coordinates, under the model the fold's last solve minimises.
+    pub energy: f64,
+    /// Per-term energies at the coordinates.
+    pub terms: Vec<(&'static str, f64)>,
+    /// Largest gradient component at the coordinates.
+    pub grad_inf: f64,
+    /// Energy and largest gradient component at the built geometry, under the same model.
+    pub energy_built: f64,
+    /// See [`Self::energy_built`].
+    pub grad_inf_built: f64,
+    /// The softened clasps were restored to full stiffness, as the fold restores them.
+    pub retightened: bool,
+}
+
+impl Scored {
+    /// `grad_inf / grad_inf_built`, the ratio a relax reports for its result.
+    #[must_use]
+    pub fn grad_ratio(&self) -> f64 {
+        self.grad_inf / self.grad_inf_built
+    }
+}
+
+/// The energy of `at` under the model the final solve of [`fold_plain`] minimises: the same
+/// assembly, and the clasps at full stiffness when the fold retightens them. No coordinate
+/// moves. Every model choice (clasps, cages, junction states) is the build's, as in a relax;
+/// `at` changes none.
+///
+/// # Errors
+/// [`crate::Error::Inconsistent`] when `at` has a different nucleotide count from the design,
+/// and from [`build_solve_model`].
+pub fn score_at(
+    case: &mut RelaxationCase,
+    flags: &Flags,
+    state: &mut AssemblyState,
+    at: &Positions,
+) -> Result<Scored> {
+    if at.len() != case.pos_built.len() {
+        return Err(crate::Error::Inconsistent(format!(
+            "the coordinates carry {} nucleotide(s) and the design has {}: an assembly's cover \
+             every copy, in copy order",
+            at.len(),
+            case.pos_built.len()
+        )));
+    }
+    build_solve_model(case, flags, state)?;
+    let retightened = retightens(flags, state);
+    if retightened {
+        for t in case.model.terms.attached_mut() {
+            t.clear_weights();
+        }
+    }
+    let eg = case.model.energy_gradient_full(at, false, true);
+    let eg0 = case.model.energy_gradient_full(&case.pos_built, false, false);
+    Ok(Scored {
+        energy: eg.energy,
+        grad_inf: eg.grad_inf(),
+        terms: eg.terms.unwrap_or_default(),
+        energy_built: eg0.energy,
+        grad_inf_built: eg0.grad_inf(),
+        retightened,
+    })
 }
 
 /// [`fold_plain`] with an observer, for progress reporting and cancellation (the model
@@ -1945,7 +2073,7 @@ where
     }
 
     // ── clasp retightening: the conformer was chosen soft; mature it at full stiffness ──
-    if flags.clasp_retighten && state.n_clasp_softened > 0 {
+    if retightens(flags, state) {
         let fold = ClaspFold { energy: r.energy, grad_ratio: r.grad_ratio(), n_iter: r.n_iter };
         for t in case.model.terms.attached_mut() {
             t.clear_weights();
@@ -2089,3 +2217,21 @@ impl SplitMix64 {
 #[cfg(test)]
 #[path = "tests/pipeline.rs"]
 mod tests;
+
+/// The clasps' keys and, per stack, whether it is a clasp stem; both empty when `clasp_scale`
+/// is 1, since nothing is then softened.
+fn clasp_stems(case: &RelaxationCase, flags: &Flags) -> (Vec<String>, Vec<bool>) {
+    if flags.clasp_scale == 1.0 {
+        return (Vec::new(), Vec::new());
+    }
+    let joined: std::collections::HashSet<&str> = case
+        .assembly
+        .as_ref()
+        .map(|a| a.joins.iter().map(|j| j.key.as_str()).collect())
+        .unwrap_or_default();
+    let found = crate::model::clasp::clasps(&case.kissing_loops, &case.pos_built, &joined, |k| {
+        case.unrestrained_loops.contains_key(k)
+    });
+    let keys = found.iter().map(|k| k.key.clone()).collect();
+    (keys, crate::model::clasp::stems(case.pos_built.len(), &case.segments, &found))
+}

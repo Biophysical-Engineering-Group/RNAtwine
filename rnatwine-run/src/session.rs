@@ -169,6 +169,22 @@ pub struct Solved {
     /// The junction state this assembly was built in: the pivots named (empty for the drawn
     /// state, and for a run that assembles nothing). After a conformer search, the kept one's.
     pub pivots: Vec<rnatwine_core::model::junction_state::JunctionPivot>,
+    /// The relax before the final crossover stage (`xo_stage`), when there was one.
+    pub first_stage: Option<FirstStage>,
+}
+
+/// The relax the final crossover stage started from.
+#[derive(Debug, Clone)]
+pub struct FirstStage {
+    /// Its energy, under its own model (no crossover bend).
+    pub energy: f64,
+    /// Its termination label.
+    pub termination: String,
+    /// Its iterations.
+    pub iterations: usize,
+    /// Its build and fold wall times, seconds.
+    pub build_s: f64,
+    pub solve_s: f64,
 }
 
 /// ONE copy relaxed under the run's own flags with the joined sites unrestrained: the
@@ -993,6 +1009,41 @@ pub fn write_positions_nm(
         t.push_str(&format!("{:.6} {:.6} {:.6}\n", r[0], r[1], r[2]));
     }
     std::fs::write(path, t)
+}
+
+/// Coordinates to start from or to score, in nm: a run file's relaxed positions (`.rtrun`,
+/// exact), an oxDNA configuration (`.dat`, oxDNA length units to 6 decimals, the design's
+/// order; an assembly's copies one after another), or positions written by
+/// [`write_positions_nm`].
+///
+/// # Errors
+/// The file does not read.
+pub fn read_coords_nm(path: &std::path::Path) -> Result<rnatwine_core::geom::Positions> {
+    if path.extension().is_some_and(|e| e == "rtrun") {
+        Ok(crate::runfile::RunFile::load(path)?.pos)
+    } else if path.extension().is_some_and(|e| e == "dat") {
+        let c = rnatwine_core::io::elastic_build::read_configuration(path)?;
+        let f = rnatwine_core::units::OXU_TO_NM;
+        Ok(rnatwine_core::geom::Positions::from_rows(
+            &(0..c.com.len()).map(|i| c.com.row(i).map(|x| x * f)).collect::<Vec<_>>(),
+        ))
+    } else {
+        read_positions_nm(path)
+    }
+}
+
+/// The FNV-1a 64-bit digest of a file's bytes, in hex: names the exact coordinates a run
+/// started from or scored. Identifies a file; not a security check.
+///
+/// # Errors
+/// The file does not read.
+pub fn file_digest(path: &std::path::Path) -> Result<String> {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in std::fs::read(path).with_context(|| format!("reading {}", path.display()))? {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Ok(format!("{h:016x}"))
 }
 
 /// Read positions written by [`write_positions_nm`].
@@ -1830,6 +1881,23 @@ pub fn solve_with_progress(
     assembly: Option<&AssemblySpec>,
     every_s: f64,
 ) -> Result<Solved> {
+    solve_with_progress_from(files, flags, reference, assembly, None, every_s)
+}
+
+/// [`solve_with_progress`] from the coordinates `start` (nm, every copy of an assembly in copy
+/// order) instead of the built ones, or an assembly's placed copies. The model is built from
+/// the design exactly as without it, so the energy minimised is the same.
+///
+/// # Errors
+/// As [`solve_with_progress`], and a start of another nucleotide count.
+pub fn solve_with_progress_from(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+    start: Option<&rnatwine_core::geom::Positions>,
+    every_s: f64,
+) -> Result<Solved> {
     let (tx, rx) = mpsc::channel::<Progress>();
     let cancel = Arc::new(AtomicBool::new(false));
     let preview = Arc::new(Mutex::new(None));
@@ -1854,7 +1922,7 @@ pub fn solve_with_progress(
         flags,
         reference,
         assembly,
-        None,
+        start,
         Some((&tx, &cancel, &preview, &counter, &live)),
     );
     drop(tx);
@@ -1959,6 +2027,52 @@ pub fn copy_baseline_cancellable(
     }))
 }
 
+/// The single copy a facing dimer's START is cut from (`assembly_facing`,
+/// [`rnatwine_core::model::assembly::facing_site`]): relaxed with the joined loop formed, in its
+/// drawn isomer and with its junctions as drawn, since the placement reads the line between the
+/// loop's halves on the monomer and itself puts each half against the other copy's
+/// complementary half (a copy turned for `clasp_isomer_other` would be turned twice, and a
+/// junction-state pivot that opens the loop would fight it). `None` for any other assembly.
+/// The build and its rests are placed from [`copy_baseline`] as for every assembly.
+///
+/// # Errors
+/// As [`solve_blocking`].
+pub fn facing_copy(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Option<rnatwine_core::geom::Positions>> {
+    let key = match rnatwine_core::model::assembly::facing_site(spec) {
+        Some(k) if flags.assembly_facing => k,
+        _ => return Ok(None),
+    };
+    let own = Flags {
+        clasp_isomer_other: rnatwine_core::model::clasp::with_isomer(
+            &flags.clasp_isomer_other,
+            key,
+            false,
+        ),
+        ..flags.clone()
+    };
+    let (tx, _rx) = mpsc::channel();
+    let (preview, snapshots) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)));
+    let live = Arc::new(Mutex::new(Live::default()));
+    let quiet = Arc::new(AtomicBool::new(false));
+    let c = cancel.unwrap_or(&quiet);
+    let solved = solve_blocking_spec(
+        files,
+        &own,
+        reference,
+        &BuildSpec::Unrestrained(&[], &[]),
+        None,
+        Some((&tx, c, &preview, &snapshots, &live)),
+    )?
+    .context("the facing copy's solve was canceled")?;
+    Ok(Some(solved.pos))
+}
+
 /// Which single-copy geometry the placement reads, from the flags and what was solved. The
 /// baseline is passed either way so the placement can report the unused geometry's
 /// transform beside the used one.
@@ -1977,6 +2091,9 @@ pub fn copy_reference<'a>(
         place_all_joins: flags.assembly_place_all_joins,
         lattice_template: None,
         isomer_other: &flags.clasp_isomer_other,
+        facing: flags.assembly_facing,
+        facing_from: None,
+        facing_offset_nm: flags.assembly_facing_offset_nm,
     }
 }
 
@@ -1986,16 +2103,36 @@ pub const MAX_JUNCTION_STATES: usize = 16;
 /// The stacking states worth solving for an assembly: every combination of the terminal
 /// four-way junctions with a moving piece that carries a joined site, each drawn or pivoted
 /// (one way, or both when the two turns differ). The drawn state comes first. One entry (the
-/// drawn state) when no junction qualifies.
+/// drawn state) when no junction qualifies, or when more than [`MAX_JUNCTION_STATES`] do: the
+/// drawn (parent) state is then the one solved, and [`junction_states_noted`] says so.
 ///
 /// # Errors
-/// The design does not read, or more than [`MAX_JUNCTION_STATES`] states qualify.
+/// The design does not read.
 pub fn junction_states(
     files: &DesignFiles,
     spec: &AssemblySpec,
 ) -> Result<Vec<Vec<rnatwine_core::model::junction_state::JunctionPivot>>> {
-    use rnatwine_core::model::junction_state::{pivot, JunctionPivot};
+    Ok(junction_states_noted(files, spec)?.0)
+}
+
+/// [`junction_states`], and a line for each junction whose pivot opens a loop the drawing
+/// closes within the copy (its two halves in pieces the pivot moves apart): that state is
+/// still solved, its loop travelling to close.
+///
+/// # Errors
+/// As [`junction_states`].
+pub fn junction_states_noted(
+    files: &DesignFiles,
+    spec: &AssemblySpec,
+) -> Result<(Vec<Vec<rnatwine_core::model::junction_state::JunctionPivot>>, Vec<String>)> {
+    use rnatwine_core::model::junction_state::{closed_loops_split, pivot, JunctionPivot};
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let drawn_nm = Positions::from_rows(
+        &(0..inputs.conf.com.len())
+            .map(|i| inputs.conf.com.row(i).map(|x| x * rnatwine_core::units::OXU_TO_NM))
+            .collect::<Vec<_>>(),
+    );
+    let mut opens = Vec::new();
     let sites: std::collections::BTreeSet<&str> =
         spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
     let mut joined: Vec<usize> = Vec::new();
@@ -2013,6 +2150,16 @@ pub fn junction_states(
     for j in inputs.four_way_junctions() {
         if !j.terminal || !joined.iter().any(|&i| j.moves(i)) {
             continue;
+        }
+        let within = inputs.pkf.kissing_loops.iter().filter(|k| !sites.contains(k.key.as_str()));
+        let opened = closed_loops_split(&j, within, &drawn_nm);
+        if !opened.is_empty() {
+            opens.push(format!(
+                "junction {:?}: pivoting it opens loop(s) {} (closed in the drawing, halves in \
+                 pieces the pivot moves apart), which must travel to close in that state",
+                j.steps,
+                opened.join(", ")
+            ));
         }
         // The two turns coincide for a junction drawn two-fold symmetric, as layouts draw them.
         let (mut plus, mut minus) = (inputs.conf.com.clone(), inputs.conf.com.clone());
@@ -2039,15 +2186,28 @@ pub fn junction_states(
             })
             .collect();
     }
-    anyhow::ensure!(
-        states.len() <= MAX_JUNCTION_STATES,
-        "{} junctions next to the joined sites give {} stacking states (at most {}); name the \
-         states to try with [[assembly.pivot]] and run them one at a time",
-        per_junction.len(),
-        states.len(),
-        MAX_JUNCTION_STATES
+    let (states, note) = capped_states(states, per_junction.len());
+    opens.extend(note);
+    Ok((states, opens))
+}
+
+/// The states to solve: `states` when there are at most [`MAX_JUNCTION_STATES`], else the drawn
+/// (parent) state alone and a line saying how many were not tried. Many of the combinations
+/// are not reachable in a real design, and the drawn stacking is the one to model first.
+fn capped_states(
+    states: Vec<Vec<rnatwine_core::model::junction_state::JunctionPivot>>,
+    n_junctions: usize,
+) -> (Vec<Vec<rnatwine_core::model::junction_state::JunctionPivot>>, Option<String>) {
+    if states.len() <= MAX_JUNCTION_STATES {
+        return (states, None);
+    }
+    let note = format!(
+        "{n_junctions} junctions next to the joined sites give {} stacking states, more than \
+         the {MAX_JUNCTION_STATES} the search tries: only the drawn state is solved. Name \
+         another to try with [[assembly.pivot]]",
+        states.len()
     );
-    Ok(states)
+    (vec![Vec::new()], Some(note))
 }
 
 /// Where a conformer stands at the rigid-body checkpoint, for the cut.
@@ -2424,8 +2584,10 @@ pub fn export_assembly_start(
     let mut opts = build_options(files, flags, reference, spec.copies)?;
     opts.junction_pivots = spec.pivots.clone();
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let facing_from = facing_copy(files, flags, reference, spec, None)?;
     let mut popts = copy_reference(flags, baseline.as_ref());
     popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+    popts.facing_from = facing_from.as_ref();
     let case = build_case_assembled(&inputs, spec, &opts, popts)
         .with_context(|| format!("build_case({})", files.name))?;
     let start = case
@@ -2436,33 +2598,26 @@ pub fn export_assembly_start(
     export_pdb(files, &case, &start, flags, out)
 }
 
-/// [`solve_blocking`] over an explicit [`BuildSpec`].
-///
-/// # Errors
-/// As [`solve_blocking`], plus the assembly's own checks.
-pub fn solve_blocking_spec(
+/// What [`solve_blocking_spec`] builds before folding, and [`score`] before scoring.
+struct Built {
+    case: RelaxationCase,
+    loops: Vec<rnatwine_core::model::loop_roles::LoopInfo>,
+    baseline: Option<CopyBaseline>,
+    build_s: f64,
+    /// Where an assembly's fold starts when no start is supplied: the copies placed from the
+    /// relaxed single copy.
+    assembled_start: Option<rnatwine_core::geom::Positions>,
+}
+
+/// The case for `build`: the one-copy reference solve and the placement for an assembly, then
+/// the build. `None` when cancelled.
+fn build_for(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     build: &BuildSpec<'_>,
-    start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
-) -> Result<Option<Solved>> {
-    // Junction states: solve each stacking state of the junctions next to the joined sites
-    // and keep the lowest. Each state is an ordinary assembled solve with its pivots named.
-    if let BuildSpec::Assembled(spec) = build {
-        if flags.assembly_junction_states.applies(spec.copies)
-            && spec.pivots.is_empty()
-            && spec.lattice.is_none()
-        {
-            let states = junction_states(files, spec)?;
-            if states.len() > 1 {
-                return solve_junction_states(
-                    files, flags, reference, spec, &states, start_from, wiring,
-                );
-            }
-        }
-    }
+) -> Result<Option<Built>> {
     // Ahead of the build, because the placement inside it fits the copies onto this
     // geometry. `None` for everything that assembles nothing, which is every design run.
     // Named in the view, and stopped by the run's Cancel, though its iterates are not drawn.
@@ -2483,6 +2638,18 @@ pub fn solve_blocking_spec(
             }
         }
         BuildSpec::Design | BuildSpec::Unrestrained(..) => None,
+    };
+    // A facing dimer's start is cut from its own single copy.
+    let facing_from = match build {
+        BuildSpec::Assembled(spec) => {
+            let cancel = wiring.map(|(_, c, _, _, _)| c);
+            match facing_copy(files, flags, reference, spec, cancel) {
+                Ok(f) => f,
+                Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        _ => None,
     };
     // A lattice's Staged template: the same one-copy solve through its pre-relax ramps only (the
     // final relax cut to one iteration).
@@ -2507,7 +2674,7 @@ pub fn solve_blocking_spec(
         _ => 1,
     };
     let mut opts = options_for(flags, reference, &loops, copies);
-    let mut case = match build {
+    let case = match build {
         BuildSpec::Design => build_case(&files.dat, &files.forces, &files.txt, &opts),
         BuildSpec::Unrestrained(keys, pivots) => {
             opts.skip_kl_keys.extend(keys.iter().cloned());
@@ -2518,6 +2685,7 @@ pub fn solve_blocking_spec(
             let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
             let mut popts = copy_reference(flags, baseline.as_ref());
             popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+            popts.facing_from = facing_from.as_ref();
             opts.junction_pivots = spec.pivots.clone();
             build_case_assembled(&inputs, spec, &opts, popts)
         }
@@ -2526,6 +2694,135 @@ pub fn solve_blocking_spec(
     let build_s = t0.elapsed().as_secs_f64();
     // Copies placed from a relaxed single copy start folded; their rests stay drawn.
     let assembled_start = case.assembly.as_ref().and_then(|p| p.start_nm.clone());
+    Ok(Some(Built { case, loops, baseline, build_s, assembled_start }))
+}
+
+/// [`solve_blocking`] over an explicit [`BuildSpec`]. Under `xo_stage`, two relaxes: the relax,
+/// then the final crossover stage ([`Flags::final_stage`]) from its result, the second returned
+/// with the first's times added and its summary in [`Solved::first_stage`]. Each is a whole
+/// relax, an assembly's junction-state search included.
+///
+/// # Errors
+/// As [`solve_blocking`], plus the assembly's own checks.
+pub fn solve_blocking_spec(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start_from: Option<&rnatwine_core::geom::Positions>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    // A facing dimer's offset is chosen by relaxing from each and keeping the lowest final
+    // energy. A supplied start replaces the placement, so there is nothing to choose.
+    if let BuildSpec::Assembled(spec) = build {
+        if flags.assembly_facing
+            && flags.assembly_facing_offset_nm.is_none()
+            && start_from.is_none()
+            && rnatwine_core::model::assembly::facing_site(spec).is_some()
+        {
+            return solve_facing_offsets(files, flags, reference, build, wiring);
+        }
+    }
+    let Some(last) = flags.final_stage() else {
+        return solve_one(files, flags, reference, build, start_from, wiring);
+    };
+    let first = Flags { xo_stage: false, ..flags.clone() };
+    let Some(s1) = solve_one(files, &first, reference, build, start_from, wiring)? else {
+        return Ok(None);
+    };
+    if let Some((_, _, _, _, live)) = wiring {
+        if let Ok(mut l) = live.lock() {
+            l.phase = "final crossover stage".into();
+        }
+    }
+    let Some(mut s2) = solve_one(files, &last, reference, build, Some(&s1.pos), wiring)? else {
+        return Ok(None);
+    };
+    s2.build_s += s1.build_s;
+    s2.solve_s += s1.solve_s;
+    s2.first_stage = Some(FirstStage {
+        energy: s1.energy,
+        termination: s1.report.termination.as_str().to_string(),
+        iterations: s1.report.n_iter,
+        build_s: s1.build_s,
+        solve_s: s1.solve_s,
+    });
+    // The run is described by the flags it was asked for; the stage's own are derived.
+    s2.flags = flags.clone();
+    Ok(Some(s2))
+}
+
+/// The facing dimer relaxed from each of [`FACING_OFFSETS_NM`], the lowest final energy kept,
+/// every offset's energy in the notices.
+///
+/// [`FACING_OFFSETS_NM`]: rnatwine_core::model::assembly::FACING_OFFSETS_NM
+fn solve_facing_offsets(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    let mut best: Option<(f64, Solved)> = None;
+    let mut tried = Vec::new();
+    for d in rnatwine_core::model::assembly::FACING_OFFSETS_NM {
+        if let Some((_, _, _, _, live)) = wiring {
+            if let Ok(mut l) = live.lock() {
+                l.phase = format!("facing offset {d:.1} nm");
+            }
+        }
+        let f = Flags { assembly_facing_offset_nm: Some(d), ..flags.clone() };
+        let Some(s) = solve_blocking_spec(files, &f, reference, build, None, wiring)? else {
+            return Ok(None);
+        };
+        tried.push(format!("{d:.1} nm E {:.6}", s.energy));
+        if best.as_ref().is_none_or(|(_, b)| s.energy < b.energy) {
+            best = Some((d, s));
+        }
+    }
+    let Some((d, mut s)) = best else { return Ok(None) };
+    s.flags = flags.clone();
+    Ok(Some(with_notices(
+        s,
+        vec![format!(
+            "facing offsets relaxed: {}; kept {d:.1} nm, the lowest final energy",
+            tried.join(", ")
+        )],
+    )))
+}
+
+/// One relax: [`solve_blocking_spec`] without the final crossover stage.
+fn solve_one(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start_from: Option<&rnatwine_core::geom::Positions>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    // Junction states: solve each stacking state of the junctions next to the joined sites
+    // and keep the lowest. Each state is an ordinary assembled solve with its pivots named.
+    let mut search_notes = Vec::new();
+    if let BuildSpec::Assembled(spec) = build {
+        if flags.assembly_junction_states.applies(spec.copies)
+            && spec.pivots.is_empty()
+            && spec.lattice.is_none()
+        {
+            let (states, opens) = junction_states_noted(files, spec)?;
+            if states.len() > 1 {
+                let out = solve_junction_states(
+                    files, flags, reference, spec, &states, start_from, wiring,
+                )?;
+                return Ok(out.map(|s| with_notices(s, opens)));
+            }
+            search_notes = opens;
+        }
+    }
+    let Some(Built { mut case, loops, baseline, build_s, assembled_start }) =
+        build_for(files, flags, reference, build, wiring)?
+    else {
+        return Ok(None);
+    };
     // `quick_start` is for a start the caller supplies, a shape already relaxed; the copies
     // placed here are a start of the fold's own, which the start-up stages are for.
     let quick_flags;
@@ -2593,26 +2890,118 @@ pub fn solve_blocking_spec(
     // captioned with cannot come from different geometries.
     let eg = case.model.energy_gradient_full(&out.pos, true, false);
 
-    Ok(Some(Solved {
-        loops,
+    Ok(Some(with_notices(
+        Solved {
+            loops,
+            files: files.clone(),
+            flags: flags.clone(),
+            case,
+            pos: out.pos.clone(),
+            report,
+            per_vertex: eg.per_vertex.clone().unwrap_or_default(),
+            energy: eg.energy,
+            build_s,
+            solve_s,
+            state,
+            ramp: out.ramp,
+            duplex_rest: out.duplex_rest,
+            copy_baseline: baseline,
+            pivots: match build {
+                BuildSpec::Assembled(spec) => spec.pivots.clone(),
+                BuildSpec::Design | BuildSpec::Unrestrained(..) => Vec::new(),
+            },
+            first_stage: None,
+        },
+        search_notes,
+    )))
+}
+
+/// The energy at given coordinates, under the model a relax of the same design and flags
+/// minimises: what [`score`] returns.
+pub struct ScoredRun {
+    /// The design scored.
+    pub files: DesignFiles,
+    /// The flags the model was built under.
+    pub flags: Flags,
+    /// The case, its model in the state the relax's last solve leaves it in.
+    pub case: RelaxationCase,
+    /// The coordinates scored, nm.
+    pub pos: rnatwine_core::geom::Positions,
+    /// Energy, per-term energies and gradient.
+    pub scored: rnatwine_core::pipeline::Scored,
+    /// The relax report's measures at these coordinates: loops, clashes, geometry. Its
+    /// termination is not a solve's (nothing was solved).
+    pub report: RelaxationReport,
+    /// The loop roles the build used.
+    pub loops: Vec<rnatwine_core::model::loop_roles::LoopInfo>,
+    /// Seconds to build, including an assembly's one-copy reference solve.
+    pub build_s: f64,
+}
+
+/// Score `at` (nm; an assembly's copies in copy order) without solving: the case is built as
+/// for a relax (an assembly's one-copy reference solve and placement included, in the junction
+/// state its spec names, without the search), and the energy evaluated under the model the
+/// relax's last solve minimises.
+///
+/// # Errors
+/// As the build, and coordinates of another nucleotide count.
+pub fn score(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+    at: &rnatwine_core::geom::Positions,
+) -> Result<ScoredRun> {
+    let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
+    // The model the relax's last solve minimises: the final crossover stage's, when it runs.
+    let last = flags.final_stage();
+    let model_flags = last.as_ref().unwrap_or(flags);
+    let Some(Built { mut case, loops, build_s, .. }) =
+        build_for(files, model_flags, reference, &build, None)?
+    else {
+        anyhow::bail!("the build was cancelled");
+    };
+    let mut state = AssemblyState::default();
+    let scored = pipeline::score_at(&mut case, model_flags, &mut state, at)
+        .with_context(|| format!("scoring {}", files.name))?;
+    let relax = rnatwine_core::solve::elastic::RelaxResult {
+        ok: true,
+        pos: at.clone(),
+        energy: scored.energy,
+        energy0: scored.energy_built,
+        grad_norm: scored.grad_inf,
+        grad_norm0: scored.grad_inf_built,
+        n_iter: 0,
+        n_fev: 1,
+        message: "scored, not solved",
+        termination: rnatwine_core::model::Termination::Abnormal,
+        stalled: false,
+        per_vertex_energy: None,
+    };
+    let report = check(
+        &case,
+        &relax,
+        None,
+        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
+    );
+    Ok(ScoredRun {
         files: files.clone(),
         flags: flags.clone(),
         case,
-        pos: out.pos.clone(),
+        pos: at.clone(),
+        scored,
         report,
-        per_vertex: eg.per_vertex.clone().unwrap_or_default(),
-        energy: eg.energy,
+        loops,
         build_s,
-        solve_s,
-        state,
-        ramp: out.ramp,
-        duplex_rest: out.duplex_rest,
-        copy_baseline: baseline,
-        pivots: match build {
-            BuildSpec::Assembled(spec) => spec.pivots.clone(),
-            BuildSpec::Design | BuildSpec::Unrestrained(..) => Vec::new(),
-        },
-    }))
+    })
+}
+
+/// `s` with `notes` added to its assembly's notices.
+fn with_notices(mut s: Solved, notes: Vec<String>) -> Solved {
+    if let Some(plan) = s.case.assembly.as_mut() {
+        plan.notices.extend(notes);
+    }
+    s
 }
 
 /// Write the relaxed structure as a STANDARD oxDNA `.dat`, header and box line copied from
@@ -3142,8 +3531,32 @@ fn atoms_by_index(
     by_res
 }
 
+/// Where every site of `case` sat when an import's side files were read, A, with the
+/// nucleotides of one copy and the number of copies. The side files hold one copy, in the
+/// import's own frame: a single design's built sites are that frame; an assembly's are its
+/// placed copies (moved, their arms swung, junctions pivoted), so each copy takes the
+/// design's own configuration instead. `None` when an assembly's configuration does not read
+/// or does not match its copies.
+fn reading_frame(
+    dat: &Path,
+    case: &RelaxationCase,
+) -> Option<(Vec<rnatwine_core::geom::Vec3>, usize, usize)> {
+    let n = case.pos_built.len();
+    let Some(plan) = case.assembly.as_ref() else {
+        return Some(((0..n).map(|i| case.pos_built.row(i).map(|v| v * 10.0)).collect(), n, 1));
+    };
+    let one = read_coords_nm(dat).ok()?;
+    let n1 = plan.copy_nt;
+    if n1 == 0 || one.len() != n1 || n != n1 * plan.copies {
+        return None;
+    }
+    let frame = (0..n).map(|i| one.row(i % n1).map(|v| v * 10.0)).collect();
+    Some((frame, n1, plan.copies))
+}
+
 /// An imported design's residues outside its stems as read (`<stem>.loop_atoms.pdb`), with
-/// every site as imported; `None` when the design has no such file.
+/// every site as imported, for every copy of an assembly; `None` when the design has no such
+/// file.
 #[must_use]
 pub fn import_loop_atoms(
     dat: &Path,
@@ -3152,13 +3565,15 @@ pub fn import_loop_atoms(
     let stem = dat.file_stem()?.to_string_lossy().into_owned();
     let text =
         std::fs::read_to_string(dat.with_file_name(format!("{stem}.loop_atoms.pdb"))).ok()?;
-    let n = case.pos_built.len();
-    let residues: std::collections::BTreeMap<usize, rnatwine_pdb::residues::Residue> =
-        atoms_by_index(&text).into_iter().filter(|(i, a)| *i < n && !a.is_empty()).collect();
-    (!residues.is_empty()).then(|| rnatwine_pdb::place::SourceAtoms {
-        residues,
-        built_ang: (0..n).map(|i| case.pos_built.row(i).map(|v| v * 10.0)).collect(),
-    })
+    let (built_ang, n1, copies) = reading_frame(dat, case)?;
+    let mut residues: std::collections::BTreeMap<usize, rnatwine_pdb::residues::Residue> =
+        Default::default();
+    for (i, a) in atoms_by_index(&text).into_iter().filter(|(i, a)| *i < n1 && !a.is_empty()) {
+        for k in 0..copies {
+            residues.insert(k * n1 + i, a.clone());
+        }
+    }
+    (!residues.is_empty()).then_some(rnatwine_pdb::place::SourceAtoms { residues, built_ang })
 }
 
 /// The grafts declared beside an imported design; empty when there are none or they do not read.
@@ -3172,6 +3587,7 @@ pub fn import_grafts(dat: &Path, case: &RelaxationCase) -> Vec<rnatwine_pdb::pla
         return Vec::new();
     };
     let Ok(table) = lt.parse::<toml::Table>() else { return Vec::new() };
+    let Some((frame, n1, copies)) = reading_frame(dat, case) else { return Vec::new() };
     let by_res = atoms_by_index(&at);
     let n = case.pos_built.len();
     let idx =
@@ -3195,6 +3611,7 @@ pub fn import_grafts(dat: &Path, case: &RelaxationCase) -> Vec<rnatwine_pdb::pla
             let c = e.get("contacts").and_then(toml::Value::as_array).cloned().unwrap_or_default();
             c.iter().filter_map(idx).collect::<Vec<_>>()
         })
+        .flat_map(|i| (0..copies).map(move |k| k * n1 + i))
         .flat_map(|i| [i, partner[i]])
         .filter(|&i| i < n)
         .collect();
@@ -3206,18 +3623,20 @@ pub fn import_grafts(dat: &Path, case: &RelaxationCase) -> Vec<rnatwine_pdb::pla
         .filter_map(|e| {
             let sites: Vec<usize> =
                 e.get("sites")?.as_array()?.iter().map(idx).collect::<Option<_>>()?;
-            Some(rnatwine_pdb::place::Graft {
-                frame_at_ang: sites
-                    .iter()
-                    .map(|&i| case.pos_built.row(i).map(|v| v * 10.0))
-                    .collect(),
-                residues: sites
-                    .iter()
-                    .filter_map(|i| by_res.get(i).map(|a| (*i, a.clone())))
-                    .collect(),
-                replace: sites.iter().copied().filter(|i| contacts.contains(i)).collect(),
-                frame_sites: sites,
-            })
+            (sites.iter().all(|&i| i < n1)).then_some(sites)
+        })
+        // One graft per copy: the side file holds copy 0's atoms, in the import's frame.
+        .flat_map(|sites| {
+            (0..copies).map(move |k| sites.iter().map(|&i| k * n1 + i).collect::<Vec<_>>())
+        })
+        .map(|sites| rnatwine_pdb::place::Graft {
+            frame_at_ang: sites.iter().map(|&i| frame[i]).collect(),
+            residues: sites
+                .iter()
+                .filter_map(|&i| by_res.get(&(i % n1)).map(|a| (i, a.clone())))
+                .collect(),
+            replace: sites.iter().copied().filter(|i| contacts.contains(i)).collect(),
+            frame_sites: sites,
         })
         .collect()
 }

@@ -96,6 +96,38 @@ pub fn weights(bodies: &[Option<(usize, usize)>], stems: &[bool], scale: f64) ->
     }
 }
 
+/// Per seam, whether it sits at a clasp stem's crossover: one of its four nucleotides is on a
+/// stem stack, or is covalently `bonded` to a stem nucleotide (`bonded` holds `(lo, hi)`
+/// backbone and crossover steps). The seam's stacking struts and bend triples there take
+/// `clasp_scale`, as the crossover, propeller and curl records at that crossover do.
+#[must_use]
+pub fn seams_at_stems(
+    seams: &[(usize, usize, usize, usize)],
+    segments: &[Vec<(usize, usize)>],
+    stems: &[bool],
+    bonded: &HashSet<(usize, usize)>,
+    n_nt: usize,
+) -> Vec<bool> {
+    let mut on_stem = vec![false; n_nt];
+    for (k, sg) in segments.iter().enumerate() {
+        if stems.get(k).copied().unwrap_or(false) {
+            for &(i, j) in sg {
+                for x in [i, j] {
+                    if x < n_nt {
+                        on_stem[x] = true;
+                    }
+                }
+            }
+        }
+    }
+    let near = |x: usize| {
+        on_stem.get(x).copied().unwrap_or(false)
+            || (x > 0 && on_stem[x - 1] && bonded.contains(&(x - 1, x)))
+            || (x + 1 < n_nt && on_stem[x + 1] && bonded.contains(&(x, x + 1)))
+    };
+    seams.iter().map(|&(a, b, c, d)| [a, b, c, d].iter().any(|&x| near(x))).collect()
+}
+
 /// The loop keys named in a `clasp_isomer_other` list: comma-separated, trimmed, blanks dropped.
 #[must_use]
 pub fn isomer_keys(list: &str) -> Vec<&str> {

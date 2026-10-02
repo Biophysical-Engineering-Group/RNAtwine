@@ -224,6 +224,48 @@ enum Command {
         /// numbers, and its ligands carried with their pockets.
         #[arg(long = "source-numbering")]
         source_numbering: bool,
+        /// Start from these coordinates instead of the built ones (an assembly: instead of
+        /// its placed copies): an oxDNA `.dat` in the design's order, every copy of an
+        /// assembly in copy order (`map-coords` writes one from another import). The model is
+        /// built from the design exactly as without it.
+        #[arg(long)]
+        start: Option<PathBuf>,
+    },
+    /// The energy, per term, and the report's measures at given coordinates, without
+    /// solving: under the model a relax of the same design, config and flags minimises.
+    Score {
+        /// Any file of the design.
+        design: PathBuf,
+        /// The coordinates: a relax's run file (`--save`, exact positions), or an oxDNA
+        /// `.dat` in the design's order (an assembly: every copy, in copy order), e.g. a
+        /// relax's `--write-dat` (6 decimals, so the energy agrees to about 1e-5) or
+        /// `map-coords` output.
+        #[arg(long)]
+        coords: PathBuf,
+        /// Run config, as for `relax` (an `[assembly]` block scores the assembly, in the
+        /// junction state its `[[assembly.pivot]]` names; the drawn state otherwise).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Override one flag, as for `relax`.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+    },
+    /// Write another import's coordinates in this design's order: each nucleotide found by
+    /// its chain, residue number and residue name in both imports' origin maps.
+    MapCoords {
+        /// Any file of the imported design whose order to write (its `.import.toml` beside).
+        design: PathBuf,
+        /// The other import's `.dat` (its `.import.toml` beside), e.g. a deposited assembly.
+        #[arg(long)]
+        from: PathBuf,
+        /// The other import's chain for each copy, in copy order, comma-separated (`A,B`):
+        /// copy k takes this design's residues from that chain. Default: this design's own
+        /// chains, one copy.
+        #[arg(long, value_delimiter = ',')]
+        chains: Vec<String>,
+        /// Output `.dat`.
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Export an atomistic PDB.
     ExportPdb {
@@ -662,6 +704,7 @@ fn main() -> Result<()> {
             write_dat,
             pdb,
             source_numbering,
+            start,
         } => {
             // `--kl-template X` is exactly `--set kl_template_source=X`, appended
             // so an explicit `--set` of the same key wins by position.
@@ -679,7 +722,14 @@ fn main() -> Result<()> {
                 write_dat.as_deref(),
                 pdb.as_deref(),
                 source_numbering,
+                start.as_deref(),
             )
+        }
+        Command::Score { design, coords, config, set } => {
+            score_cmd(&design, &coords, config.as_deref(), &set)
+        }
+        Command::MapCoords { design, from, chains, out } => {
+            map_coords_cmd(&design, &from, &chains, &out)
         }
         Command::ExportPdb {
             design,
@@ -1392,6 +1442,7 @@ fn relax(
     write_dat: Option<&Path>,
     pdb: Option<&Path>,
     source_numbering: bool,
+    start: Option<&Path>,
 ) -> Result<()> {
     if source_numbering && pdb.is_none() {
         bail!("--source-numbering applies to the --pdb export; give --pdb too");
@@ -1403,19 +1454,50 @@ fn relax(
 
     print_arm(&flags);
 
-    let solved = session::solve_with_progress(
+    let start_pos = start.map(session::read_coords_nm).transpose()?;
+    let start_line = match start {
+        Some(p) => Some(format!(
+            "start             {} ({} nt, FNV-1a {})",
+            p.display(),
+            start_pos.as_ref().map_or(0, |s| s.len()),
+            session::file_digest(p)?
+        )),
+        None => None,
+    };
+    let solved = session::solve_with_progress_from(
         &files,
         &flags,
         refs.as_ref(),
         assembly.as_ref(),
+        start_pos.as_ref(),
         PROGRESS_EVERY_S,
     )?;
 
     print_report(&files.name, &solved.report, &solved.case.strands, solved.build_s, solved.solve_s);
+    if let Some(l) = &start_line {
+        println!(
+            "{l}; RMS from the built geometry {:.6} nm",
+            solved.state.start_from_rmsd_nm.unwrap_or(f64::NAN)
+        );
+    }
     for n in &solved.case.linker_notices {
         println!("layout repair     {n}");
     }
     print_terms(&solved);
+    if let Some(f) = &solved.first_stage {
+        println!(
+            "final stage       relaxed again from the relax's result (E {:.6}, {}, {} iteration(s), \
+             {:.2} s) with the crossover bend on (k {:.1}), the propeller rested {:.1} deg off the drawing at \
+             scale {:.2} and the domain-bend drive off; the energy above is the final stage's",
+            f.energy,
+            f.termination,
+            f.iterations,
+            f.solve_s,
+            solved.flags.xo_bend_k,
+            solved.flags.xo_propeller_offset_deg,
+            solved.flags.xo_propeller_scale
+        );
+    }
     print_ramp(solved.ramp.as_ref());
     print_rest_continuation(solved.duplex_rest.as_ref());
     print_motif_lock(&solved.case.motif_lock);
@@ -1441,6 +1523,14 @@ fn relax(
     if let Some(p) = write_dat {
         // Carries the provenance stamp on its `E =` header line.
         let top = session::write_relaxed_dat(&solved, p)?;
+        if let Some(l) = &start_line {
+            // The sidecar names the start, so a run from it can't pass for one from the built
+            // geometry.
+            rnatwine_run::provenance::append_dat_provenance(
+                p,
+                l.trim_start_matches("start").trim(),
+            )?;
+        }
         println!("relaxed .dat      {}", p.display());
         if let Some(t) = top {
             println!("its topology      {}", t.display());
@@ -1460,6 +1550,62 @@ fn relax(
         }
         println!("  {}", e.stack_line());
     }
+    Ok(())
+}
+
+fn score_cmd(design: &Path, coords: &Path, config: Option<&Path>, set: &[String]) -> Result<()> {
+    let files = design_files(design, config)?;
+    let flags = load_flags(config, set)?;
+    let assembly = load_assembly(config)?;
+    print_arm(&flags);
+    let at = session::read_coords_nm(coords)?;
+    let s = session::score(&files, &flags, None, assembly.as_ref(), &at)?;
+    let r = &s.report;
+    println!("design            {}  ({} nt)", files.name, r.n_nt);
+    println!("coordinates       {} (FNV-1a {})", coords.display(), session::file_digest(coords)?);
+    println!("built in          {:.2} s", s.build_s);
+    println!(
+        "not solved        the energy at these coordinates under the model a relax minimises{}",
+        if s.scored.retightened { ", its clasps at full stiffness as a relax ends" } else { "" }
+    );
+    println!();
+    println!("energy            {:.6}", s.scored.energy);
+    println!("energy at built   {:.6}", s.scored.energy_built);
+    println!(
+        "grad ratio        {:.2e}   [|g|_inf here / at the built geometry; a converged relax reads below {:.0e}]",
+        s.scored.grad_ratio(),
+        rnatwine_core::solve::elastic::STALL_GRAD_RATIO
+    );
+    let mut rows = s.scored.terms.clone();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let items: Vec<String> =
+        rows.iter().filter(|(_, e)| e.abs() > 1.0e-9).map(|(n, e)| format!("{n} {e:.6}")).collect();
+    println!("term energies     total {:.6} = {}", s.scored.energy, items.join(" + "));
+    print_measures(r);
+    if let Some(plan) = &s.case.assembly {
+        for n in &plan.notices {
+            println!("assembly          {n}");
+        }
+    }
+    Ok(())
+}
+
+fn map_coords_cmd(design: &Path, from: &Path, chains: &[String], out: &Path) -> Result<()> {
+    let files = DesignFiles::discover(design)?;
+    anyhow::ensure!(out != from && out != files.dat, "{} would overwrite an input", out.display());
+    let (text, n) = rnatwine_run::source_numbering::map_configuration(&files.dat, from, chains)?;
+    std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
+    println!(
+        "mapped            {n} nt of {} from {}{}",
+        files.name,
+        from.display(),
+        if chains.is_empty() {
+            String::new()
+        } else {
+            format!(", copies from chains {}", chains.join(", "))
+        }
+    );
+    println!("written           {}", out.display());
     Ok(())
 }
 
@@ -2452,6 +2598,14 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             );
         }
     }
+    if st.n_xo_bend > 0 {
+        println!(
+            "crossover bend    {} record(s): each helix at a crossover bent {:.1} deg toward its \
+             partner at rest (negative: away)",
+            st.n_xo_bend,
+            rnatwine_core::solve::xobend::XO_BEND_REST_DEG
+        );
+    }
     if st.n_axis_bend > 0 {
         use rnatwine_core::solve::axisbend as abm;
         use rnatwine_core::solve::curvature as cvm2;
@@ -2960,6 +3114,12 @@ fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f6
         r.grad_ratio,
         rnatwine_core::solve::elastic::STALL_GRAD_RATIO
     );
+    print_measures(r);
+}
+
+/// The report's measures of a geometry against the built one: displacement, clashes, stacks,
+/// loops, poses. A score prints these without the solve lines above them.
+fn print_measures(r: &RelaxationReport) {
     println!("RMSD from built   {:.6} nm  (max {:.6} nm)", r.rmsd_nm, r.max_disp_nm);
     println!("hard clashes      {} (< 0.45 nm)", r.n_clashes_045);
     println!(

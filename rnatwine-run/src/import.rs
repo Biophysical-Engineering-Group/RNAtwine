@@ -270,7 +270,7 @@ fn stage_structure(path: &Path) -> Result<Staged> {
     let mut dropped_before = vec![false; s.residues.len() + 1];
     let mut n_dropped = 0;
     for r in &s.residues {
-        match oxframe::fit(r.base, &r.atoms) {
+        match oxframe::fit_read(r) {
             Some(f) => kept.push((r, f)),
             None => {
                 n_dropped += 1;
@@ -375,6 +375,15 @@ fn stage_structure(path: &Path) -> Result<Staged> {
     if n_dropped > 0 {
         patches.push(format!(
             "dropped {n_dropped} residue(s) with too few base atoms to fit (listed in the notes)"
+        ));
+    }
+    if !s.modified.is_empty() {
+        let list: Vec<String> =
+            s.modified.iter().map(|(name, (base, n))| format!("{n} {name} as {base}")).collect();
+        patches.push(format!(
+            "modified nucleotides modelled as unmodified RNA: {}; the modification is not \
+             modelled (its extra atoms are not exported)",
+            list.join(", ")
         ));
     }
     let mut strand_lengths = Vec::new();

@@ -492,6 +492,28 @@ pub fn kl_coaxial_records(
             }
         }
         ends.truncate(2);
+        // A half whose flank pair the geometry does not show (a deposit's flanks are rarely
+        // within the pair tolerance) is anchored where the secondary structure puts that
+        // flank: the nucleotide just inside its hairpin's closing pair. That is the nucleotide
+        // a flank pair anchors on when there is one, so designs whose flanks pair are unchanged.
+        if ends.len() < 2 {
+            let halves = [
+                (kp[0].0.min(kp[kp.len() - 1].0), kp[0].0.max(kp[kp.len() - 1].0)),
+                (kp[0].1.min(kp[kp.len() - 1].1), kp[0].1.max(kp[kp.len() - 1].1)),
+            ];
+            for (s0, e0) in halves {
+                let covered = ends.iter().any(|&c| {
+                    let near = |x: usize| x + window >= s0 && x <= e0 + window;
+                    near(c) || aa.get(&c).is_some_and(|&q| near(q))
+                });
+                if covered || ends.len() >= 2 {
+                    continue;
+                }
+                if let Some(c) = closing_flank(&pm, s0, e0) {
+                    ends.push(c);
+                }
+            }
+        }
         if ends.len() != 2 {
             continue;
         }
@@ -530,6 +552,18 @@ pub fn kl_coaxial_records(
     let info =
         KlCoaxInfo { n_recs: recs.len(), n_formed: built_formed.len(), rest_deg, built: built_all };
     (recs, info)
+}
+
+/// The nucleotide just inside the closing pair of the hairpin holding loop half `s..=e`: the
+/// 5' partner of the innermost stem pair enclosing the half, plus one. `None` when no pair
+/// encloses the half or the half starts right at its closing pair.
+fn closing_flank(
+    pm: &std::collections::HashMap<usize, usize>,
+    s: usize,
+    e: usize,
+) -> Option<usize> {
+    let p = (0..s).rev().find(|i| pm.get(i).is_some_and(|&q| q > e))?;
+    (p + 1 < s).then_some(p + 1)
 }
 
 /// Median (mean of the two central values on an even count); `None` for an empty slice.

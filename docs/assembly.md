@@ -97,6 +97,28 @@ its arms as drawn. The report's assembly block names the direction and every can
 count. When a loop's halves do not sit in two separate hairpin arms, the copies start as
 the fit places them and the block says so.
 
+### A dimer joined to itself through one loop: the facing placement
+
+A two-copy assembly whose two joins both go through the same loop, one each way (copy 0's
+loop to copy 1's and back), STARTS facing (`assembly_facing`, `facing_site`). On a single
+copy, `u` is the line from the loop's forward half to its reverse half and `c` their midpoint;
+`n` is perpendicular to `u` and points from the tile's centre out through `c`. Each half's
+hairpin arm turns `FACING_SWING_DEG` = 45 degrees about its stem base, away from the other
+half along `u`. Copy 1 is then copy 0 turned 180 degrees about `u x n` through `c + n d / 2`:
+each half faces the other copy's complementary half, `d` away, in the loop's isomer.
+
+Only the start is placed so. The build, its rests and the per-copy reference come from the
+join fit above, as for any assembly. The facing start is cut from its own single copy
+(`session::facing_copy`), relaxed with the joined loop formed, in its drawn isomer and with
+its junctions as drawn: `u` is read on the monomer, and the facing pose itself makes the
+isomer pairing, so a copy turned for `clasp_isomer_other` would be turned twice and a
+junction-state pivot that opens the loop would fight it. Every junction state starts from
+that copy; the state's pivots act in its rests.
+
+The offset `d` (`assembly_facing_offset_nm`) is chosen by relaxing from each of 3, 4 and 5 nm
+(`FACING_OFFSETS_NM`) and keeping the lowest final energy, without reference to any deposit;
+the report lists all three. A supplied start replaces the placement and skips the search.
+
 ### Clasp isomers across a join
 
 A join through a loop named in `clasp_isomer_other` places the partner copy from the other
@@ -132,10 +154,37 @@ when the junctions are found, since they would join the pieces a junction separa
 - `"off"` (the legacy set): every junction as drawn.
 
 When it applies, each terminal junction whose moving pieces carry a joined site is solved
-drawn and pivoted (both turns when they differ), every combination at most 16, and the
-lowest-energy converged solve is kept. The assembly block lists every state with its energy
+drawn and pivoted (both turns when they differ), every combination, and the lowest-energy
+converged solve is kept. With more than 16 combinations only the drawn (parent) state is
+solved, since most are not reachable in a real design; the notices give the count, and
+`[[assembly.pivot]]` names any other state to try. The assembly block lists every state with its energy
 and gradient ratio and marks the one kept; a state whose solve stalls is never kept while
 another converged.
+
+A pivot can open a loop the drawing closes within a copy: the loop's two halves sit in pieces
+the pivot moves apart (`junction_state::closed_loops_split`). That state is still solved, and
+the search says so for each junction. Separately, after the copies are placed, the assembly
+block lists every loop the drawing closes within the tile (widest kissing pair within
+`UNFORMED_CLASP_NM`) that is open in a copy's rest geometry or its start, with both
+distances; such a loop must travel to close.
+
+## Starting from given coordinates, and scoring without a solve
+
+`rnatwine relax --start X` relaxes from `X` (a run file's exact positions, an oxDNA `.dat`,
+or a positions file; an assembly's copies one after another) instead of the built geometry
+or the placed copies. The model is built from the design exactly as without it, so the
+energy minimised is the same; a supplied start is not turned for `clasp_isomer_other`. The
+start's path and an FNV-1a digest of its bytes are printed and written to the relaxed
+`.dat`'s provenance sidecar.
+
+`rnatwine score --coords X` builds the same case (an assembly's one-copy reference solve and
+placement included, in the junction state its `[[assembly.pivot]]` names, the drawn state
+otherwise; the search is not run) and evaluates `X` under the model the relax's last solve
+minimises (`pipeline::score_at`: the clasps at full stiffness when the fold restores them).
+Nothing moves. A relax's own positions score at its energy to the bit; a `.dat` holds 6
+decimals, so its score agrees to about 1e-5. A structure the model has not relaxed (a
+deposit) scores high on local deviations from the ideal helices alone, so a score compares
+arrangements only between geometries relaxed in the same model.
 
 The conformers are independent solves and run side by side (`junction_state_workers`; 0,
 adopted, chooses with `session::conformer_workers`): one at a time for an assembled model of

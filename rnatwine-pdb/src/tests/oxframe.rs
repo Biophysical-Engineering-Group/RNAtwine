@@ -73,3 +73,54 @@ fn a_moved_backbone_shows_in_the_placement_rms_but_not_the_frame() {
     assert!(g.fit_rms < 1e-9, "the base did not move");
     assert!(placement_rms('C', &g, &moved).expect("placed") > 0.2, "the backbone did");
 }
+
+#[test]
+fn a_pseudouridine_reads_with_the_frame_of_the_uridine_it_stands_in_for() {
+    let frame = Frame {
+        site: [1.0, -2.0, 0.5],
+        a1: [0.0, 1.0, 0.0],
+        a3: [0.6, 0.0, 0.8],
+        fit_rms: 0.0,
+        n_fit: 0,
+    };
+    let u = place('U', &frame);
+    // the same atoms labelled as a pseudouridine labels them (N1<->C5, C2<->C4, O2<->O4)
+    let relabel = |n: &str| match n {
+        "N1" => "C5".to_string(),
+        "C5" => "N1".to_string(),
+        "C2" => "C4".to_string(),
+        "C4" => "C2".to_string(),
+        "O2" => "O4".to_string(),
+        "O4" => "O2".to_string(),
+        o => o.to_string(),
+    };
+    let psi: crate::residues::Residue = u.iter().map(|(n, x)| (relabel(n), *x)).collect();
+    let read = |name: &str, atoms: &crate::residues::Residue| crate::pdbread::ReadResidue {
+        id: crate::pdbread::SourceId {
+            chain: "A".into(),
+            number: 1,
+            icode: ' ',
+            name: name.into(),
+        },
+        base: 'U',
+        atoms: atoms.clone(),
+    };
+    for name in ["PSU", "B8H"] {
+        let f = fit_read(&read(name, &psi)).unwrap();
+        assert!(f.fit_rms < 1e-9, "{name}: {}", f.fit_rms);
+        assert!(
+            (0..3)
+                .all(|k| (f.a3[k] - frame.a3[k]).abs() < 1e-9
+                    && (f.a1[k] - frame.a1[k]).abs() < 1e-9),
+            "{name}"
+        );
+    }
+    // fitted by its own names, the turned-over ring reads with its stacking direction reversed
+    let wrong = fit('U', &psi).unwrap();
+    assert!(
+        wrong.a3[0] * frame.a3[0] + wrong.a3[1] * frame.a3[1] + wrong.a3[2] * frame.a3[2] < 0.0
+    );
+    // a uridine is fitted as before
+    assert_eq!(fit_read(&read("U", &u)).unwrap().a3, fit('U', &u).unwrap().a3);
+    assert_eq!(crate::pdbread::parent_base("B8H"), Some(('U', true)));
+}

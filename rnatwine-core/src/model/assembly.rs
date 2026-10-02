@@ -460,6 +460,124 @@ pub struct PlacementOptions<'a> {
     /// (`clasp_isomer_other`): a join through one places its partner from the loop interface
     /// turned 180 degrees about the loop duplex's axis ([`crate::model::clasp::half_turn`]).
     pub isomer_other: &'a str,
+    /// Whether a dimer joined to itself through one loop both ways is placed facing
+    /// (`assembly_facing`, [`facing_site`]).
+    pub facing: bool,
+    /// The single copy a facing dimer's start is cut from (`session::facing_copy`), nm, in the
+    /// design's own order; `None` places no copy facing.
+    pub facing_from: Option<&'a Positions>,
+    /// The facing placement's offset between the copies' loop centres, nm; `None` places at
+    /// [`FACING_OFFSET_UNSEARCHED_NM`] (a build outside the session's offset search).
+    pub facing_offset_nm: Option<f64>,
+}
+
+/// Offsets the facing placement is relaxed from, nm; the run keeps the lowest final energy.
+pub const FACING_OFFSETS_NM: [f64; 3] = [3.0, 4.0, 5.0];
+/// The facing offset of a build the offset search did not choose for (a score), nm.
+pub const FACING_OFFSET_UNSEARCHED_NM: f64 = 4.0;
+/// How far each joined arm turns in the facing placement, degrees, its half moving away from
+/// the other half along the line joining them.
+pub const FACING_SWING_DEG: f64 = 45.0;
+
+/// The loop a dimer joins to itself through both ways (copy 0's loop to copy 1's, and back):
+/// the joins the facing placement applies to. `None` for anything else.
+#[must_use]
+pub fn facing_site(spec: &AssemblySpec) -> Option<&str> {
+    if spec.copies != 2 || spec.lattice.is_some() || spec.joins.len() != 2 {
+        return None;
+    }
+    let key = spec.joins[0].a.site.as_str();
+    let same =
+        spec.joins.iter().all(|j| j.a.site == key && j.b.site == key && j.a.copy != j.b.copy);
+    let both_ways = spec.joins[0].a.copy != spec.joins[1].a.copy;
+    (same && both_ways).then_some(key)
+}
+
+/// The facing placement of a dimer through loop `key`, from one copy at `pos` (nm): each half's
+/// hairpin arm turned [`FACING_SWING_DEG`] about its stem base, away from the other half along
+/// the line `u` joining them; then copy 1 is copy 0 turned 180 degrees about `u x n` through a
+/// point `offset_nm / 2` out along `n`, where `n` is perpendicular to `u` and points from the
+/// tile's centre out through the loop's centre. Each half then faces the other copy's
+/// complementary half, `offset_nm` away, in the loop's isomer. `None` when the loop's halves
+/// sit in no two separate hairpin arms.
+/// A facing plan: the swung template and turns, both copies' poses, and the report's note.
+type FacingPlan = (SwingPlan, Vec<(Mat3, Vec3)>, String);
+
+fn facing_plan(
+    base: &CaseInputs,
+    pos: &Positions,
+    key: &str,
+    offset_nm: f64,
+) -> Option<FacingPlan> {
+    use crate::model::arm_swing as sw;
+    let k = base.pkf.kissing_loops.iter().find(|k| k.key == key)?;
+    let l = pos.len();
+    let kl_pairs: BTreeSet<(usize, usize)> = base
+        .pkf
+        .kissing_loops
+        .iter()
+        .flat_map(|k| k.pairs.iter().map(|&(a, b)| norm_pair(a, b)))
+        .collect();
+    let mut partner: Vec<Option<usize>> = vec![None; l];
+    for &(a, b) in &base.pairs {
+        if a < l && b < l && !kl_pairs.contains(&norm_pair(a, b)) {
+            partner[a] = Some(b);
+            partner[b] = Some(a);
+        }
+    }
+    let f = sw::hairpin_arm(&partner, pos, k.fwd_range)?;
+    let r = sw::hairpin_arm(&partner, pos, k.rev_range)?;
+    if !(f.idx.end() < r.idx.start() || r.idx.end() < f.idx.start()) {
+        return None;
+    }
+    let (t, turns, pose) = facing_geometry(pos, k.fwd_range, k.rev_range, f, r, offset_nm)?;
+    let poses = vec![([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]), pose];
+    let note = format!(
+        "loop {key} joins the dimer to itself both ways: the copies are placed FACING - each \
+         half's hairpin arm turned {FACING_SWING_DEG:.0} deg away from the other half, copy 1 \
+         turned 180 deg about the axis perpendicular to the halves' line and to the loop's \
+         outward direction, each half {offset_nm:.1} nm from the other copy's complementary \
+         half. Only the START is placed so, cut from one copy relaxed with this loop formed, \
+         in its drawn isomer and with its junctions as drawn; the build and its rests are the \
+         join fit's above"
+    );
+    let mut by_key = BTreeMap::new();
+    by_key.insert(key.to_string(), turns);
+    Some((SwingPlan { template: t, turns: by_key }, poses, note))
+}
+
+/// The copy with its arms turned, the turns, and copy 1's pose.
+type FacingGeometry = (Positions, Vec<crate::model::arm_swing::Turn>, (Mat3, Vec3));
+
+/// The geometry of [`facing_plan`], from one copy at `pos` (nm), its loop's two halves and
+/// their hairpin arms: the arms' turns, the copy with them applied, and copy 1's pose.
+fn facing_geometry(
+    pos: &Positions,
+    fwd: (usize, usize),
+    rev: (usize, usize),
+    fwd_arm: crate::model::arm_swing::Arm,
+    rev_arm: crate::model::arm_swing::Arm,
+    offset_nm: f64,
+) -> Option<FacingGeometry> {
+    use crate::model::arm_swing as sw;
+    let centroid = |p: &Positions, r: (usize, usize)| {
+        crate::linalg::mean(&(r.0..=r.1).map(|i| p.row(i)).collect::<Vec<_>>())
+    };
+    let u = unit(sub(centroid(pos, rev), centroid(pos, fwd)));
+    let turns = vec![
+        sw::Turn { arm: fwd_arm, toward: scale(u, -1.0), deg: FACING_SWING_DEG },
+        sw::Turn { arm: rev_arm, toward: u, deg: FACING_SWING_DEG },
+    ];
+    let t = sw::turned(pos, &turns)?;
+    let (cf, cr) = (centroid(&t, fwd), centroid(&t, rev));
+    let uo = unit(sub(cr, cf));
+    let c = scale(add(cf, cr), 0.5);
+    let out = sub(c, crate::linalg::mean(&t.rows().collect::<Vec<_>>()));
+    let n = unit(sub(out, scale(uo, dot(out, uo))));
+    let w = unit(crate::linalg::cross(uo, n));
+    let rot = axis_rotation(w, std::f64::consts::PI);
+    let mid = add(c, scale(n, offset_nm / 2.0));
+    Some((t, turns, (rot, sub(mid, mat_vec(&rot, mid)))))
 }
 
 /// What [`replicate`] built.
@@ -633,6 +751,25 @@ pub fn replicate(
     let place_pos = swing.as_ref().map_or_else(|| conf.pos_nm(), |s| s.template.clone());
     let mut place = place_copies(&place_pos, n, &geoms, popts.place_all_joins)?;
     place.notices.extend(swing_notices);
+    // A facing dimer STARTS facing; the build, its rests and the placement above are the join
+    // fit's as for any assembly. The facing copy is brought into the placed copy 0's frame.
+    let facing = match (facing_site(spec), popts.facing_from) {
+        (Some(key), Some(f)) if popts.facing && f.len() == l => {
+            let from: Vec<Vec3> = f.rows().collect();
+            let to: Vec<Vec3> = conf.pos_nm().rows().collect();
+            let (r, t) = rigid_align(&from, &to);
+            let aligned = Positions::from_rows(
+                &from.iter().map(|&p| add(mat_vec(&r, p), t)).collect::<Vec<_>>(),
+            );
+            facing_plan(
+                base,
+                &aligned,
+                key,
+                popts.facing_offset_nm.unwrap_or(FACING_OFFSET_UNSEARCHED_NM),
+            )
+        }
+        _ => None,
+    };
     // The other geometry is placed only to be COMPARED against, so a failure there is
     // reported rather than ending the build.
     let alt = match other.as_ref() {
@@ -744,6 +881,22 @@ pub fn replicate(
             }
         }
         start_nm = Some(Positions::from_rows(&rows));
+    }
+    if let Some((plan, poses, note)) = &facing {
+        let mut rows = Vec::with_capacity(n * l);
+        for pose in poses.iter().take(n) {
+            for i in 0..l {
+                rows.push(apply(*pose, plan.template.row(i)));
+            }
+        }
+        start_nm = Some(Positions::from_rows(&rows));
+        place.notices.push(note.clone());
+        if popts.facing_offset_nm.is_none() {
+            place.notices.push(format!(
+                "the facing offset was not searched for this build, so it is \
+                 {FACING_OFFSET_UNSEARCHED_NM:.1} nm"
+            ));
+        }
     }
     if let Some(lat) = &spec.lattice {
         // The lattice's own start, built from copy 0 and the joined pairs of the first rows

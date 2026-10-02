@@ -445,6 +445,110 @@ pub fn apply(out: &Path, dat: &Path, built_nm: &Positions, now_nm: &Positions) -
     Ok(applied)
 }
 
+/// The manifest's `origin` entries beside `dat` (`<stem>.import.toml`).
+fn origin_entries(dat: &Path) -> Result<Vec<String>> {
+    let m = dat.with_extension("import.toml");
+    let t: toml::Table = toml::from_str(
+        &std::fs::read_to_string(&m).with_context(|| format!("reading {}", m.display()))?,
+    )
+    .with_context(|| format!("reading {}", m.display()))?;
+    let o = t.get("origin").and_then(toml::Value::as_array).with_context(|| {
+        format!("{} has no origin map: the design was not imported", m.display())
+    })?;
+    o.iter()
+        .map(|v| v.as_str().map(str::to_string))
+        .collect::<Option<Vec<_>>>()
+        .with_context(|| format!("{}: an origin entry is not text", m.display()))
+}
+
+/// Whether two residue names are the same nucleotide, modifications aside.
+fn same_base(a: &str, b: &str) -> bool {
+    let base = |n: &str| rnatwine_pdb::pdbread::parent_base(n).map(|(c, _)| c);
+    a == b || base(a).is_some_and(|x| Some(x) == base(b))
+}
+
+/// An origin entry `"chain:number[icode] name"` as (chain, number with icode, name).
+fn origin_key(e: &str) -> Option<(&str, &str, &str)> {
+    let (id, name) = e.split_once(char::is_whitespace)?;
+    let (chain, num) = id.rsplit_once(':')?;
+    Some((chain, num, name.trim()))
+}
+
+/// The configuration of another import (`from`, with its manifest beside it) in the order of
+/// the import at `dat`: copy `k` of this design takes each of its nucleotides from chain
+/// `chains[k]` of the other, the one with the same residue number and the same parent base (a
+/// modified residue matches its nucleotide: 5MC is C). With no chains,
+/// one copy, each nucleotide from its own chain. The other's lines are copied as they are
+/// (position, orientation, velocities); its header is kept. Returns the text and the
+/// nucleotide count.
+///
+/// # Errors
+/// Either manifest missing, a configuration from a design that was not imported (`config N`
+/// origins), or a residue of this design with no match, or a match of another residue name.
+pub fn map_configuration(dat: &Path, from: &Path, chains: &[String]) -> Result<(String, usize)> {
+    let mine = origin_entries(dat)?;
+    let theirs = origin_entries(from)?;
+    let conf =
+        std::fs::read_to_string(from).with_context(|| format!("reading {}", from.display()))?;
+    let lines: Vec<&str> = conf.lines().collect();
+    anyhow::ensure!(
+        lines.len() >= 3 + theirs.len(),
+        "{} has {} nucleotide line(s), its manifest {} origin entries",
+        from.display(),
+        lines.len().saturating_sub(3),
+        theirs.len()
+    );
+    let configuration = |v: &[String]| v.iter().any(|e| e.starts_with("config "));
+    anyhow::ensure!(
+        !configuration(&mine) && !configuration(&theirs),
+        "a design imported from an oxRNA configuration has no chains or residue numbers to map by"
+    );
+    let mut index = std::collections::HashMap::new();
+    for (j, e) in theirs.iter().enumerate() {
+        let (c, n, name) =
+            origin_key(e).with_context(|| format!("{}: origin {j} {e:?}", from.display()))?;
+        index.insert((c.to_string(), n.to_string()), (j, name.to_string()));
+    }
+    let copies: Vec<Option<&str>> = if chains.is_empty() {
+        vec![None]
+    } else {
+        chains.iter().map(|c| Some(c.as_str())).collect()
+    };
+    let mut out = String::new();
+    for l in &lines[..3] {
+        out.push_str(l);
+        out.push('\n');
+    }
+    let mut missing = Vec::new();
+    for chain in &copies {
+        for (i, e) in mine.iter().enumerate() {
+            let (c, n, name) =
+                origin_key(e).with_context(|| format!("{}: origin {i} {e:?}", dat.display()))?;
+            let want = chain.unwrap_or(c);
+            match index.get(&(want.to_string(), n.to_string())) {
+                Some((j, theirs_name)) if same_base(theirs_name, name) => {
+                    out.push_str(lines[3 + j]);
+                    out.push('\n');
+                }
+                Some((_, theirs_name)) => {
+                    missing.push(format!("{want}:{n} is {theirs_name} there, {name} here"))
+                }
+                None => missing.push(format!("{want}:{n} {name} not there")),
+            }
+        }
+    }
+    anyhow::ensure!(
+        missing.is_empty(),
+        "{} residue(s) of {} do not map onto {}: {}{}",
+        missing.len(),
+        dat.display(),
+        from.display(),
+        missing.iter().take(5).cloned().collect::<Vec<_>>().join("; "),
+        if missing.len() > 5 { "; ..." } else { "" }
+    );
+    Ok((out, mine.len() * copies.len()))
+}
+
 #[cfg(test)]
 #[path = "tests/source_numbering.rs"]
 mod tests;

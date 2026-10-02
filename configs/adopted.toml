@@ -153,3 +153,20 @@ twist_axis = "one_turn"
 twist_scale = 1.0
 twist_term = true
 twist_under_penalty = 1.0
+
+# The final crossover stage (2026-10-02): once the fold has found its basin, relax again with
+# each helix at a crossover bent away from the helix it crosses to (rest 8.4 degrees, the
+# deposits' median), the propeller rested 16 degrees off the drawing at scale 1.5, and the
+# domain-bend drive off. Started from the drawing these terms pull young 6HB-C out of its
+# conformer, so they act once the fold is done. Judged on the experimental-set figure
+# (7PTL, 7PTK, 7PTQ, 7PTS, the 5HT-B three-tile map, 9SD9, 9ZCC): better on 7PTL, 7PTS and
+# the map, worse on 7PTK (+0.14 nm) and 7PTQ (+0.06 nm).
+xo_stage = true
+xo_bend_k = 1000.0
+xo_propeller_offset_deg = 16.0
+xo_propeller_scale = 1.5
+# A dimer joined to itself through one loop both ways starts FACING: the copies on the axis
+# perpendicular to the loop's halves, each half toward the other copy's complementary half. The
+# offset is chosen by the lowest final energy of relaxes from 3, 4 and 5 nm.
+assembly_facing = true
+assembly_facing_offset_nm = "none"

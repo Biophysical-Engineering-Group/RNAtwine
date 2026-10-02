@@ -64,10 +64,12 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + propeller_live_shaft = 91; + clasp_scale, clasp_retighten = 93;
     // + axis_bend_onset_deg, stall_kicks, stall_kick_nm = 96 (clasp_isomer_other is not one);
     // + curl_polish = 97, + capsule_chain_local = 98;
-    // + junction_state_workers, junction_state_cut = 100.
-    assert_eq!(knobs().len(), 100, "the editable-knob count moved");
-    // + quick_start (set by the Adjust tab): 5.
-    assert_eq!(NOT_KNOBS.len(), 5);
+    // + junction_state_workers, junction_state_cut = 100;
+    // + assembly_facing, assembly_facing_offset_nm, xo_stage, xo_bend_k,
+    // xo_propeller_offset_deg, xo_propeller_scale = 106.
+    assert_eq!(knobs().len(), 106, "the editable-knob count moved");
+    // + quick_start (set by the Adjust tab): 5; + xo_final (set by xo_stage): 6.
+    assert_eq!(NOT_KNOBS.len(), 6);
 }
 
 #[test]
@@ -329,6 +331,12 @@ fn the_optional_scalars_round_trip_in_both_directions() {
         for v in [None, Some(1.5), Some(0.0), Some(1234.5)] {
             let mut f = Flags::adopted();
             set(&mut f, k.name(), Value::OptFloat(v)).expect("setter");
+            if f.check_combinations().is_err() {
+                // A value outside the flag's domain (a zero offset, say) is refused on reading
+                // back too, by the same check.
+                assert!(Flags::from_toml(&f.to_toml_table()).is_err(), "{} = {v:?}", k.name());
+                continue;
+            }
             let back = Flags::from_toml(&f.to_toml_table()).expect("round trip");
             assert_eq!(get(&back, k.name()), Some(Value::OptFloat(v)), "{}", k.name());
         }
@@ -432,8 +440,9 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
     // `min_bp`, `min_kl_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif`,
     // `kl_flank_motif`, `crossover_rest_source`, `duplex_rest_source`, `motif_lock`,
     // `motif_lock_unpaired`, `assembly_reference`, `assembly_expand`,
-    // `assembly_palindromic_sites` and `assembly_join_duplex` rebuild the case: all of them
-    // reach `build_case`, the last four through the placement inside it. Every other knob
+    // `assembly_palindromic_sites`, `assembly_join_duplex`, `assembly_facing` and
+    // `assembly_facing_offset_nm` rebuild the case: all of them reach `build_case`, the
+    // assembly ones through the placement inside it. Every other knob
     // only affects the solve.
     let c: Vec<&str> = knobs().iter().filter(|k| k.changes_the_case).map(|k| k.name()).collect();
     // In `knobs()` declaration order, which is panel order — not sorted.
@@ -454,6 +463,8 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
             "assembly_palindromic_sites",
             "assembly_join_duplex",
             "assembly_place_all_joins",
+            "assembly_facing",
+            "assembly_facing_offset_nm",
             "assembly_junction_states",
             "assembly_expand",
             "assembly_reference",

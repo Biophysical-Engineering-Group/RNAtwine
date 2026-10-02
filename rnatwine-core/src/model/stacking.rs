@@ -500,11 +500,28 @@ fn seam_end_hi(s: &CoaxialSeam) -> (usize, bool) {
     (s.hi, s.hi_rev)
 }
 
-/// The two stack diagonals across each seam, at built rests: the twist-dominant
-/// `(p1.0, p2.1)` at `k_diag_t` and the bend-sensitive `(p2.0, p1.1)` at `k_diag_b`, the
-/// same members and roles a within-segment step `(i, j) -> (i + 1, j - 1)` carries as
-/// `(i, j - 1)` and `(i + 1, j)`. Edges already in `existing` are dropped and counted, so
-/// a seam brace or cage edge on the same pair is not doubled.
+/// Whether a seam's stack runs `p1 -> p2` along strand `p1.0`, 5' to 3': the continuous strand
+/// says so where there is one (`p1.0 -> p2.0`, or `p2.1 -> p1.1`, one step), and says the reverse
+/// when it runs `p2 -> p1`. Across an interior loop neither strand runs straight through, and the
+/// pairs' numbering along that strand decides.
+#[must_use]
+pub fn seam_runs_forward(p1: (usize, usize), p2: (usize, usize)) -> bool {
+    let ((a1, b1), (a2, b2)) = (p1, p2);
+    if a2 == a1 + 1 || b2 + 1 == b1 {
+        true
+    } else if a1 == a2 + 1 || b1 + 1 == b2 {
+        false
+    } else {
+        a2 > a1
+    }
+}
+
+/// The two stack diagonals across each seam, at built rests, with the roles a
+/// within-segment step `(i, j) -> (i + 1, j - 1)` gives `(i, j - 1)` (twist-dominant,
+/// `k_diag_t`) and `(i + 1, j)` (bend-sensitive, `k_diag_b`). Which seam pair plays `i` is
+/// read from the strand ([`seam_runs_forward`]). Edges
+/// are pushed `(p1.0, p2.1)` then `(p2.0, p1.1)` whatever their roles. Edges already in
+/// `existing` are dropped and counted, so a seam brace or cage edge is not doubled.
 #[must_use]
 pub fn seam_stack_struts(
     pos: &Positions,
@@ -518,7 +535,9 @@ pub fn seam_stack_struts(
     for s in seams {
         let (a1, b1) = s.p1;
         let (a2, b2) = s.p2;
-        for (u, v, k) in [(a1, b2, k_diag_t), (a2, b1, k_diag_b)] {
+        let forward = seam_runs_forward(s.p1, s.p2);
+        let (k12, k21) = if forward { (k_diag_t, k_diag_b) } else { (k_diag_b, k_diag_t) };
+        for (u, v, k) in [(a1, b2, k12), (a2, b1, k21)] {
             if existing.contains(&(u.min(v), u.max(v))) {
                 dropped += 1;
                 continue;

@@ -631,3 +631,148 @@ fn a_structure_is_kept_per_geometry_and_cleared_together() {
     c.clear();
     assert!(c.is_empty() && c.get(Geometry::Relaxed).is_none() && c.get(Geometry::Built).is_none());
 }
+
+#[test]
+fn coordinates_read_alike_from_a_configuration_and_a_positions_file() {
+    let dir = scratch("coords");
+    let rows = [[0.1, -0.2, 0.3], [1.0, 2.0, -3.5]];
+    let pos = rnatwine_core::geom::Positions::from_rows(&rows);
+    let f = rnatwine_core::units::OXU_TO_NM;
+    let dat = dir.join("c.dat");
+    let mut t = String::from("t = 0\nb = 10 10 10\nE = 0 0 0\n");
+    for r in &rows {
+        t.push_str(&format!("{} {} {} 1 0 0 0 0 1 0 0 0 0 0 0\n", r[0] / f, r[1] / f, r[2] / f));
+    }
+    std::fs::write(&dat, t).unwrap();
+    let a = read_coords_nm(&dat).unwrap();
+    let txt = dir.join("c.txt");
+    write_positions_nm(&txt, &pos, 1, 2).unwrap();
+    let b = read_coords_nm(&txt).unwrap();
+    for k in 0..2 {
+        for d in 0..3 {
+            assert!(
+                (a.row(k)[d] - rows[k][d]).abs() < 1e-12 && (b.row(k)[d] - rows[k][d]).abs() < 1e-6
+            );
+        }
+    }
+}
+
+#[test]
+fn the_file_digest_is_fnv1a_and_names_the_bytes() {
+    let dir = scratch("digest");
+    let p = dir.join("d.txt");
+    std::fs::write(&p, b"").unwrap();
+    assert_eq!(file_digest(&p).unwrap(), "cbf29ce484222325", "the offset basis");
+    std::fs::write(&p, b"a").unwrap();
+    assert_eq!(file_digest(&p).unwrap(), "af63dc4c8601ec8c", "FNV-1a 64 of \"a\"");
+}
+
+#[test]
+fn a_start_at_the_built_geometry_relaxes_bit_for_bit_and_a_score_returns_the_relax_energy() {
+    let fx = rnatwine_fixture::labelled("session-start-score", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let flags = Flags::adopted();
+    let plain = solve_blocking_assembled(&files, &flags, None, None, None, None).unwrap().unwrap();
+    let built = plain.case.pos_built.clone();
+    let from =
+        solve_blocking_assembled(&files, &flags, None, None, Some(&built), None).unwrap().unwrap();
+    assert_eq!(plain.energy.to_bits(), from.energy.to_bits());
+    assert_eq!(plain.report.n_iter, from.report.n_iter);
+    assert!(plain
+        .pos
+        .as_slice()
+        .iter()
+        .zip(from.pos.as_slice())
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
+    // the relaxed coordinates score at the relax's energy, to the bit
+    let s = score(&files, &flags, None, None, &plain.pos).unwrap();
+    assert_eq!(
+        s.scored.energy.to_bits(),
+        plain.energy.to_bits(),
+        "{} vs {}",
+        s.scored.energy,
+        plain.energy
+    );
+    assert_eq!(s.report.n_nt, plain.report.n_nt);
+    // coordinates of another size are refused
+    let short = rnatwine_core::geom::Positions::from_rows(&[[0.0; 3]; 3]);
+    assert!(score(&files, &flags, None, None, &short).is_err());
+}
+
+#[test]
+fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    let fx = rnatwine_fixture::labelled("session-side-atoms-copies", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let inputs = CaseInputs::read(&fx.dat, &fx.forces, &fx.txt).expect("reads");
+    let key = inputs.pkf.kissing_loops[0].key.clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let mut flags = Flags::adopted();
+    flags.plain_maxiter = 1;
+    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None)
+        .expect("builds")
+        .expect("not canceled")
+        .case;
+    let plan = case.assembly.as_ref().expect("an assembly");
+    let n1 = plan.copy_nt;
+    // a side file holding one copy's atoms for two nucleotides, numbered by design index
+    let line = |i: usize, name: &str, x: f64| {
+        format!(
+            "ATOM  {:5} {name:<4} G   A{:4}    {x:8.3}{:8.3}{:8.3}  1.00  0.00           C",
+            i + 1,
+            i + 1,
+            1.0,
+            2.0
+        )
+    };
+    let text = format!("{}\n{}\n", line(0, " P", 10.0), line(1, " P", 20.0));
+    std::fs::write(
+        fx.dat.with_file_name(format!(
+            "{}.loop_atoms.pdb",
+            fx.dat.file_stem().unwrap().to_string_lossy()
+        )),
+        text,
+    )
+    .expect("writes the side file");
+    let src = import_loop_atoms(&fx.dat, &case).expect("reads the side file");
+    // every copy carries the atoms, and every copy's reading frame is the import's own sites
+    let one = read_coords_nm(&fx.dat).expect("reads the configuration");
+    for k in 0..plan.copies {
+        for i in 0..2 {
+            assert_eq!(src.residues.get(&(k * n1 + i)), src.residues.get(&i), "copy {k} nt {i}");
+            let want = one.row(i).map(|v| v * 10.0);
+            assert_eq!(
+                src.built_ang[k * n1 + i],
+                want,
+                "copy {k} nt {i} read where the import sat"
+            );
+        }
+    }
+    // the placed copies are not that frame: copy 1 was moved
+    assert_ne!(case.pos_built.row(n1).map(|v| v * 10.0), src.built_ang[n1]);
+}
+
+#[test]
+fn more_junction_states_than_the_search_tries_solves_the_drawn_state_and_says_so() {
+    use rnatwine_core::model::junction_state::JunctionPivot;
+    let one = |k: usize| vec![JunctionPivot { steps: [k, k + 1, k + 2, k + 3], turn: 1 }];
+    let few: Vec<_> =
+        std::iter::once(Vec::new()).chain((0..MAX_JUNCTION_STATES - 1).map(one)).collect();
+    let (kept, note) = super::capped_states(few.clone(), 2);
+    assert_eq!((kept, note), (few, None), "at the cap every state is tried");
+    let many: Vec<_> =
+        std::iter::once(Vec::new()).chain((0..MAX_JUNCTION_STATES).map(one)).collect();
+    let (kept, note) = super::capped_states(many, 3);
+    assert_eq!(kept, vec![Vec::new()], "over the cap only the drawn state");
+    let note = note.expect("the skip is reported");
+    assert!(
+        note.contains("3 junctions") && note.contains(&format!("{}", MAX_JUNCTION_STATES + 1)),
+        "{note}"
+    );
+}

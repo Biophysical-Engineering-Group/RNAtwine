@@ -6,6 +6,72 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **A final crossover stage.** After the relax, a second relax from its result
+  (`xo_stage`, on by default) adds a directional bend at every crossover: each helix bends
+  away from the helix it crosses to, about -8.4 degrees, the median of the 36 crossover
+  records in 7PTL, 7PTK, 7PTQ and 7PTS (`solve::xobend`, stiffness `xo_bend_k`). The stage
+  also rests every propeller record 16 degrees off the drawing (`xo_propeller_offset_deg`) at
+  scale 1.5 (`xo_propeller_scale`), and turns the domain-bend drive off. The axis-bend term
+  had held the helices straight and parallel at crossovers, where the deposits' helices
+  bend and cross at a larger angle. From the drawing these terms pull the young 6HB-C
+  conformer out of its basin, so they act once the fold is done. The report gives the first
+  stage's energy, termination and iterations; `score` builds the final stage's model.
+  (result) C1' RMSD 0.880 -> 0.869 nm on 7PTL, 0.767 -> 0.861 on 7PTK, 1.016 -> 1.162 on
+  7PTQ, 1.051 -> 0.963 on 7PTS; 0.233 -> 0.210 nm mean distance to the 5HT-B three-tile map.
+- **Seam stacking takes its stiffness roles from the strand.** The twist-dominant and
+  bend-sensitive diagonals across a seam were assigned from the order the seam listed its
+  pairs, which put the stiff bend diagonal on the twist member at about half the seams; they
+  are now read from the continuous strand, as within a stack.
+- **The clasp rule softens seam stacking too.** Stacking across a seam at a clasp stem's
+  crossover now takes `clasp_scale` with that crossover's other restraints.
+- **A dimer joined to itself through one loop both ways starts facing** (`assembly_facing`,
+  on by default): the copies on the axis perpendicular to the line between the loop's halves,
+  each half toward the other copy's complementary half, in the loop's isomer. Only the start
+  is placed so; the build and its rests are the join fit's. The start is cut from one copy
+  relaxed with the joined loop formed, in its drawn isomer and with its junctions as drawn.
+  The offset between the copies' loops is chosen by the lowest final energy of relaxes from
+  3, 4 and 5 nm (`assembly_facing_offset_nm`). (result) The 6HB-C type-2 dimer: axis angle
+  85 -> 30 degrees (deposit 31), 1.248 -> 0.891 nm mean distance to 9ZCC; the type-1 dimer
+  1.771 -> 1.53 nm C1' RMSD to 9SD9. Three relaxes instead of one for these dimers.
+- **A dimer with more junction states than the search tries is relaxed in its drawn state.**
+  More than 16 combinations of pivoted junctions next to the joined sites failed the run; the
+  drawn (parent) stacking is now solved alone, most of the combinations being unreachable in
+  a real design, and the notices give the count and point to `[[assembly.pivot]]`.
+- Seven flags (`xo_stage`, `xo_final`, `xo_bend_k`, `xo_propeller_offset_deg`,
+  `xo_propeller_scale`, `assembly_facing`, `assembly_facing_offset_nm`), six of them knobs;
+  `xo_stage` with `xo_final`, a negative or non-finite stage stiffness, and a facing offset
+  that is not a positive distance are refused at load.
+
+- **An assembly of an import exports its loops and locked motifs from the import's atoms in
+  every copy.** The import's side files hold one copy's atoms, read where that copy sat in the
+  input, but an assembly took the reading frame from its placed copies, which have been
+  moved, their arms swung and junctions pivoted; so copy 0's loop and motif atoms were laid
+  on the wrong frame and the rest of the copies had none. Each copy now places them from the
+  import's own frame. (result) A two-copy dimer of an imported tile: 45 and 49 O3'-P links
+  outside 1.5-1.7 A before, all in copy 0, none after; a single design's export is unchanged
+  atom for atom.
+- **Modified nucleotides are reported as an input patch.** A modified nucleotide read as its
+  parent base was a note; it is now an `INPUT PATCHED` line naming each kind and count
+  ("370 5MC as C"), since the modification is not modelled.
+
+- **Relax from given coordinates, and score without solving.** `rnatwine relax --start X`
+  relaxes from `X` under the model built from the design as always; `rnatwine score
+  --coords X` gives the energy, per term, and the report's measures at `X` under the model a
+  relax minimises, without solving; `rnatwine map-coords` writes another import's
+  coordinates in this design's order (by chain, residue number and parent base), e.g. a
+  deposited dimer onto a design imported from one copy. (result) `--start` at the built
+  geometry relaxes bit for bit as without it on three designs; a relax's run file scores at
+  its energy to the bit.
+- **Pseudouridines read the right way up.** A pseudouridine's base frame was fitted by atom
+  name, which reverses its stacking direction (its base joins C1' at C5); it is now fitted
+  by the uridine places its atoms hold. N1-methylpseudouridine (B8H) reads as U instead of
+  as a ligand. (result) A deposit carrying B8H for every U had read as 1,106 nt in 282
+  strands with no loops; it reads as 1,460 nt in 2 strands with all 10 loops, its B8H
+  stacking with their neighbours.
+- **Loops an assembly opens are named.** The junction-state search notes each pivot that
+  opens a loop the drawing closes within a copy, and the assembly block lists each such loop
+  open in a copy's rest geometry or start. Behaviour is unchanged.
+
 - **An import as a pyFuRNAce `.json`.** `rnatwine pyfurnace-json`, and **Write pyFuRNAce
   .json** in the import dialog and on the Results tab, write an imported design's pyFuRNAce
   blueprint with its kissing loops as kissing-loop cells (180KL, 120KL, and a bKL's hairpin

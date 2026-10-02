@@ -182,12 +182,16 @@ pub struct OptionalTerms {
     /// Per-step axis curvature as a two-sided harmonic about the BUILT curvature, calibrated
     /// to dsRNA's persistence length; after `curvature` in [`TERM_ORDER`] for the same reason.
     pub axis_bend: Option<crate::solve::axisbend::AxisBendTerm>,
+
+    /// Directional helix bend at crossovers, in the final crossover stage only; after
+    /// `axis_bend` in [`TERM_ORDER`], so attaching it leaves the other terms' order unchanged.
+    pub xo_bend: Option<crate::solve::xobend::XoBendTerm>,
 }
 
 /// Order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
 /// Load-bearing, not cosmetic: a different order won't reproduce a given
 /// total bit-for-bit. `stretch`/`bend` precede this list; `contact_gap` is last.
-pub const TERM_ORDER: [&str; 11] = [
+pub const TERM_ORDER: [&str; 12] = [
     "propeller",
     "curl",
     "kl_register",
@@ -199,6 +203,7 @@ pub const TERM_ORDER: [&str; 11] = [
     "capsule",
     "curvature",
     "axis_bend",
+    "xo_bend",
 ];
 
 impl OptionalTerms {
@@ -239,6 +244,9 @@ impl OptionalTerms {
         if let Some(t) = self.axis_bend.as_mut() {
             out.push(t as &mut dyn Term);
         }
+        if let Some(t) = self.xo_bend.as_mut() {
+            out.push(t as &mut dyn Term);
+        }
         out
     }
 
@@ -257,6 +265,7 @@ impl OptionalTerms {
             ("capsule", self.capsule.is_some()),
             ("curvature", self.curvature.is_some()),
             ("axis_bend", self.axis_bend.is_some()),
+            ("xo_bend", self.xo_bend.is_some()),
         ];
         present.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect()
     }

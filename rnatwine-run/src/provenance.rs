@@ -65,6 +65,20 @@ pub fn write_dat_provenance(dat_path: &std::path::Path, f: &Flags) -> std::io::R
     std::fs::write(dat_provenance_path(dat_path), body)
 }
 
+/// Add `# start: <line>` to the provenance sidecar beside a `.dat`: the coordinates the run
+/// started from, when they were not the built ones.
+///
+/// # Errors
+/// Filesystem failures.
+pub fn append_dat_provenance(dat_path: &std::path::Path, start: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dat_provenance_path(dat_path))?;
+    writeln!(f, "# start: {start}")
+}
+
 /// Insert `REMARK` records into a rendered PDB, directly after `TITLE`.
 ///
 /// Post-processes rendered text, since `render_pdb`'s own output must stay byte-stable.

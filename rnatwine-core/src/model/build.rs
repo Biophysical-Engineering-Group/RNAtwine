@@ -1664,6 +1664,7 @@ pub fn build_case_assembled(
     if spec.is_identity() {
         return build_case_from(inputs, opts);
     }
+    let drawn = inputs;
     // Repaired BEFORE placement, which reads the arm geometry the joins are fitted on.
     let rebuilt;
     let mut notes = Vec::new();
@@ -1675,7 +1676,7 @@ pub fn build_case_assembled(
     } else {
         inputs
     };
-    let (assembled, plan) = crate::model::assembly::replicate(inputs, spec, popts)?;
+    let (assembled, mut plan) = crate::model::assembly::replicate(inputs, spec, popts)?;
     // The copies were cut from the pivoted tile: the build must not pivot them again (the
     // junction's steps would name copy 0's nucleotides and turn that copy a second time).
     let copies_opts;
@@ -1691,11 +1692,72 @@ pub fn build_case_assembled(
     if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
         case.linker_notices = notes;
     }
+    // A loop the drawing closes within the tile must still be closed where the assembly
+    // starts; anything that opened one (a pivot, an isomer turn, the placement) is listed.
+    let joined: BTreeSet<&str> =
+        spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
+    let within: Vec<&KissingLoop> =
+        drawn.pkf.kissing_loops.iter().filter(|k| !joined.contains(k.key.as_str())).collect();
+    plan.notices.extend(opened_within_copies(
+        &within,
+        &scaled(&drawn.conf.com, crate::units::OXU_TO_NM),
+        plan.copies,
+        plan.copy_nt,
+        &case.pos_built,
+        plan.start_nm.as_ref(),
+    ));
     // The copies were cut from this one: its frame, not the placed copies', is the one the
     // design's orientation vectors belong to.
     case.copy_frame = inputs.conf.clone();
     case.assembly = Some(plan);
     Ok(case)
+}
+
+/// `p` with every coordinate multiplied by `f`.
+fn scaled(p: &Positions, f: f64) -> Positions {
+    Positions::from_rows(&(0..p.len()).map(|i| p.row(i).map(|x| x * f)).collect::<Vec<_>>())
+}
+
+/// A line for each copy of each loop in `loops` (one copy's indices) that is formed in the
+/// drawing `drawn_nm` but not in the assembly's rest geometry `built_nm` or its start
+/// `start_nm`: copy `c` holds nucleotides `c * copy_nt ..`, and formed is the widest kissing
+/// pair within [`crate::solve::coaxstack::UNFORMED_CLASP_NM`].
+fn opened_within_copies(
+    loops: &[&KissingLoop],
+    drawn_nm: &Positions,
+    copies: usize,
+    copy_nt: usize,
+    built_nm: &Positions,
+    start_nm: Option<&Positions>,
+) -> Vec<String> {
+    use crate::solve::coaxstack::{clasp_gap_nm, UNFORMED_CLASP_NM};
+    let shifted = |k: &KissingLoop, off: usize| KissingLoop {
+        pairs: k.pairs.iter().map(|&(i, j)| (i + off, j + off)).collect(),
+        fwd_range: (k.fwd_range.0 + off, k.fwd_range.1 + off),
+        rev_range: (k.rev_range.0 + off, k.rev_range.1 + off),
+        ..k.clone()
+    };
+    let mut out = Vec::new();
+    for k in loops {
+        let Some(g0) = clasp_gap_nm(drawn_nm, k).filter(|&g| g <= UNFORMED_CLASP_NM) else {
+            continue;
+        };
+        for c in 0..copies {
+            let kc = shifted(k, c * copy_nt);
+            let gb = clasp_gap_nm(built_nm, &kc).unwrap_or(f64::NAN);
+            let gs = start_nm.and_then(|p| clasp_gap_nm(p, &kc));
+            if gb > UNFORMED_CLASP_NM || gs.is_some_and(|g| g > UNFORMED_CLASP_NM) {
+                let at_start = gs.map_or_else(String::new, |g| format!(", {g:.2} nm at the start"));
+                out.push(format!(
+                    "loop {}#{c} closes within the tile in the drawing (widest kissing pair \
+                     {g0:.2} nm) but the assembly opens it: {gb:.2} nm in the rest \
+                     geometry{at_start}",
+                    k.key
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// Re-rest edges the model already carries on the distances a motif cage declares. A key

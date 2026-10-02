@@ -150,3 +150,45 @@ fn apply_refuses_steps_that_are_not_a_junction() {
     let notes = apply(&mut p, &mut a1, &mut a3, &js, &[good]).expect("applies");
     assert_eq!(notes.len(), 1);
 }
+
+fn kl(key: &str, fwd: (usize, usize), rev: (usize, usize)) -> crate::io::pyfurnace_pk::KissingLoop {
+    let n = fwd.1 - fwd.0 + 1;
+    crate::io::pyfurnace_pk::KissingLoop {
+        key: key.into(),
+        pairs: (0..n).map(|k| (fwd.0 + k, rev.1 - k)).collect(),
+        energy_kcal: f64::NAN,
+        d_e: 1.0,
+        fwd_range: fwd,
+        rev_range: rev,
+    }
+}
+
+#[test]
+fn a_group_is_split_when_its_nucleotides_move_by_different_motions() {
+    let j = four_way_junctions(70, &stems(), |_| true).remove(0);
+    // hairpin loops: A 15-20, B 27-36, C 43-54; the anchor holds 0-11 and 58-69
+    let (a, b) = (j.piece_of(17), j.piece_of(30));
+    assert!(a.is_some() && b.is_some() && a != b && j.piece_of(5).is_none());
+    assert!(!j.splits(15..=20), "within one piece");
+    assert!(!j.splits([2, 3, 64]), "all with the anchor");
+    assert!(j.splits([17, 30]), "two pieces");
+    assert!(j.splits([17, 64]), "a piece and the anchor");
+    assert!(!j.splits(std::iter::empty()));
+}
+
+#[test]
+fn only_a_closed_loop_whose_halves_the_pivot_separates_is_reported() {
+    let j = four_way_junctions(70, &stems(), |_| true).remove(0);
+    // every site at one point: every loop is formed
+    let near = Positions::from_rows(&[[0.0; 3]; 70]);
+    let across = kl("across", (17, 18), (29, 30)); // hairpin A to hairpin B: split
+    let inside = kl("inside", (27, 28), (33, 34)); // within hairpin B: kept
+    let anchor = kl("anchor", (2, 3), (8, 9)); // within the anchor: kept
+    assert_eq!(closed_loops_split(&j, [&across, &inside, &anchor], &near), vec!["across"]);
+    // the same loop open in the drawing (widest pair 5 nm) is not one the pivot opens
+    let mut far = near.clone();
+    for i in 29..=30 {
+        far.set_row(i, [0.0, 5.0, 0.0]);
+    }
+    assert!(closed_loops_split(&j, [&across], &far).is_empty());
+}

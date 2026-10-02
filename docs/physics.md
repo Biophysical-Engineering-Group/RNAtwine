@@ -264,6 +264,13 @@ interior step's members (both diagonals, the missing bending triples, the twist 
 the one-turn chords) at the same stiffness, rested on its own built geometry, so an
 already-relaxed design pays nothing. The coaxial-junction strut and the seam braces stay.
 
+The two diagonals take the roles a within-stack step gives them: `(i, j - 1)` is the
+twist-dominant one and `(i + 1, j)` the bend-sensitive one, for the step `(i, j) -> (i + 1, j - 1)`.
+Which seam pair plays `i` is read from the continuous strand across the seam, not from the
+order the seam lists its pairs in; read from the order, about half the seams had the stiff
+bend diagonal on the twist member and the reverse, so a nick hinged more easily one way than
+the duplex it interrupts.
+
 The seams chain stacks into runs for the twist and axis-bend terms (`merge_seam_segments`).
 Each chain is entered at its free end, found by walking out from its lowest-numbered stack:
 entered at an interior stack, it was cut there, and the joins behind that stack went
@@ -437,6 +444,12 @@ the fold; it is off, since restoring or re-resting the hinges both fitted the de
 The rule reads loop geometry, roles and joins only, so a circular permutation of the strand
 softens the same stems. A design with no clasp keeps empty weights and is bit-identical.
 
+Stacking across a seam at a clasp stem's crossover is softened with the crossover's other
+restraints: its struts and bend triples take `clasp_scale` when one of the seam's four
+nucleotides is on a stem stack or one covalent step (backbone or crossover) from it
+(`seams_at_stems`). Without this, the seam's full-stiffness stacking held the junction the
+clasp rule had made weak.
+
 A clasp closes in one of two isomers, like hands clasped with either thumb on top: the young and
 mature deposits of one barrel tile (7PTK, 7PTL) differ this way. `clasp_isomer_other` names the loops to close the
 other way. Each named loop's hairpins start turned 180 degrees about their own stem axes
@@ -445,6 +458,33 @@ turned 180 degrees about the loop duplex's screw axis (`half_turn`). Both turns 
 either alone leaves strain in the loop terms (633 pN*nm in the register term with the stem
 turn only, 286 in the loop stacking with the interface turn only, on the 9ZCC barrel dimer), and
 with both the loop forms unstrained. Samples hold a mix, so the choice is the user's.
+
+### The final crossover stage (`solve/xobend.rs`, `rnatwine-run` session)
+
+At a crossover the deposits' helices bend away from the helix they cross to, and the two
+helices cross at a larger angle than the drawing's parallel ones. The axis-bend term rests
+every window on the drawing's curvature, which is zero, so it held the helices straight and
+parallel there. With `xo_stage` the relax is followed by a second relax from its result, the
+final crossover stage (`Flags::final_stage`), with three changes:
+
+- **Crossover bend** (`xo_bend`): one record per helix per crossover with `LEV` = 4 stacked
+  pairs on each side. The reading is the angle between the rung-difference axes before and
+  after the crossover pair, in the plane toward the partner helix's pair; harmonic, stiffness
+  `xo_bend_k`, about `XO_BEND_REST_DEG` = -8.4 degrees (away from the partner), the median
+  over the 36 records of 7PTL, 7PTK, 7PTQ and 7PTS read on C1' atoms. The drawings read 0. A
+  crossover is a covalent step between paired nucleotides of two stacked runs through at most
+  two unpaired nucleotides; a crossover nearer a run end than `LEV` gets no record.
+- **Propeller rests** move `xo_propeller_offset_deg` (16 degrees) off the drawn angle, at
+  `propeller_scale` = `xo_propeller_scale` (1.5): the deposits cross about that much more
+  than the drawing on average, and their per-crossover angles were too scattered to use one
+  by one.
+- **The domain-bend drive is off**: the fold is done.
+
+The terms act once the fold has found its basin: from the drawing, the crossover bend pulled
+the young 6HB-C tile out of its conformer. Each stage is a whole relax (an assembly's
+junction-state search included); the report gives the first stage's energy, termination and
+iterations, and the energy reported is the final stage's. `score` builds the final stage's
+model. `xo_final` marks the stage's own relax and is refused together with `xo_stage`.
 
 ### Progressive helix stiffening (`solve/axisbend.rs`)
 

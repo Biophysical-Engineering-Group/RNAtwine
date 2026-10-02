@@ -50,6 +50,9 @@ pub struct ReadStructure {
     pub ligands: Vec<Ligand>,
     /// What the reader changed or dropped, one line each.
     pub notes: Vec<String>,
+    /// Modified nucleotides read as their parent base: residue name -> (parent base, count).
+    /// Names the table does not know are identified from their atoms ([`base_from_atoms`]).
+    pub modified: std::collections::BTreeMap<String, (char, usize)>,
 }
 
 /// One atom record, whichever format it came from.
@@ -83,10 +86,18 @@ pub fn parent_base(resname: &str) -> Option<(char, bool)> {
         "1MA" | "2MA" | "6MA" | "A2M" | "MIA" | "ATP" | "ADP" | "AMP" => 'A',
         "5MC" | "OMC" | "CTP" | "CDP" | "CMP" => 'C',
         "1MG" | "2MG" | "7MG" | "M2G" | "OMG" | "GTP" | "GDP" | "GMP" | "YYG" => 'G',
-        "PSU" | "5MU" | "H2U" | "4SU" | "OMU" | "UTP" | "UDP" | "UMP" => 'U',
+        // B8H: N1-methylpseudouridine
+        "PSU" | "B8H" | "5MU" | "H2U" | "4SU" | "OMU" | "UTP" | "UDP" | "UMP" => 'U',
         _ => return None,
     };
     Some((m, true))
+}
+
+/// Whether a residue is a pseudouridine: a C-nucleoside whose base joins C1' at C5, uridine
+/// turned over about its N3-C6 axis (PSU; B8H, N1-methylpseudouridine).
+#[must_use]
+pub fn is_pseudouridine(resname: &str) -> bool {
+    matches!(resname.trim().to_ascii_uppercase().as_str(), "PSU" | "B8H")
 }
 
 /// An atom name in the modern convention.
@@ -251,9 +262,11 @@ fn cif_atoms(text: &str) -> Result<Vec<Atom>> {
 fn group(atoms: Vec<Atom>) -> ReadStructure {
     let mut s = ReadStructure::default();
     let (mut n_h, mut n_water, mut n_alt) = (0usize, 0usize, 0usize);
-    let mut modified: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut modified: std::collections::BTreeMap<String, (char, usize)> = Default::default();
     let mut key: Option<(String, i64, char, String)> = None;
     let mut alt_kept: Option<char> = None;
+    // File order across nucleotides and ligands: (is a nucleotide, index in its list).
+    let mut order: Vec<(bool, usize)> = Vec::new();
     for a in atoms {
         if is_water(&a.resname) {
             n_water += 1;
@@ -277,11 +290,15 @@ fn group(atoms: Vec<Atom>) -> ReadStructure {
             match parent_base(&a.resname) {
                 Some((base, m)) => {
                     if m {
-                        *modified.entry(a.resname.clone()).or_default() += 1;
+                        modified.entry(a.resname.clone()).or_insert((base, 0)).1 += 1;
                     }
+                    order.push((true, s.residues.len()));
                     s.residues.push(ReadResidue { id, base, atoms: Vec::new() });
                 }
-                None => s.ligands.push(Ligand { id, atoms: Vec::new() }),
+                None => {
+                    order.push((false, s.ligands.len()));
+                    s.ligands.push(Ligand { id, atoms: Vec::new() });
+                }
             }
         }
         if a.alt != ' ' && *alt_kept.get_or_insert(a.alt) != a.alt {
@@ -302,6 +319,33 @@ fn group(atoms: Vec<Atom>) -> ReadStructure {
             lg.atoms.push((a.name.clone(), a.element.clone(), a.x));
         }
     }
+    // A residue the table does not name but whose atoms make a nucleotide (a sugar with its
+    // phosphate link and a base the atoms identify) is that nucleotide, modified.
+    let mut inferred: std::collections::BTreeMap<String, (char, usize)> = Default::default();
+    let (residues, ligands) = (std::mem::take(&mut s.residues), std::mem::take(&mut s.ligands));
+    let mut residues: Vec<Option<ReadResidue>> = residues.into_iter().map(Some).collect();
+    let mut ligands: Vec<Option<Ligand>> = ligands.into_iter().map(Some).collect();
+    for (is_nt, i) in order {
+        if is_nt {
+            s.residues.push(residues[i].take().expect("each once"));
+            continue;
+        }
+        let lg = ligands[i].take().expect("each once");
+        let mut atoms: Residue = Vec::new();
+        for (n, _, x) in &lg.atoms {
+            let name = normalize_name(n);
+            if !atoms.iter().any(|(m, _)| *m == name) {
+                atoms.push((name, *x));
+            }
+        }
+        match base_from_atoms(&atoms) {
+            Some(base) => {
+                inferred.entry(lg.id.name.clone()).or_insert((base, 0)).1 += 1;
+                s.residues.push(ReadResidue { id: lg.id, base, atoms });
+            }
+            None => s.ligands.push(lg),
+        }
+    }
     if n_h > 0 {
         s.notes.push(format!("{n_h} hydrogen atoms dropped"));
     }
@@ -311,10 +355,46 @@ fn group(atoms: Vec<Atom>) -> ReadStructure {
     if n_alt > 0 {
         s.notes.push(format!("{n_alt} alternate-location atoms dropped (the first kept)"));
     }
-    for (name, n) in modified {
-        s.notes.push(format!("{n} {name} read as its parent base"));
+    for (name, (base, n)) in &modified {
+        s.notes.push(format!("{n} {name} read as its parent base ({base})"));
     }
+    for (name, (base, n)) in &inferred {
+        s.notes.push(format!(
+            "{n} {name} read as {base}: not a known modification, identified from its atoms"
+        ));
+    }
+    modified.extend(inferred);
+    s.modified = modified;
     s
+}
+
+/// The base a residue's atoms make, when they make a nucleotide: a furanose (C1', C4', O4')
+/// joined into the backbone (P or O3'), on a purine (N9, C8, N7; A by N6, G by O6) or a
+/// pyrimidine ring (N1, C2, N3, C4, C5, C6; C by N4, U by O4). Names are normalized. `None`
+/// for anything else, so ions, ligands and caps stay ligands.
+#[must_use]
+pub fn base_from_atoms(atoms: &Residue) -> Option<char> {
+    let has = |n: &str| atoms.iter().any(|(m, _)| m == n);
+    let sugar = has("C1'") && has("C4'") && has("O4'") && (has("P") || has("O3'"));
+    if !sugar {
+        return None;
+    }
+    if has("N9") && has("C8") && has("N7") {
+        return match (has("N6"), has("O6")) {
+            (true, false) => Some('A'),
+            (_, true) => Some('G'),
+            _ => None,
+        };
+    }
+    let ring = ["N1", "C2", "N3", "C4", "C5", "C6"].iter().all(|n| has(n));
+    if !ring {
+        return None;
+    }
+    match (has("N4"), has("O4")) {
+        (true, _) => Some('C'),
+        (false, true) => Some('U'),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

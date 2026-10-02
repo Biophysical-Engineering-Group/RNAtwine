@@ -29,6 +29,7 @@ pub mod rigid;
 pub mod term;
 pub mod termcheck;
 pub mod twist;
+pub mod xobend;
 
 pub use elastic::{
     BendTriples, ElasticModel, MaxDev, OptionalTerms, StretchEdges, WallBand, TERM_ORDER,

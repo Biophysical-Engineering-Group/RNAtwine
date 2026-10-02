@@ -202,6 +202,43 @@ pub fn fit(base: char, atoms: &Residue) -> Option<Frame> {
     })
 }
 
+/// Whether a uracil's base joins C1' at C5 rather than N1 (a pseudouridine under a name the
+/// table does not know): C5 is the nearer of the two to C1'.
+fn c_glycosidic(r: &crate::pdbread::ReadResidue) -> bool {
+    let at = |n: &str| r.atoms.iter().find(|(m, _)| m == n).map(|(_, x)| *x);
+    let d = |a: Vec3, b: Vec3| {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    match (r.base, at("C1'"), at("N1"), at("C5")) {
+        ('U', Some(c1), Some(n1), Some(c5)) => d(c1, c5) < d(c1, n1),
+        _ => false,
+    }
+}
+
+/// The frame of a residue as read: [`fit`] on its atoms, a pseudouridine's base atoms taken
+/// under the uridine names of the places they hold (its N1 sits where uridine's C5 does, C2
+/// where C4 does, and back), so its stacking and pairing directions read as uridine's.
+#[must_use]
+pub fn fit_read(r: &crate::pdbread::ReadResidue) -> Option<Frame> {
+    if !crate::pdbread::is_pseudouridine(&r.id.name) && !c_glycosidic(r) {
+        return fit(r.base, &r.atoms);
+    }
+    let swap = |n: &str| -> String {
+        match n {
+            "N1" => "C5",
+            "C5" => "N1",
+            "C2" => "C4",
+            "C4" => "C2",
+            "O2" => "O4",
+            "O4" => "O2",
+            other => other,
+        }
+        .to_string()
+    };
+    let atoms: Residue = r.atoms.iter().map(|(n, x)| (swap(n), *x)).collect();
+    fit(r.base, &atoms)
+}
+
 /// The template of `base` placed in `frame`: heavy atoms, primed names, angstrom. `a3` is
 /// taken perpendicular to `a1`, so a frame read from a configuration file need not be exact.
 #[must_use]

@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_four_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_six_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -77,7 +77,9 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_four_fields() {
     // the adopted set polishes a curl stall, the legacy set does not; and `akl_unit`: the
     // adopted export places alpha-kissing-loop arms, the legacy one does not.
     // `propeller_scale` IS here: 0.15 adopted, the legacy set pinned at the 0.25 its
-    // references carry. A thirty-fifth means an
+    // references carry. `assembly_facing` and `xo_stage` ARE here: the facing dimer placement
+    // and the final crossover stage are adopted, the legacy set places by the join fit and
+    // runs one relax. A thirty-seventh means an
     // adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
@@ -90,6 +92,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_four_fields() {
         [
             "akl_unit",
             "assembly_expand",
+            "assembly_facing",
             "assembly_junction_states",
             "assembly_palindromic_sites",
             "assembly_place_all_joins",
@@ -122,6 +125,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_four_fields() {
             "stall_kicks",
             "steric_relief",
             "twist_axis",
+            "xo_stage",
         ]
     );
     assert_eq!(l.crossover_rest_source, CrossoverRestSource::Inferred);
@@ -282,7 +286,10 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `junction_state_workers`, `junction_state_cut` (the conformer search side by side, and
     // its cut at the end of the rigid-body drive): 149.
     // `quick_start` (a relax from a supplied shape without the start-up stages): 150.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 150);
+    // `assembly_facing`, `assembly_facing_offset_nm` (the facing dimer placement), `xo_stage`,
+    // `xo_final`, `xo_bend_k`, `xo_propeller_offset_deg`, `xo_propeller_scale` (the final
+    // crossover stage): 157.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 157);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -341,8 +348,10 @@ fn no_field_of_flags_is_missing_from_the_table() {
         fields.len()
     );
     // + curl_polish: 101, + capsule_chain_local: 102;
-    // + junction_state_workers, junction_state_cut: 104, + quick_start: 105.
-    assert_eq!(fields.len(), 105, "the in-scope flag count moved");
+    // + junction_state_workers, junction_state_cut: 104, + quick_start: 105;
+    // + assembly_facing, assembly_facing_offset_nm, xo_stage, xo_final, xo_bend_k,
+    // xo_propeller_offset_deg, xo_propeller_scale: 112.
+    assert_eq!(fields.len(), 112, "the in-scope flag count moved");
 }
 
 #[test]
@@ -466,9 +475,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        103,
-        "rendered {} keys; 103 in-scope flags render unconditionally \
-             (105 minus the two reference paths, which are None here)",
+        110,
+        "rendered {} keys; 110 in-scope flags render unconditionally \
+             (112 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -476,7 +485,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 105);
+    assert_eq!(f.to_toml_table().len(), 112);
 }
 
 #[test]
@@ -680,6 +689,8 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         curl_polish: true,
         akl_unit: true,
         capsule_chain_local: true,
+        assembly_facing: true,
+        xo_stage: true,
         ..l
     };
     assert_eq!(restored, Flags::adopted());
@@ -949,4 +960,38 @@ fn the_chain_local_capsule_rule_refuses_a_model_without_capsules() {
         "[flags]\ncapsules = false\ncapsule_chain_local = false\nmotif_capsule = false\n"
     )
     .is_ok());
+}
+
+#[test]
+fn the_final_crossover_stage_changes_the_four_stage_flags_and_nothing_else() {
+    let a = Flags::adopted();
+    assert!(a.xo_stage && !a.xo_final);
+    let f = a.final_stage().expect("adopted runs the final stage");
+    assert!(f.xo_final && !f.xo_stage && !f.dom_bend);
+    assert_eq!(f.propeller_scale, a.xo_propeller_scale);
+    let back = Flags {
+        xo_stage: true,
+        xo_final: false,
+        dom_bend: a.dom_bend,
+        propeller_scale: a.propeller_scale,
+        ..f
+    };
+    assert_eq!(format!("{back:?}"), format!("{a:?}"));
+    assert!(Flags { xo_stage: false, ..a }.final_stage().is_none());
+    assert!(Flags::legacy_python().final_stage().is_none(), "the legacy path has no final stage");
+}
+
+#[test]
+fn a_final_stage_inside_itself_and_bad_stage_values_are_refused() {
+    let a = Flags::adopted();
+    assert!(Flags { xo_final: true, ..a.clone() }.check_combinations().is_err());
+    assert!(Flags { xo_bend_k: -1.0, ..a.clone() }.check_combinations().is_err());
+    assert!(Flags { xo_propeller_scale: f64::NAN, ..a.clone() }.check_combinations().is_err());
+    assert!(Flags { assembly_facing_offset_nm: Some(0.0), ..a.clone() }
+        .check_combinations()
+        .is_err());
+    assert!(Flags { assembly_facing_offset_nm: Some(4.0), ..a.clone() }
+        .check_combinations()
+        .is_ok());
+    assert!(a.check_combinations().is_ok());
 }

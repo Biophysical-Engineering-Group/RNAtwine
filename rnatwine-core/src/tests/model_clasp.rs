@@ -156,3 +156,24 @@ fn the_isomer_list_is_edited_one_key_at_a_time_and_never_repeats_a_key() {
     assert_eq!(with_isomer("5", "5", false), "");
     assert_eq!(isomer_keys(&with_isomer(" 1 ,, 5 ", "7", true)), ["1", "5", "7"]);
 }
+
+#[test]
+fn a_seam_is_at_a_clasp_stems_crossover_when_it_touches_the_stem_or_a_step_onto_it() {
+    // Stack 0 (pairs 0-9 .. 3-6) is a clasp stem; stack 1 (20-29 .. 23-26) is not.
+    let segments =
+        vec![vec![(0, 9), (1, 8), (2, 7), (3, 6)], vec![(20, 29), (21, 28), (22, 27), (23, 26)]];
+    let stems = vec![true, false];
+    let bonded: HashSet<(usize, usize)> = [(9, 10), (19, 20)].into_iter().collect();
+    let seams = [
+        (3, 6, 4, 5),     // on the stem itself
+        (10, 30, 11, 31), // one bonded step off the stem's nucleotide 9
+        (18, 40, 19, 41), // one bonded step off stack 1, which is no stem
+        (12, 32, 13, 33), // near nothing
+    ];
+    assert_eq!(
+        seams_at_stems(&seams, &segments, &stems, &bonded, 50),
+        vec![true, true, false, false]
+    );
+    // Without the covalent step, adjacency alone does not count.
+    assert_eq!(seams_at_stems(&seams[1..2], &segments, &stems, &HashSet::new(), 50), vec![false]);
+}

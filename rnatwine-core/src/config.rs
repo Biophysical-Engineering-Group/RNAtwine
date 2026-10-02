@@ -216,7 +216,8 @@ impl LoopRoleDefault {
 pub enum JunctionStates {
     /// Never: every junction keeps its drawn stacking.
     Off,
-    /// Two-copy assemblies only: at most 16 solves where it applies.
+    /// Two-copy assemblies only: at most 16 solves where it applies; with more states, the
+    /// drawn one alone.
     Dimers,
     /// Every assembly of two or more copies that is not a lattice.
     All,
@@ -408,6 +409,19 @@ pub struct Flags {
     /// Onset of the axis-bend term's progressive stiffening, degrees per step; 0 keeps it
     /// harmonic.
     pub axis_bend_onset_deg: f64,
+    /// After the relax, relax again from its result as a final crossover stage: the crossover
+    /// bend on, the propeller rested `xo_propeller_offset_deg` off the drawing at
+    /// `xo_propeller_scale`, the domain-bend drive off.
+    pub xo_stage: bool,
+    /// This relax is the final crossover stage itself (what `xo_stage` runs second; set it on
+    /// a relax `--start`ed from a relaxed result to run that stage alone).
+    pub xo_final: bool,
+    /// Stiffness of the crossover bend (`solve::xobend`) in the final stage, per rad^2.
+    pub xo_bend_k: f64,
+    /// Offset added to every propeller record's drawn rest in the final stage, degrees.
+    pub xo_propeller_offset_deg: f64,
+    /// `propeller_scale` in the final stage.
+    pub xo_propeller_scale: f64,
     /// Relaxes from a perturbed start when the final relax stalls, at most this many.
     pub stall_kicks: usize,
     /// Standard deviation of each site's displacement in a stall kick, nm.
@@ -552,6 +566,13 @@ pub struct Flags {
     /// rigid fit, instead of only the joins to the copy the walk reached it from and only
     /// while they agree within one rung.
     pub assembly_place_all_joins: bool,
+    /// Place a dimer joined to itself through one loop both ways FACING
+    /// (`model::assembly::facing_site`): the copies on the axis perpendicular to the loop's
+    /// halves, each half toward the other copy's complementary half.
+    pub assembly_facing: bool,
+    /// The facing placement's offset between the copies' loops, nm; `None` relaxes from each
+    /// of `model::assembly::FACING_OFFSETS_NM` and keeps the lowest final energy.
+    pub assembly_facing_offset_nm: Option<f64>,
     /// Which assemblies solve every stacking state of the four-way junctions next to their
     /// joined sites and keep the lowest energy (`model::junction_state`).
     pub assembly_junction_states: JunctionStates,
@@ -643,6 +664,11 @@ impl Default for Flags {
             clasp_retighten: false,
             clasp_isomer_other: String::new(),
             axis_bend_onset_deg: 2.2,
+            xo_stage: true,
+            xo_final: false,
+            xo_bend_k: crate::solve::xobend::XO_BEND_K,
+            xo_propeller_offset_deg: crate::solve::xobend::XO_PROPELLER_OFFSET_DEG,
+            xo_propeller_scale: crate::solve::xobend::XO_PROPELLER_SCALE,
             stall_kicks: 3,
             stall_kick_nm: 0.03,
             curl_polish: true,
@@ -696,6 +722,8 @@ impl Default for Flags {
             assembly_palindromic_sites: true,
             assembly_join_duplex: false,
             assembly_place_all_joins: true,
+            assembly_facing: true,
+            assembly_facing_offset_nm: None,
             assembly_junction_states: JunctionStates::Dimers,
             bend_polish: false,
             bend_polish_maxiter: crate::solve::dombend::BEND_POLISH_MAXITER,
@@ -720,6 +748,20 @@ impl Flags {
         }
     }
 
+    /// The flags of the final crossover stage `xo_stage` runs after the relax: these flags with
+    /// `xo_final` on, `xo_stage` and the domain-bend drive off, and `propeller_scale` at
+    /// `xo_propeller_scale`. `None` when `xo_stage` is off.
+    #[must_use]
+    pub fn final_stage(&self) -> Option<Self> {
+        self.xo_stage.then(|| Self {
+            xo_stage: false,
+            xo_final: true,
+            dom_bend: false,
+            propeller_scale: self.xo_propeller_scale,
+            ..self.clone()
+        })
+    }
+
     /// [`Flags::adopted`] under the legacy KL geometry, twist observable, crossover rest and
     /// physics values: `twist_axis = "midpoint"`, `kl_template_source = "coarse"`,
     /// `kl_weld_motif = false`, `kl_bkl_motif = false`, `kl_cage_ramp = false`,
@@ -739,6 +781,8 @@ impl Flags {
             assembly_palindromic_sites: false,
             assembly_join_duplex: false,
             assembly_place_all_joins: false,
+            assembly_facing: false,
+            assembly_facing_offset_nm: None,
             assembly_reference: AssemblyReference::Built,
             loop_roles_default: LoopRoleDefault::Close,
             assembly_junction_states: JunctionStates::Off,
@@ -746,6 +790,11 @@ impl Flags {
             clasp_retighten: false,
             clasp_isomer_other: String::new(),
             axis_bend_onset_deg: 0.0,
+            xo_stage: false,
+            xo_final: false,
+            xo_bend_k: crate::solve::xobend::XO_BEND_K,
+            xo_propeller_offset_deg: crate::solve::xobend::XO_PROPELLER_OFFSET_DEG,
+            xo_propeller_scale: crate::solve::xobend::XO_PROPELLER_SCALE,
             stall_kicks: 0,
             stall_kick_nm: 0.03,
             curl_polish: false,
@@ -1844,6 +1893,89 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "assembly_facing",
+        get: |f| FlagValue::Bool(f.assembly_facing),
+        set: |f, v| v.boolean().map(|x| f.assembly_facing = x),
+        help: "model::assembly - a dimer joined to itself through one loop both ways starts \
+               facing",
+        note: Some(
+            "Each joined half's hairpin arm turns 45 degrees away from the other half; copy 1 \
+             is copy 0 turned 180 degrees about the axis perpendicular to the halves' line and \
+             to the loop's outward direction, so each half faces the other copy's complementary \
+             half: the loop's isomer. Only the start: the build and its rests are the join \
+             fit's. From the join-fit start the 6HB-C type-2 dimer relaxed antiparallel (axis \
+             angle 85 deg, 1.25 nm from 9ZCC); from the facing start it relaxes to 30 deg and \
+             0.89 nm (deposit 31 deg), and type-1 to 1.53 nm from 9SD9.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_facing_offset_nm",
+        get: |f| FlagValue::OptFloat(f.assembly_facing_offset_nm),
+        set: |f, v| v.opt_float().map(|x| f.assembly_facing_offset_nm = x),
+        help: "model::assembly - the facing placement's offset, nm; none relaxes from 3, 4 and \
+               5 nm and keeps the lowest final energy",
+        note: Some(
+            "The offset is chosen by energy, blind to any deposit: the search keeps 3 nm for the \
+             6HB-C type-1 dimer and 4 nm for the type-2. Three relaxes instead of one, each \
+             with its junction-state search.",
+        ),
+    },
+    FlagSpec {
+        name: "xo_stage",
+        get: |f| FlagValue::Bool(f.xo_stage),
+        set: |f, v| v.boolean().map(|x| f.xo_stage = x),
+        help: "solve::xobend - after the relax, a final crossover stage relaxed from its result",
+        note: Some(
+            "The final stage turns on the directional crossover bend (xo_bend_k), rests every \
+             propeller record xo_propeller_offset_deg off the drawing at xo_propeller_scale, and \
+             turns the domain-bend drive off; the model is otherwise the relax's own, rests drawn. \
+             At crossovers the deposits' helices bend away from the helix they cross to, and \
+             cross at a larger angle than the drawing's parallel helices; started from the \
+             drawing these terms pull young 6HB-C out of its conformer, so they act once the fold \
+             has found its basin. Measured on 7PTL, 7PTK, 7PTQ, 7PTS, the 5HT-B three-tile map \
+             and the 6HB-C dimers.",
+        ),
+    },
+    FlagSpec {
+        name: "xo_final",
+        get: |f| FlagValue::Bool(f.xo_final),
+        set: |f, v| v.boolean().map(|x| f.xo_final = x),
+        help: "solve::xobend - this relax is the final crossover stage (run by xo_stage)",
+        note: Some(
+            "Set by xo_stage on its second relax, with dom_bend off and propeller_scale = \
+             xo_propeller_scale (Flags::final_stage). Set those yourself, with xo_stage off, on \
+             a relax --start'ed from a relaxed result to run only that stage.",
+        ),
+    },
+    FlagSpec {
+        name: "xo_bend_k",
+        get: |f| FlagValue::Float(f.xo_bend_k),
+        set: |f, v| v.float().map(|x| f.xo_bend_k = x),
+        help: "solve::xobend - crossover bend stiffness in the final stage, per rad^2",
+        note: Some(
+            "Harmonic about a bend of 8.4 degrees away from the partner helix (the deposits' \
+             median, a built-in constant). Swept 1000 to 10000; 1000 is the value the \
+             experimental-set comparison was judged at.",
+        ),
+    },
+    FlagSpec {
+        name: "xo_propeller_offset_deg",
+        get: |f| FlagValue::Float(f.xo_propeller_offset_deg),
+        set: |f, v| v.float().map(|x| f.xo_propeller_offset_deg = x),
+        help: "solve::propeller - offset on every propeller rest in the final stage, degrees",
+        note: Some(
+            "The deposits' crossing angle at crossovers exceeds the drawing's by about 16 \
+             degrees on average; per-crossover deposit rests were too noisy to use.",
+        ),
+    },
+    FlagSpec {
+        name: "xo_propeller_scale",
+        get: |f| FlagValue::Float(f.xo_propeller_scale),
+        set: |f, v| v.float().map(|x| f.xo_propeller_scale = x),
+        help: "solve::propeller - propeller_scale in the final stage",
+        note: Some("Tested at 0.5 and 1.5 with the 16-degree offset; 1.5 was taken."),
+    },
+    FlagSpec {
         name: "stall_kicks",
         get: |f| FlagValue::Uint(f.stall_kicks),
         set: |f, v| v.uint().map(|x| f.stall_kicks = x),
@@ -2564,7 +2696,8 @@ pub static FLAGS: &[FlagSpec] = &[
              can favor the other (the junction pivots, every end staying stacked). TRUE builds \
              each terminal junction whose moving pieces carry a joined site in both states \
              (model::junction_state::pivot - the other state from the drawn junction's own stack \
-             and crossover geometry), solves every combination (at most 16), and keeps the \
+             and crossover geometry), solves every combination (at most 16; with more, only \
+             the drawn state, and the notices say how many were skipped), and keeps the \
              lowest-energy converged solve; the assembly notices list every state and its \
              energy. A config naming [[assembly.pivot]] solves only the state it names. Single \
              copies and lattices are unchanged.",
@@ -2721,7 +2854,9 @@ impl Flags {
     /// template, `kl_weld_motif` together with `kl_formed_rest`, `axis_bend` together with
     /// `curvature_wall`, `ss_linker_free` without `backbone_wall`, or a reduced pre-solve
     /// with a zero budget or alongside another, a negative or non-finite axis-bend onset, or
-    /// stall kicks of zero size.
+    /// stall kicks of zero size; the final crossover stage asked for inside itself (`xo_stage` with
+    /// `xo_final`), a negative or non-finite stage stiffness or offset, or a facing offset that
+    /// is not a positive distance.
     pub fn check_combinations(&self) -> Result<()> {
         if !(self.clasp_scale > 0.0 && self.clasp_scale <= 1.0) {
             return Err(Error::Inconsistent(format!(
@@ -2744,6 +2879,37 @@ impl Flags {
                 "axis_bend_onset_deg = {} is not a bend rate: it is where the axis-bend term \
                  starts to stiffen, degrees per step, with 0 keeping it harmonic",
                 self.axis_bend_onset_deg
+            )));
+        }
+        if let Some(d) = self.assembly_facing_offset_nm {
+            if !(d > 0.0 && d.is_finite()) {
+                return Err(Error::Inconsistent(format!(
+                    "assembly_facing_offset_nm = {d} is not a distance: it is how far each loop \
+                     half starts from its partner on the other copy, nm, or none to search"
+                )));
+            }
+        }
+        if self.xo_stage && self.xo_final {
+            return Err(Error::Inconsistent(
+                "xo_stage = true with xo_final = true would run the final crossover stage inside \
+                 the relax that is already that stage. Set xo_final only on a relax of its own, \
+                 with xo_stage = false"
+                    .into(),
+            ));
+        }
+        for (name, v) in
+            [("xo_bend_k", self.xo_bend_k), ("xo_propeller_scale", self.xo_propeller_scale)]
+        {
+            if !(v >= 0.0 && v.is_finite()) {
+                return Err(Error::Inconsistent(format!(
+                    "{name} = {v} is not a stiffness: it must be finite and not negative"
+                )));
+            }
+        }
+        if !self.xo_propeller_offset_deg.is_finite() {
+            return Err(Error::Inconsistent(format!(
+                "xo_propeller_offset_deg = {} is not an angle",
+                self.xo_propeller_offset_deg
             )));
         }
         if self.stall_kicks > 0 && !(self.stall_kick_nm > 0.0 && self.stall_kick_nm.is_finite()) {

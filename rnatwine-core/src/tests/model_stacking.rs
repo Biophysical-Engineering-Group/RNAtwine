@@ -318,6 +318,19 @@ fn a_split_ideal_duplex_is_one_coaxial_seam() {
     assert!((st.rest[0] - interior).abs() < 1e-9, "{} vs {interior}", st.rest[0]);
     assert_eq!(seam_bend_triples(&seams, &segs), vec![(24, 23, 49), (23, 49, 48)]);
 
+    // The roles follow the continuous strand, not the order the seam's pairs are listed in:
+    // the same seam listed from its other end keeps each diagonal's stiffness.
+    let mut back = seams[0];
+    std::mem::swap(&mut back.p1, &mut back.p2);
+    back.p1 = (back.p1.1, back.p1.0);
+    back.p2 = (back.p2.1, back.p2.0);
+    let (bt, _) = seam_stack_struts(&pos, &[back], 1.0, 2.0, &std::collections::HashSet::new());
+    let k_of = |st: &crate::model::stacking::Struts, e: (usize, usize)| {
+        st.edges.iter().position(|&x| x == e || x == (e.1, e.0)).map(|i| st.k[i])
+    };
+    assert_eq!(k_of(&bt, (10, 49)), Some(1.0), "{bt:?}");
+    assert_eq!(k_of(&bt, (11, 23)), Some(2.0), "{bt:?}");
+
     // A diagonal already present is not doubled.
     let have: std::collections::HashSet<(usize, usize)> = [(10, 49)].into_iter().collect();
     let (st, dropped) = seam_stack_struts(&pos, &seams, 1.0, 2.0, &have);
@@ -533,4 +546,17 @@ fn a_seam_chain_whose_lowest_segment_is_interior_merges_whole() {
         a.windows(2).all(|w| w[1] == w[0] + 1) || a.windows(2).all(|w| w[0] == w[1] + 1),
         "{a:?}"
     );
+}
+
+#[test]
+fn a_seam_runs_forward_by_its_continuous_strand_or_across_a_loop_by_its_numbering() {
+    use crate::model::stacking::seam_runs_forward;
+    // A nick or junction: one strand steps straight across.
+    assert!(seam_runs_forward((10, 50), (11, 23)));
+    assert!(seam_runs_forward((10, 50), (30, 49)));
+    assert!(!seam_runs_forward((11, 23), (10, 50)));
+    assert!(!seam_runs_forward((30, 49), (10, 50)));
+    // An interior loop (3 x 4 unpaired): neither strand steps straight across.
+    assert!(seam_runs_forward((10, 50), (14, 45)));
+    assert!(!seam_runs_forward((14, 45), (10, 50)));
 }

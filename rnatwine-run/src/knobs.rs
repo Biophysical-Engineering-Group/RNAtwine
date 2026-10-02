@@ -904,6 +904,38 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("xo_stage"),
+            group: G::Crossovers,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("xo_bend_k"),
+            group: G::Crossovers,
+            kind: Kind::Num { min: 0.0, max: 100_000.0, speed: 10.0 },
+            unit: "per rad^2",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("xo_propeller_offset_deg"),
+            group: G::Crossovers,
+            kind: Kind::Num { min: -90.0, max: 90.0, speed: 0.5 },
+            unit: "deg",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("xo_propeller_scale"),
+            group: G::Crossovers,
+            kind: Kind::Num { min: 0.0, max: 20.0, speed: 0.01 },
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("kl_bend_balance"),
             group: G::BendingCurl,
             kind: Kind::Bool,
@@ -1087,6 +1119,28 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("assembly_facing"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("assembly_facing_offset_nm"),
+            group: G::Assembly,
+            kind: Kind::OptNum {
+                min: 0.5,
+                max: 20.0,
+                speed: 0.1,
+                default_value: rnatwine_core::model::assembly::FACING_OFFSET_UNSEARCHED_NM,
+                default_name: "model::assembly::FACING_OFFSET_UNSEARCHED_NM",
+            },
+            unit: "nm",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("assembly_junction_states"),
             group: G::Assembly,
             kind: Kind::Choice(JUNCTION_STATES),
@@ -1158,7 +1212,7 @@ pub fn knobs() -> Vec<Knob> {
 /// `Flags` fields that are deliberately not knobs, with the reason. Paired with
 /// [`knobs`] this accounts for every field, which is what the accounting test
 /// checks.
-pub const NOT_KNOBS: [(&str, &str); 5] = [
+pub const NOT_KNOBS: [(&str, &str); 6] = [
     (
         "coax_chain",
         "accepted from a config only as `false`, which is the only value it can take here: \
@@ -1176,6 +1230,11 @@ pub const NOT_KNOBS: [(&str, &str); 5] = [
         "clasp_isomer_other",
         "a per-loop choice naming loop keys, which a single text field would let the user \
          misspell; set in a config's [flags] block until the loop table offers it per loop",
+    ),
+    (
+        "xo_final",
+        "set by xo_stage on the relax it runs after the relax; on a Relax from the drawing a \
+         checkbox would run the final stage without the fold it follows",
     ),
     (
         "quick_start",

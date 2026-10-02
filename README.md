@@ -124,6 +124,9 @@ rnatwine loops my_design.dat --save               # kissing-loop roles -> my_des
 rnatwine relax my_design.dat                      # solve and report
 rnatwine relax my_design.dat --config configs/adopted.toml \
     --save out/d.rtrun --write-dat out/d_relaxed.dat --pdb out/d.pdb   # + out/d_relaxed.top
+rnatwine relax my_design.dat --start other.dat    # relax from given coordinates, same model
+rnatwine score my_design.dat --coords out/d.rtrun # energy and measures at coordinates, no solve
+rnatwine map-coords mono.dat --from dimer.dat --chains A,B --out start.dat   # another import, this order
 rnatwine report out/d.rtrun                       # re-print a saved run
 rnatwine export-pdb out/d.rtrun out/d.pdb         # export from a run file (or a design)
 rnatwine validate my_design.dat                   # built geometry against covalent limits
@@ -158,6 +161,10 @@ run is not a success whatever its energy.
 `kl_formed` is a 5-degree twist-register test, not a distance test: a loop can be
 closed in distance and still read as not formed. The report prints each loop's gap
 and twist error beside it for that reason.
+
+At the adopted defaults a relax is two solves: the relax, then a final crossover stage from
+its result (`xo_stage`, [docs/physics.md](docs/physics.md)). The four numbers are the final
+stage's; its `final stage` line gives the first solve's energy, termination and iterations.
 
 ## Run the app
 
