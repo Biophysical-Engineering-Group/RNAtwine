@@ -958,7 +958,8 @@ impl RnatwineApp {
         self.status = format!("showing run #{} — {}", e.id, e.arm);
         let copies = s.case.assembly.as_ref().map_or(1, |a| a.copies);
         self.showing_start = false;
-        self.shown = Some(Shown::Relaxed { run: e.id, copies, settings: None });
+        self.shown =
+            Some(Shown::Relaxed { run: e.id, copies, settings: None, quick: e.flags.quick_start });
         self.loaded = Some(Loaded { scene, build_s: e.build_s, solve_s: e.solve_s });
         self.showing = Some(id);
         self.selection = None;
@@ -1038,12 +1039,14 @@ impl RnatwineApp {
             self.history.len()
         );
         let copies = s.case.assembly.as_ref().map_or(1, |a| a.copies);
+        // Whether the start-up stages were skipped: the header calls the result approximate.
+        let quick = s.state.quick_start;
         self.loaded = Some(Loaded { scene, build_s: s.build_s, solve_s: s.solve_s });
         self.solved = Some(s);
         let settings = self.job_settings.take();
         self.end_live("done", 0);
         self.showing_start = false;
-        self.shown = Some(Shown::Relaxed { run: id, copies, settings });
+        self.shown = Some(Shown::Relaxed { run: id, copies, settings, quick });
         // A structure built against an earlier solve can never satisfy this
         // one's export key, whatever else happens to match.
         self.solve_serial += 1;
@@ -3031,11 +3034,11 @@ impl RnatwineApp {
         // The full-atom view follows the switch.
         self.atoms_restart = true;
         self.shown = match self.shown.take() {
-            Some(Shown::Relaxed { run, copies, settings }) if start => {
-                Some(Shown::RelaxStart { run, copies, settings })
+            Some(Shown::Relaxed { run, copies, settings, quick }) if start => {
+                Some(Shown::RelaxStart { run, copies, settings, quick })
             }
-            Some(Shown::RelaxStart { run, copies, settings }) if !start => {
-                Some(Shown::Relaxed { run, copies, settings })
+            Some(Shown::RelaxStart { run, copies, settings, quick }) if !start => {
+                Some(Shown::Relaxed { run, copies, settings, quick })
             }
             other => other,
         };

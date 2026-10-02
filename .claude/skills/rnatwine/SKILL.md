@@ -177,17 +177,21 @@ or length), compare by shape, not residue by residue.
 ```bash
 rnatwine adjust tile.dat --edit 407:+1 --out out/adj                   # +1 bp at nucleotide 407 (0-based .top order)
 rnatwine adjust tile.dat --edit 407:+2 --edit 120:-1 --relax --pdb out/adj.pdb --out out/adj
-rnatwine adjust tile.dat --edit 407:+1 --relax --quick --out out/adj   # relax after each edit without the start-up stages
+rnatwine adjust tile.dat --edit 407:+1 --relax --quick --out out/adj   # fast, approximate relax after each edit
+rnatwine adjust tile.dat --edit 407:+1nt --out out/adj                  # an unpaired nucleotide after a paired one: a bulge
 ```
 
-Stems and dovetails take ±base pairs, linkers ±nucleotides; each edit's position is in the
-numbering the edits before it left. The native engine (default) edits any design, imports
-included; `--engine pyfurnace` edits the design's `.json` through the user's pyFuRNAce.
-Refused sites (kissing-loop halves, hairpin loops, locked motifs) come back with the reason.
-`--relax` relaxes from the shape carried across each edit, which can reach a different
-minimum than relaxing the edited design from its drawing: say which a number is, and say
-"quick" for `--quick` results. The app's Adjust tab does the same interactively, also on
-assemblies.
+Stems and dovetails take ±base pairs, linkers ±nucleotides; `NT:+Knt` at a paired nucleotide
+inserts K unpaired ones after it (a bulge, native engine only). Each edit's position is in
+the numbering the edits before it left. The native engine (default) edits any design,
+imports included; `--engine pyfurnace` edits the design's `.json` through the user's
+pyFuRNAce. Refused sites (kissing-loop halves, hairpin loops, locked motifs) come back with
+the reason. `--relax` relaxes from the shape carried across each edit, which can reach a
+different minimum than relaxing the edited design from its drawing. `--quick` relaxes are a
+fast, approximate look: they can settle where a full relax cannot go (most often after
+several pairs are added in one place) and can keep clashes. Label such numbers "quick", and
+for a result to keep, relax the written design with `rnatwine relax`. The app's Adjust tab
+does the same interactively, also on assemblies; its top-bar Relax is the full relax.
 
 ### Grow a dendrimer or droplet
 

@@ -582,3 +582,116 @@ fn a_lock_with_its_own_shape_may_be_moved_in_part_and_keeps_that_shape() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The helix axis point nearest a nucleotide, as the bulge rule reads it.
+fn axis_point(f: &Frame) -> Vec3 {
+    let a = mat_vec(&f.basis(), STEP_AXIS_POINT_OXU);
+    [0, 1, 2].map(|i| f.x[i] + a[i])
+}
+
+#[test]
+fn an_unpaired_nucleotide_in_a_stem_is_a_flipped_out_bulge_that_removes_cleanly() {
+    let dir = scratch("bulge");
+    let (frames, db) = hairpin(7, 4);
+    let dat = write_fixture(&dir, "hp", &frames, &db, "{}");
+    let original = EditableDesign::open(&dat).unwrap();
+    let w0 = dir.join("w0");
+    original.write(&w0, "hp").unwrap();
+    let n = original.n_nt();
+    let mut d = original.clone();
+    let o = d.edit_as(2, 1, None, true).unwrap();
+    assert_eq!((o.kind, o.applied, d.n_nt()), ("nt", 1, n + 1));
+    assert_eq!(o.nt_after, Some(3), "the result is the new nucleotide");
+    assert_eq!(o.length_after, Some(1));
+    assert!(matches!(d.describe(3).unwrap().kind, SiteKind::Unpaired { run: 1 }));
+    let want: String = db[..3].chars().chain(std::iter::once('.')).chain(db[3..].chars()).collect();
+    assert_eq!(d.structure.iter().collect::<String>(), want);
+    // Every other nucleotide stays where it was, so every pair keeps its rung.
+    let (a, b) = (original.frames(), d.frames());
+    for (k, &m) in o.map.iter().enumerate() {
+        let m = usize::try_from(m).unwrap();
+        assert!(dist(a[k].x, b[m].x) < 1e-12 && dist(a[k].a1, b[m].a1) < 1e-12, "nt {k} moved");
+    }
+    assert_eq!(rungs_of(&d), rungs_of(&original));
+    // Both of its steps ideal, and it sits further from the axis than its neighbours.
+    let s = ideal_step_oxu();
+    for (u, v) in [(2, 3), (3, 4)] {
+        assert!((dist(b[u].x, b[v].x) - s).abs() < 1e-9, "step {u}-{v} {}", dist(b[u].x, b[v].x));
+    }
+    let axis = [0, 1, 2].map(|i| 0.5 * (axis_point(&b[2])[i] + axis_point(&b[4])[i]));
+    let r = |i: usize| dist(b[i].x, axis);
+    assert!(
+        r(3) > r(2) + 0.3 && r(3) > r(4) + 0.3,
+        "out of the helix: {} vs {}, {}",
+        r(3),
+        r(2),
+        r(4)
+    );
+    assert!(dot(b[3].a1, sub(b[3].x, axis)) > 0.0, "its base faces out");
+    // Removed again, the files are the design's own, byte for byte.
+    let o2 = d.edit(3, -1, None).unwrap();
+    assert_eq!(o2.applied, 1);
+    let w = dir.join("w1");
+    d.write(&w, "hp").unwrap();
+    for f in ["hp.dat", "hp.top", "hp.txt", "hp_forces.txt"] {
+        assert_eq!(read(&w, f), read(&w0, f), "{f} after a bulge in and out");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bulge_grows_as_a_linker_and_shrinks_back_to_the_stem() {
+    let dir = scratch("bulge_grow");
+    let (frames, db) = hairpin(7, 4);
+    let dat = write_fixture(&dir, "hp", &frames, &db, "{}");
+    let original = EditableDesign::open(&dat).unwrap();
+    let w0 = dir.join("w0");
+    original.write(&w0, "hp").unwrap();
+    let mut d = original.clone();
+    // Clicked on the 3' strand: the bulge goes after the clicked one there.
+    let c = frames.len() - 1 - 2;
+    let o = d.edit_as(c, 3, None, true).unwrap();
+    assert_eq!((o.applied, o.length_after), (3, Some(3)));
+    assert_eq!(&d.structure[c + 1..c + 4], &['.', '.', '.']);
+    let s = ideal_step_oxu();
+    for st in steps_of(&d) {
+        assert!(st > 0.5 * s && st < 1.05 * s, "a step of {st}");
+    }
+    let at = o.nt_after.unwrap();
+    let o2 = d.edit(at, -3, None).unwrap();
+    assert_eq!(o2.applied, 3, "the last one goes as a bulge");
+    let w = dir.join("w1");
+    d.write(&w, "hp").unwrap();
+    for f in ["hp.dat", "hp.top", "hp.txt", "hp_forces.txt"] {
+        assert_eq!(read(&w, f), read(&w0, f), "{f} after a 3-nt bulge in and out");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bulge_is_refused_at_a_fixed_motif_and_a_three_prime_end_takes_a_helical_step() {
+    let dir = scratch("bulge_refused");
+    let (frames, db) = hairpin(6, 4);
+    let dat = write_fixture(&dir, "hp", &frames, &db, "{}");
+    let d = EditableDesign::open(&dat).unwrap();
+    // The stem's last pair before the hairpin loop: inserting would change the loop.
+    let err = d.clone().edit_as(5, 1, None, true).unwrap_err();
+    assert!(err.0.contains("fixed motif"), "{err}");
+    // In the loop itself: the loop's own refusal.
+    assert!(d.clone().edit_as(7, 1, None, true).is_err());
+    // A removal asked for as unpaired on a pair says which unit removes what.
+    let err = d.clone().edit_as(2, -1, None, true).unwrap_err();
+    assert!(err.0.contains("-1 bp"), "{err}");
+    // A one-nucleotide linker that is not a bulge still keeps its last nucleotide.
+    let mut e = d.clone();
+    let err = e.edit(6, -1, None).unwrap_err();
+    assert!(!err.0.is_empty());
+    // After the strand's 3' end: one helical step on, nothing else moves.
+    let n = d.n_nt();
+    let mut e = d.clone();
+    let o = e.edit_as(n - 1, 1, None, true).unwrap();
+    assert_eq!((e.n_nt(), o.nt_after), (n + 1, Some(n)));
+    let f = e.frames();
+    assert!((dist(f[n - 1].x, f[n].x) - ideal_step_oxu()).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&dir);
+}

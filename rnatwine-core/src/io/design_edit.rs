@@ -16,10 +16,15 @@
 //!   [`OPEN_STEP_OXU`]), the chain between the edit and the nearest open step moves one step,
 //!   as pyFuRNAce redraws such a loop. Otherwise only the linker's run between its two flanking
 //!   nucleotides is redrawn, every step ideal.
+//! - **Unpaired nucleotide after a paired one** (a bulge, or a spacer before what follows).
+//!   It sits flipped out of the helix, one ideal step from each neighbour (`arc_run`) when
+//!   they are close enough, else on the line between them; after a strand's 3' end, one
+//!   helical step on. Nothing else moves, and removing it again restores the design exactly.
 //!
 //! Which nucleotide an edit adds, and where, follows pyFuRNAce's edit convention (the index
 //! map is the same): a pair is added after the clicked pair along the clicked strand, 5' to 3',
-//! with its partner before the clicked partner; a linker nucleotide after the clicked one.
+//! with its partner before the clicked partner; a linker or bulge nucleotide after the
+//! clicked one.
 //! Sites that are not a length (kissing-loop halves, alpha kissing-loop bulges, hairpin
 //! loops, locked motifs, and every fixed motif a pyFuRNAce `.json` declares) are refused.
 //!
@@ -567,18 +572,40 @@ impl EditableDesign {
         delta: i64,
         bases: Option<&str>,
     ) -> std::result::Result<Outcome, Refused> {
+        self.edit_as(nt, delta, bases, false)
+    }
+
+    /// [`Self::edit`], or with `unpaired` on a paired nucleotide, `delta` unpaired nucleotides
+    /// inserted after it along its strand (`bulge_step`, then the linker rule for the
+    /// rest): a bulge in its helix. `unpaired` on an unpaired nucleotide is the plain edit.
+    ///
+    /// # Errors
+    /// The first step refused; a removal asked for as `unpaired` on a paired nucleotide.
+    pub fn edit_as(
+        &mut self,
+        nt: usize,
+        delta: i64,
+        bases: Option<&str>,
+        unpaired: bool,
+    ) -> std::result::Result<Outcome, Refused> {
         if delta == 0 {
             return Err(Refused("nothing to do: delta is 0".into()));
         }
         let site = self.describe(nt)?;
         let (kind, length_before) = match &site.kind {
             SiteKind::Fixed(why) => return Err(Refused(why.clone())),
+            SiteKind::Pair { .. } if unpaired && delta < 0 => {
+                return Err(Refused(
+                    "a paired nucleotide: -1 nt removes an unpaired one, -1 bp this pair".into(),
+                ))
+            }
+            SiteKind::Pair { .. } if unpaired => ("bulge", 0),
             SiteKind::Pair { helix_pairs, .. } => ("pair", *helix_pairs),
             SiteKind::Unpaired { run } => ("nt", *run),
         };
         let n0 = self.rows.len();
         let start = self.clone();
-        let released = if kind == "pair" { self.release_length_lock(nt) } else { None };
+        let released = if kind == "nt" { None } else { self.release_length_lock(nt) };
         let mut total: Vec<i64> = (0..n0 as i64).collect();
         let (mut applied, mut stopped, mut drawn) = (0usize, None, Vec::new());
         let mut clicked = nt;
@@ -586,10 +613,11 @@ impl EditableDesign {
         let mut gone = false;
         for _ in 0..delta.unsigned_abs() {
             let before = self.clone();
-            let r = if kind == "pair" {
-                self.pair_step(clicked, delta > 0, bases)
-            } else {
-                self.nt_step(clicked, delta > 0, bases)
+            let r = match kind {
+                "pair" => self.pair_step(clicked, delta > 0, bases),
+                // The first nucleotide of a bulge; the rest lengthen it as a linker.
+                "bulge" if applied == 0 => self.bulge_step(clicked, bases),
+                _ => self.nt_step(clicked, delta > 0, bases),
             };
             match r {
                 Ok((m, how, next)) => {
@@ -618,26 +646,27 @@ impl EditableDesign {
                 }
             }
         }
-        let nt_after =
-            usize::try_from(total[nt]).ok().or((!gone).then_some(clicked)).or_else(|| {
-                // The clicked one went: its nearest survivor on its strand.
-                let near = |k: usize| {
-                    usize::try_from(total[k]).ok().filter(|&j| self.strand_of[j] == site.strand)
-                };
-                (1..n0).find_map(|d| {
-                    nt.checked_add(d)
-                        .filter(|&k| k < n0)
-                        .and_then(near)
-                        .or_else(|| nt.checked_sub(d).and_then(near))
-                })
-            });
+        // A bulge's clicked nucleotide is its paired neighbour; the result is the bulge.
+        let own = if kind == "bulge" { None } else { usize::try_from(total[nt]).ok() };
+        let nt_after = own.or((!gone).then_some(clicked)).or_else(|| {
+            // The clicked one went: its nearest survivor on its strand.
+            let near = |k: usize| {
+                usize::try_from(total[k]).ok().filter(|&j| self.strand_of[j] == site.strand)
+            };
+            (1..n0).find_map(|d| {
+                nt.checked_add(d)
+                    .filter(|&k| k < n0)
+                    .and_then(near)
+                    .or_else(|| nt.checked_sub(d).and_then(near))
+            })
+        });
         let length_after = nt_after.and_then(|a| match self.describe(a).ok()?.kind {
             SiteKind::Pair { helix_pairs, .. } => Some(helix_pairs),
             SiteKind::Unpaired { run } => Some(run),
             SiteKind::Fixed(_) => None,
         });
         Ok(Outcome {
-            kind,
+            kind: if kind == "bulge" { "nt" } else { kind },
             applied,
             stopped,
             map: total,
@@ -748,6 +777,72 @@ impl EditableDesign {
     }
 
     /// One linker nucleotide added after `c`, or `c` removed.
+    /// One unpaired nucleotide inserted after the paired `c` along its strand: a bulge in its
+    /// helix, or a spacer before whatever follows `c`. It sits flipped out of the helix, away
+    /// from the axis, one ideal step from `c` and from `c + 1` when they are close enough for
+    /// that ([`arc_run`]), else on the line between them; after a strand's 3' end, one helical
+    /// step on. Nothing else moves. Returns the step's map, how it was drawn, and the new
+    /// nucleotide.
+    fn bulge_step(
+        &mut self,
+        c: usize,
+        bases: Option<&str>,
+    ) -> std::result::Result<(Vec<i64>, &'static str, Option<usize>), Refused> {
+        if let Some(why) = &self.fixed[c] {
+            return Err(Refused(why.clone()));
+        }
+        let next = self.linked(c).then_some(c + 1);
+        if let Some(why) = next.and_then(|d| self.fixed[d].clone()) {
+            return Err(Refused(format!("the nucleotide after it is in a fixed motif: {why}")));
+        }
+        for (label, g) in self.rigid_groups() {
+            if g.contains(&c) && next.is_some_and(|d| g.contains(&d)) {
+                return Err(Refused(format!("the edit would change {label}")));
+            }
+        }
+        let fc = self.rows[c].f;
+        let f_new = match next {
+            Some(d) => {
+                let fd = self.rows[d].f;
+                let axis = |fr: &Frame| {
+                    let a = mat_vec(&fr.basis(), STEP_AXIS_POINT_OXU);
+                    [0, 1, 2].map(|i| fr.x[i] + a[i])
+                };
+                let (ac, ad) = (axis(&fc), axis(&fd));
+                let mid = [0, 1, 2].map(|i| 0.5 * (fc.x[i] + fd.x[i]));
+                let out = sub(mid, [0, 1, 2].map(|i| 0.5 * (ac[i] + ad[i])));
+                let toward = [0, 1, 2].map(|i| mid[i] + out[i]);
+                flipped_out(arc_run(&fc, &fd, 1, &[toward])[0], sub(fd.x, fc.x), out)
+            }
+            None => step(&fc, false).frame(&fc),
+        };
+        let base = bases.and_then(|b| b.chars().next()).unwrap_or(self.bases[c]);
+        let ins = Insert {
+            slot: c + 1,
+            cell: self.cell_of[c],
+            strand: self.strand_of[c],
+            base,
+            db: '.',
+            f: f_new,
+            tail: self.rows[c].tail.clone(),
+        };
+        let m = self.apply(&[], &[ins], None, &[], None)?;
+        let new = usize::try_from(m[c]).ok().map(|k| k + 1);
+        Ok((m, "bulge", new))
+    }
+
+    /// Whether the unpaired `c` is a one-nucleotide bulge: its two neighbours on its strand
+    /// pair with consecutive nucleotides of one strand, so without it the two pairs stack.
+    fn is_bulge(&self, p: &[Option<usize>], c: usize) -> bool {
+        c >= 1
+            && self.linked(c - 1)
+            && self.linked(c)
+            && match (p[c - 1], p[c + 1]) {
+                (Some(a), Some(b)) => a == b + 1 && self.linked(b),
+                _ => false,
+            }
+    }
+
     fn nt_step(
         &mut self,
         c: usize,
@@ -759,6 +854,12 @@ impl EditableDesign {
             return Err(Refused(why.clone()));
         }
         let run = self.unpaired_run(&p, c);
+        if !add && run.len() <= 1 && self.is_bulge(&p, c) {
+            // A one-nucleotide bulge goes and its flanking pairs stack again; nothing moves.
+            self.check_groups(&[], &[c])?;
+            let m = self.apply(&[c], &[], None, &[], None)?;
+            return Ok((m, "bulge", None));
+        }
         if !add && run.len() <= 1 {
             return Err(Refused("a linker's last nucleotide cannot be removed".into()));
         }
@@ -1428,6 +1529,19 @@ fn pair_bases(bases: Option<&str>, here: char, there: char) -> (char, char) {
         Some(v) if v.len() == 1 => (v[0], comp(v[0])),
         _ => (here, there),
     }
+}
+
+/// `f` with its base turned out of the helix: `a1` along `out` (made perpendicular to the
+/// strand's `chord`), `a3` along the chord. `f` unchanged when `out` has no such part.
+fn flipped_out(f: Frame, chord: Vec3, out: Vec3) -> Frame {
+    let e = unit(chord);
+    let a1 = sub(out, scale(e, dot(out, e)));
+    if norm(a1) < 1e-9 || norm(chord) < 1e-9 {
+        return f;
+    }
+    let a1 = unit(a1);
+    let a3 = unit(sub(chord, scale(a1, dot(chord, a1))));
+    Frame { x: f.x, a1, a3 }
 }
 
 /// `k` frames spaced along an arc from `l` to `r` (not including them), each step the ideal

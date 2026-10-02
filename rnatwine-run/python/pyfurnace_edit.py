@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pyfurnace as pf
 from pyfurnace.design.core.motif import Motif
+from pyfurnace.design.core.position import Direction
+from pyfurnace.design.core.strand import Strand
 from pyfurnace.design.motifs.dovetail import Dovetail
 from pyfurnace.design.motifs.stem import Stem
 
@@ -249,12 +251,145 @@ def _nt_step(motif, strand, offset, delta, base):
     return [(strand, offset + 1, 1)] if delta > 0 else [(strand, offset, -1)]
 
 
-def edit(origami, nt, delta, bases=None):
+def _flat(origami):
+    return str(origami.sequence).replace("&", "")
+
+
+def _cut(stem, a, b):
+    """The stem's pairs `a..b` (top strand order) as a Stem of its own, its bases kept."""
+    ti, bi = pair_strands(stem)
+    top, bot = str(stem[ti].sequence), str(stem[bi].sequence)
+    n = len(top)
+    s = stem.copy()
+    s.length = b - a
+    ti, bi = pair_strands(s)
+    s[ti].sequence = top[a:b]
+    s[bi].sequence = bot[n - b:n - a]
+    s.autopairing = True
+    return s
+
+
+def _one_nt(base, on_top):
+    """A one-column cell carrying `base` on the top line (5'->3' left to right) or on the
+    bottom line (right to left), the other line a bare backbone: how a linker is drawn by
+    hand in pyFuRNAce."""
+    right, left = Direction.RIGHT, Direction.LEFT
+    if on_top:
+        strands = (Strand(base, start=(0, 0), direction=right), Strand("─", start=(0, 2), direction=left))
+    else:
+        strands = (Strand("─", start=(0, 0), direction=right), Strand(base, start=(0, 2), direction=left))
+    return Motif(*strands, lock_coords=False)
+
+
+def _letters(motif):
+    return sum(ch.isalpha() for st in motif for ch in str(st.sequence))
+
+
+def bulge(origami, nt, delta, bases=None):
+    """`delta` unpaired nucleotides after the paired `nt` along its strand: the Stem is split
+    there and a one-nucleotide cell goes between the halves, lengthened as a linker for the
+    rest. The design's sequence gains the base right after `nt`, as RNAtwine's own edit."""
+    row, col, strand, offset = locate(origami, nt)
+    motif = origami[row, col]
+    if isinstance(motif, Dovetail) or not isinstance(motif, Stem) or pair_strands(motif) is None:
+        raise EditError(f"cell ({row},{col}): a bulge is written into a Stem cell, not a {type(motif).__name__}")
+    ti, _ = pair_strands(motif)
+    on_top = strand == ti
+    n = len(str(motif[ti].sequence))
+    top_at = offset if on_top else n - 1 - offset
+    k = top_at + 1 if on_top else top_at  # the stem is split before its top index k
+    base = bases[0] if bases else str(motif[strand].sequence)[offset]
+    before, n_str = _flat(origami), n_strands(origami)
+    cells = ([_cut(motif, 0, k)] if k > 0 else []) + [_one_nt(base, on_top)] + ([_cut(motif, k, n)] if k < n else [])
+    origami.pop((row, col))
+    origami.insert((row, col), cells)
+    if _flat(origami) != before[: nt + 1] + base + before[nt + 1 :] or n_strands(origami) != n_str:
+        raise EditError(f"cell ({row},{col}): pyFuRNAce's sequence after the bulge is not the design's")
+    total = [i if i <= nt else i + 1 for i in range(len(before))]
+    applied, stopped, new = 1, None, nt + 1
+    if delta > 1:
+        try:
+            origami, more = edit(origami, new, delta - 1, bases)
+            total, applied, stopped, new = compose(total, more["map"]), 1 + more["applied"], more["stopped"], more["nt_after"]
+        except EditError as e:
+            stopped = str(e)
+    info = {"row": row, "col": col + (1 if k > 0 else 0), "kind": "nt", "motif": "Motif",
+            "applied": applied, "stopped": stopped, "map": total, "nt_after": new,
+            "length_before": 0, "length_after": applied, "helix": None}
+    return origami, info
+
+
+def unbulge(origami, nt):
+    """The one-nucleotide cell holding `nt` removed, and the Stems either side joined again."""
+    row, col, _, _ = locate(origami, nt)
+    before = _flat(origami)
+    line = origami._matrix[row]
+    left = line[col - 1] if col > 0 else None
+    right = line[col + 1] if col + 1 < len(line) else None
+    origami.pop((row, col))
+    plain = lambda m: isinstance(m, Stem) and not isinstance(m, Dovetail) and pair_strands(m) is not None
+    if plain(left) and plain(right):
+        (lt, lb), (rt, rb) = pair_strands(left), pair_strands(right)
+        top = str(left[lt].sequence) + str(right[rt].sequence)
+        bot = str(right[rb].sequence) + str(left[lb].sequence)
+        joined = left.copy()
+        joined.length = len(top)
+        jt, jb = pair_strands(joined)
+        joined[jt].sequence, joined[jb].sequence = top, bot
+        joined.autopairing = True
+        origami.pop((row, col))
+        origami.pop((row, col - 1))
+        origami.insert((row, col - 1), joined)
+    if _flat(origami) != before[:nt] + before[nt + 1 :]:
+        raise EditError(f"cell ({row},{col}): pyFuRNAce's sequence after removing the bulge is not the design's")
+    total = [i if i < nt else (-1 if i == nt else i - 1) for i in range(len(before))]
+    info = {"row": row, "col": col, "kind": "nt", "motif": "Stem", "applied": 1, "stopped": None,
+            "map": total, "nt_after": None, "length_before": 1, "length_after": 0, "helix": None}
+    return origami, info
+
+
+def _is_bulge_cell(motif, strand):
+    """A plain one-strand cell: letters on `strand` only, the others a bare backbone."""
+    return (type(motif) is Motif and not motif._lock_coords and not motif.basepair
+            and all(not str(st.sequence) for i, st in enumerate(motif) if i != strand))
+
+
+def _structural_bulge(origami, nt):
+    """Whether the unpaired run holding `nt` is a bulge: the nucleotides either side of it, on
+    its strand, pair with consecutive nucleotides of one strand (RNAtwine's own test)."""
+    seq, db = str(origami.sequence), origami.structure
+    strand_of, k = [], 0
+    for ch in seq:
+        if ch == "&":
+            k += 1
+        else:
+            strand_of.append(k)
+    flat = db.replace("&", "")
+    p, st = {}, []
+    for i, ch in enumerate(flat):
+        if ch == "(":
+            st.append(i)
+        elif ch == ")":
+            j = st.pop(); p[i] = j; p[j] = i
+    lo = hi = nt
+    while lo - 1 >= 0 and lo - 1 not in p and strand_of[lo - 1] == strand_of[nt]:
+        lo -= 1
+    while hi + 1 < len(flat) and hi + 1 not in p and strand_of[hi + 1] == strand_of[nt]:
+        hi += 1
+    a, b = lo - 1, hi + 1
+    if a < 0 or b >= len(flat) or a not in p or b not in p or strand_of[a] != strand_of[nt] or strand_of[b] != strand_of[nt]:
+        return False
+    return p[a] == p[b] + 1 and strand_of[p[a]] == strand_of[p[b]]
+
+
+def edit(origami, nt, delta, bases=None, unit=None):
     """Apply `delta` steps (+ adds, - removes) at nucleotide `nt`, each checked. Returns the
     origami and what was done: `map` (old index -> new, -1 removed), `nt_after` (where the
     clicked nucleotide, or its nearest survivor on its strand, is now), and `applied` steps.
     A step that fails is rolled back; the steps before it stand and `stopped` says why. A
-    first step that fails raises [`EditError`]."""
+    first step that fails raises [`EditError`]. `unit="nt"` at a paired nucleotide adds
+    unpaired nucleotides after it ([`bulge`]); removing a one-strand cell's last nucleotide
+    removes the cell ([`unbulge`])."""
     if delta == 0:
         raise EditError("nothing to do: delta is 0")
     row, col, strand, offset = locate(origami, nt)
@@ -262,6 +397,20 @@ def edit(origami, nt, delta, bases=None):
     kind, why = kind_of(motif, strand)
     if kind is None:
         raise EditError(f"cell ({row},{col}): {why}")
+    if unit == "nt" and kind == "pair":
+        if delta < 0:
+            raise EditError("a paired nucleotide: -1 nt removes an unpaired one")
+        return bulge(origami, nt, delta, bases)
+    if (kind == "nt" and delta < 0 and _is_bulge_cell(motif, strand) and _letters(motif) + delta <= 0
+            and _structural_bulge(origami, nt)):
+        left = _letters(motif)
+        total, applied = list(range(n_nt(origami))), 0
+        if left > 1:
+            origami, info = edit(origami, nt, -(left - 1), bases)
+            total, applied, nt = info["map"], info["applied"], info["nt_after"]
+        origami, last = unbulge(origami, nt)
+        last["map"], last["applied"] = compose(total, last["map"]), applied + 1
+        return origami, last
     seq = str(motif[strand].sequence)
     step = 1 if delta > 0 else -1
     # A stem's strand list is rebuilt by each length change: follow the clicked strand as
@@ -363,7 +512,7 @@ class Session:
         if op == "edit":
             snap = json.dumps(self.origami.to_json())
             nt, delta, bases = int(req["nt"]), int(req["delta"]), req.get("bases")
-            self.origami, info = edit(self.origami, nt, delta, bases)
+            self.origami, info = edit(self.origami, nt, delta, bases, req.get("unit"))
             self.undo.append((snap, list(self.log)))
             step = 1 if delta > 0 else -1
             self.log.append({"nt": nt, "delta": step * info["applied"], "bases": bases})
@@ -409,13 +558,20 @@ def serve():
         reply_to.flush()
 
 
-def apply(json_path, edits_path, outdir, name):
+def apply(json_path, edits_path, outdir, name, expect=None):
+    """Replay an edits log; with `expect` (the `.txt` RNAtwine wrote for the edited design),
+    refuse a result whose sequence is not that design's."""
     edits = json.loads(Path(edits_path).read_text(encoding="utf-8"))
     origami = load(json_path)
     for e in edits.get("edits", []):
-        origami, info = edit(origami, int(e["nt"]), int(e["delta"]), e.get("bases"))
+        origami, info = edit(origami, int(e["nt"]), int(e["delta"]), e.get("bases"), e.get("unit"))
         if info["stopped"]:
             raise EditError(f"edit {e}: {info['stopped']}")
+    if expect:
+        lines = Path(expect).read_text(encoding="utf-8").splitlines()
+        want = lines[lines.index("Sequence:") + 1].replace("&", "") if "Sequence:" in lines else None
+        if want is not None and want != _flat(origami):
+            raise EditError("the replayed design's sequence is not the edited design's")
     return export(origami, outdir, name)
 
 
@@ -428,11 +584,12 @@ def main(argv=None):
     a.add_argument("edits")
     a.add_argument("outdir")
     a.add_argument("--name")
+    a.add_argument("--expect", help="the edited design's .txt: its sequence must come back")
     args = ap.parse_args(argv)
     if args.cmd == "serve":
         serve()
         return 0
-    n = apply(args.json, args.edits, args.outdir, args.name or Path(args.json).stem)
+    n = apply(args.json, args.edits, args.outdir, args.name or Path(args.json).stem, args.expect)
     print(f"{n} nt written to {args.outdir}")
     return 0
 

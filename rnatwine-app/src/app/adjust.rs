@@ -47,6 +47,8 @@ enum Req {
         nt: usize,
         delta: i64,
         bases: Option<String>,
+        /// Unpaired nucleotides after a paired one (a bulge), not pairs.
+        unpaired: bool,
         flags: Flags,
         reference: Reference,
         assembly: Assembly,
@@ -174,11 +176,16 @@ impl Session {
             for req in requests {
                 let rep = match req {
                     Req::Describe(nt) => Rep::Described(nt, w.describe(nt).map_err(|e| msg(&e))),
-                    Req::Edit { nt, delta, bases, flags, reference, assembly } => Rep::Edited(
-                        w.edit(nt, delta, bases.as_deref()).map_err(|e| msg(&e)).and_then(|e| {
-                            draw(&files, &flags, &reference, &assembly).map(|d| Box::new((e, d)))
-                        }),
-                    ),
+                    Req::Edit { nt, delta, bases, unpaired, flags, reference, assembly } => {
+                        Rep::Edited(
+                            w.edit_as(nt, delta, bases.as_deref(), unpaired)
+                                .map_err(|e| msg(&e))
+                                .and_then(|e| {
+                                    draw(&files, &flags, &reference, &assembly)
+                                        .map(|d| Box::new((e, d)))
+                                }),
+                        )
+                    }
                     Req::Undo { flags, reference, assembly } => {
                         Rep::Undone(w.undo().map_err(|e| msg(&e)).and_then(|(n, depth)| {
                             draw(&files, &flags, &reference, &assembly)
@@ -689,8 +696,8 @@ impl RnatwineApp {
                 "waiting edit(s) at nucleotide(s) {dropped:?} dropped: the edit removed them"
             ));
         }
-        for (nt, delta, bases) in waiting {
-            self.adjust_send(nt, delta, bases);
+        for (nt, delta, bases, unpaired) in waiting {
+            self.adjust_send(nt, delta, bases, unpaired);
         }
     }
 
@@ -734,9 +741,9 @@ impl RnatwineApp {
     }
 
     /// Send an edit, or queue it behind the one with the worker.
-    fn adjust_send(&mut self, nt: usize, delta: i64, bases: Option<String>) {
+    fn adjust_send(&mut self, nt: usize, delta: i64, bases: Option<String>, unpaired: bool) {
         if self.adjust.in_flight {
-            adj::queue_click(&mut self.adjust.queued, nt, delta, bases);
+            adj::queue_click(&mut self.adjust.queued, nt, delta, bases, unpaired);
             return;
         }
         if delta == 0 {
@@ -755,6 +762,7 @@ impl RnatwineApp {
             nt,
             delta,
             bases,
+            unpaired,
             flags: self.flags.clone(),
             reference: self.reference.clone(),
             assembly,
@@ -807,7 +815,7 @@ impl RnatwineApp {
         }
     }
 
-    fn adjust_click(&mut self, delta: i64) {
+    fn adjust_click(&mut self, delta: i64, unpaired: bool) {
         let Some(nt) = self.selection.map(|s| self.adjust_tile_nt(s as usize)) else { return };
         // While an edit is out the click goes by that edit's cell; otherwise by this one's.
         if !self.adjust.in_flight
@@ -815,7 +823,7 @@ impl RnatwineApp {
         {
             return;
         }
-        self.adjust_send(nt, delta, self.adjust.bases.clone());
+        self.adjust_send(nt, delta, self.adjust.bases.clone(), unpaired);
     }
 
     fn adjust_start_search(&mut self) {
@@ -1025,6 +1033,7 @@ impl RnatwineApp {
             || (self.adjust.in_flight && self.selection.is_some());
         let unit = cell.as_ref().map_or("", Cell::unit);
         let mut delta = 0;
+        let mut bulge = false;
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(editable, egui::Button::new(format!("-1 {unit}")))
@@ -1039,6 +1048,25 @@ impl RnatwineApp {
                 .clicked()
             {
                 delta = 1;
+            }
+            if unit == "bp" {
+                let native = self.adjust.engine == adj::Engine::Native;
+                if ui
+                    .add_enabled(editable && native, egui::Button::new("+1 nt"))
+                    .on_hover_text(if native {
+                        "An unpaired nucleotide after this one on its strand: a bulge, for a \
+                         new hinge. It is drawn flipped out of the helix and nothing else moves; \
+                         +1 nt on it again lengthens the bulge, -1 nt on its last nucleotide \
+                         removes it. Its base is the clicked strand's of the pair chosen, or a \
+                         copy of the clicked one."
+                    } else {
+                        "Bulges are made by the RNAtwine engine: switch Edits by to RNAtwine."
+                    })
+                    .clicked()
+                {
+                    delta = 1;
+                    bulge = true;
+                }
             }
             let choices = if unit == "nt" { &NT_CHOICES } else { &PAIR_CHOICES };
             let shown = choices
@@ -1063,7 +1091,7 @@ impl RnatwineApp {
             });
         }
         if delta != 0 {
-            self.adjust_click(delta);
+            self.adjust_click(delta, bulge);
         }
         if ui
             .checkbox(&mut self.adjust.centre, "keep the selected pair centred")
@@ -1082,15 +1110,17 @@ impl RnatwineApp {
              the edits. Relax on the top bar relaxes the edited design from its drawing.",
         );
         ui.add_enabled_ui(self.adjust.relax_after, |ui| {
-            ui.checkbox(&mut self.adjust.quick, "quick relax (skip the start-up stages)")
-                .on_hover_text(
-                    "The relax after an edit goes straight to the final relax, on the same model: \
-                     the rigid-body drive, the bending polish and the stiffness, curvature, \
-                     axis-bend and twist-band ramps are skipped, since the shape on screen is \
-                     already relaxed. About 2-4x faster; the energy lands within about 1% of the \
-                     full relax from the same shape. Off runs every stage. When an edit breaks \
-                     the kept junction state, the states are searched and every stage runs.",
-                );
+            ui.checkbox(&mut self.adjust.quick, "quick relax (fast, approximate)").on_hover_text(
+                "A fast look at each edit: the relax goes straight to the final relax from \
+                     the shape on screen, skipping the start-up stages (rigid-body drive, \
+                     bending polish, stiffness, curvature, axis-bend and twist-band ramps). It \
+                     can settle where a full relax from the drawing would not go, most often \
+                     after several base pairs are added in one place, and can leave clashes. \
+                     When you are done editing, Relax on the top bar relaxes the edited design \
+                     from its drawing with every stage: use that result as the model. Off runs \
+                     every stage after each edit. When an edit breaks the kept junction state, \
+                     the states are searched and every stage runs.",
+            );
         });
         if self.adjust.in_flight {
             let q: i64 = self.adjust.queued.iter().map(|q| q.1.abs()).sum();

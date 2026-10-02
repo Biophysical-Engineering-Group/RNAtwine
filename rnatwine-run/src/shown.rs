@@ -10,10 +10,11 @@ pub enum Shown {
     /// The design as drawn, not relaxed; `settings` is what it was built under.
     Initial { settings: String },
     /// A finished relax: its run number and copies; `settings` is what it ran under, when
-    /// known (a run redrawn from the runs list does not carry it).
-    Relaxed { run: usize, copies: usize, settings: Option<String> },
+    /// known (a run redrawn from the runs list does not carry it). `quick`: a quick relax
+    /// from a carried shape (`quick_start`), an approximate result.
+    Relaxed { run: usize, copies: usize, settings: Option<String>, quick: bool },
     /// The geometry a finished relax started from, drawn in its place.
-    RelaxStart { run: usize, copies: usize, settings: Option<String> },
+    RelaxStart { run: usize, copies: usize, settings: Option<String>, quick: bool },
     /// A relax in progress at `n_iter` of its stage `phase` (empty before the first is
     /// named); `drawn` is false when its iterate cannot be drawn on the model on screen.
     Live { n_iter: usize, drawn: bool, phase: String },
@@ -53,9 +54,13 @@ impl Shown {
         };
         let mut t = match self {
             Self::Initial { .. } => "INITIAL MODEL (not relaxed)".to_string(),
-            Self::Relaxed { run, copies, .. } => {
+            Self::Relaxed { run, copies, quick: false, .. } => {
                 format!("{}, run #{run}", what(*copies, "RELAXED", "RELAXED ASSEMBLY"))
             }
+            Self::Relaxed { run, copies, quick: true, .. } => format!(
+                "{}, run #{run}: approximate; Relax on the top bar for the final model",
+                what(*copies, "QUICK RELAX", "QUICK RELAX OF THE ASSEMBLY")
+            ),
             Self::RelaxStart { run, copies, .. } => format!(
                 "{} of run #{run} (not relaxed)",
                 what(*copies, "INITIAL MODEL", "INITIAL ASSEMBLY")

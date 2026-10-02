@@ -138,7 +138,9 @@ enum Command {
         design: PathBuf,
         /// An edit, `NT:DELTA`: at nucleotide NT (0-based, `.top` order), add (+) or remove
         /// (-) DELTA base pairs in a stem or dovetail, or unpaired nucleotides in a linker.
-        /// Repeatable; applied in order, each NT in the numbering the edits before it left.
+        /// `NT:+1nt` at a paired nucleotide adds an unpaired one after it instead (a bulge,
+        /// native engine only); `bp` or `nt` may follow any DELTA. Repeatable; applied in
+        /// order, each NT in the numbering the edits before it left.
         #[arg(long = "edit", value_name = "NT:DELTA", required = true)]
         edits: Vec<String>,
         /// Bases for what is added: a pair with the clicked strand's base first (`GC`), or a
@@ -164,8 +166,9 @@ enum Command {
         #[arg(long)]
         relax: bool,
         /// With `--relax`, relax after each edit without the start-up stages, as the app's
-        /// Adjust tab does by default (the flag `quick_start`). The first relax, from the
-        /// drawing, runs them.
+        /// Adjust tab does by default (the flag `quick_start`): fast and approximate, for a
+        /// look at each edit; relax the written design for the final model. The first relax,
+        /// from the drawing, runs every stage.
         #[arg(long, requires = "relax")]
         quick: bool,
         /// Run config, as for `relax`.
@@ -1651,12 +1654,20 @@ fn adjust_cmd(
     if here.as_deref() == Some(out.canonicalize()?.as_path()) {
         bail!("--out is the design's own folder; the edited design must go elsewhere");
     }
-    let steps: Vec<(usize, i64)> = edits
+    let steps: Vec<(usize, i64, bool)> = edits
         .iter()
         .map(|e| {
             let (nt, d) =
                 e.split_once(':').with_context(|| format!("--edit {e:?}: not NT:DELTA"))?;
-            Ok((nt.trim().parse()?, d.trim().parse()?))
+            let d = d.trim();
+            let (d, unpaired) = match (d.strip_suffix("nt"), d.strip_suffix("bp")) {
+                (Some(x), _) => (x, true),
+                (None, Some(x)) => (x, false),
+                (None, None) => (d, false),
+            };
+            let nt: usize = nt.trim().parse().with_context(|| format!("--edit {e:?}: NT"))?;
+            let d: i64 = d.trim().parse().with_context(|| format!("--edit {e:?}: DELTA"))?;
+            Ok((nt, d, unpaired))
         })
         .collect::<Result<_>>()?;
     let mut flags = load_flags(config, set)?;
@@ -1700,9 +1711,10 @@ fn adjust_cmd(
         println!("relaxed           {}", relax_line(&s));
         current = Some(s);
     }
-    for (k, &(nt, delta)) in steps.iter().enumerate() {
-        let e = w.edit(nt, delta, bases)?;
-        println!("edit {:<12} {} ({} nt)", format!("{nt}:{delta:+}"), e.line(), e.n_nt);
+    for (k, &(nt, delta, unpaired)) in steps.iter().enumerate() {
+        let e = w.edit_as(nt, delta, bases, unpaired)?;
+        let what = format!("{nt}:{delta:+}{}", if unpaired { "nt" } else { "" });
+        println!("edit {what:<12} {} ({} nt)", e.line(), e.n_nt);
         let Some(prev) = current.take() else { continue };
         let t0 = std::time::Instant::now();
         let (_, drawn) = rnatwine_run::loader::load_built_with_positions(&work, &flags, None)?;
@@ -1712,7 +1724,7 @@ fn adjust_cmd(
             .with_context(|| format!("the relax after edit {} was cancelled", k + 1))?;
         println!(
             "  relaxed from the carried shape{} ({carried_s:.2} s to carry): {}",
-            if s.state.quick_start { ", quick (no start-up stages)" } else { "" },
+            if s.state.quick_start { ", quick (approximate)" } else { "" },
             relax_line(&s)
         );
         current = Some(s);
@@ -1725,6 +1737,14 @@ fn adjust_cmd(
     if let (Some(p), Some(s)) = (pdb, current.as_ref()) {
         let e = session::export_pdb(&work, &s.case, &s.pos, &s.flags, p)?;
         println!("PDB               {}  {}", p.display(), e.line());
+    }
+    if current.as_ref().is_some_and(|s| s.state.quick_start) {
+        println!(
+            "quick relax       approximate: it can settle where a relax from the drawing does not \
+             go, most often after several pairs are added in one place. For the final model, \
+             relax the written design: rnatwine relax {}",
+            out.join(format!("{name}.dat")).display()
+        );
     }
     Ok(())
 }

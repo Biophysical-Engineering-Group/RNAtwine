@@ -10,10 +10,10 @@ fn the_drawing_says_it_is_not_relaxed_and_says_when_the_settings_moved() {
 
 #[test]
 fn a_result_names_its_run_and_copies_and_a_redrawn_one_is_never_called_stale() {
-    let one = Shown::Relaxed { run: 3, copies: 1, settings: Some("a".into()) };
+    let one = Shown::Relaxed { run: 3, copies: 1, settings: Some("a".into()), quick: false };
     assert_eq!(one.label("a"), "RELAXED, run #3");
     assert!(one.label("b").ends_with("relax again to apply them"));
-    let two = Shown::RelaxStart { run: 4, copies: 2, settings: None };
+    let two = Shown::RelaxStart { run: 4, copies: 2, settings: None, quick: false };
     assert_eq!(two.label("anything"), "INITIAL ASSEMBLY (2 copies) of run #4 (not relaxed)");
 }
 
@@ -44,4 +44,18 @@ fn an_edited_shape_says_it_is_not_relaxed_and_is_provisional() {
     assert_eq!(one.label(""), "EDITED (1 edit), not relaxed: the shape carried across the edit");
     assert!(Shown::Edited { edits: 3 }.label("").starts_with("EDITED (3 edits)"));
     assert!(one.provisional());
+}
+
+#[test]
+fn a_quick_relax_says_it_is_approximate_and_points_to_a_full_relax() {
+    let q = Shown::Relaxed { run: 5, copies: 1, settings: Some("a".into()), quick: true };
+    assert_eq!(
+        q.label("a"),
+        "QUICK RELAX, run #5: approximate; Relax on the top bar for the final model"
+    );
+    let qa = Shown::Relaxed { run: 6, copies: 2, settings: None, quick: true };
+    assert!(qa
+        .label("a")
+        .starts_with("QUICK RELAX OF THE ASSEMBLY (2 copies), run #6: approximate"));
+    assert!(!q.provisional(), "a quick relax is a result, only an approximate one");
 }

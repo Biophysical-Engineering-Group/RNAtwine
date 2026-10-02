@@ -594,9 +594,33 @@ impl Editor {
     /// # Errors
     /// The first step refused, or the working copy not written.
     pub fn edit(&mut self, nt: usize, delta: i64, bases: Option<&str>) -> Result<Edited> {
+        self.edit_as(nt, delta, bases, false)
+    }
+
+    /// [`Self::edit`], or with `unpaired` on a paired nucleotide, `delta` unpaired nucleotides
+    /// inserted after it along its strand: a bulge in its helix
+    /// ([`EditableDesign::edit_as`]). Only the native engine makes bulges.
+    ///
+    /// # Errors
+    /// As [`Self::edit`]; a bulge asked of the pyFuRNAce engine.
+    pub fn edit_as(
+        &mut self,
+        nt: usize,
+        delta: i64,
+        bases: Option<&str>,
+        unpaired: bool,
+    ) -> Result<Edited> {
         match self {
-            Self::Pyfurnace(w) => w.edit(nt, delta, bases),
-            Self::Native(e) => e.edit(nt, delta, bases),
+            Self::Pyfurnace(w) => {
+                if unpaired && w.describe(nt)?.kind.as_deref() == Some("pair") {
+                    bail!(
+                        "the pyFuRNAce engine adds unpaired nucleotides only in linkers; \
+                         switch Edits by to RNAtwine to put a bulge in a stem"
+                    );
+                }
+                w.edit(nt, delta, bases)
+            }
+            Self::Native(e) => e.edit(nt, delta, bases, unpaired),
         }
     }
 
@@ -666,18 +690,30 @@ impl NativeEditor {
         })
     }
 
-    fn edit(&mut self, nt: usize, delta: i64, bases: Option<&str>) -> Result<Edited> {
+    fn edit(
+        &mut self,
+        nt: usize,
+        delta: i64,
+        bases: Option<&str>,
+        unpaired: bool,
+    ) -> Result<Edited> {
         let before = self.describe(nt)?;
+        let bulge = unpaired && before.kind.as_deref() == Some("pair");
         let snapshot = (self.design.clone(), self.log.clone());
-        let o = self.design.edit(nt, delta, bases).map_err(|e| anyhow!("{e}"))?;
+        let o = self.design.edit_as(nt, delta, bases, unpaired).map_err(|e| anyhow!("{e}"))?;
         self.design.write(&self.out, &self.name)?;
         self.undo.push(snapshot);
         let step = if delta > 0 { 1 } else { -1 };
-        self.log.push(serde_json::json!({
+        let mut entry = serde_json::json!({
             "nt": nt,
             "delta": step * i64::try_from(o.applied).unwrap_or(i64::MAX),
             "bases": bases,
-        }));
+        });
+        if bulge {
+            // Replayed through pyFuRNAce as a one-nucleotide cell splitting the stem.
+            entry["unit"] = serde_json::json!("nt");
+        }
+        self.log.push(entry);
         let helix = o.nt_after.and_then(|a| self.describe(a).ok()).and_then(|c| c.helix);
         Ok(Edited {
             row: before.row,
@@ -753,6 +789,8 @@ fn replay_json(python: &Path, json: &Path, edits: &Path, out: &Path, name: &str)
         .arg(&tmp)
         .arg("--name")
         .arg(name)
+        .arg("--expect")
+        .arg(out.join(format!("{name}.txt")))
         .output()
         .with_context(|| format!("running {}", python.display()))?;
     let done = if r.status.success() {
@@ -934,15 +972,22 @@ pub fn renumber_pivots(pivots: &[JunctionPivot], map: &[i64]) -> Option<Vec<Junc
         .collect()
 }
 
-/// An edit waiting for the one with the worker: nucleotide, steps (+/-), bases.
-pub type Queued = (usize, i64, Option<String>);
+/// An edit waiting for the one with the worker: nucleotide, steps (+/-), bases, and whether
+/// it adds unpaired nucleotides after a paired one (a bulge, [`Editor::edit_as`]).
+pub type Queued = (usize, i64, Option<String>, bool);
 
 /// Add a click to the edits waiting: one that repeats the last waiting change (same
-/// nucleotide and bases) adds to its steps, and a change that sums to zero goes.
-pub fn queue_click(queue: &mut Vec<Queued>, nt: usize, delta: i64, bases: Option<String>) {
+/// nucleotide, bases and unit) adds to its steps, and a change that sums to zero goes.
+pub fn queue_click(
+    queue: &mut Vec<Queued>,
+    nt: usize,
+    delta: i64,
+    bases: Option<String>,
+    unpaired: bool,
+) {
     match queue.last_mut() {
-        Some(q) if q.0 == nt && q.2 == bases => q.1 += delta,
-        _ => queue.push((nt, delta, bases)),
+        Some(q) if q.0 == nt && q.2 == bases && q.3 == unpaired => q.1 += delta,
+        _ => queue.push((nt, delta, bases, unpaired)),
     }
     queue.retain(|q| q.1 != 0);
 }
@@ -952,9 +997,9 @@ pub fn queue_click(queue: &mut Vec<Queued>, nt: usize, delta: i64, bases: Option
 #[must_use]
 pub fn renumber_queue(queue: Vec<Queued>, map: &[i64]) -> (Vec<Queued>, Vec<usize>) {
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
-    for (nt, delta, bases) in queue {
+    for (nt, delta, bases, unpaired) in queue {
         match map.get(nt).and_then(|&j| usize::try_from(j).ok()) {
-            Some(j) => kept.push((j, delta, bases)),
+            Some(j) => kept.push((j, delta, bases, unpaired)),
             None => dropped.push(nt),
         }
     }

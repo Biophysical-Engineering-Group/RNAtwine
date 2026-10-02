@@ -226,28 +226,34 @@ fn the_worker_protocol_starts_answers_refuses_and_stops() {
 fn repeated_clicks_merge_and_opposite_ones_cancel() {
     let mut q = Vec::new();
     for _ in 0..3 {
-        queue_click(&mut q, 407, 1, None);
+        queue_click(&mut q, 407, 1, None, false);
     }
-    assert_eq!(q, vec![(407, 3, None)]);
+    assert_eq!(q, vec![(407, 3, None, false)]);
     // Other bases or another nucleotide are a new entry; the order is kept.
-    queue_click(&mut q, 407, 1, Some("AU".into()));
-    queue_click(&mut q, 12, -1, None);
+    queue_click(&mut q, 407, 1, Some("AU".into()), false);
+    queue_click(&mut q, 12, -1, None, false);
     assert_eq!(q.len(), 3);
     // +1 then -1 on the last entry leaves nothing to do, and it goes.
-    queue_click(&mut q, 12, 1, None);
-    assert_eq!(q, vec![(407, 3, None), (407, 1, Some("AU".into()))]);
+    queue_click(&mut q, 12, 1, None, false);
+    assert_eq!(q, vec![(407, 3, None, false), (407, 1, Some("AU".into()), false)]);
+    // A bulge click on the same nucleotide is its own entry, and merges with the next one.
+    queue_click(&mut q, 407, 1, Some("AU".into()), true);
+    queue_click(&mut q, 407, 1, Some("AU".into()), true);
+    assert_eq!(q.last(), Some(&(407, 2, Some("AU".into()), true)));
 }
 
 #[test]
 fn waiting_edits_follow_the_edit_s_renumbering_or_are_dropped() {
     // The edit removed nucleotide 2 and inserted one before old 5.
     let map = vec![0, 1, -1, 2, 3, 5, 6];
-    let (kept, dropped) =
-        renumber_queue(vec![(1, 1, None), (2, -1, None), (6, 2, Some("G".into()))], &map);
-    assert_eq!(kept, vec![(1, 1, None), (6, 2, Some("G".into()))]);
+    let (kept, dropped) = renumber_queue(
+        vec![(1, 1, None, false), (2, -1, None, false), (6, 2, Some("G".into()), false)],
+        &map,
+    );
+    assert_eq!(kept, vec![(1, 1, None, false), (6, 2, Some("G".into()), false)]);
     assert_eq!(dropped, vec![2]);
     // A nucleotide past the map is not trusted.
-    assert_eq!(renumber_queue(vec![(9, 1, None)], &map).1, vec![9]);
+    assert_eq!(renumber_queue(vec![(9, 1, None, false)], &map).1, vec![9]);
 }
 
 #[test]

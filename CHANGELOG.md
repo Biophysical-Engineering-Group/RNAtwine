@@ -6,6 +6,17 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Adjust adds unpaired nucleotides anywhere a pair is** (a bulge, for a new hinge). "+1 nt"
+  on a paired nucleotide (RNAtwine engine; `rnatwine adjust --edit NT:+1nt`) inserts one after
+  it on its strand, drawn flipped out of the helix with nothing else moved; repeated, it
+  lengthens the bulge, and -1 nt on its last nucleotide removes it. A saved pyFuRNAce design
+  gets the bulge in its `.json` as a one-column cell between the two halves of the split
+  Stem, and the replay is now refused unless its sequence is the edited design's.
+- **The quick relax says it is approximate.** After an edit in Adjust, the header over the
+  view reads `QUICK RELAX ... approximate; Relax on the top bar for the final model`, the
+  checkbox is "quick relax (fast, approximate)", and its hover text no longer claims the
+  energy lands within 1% of a full relax: from a carried shape it can settle where a relax
+  from the drawing does not go. `rnatwine adjust --quick` prints the same reminder.
 - **An agent skill for driving the CLI** (`.claude/skills/rnatwine/`): what to run for each
   task, how to read the report, and a helper script for batches, reports, pinned configs and
   C1' RMSD. Claude Code loads it in any session started in a clone; see the README.

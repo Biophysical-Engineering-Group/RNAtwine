@@ -135,6 +135,13 @@ faster than the calibration runs, which ran several at a time.
 
 Adjust changes lengths in a design: a base pair added to or removed from a helix (a stem or
 a dovetail), or an unpaired nucleotide in a linker, at the nucleotide selected in the view.
+On a paired nucleotide, **+1 nt** (RNAtwine engine) adds an unpaired nucleotide after it on
+its strand instead: a bulge, for a new hinge. The bulge is drawn flipped out of the helix,
+one ideal step from each neighbour, and nothing else moves; +1 nt on it again lengthens it as
+a linker, and -1 nt on its last nucleotide removes it, the flanking pairs stacking again. The
+relax stacks the two halves across a bulge as a coaxial seam, like any seam: in the
+2026-10-02 tests a 1- or 3-nt bulge bent its helix by 12-26 deg, and the halves stayed
+stacked. (`rnatwine adjust --edit NT:+1nt`.)
 Moving the spacing between crossovers away from multiples of 11 bp is how a design is made
 to curve, so no length is refused for that reason; whether it relaxes well is for the relax
 to show. Kissing-loop halves, alpha kissing-loop bulges, hairpin loops, locked motifs, and
@@ -164,6 +171,11 @@ every fixed motif a pyFuRNAce `.json` declares (tetraloops, aptamers...) are not
   steps in Elephant) or draws a linker without an open step (in 4arm_droplet it stretched a
   step to 1.49 units and put a new nucleotide on its neighbour); there the native drawing
   keeps every covalent step. A pyFuRNAce `.json` is not written by this engine; see Files.
+  A bulge is written into the saved `.json` as pyFuRNAce linkers are drawn by hand: its Stem
+  cell split at the bulge, with a one-column cell between the halves carrying the nucleotide
+  on the clicked strand's line and a bare backbone on the other. A bulge inside a Dovetail
+  cell has no such form; the save then writes the other files and says why there is no
+  `.json`.
 - **pyFuRNAce**: the user's own pyFuRNAce redraws the design from its `.json` after each edit,
   for a pyFuRNAce design only. It is also the only way to grow a dovetail back from length 0,
   which has no nucleotide to select.
@@ -213,8 +225,12 @@ the rigid-body stage, the domain-bend drive, the bending polish and the cage, re
 curvature-wall, axis-bend and twist-band continuations - and goes straight to the final
 relax. The model is the same bit for bit (each stage writes its assembled values back when it
 ends), so only the start differs; the curl polish and the stall kicks still follow a stalled
-relax. On a +1 bp edit of 6HB-C the relax took 5.5 s instead of 9.0 (energy +0.19%), and on
-the type-1 dimer 13.1 s instead of 25.6 (+0.88%), both converged with every loop formed. An
+relax. It is a fast, approximate look at each edit: from a carried shape it can settle where
+a relax from the drawing does not go, most often after several pairs are added in one place,
+and it can keep clashes the full relax resolves (or make some the full relax does not). An
+energy close to the full relax's does not mean the same structure. The header over the view
+says `QUICK RELAX ... approximate`; when the edits are done, Relax on the top bar relaxes the
+edited design from its drawing with every stage, and that is the result to use. An
 assembly's one-copy reference relax, from the drawing, runs every stage either way, and so
 does every conformer of a junction-state search (after an edit that breaks the kept state):
 a carried shape is in at most one of the states. Turn it off to run every stage after each
@@ -273,7 +289,8 @@ from the new drawing.
 **Without the app.** `rnatwine adjust <design> --edit NT:DELTA ... --out DIR [--relax
 [--quick]] [--pdb out.pdb]` runs the same path: each edit in turn, and with `--relax` a relax
 of the design first and one from the carried shape after each edit, each reported on one
-line; `--quick` makes those after the edits quick relaxes, as the tab's default.
+line; `--quick` makes those after the edits quick relaxes, as the tab's default, and ends
+with a reminder to relax the written design for the final model.
 
 ### UI invariants
 
