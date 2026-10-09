@@ -16,11 +16,20 @@ fn line_cell(first: usize, n: usize, step: f64, autopairing: bool) -> MotifCell 
         pairs: Vec::new(),
         n_missing_coords: 0,
         lock_coords: false,
+        measured: false,
     }
 }
 
 fn export_of(cells: Vec<MotifCell>, n_nt: usize) -> Export {
-    Export { version: "test".into(), cells, n_nt, n_sequence_verified: 0, n_sequence_failed: 0 }
+    Export {
+        version: "test".into(),
+        cells,
+        n_carried: 0,
+        n_nt,
+        n_sequence_verified: 0,
+        n_sequence_failed: 0,
+        seats: Vec::new(),
+    }
 }
 
 fn positions(n: usize) -> crate::geom::Positions {
@@ -141,6 +150,18 @@ fn a_cell_covering_too_much_of_the_design_is_skipped_with_its_span() {
         true,
         false,
     );
+    assert_eq!(p.report.locked.len(), 1);
+    assert!(p.report.skipped_span.is_empty());
+}
+
+#[test]
+fn a_measured_lock_is_caged_whatever_its_span() {
+    // An import's lock file is the structure as measured; a ribozyme's rigid core covers
+    // 37-40% of it. The same 40% cell drawn is skipped (above); measured, it is caged.
+    let mut e = export_of(vec![line_cell(0, 40, 0.6, false)], 100);
+    e.version = crate::io::locks::LOCKS_VERSION.into();
+    let p =
+        plan(&e, &HashSet::new(), &[], &BTreeSet::new(), &positions(100), 7.0, 9.0, true, false);
     assert_eq!(p.report.locked.len(), 1);
     assert!(p.report.skipped_span.is_empty());
 }
@@ -297,4 +318,22 @@ fn an_unphysical_declared_geometry_is_refused_rather_than_caged() {
     let v = &refused.report.refused_unphysical[0];
     assert!(!v.passes());
     assert!(v.line().contains("declared pair(s) outside"), "{}", v.line());
+}
+
+#[test]
+fn a_measured_cell_is_planned_first_and_a_drawn_cell_over_it_is_skipped() {
+    // An edited blueprint carries its import's locks as measured cells after the drawn ones;
+    // the measurement is the better authority, so it is caged and the drawing skipped.
+    let drawn = line_cell(0, 4, 0.6, false);
+    let mut lock = line_cell(2, 4, 0.6, false);
+    lock.measured = true;
+    let mut e = export_of(vec![drawn, lock], 100);
+    e.n_carried = 1;
+    let p = plan(&e, &HashSet::new(), &[], &BTreeSet::new(), &positions(100), 7.0, 9.0, true, true);
+    assert_eq!(p.report.locked.len(), 1);
+    assert_eq!(p.report.locked[0].sites, vec![2, 3, 4, 5]);
+    assert_eq!(p.report.n_measured, 1);
+    assert_eq!(p.report.skipped_overlap.len(), 1, "the drawn cell shares 2 and 3");
+    assert_eq!(p.report.n_declared, 1, "a carried lock is not a declared cell");
+    assert!(p.report.verdicts.is_empty(), "the measured cell is not validated");
 }

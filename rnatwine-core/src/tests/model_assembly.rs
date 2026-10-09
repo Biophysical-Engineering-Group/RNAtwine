@@ -931,3 +931,94 @@ fn a_facing_dimer_seats_each_half_the_offset_from_the_other_copys_complementary_
         assert!(body1[1] > c(&t, fwd)[1] + d, "{body1:?}");
     }
 }
+
+#[test]
+fn every_join_of_a_ring_keeps_its_declared_a_half_as_the_forward_column() {
+    // The closing join's `b` copy holds the lower index; the motif's first half must still
+    // lie on the `a` copy's forward range, as it does on every other join of the ring.
+    let base = fixture();
+    let copies = 3;
+    let (out, _) = replicate(&base, &ring(copies), PlacementOptions::default()).expect("a ring");
+    for k in 0..copies {
+        let next = (k + 1) % copies;
+        let kl = out
+            .pkf
+            .kissing_loops
+            .iter()
+            .find(|l| l.key == format!("x#{k}->x#{next}"))
+            .expect("the join is on the loop list");
+        assert_eq!(kl.fwd_range, (k * N, k * N + 2), "join {k}: the a half leads");
+        assert_eq!(kl.pairs[0], (k * N, next * N + 19), "join {k}: {:?}", kl.pairs);
+    }
+}
+
+#[test]
+fn only_copies_joined_alike_all_round_are_a_ring() {
+    use crate::model::assembly::not_a_ring;
+    let j = |a: usize, b: usize, s: &str| {
+        (JoinSite { copy: a, site: s.into() }, JoinSite { copy: b, site: s.into() })
+    };
+    fn ends(v: &[(JoinSite, JoinSite)]) -> Vec<(&JoinSite, &JoinSite)> {
+        v.iter().map(|(a, b)| (a, b)).collect()
+    }
+    let ring3 = [j(0, 1, "x"), j(1, 2, "x"), j(2, 0, "x")];
+    assert_eq!(not_a_ring(3, false, ends(&ring3)), None, "a closed ring of three");
+    let facing = [j(0, 1, "1"), j(1, 0, "1")];
+    assert_eq!(not_a_ring(2, false, ends(&facing)), None, "a dimer joined both ways");
+    let chain = [j(0, 1, "x"), j(1, 2, "x")];
+    let why = not_a_ring(3, false, ends(&chain)).expect("an open chain is not a ring");
+    assert!(why.contains("copy 1 loop \"x\" to copy 2"), "names the join with no image: {why}");
+    assert!(not_a_ring(2, false, ends(&facing[..1])).is_some(), "a dimer joined one way only");
+    assert!(not_a_ring(3, true, ends(&ring3)).is_some(), "a lattice");
+    assert!(not_a_ring(1, false, std::iter::empty()).is_some(), "one copy");
+}
+
+#[test]
+fn a_belt_turns_copy_0_about_the_join_screw_axis_with_no_rise() {
+    use crate::solve::symmetry::rodrigues;
+    // A lopsided copy, and a join motion that turns 142 deg about a tilted axis through
+    // (1, -2, 0.5) and rises -4 nm along it: the walk's copy 1.
+    let pos = Positions::from_rows(&[
+        [3.0, 0.0, 0.0],
+        [4.0, 1.0, 0.5],
+        [5.0, -0.5, 1.0],
+        [3.5, 2.0, -1.0],
+    ]);
+    let u = crate::linalg::normalized([0.3, 0.8, 0.52], 1e-12).expect("axis");
+    let c = [1.0, -2.0, 0.5];
+    let rj = rodrigues(u, 142_f64.to_radians());
+    let tj = add(sub(c, mat_vec(&rj, c)), scale(u, -4.0));
+    let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let poses = vec![(id, [0.0; 3]), (rj, tj)];
+    let centroid =
+        |pose: (Mat3, Vec3)| apply(pose, crate::linalg::mean(&pos.rows().collect::<Vec<_>>()));
+    let radius_of = |p: Vec3| {
+        let v = sub(p, c);
+        norm(sub(v, scale(u, dot(v, u))))
+    };
+    for want in [None, Some(7.5)] {
+        let (belt, info) = belt_poses(&pos, &poses, 3, want).expect("a belt");
+        assert!((info.join_turn_deg - 142.0).abs() < 1e-9, "turn {}", info.join_turn_deg);
+        assert!((info.join_rise_nm + 4.0).abs() < 1e-9, "rise {}", info.join_rise_nm);
+        let r = want.unwrap_or(info.natural_radius_nm);
+        let step = rodrigues(u, 120_f64.to_radians());
+        for k in 0..3 {
+            let g = centroid(belt[k]);
+            assert!((radius_of(g) - r).abs() < 1e-9, "copy {k} at {} nm, want {r}", radius_of(g));
+            // copy k + 1 is copy k turned 120 deg about the axis: no rise, same orientation
+            let next = belt[(k + 1) % 3];
+            let want_r = matmul(&step, &belt[k].0);
+            for (a, b) in next.0.iter().flatten().zip(want_r.iter().flatten()) {
+                assert!((a - b).abs() < 1e-9, "copy {k}: orientation not the turned one");
+            }
+            let g_next = centroid(next);
+            let want_g = add(mat_vec(&step, sub(g, c)), c);
+            assert!(norm(sub(g_next, want_g)) < 1e-9, "copy {k}: centroid not the turned one");
+        }
+        // copy 0 keeps the walk's orientation; only its distance from the axis changes
+        for (a, b) in belt[0].0.iter().flatten().zip(id.iter().flatten()) {
+            assert!((a - b).abs() < 1e-12);
+        }
+    }
+    assert!(belt_poses(&pos, &poses, 2, None).is_none(), "a dimer is placed facing, not on a belt");
+}

@@ -188,3 +188,38 @@ fn quick_start_changes_nothing_from_the_drawing() {
         .zip(b.pos.rows())
         .all(|(p, q)| p.iter().zip(q).all(|(u, v)| u.to_bits() == v.to_bits())));
 }
+
+#[test]
+fn ring_closure_gives_every_copy_the_restraints_any_copy_carries() {
+    // Three copies of a three-site chain on a ring; a brace present in copy 1 only, a joint
+    // edge from copy 2 to copy 0 only, and a triple in copy 0 only.
+    let mut rows = Vec::new();
+    for k in 0..3 {
+        let th = std::f64::consts::TAU * k as f64 / 3.0;
+        let (s, c) = th.sin_cos();
+        for p in [[2.0, 0.0, 0.0], [2.5, 0.3, 0.0], [3.0, 0.1, 0.2]] {
+            rows.push([c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]);
+        }
+    }
+    let p0 = Positions::from_rows(&rows);
+    let chain: Vec<(usize, usize)> =
+        (0..3).flat_map(|k| [(3 * k, 3 * k + 1), (3 * k + 1, 3 * k + 2)]).collect();
+    let mut m =
+        crate::solve::ElasticModel::new(p0, chain, &[10.0], None, vec![], &[], None).unwrap();
+    append_struts(&mut m, &[(3, 5), (8, 0)], &[0.9, 1.1], &[5.0, 7.0]);
+    m.append_bend_triples(&[(0, 1, 2)], &[2.0]).unwrap();
+    let (e, t) = ring_close_restraints(&mut m, 3, 3).unwrap();
+    assert_eq!((e, t), (4, 2), "two missing images of each edge, two of the triple");
+    let has = |a: usize, b: usize| {
+        m.stretch
+            .edges
+            .iter()
+            .filter(|&&(i, j)| (i.min(j), i.max(j)) == (a.min(b), a.max(b)))
+            .count()
+    };
+    for (a, b) in [(0, 2), (3, 5), (6, 8), (2, 3), (5, 6), (8, 0)] {
+        assert_eq!(has(a, b), 1, "edge {a}-{b}");
+    }
+    let again = ring_close_restraints(&mut m, 3, 3).unwrap();
+    assert_eq!(again, (0, 0), "a closed set gains nothing");
+}

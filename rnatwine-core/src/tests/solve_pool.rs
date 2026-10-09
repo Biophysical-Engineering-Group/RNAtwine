@@ -106,7 +106,10 @@ fn small_models_serial_threads_and_single_terms_stay_serial() {
         2,
         "no more workers than terms beside the caller's"
     );
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 2), 1, "a core is left for the caller");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 8), 3, "the caller and its workers take half the cores");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 4), 1);
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 3), 0, "half of three cores is the caller's own");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 2), 0);
     assert_eq!(workers_for(POOL_MIN_NT, 8, 1), 0);
     let marked = std::thread::spawn(|| {
         set_serial_on_this_thread(true);

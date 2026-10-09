@@ -22,6 +22,8 @@
 //!   built on ([`LOCK_MIN_UNPAIRED`]), and every small-molecule ligand's pocket. Each lock
 //!   takes every unpaired run it touches, whole, and the paired nucleotides flanking them, so
 //!   it meets the model only at its stems and keeps its orientation to them. Their input atoms are kept beside the design for the atomistic export.
+//!   Under [`CageScheme::Interactions`] the locks follow the interaction network instead:
+//!   one per rigid cluster of an interaction module (`interaction_locks`).
 //!
 //! Long-form notes: docs/pdb_import.md
 
@@ -33,7 +35,7 @@ use rnatwine_core::geom::Vec3;
 use rnatwine_core::io::infer::{self, InferredLoop, LoopSource};
 use rnatwine_core::io::kl_context;
 use rnatwine_core::io::write_design::{self, DesignOut, DesignPaths, HalfLoop};
-use rnatwine_pdb::{oxframe, pdbread};
+use rnatwine_pdb::{contacts, oxframe, pdbread};
 
 /// A PDB whose every residue sits wholly on its oxRNA template within this, A (backbone
 /// included, [`oxframe::placement_rms`]), is oxRNA's own export.
@@ -52,6 +54,23 @@ pub const LOCK_CONTACT_A: f64 = 3.6;
 pub const LOCK_MIN_UNPAIRED: usize = 9;
 /// Nucleotides with a heavy atom this close to a ligand's form its pocket, A.
 pub const LOCK_LIGAND_A: f64 = 4.5;
+/// An interaction module is locked at this many anchored nucleotides: one more than the
+/// largest module of the cryo-EM origami deposits (5, 7PTK), below the tetraloop-receptor
+/// dock of P4-P6 (7, PDB 1GID).
+pub const LOCK_MIN_MODULE_ANCHORED: usize = 6;
+/// A module's piece within one rigid cluster is locked at this many anchored nucleotides.
+pub const LOCK_MIN_PIECE_ANCHORED: usize = 3;
+/// Bars per contact in the rigidity count: an H-bond is a hinge about the donor-acceptor
+/// axis (5); a stack, and each strand of a stem's pair step, a weld (6); a seam stack (two
+/// stem nucleotides that are not a pair step: across a bulge or junction) a planar contact
+/// (3); a covalent link the one constraint a five-torsion chain transmits (1).
+pub const HBOND_BARS: usize = 5;
+/// See [`HBOND_BARS`].
+pub const STACK_BARS: usize = 6;
+/// See [`HBOND_BARS`].
+pub const SEAM_STACK_BARS: usize = 3;
+/// See [`HBOND_BARS`].
+pub const LINK_BARS: usize = 1;
 
 /// A region locked at its imported geometry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +80,37 @@ pub struct Lock {
     /// Base contacts the pairs do not account for, design index pairs.
     pub contacts: Vec<(usize, usize)>,
     pub reason: String,
+}
+
+/// How regions no stem, loop or library motif explains are held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CageScheme {
+    /// Clusters of unexplained base contacts with at least [`LOCK_MIN_UNPAIRED`] unpaired
+    /// nucleotides, each locked whole.
+    #[default]
+    Contacts,
+    /// Interaction modules split by rigidity (`interaction_locks`; docs/pdb_import.md).
+    Interactions,
+}
+
+impl CageScheme {
+    /// `contacts` or `interactions`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Contacts => "contacts",
+            Self::Interactions => "interactions",
+        }
+    }
+
+    /// Reads [`Self::name`].
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "contacts" => Ok(Self::Contacts),
+            "interactions" => Ok(Self::Interactions),
+            _ => bail!("cage scheme {s:?}: expected contacts or interactions"),
+        }
+    }
 }
 
 /// What is being imported.
@@ -138,6 +188,8 @@ pub struct ImportOptions {
     /// Design indices never locked: a lock holding any of them is declined, not laid, and the
     /// region gets the model's own restraints ([`parse_unlock`] reads `first-last`).
     pub unlock: Vec<usize>,
+    /// How unexplained regions are locked.
+    pub cage: CageScheme,
 }
 
 /// A strand break and why.
@@ -198,6 +250,8 @@ pub struct ImportReport {
     pub dot_bracket: String,
     /// Locks found but declined by [`ImportOptions::unlock`].
     pub locks_declined: Vec<Lock>,
+    /// The scheme the locks were found by.
+    pub cage: CageScheme,
 }
 
 /// The design before it is written: 5'-to-3' strands, consecutive.
@@ -679,8 +733,9 @@ fn is_base_atom(name: &str) -> bool {
     )
 }
 
-/// The locks of a structure read from atoms, given all its pairs (stems and loops).
-fn find_locks(st: &Staged, pairs: &[(usize, usize)]) -> Vec<Lock> {
+/// The locks of a structure read from atoms, given all its pairs (stems and loops). Without
+/// `contact_clusters`, only the ligand pockets.
+fn find_locks(st: &Staged, pairs: &[(usize, usize)], contact_clusters: bool) -> Vec<Lock> {
     let n = st.atoms.len();
     if n == 0 {
         return Vec::new();
@@ -747,8 +802,11 @@ fn find_locks(st: &Staged, pairs: &[(usize, usize)]) -> Vec<Lock> {
         }
     }
     let mut cells: Vec<(std::collections::BTreeSet<usize>, String)> = Vec::new();
-    let clusters: Vec<std::collections::BTreeSet<usize>> =
-        members.into_values().map(|v| v.into_iter().collect()).collect();
+    let clusters: Vec<std::collections::BTreeSet<usize>> = if contact_clusters {
+        members.into_values().map(|v| v.into_iter().collect()).collect()
+    } else {
+        Vec::new()
+    };
     for c in &clusters {
         let un = c.iter().filter(|&&x| !paired[x]).count();
         if un >= LOCK_MIN_UNPAIRED {
@@ -840,6 +898,213 @@ fn find_locks(st: &Staged, pairs: &[(usize, usize)]) -> Vec<Lock> {
             Lock { sites: c.into_iter().collect(), contacts, reason }
         })
         .collect()
+}
+
+/// The locks of a structure read from atoms by its interaction network. Library loops (each
+/// half's unpaired run, flanks included) are their templates' and take no part. Every other
+/// unpaired nucleotide that is anchored (an H-bond to a non-neighbour, phosphate oxygens
+/// aside, or a stack on one) or stacked joins a module with those it contacts or is linked
+/// to, through the stem pairs it touches. A module with [`LOCK_MIN_MODULE_ANCHORED`]
+/// anchored nucleotides is split by rigid component ([`rigidity::rigid_components`], bars as
+/// [`HBOND_BARS`] says); a piece with [`LOCK_MIN_PIECE_ANCHORED`] is locked with the stem
+/// nucleotides of its component that it touches, their partners, and any unpaired
+/// nucleotide between two of its sites. A piece's free neighbours and other pieces stay to
+/// the model.
+fn interaction_locks(st: &Staged, stems: &[(usize, usize)], loops: &[InferredLoop]) -> Vec<Lock> {
+    use rnatwine_core::analysis::rigidity;
+    use std::collections::{BTreeMap, BTreeSet};
+    let n = st.atoms.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let linked = st.linked();
+    let link =
+        |a: usize, b: usize| a.abs_diff(b) == 1 && linked.get(a.min(b)).copied().unwrap_or(false);
+    let mut partner: BTreeMap<usize, usize> = BTreeMap::new();
+    for &(i, j) in stems {
+        partner.insert(i, j);
+        partner.insert(j, i);
+    }
+    let stem = |x: usize| partner.contains_key(&x);
+    let mut library: BTreeSet<usize> = BTreeSet::new();
+    for l in loops {
+        for (a, b) in [l.fwd, l.rev] {
+            let (mut lo, mut hi) = (a, b);
+            while lo > 0 && linked[lo - 1] && !stem(lo - 1) {
+                lo -= 1;
+            }
+            while hi + 1 < n && linked[hi] && !stem(hi + 1) {
+                hi += 1;
+            }
+            library.extend(lo..=hi);
+        }
+    }
+    let free: BTreeSet<usize> = (0..n).filter(|&x| !stem(x) && !library.contains(&x)).collect();
+    let found = contacts::contacts(&st.atoms, &st.seq);
+    let used: Vec<&contacts::Contact> =
+        found.iter().filter(|c| !c.touches_phosphate() && !link(c.i, c.j)).collect();
+    let stacks: Vec<&contacts::Contact> =
+        found.iter().filter(|c| matches!(c.kind, contacts::ContactKind::Stack { .. })).collect();
+    // Rigidity: contacts, stem pair steps and covalent links as bars.
+    let pair_set: BTreeSet<(usize, usize)> =
+        stems.iter().map(|&(i, j)| (i.min(j), i.max(j))).collect();
+    let mut steps: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &(i, j) in &pair_set {
+        if j >= 2 && pair_set.contains(&(i + 1, j - 1)) && linked[i] && linked[j - 1] {
+            steps.insert((i, i + 1));
+            steps.insert((j - 1, j));
+        }
+    }
+    let mut bars: Vec<(usize, usize, usize)> = Vec::new();
+    for c in &used {
+        if matches!(c.kind, contacts::ContactKind::HBond { .. }) {
+            bars.push((c.i, c.j, HBOND_BARS));
+        }
+    }
+    for c in &stacks {
+        let seam = stem(c.i) && stem(c.j) && !steps.contains(&(c.i.min(c.j), c.i.max(c.j)));
+        bars.push((c.i, c.j, if seam { SEAM_STACK_BARS } else { STACK_BARS }));
+    }
+    bars.extend(steps.iter().map(|&(a, b)| (a, b, STACK_BARS)));
+    bars.extend((0..n.saturating_sub(1)).filter(|&k| linked[k]).map(|k| (k, k + 1, LINK_BARS)));
+    let comp = rigidity::rigid_components(n, &bars);
+    // Modules over anchored and stacked unpaired nucleotides, joined through stem pairs.
+    let mut touch: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for c in used.iter().chain(&stacks) {
+        touch.entry(c.i).or_default().insert(c.j);
+        touch.entry(c.j).or_default().insert(c.i);
+    }
+    let anchored: BTreeSet<usize> = free
+        .iter()
+        .copied()
+        .filter(|&x| touch.get(&x).is_some_and(|t| t.iter().any(|&y| !link(x, y))))
+        .collect();
+    let stacked: BTreeSet<usize> =
+        stacks.iter().flat_map(|c| [c.i, c.j]).filter(|x| free.contains(x)).collect();
+    let members: BTreeSet<usize> = anchored.union(&stacked).copied().collect();
+    let mut root: Vec<usize> = (0..2 * n).collect();
+    fn find(root: &mut [usize], mut x: usize) -> usize {
+        while root[x] != x {
+            root[x] = root[root[x]];
+            x = root[x];
+        }
+        x
+    }
+    // Node of a stem nucleotide: its pair, as n + the pair's 5' index.
+    let node = |y: usize| if stem(y) { n + y.min(partner[&y]) } else { y };
+    for &x in &members {
+        let near = touch.get(&x).into_iter().flatten().copied();
+        let along = [x.wrapping_sub(1), x + 1].into_iter().filter(|&y| y < n && link(x, y));
+        for y in near.chain(along) {
+            if members.contains(&y) || stem(y) {
+                let (a, b) = (find(&mut root, x), find(&mut root, node(y)));
+                root[a] = b;
+            }
+        }
+    }
+    let mut modules: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &x in &members {
+        modules.entry(find(&mut root, x)).or_default().push(x);
+    }
+    let mut locks = Vec::new();
+    for module in modules.values() {
+        let n_anchored = module.iter().filter(|x| anchored.contains(x)).count();
+        if n_anchored < LOCK_MIN_MODULE_ANCHORED {
+            continue;
+        }
+        let mut by_comp: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for &x in module {
+            by_comp.entry(comp[x]).or_default().insert(x);
+        }
+        for (c, mem) in by_comp {
+            let k = mem.iter().filter(|x| anchored.contains(x)).count();
+            if k < LOCK_MIN_PIECE_ANCHORED {
+                continue;
+            }
+            let mut sites = mem.clone();
+            for &x in &mem {
+                let near = touch.get(&x).into_iter().flatten().copied();
+                let along = [x.wrapping_sub(1), x + 1].into_iter().filter(|&y| y < n && link(x, y));
+                for y in near.chain(along) {
+                    if stem(y) && comp[y] == c {
+                        sites.insert(y);
+                        sites.insert(partner[&y]);
+                    }
+                }
+            }
+            loop {
+                let fill: Vec<usize> = free
+                    .iter()
+                    .copied()
+                    .filter(|&x| {
+                        !sites.contains(&x)
+                            && x > 0
+                            && link(x - 1, x)
+                            && link(x, x + 1)
+                            && sites.contains(&(x - 1))
+                            && sites.contains(&(x + 1))
+                    })
+                    .collect();
+                if fill.is_empty() {
+                    break;
+                }
+                sites.extend(fill);
+            }
+            let inside: Vec<(usize, usize)> = used
+                .iter()
+                .chain(&stacks)
+                .filter(|c| sites.contains(&c.i) && sites.contains(&c.j))
+                .map(|c| (c.i.min(c.j), c.i.max(c.j)))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let n_hb = used
+                .iter()
+                .filter(|c| {
+                    matches!(c.kind, contacts::ContactKind::HBond { .. })
+                        && sites.contains(&c.i)
+                        && sites.contains(&c.j)
+                })
+                .count();
+            let n_st =
+                stacks.iter().filter(|c| sites.contains(&c.i) && sites.contains(&c.j)).count();
+            locks.push(Lock {
+                reason: format!(
+                    "rigid interaction cluster: {k} anchored of {} unpaired nucleotides, \
+                     {n_hb} H-bonds, {n_st} stacks",
+                    mem.len()
+                ),
+                sites: sites.into_iter().collect(),
+                contacts: inside,
+            });
+        }
+    }
+    merge_locks(locks, Vec::new())
+}
+
+/// `a` and `b` as one list, overlapping locks merged (sites and contacts united, reasons
+/// joined).
+fn merge_locks(a: Vec<Lock>, b: Vec<Lock>) -> Vec<Lock> {
+    let mut out: Vec<Lock> = Vec::new();
+    for l in a.into_iter().chain(b) {
+        let mut cur = l;
+        while let Some(k) =
+            out.iter().position(|m| m.sites.iter().any(|s| cur.sites.binary_search(s).is_ok()))
+        {
+            let m = out.remove(k);
+            let mut sites: Vec<usize> = m.sites.into_iter().chain(cur.sites).collect();
+            sites.sort_unstable();
+            sites.dedup();
+            let mut contacts: Vec<(usize, usize)> =
+                m.contacts.into_iter().chain(cur.contacts).collect();
+            contacts.sort_unstable();
+            contacts.dedup();
+            cur = Lock { sites, contacts, reason: format!("{}; {}", m.reason, cur.reason) };
+        }
+        out.push(cur);
+    }
+    out.sort_by_key(|l| l.sites.first().copied().unwrap_or(0));
+    out
 }
 
 /// Nucleotides a ligand is carried by at export: those with a heavy atom within
@@ -1082,9 +1347,14 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     let candidates = connector_candidates(&st, &stems, &loops, lo, hi + 3);
     let all_pairs: Vec<(usize, usize)> =
         stems.iter().copied().chain(loops.iter().flat_map(InferredLoop::pairs)).collect();
-    let (locks, locks_declined): (Vec<Lock>, Vec<Lock>) = find_locks(&st, &all_pairs)
-        .into_iter()
-        .partition(|l| !l.sites.iter().any(|s| opts.unlock.contains(s)));
+    let found = match opts.cage {
+        CageScheme::Contacts => find_locks(&st, &all_pairs, true),
+        CageScheme::Interactions => {
+            merge_locks(interaction_locks(&st, &stems, &loops), find_locks(&st, &all_pairs, false))
+        }
+    };
+    let (locks, locks_declined): (Vec<Lock>, Vec<Lock>) =
+        found.into_iter().partition(|l| !l.sites.iter().any(|s| opts.unlock.contains(s)));
     let name = opts.name.clone().unwrap_or_else(|| {
         input
             .path()
@@ -1184,6 +1454,7 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
         patches: st.patches.clone(),
         dot_bracket,
         locks_declined,
+        cage: opts.cage,
     };
     let manifest = render_manifest(input, &report, &st);
     std::fs::write(&report.manifest, manifest)
@@ -1236,6 +1507,9 @@ fn render_manifest(input: &Input, r: &ImportReport, st: &Staged) -> String {
     sm.insert("stem_pairs".into(), int(r.stems.len()));
     sm.insert("loops".into(), int(r.loops.len()));
     sm.insert("connector_sites".into(), int(r.halves.len()));
+    if r.cage != CageScheme::Contacts {
+        sm.insert("cage".into(), V::String(r.cage.name().into()));
+    }
     if let Some((m, x)) = r.fit_rms {
         sm.insert("template_fit_rms_median_A".into(), V::Float((m * 1e4).round() / 1e4));
         sm.insert("template_fit_rms_max_A".into(), V::Float((x * 1e4).round() / 1e4));

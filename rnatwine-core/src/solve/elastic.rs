@@ -293,6 +293,9 @@ pub struct ElasticModel {
     pub ss_ceiling: Vec<Option<f64>>,
     /// The optional physics terms.
     pub terms: OptionalTerms,
+    /// When set, [`relax_observed`] solves over copy 0's coordinates alone, every other copy
+    /// its image ([`crate::solve::symmetry`]); the energy is still the whole assembly's.
+    pub symmetry: Option<crate::solve::symmetry::CyclicSymmetry>,
     /// One gradient buffer per attached term, kept between evaluations so a large
     /// assembly does not allocate and page in fresh buffers on every one.
     scratch: Vec<Vec<f64>>,
@@ -403,6 +406,7 @@ impl ElasticModel {
             wall: Vec::new(),
             ss_ceiling: Vec::new(),
             terms: OptionalTerms::default(),
+            symmetry: None,
             scratch: Vec::new(),
         })
     }
@@ -688,6 +692,7 @@ impl ElasticModel {
             wall: Vec::new(),
             ss_ceiling: Vec::new(),
             terms: OptionalTerms::default(),
+            symmetry: None,
             scratch: Vec::new(),
         }
     }
@@ -1042,6 +1047,8 @@ pub enum RelaxOutcome {
 
 /// [`relax`] with an observer, for progress reporting and cancellation.
 /// The observer sees the free-variable vector only; fixed rows aren't in it.
+/// Under [`ElasticModel::symmetry`] the variables are copy 0's coordinates and the result is
+/// exactly symmetric; the observer sees every copy, and `fixed` must be empty.
 /// Errors: as [`relax`].
 pub fn relax_observed<O>(
     model: &mut ElasticModel,
@@ -1069,6 +1076,18 @@ where
                 "fixed index {i} is out of range for {n} vertices"
             )));
         }
+    }
+    if let Some(sym) = model.symmetry.clone() {
+        if !fixed.is_empty() || sym.copies * sym.copy_nt != n {
+            return Err(Error::Inconsistent(format!(
+                "a symmetric solve holds no vertex fixed and covers every site: {} fixed, {} \
+                 copies of {} for {n} sites",
+                fixed.len(),
+                sym.copies,
+                sym.copy_nt
+            )));
+        }
+        return relax_symmetric(model, &pos, &sym, opt, per_vertex, obs);
     }
     if let Some(t) = fixed_targets {
         if t.len() != fixed.len() {
@@ -1141,7 +1160,104 @@ where
         .iter()
         .flat_map(|&i| (0..3).map(move |c| i * 3 + c))
         .fold(0.0_f64, |m, k| m.max(eg.grad[k].abs()));
+    Ok(RelaxOutcome::Completed(Box::new(relax_result(
+        &res, final_pos, eg, grad_norm, energy0, grad_norm0,
+    ))))
+}
 
+/// [`relax_observed`] under `sym`: L-BFGS over copy 0's coordinates, each evaluation the whole
+/// assembly's energy at the expansion and its gradient folded back onto copy 0. The start is
+/// copy 0's rows of `pos`, expanded; the gradient norms reported are the whole assembly's.
+fn relax_symmetric<O>(
+    model: &mut ElasticModel,
+    pos: &Positions,
+    sym: &crate::solve::symmetry::CyclicSymmetry,
+    opt: &crate::solve::lbfgs::Options,
+    per_vertex: bool,
+    obs: &mut O,
+) -> Result<RelaxOutcome>
+where
+    O: crate::solve::lbfgs::Observer + ?Sized,
+{
+    let x0 = sym.copy0(pos);
+    let mut work = pos.clone();
+    sym.expand(&x0, &mut work);
+    let eg0 = model.energy_gradient_full(&work, false, false);
+    let (energy0, grad_norm0) = (eg0.energy, eg0.grad_inf());
+    let res = {
+        let work_ref = &mut work;
+        let mut seen = Expanded { sym, outer: obs, full: pos.clone() };
+        model.with_evaluator(|eval| {
+            crate::solve::lbfgs::minimize_observed(
+                |x: &[f64], g: &mut [f64]| {
+                    sym.expand(x, work_ref);
+                    let out = eval(work_ref);
+                    sym.fold(&out.grad, g);
+                    out.energy
+                },
+                &x0,
+                opt,
+                &mut seen,
+            )
+        })
+    };
+    let res = match res {
+        crate::solve::lbfgs::Outcome::Completed(r) => *r,
+        crate::solve::lbfgs::Outcome::Cancelled { n_iter, n_fev } => {
+            return Ok(RelaxOutcome::Cancelled { n_iter, n_fev })
+        }
+    };
+    let mut final_pos = pos.clone();
+    sym.expand(&res.x, &mut final_pos);
+    let eg = model.energy_gradient_full(&final_pos, per_vertex, false);
+    let grad_norm = eg.grad_inf();
+    Ok(RelaxOutcome::Completed(Box::new(relax_result(
+        &res, final_pos, eg, grad_norm, energy0, grad_norm0,
+    ))))
+}
+
+/// The observer of a symmetric solve, handed every copy rather than copy 0's variables.
+struct Expanded<'a, O: ?Sized> {
+    sym: &'a crate::solve::symmetry::CyclicSymmetry,
+    outer: &'a mut O,
+    full: Positions,
+}
+
+impl<O: crate::solve::lbfgs::Observer + ?Sized> crate::solve::lbfgs::Observer for Expanded<'_, O> {
+    fn on_iterate(
+        &mut self,
+        p: &crate::solve::lbfgs::Progress<'_>,
+    ) -> crate::solve::lbfgs::Control {
+        let want = self.outer.wants_x(p.n_iter);
+        if want {
+            self.sym.expand(p.x, &mut self.full);
+        }
+        let x: &[f64] = if want { self.full.as_slice() } else { &[] };
+        self.outer.on_iterate(&crate::solve::lbfgs::Progress { x, ..*p })
+    }
+
+    fn wants_x(&self, n_iter: usize) -> bool {
+        self.outer.wants_x(n_iter)
+    }
+
+    fn on_phase(&mut self, phase: &str) {
+        self.outer.on_phase(phase);
+    }
+
+    fn on_checkpoint(&mut self, name: &str) -> crate::solve::lbfgs::Control {
+        self.outer.on_checkpoint(name)
+    }
+}
+
+/// A finished solve's record from the minimiser's result and the final evaluation.
+fn relax_result(
+    res: &crate::solve::lbfgs::Result_,
+    pos: Positions,
+    eg: EnergyGradient,
+    grad_norm: f64,
+    energy0: f64,
+    grad_norm0: f64,
+) -> RelaxResult {
     // `ok` is finiteness of the energy, NOT the minimiser's success flag;
     // `termination`'s stationary-point reclassification needs both.
     let ok = eg.energy.is_finite();
@@ -1151,10 +1267,9 @@ where
         up.contains("ITERATION") && up.contains("LIMIT")
     };
     let termination = crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_norm));
-
     let mut out = RelaxResult {
         ok,
-        pos: final_pos,
+        pos,
         energy: eg.energy,
         energy0,
         grad_norm,
@@ -1167,7 +1282,7 @@ where
         per_vertex_energy: eg.per_vertex,
     };
     out.stalled = out.stall_by_ratio();
-    Ok(RelaxOutcome::Completed(Box::new(out)))
+    out
 }
 
 /// Scalar-or-array broadcast for `k_edge` / `k_bend`.

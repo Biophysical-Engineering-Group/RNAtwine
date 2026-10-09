@@ -162,6 +162,8 @@ pub fn read_beside(
             pairs,
             n_missing_coords: 0,
             lock_coords: false,
+            measured: drawn.is_none()
+                || e.get("measured").and_then(toml::Value::as_bool).unwrap_or(false),
         });
     }
     notes.push(format!("{} imported motif lock(s) read from {}", cells.len(), path.display()));
@@ -170,9 +172,11 @@ pub fn read_beside(
         Some(Export {
             version: drawn.unwrap_or_else(|| LOCKS_VERSION.into()),
             cells,
+            n_carried: 0,
             n_nt: n,
             n_sequence_verified: n_cells,
             n_sequence_failed: 0,
+            seats: Vec::new(),
         }),
         notes,
     ))

@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_six_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -79,7 +79,13 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_six_fields() {
     // `propeller_scale` IS here: 0.15 adopted, the legacy set pinned at the 0.25 its
     // references carry. `assembly_facing` and `xo_stage` ARE here: the facing dimer placement
     // and the final crossover stage are adopted, the legacy set places by the join fit and
-    // runs one relax. A thirty-seventh means an
+    // runs one relax. `propeller_live_shaft` IS here: the adopted set reads each propeller
+    // shaft from the current coordinates, the references were generated with it fixed at
+    // build. `assembly_symmetric` IS here: rings are solved exactly symmetric in the adopted
+    // set, the legacy set solves every copy on its own. `assembly_belt` IS here: a ring starts
+    // on a belt about its join's axis in the adopted set, at the walk in the legacy one.
+    // `kl_cage_ramp_converge` IS here: an assembly's ramp stages converge in the adopted set and
+    // stop at their cap in the legacy one. A forty-first means an
     // adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
@@ -91,12 +97,14 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_six_fields() {
         differ,
         [
             "akl_unit",
+            "assembly_belt",
             "assembly_expand",
             "assembly_facing",
             "assembly_junction_states",
             "assembly_palindromic_sites",
             "assembly_place_all_joins",
             "assembly_reference",
+            "assembly_symmetric",
             "axis_bend",
             "axis_bend_onset_deg",
             "backbone_wall",
@@ -114,12 +122,14 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_six_fields() {
             "k_stack_scale",
             "kl_bkl_motif",
             "kl_cage_ramp",
+            "kl_cage_ramp_converge",
             "kl_flank_motif",
             "kl_template_source",
             "kl_weld_motif",
             "loop_roles_default",
             "motif_lock",
             "motif_lock_validate",
+            "propeller_live_shaft",
             "propeller_scale",
             "stack_fit",
             "stall_kicks",
@@ -264,7 +274,7 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `motif_lock_validate` (refuse a cage whose declared geometry is unphysical): 131.
     // `motif_boundary_brace` (ideal-duplex rests where a cage meets its helix): 132.
     // `motif_capsule` (a steric envelope of the caged motif's own width): 133.
-    // `assembly_expand` (open the copies out to clearance before relaxing): 134.
+    // `assembly_expand` (a single ring starts from the principal-axis ring construction): 134.
     // `assembly_palindromic_sites` (join a half-declared palindromic loop): 135.
     // `assembly_join_duplex` (straight register for a synthesised join): 136.
     // `min_kl_bp` (closing-restraint floor, split off the stack floor): 137.
@@ -289,7 +299,13 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `assembly_facing`, `assembly_facing_offset_nm` (the facing dimer placement), `xo_stage`,
     // `xo_final`, `xo_bend_k`, `xo_propeller_offset_deg`, `xo_propeller_scale` (the final
     // crossover stage): 157.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 157);
+    // `aptamer_motif` (a library aptamer at its reference deposit's geometry): 158.
+    // `seat_drawn_cells` (a cell drawn between carried cells moved onto them): 159.
+    // `assembly_symmetric` (an assembly solved as an exact ring): 160.
+    // `assembly_belt`, `assembly_belt_radius_nm` (a ring started on a belt about its join's
+    // axis): 162. `kl_cage_ramp_converge` (an assembly's ramp stages run to convergence): 163.
+    // `clasp_joins` (a loop joined between copies counted as a clasp): 164.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 164);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -350,8 +366,10 @@ fn no_field_of_flags_is_missing_from_the_table() {
     // + curl_polish: 101, + capsule_chain_local: 102;
     // + junction_state_workers, junction_state_cut: 104, + quick_start: 105;
     // + assembly_facing, assembly_facing_offset_nm, xo_stage, xo_final, xo_bend_k,
-    // xo_propeller_offset_deg, xo_propeller_scale: 112.
-    assert_eq!(fields.len(), 112, "the in-scope flag count moved");
+    // xo_propeller_offset_deg, xo_propeller_scale: 112, + aptamer_motif: 113,
+    // + seat_drawn_cells: 114, + assembly_symmetric: 115, + assembly_belt,
+    // assembly_belt_radius_nm: 117, + kl_cage_ramp_converge: 118, + clasp_joins: 119.
+    assert_eq!(fields.len(), 119, "the in-scope flag count moved");
 }
 
 #[test]
@@ -475,9 +493,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        110,
-        "rendered {} keys; 110 in-scope flags render unconditionally \
-             (112 minus the two reference paths, which are None here)",
+        117,
+        "rendered {} keys; 117 in-scope flags render unconditionally \
+             (119 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -485,7 +503,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 112);
+    assert_eq!(f.to_toml_table().len(), 119);
 }
 
 #[test]
@@ -645,6 +663,7 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     assert!(!l.kl_bkl_motif);
     assert_eq!(l.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
     assert!(!l.kl_cage_ramp, "the legacy set has no motif cage to ramp");
+    assert!(!l.kl_cage_ramp_converge, "nor converged ramp stages");
     assert_eq!(l.crossover_rest_source, CrossoverRestSource::Inferred);
     assert!(!l.backbone_wall, "the references were generated without the covalent wall");
     assert!(!l.coaxial_seam_stack, "the references were generated with hinged seams");
@@ -653,6 +672,7 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     assert!(!l.axis_bend, "the references predate the axis-bend harmonic");
     assert!(!l.crossover_uncapped, "and the uncapped crossover angle term");
     assert!(!l.motif_lock, "and the design export the declared-motif cage reads");
+    assert!(!l.propeller_live_shaft, "and each propeller shaft fixed at build");
     let restored = Flags {
         axis_bend: true,
         crossover_uncapped: true,
@@ -691,6 +711,10 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         capsule_chain_local: true,
         assembly_facing: true,
         xo_stage: true,
+        propeller_live_shaft: true,
+        assembly_symmetric: true,
+        assembly_belt: true,
+        kl_cage_ramp_converge: true,
         ..l
     };
     assert_eq!(restored, Flags::adopted());

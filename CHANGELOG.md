@@ -6,6 +6,237 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **A loop joined between copies is no longer a clasp** (`clasp_joins`, off). `clasp_scale`
+  (0.01) softens a clasp's hinge so a loop pulling shut within a copy can drag its junction
+  into the conformer it needs; a joined loop pulls nothing through its own tile, and softening
+  it only freed the arms that set how the copies sit. The 6HB-C young (type-2) dimer had relaxed
+  lower inside out (walk 563.5 against facing 616.8 pN·nm), and its facing offsets ended within
+  1.7-4.7 pN·nm of each other, so which one the search kept was set by the ramp protocol.
+  With joins at full stiffness and converged ramp stages: type-2 facing 679.68 (kept 5 nm)
+  and walk 679.23 reach the same arrangement, 0.84 and 0.87 nm from 9ZCC by shape (0.88
+  before), barrels 11.9 nm apart (PDB 9.9) at 6 deg (PDB 31); type-1 566.13 (kept 4 nm), 1.50
+  nm from 9SD9; TetGI-T unchanged (its KL120 stems carry no crossover records; 79.22, 1.53
+  nm); five-copy tile ring 879.14 -> 921.61. Inert with `clasp_scale = 1` and for one copy.
+- **An assembly's stiffness-ramp stages run to convergence** (`kl_cage_ramp_converge`, on;
+  `legacy_python` off). Every stage of every assembly had stopped at
+  `CAGE_RAMP_STAGE_MAXITER` (3000 iterations), so where a stage stopped, and the minimum the
+  final relax reached, depended on how far the copies started from closing. Converged, the
+  2026-10-09 assemblies relax lower: TetGI-T ring 79.23 -> 79.22 pN·nm and 1.95 -> 1.53 nm from
+  the C3 ring rebuilt from 7R6N (copies 7.54 -> 8.23 nm apart, no contact off the joins);
+  type-1 dimer 564.03 -> 563.85, 1.54 -> 1.50 nm from 9SD9; five-copy tile ring 879.46 ->
+  879.14 (a test build whose stages stopped below 200,000 iterations). The type-2 dimer relaxes
+  lower but further from 9ZCC: 623.11 -> 620.98, its facing search keeping 3 nm instead of 5
+  nm, 0.88 -> 1.18 nm from 9ZCC by shape (barrel spacing 10.6 -> 8.8 nm against 9.9, axis 29
+  -> 66 deg against 31); its offsets end within 1.7-4.7 pN·nm of each other under either
+  protocol, so the order is not resolved by the energy (see `clasp_joins`). Runs take up to
+  2.7 times longer (type-1, with its conformer search). The TetGI-T ring from a 7.5 nm belt now
+  relaxes to E 102.38, 2.47 nm from the C3 ring: the 0.60 nm model at E 88.83 was where the
+  capped stages stopped. A single copy keeps the capped stages.
+- **A join between copies is caged alike from any start** (`CaseOptions::phase_gate_join_copy_nt`,
+  set for every assembly). The phase gate gives a loop whose halves are apart at the start
+  rungs only; its hinge test (rung-distance spread above 0.70 nm) also called a join's halves
+  hinged by how they faced, so TetGI-T's joins got rungs only from belts up to 8 nm and the
+  whole template from 9 nm on (116 against 242 springs between copies). A join apart at the
+  start now gets rungs only whether or not it reads hinged; loops within a copy keep the hinge
+  test. Below 9 nm nothing moves (TetGI-T 79.231621 and 88.827607, the dimers 564.030450 and
+  623.106586, bit for bit); the five-copy tile ring 879.69 -> 879.46.
+- **`CyclicSymmetry::approach`**: copy 0 of a ring moved as one rigid body (or translated
+  only), every other copy following by the ring's turn, to the minimum of a given energy.
+  A diagnostic, not wired into the fold: with the joins on, TetGI-T's ring docks to the same
+  pose from any belt radius (6-20 nm) and relaxes to E 70.05, 2.17 nm from the C3 ring (the
+  compact ring); with the joins off and a flat-bottomed capture pull, where the copies stop
+  depends on the start and the capture distance.
+- **A ring of three or more copies starts on a belt about its join's axis**
+  (`assembly_belt`, on; `assembly_belt_radius_nm`; `model::assembly::belt_poses`). The join
+  fit's motion from copy 0 to copy 1 is a screw; copy `k` starts as copy 0 turned `k * 360 /
+  n` degrees about that screw's axis with no rise, so each copy keeps the orientation its join
+  gives it. Only the start: the build and its rests stay the walk's, so the joins stay seated,
+  and `assembly_expand`'s ring about the copy's smallest principal axis is not applied to such
+  a ring. The screw is read on the copy placed from with its joined loops open, not on the
+  arms a walk swings. The n-copy counterpart of the facing dimer; `legacy_python` keeps the
+  walk. TetGI-T ring (three copies, KL120 joins; the fit turns 142.0 deg, rises -4.06 nm): from
+  the fit's own radius, 4.02 nm, a compact ring (E 79.23 pN·nm, copies 7.52 nm apart, 1.95 nm
+  from the C3 ring rebuilt from 7R6N); from `assembly_belt_radius_nm = 7.5`, 0.60 nm from that
+  ring at E 88.83 (the Python prototype's 88.83 from its own 7.5 nm belt), both with the ramp
+  stages capped (see `kl_cage_ramp_converge` above). No radius is
+  searched. With `assembly_expand` also on (adopted) and no radius set, a ring is relaxed from
+  both the belt and the ring about the copy's principal axis and the lowest final energy kept
+  (`session::solve_ring_starts`), since each suits a different ring: TetGI-T keeps the belt
+  (79.23 against 1,805.8, 39 hard clashes), a five-copy flat-tile ring the principal-axis ring
+  (879.69 against 16,754; its join fit turns 90.1 deg, far from 72).
+- **`export-pdb --built --start` writes an assembly's start**, where the relax begins (a facing
+  dimer at its unsearched 4 nm offset unless `assembly_facing_offset_nm` is set; a ring on its
+  belt), built as the relax's first solve builds it; plain `--built` writes the placement the
+  rests are read from. The report of a two-stage relax now describes the first stage's start
+  (`AssemblyPlan::start_notice`): the final stage's own build places a start from its own
+  single copy, which it does not use, and the report had printed that one (the TetGI-T belt
+  line read 145.3 deg where the run started from 142.0).
+- **Rings are solved exactly symmetric by default** (`assembly_symmetric = true` in the adopted
+  set; `legacy_python` keeps it off). An assembly that is not a ring (a lattice, an open chain,
+  a join with no counterpart one copy on, or copies no turn carries onto each other;
+  `model::assembly::not_a_ring`) is now built and solved without the constraint instead of
+  refused, and the report's `symmetry` line says why; the build's ring projection and the
+  restraint closure follow the same test, so an open chain gets no closing restraint. The knob
+  now rebuilds the case when changed. At the live shaft the 6HB-C dimers' symmetric and
+  unconstrained results agree within 1 pN·nm (young facing 0.88 nm from 9ZCC, mature 1.54 nm
+  from 9SD9).
+- **The propeller shaft is read live by default** (`propeller_live_shaft = true` in the adopted
+  set; `legacy_python` keeps it fixed). Each crossover's propeller angle is read about the shaft
+  through its two base-pair midpoints at every evaluation, not about a vector fixed in space at
+  build, so the term is invariant under a rigid motion like every other term and prices every
+  copy of an assembly alike. Against the fixed shaft on the experimental set: C1' rms to 7PTK
+  -0.09 nm, 7PTS -0.09, 7PTL 0.00, 7PTQ +0.05; mean distance to the 5HT-B three-tile map +0.02.
+  Energies rise 1.5-15 pN·nm on the monomers. The TetGI-T trimer has no propeller records and is
+  unchanged (88.827266 pN·nm from the 7.5 nm belt either way).
+  - 6HB-C dimers at the live shaft, symmetric against unconstrained from the same start agree
+    within 1 pN·nm (young facing 623.1 / 622.3, walk 561.6 / 561.1; mature facing 564.0 /
+    563.9, walk 565.2 / 566.0): the unconstrained minima are already symmetric. The young dimer's
+    facing arrangement lies 0.88-0.90 nm from 9ZCC with its barrel axis at 29 deg (deposit 31),
+    but the walk start's inside-out one (axis 87-88 deg, 1.24 nm) is 61 pN·nm lower; with the
+    shaft fixed the symmetric solve had ranked facing lower only because that shaft priced the
+    symmetric walk's copies differently. Mature: facing 1.53-1.54 nm from 9SD9, walk 1.62-1.66.
+- **A kissing loop's coaxial stems are oriented from the stems themselves**
+  (`solve::crossover::KlAxisTerm::from_records`). Each stem's axis was turned to point away from
+  the loop by comparing it with the loop's midpoint at build; for an assembly's joining loop, its
+  two hairpins in different copies and apart at build, that midpoint can lie beyond a stem's far
+  end, and the stem was then read backwards: the formed loop sat 152 deg off its rest, at the
+  cap (141.7 pN·nm per loop). The young 6HB-C dimer at the live shaft, whose arms start swung
+  diagonally, carried 284.5 pN·nm of it in both joining loops (E 903.8; now 622.3). The axis
+  now points from the stem's innermost pair toward its outermost. Loops formed at build read
+  as before: the monomers, the mature dimer, the pentagon ring and the young dimer at the fixed
+  shaft reproduce to the last digit (563.523908).
+- **A ring can be solved exactly symmetric** (`assembly_symmetric`, off; `solve::symmetry`).
+  The minimiser's variables are copy 0's coordinates and copy `k` is copy 0 turned `k * 360 /
+  n` degrees about one axis fitted to the start; only that turn is imposed, so the radius and
+  each copy's tilt and spin relax. Every solve of an assembly's fold runs so, each evaluation
+  the whole assembly's energy with its gradient folded back onto copy 0. Joins that do not map
+  onto themselves one copy on, and lattices, are refused. The `symmetry` report line gives
+  the axis and the gradient asymmetry at the first solve's start, tagged COPIES NOT MODELLED
+  ALIKE above 1e-6.
+  - The start is moved onto the ring keeping each copy's shape (the mean of the copies
+    superposed on copy 0, posed on the mean of the copies turned back), so a start far from
+    any ring is not blended into a distorted copy.
+  - The reduced pre-solves run from the ring as without the flag, then their result is put
+    back on it as the lowest-energy copy's own ring: the domain-bend drive moves each copy on
+    its own (one TetGI-T arm ended 6 nm apart from copy to copy). Skipping it instead cost the
+    young 6HB-C dimer its fold (717.7 pN·nm; the walk start 7,155).
+  - The build moves the start and the phase gate's geometry onto the ring before the gate
+    reads them (`CaseOptions::symmetric_ring`), and gives every copy each stretch edge and
+    bending triple any copy carries (`ring_close_restraints`): seam, brace and junction
+    struts chosen by a threshold or tie on an ideal drawing fell either way by rounding from
+    copy to copy. Pentagon ring: 15-30 edges added; the gradient asymmetry at the first
+    solve's start falls from 1-3e-5 to 1e-13 or below, and the live-shaft ring ends at 1.3e-10
+    (3.3e-3 before). Relabelling the copies of the unconstrained live-shaft ring then leaves
+    its energy unchanged to the last digit (it moved stretch by 0.13-0.15 pN·nm). The placed
+    copies the rests are read from stay as placed; from the walk start (`assembly_expand =
+    false`) their join rests differ from copy to copy and the copies stay not alike (2.2e-3).
+  - TetGI-T trimer from flat-belt starts: 7.5 nm gives copies 9.77 nm apart, 0.26 nm from
+    7R6N, P9.2 13° off, 0.60 nm from the C3 ring rebuilt from 7R6N (an inferred axis), E
+    88.8 pN·nm (abnormal). Results move with the start: 7 nm gives 8.90 nm apart (1.23 nm from
+    that ring, E 88.7), 8 and 8.5 nm compact rings (E 149.6 and 1,110). Unconstrained, the
+    start on the map ring still relaxes to a lower, compact ring (7.51 nm apart, E 70.05).
+  - 6HB-C dimers: the propeller term at `propeller_live_shaft = false` treats the two copies
+    differently (asymmetry 0.96 young, 0.44 mature; swapping the copies of the relaxed young
+    dimer moves that term from 4.0 to 485.6 pN·nm and no other). Young, facing start: 0.97
+    nm from 9ZCC, E 638.1 (abnormal), below the walk start's 657.5 (1.28 nm, axis 90°), the
+    reverse of the unconstrained ranking. Mature: 1.54 nm from 9SD9 (E 596.0). With the live
+    shaft the copies are alike (5e-10): young 0.85 nm at E 906.6, mature 1.54 nm at 564.0.
+  - Pentagon ring: with the shaft fixed at build, the symmetric ring turned 59° about its own
+    axis to lower that lab-frame term (803.7-804.9 pN·nm against 912.7 unconstrained), and the
+    last stage, started from the turned ring, is not alike again (2.1e-2); with
+    the live shaft it lies 0.07 nm from the unconstrained ring (879.7 against 878.6).
+- **A solve's thread pool takes at most half the cores** (`solve::pool::workers_for`): the
+  minimisation's own thread and its workers together, as a conformer search already does.
+  Unchanged from 10 hardware threads up (4 workers); 3 on 8, 1 on 4, serial below. The
+  result is bit-identical whatever the count.
+- **An assembly's copies are modelled alike.** Three defects made the energy of a ring depend on
+  which copy is numbered 0, so a homomeric ring could not relax symmetric: relabelling the
+  copies of one relaxed TetGI-T trimer moved its energy from 1,372 to 19,583 pN·nm. Now
+  the relabelled energies agree to the last digit (114.939084 pN·nm for all three orders).
+  - *Strand capsules stop at strand ends* (`solve::capsule`). `uncovered_runs` joined free
+    nucleotides by index, so one 0.3 nm capsule ran from each copy's free 3' end to the next
+    copy's free 5' end (10-18 nm across the trimer, 829 eligible pairs) and none from the last
+    copy back to the first. Runs, the backbone-gap rule and a strand capsule's parent search
+    now stop at `CapsuleData::strand_starts`. This applies to any multi-strand design whose
+    strand ends are unpaired.
+  - *The join's `a` half is the motif's first half* (`model::assembly`). A join was ordered by
+    index, which mirrored the asymmetric 120 deg motif on a ring's closing join alone.
+  - *The phase gate reads the loops where the solve starts* (`CaseOptions::phase_gate_at`: a
+    supplied start, an assembly's placed start, else the build). Read on the walk placement,
+    two of the trimer's three joins kept rungs only (63 of 135 cage edges) through every
+    stage. The final crossover stage now starts from the formed loops and cages every join
+    whole. Gated loops are listed on the report's `phase gate` line.
+
+  (result) The trimer was relaxed from the default start with nothing imposed.
+  - With P6b's loop swapped for a 120KL half and seated (the seating entry below), it relaxes
+    three-fold (copy-to-copy turns 119.6/121.1/120.6°) and open (copy spacing 10.4-11.1 nm),
+    the arrangement of the C3 cryo-EM map. E 114.9 pN·nm, converged. Each copy sits
+    0.44-0.48 nm from 7R6N, with P6b and P9.2 55-67° off.
+  - With the P6b stem re-lettered in pyFuRNAce instead, it relaxes three-fold but compact
+    (7.7 nm; E 32.3, abnormal).
+  - 6HB-C dimers, every join now fully caged (293 edges; 243 on two joins of the young dimer
+    and four of the mature one before):
+    - Young (type 2): 0.891 -> 0.923 nm mean distance to 9ZCC, now converged.
+    - Mature (type 1): 1.486 -> 1.433 nm to 9SD9.
+  - 6HB-C monomer build check unchanged: 342.435819 / 10,297 / 4.17e-8 / 0 / 5/5.
+- **A cell drawn in pyFuRNAce between carried cells is seated on them** (`seat_drawn_cells`,
+  on; `model::cell_seat`). pyFuRNAce places a new cell by its join to one neighbour, and a
+  carried cell's dummy ends are the import's nucleotides, so a loop swapped into a carried stem
+  could land with its other end nanometres from the stem. The cell is now moved rigidly so the
+  frames it expects at its ends (its `dummy_ends` in the `.json`) fit the carried nucleotides
+  it bonds to, on position and stacking normal; it keeps its shape, and the report's `layout
+  repair` line says what moved. Inert for designs with no carried cells (the 6HB-C build check
+  is unchanged). (result) 7EZ0 with P6b's loop swapped for a `KissingLoop120` half: the half
+  turned 138 deg, its join steps 0.46/2.33 -> 0.82/0.68 nm, and the half with its closing pair
+  is 0.11 nm from the 120KL motif's half (0.66 as drawn). The P6b stem keeps the import's
+  orientation (relaxed monomer 0.283 nm C1' RMSD to 7R6N, P6b 0.24 nm), where re-lettering the
+  stem in pyFuRNAce turned it 49 deg. In the TetGI-T trimer the seated copy's joins pull P6b
+  68-118 deg from 7R6N in each of the three seated starts that relaxed without jamming (E
+  177-549; a fourth jammed at E 5,268 with P6b within 22 deg), against 26-51 deg and E 102.7
+  for the re-lettered copy: that trimer's agreement rested on the re-lettering's turn. See
+  `docs/pdb_import.md`.
+- **Tests:** `rnatwine-run/tests/params_rerun.rs` writes its fixture designs once per test
+  binary. Each test wrote them into the same directory, which `rnatwine_fixture::scratch`
+  clears on the way in, so tests running side by side deleted each other's files.
+- **Assembly exports carry the design's sequence.** An assembly's PDB/mmCIF export (relax
+  `--pdb` and `export-pdb --built --config`) read one copy's `.top` against every copy's
+  nucleotides, found the length wrong, and wrote a random pair-consistent sequence ("the
+  design is sequence-degenerate") for every dimer, ring and tube; coarse-site scores were
+  unaffected. Each copy now gets the design's letters (`rnatwine_pdb::export::resolve_sequence`).
+- **`rnatwine pyfurnace-json --tall-rows`** draws every row at kissing-loop height, so a
+  hairpin loop can be swapped for a kissing-loop cell in pyFuRNAce without cutting the
+  strand. In a three-line row a four-line `KissingLoop120`/`KissingLoop180` half cut it
+  (7EZ0: each such swap cut the 387-nt strand in two). Off by default.
+- **An import's locks survive a pyFuRNAce edit.** `rnatwine pyfurnace-json` tags every cell
+  with its nucleotides' import indices, letters, locks, measured positions and lock contacts;
+  pyFuRNAce keeps the tags through save, load, copy and re-sequencing, and RNAtwine rebuilds
+  the locks from them when it reads the edited design's `.json`, caged as measured before any
+  drawn cell. A lock with a resized cell is dropped whole (resizing a locked stem releases
+  its lock); replaced and duplicated cells drop out of their lock; each lock's report says
+  how many sites were carried and why the rest were not. See
+  `docs/pdb_import.md`.
+- **The rows blueprint draws a stack that branches at a crossover.** A short segment found
+  stacked on three neighbours made its whole stack drop out of the rows drawing, which then
+  failed (`KeyError`) and fell back to pyFuRNAce's tree drawing (8TVZ). It now keeps the two
+  neighbours that continue its helix; 8TVZ draws as rows.
+- **An import's lock is caged whatever its span.** `MOTIF_LOCK_MAX_SPAN_FRACTION` (0.3226)
+  now applies to drawn cells only: a natural RNA's rigid core covers 37-40% of the molecule
+  (7EZ0 144 of 387 nt), and the cap refused it. 7EZ0 and 7R6N under `--cage interactions` now
+  cage all five locks (215 and 213 nt, 4 locks / 71 nt before), 3F2Q its one (74 nt). This
+  also changes the DEFAULT import of 3F2Q: its 65-nt contacts lock was refused before and is
+  caged now.
+- **Library aptamers at their deposit's geometry** (`aptamer_motif`, off): iSpinach is caged at
+  the free aptamer of 5OB3 wherever a design carries it, the caged nucleotides being 5OB3's
+  own interaction lock. See `docs/physics.md`.
+
+- **Imports can lock by interaction network** (`rnatwine import --cage interactions`; the
+  default stays `contacts`). H-bonds and stacks are read from the input's atoms
+  (`rnatwine_pdb::contacts`), each nucleotide is a rigid body in a (6,6) pebble game
+  (`rnatwine_core::analysis::rigidity`), and an interaction module of at least six anchored
+  nucleotides is locked one piece per rigid component, so a motif is held where its contacts
+  make it rigid and its hinges stay free. Library loops keep their templates. The locks are
+  ordinary `locks.toml` entries; the default import is unchanged byte for byte. See
+  `docs/pdb_import.md`.
 - **Adjust adds unpaired nucleotides anywhere a pair is** (a bulge, for a new hinge). "+1 nt"
   on a paired nucleotide (RNAtwine engine; `rnatwine adjust --edit NT:+1nt`) inserts one after
   it on its strand, drawn flipped out of the helix with nothing else moved; repeated, it

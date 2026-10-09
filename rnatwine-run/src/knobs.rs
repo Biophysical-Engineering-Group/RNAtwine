@@ -480,6 +480,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("kl_cage_ramp_converge"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("brace_long_scale"),
             group: G::KlGeometry,
             kind: Kind::Num { min: 0.0, max: 20.0, speed: 0.02 },
@@ -690,6 +698,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("clasp_joins"),
+            group: G::Crossovers,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("stall_kicks"),
             group: G::Solver,
             kind: Kind::Int { min: 0, max: 20 },
@@ -770,7 +786,23 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("aptamer_motif"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("degenerate_step_repair"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("seat_drawn_cells"),
             group: G::Junctions,
             kind: Kind::Bool,
             unit: "",
@@ -1141,6 +1173,16 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("assembly_symmetric"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            // The build moves the start and the phase gate onto the ring and closes the ring's
+            // restraints, so the case is rebuilt.
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("assembly_junction_states"),
             group: G::Assembly,
             kind: Kind::Choice(JUNCTION_STATES),
@@ -1170,6 +1212,28 @@ pub fn knobs() -> Vec<Knob> {
             kind: Kind::Bool,
             unit: "",
             provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("assembly_belt"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("assembly_belt_radius_nm"),
+            group: G::Assembly,
+            kind: Kind::OptNum {
+                min: 0.5,
+                max: 50.0,
+                speed: 0.1,
+                default_value: 5.0,
+                default_name: "unset = the radius the join fit gives copy 0 (per design)",
+            },
+            unit: "nm",
+            provenance: P::CodeDefault,
             changes_the_case: true,
         },
         Knob {

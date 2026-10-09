@@ -65,6 +65,32 @@ pub struct Request {
     /// A pyFuRNAce design's own `.json`, drawn as it is with the coordinates of `dat`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_json: Option<PathBuf>,
+    /// An import's own configuration, whatever `dat` carries: every cell is tagged with its
+    /// nucleotides' design indices, and a locked nucleotide with its lock and its position
+    /// here, so the locks travel with the cells through pyFuRNAce edits. None for a
+    /// pyFuRNAce design, whose own `.json` keeps whatever tags it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_dat: Option<PathBuf>,
+    /// The import's locks (`<name>.locks.toml`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub locks: Vec<LockSpec>,
+    /// Draw every row of the rows drawing at kissing-loop height (one line above and below
+    /// its cells), as a row holding a `KissingDimer` is drawn. A row drawn at three lines
+    /// breaks in pyFuRNAce when a taller cell (a `KissingLoop120` or `KissingLoop180` half,
+    /// four lines) is put in it: pyFuRNAce carries a corner on to the taller row's edge but
+    /// not a strand crossing it there, so a loop swapped for a kissing loop there cuts the
+    /// strand (7EZ0: each such swap cut it in two). False draws rows at three lines where
+    /// they can be.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tall_rows: bool,
+}
+
+/// One import lock, design indices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LockSpec {
+    pub sites: Vec<usize>,
+    /// The base contacts the dot-bracket cannot express, which the lock holds as pairs.
+    pub contacts: Vec<(usize, usize)>,
 }
 
 /// What the rows drawing needs from RNAtwine, indices into the sequence without `&`.
@@ -182,6 +208,9 @@ pub struct Report {
     /// Rows the rows drawing added to route strands between stacks.
     #[serde(default)]
     pub routing_rows: usize,
+    /// Every row drawn at kissing-loop height ([`Request::tall_rows`]).
+    #[serde(default)]
+    pub tall_rows: bool,
     #[serde(default)]
     pub seconds: f64,
 }
@@ -204,7 +233,11 @@ impl Report {
         let drawing = if self.layout == "own" {
             format!("the design's own pyFuRNAce drawing, {} rows", self.rows)
         } else if self.layout == "rows" {
-            format!("one row per coaxial stack, {} rows ({} routing)", self.rows, self.routing_rows)
+            let tall = if self.tall_rows { ", every row at kissing-loop height" } else { "" };
+            format!(
+                "one row per coaxial stack, {} rows ({} routing){tall}",
+                self.rows, self.routing_rows
+            )
         } else {
             let why = self.layout_note.as_deref().map_or_else(String::new, |n| format!(": {n}"));
             format!("pyFuRNAce's own drawing, {} rows{why}", self.rows)
@@ -278,7 +311,44 @@ pub fn request(dat: &Path) -> Result<Request> {
         stacks,
         stacks_note,
         own_json: None,
+        lock_dat: Some(dat.to_path_buf()),
+        locks: lock_sites(dat, n)?,
+        tall_rows: false,
     })
+}
+
+/// Each lock's sites and contacts from the import's `<name>.locks.toml`; none without the file.
+fn lock_sites(dat: &Path, n: usize) -> Result<Vec<LockSpec>> {
+    let path = rnatwine_core::io::locks::path_beside(dat);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let t: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)
+        .with_context(|| format!("reading {}", path.display()))?;
+    let mut out = Vec::new();
+    for (k, l) in t.get("lock").and_then(toml::Value::as_array).into_iter().flatten().enumerate() {
+        let idx = |v: &toml::Value| v.as_integer().and_then(|x| usize::try_from(x).ok());
+        let sites: Option<Vec<usize>> = l
+            .get("sites")
+            .and_then(toml::Value::as_array)
+            .and_then(|a| a.iter().map(idx).collect());
+        let contacts: Option<Vec<(usize, usize)>> =
+            l.get("contacts").and_then(toml::Value::as_array).map_or(Some(Vec::new()), |a| {
+                a.iter()
+                    .map(|c| match c.as_array().map(Vec::as_slice) {
+                        Some([u, v]) => Some((idx(u)?, idx(v)?)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+        match (sites, contacts) {
+            (Some(s), Some(c)) if s.iter().all(|&g| g < n) => {
+                out.push(LockSpec { sites: s, contacts: c });
+            }
+            _ => bail!("{}: lock {} has no sites within the {n} nt", path.display(), k + 1),
+        }
+    }
+    Ok(out)
 }
 
 /// The design's sequence and structure from `<name>.txt`, and its length without `&`.
@@ -346,6 +416,9 @@ pub fn request_with_coords(dat: &Path, coords: &Path) -> Result<Request> {
         stacks: None,
         stacks_note: None,
         own_json: Some(own),
+        lock_dat: None,
+        locks: Vec::new(),
+        tall_rows: false,
     })
 }
 
@@ -354,14 +427,7 @@ pub fn request_with_coords(dat: &Path, coords: &Path) -> Result<Request> {
 /// # Errors
 /// As [`request_with_coords`] and [`write()`].
 pub fn write_with_coords(python: &Path, dat: &Path, coords: &Path, out: &Path) -> Result<Report> {
-    if out == dat.with_extension("json") || out == coords {
-        bail!(
-            "{} is the design's own .json or the configuration carried; write the blueprint \
-             under another name",
-            out.display()
-        );
-    }
-    write_request(python, &request_with_coords(dat, coords)?, out)
+    write_opts(python, dat, Some(coords), out, false)
 }
 
 /// Write the blueprint for the design at `dat` to `out`, with pyFuRNAce under `python`. The
@@ -371,14 +437,45 @@ pub fn write_with_coords(python: &Path, dat: &Path, coords: &Path, out: &Path) -
 /// As [`request`]; `out` is the design's own `.json`; the builder did not run or reported
 /// nothing.
 pub fn write(python: &Path, dat: &Path, out: &Path) -> Result<Report> {
-    if out == dat.with_extension("json") {
-        bail!(
-            "{} is the design's own .json, which RNAtwine reads as a pyFuRNAce drawing of this \
-             design; write the blueprint under another name",
-            out.display()
-        );
-    }
-    write_request(python, &request(dat)?, out)
+    write_opts(python, dat, None, out, false)
+}
+
+/// [`write()`], or [`write_with_coords`] when `coords` is given, with every row drawn at
+/// kissing-loop height when `tall_rows` ([`Request::tall_rows`]).
+///
+/// # Errors
+/// As [`write()`] and [`write_with_coords`].
+pub fn write_opts(
+    python: &Path,
+    dat: &Path,
+    coords: Option<&Path>,
+    out: &Path,
+    tall_rows: bool,
+) -> Result<Report> {
+    let mut req = match coords {
+        Some(c) => {
+            if out == dat.with_extension("json") || out == c {
+                bail!(
+                    "{} is the design's own .json or the configuration carried; write the \
+                     blueprint under another name",
+                    out.display()
+                );
+            }
+            request_with_coords(dat, c)?
+        }
+        None => {
+            if out == dat.with_extension("json") {
+                bail!(
+                    "{} is the design's own .json, which RNAtwine reads as a pyFuRNAce drawing \
+                     of this design; write the blueprint under another name",
+                    out.display()
+                );
+            }
+            request(dat)?
+        }
+    };
+    req.tall_rows = tall_rows;
+    write_request(python, &req, out)
 }
 
 /// [`write()`] for a request already made (a test may leave its stacks out, to draw it

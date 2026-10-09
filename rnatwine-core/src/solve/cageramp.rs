@@ -22,6 +22,22 @@ pub const CAGE_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 /// Iteration cap of one ramp stage. A stage is a warm start, not a result.
 pub const CAGE_RAMP_STAGE_MAXITER: usize = 3000;
 
+/// The minimiser's options for one ramp stage: capped at [`CAGE_RAMP_STAGE_MAXITER`], or the
+/// plain fold's when the stage runs to convergence (`kl_cage_ramp_converge`, an assembly).
+#[must_use]
+pub fn stage_options(converge: bool) -> crate::solve::lbfgs::Options {
+    let plain = crate::solve::lbfgs::Options::default();
+    if converge {
+        plain
+    } else {
+        crate::solve::lbfgs::Options {
+            maxiter: CAGE_RAMP_STAGE_MAXITER,
+            maxfun: CAGE_RAMP_STAGE_MAXITER * 2,
+            ..plain
+        }
+    }
+}
+
 /// Fraction of the built -> ideal duplex rest move applied at each stage, in order; the
 /// final relax runs at 1. Linear, because a rest travelling up to 4.4 nm needs the distance
 /// spread evenly, and its own length, since a design with no cage walks it alone.

@@ -18,14 +18,22 @@ use rnatwine_fixture as fx;
 /// A generated design, as a `.dat` path: small enough to solve repeatedly inside a test
 /// run, and complete enough for `DesignFiles::discover` to find its siblings.
 fn a_design() -> PathBuf {
-    fx::two_loops("params-rerun", fx::Declare::Both).dat
+    // Written once per test binary: `fx::scratch` clears its directory on the way in, so
+    // tests running side by side that each wrote it deleted each other's files.
+    static DESIGN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DESIGN.get_or_init(|| fx::two_loops("params-rerun", fx::Declare::Both).dat).clone()
 }
 
 /// Two distinct designs, for the tests that solve one against another's template.
 fn a_design_with_a_reference() -> (PathBuf, PathBuf) {
-    let d = fx::two_loops("params-rerun-design", fx::Declare::Both);
-    let r = fx::two_loops_without_loop_traps("params-rerun-reference");
-    (d.dat, r.dat)
+    // Written once per test binary, as `a_design` is.
+    static PAIR: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    PAIR.get_or_init(|| {
+        let d = fx::two_loops("params-rerun-design", fx::Declare::Both);
+        let r = fx::two_loops_without_loop_traps("params-rerun-reference");
+        (d.dat, r.dat)
+    })
+    .clone()
 }
 
 fn scratch() -> PathBuf {

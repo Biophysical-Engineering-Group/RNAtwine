@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod akl_unit;
+pub mod contacts;
 pub mod crossover_unit;
 pub mod duplex;
 pub mod error;

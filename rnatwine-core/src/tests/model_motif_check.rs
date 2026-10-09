@@ -25,6 +25,7 @@ fn ideal_cell(n_bp: usize) -> MotifCell {
         pairs,
         n_missing_coords: 0,
         lock_coords: false,
+        measured: false,
     }
 }
 

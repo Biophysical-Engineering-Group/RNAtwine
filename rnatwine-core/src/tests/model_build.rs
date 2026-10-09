@@ -289,7 +289,7 @@ fn aform_retargets_a_misplaced_pair_together_with_its_own_diagonals() {
     // 0.59-4.40 nm), so an edge-wise test would move the rung to the ideal and leave a
     // diagonal of the same step at its built length. The step would then pull against
     // itself, which is worse than the misplacement it was meant to repair.
-    let d = fixture::two_loops("duplex-rest", fixture::Declare::Both);
+    let d = fixture::two_loops("duplex-rest-widened", fixture::Declare::Both);
     let (dat, forces) = (d.dat.clone(), d.forces.clone());
     let dir = scratch("widened");
     // Comfortably past the threshold, and past anything a real export drifts by.
@@ -470,4 +470,70 @@ fn a_loop_closed_in_the_drawing_and_open_in_a_copy_is_listed_for_that_copy() {
     let mut open = drawn.clone();
     open.set_row(12, [3.0, 0.0, 0.0]);
     assert!(opened_within_copies(&[&k], &open, 2, 20, &built, None).is_empty());
+}
+
+#[test]
+fn a_join_between_copies_apart_at_the_start_gets_rungs_only_however_its_halves_face() {
+    let d = fixture::two_loops("phase-gate-join", fixture::Declare::Both);
+    let built =
+        build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("the design builds");
+    // One loop's second half moved 2 nm off along each rung, every rung lengthened alike: open,
+    // not hinged, so as a loop within a copy it keeps its whole template.
+    let kl = &built.kissing_loops[0];
+    let mut rows: Vec<[f64; 3]> = built.pos_built.rows().collect();
+    for &(a, b) in &kl.pairs {
+        let d = crate::geom::sub(rows[b], rows[a]);
+        let n = crate::geom::norm(d);
+        for c in 0..3 {
+            rows[b][c] += 2.0 * d[c] / n;
+        }
+    }
+    let apart = Positions::from_rows(&rows);
+    assert!(!crate::model::kissing_loop::is_hinged(&apart, &kl.pairs));
+    let within = CaseOptions { phase_gate_at: Some(apart.clone()), ..CaseOptions::new() };
+    let w = build_case(&d.dat, &d.forces, &d.txt, &within).expect("the design builds");
+    assert!(!w.phase_free_loops.contains_key(&kl.key), "a uniformly open loop keeps its diagonals");
+    // Read as a join (a copy boundary between its halves), it gets rungs only.
+    let lo = kl.pairs.iter().map(|&(a, b)| a.min(b)).max().unwrap() + 1;
+    assert!(kl.pairs.iter().all(|&(a, b)| a.max(b) >= lo));
+    let join = CaseOptions {
+        phase_gate_at: Some(apart),
+        phase_gate_join_copy_nt: Some(lo),
+        ..CaseOptions::new()
+    };
+    let j = build_case(&d.dat, &d.forces, &d.txt, &join).expect("the design builds");
+    assert!(j.phase_free_loops.contains_key(&kl.key), "{:?}", j.phase_free_loops);
+}
+
+#[test]
+fn the_phase_gate_reads_the_loops_where_the_solve_starts() {
+    let d = fixture::two_loops("phase-gate-at", fixture::Declare::Both);
+    let opts = CaseOptions::new();
+    let built = build_case(&d.dat, &d.forces, &d.txt, &opts).expect("the design builds");
+    assert!(built.phase_free_loops.is_empty(), "both loops are met where they are built");
+
+    // Read at the built geometry itself, the gate changes nothing.
+    let same = CaseOptions { phase_gate_at: Some(built.pos_built.clone()), ..CaseOptions::new() };
+    let again = build_case(&d.dat, &d.forces, &d.txt, &same).expect("the design builds");
+    assert_eq!(again.model.stretch.rest_len, built.model.stretch.rest_len);
+    assert!(again.phase_free_loops.is_empty());
+
+    // A start with one loop hinged open: its far end splays, so its rungs no longer meet.
+    let kl = &built.kissing_loops[0];
+    let mut rows: Vec<[f64; 3]> = built.pos_built.rows().collect();
+    for (t, &(_, b)) in kl.pairs.iter().enumerate() {
+        rows[b][0] += 0.5 * t as f64;
+    }
+    let hinged =
+        CaseOptions { phase_gate_at: Some(Positions::from_rows(&rows)), ..CaseOptions::new() };
+    let gated = build_case(&d.dat, &d.forces, &d.txt, &hinged).expect("the design builds");
+    assert!(
+        gated.phase_free_loops.contains_key(&kl.key),
+        "a loop unmet where the solve starts must get rungs only: {:?}",
+        gated.phase_free_loops
+    );
+    assert_eq!(gated.phase_free_loops.len(), 1, "the other loop is met at the start");
+    assert!(gated.model.stretch.len() < built.model.stretch.len(), "its diagonals are held off");
+    // The rests the build reads are the built geometry's, whatever the gate read.
+    assert_eq!(gated.pos_built, built.pos_built);
 }

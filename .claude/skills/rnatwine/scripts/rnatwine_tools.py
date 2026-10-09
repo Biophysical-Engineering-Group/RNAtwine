@@ -63,6 +63,10 @@ def parse_report(text):
     out["junction_kept"] = grab(r"^\s+(\S.*?)\s+E\s+\S+\s+grad ratio\s+\S+\s+<- kept")
     out["junction_unsearched"] = re.findall(r"junction (\[[\d, ]+\]) kept as drawn", text)
     out["facing_offsets"] = grab(r"facing offsets relaxed: ([^;]*; kept [\d.]+ nm)")
+    out["ring_start_kept"] = grab(r"ring starts relaxed: .*?; kept the (.*?), the lowest")
+    out["symmetry"] = grab(r"^symmetry\s+(solved as a C\d+ ring|not solved as a ring)")
+    out["gradient_asymmetry"] = grab(r"^symmetry\s+solved as.*?gradient asymmetry (\S+)", float)
+    out["copies_alike"] = None if out["symmetry"] is None else "COPIES NOT MODELLED ALIKE" not in text
     return out
 
 

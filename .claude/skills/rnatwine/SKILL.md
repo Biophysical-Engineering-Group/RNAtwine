@@ -46,7 +46,14 @@ Every `relax` prints a report. A result is these four lines together, never ener
 
 Also useful: `term energies` (which terms carry the strain), `final stage` (see below),
 `clasps`, `loop roles`, `RMSD from built`, and for assemblies the `assembly` block (placement,
-per-join gaps, per-copy strain, the `junction states:` list with `<- kept`).
+per-join gaps, per-copy strain, the `junction states:` list with `<- kept`, and the
+`facing offsets relaxed` / `ring starts relaxed` lines naming the start that was kept).
+
+For an assembly of identical copies, the `symmetry` line says how it was solved: `solved as a
+Cn ring` gives the axis and the `gradient asymmetry` at the start (near 0 when every copy is
+modelled alike); `[COPIES NOT MODELLED ALIKE ...]` marks a result that is only a constrained
+minimum, with the cause where known; `not solved as a ring (why)` means the copies were
+solved each on its own (a lattice, an open chain, a join with no counterpart one copy on).
 
 At the default flags **a relax is two solves**: the relax, then a final crossover stage from
 its result (`xo_stage`). The four numbers are the final stage's; the `final stage` line gives
@@ -125,6 +132,28 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
 - **A dimer joined to itself through one loop both ways** is placed facing, and relaxed from
   three offsets with the lowest final energy kept. That is three relaxes;
   `--set assembly_facing_offset_nm=4` fixes the offset when you need one run.
+- **A ring of three or more copies joined alike** (copy k to copy k + 1 all round) has two
+  symmetric starts: a flat belt about the join's own screw axis (`assembly_belt`; each copy
+  keeps the orientation its join gives it) and a ring about the copy's smallest principal
+  axis (`assembly_expand`; suits a flat tile drawn to lie in the ring). By default both are
+  relaxed and the lowest final energy kept: two relaxes. `--set assembly_belt_radius_nm=R`
+  runs the belt alone with copy 0's centroid R nm from the axis; `assembly_expand=false` or
+  `assembly_belt=false` runs one start. The relaxed ring keeps the arrangement its start
+  sets, so when the ring's size matters, compare a few radii by fit, clashes and
+  convergence, and say which radius a result came from. A belt far wider than the join fit's
+  own radius does not make the copies approach intact: their joined arms stretch across the
+  gap and the ring stays strained (TetGI-T from 12-20 nm: E 264-339 against 79).
+- **An assembly's joins are modelled alike from any start.** A join apart at the start gets
+  its kissing-loop rungs only until it forms; each stage of the stiffness ramp runs to
+  convergence (`kl_cage_ramp_converge`), so where a stage stops no longer depends on how far
+  apart the copies started; and a loop joined between copies keeps full hinge stiffness
+  (`clasp_joins` off), since softening it only frees the arms that set how the copies sit.
+  Assembly relaxes take longer (a dimer with its three facing offsets: 5-9 min).
+- **Rings and dimers of identical copies are solved exactly symmetric**
+  (`assembly_symmetric`): copy k is copy 0 turned k * 360 / n degrees about one axis, so the
+  copies cannot drift into different shapes. Read the `symmetry` line (above). Such a solve
+  cannot reach an asymmetric minimum; to check that none is lower, relax again with
+  `--set assembly_symmetric=false --start <the symmetric result's .dat>`.
 - **Per-copy strain** in the report is what the joins cost, relative to one copy relaxed
   alone in the same run.
 - Write only the keys you mean to change in a config's `[flags]`. A config holding a full
@@ -210,9 +239,12 @@ rnatwine ab tile.dat --set curl_scale=0.1 --expect "less helix curl at the seams
 rnatwine relax tile.dat --set k=v --set k2=v2 --save-config resolved.toml           # any flag; the resolved set saved
 ```
 
-`configs/adopted.toml` documents every default with its reason. Unknown, retired or
-contradictory flags are refused at load with the reason; read it rather than working around
-it. When testing a change, run it on several designs and judge by the fit to experimental
+`configs/adopted.toml` documents every default with its reason; `CHANGELOG.md` says when a
+default moved, and energies from before a move are not comparable with energies after it
+(for example the propeller shaft read from the current coordinates, `propeller_live_shaft`,
+the symmetric ring and belt defaults above, and the converged ramp and stiff joined loops of
+2026-10-09). Unknown, retired or contradictory flags are
+refused at load with the reason; read it rather than working around it. When testing a change, run it on several designs and judge by the fit to experimental
 structures, clashes and convergence.
 
 ### Diagnostics

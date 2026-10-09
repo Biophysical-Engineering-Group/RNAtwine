@@ -46,13 +46,14 @@ pub fn serial_on_this_thread() -> bool {
 
 /// Workers for a minimisation of `n_nt` nucleotides with `n_terms` attached terms on a
 /// machine of `cores`: 0 (serial) below [`POOL_MIN_NT`], with fewer than two terms, or on a
-/// serial thread.
+/// serial thread. The minimisation's own thread and its workers together take at most half
+/// the cores, as a conformer search does, so a solve leaves the rest of the machine free.
 #[must_use]
 pub fn workers_for(n_nt: usize, n_terms: usize, cores: usize) -> usize {
     if serial_on_this_thread() || n_nt < POOL_MIN_NT || n_terms < 2 {
         return 0;
     }
-    POOL_WORKERS.min(cores.saturating_sub(1)).min(n_terms - 1)
+    POOL_WORKERS.min((cores / 2).saturating_sub(1)).min(n_terms - 1)
 }
 
 /// One attached term, its gradient buffer and its last energy.

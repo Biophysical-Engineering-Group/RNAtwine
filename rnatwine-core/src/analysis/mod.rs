@@ -12,4 +12,5 @@ pub mod helixfit;
 pub mod lattice_score;
 pub mod lm;
 pub mod report;
+pub mod rigidity;
 pub mod validate;

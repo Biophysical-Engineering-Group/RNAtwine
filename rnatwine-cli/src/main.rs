@@ -80,6 +80,11 @@ enum Command {
         /// repeatable. The region then takes the model's own restraints.
         #[arg(long = "unlock", value_name = "RANGE")]
         unlock: Vec<String>,
+        /// How regions no stem or library loop explains are locked: `contacts` (clusters of
+        /// unexplained base contacts, each locked whole) or `interactions` (interaction
+        /// modules split by rigidity).
+        #[arg(long, default_value = "contacts")]
+        cage: String,
     },
     /// Write a pyFuRNAce blueprint (`.json`) for an imported design, its kissing loops as
     /// pyFuRNAce kissing-loop cells, with pyFuRNAce (found at run time). Drawn one row per
@@ -100,6 +105,10 @@ enum Command {
         /// The Python with pyFuRNAce; default: found (`RNATWINE_PYFURNACE_PYTHON`, conda, PATH).
         #[arg(long)]
         python: Option<PathBuf>,
+        /// Draw every row at kissing-loop height, so a loop can be swapped for a kissing-loop
+        /// cell in pyFuRNAce without cutting the strand (rows drawing only).
+        #[arg(long)]
+        tall_rows: bool,
     },
     /// Read a design's files and report its topology, without solving.
     Inventory {
@@ -288,6 +297,11 @@ enum Command {
         /// Export from the as-built coordinates instead of solving first.
         #[arg(long)]
         built: bool,
+        /// With `--built` and an assembly: export where the relax starts (a facing dimer at
+        /// its unsearched offset, a ring on its belt) instead of the placement the rests are
+        /// read from.
+        #[arg(long, requires = "built")]
+        start: bool,
         /// For an imported design: write the input's chain IDs and residue numbers, and its
         /// ligands carried with their pockets.
         #[arg(long = "source-numbering")]
@@ -495,6 +509,7 @@ fn import_cmd(
     sequence: Option<String>,
     sites: &[String],
     unlock: &[String],
+    cage: &str,
     rebuild: bool,
 ) -> Result<()> {
     use rnatwine_run::import;
@@ -532,6 +547,7 @@ fn import_cmd(
             .map(|s| import::parse_unlock(s))
             .collect::<Result<Vec<_>>>()?
             .concat(),
+        cage: import::CageScheme::parse(cage)?,
     };
     let r = import::import(&src, &opts)?;
     println!(
@@ -651,6 +667,7 @@ fn main() -> Result<()> {
             no_rebuild,
             sites,
             unlock,
+            cage,
         } => import_cmd(
             &input,
             name,
@@ -660,11 +677,16 @@ fn main() -> Result<()> {
             sequence,
             &sites,
             &unlock,
+            &cage,
             !no_rebuild,
         ),
-        Command::PyfurnaceJson { design, coords, out, python } => {
-            pyfurnace_json_cmd(&design, coords.as_deref(), out.as_deref(), python.as_deref())
-        }
+        Command::PyfurnaceJson { design, coords, out, python, tall_rows } => pyfurnace_json_cmd(
+            &design,
+            coords.as_deref(),
+            out.as_deref(),
+            python.as_deref(),
+            tall_rows,
+        ),
         Command::Inventory { design } => inventory(&design),
         Command::Loops { design, config, set, role, save, tsv } => {
             loops_cmd(&design, config.as_deref(), &set, &role, save, tsv)
@@ -741,6 +763,7 @@ fn main() -> Result<()> {
             set,
             reference,
             built,
+            start,
             source_numbering,
             stack_fit_csv,
         } => export_pdb(
@@ -750,6 +773,7 @@ fn main() -> Result<()> {
             &set,
             reference.as_deref(),
             if built { Geometry::Built } else { Geometry::Relaxed },
+            start,
             stack_fit_csv.as_deref(),
             source_numbering,
         ),
@@ -943,6 +967,7 @@ fn pyfurnace_json_cmd(
     coords: Option<&Path>,
     out: Option<&Path>,
     python: Option<&Path>,
+    tall_rows: bool,
 ) -> Result<()> {
     use rnatwine_run::{adjust, blueprint};
     let files = DesignFiles::discover(design)?;
@@ -972,10 +997,7 @@ fn pyfurnace_json_cmd(
         );
     };
     println!("{}", f.line());
-    let r = match coords {
-        Some(c) => blueprint::write_with_coords(&f.python, &files.dat, c, &out)?,
-        None => blueprint::write(&f.python, &files.dat, &out)?,
-    };
+    let r = blueprint::write_opts(&f.python, &files.dat, coords, &out, tall_rows)?;
     println!("design            {} ({} nt)", files.name, r.n_nt);
     if let Some(c) = coords {
         println!("coordinates       {}", c.display());
@@ -1838,6 +1860,7 @@ fn export_pdb(
     set: &[String],
     reference: Option<&Path>,
     geometry: Geometry,
+    start: bool,
     stack_fit_csv: Option<&Path>,
     source_numbering: bool,
 ) -> Result<()> {
@@ -1889,13 +1912,38 @@ fn export_pdb(
         Geometry::Built => {
             // `export_pdb` refuses a mismatched coordinate array, so built and
             // relaxed share one entry point safely.
-            let case = rebuild_case(&files, &flags, refs.as_ref(), assembly.as_ref())?;
-            let pos = case.pos_built.clone();
+            let (case, what) = if start {
+                let case = rebuild_case_started(&files, &flags, refs.as_ref(), assembly.as_ref())?;
+                let what = if case.assembly.as_ref().is_some_and(|a| a.start_nm.is_some()) {
+                    "the assembly's start, where the relax begins; not relaxed"
+                } else {
+                    "built geometry, not relaxed: this build starts from it"
+                };
+                (case, what)
+            } else {
+                let case = rebuild_case(&files, &flags, refs.as_ref(), assembly.as_ref())?;
+                (case, "built geometry, not relaxed")
+            };
+            let pos = if start {
+                case.assembly
+                    .as_ref()
+                    .and_then(|a| a.start_nm.clone())
+                    .unwrap_or_else(|| case.pos_built.clone())
+            } else {
+                case.pos_built.clone()
+            };
             let e = session::export_pdb(&files, &case, &pos, &flags, out)?;
             if source_numbering {
                 print_source_numbering(out, &files.dat, &case.pos_built, &pos)?;
             }
-            println!("{} (built geometry, not relaxed)", files.name);
+            println!("{} ({what})", files.name);
+            if start {
+                if let Some(a) = &case.assembly {
+                    for n in &a.notices {
+                        println!("  {n}");
+                    }
+                }
+            }
             println!("  {}", e.line());
             println!("  {}", e.placement_line());
             println!("  {}", e.crossover_line());
@@ -2047,6 +2095,32 @@ fn rebuild_case(
     .with_context(|| format!("build_case({})", files.name))
 }
 
+/// [`rebuild_case`] as the relax's first solve builds it: its flags (the final crossover stage
+/// off, so the single copies placed from are the first solve's) and the facing copy a facing
+/// dimer's start is cut from (`session::facing_copy`). The assembly's start is then the one a
+/// relax begins from (a facing dimer at its unsearched offset; a ring on its belt).
+fn rebuild_case_started(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+) -> Result<rnatwine_core::model::RelaxationCase> {
+    let first = Flags { xo_stage: false, ..flags.clone() };
+    let flags = &first;
+    let Some(spec) = assembly else {
+        return rebuild_case(files, flags, reference, None);
+    };
+    let opts = session::build_options(files, flags, reference, spec.copies)?;
+    let inputs =
+        rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let baseline = session::copy_baseline(files, flags, reference, spec)?;
+    let facing = session::facing_copy(files, flags, reference, spec, None)?;
+    let mut popts = session::copy_reference(flags, baseline.as_ref());
+    popts.facing_from = facing.as_ref();
+    rnatwine_core::model::build::build_case_assembled(&inputs, spec, &opts, popts)
+        .with_context(|| format!("build_case({})", files.name))
+}
+
 // ── report ───────────────────────────────────────────────────────────────────
 
 fn report_from_run(run: &Path) -> Result<()> {
@@ -2156,6 +2230,35 @@ fn print_motif_reproduction(
     }
 }
 
+/// The library aptamers `aptamer_motif` caged, skipped, or did not search for. Prints
+/// nothing with the flag off.
+fn print_aptamers(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
+    for n in &rep.aptamer_notices {
+        println!("aptamer motif     {n}");
+    }
+    for m in rep.locked.iter().take(rep.n_aptamer) {
+        println!(
+            "aptamer motif     {} at its deposit's geometry: {} nt, {} cage + {} pair edge(s), \
+             {} model edge(s) re-rested; rests {:.3}-{:.3} nm; Kabsch residual of the build \
+             against the deposit {:.3} nm",
+            m.label,
+            m.n_sites,
+            m.n_cage_edges,
+            m.n_pair_edges,
+            m.n_rested,
+            m.rest_span_nm.0,
+            m.rest_span_nm.1,
+            m.kabsch_rmsd_nm
+        );
+    }
+    for (label, n) in &rep.aptamer_skipped {
+        println!(
+            "aptamer motif     SKIPPED {label}: {n} nucleotide(s) already governed by a \
+             kissing-loop cage"
+        );
+    }
+}
+
 /// What `motif_lock` read from the design export and caged.
 ///
 /// Prints nothing at all when the flag is off, so a run without it is byte-identical to
@@ -2163,6 +2266,7 @@ fn print_motif_reproduction(
 /// there was nothing to lock: "on and nothing found" and "off" are different facts.
 fn print_motif_lock(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
     use rnatwine_core::model::motif_lock as ml;
+    print_aptamers(rep);
     if rep.version.is_empty() && rep.notices.is_empty() {
         return;
     }
@@ -2172,17 +2276,18 @@ fn print_motif_lock(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
         }
         return;
     }
+    let declared = &rep.locked[rep.n_aptamer.min(rep.locked.len())..];
     println!(
         "motif lock        export v{}, {} declared cell(s), {} candidate(s) \
          (autopairing off); {} caged over {} nucleotide(s), {} new edge(s)",
         rep.version,
         rep.n_declared,
         rep.n_candidates,
-        rep.locked.len(),
-        rep.n_sites(),
-        rep.n_edges()
+        declared.len(),
+        declared.iter().map(|m| m.n_sites).sum::<usize>(),
+        declared.iter().map(|m| m.n_cage_edges + m.n_pair_edges).sum::<usize>()
     );
-    for m in &rep.locked {
+    for m in declared {
         println!(
             "  {:<16} {:>4} nt, {:>3} declared pair(s), {:>5} cage + {:>3} pair edge(s), \
              {:>4} model edge(s) re-rested; rests {:.3}-{:.3} nm; Kabsch residual of the \
@@ -2426,6 +2531,16 @@ fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
     for (key, why) in &c.uncaged {
         println!("  {key:<8} NOT caged: {why}");
     }
+    if !case.phase_free_loops.is_empty() {
+        let keys: Vec<String> =
+            case.phase_free_loops.iter().map(|(k, n)| format!("{k} ({n} held off)")).collect();
+        println!(
+            "  phase gate      {} loop(s) caged by rungs only, unmet where the solve starts, so they \
+             can turn into register: {}",
+            case.phase_free_loops.len(),
+            keys.join(", ")
+        );
+    }
     // One authority per member: what the motif took over from the built-rest braces.
     if !c.governed.is_empty() {
         let dropped: Vec<String> =
@@ -2501,6 +2616,45 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             "quick start       from a supplied shape: the start-up stages were skipped \
              (quick_start) and the final relax ran on the assembled model"
         );
+    }
+    if let Some(s) = &st.symmetry {
+        println!(
+            "symmetry          solved as a C{} ring: copy k + 1 is copy k turned {:.1} deg about \
+             ({:.4}, {:.4}, {:.4}) through ({:.3}, {:.3}, {:.3}) nm; the start moved {:.3} nm rms \
+             onto it; gradient asymmetry {:.1e} there [0 when the copies are modelled alike; a \
+             symmetric solve cannot reach an asymmetric minimum]",
+            s.copies,
+            s.turn_deg,
+            s.axis[0],
+            s.axis[1],
+            s.axis[2],
+            s.origin[0],
+            s.origin[1],
+            s.origin[2],
+            s.start_offset_nm,
+            s.gradient_asymmetry
+        );
+        if let Some((j, d)) = s.presolve_copy {
+            println!(
+                "                  the reduced pre-solves moved the copies apart ({d:.3} nm rms from \
+                 the ring); continued from copy {j}'s own ring, the lowest in energy"
+            );
+        }
+        if let Some((e, t)) = st.ring_closed {
+            println!(
+                "                  {e} stretch edge(s) and {t} bending triple(s) added so every copy \
+                 carries every restraint any copy carries"
+            );
+        }
+        if !s.alike() {
+            println!(
+                "                  [COPIES NOT MODELLED ALIKE — the symmetric result is a constrained \
+                 minimum, not a minimum of the unconstrained assembly{}]",
+                s.cause.as_ref().map_or(String::new(), |c| format!(": {c}"))
+            );
+        }
+    } else if let Some(why) = &st.symmetry_declined {
+        println!("symmetry          not solved as a ring ({why}); every copy solved on its own");
     }
     if let Some(s) = &st.rigid_stage {
         for (k, l) in s.lines().iter().enumerate() {

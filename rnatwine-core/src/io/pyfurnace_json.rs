@@ -57,6 +57,10 @@ pub struct MotifCell {
     pub n_missing_coords: usize,
     /// The exporter holds this cell's geometry fixed (`lock_coords`): no length edit changes it.
     pub lock_coords: bool,
+    /// Measured, not drawn: an import's lock (read from its lock file, or carried by the cells'
+    /// tags of a blueprint that has since been edited in pyFuRNAce) or a deposit's motif. Caged
+    /// without the drawn-motif check and whatever its span.
+    pub measured: bool,
 }
 
 impl MotifCell {
@@ -79,14 +83,20 @@ impl MotifCell {
 pub struct Export {
     /// The exporter version string the file declares.
     pub version: String,
-    /// Every cell of the matrix that carries at least one nucleotide, in row-major order.
+    /// Every cell of the matrix that carries at least one nucleotide, in row-major order, then
+    /// the import locks the cells' tags carry ([`Self::n_carried`] of them, [`MotifCell::measured`]).
     pub cells: Vec<MotifCell>,
+    /// Of [`Self::cells`], the import locks carried by the tags a blueprint put on its cells.
+    pub n_carried: usize,
     /// Nucleotides the mapping accounted for; equals the design's length when it verified.
     pub n_nt: usize,
     /// Cells whose site bases read out of the global sequence spell their own `sequence`.
     pub n_sequence_verified: usize,
     /// Cells whose readout disagreed. Nonzero means the mapping is not usable.
     pub n_sequence_failed: usize,
+    /// Cells drawn in pyFuRNAce that join carried cells, for [`crate::model::cell_seat`].
+    /// Empty unless some cell carries an import's coordinates.
+    pub seats: Vec<CellSeat>,
 }
 
 impl Export {
@@ -160,7 +170,8 @@ pub fn read(dat_path: &Path) -> (Option<Export>, Vec<String>) {
         }
     };
     let Some(offsets) = grid.resolve(&strands, &mut notes) else { return (None, notes) };
-    let export = grid.cells_with_indices(&offsets, &strands, &version);
+    let (export, carry_notes) = grid.cells_with_indices(&offsets, &strands, &version);
+    notes.extend(carry_notes);
     if export.n_sequence_failed > 0 {
         notes.push(format!(
             "{} of {} declared motif(s) did not read back their own sequence; the mapping is not \
@@ -191,6 +202,30 @@ struct CellStrand {
     /// Coordinates declared for this strand, nm, index-aligned with `seq_pos`; empty when
     /// the export gave none, or gave a count the sequence does not account for.
     coords_nm: Vec<[f64; 3]>,
+    /// Each nucleotide's frame as declared (position in oxDNA units, a1, a3), index-aligned
+    /// with `seq_pos`; empty unless the array holds exactly one entry per nucleotide.
+    frames: Vec<Frame>,
+    /// The frames the strand expects before its first and after its last coordinate
+    /// (`dummy_ends`), when both are declared beside a full array.
+    dummies: Option<[Frame; 2]>,
+}
+
+/// One declared nucleotide frame: position (oxDNA units), a1, a3.
+pub type Frame = [[f64; 3]; 3];
+
+/// A cell drawn in pyFuRNAce among cells that carry an import's coordinates: its own frames
+/// and the frames it expects at the carried nucleotides it joins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellSeat {
+    /// `motif_type:row,col`, for the report.
+    pub label: String,
+    /// Global index of each site, index-aligned with `frames`.
+    pub sites: Vec<usize>,
+    /// Each site's frame in the cell's own coordinates.
+    pub frames: Vec<Frame>,
+    /// Each strand end that bonds to a carried nucleotide: that nucleotide's global index and
+    /// the frame the cell expects there, in the cell's own coordinates.
+    pub anchors: Vec<(usize, Frame)>,
 }
 
 /// Every cell of the declared matrix, walked but not yet placed in a global order.
@@ -212,6 +247,103 @@ struct CellDecl {
     lock_coords: bool,
     /// Declared pairs in local grid positions.
     pairs: Vec<(Pos, Pos)>,
+    /// The tag `rnatwine pyfurnace-json` puts on every cell of an import's blueprint.
+    tag: Option<CellTag>,
+    /// The cell carries such a tag at all, well-formed or not: its coordinates are the
+    /// import's, not pyFuRNAce's.
+    carried: bool,
+}
+
+/// The tag a blueprint of an import puts on each cell (`pyfurnace_blueprint.py`,
+/// `tag_cells`): per strand, in the strand's own order, each nucleotide's index in the import,
+/// its letter there, its lock (`-1` when none), its position in the import, nm, and the import
+/// indices it holds a lock contact with; and every lock's site count. pyFuRNAce keeps a cell's
+/// extra attributes through save, load, copy and re-sequencing, so the import's locks travel
+/// with the cells through an edit.
+#[derive(Debug, Clone, Default)]
+struct CellTag {
+    import: String,
+    nt: Vec<Vec<usize>>,
+    seq: Vec<Vec<u8>>,
+    lock: Vec<Vec<i64>>,
+    nm: Vec<Vec<Option<[f64; 3]>>>,
+    with: Vec<Vec<Vec<usize>>>,
+    sizes: Vec<usize>,
+}
+
+/// Fewer sites than this hold no shape: a carried lock left with fewer is not caged.
+pub const CARRIED_LOCK_MIN_SITES: usize = 3;
+
+/// Whether a lock any of whose cells pyFuRNAce resized is still caged. It is not: a length
+/// edit inside a measured region changes the contacts the measurement holds, and caging the
+/// rest to the old shape strains the new stem against them (E 54.7 on the 7EZ0 test, 2 bp
+/// added inside its 144-nt core), so resizing a locked stem drops its lock.
+pub const CARRIED_LOCK_SURVIVES_RESIZE: bool = false;
+
+/// One locked nucleotide a tag carries into the edited design.
+#[derive(Debug, Clone)]
+struct CarriedSite {
+    import_idx: usize,
+    global: usize,
+    nm: [f64; 3],
+    with: Vec<usize>,
+    then: u8,
+    now: u8,
+}
+
+/// What became of one import lock's sites.
+#[derive(Debug, Clone, Default)]
+struct CarryTally {
+    sites: Vec<CarriedSite>,
+    /// In cells whose strands no longer match their tag (a length edit).
+    resized: usize,
+    /// Tagged in more than one cell (a copied cell): which copy is meant cannot be told.
+    ambiguous: usize,
+}
+
+fn tag_of(cell: &serde_json::Value) -> Option<CellTag> {
+    use serde_json::Value;
+    let t = cell.get("rnatwine")?;
+    let idx = |v: &Value| v.as_u64().and_then(|x| usize::try_from(x).ok());
+    let rows = |key: &str| -> Option<Vec<&Vec<Value>>> {
+        t.get(key)?.as_array()?.iter().map(Value::as_array).collect()
+    };
+    let nt: Vec<Vec<usize>> =
+        rows("nt")?.into_iter().map(|r| r.iter().map(idx).collect()).collect::<Option<_>>()?;
+    let seq = t
+        .get("seq")?
+        .as_array()?
+        .iter()
+        .map(|s| s.as_str().map(|x| x.as_bytes().to_vec()))
+        .collect::<Option<Vec<_>>>()?;
+    let lock = rows("lock")?
+        .into_iter()
+        .map(|r| r.iter().map(Value::as_i64).collect())
+        .collect::<Option<Vec<Vec<i64>>>>()?;
+    let nm = rows("nm")?
+        .into_iter()
+        .map(|r| r.iter().map(point_nm).collect())
+        .collect::<Vec<Vec<Option<[f64; 3]>>>>();
+    let with = rows("with")?
+        .into_iter()
+        .map(|r| {
+            r.iter().map(|w| w.as_array()?.iter().map(idx).collect::<Option<Vec<_>>>()).collect()
+        })
+        .collect::<Option<Vec<Vec<Vec<usize>>>>>()?;
+    let sizes = t.get("sizes")?.as_array()?.iter().map(idx).collect::<Option<Vec<_>>>()?;
+    let n = nt.len();
+    if [seq.len(), lock.len(), nm.len(), with.len()].iter().any(|&k| k != n) {
+        return None;
+    }
+    Some(CellTag {
+        import: t.get("import").and_then(Value::as_str).unwrap_or("").to_string(),
+        nt,
+        seq,
+        lock,
+        nm,
+        with,
+        sizes,
+    })
 }
 
 /// A node of the strand-join graph: one strand of one cell.
@@ -503,12 +635,37 @@ impl Grid {
         offsets: &BTreeMap<Node, (usize, bool)>,
         strands: &[String],
         version: &str,
-    ) -> Export {
+    ) -> (Export, Vec<String>) {
         let global: String = strands.concat();
         let mut out = Vec::new();
         let mut verified = 0;
         let mut failed = 0;
+        // (import, lock) -> its sites, and how many each import index is tagged.
+        let mut tally: BTreeMap<(String, usize), CarryTally> = BTreeMap::new();
+        let mut seen: HashMap<(String, usize), usize> = HashMap::new();
+        let mut sizes: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        // Nucleotides of the cells that carry an import's coordinates; a cell drawn in
+        // pyFuRNAce that bonds to one is a seat.
+        let mut carried_nt: HashSet<usize> = HashSet::new();
         for (&(y, x), ss) in &self.cells {
+            if self.decls[&(y, x)].carried {
+                for (si, s) in ss.iter().enumerate() {
+                    if let Some(&(start, _)) = offsets.get(&(y, x, si)) {
+                        carried_nt.extend(start..start + s.sequence.len());
+                    }
+                }
+            }
+        }
+        let mut seats = Vec::new();
+        for (&(y, x), ss) in &self.cells {
+            let tag = self.decls[&(y, x)].tag.as_ref();
+            let drawn = !carried_nt.is_empty() && !self.decls[&(y, x)].carried;
+            let mut seat_frames: Vec<Frame> = Vec::new();
+            let mut anchors: Vec<(usize, Frame)> = Vec::new();
+            let mut seat_ok = drawn;
+            if let Some(t) = tag {
+                sizes.entry(t.import.clone()).or_insert_with(|| t.sizes.clone());
+            }
             // Site order is the cell's own `sequence` order: its strands in declaration
             // order, each 5' to 3'. That is the order `coords` and `basepair` are in.
             let mut sites = Vec::new();
@@ -522,6 +679,24 @@ impl Grid {
                 }
                 let Some(&(start, fwd)) = offsets.get(&(y, x, si)) else { continue };
                 let n = s.sequence.len();
+                if let Some(t) = tag {
+                    carry_strand(t, si, s, start, fwd, &mut tally, &mut seen);
+                }
+                if seat_ok {
+                    // The array runs in the strand's own order, so its first dummy precedes the
+                    // first coordinate: the global predecessor when the run is forward.
+                    seat_ok = s.frames.len() == n;
+                    seat_frames.extend(s.frames.iter().copied());
+                    if let Some([d0, d1]) = s.dummies {
+                        let (before, after) = (start.checked_sub(1), Some(start + n));
+                        let (n0, n1) = if fwd { (before, after) } else { (after, before) };
+                        for (nb, d) in [(n0, d0), (n1, d1)] {
+                            if let Some(nb) = nb.filter(|g| carried_nt.contains(g)) {
+                                anchors.push((nb, d));
+                            }
+                        }
+                    }
+                }
                 for (j, p) in s.seq_pos.iter().enumerate() {
                     site_of.insert(*p, sites.len());
                     sites.push(start + if fwd { j } else { n - 1 - j });
@@ -561,6 +736,14 @@ impl Grid {
             } else {
                 failed += 1;
             }
+            if seat_ok && !anchors.is_empty() && read == sequence {
+                seats.push(CellSeat {
+                    label: format!("{}:{y},{x}", decl.motif_type),
+                    sites: sites.clone(),
+                    frames: seat_frames,
+                    anchors,
+                });
+            }
             out.push(MotifCell {
                 row: y,
                 col: x,
@@ -572,16 +755,147 @@ impl Grid {
                 pairs,
                 n_missing_coords: missing,
                 lock_coords: decl.lock_coords,
+                measured: false,
             });
         }
-        Export {
+        let (carried, notes) = carried_locks(tally, &seen, &sizes);
+        let n_carried = carried.len();
+        out.extend(carried);
+        let export = Export {
             version: version.to_string(),
             cells: out,
+            n_carried,
             n_nt: global.len(),
             n_sequence_verified: verified,
             n_sequence_failed: failed,
-        }
+            seats,
+        };
+        (export, notes)
     }
+}
+
+/// One strand's tagged nucleotides into the tally. A strand that no longer matches its tag
+/// (pyFuRNAce resized the cell) carries none of its locked sites.
+fn carry_strand(
+    t: &CellTag,
+    si: usize,
+    s: &CellStrand,
+    start: usize,
+    fwd: bool,
+    tally: &mut BTreeMap<(String, usize), CarryTally>,
+    seen: &mut HashMap<(String, usize), usize>,
+) {
+    let n = s.sequence.len();
+    let (Some(nt), Some(lock)) = (t.nt.get(si), t.lock.get(si)) else { return };
+    if nt.len() != n || lock.len() != n {
+        for &k in lock {
+            if let Ok(k) = usize::try_from(k) {
+                tally.entry((t.import.clone(), k)).or_default().resized += 1;
+            }
+        }
+        return;
+    }
+    for j in 0..n {
+        *seen.entry((t.import.clone(), nt[j])).or_default() += 1;
+        let Ok(k) = usize::try_from(lock[j]) else { continue };
+        let Some(Some(nm)) = t.nm.get(si).and_then(|r| r.get(j)) else { continue };
+        tally.entry((t.import.clone(), k)).or_default().sites.push(CarriedSite {
+            import_idx: nt[j],
+            global: start + if fwd { j } else { n - 1 - j },
+            nm: *nm,
+            with: t.with.get(si).and_then(|r| r.get(j)).cloned().unwrap_or_default(),
+            then: t.seq.get(si).and_then(|r| r.get(j)).copied().unwrap_or(b'?'),
+            now: s.sequence.as_bytes()[j],
+        });
+    }
+}
+
+/// The import locks the tags carry, as measured cells, and a line per import saying what an
+/// edit did to them.
+fn carried_locks(
+    tally: BTreeMap<(String, usize), CarryTally>,
+    seen: &HashMap<(String, usize), usize>,
+    sizes: &BTreeMap<String, Vec<usize>>,
+) -> (Vec<MotifCell>, Vec<String>) {
+    let mut cells = Vec::new();
+    let mut notes = Vec::new();
+    let mut whole: BTreeMap<String, usize> = BTreeMap::new();
+    for ((import, k), mut t) in tally {
+        let before = t.sites.len();
+        t.sites.retain(|c| seen.get(&(import.clone(), c.import_idx)).copied().unwrap_or(0) == 1);
+        t.ambiguous = before - t.sites.len();
+        t.sites.sort_by_key(|c| c.global);
+        let size = sizes.get(&import).and_then(|v| v.get(k)).copied().unwrap_or(before);
+        let lost = size.saturating_sub(before + t.resized);
+        let relettered = t.sites.iter().filter(|c| c.then != c.now).count();
+        let label = format!("lock {} of {import}", k + 1);
+        let n = t.sites.len();
+        if n == size && relettered == 0 {
+            *whole.entry(import.clone()).or_default() += 1;
+        } else {
+            let mut why = Vec::new();
+            if t.resized > 0 {
+                why.push(format!("{} in cells pyFuRNAce resized", t.resized));
+            }
+            if lost > 0 {
+                why.push(format!("{lost} in cells replaced or removed"));
+            }
+            if t.ambiguous > 0 {
+                why.push(format!("{} tagged in more than one cell", t.ambiguous));
+            }
+            let mut line = format!("{label}: {n} of {size} site(s) carried");
+            if !why.is_empty() {
+                line.push_str(&format!("; not carried: {}", why.join(", ")));
+            }
+            if relettered > 0 {
+                line.push_str(&format!(
+                    "; {relettered} carry new letters, held at the import's shape"
+                ));
+            }
+            if t.resized > 0 && !CARRIED_LOCK_SURVIVES_RESIZE {
+                line.push_str("; a cell of it was resized, so the lock is dropped");
+            } else if n < CARRIED_LOCK_MIN_SITES {
+                line.push_str(&format!("; fewer than {CARRIED_LOCK_MIN_SITES} left, not caged"));
+            }
+            notes.push(line);
+        }
+        if n < CARRIED_LOCK_MIN_SITES || (t.resized > 0 && !CARRIED_LOCK_SURVIVES_RESIZE) {
+            continue;
+        }
+        let local: HashMap<usize, usize> =
+            t.sites.iter().enumerate().map(|(i, c)| (c.import_idx, i)).collect();
+        let mut pairs: Vec<(usize, usize)> = t
+            .sites
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| {
+                c.with.iter().filter_map(|p| local.get(p)).map(move |&j| (i.min(j), i.max(j)))
+            })
+            .filter(|(i, j)| i != j)
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        cells.push(MotifCell {
+            row: k,
+            col: 0,
+            motif_type: format!("ImportedMotif ({label})"),
+            autopairing: false,
+            sites: t.sites.iter().map(|c| c.global).collect(),
+            sequence: t.sites.iter().map(|c| char::from(c.now)).collect(),
+            coords_nm: t.sites.iter().map(|c| c.nm).collect(),
+            pairs,
+            n_missing_coords: 0,
+            lock_coords: true,
+            measured: true,
+        });
+    }
+    for (import, n) in whole {
+        notes.insert(
+            0,
+            format!("{n} import lock(s) of {import} carried whole by the cells' RNAtwine tags"),
+        );
+    }
+    (cells, notes)
 }
 
 /// Read a cell's own declarations: type, autopairing, and the declared pair map.
@@ -602,6 +916,8 @@ fn decl_of(cell: &serde_json::Value) -> CellDecl {
         autopairing: cell.get("autopairing").and_then(serde_json::Value::as_bool).unwrap_or(true),
         lock_coords: cell.get("lock_coords").and_then(serde_json::Value::as_bool).unwrap_or(false),
         pairs,
+        tag: tag_of(cell),
+        carried: cell.get("rnatwine").is_some(),
     }
 }
 
@@ -677,7 +993,44 @@ fn walk_strand(s: &serde_json::Value) -> Result<CellStrand, String> {
         if pic.is_empty() || terminus(first_ch) { None } else { Some(((-dir0.0, -dir0.1), start)) };
     let exit = if pic.is_empty() || terminus(last_ch) { None } else { Some(((dx, dy), last)) };
     let coords_nm = strand_coords(s, seq_pos.len());
-    Ok(CellStrand { span_x: span, seq_pos, sequence, entry, exit, coords_nm })
+    let (frames, dummies) = strand_frames(s, seq_pos.len());
+    Ok(CellStrand { span_x: span, seq_pos, sequence, entry, exit, coords_nm, frames, dummies })
+}
+
+/// A strand's declared frames and its two dummy ends, oxDNA units, when the array holds one
+/// entry per nucleotide; nothing otherwise (a stripped-dummy strand has no dummy left).
+fn strand_frames(s: &serde_json::Value, n_sites: usize) -> (Vec<Frame>, Option<[Frame; 2]>) {
+    let Some(c) = s.get("coords") else { return (Vec::new(), None) };
+    let arr = c.get("array").and_then(|a| a.as_array()).map_or(&[][..], |a| a.as_slice());
+    let frames: Vec<Frame> = arr.iter().filter_map(frame_of).collect();
+    if n_sites == 0 || frames.len() != n_sites || arr.len() != n_sites {
+        return (Vec::new(), None);
+    }
+    let d = c.get("dummy_ends").and_then(|d| d.as_array());
+    let dummies = match (
+        d.and_then(|d| d.first()).and_then(frame_of),
+        d.and_then(|d| d.get(1)).and_then(frame_of),
+    ) {
+        (Some(a), Some(b)) => Some([a, b]),
+        _ => None,
+    };
+    (frames, dummies)
+}
+
+/// One coordinate entry `[[position], [a1], [a3]]` as written, oxDNA units.
+fn frame_of(v: &serde_json::Value) -> Option<Frame> {
+    let rows = v.as_array()?;
+    if rows.len() < 3 {
+        return None;
+    }
+    let row = |k: usize| -> Option<[f64; 3]> {
+        let r = rows[k].as_array()?;
+        if r.len() < 3 {
+            return None;
+        }
+        Some([r[0].as_f64()?, r[1].as_f64()?, r[2].as_f64()?])
+    };
+    Some([row(0)?, row(1)?, row(2)?])
 }
 
 /// A strand's declared coordinates, nm, one per nucleotide.
@@ -710,6 +1063,15 @@ fn strand_coords(s: &serde_json::Value, n_sites: usize) -> Vec<[f64; 3]> {
 }
 
 /// The position of one oxDNA coordinate entry, `[[position], [a1], [a3]]`, in nm.
+/// `[x, y, z]`, nm, as a tag writes a position; `None` for `null` or anything else.
+fn point_nm(v: &serde_json::Value) -> Option<[f64; 3]> {
+    let p = v.as_array()?;
+    match p.as_slice() {
+        [x, y, z] => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+        _ => None,
+    }
+}
+
 fn triple(v: &serde_json::Value) -> Option<[f64; 3]> {
     let p = v.as_array()?.first()?.as_array()?;
     if p.len() < 3 {

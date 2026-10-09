@@ -294,6 +294,7 @@ fn term_with(
         None,
         None,
         motifs,
+        &[],
     );
     let groups = capsule_groups(&ungrouped.data, segs, &[]);
     CapsuleContact::with_motifs(
@@ -310,6 +311,7 @@ fn term_with(
         Some(groups),
         None,
         motifs,
+        &[],
     )
 }
 
@@ -506,6 +508,7 @@ fn chain_term(
             groups,
             reach,
             &[],
+            &[],
         )
     };
     let d = build(None, None).data;
@@ -578,4 +581,46 @@ fn a_straight_helix_gains_eligible_pairs_but_no_energy() {
     assert_eq!(e, 0.0);
     assert!(g.iter().all(|&x| x == 0.0));
     assert_eq!(chain_term(&pos, &one, None).data.pairs.len(), 0);
+}
+
+#[test]
+fn a_strand_capsule_never_bridges_two_strands() {
+    // Two free 4-nt strands, 10 nm apart: index 3 ends one molecule, index 4 starts the other.
+    let rows: Vec<Vec3> = (0..8)
+        .map(|i| {
+            let (k, x0) = if i < 4 { (i, 0.0) } else { (i - 4, 10.0) };
+            [x0 + 0.6 * k as f64, 0.0, 0.0]
+        })
+        .collect();
+    let pos = Positions::from_rows(&rows);
+    let build = |starts: &[usize]| {
+        CapsuleContact::with_motifs(
+            &pos,
+            &[],
+            6,
+            HELIX_RADIUS_NM,
+            K_CYL,
+            BP_PER_CAPSULE,
+            false,
+            FLOOR_MARGIN_NM,
+            true,
+            SINGLE_STRAND_RADIUS_NM,
+            None,
+            None,
+            &[],
+            starts,
+        )
+    };
+    let bridges = |t: &CapsuleContact| {
+        t.data.cap_nt.iter().filter(|nt| nt.contains(&3) && nt.contains(&4)).count()
+    };
+    // Read as one backbone, a capsule spans the 10 nm between the two free ends.
+    assert_eq!(bridges(&build(&[])), 1);
+    let t = build(&[0, 4]);
+    assert_eq!(bridges(&t), 0, "a capsule bridged two strands: {:?}", t.data.cap_nt);
+    // Ends of different strands are no backbone distance apart, so they may repel.
+    let end_a = t.data.cap_nt.iter().position(|nt| nt.contains(&3)).unwrap();
+    let end_b = t.data.cap_nt.iter().position(|nt| nt.contains(&4)).unwrap();
+    let pair = (end_a.min(end_b), end_a.max(end_b));
+    assert!(t.data.pairs.contains(&pair), "the two strand ends must be an eligible pair");
 }

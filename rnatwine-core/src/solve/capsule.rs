@@ -77,6 +77,10 @@ pub struct CapsuleData {
     pub cap_motif: Vec<Option<usize>>,
     /// Capsule index pairs eligible to interact.
     pub pairs: Vec<(usize, usize)>,
+    /// First nucleotide of each strand, ascending, as `Strands::starts` gives them; empty for
+    /// one strand. A strand run, a backbone gap and a strand capsule's parent search all stop
+    /// at a start: two molecules are not one backbone.
+    pub strand_starts: Vec<usize>,
     /// Nucleotide count the map was built against.
     pub n_nt: usize,
 }
@@ -172,8 +176,17 @@ pub fn build_capsules(
 
     let radius = vec![radius_nm; caps.len()];
     let cap_motif = vec![None; caps.len()];
-    let mut data =
-        CapsuleData { w, caps, cap_helix, cap_nt, radius, cap_motif, pairs: Vec::new(), n_nt };
+    let mut data = CapsuleData {
+        w,
+        caps,
+        cap_helix,
+        cap_nt,
+        radius,
+        cap_motif,
+        pairs: Vec::new(),
+        strand_starts: Vec::new(),
+        n_nt,
+    };
     data.pairs = eligible_pairs(&data, None);
     data
 }
@@ -214,7 +227,7 @@ fn pairs_with(
             if shares_any(na, nb) {
                 continue;
             }
-            if min_nt_gap(na, nb) <= MIN_NT_SEPARATION {
+            if min_nt_gap(na, nb, &data.strand_starts) <= MIN_NT_SEPARATION {
                 continue;
             }
             if let Some(g) = groups {
@@ -246,7 +259,16 @@ fn shares_any(a: &[usize], b: &[usize]) -> bool {
 }
 
 /// Minimum `|x - y|` over two sorted index lists.
-fn min_nt_gap(a: &[usize], b: &[usize]) -> usize {
+fn min_nt_gap(a: &[usize], b: &[usize], starts: &[usize]) -> usize {
+    if starts.len() > 1 {
+        // Nucleotides on different strands are no distance apart along any backbone.
+        let on = |i: usize| strand_index(starts, i);
+        return a
+            .iter()
+            .flat_map(|&x| b.iter().filter(move |&&y| on(x) == on(y)).map(move |&y| x.abs_diff(y)))
+            .min()
+            .unwrap_or(usize::MAX);
+    }
     let (mut i, mut j, mut best) = (0, 0, usize::MAX);
     while i < a.len() && j < b.len() {
         best = best.min(a[i].abs_diff(b[j]));
@@ -353,9 +375,17 @@ pub fn pairs_along_chains(
     pairs_with(data, Some(groups), Some(reach))
 }
 
-/// Consecutive runs of nucleotides that no capsule covers.
+/// Strand of nucleotide `i` under `starts` ([`CapsuleData::strand_starts`]): any index that is
+/// equal for two nucleotides exactly when they share a strand.
+fn strand_index(starts: &[usize], i: usize) -> usize {
+    starts.partition_point(|&s| s <= i)
+}
+
+/// Consecutive runs of nucleotides that no capsule covers, each within one strand.
 ///
-/// Covers unpaired backbone and stacks shorter than `min_bp`; both still occupy space.
+/// Covers unpaired backbone and stacks shorter than `min_bp`; both still occupy space. A run
+/// ends at a strand start ([`CapsuleData::strand_starts`]), or one capsule would bridge the
+/// gap between two molecules' free ends.
 #[must_use]
 pub fn uncovered_runs(data: &CapsuleData, n_nt: usize) -> Vec<Vec<usize>> {
     let mut covered = HashSet::new();
@@ -365,6 +395,9 @@ pub fn uncovered_runs(data: &CapsuleData, n_nt: usize) -> Vec<Vec<usize>> {
     let mut runs = Vec::new();
     let mut cur: Vec<usize> = Vec::new();
     for i in 0..n_nt {
+        if !cur.is_empty() && data.strand_starts.binary_search(&i).is_ok() {
+            runs.push(std::mem::take(&mut cur));
+        }
         if covered.contains(&i) {
             if !cur.is_empty() {
                 runs.push(std::mem::take(&mut cur));
@@ -639,6 +672,7 @@ impl CapsuleContact {
             groups,
             None,
             &[],
+            &[],
         )
     }
 
@@ -646,8 +680,9 @@ impl CapsuleContact {
     ///
     /// A motif's uncovered nucleotides get capsules at the motif's own radius and in the
     /// motif's own group, instead of the free-strand radius and the flanking helix's
-    /// coaxial chain; nucleotides a helix capsule already covers are left to it. With an
-    /// empty `motifs` this is [`Self::new`] exactly.
+    /// coaxial chain; nucleotides a helix capsule already covers are left to it.
+    /// `strand_starts` is [`CapsuleData::strand_starts`]. With an empty `motifs` and one
+    /// strand this is [`Self::new`] exactly.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     #[must_use]
     pub fn with_motifs(
@@ -664,8 +699,10 @@ impl CapsuleContact {
         groups: Option<Vec<BTreeSet<usize>>>,
         reach: Option<Vec<Option<BTreeSet<usize>>>>,
         motifs: &[MotifEnvelope],
+        strand_starts: &[usize],
     ) -> Self {
         let mut data = build_capsules(pos0, segments, min_bp, bp_per_capsule, radius_nm, TURN_BP);
+        data.strand_starts = strand_starts.to_vec();
         let (mut n_strand_caps, mut n_uncovered_before) = (0, 0);
         let mut motif_caps: Vec<(usize, f64)> = Vec::new();
         let mut n_motif_nt = 0;
@@ -1036,7 +1073,12 @@ pub fn capsule_groups(
             for &i in nt {
                 for d in 1..=STRAND_PARENT_WINDOW {
                     let mut found = false;
-                    for j in [i.checked_sub(d), Some(i + d)].into_iter().flatten() {
+                    let mine = strand_index(&data.strand_starts, i);
+                    for j in [i.checked_sub(d), Some(i + d)]
+                        .into_iter()
+                        .flatten()
+                        .filter(|&j| strand_index(&data.strand_starts, j) == mine)
+                    {
                         if let Some(&s) = seg_of.get(&j) {
                             par.insert(chain_of_seg[&s]);
                             found = true;

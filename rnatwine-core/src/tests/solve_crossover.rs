@@ -497,6 +497,33 @@ fn stem_axes_of_coaxial_stems_read_straight_and_a_bend_reads_as_its_angle() {
 }
 
 #[test]
+fn a_loop_whose_hairpins_are_apart_at_build_is_oriented_as_a_formed_one() {
+    // An assembly's joining loop starts with its two hairpins in different copies, apart. Here
+    // stem B is turned 90 degrees about z and set 10 nm off, so the loop's midpoint lies
+    // beyond stem A's far end; the record must still read the formed loop as straight.
+    let (formed, pairs, rec) = two_stems(6, 0.0);
+    let m = 6;
+    let rows: Vec<Vec3> = (0..4 * m)
+        .map(|i| {
+            let r = formed.row(i);
+            if i < 2 * m {
+                r
+            } else {
+                [-r[1] + 10.0, r[0] + 1.0, r[2]]
+            }
+        })
+        .collect();
+    let apart = Positions::from_rows(&rows);
+    let at = |built: &Positions| {
+        KlAxisTerm::from_records(built, &pairs, std::slice::from_ref(&rec), 6, KL_COAX_K, None, 1.0)
+            .angles_deg(&formed)[0]
+    };
+    let (a_formed, a_apart) = (at(&formed), at(&apart));
+    assert!((a_formed - 180.0).abs() < 1e-6, "formed at build: {a_formed}");
+    assert!((a_apart - 180.0).abs() < 1e-6, "apart at build: {a_apart}, want 180");
+}
+
+#[test]
 fn the_axis_term_gradient_matches_central_differences() {
     let (pos, pairs, rec) = two_stems(6, 27.0);
     for cap in [None, Some(KL_COAX_CAP_KCAL)] {

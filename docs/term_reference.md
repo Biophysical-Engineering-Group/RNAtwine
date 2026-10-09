@@ -221,7 +221,12 @@ splayed, partly zipped loop as closed.
   two diagonal sets of 5, asymmetric to encode handedness.
 - **Phase gate** (`opts.phase_gate`): a loop whose halves have not met gets rungs only
   (distance restrained, relative phase free), so the halves rotate into register rather than
-  dock rigidly.
+  dock rigidly. The halves are read where the solve starts (`opts.phase_gate_at`: a supplied
+  start, an assembly's placed start, else the built geometry), and the loops gated are on
+  `RelaxationCase::phase_free_loops` and the report's `phase gate` line. Read on the build, an
+  assembly's placement met one join of a ring and not the next, so two of three joins kept
+  rungs only through every stage; the final crossover stage starts from the first stage's
+  result, where they have met, and now cages them whole.
 - **Half-declared entries** are not an error: a loop with no partner takes no cage, register,
   formed test or pull and never becomes a `KissingLoop`. Each is classified against the
   dot-bracket on `RelaxationCase::unpaired_loops`: `External` (range not bracket-paired, the
@@ -565,6 +570,11 @@ loop carries no stack edges (its rungs and diagonals would cement it open).
 - `is_hinged_with`: closed at one end, splayed at the other, judged on the spread of rung
   distances (`HINGE_SPREAD_NM` = 0.70 nm; fewer than 3 pairs is never hinged). A hinged loop's
   diagonals encode the phase it is stuck in, so imposing them prevents closure.
+- The phase gate on an assembly's join (halves in different copies;
+  `CaseOptions::phase_gate_join_copy_nt`, set by `build_case_assembled`) skips the hinge test:
+  a join not connected at the start gets rungs only at any distance. By spread alone a join's
+  halves read hinged by how they faced, so TetGI-T's joins were caged one way from belts up to
+  8 nm and another from 9 nm.
 - `template_is_connected`: every rung satisfied within tolerance (halves met; phase may still
   be wrong), judged on rungs alone so the test is not circular with what it gates.
   `PHASE_LOCK_TOL_NM` (0.15 nm) is the phase-gate tolerance: diagonals engage only once rungs
@@ -813,7 +823,11 @@ caps) along each smoothed helix centreline, energy `0.5 k (R - d)^2` in the segm
 distance, monotone in separation. It is the only steric term in the solved energy (point
 repulsion is non-monotone and can reach zero cost when helices interpenetrate).
 `uncovered_runs` finds backbone no helix capsule covers (unpaired runs, and segments shorter
-than `min_bp`, which have no reliable centreline but occupy space);
+than `min_bp`, which have no reliable centreline but occupy space), each run within one strand
+(`CapsuleData::strand_starts`): read by index alone, the free 3' end of one molecule and the
+free 5' end of the next made one run, and an assembly carried a 0.3 nm capsule from each copy's
+3' end to the next copy's 5' end (10-18 nm across one three-copy ring, 829 eligible pairs) but none
+from the last copy back to the first;
 `segments_with_closable_loops` gives a kissing loop that closes (`closing_loops`, via
 `pipeline::capsule_segments`) a pseudo-segment so a travelling clasp carries volume; `add_strand_capsules` covers the rest at the single-strand radius (nodes are
 nucleotide positions; a single nucleotide gets a zero-length capsule; each run its own
@@ -823,7 +837,8 @@ synthetic helix index).
   clamped index hit twice getting twice the weight; this keeps the centreline from bending
   outward at the ends.
 - **Eligibility** (`eligible_pairs`, the one rule every rebuild uses): different helix, no
-  shared nucleotides, more than `MIN_NT_SEPARATION` apart along the backbone. A rebuild that
+  shared nucleotides, more than `MIN_NT_SEPARATION` apart along the backbone (nucleotides on
+  different strands are never near along it). A rebuild that
   checks helix identity only pairs each strand capsule with the helix it is attached to and
   leaves the energy stuck against an unresolvable torque. `groups` also drops pairs within one
   coaxial chain; a capsule with an empty group is kept against everything.
@@ -873,8 +888,8 @@ solve cannot relieve it from the built geometry: the final relax went from 246 i
   the default. Its pairs are already rungs 0..n-1, consecutive steps as a segment assumes.
 - `capsule_groups`: two helices stacked end to end in one coaxial chain must share a group or
   they repel at the junction. A strand capsule inherits its parent chain (nearest covalently
-  adjacent helix, searched out to `STRAND_PARENT_WINDOW` = 12 nt, widening one nucleotide at a
-  time and stopping at the first distance that finds any segment, so a linker between two
+  adjacent helix on its own strand, searched out to `STRAND_PARENT_WINDOW` = 12 nt, widening one
+  nucleotide at a time and stopping at the first distance that finds any segment, so a linker between two
   helices can inherit both). A segment in no chain is its own group.
 - Constants: `HELIX_RADIUS_NM` = 1.00 nm, the geometric A-form half-width (not tuned to packing
   distances, which include a ribose-zipper attraction the model lacks); `BP_PER_CAPSULE` = 4;
@@ -1424,7 +1439,8 @@ effective propeller (`CURL_TO_PROPELLER_RATIO`).
   between the two records' base-pair midpoints (`live_axis`), which makes the term invariant
   under rigid motion like every other term (`every_term_is_invariant_under_a_rigid_motion_once_
   the_propeller_shaft_is_live`). The finite-difference gradient then includes the shaft's own
-  motion.
+  motion. The live shaft is the default since 2026-10-09 (`configs/adopted.toml`);
+  `Flags::legacy_python` keeps the shaft fixed at construction.
 - `stack_axis` here is a line fit to one-turn-smoothed midpoints, a different routine from
   `junction::stack_axis` and `curl::exact_axis`; each term keeps its own. Stack-length floors
   differ on purpose: propeller `MIN_STACK_BP` 6, `curl::MIN_AXIS_BP` 8,

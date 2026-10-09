@@ -12,10 +12,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::io::pyfurnace_json::{Export, MotifCell};
 use crate::model::kissing_loop::KlEdge;
 
-/// Largest fraction of a design's nucleotides one cage may cover: a design imported from
-/// coordinates can declare one collapsed catch-all cell, and caging it would pin the whole
-/// structure to the drawing. Set at the geometric midpoint of the largest legitimate caged
-/// span on the test panel (0.2081) and the one-half of a collapsed matrix.
+/// Largest fraction of a design's nucleotides one DRAWN cell may cage: a pyFuRNAce drawing
+/// of a design imported from coordinates can declare one collapsed catch-all cell, and caging
+/// it would pin the whole structure to the drawing. Set at the geometric midpoint of the
+/// largest legitimate caged span on the test panel (0.2081) and the one-half of a collapsed
+/// matrix. A measured lock (an import's lock file) is exempt: a compact natural RNA's rigid
+/// core covers 37-40% of the molecule (Tetrahymena intron 7EZ0, 144 of 387 nt).
 pub const MOTIF_LOCK_MAX_SPAN_FRACTION: f64 = 0.3226;
 
 /// What the lock did for one motif.
@@ -119,6 +121,15 @@ pub struct MotifLockReport {
     pub notices: Vec<String>,
     /// Cells from an import's lock file: measured geometry, caged without the drawn-motif check.
     pub n_measured: usize,
+    /// Of [`Self::locked`], the library aptamers (`aptamer_motif`), first in the list. Held
+    /// at their reference deposit's geometry, so the capsule, the boundary brace and the
+    /// atomistic export treat them as every caged motif.
+    pub n_aptamer: usize,
+    /// Aptamer instances skipped for sharing nucleotides with a kissing-loop cage: label,
+    /// nucleotides shared.
+    pub aptamer_skipped: Vec<(String, usize)>,
+    /// Why no aptamer was searched for, when none was.
+    pub aptamer_notices: Vec<String>,
 }
 
 impl MotifLockReport {
@@ -179,10 +190,12 @@ pub struct MotifLockPlan {
 /// Plan the cages for a design.
 ///
 /// `have` is the model's normalised edge set, `pairs` the design's pair list, `governed` the
-/// nucleotides a deposit-derived cage holds. Selection, in order: `autopairing = false`; a
-/// declared pairing (unless `include_unpaired`); coordinates for every site; span within
-/// [`MOTIF_LOCK_MAX_SPAN_FRACTION`]; no overlap with `governed`. Every rejection is
-/// reported, never fatal.
+/// nucleotides a deposit-derived cage holds. Measured cells ([`MotifCell::measured`]: an
+/// import's locks) are planned first, so a drawn cell over the same nucleotides is the one
+/// skipped. Selection, in order: `autopairing = false`; a declared pairing (unless
+/// `include_unpaired`); coordinates for every site; span within
+/// [`MOTIF_LOCK_MAX_SPAN_FRACTION`] unless the cell is measured; no overlap with `governed`
+/// or with a cell already caged. Every rejection is reported, never fatal.
 #[must_use]
 pub fn plan(
     export: &Export,
@@ -197,11 +210,17 @@ pub fn plan(
 ) -> MotifLockPlan {
     let mut out = MotifLockPlan::default();
     out.report.version = export.version.clone();
-    out.report.n_declared = export.cells.len();
+    out.report.n_declared = export.cells.len() - export.n_carried;
     let declared_pairs: HashSet<(usize, usize)> =
         pairs.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+    let is_measured =
+        |c: &MotifCell| c.measured || export.version == crate::io::locks::LOCKS_VERSION;
+    let ordered = export
+        .autopairing_off()
+        .filter(|c| is_measured(c))
+        .chain(export.autopairing_off().filter(|c| !is_measured(c)));
 
-    for cell in export.autopairing_off() {
+    for cell in ordered {
         out.report.n_candidates += 1;
         let label = cell.label();
         if cell.pairs.is_empty() && !include_unpaired {
@@ -212,12 +231,14 @@ pub fn plan(
             out.report.skipped_no_coords.push((label, cell.n_missing_coords));
             continue;
         }
+        let measured = is_measured(cell);
         let frac = cell.sites.len() as f64 / export.n_nt.max(1) as f64;
-        if frac > MOTIF_LOCK_MAX_SPAN_FRACTION {
+        if frac > MOTIF_LOCK_MAX_SPAN_FRACTION && !measured {
             out.report.skipped_span.push((label, cell.sites.len(), frac));
             continue;
         }
-        let shared = cell.sites.iter().filter(|g| governed.contains(g)).count();
+        let shared =
+            cell.sites.iter().filter(|g| governed.contains(g) || out.governed.contains(g)).count();
         if shared > 0 {
             out.report.skipped_overlap.push((label, shared));
             continue;
@@ -226,7 +247,6 @@ pub fn plan(
         // been caged. The check catches an unphysical DRAWN motif; an imported lock's geometry is
         // the structure as measured, whose non-helical steps and stacks lie outside the ideal
         // duplex's bands (the deposits' within-strand steps reach 1.20 nm), so it is not checked.
-        let measured = export.version == crate::io::locks::LOCKS_VERSION;
         if measured {
             out.report.n_measured += 1;
         }
@@ -248,8 +268,10 @@ pub fn plan(
     out
 }
 
-/// Lay one cell's cage into the plan and report it.
-fn cage_one(
+/// Lay one cell's cage into the plan and report it. Also used by
+/// [`crate::model::aptamer_motif`], whose rests are a deposit's rather than an export's.
+#[must_use]
+pub fn cage_one(
     cell: &MotifCell,
     have: &HashSet<(usize, usize)>,
     declared_pairs: &HashSet<(usize, usize)>,

@@ -1,7 +1,8 @@
 //! Clasps: the kissing loops that close a structure, the stems they pull on, and their isomers.
 //!
-//! A clasp is a loop the relax has to pull shut (drawn open beyond [`KL_WAS_CLOSED_MAX_NM`]) or
-//! one joined to another copy; a loop left open by its role is neither. The junction restraints
+//! A clasp is a loop the relax has to pull shut (drawn open beyond [`KL_WAS_CLOSED_MAX_NM`]) or,
+//! under `clasp_joins` (off by default), one joined to another copy; a loop left open by its role
+//! is neither. The caller passes the joined keys only under that flag. The junction restraints
 //! on its stems are scaled by `clasp_scale`, so its hinge is weak. A clasp closes in one of two
 //! isomers, and `clasp_isomer_other` selects the second ([`other_isomer_start`], [`half_turn`]).
 //! Only loop geometry, roles and joins are read, never where the strand starts.
@@ -25,19 +26,27 @@ pub fn worst_rung_nm(k: &KissingLoop, pos: &Positions) -> f64 {
     k.pairs.iter().map(|&(i, j)| pos.dist(i, j)).fold(f64::NEG_INFINITY, f64::max)
 }
 
-/// The clasps among `loops`, as drawn at `pos`: joined (`joined` holds their keys) or drawn
-/// open, and not left open on purpose (`left_open`).
+/// The clasps among `loops`, as drawn at `pos`, none left open on purpose (`left_open`): a loop
+/// joined to another copy (`joined` holds their keys) when `clasp_joins` is set, and never
+/// otherwise however it is drawn; any other loop when it is drawn open.
 #[must_use]
 pub fn clasps<'a>(
     loops: &'a [KissingLoop],
     pos: &Positions,
     joined: &HashSet<&str>,
+    clasp_joins: bool,
     left_open: impl Fn(&str) -> bool,
 ) -> Vec<&'a KissingLoop> {
     loops
         .iter()
         .filter(|k| !left_open(&k.key))
-        .filter(|k| joined.contains(k.key.as_str()) || worst_rung_nm(k, pos) > KL_WAS_CLOSED_MAX_NM)
+        .filter(|k| {
+            if joined.contains(k.key.as_str()) {
+                clasp_joins
+            } else {
+                worst_rung_nm(k, pos) > KL_WAS_CLOSED_MAX_NM
+            }
+        })
         .collect()
 }
 

@@ -671,7 +671,8 @@ pub struct KlAxisRecord {
     pub a: Vec<(usize, usize)>,
     /// Stem B's base pairs, innermost first.
     pub b: Vec<(usize, usize)>,
-    /// Sign that turns stem A's [`stem_axis`] to point away from the loop, fixed at build.
+    /// Sign that turns stem A's [`stem_axis`] to point away from the loop, read from the stem
+    /// alone at build (its innermost pair toward its outermost).
     pub sign_a: f64,
     /// The same for stem B.
     pub sign_b: f64,
@@ -696,7 +697,10 @@ pub struct KlAxisTerm {
 
 impl KlAxisTerm {
     /// Build from the centroid records' stems: each stem is its STACKED pairs outward from the
-    /// loop, at most `n_stem` ([`stacked_stem`]); `pos` fixes each axis's orientation once. A
+    /// loop, at most `n_stem` ([`stacked_stem`]); `pos` fixes each axis's orientation once,
+    /// from the stem itself: the axis is turned to point from the stem's innermost pair toward
+    /// its outermost. The loop's own position is not read, so a loop whose hairpins are apart
+    /// at build (an assembly's joining loop, still to travel) is oriented as a formed one. A
     /// loop with a stem under three stacked pairs is skipped and counted in `n_short`.
     #[must_use]
     pub fn from_records(
@@ -725,15 +729,18 @@ impl KlAxisTerm {
                 n_short += 1;
                 continue;
             }
-            let km = centroid_of(pos, &r.mid);
-            let orient = |st: &[(usize, usize)], far: &[usize]| -> Option<f64> {
+            let orient = |st: &[(usize, usize)]| -> Option<f64> {
                 let s = stem_axis(pos, st)?;
                 if norm(s) < 1e-9 {
                     return None;
                 }
-                Some(if dot(s, sub(centroid_of(pos, far), km)) >= 0.0 { 1.0 } else { -1.0 })
+                let mid = |&(i, j): &(usize, usize)| {
+                    scale(crate::linalg::add(pos.row(i), pos.row(j)), 0.5)
+                };
+                let out = sub(mid(st.last()?), mid(st.first()?));
+                Some(if dot(s, out) >= 0.0 { 1.0 } else { -1.0 })
             };
-            if let (Some(sa), Some(sb)) = (orient(&a, &r.far_a), orient(&b, &r.far_b)) {
+            if let (Some(sa), Some(sb)) = (orient(&a), orient(&b)) {
                 out.push(KlAxisRecord { a, b, sign_a: sa, sign_b: sb });
             }
         }

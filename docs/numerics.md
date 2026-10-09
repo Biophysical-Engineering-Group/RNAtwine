@@ -120,9 +120,12 @@ the one the curl polish addresses ([physics.md](physics.md)); the kicks follow i
 
 ### Parallel term evaluation
 
-A relax's minimisation (`relax_observed`) of at least `pool::POOL_MIN_NT` nucleotides, with more than one attached term and more than one hardware
-thread, evaluates through `ElasticModel::with_evaluator`: its attached terms move to up to
-`POOL_WORKERS` threads started once for the minimisation and joined at its end. Each
+A relax's minimisation (`relax_observed`) of at least `pool::POOL_MIN_NT` nucleotides, with more than one attached term and four or more hardware
+threads, evaluates through `ElasticModel::with_evaluator`: its attached terms move to up to
+`POOL_WORKERS` threads started once for the minimisation and joined at its end. The
+minimisation's own thread and its workers take at most half the hardware threads
+(`pool::workers_for`), the same share a conformer search takes, so one solve leaves the rest
+of the machine free: 4 workers from 10 threads up, 3 on 8, 1 on 4, none below. Each
 evaluation copies the positions to them; they claim terms by an index tagged with the
 evaluation's number (so a thread late from one evaluation cannot take a term of the next),
 each term filling its own zeroed buffer, while the calling thread computes stretch and
@@ -175,7 +178,11 @@ the ramp and is bit-identical to `kl_cage_ramp = false`. Under every template bu
 `CageCoverage::cage_edges` is empty and there is nothing to ramp.
 
 A stage that hits its cap is a warm start, not a result, and stage energies (under a
-scaled cage) are not comparable to the final energy. Stages are reported beside the four
+scaled cage) are not comparable to the final energy. For an assembly of more than one copy
+(`kl_cage_ramp_converge`, adopted) each stage instead runs to its solver termination: every
+stage of every assembly had hit the cap, so the final minimum depended on how far apart the
+copies started (TetGI-T from a 7.5 nm belt: 88.83 capped, 102.38 converged; from its join
+fit's 4.02 nm: 79.23 and 1.95 nm from the C3 ring capped, 79.22 and 1.53 nm converged). Stages are reported beside the four
 metrics (CLI `cage ramp` lines, `Summary::ramp` in the run file).
 
 ### The duplex rest continuation

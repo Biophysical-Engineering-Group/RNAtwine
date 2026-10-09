@@ -343,7 +343,8 @@ dendrimer.
   is not a minimum, is not scored, and is never promoted to a result.
 - **Threading and determinism.** A minimisation of at least `pool::POOL_MIN_NT`
   nucleotides evaluates its attached energy terms on up to `POOL_WORKERS` threads that
-  stand for the minimisation (`solve::pool`), each term into its own zeroed buffer, and the
+  stand for the minimisation (`solve::pool`), within half the machine's hardware threads
+  counting its own, each term into its own zeroed buffer, and the
   buffers are added in the fixed serial term order. The summation order is therefore the same as a serial
   evaluation and the result is bit-identical. Nothing reduces a gradient in parallel:
   floating-point addition is not associative, and a reassociated sum would make a real

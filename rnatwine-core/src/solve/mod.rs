@@ -26,6 +26,7 @@ pub mod neighbor;
 pub mod pool;
 pub mod propeller;
 pub mod rigid;
+pub mod symmetry;
 pub mod term;
 pub mod termcheck;
 pub mod twist;

@@ -715,7 +715,7 @@ fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
     };
     let mut flags = Flags::adopted();
     flags.plain_maxiter = 1;
-    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None)
+    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None)
         .expect("builds")
         .expect("not canceled")
         .case;
@@ -756,6 +756,46 @@ fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
     }
     // the placed copies are not that frame: copy 1 was moved
     assert_ne!(case.pos_built.row(n1).map(|v| v * 10.0), src.built_ang[n1]);
+}
+
+#[test]
+fn an_assembly_export_repeats_the_designs_letters_for_every_copy() {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    use rnatwine_pdb::export::{resolve_sequence, SequenceSource};
+    let fx = rnatwine_fixture::labelled("session-assembly-sequence", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let inputs = CaseInputs::read(&fx.dat, &fx.forces, &fx.txt).expect("reads");
+    let key = inputs.pkf.kissing_loops[0].key.clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let mut flags = Flags::adopted();
+    flags.plain_maxiter = 1;
+    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None)
+        .expect("builds")
+        .expect("not canceled")
+        .case;
+    let plan = case.assembly.as_ref().expect("an assembly");
+    let (n1, n) = (plan.copy_nt, plan.copies * plan.copy_nt);
+    // one copy's letters, written as a .top and as the .txt's Sequence: block
+    let one: String = "ACGU".chars().cycle().take(n1).collect();
+    let top = format!("{n1} 1 5->3\n{one} type=RNA circular=false\n");
+    let txt = format!("Sequence:\n{one}\nStructure:\n{}\n", ".".repeat(n1));
+    let want: Vec<char> = one.repeat(2).chars().collect();
+    let (seq, src) = resolve_sequence(&case, Some(&top), None, n, Some(1)).expect("resolves");
+    assert_eq!(src, SequenceSource::Topology);
+    assert_eq!(seq, want, "copy 0 then copy 1, each the design's letters");
+    let (seq, src) = resolve_sequence(&case, None, Some(&txt), n, Some(1)).expect("resolves");
+    assert_eq!(src, SequenceSource::TxtSequenceBlock);
+    assert_eq!(seq, want);
+    // a .top of another length is still not taken
+    let short = format!("{} 1 5->3\n{} type=RNA circular=false\n", n1 - 1, &one[1..]);
+    let (_, src) = resolve_sequence(&case, Some(&short), None, n, Some(1)).expect("resolves");
+    assert!(matches!(src, SequenceSource::RandomPairConsistent(_)));
 }
 
 #[test]

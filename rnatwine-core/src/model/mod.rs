@@ -5,10 +5,12 @@ pub mod build;
 // Declared up front so concurrent porting tracks never contend over this file.
 pub mod aform;
 pub mod akl_motif;
+pub mod aptamer_motif;
 pub mod arm_swing;
 pub mod assembly;
 pub mod bending;
 pub mod bkl_motif;
+pub mod cell_seat;
 pub mod clasp;
 pub mod helixfit;
 pub mod junction_state;

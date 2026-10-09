@@ -763,12 +763,12 @@ fn the_pooled_evaluation_gives_the_serial_bits_and_returns_the_model() {
 
 #[test]
 fn a_pooled_drive_stage_is_the_serial_one_bit_for_bit() {
-    // Runs whose evaluations pool where the machine has a second core, against the same runs on
+    // Runs whose evaluations pool where the machine has four cores or more, against the same runs on
     // a thread the pool leaves serial: every iterate, so the result, must agree to the bit.
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let dm = pool_sized_dombend();
     assert!(
-        cores < 2 || crate::solve::pool::workers_for(dm.elastic.n(), 2, cores) > 0,
+        cores < 4 || crate::solve::pool::workers_for(dm.elastic.n(), 2, cores) > 0,
         "the fixture is below the pool's size, so this test would compare serial with serial"
     );
     let q0 = probe(&dm);

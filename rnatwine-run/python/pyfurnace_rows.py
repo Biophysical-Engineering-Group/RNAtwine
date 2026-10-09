@@ -101,6 +101,79 @@ def stack_components(n_seg_pairs, links, bridges):
     return comps, adj
 
 
+def seg_axis(pos, seg):
+    """Unit helix axis of a segment from its first to its last pair midpoint; None for one pair."""
+    if len(seg.pairs) < 2:
+        return None
+    v = mid(pos, seg.pairs[-1]) - mid(pos, seg.pairs[0])
+    n = float(np.linalg.norm(v))
+    return v / n if n > 0 else None
+
+
+def prune_to_paths(comp, adj, segs, pos):
+    """Cut a stacking component that is not a simple path into paths, in place on `adj`.
+
+    A segment stacked on three or more others (a short segment at a four-way junction, which
+    the geometry finds stacked on its own helix and across the crossover) keeps the two
+    neighbours that continue one another best: on different ends of it, their helix axes the
+    most parallel. A ring is opened at its longest link (end midpoints furthest apart).
+    Returns the cuts made, as `(segment, neighbour)`."""
+    cuts = []
+    members = set(comp)
+    while True:
+        deg = {u: len(adj[u] & members) for u in comp}
+        hub = next((u for u in sorted(comp, key=lambda u: -deg[u]) if deg[u] > 2), None)
+        if hub is None:
+            break
+        nb = sorted(adj[hub] & members)
+        best = None
+        for i in range(len(nb)):
+            for j in range(i + 1, len(nb)):
+                a, b = nb[i], nb[j]
+                ea = facing_ends(pos, segs[hub], segs[a])[0]
+                eb = facing_ends(pos, segs[hub], segs[b])[0]
+                if ea == eb and len(segs[hub].pairs) > 1:
+                    continue  # both on one end of the hub: not a continuation through it
+                xa, xb = seg_axis(pos, segs[a]), seg_axis(pos, segs[b])
+                score = abs(float(xa @ xb)) if xa is not None and xb is not None else 0.0
+                if best is None or score > best[0]:
+                    best = (score, a, b)
+        keep = {best[1], best[2]} if best else set(nb[:2])
+        for v in nb:
+            if v not in keep:
+                adj[hub].discard(v)
+                adj[v].discard(hub)
+                cuts.append((hub, v))
+    # rings: open each at its longest link
+    for sub in _components(comp, adj):
+        deg = {u: len(adj[u] & set(sub)) for u in sub}
+        if len(sub) > 2 and all(d == 2 for d in deg.values()):
+            links = {(min(u, v), max(u, v)) for u in sub for v in adj[u] & set(sub)}
+            u, v = max(links, key=lambda e: facing_ends(pos, segs[e[0]], segs[e[1]])[2])
+            adj[u].discard(v)
+            adj[v].discard(u)
+            cuts.append((u, v))
+    return cuts
+
+
+def _components(nodes, adj):
+    nodes = set(nodes)
+    seen, out = set(), []
+    for s in sorted(nodes):
+        if s in seen:
+            continue
+        comp, todo = [], [s]
+        while todo:
+            u = todo.pop()
+            if u in seen:
+                continue
+            seen.add(u)
+            comp.append(u)
+            todo.extend((adj[u] & nodes) - seen)
+        out.append(sorted(comp))
+    return out
+
+
 def order_path(comp, adj):
     """The component's segments in path order, or None when it is not a simple path."""
     if len(comp) == 1:
@@ -350,7 +423,15 @@ def rows_of(st, seq, pairs, pos, bkl_keys=()):
     links = [tuple(l) for l in st["links"]] + [(a, b) for a, b, _ in br]
     comps, adj = stack_components(len(segs), list(st["links"]) + interior_loop_links(d, segs, links), br)
     rows, notes = [], []
+    paths = []
     for c in comps:
+        if order_path(c, adj) is None:
+            cuts = prune_to_paths(c, adj, segs, pos)
+            notes.append(("cut to paths", cuts))
+            paths += _components(c, adj)
+        else:
+            paths.append(c)
+    for c in paths:
         p = order_path(c, adj)
         if p is None:
             notes.append(("not a path", c))
@@ -927,12 +1008,15 @@ class KissingLoops:
 
 # ---------------------------------------------------------------- the whole layout
 
-def build_rows(d, rows, conns, P, kls):
+def build_rows(d, rows, conns, P, kls, tall=False):
     """Every row's cells, its exits in row coordinates, its width and pad: a row with a cell
-    taller than three lines (a KissingDimer) is built again with its drawn cells padded."""
+    taller than three lines (a KissingDimer) is built again with its drawn cells padded.
+    `tall` pads every row so: a row drawn at three lines breaks in pyFuRNAce when a four-line
+    cell (a kissing-loop half) is put in it, as pyFuRNAce carries a corner on to the taller
+    row's edge but not a strand crossing it there."""
     out = []
     for r, row in enumerate(rows):
-        for pad in (0, 1):
+        for pad in ((1,) if tall else (0, 1)):
             b = _build_row(d, row, r, conns, P, kls, pad)
             if max(m.num_lines for m in b["cells"]) <= 3 + 2 * pad:
                 break
@@ -1055,10 +1139,11 @@ def routing_cell(top, bottom, arcs, flow_down):
     return cell(paths), H
 
 
-def assemble(d, rows, conns, order, kls):
-    """The origami: rows in `order` with bus pass-throughs and routing rows between."""
+def assemble(d, rows, conns, order, kls, tall=False):
+    """The origami: rows in `order` with bus pass-throughs and routing rows between; `tall`
+    as in `build_rows`."""
     P = {r: k for k, r in enumerate(order)}
-    built = build_rows(d, rows, conns, P, kls)
+    built = build_rows(d, rows, conns, P, kls, tall)
     # bus lanes: a connection passes every row strictly between its two rows
     passing = defaultdict(list)
     for conn, (ra, rb) in sorted(conns.items()):
@@ -1111,9 +1196,10 @@ def assemble(d, rows, conns, order, kls):
     return o, routing, built
 
 
-def layout(st, seq, db, loops, pos):
+def layout(st, seq, db, loops, pos, tall=False):
     """The origami drawn as rows, and what the drawing did: `st` RNAtwine's stacks, `loops`
-    the request's loops, `pos` the design's positions (nm).
+    the request's loops, `pos` the design's positions (nm); `tall` draws every row at
+    kissing-loop height (`build_rows`).
 
     Raises LayoutError where a routing row cannot be drawn."""
     formed_keys = {(tuple(k["fwd"]), tuple(k["rev"])) for k in st["kissing_loops"] if k["formed"]}
@@ -1139,9 +1225,9 @@ def layout(st, seq, db, loops, pos):
     conns, _ = connections(rows)
     plain = "".join(c if c in "()" else "." for c in db.replace("&", ""))
     kls = KissingLoops(d, plain, loops, formed_keys)
-    o, routing, _ = assemble(d, rows, conns, order, kls)
+    o, routing, _ = assemble(d, rows, conns, order, kls, tall)
     kls.strand_halves(o)
     written, left = kls.report()
     return o, {"rows": len(rows), "routing_rows": routing, "connections": len(conns), "not_drawn": notes,
                "dropped_kiss_segments": len(dropped), "loops_written": len(written), "loops_left": left,
-               "written": written}
+               "written": written, "tall_rows": tall}

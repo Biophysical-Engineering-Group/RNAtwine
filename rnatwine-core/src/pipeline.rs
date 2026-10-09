@@ -235,6 +235,15 @@ pub struct AssemblyState {
     pub quick_start: bool,
     /// What the KL-diagonal boost delivered, read back off the model; `None` when it did not run.
     pub kl_diag: Option<kld::DiagReport>,
+    /// The ring the fold was solved as under `assembly_symmetric`; `None` without it.
+    pub symmetry: Option<crate::solve::symmetry::SymmetryReport>,
+    /// Under `assembly_symmetric`, the stretch edges and bending triples added so every copy
+    /// carries every restraint one of them carries (`ring_close_restraints`); `None`
+    /// before that ran or without the flag.
+    pub ring_closed: Option<(usize, usize)>,
+    /// Under `assembly_symmetric`, why an assembly of two or more copies was solved without
+    /// the constraint (not a ring); `None` for a ring, a single copy, or without the flag.
+    pub symmetry_declined: Option<String>,
 }
 
 /// Segment list for the seam-brace finder, rebuilt at the seam floor.
@@ -1102,7 +1111,111 @@ pub fn build_solve_model(
         case.model.terms.capsule = Some(Box::new(t));
     }
 
+    // Last, over every restraint the blocks above appended.
+    if flags.assembly_symmetric && state.ring_closed.is_none() {
+        if let Some(a) = case.assembly.as_ref().filter(|a| ring_refusal(a).is_none()) {
+            let (copies, copy_nt) = (a.copies, a.copy_nt);
+            state.ring_closed = Some(ring_close_restraints(&mut case.model, copies, copy_nt)?);
+        }
+    }
+
     Ok(())
+}
+
+/// Every stretch edge and bending triple of `model` given its image one copy on, as many times
+/// as the copy that carries it most, for a ring of `copies` copies of `copy_nt`; the number
+/// of edges and triples added. A restraint chosen on the built geometry by a threshold or a
+/// tie (a seam, a brace, a junction strut) falls either way by rounding from copy to copy on
+/// an ideal drawing, and the copies are then not modelled alike. Added edges are unwalled and
+/// uncapped, as appended braces are; added triples rest on the built geometry.
+///
+/// # Errors
+/// As [`crate::solve::ElasticModel::append_bend_triples`].
+fn ring_close_restraints(
+    model: &mut crate::solve::ElasticModel,
+    copies: usize,
+    copy_nt: usize,
+) -> Result<(usize, usize)> {
+    use std::collections::BTreeMap;
+    let n = copies * copy_nt;
+    let turn = |i: usize, s: usize| (i + s * copy_nt) % n;
+    // Matched across copies by stiffness alone: the closure supplies missing restraints and
+    // leaves the rests of present ones as built. Equal to within rounding.
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+    // Per class (its smallest image), each image's restraints: (rest, stiffness) for an edge,
+    // the stiffness for a triple.
+    type Classes<K, V> = BTreeMap<K, BTreeMap<K, Vec<V>>>;
+    let mut by_class: Classes<(usize, usize), (f64, f64)> = BTreeMap::new();
+    for (e, &(i, j)) in model.stretch.edges.iter().enumerate() {
+        let img = |s: usize| {
+            let (a, b) = (turn(i, s), turn(j, s));
+            (a.min(b), a.max(b))
+        };
+        let class = (0..copies).map(img).min().unwrap_or((i.min(j), i.max(j)));
+        let entry = by_class.entry(class).or_default();
+        for s in 0..copies {
+            entry.entry(img(s)).or_default();
+        }
+        entry
+            .entry((i.min(j), i.max(j)))
+            .or_default()
+            .push((model.stretch.rest_len[e], model.stretch.k_edge[e]));
+    }
+    let (mut add_e, mut add_r, mut add_k) = (Vec::new(), Vec::new(), Vec::new());
+    for images in by_class.values() {
+        let Some(most) = images.values().max_by_key(|v| v.len()) else { continue };
+        for (&pair, have) in images {
+            let mut used = vec![false; have.len()];
+            for &(r, k) in most {
+                if let Some(u) = (0..have.len()).find(|&u| !used[u] && same(have[u].1, k)) {
+                    used[u] = true;
+                } else {
+                    add_e.push(pair);
+                    add_r.push(r);
+                    add_k.push(k);
+                }
+            }
+        }
+    }
+    let n_edges = add_e.len();
+    append_struts(model, &add_e, &add_r, &add_k);
+
+    let mut t_class: Classes<(usize, usize, usize), f64> = BTreeMap::new();
+    for (t, &(a, b, c)) in model.bend.triples.iter().enumerate() {
+        // A triple and its reverse measure the same angle.
+        let img = |s: usize| {
+            let x = (turn(a, s), turn(b, s), turn(c, s));
+            if x.0 <= x.2 {
+                x
+            } else {
+                (x.2, x.1, x.0)
+            }
+        };
+        let class = (0..copies).map(img).min().unwrap_or((a, b, c));
+        let entry = t_class.entry(class).or_default();
+        for s in 0..copies {
+            entry.entry(img(s)).or_default();
+        }
+        entry.entry(img(0)).or_default().push(model.bend.k_bend[t]);
+    }
+    let (mut add_t, mut add_tk) = (Vec::new(), Vec::new());
+    for images in t_class.values() {
+        let Some(most) = images.values().max_by_key(|v| v.len()) else { continue };
+        for (&tri, have) in images {
+            let mut used = vec![false; have.len()];
+            for &k in most {
+                if let Some(u) = (0..have.len()).find(|&u| !used[u] && same(have[u], k)) {
+                    used[u] = true;
+                } else {
+                    add_t.push(tri);
+                    add_tk.push(k);
+                }
+            }
+        }
+    }
+    let n_triples = add_t.len();
+    model.append_bend_triples(&add_t, &add_tk)?;
+    Ok((n_edges, n_triples))
 }
 
 /// [`capsule_segments`]: the capsule segments (pairs), and the coaxial chains over them
@@ -1162,6 +1275,7 @@ fn capsule_term(
             groups,
             reach,
             &motifs,
+            case.strands.starts(),
         )
     };
     // Groups are keyed to the capsule list, so build once ungrouped first to get it.
@@ -1413,6 +1527,8 @@ where
     // Idempotent: a caller that already assembled (to inspect the counters, say)
     // passes the same `state` back and every block short-circuits.
     build_solve_model(case, flags, state)?;
+    // A ring is fitted per fold, to that fold's start, so none carries in from an earlier one.
+    case.model.symmetry = None;
 
     let p0 = case.pos_built.clone();
 
@@ -1476,6 +1592,21 @@ where
                 start = turned;
                 state.clasp_isomer_turns = turns;
             }
+        }
+    }
+
+    // ── cyclic symmetry: the ring is fitted to the start as given, which the reduced pre-solves
+    // then start from on the ring; they move each copy's bodies on their own, so their result is
+    // put back on the ring below. Every solve after that runs over copy 0.
+    let mut ring = None;
+    if flags.assembly_symmetric {
+        match symmetric_ring(case, &start) {
+            Some(Ok((sym, rep))) => {
+                start = sym.symmetrize(&start);
+                ring = Some((sym, rep));
+            }
+            Some(Err(why)) => state.symmetry_declined = Some(why),
+            None => {}
         }
     }
 
@@ -1612,6 +1743,28 @@ where
         state.bend_polish = Some(rep);
     }
 
+    // The pre-solves' result back on the ring: the copy whose own ring is lowest in energy,
+    // rather than a mean of copies the drives moved apart. Not for a copy-less fold.
+    if let Some((sym, mut rep)) = ring {
+        if state.rigid_stage.is_some() || state.dom_bend.is_some() || state.bend_polish.is_some() {
+            let mut best: Option<(usize, f64, Positions)> = None;
+            for j in 0..sym.copies {
+                let cand = sym.ring_of_copy(&start, j);
+                let e = case.model.energy_gradient_full(&cand, false, false).energy;
+                if best.as_ref().is_none_or(|b| e < b.1) {
+                    best = Some((j, e, cand));
+                }
+            }
+            if let Some((j, _, cand)) = best {
+                rep.presolve_copy = Some((j, sym.rms_offset(&start)));
+                start = cand;
+            }
+        }
+        ring_alike(case, flags, &sym, &start, &mut rep);
+        case.model.symmetry = Some(sym);
+        state.symmetry = Some(rep);
+    }
+
     // Report and plan are held apart, not as one pair: the stage loop writes the report
     // while it reads the plan's edge list.
     let cage_plan =
@@ -1642,11 +1795,11 @@ where
         } else {
             Vec::new()
         };
-        let stage_opt = Options {
-            maxiter: cageramp::CAGE_RAMP_STAGE_MAXITER,
-            maxfun: cageramp::CAGE_RAMP_STAGE_MAXITER * 2,
-            ..Options::default()
-        };
+        // An assembly's stages run to convergence (`kl_cage_ramp_converge`): capped, where a
+        // stage stopped depended on how far apart the copies started.
+        let converge =
+            flags.kl_cage_ramp_converge && case.assembly.as_ref().is_some_and(|a| a.copies > 1);
+        let stage_opt = cageramp::stage_options(converge);
         // Two independent schedules run over the union of their stages: one that has run out stops
         // moving, and neither indexes the other's length.
         let n_stage = (usize::from(cage_runs) * cageramp::CAGE_RAMP_STAGES.len())
@@ -2102,6 +2255,7 @@ where
         state.clasp_fold = Some(fold);
     }
 
+    case.model.symmetry = None;
     let clash45 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.45).len();
     let clash60 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.60).len();
     // Computed WITHOUT superposition, unlike `report::check`'s rmsd_nm.
@@ -2134,6 +2288,75 @@ where
         ramp: ramp_report,
         duplex_rest: rest_report,
     })))
+}
+
+/// The ring `assembly_symmetric` solves `case` as, fitted to `start`, and its report; `None`
+/// for a case that is not an assembly of two or more copies, and `Some(Err(why))` for an
+/// assembly that is not a ring: a lattice, a join whose image one copy on is not itself a join
+/// ([`crate::model::assembly::not_a_ring`]), or copies no turn carries onto each other. Such
+/// an assembly is solved without the constraint, since the symmetric solve would minimise a
+/// different structure.
+fn symmetric_ring(
+    case: &RelaxationCase,
+    start: &Positions,
+) -> Option<
+    std::result::Result<
+        (crate::solve::symmetry::CyclicSymmetry, crate::solve::symmetry::SymmetryReport),
+        String,
+    >,
+> {
+    let a = case.assembly.as_ref().filter(|a| a.copies > 1)?;
+    if let Some(why) = ring_refusal(a) {
+        return Some(Err(why));
+    }
+    let n = a.copies;
+    let sym = match crate::solve::symmetry::CyclicSymmetry::fit(start, n, a.copy_nt) {
+        Ok(s) => s,
+        Err(e) => return Some(Err(format!("no turn carries the copies onto each other: {e}"))),
+    };
+    let rep = crate::solve::symmetry::SymmetryReport {
+        copies: n,
+        turn_deg: sym.turn_deg(),
+        axis: sym.axis,
+        origin: sym.origin,
+        start_offset_nm: sym.rms_offset(start),
+        gradient_asymmetry: f64::NAN,
+        cause: None,
+        presolve_copy: None,
+    };
+    Some(Ok((sym, rep)))
+}
+
+/// Why the assembly `a` is not a ring the symmetric solve takes, or `None` when it is.
+fn ring_refusal(a: &crate::model::assembly::AssemblyPlan) -> Option<String> {
+    crate::model::assembly::not_a_ring(
+        a.copies,
+        a.lattice.is_some(),
+        a.joins.iter().map(|j| (&j.a, &j.b)),
+    )
+}
+
+/// The ring report's check that the copies are modelled alike, at the start the first solve
+/// takes: the gradient asymmetry there, and its cause where the fold knows it.
+fn ring_alike(
+    case: &RelaxationCase,
+    flags: &Flags,
+    sym: &crate::solve::symmetry::CyclicSymmetry,
+    start: &Positions,
+    rep: &mut crate::solve::symmetry::SymmetryReport,
+) {
+    // An evaluation on a clone: the case's own model is not touched before the solve.
+    let eg = case.model.clone().energy_gradient_full(start, false, false);
+    rep.gradient_asymmetry = sym.gradient_asymmetry(&eg.grad);
+    // The one term known to depend on orientation in space: each crossover read about a shaft
+    // fixed at build prices a copy turned onto another's place differently from that copy.
+    if !rep.alike() && case.model.terms.propeller.is_some() && !flags.propeller_live_shaft {
+        rep.cause = Some(
+            "the propeller term reads each crossover about a shaft fixed in space at build \
+             (propeller_live_shaft = false)"
+                .to_string(),
+        );
+    }
 }
 
 /// End both continuations: cage stiffness back to its assembled values, retargeted duplex
@@ -2229,9 +2452,13 @@ fn clasp_stems(case: &RelaxationCase, flags: &Flags) -> (Vec<String>, Vec<bool>)
         .as_ref()
         .map(|a| a.joins.iter().map(|j| j.key.as_str()).collect())
         .unwrap_or_default();
-    let found = crate::model::clasp::clasps(&case.kissing_loops, &case.pos_built, &joined, |k| {
-        case.unrestrained_loops.contains_key(k)
-    });
+    let found = crate::model::clasp::clasps(
+        &case.kissing_loops,
+        &case.pos_built,
+        &joined,
+        flags.clasp_joins,
+        |k| case.unrestrained_loops.contains_key(k),
+    );
     let keys = found.iter().map(|k| k.key.clone()).collect();
     (keys, crate::model::clasp::stems(case.pos_built.len(), &case.segments, &found))
 }

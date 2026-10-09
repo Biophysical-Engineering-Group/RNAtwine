@@ -235,3 +235,48 @@ fn choices_become_options_that_decline_exactly_what_was_unticked() {
     let e = Choices { dot_bracket: "((.[[[..&..]]]..)).".into(), ..Default::default() };
     assert_eq!(options_with(&base, &r, &e).dot_bracket.as_deref(), Some("((.[[[..&..]]]..))."));
 }
+
+#[test]
+fn cage_schemes_read_and_print_back() {
+    for c in [CageScheme::Contacts, CageScheme::Interactions] {
+        assert_eq!(CageScheme::parse(c.name()).expect("reads"), c);
+    }
+    assert_eq!(CageScheme::default(), CageScheme::Contacts);
+    let e = CageScheme::parse("rigid").expect_err("unknown scheme");
+    assert!(e.to_string().contains("contacts or interactions"), "{e}");
+}
+
+#[test]
+fn the_fixture_loop_is_one_rigid_interaction_cluster_and_the_stems_stay_free() {
+    // The fixture's 7-nt loop is drawn on a 5 A arc, bases 4 A apart, so each stacks on the
+    // next two: seven anchored nucleotides, past the module threshold but under the contact
+    // scheme's nine unpaired. The stems and the far strand are not locked.
+    let (seq, f) = hairpin();
+    let dir = scratch("cage");
+    let pdb = dir.join("tile.pdb");
+    std::fs::write(&pdb, pdb_text(&seq, &f, &[('A', 17), ('B', 3)])).expect("write");
+    let d = import(&Input::Structure(pdb.clone()), &ImportOptions::default()).expect("imports");
+    assert!(d.locks.is_empty(), "contact scheme: {:?}", d.locks);
+    let t0: toml::Table =
+        std::fs::read_to_string(&d.manifest).expect("manifest").parse().expect("TOML");
+    assert!(t0["summary"].get("cage").is_none(), "the default manifest is as before");
+    let opts = ImportOptions { cage: CageScheme::Interactions, ..Default::default() };
+    let r = import(&Input::Structure(pdb), &opts).expect("imports");
+    assert_eq!(r.locks.len(), 1, "{:?}", r.locks);
+    assert_eq!(r.locks[0].sites, (5..=11).collect::<Vec<_>>());
+    assert_eq!(r.cage, CageScheme::Interactions);
+    let t: toml::Table =
+        std::fs::read_to_string(&r.manifest).expect("manifest").parse().expect("TOML");
+    assert_eq!(t["summary"]["cage"].as_str(), Some("interactions"));
+}
+
+#[test]
+fn overlapping_locks_merge_and_disjoint_ones_stay_apart() {
+    let l =
+        |s: &[usize], why: &str| Lock { sites: s.to_vec(), contacts: vec![], reason: why.into() };
+    let m = merge_locks(vec![l(&[1, 2, 3], "a"), l(&[10, 11], "b")], vec![l(&[3, 4], "pocket")]);
+    assert_eq!(m.len(), 2);
+    assert_eq!(m[0].sites, [1, 2, 3, 4]);
+    assert_eq!(m[0].reason, "a; pocket");
+    assert_eq!(m[1].sites, [10, 11]);
+}

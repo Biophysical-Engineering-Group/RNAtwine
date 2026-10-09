@@ -1983,6 +1983,10 @@ fn drawn_locks(e: &crate::io::DesignExport) -> Option<(String, toml::Table)> {
             );
             t.insert("motif".into(), toml::Value::String(c.motif_type.clone()));
             t.insert("cell".into(), toml::Value::Array(vec![int_value(c.row), int_value(c.col)]));
+            // An import's lock the cells' tags carried stays measured through the edit.
+            if c.measured {
+                t.insert("measured".into(), toml::Value::Boolean(true));
+            }
             toml::Value::Table(t)
         })
         .collect();

@@ -341,8 +341,13 @@ pub struct Flags {
     /// Refuse a declared motif's cage when the export's own coordinates for it are not
     /// physical, rather than holding the defect faithfully.
     pub motif_lock_validate: bool,
+    /// Hold every library aptamer a design carries at its reference deposit's geometry.
+    pub aptamer_motif: bool,
     /// Respace unpaired runs holding a zero-length drawn covalent step. ON by default.
     pub degenerate_step_repair: bool,
+    /// Move a cell pyFuRNAce drew between carried cells onto the carried nucleotides it
+    /// joins. ON by default; inert for a design with no carried cells.
+    pub seat_drawn_cells: bool,
     /// Rest the members of a base-pair step that straddles a caged motif's boundary on
     /// the ideal A-form duplex, which neither the cage nor the stack machinery does.
     pub motif_boundary_brace: bool,
@@ -402,6 +407,9 @@ pub struct Flags {
     pub clasp_scale: f64,
     /// After the fold, restore the clasp stems' full stiffness and relax again from there.
     pub clasp_retighten: bool,
+    /// Whether a loop joined to another copy of an `[assembly]` counts as a clasp, its stems
+    /// softened by `clasp_scale`. OFF by default: only loops that close within a copy do.
+    pub clasp_joins: bool,
     /// Loop keys, comma-separated, whose clasp closes in the other of its two isomers
     /// (`model::clasp`); empty for every clasp as drawn.
     pub clasp_isomer_other: String,
@@ -488,6 +496,10 @@ pub struct Flags {
     /// `solve::cageramp::CAGE_RAMP_TRIGGER_NM` from a cage rest. ON by default; a design
     /// with no such loop is untouched by it.
     pub kl_cage_ramp: bool,
+    /// For an `[assembly]` of more than one copy, run each stage of that ramp to its solver
+    /// termination rather than `solve::cageramp::CAGE_RAMP_STAGE_MAXITER` iterations. ON by
+    /// default; a single copy keeps the capped stages either way.
+    pub kl_cage_ramp_converge: bool,
     /// Covalent wall on every backbone-class stretch edge: harmonic inside the deposit
     /// step envelope around rest, a steep C1 wall beyond it. ON by default.
     pub backbone_wall: bool,
@@ -547,9 +559,17 @@ pub struct Flags {
     /// The role of a declared loop that neither the run's `[loops]` nor the design's saved
     /// roles name: `Drawn` opens loops drawn wide apart, `Close` closes every loop.
     pub loop_roles_default: LoopRoleDefault,
-    /// Open the seated copies of an `[assembly]` out to clearance before relaxing, so the
-    /// joins start stretched. ON by default; inert for a single copy.
+    /// Start a single ring of three or more copies from the ring construction about the
+    /// design's own smallest principal axis instead of the walk's seated poses. ON by
+    /// default; inert for a single copy, a dimer, any other join graph and a lattice.
     pub assembly_expand: bool,
+    /// Start a single ring of three or more copies joined alike on a flat belt about the join
+    /// fit's screw axis (`model::assembly::belt_poses`): copy k is copy 0 turned k * 360 / n
+    /// degrees about that axis with no rise. The build and its rests stay the join fit's;
+    /// `assembly_expand`'s ring step is then not applied.
+    pub assembly_belt: bool,
+    /// The belt's radius, nm (copy 0's centroid from the axis); `None` keeps the join fit's.
+    pub assembly_belt_radius_nm: Option<f64>,
     /// Whether a join may name a half-declared loop whose own sequence is palindromic.
     ///
     /// Such a loop needs no partner declared: its reverse half IS its own sequence, so the
@@ -572,6 +592,12 @@ pub struct Flags {
     /// The facing placement's offset between the copies' loops, nm; `None` relaxes from each
     /// of `model::assembly::FACING_OFFSETS_NM` and keeps the lowest final energy.
     pub assembly_facing_offset_nm: Option<f64>,
+    /// Solve an assembly as an exact ring (`solve::symmetry`): copy 0's coordinates are the
+    /// variables and copy `k` is copy 0 turned `k * 360 / copies` degrees about one axis,
+    /// fitted to the start. Every solve of an assembly's fold. An assembly whose joins do not
+    /// map onto themselves under the turn, or a lattice, is solved without it and the report
+    /// says why. A single copy, and an assembly's one-copy reference solve, are unaffected.
+    pub assembly_symmetric: bool,
     /// Which assemblies solve every stacking state of the four-way junctions next to their
     /// joined sites and keep the lowest energy (`model::junction_state`).
     pub assembly_junction_states: JunctionStates,
@@ -608,7 +634,7 @@ impl Default for Flags {
             kl_half_rigid: true,
             curl_term: true,
             propeller_term: true,
-            propeller_live_shaft: false,
+            propeller_live_shaft: true,
             k_diagonal_bend: None,
             crossover_natural: true,
             crossover_band: true,
@@ -631,7 +657,9 @@ impl Default for Flags {
             // ON by default: a cage asserts the export's coordinates are the shape the design
             // means, and that has to be checked before it is acted on.
             motif_lock_validate: true,
+            aptamer_motif: false,
             degenerate_step_repair: true,
+            seat_drawn_cells: true,
             // OFF by default: it closes the boundary defect it targets but the final relax then
             // stalls. The cage fixes the motif's shape, not its pose, so the brace restrains the
             // boundary against a pose nothing can move; placing a caged motif as a rigid body onto
@@ -661,6 +689,7 @@ impl Default for Flags {
             crossover_scale: 8.0,
             clasp_scale: 0.01,
             clasp_retighten: false,
+            clasp_joins: false,
             clasp_isomer_other: String::new(),
             axis_bend_onset_deg: 2.2,
             xo_stage: true,
@@ -698,6 +727,7 @@ impl Default for Flags {
             kl_weld_motif: true,
             kl_bkl_motif: true,
             kl_cage_ramp: true,
+            kl_cage_ramp_converge: true,
             backbone_wall: true,
             coaxial_seam_stack: true,
             kl_flank_motif: true,
@@ -718,11 +748,14 @@ impl Default for Flags {
             assembly_reference: AssemblyReference::Relaxed,
             loop_roles_default: LoopRoleDefault::Drawn,
             assembly_expand: true,
+            assembly_belt: true,
+            assembly_belt_radius_nm: None,
             assembly_palindromic_sites: true,
             assembly_join_duplex: false,
             assembly_place_all_joins: true,
             assembly_facing: true,
             assembly_facing_offset_nm: None,
+            assembly_symmetric: true,
             assembly_junction_states: JunctionStates::Dimers,
             bend_polish: false,
             bend_polish_maxiter: crate::solve::dombend::BEND_POLISH_MAXITER,
@@ -777,16 +810,20 @@ impl Flags {
             // Pinned rather than inherited, like every value in this set.
             dom_bend: false,
             assembly_expand: false,
+            assembly_belt: false,
+            assembly_belt_radius_nm: None,
             assembly_palindromic_sites: false,
             assembly_join_duplex: false,
             assembly_place_all_joins: false,
             assembly_facing: false,
             assembly_facing_offset_nm: None,
+            assembly_symmetric: false,
             assembly_reference: AssemblyReference::Built,
             loop_roles_default: LoopRoleDefault::Close,
             assembly_junction_states: JunctionStates::Off,
             clasp_scale: 1.0,
             clasp_retighten: false,
+            clasp_joins: false,
             clasp_isomer_other: String::new(),
             axis_bend_onset_deg: 0.0,
             xo_stage: false,
@@ -803,6 +840,7 @@ impl Flags {
             kl_weld_motif: false,
             kl_bkl_motif: false,
             kl_cage_ramp: false,
+            kl_cage_ramp_converge: false,
             crossover_rest_source: crate::io::elastic_build::CrossoverRestSource::Inferred,
             duplex_rest_source: crate::io::elastic_build::DuplexRestSource::Built,
             crossover_unit: CrossoverUnit::Rotate,
@@ -825,6 +863,7 @@ impl Flags {
             motif_capsule: false,
             axis_bend: false,
             crossover_uncapped: false,
+            propeller_live_shaft: false,
             ..Self::adopted()
         }
     }
@@ -1196,11 +1235,15 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "solve::propeller::PropellerTerm::live_shaft - read each crossover's propeller \
                shaft from the current coordinates instead of the built ones",
         note: Some(
-            "OFF by default. FALSE measures each crossover's propeller angle about a shaft fixed \
-             when the model is built, so rotating the whole structure rigidly changes the term's \
-             energy (a relaxed 6HB-C tile: 9.4 -> 58.8 pN*nm; 5HTA: 1.4 -> 90.0) and every \
-             crossover is held to the lab frame. TRUE reads the shaft through the two base-pair \
-             midpoints each evaluation, which makes the term invariant, like every other term.",
+            "ON by default (adopted 2026-10-09; off in the legacy set). TRUE reads the shaft \
+             through the two base-pair midpoints each evaluation, which makes the term invariant \
+             under a rigid motion, like every other term, and prices every copy of an assembly \
+             alike. FALSE measures each crossover's propeller angle about a shaft fixed when the \
+             model is built, so rotating the whole structure rigidly changes the term's energy (a \
+             relaxed 6HB-C tile: 9.4 -> 58.8 pN*nm; 5HTA: 1.4 -> 90.0) and every crossover is \
+             held to the lab frame. Measured on 7PTL, 7PTK, 7PTQ, 7PTS and the 5HT-B three-tile \
+             map against FALSE: C1' rms 7PTK -0.09, 7PTS -0.09, 7PTL 0.00, 7PTQ +0.05 nm; mean \
+             distance to the map +0.02 nm.",
         ),
     },
     FlagSpec {
@@ -1463,7 +1506,8 @@ pub static FLAGS: &[FlagSpec] = &[
              exporter's type name. A cell covering more than \
              model::motif_lock::MOTIF_LOCK_MAX_SPAN_FRACTION of the design is skipped with a \
              notice: a design imported from coordinates can declare one collapsed catch-all \
-             cell, and caging that would pin the whole structure to the drawing. A missing, \
+             cell, and caging that would pin the whole structure to the drawing. An import's \
+             own lock file is measured, not drawn, and is exempt. A missing, \
              unparseable or unknown-version export, or a motif whose index mapping does not \
              read back its own sequence, degrades to the geometry without the lock, with a \
              notice and never an error.",
@@ -1505,6 +1549,24 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "seat_drawn_cells",
+        get: |f| FlagValue::Bool(f.seat_drawn_cells),
+        set: |f, v| v.boolean().map(|x| f.seat_drawn_cells = x),
+        help: "model::cell_seat - move a cell pyFuRNAce drew between carried cells onto the \
+               carried nucleotides it joins",
+        note: Some(
+            "ON by default; inert unless the design's .json has cells carrying an import's \
+             coordinates (a blueprint from `rnatwine pyfurnace-json`) beside cells drawn in \
+             pyFuRNAce. pyFuRNAce places a new cell by its join to one neighbour, so a loop \
+             swapped into a carried stem can land with its other end nanometres from the \
+             nucleotide it bonds to. The cell keeps its own shape and is moved rigidly so the \
+             frames pyFuRNAce expects at its ends (its dummy ends) fit the carried nucleotides \
+             there, on position and stacking normal. A cell is moved only when it has two or \
+             more such ends and one of them misses its nucleotide by more than 0.1 nm, and the \
+             move is kept only if it shortens the longest of its join steps.",
+        ),
+    },
+    FlagSpec {
         name: "motif_lock_validate",
         get: |f| FlagValue::Bool(f.motif_lock_validate),
         set: |f, v| v.boolean().map(|x| f.motif_lock_validate = x),
@@ -1529,6 +1591,27 @@ pub static FLAGS: &[FlagSpec] = &[
              posture the KL library already takes when it will not template a loop length \
              it has no template for. Nothing is repaired: a refusal is the correct outcome \
              for an unphysical input, and a partial cage is not. Inert without motif_lock.",
+        ),
+    },
+    FlagSpec {
+        name: "aptamer_motif",
+        get: |f| FlagValue::Bool(f.aptamer_motif),
+        set: |f, v| v.boolean().map(|x| f.aptamer_motif = x),
+        help: "model::aptamer_motif - hold a library aptamer (iSpinach) at its deposit's shape",
+        note: Some(
+            "Every library aptamer a design carries is caged at its reference deposit's \
+             geometry, as the kissing-loop family is held at its templates: iSpinach at the \
+             free aptamer of PDB 5OB3 (2.0 A). An instance is found by its two halves' letters, \
+             each within one strand, and the two pairs that bound it in the deposit. The \
+             nucleotides caged are the lock `import --cage interactions` writes for 5OB3 (34 \
+             of the 39), and the rests are 5OB3's site positions as an import reads them, so \
+             an imported and a pyFuRNAce-drawn instance are held to the same shape. Laid \
+             before the declared motifs, so an import's own lock over the same nucleotides is \
+             skipped as overlapping a deposit-derived cage; an instance sharing a nucleotide \
+             with a kissing-loop cage is skipped and reported. OFF by default: it replaces an \
+             import's measured aptamer by the free one, which is the question the Traptamer \
+             (8TVZ, iSpinach bent about 90 degrees by its closed clasps) asks of the model, \
+             not yet an answer.",
         ),
     },
     FlagSpec {
@@ -1832,8 +1915,8 @@ pub static FLAGS: &[FlagSpec] = &[
         get: |f| FlagValue::Float(f.clasp_scale),
         set: |f, v| v.float().map(|x| f.clasp_scale = x),
         help: "model::clasp - scale on the crossover, propeller and curl restraints on the stems \
-               of a clasp (a loop drawn open, which the relax pulls shut, or one joined to another \
-               copy); 1 turns the rule off",
+               of a clasp (a loop drawn open, which the relax pulls shut, or, under clasp_joins, \
+               one joined to another copy); 1 turns the rule off",
         note: Some(
             "In (0, 1]. A loop left open by its role is not a clasp. The stems are the stacks \
              holding the first paired nucleotide within 3 steps outside each loop half. A clasp's \
@@ -1855,6 +1938,24 @@ pub static FLAGS: &[FlagSpec] = &[
              stiff, and an assembly's junction-state search ranks its states on the soft stage's \
              energy, where the choice is made. The report's energy is the matured one. Refused \
              with clasp_scale = 1, which softens nothing to restore.",
+        ),
+    },
+    FlagSpec {
+        name: "clasp_joins",
+        get: |f| FlagValue::Bool(f.clasp_joins),
+        set: |f, v| v.boolean().map(|x| f.clasp_joins = x),
+        help: "model::clasp - count a loop joined to another copy as a clasp, its stems softened \
+               by clasp_scale",
+        note: Some(
+            "OFF by default (2026-10-09). clasp_scale softens a clasp's hinge so a loop that must \
+             pull shut within a copy can drag its junction into the conformer it needs. A loop \
+             joined between copies pulls nothing through its own tile, and softening it only \
+             frees the arms that set how the copies sit: on, the 6HB-C young (type-2) dimer \
+             relaxed lower inside out (walk 563.5 against facing 616.8 pN*nm) and its facing \
+             offsets ended within 1.7-4.7 pN*nm of each other, the kept one set by the ramp \
+             protocol (axis 29 or 66 deg against 9ZCC's 31). Off, its facing arrangement was \
+             the lowest by 130 pN*nm (0.858 nm from 9ZCC, in an earlier scratch build). Inert \
+             with clasp_scale = 1 and for a single copy.",
         ),
     },
     FlagSpec {
@@ -1917,6 +2018,32 @@ pub static FLAGS: &[FlagSpec] = &[
             "The offset is chosen by energy, blind to any deposit: the search keeps 3 nm for the \
              6HB-C type-1 dimer and 4 nm for the type-2. Three relaxes instead of one, each \
              with its junction-state search.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_symmetric",
+        get: |f| FlagValue::Bool(f.assembly_symmetric),
+        set: |f, v| v.boolean().map(|x| f.assembly_symmetric = x),
+        help: "solve::symmetry - solve an assembly as an exact ring, every copy the image of \
+               copy 0",
+        note: Some(
+            "ON by default (adopted 2026-10-09; off in the legacy set). An assembly that is not \
+             a ring (a lattice, an open chain, a join with no counterpart one copy on, copies no \
+             turn carries onto each other) is solved without it, and the report's symmetry line \
+             says why. The variables are copy 0's coordinates; copy k is copy 0 turned k * 360 / copies \
+             degrees about an axis fitted once to the start, which is moved onto the nearest \
+             exact ring. Only the turn between copies is imposed, so the ring's radius and each \
+             copy's tilt and spin relax. The energy is the whole assembly's, so a symmetric \
+             minimum is a stationary point of the unconstrained model when every copy is \
+             modelled alike; the report gives the gradient asymmetry that checks it. The build \
+             moves the start and the phase gate's geometry onto the ring and gives every copy \
+             each restraint any copy carries; the reduced pre-solves (rigid_stage, dom_bend, \
+             bend_polish), which move each copy on its own, run from the ring and their result \
+             is put back on it as the lowest-energy copy's own ring. It cannot break the \
+             symmetry, so it cannot find an asymmetric minimum. Measured at the live propeller \
+             shaft: 6HB-C young facing 0.88 nm from 9ZCC (unconstrained 0.90), mature 1.54 nm \
+             from 9SD9 (1.53), symmetric and unconstrained energies within 1 pN*nm; TetGI-T from \
+             a 7.5 nm belt 0.60 nm from the C3 ring rebuilt from 7R6N.",
         ),
     },
     FlagSpec {
@@ -2337,6 +2464,27 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "kl_cage_ramp_converge",
+        get: |f| FlagValue::Bool(f.kl_cage_ramp_converge),
+        set: |f, v| v.boolean().map(|x| f.kl_cage_ramp_converge = x),
+        help: "solve::cageramp - run each ramp stage of an assembly to its solver termination",
+        note: Some(
+            "ON by default (adopted 2026-10-09; off in the legacy set). Read only for an \
+             [assembly] of more than one copy, and only when kl_cage_ramp runs: each stage of the \
+             stiffness ramp relaxes to its solver termination instead of stopping at \
+             CAGE_RAMP_STAGE_MAXITER (3000) iterations. Every stage of every assembly stopped at \
+             that cap, so where a stage stopped, and the minimum the final relax reached, \
+             depended on how far the copies started from closing. Converged, the assemblies of \
+             the 2026-10-09 set relax lower: TetGI-T trimer 79.23 -> 79.22 pN*nm and 1.95 -> \
+             1.53 nm from the C3 ring rebuilt from 7R6N; type-1 dimer 564.03 -> 563.85 and 1.54 \
+             -> 1.50 nm from 9SD9; type-2 dimer 623.11 -> 620.98 but 0.88 -> 1.18 nm from 9ZCC \
+             by shape (its facing search kept 3 nm instead of 5; barrel spacing 10.6 -> 8.8 nm, \
+             PDB 9.9; axis 29 -> 66 deg, PDB 31), its offsets ending within 1.7-4.7 pN*nm of \
+             each other under either protocol (with clasp_joins on). Runs take up to 2.7 times \
+             longer (type-1, with its conformer search). A single copy keeps the capped stages.",
+        ),
+    },
+    FlagSpec {
         name: "backbone_wall",
         get: |f| FlagValue::Bool(f.backbone_wall),
         set: |f, v| v.boolean().map(|x| f.backbone_wall = x),
@@ -2725,23 +2873,57 @@ pub static FLAGS: &[FlagSpec] = &[
         name: "assembly_expand",
         get: |f| FlagValue::Bool(f.assembly_expand),
         set: |f, v| v.boolean().map(|x| f.assembly_expand = x),
-        help: "model::assembly - open the seated copies out to clearance before relaxing, so \
-               the joins start stretched and the solve contracts them",
+        help: "model::assembly - start a single ring of copies from a ring construction about \
+               the design's own smallest principal axis instead of the walk's seated poses",
         note: Some(
-            "Inert unless a config declares more than one copy, and inert again for an \
-             arrangement already clear. A join seats one copy against another through an \
-             interface a few nanometers wide, so two copies whose bodies are wider than that \
-             interface start inside one another. The solve then has to escape an overlap rather \
-             than close a gap. This dilates the copy centroids about the assembly centroid until \
-             every pairwise separation reaches the sum of the two copies' radii, leaving each \
-             copy's orientation and internal geometry alone. The radius is the copy's own radius \
-             of gyration, taken from the coordinates being placed, so the factor is measured \
-             rather than chosen; a dilation scales every separation alike, so the tightest pair \
-             sets one factor that clears them all. The closure residual is still measured on the \
-             SEATED arrangement, before the dilation, so what it reports is unchanged - the \
-             figure to read afterwards is the relaxed one, which is then a statement about the \
-             physics rather than about the construction.",
+            "Read only when the join graph is exactly the ordered cycle 0-1-...-(n-1)-0 with \
+             n >= 3 (`AssemblySpec::is_single_ring`); inert for dimers, for any other join graph \
+             and for a lattice, which start from the placement walk or their own construction. \
+             The ring lays copy k at turn 2*pi*k/n about the copy's smallest principal axis, so \
+             closure is exact by construction and no join is fitted; the joins then close in the \
+             solve. The ring axis is the copy's, not the joins': when the join's own screw axis \
+             lies far from the principal axis the ring starts with the copies turned against \
+             their joins, and the seated walk (off) is the start to compare. A ring that \
+             starts on the belt (assembly_belt, adopted) does not take this ring step. This flag \
+             no longer dilates seated copies to clearance (`assembly_clearance`, retired); a \
+             dimer joined to itself both ways takes its start from `assembly_facing`.",
         ),
+    },
+    FlagSpec {
+        name: "assembly_belt",
+        get: |f| FlagValue::Bool(f.assembly_belt),
+        set: |f, v| v.boolean().map(|x| f.assembly_belt = x),
+        help: "model::assembly - start a single ring of copies on a flat belt about the join \
+               fit's screw axis",
+        note: Some(
+            "ON by default (adopted 2026-10-09; off in the legacy set). For the ordered cycle \
+             0-1-...-(n-1)-0 with n >= 3, every join mapped onto the next one copy on: the join \
+             fit's motion from copy 0 to copy 1 is a screw, and copy k STARTS as copy 0 turned k \
+             * 360 / n degrees about that screw's axis with no rise, so each copy keeps the \
+             orientation its join gives it and only the turn and the rise change. The build and \
+             its rests stay the walk's, which keeps the joins seated; assembly_expand's ring step \
+             is not applied to such a ring. With both on and no radius set, the run relaxes from \
+             the belt and from assembly_expand's ring and keeps the lowest final energy: the belt \
+             suits a ring whose copies sit as their joins turn them (TetGI-T: 79.23 against the \
+             ring step's 1,805.8 pN*nm), the ring step a flat tile drawn for the ring (a \
+             five-copy tile ring: 879.69 against 16,754). With assembly_symmetric the ring is then solved \
+             exactly symmetric from that start. The screw is read on the copy placed from with \
+             its joined loops open, not on a walk's swung arms. TetGI-T trimer (KL120 joins; the \
+             join fit turns 142.0 deg and rises -4.06 nm): from the fit's own radius, 4.02 nm, a \
+             compact ring (E 79.23 pN*nm, copies 7.52 nm apart, 1.95 nm from the C3 ring rebuilt \
+             from 7R6N); from 7.5 nm (assembly_belt_radius_nm) the ring nearest that one (E \
+             88.83, 9.76 nm apart, 0.60 nm), with the ramp stages capped; converged \
+             (kl_cage_ramp_converge) 79.22 and 1.53 nm from 4.02 nm, 102.38 and 2.47 nm from \
+             7.5 nm. A set radius relaxes the belt alone.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_belt_radius_nm",
+        get: |f| FlagValue::OptFloat(f.assembly_belt_radius_nm),
+        set: |f, v| v.opt_float().map(|x| f.assembly_belt_radius_nm = x),
+        help: "model::assembly - the belt's radius, nm (copy 0's centroid from the axis); none \
+               keeps the radius the join fit gives",
+        note: None,
     },
     FlagSpec {
         name: "loop_roles_default",
@@ -2881,6 +3063,14 @@ impl Flags {
                  starts to stiffen, degrees per step, with 0 keeping it harmonic",
                 self.axis_bend_onset_deg
             )));
+        }
+        if let Some(r) = self.assembly_belt_radius_nm {
+            if !(r > 0.0 && r.is_finite()) {
+                return Err(Error::Inconsistent(format!(
+                    "assembly_belt_radius_nm = {r} is not a radius: it is how far copy 0's \
+                     centroid starts from the belt's axis, nm, or none for the join fit's"
+                )));
+            }
         }
         if let Some(d) = self.assembly_facing_offset_nm {
             if !(d > 0.0 && d.is_finite()) {

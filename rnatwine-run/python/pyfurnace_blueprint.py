@@ -295,6 +295,68 @@ def read_frames(dat, n):
     return np.stack([d[:, 0:3], d[:, 3:6], d[:, 6:9]], axis=1)
 
 
+def cell_ids(origami, seq):
+    """`(row, col, strand) -> [design index of each nucleotide, in the strand's order]`."""
+    perm = strand_map(seq, origami)
+    back = {j: i for i, j in enumerate(perm)}
+    slots = {}
+    for j in range(len(perm)):
+        r, c, s, off = locate(origami, j)
+        slots.setdefault((r, c, s), {})[off] = back[j]
+    out = {}
+    for (r, c, s), at in slots.items():
+        n = len(str(origami[r, c][s].sequence))
+        if sorted(at) != list(range(n)):
+            raise BlueprintError(f"cell (row {r}, column {c}) strand {s}: its nucleotides do not map")
+        out[(r, c, s)] = [at[k] for k in range(n)]
+    return out
+
+
+TAG = "rnatwine"
+
+
+def tag_cells(origami, req):
+    """Every cell gets an `rnatwine` attribute: the import's name, each strand's nucleotides'
+    design indices (\"nt\") and letters (\"seq\"), and for a locked nucleotide its lock
+    (\"lock\", -1 when none), its position in the import's own configuration, nm (\"nm\", None
+    when none), and the design indices it holds a lock contact with (\"with\"); \"sizes\" is
+    every lock's site count, so a reader can tell what an edit removed.
+
+    pyFuRNAce writes a motif's extra attributes into its `.json` and sets them back on reading,
+    and keeps them through `copy()` and re-sequencing, so the locks travel with the cells
+    whatever an edit does to the numbering: an inserted cell has no tag, a replaced cell loses
+    its own, and a resized one keeps a tag its strands no longer match, which a reader can
+    tell by the lengths."""
+    seq = req["sequence"]
+    n = len(seq.replace("&", ""))
+    frames = read_frames(req["lock_dat"], n)
+    flat = seq.replace("&", "")
+    locks = req.get("locks", [])
+    lock_of, partners = {}, {}
+    for k, lk in enumerate(locks):
+        for g in lk["sites"]:
+            lock_of.setdefault(g, k)
+        for u, v in lk["contacts"]:
+            partners.setdefault(u, []).append(v)
+            partners.setdefault(v, []).append(u)
+    sizes = [len(lk["sites"]) for lk in locks]
+    ids = cell_ids(origami, seq)
+    name = Path(req["lock_dat"]).stem
+    for r, row in enumerate(origami._matrix):
+        for c, m in enumerate(row):
+            nt = [ids.get((r, c, s), []) for s in range(len(m))]
+            setattr(m, TAG, {
+                "import": name,
+                "nt": nt,
+                "seq": ["".join(flat[g] for g in s) for s in nt],
+                "lock": [[lock_of.get(g, -1) for g in s] for s in nt],
+                "nm": [[[round(float(x) * OXU_NM, 6) for x in frames[g, 0]] if g in lock_of else None
+                        for g in s] for s in nt],
+                "with": [[sorted(partners.get(g, [])) for g in s] for s in nt],
+                "sizes": sizes,
+            })
+
+
 def carry_coords(origami, seq, frames):
     """Every cell strand gets its nucleotides' frames from the design, its dummy ends the
     frames of the nucleotides before and after it on the design's strand; the coordinates are
@@ -311,21 +373,12 @@ def carry_coords(origami, seq, frames):
     a3 = frames[:, 2] - np.einsum("ij,ij->i", frames[:, 2], a1)[:, None] * a1
     a3 /= np.linalg.norm(a3, axis=1, keepdims=True)
     frames = np.stack([frames[:, 0], a1, a3], axis=1)
-    perm = strand_map(seq, origami)
-    back = {j: i for i, j in enumerate(perm)}
     strand_of = []
     for k, st in enumerate(seq.split("&")):
         strand_of += [k] * len(st)
-    slots = {}
-    for j in range(len(perm)):
-        r, c, s, off = locate(origami, j)
-        slots.setdefault((r, c, s), {})[off] = back[j]
-    for (r, c, s), at in slots.items():
+    for (r, c, s), ids in cell_ids(origami, seq).items():
         st = origami[r, c][s]
-        n = len(str(st.sequence))
-        if sorted(at) != list(range(n)):
-            raise BlueprintError(f"cell (row {r}, column {c}) strand {s}: its nucleotides do not map")
-        ids = [at[k] for k in range(n)]
+        n = len(ids)
         step = (ids[1] - ids[0]) if n > 1 else (1 if st.directionality == "53" else -1)
 
         def neighbour(i, first=ids[0]):
@@ -386,11 +439,18 @@ def finish(origami, req, written, frames):
     the file's bytes)."""
     if frames is not None:
         carry_coords(origami, req["sequence"], frames)
+    if req.get("lock_dat"):
+        tag_cells(origami, req)
     coordinates = None
     with tempfile.TemporaryDirectory() as tmp:
         base = str(Path(tmp) / "blueprint")
         origami.save_json(base)
         back, problems = check(base + ".json", req, written)
+        if req.get("lock_dat") and not problems:
+            want = [getattr(m, TAG, None) for row in origami._matrix for m in row]
+            got = [getattr(m, TAG, None) for row in back._matrix for m in row]
+            if got != want:
+                problems.append("pyFuRNAce did not read back the cells' RNAtwine tags")
         if frames is not None and not problems:
             rmsd, a1 = check_3d(back, req["sequence"], frames, tmp)
             coordinates = {"rmsd_nm": rmsd, "a1_min": a1}
@@ -411,7 +471,7 @@ def drawn_as_rows(req, frames):
 
     try:
         origami, info = rows.layout(req["stacks"], req["sequence"], req["structure"], req["loops"],
-                                    frames[:, 0] * OXU_NM)
+                                    frames[:, 0] * OXU_NM, tall=bool(req.get("tall_rows")))
     except rows.LayoutError as e:
         return None, f"the rows drawing could not be made: {e}"
     except Exception as e:  # a bug in the rows drawing must not cost the user the blueprint
@@ -423,7 +483,8 @@ def drawn_as_rows(req, frames):
     if problems:
         return None, "the rows drawing did not check: " + "; ".join(problems)
     return {"layout": "rows", "back": back, "written": info["written"], "left": left, "restored": 0,
-            "coordinates": coordinates, "data": data, "routing_rows": info["routing_rows"]}, None
+            "coordinates": coordinates, "data": data, "routing_rows": info["routing_rows"],
+            "tall_rows": info["tall_rows"]}, None
 
 
 # A loop's class by the cell holding its first half; a half in a plain Motif (a design's own
@@ -491,7 +552,7 @@ def main(req_path, out_path):
         "loops_written": chosen["written"], "loops_left": chosen["left"],
         "letters_restored_cells": chosen["restored"], "coordinates": chosen["coordinates"],
         "layout": chosen["layout"], "layout_note": note if chosen["layout"] == "tree" else None,
-        "routing_rows": chosen["routing_rows"],
+        "routing_rows": chosen["routing_rows"], "tall_rows": chosen.get("tall_rows", False),
         "seconds": round(time.perf_counter() - t0, 2),
     }))
     return 0 if not problems else 1

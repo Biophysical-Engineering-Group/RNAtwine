@@ -318,7 +318,18 @@ measured, because its residual is how far the drawing departs from the declared 
   declare one catch-all cell over most of itself, which would cage the whole structure to its
   drawing. The largest legitimate caged span measured is 0.2081 of its design, and a
   collapsed matrix puts at least half the design in one cell; 0.3226 is the geometric
-  midpoint of 0.2081 and 0.5.
+  midpoint of 0.2081 and 0.5. It applies to drawn cells only: an import's lock file holds
+  measured regions, and a compact natural RNA's rigid core legitimately covers 37-40% of the
+  molecule (7EZ0 144 of 387 nt, 7R6N 142 of 354 under `--cage interactions`).
+- **`aptamer_motif`** (off) cages every library aptamer a design carries at its reference
+  deposit's geometry (`model::aptamer_motif`): iSpinach at 5OB3, the 34 nucleotides of the
+  lock `import --cage interactions` writes for 5OB3, all member pairs at `K_KL_PHYSICAL`, a
+  deposit pair the design lacks at `K_STACK`, existing edges re-rested. An instance is the two
+  halves' letters, each within one strand, and the two pairs that bound the motif. Laid
+  before the declared motifs, so an import's own lock over the same nucleotides is skipped.
+  On the Traptamer (8TVZ import) the free aptamer is held (Kabsch 0.001 nm after relax) and
+  the closed clasps bend the L stem at its U.U mismatch two pairs above it rather than the
+  aptamer, whose lid the cage keeps intact where the deposit breaks it.
 - **`motif_lock_validate`** (adopted) checks a cell's declared coordinates before caging and
   refuses a cage whose checks fail; the flag's note names the checks.
 
@@ -433,8 +444,15 @@ stack where the cap stays active suggests a motif the segmentation is missing.
 ### Clasps: weak hinges and two isomers (`model/clasp.rs`, `pipeline.rs`)
 
 A clasp is a kissing loop the relax has to pull shut, because it is drawn open (its worst drawn
-rung beyond `KL_WAS_CLOSED_MAX_NM` = 1.5 nm, the report's "traveled" test), or one joined to
-another copy; a loop left open by its role is neither. Its stems are the stacks holding the
+rung beyond `KL_WAS_CLOSED_MAX_NM` = 1.5 nm, the report's "traveled" test); a loop left open by
+its role is not one, and nor, by default, is a loop joined to another copy (`clasp_joins`, off
+since 2026-10-09). A joined loop pulls nothing through its own tile, so softening it only frees
+the arms that set how the copies sit: with joins softened, the 6HB-C young (type-2) dimer
+relaxed lower inside out than facing (563.5 against 616.8 pN·nm), and its facing offsets ended
+within 1.7-4.7 pN·nm of each other, the kept one set by the ramp protocol. With joins at full
+stiffness its walk and facing starts reach the same arrangement (679.23 and 679.68), 0.84 nm
+from 9ZCC by shape, though the barrels sit 11.9 nm apart (9.9 in the deposit) and nearly
+parallel (6 deg against 31). Its stems are the stacks holding the
 first paired nucleotide within `CLASP_STEM_REACH` = 3 steps outside each loop half.
 
 The crossover-angle, propeller and curl records on those stems are scaled by `clasp_scale`

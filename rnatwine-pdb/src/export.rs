@@ -991,6 +991,10 @@ pub struct ExportPdbReport {
 /// Resolves the sequence by preference: `.top` beside `.dat`, then the
 /// design's `Sequence:` block, then a random pair-consistent draw.
 ///
+/// An assembly's `.top` and `.txt` are the design's, one copy; its copies are laid out one
+/// after another (`copy * copy_nt + i`), so one copy's letters are repeated for each. Before
+/// 2026-10-08 every assembly export fell through to the random draw.
+///
 /// # Errors: never - `Result` is kept for a future stricter policy.
 pub fn resolve_sequence(
     case: &RelaxationCase,
@@ -999,14 +1003,30 @@ pub fn resolve_sequence(
     n_expected: usize,
     seed: Option<u64>,
 ) -> Result<(Vec<char>, SequenceSource)> {
-    if let Some(t) = top_text {
-        let s = crate::seq::read_sequence(t);
+    let copies = case
+        .assembly
+        .as_ref()
+        .filter(|a| a.copies > 1 && a.copies * a.copy_nt == n_expected)
+        .map(|a| (a.copies, a.copy_nt));
+    let fit = |s: Vec<char>| -> Option<Vec<char>> {
         if s.len() == n_expected {
+            return Some(s);
+        }
+        match copies {
+            Some((k, n1)) if s.len() == n1 => Some(s.repeat(k)),
+            _ => None,
+        }
+    };
+    if let Some(t) = top_text {
+        if let Some(s) = fit(crate::seq::read_sequence(t)) {
             return Ok((s, SequenceSource::Topology));
         }
     }
     if let Some(t) = txt_text {
-        if let Some(s) = crate::seq::sequence_block(t, n_expected) {
+        let one = copies.map_or(n_expected, |(_, n1)| n1);
+        let block = crate::seq::sequence_block(t, n_expected)
+            .or_else(|| crate::seq::sequence_block(t, one));
+        if let Some(s) = block.and_then(fit) {
             return Ok((s, SequenceSource::TxtSequenceBlock));
         }
     }

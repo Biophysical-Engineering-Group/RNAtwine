@@ -66,8 +66,10 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + curl_polish = 97, + capsule_chain_local = 98;
     // + junction_state_workers, junction_state_cut = 100;
     // + assembly_facing, assembly_facing_offset_nm, xo_stage, xo_bend_k,
-    // xo_propeller_offset_deg, xo_propeller_scale = 106.
-    assert_eq!(knobs().len(), 106, "the editable-knob count moved");
+    // xo_propeller_offset_deg, xo_propeller_scale = 106, + aptamer_motif = 107,
+    // + seat_drawn_cells = 108, + assembly_symmetric = 109, + assembly_belt,
+    // assembly_belt_radius_nm = 111, + kl_cage_ramp_converge = 112, + clasp_joins = 113.
+    assert_eq!(knobs().len(), 113, "the editable-knob count moved");
     // + quick_start (set by the Adjust tab): 5; + xo_final (set by xo_stage): 6.
     assert_eq!(NOT_KNOBS.len(), 6);
 }
@@ -439,9 +441,10 @@ fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
 fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
     // `min_bp`, `min_kl_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif`,
     // `kl_flank_motif`, `crossover_rest_source`, `duplex_rest_source`, `motif_lock`,
-    // `motif_lock_unpaired`, `assembly_reference`, `assembly_expand`,
+    // `motif_lock_unpaired`, `aptamer_motif`, `assembly_reference`, `assembly_expand`,
     // `assembly_palindromic_sites`, `assembly_join_duplex`, `assembly_facing` and
-    // `assembly_facing_offset_nm` rebuild the case: all of them reach `build_case`, the
+    // `assembly_facing_offset_nm` and `assembly_symmetric` (the start and phase gate moved onto
+    // the ring, the ring's restraints closed) rebuild the case: all of them reach `build_case`, the
     // assembly ones through the placement inside it. Every other knob
     // only affects the solve.
     let c: Vec<&str> = knobs().iter().filter(|k| k.changes_the_case).map(|k| k.name()).collect();
@@ -459,14 +462,19 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
             "motif_lock",
             "motif_lock_unpaired",
             "motif_lock_validate",
+            "aptamer_motif",
             "degenerate_step_repair",
+            "seat_drawn_cells",
             "assembly_palindromic_sites",
             "assembly_join_duplex",
             "assembly_place_all_joins",
             "assembly_facing",
             "assembly_facing_offset_nm",
+            "assembly_symmetric",
             "assembly_junction_states",
             "assembly_expand",
+            "assembly_belt",
+            "assembly_belt_radius_nm",
             "assembly_reference",
             "loop_roles_default"
         ],

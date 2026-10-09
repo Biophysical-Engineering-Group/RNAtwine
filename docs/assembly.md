@@ -20,7 +20,10 @@ b = { copy = 0, site = "8" }
 
 `site` is the design's own pseudoknot key. `a` contributes the forward half of its
 pseudoknot and `b` the reverse half, so the pairing runs antiparallel as the design's own
-declaration does; the two ends may name different keys.
+declaration does; the two ends may name different keys. The `a` half stays the motif's first
+half whichever copy holds the lower index: a library motif's two halves differ (the 120 deg
+loop's rest its loop-entry steps at 0.891 and 0.870 nm), and ordering a join by index laid the
+motif mirrored on a ring's closing join alone.
 
 `copies` is any `N >= 1`. Nothing in the code knows a ring size: the per-copy turn is
 `360 / copies` and how far a join reaches comes from the join list. No `[assembly]` block
@@ -119,6 +122,44 @@ The offset `d` (`assembly_facing_offset_nm`) is chosen by relaxing from each of 
 (`FACING_OFFSETS_NM`) and keeping the lowest final energy, without reference to any deposit;
 the report lists all three. A supplied start replaces the placement and skips the search.
 
+### A ring of three or more copies: the belt placement
+
+A single ring (the ordered cycle 0-1-...-(n-1)-0, `n >= 3`, every join mapped onto the next
+one copy on) STARTS on a flat belt (`assembly_belt`, `belt_poses`): the n-copy analogue of the
+facing dimer. The join fit's motion from copy 0 to copy 1 is a screw, a turn about an axis
+and a rise along it; repeated, it builds a helix that does not close. The belt keeps that
+axis and replaces the screw by its closed counterpart: copy `k` is copy 0, as the fit places
+it, turned `k * 360 / n` degrees about the axis with no rise. Each copy so keeps the
+orientation its join gives it relative to the axis; only the turn per copy and the rise
+change, and the joins open by what that costs. `assembly_belt_radius_nm` first moves copy 0
+straight out from the axis until its centroid lies that far from it; unset, the radius is
+the join fit's own.
+
+Only the start is placed so, cut from the copy the placement uses (`assembly_reference`).
+The build and its rests are the walk's, which keeps every join seated; `assembly_expand`'s
+ring construction, whose axis is the copy's smallest principal axis rather than the joins',
+is not applied to such a ring, and a notice says so. With `assembly_symmetric` the ring is
+then solved exactly symmetric from the belt. The screw is read on the copy placed from, its
+joined loops open, not on the arms the walk swings for a loop that closes on the tile (the
+swing only keeps the walk's copies apart; on a belt it would turn every join away from the
+axis); a copy whose partner slot is its own other half gives no turn, and the swung copy is
+used. The radius matters, since the relax keeps the arrangement the start sets. On the
+TetGI-T ring (KL120 joins; the join fit turns 142.0 deg and rises -4.06 nm per copy) the fit's
+own radius, 4.02 nm, relaxes to a compact ring (E 79.23 pN nm, copies 7.52 nm apart, 1.95 nm
+from the C3 ring rebuilt from 7R6N); 7 nm to E 79.55 (9.32 nm apart, 1.02 nm); 7.5 nm to E
+88.83 (9.76 nm apart, 0.60 nm). No radius is searched.
+
+The belt and `assembly_expand`'s ring suit different rings: the belt a ring whose copies sit
+as their joins turn them, the ring a flat tile drawn to lie in the ring's plane, where the
+join fit of a copy against its neighbour can give a turn far from `360 / n` (a five-copy tile
+ring with two joins per neighbour: the fit turns 90.1 degrees, and its belt relaxes to E
+16,754 pN nm against the ring's 879.69). With both flags on and no radius set, the run
+relaxes from each (two relaxes, each with its own junction-state search) and keeps the lowest
+final energy, without reference to any deposit; the report lists both (`ring starts
+relaxed`), and names the flag that runs the kept one alone. A set radius, a supplied start,
+or either flag off runs one start only. The TetGI-T ring keeps the belt (79.23 against the
+ring's 1,805.8, which starts the copies turned against their joins).
+
 ### Clasp isomers across a join
 
 A join through a loop named in `clasp_isomer_other` places the partner copy from the other
@@ -168,6 +209,88 @@ states only cost solves. `[[assembly.pivot]]` still names any state to solve. Se
 block lists every loop the drawing closes within the tile (widest kissing pair within
 `UNFORMED_CLASP_NM`) that is open in a copy's rest geometry or its start, with both
 distances; such a loop must travel to close.
+
+## Solving a ring as exactly symmetric
+
+`assembly_symmetric` (on by default since 2026-10-09; off in the legacy set) solves an
+assembly of two or more identical copies as an exact cyclic ring (`solve::symmetry`). The minimiser's variables are copy 0's coordinates; copy `k`
+is copy 0 turned `k` times by `360 m / n` degrees about one axis, where `m` (`sectors`) is 1
+for copies numbered in ring order and another number prime to `n` for a ring numbered out of
+order. Only that turn is imposed: copy 0's place and orientation relative to the axis are its
+own coordinates, so the ring's radius and each copy's tilt and spin relax. The images are
+proper rotations, never reflections. A single copy, and an assembly's one-copy reference
+solve, are solved as without the flag.
+
+**The ring.** The axis is fitted once per fold, to that fold's start as given, and the start
+is moved onto the ring. The reduced pre-solves (`rigid_stage`, `dom_bend`, `bend_polish`) then
+run from it as without the flag; they move each copy's bodies on their own, and a stalled
+drive leaves the copies apart (on the three-copy ring one arm differed by 6 nm from copy to
+copy). Their result is put back on the ring by keeping one copy whole: each copy's own ring
+(the copy turned onto every place) is scored and the lowest in energy is the start of the
+first solve. A mean over the drifted copies would blend their poses into none of them.
+Skipping the pre-solves instead cost the dimers their fold (young 6HB-C dimer from the facing
+and walk starts 717.7 and 7,155 pN nm, against 638.1 and 657.5 with them). The report line says which copy was kept and how far
+the pre-solves' result lay from the ring. One rigid fit
+of every copy onto its successor gives the turn, rounded to whole sectors; under that exact
+turn the axis point is fitted by least squares, and any rise along the axis is dropped. The
+start is moved onto the nearest exact ring with each copy's shape kept: copy 0's shape is the
+mean of every copy rigidly superposed on it, posed by a rigid fit onto the mean of every copy
+turned back onto copy 0's place. (Averaging the turned-back copies directly would blend copies
+that sit at different orientations, as a placement walk's helix does, into one distorted
+copy.)
+Every solve after that (stiffness continuations, final relax, curl polish, stall kicks, clasp
+retightening) runs over copy 0. Each evaluation is the whole assembly's energy at the
+expansion, its gradient folded back onto copy 0 by turning each copy's rows into copy 0's
+frame and summing; the fold is the transpose of the expansion. The final crossover stage
+refits to the first stage's exact ring. The result is symmetric to rounding, and the
+observer of a solve sees every copy.
+
+**Built for the ring.** Two things the build reads would otherwise differ from copy to copy.
+The phase gate reads where the solve starts, so the start and the gate's geometry are moved
+onto the nearest exact ring in the build (`CaseOptions::symmetric_ring`), before the gate
+reads them: from a placement walk the gate otherwise rested the loops of different copies
+differently (gradient asymmetry 0.26 on the five-copy ring). And restraints chosen on the
+built geometry by a threshold or a tie (coaxial junction struts, seam stack steps, seam
+braces) fall either way by rounding from copy to copy on an ideal drawing; after the model
+is assembled every stretch edge and bending triple is given its image in every copy, as many
+times as the copy that carries it most (`ring_close_restraints`; matched by stiffness, a
+present restraint keeps its built rest). The report line under `symmetry` gives the number
+added: 15-30 edges on the five-copy ring, whose start asymmetry falls from 1-3e-5 to 1e-13
+or below. The placed
+copies the rests are read from are left as placed: a placement walk is a helix far from any
+ring (2.2 nm from it on the TetGI-T trimer), and the nearest ring would open its joins. Where
+a walk placement leaves copies' join rests different, the asymmetry stays and is reported
+(2.2e-3 on the five-copy ring started from its walk).
+
+**Copies modelled alike.** A symmetric minimum is a minimum of the unconstrained assembly
+only when the energy treats every copy alike. An assembly whose joins do not map onto
+themselves one copy on (a join from copy `k` loop `s` to copy `k'` loop `s'` needs one from
+`k + 1`, `s` to `k' + 1`, `s'`; `model::assembly::not_a_ring`), a lattice, or copies no turn
+carries onto each other, is not a ring: it is built and solved without the constraint (no
+start projection, no restraint closure), and the report's `symmetry` line says why. For a
+ring, the fold then checks the energy at the
+symmetric start: copy `k`'s gradient must be copy 0's turned onto it
+(`gradient_asymmetry` at most `ALIKE_TOL` = 1e-6 of the largest component). The `symmetry`
+report line gives the turn, the axis, how far the start moved and the asymmetry; above the
+tolerance it is tagged COPIES NOT MODELLED ALIKE, with the cause where the fold recognises
+one. The known cause is the propeller term at `propeller_live_shaft = false` (the default
+before 2026-10-09): each crossover is read about a shaft fixed in space at build, so a copy
+turned into another's place is priced differently. The symmetric solve then still runs, to a
+constrained minimum.
+
+Measured (a 1,158-nt three-copy ring with no propeller records; a 1,440-nt dimer, two forms;
+timings from the first version, before the pre-solve projection and restraint closure):
+
+- Gradient asymmetry at the symmetric start: 8.5e-12 to 3.8e-10 on the ring; 0.97 and 0.44
+  on the dimers at `propeller_live_shaft = false`, 4.9e-10 and 5.3e-10 at `true`.
+- Each symmetric ring result relaxed again without the constraint, through the whole staged
+  fold, returns to its energy within 1e-6 pN nm (five results).
+- Fewer iterations, not cheaper ones: each evaluation still costs the whole assembly. Solve
+  time against the unconstrained relax from the same start, run side by side: 156 vs 260 s,
+  75 vs 122 s, 68 vs 97 s, and 43 s against an unconstrained run that reached the iteration
+  cap at 240 s.
+- It cannot reach an asymmetric minimum: from one start the unconstrained relax broke the
+  symmetry and ended 8.8 pN nm lower (iteration cap), where the symmetric one converged.
 
 ## Starting from given coordinates, and scoring without a solve
 
@@ -292,9 +415,11 @@ is offset clear of the occupied bounding box, with a notice, because a separatio
 join.
 
 **Rings.** When the join graph is exactly the ordered cycle 0-1-...-(n-1)-0
-(`AssemblySpec::is_single_ring`) and `assembly_expand` is on (adopted), the copies start
-from a ring construction. Every other join graph starts from the placement walk. A lattice
-never takes the ring step; a notice says so if the flag is on.
+(`AssemblySpec::is_single_ring`), the copies start on the belt about the join fit's axis
+(`assembly_belt`, adopted; above), the build staying the walk's. With the belt off and
+`assembly_expand` on, they start and are built from a ring construction about the copy's
+smallest principal axis. Every other join graph starts from the placement walk. A lattice
+never takes either; a notice says so if `assembly_expand` is on.
 
 Placement is computed in nanometres and written in oxDNA units; the translation is
 converted, the rotation is not.

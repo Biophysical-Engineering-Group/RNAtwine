@@ -38,6 +38,8 @@ capsules = true
 # isomer; empty closes every clasp as drawn.
 clasp_isomer_other = ""
 clasp_retighten = false
+# A loop joined between copies is not a clasp (2026-10-09): its hinge keeps full stiffness.
+clasp_joins = false
 clasp_scale = 0.01
 # Helices bend smoothly but do not kink: the axis-bend term stiffens progressively from 2.2
 # degrees per step, phased in after its ramp.
@@ -78,6 +80,9 @@ kl_bend_balance = true
 kl_bend_balance_k = 80000.0
 kl_bkl_motif = true
 kl_cage_ramp = true
+# An assembly's ramp stages run to convergence (2026-10-09): capped at 3000 iterations, where a
+# stage stopped depended on how far apart the copies started.
+kl_cage_ramp_converge = true
 
 # A declared pair more than half a pair-width from the A-form ideal was never placed
 # as a pair by the design tool; its rests come from A-form instead of from the built
@@ -146,6 +151,11 @@ kl_template_source = "motif"
 kl_weld_motif = true
 min_bp = 6
 plain_maxiter = 400000
+# The propeller shaft read from the current coordinates (2026-10-09): the term is then invariant
+# under a rigid motion like every other, and an assembly's copies are priced alike. C1' rms to
+# 7PTL 0.00, 7PTK -0.09, 7PTQ +0.05, 7PTS -0.09 nm and to the 5HT-B three-tile map +0.02 nm,
+# against the shaft fixed at build.
+propeller_live_shaft = true
 propeller_scale = 0.15
 propeller_term = true
 seam_braces = true
@@ -169,4 +179,12 @@ xo_propeller_scale = 1.5
 # perpendicular to the loop's halves, each half toward the other copy's complementary half. The
 # offset is chosen by the lowest final energy of relaxes from 3, 4 and 5 nm.
 assembly_facing = true
+# Every copy of a ring solved as the image of copy 0 (2026-10-09; `solve::symmetry`): only the
+# turn between copies is imposed. An assembly that is not a ring is solved without it.
+assembly_symmetric = true
+# A single ring of three or more copies starts on a flat belt about its join's screw axis
+# (2026-10-09): each copy keeps the orientation the join gives it, copies 360/n apart with no
+# rise; the rests stay the join fit's. The radius is the join fit's own unless set.
+assembly_belt = true
+assembly_belt_radius_nm = "none"
 assembly_facing_offset_nm = "none"

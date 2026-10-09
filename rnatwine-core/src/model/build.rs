@@ -234,8 +234,10 @@ pub struct RelaxationCase {
     /// failure.
     pub unrestrained_loops: BTreeMap<String, usize>,
 
-    /// Open loops given RUNGS ONLY by the phase gate, key -> number of diagonals dropped.
-    /// Their halves can rotate into register; the diagonals engage once the rungs are satisfied.
+    /// Loops given RUNGS ONLY by the phase gate, key -> number of diagonals dropped: unmet
+    /// where the solve starts ([`CaseOptions::phase_gate_at`]). Their halves can rotate into
+    /// register; a solve started from the registered geometry (the final crossover stage)
+    /// reads them met and cages them whole.
     pub phase_free_loops: BTreeMap<String, usize>,
 
     /// Motif-derived scoring references per loop (KL or bKL motif). `Some` only under
@@ -845,6 +847,16 @@ pub struct CaseOptions {
     pub phase_gate: bool,
     /// Tolerance for the phase gate's connectivity test, nm.
     pub phase_lock_tol_nm: f64,
+    /// Where the phase gate reads a loop's halves, nm, in the case's nucleotide order: the
+    /// geometry the solve starts from. `None` reads them on the built geometry, which is the
+    /// start when none is supplied. An assembly's copies start from a placement of their own
+    /// ([`crate::model::assembly::AssemblyPlan::start_nm`]), used when this is `None`.
+    pub phase_gate_at: Option<Positions>,
+    /// An assembly's copy length, nt, so the phase gate knows a join between copies (a loop
+    /// whose halves lie in different copies): a join apart where the solve starts gets rungs
+    /// only whether or not it is hinged, so how far apart the copies start does not change how
+    /// it is caged. `None` outside an assembly.
+    pub phase_gate_join_copy_nt: Option<usize>,
     /// Take the template from this KL key rather than the first closed one.
     pub template_from: Option<String>,
     /// Which template family to build; the motif and deposited variants need no reference.
@@ -863,9 +875,20 @@ pub struct CaseOptions {
     /// Refuse a declared motif's cage when its own declared geometry is not physical
     /// (`motif_lock_validate`). Inert without `motif_lock`.
     pub motif_lock_validate: bool,
+    /// Hold every library aptamer the design carries at its reference deposit's geometry
+    /// (`aptamer_motif`).
+    pub aptamer_motif: bool,
     /// Respace unpaired runs holding a covalent step drawn at (near) zero length
     /// (`degenerate_step_repair`).
     pub degenerate_step_repair: bool,
+    /// Move a cell pyFuRNAce drew between carried cells onto the carried nucleotides it
+    /// joins ([`crate::model::cell_seat`], `seat_drawn_cells`).
+    pub seat_drawn_cells: bool,
+    /// Build an assembly of identical copies for an exact-ring solve (`assembly_symmetric`):
+    /// its start and where the phase gate reads are each moved onto the nearest exact ring
+    /// before the gate reads them, so every copy's loops are gated alike
+    /// ([`crate::solve::symmetry`]). The placed copies the rests come from are left as placed.
+    pub symmetric_ring: bool,
     /// Junctions built in their other stacking state: the drawing is pivoted before any rest
     /// is read ([`crate::model::junction_state`]). Empty for the drawn state.
     pub junction_pivots: Vec<crate::model::junction_state::JunctionPivot>,
@@ -894,6 +917,7 @@ impl CaseOptions {
             kl_flank_motif: true,
             motif_lock_validate: true,
             degenerate_step_repair: true,
+            seat_drawn_cells: true,
             ..Self::default()
         }
     }
@@ -908,12 +932,19 @@ impl CaseOptions {
             kl_bkl_motif: false,
             kl_flank_motif: false,
             degenerate_step_repair: false,
+            seat_drawn_cells: false,
             elastic: ElasticParams {
                 crossover_rest_source: CrossoverRestSource::Inferred,
                 ..ElasticParams::default()
             },
             ..Self::new()
         }
+    }
+
+    /// Whether [`CaseInputs::repair_layout`] has anything to do.
+    #[must_use]
+    pub fn repairs_layout(&self) -> bool {
+        self.seat_drawn_cells || self.degenerate_step_repair || !self.junction_pivots.is_empty()
     }
 
     #[must_use]
@@ -964,14 +995,25 @@ pub struct CaseInputs {
 }
 
 impl CaseInputs {
-    /// Apply every enabled change to the drawn layout in place - the respacing of
-    /// degenerate covalent steps ([`crate::model::linker_rebuild`]), then the junction
-    /// pivots ([`crate::model::junction_state`]) - and return the report lines.
+    /// Apply every enabled change to the drawn layout in place - the seating of cells drawn
+    /// between carried cells ([`crate::model::cell_seat`]), the respacing of degenerate
+    /// covalent steps ([`crate::model::linker_rebuild`]), then the junction pivots
+    /// ([`crate::model::junction_state`]) - and return the report lines.
     ///
     /// # Errors
     /// A junction pivot naming steps that are not a terminal four-way junction.
     pub fn repair_layout(&mut self, opts: &CaseOptions) -> Result<Vec<String>> {
         let mut notes = Vec::new();
+        if opts.seat_drawn_cells {
+            if let Some(e) = &self.export {
+                notes.extend(crate::model::cell_seat::seat_drawn_cells(
+                    &mut self.conf,
+                    &self.strands,
+                    &e.seats,
+                    crate::units::OXU_TO_NM,
+                ));
+            }
+        }
         if opts.degenerate_step_repair {
             notes.extend(crate::model::linker_rebuild::respace_degenerate_runs(
                 &mut self.conf,
@@ -1064,7 +1106,7 @@ impl CaseInputs {
 /// As [`build_case`], less the read failures.
 #[allow(clippy::too_many_lines)]
 pub fn build_case_from(inputs: &CaseInputs, opts: &CaseOptions) -> Result<RelaxationCase> {
-    if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
+    if opts.repairs_layout() {
         let mut fixed = inputs.clone();
         let notes = fixed.repair_layout(opts)?;
         let mut case = build_case_from_inner(&fixed, opts)?;
@@ -1345,6 +1387,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         // edge at a second stiffness. The other templates append every entry.
         let have = klmod::normalised_edge_set(&model);
         let first_cage_edge = model.stretch.len();
+        let gate_pos = opts.phase_gate_at.as_ref().filter(|p| p.len() == pos.len()).unwrap_or(&pos);
         for loop_ in &caged {
             // Which library entry describes this loop: the branched motif for a bKL, else the entry
             // for its pair count; a length no entry covers is refused by name.
@@ -1372,10 +1415,20 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             } else {
                 template.clone()
             };
-            // Phase gate: unmet halves get rungs only, so they can rotate into register.
+            // Phase gate: halves unmet where the solve starts get rungs only, so they can
+            // rotate into register. Read at the start, not the build: a build that happens to
+            // meet one join of an assembly and not the next would cage the two differently.
+            let join = opts
+                .phase_gate_join_copy_nt
+                .is_some_and(|l| l > 0 && loop_.pairs.iter().any(|&(i, j)| i / l != j / l));
             if opts.phase_gate
-                && klmod::is_hinged(&pos, &loop_.pairs)
-                && !klmod::template_is_connected(&pos, &loop_.pairs, &tpl, opts.phase_lock_tol_nm)
+                && (join || klmod::is_hinged(gate_pos, &loop_.pairs))
+                && !klmod::template_is_connected(
+                    gate_pos,
+                    &loop_.pairs,
+                    &tpl,
+                    opts.phase_lock_tol_nm,
+                )
             {
                 let (rungs, dropped) = klmod::split_template(&tpl);
                 phase_free.insert(loop_.key.clone(), dropped.len());
@@ -1572,10 +1625,24 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         }
     }
 
-    // Last of the cages: a declared motif is held at its own exported geometry only where
-    // nothing deposit-derived governs the nucleotides.
+    // Last of the cages: a library aptamer at its reference deposit's geometry, then a
+    // declared motif at its own exported geometry only where nothing deposit-derived (a
+    // kissing-loop template or an aptamer) governs the nucleotides.
     let mut motif_sites: BTreeSet<usize> = BTreeSet::new();
-    let motif_lock = if opts.motif_lock {
+    let aptamers = if opts.aptamer_motif {
+        Some(lock_aptamers(
+            pkf.sequence.as_deref(),
+            &strands,
+            &mut model,
+            &pairs,
+            &mut cage,
+            &pos,
+            &mut motif_sites,
+        ))
+    } else {
+        None
+    };
+    let mut motif_lock = if opts.motif_lock {
         lock_declared_motifs(
             inputs,
             &mut model,
@@ -1589,6 +1656,12 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     } else {
         crate::model::motif_lock::MotifLockReport::default()
     };
+    if let Some((locked, skipped, notes)) = aptamers {
+        motif_lock.n_aptamer = locked.len();
+        motif_lock.locked.splice(0..0, locked);
+        motif_lock.aptamer_skipped = skipped;
+        motif_lock.aptamer_notices = notes;
+    }
 
     // The A-form retarget goes on AFTER every cage, and skips what a cage owns: one
     // authority per edge, decided once. Nothing is released afterwards.
@@ -1668,7 +1741,7 @@ pub fn build_case_assembled(
     // Repaired BEFORE placement, which reads the arm geometry the joins are fitted on.
     let rebuilt;
     let mut notes = Vec::new();
-    let inputs = if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
+    let inputs = if opts.repairs_layout() {
         let mut fixed = inputs.clone();
         notes = fixed.repair_layout(opts)?;
         rebuilt = fixed;
@@ -1677,6 +1750,36 @@ pub fn build_case_assembled(
         inputs
     };
     let (assembled, mut plan) = crate::model::assembly::replicate(inputs, spec, popts)?;
+    // Before the gate below reads the start.
+    let ring_opts;
+    // Only a ring: an open chain moved onto the nearest ring would start with its free ends
+    // drawn together, and the solve declines it anyway (`not_a_ring`).
+    let is_ring = crate::model::assembly::not_a_ring(
+        plan.copies,
+        spec.lattice.is_some() || plan.lattice.is_some(),
+        plan.joins.iter().map(|j| (&j.a, &j.b)),
+    )
+    .is_none();
+    let opts = if opts.symmetric_ring && is_ring {
+        let mut o = opts.clone();
+        let (mut start, mut gate) = (plan.start_nm.clone(), o.phase_gate_at.clone());
+        match onto_exact_ring(plan.copies, plan.copy_nt, &mut start, &mut gate) {
+            Ok(note) => {
+                (plan.start_nm, o.phase_gate_at) = (start, gate);
+                plan.notices.push(note);
+                ring_opts = o;
+                &ring_opts
+            }
+            // Copies no turn carries onto each other: built as they are, and the solve then
+            // declines the ring for the same reason.
+            Err(e) => {
+                plan.notices.push(format!("symmetric ring: not moved onto a ring ({e})"));
+                opts
+            }
+        }
+    } else {
+        opts
+    };
     // The copies were cut from the pivoted tile: the build must not pivot them again (the
     // junction's steps would name copy 0's nucleotides and turn that copy a second time).
     let copies_opts;
@@ -1688,8 +1791,15 @@ pub fn build_case_assembled(
         copies_opts = o;
         &copies_opts
     };
+    // The copies' fold starts from the plan's placement, so the phase gate reads it there.
+    let mut gated_opts = build_opts.clone();
+    if let (None, Some(start)) = (&gated_opts.phase_gate_at, &plan.start_nm) {
+        gated_opts.phase_gate_at = Some(start.clone());
+    }
+    gated_opts.phase_gate_join_copy_nt = Some(plan.copy_nt);
+    let build_opts = &gated_opts;
     let mut case = build_case_from(&assembled, build_opts)?;
-    if opts.degenerate_step_repair || !opts.junction_pivots.is_empty() {
+    if opts.repairs_layout() {
         case.linker_notices = notes;
     }
     // A loop the drawing closes within the tile must still be closed where the assembly
@@ -1711,6 +1821,35 @@ pub fn build_case_assembled(
     case.copy_frame = inputs.conf.clone();
     case.assembly = Some(plan);
     Ok(case)
+}
+
+/// `start` and `gate_at` (a plan of `n` copies of `l` nucleotides) each moved onto the nearest
+/// exact ring, each fitted on its own: the report's notice. Both are left as they were on an
+/// error. The placed copies the rests are read from stay as placed: a
+/// placement walk is a helix far from any ring, and the nearest ring would open its joins.
+///
+/// # Errors
+/// As [`crate::solve::symmetry::CyclicSymmetry::fit`]: copies that coincide or a turn that
+/// does not visit every copy.
+fn onto_exact_ring(
+    n: usize,
+    l: usize,
+    start: &mut Option<Positions>,
+    gate_at: &mut Option<Positions>,
+) -> Result<String> {
+    use crate::solve::symmetry::CyclicSymmetry;
+    let mut note = format!("symmetric ring: moved onto the nearest exact C{n} ring:");
+    for (what, p) in
+        [("the start", start.as_mut()), ("the phase gate's geometry", gate_at.as_mut())]
+    {
+        if let Some(p) = p {
+            let r = CyclicSymmetry::fit(p, n, l)?;
+            note.push_str(&format!(" {what} {:.3} nm rms,", r.rms_offset(p)));
+            *p = r.symmetrize(p);
+        }
+    }
+    note.pop();
+    Ok(note)
 }
 
 /// `p` with every coordinate multiplied by `f`.
@@ -1785,6 +1924,53 @@ fn rest_existing_edges(
         }
     }
     n
+}
+
+/// Find every library aptamer the design carries and lay its cage on the model
+/// (`aptamer_motif`): the caged motifs, the instances skipped for sharing nucleotides with a
+/// kissing-loop cage, and why none was searched for. Nothing here fails the build.
+fn lock_aptamers(
+    seq: Option<&str>,
+    strands: &Strands,
+    model: &mut ElasticModel,
+    pairs: &[(usize, usize)],
+    cage: &mut CageCoverage,
+    pos: &Positions,
+    motif_sites: &mut BTreeSet<usize>,
+) -> (Vec<crate::model::motif_lock::LockedMotif>, Vec<(String, usize)>, Vec<String>) {
+    use crate::model::aptamer_motif as am;
+    let Some(seq) = seq else {
+        return (Vec::new(), Vec::new(), vec!["the design has no sequence to search".into()]);
+    };
+    let seq: String = seq.chars().filter(|&c| c != '&').map(|c| c.to_ascii_uppercase()).collect();
+    if seq.len() != pos.len() {
+        return (
+            Vec::new(),
+            Vec::new(),
+            vec![format!(
+                "the sequence holds {} letters for {} nucleotides; not searched",
+                seq.len(),
+                pos.len()
+            )],
+        );
+    }
+    let have = klmod::normalised_edge_set(model);
+    let p = am::plan(
+        &seq,
+        pairs,
+        strands,
+        &have,
+        &cage.governed,
+        pos,
+        crate::units::K_KL_PHYSICAL,
+        crate::units::K_STACK,
+    );
+    rest_existing_edges(model, cage, p.plan.rested.iter().map(|(&k, &r)| (k, r)));
+    motif_sites.extend(p.plan.governed.iter().copied());
+    cage.governed.extend(p.plan.governed.iter().copied());
+    // Unstaged, as a declared motif's cage is (`lock_declared_motifs`).
+    klmod::append_edges(model, &p.plan.edges);
+    (p.plan.report.locked, p.skipped_overlap, Vec::new())
 }
 
 /// Read the design export and lay each selected motif's cage on the model. Nothing here

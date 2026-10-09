@@ -648,7 +648,10 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     opts.motif_lock = flags.motif_lock;
     opts.motif_lock_unpaired = flags.motif_lock_unpaired;
     opts.motif_lock_validate = flags.motif_lock_validate;
+    opts.aptamer_motif = flags.aptamer_motif;
     opts.degenerate_step_repair = flags.degenerate_step_repair;
+    opts.seat_drawn_cells = flags.seat_drawn_cells;
+    opts.symmetric_ring = flags.assembly_symmetric;
     opts
 }
 
@@ -2094,6 +2097,8 @@ pub fn copy_reference<'a>(
         facing: flags.assembly_facing,
         facing_from: None,
         facing_offset_nm: flags.assembly_facing_offset_nm,
+        belt: flags.assembly_belt,
+        belt_radius_nm: flags.assembly_belt_radius_nm,
     }
 }
 
@@ -2609,6 +2614,7 @@ fn build_for(
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     build: &BuildSpec<'_>,
+    start: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Built>> {
     // Ahead of the build, because the placement inside it fits the copies onto this
@@ -2667,6 +2673,8 @@ fn build_for(
         _ => 1,
     };
     let mut opts = options_for(flags, reference, &loops, copies);
+    // The phase gate reads a loop's halves where the solve starts.
+    opts.phase_gate_at = start.cloned();
     let case = match build {
         BuildSpec::Design => build_case(&files.dat, &files.forces, &files.txt, &opts),
         BuildSpec::Unrestrained(keys, pivots) => {
@@ -2715,6 +2723,17 @@ pub fn solve_blocking_spec(
         {
             return solve_facing_offsets(files, flags, reference, build, wiring);
         }
+        // A single ring has two symmetric starts, the belt about its join's axis and the ring
+        // about the copy's principal axis; each suits a different kind of ring, so both are
+        // relaxed and the lowest final energy kept. A set belt radius asks for the belt.
+        if flags.assembly_belt
+            && flags.assembly_expand
+            && flags.assembly_belt_radius_nm.is_none()
+            && start_from.is_none()
+            && ring_of_three_or_more(spec)
+        {
+            return solve_ring_starts(files, flags, reference, build, wiring);
+        }
     }
     // Junction states: solve each stacking state of the junctions next to the joined sites
     // and keep the lowest. Each state is an ordinary assembled solve with its pivots named,
@@ -2754,6 +2773,22 @@ pub fn solve_blocking_spec(
     };
     s2.build_s += s1.build_s;
     s2.solve_s += s1.solve_s;
+    // The final stage starts from an exact ring with no pre-solve, so the move onto it and the
+    // pre-solves' projection are the first stage's.
+    if let (Some(a), Some(b)) = (s1.state.symmetry.as_ref(), s2.state.symmetry.as_mut()) {
+        b.start_offset_nm = a.start_offset_nm;
+        b.presolve_copy = a.presolve_copy;
+    }
+    // Its own build places a start from its own single copy, which the stage does not use:
+    // the start the run's report describes is the first stage's.
+    if let (Some(a), Some(b)) = (s1.case.assembly.as_ref(), s2.case.assembly.as_mut()) {
+        if let (Some(first), Some(last)) = (a.start_notice.as_ref(), b.start_notice.take()) {
+            for n in b.notices.iter_mut().filter(|n| **n == last) {
+                n.clone_from(first);
+            }
+            b.start_notice = Some(first.clone());
+        }
+    }
     s2.first_stage = Some(FirstStage {
         energy: s1.energy,
         termination: s1.report.termination.as_str().to_string(),
@@ -2805,6 +2840,67 @@ fn solve_facing_offsets(
     )))
 }
 
+/// Whether `spec` is a single ring of three or more copies joined alike, the assemblies
+/// that start on a belt (`assembly_belt`) or the ring construction (`assembly_expand`).
+fn ring_of_three_or_more(spec: &rnatwine_core::model::assembly::AssemblySpec) -> bool {
+    spec.lattice.is_none()
+        && spec.is_single_ring()
+        && rnatwine_core::model::assembly::not_a_ring(
+            spec.copies,
+            false,
+            spec.joins.iter().map(|j| (&j.a, &j.b)),
+        )
+        .is_none()
+}
+
+/// A single ring relaxed from both symmetric starts, the belt about the join fit's axis
+/// (`assembly_belt`) and the ring construction about the copy's smallest principal axis
+/// (`assembly_expand`), the lowest final energy kept, both energies in the notices. Each arm
+/// turns the other start off, so neither searches again.
+fn solve_ring_starts(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    let arms = [
+        (
+            "belt about the join's axis (alone: assembly_expand = false)",
+            Flags { assembly_expand: false, ..flags.clone() },
+        ),
+        (
+            "ring about the copy's principal axis (alone: assembly_belt = false)",
+            Flags { assembly_belt: false, ..flags.clone() },
+        ),
+    ];
+    let mut best: Option<(&str, Solved)> = None;
+    let mut tried = Vec::new();
+    for (name, f) in &arms {
+        if let Some((_, _, _, _, live)) = wiring {
+            if let Ok(mut l) = live.lock() {
+                l.phase = format!("ring start: {name}");
+            }
+        }
+        let Some(s) = solve_blocking_spec(files, f, reference, build, None, wiring)? else {
+            return Ok(None);
+        };
+        tried.push(format!("{name} E {:.6}", s.energy));
+        if best.as_ref().is_none_or(|(_, b)| s.energy < b.energy) {
+            best = Some((name, s));
+        }
+    }
+    let Some((name, mut s)) = best else { return Ok(None) };
+    s.flags = flags.clone();
+    Ok(Some(with_notices(
+        s,
+        vec![format!(
+            "ring starts relaxed: {}; kept the {name}, the lowest final energy",
+            tried.join(", ")
+        )],
+    )))
+}
+
 /// One relax: [`solve_blocking_spec`] without the final crossover stage.
 fn solve_one(
     files: &DesignFiles,
@@ -2815,7 +2911,7 @@ fn solve_one(
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
     let Some(Built { mut case, loops, baseline, build_s, assembled_start }) =
-        build_for(files, flags, reference, build, wiring)?
+        build_for(files, flags, reference, build, start_from, wiring)?
     else {
         return Ok(None);
     };
@@ -2937,7 +3033,8 @@ pub struct ScoredRun {
 /// Score `at` (nm; an assembly's copies in copy order) without solving: the case is built as
 /// for a relax (an assembly's one-copy reference solve and placement included, in the junction
 /// state its spec names, without the search), and the energy evaluated under the model the
-/// relax's last solve minimises.
+/// relax's last solve minimises. The phase gate reads the loops at `at`, as a solve reads them
+/// where it starts.
 ///
 /// # Errors
 /// As the build, and coordinates of another nucleotide count.
@@ -2953,7 +3050,7 @@ pub fn score(
     let last = flags.final_stage();
     let model_flags = last.as_ref().unwrap_or(flags);
     let Some(Built { mut case, loops, build_s, .. }) =
-        build_for(files, model_flags, reference, &build, None)?
+        build_for(files, model_flags, reference, &build, Some(at), None)?
     else {
         anyhow::bail!("the build was cancelled");
     };

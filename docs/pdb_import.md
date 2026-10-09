@@ -13,7 +13,7 @@ each came from. The folder then loads, relaxes and exports like any pyFuRNAce de
 ```
 rnatwine import <file.pdb | file.cif | file.top file.dat> [--name N] [--out DIR]
                 [--frame K] [--dot-bracket S|FILE] [--sequence S|FILE] [--site KEY=RANGE]...
-                [--unlock RANGE]... [--no-rebuild]
+                [--unlock RANGE]... [--cage contacts|interactions] [--no-rebuild]
 ```
 
 Writes `<name>.dat`, `.top`, `.txt`, `_forces.txt`, `<name>.import.toml` (the manifest) and,
@@ -202,7 +202,12 @@ their classes; a pyFuRNAce design has its own `.json` and is refused.
    (`kl_bridges`), each loop marked formed when its widest kissing pair is within
    `UNFORMED_CLASP_NM` (1.5 nm) in the input (`clasp_gap_nm`). Only a formed loop joins two
    stacks into one row, whatever its role, so a bundle whose clasp is open in the input is
-   drawn split at the clasp, into rows at the top and bottom. Two segments the secondary
+   drawn split at the clasp, into rows at the top and bottom. A stack that is not a simple
+   path (a short segment at a four-way junction found stacked on its own helix and across the
+   crossover) is cut into paths (`prune_to_paths`): each such segment keeps the two neighbours
+   on its two ends whose helix axes are most parallel, and a ring is opened at its longest
+   link. Before 2026-10-08 such a stack was left out and the drawing failed (8TVZ, a 2-bp
+   segment at its middle helix's crossover). Two segments the secondary
    structure joins across an interior loop or bulge are drawn in one row with the unpaired
    letters between them, where neither end is already stacked (an aptamer stays on its
    helix's row). A stack whose segments cannot all continue one another is split into rows
@@ -252,6 +257,38 @@ their classes; a pyFuRNAce design has its own `.json` and is refused.
 5. **Check.** The file is read back with pyFuRNAce and written only if it has the design's
    strands, its stems exactly, exactly the loops written, and pyFuRNAce's own 3D export of it
    within 0.01 nm RMSD (after superposition) of the design, every a1 within 0.999.
+
+**Tall rows** (`--tall-rows`). A row is drawn at three lines unless it holds a taller cell.
+pyFuRNAce carries a corner on to a taller row's edge but not a strand crossing it there, so a
+loop swapped in pyFuRNAce for a kissing-loop half (`KissingLoop120` or `KissingLoop180`, four
+lines) cuts every strand that crosses that row's top edge: on 7EZ0 each of two such swaps cut
+the strand in two (119 + 270 nt and 386 + 4 nt; pyFuRNAce gives no warning). With
+`--tall-rows` every row is drawn at the height of a row holding a `KissingDimer` (one line
+above and below its cells), and the same swaps keep one strand. The drawing is otherwise the
+same, and the 3D check holds (0.0000 nm). Use it for a blueprint that will have kissing loops
+installed.
+
+**Cells drawn in pyFuRNAce between carried cells** (`seat_drawn_cells`, on;
+`model::cell_seat`). pyFuRNAce places a new cell by its join to one neighbour, and a carried
+cell's dummy ends are the import's nucleotides on either side of it, not the new cell's. A
+loop swapped into a carried stem therefore lands as if its first nucleotide were the old
+loop's, and its other end can miss the stem: 7EZ0's P6b loop swapped for a `KissingLoop120`
+half was drawn with its ends 0.87 and 2.24 nm from where it expects the stem, and a 2.33 nm
+step into the stem's 3' strand. When RNAtwine reads such a design, the cells without a tag
+whose strand ends bond to carried nucleotides (cells bonded to each other move as one) are
+moved rigidly so the frames they expect at those ends (pyFuRNAce's dummy ends, read from the
+`.json`) fit the carried nucleotides, on position and stacking normal; a1 is left out of the
+fit, since an imported nucleotide's a1 follows the import's base frame (25 deg off antiparallel
+across the P6b closing pair, against 0 for pyFuRNAce's own pairs). The cell keeps its shape.
+It moves only when two or more ends bond to carried nucleotides and one misses by more than
+0.1 nm (`SEAT_TOL_NM`), only if it was drawn as one rigid piece of its declared frames, and the
+move is kept only if it shortens the longest of its join steps; the report's `layout repair`
+line says what moved and by how much. On the 7EZ0 edit the P6b loop turned 138 deg (up to
+2.09 nm) and its join steps went from 0.46/2.33 to 0.82/0.68 nm, the steps pyFuRNAce draws for
+the same cell on its own stem (0.82/0.67 at P9.2). The relaxed monomer stays 0.283 nm C1' RMSD
+from 7R6N (0.282 as drawn) with the P6b stem 0.24 nm from it; re-lettering the stem in
+pyFuRNAce instead closes the step by rebuilding the stem, which turns it 49 deg from 7R6N
+(0.74 nm, 0.311 overall).
 
 Written to `<name>_pyfurnace.json` by default, never to `<name>.json`: RNAtwine reads that
 file as a pyFuRNAce drawing of the design, which this layout is not.
@@ -321,6 +358,88 @@ to meet the rebuilt stems. Steric relief holds grafted residues fixed
 (`relief::relieve_holding`) and moves the rest around them, since it does not see the ligand.
 On the test tile this keeps the ligand clear (no ligand-RNA heavy-atom pair under 2.2 A) and
 within 0.13 A of its place in the pocket through a relax.
+
+### Locks through a pyFuRNAce edit
+
+A blueprint tags every cell with an `rnatwine` attribute (`pyfurnace_blueprint.py`,
+`tag_cells`): per strand, in the strand's own order, each nucleotide's import index (`nt`)
+and letter (`seq`), its lock (`lock`, -1 for none), its position in the import's own
+configuration, nm (`nm`), and the import indices it holds a lock contact with (`with`); and
+every lock's site count (`sizes`). pyFuRNAce writes a motif's extra attributes into its
+`.json` and sets them back on reading, and keeps them through `copy()` and re-sequencing, so
+the locks travel with the cells whatever an edit does to the numbering. The blueprint is
+refused if pyFuRNAce does not read the tags back.
+
+Reading a pyFuRNAce design's `.json` (`io::pyfurnace_json`), the tags are gathered into one
+measured cell per lock: its sites at the cells' new indices, its rests the import's
+positions, its contacts as declared pairs. Those cells are caged first and without the
+drawn-motif check (`MotifCell::measured`), and a drawn cell over the same nucleotides is
+skipped. What an edit did is reported per lock: a lock any of whose cells pyFuRNAce resized
+(its strands no longer match its tag) is dropped whole, since a length edit inside a measured
+region changes the contacts it holds (`CARRIED_LOCK_SURVIVES_RESIZE`; RNAtwine's own Adjust
+refuses such an edit outright); a cell replaced or removed carries none of its sites;
+a nucleotide tagged in two cells (a copied cell) is dropped as ambiguous; re-lettered sites
+are carried and counted; a lock left with fewer than `CARRIED_LOCK_MIN_SITES` (3) sites is
+not caged. On 2026-10-08 the 7EZ0 blueprint carried back beside its own import gave the lock
+file's cages exactly (5 locks, 215 nt, 10,748 edges, E 0.010541 against 0.010542), and after
+three edits through pyFuRNAce's API (9 letters of a locked strand changed, a locked stem
+lengthened by 2 bp, an unlocked one by 3) the four untouched locks were caged and lock 1,
+whose stem was lengthened, was dropped. A native edit of such a design writes the carried
+locks to its lock file with `measured = true`, so they stay measured.
+
+## Interaction caging (`--cage interactions`; `import.rs`, `rnatwine-pdb/src/contacts.rs`, `rnatwine-core/src/analysis/rigidity.rs`)
+
+The default scheme (`contacts`, above) locks a cluster of base contacts whole. Under
+`interactions` the locks follow the interaction network: a motif is held where its contacts
+make it rigid and left to the model where they do not. Library loops are not touched: a loop
+the import classifies keeps its template cage, and the unpaired runs of its halves (flanks
+included) take no part. The locks are ordinary `<name>.locks.toml` entries, caged by
+`model::motif_lock` as before, so nothing downstream of the import changes; the manifest's
+summary says `cage = "interactions"`.
+
+1. **Contacts.** H-bonds between N/O atoms of different nucleotides within `HBOND_MAX_A`
+   (3.5 A), both antecedent angles at least `HBOND_MIN_ANTE_DEG` (90 deg), and a base atom's
+   donor-acceptor direction within `HBOND_MAX_ELEV_DEG` (45 deg) of its base plane: without
+   it, the face-to-face ring N/O of stacked bases (133-215 such pairs per deposit at
+   3.3-3.5 A) read as H-bonds. Each is classed by the groups it joins: base, 2'-OH, O4',
+   phosphate (the phosphate oxygens and the O3'/O5' esters). Contacts with a phosphate oxygen
+   are kept in the list but not used: at 4-6 A they follow the modeller's backbone (far 2'-OH
+   H-bonds 6-9 per 100 nt in the cryo-EM deposits against 34 in P4-P6 at 2.5 A;
+   base-phosphate 0-1 against 7). Stacks: ring centroids within `STACK_MAX_A` (5.0 A), normals
+   within `STACK_MAX_ANGLE_DEG` (30 deg), lateral offset within `STACK_MAX_OFFSET_A` (3.0 A).
+   The 2.0 A offset usual in the literature passes 26-32% of A-form strand steps in the
+   deposits and at 2.5 A alike; at 3.0 A, 8 of the 14 strand steps of an ideal A-form duplex
+   pass, which is why stems are held by their pair steps, not their stacks.
+2. **Rigidity.** One rigid body per nucleotide, and the (6,6) pebble game on bar counts
+   (body-bar frameworks are generically rigid by count, Tay): an H-bond 5 bars (a hinge about
+   the donor-acceptor axis, as FIRST models it), a stack 6, each strand of a stem's pair step
+   6, a covalent link 1 (the one constraint a chain of five torsions transmits), and a seam
+   stack 3: two stem nucleotides stacked that are not a pair step, across a bulge or a
+   junction. On 7PTQ, 5OB3 and P4-P6 (1GID chain A) the components equal an exact null-space
+   decomposition with real geometry.
+3. **Modules and locks.** An unpaired nucleotide outside library loops is anchored when it
+   has a used contact with a non-neighbour, stacked when it stacks at all. Anchored and
+   stacked nucleotides form modules with those they contact or are linked to, joined through
+   any stem pair they touch. A module of at least `LOCK_MIN_MODULE_ANCHORED` (6) anchored
+   nucleotides is split by rigid component, and a piece of at least
+   `LOCK_MIN_PIECE_ANCHORED` (3) is locked with the stem nucleotides of its component that
+   it touches, their partners, and every unpaired nucleotide between two of its sites.
+   Ligand pockets are found as in the default scheme and merged with any lock they overlap.
+
+The thresholds come from the test panel: the largest module in the cryo-EM origami deposits
+holds 5 anchored nucleotides (7PTK), the tetraloop-receptor dock of P4-P6 7. On that panel:
+7PTQ, 7PTL, 7PTK and the HIV-1 DIS kissing dimer 2D1B get no lock (as by contacts). 8TVZ gets
+one of 29 nt, the iSpinach G-quadruplex core and the lower stem's terminal pairs
+(87-99, 270-285; by contacts 25 nt, 89-99 and 270-283); the upper stem, beyond the U42 bulge,
+is a separate rigid component and stays free. 5OB3 (iSpinach crystal) gets the same core,
+33 nt, its upper stem free because the step across the bulge is a seam stack. P4-P6 gets
+three: one at the domain's 5' and 3' ends (103-108, 213-220, 253, 256-260), the A-rich bulge docked in P4 (merged by a cobalt hexammine pocket
+with P5c), and the GAAA tetraloop with its receptor's A-platform (223-224, 248, 250), merged
+with the other pocket.
+
+The seam-stack count decides whether a free iSpinach can bend at its bulge: welded (6), its
+core and upper stem are one rigid component. The stiffness of that step is then the model's
+own seam rule, not a cage.
 
 ## Loops and single strands at export
 

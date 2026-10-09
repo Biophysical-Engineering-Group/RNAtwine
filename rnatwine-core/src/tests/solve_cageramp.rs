@@ -153,3 +153,15 @@ fn a_rest_report_with_no_cage_still_records_its_own_stages() {
     assert!(r.stage_lines()[0].contains("0.25"), "{:?}", r.stage_lines()[0]);
     assert!(!r.with_cage, "a cage-free continuation must not report as a cage ramp");
 }
+
+#[test]
+fn an_assemblys_ramp_stage_runs_to_convergence_and_a_single_copys_stays_capped() {
+    let capped = stage_options(false);
+    assert_eq!(
+        (capped.maxiter, capped.maxfun),
+        (CAGE_RAMP_STAGE_MAXITER, 2 * CAGE_RAMP_STAGE_MAXITER)
+    );
+    let plain = crate::solve::lbfgs::Options::default();
+    let conv = stage_options(true);
+    assert_eq!((conv.maxiter, conv.maxfun, conv.gtol), (plain.maxiter, plain.maxfun, plain.gtol));
+}
