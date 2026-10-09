@@ -384,6 +384,9 @@ impl RnatwineApp {
     /// If eframe was built without the wgpu backend.
     #[must_use]
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // Dark by default, whatever the system theme: the palette is chosen against it. The
+        // switch in the top bar changes it for the session.
+        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         let rs = cc.wgpu_render_state.as_ref().expect("eframe must be built with the wgpu backend");
         // The impostor path: see `render`'s module docs for the vertex-count
         // rationale behind the default.
@@ -3939,6 +3942,7 @@ impl eframe::App for RnatwineApp {
 
         egui::containers::Panel::top("top").show(root, |ui| {
             ui.horizontal(|ui| {
+                egui::widgets::global_theme_preference_switch(ui);
                 self.relax_button(ui);
                 ui.separator();
                 for (t, label) in [

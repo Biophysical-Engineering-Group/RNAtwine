@@ -506,6 +506,22 @@ fn a_join_between_copies_apart_at_the_start_gets_rungs_only_however_its_halves_f
 }
 
 #[test]
+fn a_join_between_copies_is_never_closed_at_build_and_a_loop_within_a_copy_still_can_be() {
+    let d = fixture::two_loops("join-never-closed", fixture::Declare::Both);
+    let built =
+        build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("the design builds");
+    let kl = &built.kissing_loops[0];
+    assert!(!built.open_loops.iter().any(|k| k.key == kl.key), "within a copy: closed at build");
+    // The same loop read as a join (a copy boundary between its halves) travels.
+    let lo = kl.pairs.iter().map(|&(a, b)| a.min(b)).max().unwrap() + 1;
+    let join = CaseOptions { phase_gate_join_copy_nt: Some(lo), ..CaseOptions::new() };
+    let j = build_case(&d.dat, &d.forces, &d.txt, &join).expect("the design builds");
+    assert!(j.open_loops.iter().any(|k| k.key == kl.key), "{:?}", j.open_loops);
+    assert!(!j.cage.closed_at_build.contains(&kl.key));
+    assert_eq!(j.pos_built, built.pos_built, "the build's geometry is unchanged");
+}
+
+#[test]
 fn the_phase_gate_reads_the_loops_where_the_solve_starts() {
     let d = fixture::two_loops("phase-gate-at", fixture::Declare::Both);
     let opts = CaseOptions::new();

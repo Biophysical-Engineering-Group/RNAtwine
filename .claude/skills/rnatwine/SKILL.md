@@ -143,6 +143,12 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   convergence, and say which radius a result came from. A belt far wider than the join fit's
   own radius does not make the copies approach intact: their joined arms stretch across the
   gap and the ring stays strained (TetGI-T from 12-20 nm: E 264-339 against 79).
+- **A ring through two half-declared sites** (pyFuRNAce exported the joining loop as two
+  unpaired halves, e.g. `0_1` and `0_2`): join copy k's one site to copy k + 1's other, once
+  per copy (in the app: tick one site and pick the other under "pairs with"). Ticking both
+  joins every neighbour pair twice and claims each half twice. Giving the two cells one
+  pseudoknot id pair in pyFuRNAce (`1` and `1'`) declares the loop instead; its arms are then
+  swung open before the copies are placed, which can relax a little lower.
 - **An assembly's joins are modelled alike from any start.** A join apart at the start gets
   its kissing-loop rungs only until it forms; each stage of the stiffness ramp runs to
   convergence (`kl_cage_ramp_converge`), so where a stage stops no longer depends on how far

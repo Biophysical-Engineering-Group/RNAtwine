@@ -22,8 +22,10 @@ Nothing in the app computes physics: every number comes from `rnatwine-core`, pl
 
 ### Top bar
 
-**Relax** first, in blue, then the tabs, **Reset**, **Relaxed** / **Initial** once a result
-is on screen, then the representation (**Coarse** / **Full atom**).
+The light / dark switch first, then **Relax** in blue, the tabs, **Reset**, **Relaxed** /
+**Initial** once a result is on screen, then the representation (**Coarse** / **Full atom**).
+The app opens dark, whatever the system theme, since its palette is chosen against it; the
+switch changes it for the session.
 
 - **Relax** runs whatever the Assemble tab is set up for and says so: "Relax tile",
   "Relax 6 copies", "Relax tube 12 x 6", "Grow dendrimer". While a relax runs the same

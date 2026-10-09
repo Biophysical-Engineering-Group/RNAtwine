@@ -6,6 +6,19 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **A join between copies is never closed at build** (`model::build::is_join`). The placement
+  walk closes the joins it seats copies by and leaves a ring's last join open, so a ring joined
+  through two half-declared sites (copy k's site to copy k + 1's other site) had two joins
+  treated as formed at build and one as travelling: the copies were not modelled alike
+  (gradient asymmetry 0.29) and the ring stalled at E 569.9 pN·nm. Every join now travels, as
+  joins through a declared loop already did, and the report counts it so. The TetGI-T ring
+  through its two half-declared KL120 sites now relaxes to E 80.44 pN·nm, converged, 1.90 nm
+  from the C3 ring rebuilt from 7R6N (copies alike to 2e-12); through one declared loop it is
+  unchanged (79.224451, 1.53 nm), as are the 6HB-C dimers (566.133599, 679.677258). The
+  remaining difference is the start: arms through a declared loop are swung open before the
+  copies are placed, half-declared ones are not.
+- **The app opens in dark mode**, whatever the system theme; a light / dark switch leads the
+  top bar.
 - **A loop joined between copies is no longer a clasp** (`clasp_joins`, off). `clasp_scale`
   (0.01) softens a clasp's hinge so a loop pulling shut within a copy can drag its junction
   into the conformer it needs; a joined loop pulls nothing through its own tile, and softening

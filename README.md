@@ -245,6 +245,13 @@ each release is in [CHANGELOG.md](CHANGELOG.md).
 | [docs/app.md](docs/app.md) | the run layer (session, scene, camera, knobs, run files) and the app on top of it |
 | [docs/fixture.md](docs/fixture.md) | the synthetic test designs |
 
+## AI use
+
+This code was co-developed with Anthropic's Claude Science, using Claude Opus 5.5 and earlier
+Claude models, which wrote and revised code, tests and documentation under the author's
+direction. The author
+has reviewed and tested each function and takes full responsibility for the code.
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Cody Geary.

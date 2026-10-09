@@ -852,10 +852,11 @@ pub struct CaseOptions {
     /// start when none is supplied. An assembly's copies start from a placement of their own
     /// ([`crate::model::assembly::AssemblyPlan::start_nm`]), used when this is `None`.
     pub phase_gate_at: Option<Positions>,
-    /// An assembly's copy length, nt, so the phase gate knows a join between copies (a loop
-    /// whose halves lie in different copies): a join apart where the solve starts gets rungs
-    /// only whether or not it is hinged, so how far apart the copies start does not change how
-    /// it is caged. `None` outside an assembly.
+    /// An assembly's copy length, nt, so the build knows a join between copies (a loop whose
+    /// halves lie in different copies): a join is never closed at build, and one apart where
+    /// the solve starts gets rungs only whether or not it is hinged, so neither the placement
+    /// walk nor how far apart the copies start changes how it is caged. `None` outside an
+    /// assembly.
     pub phase_gate_join_copy_nt: Option<usize>,
     /// Take the template from this KL key rather than the first closed one.
     pub template_from: Option<String>,
@@ -1116,6 +1117,12 @@ pub fn build_case_from(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Relaxa
     build_case_from_inner(inputs, opts)
 }
 
+/// Whether `k` joins two copies of `copy_nt` nucleotides: its halves lie in different copies.
+#[must_use]
+pub fn is_join(k: &KissingLoop, copy_nt: Option<usize>) -> bool {
+    copy_nt.is_some_and(|l| l > 0 && k.pairs.iter().any(|&(i, j)| i / l != j / l))
+}
+
 fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<RelaxationCase> {
     let CaseInputs {
         conf,
@@ -1146,10 +1153,15 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // another copy in its place.
     let skip_keys: HashSet<&str> = opts.skip_kl_keys.iter().map(String::as_str).collect();
     let role_open = |k: &KissingLoop| skip_keys.contains(k.key.as_str());
+    // A join between copies is never closed at build: the relax forms it against its cage.
+    // The placement walk closes the joins it seats copies by and leaves a ring's last one
+    // open, so read on the build a ring's joins through two half-declared sites would differ.
+    let join_nt = opts.phase_gate_join_copy_nt;
+    let built_open = |k: &KissingLoop| is_join(k, join_nt) || k.open_by_geometry_default(&pos);
     let open_loops: Vec<KissingLoop> =
-        kls.iter().filter(|k| k.open_by_geometry_default(&pos) || role_open(k)).cloned().collect();
+        kls.iter().filter(|k| built_open(k) || role_open(k)).cloned().collect();
     let closed: Vec<&KissingLoop> =
-        kls.iter().filter(|k| !k.open_by_geometry_default(&pos) && !role_open(k)).collect();
+        kls.iter().filter(|k| !built_open(k) && !role_open(k)).collect();
 
     let mut unrestrained: BTreeMap<String, usize> = BTreeMap::new();
     let mut phase_free: BTreeMap<String, usize> = BTreeMap::new();
@@ -1162,7 +1174,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     let mut cage = CageCoverage::default();
     let mut caged: Vec<&KissingLoop> = Vec::new();
     for k in &kls {
-        if role_open(k) && !k.open_by_geometry_default(&pos) {
+        if role_open(k) && !built_open(k) {
             unrestrained.insert(k.key.clone(), k.pairs.len());
             cage.uncaged.insert(
                 k.key.clone(),
@@ -1170,7 +1182,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             );
             continue;
         }
-        if k.open_by_geometry_default(&pos) {
+        if built_open(k) {
             if gated(k) {
                 unrestrained.insert(k.key.clone(), k.pairs.len());
                 cage.uncaged.insert(

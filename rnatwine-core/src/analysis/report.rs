@@ -785,6 +785,7 @@ pub fn check(
             _ => (reference, gap_target_nm, reference_source),
         }
     };
+    let copy_nt = case.assembly.as_ref().map(|a| a.copy_nt);
     let kl: Vec<KlDetail> = case
         .kissing_loops
         .iter()
@@ -800,11 +801,16 @@ pub fn check(
             let d = sum / loop_.pairs.len() as f64;
             let err = twist_error_with(pos_r, &loop_.pairs, reference);
             // Was this loop already closed? Judged by the WORST rung - see `KL_WAS_CLOSED_MAX_NM`.
-            let worst = loop_
-                .pairs
-                .iter()
-                .map(|&(i, j)| crate::geom::norm(sub(pos_b.row(i), pos_b.row(j))))
-                .fold(f64::NEG_INFINITY, f64::max);
+            // A join between copies never is: the build treats it as travelling.
+            let worst = if crate::model::build::is_join(loop_, copy_nt) {
+                f64::INFINITY
+            } else {
+                loop_
+                    .pairs
+                    .iter()
+                    .map(|&(i, j)| crate::geom::norm(sub(pos_b.row(i), pos_b.row(j))))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            };
             KlDetail {
                 key: loop_.key.clone(),
                 gap_ang: d * 10.0,
