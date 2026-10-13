@@ -2034,9 +2034,9 @@ pub static FLAGS: &[FlagSpec] = &[
              bend_polish), which move each copy on its own, run from the ring and their result \
              is put back on it as the lowest-energy copy's own ring. It cannot break the \
              symmetry, so it cannot find an asymmetric minimum. Measured at the live propeller \
-             shaft: 6HB-C young facing 0.88 nm from 9ZCC (unconstrained 0.90), mature 1.54 nm \
-             from 9SD9 (1.53), symmetric and unconstrained energies within 1 pN*nm; TetGI-T from \
-             a 7.5 nm belt 0.60 nm from the C3 ring rebuilt from 7R6N.",
+             shaft (2026-10-09): 6HB-C young facing 0.88 nm from 9ZCC (unconstrained 0.90), \
+             mature 1.54 nm from 9SD9 (1.53), symmetric and unconstrained energies within 1 \
+             pN*nm.",
         ),
     },
     FlagSpec {

@@ -92,10 +92,12 @@ impl Fixture {
 }
 
 /// A scratch directory the caller owns, cleared on the way in so a stale fixture cannot
-/// look like a result.
+/// look like a result. Named for the calling thread as well (the test, under the test
+/// harness), so two tests that build the same fixture in parallel never share a folder.
 #[must_use]
 pub fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("rnatwine-fixture-{tag}"));
+    let who = std::thread::current().name().map(|n| n.replace("::", "-")).unwrap_or_default();
+    let d = std::env::temp_dir().join(format!("rnatwine-fixture-{tag}-{who}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("scratch dir");
     d

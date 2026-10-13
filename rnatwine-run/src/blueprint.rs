@@ -485,9 +485,13 @@ pub fn write_opts(
 /// As [`write()`].
 pub fn write_request(python: &Path, req: &Request, out: &Path) -> Result<Report> {
     let dat = &req.dat;
+    // One folder per call: two builds of designs with the same stem in one process (the app's
+    // import and build, or parallel tests) must not share the request and result files.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let tmp = std::env::temp_dir().join(format!(
-        "rnatwine-blueprint-{}-{}",
+        "rnatwine-blueprint-{}-{}-{}",
         std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         dat.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned())
     ));
     std::fs::create_dir_all(&tmp)?;

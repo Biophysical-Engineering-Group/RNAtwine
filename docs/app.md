@@ -167,11 +167,10 @@ every fixed motif a pyFuRNAce `.json` declares (tetraloops, aptamers...) are not
   ideal. On a pyFuRNAce design the index map, sequence, strands, structure and pseudoknot
   table are pyFuRNAce's own for the same edit; the drawing is too for the helix edits of
   6HB-C (21 in the dev test, within 3e-6 units, and a dovetail taken to length 0 within
-  2e-5) and the linker edits of 3Arm_new (up to a rigid motion of the whole design, which
-  pyFuRNAce holds in space by another part). It differs
-  where pyFuRNAce's grid order closes a cycle on a covalent step (it stretches crossover
-  steps in Elephant) or draws a linker without an open step (in 4arm_droplet it stretched a
-  step to 1.49 units and put a new nucleotide on its neighbour); there the native drawing
+  2e-5), and for linker edits up to a rigid motion of the whole design, which pyFuRNAce holds
+  in space by another part. It differs where pyFuRNAce's grid order closes a cycle on a
+  covalent step (it stretches crossover steps) or draws a linker without an open step (it
+  stretches a step and puts a new nucleotide on its neighbour); there the native drawing
   keeps every covalent step. A pyFuRNAce `.json` is not written by this engine; see Files.
   A bulge is written into the saved `.json` as pyFuRNAce linkers are drawn by hand: its Stem
   cell split at the bulge, with a one-column cell between the halves carrying the nucleotide

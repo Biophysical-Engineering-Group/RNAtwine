@@ -6,6 +6,13 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Blueprint builds no longer share a temporary folder** (`blueprint::write_request`). Each
+  call gets its own folder; two builds of designs with the same file stem in one process (an
+  import and a build in the app, or tests in parallel) wrote the same request and result files,
+  and one could read the other's drawing.
+- **Test fixtures get one folder per test** (`rnatwine_fixture::scratch`): two tests building
+  the same fixture in parallel shared a folder, and one could read the other's half-written
+  design (an intermittent `k_stack_scale` selector failure in `axis_bend_ramp`).
 - **Loops ask for a role** (`loop_roles_default = "ask"`, adopted; `model::loop_roles`). A loop
   drawn closed (halves within 4.15 nm, `CLOSE_LOOP_NM`) is closed and a loop a join uses is
   joined; any other loop has no default, and every build (relax, adjust, ring-scan, score,
@@ -528,9 +535,9 @@ CI and publishes the wheels (`.github/workflows/`).
   no start-up wait, and imported designs are editable. Helix and linker edits follow
   pyFuRNAce's own drawing rules where they need no grid: on a pyFuRNAce design the index map,
   sequence, strands, structure and pseudoknot table are pyFuRNAce's own, and so is the
-  drawing for 6HB-C's stem and dovetail edits and 3Arm_new's linker edits. Where pyFuRNAce's
-  grid order stretches a covalent step (Elephant's crossovers, 4arm_droplet's linkers) the
-  native drawing keeps every step. A native save of a pyFuRNAce design writes its `.json`
+  drawing for 6HB-C's stem and dovetail edits and for linker edits. Where pyFuRNAce's grid
+  order stretches a covalent step (at some crossovers and linkers) the native drawing keeps
+  every step. A native save of a pyFuRNAce design writes its `.json`
   through pyFuRNAce when found. The pyFuRNAce engine stays (`--engine pyfurnace`, and a choice
   in the tab). Native edits can take a dovetail to length 0, as pyFuRNAce's own length
   setter can; the pyFuRNAce engine still keeps a dovetail's last pair. A Stem or Dovetail cell
