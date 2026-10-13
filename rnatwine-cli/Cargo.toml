@@ -23,5 +23,9 @@ clap = { version = "4", features = ["derive"] }
 # uses, so there is one answer to which flags exist and what type each has.
 toml.workspace = true
 
+[dev-dependencies]
+# Synthetic designs for the command-line tests; no design data.
+rnatwine-fixture = { path = "../rnatwine-fixture" }
+
 [lints]
 workspace = true

@@ -15,6 +15,7 @@ pub mod duplex;
 pub mod error;
 pub mod export;
 pub mod kl;
+pub mod kl120_unit;
 pub mod la;
 pub mod oxframe;
 pub mod par;

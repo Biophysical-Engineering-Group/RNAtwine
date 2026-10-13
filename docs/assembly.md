@@ -33,6 +33,23 @@ is the same thing written down.
 Every config starts from the adopted flags, so a `[flags]` block names only what it
 changes.
 
+**A strip.** A tile whose two connectors point different ways cannot make a head-to-tail
+chain: copy 2 would land on copy 0. The strip that fits alternates 2-fold interfaces, copy
+`k` joining copy `k + 1` through one site both ways (`k`'s forward half to `k + 1`'s reverse
+half and back), the next step through the next site:
+
+```toml
+[assembly]
+copies = 8
+
+[assembly.strip]
+sites = ["1", "8"]
+```
+
+`model::assembly::strip_joins` writes the 14 joins this means, the same list as written by
+hand; a strip names at least two sites, and is refused together with `[[assembly.join]]`. A
+saved config writes the join list out; the app's Strip topology reads it back.
+
 In the app the same block is edited in the Assemble tab (Tile / copies, Tube / sheet) and
 can be saved per design as `<design>.setups/<name>.toml` ([app.md](app.md)).
 
@@ -49,11 +66,38 @@ tile. So every declared loop has a role (`model::loop_roles`):
 | `open` | left free: no closing restraint |
 | `join` | a connector to another copy: free on a lone tile, joined between copies in an assembly |
 
-Per loop, the role comes from, in order: the run's `[loops]` table (a config, or the app's
-edits); the design's saved `<name>.loops.toml` beside its `.dat`; the `loop_roles_default`
-flag. `"drawn"` (adopted) opens a loop whose halves are drawn more than 10 nm apart and
-closes the rest; `"close"` closes every loop. The 10 nm rule stands in for a reachability
-test the model does not have. A role naming a loop the design does not declare is refused.
+Per loop, the role comes from, in order: the run's `[loops]` table (a config, `--role
+KEY=ROLE` on the command, or the app's edits); the design's saved `<name>.loops.toml` beside
+its `.dat`; the `loop_roles_default` flag. A role naming a loop the design does not declare
+is refused.
+
+| `loop_roles_default` | a loop no table names |
+|---|---|
+| `"ask"` (adopted 2026-10-13) | drawn within `CLOSE_LOOP_NM` (4.15 nm): close. Drawn farther apart and joined across copies by the run's assembly (`AssemblySpec::sites_joined_across`): join, source `joined`. Otherwise **undecided** |
+| `"drawn"` (adopted until 2026-10-13) | drawn more than `OPEN_LOOP_NM` (10 nm) apart: open; otherwise close |
+| `"close"` (the legacy set) | close |
+
+The `"ask"` threshold is the widest loop a drawn tile closes on itself: the clasp of the
+deposited barrel tile, drawn 4.148 nm apart; every other loop drawn closed sits at 0.5-0.7
+nm. A connector to another copy is declared the same way as a loop inside the tile, and a
+reachability test that would tell them apart is not in the model, so a loop drawn farther
+apart than the clasp gets a role from the run or the designer, not from a distance. The
+`"drawn"` rule's 10 nm closed some connectors on their own tile (a strip tile's join drawn
+9.9 nm apart folded the tile) and some internal loops it could not tell from them.
+
+A solve does not start while a loop is undecided (`session::require_roles`): a relax, score,
+ring scan, A/B, growth or break test, and an export that solves first, refuse with
+`UndecidedLoops`, which names each loop (key, halves, drawn distance) and the three ways to
+decide it: `--role KEY=ROLE` on the command, a `[loops]` table in the `--config`, or
+`rnatwine loops <design> --role KEY=ROLE --save`. The refusal comes before anything is
+solved, the free copy of an assembly included; the free copy reads the assembly's joined
+sites as joined. A command that only lists, looks or exports the drawing goes on: `rnatwine
+loops`, the import report, the app's viewer, `validate`, `export-pdb --built` and the
+blueprints build an undecided loop with the `"drawn"` rule's role (`provisional_role`) and
+say so. In the app the undecided loops lead the "Needs a decision" group, marked "needs a
+role", and Relax is refused with a message pointing to Assemble > Kissing loops until each
+has a role. `open` and `join` build the same model; a `join` loop is also a joined site in the
+app's copies setup.
 
 A loop's role decides only what acts across its two halves. A loop left without a closing
 restraint (`RelaxationCase::closing_loops` excludes it) gets no pairs, no cage, no bend
@@ -70,11 +114,13 @@ each other (a default triangle's arms closed by a third).
 "3" = "join"
 ```
 
-Every solve (CLI and app; lone tile, copies, lattice, growth) builds through one
-constructor, `session::build_options`, so the rule is applied the same way everywhere. A
+Every build (CLI and app; lone tile, copies, lattice, growth) resolves the roles through
+one function, `session::loop_roles_for`, so the rule is applied the same way everywhere. A
 loop left open is reported as `KL left open` and is not counted in the `KL formed`
-fraction. `rnatwine loops <design>` lists the loops, those needing a decision first;
-`--role 1=close --save` writes the roles file.
+fraction. `rnatwine loops <design>` lists the loops, the undecided and those needing a
+decision first; with `--config` the loops its `[assembly]` joins read as joins.
+`--role 1=close --save` writes the roles file; an undecided loop, and a join the run's
+assembly gives, are not written.
 
 **Join partners.** In the copies setup each joined site pairs, on the next copy, with
 itself by default or with another joined site (`assembly_ui::Layout::partners`), so a
@@ -83,7 +129,8 @@ cross-site join is set up without writing the join list by hand.
 ## Joins through a loop that closes on its own tile
 
 A kissing loop the tile closes on itself (halves drawn within `OPEN_LOOP_NM`, 10 nm, whether
-drawn closed or a clasp the relax pulls shut) can still join copies: two copies swap partners, each copy's 5' half pairing the other copy's 3' half. The
+drawn closed or a clasp the relax pulls shut; a geometric test of where the copies start,
+which does not follow the role rule) can still join copies: two copies swap partners, each copy's 5' half pairing the other copy's 3' half. The
 placement fits the next copy's half onto the partner slot of the first copy's half, and for
 such a loop that slot is filled by the first copy's own other half, so the fit alone starts
 the copies on top of each other.
@@ -110,13 +157,12 @@ hairpin arm turns `FACING_SWING_DEG` = 45 degrees about its stem base, away from
 half along `u`. Copy 1 is then copy 0 turned 180 degrees about `u x n` through `c + n d / 2`:
 each half faces the other copy's complementary half, `d` away, in the loop's isomer.
 
-Only the start is placed so. The build, its rests and the per-copy reference come from the
-join fit above, as for any assembly. The facing start is cut from its own single copy
-(`session::facing_copy`), relaxed with the joined loop formed, in its drawn isomer and with
-its junctions as drawn: `u` is read on the monomer, and the facing pose itself makes the
-isomer pairing, so a copy turned for `clasp_isomer_other` would be turned twice and a
-junction-state pivot that opens the loop would fight it. Every junction state starts from
-that copy; the state's pivots act in its rests.
+Only the start is placed so. The build and its rests come from the join fit above, as for
+any assembly. The facing start is cut from the drawn tile, the joined loop in its drawn isomer
+and the junctions as drawn: `u` is read on the tile, and the facing pose itself makes the
+isomer pairing, so the joined loop is not turned for `clasp_isomer_other` (any other loop
+named there is) and a junction-state pivot that opens the loop would fight it. Every junction
+state starts from that tile; the state's pivots act in its rests.
 
 The offset `d` (`assembly_facing_offset_nm`) is chosen by relaxing from each of 3, 4 and 5 nm
 (`FACING_OFFSETS_NM`) and keeping the lowest final energy, without reference to any deposit;
@@ -131,11 +177,19 @@ and a rise along it; repeated, it builds a helix that does not close. The belt k
 axis and replaces the screw by its closed counterpart: copy `k` is copy 0, as the fit places
 it, turned `k * 360 / n` degrees about the axis with no rise. Each copy so keeps the
 orientation its join gives it relative to the axis; only the turn per copy and the rise
-change, and the joins open by what that costs. `assembly_belt_radius_nm` first moves copy 0
-straight out from the axis until its centroid lies that far from it; unset, the radius is
-the join fit's own.
+change, and the joins open by what that costs. Copy 0 is first moved straight out from the
+axis until its centroid lies at the belt's radius (`BeltRadius`): the join fit's own, the
+**chord radius** (`assembly_belt_chord`, `chord_radius_nm`), or a set one
+(`assembly_belt_radius_nm`). The fit places copy 1 a chord `2 r_fit sin(turn / 2)` from copy
+0 across the axis; `n` copies `360 / n` degrees apart keep that chord at
+`r_n = r_fit sin(turn / 2) / sin(pi / n)`, so at the chord radius neighbouring copies sit as
+far apart as the fit places them. The fit's rise is not part of the chord kept, as the belt
+has none. At the size the fit's own turn closes (`360 / turn` copies) the two radii agree;
+above it the fit's radius lays the copies through each other, and below it closer together
+than their joins hold them. The start notice gives the radius used, which one it is, and the
+other.
 
-Only the start is placed so, cut from the copy the placement uses (`assembly_reference`).
+Only the start is placed so, cut from the drawn tile.
 The build and its rests are the walk's, which keeps every join seated; `assembly_expand`'s
 ring construction, whose axis is the copy's smallest principal axis rather than the joins',
 is not applied to such a ring, and a notice says so. With `assembly_symmetric` the ring is
@@ -143,22 +197,29 @@ then solved exactly symmetric from the belt. The screw is read on the copy place
 joined loops open, not on the arms the walk swings for a loop that closes on the tile (the
 swing only keeps the walk's copies apart; on a belt it would turn every join away from the
 axis); a copy whose partner slot is its own other half gives no turn, and the swung copy is
-used. The radius matters, since the relax keeps the arrangement the start sets. On the
-TetGI-T ring (KL120 joins; the join fit turns 142.0 deg and rises -4.06 nm per copy) the fit's
-own radius, 4.02 nm, relaxes to a compact ring (E 79.23 pN nm, copies 7.52 nm apart, 1.95 nm
-from the C3 ring rebuilt from 7R6N); 7 nm to E 79.55 (9.32 nm apart, 1.02 nm); 7.5 nm to E
-88.83 (9.76 nm apart, 0.60 nm). No radius is searched.
+used. The radius matters, since the relax keeps the arrangement the start sets; the
+ring-start search below relaxes from both the fit's and the chord radius. No other radius is
+searched.
 
 The belt and `assembly_expand`'s ring suit different rings: the belt a ring whose copies sit
 as their joins turn them, the ring a flat tile drawn to lie in the ring's plane, where the
-join fit of a copy against its neighbour can give a turn far from `360 / n` (a five-copy tile
-ring with two joins per neighbour: the fit turns 90.1 degrees, and its belt relaxes to E
-16,754 pN nm against the ring's 879.69). With both flags on and no radius set, the run
-relaxes from each (two relaxes, each with its own junction-state search) and keeps the lowest
-final energy, without reference to any deposit; the report lists both (`ring starts
-relaxed`), and names the flag that runs the kept one alone. A set radius, a supplied start,
-or either flag off runs one start only. The TetGI-T ring keeps the belt (79.23 against the
-ring's 1,805.8, which starts the copies turned against their joins).
+join fit of a copy against its neighbour can give a turn far from `360 / n`. With
+`assembly_belt` and `assembly_expand` on and no radius set, the run relaxes from up to three
+starts (`RingStart`): the belt at the fit's radius, the belt at the chord radius, and the
+ring. Each is a full relax with its own junction-state search; the run keeps the lowest final
+energy, without reference to any deposit, and the report lists every start with its radius
+and energy (`ring starts relaxed`) and names the flags that run the kept one alone
+(`assembly_belt_chord` picks the chord radius, `assembly_expand = false` drops the ring). The
+chord start is skipped when its radius is within 1 % of the fit's (`BELT_CHORD_SKIP_FRAC`),
+where it would repeat the fit's start. A set radius, a supplied start, or either flag off runs
+one start only. The TetGI-T trimer (`experimental_set_2026-10-10`, `tetgit_trimer.toml`;
+fit turn 145.1 degrees, fit radius 3.92 nm, chord radius 4.32 nm) relaxes to E 72.092940 from
+the fit's radius, 70.085490 from the chord radius and 11,539.14 from the ring, and keeps the
+chord start. Over 23 ROAD ring sizes (`road_assemblies_2026-10-13`) the three-start search
+reproduced the lowest of the separately run starts to within 1 pN nm at 18 sizes, found a
+lower one at 4 (Trapazoid-120 at 3 and 5 copies by 154.2 and 96.1) and a higher one at one
+(3H-3DT at 7 copies, 4,082.70 against 4,050.13): the ring relaxes terminate abnormally, and a
+start differing by 0.004 nm in radius can settle in another minimum.
 
 ### Clasp isomers across a join
 
@@ -374,19 +435,33 @@ and design export are replicated at that copy's index offset. Then, for each joi
 The cage, register template and formed test come from the motif-library entry the loop's
 length selects, so a joined site is restrained exactly as the intra-copy loop it replaces.
 `assembly_join_duplex` (off) forces the plain A-form duplex register on every join instead
-of choosing it by arm type; `assembly_palindromic_sites` lets a join name a half-declared
-loop whose own sequence is self-complementary.
+of choosing it by arm type; `assembly_palindromic_sites` (on) lets a join name a
+half-declared loop. Its sequence chooses the paired core when it can (self-complementary, or
+exactly one complementary half-declared loop; the flanks stay linkers); when it decides
+nothing (placeholder letters, several equal partners, no complement, no sequence line), the
+join list names the partner and the whole declared range pairs, with a notice. This is how a
+connector site named on import (`rnatwine import --site`) is joined.
 
 ## Placement
 
 Copies are placed from the join geometry. Nothing in the construction knows a ring size,
 an axis or a radius, and nothing assumes the assembly closes.
 
-`assembly_reference` chooses the single-copy geometry copies are placed from: `"relaxed"`
-(adopted) is one copy relaxed under the same flags with its joined sites unrestrained,
-its own loops closed; `"built"` is the drawn coordinates. Either way the copies are built
-from the drawn geometry, so every rest length is the drawn one, and the transform from the
-geometry not in force is reported beside the one in force.
+**Every copy is cut from the drawn tile**, and the assembly relaxes as one object: no copy is
+relaxed before it is placed, on any path (the walk, a ring's belt, a facing dimer, swung arms,
+a lattice). The tile's own loops and the joins close in the same continuation, under the
+same cage ramp and phase gate. The report's notices say what each start was cut from. Two
+rigid moves act on the drawn tile before placement and are named in the notices: a join
+through a loop the tile closes on itself swings that loop's hairpin arms clear, and a clasp
+named in `clasp_isomer_other` has its hairpins turned 180 degrees about their own stems
+(`model::clasp::other_isomer_start`, as a single copy starts). A facing dimer's joined loop
+keeps its drawn isomer, since the facing geometry seats it. The only exception is a
+lattice, which starts from the staged tile by default (`template = "staged"`; see the lattice
+section). The rests are the drawn ones whatever the start.
+
+`assembly_strain_report` (on) still relaxes one free copy, its joined sites unrestrained,
+for the per-copy strain figure `(E_N - N * E_1) / N`; nothing is placed from it, and off
+skips it. `assembly_reference` (fold-first placement from that relaxed copy) is retired.
 
 Copy 0 keeps its coordinates. The walk repeatedly takes the first join in declaration
 order with exactly one end placed and carries the other copy:
@@ -424,6 +499,26 @@ never takes either; a notice says so if `assembly_expand` is on.
 Placement is computed in nanometres and written in oxDNA units; the translation is
 converted, the rotation is not.
 
+**Start overlap.** Every assembly's notices count the nucleotide pairs of different copies
+within the report's clash distance (0.60 nm) where the relax starts, worst copy pairs first
+(`start_overlap`). Copies placed through each other start in a minimum the relax may not
+leave; none is the expected reading.
+
+## Ring sizes: `ring-scan`
+
+`rnatwine ring-scan <design> --config <ring or chain> --sizes 3-8` relaxes the config's join
+layout as a ring and as an open chain of each size and prints, per size, both energies,
+terminations, loops formed, the ring's hard clashes, and the **closure strain**
+`E_ring - E_chain`: what closing the last join costs, in pN·nm, per copy, and in kT (4.28
+pN·nm). Each size's ring runs the ring-start search above; the table's `start` column names
+the start kept (`belt-fit`, `belt-chord` or `ring`; `flags` where the flags run one start
+only). `--csv` writes the table, with the start kept (`ring_start`), each start's final
+energy (`ring_belt_fit_pn_nm`, `ring_belt_chord_pn_nm`, `ring_axis_pn_nm`; empty where a start
+was not run) and both belt radii (`belt_fit_radius_nm`, `belt_chord_radius_nm`) as the last
+columns. The config's `[assembly]` must be a ring or a chain whose
+copies each join the next through the same sites (any size); its `[flags]` apply to every
+relax. A strip or a lattice is refused.
+
 ## Lattices: tubes and sheets
 
 A checkerboard lattice of one tile is declared instead of a join list:
@@ -438,7 +533,7 @@ up_site = "2"      # joins a tile to the row above, half a tile along
 down_site = "1"    # joins a tile to the row below, half a tile along
 face = "back"      # which side faces out of a tube: back (default) | front
 inflate = 1.2      # start cylinder radius over the lattice's own (default 1.2)
-template = "staged"  # staged (default) | folded | drawn
+template = "drawn"   # drawn (default) | staged
 ```
 
 The lattice generates its own joins (`model::lattice`), tile `(r, t)` being copy
@@ -454,11 +549,15 @@ tube is wrapped rigidly tile by tile onto a cylinder of `inflate` times the clos
 circumference, `face` outward. The copies are built as every assembly is, so the rest
 lengths do not depend on the start.
 
-**The template.** `staged` is one copy taken through the cage and axis-bend ramps, before
-the final relax. `folded` is the fully relaxed copy, which is bent, so translated copies
-collide once rolled. `drawn` is the design's own tile, loops open. The defaults
-(`staged`, `face = "back"`, `seam = 0`) are the settings that gave the lowest energy and
-fewest clashes where the alternatives were compared.
+**The template.** `staged` (the default) is one copy taken through the cage and axis-bend
+ramps before the final relax: the one exception to the drawn start every other assembly
+takes. `drawn` is the design's own tile, loops open. The exception is kept because the drawn
+start does not finish on a large tube: a 72-tile tube from the drawn tile was still at E
+38,284 with a gradient of 1.05e7, in its fourth stage, when stopped at 3,800 s, where the
+staged tile reached E 23,457 with all 276 loops formed, 2 hard clashes, in 3,158 s (both
+with the free copy's solve off; the staged run shared the machine with other work). `folded`,
+the fully relaxed copy, is retired. `face = "back"` and `seam = 0` are the settings
+that gave the lowest energy and fewest clashes where the alternatives were compared.
 
 **The score.** A relaxed lattice is scored on its interior (`analysis::lattice_score`,
 printed by `relax` and `export-pdb`, shown in the app's Results tab). Interior means tiles

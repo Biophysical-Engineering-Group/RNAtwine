@@ -473,12 +473,12 @@ fn a_loop_closed_in_the_drawing_and_open_in_a_copy_is_listed_for_that_copy() {
 }
 
 #[test]
-fn a_join_between_copies_apart_at_the_start_gets_rungs_only_however_its_halves_face() {
+fn a_loop_apart_at_the_start_gets_rungs_only_whether_within_a_copy_or_a_join() {
     let d = fixture::two_loops("phase-gate-join", fixture::Declare::Both);
     let built =
         build_case(&d.dat, &d.forces, &d.txt, &CaseOptions::new()).expect("the design builds");
     // One loop's second half moved 2 nm off along each rung, every rung lengthened alike: open,
-    // not hinged, so as a loop within a copy it keeps its whole template.
+    // not hinged.
     let kl = &built.kissing_loops[0];
     let mut rows: Vec<[f64; 3]> = built.pos_built.rows().collect();
     for &(a, b) in &kl.pairs {
@@ -492,8 +492,8 @@ fn a_join_between_copies_apart_at_the_start_gets_rungs_only_however_its_halves_f
     assert!(!crate::model::kissing_loop::is_hinged(&apart, &kl.pairs));
     let within = CaseOptions { phase_gate_at: Some(apart.clone()), ..CaseOptions::new() };
     let w = build_case(&d.dat, &d.forces, &d.txt, &within).expect("the design builds");
-    assert!(!w.phase_free_loops.contains_key(&kl.key), "a uniformly open loop keeps its diagonals");
-    // Read as a join (a copy boundary between its halves), it gets rungs only.
+    assert!(w.phase_free_loops.contains_key(&kl.key), "{:?}", w.phase_free_loops);
+    // Read as a join (a copy boundary between its halves), the same.
     let lo = kl.pairs.iter().map(|&(a, b)| a.min(b)).max().unwrap() + 1;
     assert!(kl.pairs.iter().all(|&(a, b)| a.max(b) >= lo));
     let join = CaseOptions {
@@ -502,7 +502,7 @@ fn a_join_between_copies_apart_at_the_start_gets_rungs_only_however_its_halves_f
         ..CaseOptions::new()
     };
     let j = build_case(&d.dat, &d.forces, &d.txt, &join).expect("the design builds");
-    assert!(j.phase_free_loops.contains_key(&kl.key), "{:?}", j.phase_free_loops);
+    assert_eq!(j.phase_free_loops.get(&kl.key), w.phase_free_loops.get(&kl.key));
 }
 
 #[test]

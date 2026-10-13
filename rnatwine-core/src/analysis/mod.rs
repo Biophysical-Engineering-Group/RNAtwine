@@ -9,6 +9,7 @@
 
 pub mod ab;
 pub mod helixfit;
+pub mod kl_break;
 pub mod lattice_score;
 pub mod lm;
 pub mod report;

@@ -16,6 +16,7 @@ use rnatwine_core::model::kissing_loop as klm;
 use rnatwine_core::model::kl_motif as klmotif;
 
 use crate::error::Result;
+use crate::kl120_unit::KlUnitKind;
 use crate::la::{rotvec_to_matrix, xform};
 use crate::place::Placed;
 use crate::powell::minimize_powell;
@@ -94,11 +95,16 @@ pub const BOND_TARGET_ANG: f64 = 1.60;
 /// from the reference's context is still available to a target half.
 pub type RefUnit = BTreeMap<(usize, i32), BTreeMap<String, Residue>>;
 
-/// Per-KL diagnostics from [`place_kl_rigid`].
+/// Per-KL diagnostics from [`place_kl_rigid`] and [`crate::kl120_unit::place_kl120_units`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlPlacement {
     /// The loop's assignment key.
     pub key: String,
+    /// The unit it was placed as ([`crate::kl120_unit::KlUnitKind::as_str`]): `6-bp`, `KL120`,
+    /// or `fallback` (the library unit laid onto the loop's runs in order).
+    pub unit: &'static str,
+    /// Why the unit placed nothing, when that was not an open loop.
+    pub note: Option<String>,
     /// `Some(gap)` when the loop was SKIPPED as open, with its worst rung gap.
     pub skipped_gap_ang: Option<f64>,
     /// Interface fit RMSD, Angstrom.
@@ -190,12 +196,14 @@ pub type HalfSites = Vec<(i32, usize)>;
 /// cage the library unit has no geometry to offer.
 ///
 /// Absent from the map when the loop is not a full six-pair loop or its loop nucleotides
-/// are not consecutive on both strands - the motif's site order assumes both.
+/// are not consecutive on both strands - the motif's site order assumes both. The unit is
+/// chosen by pair count ([`KlUnitKind::of`]): a seven-pair loop takes the KL120 unit
+/// ([`crate::kl120_unit`]) and is never registered here.
 #[must_use]
 pub fn kl_motif_register(case: &RelaxationCase) -> BTreeMap<String, [HalfSites; 2]> {
     let mut out: BTreeMap<String, [HalfSites; 2]> = BTreeMap::new();
     for kl in &case.kissing_loops {
-        if kl.pairs.len() != klmotif::N_BP {
+        if KlUnitKind::of(kl.pairs.len()) != KlUnitKind::Six {
             continue;
         }
         let li: Vec<usize> = kl.pairs.iter().map(|&(a, _)| a).collect();
@@ -257,8 +265,9 @@ pub fn kl_unit_register(
         return out;
     };
     let mot = if motif { kl_motif_register(case) } else { BTreeMap::new() };
+    let kl120 = kl120_keys(case);
     for (key, hs) in kl_halves(case, pos_ang) {
-        if hs.len() != 2 {
+        if hs.len() != 2 || kl120.contains(&key) {
             continue;
         }
         let mut halves = match mot.get(&key) {
@@ -276,6 +285,17 @@ pub fn kl_unit_register(
         out.insert(key, halves);
     }
     out
+}
+
+/// Keys of the loops the KL120 unit places ([`crate::kl120_unit::kl120_register`]): left out of
+/// the library unit's register, so no pass threads the six-pair unit onto them.
+#[must_use]
+pub fn kl120_keys(case: &RelaxationCase) -> BTreeSet<String> {
+    case.kissing_loops
+        .iter()
+        .filter(|kl| crate::kl120_unit::kl120_register(&case.pairs, kl).is_some())
+        .map(|kl| kl.key.clone())
+        .collect()
 }
 
 /// Worst rung gap of one KL, Angstrom, on the structure BEING EXPORTED.
@@ -400,6 +420,14 @@ pub fn place_kl_rigid(
     flank_motif: bool,
 ) -> (Placed, Vec<KlPlacement>) {
     let register = kl_unit_register(case, pos_ang, variants, flank_motif);
+    let registered = if flank_motif { kl_motif_register(case) } else { BTreeMap::new() };
+    let unit_of = |key: &str| {
+        if registered.contains_key(key) {
+            KlUnitKind::Six.as_str()
+        } else {
+            KlUnitKind::Fallback.as_str()
+        }
+    };
     // Choose the reference source: the exported coordinates when they contain a
     // formed loop, else the built ones.
     let built_ang: Vec<Vec3> =
@@ -438,6 +466,8 @@ pub fn place_kl_rigid(
         if gap > KL_FORMED_GAP_MAX_ANG {
             rep.push(KlPlacement {
                 key: key.clone(),
+                unit: unit_of(key),
+                note: None,
                 skipped_gap_ang: Some(gap),
                 iface_rmsd: None,
                 outer_dev_mean: None,
@@ -552,6 +582,8 @@ pub fn place_kl_rigid(
         let outer: Vec<f64> = devs.iter().filter(|(_, inc)| !inc).map(|(d, _)| *d).collect();
         rep.push(KlPlacement {
             key: key.clone(),
+            unit: unit_of(key),
+            note: None,
             skipped_gap_ang: None,
             iface_rmsd: Some(rms),
             outer_dev_mean: if outer.is_empty() {

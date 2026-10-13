@@ -18,10 +18,11 @@ correct by construction and places it on that trace, in this order:
 2. **Short paired runs** (`place::place_short_paired_runs`): 1-2 bp runs with no axis of
    their own inherit the frame of the helix they abut. Before the linker pass, so those
    nucleotides get a frame rather than none.
-3. **Kissing loops** (`kl::place_kl_rigid`): one rigid library unit per loop, so the
+3. **Kissing loops** (`kl::place_kl_rigid`): one rigid library unit per six-pair loop, so the
    two-fold interface survives exactly and the difference from the coarse trace appears at
    the outer ends. Runs after the stacks and overwrites stack atoms where they overlap.
-   Then the alpha kissing-loop half-units (`akl_unit`, adopted), one per arm.
+   Then each formed seven-pair loop as the 2BJ2 core (`kl120_unit::place_kl120_units`, below),
+   then the alpha kissing-loop half-units (`akl_unit`, adopted), one per arm.
    Then an imported design's **grafts** (`place::place_graft`): locked motifs placed from the
    atoms they were read with ([docs/pdb_import.md](pdb_import.md)). After the kissing-loop refit, an
    imported design's loops and single strands whose sites still fit the input are placed
@@ -304,6 +305,57 @@ recalibrate `KL_UNIT_FIRST_RES` without checking `kl_unit_runs`' boundaries.
 - `refit_kl_bodies` rigidly refits each whole-KL body and relaxes its six dof with
   `powell::minimize_powell` (`maxiter = 4000`); only nucleotides inside a body move, and a
   whole-body rigid transform cannot distort the interface.
+
+### Seven-pair loops: the 2BJ2 core (`rnatwine-pdb/src/kl120_unit.rs`)
+
+A loop's export unit follows its pair count (`KlUnitKind::of`): six pairs take the library
+unit above, seven pairs the KL120 unit, and any other count, or a loop whose context neither
+registers, takes the library unit laid onto its runs in order (`kl_unit_register`), reported
+as `fallback`. The report line `kissing-loop units: 6-bp
+n, KL120 n (half fit rms <= .. A, site deviation <= .. A), fallback n` counts each, and a
+skipped or failed loop carries its reason in the placement record (`KlPlacement::note`).
+
+**Provenance.** `assets/kl120_unit.pdb` is the 18-nucleotide core of PDB 2BJ2, the minimized
+average of the 1BJ2 ensemble (ColE1 inverted-loop kissing complex, Lee & Crothers 1998):
+chain A 7-15 and chain B 6-14, 383 heavy atoms in the residue library's names. The loops are
+A8-14 (GAUGGUU) and B7-13 (AACCAUC), closed by (A7, A15) and (B6, B14). The unit reads
+2BJ2's loop pairs at C1'-C1' 10.19-10.78 A; 2BJ2 sits 0.63-1.08 A backbone rms from the eight
+1BJ2 conformers over the same 18 nucleotides. Sites follow the coarse motif's order
+(`model::kl120_motif`: `I1..I7` = A8-14, `J1..J7` = B13 down to B7, then the two closing
+pairs; `SITE_TO_ASSET`).
+
+**Register.** `kl120_register` takes a seven-pair loop whose loop nucleotides are consecutive
+on both strands, and each stem's closing pair (`stem_closing_sites`, `KL_STEM_MAX_GAP`); a
+missing closing pair leaves its sites unplaced.
+
+**Placement.** Like the six-pair unit, each half (its seven loop nucleotides and its closing
+pair, `HALF_SITES`) is fitted on its own sites, so the solved half-to-half pose is the one
+written. The unit's sites are the model's: the motif's rest (`KL120_MOTIF_COM_SITES_NM`,
+1BJ2's mean on the heavy-atom footing) superposed on the asset's oxRNA sites (0.92 A rms).
+The asset's own oxRNA sites sit 0.1-0.6 A closer across every loop pair than the motif's, so
+halves fitted on them land that much apart: the written loop pairs read C1'-C1' 10.8-11.7 A
+on loops solved at the motif's rest (TetGI-T trimer, 3H-4DT five-copy ring). On the model's
+sites a loop solved at rest is written as the deposit's core
+(`a_loop_solved_at_the_motif_rest_is_written_as_the_2bj2_core`), and the half fits read
+0.06-0.07 A rms on those two structures (0.72 A on the asset's own sites).
+
+**What an export carries.** The backbone closure and steric relief then bend the closing
+residues' backbones to meet the A-form stems (up to about 3 A at an atom); the loop
+nucleotides stay within 0.8 A. Over the 18 nucleotides' backbone (P, O1P, O2P, O5', C5', C4',
+O4', C3', O3', C2', O2', C1'; `CORE_BACKBONE`, `core_rms`) the exported cores sit 0.77-0.83 A
+from 2BJ2 on the TetGI-T trimer's three joins and 0.81-0.89 A on the 3H-4DT five-copy ring's
+ten (the six-pair library unit wrote them 4.10-4.16 and 1.78-1.87 A away); loop C1'-C1'
+10.08-10.79 and 10.06-11.18 A (1BJ2's conformers 9.88-11.31 A), every O3'-P at the cores'
+ends 1.589-1.617 A, no heavy-atom pair under 2.2 A. Bases are replaced by the
+design's on each residue's own glycosidic frame (`place::retype_in_frame`), so a mismatch the
+design puts in a loop (a G.G) is written on the unit's pair geometry and left to the steric
+relief, which the cores are therefore not held through. A loop open on the structure being
+exported (`KL_FORMED_GAP_MAX_ANG`) is skipped and reported, like the six-pair unit.
+
+**Imported designs.** An imported design's own loop atoms replace a core only where all of the
+core's placed sites still sit as read (`cores_off_source`, `SOURCE_FIT_TOL_ANG`): an unrelaxed
+import writes its own atoms, while a join between copies, whose halves were read apart, or a
+loop the relax reshaped keeps the 2BJ2 core.
 
 **A:A bulges.** `place_aa_bulges` places an A:A symmetric bulge as one more A-form pair (it is
 coaxially stacked: partner separation 10.2 A, flanking C1' 9.9-10.1 A): a 3-bp duplex (last

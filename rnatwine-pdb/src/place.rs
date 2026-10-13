@@ -1206,7 +1206,11 @@ pub fn retype_in_frame(res: &Residue, want: char, lib: &BTreeMap<char, Residue>)
     let carry = |v: Vec3| -> Vec3 {
         std::array::from_fn(|k| r[k][0] * v[0] + r[k][1] * v[1] + r[k][2] * v[2] + c[k])
     };
-    let sugar = |n: &str| n.ends_with('\'') || matches!(n, "P" | "OP1" | "OP2" | "OP3");
+    // Both spellings of the phosphate oxygens: the residue library's monomers carry
+    // `O1P`/`O2P`, deposits `OP1`/`OP2`, and either taken as a base atom would come from the
+    // monomer, moved with its ring.
+    let sugar =
+        |n: &str| n.ends_with('\'') || matches!(n, "P" | "OP1" | "OP2" | "OP3" | "O1P" | "O2P");
     res.iter()
         .filter(|(n, _)| sugar(n))
         .cloned()

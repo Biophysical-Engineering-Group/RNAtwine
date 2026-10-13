@@ -282,9 +282,6 @@ pub const LOOP_ROLE_DEFAULTS: &[&str] = &rnatwine_core::config::LoopRoleDefault:
 /// Which assemblies solve their junction states.
 pub const JUNCTION_STATES: &[&str] = &rnatwine_core::config::JunctionStates::NAMES;
 
-/// The two single-copy geometries an assembly can place its copies from.
-pub const ASSEMBLY_REFERENCES: &[&str] = &rnatwine_core::config::AssemblyReference::NAMES;
-
 /// Choices for the `crossover_rest_target` knob.
 pub const CROSSOVER_REST_TARGETS: &[&str] =
     &rnatwine_core::model::build::CrossoverRestTarget::NAMES;
@@ -1237,12 +1234,46 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
-            spec: spec("assembly_reference"),
+            spec: spec("assembly_belt_chord"),
             group: G::Assembly,
-            kind: Kind::Choice(ASSEMBLY_REFERENCES),
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("assembly_strain_report"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            // A solve beside the assembly's, for the report only: the case is unchanged.
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("kl_break_test"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            // A test after the relax, on the case as built: nothing is rebuilt.
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("kl_break_per_copy"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("kl_break_dg_scale"),
+            group: G::KlRegisterPose,
+            kind: Kind::Num { min: 0.1, max: 50.0, speed: 0.1 },
             unit: "",
             provenance: P::Measured,
-            changes_the_case: true,
+            changes_the_case: false,
         },
         Knob {
             spec: spec("loop_roles_default"),

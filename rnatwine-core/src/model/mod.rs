@@ -19,6 +19,7 @@ pub mod kl120_motif;
 pub mod kl_diag;
 pub mod kl_library;
 pub mod kl_motif;
+pub mod kl_release;
 pub mod lattice;
 pub mod linker_rebuild;
 pub mod loop_roles;

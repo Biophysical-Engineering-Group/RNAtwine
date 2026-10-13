@@ -280,3 +280,90 @@ fn overlapping_locks_merge_and_disjoint_ones_stay_apart() {
     assert_eq!(m[0].reason, "a; pocket");
     assert_eq!(m[1].sites, [10, 11]);
 }
+
+fn comparison(n_severe: usize, n_residues: usize) -> Comparison {
+    let rebuild = rnatwine_pdb::quality::Quality { n_severe, n_residues, ..Default::default() };
+    Comparison { input: None, rebuild, c1_rms: None, rebuild_path: PathBuf::new() }
+}
+
+#[test]
+fn a_rebuild_with_helices_drawn_through_each_other_is_recorded_and_warned_at_relax() {
+    let d = scratch("untrustworthy");
+    let dat = d.join("tile.dat");
+    let manifest = d.join("tile.import.toml");
+    std::fs::write(&manifest, "# header line\nnotes = []\n").expect("manifest");
+    // 512 severe clashes in 968 nt: far above the bar.
+    let bad = comparison(512, 968);
+    assert!(bad.untrustworthy_line().is_some());
+    record_rebuild(&manifest, &bad).expect("record");
+    let text = std::fs::read_to_string(&manifest).expect("read");
+    assert!(text.starts_with("# header line\n"), "the header comment is kept");
+    let w = untrustworthy_input(&dat).expect("the relax repeats the warning");
+    assert!(w.contains("512 severe atom clashes"), "{w}");
+    // A clean rebuild records the count and warns nothing.
+    let clean = comparison(2, 158);
+    assert!(clean.untrustworthy_line().is_none(), "2 in 158 nt is a deposit's tight packing");
+    record_rebuild(&manifest, &clean).expect("record");
+    assert!(untrustworthy_input(&dat).is_none());
+    // No manifest: not an import.
+    assert!(untrustworthy_input(&d.join("other.dat")).is_none());
+}
+
+#[test]
+fn a_site_keyed_by_digits_is_namespaced_and_others_are_kept() {
+    assert_eq!(site_key("1"), "x1");
+    assert_eq!(site_key("10"), "x10");
+    assert_eq!(site_key("A"), "A");
+    assert_eq!(site_key("xA"), "xA");
+    assert_eq!(site_key("1a"), "1a");
+}
+
+/// Two hairpins on one strand, stems (0-2 / 10-12) and (20-22 / 30-32), loops 3-9 and 23-29,
+/// with `pairing` letters at 5, 6 and 26, 27.
+fn two_loops(pairing: [char; 4]) -> (Vec<char>, Vec<bool>, Vec<(usize, usize)>) {
+    let mut seq = vec!['A'; 33];
+    for (i, j) in [(0, 12), (1, 11), (2, 10), (20, 32), (21, 31), (22, 30)] {
+        seq[i] = 'G';
+        seq[j] = 'C';
+    }
+    [seq[5], seq[6], seq[26], seq[27]] = pairing;
+    let stems = vec![(0, 12), (1, 11), (2, 10), (20, 32), (21, 31), (22, 30)];
+    (seq, vec![true; 32], stems)
+}
+
+#[test]
+fn a_short_watson_crick_pairing_between_two_loops_is_locked_with_both_loops() {
+    let none = std::collections::BTreeSet::new();
+    let (seq, linked, stems) = two_loops(['G', 'C', 'G', 'C']);
+    let helix = vec![vec![(5, 27), (6, 26)]];
+    let got = crossing_locks(&seq, &linked, |_| true, &helix, &stems, &none);
+    assert_eq!(got.len(), 1);
+    // Each loop whole, with the stem pair closing it, so the lock meets the model at stems.
+    let want: Vec<usize> = (2..=10).chain(22..=30).collect();
+    assert_eq!(got[0].sites, want);
+    assert_eq!(got[0].contacts, [(5, 27), (6, 26)]);
+    assert!(got[0].reason.starts_with("2 crossing pair(s) 5-6 / 26-27"), "{}", got[0].reason);
+    // One pair, a G-U in the run, no atoms, or already locked: nothing new.
+    let one = vec![vec![(6, 26)]];
+    assert!(crossing_locks(&seq, &linked, |_| true, &one, &stems, &none).is_empty());
+    let (wob, _, _) = two_loops(['G', 'U', 'G', 'C']);
+    assert!(crossing_locks(&wob, &linked, |_| true, &helix, &stems, &none).is_empty());
+    assert!(crossing_locks(&seq, &linked, |i| i != 26, &helix, &stems, &none).is_empty());
+    let held: std::collections::BTreeSet<usize> = [5, 6, 26, 27].into_iter().collect();
+    assert!(crossing_locks(&seq, &linked, |_| true, &helix, &stems, &held).is_empty());
+}
+
+#[test]
+fn a_crossing_lock_joins_the_locks_it_touches_and_leaves_the_rest_in_order() {
+    let l =
+        |s: &[usize], why: &str| Lock { sites: s.to_vec(), contacts: vec![], reason: why.into() };
+    // Overlapping found locks stay as found: only a new lock merges.
+    let found = vec![l(&[20, 21], "c"), l(&[1, 2, 3], "a"), l(&[3, 4], "b")];
+    assert_eq!(add_locks(found.clone(), vec![]), found);
+    let got = add_locks(found, vec![l(&[2, 21], "x"), l(&[40, 41], "y")]);
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].sites, [1, 2, 3, 20, 21]);
+    assert_eq!(got[0].reason, "c; a; x");
+    assert_eq!(got[1].sites, [3, 4]);
+    assert_eq!(got[2].sites, [40, 41]);
+}

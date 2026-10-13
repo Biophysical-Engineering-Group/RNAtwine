@@ -189,9 +189,8 @@ fn openness_uses_the_max_gap_not_the_mean() {
 }
 
 #[test]
-fn a_uniformly_open_loop_is_not_hinged_and_keeps_its_diagonals() {
-    // A uniformly open loop: rungs-only closes it at 82.5 deg of twist error,
-    // so it must keep its diagonals.
+fn a_uniformly_open_loop_is_not_hinged() {
+    // A uniformly open loop: closed at neither end, so not hinged.
     let mut rows: Vec<Vec3> = Vec::new();
     for k in 0..6 {
         rows.push([0.0, 0.0, 0.51 * k as f64]);

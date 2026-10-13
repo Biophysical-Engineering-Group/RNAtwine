@@ -43,16 +43,15 @@ impl Face {
 /// Which single-copy geometry the lattice start is built from.
 ///
 /// Every copy is one template tile translated, and the lattice steps are read from a
-/// placement of that tile. `Staged` (mid pre-relax, before the final relax) is the
-/// default: a relaxed tile is bent and collides once rolled, and the drawn tile still
-/// has open loops. All three build copies the same way - only where the solve starts
-/// differs.
+/// placement of that tile. `Staged` (one copy through the pre-relax ramps, before the final
+/// relax) is the default, the one exception to the drawn start every other assembly takes: a
+/// 72-tile tube from the drawn tile stalled (still at E 38,284 with |g| 1.05e7 after 3,800 s),
+/// and from the staged tile formed all 276 loops in 3,158 s. Both build copies the same way -
+/// only where the solve starts differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Template {
     /// The single copy through the pre-relax ramps, before the final relax.
     Staged,
-    /// The fully relaxed single copy.
-    Folded,
     /// The design's drawn tile.
     Drawn,
 }
@@ -63,7 +62,6 @@ impl Template {
     pub fn as_str(self) -> &'static str {
         match self {
             Template::Staged => "staged",
-            Template::Folded => "folded",
             Template::Drawn => "drawn",
         }
     }
@@ -277,16 +275,21 @@ impl Lattice {
                 })?
             }
         };
-        let template = match t.get("template").map(|v| v.as_str()) {
-            None | Some(Some("staged")) => Template::Staged,
-            Some(Some("folded")) => Template::Folded,
-            Some(Some("drawn")) => Template::Drawn,
-            Some(_) => {
-                return Err(Error::Inconsistent(
-                    "assembly.lattice.template must be \"staged\", \"folded\" or \"drawn\"".into(),
-                ))
-            }
-        };
+        let template =
+            match t.get("template").map(|v| v.as_str()) {
+                Some(Some("drawn")) => Template::Drawn,
+                None | Some(Some("staged")) => Template::Staged,
+                Some(Some("folded")) => return Err(Error::Inconsistent(
+                    "assembly.lattice.template = \"folded\" is retired: no copy is relaxed before \
+                     an assembly is placed. Use \"staged\" (the default) or \"drawn\""
+                        .into(),
+                )),
+                Some(_) => {
+                    return Err(Error::Inconsistent(
+                        "assembly.lattice.template must be \"staged\" or \"drawn\"".into(),
+                    ))
+                }
+            };
         let out = Self {
             rows: count("rows")?,
             length: count("length")?,

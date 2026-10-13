@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_thirty_nine_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -66,10 +66,9 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
     // the Python references were generated with no pre-solve. `motif_lock` IS here for
     // the same reason: it is an adopted default and the references predate the design
     // export entirely. `assembly_place_all_joins` IS here: an adopted default, pinned OFF
-    // so the earlier placement stays reachable. `assembly_reference` IS here: fold-first
-    // (relaxed) is adopted, the legacy set places from the built copy. `loop_roles_default`
-    // IS here: the adopted rule opens loops drawn wide apart, the legacy set closes every
-    // loop as the Python did. `assembly_junction_states` IS here: dimers solve their junction
+    // so the earlier placement stays reachable. `loop_roles_default`
+    // IS here: the adopted rule asks for a role for loops drawn wider than the clasp, the
+    // legacy set closes every loop as the Python did. `assembly_junction_states` IS here: dimers solve their junction
     // states in the adopted set, the legacy set keeps every junction drawn. `clasp_scale` IS
     // here: clasp hinges are weak in the adopted set, uniform in the legacy one.
     // `axis_bend_onset_deg` and `stall_kicks` ARE here: progressive helix stiffening and stall
@@ -85,7 +84,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
     // set, the legacy set solves every copy on its own. `assembly_belt` IS here: a ring starts
     // on a belt about its join's axis in the adopted set, at the walk in the legacy one.
     // `kl_cage_ramp_converge` IS here: an assembly's ramp stages converge in the adopted set and
-    // stop at their cap in the legacy one. A forty-first means an
+    // stop at their cap in the legacy one. A fortieth means an
     // adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
@@ -103,7 +102,6 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
             "assembly_junction_states",
             "assembly_palindromic_sites",
             "assembly_place_all_joins",
-            "assembly_reference",
             "assembly_symmetric",
             "axis_bend",
             "axis_bend_onset_deg",
@@ -270,7 +268,7 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `motif_lock_unpaired` (widen it to cells declaring no pairing): 127.
     // `akl_unit` (the alpha-kissing-loop half-unit in the export): 128.
     // `dom_bend_copy_domain` (one rigid domain per assembled copy): 129.
-    // `assembly_reference` (which single-copy geometry places the copies): 130.
+    // `assembly_strain_report` (solve one free copy for the per-copy strain figure): 130.
     // `motif_lock_validate` (refuse a cage whose declared geometry is unphysical): 131.
     // `motif_boundary_brace` (ideal-duplex rests where a cage meets its helix): 132.
     // `motif_capsule` (a steric envelope of the caged motif's own width): 133.
@@ -305,7 +303,10 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `assembly_belt`, `assembly_belt_radius_nm` (a ring started on a belt about its join's
     // axis): 162. `kl_cage_ramp_converge` (an assembly's ramp stages run to convergence): 163.
     // `clasp_joins` (a loop joined between copies counted as a clasp): 164.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 164);
+    // `assembly_reference` retired, `assembly_strain_report` (the free copy's solve made
+    // skippable): 164. `kl_break_test`, `kl_break_per_copy`, `kl_break_dg_scale` (loops that
+    // can break): 167. `assembly_belt_chord` (a belt keeping the join fit's chord): 168.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 168);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -368,8 +369,10 @@ fn no_field_of_flags_is_missing_from_the_table() {
     // + assembly_facing, assembly_facing_offset_nm, xo_stage, xo_final, xo_bend_k,
     // xo_propeller_offset_deg, xo_propeller_scale: 112, + aptamer_motif: 113,
     // + seat_drawn_cells: 114, + assembly_symmetric: 115, + assembly_belt,
-    // assembly_belt_radius_nm: 117, + kl_cage_ramp_converge: 118, + clasp_joins: 119.
-    assert_eq!(fields.len(), 119, "the in-scope flag count moved");
+    // assembly_belt_radius_nm: 117, + kl_cage_ramp_converge: 118, + clasp_joins: 119;
+    // - assembly_reference, + assembly_strain_report: 119; + kl_break_test,
+    // kl_break_per_copy, kl_break_dg_scale: 122; + assembly_belt_chord: 123.
+    assert_eq!(fields.len(), 123, "the in-scope flag count moved");
 }
 
 #[test]
@@ -432,11 +435,6 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 assert_ne!(t, "deposit");
                 FlagValue::Text("deposit".to_string())
             }
-            FlagValue::Text(t) if s.name == "assembly_reference" => {
-                // Poked to the NON-adopted value: fold-first is the default.
-                assert_ne!(t, "built");
-                FlagValue::Text("built".to_string())
-            }
             FlagValue::Text(t) if s.name == "loop_roles_default" => {
                 assert_ne!(t, "close");
                 FlagValue::Text("close".to_string())
@@ -493,9 +491,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        117,
-        "rendered {} keys; 117 in-scope flags render unconditionally \
-             (119 minus the two reference paths, which are None here)",
+        121,
+        "rendered {} keys; 121 in-scope flags render unconditionally \
+             (123 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -503,7 +501,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 119);
+    assert_eq!(f.to_toml_table().len(), 123);
 }
 
 #[test]
@@ -700,8 +698,8 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         assembly_expand: true,
         assembly_palindromic_sites: true,
         assembly_place_all_joins: true,
-        assembly_reference: crate::config::AssemblyReference::Relaxed,
-        loop_roles_default: crate::config::LoopRoleDefault::Drawn,
+        assembly_strain_report: true,
+        loop_roles_default: crate::config::LoopRoleDefault::Ask,
         assembly_junction_states: crate::config::JunctionStates::Dimers,
         clasp_scale: 0.01,
         axis_bend_onset_deg: 2.2,
@@ -866,6 +864,7 @@ fn every_flag_retired_with_the_experimental_trials_is_refused_by_name() {
         ("linker_rebuild", "false"),
         ("backbone_rest_ideal", "false"),
         ("akl_pairing_repair", "true"),
+        ("assembly_reference", "\"relaxed\""),
     ] {
         let why = retired_flag(name).unwrap_or_else(|| panic!("{name} is not in RETIRED_FLAGS"));
         let e = Config::from_toml(&format!("[flags]\n{name} = {value}\n"))
@@ -876,7 +875,7 @@ fn every_flag_retired_with_the_experimental_trials_is_refused_by_name() {
         assert!(flag_spec(name).is_none(), "{name} is still a flag");
         assert!(!OUT_OF_SCOPE_FLAGS.contains(&name), "{name}: retired is not out of scope");
     }
-    assert_eq!(RETIRED_FLAGS.len(), 10);
+    assert_eq!(RETIRED_FLAGS.len(), 11);
 }
 
 #[test]

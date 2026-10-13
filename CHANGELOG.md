@@ -6,6 +6,153 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Loops ask for a role** (`loop_roles_default = "ask"`, adopted; `model::loop_roles`). A loop
+  drawn closed (halves within 4.15 nm, `CLOSE_LOOP_NM`) is closed and a loop a join uses is
+  joined; any other loop has no default, and every build (relax, adjust, ring-scan, score,
+  export-pdb, validate, A/B, growth, and the app's solve, lattice and growth) refuses with
+  `UndecidedLoops`, naming each loop (key, pairs, halves, drawn distance) and the three ways
+  to decide it: `--role KEY=ROLE` (new on every build command), `[loops]` in `--config`, or
+  `rnatwine loops <design> --role k=r --save`. `"drawn"` keeps the drawn-distance rule and
+  `"close"` the legacy close-everything rule. (result) Over 42 designs and 708 loops, 68 loops
+  in 23 designs are undecided as lone tiles; under the 67 manuscript configs one is (ZigZag-B-2X
+  loop 4 in its eight-copy chain). Joined loops that were `open` relax identically; the one
+  behaviour change is Trapazoid-180 loop 8, closed before and now joined: its eight-copy strip
+  reads 10495.934465 (62/62 loops) for 11832.537798 (64/64).
+- **Rings start from the chord radius too** (`assembly_belt_chord`, `BeltRadius::Chord`,
+  `chord_radius_nm`). The belt's radius `r_fit sin(turn / 2) / sin(pi / n)` keeps the join
+  fit's copy-to-copy chord at n copies; with no radius set the ring-start search relaxes the
+  belt at the fit's radius, the belt at the chord radius (skipped within 1 % of the fit's) and
+  the ring, keeps the lowest, and reports all three (`ring starts relaxed`; `ring-scan`'s
+  `start` column and CSV columns). (result) TetGI-T trimer: 72.092940 from the fit's radius
+  (3.92 nm), 70.085490 from the chord radius (4.32 nm), kept; 2.17 nm from the C3 ring rebuilt
+  from 7R6N (1.71 before), copies 7.54 nm apart (7.95). 23 ROAD ring sizes: 18 within 1 pN nm
+  of the separately run starts, 4 lower (Trapazoid-120 at 3 and 5 copies by 154.2 and 96.1,
+  the chord start winning), 1 higher (3H-3DT at 7, +32.6); the lowest-closure size of every
+  tile is unchanged.
+- **Seven-pair loops export as the 2BJ2 core** (`kl120_unit`, `assets/kl120_unit.pdb`): the
+  18-nucleotide core of PDB 2BJ2 (1BJ2's minimized average), each half fitted on its own sites,
+  which carry the motif's rest so a loop at rest is written as the deposit; six pairs keep the
+  library unit, any other count the in-order fallback, and the report counts each
+  (`kissing-loop units: 6-bp n, KL120 n, fallback n`). An imported design's own loop atoms
+  replace a core only where it still sits as read. (result) On identical coordinates the
+  TetGI-T trimer's three cores read 0.77-0.83 A backbone rms from 2BJ2 (4.10-4.16 before),
+  loop C1'-C1' 10.08-10.79 A (8.71-14.27); the 3H-4DT five-copy ring's ten 0.81-0.89 A
+  (1.78-1.87), 10.06-11.18 A; backbone in-tolerance 1.0000, median O3'-P 1.600 A and 0 defects
+  on both, unchanged, and no heavy-atom pair under 2.2 A at any core.
+- **Import locks short crossing pairings** (`import::crossing_locks`,
+  `LOCK_CROSSING_MIN_WC` = 2). A crossing helix no loop takes (under four pairs, or released as
+  fitting no kissing-loop class) with two or more consecutive Watson-Crick pairs is locked at
+  its imported geometry with the two unpaired runs it joins and their closing stem pairs,
+  unless a lock already holds it whole; the report lists every crossing helix not taken as a
+  loop, `locked` or `free`. Tetrahymena P14 (G44-C170, C45-G169 between L2 and L5c) was
+  dropped from a 7EZ0 import, its nucleotides free and the P2 arm unrestrained; it is now a
+  17-nt lock, carried by the blueprint. (result) Over 55 structure inputs imported with the
+  default caging, pairs and loops are unchanged everywhere and locks change in 8: P14 locked
+  in 7EZ0, 7R6L, 7R6M and 7R6N (7R6N also P13, 6 pairs), the two 6-pair crossings of 8BTZ
+  (PDB and mmCIF), which the report said were locked and were not, two 2-pair crossings of
+  the ROAD ZigZag-B-2X model imported without its dot-bracket, and a 2-pair contact between
+  the two P4-P6 molecules of 1GID joined to a ligand-pocket lock. Imports with a dot-bracket
+  (every ROAD design in use) and with `--cage interactions` (7EZ0, 7R6M, 7R6N, 1GID, 8BTZ
+  checked) are unchanged.
+- **Retyped residues keep their phosphate oxygens** (`place::retype_in_frame`). O1P and O2P
+  were read as base atoms and carried with the replacement base, so a retyped graft or imported
+  residue wrote them off its phosphate (beside the template's own); they are backbone now.
+- **`ring-scan`** (`rnatwine ring-scan <design> --config <ring or chain> --sizes 3-8`,
+  `ring_scan`): one join layout relaxed as a ring and as an open chain of each size, with the
+  closure strain `E_ring - E_chain` per size (pN·nm, per copy, kT at 4.28 pN·nm) and `--csv`.
+  The chain is relaxed from its own placement and from the relaxed ring with the closing join
+  removed, and the lower kept: from its own placement an open chain can wind into itself and
+  relax above the ring (one six-copy chain read 6082 pN·nm from its placement, 3279 from the
+  ring). (result) Four in-plane tiles: the five-copy tile ring closes at 61 kT against 138-192
+  for 3-4 copies; the three 3H rings read 26 kT at six copies (3-5: 33-141), 77 kT at eight
+  (5-7: 61-109) and 13 kT at five (6: 11; 3-4: 21-184).
+- **Strips** (`[assembly.strip]`, the app's Strip topology; `model::assembly::strip_joins`): an
+  alternating 2-fold strip, copy `k` joined to `k + 1` through each named site in turn, both
+  ways, for a tile whose two connectors point different ways and fold a head-to-tail chain back
+  onto itself. (result) The eight-copy strip from `sites = ["1", "8"]` writes the 14 joins
+  written by hand and relaxes identically (E 11832.537798, converged, 64/64 loops).
+- **Every assembly reports its start overlap** (`model::assembly::start_overlap`): nucleotide
+  pairs of different copies within the clash distance (0.60 nm) where the relax starts, worst
+  copy pairs first. The eight-copy strip from the drawn tile starts with none, and converges
+  (the relax-first start that stalled at 13,542 was not measured this way).
+- **Every assembly starts from the drawn tile** (`model::assembly`). No copy is relaxed before
+  placement: the walk, the facing search and the ring and belt starts read the design's own
+  tile, with a clasp named in `clasp_isomer_other` turned 180 deg on it (`isomer_start`), and
+  every copy is cut from it. The single copy relaxed for the per-copy strain figure is now only
+  that (`assembly_strain_report`, on; off skips its solve). `assembly_reference` and the lattice
+  `folded` template are retired. A lattice keeps the staged tile as its default start: the
+  72-tile tube from the drawn tile was still at E 38,284 (gradient 1.05e7) when stopped at
+  3,800 s, and from the staged tile formed all 276 loops (E 23,457, 2 hard clashes) in 3,158 s.
+  (result) Against the 2026-10-09 set: TetGI-T ring 79.224451 -> 72.092940, converged, 1.53 ->
+  1.71 nm from the C3 ring rebuilt from 7R6N (copies 7.95 nm apart); 6HB-C type-1 dimer
+  566.133599 -> 566.128752, abnormal, 1.50 -> 1.51 nm from 9SD9; type-2 679.677258 ->
+  679.096349, converged, 0.84 -> 0.82 nm from 9ZCC by shape (barrels 11.97 nm apart at 3.6
+  deg). The dimers' copies start 0.56 and 0.71 nm C1' rms from the drawn tile (relax-first
+  1.15 and 1.11), their cores within 0.006 nm. Triangle trimer 6858.410922 -> 6693.346246,
+  both converged, 0 clashes, 74/74 loops, 1283 -> 1178 s. Five-copy tile ring through its
+  `--site` connectors 5525.74 (converged, 5 clashes, 0 flipped steps) -> 5455.38 (abnormal,
+  5, 0); the earlier workaround through connectors bracketed as loops read 7245.39 (abnormal,
+  20 clashes, 20 flipped steps). Eight-copy strip 13541.78 (stalled) -> 11832.54, converged. Single tiles
+  are unchanged.
+- **A loop apart at the start gets rungs only, whether within a copy or a join**
+  (`model::build`, the phase gate). The gate had read a hinge test as well, so a loop drawn
+  open within a tile and a join between copies were caged differently from the same distance.
+  It now reads only whether the loop's halves meet where the solve starts. (result) From
+  relax-first starts: 6HB-C mature 343.961925 -> 343.932007, young 572.294 -> 572.126; the
+  three five-helix tiles 256.524 -> 256.560, 258.335 -> 258.093, 743.43 -> 743.26; type-1
+  dimer 566.134 -> 566.371 (1.50 -> 1.54 nm from 9SD9), type-2 679.677 -> 679.420 (0.84 ->
+  0.82 nm from 9ZCC); TetGI-T ring unchanged. Every loop forms under both.
+- **Loops that can break** (`kl_break_test`, off; `analysis::kl_break`, `klbreak`). After the
+  relax, each closed loop is opened in a warm re-relax and left open when that releases more
+  elastic energy than its free energy of formation, `|dG| x 6.9477 pN·nm` per kcal/mol. `dG`
+  is the export's `E`, else ViennaRNA's `RNAcofold` on the two halves with one flanking base
+  each, else -6 kcal/mol, marked as assumed. On an exactly symmetric assembly a loop is
+  tested in every copy at once against `n x |dG|` (`kl_break_per_copy` tests copies on their
+  own). One change per round, largest margin first, a broken loop may re-close; the report
+  lists each loop's release, free energy, its ratio, state, the release by term and its
+  stems' largest kink before and after. A loop is let go by RELEASING it
+  (`model::kl_release`): built and caged as closed, then only the coupling across its two
+  sides removed. Opening it by its role instead returned the stem ends to built rests and by
+  itself cost 26-32 pN·nm of stretch, which made every release negative. A placeholder site
+  (halves not Watson-Crick complementary) takes the assumed energy, not its cofold. Entropy is
+  not in the comparison. (result) Calibrated on the deposited set, every loop of which is
+  formed (`kl_break_dg_scale` = 6): release / |dG| reads 0.24-1.60 on the five-helix tiles, the
+  6HB-C mature tile, both dimers and the TetGI-T ring, and 5.25 on the young isomer's clasp
+  loop (its next 2.51), which holds for hours before re-forming; at 6 it holds, 44 pN·nm from
+  breaking. The five-copy tile ring and the three published 3H rings break nothing (largest
+  ratio 1.62). The test adds 5-60 s to these runs.
+
+- **`flipped steps`: a handedness check on every stacked base-pair step**
+  (`analysis::report::step_handedness`). The sign of `det[r_j - r_i, r_{i+1} - r_i, r_{j-1} -
+  r_i]` per step, at the build and at the scored geometry; the line counts the steps whose
+  sign changed and names their segments (by copy for an assembly). Printed on `relax` and
+  `score` beside the clashes, and carried by the A/B row and table. A report check, not an
+  energy term. On the relax-first five-copy tile ring of 2026-10-10: 20 of 1255 steps flipped,
+  4 in one stem of every copy; from the drawn start, 0.
+- **An imported site can be joined** (`model::assembly::replicate`). A join naming a
+  half-declared site whose sequence decides no partner (placeholder letters, several equal
+  partners, no complement) was refused as undeclared; it now pairs the whole declared range
+  against its partner's, as a declared loop of that length would, and the assembly notices
+  say so. A `--site` key of digits alone is written `x<digits>`, so ROAD's bare connector
+  symbols no longer collide with loop keys. (result) A five-copy tile ring joined through its
+  six `--site` connectors relaxes to E 5525.735028, converged, 5 hard clashes, 45/45 loops,
+  no flipped step; the same ring joined through connectors bracketed as loops in the
+  dot-bracket read 7245.389944, abnormal, 20 clashes. That workaround also lists the
+  connector nucleotides as base pairs in the single copy (its `_forces.txt`), so its free-copy
+  energy differs (1487.1 against 1001.4 pN·nm) and so does the relax-first start.
+- **A stamped loop is settled by the drawing at import** (`io::infer::settle_by_drawing`).
+  A loop half with several equal sequence partners was listed as ambiguous; the run drawn
+  closed (halves' centroids under 1.0 nm) is now taken when no rival is, its rivals dropped,
+  and the choice reported. The 13 ROAD tiles imported without a dot-bracket find every
+  internal loop the dot-bracket import has (12 settled on 6 tiles).
+- **Untrustworthy inputs are reported before solving** (`import::untrustworthy_input`). An
+  import whose rebuild keeps more than 50 severe atom clashes per 1000 nt (helices drawn
+  through each other) prints `UNTRUSTWORTHY INPUT`, records it in the manifest's `[rebuild]`
+  table, and every later `relax` of the design repeats it before the solve. Clean rebuilds
+  read 0-13 per 1000 nt; the one ROAD build that interpenetrates, 529.
+- The `KissingLoop::stiffness_pn_per_nm` docstring named 60 pN/nm for `K_KL_PHYSICAL`, which
+  is 3.0e4 pN/nm.
+
 - **A join between copies is never closed at build** (`model::build::is_join`). The placement
   walk closes the joins it seats copies by and leaves a ring's last join open, so a ring joined
   through two half-declared sites (copy k's site to copy k + 1's other site) had two joins

@@ -26,7 +26,14 @@ when present, `<name>.locks.toml`, `<name>.locked_atoms.pdb` and `<name>.ligands
   earlier or placeholder sequence (the frames are kept; pairing is re-read with these bases).
 - `--site KEY=FIRST-LAST` (design index) or `KEY=CHAIN:FIRST-LAST` (the input's numbering):
   a connector half, written as a half-entry of the pseudoknot block. Its nucleotides are
-  never paired on the tile.
+  never paired on the tile. Loops are keyed `1`, `2`, ...: a key of digits alone is written
+  `x<digits>` (ROAD's `X` connectors), with a note, so a bare connector symbol never collides
+  with a loop key. An assembly join may name a site (`a = {copy, site = "xA"}`): when the
+  site's own sequence decides its partner (a palindrome, or exactly one complementary site)
+  the join pairs that core; otherwise (placeholder letters, several equal partners, no
+  complement) it pairs the whole declared range against its partner's, as a declared loop
+  of that length would, and the assembly notices say so. The two halves must be the same
+  length, which selects the library motif.
 - `--frame K`: which configuration of a multi-frame `.dat`.
 
 ## Frames (`rnatwine-pdb/src/oxframe.rs`)
@@ -111,7 +118,13 @@ A dot-bracket given wins; else a `_forces.txt` beside a configuration; else infe
    register. Runs no drawn helix accounts for are loops drawn open, but only when the
    complement is unique (`SEQUENCE_LOOP_MIN_BP`, 6 bp, since shorter complements occur by
    chance). A half that pairs equally with two free partners, a stamped loop sequence
-   repeated on a tile, is listed as ambiguous for the user to assign. oxRNA writes random
+   repeated on a tile, is settled by the drawing (`infer::settle_by_drawing`): a run whose
+   halves' centroids sit under `DRAWN_CLOSED_NM` (1.0 nm) is taken when no run it shares a
+   nucleotide with is also drawn closed (`source = "sequence, the one partner drawn
+   closed"`), and its rivals are dropped. What geometry does not decide is listed as
+   ambiguous for the user to assign. On the 13 ROAD tiles of 2026-10-10, imported without a
+   dot-bracket, this finds every internal loop the dot-bracket import has (12 of them
+   settled on 6 tiles; one run stays listed on one tile). oxRNA writes random
    bases at undetermined positions, which is why a sequence run never overrides the
    drawing's choice of partner.
 4. **Architecture** (`rnatwine-core/src/io/kl_context.rs`). Six crossing pairs do not make
@@ -335,6 +348,19 @@ A region no stem, loop or known motif explains is locked at its imported geometr
 - **Ligand pockets.** Nucleotides within `LOCK_LIGAND_A` (4.5 A) of a small molecule (two or
   more heavy atoms; a lone ion is not a pocket), their pair partners, and the clusters they
   touch.
+- **Crossing pairings no loop takes** (`crossing_locks`). A crossing helix too short to be a
+  loop (fewer than `LOOP_FROM_FRAMES_MIN_BP` pairs) or released as fitting no kissing-loop
+  class, with at least `LOCK_CROSSING_MIN_WC` (2) consecutive Watson-Crick pairs, drawn by the
+  structure's frames and not already locked whole. Its pairs are a pairing between unpaired
+  runs that no stem holds, and its contact cluster can fall under the unpaired count above:
+  Tetrahymena P14 (7EZ0, 7R6M), G44-C170 and C45-G169 between L2 and L5c (design indices
+  22-23 / 147-148 of a 7EZ0 import), was dropped so, its nucleotides free and the P2 arm
+  unrestrained. A loop is not the place for it: the library's classes are four pairs and more
+  and the pairing has no kissing-loop context, so it is held as P13 is (released, then locked
+  where the structure has atoms). The lock is its two runs, whole, and their closing stem
+  pairs (17 nt for P14, U43-A172 with it); its contacts are its pairs. A lock it shares a
+  nucleotide with takes it in; the contact locks are otherwise left as found. The report lists
+  every crossing helix not taken as a loop, `locked` or `free`.
 
 Each lock also takes every unpaired run it touches, whole (a nucleotide flipped out of the
 contacts is still held), and the paired nucleotides flanking those runs, so it meets the model
@@ -484,6 +510,14 @@ rms from the input, with no broken link and at most 0.5% off. Severe clashes, in
 rebuild: 411 to 9, 34 to 8, 0 to 6 and 0 to 0; where the rebuild's lie has not been
 examined.
 
+**Untrustworthy inputs.** A rebuild that keeps more than `REBUILD_SEVERE_PER_1000_MAX` (50)
+severe clashes per 1000 nt has helices drawn through each other, which the relax does not
+pull apart. `import` then prints `UNTRUSTWORTHY INPUT` under the table (the app shows it in
+the import panel), the manifest's `[rebuild]` table records `severe_clashes`, `residues`,
+`severe_per_1000` and `untrustworthy`, and every later `relax` of the design prints the
+warning before it solves (`import::untrustworthy_input`). Clean rebuilds of designs and
+deposits read 0-13 per 1000 nt; the one ROAD build that interpenetrates reads 529.
+
 ## Source numbering (`rnatwine-run/src/source_numbering.rs`)
 
 `export-pdb --source-numbering`, and `relax --pdb ... --source-numbering`, write the input's
@@ -502,5 +536,6 @@ The source, a summary (nucleotides, strands, pair source, template fit, oxRNA-ex
 link lengths, `patched`), notes, patches, one table per ligand (identity, atom count, `contacts`, `carry_by`),
 and one per loop (halves, sequence, source, drawn separation,
 input numbering), site, lock, connector candidate (unpaired hairpin loops of a loop-half
-length), ambiguous sequence run, released crossing helix and strand break, and the input
-numbering of every design index (`origin`).
+length), ambiguous sequence run, released crossing helix and strand break, the input
+numbering of every design index (`origin`), and, after the rebuild, `[rebuild]` (its severe
+clash count and whether that makes the input untrustworthy).

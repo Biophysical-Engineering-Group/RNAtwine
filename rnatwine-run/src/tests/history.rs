@@ -62,6 +62,7 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         rise_change_nm: vec![0.0; 8],
         net_twist_deviation_deg: vec![0.0; 8],
         winding_defects: 0,
+        steps: Default::default(),
         n_clashes_045: 2,
         closest_nonbonded_nm: 0.4,
         clash_pairs: vec![Clash { i: 0, j: 5, d_nm: 0.4 }],

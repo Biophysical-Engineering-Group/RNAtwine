@@ -79,6 +79,11 @@ pub const STALL_KICK_SEED: u64 = 1;
 pub struct AssemblyState {
     /// Coaxial junction restraints appended.
     pub coaxial_added: bool,
+    /// Released loops' cross-loop coupling removed ([`crate::model::kl_release::mask`]).
+    pub released_masked: bool,
+    /// What each released loop lost, and the loops whose sides could not be told (left closed).
+    pub released: Vec<crate::model::kl_release::Released>,
+    pub release_refused: Vec<(String, String)>,
     /// Seam braces appended.
     pub seam_braced: bool,
     /// Bulge rungs appended (and the two rest retargets applied).
@@ -391,7 +396,7 @@ pub fn build_solve_model(
             let specs: Vec<cx::KlSpec> = case
                 .kissing_loops
                 .iter()
-                .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
+                .filter(|k| case.restrains(&k.key))
                 .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
                 .collect();
             let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
@@ -693,12 +698,8 @@ pub fn build_solve_model(
         // The motif path supplies the template; otherwise reference_kl/reference_pos borrow a
         // sibling's formed loop. A loop deliberately left free gets no closing restraint of ANY
         // kind: with register and pose but no cage it is still pulled shut.
-        let restrained_kls: Vec<_> = case
-            .kissing_loops
-            .iter()
-            .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
-            .cloned()
-            .collect();
+        let restrained_kls: Vec<_> =
+            case.kissing_loops.iter().filter(|k| case.restrains(&k.key)).cloned().collect();
         let fixed = case.kl_motif.as_ref().map(|m| {
             klr::register_templates_fixed(
                 &p0,
@@ -1005,7 +1006,7 @@ pub fn build_solve_model(
         let specs: Vec<cx::KlSpec> = case
             .kissing_loops
             .iter()
-            .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
+            .filter(|k| case.restrains(&k.key))
             .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
             .collect();
         let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
@@ -1034,7 +1035,7 @@ pub fn build_solve_model(
         let specs: Vec<cx::KlSpec> = case
             .kissing_loops
             .iter()
-            .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
+            .filter(|k| case.restrains(&k.key))
             .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
             .collect();
         let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
@@ -1109,6 +1110,15 @@ pub fn build_solve_model(
         state.n_motif_capsule_nt = t.n_motif_nt;
         state.n_motif_capsule_pairs = t.n_motif_pairs;
         case.model.terms.capsule = Some(Box::new(t));
+    }
+
+    // Released loops (the break test's open state), over every restraint the blocks above
+    // appended and before a ring's images are taken of them.
+    if !case.released_loops.is_empty() && !state.released_masked {
+        let (done, refused) = crate::model::kl_release::mask(case);
+        state.released = done;
+        state.release_refused = refused;
+        state.released_masked = true;
     }
 
     // Last, over every restraint the blocks above appended.
@@ -1566,8 +1576,8 @@ where
     state.quick_start = quick;
 
     // ── clasp isomers: a named clasp starts with its hairpins turned for its other isomer ──
-    // Only on a single copy; an assembly's copies are placed from the single copy's geometry,
-    // so they carry its isomer. The keys are checked on every relax, but a supplied start is
+    // Only on a single copy here; an assembly's copies are turned on the drawn tile before they
+    // are placed (`model::assembly::replicate`). The keys are checked on every relax, but a supplied start is
     // not turned: it is a shape relaxed in its isomers already (Adjust's, carried across an
     // edit), and turning it again would put each named clasp back in its drawn isomer.
     if case.assembly.is_none() {

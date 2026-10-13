@@ -234,6 +234,11 @@ pub struct RelaxationCase {
     /// failure.
     pub unrestrained_loops: BTreeMap<String, usize>,
 
+    /// Loops RELEASED ([`CaseOptions::release_kl_keys`]): built closed, their cross-loop
+    /// coupling removed when the model is assembled. Counted in every success test as closed
+    /// loops are; the break test reads whether they stayed together.
+    pub released_loops: BTreeSet<String>,
+
     /// Loops given RUNGS ONLY by the phase gate, key -> number of diagonals dropped: unmet
     /// where the solve starts ([`CaseOptions::phase_gate_at`]). Their halves can rotate into
     /// register; a solve started from the registered geometry (the final crossover stage)
@@ -276,11 +281,14 @@ impl RelaxationCase {
     /// which hold its motif and its pose on its stem whatever the role, are not.
     #[must_use]
     pub fn closing_loops(&self) -> Vec<KissingLoop> {
-        self.kissing_loops
-            .iter()
-            .filter(|k| !self.unrestrained_loops.contains_key(&k.key))
-            .cloned()
-            .collect()
+        self.kissing_loops.iter().filter(|k| self.restrains(&k.key)).cloned().collect()
+    }
+
+    /// Whether the loop `key` carries its closing restraints: neither left unrestrained nor
+    /// released.
+    #[must_use]
+    pub fn restrains(&self, key: &str) -> bool {
+        !self.unrestrained_loops.contains_key(key) && !self.released_loops.contains(key)
     }
 
     /// Kissing loops that carry a closing restraint: the open ones minus those deliberately
@@ -841,9 +849,14 @@ pub struct CaseOptions {
     /// Assignment keys to leave unrestrained, for a site that binds a tile absent
     /// from this simulation.
     pub skip_kl_keys: Vec<String>,
+    /// Loops to RELEASE: built and caged as their role closes them, the coupling across them
+    /// then removed ([`crate::model::kl_release`]). The break test's open state. A key naming
+    /// no restrained loop is ignored.
+    pub release_kl_keys: Vec<String>,
     /// KL spring constant. `None` uses [`crate::units::K_KL_PHYSICAL`].
     pub k_kl: Option<f64>,
-    /// Give a hinged, unconnected loop RUNGS ONLY so its halves can rotate into register.
+    /// Give a loop unconnected where the solve starts RUNGS ONLY so its halves can rotate into
+    /// register, a loop within a copy and a join between copies alike.
     pub phase_gate: bool,
     /// Tolerance for the phase gate's connectivity test, nm.
     pub phase_lock_tol_nm: f64,
@@ -853,10 +866,8 @@ pub struct CaseOptions {
     /// ([`crate::model::assembly::AssemblyPlan::start_nm`]), used when this is `None`.
     pub phase_gate_at: Option<Positions>,
     /// An assembly's copy length, nt, so the build knows a join between copies (a loop whose
-    /// halves lie in different copies): a join is never closed at build, and one apart where
-    /// the solve starts gets rungs only whether or not it is hinged, so neither the placement
-    /// walk nor how far apart the copies start changes how it is caged. `None` outside an
-    /// assembly.
+    /// halves lie in different copies): a join is never closed at build, so the placement walk
+    /// does not change how it is caged. `None` outside an assembly.
     pub phase_gate_join_copy_nt: Option<usize>,
     /// Take the template from this KL key rather than the first closed one.
     pub template_from: Option<String>,
@@ -1428,13 +1439,10 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                 template.clone()
             };
             // Phase gate: halves unmet where the solve starts get rungs only, so they can
-            // rotate into register. Read at the start, not the build: a build that happens to
-            // meet one join of an assembly and not the next would cage the two differently.
-            let join = opts
-                .phase_gate_join_copy_nt
-                .is_some_and(|l| l > 0 && loop_.pairs.iter().any(|&(i, j)| i / l != j / l));
+            // rotate into register; a loop within a copy and a join between copies alike. Read
+            // at the start, not the build: a build that happens to meet one join of an assembly
+            // and not the next would cage the two differently.
             if opts.phase_gate
-                && (join || klmod::is_hinged(gate_pos, &loop_.pairs))
                 && !klmod::template_is_connected(
                     gate_pos,
                     &loop_.pairs,
@@ -1697,6 +1705,13 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         .collect();
     let segments = crate::solve::rigid::helix_segments(&seg_pairs, SEGMENT_MIN_BP);
 
+    // Released: restrained loops (drawn closed or caged to close) the break test names.
+    let released_loops: BTreeSet<String> = kls
+        .iter()
+        .filter(|k| opts.release_kl_keys.iter().any(|r| r == &k.key))
+        .filter(|k| !unrestrained.contains_key(&k.key))
+        .map(|k| k.key.clone())
+        .collect();
     Ok(RelaxationCase {
         model,
         pos_built: pos,
@@ -1714,6 +1729,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         reference_pos,
         segments,
         unrestrained_loops: unrestrained,
+        released_loops,
         phase_free_loops: phase_free,
         kl_motif,
         duplex_retarget,
@@ -1828,6 +1844,10 @@ pub fn build_case_assembled(
         &case.pos_built,
         plan.start_nm.as_ref(),
     ));
+    // Copies placed through each other start in a minimum the relax cannot leave. Without a
+    // placed start the relax starts from the built copies.
+    let start = plan.start_nm.as_ref().unwrap_or(&case.pos_built);
+    plan.notices.push(crate::model::assembly::start_overlap_line(start, &case.pairs, plan.copy_nt));
     // The copies were cut from this one: its frame, not the placed copies', is the one the
     // design's orientation vectors belong to.
     case.copy_frame = inputs.conf.clone();

@@ -54,6 +54,10 @@ pub const LOCK_CONTACT_A: f64 = 3.6;
 pub const LOCK_MIN_UNPAIRED: usize = 9;
 /// Nucleotides with a heavy atom this close to a ligand's form its pocket, A.
 pub const LOCK_LIGAND_A: f64 = 4.5;
+/// A crossing helix no loop takes is locked at this many consecutive Watson-Crick pairs: a
+/// short pairing between two loops (Tetrahymena P14, two pairs between L2 and L5c) whose
+/// contact cluster holds fewer unpaired nucleotides than [`LOCK_MIN_UNPAIRED`].
+pub const LOCK_CROSSING_MIN_WC: usize = 2;
 /// An interaction module is locked at this many anchored nucleotides: one more than the
 /// largest module of the cryo-EM origami deposits (5, 7PTK), below the tetraloop-receptor
 /// dock of P4-P6 (7, PDB 1GID).
@@ -659,6 +663,15 @@ fn parse_dot_bracket(db: &str, st: &Staged) -> Result<StemsAndLoops> {
     Ok((stems, loops))
 }
 
+/// A `--site` key as written to the design: digits alone take an `x` prefix.
+fn site_key(key: &str) -> String {
+    if !key.is_empty() && key.chars().all(|c| c.is_ascii_digit()) {
+        format!("x{key}")
+    } else {
+        key.to_string()
+    }
+}
+
 fn parse_site(key: &str, spec: &str, st: &Staged) -> Result<HalfLoop> {
     let range = |s: &str| -> Result<(i64, i64)> {
         let (a, b) =
@@ -870,29 +883,7 @@ fn find_locks(st: &Staged, pairs: &[(usize, usize)], contact_clusters: bool) -> 
     merged
         .into_iter()
         .map(|(mut c, reason)| {
-            // Whole unpaired runs: a nucleotide of a run the contacts missed (flipped out, say)
-            // is still held, so the graft meets the model only at the stems.
-            let seeds: Vec<usize> = c.iter().copied().filter(|&x| !paired[x]).collect();
-            for u in seeds {
-                let mut a = u;
-                while a >= 1 && linked[a - 1] && !paired[a - 1] {
-                    a -= 1;
-                }
-                let mut b = u;
-                while b + 1 < n && linked[b] && !paired[b + 1] {
-                    b += 1;
-                }
-                c.extend(a..=b);
-            }
-            let unpaired: Vec<usize> = c.iter().copied().filter(|&x| !paired[x]).collect();
-            for u in unpaired {
-                if u >= 1 && linked[u - 1] && paired[u - 1] {
-                    c.insert(u - 1);
-                }
-                if u + 1 < n && linked[u] && paired[u + 1] {
-                    c.insert(u + 1);
-                }
-            }
+            hold_whole_runs(&mut c, &paired, &linked);
             let contacts =
                 edges.iter().copied().filter(|(i, j)| c.contains(i) && c.contains(j)).collect();
             Lock { sites: c.into_iter().collect(), contacts, reason }
@@ -1107,6 +1098,125 @@ fn merge_locks(a: Vec<Lock>, b: Vec<Lock>) -> Vec<Lock> {
     out
 }
 
+/// `found` with each of `new` laid over it: a new lock joins every lock it shares a
+/// nucleotide with (in the place of the first), or comes after them all. The locks of `found`
+/// are otherwise left as they are, in their order.
+fn add_locks(found: Vec<Lock>, new: Vec<Lock>) -> Vec<Lock> {
+    let mut out = found;
+    for l in new {
+        let hit: Vec<usize> = (0..out.len())
+            .filter(|&k| out[k].sites.iter().any(|s| l.sites.binary_search(s).is_ok()))
+            .collect();
+        let Some(&first) = hit.first() else {
+            out.push(l);
+            continue;
+        };
+        let mut sites = l.sites;
+        let mut contacts = l.contacts;
+        let mut reasons = Vec::new();
+        for &k in &hit {
+            sites.extend(out[k].sites.iter().copied());
+            contacts.extend(out[k].contacts.iter().copied());
+            reasons.push(out[k].reason.clone());
+        }
+        reasons.push(l.reason);
+        sites.sort_unstable();
+        sites.dedup();
+        contacts.sort_unstable();
+        contacts.dedup();
+        out[first] = Lock { sites, contacts, reason: reasons.join("; ") };
+        for &k in hit.iter().skip(1).rev() {
+            out.remove(k);
+        }
+    }
+    out
+}
+
+/// Grows a lock to every unpaired run it touches, whole, and the paired nucleotides flanking
+/// them: a nucleotide of a run the contacts missed (flipped out, say) is still held, so the
+/// graft meets the model only at the stems.
+fn hold_whole_runs(c: &mut std::collections::BTreeSet<usize>, paired: &[bool], linked: &[bool]) {
+    let n = paired.len();
+    let step = |i: usize| linked.get(i).copied().unwrap_or(false);
+    let seeds: Vec<usize> = c.iter().copied().filter(|&x| !paired[x]).collect();
+    for u in seeds {
+        let mut a = u;
+        while a >= 1 && step(a - 1) && !paired[a - 1] {
+            a -= 1;
+        }
+        let mut b = u;
+        while b + 1 < n && step(b) && !paired[b + 1] {
+            b += 1;
+        }
+        c.extend(a..=b);
+    }
+    let unpaired: Vec<usize> = c.iter().copied().filter(|&x| !paired[x]).collect();
+    for u in unpaired {
+        if u >= 1 && step(u - 1) && paired[u - 1] {
+            c.insert(u - 1);
+        }
+        if u + 1 < n && step(u) && paired[u + 1] {
+            c.insert(u + 1);
+        }
+    }
+}
+
+/// Locks for crossing pairings no stem, loop or lock holds: each helix (pairs, outermost
+/// first) with at least [`LOCK_CROSSING_MIN_WC`] consecutive Watson-Crick pairs, every
+/// nucleotide with atoms (`has_atoms`) and not all of them in `locked` already, is held with
+/// the unpaired runs it lies in, whole, and their flanking stem nucleotides ([`hold_whole_runs`];
+/// `pairs`: the stems and loops). Its own pairs are the lock's contacts.
+fn crossing_locks(
+    seq: &[char],
+    linked: &[bool],
+    has_atoms: impl Fn(usize) -> bool,
+    helices: &[Vec<(usize, usize)>],
+    pairs: &[(usize, usize)],
+    locked: &std::collections::BTreeSet<usize>,
+) -> Vec<Lock> {
+    let n = seq.len();
+    let mut paired = vec![false; n];
+    for &(i, j) in pairs {
+        for x in [i, j] {
+            if let Some(p) = paired.get_mut(x) {
+                *p = true;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for h in helices {
+        let (mut run, mut best) = (0usize, 0usize);
+        for &(i, j) in h {
+            let wc = i < n && j < n && infer::watson_crick(seq[i], seq[j]);
+            run = if wc { run + 1 } else { 0 };
+            best = best.max(run);
+        }
+        let nts: Vec<usize> = h.iter().flat_map(|&(i, j)| [i, j]).collect();
+        if best < LOCK_CROSSING_MIN_WC
+            || nts.iter().any(|&x| x >= n || paired[x] || !has_atoms(x))
+            || nts.iter().all(|x| locked.contains(x))
+        {
+            continue;
+        }
+        let mut c: std::collections::BTreeSet<usize> = nts.iter().copied().collect();
+        hold_whole_runs(&mut c, &paired, linked);
+        let ((a, b), k) = (h[0], h.len());
+        let mut contacts: Vec<(usize, usize)> =
+            h.iter().map(|&(i, j)| (i.min(j), i.max(j))).collect();
+        contacts.sort_unstable();
+        out.push(Lock {
+            sites: c.into_iter().collect(),
+            contacts,
+            reason: format!(
+                "{k} crossing pair(s) {a}-{} / {}-{b} between unpaired runs, which no stem or loop holds",
+                a + k - 1,
+                b + 1 - k
+            ),
+        });
+    }
+    out
+}
+
 /// Nucleotides a ligand is carried by at export: those with a heavy atom within
 /// [`LOCK_LIGAND_A`] of it; for a ligand with fewer than three such (an ion at a surface), the
 /// three nearest.
@@ -1228,46 +1338,68 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     let linked = st.linked();
     let lib = rnatwine_core::model::kl_library::lengths();
     let (lo, hi) = (lib.iter().copied().min().unwrap_or(4), lib.iter().copied().max().unwrap_or(7));
-    let halves =
-        opts.sites.iter().map(|(k, v)| parse_site(k, v, &st)).collect::<Result<Vec<_>>>()?;
+    // Loops are keyed 1, 2, ...: a site keyed by digits alone is namespaced `x<digits>`, as
+    // ROAD's `X` connectors, so a bare connector symbol never collides with a loop key.
+    let halves = opts
+        .sites
+        .iter()
+        .map(|(k, v)| {
+            let key = site_key(k);
+            if key != *k {
+                st.notes.push(format!("site {k} keyed {key}: loop keys are digits"));
+            }
+            parse_site(&key, v, &st)
+        })
+        .collect::<Result<Vec<_>>>()?;
     let reserved: Vec<usize> = halves.iter().flat_map(|h| h.range.0..=h.range.1).collect();
     let mut seq_ambiguous: Vec<infer::Halves> = Vec::new();
-    let (pair_source, stems, loops, crossing_left, ambiguous) = if let Some(db) = &opts.dot_bracket
-    {
-        let (stems, loops) = parse_dot_bracket(db, &st)?;
-        ("dot-bracket", stems, loops, Vec::new(), Vec::new())
-    } else {
-        let (pairs, source) = match st.forces_pairs.take() {
-            Some(p) => (p, "forces"),
-            None => (infer::frame_pairs(&st.site_nm, &st.a1, &st.seq, &linked), "inferred"),
-        };
-        let sp = infer::split(&pairs, &linked, lo..=hi);
-        // Given pairs are the loops as declared; only inferred pairs are searched by sequence.
-        let (min_seq, max_seq) = if source == "forces" {
-            (usize::MAX, usize::MAX)
+    let (pair_source, stems, loops, crossing_left, ambiguous, drawn_pairs) =
+        if let Some(db) = &opts.dot_bracket {
+            let (stems, loops) = parse_dot_bracket(db, &st)?;
+            ("dot-bracket", stems, loops, Vec::new(), Vec::new(), Vec::new())
         } else {
-            (infer::SEQUENCE_LOOP_MIN_BP.max(lo), hi)
+            let (pairs, source) = match st.forces_pairs.take() {
+                Some(p) => (p, "forces"),
+                None => (infer::frame_pairs(&st.site_nm, &st.a1, &st.seq, &linked), "inferred"),
+            };
+            let sp = infer::split(&pairs, &linked, lo..=hi);
+            // Given pairs are the loops as declared; only inferred pairs are searched by sequence.
+            let (min_seq, max_seq) = if source == "forces" {
+                (usize::MAX, usize::MAX)
+            } else {
+                (infer::SEQUENCE_LOOP_MIN_BP.max(lo), hi)
+            };
+            let search = infer::loop_search(
+                &st.seq,
+                &sp.stems,
+                &sp.crossing,
+                &linked,
+                &reserved,
+                min_seq,
+                max_seq,
+            );
+            // A stamped sequence pairs with several partners; the drawing decides when exactly one
+            // of a run's rivals is drawn closed.
+            let centre = |a: usize, b: usize| -> Vec3 {
+                let k = (b + 1 - a) as f64;
+                std::array::from_fn(|c| (a..=b).map(|i| st.site_nm[i][c]).sum::<f64>() / k)
+            };
+            let (settled, left) = infer::settle_by_drawing(&search.ambiguous, |(f, r)| {
+                dist(centre(f.0, f.1), centre(r.0, r.1))
+            });
+            let mut loops = search.loops;
+            loops.extend(settled);
+            loops.sort_by_key(|l| l.fwd);
+            seq_ambiguous = left;
+            let in_loop = |p: (usize, usize)| loops.iter().any(|l| l.pairs().contains(&p));
+            let left = sp
+                .crossing
+                .iter()
+                .filter(|h| !h.iter().any(|&p| in_loop(p)))
+                .map(|h| (h[0], h.len()))
+                .collect();
+            (source, sp.stems, loops, left, sp.ambiguous, pairs)
         };
-        let search = infer::loop_search(
-            &st.seq,
-            &sp.stems,
-            &sp.crossing,
-            &linked,
-            &reserved,
-            min_seq,
-            max_seq,
-        );
-        let loops = search.loops;
-        seq_ambiguous = search.ambiguous;
-        let in_loop = |p: (usize, usize)| loops.iter().any(|l| l.pairs().contains(&p));
-        let left = sp
-            .crossing
-            .iter()
-            .filter(|h| !h.iter().any(|&p| in_loop(p)))
-            .map(|h| (h[0], h.len()))
-            .collect();
-        (source, sp.stems, loops, left, sp.ambiguous)
-    };
     // Each loop's architecture from where its halves sit ([`kl_context`]). An inferred or
     // declared loop that fits no class is not a kissing loop: it is released, and a structure
     // with atoms then locks it. A dot-bracket's loops are kept as given, classified or not.
@@ -1353,6 +1485,32 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
             merge_locks(interaction_locks(&st, &stems, &loops), find_locks(&st, &all_pairs, false))
         }
     };
+    // Crossing pairings no loop takes (too short for one, or released as fitting no class):
+    // held at their imported geometry where the structure has atoms, as a released loop is.
+    // Only pairs the structure draws: a released sequence run may sit apart.
+    let drawn: std::collections::HashSet<(usize, usize)> = drawn_pairs.iter().copied().collect();
+    let crossing_helices: Vec<Vec<(usize, usize)>> =
+        crossing_left
+            .iter()
+            .map(|&((i, j), k)| (0..k).map(|d| (i + d, j - d)).collect::<Vec<_>>())
+            .chain(context_released.iter().map(|&((f, r), _)| {
+                (0..=f.1 - f.0).map(|d| (f.0 + d, r.1 - d)).collect::<Vec<_>>()
+            }))
+            .filter(|h| h.iter().all(|p| drawn.contains(p)))
+            .collect();
+    let locked: std::collections::BTreeSet<usize> =
+        found.iter().flat_map(|l| l.sites.iter().copied()).collect();
+    let found = add_locks(
+        found,
+        crossing_locks(
+            &st.seq,
+            &linked,
+            |i| st.atoms.get(i).is_some_and(|a| !a.is_empty()),
+            &crossing_helices,
+            &all_pairs,
+            &locked,
+        ),
+    );
     let (locks, locks_declined): (Vec<Lock>, Vec<Lock>) =
         found.into_iter().partition(|l| !l.sites.iter().any(|s| opts.unlock.contains(s)));
     let name = opts.name.clone().unwrap_or_else(|| {
@@ -1887,8 +2045,73 @@ pub struct Comparison {
     pub rebuild_path: PathBuf,
 }
 
+/// Severe atom clashes per 1000 nucleotides in the clean rebuild above which an input is
+/// reported as untrustworthy: its helices are drawn through each other, which the relax
+/// cannot undo. Clean rebuilds of designs and deposits read 0-13.
+pub const REBUILD_SEVERE_PER_1000_MAX: f64 = 50.0;
+
+impl Comparison {
+    /// Severe atom clashes in the rebuild per 1000 nucleotides.
+    #[must_use]
+    pub fn severe_per_1000(&self) -> f64 {
+        1000.0 * self.rebuild.n_severe as f64 / self.rebuild.n_residues.max(1) as f64
+    }
+
+    /// The warning when the rebuild keeps more severe clashes than
+    /// [`REBUILD_SEVERE_PER_1000_MAX`]; `None` otherwise.
+    #[must_use]
+    pub fn untrustworthy_line(&self) -> Option<String> {
+        (self.severe_per_1000() > REBUILD_SEVERE_PER_1000_MAX)
+            .then(|| untrustworthy_text(self.rebuild.n_severe, self.severe_per_1000()))
+    }
+}
+
+fn untrustworthy_text(n_severe: usize, per_1000: f64) -> String {
+    format!(
+        "UNTRUSTWORTHY INPUT: the rebuild keeps {n_severe} severe atom clashes ({per_1000:.1} per \
+         1000 nt, above {REBUILD_SEVERE_PER_1000_MAX:.0}); helices drawn through each other are \
+         not pulled apart by the relax, so read every result of this design with that"
+    )
+}
+
+/// Record the rebuild's severe clash count in the manifest's `[rebuild]` table, so a later
+/// relax can repeat the warning.
+fn record_rebuild(manifest: &Path, c: &Comparison) -> Result<()> {
+    let text = std::fs::read_to_string(manifest)
+        .with_context(|| format!("reading {}", manifest.display()))?;
+    let mut t: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parsing {}", manifest.display()))?;
+    let mut e = toml::Table::new();
+    let n = i64::try_from(c.rebuild.n_severe).unwrap_or(i64::MAX);
+    let nt = i64::try_from(c.rebuild.n_residues).unwrap_or(i64::MAX);
+    e.insert("severe_clashes".into(), toml::Value::Integer(n));
+    e.insert("residues".into(), toml::Value::Integer(nt));
+    e.insert("severe_per_1000".into(), toml::Value::Float(c.severe_per_1000()));
+    e.insert("untrustworthy".into(), toml::Value::Boolean(c.untrustworthy_line().is_some()));
+    t.insert("rebuild".into(), toml::Value::Table(e));
+    let head: String =
+        text.lines().take_while(|l| l.starts_with('#')).map(|l| format!("{l}\n")).collect();
+    std::fs::write(manifest, format!("{head}{}", toml::to_string(&t).unwrap_or_default()))
+        .with_context(|| format!("writing {}", manifest.display()))
+}
+
+/// The untrustworthy-input warning recorded beside `dat` (`<stem>.import.toml`, `[rebuild]`),
+/// or `None`: not an import, imported before the record existed, or a clean rebuild.
+#[must_use]
+pub fn untrustworthy_input(dat: &Path) -> Option<String> {
+    let m = dat.with_extension("import.toml");
+    let t: toml::Table = toml::from_str(&std::fs::read_to_string(m).ok()?).ok()?;
+    let r = t.get("rebuild")?.as_table()?;
+    if !r.get("untrustworthy")?.as_bool()? {
+        return None;
+    }
+    let n = usize::try_from(r.get("severe_clashes")?.as_integer()?).ok()?;
+    Some(untrustworthy_text(n, r.get("severe_per_1000")?.as_float()?))
+}
+
 /// Rebuild the imported design at its imported positions (the pre-relax export, source
-/// numbered) and measure it against the input.
+/// numbered) and measure it against the input. The rebuild's severe clash count is recorded in
+/// the manifest ([`untrustworthy_input`]).
 ///
 /// # Errors
 /// The design does not build or export, or a structure does not read back.
@@ -1899,7 +2122,7 @@ pub fn rebuild_and_compare(
 ) -> Result<Comparison> {
     use rnatwine_pdb::quality;
     let files = crate::session::DesignFiles::discover(&r.paths.dat)?;
-    let opts = crate::session::build_options(&files, flags, None, 1)?;
+    let opts = crate::session::build_options(&files, flags, None, None)?;
     let case =
         rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)?;
     // An mmCIF input's numbering (chain IDs, residue numbers) may not fit a PDB's columns, and
@@ -1952,7 +2175,9 @@ pub fn rebuild_and_compare(
             (Some(q), quality::c1_rms(&rb, &ib))
         }
     };
-    Ok(Comparison { input, rebuild, c1_rms, rebuild_path: out })
+    let c = Comparison { input, rebuild, c1_rms, rebuild_path: out };
+    record_rebuild(&r.manifest, &c)?;
+    Ok(c)
 }
 
 #[cfg(test)]

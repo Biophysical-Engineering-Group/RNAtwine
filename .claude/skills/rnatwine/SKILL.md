@@ -89,14 +89,25 @@ from the design's own files.
 ### Kissing-loop roles and clasp isomers
 
 Every declared kissing loop has a role: `close` (its halves pair on this tile), `open` (left
-free) or `join` (a connector to another copy, free on a lone tile). By default a loop drawn
-more than 10 nm open is `open` and the rest `close`. Change one when the drawing's default
-is wrong for the question:
+free) or `join` (a connector to another copy, free on a lone tile). By default
+(`loop_roles_default = "ask"`) a loop drawn no farther apart than the barrel tile's clasp
+(4.15 nm) closes, a loop drawn farther apart that the run's assembly joins across copies is
+a `join`, and any other loop has NO role: relax, score, ring-scan, ab and grow refuse until
+it gets one, and the refusal lists each such loop (key, halves, drawn distance). Decide from
+the design, not from the distance: a connector to another copy is `join`, a loop the
+designer meant to close inside the tile is `close`. Three ways, the first two for one run:
 
 ```bash
-rnatwine loops tile.dat --role 3=open --role 4=join --save   # writes tile.loops.toml beside it
+rnatwine relax tile.dat --role 4=close                       # on any solving command
+# or a [loops] table in the --config:  "4" = "close"
+rnatwine loops tile.dat --role 3=join --role 4=close --save  # writes tile.loops.toml beside it
+rnatwine loops tile.dat --config ring.toml                   # what a run of that config resolves
 rnatwine relax tile.dat --set clasp_isomer_other=1           # loop "1" closes in its other isomer
 ```
+
+`rnatwine loops`, `validate`, `export-pdb --built` and the app's viewer keep working with
+undecided loops (built with the old 10 nm rule's role, and they say so).
+`loop_roles_default = "drawn"` restores the old rule (open beyond 10 nm, close the rest).
 
 A clasp's isomer is the user's choice per loop; it is not searched automatically. To compare
 isomers, relax each and compare fits and clashes, not energies alone.
@@ -121,8 +132,22 @@ rnatwine export-pdb --built --config dimer.toml tile.dat placed.pdb   # look at 
 rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.dat
 ```
 
+- **Every assembly starts from the drawn tile:** each copy is cut from the design as drawn,
+  none relaxed first (a clasp named in `clasp_isomer_other` turned on it). The notices say
+  what the start was cut from and carry a `start overlap:` line (pairs of different copies
+  within 0.60 nm where the relax starts; "none" is the expected reading).
 - **Tubes and sheets:** `[assembly.lattice]` (`rows`, `length`, `closed`, `seam`, `up_site`,
-  `down_site`, `face`); a closed tube needs an even row count. Use mmCIF for large ones.
+  `down_site`, `face`); a closed tube needs an even row count. Use mmCIF for large ones. A
+  lattice starts from the staged tile (`template = "staged"`, the default and the one
+  exception to the drawn start; a large tube stalls from `"drawn"`).
+- **Strips:** a tile whose two connectors point different ways folds a head-to-tail chain
+  back onto itself; `[assembly.strip] sites = ["1", "8"]` (with `copies`) joins copy k to
+  k + 1 through each site in turn, both ways (the app's Strip topology).
+- **Ring sizes:** `rnatwine ring-scan tile.dat --config ring.toml --sizes 3-8 --csv scan.csv`
+  relaxes the config's join layout as a ring and as an open chain of each size and prints the
+  closure strain (`E_ring - E_chain`, also per copy and in kT). Each ring is the best of the
+  ring starts below (the `start` column; the CSV adds each start's energy and both radii), and
+  each chain is relaxed from its own placement and from the ring: four or five relaxes per size.
 - **Junction stacking states:** for two-copy assemblies (`assembly_junction_states =
   "dimers"`, the default; `"all"` for larger ones, `"off"` to keep the drawing), every
   terminal four-way junction next to a joined site is solved in each stacking state and the
@@ -132,17 +157,21 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
 - **A dimer joined to itself through one loop both ways** is placed facing, and relaxed from
   three offsets with the lowest final energy kept. That is three relaxes;
   `--set assembly_facing_offset_nm=4` fixes the offset when you need one run.
-- **A ring of three or more copies joined alike** (copy k to copy k + 1 all round) has two
-  symmetric starts: a flat belt about the join's own screw axis (`assembly_belt`; each copy
-  keeps the orientation its join gives it) and a ring about the copy's smallest principal
-  axis (`assembly_expand`; suits a flat tile drawn to lie in the ring). By default both are
-  relaxed and the lowest final energy kept: two relaxes. `--set assembly_belt_radius_nm=R`
-  runs the belt alone with copy 0's centroid R nm from the axis; `assembly_expand=false` or
-  `assembly_belt=false` runs one start. The relaxed ring keeps the arrangement its start
-  sets, so when the ring's size matters, compare a few radii by fit, clashes and
-  convergence, and say which radius a result came from. A belt far wider than the join fit's
-  own radius does not make the copies approach intact: their joined arms stretch across the
-  gap and the ring stays strained (TetGI-T from 12-20 nm: E 264-339 against 79).
+- **A ring of three or more copies joined alike** (copy k to copy k + 1 all round) has three
+  symmetric starts: a flat belt about the join's own screw axis at the join fit's radius
+  (`assembly_belt`; each copy keeps the orientation its join gives it), the same belt at the
+  radius that keeps the fit's copy-to-copy distance, `r_fit sin(turn / 2) / sin(pi / n)`
+  (`assembly_belt_chord`; above the size the fit's turn closes, the fit's radius lays copies
+  through each other), and a ring about the copy's smallest principal axis
+  (`assembly_expand`; suits a flat tile drawn to lie in the ring). By default all three are
+  relaxed (the chord start is skipped when within 1 % of the fit's radius) and the lowest
+  final energy kept: up to three relaxes; the `ring starts relaxed` line gives each.
+  `--set assembly_belt_radius_nm=R` runs the belt alone with copy 0's centroid R nm from the
+  axis; `assembly_expand=false` runs the belt alone (at the chord radius with
+  `assembly_belt_chord=true`), `assembly_belt=false` the ring. The relaxed ring keeps the
+  arrangement its start sets, so say which start a result came from. A belt far wider than
+  either radius does not make the copies approach intact: their joined arms stretch across
+  the gap and the ring stays strained.
 - **A ring through two half-declared sites** (pyFuRNAce exported the joining loop as two
   unpaired halves, e.g. `0_1` and `0_2`): join copy k's one site to copy k + 1's other, once
   per copy (in the app: tick one site and pick the other under "pairs with"). Ticking both
@@ -161,7 +190,14 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   cannot reach an asymmetric minimum; to check that none is lower, relax again with
   `--set assembly_symmetric=false --start <the symmetric result's .dat>`.
 - **Per-copy strain** in the report is what the joins cost, relative to one copy relaxed
-  alone in the same run.
+  alone in the same run; `--set assembly_strain_report=false` skips that copy's solve.
+- **Loops that can break** (`--set kl_break_test=true`, off by default): after the relax,
+  each closed loop is released in a warm re-relax and left open if that frees more than
+  `kl_break_dg_scale` (6) times its free energy (the export's `E`, else `RNAcofold` on the
+  halves when it is on the PATH, else -6 kcal/mol, marked assumed). The scale is calibrated
+  so every loop of the deposited structures holds, the most strained (a young clasp isomer
+  that holds for hours) closest to breaking; it ranks strain, it is not a melting test. The
+  report's `KL break test` table gives each loop's release, ratio and stem kinks.
 - Write only the keys you mean to change in a config's `[flags]`. A config holding a full
   dump of flags pins the defaults of the day it was written; check an old config with
   `scripts/rnatwine_tools.py pinned <config>`.
@@ -179,7 +215,9 @@ rnatwine relax designs/model/model.dat --pdb out.pdb --source-numbering   # keep
 
 Read the import report before relaxing: `INPUT PATCHED` lines (gaps joined across numbering),
 crossings it released, `ambiguous` loops the user must assign (`--site KEY=RANGE`), locks it
-made (`--unlock RANGE` declines one), and the input-versus-rebuild quality table. Override
+made (`--unlock RANGE` declines one; a crossing helix of two or more Watson-Crick pairs that no
+loop takes, such as Tetrahymena P14, is locked with its two loops, and each crossing helix is
+listed `locked` or `free`), and the input-versus-rebuild quality table. Override
 inference with `--sequence` or `--dot-bracket` when the user has the intended ones. Wrong
 numbering in the input is the user's to fix: report it rather than working around it.
 
@@ -249,7 +287,7 @@ rnatwine relax tile.dat --set k=v --set k2=v2 --save-config resolved.toml       
 default moved, and energies from before a move are not comparable with energies after it
 (for example the propeller shaft read from the current coordinates, `propeller_live_shaft`,
 the symmetric ring and belt defaults above, and the converged ramp and stiff joined loops of
-2026-10-09). Unknown, retired or contradictory flags are
+2026-10-09; the `"ask"` loop rule and the third ring start of 2026-10-13). Unknown, retired or contradictory flags are
 refused at load with the reason; read it rather than working around it. When testing a change, run it on several designs and judge by the fit to experimental
 structures, clashes and convergence.
 
@@ -263,7 +301,10 @@ structures, clashes and convergence.
 ### Hand off to other tools
 
 - **oxView:** the `--write-dat` `.dat` with its `.top`.
-- **ChimeraX, PyMOL, Mol\*:** `--pdb` or `export-pdb`, PDB or mmCIF by extension.
+- **ChimeraX, PyMOL, Mol\*:** `--pdb` or `export-pdb`, PDB or mmCIF by extension. A
+  six-pair kissing loop is written from the library unit, a seven-pair (KL120) loop as the
+  18-nucleotide core of PDB 2BJ2; the export's `kissing-loop units` line counts each and any
+  loop that fell back to the in-order layout.
 - **pyFuRNAce:** `pyfurnace-json` (an import's drawing), or `pyfurnace-json design.dat --coords relaxed.dat` (a relaxed shape in the design's own `.json`). pyFuRNAce's own Relax page calls this CLI (`rnatwine` on `PATH`, or `RNATWINE_BIN`).
 
 ## Scripting

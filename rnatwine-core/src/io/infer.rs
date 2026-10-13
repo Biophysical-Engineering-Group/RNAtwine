@@ -252,6 +252,9 @@ pub enum LoopSource {
     /// Two halves neither drawn paired nor found by sequence, read from where they sit and
     /// that they are drawn together ([`crate::io::kl_context::context_loops`]).
     Context,
+    /// A Watson-Crick run with more than one free partner, taken because it is the only one
+    /// of them drawn closed ([`settle_by_drawing`]).
+    Drawn,
 }
 
 impl LoopSource {
@@ -261,6 +264,7 @@ impl LoopSource {
             Self::Sequence => "sequence",
             Self::Frames => "frames",
             Self::Context => "context",
+            Self::Drawn => "sequence, the one partner drawn closed",
         }
     }
 }
@@ -310,6 +314,47 @@ pub fn loops(
     max_bp: usize,
 ) -> Vec<InferredLoop> {
     loop_search(seq, stems, crossing, linked, reserved, min_bp, max_bp).loops
+}
+
+/// Halves whose centroids are drawn closer than this are drawn as a closed loop, nm. A closed
+/// loop's halves sit about 0.5-0.7 nm apart; the other partners of a stamped sequence, 10 nm
+/// and more.
+pub const DRAWN_CLOSED_NM: f64 = 1.0;
+
+/// Settle [`LoopSearch::ambiguous`] runs by the drawing: a run whose halves are drawn closed
+/// (`drawn_nm` under [`DRAWN_CLOSED_NM`]) is taken when no run it shares a nucleotide with is
+/// also drawn closed. Returns the loops taken, sorted by the 5' half, and the runs geometry
+/// does not decide, in their input order: a taken run's rivals are dropped, and the rest
+/// stay ambiguous.
+#[must_use]
+pub fn settle_by_drawing(
+    ambiguous: &[Halves],
+    drawn_nm: impl Fn(Halves) -> f64,
+) -> (Vec<InferredLoop>, Vec<Halves>) {
+    let overlap = |a: (usize, usize), b: (usize, usize)| a.0 <= b.1 && b.0 <= a.1;
+    let rivals = |x: Halves, y: Halves| {
+        x != y && (overlap(x.0, y.0) || overlap(x.0, y.1) || overlap(x.1, y.0) || overlap(x.1, y.1))
+    };
+    let closed: Vec<bool> = ambiguous.iter().map(|&h| drawn_nm(h) < DRAWN_CLOSED_NM).collect();
+    let taken: Vec<Halves> = ambiguous
+        .iter()
+        .enumerate()
+        .filter(|&(k, &h)| {
+            closed[k] && !ambiguous.iter().zip(&closed).any(|(&g, &c)| c && rivals(h, g))
+        })
+        .map(|(_, &h)| h)
+        .collect();
+    let left = ambiguous
+        .iter()
+        .copied()
+        .filter(|&h| !taken.contains(&h) && !taken.iter().any(|&t| rivals(h, t)))
+        .collect();
+    let mut loops: Vec<InferredLoop> = taken
+        .iter()
+        .map(|&(fwd, rev)| InferredLoop { fwd, rev, source: LoopSource::Drawn })
+        .collect();
+    loops.sort_by_key(|l| l.fwd);
+    (loops, left)
 }
 
 /// [`loops`] with the ambiguous runs it left out.

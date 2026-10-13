@@ -217,11 +217,9 @@ pub fn lattice_controls(
         ui.label("start template");
         egui::ComboBox::from_id_salt("template").selected_text(st.template.as_str()).show_ui(ui, |ui| {
             ui.selectable_value(&mut st.template, Template::Staged, "staged")
-                .on_hover_text("One tile through the loop-closing and axis-bend ramps, before the final relax.");
-            ui.selectable_value(&mut st.template, Template::Folded, "folded")
-                .on_hover_text("The fully relaxed tile. It is bent, so rolled copies collide.");
+                .on_hover_text("One tile through the loop-closing and axis-bend ramps, before the final relax: the lattice default, and the one exception to the drawn start.");
             ui.selectable_value(&mut st.template, Template::Drawn, "drawn")
-                .on_hover_text("The design's drawn tile, loops still open.");
+                .on_hover_text("The design's drawn tile, loops still open, as every other assembly starts. A large tube stalls from it.");
         });
         ui.end_row();
     });
@@ -557,10 +555,11 @@ fn role_cell(ui: &mut egui::Ui, l: &LoopInfo, out: &mut Vec<LoopAction>) {
             Role::Open => "Left free: no closing restraint.",
             Role::Join => "A connector to another copy: free on a lone tile, joined between copies in an assembly.",
         };
-        if ui.selectable_label(l.role == r, r.as_str()).on_hover_text(hint).clicked() {
+        let chosen = l.role == r && !l.undecided();
+        if ui.selectable_label(chosen, r.as_str()).on_hover_text(hint).clicked() {
             // Any touch of a row shows its loop in the view.
             out.push(LoopAction::Focus(l.key.clone()));
-            if l.role != r {
+            if !chosen {
                 out.push(LoopAction::Set(vec![l.key.clone()], r));
             }
         }
@@ -623,11 +622,18 @@ fn loop_row(
         {
             out.push(LoopAction::Centre(l.key.clone()));
         }
-        let src = match l.source {
-            lr::Source::Given if l.role != l.default => "edited",
-            s => s.as_str(),
-        };
-        ui.label(RichText::new(src).small().italics());
+        if l.undecided() {
+            ui.label(RichText::new("needs a role").small().strong().color(AMBER)).on_hover_text(
+                "Drawn farther apart than the clasp a tile closes on itself, and joined by \
+                 nothing in this run: Relax waits until it has a role.",
+            );
+        } else {
+            let src = match l.source {
+                lr::Source::Given if l.changed() => "edited",
+                s => s.as_str(),
+            };
+            ui.label(RichText::new(src).small().italics());
+        }
     });
 }
 
@@ -646,16 +652,18 @@ pub fn loop_table(
     let mut out = Vec::new();
     let others = rnatwine_core::model::clasp::isomer_keys(isomer_other);
     let other = |l: &LoopInfo| others.contains(&l.key.as_str());
-    let n = |r: Role| loops.iter().filter(|l| l.role == r).count();
+    let n = |r: Role| loops.iter().filter(|l| !l.undecided() && l.role == r).count();
+    let pending = loops.iter().filter(|l| l.undecided()).count();
     ui.heading("Kissing loops");
     ui.label(
         RichText::new(format!(
-            "{} declared: {} close, {} open, {} join. Loops the drawing leaves open come first; \
+            "{} declared: {} close, {} open, {} join{}. Loops the drawing leaves open come first; \
              click a key to find it in the view, or click a loop in the view to find its row.",
             loops.len(),
             n(Role::Close),
             n(Role::Open),
-            n(Role::Join)
+            n(Role::Join),
+            if pending > 0 { format!(", {pending} with no role yet") } else { String::new() }
         ))
         .small(),
     );
@@ -709,6 +717,16 @@ pub fn loop_table(
             );
         } else {
             ui.label(RichText::new(format!("Needs a decision ({})", top.len())).strong());
+            if pending > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{pending} loop(s) marked \"needs a role\": Relax waits until each is \
+                         close, open or join."
+                    ))
+                    .small()
+                    .color(AMBER),
+                );
+            }
             egui::ScrollArea::vertical().id_salt("loops_top").max_height(260.0).show(ui, |ui| {
                 for &i in &top {
                     let l = &loops[i];

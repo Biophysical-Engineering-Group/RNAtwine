@@ -2626,6 +2626,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rnatwine-core",
+ "rnatwine-fixture",
  "rnatwine-pdb",
  "rnatwine-run",
  "toml",

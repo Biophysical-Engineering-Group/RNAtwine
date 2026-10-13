@@ -463,6 +463,9 @@ impl ImportUi {
                     rows.push(format!("C1' rms input to rebuild {v:.2} A"));
                 }
                 ui.label(RichText::new(rows.join("\n")).monospace());
+                if let Some(w) = c.untrustworthy_line() {
+                    ui.label(RichText::new(w).color(PATCH));
+                }
                 ui.label(RichText::new(c.rebuild_path.display().to_string()).small());
             }
             Err(e) => {

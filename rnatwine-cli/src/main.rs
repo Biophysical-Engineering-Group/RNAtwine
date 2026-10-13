@@ -186,6 +186,10 @@ enum Command {
         /// Override one flag, as for `relax`.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
         /// With `--relax`, write the last relaxed structure as a PDB.
         #[arg(long)]
         pdb: Option<PathBuf>,
@@ -203,6 +207,10 @@ enum Command {
         /// name the same way a config file is.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
         /// Write the resolved parameter set here as a TOML file. Reloadable
         /// with `--config`.
         #[arg(long)]
@@ -243,6 +251,29 @@ enum Command {
         #[arg(long)]
         start: Option<PathBuf>,
     },
+    /// Relax one join layout as a ring and as an open chain at several sizes, and report each
+    /// ring's closure strain: the energy closing its last join costs (`E_ring - E_chain`).
+    RingScan {
+        /// Any file of the design.
+        design: PathBuf,
+        /// A config whose `[assembly]` is a ring or a chain of any size, each copy joining the
+        /// next through the same sites; its `[flags]` apply to every relax.
+        #[arg(long)]
+        config: PathBuf,
+        /// The sizes: `3-8`, `3,5,7` or `4`.
+        #[arg(long, default_value = "3-8")]
+        sizes: String,
+        /// Override one flag, as for `relax`.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
+        /// Write the table as CSV here.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
     /// The energy, per term, and the report's measures at given coordinates, without
     /// solving: under the model a relax of the same design, config and flags minimises.
     Score {
@@ -261,6 +292,10 @@ enum Command {
         /// Override one flag, as for `relax`.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
     },
     /// Write another import's coordinates in this design's order: each nucleotide found by
     /// its chain, residue number and residue name in both imports' origin maps.
@@ -291,6 +326,10 @@ enum Command {
         /// Override one flag: `--set key=value`, repeatable.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
         /// Reference design stem for the KL template.
         #[arg(long)]
         reference: Option<PathBuf>,
@@ -330,6 +369,10 @@ enum Command {
         /// Override one flag: `--set key=value`, repeatable.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
         /// Reference design stem for the KL template.
         #[arg(long)]
         reference: Option<PathBuf>,
@@ -358,6 +401,10 @@ enum Command {
         /// baseline to make arm B.
         #[arg(long = "set", value_name = "KEY=VALUE", required = true)]
         set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
         /// Reference design stem for the KL template.
         #[arg(long)]
         reference: Option<PathBuf>,
@@ -387,6 +434,10 @@ enum Command {
         /// Override one flag: `--set key=value`, repeatable.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
+        /// Give one loop a role for this run: `--role 4=close`, repeatable; on top of the
+        /// config's `[loops]`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
         /// How much overlap a site's best orientation may start with and still be taken,
         /// as a fraction of the unit's length. Permissive by default: the relaxation
         /// resolves a moderate overlap, and blocking marginal fits keeps growth on the
@@ -496,6 +547,9 @@ fn print_comparison(
     if let Some(x) = c.c1_rms {
         println!("  C1' rms input to rebuild {x:.2} A");
     }
+    if let Some(w) = c.untrustworthy_line() {
+        println!("  {w}");
+    }
     Ok(())
 }
 
@@ -578,8 +632,8 @@ fn import_cmd(
     for (k, l) in r.loops.iter().enumerate() {
         let src = if r.pair_source == "inferred" { l.source.word() } else { r.pair_source };
         let d = r.loop_drawn_nm[k];
-        let role = if d > rnatwine_core::model::loop_roles::OPEN_LOOP_NM {
-            ", opens by default"
+        let role = if d > rnatwine_core::model::loop_roles::CLOSE_LOOP_NM {
+            ", needs a role unless a join uses it"
         } else {
             ""
         };
@@ -630,7 +684,17 @@ fn import_cmd(
         }
     }
     if !r.crossing_left.is_empty() {
-        println!("crossing helices not taken as loops: {}", r.crossing_left.len());
+        println!("crossing helices not taken as loops:");
+        let locked = |i: usize| r.locks.iter().any(|l| l.sites.binary_search(&i).is_ok());
+        for &((i, j), k) in &r.crossing_left {
+            let held = (0..k).all(|d| locked(i + d) && locked(j - d));
+            println!(
+                "  {i}-{} / {}-{j}  {k} pair(s), {}",
+                i + k - 1,
+                j + 1 - k,
+                if held { "locked" } else { "free" }
+            );
+        }
     }
     if !r.ambiguous.is_empty() {
         println!("close calls between a stem and a crossing helix (review): {:?}", r.ambiguous);
@@ -693,6 +757,7 @@ fn main() -> Result<()> {
         }
         Command::Adjust {
             design,
+            role,
             edits,
             bases,
             out,
@@ -716,12 +781,14 @@ fn main() -> Result<()> {
             quick,
             config.as_deref(),
             &set,
+            &role,
             pdb.as_deref(),
         ),
         Command::Relax {
             design,
             config,
             set,
+            role,
             save_config,
             reference,
             kl_template,
@@ -741,6 +808,7 @@ fn main() -> Result<()> {
                 &design,
                 config.as_deref(),
                 &set,
+                &role,
                 save_config.as_deref(),
                 reference.as_deref(),
                 save.as_deref(),
@@ -750,8 +818,11 @@ fn main() -> Result<()> {
                 start.as_deref(),
             )
         }
-        Command::Score { design, coords, config, set } => {
-            score_cmd(&design, &coords, config.as_deref(), &set)
+        Command::Score { design, coords, config, set, role } => {
+            score_cmd(&design, &coords, config.as_deref(), &set, &role)
+        }
+        Command::RingScan { design, config, sizes, set, role, csv } => {
+            ring_scan_cmd(&design, &config, &sizes, &set, &role, csv.as_deref())
         }
         Command::MapCoords { design, from, chains, out } => {
             map_coords_cmd(&design, &from, &chains, &out)
@@ -761,6 +832,7 @@ fn main() -> Result<()> {
             out,
             config,
             set,
+            role,
             reference,
             built,
             start,
@@ -771,6 +843,7 @@ fn main() -> Result<()> {
             &out,
             config.as_deref(),
             &set,
+            &role,
             reference.as_deref(),
             if built { Geometry::Built } else { Geometry::Relaxed },
             start,
@@ -778,17 +851,20 @@ fn main() -> Result<()> {
             source_numbering,
         ),
         Command::Report { run } => report_from_run(&run),
-        Command::Validate { design, config, set, reference, csv, export_steps, worst } => validate(
-            &design,
-            config.as_deref(),
-            &set,
-            reference.as_deref(),
-            csv.as_deref(),
-            export_steps.as_deref(),
-            worst,
-        ),
-        Command::Ab { design, config, set, reference, expect } => {
-            ab(&design, config.as_deref(), &set, reference.as_deref(), expect.as_deref())
+        Command::Validate { design, config, set, role, reference, csv, export_steps, worst } => {
+            validate(
+                &design,
+                config.as_deref(),
+                &set,
+                &role,
+                reference.as_deref(),
+                csv.as_deref(),
+                export_steps.as_deref(),
+                worst,
+            )
+        }
+        Command::Ab { design, config, set, role, reference, expect } => {
+            ab(&design, config.as_deref(), &set, &role, reference.as_deref(), expect.as_deref())
         }
         Command::Grow {
             design,
@@ -797,6 +873,7 @@ fn main() -> Result<()> {
             seed,
             config,
             set,
+            role,
             max_overlap,
             sites,
             density_weight,
@@ -817,6 +894,7 @@ fn main() -> Result<()> {
             seed,
             config.as_deref(),
             &set,
+            &role,
             max_overlap,
             sites,
             density_weight,
@@ -1016,15 +1094,25 @@ fn pyfurnace_json_cmd(
     Ok(())
 }
 
-fn design_files(design: &Path, config: Option<&Path>) -> Result<DesignFiles> {
+fn design_files(design: &Path, config: Option<&Path>, roles: &[String]) -> Result<DesignFiles> {
     let mut f = DesignFiles::discover(design)?;
     if let Some(p) = config {
         f.roles = Config::load(p).with_context(|| format!("reading {}", p.display()))?.loops;
     }
+    for r in roles {
+        let (k, v) =
+            r.split_once('=').with_context(|| format!("--role {r:?}: expected KEY=ROLE"))?;
+        f.roles.get_or_insert_with(Default::default).insert(
+            k.trim().to_string(),
+            rnatwine_core::model::loop_roles::Role::parse(v.trim())
+                .with_context(|| format!("--role {r:?}"))?,
+        );
+    }
     Ok(f)
 }
 
-/// The loops a run did not close on the tile, and any drawn open that it did close.
+/// The loops a run did not close on the tile, with where each role came from (`joined`: the
+/// run's assembly joins it), and any drawn open that it did close.
 fn print_loop_roles(loops: &[rnatwine_core::model::loop_roles::LoopInfo]) {
     let open: Vec<String> = loops
         .iter()
@@ -1051,7 +1139,31 @@ fn print_loop_roles(loops: &[rnatwine_core::model::loop_roles::LoopInfo]) {
     );
 }
 
-/// `rnatwine loops`: every declared loop and its role, decisions first.
+/// For a command that builds without solving: the loops it built with their provisional role
+/// because nothing gave them one (`loop_roles_default = "ask"`).
+fn print_provisional(
+    files: &DesignFiles,
+    flags: &Flags,
+    assembly: Option<&AssemblySpec>,
+) -> Result<()> {
+    let loops = session::loop_roles_for(files, flags, assembly)?;
+    let pending: Vec<String> = rnatwine_core::model::loop_roles::undecided(&loops)
+        .iter()
+        .map(|l| format!("{} {} ({:.1} nm)", l.key, l.role.as_str(), l.drawn_nm))
+        .collect();
+    if !pending.is_empty() {
+        println!(
+            "loop roles        {} loop(s) have no role and were built with the \"drawn\" rule's: {}; \
+             a relax asks for them (rnatwine loops)",
+            pending.len(),
+            pending.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// `rnatwine loops`: every declared loop and its role, decisions first. With `--config`, the
+/// loops its `[assembly]` joins across copies are joins under the `"ask"` rule.
 fn loops_cmd(
     design: &Path,
     config: Option<&Path>,
@@ -1060,29 +1172,26 @@ fn loops_cmd(
     save: bool,
     tsv: bool,
 ) -> Result<()> {
-    use rnatwine_core::model::loop_roles::{decision_order, loops_tsv, Role};
-    let mut files = design_files(design, config)?;
+    use rnatwine_core::model::loop_roles::{decision_order, loops_tsv, undecided_lines};
+    let files = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
-    for r in roles {
-        let (k, v) =
-            r.split_once('=').with_context(|| format!("--role {r:?}: expected KEY=ROLE"))?;
-        files
-            .roles
-            .get_or_insert_with(Default::default)
-            .insert(k.trim().to_string(), Role::parse(v.trim())?);
-    }
-    let loops = session::loop_roles(&files, &flags)?;
+    let assembly = load_assembly(config)?;
+    let loops = session::loop_roles_for(&files, &flags, assembly.as_ref())?;
+    let pending = undecided_lines(&loops);
     if tsv {
         print!("{}", loops_tsv(&loops));
         if save {
             let p = session::save_roles(&files, &loops)?;
             eprintln!("roles written     {}", p.display());
         }
+        if !pending.is_empty() {
+            eprintln!("undecided         {} loop(s): a solve asks for a role first", pending.len());
+        }
         return Ok(());
     }
     let (top, rest) = decision_order(&loops);
     println!(
-        "{}: {} declared loop(s); default rule \"{}\"; saved roles {}",
+        "{}: {} declared loop(s); default rule \"{}\"; saved roles {}{}",
         files.name,
         loops.len(),
         flags.loop_roles_default.as_str(),
@@ -1090,19 +1199,23 @@ fn loops_cmd(
             session::roles_path(&files).display().to_string()
         } else {
             "none".into()
+        },
+        match &assembly {
+            Some(a) => format!("; assembly of {} copies from the config", a.copies),
+            None => String::new(),
         }
     );
-    println!("  {:<8} {:>3} {:>9}  {:<6} {:<8} default", "loop", "bp", "drawn nm", "role", "from");
+    println!("  {:<8} {:>3} {:>9}  {:<9} {:<9} default", "loop", "bp", "drawn nm", "role", "from");
     for &i in &top {
         let l = &loops[i];
         println!(
-            "  {:<8} {:>3} {:>9.1}  {:<6} {:<8} {}",
+            "  {:<8} {:>3} {:>9.1}  {:<9} {:<9} {}",
             l.key,
             l.bp,
             l.drawn_nm,
-            l.role.as_str(),
+            if l.undecided() { "?" } else { l.role.as_str() },
             l.source.as_str(),
-            l.default.as_str()
+            l.default.map_or("ask", rnatwine_core::model::loop_roles::Role::as_str)
         );
     }
     if !rest.is_empty() {
@@ -1110,6 +1223,19 @@ fn loops_cmd(
         println!(
             "  ... and {} loop(s) drawn closed (halves <= {max:.1} nm apart), all close",
             rest.len()
+        );
+    }
+    if !pending.is_empty() {
+        println!(
+            "undecided         {} loop(s) need a role before a relax, score or ring scan:",
+            pending.len()
+        );
+        for l in &pending {
+            println!("  {l}");
+        }
+        println!(
+            "  give one with --role KEY=ROLE (close, open or join), in a [loops] table of the \
+             --config, or save it here with --role KEY=ROLE --save"
         );
     }
     if save {
@@ -1343,6 +1469,7 @@ fn validate(
     design: &Path,
     config: Option<&Path>,
     set: &[String],
+    roles: &[String],
     reference: Option<&Path>,
     csv: Option<&Path>,
     export_steps: Option<&Path>,
@@ -1351,18 +1478,19 @@ fn validate(
     use rnatwine_core::analysis::validate as builtcheck;
     use rnatwine_core::model::build::build_case;
 
-    let f = design_files(design, config)?;
+    let f = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
     let reference = reference.map(DesignFiles::discover).transpose()?;
     let refs = reference.as_ref().map(|r| (r.dat.clone(), r.txt.clone()));
     // The build options every solve uses, so this checks the case a solve would fold.
-    let opts = session::build_options(&f, &flags, refs.as_ref(), 1)?;
+    let opts = session::build_options(&f, &flags, refs.as_ref(), None)?;
 
     let case = build_case(&f.dat, &f.forces, &f.txt, &opts)
         .with_context(|| format!("build_case({})", f.name))?;
     let v = builtcheck::validate_built(&case);
 
     println!("design            {}", f.name);
+    print_provisional(&f, &flags, None)?;
     println!("n_nt              {}", case.n_nt());
     println!(
         "steps judged      {}   ({} crossover-class, {} with non-adjacent partners)",
@@ -1461,6 +1589,7 @@ fn relax(
     design: &Path,
     config: Option<&Path>,
     set: &[String],
+    roles: &[String],
     save_config: Option<&Path>,
     reference: Option<&Path>,
     save: Option<&Path>,
@@ -1472,12 +1601,15 @@ fn relax(
     if source_numbering && pdb.is_none() {
         bail!("--source-numbering applies to the --pdb export; give --pdb too");
     }
-    let files = design_files(design, config)?;
+    let files = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
     let assembly = load_assembly(config)?;
     let refs = reference_pair(reference)?;
 
     print_arm(&flags);
+    if let Some(w) = rnatwine_run::import::untrustworthy_input(&files.dat) {
+        println!("input             {w}");
+    }
 
     let start_pos = start.map(session::read_coords_nm).transpose()?;
     let start_line = match start {
@@ -1535,6 +1667,11 @@ fn relax(
     print_axis_bend_relaxed(&solved.case, &solved.pos);
     print_motif_extras(&solved.case, &solved.report);
     print_cage_coverage(&solved.case);
+    if let Some(b) = &solved.kl_break {
+        for l in b.lines() {
+            println!("{l}");
+        }
+    }
 
     if let Some(p) = save_config {
         std::fs::write(p, rnatwine_run::knobs::to_config_toml(&flags))
@@ -1569,6 +1706,7 @@ fn relax(
         }
         println!("  {}", e.line());
         println!("  {}", e.placement_line());
+        println!("  {}", e.kl_unit_line());
         println!("  {}", e.crossover_line());
         for n in e.crossover_notes.iter().take(40) {
             println!("    {n}");
@@ -1578,8 +1716,53 @@ fn relax(
     Ok(())
 }
 
-fn score_cmd(design: &Path, coords: &Path, config: Option<&Path>, set: &[String]) -> Result<()> {
-    let files = design_files(design, config)?;
+fn ring_scan_cmd(
+    design: &Path,
+    config: &Path,
+    sizes: &str,
+    set: &[String],
+    roles: &[String],
+    csv: Option<&Path>,
+) -> Result<()> {
+    use rnatwine_run::ring_scan;
+    let files = design_files(design, Some(config), roles)?;
+    let flags = load_flags(Some(config), set)?;
+    let spec = load_assembly(Some(config))?
+        .with_context(|| format!("{} has no [assembly] block to scan", config.display()))?;
+    let sizes = ring_scan::parse_sizes(sizes)?;
+    // Every size's layout is checked before the first relax.
+    for &n in &sizes {
+        ring_scan::ring_and_chain(&spec, n)?;
+    }
+    print_arm(&flags);
+    println!("design            {}", files.name);
+    println!(
+        "ring scan         sizes {:?}; each size a ring and an open chain of the config's joins; \
+         closure = E_ring - E_chain (pN·nm, and in kT at {} pN·nm)",
+        sizes,
+        ring_scan::KT_PN_NM
+    );
+    let header = ring_scan::table(&[]);
+    println!("{}", header[0]);
+    let rows = ring_scan::scan(&files, &flags, None, &spec, &sizes, |r| {
+        println!("{}", ring_scan::table(std::slice::from_ref(r))[1]);
+    })?;
+    if let Some(p) = csv {
+        std::fs::write(p, ring_scan::csv(&rows))
+            .with_context(|| format!("writing {}", p.display()))?;
+        println!("csv               {}", p.display());
+    }
+    Ok(())
+}
+
+fn score_cmd(
+    design: &Path,
+    coords: &Path,
+    config: Option<&Path>,
+    set: &[String],
+    roles: &[String],
+) -> Result<()> {
+    let files = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
     let assembly = load_assembly(config)?;
     print_arm(&flags);
@@ -1663,13 +1846,14 @@ fn adjust_cmd(
     quick: bool,
     config: Option<&Path>,
     set: &[String],
+    roles: &[String],
     pdb: Option<&Path>,
 ) -> Result<()> {
     use rnatwine_run::adjust;
     if pdb.is_some() && !relax {
         bail!("--pdb writes the last relaxed structure; give --relax too");
     }
-    let files = design_files(design, config)?;
+    let files = design_files(design, config, roles)?;
     let engine = adjust::Engine::parse(engine)?;
     let here = files.dat.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
@@ -1778,13 +1962,14 @@ fn ab(
     design: &Path,
     config: Option<&Path>,
     set: &[String],
+    roles: &[String],
     reference: Option<&Path>,
     expect: Option<&str>,
 ) -> Result<()> {
     use rnatwine_run::history::{compare, Entry};
     use rnatwine_run::knobs;
 
-    let files = design_files(design, config)?;
+    let files = design_files(design, config, roles)?;
     let refs = reference_pair(reference)?;
     let base = load_flags(config, &[])?;
     let changed = apply_overrides(base.clone(), set)?;
@@ -1858,6 +2043,7 @@ fn export_pdb(
     out: &Path,
     config: Option<&Path>,
     set: &[String],
+    roles: &[String],
     reference: Option<&Path>,
     geometry: Geometry,
     start: bool,
@@ -1892,6 +2078,7 @@ fn export_pdb(
         print_arm(&run.flags);
         println!("  {}", e.line());
         println!("  {}", e.placement_line());
+        println!("  {}", e.kl_unit_line());
         println!("  {}", e.crossover_line());
         for n in e.crossover_notes.iter().take(40) {
             println!("    {n}");
@@ -1902,7 +2089,7 @@ fn export_pdb(
         return Ok(());
     }
 
-    let files = design_files(design, config)?;
+    let files = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
     let assembly = load_assembly(config)?;
     let refs = reference_pair(reference)?;
@@ -1937,6 +2124,7 @@ fn export_pdb(
                 print_source_numbering(out, &files.dat, &case.pos_built, &pos)?;
             }
             println!("{} ({what})", files.name);
+            print_provisional(&files, &flags, assembly.as_ref())?;
             if start {
                 if let Some(a) = &case.assembly {
                     for n in &a.notices {
@@ -1946,6 +2134,7 @@ fn export_pdb(
             }
             println!("  {}", e.line());
             println!("  {}", e.placement_line());
+            println!("  {}", e.kl_unit_line());
             println!("  {}", e.crossover_line());
             for n in e.crossover_notes.iter().take(40) {
                 println!("    {n}");
@@ -1981,6 +2170,7 @@ fn export_pdb(
             println!("\nPDB export ({})", out.display());
             println!("  {}", e.line());
             println!("  {}", e.placement_line());
+            println!("  {}", e.kl_unit_line());
             println!("  {}", e.crossover_line());
             for n in e.crossover_notes.iter().take(40) {
                 println!("    {n}");
@@ -2070,7 +2260,7 @@ fn rebuild_case(
 ) -> Result<rnatwine_core::model::RelaxationCase> {
     // The build options every solve uses: a rebuild under any others would describe a
     // different case from the one the run solved.
-    let opts = session::build_options(files, flags, reference, assembly.map_or(1, |a| a.copies))?;
+    let opts = session::build_options(files, flags, reference, assembly)?;
     match assembly {
         None => {
             rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
@@ -2081,24 +2271,19 @@ fn rebuild_case(
                 &files.forces,
                 &files.txt,
             )?;
-            // The placement is part of the build, so a rebuild has to read the same
-            // single-copy geometry the solve did or it describes a different assembly.
-            let baseline = session::copy_baseline(files, flags, reference, spec)?;
-            rnatwine_core::model::build::build_case_assembled(
-                &inputs,
-                spec,
-                &opts,
-                session::copy_reference(flags, baseline.as_ref()),
-            )
+            // The placement is part of the build: the drawn tile, or a lattice's staged template.
+            let staged = session::staged_template(files, flags, reference, spec)?;
+            let mut popts = session::placement_options(flags);
+            popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+            rnatwine_core::model::build::build_case_assembled(&inputs, spec, &opts, popts)
         }
     }
     .with_context(|| format!("build_case({})", files.name))
 }
 
-/// [`rebuild_case`] as the relax's first solve builds it: its flags (the final crossover stage
-/// off, so the single copies placed from are the first solve's) and the facing copy a facing
-/// dimer's start is cut from (`session::facing_copy`). The assembly's start is then the one a
-/// relax begins from (a facing dimer at its unsearched offset; a ring on its belt).
+/// [`rebuild_case`] as the relax's first solve builds it: its flags, the final crossover stage
+/// off. The assembly's start is then the one a relax begins from (a facing dimer at its
+/// unsearched offset; a ring on its belt).
 fn rebuild_case_started(
     files: &DesignFiles,
     flags: &Flags,
@@ -2106,19 +2291,7 @@ fn rebuild_case_started(
     assembly: Option<&AssemblySpec>,
 ) -> Result<rnatwine_core::model::RelaxationCase> {
     let first = Flags { xo_stage: false, ..flags.clone() };
-    let flags = &first;
-    let Some(spec) = assembly else {
-        return rebuild_case(files, flags, reference, None);
-    };
-    let opts = session::build_options(files, flags, reference, spec.copies)?;
-    let inputs =
-        rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
-    let baseline = session::copy_baseline(files, flags, reference, spec)?;
-    let facing = session::facing_copy(files, flags, reference, spec, None)?;
-    let mut popts = session::copy_reference(flags, baseline.as_ref());
-    popts.facing_from = facing.as_ref();
-    rnatwine_core::model::build::build_case_assembled(&inputs, spec, &opts, popts)
-        .with_context(|| format!("build_case({})", files.name))
+    rebuild_case(files, &first, reference, assembly)
 }
 
 // ── report ───────────────────────────────────────────────────────────────────
@@ -3108,17 +3281,13 @@ fn print_placement(
     }
     println!(
         "  placement       copy 0 untransformed; every other copy fitted onto the partner \
-         half of its join's motif, from the {} single-copy geometry. Placed joins rest at \
-         {:.3} nm mean",
+         half of its join's motif, from the {}. Placed joins rest at {:.3} nm mean",
         plan.reference, plan.placed_rung_nm
     );
     for p in &plan.placement {
         match p.from {
             None if p.copy == 0 => {
-                println!(
-                    "    copy {:<3}     the {} single-copy geometry, untransformed",
-                    p.copy, plan.reference
-                );
+                println!("    copy {:<3}     the {}, untransformed", p.copy, plan.reference);
             }
             None => println!("    copy {:<3}     root of a component no join reaches", p.copy),
             Some(f) => println!(
@@ -3131,37 +3300,6 @@ fn print_placement(
                 p.turn_deg,
                 p.rise_nm
             ),
-        }
-    }
-    // The geometry the placement did NOT use, run through the same construction. Reported
-    // so the transform in force is read against the one the other reference implies; the
-    // two differ by whatever bend the layout left out of a connector cell.
-    if !plan.alt_placement.is_empty() {
-        println!(
-            "  not used        the same construction from the {} single-copy geometry. \
-             MEASURED, never applied",
-            plan.alt_reference
-        );
-        for p in &plan.alt_placement {
-            if let Some(f) = p.from {
-                println!(
-                    "    copy {:<3} <- {:<3} via {:<24} fit {:.3} nm   turn {:7.2} deg   rise \
-                     {:+7.3} nm",
-                    p.copy,
-                    f,
-                    p.joins.join(","),
-                    p.fit_nm,
-                    p.turn_deg,
-                    p.rise_nm
-                );
-            }
-        }
-        for c in &plan.alt_closure {
-            println!(
-                "    {:<24} mismatch {:7.2} deg, {:8.3} nm rms; pairs {:8.3} nm mean, \
-                 {:8.3} nm worst (motif rests them at {:.3})",
-                c.key, c.turn_deg, c.rmsd_nm, c.mean_rung_nm, c.worst_rung_nm, c.target_rung_nm
-            );
         }
     }
     if plan.closure.is_empty() {
@@ -3300,6 +3438,9 @@ fn print_measures(r: &RelaxationReport) {
         "close contacts    {} (0.45-0.60 nm)",
         r.clash_pairs.len().saturating_sub(r.n_clashes_045)
     );
+    for l in r.steps.lines() {
+        println!("{l}");
+    }
     let worst_net = r.net_twist_deviation_deg.iter().copied().fold(0.0_f64, |m, d| {
         if d.abs() > m.abs() {
             d
@@ -3526,6 +3667,7 @@ fn grow(
     seed: u64,
     config: Option<&Path>,
     set: &[String],
+    roles: &[String],
     max_overlap: f64,
     site_sample: usize,
     density_weight: f64,
@@ -3540,7 +3682,7 @@ fn grow(
     pdb: Option<&Path>,
     save_joins: Option<&Path>,
 ) -> Result<()> {
-    let files = design_files(design, config)?;
+    let files = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
     let target_occupancy = match target_mg_ml {
         None => target_occupancy,

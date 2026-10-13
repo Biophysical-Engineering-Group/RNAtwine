@@ -22,6 +22,9 @@ pub enum Topology {
     Ring,
     /// Copy `k` joins copy `k + 1` and stops: the two end connectors stay free.
     Chain,
+    /// An alternating 2-fold strip: copy `k` joins copy `k + 1` through the `k`-th promoted
+    /// site in turn, both ways ([`rnatwine_core::model::assembly::strip_joins`]). Open-ended.
+    Strip,
 }
 
 impl Topology {
@@ -31,6 +34,7 @@ impl Topology {
         match self {
             Self::Ring => "ring",
             Self::Chain => "chain",
+            Self::Strip => "strip",
         }
     }
 }
@@ -76,6 +80,19 @@ impl Layout {
         let steps = match self.topology {
             Topology::Ring => self.copies,
             Topology::Chain => self.copies - 1,
+            Topology::Strip => {
+                let joins = rnatwine_core::model::assembly::strip_joins(
+                    self.copies,
+                    &self.promoted,
+                    &self.partners,
+                );
+                return Some(AssemblySpec {
+                    copies: self.copies,
+                    joins,
+                    lattice: None,
+                    pivots: Vec::new(),
+                });
+            }
         };
         let mut joins = Vec::with_capacity(steps * self.promoted.len());
         for k in 0..steps {
@@ -116,10 +133,17 @@ pub fn infer(spec: &AssemblySpec) -> Option<Layout> {
     // A wrap-around join from the last copy back to the first is what makes it a ring.
     let wraps = spec.joins.iter().any(|j| j.a.copy + 1 == spec.copies && j.b.copy == 0);
     let topology = if wraps { Topology::Ring } else { Topology::Chain };
-    let layout = Layout { copies: spec.copies, promoted, topology, partners };
     // Regenerated and compared in full, order included: the inference is a guess and
-    // this is what turns it into a fact.
-    (layout.to_spec().as_ref() == Some(spec)).then_some(layout)
+    // this is what turns it into a fact. A strip's joins run both ways, so it is tried too.
+    [topology, Topology::Strip].into_iter().find_map(|topology| {
+        let layout = Layout {
+            copies: spec.copies,
+            promoted: promoted.clone(),
+            topology,
+            partners: partners.clone(),
+        };
+        (layout.to_spec().as_ref() == Some(spec)).then_some(layout)
+    })
 }
 
 /// Whether a design's own declaration already satisfies a connector, or leaves it free.
@@ -228,9 +252,17 @@ pub fn validate(spec: &AssemblySpec, declared: &[Connector], topology: Topology)
     let steps = match topology {
         Topology::Ring => spec.copies,
         Topology::Chain => spec.copies.saturating_sub(1),
+        // Each site joins every other step both ways; `check` refuses a half used twice.
+        Topology::Strip => usize::MAX,
     };
+    if topology == Topology::Strip && seen.len() < 2 && spec.copies > 2 {
+        out.push(
+            "a strip alternates its sites from step to step: promote at least two, or use a chain"
+                .to_string(),
+        );
+    }
     for (site, n) in seen {
-        if steps > 0 && n > steps {
+        if steps > 0 && steps != usize::MAX && n > steps {
             out.push(format!(
                 "connector {site:?} is promoted more than once: it supplies {n} forward \
                  halves across {steps} copy step(s), and a loop has one partner"

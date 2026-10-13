@@ -188,3 +188,32 @@ fn a_stamped_loop_sequence_names_no_partner() {
     let t = loop_search(&one, &[], &[], &one_strand(80), &[], 6, 7);
     assert_eq!((t.loops.len(), t.ambiguous.len()), (1, 0));
 }
+
+#[test]
+fn settle_by_drawing_takes_the_one_rival_drawn_closed_and_drops_the_rest() {
+    // One 5' half pairs by sequence with two 3' halves (a stamped loop); a third run shares
+    // nucleotides with the far partner. Two runs are drawn closed and do not touch each other.
+    let far = ((260, 265), (371, 376));
+    let near = ((260, 265), (504, 509));
+    let other = ((372, 377), (416, 421));
+    let drawn = |h: Halves| if h == far { 18.0 } else { 0.6 };
+    let (loops, left) = settle_by_drawing(&[far, near, other], drawn);
+    let got: Vec<Halves> = loops.iter().map(|l| (l.fwd, l.rev)).collect();
+    assert_eq!(got, vec![near, other]);
+    assert!(loops.iter().all(|l| l.source == LoopSource::Drawn));
+    assert!(left.is_empty(), "the far partner is dropped with its rivals taken: {left:?}");
+}
+
+#[test]
+fn settle_by_drawing_refuses_when_geometry_does_not_decide() {
+    let a = ((10, 15), (40, 45));
+    let b = ((10, 15), (70, 75));
+    // Both drawn closed: neither is taken.
+    let (loops, left) = settle_by_drawing(&[a, b], |_| 0.6);
+    assert!(loops.is_empty());
+    assert_eq!(left, vec![a, b]);
+    // Neither drawn closed: likewise.
+    let (loops, left) = settle_by_drawing(&[a, b], |_| 12.0);
+    assert!(loops.is_empty());
+    assert_eq!(left, vec![a, b]);
+}

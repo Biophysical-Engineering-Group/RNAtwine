@@ -167,6 +167,7 @@ fn the_export_summary_line_carries_all_four_numbers() {
             per_step: Vec::new(),
         },
         // The deposit carries no relief pass, and neither does a legacy export.
+        kl_units: Vec::new(),
         akl: rnatwine_pdb::akl_unit::AklReport::default(),
         relief: rnatwine_pdb::relief::off(),
         timings: rnatwine_pdb::export::ExportTimings::default(),
@@ -431,7 +432,7 @@ fn loop_roles_resolve_given_over_saved_over_the_default_and_refuse_a_stranger() 
     let flags = Flags::adopted();
     let base = crate::session::loop_roles(&f, &flags).expect("default roles");
     assert_eq!(base.len(), 2, "both declared loops take a role");
-    assert!(base.iter().all(|l| l.source == Source::Default && l.role == l.default));
+    assert!(base.iter().all(|l| l.source == Source::Default && Some(l.role) == l.default));
     let key = base[0].key.clone();
     let flip = if base[0].role == Role::Close { Role::Open } else { Role::Close };
     // saved beats the default
@@ -457,6 +458,95 @@ fn loop_roles_resolve_given_over_saved_over_the_default_and_refuse_a_stranger() 
     std::fs::remove_file(crate::session::roles_path(&f)).expect("remove roles file");
     let legacy = crate::session::loop_roles(&f, &Flags::legacy_python()).expect("legacy");
     assert!(legacy.iter().all(|l| l.role == Role::Close));
+}
+
+#[test]
+fn an_undecided_loop_stops_every_solve_and_names_the_ways_to_decide() {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    use rnatwine_core::model::loop_roles::{Role, Roles, Source, CLOSE_LOOP_NM, OPEN_LOOP_NM};
+    // One loop declared across the two helices, drawn between the clasp and the 10 nm rule.
+    let fx = rnatwine_fixture::labelled("session-ask", "open");
+    let mut f = DesignFiles::discover(&fx.dat).expect("discover");
+    let flags = Flags::adopted();
+    let loops = crate::session::loop_roles(&f, &flags).expect("roles");
+    assert_eq!(loops.len(), 1);
+    let (key, drawn) = (loops[0].key.clone(), loops[0].drawn_nm);
+    assert!(drawn > CLOSE_LOOP_NM && drawn <= OPEN_LOOP_NM, "drawn {drawn}");
+    assert!(loops[0].undecided());
+    assert_eq!((loops[0].default, loops[0].role), (None, Role::Close), "provisional: drawn rule");
+    // a relax and a score refuse, naming the loop and the three ways to give it a role
+    let e = crate::session::solve_blocking(&f, &flags, None, None, None).err().expect("refused");
+    let u = e.downcast_ref::<UndecidedLoops>().expect("the typed refusal");
+    assert_eq!(u.keys.as_slice(), std::slice::from_ref(&key));
+    let msg = e.to_string();
+    for want in [
+        format!("loop {key:?}"),
+        format!("drawn {drawn:.3} nm apart"),
+        format!("--role {key}=close"),
+        "[loops]".to_string(),
+        "--save".to_string(),
+        "fixture.loops.toml".to_string(),
+    ] {
+        assert!(msg.contains(&want), "{want:?} missing from: {msg}");
+    }
+    let at = crate::session::read_coords_nm(&fx.dat).expect("the drawing");
+    let e = crate::session::score(&f, &flags, None, None, &at).err().expect("score refused");
+    assert!(e.downcast_ref::<UndecidedLoops>().is_some(), "{e:#}");
+    // a given role decides it, whichever it is
+    for r in [Role::Close, Role::Open, Role::Join] {
+        f.roles = Some(Roles::from([(key.clone(), r)]));
+        let l = crate::session::loop_roles(&f, &flags).expect("given");
+        assert_eq!((l[0].role, l[0].source), (r, Source::Given));
+        crate::session::require_roles(&f, &l).expect("decided");
+    }
+    f.roles = None;
+    // an assembly that joins it across copies makes it a join, and its free copy alike
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: key.clone() },
+            b: JoinSite { copy: 1, site: key.clone() },
+        }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let j = crate::session::loop_roles_for(&f, &flags, Some(&spec)).expect("joined");
+    assert_eq!(
+        (j[0].role, j[0].source, j[0].default),
+        (Role::Join, Source::Joined, Some(Role::Join))
+    );
+    crate::session::require_roles(&f, &j).expect("a join is a role");
+    let free = crate::session::loop_roles_joined(&f, &flags, &spec.sites_joined_across())
+        .expect("the free copy's");
+    assert_eq!(free[0].source, Source::Joined);
+    // the other rules decide every loop, as before
+    for (rule, want) in [
+        (rnatwine_core::config::LoopRoleDefault::Drawn, Role::Close),
+        (rnatwine_core::config::LoopRoleDefault::Close, Role::Close),
+    ] {
+        let g = Flags { loop_roles_default: rule, ..flags.clone() };
+        let l = crate::session::loop_roles(&f, &g).expect("rule");
+        assert_eq!((l[0].role, l[0].source), (want, Source::Default));
+    }
+}
+
+#[test]
+fn listing_viewing_and_exporting_the_drawing_keep_working_with_an_undecided_loop() {
+    let fx = rnatwine_fixture::labelled("session-ask-read", "open");
+    let f = DesignFiles::discover(&fx.dat).expect("discover");
+    let flags = Flags::adopted();
+    let loops = crate::session::loop_roles(&f, &flags).expect("listing");
+    assert!(loops[0].undecided());
+    let tsv = rnatwine_core::model::loop_roles::loops_tsv(&loops);
+    assert!(
+        tsv.lines().nth(1).is_some_and(|r| r.contains("\task\tundecided\tundecided\t")),
+        "{tsv}"
+    );
+    // the builds that are looked at, validated or exported take the provisional role
+    let opts = crate::session::build_options(&f, &flags, None, None).expect("built for view");
+    assert!(opts.skip_kl_keys.is_empty(), "provisional close: the loop keeps its restraint");
+    crate::loader::load_built_files(&f, &flags, None).expect("the viewer's build");
+    crate::blueprint::stacks(&fx.dat).expect("the blueprint's build");
 }
 
 #[test]
@@ -715,7 +805,7 @@ fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
     };
     let mut flags = Flags::adopted();
     flags.plain_maxiter = 1;
-    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None)
+    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None, &[])
         .expect("builds")
         .expect("not canceled")
         .case;
@@ -775,7 +865,7 @@ fn an_assembly_export_repeats_the_designs_letters_for_every_copy() {
     };
     let mut flags = Flags::adopted();
     flags.plain_maxiter = 1;
-    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None)
+    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None, &[])
         .expect("builds")
         .expect("not canceled")
         .case;

@@ -220,3 +220,25 @@ fn the_connector_line_says_whether_the_design_already_satisfies_it() {
     };
     assert!(free.line().contains("unpaired"), "{}", free.line());
 }
+
+#[test]
+fn a_strip_layout_round_trips_through_its_join_list() {
+    let layout = Layout {
+        copies: 8,
+        promoted: vec!["1".into(), "8".into()],
+        topology: Topology::Strip,
+        partners: std::collections::BTreeMap::new(),
+    };
+    let spec = layout.to_spec().expect("a strip");
+    assert_eq!(spec.joins.len(), 14, "two joins per step, seven steps");
+    assert_eq!(infer(&spec), Some(layout));
+    let declared = vec![
+        Connector { key: "1".into(), n_bp: 7, status: ConnectorStatus::Internal },
+        Connector { key: "8".into(), n_bp: 7, status: ConnectorStatus::Internal },
+    ];
+    assert!(
+        validate(&spec, &declared, Topology::Strip).is_empty(),
+        "{:?}",
+        validate(&spec, &declared, Topology::Strip)
+    );
+}

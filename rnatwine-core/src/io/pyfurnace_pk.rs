@@ -79,7 +79,8 @@ impl KissingLoop {
     }
 
     /// Per-KL spring constant from the annotated free energy, `k = 2|E| / d^2` — an upper bound
-    /// only; [`crate::units::K_KL_PHYSICAL`] (60 pN/nm) is used instead.
+    /// only; the model uses the geometric restraint [`crate::units::K_KL_PHYSICAL`]
+    /// (3.0e4 pN/nm) instead.
     #[must_use]
     pub fn stiffness_pn_per_nm(&self, bond_range_nm: f64) -> f64 {
         let e = self.energy_kcal.abs() * KCAL_PER_MOL_TO_PN_NM;
@@ -184,8 +185,9 @@ pub fn longest_wc_run(s: &str, t: &str) -> (usize, usize, usize) {
     best
 }
 
-/// What a half-declared loop's own sequence says about where its partner could be.
-/// REPORTING ONLY: nothing in the model reads this.
+/// What a half-declared loop's own sequence says about where its partner could be. Reported,
+/// and read by an assembly join on the site to choose the paired core
+/// ([`crate::model::assembly::replicate`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnpairedKlMatch {
     /// The sequence over the declared range carries IUPAC placeholders, so complementarity is

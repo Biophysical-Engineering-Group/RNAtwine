@@ -2,11 +2,12 @@
 //!
 //! The export declares every kissing loop as two halves, pairing each other or another copy.
 //! Each loop's [`Role`] is the run's given role, else the design's saved `<name>.loops.toml`,
-//! else the `loop_roles_default` rule. A loop not closed gets no closing restraint on its
-//! own tile ([`skip_keys`]); an assembly still pairs a joined site across copies.
+//! else the `loop_roles_default` rule; under `"ask"` that rule leaves a loop UNDECIDED, and a
+//! solve refuses to start until it has a role. A loop not closed gets no closing restraint on
+//! its own tile ([`skip_keys`]); an assembly still pairs a joined site across copies.
 //!
 //! Long-form notes: docs/assembly.md
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::LoopRoleDefault;
 use crate::error::{Error, Result};
@@ -15,6 +16,12 @@ use crate::model::build::CaseInputs;
 
 /// Halves drawn farther apart than this, nm, open under the `"drawn"` default.
 pub const OPEN_LOOP_NM: f64 = 10.0;
+
+/// Halves drawn no farther apart than this, nm, close under the `"ask"` default: the clasp of
+/// the deposited barrel tile, the widest loop a drawn tile closes on itself, is drawn 4.148 nm
+/// apart. A loop drawn farther apart is a join when the run's assembly joins it across copies,
+/// and is otherwise undecided.
+pub const CLOSE_LOOP_NM: f64 = 4.15;
 
 /// Halves drawn farther apart than this, nm, are "drawn open": the drawing did not close
 /// the loop, so its role is a decision (loops drawn closed sit at ~0.6 nm).
@@ -81,6 +88,11 @@ pub enum Source {
     Saved,
     /// The default rule.
     Default,
+    /// The `"ask"` rule's join: the run's assembly joins the loop across copies.
+    Joined,
+    /// Nothing: the `"ask"` rule gives no role and none was given or saved. The loop's role
+    /// is then [`provisional_role`], for builds that do not solve; a solve refuses.
+    Undecided,
 }
 
 impl Source {
@@ -91,6 +103,8 @@ impl Source {
             Self::Given => "given",
             Self::Saved => "saved",
             Self::Default => "default",
+            Self::Joined => "joined",
+            Self::Undecided => "undecided",
         }
     }
 }
@@ -103,9 +117,9 @@ pub struct LoopInfo {
     pub bp: usize,
     /// Distance between the two halves' centres in the drawing, nm.
     pub drawn_nm: f64,
-    /// What the default rule gives.
-    pub default: Role,
-    /// The role in force.
+    /// What the default rule gives; `None` when it asks.
+    pub default: Option<Role>,
+    /// The role in force; for an undecided loop, [`provisional_role`].
     pub role: Role,
     /// Where `role` came from.
     pub source: Source,
@@ -119,6 +133,19 @@ impl LoopInfo {
     #[must_use]
     pub fn drawn_open(&self) -> bool {
         self.drawn_nm > DRAWN_OPEN_NM
+    }
+
+    /// No role given, saved or by the rule: a solve does not start.
+    #[must_use]
+    pub fn undecided(&self) -> bool {
+        self.source == Source::Undecided
+    }
+
+    /// Whether the role in force is not what the default rule gives (an undecided loop has
+    /// none, so it is not).
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        !self.undecided() && self.default != Some(self.role)
     }
 }
 
@@ -173,17 +200,34 @@ pub fn drawn_separation_nm(inputs: &CaseInputs, kl: &KissingLoop) -> f64 {
     }
 }
 
-/// The default rule's role for a loop drawn `drawn_nm` apart.
+/// The default rule's role for a loop drawn `drawn_nm` apart that the run's assembly joins
+/// across copies (`joined`) or not; `None` when the rule asks.
 #[must_use]
-pub fn default_role(rule: LoopRoleDefault, drawn_nm: f64) -> Role {
+pub fn default_role(rule: LoopRoleDefault, drawn_nm: f64, joined: bool) -> Option<Role> {
     match rule {
-        LoopRoleDefault::Close => Role::Close,
-        LoopRoleDefault::Drawn if drawn_nm > OPEN_LOOP_NM => Role::Open,
-        LoopRoleDefault::Drawn => Role::Close,
+        LoopRoleDefault::Close => Some(Role::Close),
+        LoopRoleDefault::Drawn if drawn_nm > OPEN_LOOP_NM => Some(Role::Open),
+        LoopRoleDefault::Drawn => Some(Role::Close),
+        LoopRoleDefault::Ask if drawn_nm <= CLOSE_LOOP_NM => Some(Role::Close),
+        LoopRoleDefault::Ask if joined => Some(Role::Join),
+        LoopRoleDefault::Ask => None,
     }
 }
 
-/// Every declared loop with its role: given, else saved, else the default rule.
+/// The role an undecided loop is BUILT with where nothing is solved (the viewer, a
+/// blueprint, `validate`, an export of the built coordinates): the `"drawn"` rule's.
+#[must_use]
+pub fn provisional_role(drawn_nm: f64) -> Role {
+    if drawn_nm > OPEN_LOOP_NM {
+        Role::Open
+    } else {
+        Role::Close
+    }
+}
+
+/// Every declared loop with its role: given, else saved, else the default rule, which under
+/// `"ask"` makes a loop the run's assembly joins across copies (`joined`, by loop key) a join
+/// and leaves a loop drawn wider than [`CLOSE_LOOP_NM`] and joined by nothing undecided.
 ///
 /// # Errors
 /// [`Error::Inconsistent`] when the given or saved roles name a loop the design does not
@@ -194,6 +238,7 @@ pub fn resolve(
     rule: LoopRoleDefault,
     saved: Option<&Roles>,
     given: Option<&Roles>,
+    joined: &BTreeSet<String>,
 ) -> Result<Vec<LoopInfo>> {
     let declared: Vec<&str> = inputs.pkf.kissing_loops.iter().map(|k| k.key.as_str()).collect();
     for (what, roles) in [("given", given), ("saved", saved)] {
@@ -213,13 +258,18 @@ pub fn resolve(
         .iter()
         .map(|kl| {
             let drawn_nm = drawn_separation_nm(inputs, kl);
-            let default = default_role(rule, drawn_nm);
+            let default = default_role(rule, drawn_nm, joined.contains(&kl.key));
             let (role, source) = if let Some(&r) = given.and_then(|g| g.get(&kl.key)) {
                 (r, Source::Given)
             } else if let Some(&r) = saved.and_then(|s| s.get(&kl.key)) {
                 (r, Source::Saved)
             } else {
-                (default, Source::Default)
+                match default {
+                    // Only the ask rule gives a join, and only for a joined loop.
+                    Some(Role::Join) => (Role::Join, Source::Joined),
+                    Some(r) => (r, Source::Default),
+                    None => (provisional_role(drawn_nm), Source::Undecided),
+                }
             };
             let span = |f: fn(&(usize, usize)) -> usize| {
                 let v = kl.pairs.iter().map(f);
@@ -254,22 +304,50 @@ pub fn skip_keys(loops: &[LoopInfo], copies: usize) -> Vec<String> {
     out
 }
 
-/// The loops a panel lists first: drawn open or not at their default, widest first; then
-/// the rest in declaration order.
+/// The loops a panel lists first: undecided, then drawn open or not at their default, widest
+/// first within each; then the rest in declaration order.
 #[must_use]
 pub fn decision_order(loops: &[LoopInfo]) -> (Vec<usize>, Vec<usize>) {
-    let (mut top, rest): (Vec<usize>, Vec<usize>) =
-        (0..loops.len()).partition(|&i| loops[i].drawn_open() || loops[i].role != loops[i].default);
-    top.sort_by(|&a, &b| loops[b].drawn_nm.total_cmp(&loops[a].drawn_nm));
+    let (mut top, rest): (Vec<usize>, Vec<usize>) = (0..loops.len())
+        .partition(|&i| loops[i].undecided() || loops[i].drawn_open() || loops[i].changed());
+    top.sort_by(|&a, &b| {
+        let (la, lb) = (&loops[a], &loops[b]);
+        lb.undecided().cmp(&la.undecided()).then(lb.drawn_nm.total_cmp(&la.drawn_nm))
+    });
     (top, rest)
 }
 
-/// The roles worth writing to a design's roles file: every loop that is drawn open or not
-/// closed. A loop left out resolves to the default rule, which closes a loop drawn closed.
+/// The undecided loops, in declaration order.
+#[must_use]
+pub fn undecided(loops: &[LoopInfo]) -> Vec<&LoopInfo> {
+    loops.iter().filter(|l| l.undecided()).collect()
+}
+
+/// One line per undecided loop: its key, the halves (0-based inclusive nucleotide ranges)
+/// and how far apart they are drawn.
+#[must_use]
+pub fn undecided_lines(loops: &[LoopInfo]) -> Vec<String> {
+    undecided(loops)
+        .into_iter()
+        .map(|l| {
+            let [(a0, a1), (b0, b1)] = l.halves;
+            format!(
+                "loop {:?}: {} bp, halves nt {a0}-{a1} / {b0}-{b1}, drawn {:.3} nm apart",
+                l.key, l.bp, l.drawn_nm
+            )
+        })
+        .collect()
+}
+
+/// The roles worth writing to a design's roles file: every decided loop that is drawn open
+/// or not closed. A loop left out resolves to the default rule. An undecided loop has no
+/// role to write, and a join the run's assembly gives (`Source::Joined`) belongs to the run,
+/// not the design, so neither is written.
 #[must_use]
 pub fn roles_to_save(loops: &[LoopInfo]) -> Roles {
     loops
         .iter()
+        .filter(|l| !matches!(l.source, Source::Undecided | Source::Joined))
         .filter(|l| l.drawn_open() || !l.role.closes())
         .map(|l| (l.key.clone(), l.role))
         .collect()
@@ -278,6 +356,8 @@ pub fn roles_to_save(loops: &[LoopInfo]) -> Roles {
 /// Every loop as tab-separated rows under a header, in declaration order, for programs that
 /// read the roles (`rnatwine loops --tsv`). Halves are 0-based inclusive nucleotide ranges,
 /// the 5' half first; `drawn_nm` is the distance between the halves' centres in the drawing.
+/// `default` is `ask` where the rule gives no role, and `role` is `undecided` where nothing
+/// does.
 #[must_use]
 pub fn loops_tsv(loops: &[LoopInfo]) -> String {
     let mut s =
@@ -289,8 +369,8 @@ pub fn loops_tsv(loops: &[LoopInfo]) -> String {
             l.key,
             l.bp,
             l.drawn_nm,
-            l.default.as_str(),
-            l.role.as_str(),
+            l.default.map_or("ask", Role::as_str),
+            if l.undecided() { "undecided" } else { l.role.as_str() },
             l.source.as_str()
         ));
     }

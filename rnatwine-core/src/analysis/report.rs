@@ -353,6 +353,137 @@ pub fn stack_net_twist_deviation(
         .collect()
 }
 
+/// Sign of `det[r_j - r_i, r_{i+1} - r_i, r_{j-1} - r_i]` on an ideal right-handed A-form
+/// duplex. A mirror image flips it and a rigid motion cannot (the determinant is invariant
+/// under rotation and translation); a strongly distorted step may also change it, which is why
+/// the check reports a change from the build rather than an absolute handedness.
+pub const RIGHT_HANDED_STEP_SIGN: f64 = -1.0;
+
+/// One stacked base-pair step whose handedness at the scored geometry differs from the build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlippedStep {
+    /// Index into `case.segments`.
+    pub segment: usize,
+    /// The step's lower pair `(i, j)`, `i < j`; the step runs to `(i + 1, j - 1)`.
+    pub pair: (usize, usize),
+}
+
+/// Handedness of every stacked base-pair step, at the build and at the scored geometry. A
+/// report check, not an energy term: a mirrored stem keeps normal pair distances and backbone
+/// steps, so neither the energy nor the clash count sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepHandedness {
+    /// Stacked steps tested: consecutive pairs `i·j`, `i+1·j-1` of one segment.
+    pub n_steps: usize,
+    /// Steps left-handed at the build.
+    pub left_built: usize,
+    /// Steps left-handed at the scored geometry.
+    pub left_relaxed: usize,
+    /// Steps whose sign changed from the build, in segment order.
+    pub flipped: Vec<FlippedStep>,
+    /// Nucleotides per copy when the case is an assembly, so a step can be named by copy.
+    pub copy_nt: Option<usize>,
+}
+
+/// Flipped steps of one segment: `(segment, first lower pair, last lower pair, count)`.
+pub type FlipRun = (usize, (usize, usize), (usize, usize), usize);
+
+impl StepHandedness {
+    /// Flipped steps grouped by segment ([`FlipRun`]).
+    #[must_use]
+    pub fn by_segment(&self) -> Vec<FlipRun> {
+        let mut out: Vec<FlipRun> = Vec::new();
+        for f in &self.flipped {
+            match out.last_mut() {
+                Some(last) if last.0 == f.segment => {
+                    last.2 = f.pair;
+                    last.3 += 1;
+                }
+                _ => out.push((f.segment, f.pair, f.pair, 1)),
+            }
+        }
+        out
+    }
+
+    /// The report line, then one line per segment holding a flipped step, naming the pairs
+    /// the flipped steps span. Pairs are 0-based nucleotide indices, within the copy for an
+    /// assembly.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!(
+            "flipped steps     {} of {} stacked step(s) changed handedness from the build ({} \
+             left-handed at build, {} after)",
+            self.flipped.len(),
+            self.n_steps,
+            self.left_built,
+            self.left_relaxed
+        )];
+        for (seg, lo, last, n) in self.by_segment() {
+            let hi = (last.0 + 1, last.1 - 1);
+            let (copy, lo, hi) = match self.copy_nt.filter(|&l| l > 0) {
+                Some(l) => {
+                    (format!("copy {}, ", lo.0 / l), (lo.0 % l, lo.1 % l), (hi.0 % l, hi.1 % l))
+                }
+                None => (String::new(), lo, hi),
+            };
+            out.push(format!(
+                "  segment {seg:<5} {copy}pairs {}:{} to {}:{}, {n} step(s)",
+                lo.0, lo.1, hi.0, hi.1
+            ));
+        }
+        out
+    }
+}
+
+/// Is the step from pair `(i, j)` to `(i + 1, j - 1)` right-handed at `pos`?
+#[must_use]
+pub fn step_is_right_handed(pos: &Positions, i: usize, j: usize) -> bool {
+    let o = pos.row(i);
+    let m: Mat3 = [sub(pos.row(j), o), sub(pos.row(i + 1), o), sub(pos.row(j - 1), o)];
+    det(&m) * RIGHT_HANDED_STEP_SIGN > 0.0
+}
+
+/// The stacked steps of `segments`, as lower pairs `(segment, (i, j))` with `i < j`. A pair
+/// stored either way round counts, and so does a segment listed in either direction; a
+/// neighbour that is not `(i + 1, j - 1)` (a bulge, a junction) is not a step.
+#[must_use]
+pub fn stacked_steps(segments: &[Vec<(usize, usize)>]) -> Vec<(usize, (usize, usize))> {
+    let norm = |(a, b): (usize, usize)| (a.min(b), a.max(b));
+    let mut out = Vec::new();
+    for (s, seg) in segments.iter().enumerate() {
+        for w in seg.windows(2) {
+            let (p, q) = (norm(w[0]), norm(w[1]));
+            if q.0 == p.0 + 1 && q.1 + 1 == p.1 {
+                out.push((s, p));
+            } else if p.0 == q.0 + 1 && p.1 + 1 == q.1 {
+                out.push((s, q));
+            }
+        }
+    }
+    out
+}
+
+/// Every stacked step's handedness at both geometries ([`StepHandedness`]).
+#[must_use]
+pub fn step_handedness(
+    pos_built: &Positions,
+    pos_relaxed: &Positions,
+    segments: &[Vec<(usize, usize)>],
+) -> StepHandedness {
+    let mut h = StepHandedness::default();
+    for (segment, (i, j)) in stacked_steps(segments) {
+        let (b, r) =
+            (step_is_right_handed(pos_built, i, j), step_is_right_handed(pos_relaxed, i, j));
+        h.n_steps += 1;
+        h.left_built += usize::from(!b);
+        h.left_relaxed += usize::from(!r);
+        if b != r {
+            h.flipped.push(FlippedStep { segment, pair: (i, j) });
+        }
+    }
+    h
+}
+
 /// Everything measured about one kissing loop. **Read `formed` together with `gap_ang` and
 /// `twist_error_deg`**: a loop can close every rung and still read `false`.
 #[derive(Debug, Clone, PartialEq)]
@@ -466,6 +597,8 @@ pub struct RelaxationReport {
     /// Stacks whose |net twist deviation| exceeds [`WINDING_DEFECT_DEG`]: stems that
     /// wound or unwound by more than half a turn, a ladder or a handedness flip.
     pub winding_defects: usize,
+    /// Stacked steps whose handedness changed from the build ([`step_handedness`]).
+    pub steps: StepHandedness,
     /// Per-stack rise change, parallel to `case.segments`; identifies which
     /// stack an aggregate count disagreement is about.
     pub rise_change_nm: Vec<f64>,
@@ -879,6 +1012,7 @@ pub fn check(
         rise_change_nm: rise,
         net_twist_deviation_deg: net_twist,
         winding_defects,
+        steps: StepHandedness { copy_nt, ..step_handedness(pos_b, pos_r, &case.segments) },
         curvature_deg: curv_r,
         curvature_built_deg: curv_b,
         curvature_exceed_built: curv_ex_b,

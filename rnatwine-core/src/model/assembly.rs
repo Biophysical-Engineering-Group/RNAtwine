@@ -101,9 +101,9 @@ impl AssemblySpec {
     /// [`Self::check`] refuses.
     pub fn from_toml(t: &toml::Table) -> Result<Self> {
         for k in t.keys() {
-            if k != "copies" && k != "join" && k != "lattice" && k != "pivot" {
+            if k != "copies" && k != "join" && k != "lattice" && k != "pivot" && k != "strip" {
                 return Err(Error::Inconsistent(format!(
-                    "unknown key {k:?} in [assembly]; expected copies, join, lattice or pivot"
+                    "unknown key {k:?} in [assembly]; expected copies, join, lattice, strip or pivot"
                 )));
             }
         }
@@ -153,6 +153,38 @@ impl AssemblySpec {
             .ok_or_else(|| Error::Inconsistent("assembly.copies must be a whole number".into()))?;
 
         let mut joins = Vec::new();
+        if let Some(st) = t.get("strip") {
+            if t.contains_key("join") {
+                return Err(Error::Inconsistent(
+                    "[assembly] declares both a strip and [[assembly.join]]: the strip generates \
+                     its own joins, so give one or the other"
+                        .into(),
+                ));
+            }
+            let st = st
+                .as_table()
+                .ok_or_else(|| Error::Inconsistent("assembly.strip must be a table".into()))?;
+            for k in st.keys() {
+                if k != "sites" {
+                    return Err(Error::Inconsistent(format!(
+                        "unknown key {k:?} in [assembly.strip]; expected sites"
+                    )));
+                }
+            }
+            let sites: Vec<String> = st
+                .get("sites")
+                .and_then(toml::Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            if sites.len() < 2 {
+                return Err(Error::Inconsistent(
+                    "assembly.strip.sites must name at least two sites: a strip alternates them, \
+                     copy k joining copy k + 1 through the next one both ways"
+                        .into(),
+                ));
+            }
+            joins = strip_joins(copies, &sites, &BTreeMap::new());
+        }
         if let Some(list) = t.get("join") {
             let arr = list.as_array().ok_or_else(|| {
                 Error::Inconsistent(
@@ -191,6 +223,17 @@ impl AssemblySpec {
             self.joins.iter().map(|j| norm_pair(j.a.copy, j.b.copy)).collect();
         let cycle: BTreeSet<(usize, usize)> = (0..n).map(|k| norm_pair(k, (k + 1) % n)).collect();
         edges == cycle
+    }
+
+    /// The sites a join pairs across two copies, by key: the loops the `"ask"` loop-role rule
+    /// makes joins (`model::loop_roles::resolve`).
+    #[must_use]
+    pub fn sites_joined_across(&self) -> BTreeSet<String> {
+        self.joins
+            .iter()
+            .filter(|j| j.a.copy != j.b.copy)
+            .flat_map(|j| [j.a.site.clone(), j.b.site.clone()])
+            .collect()
     }
 
     /// The assembly a lattice describes: its copies and its generated joins.
@@ -462,17 +505,10 @@ pub struct ClosureResidual {
     pub target_rung_nm: f64,
 }
 
-/// What a placement reads, and what it does with the arrangement afterwards. `relaxed` is one
-/// copy relaxed with the joined sites unrestrained (a layout draws a connector straight); the
-/// unused geometry is placed too and its transform reported.
+/// What a placement reads, and what it does with the arrangement afterwards. The copies are
+/// always cut from the drawn tile; nothing here supplies a relaxed one.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlacementOptions<'a> {
-    /// Whether the relaxed geometry places the copies. `false` places them from the
-    /// design's own built coordinates.
-    pub use_relaxed: bool,
-    /// One copy relaxed with the joined sites unrestrained, nm, in the design's own
-    /// nucleotide order. `None` when no such solve ran.
-    pub relaxed: Option<&'a Positions>,
     /// One copy through the pre-relax ramps only (a lattice's `Staged` template), nm, in the
     /// design's own nucleotide order. `None` when no lattice asked for it.
     pub lattice_template: Option<&'a Positions>,
@@ -496,9 +532,6 @@ pub struct PlacementOptions<'a> {
     /// Whether a dimer joined to itself through one loop both ways is placed facing
     /// (`assembly_facing`, [`facing_site`]).
     pub facing: bool,
-    /// The single copy a facing dimer's start is cut from (`session::facing_copy`), nm, in the
-    /// design's own order; `None` places no copy facing.
-    pub facing_from: Option<&'a Positions>,
     /// The facing placement's offset between the copies' loop centres, nm; `None` places at
     /// [`FACING_OFFSET_UNSEARCHED_NM`] (a build outside the session's offset search).
     pub facing_offset_nm: Option<f64>,
@@ -506,9 +539,42 @@ pub struct PlacementOptions<'a> {
     /// screw axis (`assembly_belt`, [`belt_poses`]). The build and its rests stay the join
     /// fit's (the walk); the ring step (`expand`) is not applied to such a ring.
     pub belt: bool,
-    /// The belt's radius, nm: copy 0's centroid from the axis. `None` keeps the radius the
-    /// join fit gives copy 0.
-    pub belt_radius_nm: Option<f64>,
+    /// Where the belt puts copy 0's centroid ([`BeltRadius`]).
+    pub belt_radius: BeltRadius,
+}
+
+/// The radius a flat belt start ([`belt_poses`]) puts copy 0's centroid at, from the axis.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum BeltRadius {
+    /// The radius the join fit gives copy 0.
+    #[default]
+    Fit,
+    /// The radius that keeps the join fit's copy-to-copy chord at the ring's size
+    /// ([`chord_radius_nm`], `assembly_belt_chord`).
+    Chord,
+    /// A radius the run sets, nm (`assembly_belt_radius_nm`).
+    Set(f64),
+}
+
+/// Relative difference within which the chord radius counts as the fit's own: the ring-start
+/// search does not relax a chord start this close to the fit's.
+pub const BELT_CHORD_SKIP_FRAC: f64 = 0.01;
+
+/// The belt radius that keeps the join fit's centroid-to-centroid chord at `n` copies, nm.
+/// The fit turns copy 1 `turn_deg` from copy 0 about its screw axis, a chord of
+/// `2 r_fit sin(turn / 2)` across the axis; `n` copies `360 / n` degrees apart on a flat belt
+/// keep that chord at `r_fit sin(turn / 2) / sin(pi / n)`. The fit's rise is not part of the
+/// chord kept, as the belt has none.
+#[must_use]
+pub fn chord_radius_nm(fit_radius_nm: f64, turn_deg: f64, n: usize) -> f64 {
+    let half = (0.5 * turn_deg.to_radians()).sin().abs();
+    fit_radius_nm * half / (std::f64::consts::PI / n as f64).sin()
+}
+
+/// Whether a chord radius is the fit's own within [`BELT_CHORD_SKIP_FRAC`].
+#[must_use]
+pub fn chord_is_fit(fit_radius_nm: f64, chord_radius_nm: f64) -> bool {
+    (chord_radius_nm - fit_radius_nm).abs() <= BELT_CHORD_SKIP_FRAC * fit_radius_nm
 }
 
 /// A flat belt start ([`belt_poses`]): the join fit's screw, and the radius used.
@@ -520,6 +586,10 @@ pub struct Belt {
     pub join_rise_nm: f64,
     /// Copy 0's centroid from the axis as the join fit places it, nm.
     pub natural_radius_nm: f64,
+    /// The radius that keeps the fit's chord at this many copies ([`chord_radius_nm`]), nm.
+    pub chord_radius_nm: f64,
+    /// Which radius the belt was asked for.
+    pub radius: BeltRadius,
     /// The belt's radius, nm.
     pub radius_nm: f64,
 }
@@ -528,15 +598,15 @@ pub struct Belt {
 /// (`poses[1]` after `poses[0]`) is a screw; the belt turns copy 0, as `poses[0]` places it,
 /// `k * 360 / n` degrees about that screw's axis for copy `k`, with no rise. Each copy so
 /// keeps the orientation the join gives it relative to the axis, and only the turn and the
-/// rise change. `radius_nm` first moves copy 0 straight out from the axis until its centroid
-/// (of `pos`, the copy the start is cut from) lies that far from it. `None` for fewer than
-/// three copies, a join motion with no turn, or a copy centred on the axis.
+/// rise change. Copy 0 is first moved straight out from the axis until its centroid (of
+/// `pos`, the copy the start is cut from) lies at the radius `radius` names. `None` for fewer
+/// than three copies, a join motion with no turn, or a copy centred on the axis.
 #[must_use]
 pub fn belt_poses(
     pos: &Positions,
     poses: &[(Mat3, Vec3)],
     n: usize,
-    radius_nm: Option<f64>,
+    radius: BeltRadius,
 ) -> Option<(Vec<(Mat3, Vec3)>, Belt)> {
     use crate::solve::symmetry::{rodrigues, screw_of};
     if n < 3 || poses.len() < 2 || pos.is_empty() {
@@ -553,7 +623,12 @@ pub fn belt_poses(
     if r_nat < 1e-6 {
         return None;
     }
-    let r = radius_nm.unwrap_or(r_nat);
+    let r_chord = chord_radius_nm(r_nat, phi.to_degrees(), n);
+    let r = match radius {
+        BeltRadius::Fit => r_nat,
+        BeltRadius::Chord => r_chord,
+        BeltRadius::Set(r) => r,
+    };
     let shift = scale(radial, r / r_nat - 1.0);
     let out = (0..n)
         .map(|k| {
@@ -565,6 +640,8 @@ pub fn belt_poses(
         join_turn_deg: phi.to_degrees(),
         join_rise_nm: rise,
         natural_radius_nm: r_nat,
+        chord_radius_nm: r_chord,
+        radius,
         radius_nm: r,
     };
     Some((out, belt))
@@ -607,6 +684,7 @@ fn facing_plan(
     pos: &Positions,
     key: &str,
     offset_nm: f64,
+    from: &str,
 ) -> Option<FacingPlan> {
     use crate::model::arm_swing as sw;
     let k = base.pkf.kissing_loops.iter().find(|k| k.key == key)?;
@@ -636,9 +714,8 @@ fn facing_plan(
          half's hairpin arm turned {FACING_SWING_DEG:.0} deg away from the other half, copy 1 \
          turned 180 deg about the axis perpendicular to the halves' line and to the loop's \
          outward direction, each half {offset_nm:.1} nm from the other copy's complementary \
-         half. Only the START is placed so, cut from one copy relaxed with this loop formed, \
-         in its drawn isomer and with its junctions as drawn; the build and its rests are the \
-         join fit's above"
+         half. Only the START is placed so, cut from the {from}, this loop in its drawn \
+         isomer and the junctions as drawn; the build and its rests are the join fit's above"
     );
     let mut by_key = BTreeMap::new();
     by_key.insert(key.to_string(), turns);
@@ -686,15 +763,9 @@ pub struct AssemblyPlan {
     pub copies: usize,
     /// Nucleotides in one copy.
     pub copy_nt: usize,
-    /// Which single-copy geometry the copies were fitted and placed from.
-    pub reference: &'static str,
-    /// The other single-copy geometry, when both were available — the placement it would
-    /// have produced is MEASURED and never used. Empty when only one was.
-    pub alt_reference: &'static str,
-    /// [`Self::placement`] as that other geometry implies it.
-    pub alt_placement: Vec<PlacedCopy>,
-    /// [`Self::closure`] as that other geometry implies it.
-    pub alt_closure: Vec<ClosureResidual>,
+    /// What the copies were cut from: the drawn tile, with any clasp turned for its other
+    /// isomer named.
+    pub reference: String,
     /// The joins, in declaration order.
     pub joins: Vec<JoinPlan>,
     /// Keys of loops left as the design declares them, one entry per copy instance.
@@ -713,9 +784,12 @@ pub struct AssemblyPlan {
     /// The notice saying where the copies START (a facing dimer, a ring's belt), also in
     /// `notices`; `None` when they start as placed.
     pub start_notice: Option<String>,
-    /// Where the solve starts, nm, when that is not the case's own coordinates: copies placed from
-    /// a relaxed single copy START folded while every rest is built from the drawn copy, so no
-    /// internal strain is erased. `None` when the copies are cut from the drawn geometry.
+    /// The belt the copies start on, when they do: the fit's radius and turn the ring-start
+    /// search reads the chord start from.
+    pub belt: Option<Belt>,
+    /// Where the solve starts, nm, when that is not the case's own coordinates (a facing or belt
+    /// start, swung arms, a clasp turned for its other isomer, a lattice); every rest is built
+    /// from the drawn tile either way. `None` when the copies start as placed.
     pub start_nm: Option<Positions>,
     /// The lattice the joins were generated from, when they were; what
     /// `analysis::lattice_score` scores the relaxed structure against.
@@ -752,6 +826,7 @@ pub fn replicate(
         spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
     let mut duplex_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut synthesised: Vec<KissingLoop> = Vec::new();
+    let mut site_notices: Vec<String> = Vec::new();
     if popts.palindromic_sites {
         let unpaired = crate::io::pyfurnace_pk::classify_unpaired(&base.pkf);
         for (u, (_, raw)) in unpaired.iter().zip(base.pkf.incomplete.iter()) {
@@ -761,7 +836,7 @@ pub fn replicate(
             // Both cases that locate a duplex are usable. A UNIQUELY PARTNERED loop's site is built
             // from ITS OWN core; which loop and copy it pairs is the join list's to say, and pairing
             // it inside one copy would fold the tile shut.
-            let Some((a, _)) = u.range else { continue };
+            let Some((a, b)) = u.range else { continue };
             // The REGISTER follows the arm type, from where the paired core sits in the declared loop
             // (`flanks` = unpaired nucleotides 5' and 3' of the core): a palindromic cap with its SHORTER
             // flank 5' is the INVERTED kissing loop (linker + ideal duplex + linker, coaxial stack
@@ -776,7 +851,17 @@ pub fn replicate(
                 Some(crate::io::pyfurnace_pk::UnpairedKlMatch::Unique { bp, flanks, .. }) => {
                     ((a + flanks.0, a + flanks.0 + bp - 1), false)
                 }
-                _ => continue,
+                // The sequence decides nothing (placeholder letters, several equal partners,
+                // no complement, no sequence line): the join list names the partner, so the
+                // whole declared range pairs, as a declared loop of that length would.
+                _ => {
+                    site_notices.push(format!(
+                        "joined site {:?} ({a}-{b}): its sequence names no partner, so the join \
+                         list's partner pairs the whole declared range",
+                        u.key
+                    ));
+                    ((a, b), false)
+                }
             };
             synthesised.push(KissingLoop::from_ranges(
                 u.key.clone(),
@@ -811,34 +896,18 @@ pub fn replicate(
     }
 
     // ── placement ────────────────────────────────────────────────────────────
-    // The copy the assembly is cut from, and the one it is not. Both are placed from;
-    // only the first places the copies.
-    let built = base.conf.clone();
-    let relaxed = match popts.relaxed {
-        Some(r) if r.len() == l => Some(reoriented(base, r)),
-        Some(r) => {
-            return Err(Error::Inconsistent(format!(
-                "the single-copy reference geometry has {} nucleotide(s) and the design has \
-                 {l}; a placement cannot read one against the other",
-                r.len()
-            )))
-        }
-        None if popts.use_relaxed => {
-            return Err(Error::Inconsistent(
-                "assembly_reference asks the copies to be placed from a relaxed single copy \
-                 and no such solve was supplied, so there is nothing to fit onto"
-                    .into(),
-            ))
-        }
-        None => None,
-    };
-    let (conf, other, reference, alt_reference) = match (popts.use_relaxed, relaxed) {
-        (true, Some(r)) => (r, Some(built), "relaxed", "built"),
-        (false, Some(r)) => (built, Some(r), "built", "relaxed"),
-        (false, None) => (built, None, "built", ""),
-        (true, None) => unreachable!("the None arm above returns"),
-    };
+    // Every copy is cut from the drawn tile. A clasp named in `clasp_isomer_other` starts with
+    // its hairpins turned on the drawn tile for the other isomer: the copies are placed and
+    // started from that turned tile, and built from the drawn one, so every rest is drawn.
     let isomer = crate::model::clasp::isomer_keys(popts.isomer_other);
+    let (src, isomer_turns) = isomer_start(base, &isomer)?;
+    let cut_from = if isomer_turns.is_empty() {
+        "drawn tile".to_string()
+    } else {
+        let mut keys: Vec<&str> = isomer_turns.iter().map(|t| t.key.as_str()).collect();
+        keys.dedup();
+        format!("drawn tile with loop(s) {} turned for the other isomer", keys.join(", "))
+    };
     let geoms = join_geometry(&spec.joins, &declared, &duplex_keys, &isomer)?;
     let unstacked_loops: Vec<String> =
         geoms.iter().filter(|g| g.source == "ideal duplex").map(|g| g.key.clone()).collect();
@@ -846,46 +915,35 @@ pub fn replicate(
     // partner slot is the tile's own other half and the copies start on top of each other.
     let mut swing_notices = Vec::new();
     let swing = if spec.lattice.is_none() && n > 1 {
-        swing_plan(base, &conf.pos_nm(), spec, &geoms, popts.place_all_joins, &mut swing_notices)
+        swing_plan(base, &src, spec, &geoms, popts.place_all_joins, &mut swing_notices)
     } else {
         None
     };
-    let place_pos = swing.as_ref().map_or_else(|| conf.pos_nm(), |s| s.template.clone());
+    let place_pos = swing.as_ref().map_or_else(|| src.clone(), |s| s.template.clone());
     let mut place = place_copies(&place_pos, n, &geoms, popts.place_all_joins)?;
     place.notices.extend(swing_notices);
-    // A facing dimer STARTS facing; the build, its rests and the placement above are the join
-    // fit's as for any assembly. The facing copy is brought into the placed copy 0's frame.
-    let facing = match (facing_site(spec), popts.facing_from) {
-        (Some(key), Some(f)) if popts.facing && f.len() == l => {
-            let from: Vec<Vec3> = f.rows().collect();
-            let to: Vec<Vec3> = conf.pos_nm().rows().collect();
-            let (r, t) = rigid_align(&from, &to);
-            let aligned = Positions::from_rows(
-                &from.iter().map(|&p| add(mat_vec(&r, p), t)).collect::<Vec<_>>(),
-            );
+    // A facing dimer STARTS facing, cut from the tile the copies are placed from; the build, its
+    // rests and the placement above are the join fit's as for any assembly.
+    // The facing geometry seats the joined loop in its isomer itself, so its own hairpins
+    // start as drawn; any other clasp named for its other isomer is turned.
+    let facing = match facing_site(spec) {
+        Some(key) if popts.facing => {
+            let others: Vec<&str> = isomer.iter().copied().filter(|k| *k != key).collect();
+            let (fsrc, fturns) = isomer_start(base, &others)?;
+            let from = if fturns.is_empty() {
+                "drawn tile".to_string()
+            } else {
+                format!("drawn tile with loop(s) {} turned for the other isomer", others.join(", "))
+            };
             facing_plan(
                 base,
-                &aligned,
+                &fsrc,
                 key,
                 popts.facing_offset_nm.unwrap_or(FACING_OFFSET_UNSEARCHED_NM),
+                &from,
             )
         }
         _ => None,
-    };
-    // The other geometry is placed only to be COMPARED against, so a failure there is
-    // reported rather than ending the build.
-    let alt = match other.as_ref() {
-        Some(c) => match place_copies(&c.pos_nm(), n, &geoms, popts.place_all_joins) {
-            Ok(a) => Some(a),
-            Err(e) => {
-                place.notices.push(format!(
-                    "the {alt_reference} single copy could not be placed for comparison ({e}); \
-                     the placement from the {reference} copy is unaffected"
-                ));
-                None
-            }
-        },
-        None => None,
     };
     // A single ring of three or more copies joined alike STARTS on a flat belt about the
     // join fit's screw axis; the walk's poses stay the build's, so its rests keep the joins
@@ -898,14 +956,13 @@ pub fn replicate(
         && spec.is_single_ring()
         && not_a_ring(n, false, spec.joins.iter().map(|j| (&j.a, &j.b))).is_none()
     {
-        let src = conf.pos_nm();
         let open = swing
             .as_ref()
             .and_then(|_| place_copies(&src, n, &geoms, popts.place_all_joins).ok())
-            .and_then(|p| belt_poses(&src, &p.poses, n, popts.belt_radius_nm))
+            .and_then(|p| belt_poses(&src, &p.poses, n, popts.belt_radius))
             .map(|(p, b)| (p, b, false));
         open.or_else(|| {
-            belt_poses(&place_pos, &place.poses, n, popts.belt_radius_nm)
+            belt_poses(&place_pos, &place.poses, n, popts.belt_radius)
                 .map(|(p, b)| (p, b, swing.is_some()))
         })
     } else {
@@ -964,43 +1021,28 @@ pub fn replicate(
     let (mut com, mut a1, mut a3) = (Vec::new(), Vec::new(), Vec::new());
     let mut start_nm: Option<Positions> = None;
     let mut start_notice: Option<String> = None;
-    if popts.use_relaxed {
-        // Placed and started from the relaxed copy; BUILT from the drawn copy, rigidly
-        // aligned onto the relaxed one so the two coordinate sets sit together.
-        let relaxed_nm = conf.pos_nm();
-        let drawn: Vec<Vec3> = base.conf.pos_nm().rows().collect();
-        let folded: Vec<Vec3> = relaxed_nm.rows().collect();
-        let (ra, ta) = rigid_align(&drawn, &folded);
-        let mut start = Vec::with_capacity(n * l);
-        for k in 0..n {
-            let (rot, tr) = place.poses[k];
-            let r = matmul(&rot, &ra);
-            let t_ox = scale(add(mat_vec(&rot, ta), tr), 1.0 / crate::units::OXU_TO_NM);
-            for i in 0..l {
-                com.push(add(mat_vec(&r, base.conf.com.row(i)), t_ox));
-                a1.push(mat_vec(&r, base.conf.a1.row(i)));
-                a3.push(mat_vec(&r, base.conf.a3.row(i)));
-                start.push(add(mat_vec(&rot, relaxed_nm.row(i)), tr));
-            }
-        }
-        start_nm = Some(Positions::from_rows(&start));
-    } else {
-        for k in 0..n {
-            let (rot, tr) = place.poses[k];
-            let tr_ox = scale(tr, 1.0 / crate::units::OXU_TO_NM);
-            for i in 0..l {
-                com.push(add(mat_vec(&rot, conf.com.row(i)), tr_ox));
-                a1.push(mat_vec(&rot, conf.a1.row(i)));
-                a3.push(mat_vec(&rot, conf.a3.row(i)));
-            }
+    for k in 0..n {
+        let (rot, tr) = place.poses[k];
+        let tr_ox = scale(tr, 1.0 / crate::units::OXU_TO_NM);
+        for i in 0..l {
+            com.push(add(mat_vec(&rot, base.conf.com.row(i)), tr_ox));
+            a1.push(mat_vec(&rot, base.conf.a1.row(i)));
+            a3.push(mat_vec(&rot, base.conf.a3.row(i)));
         }
     }
-    let folded_start = start_nm.is_some();
+    // A clasp turned for its other isomer starts so; the turn is rigid within each hairpin
+    // and leaves the drawn tile's frame, so the copies' poses carry it unchanged.
+    if !isomer_turns.is_empty() {
+        let rows: Vec<Vec3> = (0..n)
+            .flat_map(|k| (0..l).map(move |i| (k, i)))
+            .map(|(k, i)| apply(place.poses[k], src.row(i)))
+            .collect();
+        start_nm = Some(Positions::from_rows(&rows));
+    }
     if let Some(sw) = &swing {
         // Each copy starts with the arms of the loops IT joins turned; a copy that keeps one
         // of those loops closed keeps its arms as drawn.
         let claimed = spec.claimed();
-        let src = conf.pos_nm();
         let mut rows = Vec::with_capacity(n * l);
         for k in 0..n {
             let turns: Vec<crate::model::arm_swing::Turn> = sw
@@ -1019,7 +1061,6 @@ pub fn replicate(
     if let Some((poses, b, swung)) = &belt {
         // Each copy as the belt was read on: its arms turned for the loops it joins when the
         // swung copy gave the screw.
-        let src = conf.pos_nm();
         let claimed = spec.claimed();
         let mut rows = Vec::with_capacity(n * l);
         for (k, pose) in poses.iter().enumerate().take(n) {
@@ -1047,17 +1088,27 @@ pub fn replicate(
         } else {
             "with its joined loops open, the arms as that copy holds them"
         };
-        let how = if (b.radius_nm - b.natural_radius_nm).abs() < 1e-9 {
-            "the radius the join fit gives it".to_string()
-        } else {
-            format!("assembly_belt_radius_nm; the join fit gives {:.2} nm", b.natural_radius_nm)
+        let how = match b.radius {
+            BeltRadius::Fit => format!(
+                "the radius the join fit gives it; the radius keeping the fit's copy-to-copy \
+                 chord at {n} copies is {:.2} nm",
+                b.chord_radius_nm
+            ),
+            BeltRadius::Chord => format!(
+                "the radius keeping the join fit's copy-to-copy chord at {n} copies \
+                 (assembly_belt_chord); the fit's own radius is {:.2} nm",
+                b.natural_radius_nm
+            ),
+            BeltRadius::Set(_) => {
+                format!("assembly_belt_radius_nm; the join fit gives {:.2} nm", b.natural_radius_nm)
+            }
         };
         let note = format!(
             "the {n} copies START on a flat belt about the join fit's screw axis (the fit turns \
              {:.1} deg and rises {:+.2} nm per copy): copy k is copy 0 turned k x {:.1} deg \
              about that axis with no rise, each copy keeping the orientation the join gives it, \
              copy 0's centroid {:.2} nm from the axis ({how}). Only the START is placed so, cut \
-             from the {reference} copy {arms}; the build and its rests are the join fit's above",
+             from the {cut_from} {arms}; the build and its rests are the join fit's above",
             b.join_turn_deg,
             b.join_rise_nm,
             360.0 / n as f64,
@@ -1066,6 +1117,7 @@ pub fn replicate(
         place.notices.push(note.clone());
         start_notice = Some(note);
     }
+    let facing_started = facing.as_ref().map(|(_, _, note)| note.clone());
     if let Some((plan, poses, note)) = &facing {
         let mut rows = Vec::with_capacity(n * l);
         for pose in poses.iter().take(n) {
@@ -1095,50 +1147,30 @@ pub fn replicate(
             }
             Positions::from_rows(&rows)
         };
-        let staged = match (lat.template, popts.lattice_template) {
-            (crate::model::lattice::Template::Staged, Some(s)) if s.len() == l => {
-                let sc = reoriented(base, s);
-                let sp = place_copies(&sc.pos_nm(), n, &geoms, popts.place_all_joins)?;
-                Some(posed(&sc.pos_nm(), &sp.poses))
-            }
-            (crate::model::lattice::Template::Staged, _) => {
-                place.notices.push(
-                    "no staged single copy was solved, so the lattice start is built from the \
-                     fully relaxed copy instead"
-                        .to_string(),
-                );
-                None
-            }
-            _ => None,
-        };
-        let placed = match (lat.template, staged) {
-            (_, Some(p)) => p,
-            (
-                crate::model::lattice::Template::Staged | crate::model::lattice::Template::Folded,
-                None,
-            ) => match &start_nm {
-                Some(s) => s.clone(),
-                None => posed(&conf.pos_nm(), &place.poses),
-            },
-            (crate::model::lattice::Template::Drawn, None) => {
-                let drawn = base.conf.pos_nm();
-                if !popts.use_relaxed {
-                    posed(&drawn, &place.poses)
-                } else if let Some(a) = alt.as_ref() {
-                    posed(&drawn, &a.poses)
-                } else {
-                    place.notices.push(
-                        "the drawn tile could not be placed on its own, so the lattice start \
-                         reads its steps from the relaxed copy's placement"
+        // The lattice style's template: the drawn tile (or turned for an isomer), or the one copy
+        // taken through the pre-relax ramps when the lattice asks for `staged`. A staged template
+        // that was not solved is refused, never replaced.
+        let placed =
+            match lat.template {
+                crate::model::lattice::Template::Drawn => posed(&src, &place.poses),
+                crate::model::lattice::Template::Staged => match popts.lattice_template {
+                    Some(s) if s.len() == l => {
+                        let sc = reoriented(base, s);
+                        let sp = place_copies(&sc.pos_nm(), n, &geoms, popts.place_all_joins)?;
+                        place.notices.push(
+                        "the lattice starts from its staged template: one copy taken through the \
+                         pre-relax ramps before the copies are placed (template = \"staged\")"
                             .to_string(),
                     );
-                    match &start_nm {
-                        Some(s) => s.clone(),
-                        None => posed(&conf.pos_nm(), &place.poses),
+                        posed(&sc.pos_nm(), &sp.poses)
                     }
-                }
-            }
-        };
+                    _ => return Err(Error::Inconsistent(
+                        "the lattice asks for its staged template (template = \"staged\") and no \
+                         staged single copy was solved, so there is nothing to start from"
+                            .into(),
+                    )),
+                },
+            };
         let ls = crate::model::lattice::lattice_start(lat, &placed, &lat.joins())?;
         place.notices.push(ls.line(lat));
         start_nm = Some(ls.pos_nm);
@@ -1227,11 +1259,12 @@ pub fn replicate(
     let strands = Strands::from_lengths(&lengths, source)?;
 
     let mut notices = base.strand_notices.clone();
+    notices.extend(site_notices);
     notices.extend(place.notices.iter().cloned());
     if n > 1 {
         notices.push(format!(
-            "{n} copies of a {l}-nucleotide design, {} strand(s) each, cut from the {reference} \
-             single-copy geometry; copy 0 keeps that geometry untransformed and every other \
+            "{n} copies of a {l}-nucleotide design, {} strand(s) each, cut from the {cut_from}, no \
+             copy relaxed first; copy 0 keeps that geometry untransformed and every other \
              copy is fitted onto the partner half of the motif its join's loop length selects \
              ({}). {} join(s) placed a copy, {} reach two already-placed copies and are \
              measured instead",
@@ -1241,23 +1274,18 @@ pub fn replicate(
             place.closure.len()
         ));
     }
-    if folded_start {
-        notices.push(
-            "the copies START from the relaxed single copy, folded, but the case is built on \
-             the drawn copy aligned onto it, so every rest read from coordinates is the drawn \
-             one and each copy keeps its own internal strain"
-                .to_string(),
-        );
+    if !isomer_turns.is_empty() && facing_started.is_none() {
+        notices.push(format!(
+            "clasp_isomer_other: {} hairpin(s) turned 180 deg about their own stems on the drawn \
+             tile before the copies were placed, a rigid turn of each hairpin; the case is built \
+             on the drawn tile, so every rest is the drawn one",
+            isomer_turns.len()
+        ));
     }
-    let (alt_placement, alt_closure) =
-        alt.map_or_else(|| (Vec::new(), Vec::new()), |a| (a.placement, a.closure));
     let plan = AssemblyPlan {
         copies: n,
         copy_nt: l,
-        reference,
-        alt_reference,
-        alt_placement,
-        alt_closure,
+        reference: cut_from,
         joins,
         intra_keys,
         placement: place.placement,
@@ -1266,6 +1294,7 @@ pub fn replicate(
         motif_sources: place.motif_sources,
         notices: notices.clone(),
         start_notice,
+        belt: belt.as_ref().map(|(_, b, _)| *b),
         start_nm,
         lattice: spec.lattice.clone(),
     };
@@ -1294,6 +1323,41 @@ pub fn replicate(
         unstacked_loops,
     };
     Ok((inputs, plan))
+}
+
+/// The drawn tile, nm, with the hairpins carrying each half of every loop named in `isomer` (the
+/// `clasp_isomer_other` keys) turned 180 degrees about their own stems for the other isomer, as
+/// a single copy starts ([`crate::model::clasp::other_isomer_start`]); the drawn tile and no
+/// turn when none is named. A rigid turn of each hairpin, on stems read from the drawn pairs
+/// with every kissing loop's pairs left out.
+///
+/// # Errors
+/// [`Error::Inconsistent`] for a key the design does not declare.
+fn isomer_start(
+    base: &CaseInputs,
+    isomer: &[&str],
+) -> Result<(Positions, Vec<crate::model::clasp::HairpinTurn>)> {
+    let drawn = base.conf.pos_nm();
+    if isomer.is_empty() {
+        return Ok((drawn, Vec::new()));
+    }
+    let loops = &base.pkf.kissing_loops;
+    if let Some(k) = isomer.iter().find(|k| !loops.iter().any(|l| l.key == **k)) {
+        let declared: Vec<&str> = loops.iter().map(|l| l.key.as_str()).collect();
+        return Err(Error::Inconsistent(format!(
+            "clasp_isomer_other names loop {k:?}, which the design does not declare; its loops \
+             are {declared:?}"
+        )));
+    }
+    let kl_pairs: BTreeSet<(usize, usize)> =
+        loops.iter().flat_map(|k| k.pairs.iter().map(|&(a, b)| norm_pair(a, b))).collect();
+    let stem_pairs: Vec<(usize, usize)> =
+        base.pairs.iter().copied().filter(|&(a, b)| !kl_pairs.contains(&norm_pair(a, b))).collect();
+    let segments =
+        crate::solve::rigid::helix_segments(&stem_pairs, crate::model::build::SEGMENT_MIN_BP);
+    let named: Vec<&KissingLoop> =
+        loops.iter().filter(|l| isomer.contains(&l.key.as_str())).collect();
+    Ok(crate::model::clasp::other_isomer_start(&drawn, &segments, &named, 180.0))
 }
 
 /// The design's configuration with its sites moved onto `relaxed` (nm in, oxDNA units out);
@@ -1465,8 +1529,9 @@ fn swing_plan(
     let joined_across = |key: &str| {
         spec.joins.iter().any(|j| j.a.copy != j.b.copy && (j.a.site == key || j.b.site == key))
     };
-    // A loop the tile closes on itself, by the loop-role rule's own measure: drawn within
-    // `OPEN_LOOP_NM`, whether drawn closed or a clasp the relax pulls shut. In a relaxed
+    // A loop the tile closes on itself, by the `"drawn"` loop-role rule's measure: drawn within
+    // `OPEN_LOOP_NM`, whether drawn closed or a clasp the relax pulls shut. A geometric test of
+    // where the copies START, so it does not follow the role in force. In a relaxed
     // reference the joined loop was left unrestrained, so its halves may have drifted while the
     // copies would still start on top of each other.
     let sites: Vec<&KissingLoop> = base
@@ -2006,6 +2071,81 @@ fn replicate_export(
         // Seated on the tile before it was copied.
         seats: Vec::new(),
     }
+}
+
+/// The joins of an alternating 2-fold strip of `copies` copies: copy `k` joins copy `k + 1`
+/// through `sites[k % sites.len()]` both ways (`k`'s forward half to `k + 1`'s reverse half of
+/// that loop, and `k + 1`'s forward half to `k`'s), the partner on the other copy being
+/// `partners[site]` when named. Each step's two joins are a 2-fold interface, and successive
+/// steps use different sites, so the strip runs on where a head-to-tail chain would fold back
+/// onto itself.
+#[must_use]
+pub fn strip_joins(
+    copies: usize,
+    sites: &[String],
+    partners: &BTreeMap<String, String>,
+) -> Vec<Join> {
+    if sites.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(2 * copies.saturating_sub(1));
+    for k in 0..copies.saturating_sub(1) {
+        let s = &sites[k % sites.len()];
+        let p = partners.get(s).unwrap_or(s);
+        out.push(Join {
+            a: JoinSite { copy: k, site: s.clone() },
+            b: JoinSite { copy: k + 1, site: p.clone() },
+        });
+        out.push(Join {
+            a: JoinSite { copy: k + 1, site: s.clone() },
+            b: JoinSite { copy: k, site: p.clone() },
+        });
+    }
+    out
+}
+
+/// Nucleotide pairs of different copies closer than the report's clash distance at `start`,
+/// counted per copy pair: `((copy a, copy b), n)`, `a < b`, most first. Base pairs (joins
+/// formed at the start) are not counted.
+#[must_use]
+pub fn start_overlap(
+    start: &Positions,
+    pairs: &[(usize, usize)],
+    copy_nt: usize,
+) -> Vec<((usize, usize), usize)> {
+    let mut by: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for c in crate::analysis::report::clashes(start, pairs) {
+        let (a, b) = (c.i / copy_nt, c.j / copy_nt);
+        if a != b {
+            *by.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let mut out: Vec<((usize, usize), usize)> = by.into_iter().collect();
+    out.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    out
+}
+
+/// The notice [`start_overlap`] gives: none, or the count and the worst copy pairs.
+#[must_use]
+pub fn start_overlap_line(start: &Positions, pairs: &[(usize, usize)], copy_nt: usize) -> String {
+    let o = start_overlap(start, pairs, copy_nt);
+    let n: usize = o.iter().map(|(_, k)| k).sum();
+    if n == 0 {
+        return format!(
+            "start overlap: none (no nucleotide within {:.2} nm of another copy's)",
+            crate::analysis::report::CLASH_CUTOFF_NM
+        );
+    }
+    let worst: Vec<String> =
+        o.iter().take(4).map(|((a, b), k)| format!("copies {a}-{b}: {k}")).collect();
+    format!(
+        "start overlap: {n} nucleotide pair(s) of different copies within {:.2} nm where the relax \
+         starts ({}){}; copies placed through each other start in a minimum the relax may not \
+         leave",
+        crate::analysis::report::CLASH_CUTOFF_NM,
+        worst.join(", "),
+        if o.len() > 4 { ", ..." } else { "" }
+    )
 }
 
 #[cfg(test)]

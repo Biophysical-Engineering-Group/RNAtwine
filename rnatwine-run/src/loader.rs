@@ -127,7 +127,7 @@ pub fn load_and_solve_paths(
     // The one build-options constructor every solve uses, so the viewer builds the case
     // the solver does.
     let files = crate::session::DesignFiles::discover(dat)?;
-    let opts = crate::session::build_options(&files, flags, refs.as_ref(), 1)?;
+    let opts = crate::session::build_options(&files, flags, refs.as_ref(), None)?;
 
     let t0 = std::time::Instant::now();
     let mut case =
@@ -168,9 +168,9 @@ pub fn load_built_only(name: &str) -> Result<Loaded> {
 }
 
 /// The assembly `spec` of `files`' design as a scene at `pos` (every copy, assembled order,
-/// nm), or at the placed drawing when `pos` is `None`, with the positions it is drawn at. For
-/// a view only: the copies are placed from the drawn copy, with no one-copy solve, so the
-/// scene's own start geometry is not the one an assembled relax would build.
+/// nm), or at the placed drawing when `pos` is `None`, with the positions it is drawn at. The
+/// copies are placed from the drawn tile as an assembled relax builds them (a lattice that asks
+/// for its staged template solves that one copy first).
 ///
 /// # Errors
 /// When the design or the assembly does not build, or `pos` has another nucleotide count.
@@ -184,9 +184,11 @@ pub fn assembled_scene_at(
     let t0 = std::time::Instant::now();
     let inputs =
         rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
-    let mut opts = crate::session::build_options(files, flags, reference, spec.copies)?;
+    let mut opts = crate::session::build_options(files, flags, reference, Some(spec))?;
     opts.junction_pivots = spec.pivots.clone();
-    let popts = crate::session::copy_reference(flags, None);
+    let staged = crate::session::staged_template(files, flags, reference, spec)?;
+    let mut popts = crate::session::placement_options(flags);
+    popts.lattice_template = staged.as_ref().map(|b| &b.pos);
     let case = rnatwine_core::model::build::build_case_assembled(&inputs, spec, &opts, popts)
         .with_context(|| format!("build_case_assembled({})", files.name))?;
     let at = pos.cloned().unwrap_or_else(|| case.pos_built.clone());
@@ -276,7 +278,7 @@ pub fn load_built_with_positions(
     refs: Option<&(PathBuf, PathBuf)>,
 ) -> Result<(Loaded, rnatwine_core::geom::Positions)> {
     let name = files.name.as_str();
-    let opts = crate::session::build_options(files, flags, refs, 1)?;
+    let opts = crate::session::build_options(files, flags, refs, None)?;
     let t0 = std::time::Instant::now();
     let mut case = build_case(&files.dat, &files.forces, &files.txt, &opts)
         .with_context(|| format!("build_case({name})"))?;

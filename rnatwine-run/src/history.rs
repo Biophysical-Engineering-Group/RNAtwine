@@ -287,6 +287,11 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
             (rb.kl_formed_n(), rb.kl_total()),
         ),
         cnt("hard clashes (<0.45 nm)", ra.n_clashes_045, rb.n_clashes_045),
+        frac(
+            "flipped steps (handedness)",
+            (ra.steps.flipped.len(), ra.steps.n_steps),
+            (rb.steps.flipped.len(), rb.steps.n_steps),
+        ),
         cnt("close contacts (<0.60 nm)", ra.clash_pairs.len(), rb.clash_pairs.len()),
         num("RMSD from built, nm", ra.rmsd_nm, rb.rmsd_nm, 6),
         frac(

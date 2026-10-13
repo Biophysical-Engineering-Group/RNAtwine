@@ -463,136 +463,28 @@ fn a_two_copy_dimer_is_two_molecules_with_both_sites_joined() {
     assert_eq!(out.strands.len(), 2);
 }
 
-/// The fixture's own coordinates with the two pseudoknot ends bent out of the plane:
-/// a stand-in for a relaxed copy, whose corners have moved and whose connectors have not
-/// been pulled onto anything.
-fn bent_reference() -> Positions {
-    let base = fixture();
-    let mut rows: Vec<Vec3> = (0..N).map(|i| base.conf.com.row(i)).collect();
-    for (i, r) in rows.iter_mut().enumerate() {
-        if !(3..=16).contains(&i) {
-            r[2] += 0.8;
-        }
-    }
-    Positions::from_rows(&rows)
-}
-
 #[test]
-fn the_relaxed_reference_places_the_copies_and_the_built_one_is_kept_as_a_measurement() {
+fn every_copy_is_cut_from_the_drawn_tile() {
     let base = fixture();
-    let relaxed = bent_reference();
-    let popts = PlacementOptions {
-        use_relaxed: true,
-        relaxed: Some(&relaxed),
-        expand: false,
-        palindromic_sites: false,
-        join_duplex: true,
-        place_all_joins: false,
-        lattice_template: None,
-        isomer_other: "",
-        ..PlacementOptions::default()
-    };
-    let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
-    assert_eq!(plan.reference, "relaxed");
-    assert_eq!(plan.alt_reference, "built");
-    // Copy 0 STARTS as the reference itself, untransformed: the solve begins from the
-    // geometry the copies were fitted from.
-    let start = plan.start_nm.as_ref().expect("a relaxed reference supplies the start");
-    assert_eq!(start.len(), out.conf.n());
-    for i in 0..N {
-        let d = crate::geom::norm(sub(start.row(i), relaxed.row(i)));
-        assert!(d < 1e-9, "copy 0 nucleotide {i} starts {d:e} nm off the reference");
-    }
-    // But the case is BUILT on the drawn copy, rigidly aligned onto the reference, so
-    // every rest read from coordinates is the drawn one: copy 0's internal distances are
-    // the design's own, not the bent reference's.
-    let drawn = base.conf.pos_nm();
-    let built = out.conf.pos_nm();
-    for (i, j) in [(0, N - 1), (1, N / 2), (3, N - 4)] {
-        let want = crate::geom::norm(sub(drawn.row(i), drawn.row(j)));
-        let got = crate::geom::norm(sub(built.row(i), built.row(j)));
-        assert!((want - got).abs() < 1e-9, "copy 0 {i}-{j}: built {got} vs drawn {want}");
-    }
-    // The built geometry is still placed from, and it says something different — that
-    // difference is the whole reason the reference is a choice.
-    assert_eq!(plan.alt_placement.len(), plan.placement.len());
-    let turn = |p: &[PlacedCopy]| p.iter().filter_map(|c| c.from.map(|_| c.turn_deg)).sum::<f64>();
-    assert!(
-        (turn(&plan.placement) - turn(&plan.alt_placement)).abs() > 1e-6,
-        "the two references implied the same placement, so the fixture bends nothing"
-    );
-}
-
-#[test]
-fn the_built_reference_keeps_the_relaxed_one_as_the_measurement() {
-    let base = fixture();
-    let relaxed = bent_reference();
-    let popts = PlacementOptions {
-        use_relaxed: false,
-        relaxed: Some(&relaxed),
-        expand: false,
-        palindromic_sites: false,
-        join_duplex: true,
-        place_all_joins: false,
-        lattice_template: None,
-        isomer_other: "",
-        ..PlacementOptions::default()
-    };
-    let (out, plan) = replicate(&base, &ring(4), popts).expect("a ring");
-    assert_eq!(plan.reference, "built");
-    assert_eq!(plan.alt_reference, "relaxed");
+    let (out, plan) = replicate(&base, &ring(4), PlacementOptions::default()).expect("a ring");
+    assert_eq!(plan.reference, "drawn tile");
+    // Copy 0 is the drawn tile itself, untransformed.
     for i in 0..N {
         let d = crate::geom::norm(sub(out.conf.pos_nm().row(i), base.conf.pos_nm().row(i)));
-        assert!(d < 1e-9, "copy 0 nucleotide {i} is {d:e} nm off the built geometry");
+        assert!(d < 1e-9, "copy 0 nucleotide {i} is {d:e} nm off the drawn tile");
     }
-    assert!(!plan.alt_placement.is_empty(), "the relaxed placement was not measured");
+    assert!(plan
+        .notices
+        .iter()
+        .any(|n| n.contains("cut from the drawn tile, no copy relaxed first")));
 }
 
 #[test]
-fn with_no_reference_at_all_only_the_built_placement_exists() {
+fn a_clasp_named_for_its_other_isomer_must_be_a_loop_the_design_declares() {
     let base = fixture();
-    let (_, plan) = replicate(&base, &ring(3), PlacementOptions::default()).expect("a ring");
-    assert_eq!(plan.reference, "built");
-    assert_eq!(plan.alt_reference, "");
-    assert!(plan.alt_placement.is_empty() && plan.alt_closure.is_empty());
-}
-
-#[test]
-fn asking_to_place_from_a_relaxed_copy_that_was_never_solved_is_refused() {
-    let base = fixture();
-    let popts = PlacementOptions {
-        use_relaxed: true,
-        relaxed: None,
-        expand: false,
-        palindromic_sites: false,
-        join_duplex: true,
-        place_all_joins: false,
-        lattice_template: None,
-        isomer_other: "",
-        ..PlacementOptions::default()
-    };
-    let e = replicate(&base, &ring(3), popts).expect_err("no geometry to fit onto");
-    let e = e.to_string();
-    assert!(e.contains("assembly_reference"), "the message does not name the flag: {e}");
-}
-
-#[test]
-fn a_reference_with_the_wrong_nucleotide_count_is_refused_naming_both() {
-    let base = fixture();
-    let short = Positions::from_rows(&(0..N - 1).map(|i| base.conf.com.row(i)).collect::<Vec<_>>());
-    let popts = PlacementOptions {
-        use_relaxed: true,
-        relaxed: Some(&short),
-        expand: false,
-        palindromic_sites: false,
-        join_duplex: true,
-        place_all_joins: false,
-        lattice_template: None,
-        isomer_other: "",
-        ..PlacementOptions::default()
-    };
-    let e = replicate(&base, &ring(3), popts).expect_err("a mismatched reference").to_string();
-    assert!(e.contains("19") && e.contains("20"), "both counts must be named: {e}");
+    let popts = PlacementOptions { isomer_other: "z", ..PlacementOptions::default() };
+    let e = replicate(&base, &ring(3), popts).expect_err("loop z is not declared").to_string();
+    assert!(e.contains("clasp_isomer_other") && e.contains("\"z\""), "{e}");
 }
 
 /// A tile whose only connectors are half-declared palindromic loops: three identical
@@ -658,8 +550,6 @@ fn a_join_on_a_palindromic_half_declaration_is_refused_without_the_flag() {
         pivots: Vec::new(),
     };
     let popts = PlacementOptions {
-        use_relaxed: false,
-        relaxed: None,
         expand: false,
         palindromic_sites: false,
         join_duplex: true,
@@ -730,8 +620,6 @@ fn self_join_p1() -> AssemblySpec {
 
 fn register_opts(join_duplex: bool) -> PlacementOptions<'static> {
     PlacementOptions {
-        use_relaxed: false,
-        relaxed: None,
         expand: false,
         palindromic_sites: true,
         join_duplex,
@@ -754,8 +642,6 @@ fn a_palindromic_site_pairs_its_core_only_and_gets_a_duplex_register() {
         pivots: Vec::new(),
     };
     let popts = PlacementOptions {
-        use_relaxed: false,
-        relaxed: None,
         expand: false,
         palindromic_sites: true,
         join_duplex: true,
@@ -800,8 +686,6 @@ fn a_branch_point_may_carry_a_join_on_every_arm() {
         pivots: Vec::new(),
     };
     let popts = PlacementOptions {
-        use_relaxed: false,
-        relaxed: None,
         expand: false,
         palindromic_sites: true,
         join_duplex: true,
@@ -996,11 +880,17 @@ fn a_belt_turns_copy_0_about_the_join_screw_axis_with_no_rise() {
         let v = sub(p, c);
         norm(sub(v, scale(u, dot(v, u))))
     };
-    for want in [None, Some(7.5)] {
+    for want in [BeltRadius::Fit, BeltRadius::Set(7.5), BeltRadius::Chord] {
         let (belt, info) = belt_poses(&pos, &poses, 3, want).expect("a belt");
         assert!((info.join_turn_deg - 142.0).abs() < 1e-9, "turn {}", info.join_turn_deg);
         assert!((info.join_rise_nm + 4.0).abs() < 1e-9, "rise {}", info.join_rise_nm);
-        let r = want.unwrap_or(info.natural_radius_nm);
+        assert_eq!(info.radius, want);
+        let r = match want {
+            BeltRadius::Fit => info.natural_radius_nm,
+            BeltRadius::Set(r) => r,
+            BeltRadius::Chord => info.chord_radius_nm,
+        };
+        assert!((info.radius_nm - r).abs() < 1e-12);
         let step = rodrigues(u, 120_f64.to_radians());
         for k in 0..3 {
             let g = centroid(belt[k]);
@@ -1020,5 +910,159 @@ fn a_belt_turns_copy_0_about_the_join_screw_axis_with_no_rise() {
             assert!((a - b).abs() < 1e-12);
         }
     }
-    assert!(belt_poses(&pos, &poses, 2, None).is_none(), "a dimer is placed facing, not on a belt");
+    assert!(
+        belt_poses(&pos, &poses, 2, BeltRadius::Fit).is_none(),
+        "a dimer is placed facing, not on a belt"
+    );
+}
+
+#[test]
+fn the_chord_radius_keeps_the_fit_copy_to_copy_distance_at_every_size() {
+    // r_n = r_fit sin(turn / 2) / sin(pi / n): a fit turning 85.6 deg at 10.22 nm puts six
+    // copies 13.888 nm out.
+    assert!((chord_radius_nm(10.22, 85.6, 6) - 13.8876).abs() < 1e-3);
+    for (r_fit, turn) in [(10.22, 85.6), (4.02, 142.0), (7.0, 60.0), (3.0, 179.0)] {
+        // The fit's chord across the axis: copy 0 to copy 1 at the fit's radius and turn.
+        let fit_chord = 2.0 * r_fit * (0.5 * f64::to_radians(turn)).sin();
+        for n in 3..=12 {
+            let r = chord_radius_nm(r_fit, turn, n);
+            let belt_chord = 2.0 * r * (std::f64::consts::PI / n as f64).sin();
+            assert!((belt_chord - fit_chord).abs() < 1e-9, "n {n}: {belt_chord} vs {fit_chord}");
+        }
+        // At the size the fit's own turn closes (360 / turn copies) the two radii agree.
+        let n_nat = 360.0 / turn;
+        if (n_nat - n_nat.round()).abs() < 1e-9 && n_nat >= 3.0 {
+            let n = n_nat.round() as usize;
+            assert!((chord_radius_nm(r_fit, turn, n) - r_fit).abs() < 1e-9);
+        }
+    }
+    // Six copies of a 60-degree fit: the chord radius IS the fit's.
+    assert!((chord_radius_nm(7.0, 60.0, 6) - 7.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_chord_radius_within_one_percent_of_the_fit_is_the_fit() {
+    assert_eq!(BELT_CHORD_SKIP_FRAC, 0.01);
+    assert!(chord_is_fit(10.0, 10.0));
+    assert!(chord_is_fit(10.0, 10.099));
+    assert!(chord_is_fit(10.0, 9.901));
+    assert!(!chord_is_fit(10.0, 10.101));
+    assert!(!chord_is_fit(10.0, 9.899));
+    // A fit turning 89.5 deg: four copies sit 0.44 % inside the fit's radius, so that start is
+    // the fit's. One turning 85.6 deg: four copies 3.9 % inside, five 15.6 % outside.
+    let r4 = chord_radius_nm(10.22, 89.5, 4);
+    assert!(chord_is_fit(10.22, r4), "n = 4: {r4}");
+    assert!(!chord_is_fit(10.22, chord_radius_nm(10.22, 85.6, 4)));
+    assert!(!chord_is_fit(10.22, chord_radius_nm(10.22, 85.6, 5)));
+}
+
+#[test]
+fn a_chord_belt_keeps_the_walk_chord_between_neighbouring_copies() {
+    use crate::solve::symmetry::rodrigues;
+    // A join turning 85.6 deg about z through the origin with no rise, copy 0 at 10 nm.
+    let pos = Positions::from_rows(&[[10.0, 0.0, 0.0], [10.0, 0.2, 0.1], [10.0, -0.2, -0.1]]);
+    let u = [0.0, 0.0, 1.0];
+    let rj = rodrigues(u, 85.6_f64.to_radians());
+    let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let poses = vec![(id, [0.0; 3]), (rj, [0.0; 3])];
+    let centroid =
+        |pose: (Mat3, Vec3)| apply(pose, crate::linalg::mean(&pos.rows().collect::<Vec<_>>()));
+    let walk = norm(sub(centroid(poses[1]), centroid(poses[0])));
+    for n in [3, 5, 6, 8] {
+        let (fit, f) = belt_poses(&pos, &poses, n, BeltRadius::Fit).expect("a belt");
+        let (chord, c) = belt_poses(&pos, &poses, n, BeltRadius::Chord).expect("a belt");
+        assert!((f.natural_radius_nm - 10.0).abs() < 1e-9);
+        assert!((c.chord_radius_nm - chord_radius_nm(10.0, 85.6, n)).abs() < 1e-9);
+        let d = |b: &[(Mat3, Vec3)]| norm(sub(centroid(b[1]), centroid(b[0])));
+        assert!((d(&chord) - walk).abs() < 1e-9, "n {n}: chord belt {} vs walk {walk}", d(&chord));
+        // At the fit's radius the neighbours sit 2 r sin(pi / n) apart instead.
+        let want = 20.0 * (std::f64::consts::PI / n as f64).sin();
+        assert!((d(&fit) - want).abs() < 1e-9);
+    }
+}
+
+/// The palindromic fixture with placeholder arms that pair with nothing, each site declared
+/// over `len` nucleotides from the arm's second: the shape of a connector site named on import.
+fn placeholder_sites(lens: [usize; 3]) -> CaseInputs {
+    let mut t = palindromic_tile_arm("AAAAAAAAA");
+    for ((_, raw), (n, len)) in t.pkf.incomplete.iter_mut().zip(lens.iter().enumerate()) {
+        let a = n * 10 + 1;
+        raw.ind_fwd = vec![(a, a + len - 1)];
+    }
+    t
+}
+
+fn join_p1_p2() -> AssemblySpec {
+    AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "p1".into() },
+            b: JoinSite { copy: 1, site: "p2".into() },
+        }],
+        lattice: None,
+        pivots: Vec::new(),
+    }
+}
+
+#[test]
+fn a_join_on_sites_whose_sequence_names_no_partner_pairs_the_declared_ranges() {
+    let (inputs, plan) =
+        replicate(&placeholder_sites([7, 7, 7]), &join_p1_p2(), register_opts(false))
+            .expect("the join list names the partner");
+    let j = &plan.joins[0];
+    assert_eq!((j.key.as_str(), j.n_bp), ("p1#0->p2#1", 7));
+    let kl = inputs.pkf.kissing_loops.iter().find(|k| k.key == j.key).expect("the join's loop");
+    // p1's range 1-7 on copy 0 against p2's 11-17 on copy 1 (30 nt per copy), antiparallel.
+    assert_eq!(kl.pairs.first(), Some(&(1, 30 + 17)));
+    assert_eq!(kl.pairs.last(), Some(&(7, 30 + 11)));
+    assert!(plan.notices.iter().any(|n| n.contains("\"p1\"") && n.contains("names no partner")));
+}
+
+#[test]
+fn a_join_on_sites_of_different_lengths_is_refused() {
+    let r = replicate(&placeholder_sites([7, 6, 7]), &join_p1_p2(), register_opts(false));
+    assert!(r.is_err(), "a 7-nt half cannot pair a 6-nt half");
+}
+
+#[test]
+fn a_strip_alternates_its_sites_and_joins_each_step_both_ways() {
+    let sites = ["1".to_string(), "8".to_string()];
+    let j = strip_joins(4, &sites, &BTreeMap::new());
+    let flat: Vec<(usize, &str, usize, &str)> =
+        j.iter().map(|j| (j.a.copy, j.a.site.as_str(), j.b.copy, j.b.site.as_str())).collect();
+    assert_eq!(
+        flat,
+        [
+            (0, "1", 1, "1"),
+            (1, "1", 0, "1"),
+            (1, "8", 2, "8"),
+            (2, "8", 1, "8"),
+            (2, "1", 3, "1"),
+            (3, "1", 2, "1")
+        ]
+    );
+    let spec = AssemblySpec { copies: 4, joins: j, lattice: None, pivots: Vec::new() };
+    assert!(spec.check().is_ok(), "no half is used twice");
+    // the config shorthand writes the same list
+    let t: toml::Table = "copies = 4\n[strip]\nsites = [\"1\", \"8\"]\n".parse().unwrap();
+    assert_eq!(AssemblySpec::from_toml(&t).unwrap(), spec);
+    let one: toml::Table = "copies = 4\n[strip]\nsites = [\"1\"]\n".parse().unwrap();
+    assert!(AssemblySpec::from_toml(&one).is_err(), "a strip alternates two or more sites");
+}
+
+#[test]
+fn copies_placed_through_each_other_are_counted_at_the_start() {
+    // two 20-nt copies on parallel lines, 0.3 nm apart, then 5 nm apart
+    let rows = |gap: f64| -> Vec<[f64; 3]> {
+        (0..40).map(|i| [(i % 20) as f64 * 0.6, if i < 20 { 0.0 } else { gap }, 0.0]).collect()
+    };
+    let close = Positions::from_rows(&rows(0.3));
+    let o = start_overlap(&close, &[], 20);
+    assert_eq!(o.len(), 1);
+    assert_eq!(o[0].0, (0, 1));
+    assert!(o[0].1 >= 20, "{o:?}");
+    assert!(start_overlap_line(&close, &[], 20).contains("copies 0-1"));
+    let apart = Positions::from_rows(&rows(5.0));
+    assert!(start_overlap(&apart, &[], 20).is_empty());
+    assert!(start_overlap_line(&apart, &[], 20).starts_with("start overlap: none"));
 }

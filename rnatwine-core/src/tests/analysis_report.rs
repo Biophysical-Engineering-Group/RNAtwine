@@ -342,3 +342,94 @@ fn the_defect_count_is_strict_at_half_a_turn_and_a_one_pair_stack_reads_zero() {
     let net = stack_net_twist_deviation(&built, &more, &segs);
     assert_eq!(net[1], 0.0, "a one-pair stack has no step");
 }
+
+/// An ideal right-handed duplex of `n` pairs: strand 1 is `0..n`, strand 2 runs back from
+/// `2n - 1`, pair `k` is `(k, 2n - 1 - k)`, offset by `origin`.
+fn ideal_duplex(n: usize, radius: f64, origin: Vec3) -> (Vec<Vec3>, Vec<(usize, usize)>) {
+    let (rise, twist, groove) = (0.281_f64, 32.7_f64.to_radians(), 150_f64.to_radians());
+    let mut rows = vec![[0.0; 3]; 2 * n];
+    for k in 0..n {
+        let (a, z) = (k as f64 * twist, k as f64 * rise);
+        rows[k] = [origin[0] + radius * a.cos(), origin[1] + radius * a.sin(), origin[2] + z];
+        rows[2 * n - 1 - k] = [
+            origin[0] + radius * (a + groove).cos(),
+            origin[1] + radius * (a + groove).sin(),
+            origin[2] + z,
+        ];
+    }
+    (rows, (0..n).map(|k| (k, 2 * n - 1 - k)).collect())
+}
+
+/// Three separate duplexes of 10, 5 and 10 pairs, as one coordinate set and three segments.
+fn three_duplexes() -> (Vec<Vec3>, Vec<Vec<(usize, usize)>>) {
+    let mut rows = Vec::new();
+    let mut segments = Vec::new();
+    for (n, x) in [(10, 0.0), (5, 5.0), (10, 10.0)] {
+        let (r, p) = ideal_duplex(n, 0.85, [x, 0.0, 0.0]);
+        let off = rows.len();
+        rows.extend(r);
+        segments.push(p.iter().map(|&(i, j)| (i + off, j + off)).collect());
+    }
+    (rows, segments)
+}
+
+#[test]
+fn an_ideal_duplex_is_right_handed_at_every_step() {
+    for radius in [0.4, 0.85, 1.0] {
+        let (rows, pairs) = ideal_duplex(20, radius, [0.0; 3]);
+        let p = pos(&rows);
+        let h = step_handedness(&p, &p, &[pairs]);
+        assert_eq!((h.n_steps, h.left_built, h.flipped.len()), (19, 0, 0), "radius {radius}");
+    }
+}
+
+#[test]
+fn a_mirrored_five_pair_segment_reports_its_four_steps_and_nothing_else() {
+    let (built, segments) = three_duplexes();
+    // Mirror the middle duplex through the plane x = 5 (its own axis), in place.
+    let mut mirrored = built.clone();
+    for &(i, j) in &segments[1] {
+        for v in [i, j] {
+            mirrored[v][0] = 10.0 - mirrored[v][0];
+        }
+    }
+    let h = step_handedness(&pos(&built), &pos(&mirrored), &segments);
+    assert_eq!(h.n_steps, 9 + 4 + 9);
+    assert_eq!((h.left_built, h.left_relaxed), (0, 4));
+    assert_eq!(h.flipped.len(), 4);
+    assert!(h.flipped.iter().all(|f| f.segment == 1));
+    assert_eq!(h.by_segment(), vec![(1, segments[1][0], segments[1][3], 4)]);
+}
+
+#[test]
+fn a_sixty_degree_kink_that_opens_one_side_of_a_step_flips_nothing() {
+    // The upper ten pairs turn 60 deg about an axis normal to the helix, hinged at the
+    // helix surface so the step opens on the far side, for every hinge direction.
+    let n = 20;
+    for radius in [0.5, 0.85] {
+        let (rows, pairs) = ideal_duplex(n, radius, [0.0; 3]);
+        let upper: Vec<usize> = (10..n).flat_map(|k| [k, 2 * n - 1 - k]).collect();
+        for t in (0..360).step_by(15) {
+            let t = f64::from(t).to_radians();
+            let axis = [t.cos(), t.sin(), 0.0];
+            // Hinge point on the helix surface, on the side the turn closes.
+            let centre = [radius * t.sin(), -radius * t.cos(), 9.5 * 0.281];
+            let r = crate::solve::symmetry::rodrigues(axis, 60_f64.to_radians());
+            let mut kinked = rows.clone();
+            for &v in &upper {
+                let d = sub(rows[v], centre);
+                kinked[v] = crate::linalg::add(mat_vec(&r, d), centre);
+            }
+            let h = step_handedness(&pos(&rows), &pos(&kinked), std::slice::from_ref(&pairs));
+            assert!(h.flipped.is_empty(), "radius {radius}, hinge {:.0} deg", t.to_degrees());
+        }
+    }
+}
+
+#[test]
+fn stacked_steps_reads_pairs_either_way_round_and_skips_a_bulge() {
+    // Forward, reversed, flipped pairs; then a bulge (5:20 -> 7:19 is not a step).
+    let segs = vec![vec![(0, 10), (1, 9), (2, 8)], vec![(18, 4), (19, 3)], vec![(5, 20), (7, 19)]];
+    let steps = stacked_steps(&segs);
+    assert_eq!(steps, vec![(0, (0, 10)), (0, (1, 9)), (1, (3, 19))]);
+}

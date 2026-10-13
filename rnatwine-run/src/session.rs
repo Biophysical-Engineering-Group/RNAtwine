@@ -4,6 +4,7 @@
 //!
 //! Long-form notes: docs/app.md
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
@@ -171,6 +172,66 @@ pub struct Solved {
     pub pivots: Vec<rnatwine_core::model::junction_state::JunctionPivot>,
     /// The relax before the final crossover stage (`xo_stage`), when there was one.
     pub first_stage: Option<FirstStage>,
+    /// The kissing-loop break test (`kl_break_test`); when a loop broke, the structure above
+    /// is the tested one.
+    pub kl_break: Option<crate::klbreak::BreakReport>,
+    /// The ring-start search, when it ran: each start, its energy, and the one kept.
+    pub ring_starts: Option<RingStarts>,
+}
+
+/// Which start of a single ring's search ([`RingStart`]) a relax kept, and every start tried.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingStarts {
+    /// Every start in search order, with its final energy; `None` for a start not relaxed.
+    pub tried: Vec<(RingStart, Option<f64>)>,
+    /// The start the lowest final energy came from.
+    pub kept: RingStart,
+    /// The join fit's own belt radius and the chord radius at this size, nm; `None` when the
+    /// copies gave no belt.
+    pub radii_nm: Option<(f64, f64)>,
+}
+
+/// One start of a single ring's search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingStart {
+    /// The belt about the join fit's axis at the fit's own radius.
+    BeltFit,
+    /// The belt at the radius keeping the fit's copy-to-copy chord (`assembly_belt_chord`).
+    BeltChord,
+    /// The ring construction about the copy's smallest principal axis (`assembly_expand`).
+    Ring,
+}
+
+impl RingStart {
+    /// A short word for a table.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BeltFit => "belt-fit",
+            Self::BeltChord => "belt-chord",
+            Self::Ring => "ring",
+        }
+    }
+
+    /// What the start is.
+    #[must_use]
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::BeltFit => "belt at the join fit's radius",
+            Self::BeltChord => "belt at the chord radius",
+            Self::Ring => "ring about the copy's principal axis",
+        }
+    }
+
+    /// The flags that relax from this start alone.
+    #[must_use]
+    pub fn alone(self) -> &'static str {
+        match self {
+            Self::BeltFit => "assembly_expand = false",
+            Self::BeltChord => "assembly_expand = false, assembly_belt_chord = true",
+            Self::Ring => "assembly_belt = false",
+        }
+    }
 }
 
 /// The relax the final crossover stage started from.
@@ -187,8 +248,8 @@ pub struct FirstStage {
     pub solve_s: f64,
 }
 
-/// ONE copy relaxed under the run's own flags with the joined sites unrestrained: the
-/// `assembly_reference = "relaxed"` placement source and the per-copy strain's `E_1`.
+/// ONE copy relaxed under the run's own flags with the joined sites unrestrained: the per-copy
+/// strain's `E_1` (`assembly_strain_report`). Nothing is placed from it.
 #[derive(Debug, Clone)]
 pub struct CopyBaseline {
     /// Relaxed coordinates of the one copy, nm, in the design's own nucleotide order.
@@ -716,8 +777,8 @@ pub fn save_roles(
     Ok(p)
 }
 
-/// Every declared loop of the design and its role: given (`files.roles`), else saved,
-/// else `flags.loop_roles_default`.
+/// Every declared loop of the design, for one copy alone, and its role: given
+/// (`files.roles`), else saved, else `flags.loop_roles_default`.
 ///
 /// # Errors
 /// When the design cannot be read, its roles file is malformed, or a given or saved role
@@ -726,6 +787,35 @@ pub fn loop_roles(
     files: &DesignFiles,
     flags: &Flags,
 ) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
+    loop_roles_joined(files, flags, &BTreeSet::new())
+}
+
+/// [`loop_roles`] for a run of `assembly` (`None`: the tile alone): under `"ask"` the loops
+/// it joins across copies default to join.
+///
+/// # Errors
+/// As [`loop_roles`].
+pub fn loop_roles_for(
+    files: &DesignFiles,
+    flags: &Flags,
+    assembly: Option<&AssemblySpec>,
+) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
+    loop_roles_joined(
+        files,
+        flags,
+        &assembly.map(AssemblySpec::sites_joined_across).unwrap_or_default(),
+    )
+}
+
+/// [`loop_roles`] with the loops a run joins across copies named by key.
+///
+/// # Errors
+/// As [`loop_roles`].
+pub fn loop_roles_joined(
+    files: &DesignFiles,
+    flags: &Flags,
+    joined: &BTreeSet<String>,
+) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
     let saved = read_saved_roles(files)?;
     rnatwine_core::model::loop_roles::resolve(
@@ -733,12 +823,86 @@ pub fn loop_roles(
         flags.loop_roles_default,
         saved.as_ref(),
         files.roles.as_ref(),
+        joined,
     )
     .with_context(|| format!("loop roles for {}", files.name))
 }
 
-/// The build options for `copies` copies of `files` under `flags`: the flag-carried
-/// choices and the loop roles. The ONE constructor every build goes through.
+/// A solve refused because kissing loops have no role (`loop_roles_default = "ask"`): the
+/// design and one line per loop ([`rnatwine_core::model::loop_roles::undecided_lines`]).
+/// Its message names the ways to give them one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UndecidedLoops {
+    /// The design's name.
+    pub design: String,
+    /// The undecided loops' keys, in declaration order.
+    pub keys: Vec<String>,
+    /// One line per loop: key, halves, drawn distance.
+    pub lines: Vec<String>,
+}
+
+impl std::fmt::Display for UndecidedLoops {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use rnatwine_core::model::loop_roles::CLOSE_LOOP_NM;
+        let k = self.keys.first().map_or("KEY", String::as_str);
+        writeln!(
+            f,
+            "{}: {} kissing loop(s) have no role, so the solve was not started. Each is drawn \
+             farther apart than {CLOSE_LOOP_NM} nm (the widest clasp a drawn tile closes on \
+             itself is drawn 4.148 nm apart) and no join of this run pairs it across copies:",
+            self.design,
+            self.keys.len()
+        )?;
+        for l in &self.lines {
+            writeln!(f, "  {l}")?;
+        }
+        writeln!(
+            f,
+            "Give each one a role - close (the halves pair on the tile), open (left free) or join \
+             (a connector to another copy, free on a lone tile) - in any of three ways:"
+        )?;
+        writeln!(f, "  --role {k}=close on this command (repeatable);")?;
+        writeln!(f, "  a [loops] table in the --config file: \"{k}\" = \"close\";")?;
+        writeln!(
+            f,
+            "  saved beside the design: rnatwine loops <design> --role {k}=close --save (writes \
+             {}.loops.toml, read by every later run).",
+            self.design
+        )?;
+        write!(
+            f,
+            "loop_roles_default = \"drawn\" (closes loops drawn within 10 nm, opens the rest) or \
+             \"close\" restores a rule that decides every loop."
+        )
+    }
+}
+
+impl std::error::Error for UndecidedLoops {}
+
+/// Refuse a solve while any loop is undecided ([`UndecidedLoops`]).
+///
+/// # Errors
+/// [`UndecidedLoops`] naming every undecided loop.
+pub fn require_roles(
+    files: &DesignFiles,
+    loops: &[rnatwine_core::model::loop_roles::LoopInfo],
+) -> Result<()> {
+    use rnatwine_core::model::loop_roles::{undecided, undecided_lines};
+    let keys: Vec<String> = undecided(loops).into_iter().map(|l| l.key.clone()).collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    Err(anyhow::Error::new(UndecidedLoops {
+        design: files.name.clone(),
+        keys,
+        lines: undecided_lines(loops),
+    }))
+}
+
+/// The build options for `assembly`'s copies of `files` (`None`: the tile alone) under
+/// `flags`: the flag-carried choices and the loop roles. The ONE constructor every build goes
+/// through. An undecided loop is built with its provisional role: these builds are looked
+/// at, validated or exported, not solved; a solve refuses ([`require_roles`]).
 ///
 /// # Errors
 /// As [`loop_roles`].
@@ -746,9 +910,10 @@ pub fn build_options(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
-    copies: usize,
+    assembly: Option<&AssemblySpec>,
 ) -> Result<CaseOptions> {
-    Ok(options_for(flags, reference, &loop_roles(files, flags)?, copies))
+    let loops = loop_roles_for(files, flags, assembly)?;
+    Ok(options_for(flags, reference, &loops, assembly.map_or(1, |a| a.copies)))
 }
 
 fn options_for(
@@ -1544,12 +1709,12 @@ pub fn grow_units(
                         lattice: None,
                         pivots: Vec::new(),
                     };
-                    let opts = build_options(files, flags, reference, probe.copies)?;
+                    let opts = build_options(files, flags, reference, Some(&probe))?;
                     match rnatwine_core::model::build::build_case_assembled(
                         &inputs,
                         &probe,
                         &opts,
-                        copy_reference(flags, None),
+                        placement_options(flags),
                     ) {
                         Ok(c) => {
                             let (a, b) = ranges.get(psite.as_str()).copied().unwrap_or((0, l - 1));
@@ -1933,6 +2098,25 @@ pub fn solve_with_progress_from(
     out?.context("the solve reported a cancel nothing requested")
 }
 
+/// One relax from `start` with the loops `open` (the case's own keys) released
+/// ([`rnatwine_core::model::kl_release`]), under `flags` as given: the break test's warm
+/// re-relax. No wiring, no stages beyond what `flags` asks for.
+///
+/// # Errors
+/// As [`solve_blocking`].
+pub fn relax_open(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+    start: &rnatwine_core::geom::Positions,
+    open: &[String],
+) -> Result<Solved> {
+    let spec = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
+    solve_one(files, flags, reference, &spec, Some(start), None, open)?
+        .context("a re-relax without wiring cannot be cancelled")
+}
+
 /// [`solve_blocking`] with an `[assembly]` block applied first (`None`: unchanged).
 ///
 /// # Errors
@@ -1946,7 +2130,25 @@ pub fn solve_blocking_assembled(
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
     let spec = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
-    solve_blocking_spec(files, flags, reference, &spec, start_from, wiring)
+    let Some(mut s) = solve_blocking_spec(files, flags, reference, &spec, start_from, wiring)?
+    else {
+        return Ok(None);
+    };
+    // The run's last word, so a free copy or a conformer candidate is never tested.
+    if flags.kl_break_test {
+        let (tested, report) =
+            crate::klbreak::kl_break_test(files, flags, reference, assembly, &s)?;
+        if let Some(t) = tested {
+            s.case = t.case;
+            s.pos = t.pos;
+            s.report = t.report;
+            s.per_vertex = t.per_vertex;
+            s.energy = t.energy;
+        }
+        s.solve_s += report.wall_s;
+        s.kl_break = Some(report);
+    }
+    Ok(Some(s))
 }
 
 /// What to build before folding.
@@ -2030,64 +2232,34 @@ pub fn copy_baseline_cancellable(
     }))
 }
 
-/// The single copy a facing dimer's START is cut from (`assembly_facing`,
-/// [`rnatwine_core::model::assembly::facing_site`]): relaxed with the joined loop formed, in its
-/// drawn isomer and with its junctions as drawn, since the placement reads the line between the
-/// loop's halves on the monomer and itself puts each half against the other copy's
-/// complementary half (a copy turned for `clasp_isomer_other` would be turned twice, and a
-/// junction-state pivot that opens the loop would fight it). `None` for any other assembly.
-/// The build and its rests are placed from [`copy_baseline`] as for every assembly.
+/// A lattice's staged template (`template = "staged"`, the lattice style's exception to the
+/// drawn start): one copy through its pre-relax ramps only, the final relax cut to one
+/// iteration. `None` for any other assembly.
 ///
 /// # Errors
-/// As [`solve_blocking`].
-pub fn facing_copy(
+/// As [`copy_baseline`].
+pub fn staged_template(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     spec: &AssemblySpec,
-    cancel: Option<&Arc<AtomicBool>>,
-) -> Result<Option<rnatwine_core::geom::Positions>> {
-    let key = match rnatwine_core::model::assembly::facing_site(spec) {
-        Some(k) if flags.assembly_facing => k,
-        _ => return Ok(None),
-    };
-    let own = Flags {
-        clasp_isomer_other: rnatwine_core::model::clasp::with_isomer(
-            &flags.clasp_isomer_other,
-            key,
-            false,
-        ),
-        ..flags.clone()
-    };
-    let (tx, _rx) = mpsc::channel();
-    let (preview, snapshots) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)));
-    let live = Arc::new(Mutex::new(Live::default()));
-    let quiet = Arc::new(AtomicBool::new(false));
-    let c = cancel.unwrap_or(&quiet);
-    let solved = solve_blocking_spec(
-        files,
-        &own,
-        reference,
-        &BuildSpec::Unrestrained(&[], &[]),
-        None,
-        Some((&tx, c, &preview, &snapshots, &live)),
-    )?
-    .context("the facing copy's solve was canceled")?;
-    Ok(Some(solved.pos))
+) -> Result<Option<CopyBaseline>> {
+    if !spec
+        .lattice
+        .as_ref()
+        .is_some_and(|l| l.template == rnatwine_core::model::lattice::Template::Staged)
+    {
+        return Ok(None);
+    }
+    let f1 = Flags { plain_maxiter: 1, ..flags.clone() };
+    copy_baseline(files, &f1, reference, spec)
 }
 
-/// Which single-copy geometry the placement reads, from the flags and what was solved. The
-/// baseline is passed either way so the placement can report the unused geometry's
-/// transform beside the used one.
+/// The placement options the flags ask for. Every assembly is cut from the drawn tile, so no
+/// solved copy is passed; a lattice's staged template is set by the caller.
 #[must_use]
-pub fn copy_reference<'a>(
-    flags: &'a Flags,
-    baseline: Option<&'a CopyBaseline>,
-) -> rnatwine_core::model::assembly::PlacementOptions<'a> {
-    use rnatwine_core::config::AssemblyReference;
+pub fn placement_options(flags: &Flags) -> rnatwine_core::model::assembly::PlacementOptions<'_> {
     rnatwine_core::model::assembly::PlacementOptions {
-        use_relaxed: flags.assembly_reference == AssemblyReference::Relaxed && baseline.is_some(),
-        relaxed: baseline.map(|b| &b.pos),
         expand: flags.assembly_expand,
         palindromic_sites: flags.assembly_palindromic_sites,
         join_duplex: flags.assembly_join_duplex,
@@ -2095,10 +2267,21 @@ pub fn copy_reference<'a>(
         lattice_template: None,
         isomer_other: &flags.clasp_isomer_other,
         facing: flags.assembly_facing,
-        facing_from: None,
         facing_offset_nm: flags.assembly_facing_offset_nm,
         belt: flags.assembly_belt,
-        belt_radius_nm: flags.assembly_belt_radius_nm,
+        belt_radius: belt_radius(flags),
+    }
+}
+
+/// The belt radius the flags ask for: a set radius, else the chord radius under
+/// `assembly_belt_chord`, else the join fit's own.
+#[must_use]
+pub fn belt_radius(flags: &Flags) -> rnatwine_core::model::assembly::BeltRadius {
+    use rnatwine_core::model::assembly::BeltRadius;
+    match (flags.assembly_belt_radius_nm, flags.assembly_belt_chord) {
+        (Some(r), _) => BeltRadius::Set(r),
+        (None, true) => BeltRadius::Chord,
+        (None, false) => BeltRadius::Fit,
     }
 }
 
@@ -2567,25 +2750,12 @@ pub fn export_assembly_start(
     spec: &AssemblySpec,
     out: &Path,
 ) -> Result<ExportSummary> {
-    let baseline = copy_baseline(files, flags, reference, spec)?;
-    let staged = if spec
-        .lattice
-        .as_ref()
-        .is_some_and(|l| l.template == rnatwine_core::model::lattice::Template::Staged)
-    {
-        let mut f1 = flags.clone();
-        f1.plain_maxiter = 1;
-        copy_baseline(files, &f1, reference, spec)?
-    } else {
-        None
-    };
-    let mut opts = build_options(files, flags, reference, spec.copies)?;
+    let staged = staged_template(files, flags, reference, spec)?;
+    let mut opts = build_options(files, flags, reference, Some(spec))?;
     opts.junction_pivots = spec.pivots.clone();
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
-    let facing_from = facing_copy(files, flags, reference, spec, None)?;
-    let mut popts = copy_reference(flags, baseline.as_ref());
+    let mut popts = placement_options(flags);
     popts.lattice_template = staged.as_ref().map(|b| &b.pos);
-    popts.facing_from = facing_from.as_ref();
     let case = build_case_assembled(&inputs, spec, &opts, popts)
         .with_context(|| format!("build_case({})", files.name))?;
     let start = case
@@ -2602,8 +2772,7 @@ struct Built {
     loops: Vec<rnatwine_core::model::loop_roles::LoopInfo>,
     baseline: Option<CopyBaseline>,
     build_s: f64,
-    /// Where an assembly's fold starts when no start is supplied: the copies placed from the
-    /// relaxed single copy.
+    /// Where an assembly's fold starts when no start is supplied, when the placement gives one.
     assembled_start: Option<rnatwine_core::geom::Positions>,
 }
 
@@ -2616,12 +2785,22 @@ fn build_for(
     build: &BuildSpec<'_>,
     start: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
+    extra_open: &[String],
 ) -> Result<Option<Built>> {
-    // Ahead of the build, because the placement inside it fits the copies onto this
-    // geometry. `None` for everything that assembles nothing, which is every design run.
+    // Every loop needs a role before anything is solved, the free copy included. The free copy
+    // (`Unrestrained`) leaves the assembly's joined sites free, so they are its joined loops.
+    let joined: BTreeSet<String> = match build {
+        BuildSpec::Assembled(spec) => spec.sites_joined_across(),
+        BuildSpec::Unrestrained(keys, _) => keys.iter().cloned().collect(),
+        BuildSpec::Design => BTreeSet::new(),
+    };
+    let loops = loop_roles_joined(files, flags, &joined)?;
+    require_roles(files, &loops)?;
+    // The free copy the per-copy strain figure subtracts (`assembly_strain_report`); nothing is
+    // placed from it. `None` for everything that assembles nothing, which is every design run.
     // Named in the view, and stopped by the run's Cancel, though its iterates are not drawn.
     let baseline = match build {
-        BuildSpec::Assembled(spec) => {
+        BuildSpec::Assembled(spec) if flags.assembly_strain_report => {
             let cancel = wiring.map(|(_, c, _, _, live)| {
                 if spec.copies > 1 {
                     if let Ok(mut l) = live.lock() {
@@ -2636,43 +2815,24 @@ fn build_for(
                 Err(e) => return Err(e),
             }
         }
-        BuildSpec::Design | BuildSpec::Unrestrained(..) => None,
-    };
-    // A facing dimer's start is cut from its own single copy.
-    let facing_from = match build {
-        BuildSpec::Assembled(spec) => {
-            let cancel = wiring.map(|(_, c, _, _, _)| c);
-            match facing_copy(files, flags, reference, spec, cancel) {
-                Ok(f) => f,
-                Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Ok(None),
-                Err(e) => return Err(e),
-            }
-        }
         _ => None,
     };
     // A lattice's Staged template: the same one-copy solve through its pre-relax ramps only (the
     // final relax cut to one iteration).
     let staged = match build {
-        BuildSpec::Assembled(spec)
-            if spec
-                .lattice
-                .as_ref()
-                .is_some_and(|l| l.template == rnatwine_core::model::lattice::Template::Staged) =>
-        {
-            let mut f1 = flags.clone();
-            f1.plain_maxiter = 1;
-            copy_baseline(files, &f1, reference, spec)?
-        }
+        BuildSpec::Assembled(spec) => staged_template(files, flags, reference, spec)?,
         _ => None,
     };
 
     let t0 = std::time::Instant::now();
-    let loops = loop_roles(files, flags)?;
     let copies = match build {
         BuildSpec::Assembled(s) => s.copies,
         _ => 1,
     };
     let mut opts = options_for(flags, reference, &loops, copies);
+    // Loops the break test releases, by the case's own keys (a copy's `k#c`, a join's
+    // `a#c->b#d`): built closed, the coupling across them removed.
+    opts.release_kl_keys.extend(extra_open.iter().cloned());
     // The phase gate reads a loop's halves where the solve starts.
     opts.phase_gate_at = start.cloned();
     let case = match build {
@@ -2684,16 +2844,15 @@ fn build_for(
         }
         BuildSpec::Assembled(spec) => {
             let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
-            let mut popts = copy_reference(flags, baseline.as_ref());
+            let mut popts = placement_options(flags);
             popts.lattice_template = staged.as_ref().map(|b| &b.pos);
-            popts.facing_from = facing_from.as_ref();
             opts.junction_pivots = spec.pivots.clone();
             build_case_assembled(&inputs, spec, &opts, popts)
         }
     }
     .with_context(|| format!("build_case({})", files.name))?;
     let build_s = t0.elapsed().as_secs_f64();
-    // Copies placed from a relaxed single copy start folded; their rests stay drawn.
+    // A placed start (facing, belt, swung arms, a turned isomer, a lattice); rests stay drawn.
     let assembled_start = case.assembly.as_ref().and_then(|p| p.start_nm.clone());
     Ok(Some(Built { case, loops, baseline, build_s, assembled_start }))
 }
@@ -2723,9 +2882,10 @@ pub fn solve_blocking_spec(
         {
             return solve_facing_offsets(files, flags, reference, build, wiring);
         }
-        // A single ring has two symmetric starts, the belt about its join's axis and the ring
-        // about the copy's principal axis; each suits a different kind of ring, so both are
-        // relaxed and the lowest final energy kept. A set belt radius asks for the belt.
+        // A single ring has three symmetric starts, the belt about its join's axis at the fit's
+        // radius and at the chord radius, and the ring about the copy's principal axis; each
+        // suits a different kind of ring, so each is relaxed and the lowest final energy kept.
+        // A set belt radius asks for the belt alone.
         if flags.assembly_belt
             && flags.assembly_expand
             && flags.assembly_belt_radius_nm.is_none()
@@ -2756,11 +2916,11 @@ pub fn solve_blocking_spec(
         }
     }
     let Some(last) = flags.final_stage() else {
-        return Ok(solve_one(files, flags, reference, build, start_from, wiring)?
+        return Ok(solve_one(files, flags, reference, build, start_from, wiring, &[])?
             .map(|s| with_notices(s, search_notes)));
     };
     let first = Flags { xo_stage: false, ..flags.clone() };
-    let Some(s1) = solve_one(files, &first, reference, build, start_from, wiring)? else {
+    let Some(s1) = solve_one(files, &first, reference, build, start_from, wiring, &[])? else {
         return Ok(None);
     };
     if let Some((_, _, _, _, live)) = wiring {
@@ -2768,7 +2928,8 @@ pub fn solve_blocking_spec(
             l.phase = "final crossover stage".into();
         }
     }
-    let Some(mut s2) = solve_one(files, &last, reference, build, Some(&s1.pos), wiring)? else {
+    let Some(mut s2) = solve_one(files, &last, reference, build, Some(&s1.pos), wiring, &[])?
+    else {
         return Ok(None);
     };
     s2.build_s += s1.build_s;
@@ -2853,10 +3014,14 @@ fn ring_of_three_or_more(spec: &rnatwine_core::model::assembly::AssemblySpec) ->
         .is_none()
 }
 
-/// A single ring relaxed from both symmetric starts, the belt about the join fit's axis
-/// (`assembly_belt`) and the ring construction about the copy's smallest principal axis
-/// (`assembly_expand`), the lowest final energy kept, both energies in the notices. Each arm
-/// turns the other start off, so neither searches again.
+/// A single ring relaxed from each of its starts ([`RingStart`]), the lowest final energy kept,
+/// every start's energy in the notices: the belt about the join fit's axis at the fit's own
+/// radius, the belt at the radius keeping the fit's copy-to-copy chord, and the ring
+/// construction about the copy's smallest principal axis. The chord start is not relaxed when
+/// its radius is the fit's within [`BELT_CHORD_SKIP_FRAC`], nor when the copies give no belt.
+/// Each start turns the others off, so none searches again.
+///
+/// [`BELT_CHORD_SKIP_FRAC`]: rnatwine_core::model::assembly::BELT_CHORD_SKIP_FRAC
 fn solve_ring_starts(
     files: &DesignFiles,
     flags: &Flags,
@@ -2864,39 +3029,74 @@ fn solve_ring_starts(
     build: &BuildSpec<'_>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
-    let arms = [
-        (
-            "belt about the join's axis (alone: assembly_expand = false)",
-            Flags { assembly_expand: false, ..flags.clone() },
-        ),
-        (
-            "ring about the copy's principal axis (alone: assembly_belt = false)",
-            Flags { assembly_belt: false, ..flags.clone() },
-        ),
-    ];
-    let mut best: Option<(&str, Solved)> = None;
-    let mut tried = Vec::new();
-    for (name, f) in &arms {
-        if let Some((_, _, _, _, live)) = wiring {
-            if let Ok(mut l) = live.lock() {
-                l.phase = format!("ring start: {name}");
+    use rnatwine_core::model::assembly::{chord_is_fit, BELT_CHORD_SKIP_FRAC};
+    let flags_for = |start: RingStart| match start {
+        RingStart::BeltFit => {
+            Flags { assembly_expand: false, assembly_belt_chord: false, ..flags.clone() }
+        }
+        RingStart::BeltChord => {
+            Flags { assembly_expand: false, assembly_belt_chord: true, ..flags.clone() }
+        }
+        RingStart::Ring => Flags { assembly_belt: false, ..flags.clone() },
+    };
+    let mut best: Option<(RingStart, Solved)> = None;
+    let mut tried: Vec<(RingStart, Option<f64>)> = Vec::new();
+    let mut words = Vec::new();
+    let mut radii_nm: Option<(f64, f64)> = None;
+    for start in [RingStart::BeltFit, RingStart::BeltChord, RingStart::Ring] {
+        if start == RingStart::BeltChord {
+            let skip = match radii_nm {
+                None => Some("the copies give no belt".to_string()),
+                Some((fit, chord)) if chord_is_fit(fit, chord) => Some(format!(
+                    "its radius {chord:.2} nm is within {:.0} % of the fit's {fit:.2} nm",
+                    100.0 * BELT_CHORD_SKIP_FRAC
+                )),
+                Some(_) => None,
+            };
+            if let Some(why) = skip {
+                tried.push((start, None));
+                words.push(format!("{} not relaxed: {why}", start.describe()));
+                continue;
             }
         }
-        let Some(s) = solve_blocking_spec(files, f, reference, build, None, wiring)? else {
+        if let Some((_, _, _, _, live)) = wiring {
+            if let Ok(mut l) = live.lock() {
+                l.phase = format!("ring start: {}", start.describe());
+            }
+        }
+        let f = flags_for(start);
+        let Some(s) = solve_blocking_spec(files, &f, reference, build, None, wiring)? else {
             return Ok(None);
         };
-        tried.push(format!("{name} E {:.6}", s.energy));
+        if start == RingStart::BeltFit {
+            radii_nm = s
+                .case
+                .assembly
+                .as_ref()
+                .and_then(|a| a.belt)
+                .map(|b| (b.natural_radius_nm, b.chord_radius_nm));
+        }
+        let radius = match (start, radii_nm) {
+            (RingStart::BeltFit, Some((fit, _))) => format!(" ({fit:.2} nm)"),
+            (RingStart::BeltChord, Some((_, chord))) => format!(" ({chord:.2} nm)"),
+            _ => String::new(),
+        };
+        words.push(format!("{}{radius} E {:.6}", start.describe(), s.energy));
+        tried.push((start, Some(s.energy)));
         if best.as_ref().is_none_or(|(_, b)| s.energy < b.energy) {
-            best = Some((name, s));
+            best = Some((start, s));
         }
     }
-    let Some((name, mut s)) = best else { return Ok(None) };
+    let Some((kept, mut s)) = best else { return Ok(None) };
     s.flags = flags.clone();
+    s.ring_starts = Some(RingStarts { tried, kept, radii_nm });
     Ok(Some(with_notices(
         s,
         vec![format!(
-            "ring starts relaxed: {}; kept the {name}, the lowest final energy",
-            tried.join(", ")
+            "ring starts relaxed: {}; kept the {}, the lowest final energy (alone: {})",
+            words.join("; "),
+            kept.describe(),
+            kept.alone()
         )],
     )))
 }
@@ -2909,9 +3109,10 @@ fn solve_one(
     build: &BuildSpec<'_>,
     start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
+    extra_open: &[String],
 ) -> Result<Option<Solved>> {
     let Some(Built { mut case, loops, baseline, build_s, assembled_start }) =
-        build_for(files, flags, reference, build, start_from, wiring)?
+        build_for(files, flags, reference, build, start_from, wiring, extra_open)?
     else {
         return Ok(None);
     };
@@ -3003,6 +3204,8 @@ fn solve_one(
                 BuildSpec::Design | BuildSpec::Unrestrained(..) => Vec::new(),
             },
             first_stage: None,
+            kl_break: None,
+            ring_starts: None,
         },
         Vec::new(),
     )))
@@ -3050,7 +3253,7 @@ pub fn score(
     let last = flags.final_stage();
     let model_flags = last.as_ref().unwrap_or(flags);
     let Some(Built { mut case, loops, build_s, .. }) =
-        build_for(files, model_flags, reference, &build, Some(at), None)?
+        build_for(files, model_flags, reference, &build, Some(at), None, &[])?
     else {
         anyhow::bail!("the build was cancelled");
     };
@@ -3188,6 +3391,8 @@ pub struct ExportSummary {
     pub steric: rnatwine_pdb::steric::StericReport,
     /// Crossover restrained bond-angle statistics on the same coordinates.
     pub angles: rnatwine_pdb::steric::AngleStats,
+    /// Per kissing loop, the unit it was placed as and how well it fitted.
+    pub kl_units: Vec<rnatwine_pdb::kl::KlPlacement>,
     /// What the alpha-kissing-loop unit pass did. `ran = false` when the flag is off.
     pub akl: rnatwine_pdb::akl_unit::AklReport,
     /// What the steric relief pass did, and what it cost.
@@ -3204,6 +3409,50 @@ impl ExportSummary {
             "{} atoms | backbone in-tolerance {:.4} | median O3'-P {:.3} A | {} defects | sequence: {}",
             self.n_atoms, self.in_tolerance, self.median_o3p_ang, self.n_defects, self.seq_source
         )
+    }
+
+    /// The kissing-loop units as one line: how many loops each unit placed, the KL120 halves'
+    /// worst fit and site deviation, and every loop left to a fallback or not placed.
+    #[must_use]
+    pub fn kl_unit_line(&self) -> String {
+        let placed = |u: &str| self.kl_units.iter().filter(|p| p.unit == u && p.n_nt > 0).count();
+        let kl120: Vec<&rnatwine_pdb::kl::KlPlacement> =
+            self.kl_units.iter().filter(|p| p.unit == "KL120" && p.n_nt > 0).collect();
+        let worst = |f: fn(&rnatwine_pdb::kl::KlPlacement) -> Option<f64>| {
+            kl120.iter().filter_map(|p| f(p)).fold(f64::NAN, f64::max)
+        };
+        let mut t = format!(
+            "kissing-loop units: 6-bp {}, KL120 {}{}, fallback {}",
+            placed("6-bp"),
+            placed("KL120"),
+            if kl120.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (half fit rms <= {:.2} A, site deviation <= {:.2} A)",
+                    worst(|p| p.iface_rmsd),
+                    worst(|p| p.worst_dev)
+                )
+            },
+            placed("fallback")
+        );
+        let fallback: Vec<&str> = self
+            .kl_units
+            .iter()
+            .filter(|p| p.unit == "fallback" && p.n_nt > 0)
+            .map(|p| p.key.as_str())
+            .collect();
+        if !fallback.is_empty() {
+            t.push_str(&format!(" [laid on the run in order: {}]", fallback.join(", ")));
+        }
+        let open = self.kl_units.iter().filter(|p| p.skipped_gap_ang.is_some()).count();
+        if open > 0 {
+            t.push_str(&format!("; {open} open, not placed as a unit"));
+        }
+        for p in self.kl_units.iter().filter(|p| p.note.is_some()) {
+            t.push_str(&format!("; {}: {}", p.key, p.note.as_deref().unwrap_or("")));
+        }
+        t
     }
 
     /// The placement census as one line: which pass owns the atoms. A residue the linker
@@ -3807,6 +4056,7 @@ fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummar
                 ("stacks", e.n_from_stacks),
                 ("short paired runs", e.n_from_short_runs),
                 ("rigid KL units", e.n_kl_units),
+                ("KL120 units", e.n_kl120_units),
                 ("aKL units", e.akl_unit.n_nt),
                 ("AA bulges", e.n_aa_bulges),
                 ("loop-outs", e.n_loop_outs),
@@ -3824,6 +4074,7 @@ fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummar
         stack_joins: rep.export.stack_joins.clone(),
         steric: rep.steric.clone(),
         angles: rep.angles.clone(),
+        kl_units: rep.export.kl_report.clone(),
         akl: rep.export.akl_unit.clone(),
         relief: rep.export.relief.clone(),
         timings: rep.export.timings,

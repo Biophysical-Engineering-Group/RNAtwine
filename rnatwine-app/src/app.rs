@@ -873,6 +873,9 @@ impl RnatwineApp {
             return;
         }
         let assembly = self.assembly.spec.clone();
+        if self.refuse_undecided(assembly.as_ref()) {
+            return;
+        }
         self.spawn_solve(f, assembly);
     }
 
@@ -908,6 +911,9 @@ impl RnatwineApp {
                 "not growing: these flags are not a config the reader would accept - {e}"
             ));
             self.tab = Tab::Parameters;
+            return;
+        }
+        if self.refuse_undecided(None) {
             return;
         }
         let g = self.growth_params.clone();
@@ -2221,6 +2227,9 @@ impl RnatwineApp {
                     ));
                     return;
                 }
+                if self.refuse_undecided(Some(&spec)) {
+                    return;
+                }
                 self.spawn_solve(f, Some(spec));
             }
             Err(e) => self.load_error = Some(format!("not relaxing: {e}")),
@@ -2368,6 +2377,13 @@ impl RnatwineApp {
                     Topology::Chain,
                     "Chain",
                     "No wrap: the two end connectors are left free and unpaired.",
+                ),
+                (
+                    Topology::Strip,
+                    "Strip",
+                    "Alternating 2-fold: copy k joins copy k + 1 through the next joined site in \
+                     turn, both ways. For a tile whose two connectors point different ways, \
+                     where a chain folds back onto itself.",
                 ),
             ] {
                 if ui
@@ -2518,19 +2534,67 @@ impl RnatwineApp {
         }
     }
 
-    /// Re-resolve the loop roles when the design, the default rule or the given roles moved.
+    /// What the Relax button would assemble: the lattice, the copies set up, or nothing (the
+    /// tile alone, and growth, which joins through half-declared sites only).
+    fn run_spec(&self) -> Option<AssemblySpec> {
+        use crate::assemble::AssembleMode;
+        match self.assemble_mode {
+            AssembleMode::Lattice => {
+                self.lattice_ui.to_lattice().ok().and_then(|l| AssemblySpec::from_lattice(l).ok())
+            }
+            AssembleMode::Copies => self.assembly.spec.clone(),
+            AssembleMode::Dendrimer => None,
+        }
+    }
+
+    /// Refuse to relax while a kissing loop has no role (`loop_roles_default = "ask"`): the
+    /// message names them and points to the Kissing loops panel. `true` when refused.
+    fn refuse_undecided(&mut self, spec: Option<&AssemblySpec>) -> bool {
+        let Some(f) = &self.files else { return false };
+        let Ok(loops) = rnatwine_run::session::loop_roles_for(f, &self.flags, spec) else {
+            // The solve reports a roles file it cannot read.
+            return false;
+        };
+        let keys: Vec<String> = rnatwine_core::model::loop_roles::undecided(&loops)
+            .iter()
+            .map(|l| format!("{} ({:.1} nm)", l.key, l.drawn_nm))
+            .collect();
+        if keys.is_empty() {
+            return false;
+        }
+        self.load_error = Some(format!(
+            "not relaxing: {} kissing loop(s) have no role: {}. Each is drawn farther apart than \
+             the clasp a tile closes on itself and this run joins none of them. Give each a \
+             role in Assemble > Kissing loops, under \"Needs a decision\" (close, open or \
+             join), or save roles with the design; then Relax.",
+            keys.len(),
+            keys.join(", ")
+        ));
+        self.tab = Tab::Assemble;
+        true
+    }
+
+    /// Re-resolve the loop roles when the design, the default rule, the given roles or the
+    /// assembly's joins moved.
     fn refresh_loops(&mut self) {
+        let spec = self.run_spec();
         let Some(f) = &self.files else {
             self.loops.clear();
             self.loops_sig = None;
             return;
         };
-        let sig =
-            format!("{}|{}|{:?}", f.dat.display(), self.flags.loop_roles_default.as_str(), f.roles);
+        let joined = spec.as_ref().map(AssemblySpec::sites_joined_across).unwrap_or_default();
+        let sig = format!(
+            "{}|{}|{:?}|{:?}",
+            f.dat.display(),
+            self.flags.loop_roles_default.as_str(),
+            f.roles,
+            joined
+        );
         if self.loops_sig.as_deref() == Some(sig.as_str()) {
             return;
         }
-        match rnatwine_run::session::loop_roles(f, &self.flags) {
+        match rnatwine_run::session::loop_roles_joined(f, &self.flags, &joined) {
             Ok(l) => {
                 self.loops = l;
                 self.loops_error = None;
@@ -2660,7 +2724,7 @@ impl RnatwineApp {
             }
             let info = self.loops.iter().find(|x| x.key == base);
             let is_focus = focus == Some(base);
-            let decision = info.is_some_and(|x| x.drawn_open() || x.role != x.default);
+            let decision = info.is_some_and(|x| x.undecided() || x.drawn_open() || x.changed());
             if !(is_focus || few || decision) {
                 continue;
             }
@@ -4113,7 +4177,7 @@ impl eframe::App for RnatwineApp {
                             let [(a0, a1), (b0, b1)] = info.halves;
                             self.status = format!(
                                 "nt {i}: kissing loop {base} ({}), halves nt {a0}-{a1} and {b0}-{b1}, drawn {:.1} nm apart",
-                                info.role.as_str(),
+                                if info.undecided() { "no role yet" } else { info.role.as_str() },
                                 info.drawn_nm
                             );
                         }

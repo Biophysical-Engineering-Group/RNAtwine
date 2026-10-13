@@ -1,36 +1,81 @@
 use super::*;
 
+/// A loop under the `"drawn"` rule: at its default unless `role` differs (given).
 fn info(key: &str, drawn_nm: f64, role: Role) -> LoopInfo {
-    let default = default_role(LoopRoleDefault::Drawn, drawn_nm);
+    let default = default_role(LoopRoleDefault::Drawn, drawn_nm, false);
     LoopInfo {
         key: key.into(),
         bp: 6,
         drawn_nm,
         default,
         role,
-        source: if role == default { Source::Default } else { Source::Given },
+        source: if Some(role) == default { Source::Default } else { Source::Given },
         halves: [(0, 5), (20, 25)],
     }
 }
 
+/// A loop the `"ask"` rule leaves undecided: no default, the provisional role in force.
+fn undecided_info(key: &str, drawn_nm: f64) -> LoopInfo {
+    LoopInfo {
+        key: key.into(),
+        bp: 6,
+        drawn_nm,
+        default: None,
+        role: provisional_role(drawn_nm),
+        source: Source::Undecided,
+        halves: [(219, 224), (483, 488)],
+    }
+}
+
 #[test]
-fn the_default_rule_opens_only_loops_drawn_wide_apart() {
-    assert_eq!(default_role(LoopRoleDefault::Drawn, 0.6), Role::Close);
-    assert_eq!(
-        default_role(LoopRoleDefault::Drawn, 9.7),
-        Role::Close,
-        "a loop drawn under the cutoff closes"
-    );
-    assert_eq!(
-        default_role(LoopRoleDefault::Drawn, 12.2),
-        Role::Open,
-        "a loop drawn past the cutoff opens"
-    );
-    assert_eq!(
-        default_role(LoopRoleDefault::Close, 150.0),
-        Role::Close,
-        "legacy closes every loop"
-    );
+fn the_drawn_rule_opens_only_loops_drawn_wide_apart() {
+    for joined in [false, true] {
+        assert_eq!(default_role(LoopRoleDefault::Drawn, 0.6, joined), Some(Role::Close));
+        assert_eq!(
+            default_role(LoopRoleDefault::Drawn, 9.7, joined),
+            Some(Role::Close),
+            "a loop drawn under the cutoff closes, joined or not"
+        );
+        assert_eq!(
+            default_role(LoopRoleDefault::Drawn, 12.2, joined),
+            Some(Role::Open),
+            "a loop drawn past the cutoff opens"
+        );
+        assert_eq!(
+            default_role(LoopRoleDefault::Close, 150.0, joined),
+            Some(Role::Close),
+            "legacy closes every loop"
+        );
+    }
+}
+
+#[test]
+fn the_ask_rule_closes_up_to_the_clasp_joins_what_the_run_joins_and_asks_for_the_rest() {
+    let ask = LoopRoleDefault::Ask;
+    assert_eq!(CLOSE_LOOP_NM, 4.15);
+    // drawn closed, and the deposited barrel tile's clasp at 4.148 nm: close, joined or not
+    for d in [0.6, 4.148, 4.15] {
+        assert_eq!(default_role(ask, d, false), Some(Role::Close), "{d} nm");
+        assert_eq!(default_role(ask, d, true), Some(Role::Close), "{d} nm joined");
+    }
+    // wider: a join when the run joins it across copies, otherwise no role
+    for d in [4.151, 9.644, 9.912, 12.2, 150.0] {
+        assert_eq!(default_role(ask, d, true), Some(Role::Join), "{d} nm joined");
+        assert_eq!(default_role(ask, d, false), None, "{d} nm alone");
+    }
+    // a loop whose halves could not be measured is asked about, never closed silently
+    assert_eq!(default_role(ask, f64::NAN, false), None);
+}
+
+#[test]
+fn an_undecided_loop_is_built_with_the_drawn_rule_role_where_nothing_is_solved() {
+    assert_eq!(provisional_role(9.644), Role::Close);
+    assert_eq!(provisional_role(10.0), Role::Close);
+    assert_eq!(provisional_role(12.2), Role::Open);
+    let l = undecided_info("4", 9.644);
+    assert!(l.undecided() && !l.changed(), "no default to differ from");
+    let u = undecided_lines(&[info("0_1", 0.6, Role::Close), l]);
+    assert_eq!(u, ["loop \"4\": 6 bp, halves nt 219-224 / 483-488, drawn 9.644 nm apart"]);
 }
 
 #[test]
@@ -76,6 +121,12 @@ fn decisions_come_first_widest_first_and_the_rest_keep_their_order() {
     let (top, rest) = decision_order(&l);
     assert_eq!(top, vec![3, 1, 2]);
     assert_eq!(rest, vec![0, 4]);
+    // undecided loops lead, whatever their width
+    let mut l2 = l.clone();
+    l2.push(undecided_info("4", 9.644));
+    let (top, rest) = decision_order(&l2);
+    assert_eq!(top, vec![5, 3, 1, 2]);
+    assert_eq!(rest, vec![0, 4]);
 }
 
 #[test]
@@ -94,6 +145,11 @@ fn only_drawn_open_or_unclosed_loops_are_saved() {
         "a drawn-open loop set to close is written, or it would reopen"
     );
     assert!(!s.contains_key("0_1"));
+    // an undecided loop has no role to write, and a run's join is the run's, not the design's
+    let mut joined = info("8", 9.912, Role::Join);
+    joined.source = Source::Joined;
+    let s = roles_to_save(&[undecided_info("4", 9.644), joined, info("1", 12.0, Role::Open)]);
+    assert_eq!(s.keys().collect::<Vec<_>>(), ["1"]);
 }
 
 #[test]
@@ -113,4 +169,8 @@ fn the_tsv_lists_every_loop_in_declaration_order_with_its_halves() {
     );
     assert_eq!(rows[1], ["0_1", "6", "0.600", "close", "close", "default", "10", "15", "40", "45"]);
     assert_eq!(rows[2], ["1", "6", "12.250", "open", "close", "given", "3", "8", "90", "95"]);
+    // under "ask": no default, no role
+    let t = loops_tsv(&[undecided_info("4", 9.644)]);
+    let row: Vec<&str> = t.lines().nth(1).expect("a row").split('\t').collect();
+    assert_eq!(&row[..6], ["4", "6", "9.644", "ask", "undecided", "undecided"]);
 }

@@ -136,7 +136,7 @@ pub fn stacks(dat: &Path) -> Result<Stacks> {
     };
     let files = crate::session::DesignFiles::discover(dat)?;
     let flags = rnatwine_core::config::Flags::adopted();
-    let opts = crate::session::build_options(&files, &flags, None, 1)?;
+    let opts = crate::session::build_options(&files, &flags, None, None)?;
     let case =
         rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)?;
     let (pos, segs, kls) = (&case.pos_built, &case.segments, &case.kissing_loops);

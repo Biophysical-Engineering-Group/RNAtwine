@@ -17,6 +17,7 @@ use crate::akl_unit::{self, AklReport};
 use crate::crossover_unit::{self, CrossoverUnitReport};
 use crate::error::{Error, Result};
 use crate::kl::{self, KlPlacement, KlRefit};
+use crate::kl120_unit;
 use crate::par;
 use crate::place::{self, Placed, StackChainFit, StackFit, StackJoin, STACK_ARC_MAX_BP};
 use crate::propagate::{self, PropFit};
@@ -266,6 +267,8 @@ pub struct ExportReport {
     pub n_short_runs: usize,
     /// Claimed by the rigid whole-KL pass.
     pub n_kl_units: usize,
+    /// Claimed by the seven-pair (KL120) unit pass, [`crate::kl120_unit`].
+    pub n_kl120_units: usize,
     /// A:A bulges placed.
     pub n_aa_bulges: usize,
     /// Loop-outs placed.
@@ -704,10 +707,16 @@ pub fn export_observed(
     placed.extend(short_at);
 
     // Overwrites stack_atoms duplex atoms with real KL geometry where they overlap - intended, hence KL runs after stacks.
-    let (ku, kl_rep) =
+    let (ku, mut kl_rep) =
         kl::place_kl_rigid(case, pos_ang, seq, &variants, opts.kl_relax_ends, opts.kl_flank_motif);
     let n_klunit = ku.len();
     placed.extend(ku);
+    // Seven-pair loops, which the library unit's register leaves out: the 2BJ2 core.
+    let (k120, k120_rep) = kl120_unit::place_kl120_units(case, pos_ang, seq, &lib)?;
+    let n_kl120 = k120.len();
+    let k120_nt: BTreeSet<usize> = k120.keys().copied().collect();
+    placed.extend(k120);
+    kl_rep.extend(k120_rep);
 
     // Before the bulge, hairpin and linker passes, which would otherwise claim the
     // connector's loop; after the KL units, which own any nucleotide they share.
@@ -822,8 +831,15 @@ pub fn export_observed(
     // them): its own atoms over the templates, after the refit so nothing moves them.
     let mut n_over = 0usize;
     if let Some(src) = &opts.loop_source {
-        let idx: Vec<usize> =
-            src.residues.keys().copied().filter(|i| *i < n && !grafted.contains(i)).collect();
+        // A seven-pair core the import never read as one body (a join, or a loop the relax
+        // reshaped) keeps the 2BJ2 atoms; one still sitting as read gets the input's own.
+        let k120_own = kl120_unit::cores_off_source(case, &k120_nt, &src.built_ang, pos_ang);
+        let idx: Vec<usize> = src
+            .residues
+            .keys()
+            .copied()
+            .filter(|i| *i < n && !grafted.contains(i) && !k120_own.contains(i))
+            .collect();
         let runs: Vec<Vec<usize>> =
             place::contiguous_runs(&idx).iter().flat_map(|r| case.strands.split_run(r)).collect();
         for r in runs {
@@ -897,7 +913,8 @@ pub fn export_observed(
     // crossover records report the O3'-P the file carries.
     let relief = if opts.steric_relief {
         // Grafted residues are measured geometry around what the model does not see (a ligand):
-        // relief moves the rest around them.
+        // relief moves the rest around them. The 2BJ2 cores are not held: a mismatch the design
+        // puts in a loop (a G.G) clashes on the unit's pair geometry until relief moves it.
         match crate::relief::relieve_holding(&mut placed, seq, &lib, &case.strands, &grafted, obs) {
             Some(r) => r,
             None => return Ok(None),
@@ -919,6 +936,7 @@ pub fn export_observed(
         n_from_short_runs: n_from_short,
         n_short_runs: n_short,
         n_kl_units: n_klunit,
+        n_kl120_units: n_kl120,
         n_aa_bulges: n_aa,
         n_loop_outs: n_lo,
         n_from_loops: n_loop,

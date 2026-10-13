@@ -102,6 +102,60 @@ formed/total alone cannot tell a closed loop from one that fails the twist check
 `out_of_plane` (third singular value of centred coordinates over `sqrt(N)`) is a fidelity
 measure only, not a ranking of plausibility.
 
+### `analysis/kl_break.rs`, `model/kl_release.rs`, `rnatwine-run/src/klbreak.rs`: loops that can break
+
+`kl_break_test` (off) asks, after the relax, whether each closed kissing loop holds. A loop's
+**release** is the elastic energy that drops when it is let go: the structure is relaxed again
+warm, under the final model (`Flags::final_stage`, `quick_start`, no free copy for the strain
+figure, the junction state the relax kept), once as it is and once with the loop RELEASED,
+and the release is the difference. The loop **breaks** when the release exceeds
+`kl_break_dg_scale x |dG| x KCAL_PER_MOL_TO_PN_NM` (6.9477 pN·nm per kcal/mol). A broken loop
+re-closes when closing it again, from the structure it last held in, would cost less. Each
+round makes the one change with the largest margin (ties to the first loop), then tests again
+from the changed structure, until no change passes (at most `2 x groups + 1` rounds).
+
+- **Releasing a loop** (`CaseOptions::release_kl_keys`, `RelaxationCase::released_loops`). The
+  loop is built and caged exactly as when it closes; then every non-covalent stretch edge and
+  bending triple with members on both of its sides is given zero stiffness, and the loop-wide
+  terms (register, pose, coaxial alignment, bend balance, the capsule's pseudo-segment) leave
+  it out. A side is a half, the helix segment its stem belongs to, and the loop nucleotides
+  between them (`kl_release::sides`). Nothing within one side changes, so the release is the
+  coupling across the loop and nothing else. Opening the loop by its role instead drops its
+  pairs at build and returns the stem ends to built rests where the motif cage had set them:
+  on the single tiles that alone moved stretch by 26-32 pN·nm, against releases of 18-38
+  pN·nm. A loop whose two sides share a nucleotide (both halves on one helix) is reported NOT
+  TESTED and left closed.
+- **Groups.** On an exactly symmetric assembly (`state.symmetry`) a loop is tested in every
+  copy at once, keyed by `base_key` (copy markers stripped: `3#2` -> `3`, `1#0->1#1` -> `1->1`),
+  against `n x |dG|`, and the re-relaxes keep the symmetry. `kl_break_per_copy` tests each
+  loop on its own and turns `assembly_symmetric` off for the re-relaxes, so a ring can break
+  in one place. A single tile's loops are always tested one by one.
+- **Free energy.** The export's `E` when it carries one. Otherwise ViennaRNA's `RNAcofold
+  --noPS` on the two halves, each with one flanking base either side read on the tile
+  (`RNATWINE_RNACOFOLD`, else `RNAcofold` on the `PATH`; the report names the version). Else
+  `ASSUMED_KL_DG_KCAL` (-6 kcal/mol), marked `assumed` in the report.
+- **Calibration** (`KL_BREAK_DG_SCALE`, 6). Every loop of the deposited tiles and
+  assemblies the model is checked against is formed, so each must hold. Their ratios of
+  release to `|dG|`, from the intact relaxed structures: 0.24-1.60 on three five-helix tiles,
+  a 6-helix tile, two of its dimers and a three-copy ring, except the 6-helix tile's young
+  isomer, whose strained clasp loop reads 5.25 (its next loop 2.51). That loop holds for hours
+  before it breaks and re-forms as the other isomer, so the scale keeps it, under tension: at
+  6 it holds 44 pN·nm from breaking. At 1 (the bare comparison) 15 of the 41 loop groups read
+  above it. The release is an elastic energy in a coarse model whose stiffness is set for
+  small deformations, and `dG` counts the loop's base pairs only, not its stacking on the
+  stems; the scale absorbs both, and is a calibration, not a physical constant.
+- **What it compares.** An elastic energy against a free energy of formation. The loop's
+  entropy of opening, the solvent, the salt and the barrier to opening are not in the model,
+  so the rule reads which loops are under the most strain, at the scale the calibration sets.
+- **Report.** Per group: `dG`, the release, `ratio` (release / `|dG|` in pN·nm), the state,
+  the release by energy term with the edges and triples released, and the largest stem kink
+  (`stem_kinks_deg`, the swing of each pair's frame from the drawn tile about any axis normal
+  to the stem) before and after the test.
+- **The structure.** When a loop changes, the run ends in the tested structure (energy,
+  report and coordinates); the flags shown are the run's own. Without a change the relax
+  stands to the bit. The test cannot be cancelled from the app once it has started, and
+  prints no progress lines.
+
 ---
 
 ## Reading the design (`rnatwine-core/src/io/`)
@@ -174,8 +228,8 @@ Its orientation frame is one copy as built, `RelaxationCase::copy_frame`: the de
 layout repair, and for an assembly in its junction state, before any copy is placed. Each copy's
 rotations are fitted from that frame onto the copy's own relaxed rows, with only the pairs
 inside the copy as neighbours, so a copy's placement cannot enter its vectors. A copy's
-built geometry would not do: it is placed from the relaxed single copy, not the frame the
-template's vectors belong to (on a 6HB-C dimer, whose second copy sits turned 180 degrees,
+built geometry would not do: it is placed and turned, not the frame the
+template's vectors belong to (on a dimer whose second copy sits turned 180 degrees,
 copy 0's vectors put 45% of copy 1's stem nucleotides' `a1` toward their partners; the
 fitted ones, all). For one copy the output is `render_configuration_from_str`'s with the
 frame's positions as `pos_built`, byte for byte.
@@ -221,7 +275,8 @@ splayed, partly zipped loop as closed.
   two diagonal sets of 5, asymmetric to encode handedness.
 - **Phase gate** (`opts.phase_gate`): a loop whose halves have not met gets rungs only
   (distance restrained, relative phase free), so the halves rotate into register rather than
-  dock rigidly. The halves are read where the solve starts (`opts.phase_gate_at`: a supplied
+  dock rigidly. One rule for a loop within a copy and a join between copies: met or not met,
+  judged on the rungs (`template_is_connected`), nothing else. The halves are read where the solve starts (`opts.phase_gate_at`: a supplied
   start, an assembly's placed start, else the built geometry), and the loops gated are on
   `RelaxationCase::phase_free_loops` and the report's `phase gate` line. Read on the build, an
   assembly's placement met one join of a ring and not the next, so two of three joins kept
@@ -235,6 +290,34 @@ splayed, partly zipped loop as closed.
 - **Termination.** `abnormal` after zero iterations carries no ITERATION LIMIT text.
   L-BFGS-B also reports `abnormal` when started at a stationary point, so
   `Termination::classify` reads the gradient: `abnormal` with a small gradient is converged.
+
+### `model/loop_roles.rs`: which loops close
+
+`resolve` gives every declared loop a `Role` (`close`, `open`, `join`) and a `Source`:
+`given` (the run's `[loops]`, `--role`), `saved` (`<name>.loops.toml`), `default`, `joined`
+or `undecided`. Under `loop_roles_default = "ask"` (`default_role`): drawn within
+`CLOSE_LOOP_NM` (4.15 nm) closes; drawn farther apart and named by a join between two copies
+of the run's assembly (`AssemblySpec::sites_joined_across`; for an assembly's free copy, the
+joined sites) is a join with source `joined`; anything else has no default and is
+`undecided`, its `role` set to `provisional_role` (the `"drawn"` rule's: open beyond
+`OPEN_LOOP_NM`, 10 nm, else close) for builds that are not solved. A loop whose halves cannot
+be measured (`drawn_nm` NaN) is undecided, never closed silently. `session::require_roles`
+turns any undecided loop into an `UndecidedLoops` error before a solve builds anything;
+`session::build_options` (the viewer, `validate`, exports of the drawing, blueprints) does
+not refuse. `roles_to_save` writes decided roles only, and not a run's `joined` default.
+Role is the only input `skip_keys` reads: `open` and `join` drop the closing restraint alike.
+
+### `model/assembly.rs`: the belt radius and the ring-start search
+
+`belt_poses` places a ring's start at a `BeltRadius`: `Fit` (copy 0's centroid where the
+join fit puts it), `Chord` (`chord_radius_nm(r_fit, turn, n) = r_fit sin(turn / 2) / sin(pi /
+n)`, keeping the fit's centroid-to-centroid chord across the axis; the rise is not kept) or
+`Set(r)`. `Belt` records the turn, rise, both radii and the one used; `AssemblyPlan::belt`
+carries it to the run. `session::belt_radius` maps the flags (a set radius wins over
+`assembly_belt_chord`). `session::solve_ring_starts` relaxes `RingStart::BeltFit`, then
+`BeltChord` unless `chord_is_fit` (within `BELT_CHORD_SKIP_FRAC`, 1 %) or there is no belt,
+then `Ring`, keeping the lowest final energy; `Solved::ring_starts` holds every start's
+energy, the kept one and both radii, and `ring_scan` writes them per size.
 
 ### `model/helixfit.rs`: coarse duplex fitting
 
@@ -570,11 +653,10 @@ loop carries no stack edges (its rungs and diagonals would cement it open).
 - `is_hinged_with`: closed at one end, splayed at the other, judged on the spread of rung
   distances (`HINGE_SPREAD_NM` = 0.70 nm; fewer than 3 pairs is never hinged). A hinged loop's
   diagonals encode the phase it is stuck in, so imposing them prevents closure.
-- The phase gate on an assembly's join (halves in different copies;
-  `CaseOptions::phase_gate_join_copy_nt`, set by `build_case_assembled`) skips the hinge test:
-  a join not connected at the start gets rungs only at any distance. By spread alone a join's
-  halves read hinged by how they faced, so TetGI-T's joins were caged one way from belts up to
-  8 nm and another from 9 nm.
+- The phase gate does not read the hinge test. A join's halves read hinged by how they faced,
+  so a ring's joins were caged one way from belts up to 8 nm and another from 9 nm; a tile's
+  loop drawn uniformly open kept its diagonals while a join in the same state did not. Every
+  loop not connected at the start now gets rungs only.
 - `template_is_connected`: every rung satisfied within tolerance (halves met; phase may still
   be wrong), judged on rungs alone so the test is not circular with what it gates.
   `PHASE_LOCK_TOL_NM` (0.15 nm) is the phase-gate tolerance: diagonals engage only once rungs
@@ -1560,6 +1642,18 @@ change from built to relaxed on every stack, restrained or not; a stem with |net
 `WINDING_DEFECT_DEG` = 180 is a `winding_defect` (a ladder or handedness flip; +31 to -36 deg/step
 reads about -270). Printed on the CLI's stacks line (`stacks disturbed a/b, winding defects c`),
 in the run file (`Summary::winding_defects`), the app's metrics and run list, and the A/B.
+
+**Flipped steps** (`analysis::report::step_handedness`). A report check, not a term. Every
+stacked step of a segment (pair `i·j` to `i+1·j-1`) has the handedness `sign(det[r_j - r_i,
+r_{i+1} - r_i, r_{j-1} - r_i])`, `RIGHT_HANDED_STEP_SIGN` = -1 on a right-handed duplex at any
+radius, groove width or pair inclination; a mirror image flips it and a rotation cannot. The
+`flipped steps` line counts the steps whose sign at the scored geometry differs from the build,
+with the left-handed counts at both, and lists the segments holding them (by copy for an
+assembly); it is printed on `relax` and `score` beside the clashes, and the A/B table and row
+carry it. A mirrored stem keeps normal pair distances and backbone steps, so neither the energy
+nor the clash count sees it; a stem that flips whole also reads as a winding defect. A 60 deg
+kink that opens one side of a step flips nothing (the synthetic tests); on the relax-first
+five-copy ring of 2026-10-10, 4 steps flipped in every copy, the stem the winding defects name.
 
 **The deposit twist band (`twist_band`, opt-in, off).** `TWIST_BAND_UNDER_DEG` = 4.10,
 `TWIST_BAND_OVER_DEG` = 7.94, `K_TWIST_WALL`, `TWIST_BAND_RAMP_WIDTHS` = [8.0, 4.0, 2.0]. Refused

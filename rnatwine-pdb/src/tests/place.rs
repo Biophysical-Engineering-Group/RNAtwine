@@ -520,6 +520,18 @@ fn a_base_is_read_from_its_atoms_and_retyped_on_its_own_glycosidic_frame() {
         "ring on the old ring's side"
     );
     assert_eq!(retype_in_frame(&g, 'G', &lib), g, "same base: unchanged");
+    // The phosphate oxygens stay the residue's, in either spelling, and none is added.
+    let names = |r: &Residue| r.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    for n in ["O1P", "O2P"] {
+        assert_eq!(at(&u, n), at(&g, n), "{n} moved");
+    }
+    assert!(!names(&u).iter().any(|n| n == "OP1" || n == "OP2"));
+    let dep: Residue =
+        g.iter().map(|(n, v)| (n.replace("O1P", "OP1").replace("O2P", "OP2"), *v)).collect();
+    let u2 = retype_in_frame(&dep, 'U', &lib);
+    assert_eq!(at(&u2, "OP1"), at(&g, "O1P"));
+    assert!(!names(&u2).iter().any(|n| n == "O1P" || n == "O2P"), "{:?}", names(&u2));
+    assert_eq!(names(&u2).len(), names(&u).len(), "one phosphate, one base");
 }
 
 #[test]

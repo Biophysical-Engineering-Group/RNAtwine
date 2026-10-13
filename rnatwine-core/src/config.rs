@@ -133,48 +133,14 @@ impl StackFitMode {
     }
 }
 
-/// Which single-copy geometry an `[assembly]` fits and places its copies from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssemblyReference {
-    /// The design's own built coordinates, as the layout engine drew them.
-    Built,
-    /// One copy relaxed with the joined sites left unrestrained.
-    Relaxed,
-}
-
-impl AssemblyReference {
-    /// Every accepted name, in the order a panel offers them.
-    pub const NAMES: [&'static str; 2] = ["built", "relaxed"];
-
-    /// The config name.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Built => Self::NAMES[0],
-            Self::Relaxed => Self::NAMES[1],
-        }
-    }
-
-    /// Parse a config name.
-    ///
-    /// # Errors
-    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
-    pub fn parse(s: &str) -> Result<Self> {
-        match s {
-            "relaxed" => Ok(Self::Relaxed),
-            "built" => Ok(Self::Built),
-            other => Err(Error::Inconsistent(format!(
-                "assembly_reference = {other:?} is not one of {:?}",
-                Self::NAMES
-            ))),
-        }
-    }
-}
-
 /// The rule for a declared loop's role when neither the run nor the design names one;
 /// see [`crate::model::loop_roles`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopRoleDefault {
+    /// Close a loop whose halves are drawn within `CLOSE_LOOP_NM`; make one drawn farther apart
+    /// a join when the run's assembly joins it across copies; leave any other undecided, and
+    /// refuse to solve until it has a role.
+    Ask,
     /// Open a loop whose halves are drawn more than `OPEN_LOOP_NM` apart; close the rest.
     Drawn,
     /// Close every declared loop.
@@ -183,14 +149,15 @@ pub enum LoopRoleDefault {
 
 impl LoopRoleDefault {
     /// Every accepted name, in the order a panel offers them.
-    pub const NAMES: [&'static str; 2] = ["drawn", "close"];
+    pub const NAMES: [&'static str; 3] = ["ask", "drawn", "close"];
 
     /// The config name.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Drawn => Self::NAMES[0],
-            Self::Close => Self::NAMES[1],
+            Self::Ask => Self::NAMES[0],
+            Self::Drawn => Self::NAMES[1],
+            Self::Close => Self::NAMES[2],
         }
     }
 
@@ -200,6 +167,7 @@ impl LoopRoleDefault {
     /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
     pub fn parse(s: &str) -> Result<Self> {
         match s {
+            "ask" => Ok(Self::Ask),
             "drawn" => Ok(Self::Drawn),
             "close" => Ok(Self::Close),
             other => Err(Error::Inconsistent(format!(
@@ -553,11 +521,23 @@ pub struct Flags {
     /// the per-stack domains. OFF by default; inert for a single copy either way.
     pub dom_bend_copy_domain: bool,
 
-    /// Which single-copy geometry an `[assembly]` fits and places its copies from.
-    /// Read only when a config declares more than one copy.
-    pub assembly_reference: AssemblyReference,
+    /// Solve one free copy, its joined sites unrestrained, for an assembly's per-copy strain
+    /// figure (`E_N / N` against `E_1`). Nothing is placed from it; off skips the solve.
+    pub assembly_strain_report: bool,
+    /// After the relax, open each closed kissing loop in a warm re-relax and leave it open when
+    /// that releases more elastic energy than the loop's free energy (`kl_break`). OFF by
+    /// default.
+    pub kl_break_test: bool,
+    /// Test each copy's loops on its own rather than a loop in every copy of an exactly
+    /// symmetric assembly at once; the re-relaxes then run without the symmetry. OFF by default.
+    pub kl_break_per_copy: bool,
+    /// The scale on `|dG|` a loop's release must exceed to break
+    /// ([`crate::analysis::kl_break::KL_BREAK_DG_SCALE`]).
+    pub kl_break_dg_scale: f64,
     /// The role of a declared loop that neither the run's `[loops]` nor the design's saved
-    /// roles name: `Drawn` opens loops drawn wide apart, `Close` closes every loop.
+    /// roles name: `Ask` closes loops drawn as close as the clasp, joins the loops the run's
+    /// assembly joins and asks for the rest; `Drawn` opens loops drawn wide apart; `Close`
+    /// closes every loop.
     pub loop_roles_default: LoopRoleDefault,
     /// Start a single ring of three or more copies from the ring construction about the
     /// design's own smallest principal axis instead of the walk's seated poses. ON by
@@ -568,8 +548,13 @@ pub struct Flags {
     /// degrees about that axis with no rise. The build and its rests stay the join fit's;
     /// `assembly_expand`'s ring step is then not applied.
     pub assembly_belt: bool,
-    /// The belt's radius, nm (copy 0's centroid from the axis); `None` keeps the join fit's.
+    /// The belt's radius, nm (copy 0's centroid from the axis); `None` keeps the join fit's,
+    /// or the chord radius under `assembly_belt_chord`.
     pub assembly_belt_radius_nm: Option<f64>,
+    /// Put the belt at the radius that keeps the join fit's copy-to-copy chord at the ring's
+    /// size (`model::assembly::chord_radius_nm`) instead of the fit's own radius, when the
+    /// belt starts alone. The ring-start search relaxes this start whatever the flag says.
+    pub assembly_belt_chord: bool,
     /// Whether a join may name a half-declared loop whose own sequence is palindromic.
     ///
     /// Such a loop needs no partner declared: its reverse half IS its own sequence, so the
@@ -745,11 +730,15 @@ impl Default for Flags {
             dom_bend_precondition: true,
             dom_bend_stage_stall: crate::solve::dombend::DOM_BEND_STAGE_STALL,
             dom_bend_copy_domain: false,
-            assembly_reference: AssemblyReference::Relaxed,
-            loop_roles_default: LoopRoleDefault::Drawn,
+            assembly_strain_report: true,
+            kl_break_test: false,
+            kl_break_per_copy: false,
+            kl_break_dg_scale: crate::analysis::kl_break::KL_BREAK_DG_SCALE,
+            loop_roles_default: LoopRoleDefault::Ask,
             assembly_expand: true,
             assembly_belt: true,
             assembly_belt_radius_nm: None,
+            assembly_belt_chord: false,
             assembly_palindromic_sites: true,
             assembly_join_duplex: false,
             assembly_place_all_joins: true,
@@ -812,13 +801,17 @@ impl Flags {
             assembly_expand: false,
             assembly_belt: false,
             assembly_belt_radius_nm: None,
+            assembly_belt_chord: false,
             assembly_palindromic_sites: false,
             assembly_join_duplex: false,
             assembly_place_all_joins: false,
             assembly_facing: false,
             assembly_facing_offset_nm: None,
             assembly_symmetric: false,
-            assembly_reference: AssemblyReference::Built,
+            assembly_strain_report: true,
+            kl_break_test: false,
+            kl_break_per_copy: false,
+            kl_break_dg_scale: crate::analysis::kl_break::KL_BREAK_DG_SCALE,
             loop_roles_default: LoopRoleDefault::Close,
             assembly_junction_states: JunctionStates::Off,
             clasp_scale: 1.0,
@@ -2903,18 +2896,15 @@ pub static FLAGS: &[FlagSpec] = &[
              orientation its join gives it and only the turn and the rise change. The build and \
              its rests stay the walk's, which keeps the joins seated; assembly_expand's ring step \
              is not applied to such a ring. With both on and no radius set, the run relaxes from \
-             the belt and from assembly_expand's ring and keeps the lowest final energy: the belt \
-             suits a ring whose copies sit as their joins turn them (TetGI-T: 79.23 against the \
-             ring step's 1,805.8 pN*nm), the ring step a flat tile drawn for the ring (a \
-             five-copy tile ring: 879.69 against 16,754). With assembly_symmetric the ring is then solved \
-             exactly symmetric from that start. The screw is read on the copy placed from with \
-             its joined loops open, not on a walk's swung arms. TetGI-T trimer (KL120 joins; the \
-             join fit turns 142.0 deg and rises -4.06 nm): from the fit's own radius, 4.02 nm, a \
-             compact ring (E 79.23 pN*nm, copies 7.52 nm apart, 1.95 nm from the C3 ring rebuilt \
-             from 7R6N); from 7.5 nm (assembly_belt_radius_nm) the ring nearest that one (E \
-             88.83, 9.76 nm apart, 0.60 nm), with the ramp stages capped; converged \
-             (kl_cage_ramp_converge) 79.22 and 1.53 nm from 4.02 nm, 102.38 and 2.47 nm from \
-             7.5 nm. A set radius relaxes the belt alone.",
+             each of three starts and keeps the lowest final energy: the belt at the fit's own \
+             radius, the belt at the radius keeping the fit's copy-to-copy chord \
+             (assembly_belt_chord; not relaxed when within 1 % of the fit's), and \
+             assembly_expand's ring. The fit's own radius suits a ring near the size its joins \
+             turn to; above that size it lays the copies through each other, which the chord \
+             radius does not; the ring step suits a flat tile drawn for the ring. With \
+             assembly_symmetric the ring is then solved exactly symmetric from that start. The \
+             screw is read on the copy placed from with its joined loops open, not on a walk's \
+             swung arms. A set radius relaxes the belt alone.",
         ),
     },
     FlagSpec {
@@ -2922,8 +2912,26 @@ pub static FLAGS: &[FlagSpec] = &[
         get: |f| FlagValue::OptFloat(f.assembly_belt_radius_nm),
         set: |f, v| v.opt_float().map(|x| f.assembly_belt_radius_nm = x),
         help: "model::assembly - the belt's radius, nm (copy 0's centroid from the axis); none \
-               keeps the radius the join fit gives",
-        note: None,
+               keeps the radius the join fit gives, or the chord radius under assembly_belt_chord",
+        note: Some(
+            "A set radius relaxes the belt alone (no ring-start search) and is used whatever \
+             assembly_belt_chord says.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_belt_chord",
+        get: |f| FlagValue::Bool(f.assembly_belt_chord),
+        set: |f, v| v.boolean().map(|x| f.assembly_belt_chord = x),
+        help: "model::assembly - a belt started alone sits at the radius keeping the join fit's \
+               copy-to-copy chord, r_fit sin(turn / 2) / sin(pi / n), instead of the fit's own",
+        note: Some(
+            "Off in both sets: the ring-start search (assembly_belt and assembly_expand on, no \
+             radius set) relaxes the chord start as its second start whatever this says, and \
+             skips it when the chord radius is within 1 % of the fit's. This flag picks the \
+             radius only when the belt starts alone (assembly_expand off); a set \
+             assembly_belt_radius_nm wins over it. The fit's rise is not part of the chord kept, \
+             as the belt has none.",
+        ),
     },
     FlagSpec {
         name: "loop_roles_default",
@@ -2933,39 +2941,86 @@ pub static FLAGS: &[FlagSpec] = &[
             Ok(())
         },
         help: "model::loop_roles - the role of a declared loop the run and the design leave \
-               unnamed: \"drawn\" opens loops drawn > 10 nm apart, \"close\" closes all",
+               unnamed: \"ask\" closes loops drawn <= 4.15 nm apart, joins those the assembly \
+               joins and asks for the rest; \"drawn\" opens loops drawn > 10 nm apart; \
+               \"close\" closes all",
         note: Some(
             "pyFuRNAce declares a connector to another copy the same way as a loop inside the \
              tile, and closed on a lone tile a connector folds it. A loop's role is, per loop: \
              the run's [loops] table, else the design's saved <name>.loops.toml, else this rule. \
-             \"drawn\" stands in for a reachability test the model does not have: it keeps loops \
-             drawn close together closed and opens connectors drawn far apart. The legacy set \
-             keeps \"close\".",
+             \"ask\" (adopted 2026-10-13) closes a loop drawn no farther apart than the \
+             deposited barrel tile's clasp (4.148 nm; CLOSE_LOOP_NM = 4.15), makes a loop drawn \
+             farther apart a join when the run's assembly joins it across copies, and leaves any \
+             other undecided: a relax, score, ring scan or break test then refuses to start and \
+             lists those loops, and listing, the viewer and exports of the built coordinates go \
+             on with the \"drawn\" rule's role for them. \"drawn\" (the default before \
+             2026-10-13) stands in for a reachability test the model does not have: it keeps \
+             loops drawn within 10 nm closed and opens connectors drawn farther apart. The \
+             legacy set keeps \"close\".",
         ),
     },
     FlagSpec {
-        name: "assembly_reference",
-        get: |f| FlagValue::Text(f.assembly_reference.as_str().to_string()),
-        set: |f, v| {
-            f.assembly_reference = AssemblyReference::parse(&v.text()?)?;
-            Ok(())
-        },
-        help: "model::assembly - which single-copy geometry the copies are fitted and placed \
-               from",
+        name: "assembly_strain_report",
+        get: |f| FlagValue::Bool(f.assembly_strain_report),
+        set: |f, v| v.boolean().map(|x| f.assembly_strain_report = x),
+        help: "model::assembly - solve one free copy for the per-copy strain figure",
         note: Some(
-            "\"relaxed\" is ONE copy relaxed under the same flags with the joined sites left \
-             unrestrained, which is the same solve the per-copy strain figure takes its E_1 \
-             from. \"built\" is the design's own coordinates as the layout engine drew them, \
-             and on a design whose connector cells carry a motif bend those coordinates are \
-             not the shape a copy holds: the layout draws such a cell straight, so every \
-             inter-copy transform derived from it is derived from corners that were never \
-             bent. Whichever geometry is not in force is still placed from and its transform \
-             reported beside the one that is, so the two answers are read together rather \
-             than one at a time and the default costs no measurement. \"relaxed\" (fold-first) is \
-             the default: each copy is folded, its own loops closed, before the copies are \
-             joined, which prevents chaining and mid-fold collisions on larger assemblies, while \
-             the copies are still BUILT from the drawn geometry so every rest is the drawn one. \
-             The legacy set keeps \"built\".",
+            "ON by default. The copy is relaxed under the same flags with the joined sites left \
+             unrestrained, and the report's per-copy strain is (E_N - N * E_1) / N. Nothing is \
+             placed from it: every assembly is cut from the drawn tile. Off skips the solve, so \
+             the strain line reads NOT COMPUTED and the run takes only the assembly's own time.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_break_test",
+        get: |f| FlagValue::Bool(f.kl_break_test),
+        set: |f, v| v.boolean().map(|x| f.kl_break_test = x),
+        help: "analysis::kl_break - after the relax, break each loop whose opening releases more \
+               elastic energy than its free energy",
+        note: Some(
+            "OFF by default. Each closed loop (a loop in every copy at once on an exactly \
+             symmetric assembly) is opened in a warm re-relax under the final model; the \
+             release is the energy that drops. It breaks when the release exceeds |dG| x 6.9477 \
+             pN·nm per kcal/mol, dG from the export's E, else RNAcofold on the two halves with \
+             one flanking base each (RNATWINE_RNACOFOLD or the PATH), else -6 kcal/mol, \
+             flagged as assumed. The largest margin goes first, a broken loop may re-close, \
+             and the test repeats until no loop changes. Elastic energy is compared with a \
+             free energy of formation; entropy is ignored. The run ends in the tested state.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_break_per_copy",
+        get: |f| FlagValue::Bool(f.kl_break_per_copy),
+        set: |f, v| v.boolean().map(|x| f.kl_break_per_copy = x),
+        help: "analysis::kl_break - test each copy's loops on their own, without the symmetry",
+        note: Some(
+            "OFF by default: on an exactly symmetric assembly a loop is tested in every copy at \
+             once, against n x its dG, and the re-relaxes keep the symmetry. On, each copy's \
+             loop is a candidate of its own and the re-relaxes run without the symmetry, so a \
+             ring can break in one place. Inert without kl_break_test.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_break_dg_scale",
+        get: |f| FlagValue::Float(f.kl_break_dg_scale),
+        set: |f, v| {
+            v.float().and_then(|x| {
+                if x > 0.0 && x.is_finite() {
+                    f.kl_break_dg_scale = x;
+                    Ok(())
+                } else {
+                    Err(Error::Inconsistent(format!(
+                        "kl_break_dg_scale must be positive and finite, got {x}"
+                    )))
+                }
+            })
+        },
+        help: "analysis::kl_break - a loop breaks when its release exceeds this times |dG|",
+        note: Some(
+            "6 by default: every loop the deposited tiles show formed holds, the most strained \
+             of them (release 5.25 x |dG|, a young isomer's clasp loop that holds for hours \
+             before it re-forms) under tension, closest to breaking. 1 is the bare comparison \
+             of elastic energy with free energy. Inert without kl_break_test.",
         ),
     },
     FlagSpec {
@@ -3299,7 +3354,7 @@ pub fn flag_names() -> Vec<&'static str> {
 /// an old config is corrected rather than silently changed; a SAVED RUN's
 /// recorded flags drop them instead (`runfile`), since a record is not a
 /// request.
-pub const RETIRED_FLAGS: [(&str, &str); 10] = [
+pub const RETIRED_FLAGS: [(&str, &str); 11] = [
     (
         "min_kl_bp",
         "retired: whether a kissing loop carries a closing restraint is decided by its \
@@ -3346,6 +3401,12 @@ pub const RETIRED_FLAGS: [(&str, &str); 10] = [
         "akl_pairing_repair",
         "retired: a temporary correction of an alphaKL loop-out pairing export defect; pairing is \
          read as exported",
+    ),
+    (
+        "assembly_reference",
+        "retired: every assembly is cut from the drawn tile and relaxed as one object; no copy is \
+         relaxed before placement (a lattice starts from the staged tile); see the CHANGELOG \
+         for what the drawn start changed",
     ),
 ];
 
