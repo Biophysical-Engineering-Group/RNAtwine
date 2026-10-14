@@ -98,25 +98,41 @@ fn a_term_s_panic_reaches_the_caller_and_the_threads_end() {
 
 #[test]
 fn small_models_serial_threads_and_single_terms_stay_serial() {
-    assert_eq!(workers_for(POOL_MIN_NT - 1, 8, 18), 0);
-    assert_eq!(workers_for(POOL_MIN_NT, 1, 18), 0, "one term has nothing to share");
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 18), POOL_WORKERS);
+    assert_eq!(workers_for(POOL_MIN_NT - 1, 8, 18, None), 0);
+    assert_eq!(workers_for(POOL_MIN_NT, 1, 18, None), 0, "one term has nothing to share");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 18, None), POOL_WORKERS);
     assert_eq!(
-        workers_for(POOL_MIN_NT, 3, 18),
+        workers_for(POOL_MIN_NT, 3, 18, None),
         2,
         "no more workers than terms beside the caller's"
     );
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 8), 3, "the caller and its workers take half the cores");
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 4), 1);
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 3), 0, "half of three cores is the caller's own");
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 2), 0);
-    assert_eq!(workers_for(POOL_MIN_NT, 8, 1), 0);
+    assert_eq!(
+        workers_for(POOL_MIN_NT, 8, 8, None),
+        3,
+        "the caller and its workers take half the cores"
+    );
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 4, None), 1);
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 3, None), 0, "half of three cores is the caller's own");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 2, None), 0);
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 1, None), 0);
     let marked = std::thread::spawn(|| {
         set_serial_on_this_thread(true);
-        workers_for(POOL_MIN_NT, 8, 18)
+        workers_for(POOL_MIN_NT, 8, 18, None)
     })
     .join()
     .expect("thread");
     assert_eq!(marked, 0);
     assert!(!serial_on_this_thread(), "the mark is per thread");
+}
+
+#[test]
+fn a_thread_cap_bounds_the_workers_with_the_minimisation_s_own_thread_counted() {
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 18, Some(3)), 2);
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 18, Some(1)), 0, "one thread is the caller's own");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 18, Some(64)), POOL_WORKERS, "a cap never adds");
+    assert_eq!(workers_for(POOL_MIN_NT, 8, 4, Some(3)), 1, "half the cores still holds");
+    let _g = CAP_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    set_thread_cap(5);
+    assert_eq!(thread_cap(), Some(5));
+    set_thread_cap(0);
 }

@@ -1093,7 +1093,16 @@ formed loops.
   loop the term is `None`. Anchoring is per nucleotide, not pair midpoint: an open loop's
   midpoint lies in empty space and a midpoint search would skip exactly the loop that needs to
   close. The stem run walks `n_stem` pairs from the bulge nucleotide on its own strand (-1 then
-  +1, first with at least 3 steps).
+  +1, first with at least 3 steps) and stops at the strand's end: the next index is another
+  strand's nucleotide, often another stem's.
+- **Which loops** (`kl_coax_restrains`, `pipeline::kl_coax_specs`). Every loop carrying its
+  closing restraints, the 180KL, 120KL and bKL loops the rest was fitted on, except an alpha
+  kissing loop (four pairs: its arms kiss side by side on their host helices with no coaxial
+  stack) and an assembly join on the plain duplex register (`AssemblyPlan::unstacked_loops`: a
+  sticky end under `assembly_join_duplex`, or an inverted cap), whose stems continue as one
+  duplex. Restraining either at the KL rest left one record saturated at the cap per interface,
+  `3.4 x 6.9477 x kl_coaxial_scale` = 141.7 pN*nm that no relax removes. The design-coaxial seam
+  stacking leaves exactly these loops' stem runs to the term.
 - **Numerics.** The cosine is clamped to `+/-(1 - 1e-12)`, not `+/-1`, keeping the `1/sin`
   gradient factor finite; so an exactly collinear fixture reads a nonzero energy
   (1.2349718267623545e-9, from the clamp and the cancellation in `1 - exp(-x)`), which the test
@@ -1654,6 +1663,15 @@ carry it. A mirrored stem keeps normal pair distances and backbone steps, so nei
 nor the clash count sees it; a stem that flips whole also reads as a winding defect. A 60 deg
 kink that opens one side of a step flips nothing (the synthetic tests); on the relax-first
 five-copy ring of 2026-10-10, 4 steps flipped in every copy, the stem the winding defects name.
+Two labels read the same check one way only (`FlippedStep::to_left`, `new_left_lines`): a
+relax whose result has steps left-handed where the build is right-handed prints a
+`handedness LEFT-HANDED` line under its gradient ratio, naming them; and `relax --start`
+reads the supplied start against the build before solving (`session::start_handedness`, a
+build without the one-copy reference solve, a lattice cut from the drawn tile) and prints a
+`start handedness` line, a WARNING naming the start's mirrored steps when it has any. A start
+defect is not a prediction of the result: of 120 cryo-ET particle starts of the 6HB-C tile,
+every one had a mirrored step at the start and every one was unwound, while 7 ended with two
+mirrored steps elsewhere that no start had.
 
 **The deposit twist band (`twist_band`, opt-in, off).** `TWIST_BAND_UNDER_DEG` = 4.10,
 `TWIST_BAND_OVER_DEG` = 7.94, `K_TWIST_WALL`, `TWIST_BAND_RAMP_WIDTHS` = [8.0, 4.0, 2.0]. Refused

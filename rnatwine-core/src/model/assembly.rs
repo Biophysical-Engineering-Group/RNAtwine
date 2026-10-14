@@ -794,6 +794,18 @@ pub struct AssemblyPlan {
     /// The lattice the joins were generated from, when they were; what
     /// `analysis::lattice_score` scores the relaxed structure against.
     pub lattice: Option<crate::model::lattice::Lattice>,
+    /// The two halves of every join, in declaration order: what [`start_overlap`] does not
+    /// count as copies passing through each other.
+    pub join_halves: Vec<JoinHalves>,
+    /// The notices describing where the solve starts (a lattice's start, a clearance, the start
+    /// overlap), also in `notices`. A final stage's build places a start of its own that the
+    /// stage does not use, so a run reports the first stage's.
+    pub start_lines: Vec<String>,
+    /// Keys of the joins on the plain duplex register (an inverted cap, or every synthesised
+    /// join under `assembly_join_duplex`): their stems continue as one duplex, so neither the
+    /// weld and flank cages nor the KL coaxial term restrain them. Also
+    /// [`CaseInputs::unstacked_loops`].
+    pub unstacked_loops: Vec<String>,
 }
 
 impl AssemblyPlan {
@@ -1118,6 +1130,7 @@ pub fn replicate(
         start_notice = Some(note);
     }
     let facing_started = facing.as_ref().map(|(_, _, note)| note.clone());
+    let mut lattice_placed: Option<(&crate::model::lattice::Lattice, Positions)> = None;
     if let Some((plan, poses, note)) = &facing {
         let mut rows = Vec::with_capacity(n * l);
         for pose in poses.iter().take(n) {
@@ -1171,9 +1184,8 @@ pub fn replicate(
                     )),
                 },
             };
-        let ls = crate::model::lattice::lattice_start(lat, &placed, &lat.joins())?;
-        place.notices.push(ls.line(lat));
-        start_nm = Some(ls.pos_nm);
+        // Started below, once the pairing is known: the clearance search counts overlap with it.
+        lattice_placed = Some((lat, placed));
     }
 
     // ── pairing ─────────────────────────────────────────────────────────────
@@ -1219,10 +1231,12 @@ pub fn replicate(
         }
     }
     let mut joins: Vec<JoinPlan> = Vec::new();
+    let mut join_halves: Vec<JoinHalves> = Vec::new();
     for j in &spec.joins {
         let (ka, kb) = (&declared[j.a.site.as_str()], &declared[j.b.site.as_str()]);
         let fwd = shift(ka.fwd_range, j.a.copy * l);
         let rev = shift(kb.rev_range, j.b.copy * l);
+        join_halves.push(JoinHalves { fwd, rev });
         let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
         // The declared `a` half is the forward column whichever copy holds the lower index,
         // as the single copy's own loop lays it. A motif's two halves differ (KL120's rest
@@ -1257,6 +1271,34 @@ pub fn replicate(
     }
     let source = if n > 1 { StrandSource::Topology } else { base.strands.source() };
     let strands = Strands::from_lengths(&lengths, source)?;
+
+    // ── start clearance ─────────────────────────────────────────────────────
+    // Copies placed through each other start in a minimum the relax may not leave: a
+    // lattice's free parameter is raised, and a walk's copies are moved out, until none does.
+    // A ring's starts and a facing dimer keep their own constructions.
+    let pair_list: Vec<(usize, usize)> = pairs.iter().copied().collect();
+    let mut start_lines: Vec<String> = Vec::new();
+    if let Some((lat, placed)) = &lattice_placed {
+        let count = |s: &Positions| -> usize {
+            start_overlap(s, &pair_list, l, &join_halves).iter().map(|o| o.1).sum()
+        };
+        let (ls, clr) = crate::model::lattice::clear_start(lat, placed, &lat.joins(), count)?;
+        let inflate = if lat.closed { clr.kept } else { lat.inflate };
+        start_lines.push(ls.line(&crate::model::lattice::Lattice { inflate, ..(*lat).clone() }));
+        start_lines.extend(clr.line(lat.closed));
+        start_nm = Some(ls.pos_nm);
+    } else if n > 1 && belt.is_none() && facing.is_none() && !spec.is_single_ring() {
+        let walk = start_nm
+            .clone()
+            .unwrap_or_else(|| Positions::from_rows(&com).scaled(crate::units::OXU_TO_NM));
+        if let Some((cleared, note)) =
+            clear_walk(&walk, l, &place.placement, &place.poses, &pair_list, &join_halves)
+        {
+            start_lines.push(note);
+            start_nm = Some(cleared);
+        }
+    }
+    place.notices.extend(start_lines.iter().cloned());
 
     let mut notices = base.strand_notices.clone();
     notices.extend(site_notices);
@@ -1297,6 +1339,9 @@ pub fn replicate(
         belt: belt.as_ref().map(|(_, b, _)| *b),
         start_nm,
         lattice: spec.lattice.clone(),
+        join_halves,
+        start_lines,
+        unstacked_loops: unstacked_loops.clone(),
     };
 
     let inputs = CaseInputs {
@@ -2104,31 +2149,228 @@ pub fn strip_joins(
     out
 }
 
+/// Nucleotides either side of a joined half that belong to the join, as the kissing-loop
+/// motifs' flanks do: a seated seven-pair loop has a flank 0.52-0.58 nm from its partner's half.
+pub const JOIN_CONTACT_FLANK_NT: usize = 2;
+
+/// The two halves one join pairs, assembled indices, inclusive: `fwd` in its `a` copy, `rev`
+/// in its `b` copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinHalves {
+    pub fwd: (usize, usize),
+    pub rev: (usize, usize),
+}
+
+impl JoinHalves {
+    /// Whether `i` and `j` are the join's own contact: one in each half, the halves widened by
+    /// [`JOIN_CONTACT_FLANK_NT`].
+    #[must_use]
+    pub fn owns(&self, i: usize, j: usize) -> bool {
+        let within = |r: (usize, usize), x: usize| {
+            x + JOIN_CONTACT_FLANK_NT >= r.0 && x <= r.1 + JOIN_CONTACT_FLANK_NT
+        };
+        (within(self.fwd, i) && within(self.rev, j)) || (within(self.fwd, j) && within(self.rev, i))
+    }
+}
+
+/// Every pair of nucleotides of different copies closer than the report's clash distance at
+/// `start`, as `(i, j)`, `i < j`. Base pairs (joins formed at the start) and a join's own
+/// contacts ([`JoinHalves::owns`]) are not counted.
+fn overlap_contacts(
+    start: &Positions,
+    pairs: &[(usize, usize)],
+    copy_nt: usize,
+    halves: &[JoinHalves],
+) -> Vec<(usize, usize)> {
+    crate::analysis::report::clashes(start, pairs)
+        .into_iter()
+        .filter(|c| c.i / copy_nt != c.j / copy_nt)
+        .filter(|c| !halves.iter().any(|h| h.owns(c.i, c.j)))
+        .map(|c| (c.i, c.j))
+        .collect()
+}
+
 /// Nucleotide pairs of different copies closer than the report's clash distance at `start`,
 /// counted per copy pair: `((copy a, copy b), n)`, `a < b`, most first. Base pairs (joins
-/// formed at the start) are not counted.
+/// formed at the start) and the joins' own contacts (`halves`, [`JoinHalves::owns`]) are not
+/// counted.
 #[must_use]
 pub fn start_overlap(
     start: &Positions,
     pairs: &[(usize, usize)],
     copy_nt: usize,
+    halves: &[JoinHalves],
 ) -> Vec<((usize, usize), usize)> {
     let mut by: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for c in crate::analysis::report::clashes(start, pairs) {
-        let (a, b) = (c.i / copy_nt, c.j / copy_nt);
-        if a != b {
-            *by.entry((a.min(b), a.max(b))).or_default() += 1;
-        }
+    for (i, j) in overlap_contacts(start, pairs, copy_nt, halves) {
+        let (a, b) = (i / copy_nt, j / copy_nt);
+        *by.entry((a.min(b), a.max(b))).or_default() += 1;
     }
     let mut out: Vec<((usize, usize), usize)> = by.into_iter().collect();
     out.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
     out
 }
 
+/// Step of a walk start's clearance, nm.
+pub const WALK_CLEAR_STEP_NM: f64 = 0.25;
+
+/// Furthest a walk start's clearance moves one copy, nm.
+pub const WALK_CLEAR_MAX_NM: f64 = 20.0;
+
+/// The walk's start with every copy that passes through a copy placed before it moved straight
+/// out, and the report's notice; `None` when nothing overlaps or nothing could be moved.
+///
+/// Copies are taken in placement order, each against the copies placed before it. One that
+/// overlaps is translated, with every copy placed from it, along the screw axis of its pose on
+/// the copy it was fitted to (along the line between their centroids where that pose turns
+/// less than a degree), on the side away from the sites it overlaps, by the least multiple of
+/// [`WALK_CLEAR_STEP_NM`] up to [`WALK_CLEAR_MAX_NM`] that clears it, or the fewest pairs when
+/// none does. Orientations are kept: the moved copy's joins to earlier copies start open and
+/// every join among the moved copies stays seated.
+fn clear_walk(
+    start: &Positions,
+    l: usize,
+    placement: &[PlacedCopy],
+    poses: &[(Mat3, Vec3)],
+    pairs: &[(usize, usize)],
+    halves: &[JoinHalves],
+) -> Option<(Positions, String)> {
+    let total =
+        |s: &Positions| -> usize { start_overlap(s, pairs, l, halves).iter().map(|o| o.1).sum() };
+    let before = total(start);
+    if before == 0 {
+        return None;
+    }
+    let n = poses.len();
+    let mut rows: Vec<Vec3> = (0..start.len()).map(|i| start.row(i)).collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for p in placement {
+        if let Some(f) = p.from {
+            children[f].push(p.copy);
+        }
+    }
+    let centroid = |rows: &[Vec3], sites: &mut dyn Iterator<Item = usize>| -> Vec3 {
+        let (mut c, mut m) = ([0.0; 3], 0usize);
+        for i in sites {
+            c = add(c, rows[i]);
+            m += 1;
+        }
+        scale(c, 1.0 / m.max(1) as f64)
+    };
+    // Sites of copy `c` against sites of copies flagged in `earlier`, as `(in c, in earlier)`.
+    let hits = |rows: &[Vec3], c: usize, earlier: &[bool]| -> Vec<(usize, usize)> {
+        overlap_contacts(&Positions::from_rows(rows), pairs, l, halves)
+            .into_iter()
+            .filter_map(|(i, j)| {
+                let (a, b) = (i / l, j / l);
+                if a == c && earlier[b] {
+                    Some((i, j))
+                } else if b == c && earlier[a] {
+                    Some((j, i))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    let mut earlier = vec![false; n];
+    // (copy, nm moved, pairs before, pairs left)
+    let mut moved: Vec<(usize, f64, usize, usize)> = Vec::new();
+    for p in placement {
+        let c = p.copy;
+        let h0 = hits(&rows, c, &earlier);
+        if !h0.is_empty() {
+            let mine = centroid(&rows, &mut (c * l..(c + 1) * l));
+            let theirs = centroid(&rows, &mut h0.iter().map(|&(_, j)| j));
+            let away = sub(mine, theirs);
+            let axis = p.from.and_then(|f| {
+                let rel = matmul(&poses[c].0, &transpose(&poses[f].0));
+                let along = unit(sub(mine, centroid(&rows, &mut (f * l..(f + 1) * l))));
+                if turn_of(&rel) < 1.0 {
+                    Some(along)
+                } else {
+                    rotation_axis(&rel).or(Some(along))
+                }
+            });
+            let u = axis.unwrap_or_else(|| unit(away));
+            let u = if dot(u, away) < 0.0 { scale(u, -1.0) } else { u };
+            let mut group = vec![c];
+            let mut k = 0;
+            while k < group.len() {
+                group.extend(children[group[k]].iter().copied());
+                k += 1;
+            }
+            let shifted = |t: f64| -> Vec<Vec3> {
+                let d = scale(u, t);
+                let mut out = rows.clone();
+                for &g in &group {
+                    for r in &mut out[g * l..(g + 1) * l] {
+                        *r = add(*r, d);
+                    }
+                }
+                out
+            };
+            let (mut best_t, mut fewest) = (0.0, h0.len());
+            let steps = (WALK_CLEAR_MAX_NM / WALK_CLEAR_STEP_NM).round() as usize;
+            for s in 1..=steps {
+                let t = s as f64 * WALK_CLEAR_STEP_NM;
+                let o = hits(&shifted(t), c, &earlier).len();
+                if o < fewest {
+                    (best_t, fewest) = (t, o);
+                }
+                if o == 0 {
+                    break;
+                }
+            }
+            if best_t > 0.0 {
+                rows = shifted(best_t);
+            }
+            moved.push((c, best_t, h0.len(), fewest));
+        }
+        earlier[c] = true;
+    }
+    if moved.iter().all(|m| m.1 == 0.0) {
+        return None;
+    }
+    let out = Positions::from_rows(&rows);
+    let after = total(&out);
+    let mut each: Vec<String> = moved
+        .iter()
+        .take(6)
+        .map(|&(c, t, h, left)| {
+            if left == 0 {
+                format!("copy {c} by {t:.2} nm ({h} pairs)")
+            } else {
+                format!("copy {c} by {t:.2} nm ({h} pairs, {left} left)")
+            }
+        })
+        .collect();
+    if moved.len() > 6 {
+        each.push("...".into());
+    }
+    Some((
+        out,
+        format!(
+            "start clearance: {} copy(ies) placed through a copy before them in the walk start \
+             moved straight out along the screw axis of their pose on the copy they were fitted \
+             to, each carrying the copies placed from it: {}; start overlap {before} -> {after} \
+             pair(s). Orientations, the build and its rests are the join fit's, so each moved \
+             copy's joins to earlier copies start open",
+            moved.len(),
+            each.join(", ")
+        ),
+    ))
+}
+
 /// The notice [`start_overlap`] gives: none, or the count and the worst copy pairs.
 #[must_use]
-pub fn start_overlap_line(start: &Positions, pairs: &[(usize, usize)], copy_nt: usize) -> String {
-    let o = start_overlap(start, pairs, copy_nt);
+pub fn start_overlap_line(
+    start: &Positions,
+    pairs: &[(usize, usize)],
+    copy_nt: usize,
+    halves: &[JoinHalves],
+) -> String {
+    let o = start_overlap(start, pairs, copy_nt, halves);
     let n: usize = o.iter().map(|(_, k)| k).sum();
     if n == 0 {
         return format!(

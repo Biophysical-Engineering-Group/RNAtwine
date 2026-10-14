@@ -24,6 +24,16 @@ fn rnacofold() -> PathBuf {
     std::env::var_os("RNATWINE_RNACOFOLD").map_or_else(|| PathBuf::from("RNAcofold"), PathBuf::from)
 }
 
+/// The design's `Sequence:` line by nucleotide index (a multi-strand line's `&` dropped), the
+/// sequence loop halves are read from; `None` when the design has none.
+#[must_use]
+pub fn tile_sequence(files: &DesignFiles) -> Option<Vec<char>> {
+    rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)
+        .ok()
+        .and_then(|i| i.pkf.sequence)
+        .map(|s| rnatwine_core::io::pyfurnace_pk::nucleotides(&s))
+}
+
 /// The minimum free energy `RNAcofold` prints for `a&b`, kcal/mol: the number in the last
 /// parentheses of its second line. `None` when the output carries none.
 #[must_use]
@@ -261,11 +271,7 @@ pub fn kl_break_test(
         }
         s
     });
-    let seq: Option<Vec<char>> =
-        rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)
-            .ok()
-            .and_then(|i| i.pkf.sequence)
-            .map(|s| s.chars().collect());
+    let seq = tile_sequence(files);
     let loops: Vec<(String, bool)> = case
         .kissing_loops
         .iter()

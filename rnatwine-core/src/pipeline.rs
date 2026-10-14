@@ -283,6 +283,19 @@ pub fn curvature_family_segments(
     )
 }
 
+/// The loops the KL coaxial term restrains: those carrying their closing restraints, less the
+/// alpha kissing loops and the duplex-register joins ([`cx::kl_coax_restrains`]). The seam
+/// stacking leaves exactly these loops' stem runs to the term.
+#[must_use]
+pub fn kl_coax_specs(case: &RelaxationCase) -> Vec<cx::KlSpec> {
+    let duplex: &[String] = case.assembly.as_ref().map_or(&[], |a| a.unstacked_loops.as_slice());
+    case.kissing_loops
+        .iter()
+        .filter(|k| case.restrains(&k.key) && cx::kl_coax_restrains(k.pairs.len(), &k.key, duplex))
+        .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
+        .collect()
+}
+
 /// Base pairs of every kissing loop that is not closed at the built geometry.
 ///
 /// Exclude these from terms whose rests come from built geometry, or a hinged clasp gets welded open at its splayed length.
@@ -393,18 +406,14 @@ pub fn build_solve_model(
         );
         // A seam inside a KL coaxial stem run is that term's to hold.
         let klcoax_runs: Vec<std::collections::BTreeSet<usize>> = if flags.kl_coaxial {
-            let specs: Vec<cx::KlSpec> = case
-                .kissing_loops
-                .iter()
-                .filter(|k| case.restrains(&k.key))
-                .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
-                .collect();
+            let specs = kl_coax_specs(case);
             let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
             let (recs, _) = cx::kl_coaxial_records(
                 &p0,
                 &case.pairs,
                 &specs,
                 &bp,
+                &case.strands,
                 flags.kl_coaxial_n_stem,
                 crate::units::KL_TARGET_NM,
                 0.5,
@@ -1003,18 +1012,14 @@ pub fn build_solve_model(
     if flags.kl_coaxial && flags.kl_coax_axis {
         // The stem axes, not the centroids: needs no formed loop, since its rest is the
         // deposits' and not the design's.
-        let specs: Vec<cx::KlSpec> = case
-            .kissing_loops
-            .iter()
-            .filter(|k| case.restrains(&k.key))
-            .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
-            .collect();
+        let specs = kl_coax_specs(case);
         let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
         let (recs, _) = cx::kl_coaxial_records(
             &p0,
             &case.pairs,
             &specs,
             &bp,
+            &case.strands,
             flags.kl_coaxial_n_stem,
             crate::units::KL_TARGET_NM,
             0.5,
@@ -1032,18 +1037,14 @@ pub fn build_solve_model(
         case.model.terms.kl_coax =
             (!t.is_empty()).then(|| Box::new(t) as Box<dyn crate::solve::Term>);
     } else if flags.kl_coaxial {
-        let specs: Vec<cx::KlSpec> = case
-            .kissing_loops
-            .iter()
-            .filter(|k| case.restrains(&k.key))
-            .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
-            .collect();
+        let specs = kl_coax_specs(case);
         let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
         let (t, info) = cx::kl_coaxial_term(
             &p0,
             &case.pairs,
             &specs,
             &bp,
+            &case.strands,
             cx::KL_COAX_K,
             // Always capped: the KL coaxial instance shares the code path but not the
             // flag, so `crossover_uncapped` cannot reach it.

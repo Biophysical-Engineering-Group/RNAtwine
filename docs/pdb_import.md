@@ -29,7 +29,8 @@ when present, `<name>.locks.toml`, `<name>.locked_atoms.pdb` and `<name>.ligands
   never paired on the tile. Loops are keyed `1`, `2`, ...: a key of digits alone is written
   `x<digits>` (ROAD's `X` connectors), with a note, so a bare connector symbol never collides
   with a loop key. An assembly join may name a site (`a = {copy, site = "xA"}`): when the
-  site's own sequence decides its partner (a palindrome, or exactly one complementary site)
+  site's own sequence decides its partner (a palindrome, or exactly one complementary site,
+  which wins when it pairs more bases than the palindrome)
   the join pairs that core; otherwise (placeholder letters, several equal partners, no
   complement) it pairs the whole declared range against its partner's, as a declared loop
   of that length would, and the assembly notices say so. The two halves must be the same

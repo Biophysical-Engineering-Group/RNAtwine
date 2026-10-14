@@ -618,15 +618,17 @@ pub fn classify_loops(
         );
         return Ok(out);
     };
+    // Loop ranges are nucleotide indices; an assembly's structure carries a `&` per copy.
     let chars: Vec<char> = structure.chars().collect();
+    let n_nt = chars.iter().filter(|&&c| c != '&').count();
     let evidence = pk::detect_bkls(structure, all_loops, MIN_EVIDENCE_BP, None);
     for loop_ in loops {
         let (f0, f1) = loop_.fwd_range;
         let (r0, r1) = loop_.rev_range;
-        if f1 >= chars.len() || r1 >= chars.len() {
+        if f1 >= n_nt || r1 >= n_nt {
             out.fallback.insert(
                 loop_.key.clone(),
-                format!("declared ranges reach past the {}-nt structure line", chars.len()),
+                format!("declared ranges reach past the {n_nt}-nt structure line"),
             );
             continue;
         }

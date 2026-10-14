@@ -63,8 +63,9 @@ pub fn ring_and_chain(spec: &AssemblySpec, n: usize) -> Result<(AssemblySpec, As
     let Some(l) = infer(spec).filter(|l| l.topology != Topology::Strip) else {
         bail!(
             "ring-scan needs an [assembly] whose joins are a ring or a chain, each copy joining \
-             the next through the same sites; this one is not (a strip, a lattice, or a join \
-             list the ring and chain layouts do not reproduce)"
+             the next through the same sites, each site always the same way round; this one is \
+             not (a strip, a lattice, or a join list the ring and chain layouts do not \
+             reproduce)"
         );
     };
     let make = |topology| {

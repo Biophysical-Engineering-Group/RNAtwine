@@ -709,9 +709,13 @@ impl crate::solve::term::Term for Wobble {
 /// The fixture's two stacks with a chain of loose nucleotides after them, long enough that
 /// the drive's elastic model takes the standing threads, and two attached terms.
 fn pool_sized_dombend() -> DomainBendModel {
+    dombend_of(crate::solve::pool::POOL_MIN_NT + 23)
+}
+
+/// [`pool_sized_dombend`] at `n` nucleotides.
+fn dombend_of(n: usize) -> DomainBendModel {
     let (pos, segs, mut edges, mut cls) = fixture();
     let n0 = pos.len();
-    let n = crate::solve::pool::POOL_MIN_NT + 23;
     let mut rows: Vec<Vec3> = pos.rows().collect();
     for i in n0..n {
         let t = (i - n0) as f64 * 0.41;
@@ -768,7 +772,7 @@ fn a_pooled_drive_stage_is_the_serial_one_bit_for_bit() {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let dm = pool_sized_dombend();
     assert!(
-        cores < 4 || crate::solve::pool::workers_for(dm.elastic.n(), 2, cores) > 0,
+        cores < 4 || crate::solve::pool::workers_for(dm.elastic.n(), 2, cores, None) > 0,
         "the fixture is below the pool's size, so this test would compare serial with serial"
     );
     let q0 = probe(&dm);
@@ -799,4 +803,54 @@ fn a_pooled_drive_stage_is_the_serial_one_bit_for_bit() {
     );
     assert!(wp.3 > 0, "the stall watch read at least one block, so its evaluations were compared");
     assert_eq!(wp.4, ws.4, "the stall watch's descent fractions");
+}
+
+/// `f()` with the process-wide thread cap at `cap` (0: none), the cap restored after.
+fn capped<R>(cap: usize, f: impl FnOnce() -> R) -> R {
+    crate::solve::pool::set_thread_cap(cap);
+    let out = f();
+    crate::solve::pool::set_thread_cap(0);
+    out
+}
+
+#[test]
+fn a_capped_solve_is_the_uncapped_one_bit_for_bit() {
+    let _g =
+        crate::solve::pool::CAP_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The drive stage under no cap (pooled where the machine allows), a cap of two (one worker)
+    // and a cap of one (serial): every iterate, so the result, agrees to the bit.
+    let mut dm = pool_sized_dombend();
+    dm.elastic.terms.kl_coax = Some(Box::new(Wobble(1.3)));
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let n = dm.elastic.n();
+    assert!(
+        cores < 6 || crate::solve::pool::workers_for(n, 3, cores, None) == 2,
+        "uncapped, the fixture's three terms take two workers"
+    );
+    assert_eq!(crate::solve::pool::workers_for(n, 3, cores, Some(2)), usize::from(cores >= 4));
+    let q0 = probe(&dm);
+    let run = |cap: usize| {
+        let mut m = dm.clone();
+        let r = capped(cap, || relax_dombend_q(&mut m, Some(&q0), 1e-10, 150, true));
+        (bits(&r.1), bits(r.0.pos.as_slice()), r.0.energy.to_bits(), r.0.n_iter)
+    };
+    let free = run(0);
+    assert!(free.3 > 0, "the stage took no iteration, so nothing was compared");
+    assert_eq!(run(2), free, "a cap of two threads");
+    assert_eq!(run(1), free, "a cap of one thread");
+
+    // A single evaluation of a model past the size that spreads its terms over threads of
+    // their own, with three terms: uncapped every term on a thread, a cap of two in two
+    // rounds, a cap of one serial.
+    let mut big = dombend_of(crate::solve::elastic::PARALLEL_TERMS_MIN_NT + 23).elastic;
+    big.terms.kl_coax = Some(Box::new(Wobble(1.3)));
+    assert_eq!(big.terms.attached_mut().len(), 3);
+    let p = big.pos0.clone();
+    let mut eval = |cap: usize| {
+        let eg = capped(cap, || big.energy_gradient_full(&p, false, true));
+        (eg.energy.to_bits(), bits(&eg.grad))
+    };
+    let free = eval(0);
+    assert_eq!(eval(2), free, "a cap of two threads");
+    assert_eq!(eval(1), free, "a cap of one thread");
 }

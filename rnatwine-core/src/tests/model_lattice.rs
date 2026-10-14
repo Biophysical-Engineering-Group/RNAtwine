@@ -254,3 +254,72 @@ fn the_lattice_steps_are_read_in_copy_zeros_frame() {
     assert!((n(st.a_t) - 10.0).abs() < 0.5, "tile step {}", n(st.a_t));
     assert!((n(st.a_r) - 4.0).abs() < 0.5, "row step {}", n(st.a_r));
 }
+
+/// Mean distance of the tile centroids from the start cylinder's axis (z through the origin).
+fn centroid_radius(st: &LatticeStart, copies: usize) -> f64 {
+    let l = toy_tile().len();
+    let mut r = 0.0;
+    for k in 0..copies {
+        let mut c = [0.0; 3];
+        for i in 0..l {
+            c = crate::linalg::add(c, st.pos_nm.row(k * l + i));
+        }
+        r += (c[0] * c[0] + c[1] * c[1]).sqrt() / l as f64;
+    }
+    r / copies as f64
+}
+
+#[test]
+fn a_tube_start_clear_as_configured_is_the_configured_start_to_the_bit() {
+    let lat = tube(4, 3, 1);
+    let want = lattice_start(&lat, &seated(&lat), &lat.joins()).expect("a start");
+    let (st, clr) = clear_start(&lat, &seated(&lat), &lat.joins(), |_| 0).expect("a start");
+    assert_eq!(st, want);
+    assert_eq!(
+        (clr.from, clr.kept, clr.tried, clr.overlap_from),
+        (DEFAULT_INFLATE, DEFAULT_INFLATE, 1, 0)
+    );
+    assert!(clr.line(true).is_none(), "nothing to report");
+}
+
+#[test]
+fn the_start_radius_is_raised_in_steps_until_nothing_overlaps() {
+    let lat = tube(4, 3, 1);
+    let own = lattice_start(&lat, &seated(&lat), &lat.joins()).expect("a start");
+    let own_r = own.circumference_nm / (2.0 * std::f64::consts::PI);
+    // a stand-in for the overlap count: copies collide below 1.5 x the lattice's own radius
+    let overlap = |p: &Positions| -> usize {
+        let st = LatticeStart { pos_nm: p.clone(), ..own.clone() };
+        usize::from(centroid_radius(&st, lat.copies()) < 1.5 * own_r - 1e-9)
+    };
+    let (st, clr) = clear_start(&lat, &seated(&lat), &lat.joins(), overlap).expect("a start");
+    assert_eq!((clr.kept, clr.tried, clr.overlap_from, clr.overlap_kept), (1.5, 7, 1, 0));
+    let at = lattice_start(&Lattice { inflate: 1.5, ..lat.clone() }, &seated(&lat), &lat.joins());
+    assert_eq!(st, at.expect("a start"), "the start at the value kept, built as configured there");
+    let line = clr.line(true).expect("reported");
+    assert!(line.contains("raised from x1.20") && line.contains("none at x1.50"), "{line}");
+    // never clear: the first value with the fewest pairs is kept, up to the ceiling
+    let (_, stuck) = clear_start(&lat, &seated(&lat), &lat.joins(), |_| 3).expect("a start");
+    assert_eq!((stuck.kept, stuck.overlap_kept), (DEFAULT_INFLATE, 3));
+    assert_eq!(stuck.tried, 37, "1.20 to 3.00 in steps of 0.05");
+}
+
+#[test]
+fn a_sheet_start_is_spread_in_plane_until_nothing_overlaps() {
+    let lat = Lattice { closed: false, ..tube(4, 3, 0) };
+    let own = lattice_start(&lat, &seated(&lat), &lat.joins()).expect("a start");
+    let l = toy_tile().len();
+    let gap = |p: &Positions| crate::geom::norm(crate::geom::sub(p.row(l), p.row(0)));
+    let g0 = gap(&own.pos_nm);
+    let (st, clr) =
+        clear_start(&lat, &seated(&lat), &lat.joins(), |p| usize::from(gap(p) < 1.25 * g0 - 1e-9))
+            .expect("a start");
+    assert_eq!((clr.from, clr.kept), (1.0, 1.25));
+    assert!((gap(&st.pos_nm) - 1.25 * g0).abs() < 1e-9);
+    assert_eq!(st.spread, 1.25);
+    assert!(st.line(&lat).contains("copies spread x1.25"));
+    // the tile itself is untouched: copy 0 keeps its coordinates
+    for i in 0..l {
+        assert_eq!(st.pos_nm.row(i), own.pos_nm.row(i));
+    }
+}

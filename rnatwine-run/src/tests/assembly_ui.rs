@@ -6,6 +6,7 @@ fn layout(copies: usize, sites: &[&str], topology: Topology) -> Layout {
         promoted: sites.iter().map(|s| (*s).to_string()).collect(),
         topology,
         partners: std::collections::BTreeMap::new(),
+        reversed: std::collections::BTreeSet::new(),
     }
 }
 
@@ -228,6 +229,7 @@ fn a_strip_layout_round_trips_through_its_join_list() {
         promoted: vec!["1".into(), "8".into()],
         topology: Topology::Strip,
         partners: std::collections::BTreeMap::new(),
+        reversed: std::collections::BTreeSet::new(),
     };
     let spec = layout.to_spec().expect("a strip");
     assert_eq!(spec.joins.len(), 14, "two joins per step, seven steps");
@@ -241,4 +243,32 @@ fn a_strip_layout_round_trips_through_its_join_list() {
         "{:?}",
         validate(&spec, &declared, Topology::Strip)
     );
+}
+
+#[test]
+fn a_site_joined_the_other_way_round_is_inferred_and_regenerated() {
+    // Sites 1 and 3 join copy k to k + 1; site 6, whose forward half sits on the other edge,
+    // joins copy k + 1 to copy k. As a chain and as a ring, of two copies and of five.
+    for copies in [2, 5] {
+        for topology in [Topology::Chain, Topology::Ring] {
+            let mut l = layout(copies, &["1", "3", "6"], topology);
+            l.reversed.insert("6".into());
+            let spec = l.to_spec().expect("a layout");
+            let six: Vec<_> = shape(&spec).into_iter().filter(|j| j.1 == "6").collect();
+            assert_eq!((six[0].0, six[0].2), (1, 0), "{copies} {topology:?}: k + 1 -> k");
+            if topology == Topology::Ring {
+                assert_eq!((six[copies - 1].0, six[copies - 1].2), (0, copies - 1), "the wrap");
+            }
+            assert_eq!(infer(&spec), Some(l.clone()), "{copies} {topology:?}");
+        }
+    }
+    // A site joined both ways round is not one layout.
+    let mut l = layout(4, &["6"], Topology::Chain);
+    l.reversed.insert("6".into());
+    let mut spec = l.to_spec().unwrap();
+    spec.joins[1] = Join {
+        a: JoinSite { copy: 1, site: "6".into() },
+        b: JoinSite { copy: 2, site: "6".into() },
+    };
+    assert_eq!(infer(&spec), None);
 }

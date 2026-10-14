@@ -575,8 +575,10 @@ fn an_inverted_palindromic_cap_takes_the_duplex_register_by_default() {
         "expected the duplex register for an inverted cap, got {:?}",
         plan.motif_sources
     );
-    // Its stems do not stack, so the coaxial weld and flank cages must skip it.
+    // Its stems do not stack, so the coaxial weld and flank cages must skip it, and so must
+    // the KL coaxial term, which reads the plan's list.
     assert_eq!(inputs.unstacked_loops, vec!["p1#0->p1#1".to_string()]);
+    assert_eq!(plan.unstacked_loops, inputs.unstacked_loops);
 }
 
 #[test]
@@ -592,6 +594,7 @@ fn a_coaxial_palindromic_cap_takes_the_library_entry_by_default() {
         plan.motif_sources
     );
     assert!(inputs.unstacked_loops.is_empty(), "a coaxial cap keeps its weld");
+    assert!(plan.unstacked_loops.is_empty(), "and its KL coaxial record");
 }
 
 #[test]
@@ -720,7 +723,14 @@ fn a_join_through_a_loop_whose_halves_share_one_stem_starts_as_fitted_and_says_w
         "{:#?}",
         plan.notices
     );
-    assert!(plan.start_nm.is_none(), "no swung start without arms");
+    // The copies start as fitted, on top of each other, so the only start placed is the
+    // clearance moving copy 1 out of copy 0, never a swung one.
+    assert!(
+        plan.start_nm.is_none()
+            || plan.start_lines.iter().any(|n| n.starts_with("start clearance:")),
+        "no swung start without arms: {:#?}",
+        plan.start_lines
+    );
 }
 
 #[test]
@@ -1057,12 +1067,90 @@ fn copies_placed_through_each_other_are_counted_at_the_start() {
         (0..40).map(|i| [(i % 20) as f64 * 0.6, if i < 20 { 0.0 } else { gap }, 0.0]).collect()
     };
     let close = Positions::from_rows(&rows(0.3));
-    let o = start_overlap(&close, &[], 20);
+    let o = start_overlap(&close, &[], 20, &[]);
     assert_eq!(o.len(), 1);
     assert_eq!(o[0].0, (0, 1));
     assert!(o[0].1 >= 20, "{o:?}");
-    assert!(start_overlap_line(&close, &[], 20).contains("copies 0-1"));
+    assert!(start_overlap_line(&close, &[], 20, &[]).contains("copies 0-1"));
     let apart = Positions::from_rows(&rows(5.0));
-    assert!(start_overlap(&apart, &[], 20).is_empty());
-    assert!(start_overlap_line(&apart, &[], 20).starts_with("start overlap: none"));
+    assert!(start_overlap(&apart, &[], 20, &[]).is_empty());
+    assert!(start_overlap_line(&apart, &[], 20, &[]).starts_with("start overlap: none"));
+}
+
+#[test]
+fn a_seated_joins_own_contacts_are_not_overlap() {
+    // Copy 0's sites 0-19 and copy 1's 20-39 on parallel lines 0.5 nm apart over sites 8-11
+    // only; the join pairs copy 0's 9-10 with copy 1's 29-30.
+    let mut rows: Vec<[f64; 3]> = (0..20).map(|i| [i as f64 * 0.7, 0.0, 0.0]).collect();
+    rows.extend(
+        (0..20).map(|i| [i as f64 * 0.7, if (8..=11).contains(&i) { 0.5 } else { 3.0 }, 0.0]),
+    );
+    let pos = Positions::from_rows(&rows);
+    let all = start_overlap(&pos, &[], 20, &[]);
+    assert_eq!(all, vec![((0, 1), 4)], "the four facing sites, nothing diagonal");
+    let join = JoinHalves { fwd: (9, 10), rev: (29, 30) };
+    assert!(join.owns(8, 28) && join.owns(31, 11), "the halves widened by the motif flanks");
+    assert!(!join.owns(8, 34) && !join.owns(5, 29));
+    assert!(start_overlap(&pos, &[], 20, &[join]).is_empty(), "every contact is the join's own");
+    let narrow = JoinHalves { fwd: (14, 15), rev: (34, 35) };
+    assert_eq!(start_overlap(&pos, &[], 20, &[narrow]), all, "another join owns none of them");
+}
+
+/// A walk of three 20-site bars: copy 1 crosses copy 0 at right angles 0.3 nm above it, turned
+/// 90 degrees about z; copy 2 is placed from copy 1 and touches nothing.
+fn crossing_walk() -> (Positions, Vec<PlacedCopy>, Vec<(Mat3, Vec3)>) {
+    let bar: Vec<Vec3> = (0..20).map(|i| [i as f64 * 0.6 - 5.7, 0.0, 0.0]).collect();
+    let rz: Mat3 = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let id: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let poses = vec![(id, [0.0; 3]), (rz, [0.0, 0.0, 0.3]), (rz, [0.0, 0.0, 30.0])];
+    let rows: Vec<Vec3> =
+        poses.iter().flat_map(|&p| bar.iter().map(move |&b| apply(p, b))).collect();
+    let placed = |copy, from| PlacedCopy {
+        copy,
+        from,
+        joins: Vec::new(),
+        fit_nm: 0.0,
+        turn_deg: 0.0,
+        rise_nm: 0.0,
+    };
+    (
+        Positions::from_rows(&rows),
+        vec![placed(0, None), placed(1, Some(0)), placed(2, Some(1))],
+        poses,
+    )
+}
+
+#[test]
+fn a_walk_copy_placed_through_another_starts_moved_out_along_its_screw_axis() {
+    let (start, placement, poses) = crossing_walk();
+    assert!(!start_overlap(&start, &[], 20, &[]).is_empty(), "the fixture crosses");
+    let (out, note) = clear_walk(&start, 20, &placement, &poses, &[], &[]).expect("cleared");
+    assert!(start_overlap(&out, &[], 20, &[]).is_empty(), "{note}");
+    assert!(note.starts_with("start clearance:") && note.contains("copy 1 by 0.25 nm"), "{note}");
+    // copy 0 stays; copies 1 and 2 move together, straight up the turn's axis (z), by the least
+    // step that clears: the nearest sites (x = +-0.3 on copy 0, y = +-0.3 on copy 1) are 0.52 nm
+    // apart at 0.3 nm and 0.69 nm at 0.55 nm, past the 0.60 nm cutoff
+    for i in 0..60 {
+        let d = sub(out.row(i), start.row(i));
+        let want = if i < 20 { [0.0; 3] } else { [0.0, 0.0, 0.25] };
+        assert!(norm(sub(d, want)) < 1e-12, "site {i} moved by {d:?}");
+    }
+}
+
+#[test]
+fn a_walk_start_that_overlaps_nothing_is_left_as_placed() {
+    let (start, placement, mut poses) = crossing_walk();
+    // copy 1 lifted clear of copy 0 before the clearance looks
+    poses[1].1 = [0.0, 0.0, 2.0];
+    let rows: Vec<Vec3> =
+        (0..60)
+            .map(|i| {
+                if (20..40).contains(&i) {
+                    add(start.row(i), [0.0, 0.0, 1.7])
+                } else {
+                    start.row(i)
+                }
+            })
+            .collect();
+    assert!(clear_walk(&Positions::from_rows(&rows), 20, &placement, &poses, &[], &[]).is_none());
 }

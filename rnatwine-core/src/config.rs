@@ -1769,7 +1769,7 @@ pub static FLAGS: &[FlagSpec] = &[
              correct-looking full-atom export; the export report counts those placements \
              separately and they are not deposit-grade. MATCHING is on topology plus the \
              conserved scaffold — a declared four-position pairing inside a bulge whose \
-             partners are adjacent, opening with G and closing with AAAU or CAAU — and \
+             partners are adjacent, opening with G and closing with AAAU, CAAU, GGAU or UGAU — and \
              never on the four variable positions, which are the connector's programmable \
              part. Keying on those would work on the present designs and fall back silently \
              to generic linker placement on the next connector drawn. A site overlapping a \

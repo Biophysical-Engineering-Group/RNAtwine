@@ -3,7 +3,8 @@
 //!
 //! Each term fills its own buffer and the caller adds them in [`super::elastic::TERM_ORDER`]
 //! (as the serial evaluation does), so the result is bit-identical to it whichever thread ran
-//! which term. Off on a thread marked [`set_serial_on_this_thread`].
+//! which term. Off on a thread marked [`set_serial_on_this_thread`]. A run's thread cap
+//! ([`thread_cap`]: `RNATWINE_THREADS`, or the CLI's `--threads`) bounds every fan-out.
 //!
 //! Long-form notes: docs/numerics.md
 
@@ -28,8 +29,40 @@ pub const POOL_WORKERS: usize = 4;
 /// CPU for a 30.0 s relax and 30 us took 47 s for 30.7 s (serial: 35.6 s for 36.0 s).
 pub const POOL_SPIN: Duration = Duration::from_micros(30);
 
+/// Environment variable capping the threads a run uses at once: a solve's own thread with its
+/// term workers, the conformers a junction-state search solves side by side, a single
+/// evaluation's term threads, and the PDB export's workers (which it sets). Unset, unparsable
+/// or 0: no cap.
+pub const THREADS_ENV: &str = "RNATWINE_THREADS";
+
+/// A cap set by the caller ([`set_thread_cap`]); 0 is none, and [`THREADS_ENV`] is read.
+static CAP: AtomicUsize = AtomicUsize::new(0);
+
+/// Serialises the tests that set the process-wide cap.
+#[cfg(test)]
+pub(crate) static CAP_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 thread_local! {
     static SERIAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Cap every later fan-out of this process at `n` threads (0: back to [`THREADS_ENV`]); the
+/// CLI's `--threads`. Results do not depend on it, only the wall time.
+pub fn set_thread_cap(n: usize) {
+    CAP.store(n, Ordering::Relaxed);
+}
+
+/// The thread cap: [`set_thread_cap`]'s, else [`THREADS_ENV`] when it parses above zero, else
+/// `None`.
+#[must_use]
+pub fn thread_cap() -> Option<usize> {
+    match CAP.load(Ordering::Relaxed) {
+        0 => std::env::var(THREADS_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&v| v > 0),
+        n => Some(n),
+    }
 }
 
 /// Mark the calling thread's minimisations serial (`true`), as a search solving several
@@ -45,15 +78,17 @@ pub fn serial_on_this_thread() -> bool {
 }
 
 /// Workers for a minimisation of `n_nt` nucleotides with `n_terms` attached terms on a
-/// machine of `cores`: 0 (serial) below [`POOL_MIN_NT`], with fewer than two terms, or on a
-/// serial thread. The minimisation's own thread and its workers together take at most half
-/// the cores, as a conformer search does, so a solve leaves the rest of the machine free.
+/// machine of `cores` under the thread cap `cap` ([`thread_cap`]): 0 (serial) below
+/// [`POOL_MIN_NT`], with fewer than two terms, or on a serial thread. The minimisation's own
+/// thread and its workers together take at most half the cores, as a conformer search does,
+/// so a solve leaves the rest of the machine free, and at most `cap`.
 #[must_use]
-pub fn workers_for(n_nt: usize, n_terms: usize, cores: usize) -> usize {
+pub fn workers_for(n_nt: usize, n_terms: usize, cores: usize, cap: Option<usize>) -> usize {
     if serial_on_this_thread() || n_nt < POOL_MIN_NT || n_terms < 2 {
         return 0;
     }
-    POOL_WORKERS.min((cores / 2).saturating_sub(1)).min(n_terms - 1)
+    let w = POOL_WORKERS.min((cores / 2).saturating_sub(1)).min(n_terms - 1);
+    cap.map_or(w, |c| w.min(c.saturating_sub(1)))
 }
 
 /// One attached term, its gradient buffer and its last energy.

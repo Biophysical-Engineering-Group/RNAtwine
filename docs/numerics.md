@@ -151,6 +151,17 @@ single evaluations before its stages) of a model of at least `PARALLEL_TERMS_MIN
 nucleotides evaluates its terms on threads started for that one evaluation, each into its
 own buffer, added in the same order; the per-vertex path stays serial.
 
+**The thread cap** (`pool::thread_cap`). `RNATWINE_THREADS`, or the CLI's `--threads N`
+(`pool::set_thread_cap`, which wins over the variable), caps the threads a run uses at once:
+the minimisation's own thread with its workers (`workers_for` takes the cap: at most `N - 1`
+workers, and still at most half the hardware threads and `POOL_WORKERS`), the single
+evaluation's term threads (at most `N` at a time, in rounds), the conformers a junction-state
+search solves side by side (`session::conformer_workers`, at most `N`, each serial when more
+than one runs), and the PDB export's workers (`rnatwine-pdb` `par`, which it pins at `N`). A
+cap of 1 makes the run serial throughout. Unset, the defaults above apply. The cap changes no
+arithmetic: the pool's buffers are added in the serial order whatever the worker count, so a
+capped run is bit-identical to an uncapped one (`a_capped_solve_is_the_uncapped_one_bit_for_bit`).
+
 ---
 
 ## `rnatwine-core/src/solve/cageramp.rs`

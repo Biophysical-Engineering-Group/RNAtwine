@@ -124,7 +124,11 @@ assembly gives, are not written.
 
 **Join partners.** In the copies setup each joined site pairs, on the next copy, with
 itself by default or with another joined site (`assembly_ui::Layout::partners`), so a
-cross-site join is set up without writing the join list by hand.
+cross-site join is set up without writing the join list by hand. A site whose forward half
+sits on the other edge of the tile joins the other way round (`Layout::reversed`: `a = {copy
+k + 1, site}`, `b = {copy k, partner}`); a file that joins it so is read back into the same
+layout (`assembly_ui::infer`, which reads each site's direction from its first join), and
+the app keeps it, though it has no control to set it.
 
 ## Joins through a loop that closes on its own tile
 
@@ -437,10 +441,15 @@ length selects, so a joined site is restrained exactly as the intra-copy loop it
 `assembly_join_duplex` (off) forces the plain A-form duplex register on every join instead
 of choosing it by arm type; `assembly_palindromic_sites` (on) lets a join name a
 half-declared loop. Its sequence chooses the paired core when it can (self-complementary, or
-exactly one complementary half-declared loop; the flanks stay linkers); when it decides
+exactly one complementary half-declared loop; the flanks stay linkers; a unique partner that
+pairs more bases than the loop's own palindromic run is the partner, so a sticky end whose
+letters contain a short palindrome pairs its whole duplex); when it decides
 nothing (placeholder letters, several equal partners, no complement, no sequence line), the
 join list names the partner and the whole declared range pairs, with a notice. This is how a
-connector site named on import (`rnatwine import --site`) is joined.
+connector site named on import (`rnatwine import --site`) is joined. Ranges index the
+`Sequence:` and `Structure:` lines by nucleotide: the `&` a multi-strand design writes between
+strands, and the replicated dot-bracket between copies, is not a nucleotide
+(`pyfurnace_pk::nucleotides`).
 
 ## Placement
 
@@ -501,8 +510,31 @@ converted, the rotation is not.
 
 **Start overlap.** Every assembly's notices count the nucleotide pairs of different copies
 within the report's clash distance (0.60 nm) where the relax starts, worst copy pairs first
-(`start_overlap`). Copies placed through each other start in a minimum the relax may not
-leave; none is the expected reading.
+(`start_overlap`). Base pairs (a join formed at the start, with each partner's neighbours) are
+not counted, and neither is a join's own contact: one nucleotide in each of the join's two
+halves, each half widened by two nucleotides (`JOIN_CONTACT_FLANK_NT`, the motifs' flanks). A
+seated seven-pair loop puts a flank 0.52-0.58 nm from its partner's half, which is the loop and
+not two copies passing through each other. Copies placed through each other start in a
+minimum the relax may not leave; none is the expected reading.
+
+**Start clearance.** A start that overlaps is cleared before the relax, by moving copies and
+never by softening a term. A lattice raises its free parameter (below). A walk start (chains,
+strips, branched layouts, a dimer that does not face) takes the copies in placement order, each
+against the copies placed before it: one that overlaps is translated, together with every copy
+placed from it, along the screw axis of its pose on the copy it was fitted to (along the line
+between their centroids where that pose turns less than a degree), on the side away from the
+sites it overlaps, by the least multiple of 0.25 nm up to 20 nm that clears it
+(`WALK_CLEAR_STEP_NM`, `WALK_CLEAR_MAX_NM`; the fewest pairs when nothing clears it). Only the
+start moves: orientations, the build and its rests are the join fit's, so the moved copy's
+joins to earlier copies start open (rungs only, under the phase gate) and every join among the
+moved copies stays seated. The `start clearance:` notice names each copy moved and how far. A
+start that overlaps nothing is the placement as before, to the bit. A ring's starts (the belts
+and the principal-axis ring) and a facing dimer keep their own constructions and are not
+cleared; their `start overlap:` line still reports them.
+
+Under the final crossover stage a lattice's stage builds its own start from its own staged copy,
+which the stage does not use; the report's `lattice start:`, `start clearance:` and `start
+overlap:` lines are the first stage's (`AssemblyPlan::start_lines`).
 
 ## Ring sizes: `ring-scan`
 
@@ -516,7 +548,9 @@ only). `--csv` writes the table, with the start kept (`ring_start`), each start'
 energy (`ring_belt_fit_pn_nm`, `ring_belt_chord_pn_nm`, `ring_axis_pn_nm`; empty where a start
 was not run) and both belt radii (`belt_fit_radius_nm`, `belt_chord_radius_nm`) as the last
 columns. The config's `[assembly]` must be a ring or a chain whose
-copies each join the next through the same sites (any size); its `[flags]` apply to every
+copies each join the next through the same sites (any size), each site always the same way
+round, which may differ from site to site (a ribbon joining loops 1-3 from copy k to k + 1 and
+loop 6 from copy k + 1 to copy k scans; `relax` already took it); its `[flags]` apply to every
 relax. A strip or a lattice is refused.
 
 ## Lattices: tubes and sheets
@@ -532,7 +566,7 @@ seam = 0           # the seam's axial offset in tiles; 0 is a straight tube
 up_site = "2"      # joins a tile to the row above, half a tile along
 down_site = "1"    # joins a tile to the row below, half a tile along
 face = "back"      # which side faces out of a tube: back (default) | front
-inflate = 1.2      # start cylinder radius over the lattice's own (default 1.2)
+inflate = 1.2      # start cylinder radius over the lattice's own (default 1.2); raised if copies overlap
 template = "drawn"   # drawn (default) | staged
 ```
 
@@ -548,6 +582,16 @@ directly joined pairs in the first rows (each read in the template's own frame),
 tube is wrapped rigidly tile by tile onto a cylinder of `inflate` times the closing
 circumference, `face` outward. The copies are built as every assembly is, so the rest
 lengths do not depend on the start.
+
+Rigid flat tiles on a cylinder can start with a joined corner through its neighbour's. Where
+the start overlaps (above), the start radius is raised from `inflate` in steps of 0.05 up to
+3.0, the largest `inflate` accepted, and the first radius with no overlap is kept
+(`lattice::clear_start`); a sheet spreads its copies' in-plane offsets from copy 0 the same
+way, from 1.0. The lattice steps and the tile's orientation are kept, so only how far apart the
+joins start changes, and a start clear at `inflate` is the configured one to the bit. The
+`lattice start:` line gives the radius kept, and a `start clearance:` line the radius it was
+raised from and the pairs at each. When no value clears it, the first with the fewest pairs is
+kept and the line says so. `inflate` in a written config stays as configured.
 
 **The template.** `staged` (the default) is one copy taken through the cage and axis-bend
 ramps before the final relax: the one exception to the drawn start every other assembly

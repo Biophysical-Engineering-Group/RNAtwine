@@ -316,6 +316,7 @@ fn the_kl_coaxial_rest_is_the_median_of_the_formed_loops_and_absent_without_one(
         &pairs,
         std::slice::from_ref(&kl),
         &bulges,
+        &crate::model::Strands::single(pos.len()),
         KL_COAX_K,
         Some(KL_COAX_CAP_KCAL),
         6.0,
@@ -352,6 +353,7 @@ fn the_kl_coaxial_rest_is_the_median_of_the_formed_loops_and_absent_without_one(
         &pairs,
         std::slice::from_ref(&kl),
         &bulges,
+        &crate::model::Strands::single(open.len()),
         KL_COAX_K,
         Some(KL_COAX_CAP_KCAL),
         6.0,
@@ -625,8 +627,17 @@ fn a_kl_coaxial_record_anchors_on_its_own_hairpins_not_a_nearer_bulge_elsewhere(
     bulges.push((decoy, decoy + 1));
     let pos = Positions::from_rows(&rows);
     let kl = KlSpec { pairs: kl_pairs };
-    let (recs, info) =
-        kl_coaxial_records(&pos, &pairs, std::slice::from_ref(&kl), &bulges, 6, 1.02, 0.5);
+    let strands = crate::model::Strands::single(pos.len());
+    let (recs, info) = kl_coaxial_records(
+        &pos,
+        &pairs,
+        std::slice::from_ref(&kl),
+        &bulges,
+        &strands,
+        6,
+        1.02,
+        0.5,
+    );
     assert_eq!(info.n_recs, 1, "{info:?}");
     let r = &recs[0];
     assert!(
@@ -650,4 +661,60 @@ fn a_loop_half_is_anchored_just_inside_its_hairpins_closing_pair() {
     assert_eq!(super::closing_flank(&pm, 4, 13), None);
     // a half no pair encloses
     assert_eq!(super::closing_flank(&pm, 22, 25), None);
+}
+
+#[test]
+fn the_kl_coaxial_term_skips_alpha_loops_and_duplex_joins_only() {
+    let duplex = vec!["R5#0->L5#1".to_string()];
+    assert!(kl_coax_restrains(6, "1", &duplex), "a 180KL");
+    assert!(kl_coax_restrains(7, "2", &duplex), "a 120KL");
+    assert!(kl_coax_restrains(6, "R5#1->L5#2", &duplex), "a join on its library motif");
+    assert!(!kl_coax_restrains(crate::model::akl_motif::N_BP, "3", &[]), "an alpha kissing loop");
+    assert!(!kl_coax_restrains(6, "R5#0->L5#1", &duplex), "a join on the duplex register");
+}
+
+#[test]
+fn a_kl_coaxial_stem_walk_stops_at_a_strand_end() {
+    // The straight stem-KL-stem chain with a strand boundary between nucleotides 11 and 12:
+    // the loop's first anchor is 12, the first nucleotide of the second strand, so walking
+    // down from it reaches the other strand's stem by index.
+    let rise = 0.281_f64;
+    let mut rows: Vec<Vec3> = Vec::new();
+    let (mut pairs, mut kl_pairs, mut bulges) = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..18 {
+        let z = rise * k as f64;
+        let a = rows.len();
+        rows.push([-0.51, 0.0, z]);
+        rows.push([0.51, 0.0, z]);
+        match k {
+            6 | 13 => bulges.push((a, a + 1)),
+            7..=12 => {
+                kl_pairs.push((a, a + 1));
+                pairs.push((a, a + 1));
+            }
+            _ => pairs.push((a, a + 1)),
+        }
+    }
+    let pos = Positions::from_rows(&rows);
+    let kl = KlSpec { pairs: kl_pairs };
+    let records = |strands: &crate::model::Strands| {
+        kl_coaxial_records(&pos, &pairs, std::slice::from_ref(&kl), &bulges, strands, 6, 1.02, 0.5)
+            .0
+    };
+    let one = records(&crate::model::Strands::single(pos.len()));
+    assert!(one[0].far_a.iter().any(|&i| i < 12), "one strand: the walk runs down to 6-11");
+    let two = crate::model::Strands::from_starts(
+        &[0, 12],
+        pos.len(),
+        crate::model::StrandSource::Topology,
+    )
+    .expect("two strands");
+    let r = records(&two);
+    assert_eq!(r.len(), 1);
+    assert!(
+        r[0].far_a.iter().chain(&r[0].far_b).all(|&i| i >= 12),
+        "a stem walked across the strand end: far_a {:?}, far_b {:?}",
+        r[0].far_a,
+        r[0].far_b
+    );
 }

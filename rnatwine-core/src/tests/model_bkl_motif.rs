@@ -412,6 +412,57 @@ fn a_synthetic_design_sends_the_bkl_to_the_branched_motif_and_the_kl_to_the_kl_m
 }
 
 #[test]
+fn joins_into_every_copy_of_an_assembly_reach_the_branched_motif() {
+    // Three copies of the fixture as an assembly writes them: `&` between copies, the
+    // joined bKL's brackets cleared, each copy's hairpin half joined to the next copy's
+    // bulge half.
+    let n = FIXTURE.len();
+    let copy = FIXTURE.replace(['{', '}'], ".");
+    let rep = [copy.as_str(); 3].join("&");
+    let mut pairs: Pairs = Vec::new();
+    let mut intra = Vec::new();
+    for k in 0..3 {
+        pairs.extend(fixture_pairs().iter().map(|&(a, b)| (a + k * n, b + k * n)));
+        intra.push(KissingLoop::from_ranges(
+            format!("0_1#{k}"),
+            (8 + k * n, 13 + k * n),
+            (32 + k * n, 37 + k * n),
+            -8.5,
+            1.0,
+        ));
+    }
+    let joins: Vec<KissingLoop> = (0..2)
+        .map(|k| {
+            let (f, r) = ((56 + k * n, 61 + k * n), (94 + (k + 1) * n, 99 + (k + 1) * n));
+            KissingLoop::from_ranges(format!("0_2#{k}->0_2#{}", k + 1), f, r, -8.5, 1.0)
+        })
+        .collect();
+    let all: Vec<KissingLoop> = intra.iter().chain(&joins).cloned().collect();
+    pairs.extend(all.iter().flat_map(|k| k.pairs.iter().copied()));
+    let caged: Vec<&KissingLoop> = all.iter().collect();
+    let cls = classify_loops(Some(&rep), &all, &caged, &pairs, KL_STEM_MAX_GAP).expect("ok");
+    assert!(cls.fallback.is_empty(), "{cls:?}");
+    assert_eq!(cls.hairpin_of.len(), 2);
+    for j in &joins {
+        assert_eq!(cls.hairpin_of.get(&j.key), Some(&Strand::I), "{}", j.key);
+    }
+    // A range past the last nucleotide, not past the last character, is refused.
+    let past = vec![KissingLoop::from_ranges(
+        "0_9",
+        (3 * n - 6, 3 * n - 1),
+        (3 * n, 3 * n + 5),
+        -8.5,
+        1.0,
+    )];
+    let caged: Vec<&KissingLoop> = past.iter().collect();
+    let cls = classify_loops(Some(&rep), &past, &caged, &pairs, KL_STEM_MAX_GAP).expect("ok");
+    assert!(
+        cls.fallback.get("0_9").is_some_and(|w| w.contains(&format!("{}-nt", 3 * n))),
+        "{cls:?}"
+    );
+}
+
+#[test]
 fn the_refs_score_a_bkl_loop_by_its_own_motif_and_every_other_by_the_kl_motif() {
     let mut refs = KlMotifRefs::new();
     let cls = BklClassification {

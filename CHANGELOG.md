@@ -6,6 +6,108 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **The aKL export template covers the G/GGA and G/UGA platforms** (`akl_unit::AKL_CLOSING_TAILS`).
+  The exporter matched an alpha kissing-loop arm only when its bulge closed with AAAU or CAAU,
+  so arms closing with GGAU or UGAU got no template unit and their bulges were written from the
+  imported atoms. All four platform tails now take the template, on the AAAU model's tail
+  backbone with the design's own bases threaded on. Atoms only: the coarse model braces aKL arms
+  on topology and is unchanged. (result) The two three-helix strips on those platforms, as built:
+  6 of 6 arms placed (0 before), 54 nt, nucleotides from input atoms 67 -> 13, worst anchor fit
+  1.751 A, as on G/AAA; backbone in-tolerance 1.0000, median O3'-P 1.600 A and 0 defects, unchanged.
+- **`ring-scan` takes sites joined in opposite directions** (`assembly_ui::Layout::reversed`,
+  `infer`). A layout whose sites join neighbours the other way round from each other (loops 1-3
+  from copy k to copy k + 1, loop 6, whose forward half sits on the other edge, from copy k + 1
+  to copy k) relaxes as a chain and as a ring, but `ring-scan` refused it ("needs an [assembly]
+  whose joins are a ring or a chain ..."). Each site's direction is now read from its first join
+  and kept when the layout is rebuilt at another size, the ring's closing join included; the app
+  keeps it when it loads such a file. A site joined both ways round is still refused.
+- **Handedness labels for a supplied start and for the result** (`report::FlippedStep::to_left`,
+  `StepHandedness::new_left_lines`, `session::start_handedness`). `relax --start` now reads the
+  start against the build before solving and prints a `start handedness` line: a WARNING that
+  names the start's stacked steps that are left-handed where the build is right-handed (segment,
+  copy, pairs, as `flipped steps` names them), or that it has none. After any relax, a result
+  that ends with steps left-handed where the build is right-handed carries a `handedness
+  LEFT-HANDED` line beside its termination, naming them. Before, only the `flipped steps` count
+  among the measures showed either, both directions pooled. (result) A 6HB-C particle start
+  trapped at E 499.894465 is warned at segment 11 before solving and labelled at segment 3
+  (pairs 74:339 to 76:337) after; the energy and the other metrics are unchanged.
+- **A unique partner longer than a site's own palindrome is its partner**
+  (`pyfurnace_pk::classify_unpaired`). The half-site verdict tested self-complementarity
+  before the partner search, so a sticky end whose letters contain a short palindrome read as
+  that palindrome: 9-nt sticky ends containing UGCA became a 4-bp self-complementary site, and a
+  join paired 4 of their 9 bases. Exactly one other site pairing more bases than the loop's own
+  palindromic run now wins; a palindrome stays the verdict when no partner pairs more (identical
+  palindromic sites, or a partner no longer than the palindrome).
+- **A run's threads can be capped** (`solve::pool::thread_cap`, `set_thread_cap`; the CLI's
+  global `--threads N`). `RNATWINE_THREADS` capped only the PDB export; a solve of 1,000
+  nucleotides or more ran up to `POOL_WORKERS` (4) term workers beside its own thread, a single
+  evaluation of 4,000 or more a thread per term, and a junction-state search up to half the
+  cores of conformers side by side, with no way to bound them. The variable, or `--threads`
+  (which wins over it), now caps all four: the solve's own thread with its workers, an
+  evaluation's term threads (in rounds), the conformers at once, and the export's workers. A
+  cap of 1 is serial. Results are bit-identical with and without a cap, since the pool adds
+  every term's buffer in the serial order whatever the worker count; only the wall time changes.
+  (result) The 5HT-B three-tile sheet relaxed with `--threads 1`, `--threads 2` and no cap gives
+  the same report and a byte-identical PDB; the 6HB-C type-1 dimer under `--threads 2` solves its
+  conformers two at a time and keeps the same state at the same energy (566.128752, 7,814
+  iterations, ratio 2.20e-8).
+- **The KL coaxial term restrains kissing loops only** (`crossover::kl_coax_restrains`,
+  `pipeline::kl_coax_specs`, `AssemblyPlan::unstacked_loops`). It built a `stemA | KL | stemB`
+  record at the KL rest for every loop, so an alpha kissing loop (four pairs, arms side by side
+  with no coaxial stack) and a join on the plain duplex register (a sticky end under
+  `assembly_join_duplex`, an inverted cap) each carried one record saturated at the cap: a
+  constant 141.7 pN*nm per interface (3.4 kcal/mol x 6.9477 x `kl_coaxial_scale` 6) that no
+  relax removed, which biased ring-versus-chain closures and made assemblies with different
+  interface counts incomparable. Both are now skipped, and the seam stacking takes their stem
+  runs. The record's stem walk stops at a strand end instead of stepping into the next strand's
+  nucleotides by index. 180KL, 120KL and bKL records are unchanged. (result) An eight-copy chain
+  of a three-helix alpha-KL strip (seven interfaces of aKL joins): E 5253.927736 -> 4265.998811
+  (kl_coax 992.341675 -> 0.276536), 2,813 -> 2,496 iterations, grad ratio 3.36e-5 -> 1.30e-5,
+  hard clashes 10 -> 11, 37/37 loops before and after; a sticky-end tile dimer on the duplex
+  register: 266.855612 -> 125.103452, its energy with `kl_coaxial` off; a six-copy ring joined
+  through a 120KL: identical (3151.031963, 1,626 iterations).
+- **Sequence and structure lines are read by nucleotide in multi-strand designs**
+  (`pyfurnace_pk::half_context`, `pk_helices_from_structure`, `classify_unpaired`,
+  `nucleotides`; the break test's loop halves, `klbreak::tile_sequence`). An assembly's
+  dot-bracket carries a `&` between copies, and a multi-strand design's `Sequence:` and
+  `Structure:` lines one at each strand break, while loop ranges are nucleotide indices; these
+  readers indexed the lines by character, so everything after a `&` was read one nucleotide
+  early per separator. bKL joins in every copy of an assembly now reach the branched-loop motif
+  (before, only joins whose halves sat in copy 0; the others stayed on the KL motif with
+  "classified as a bKL but LEFT ON THE KL MOTIF"). A half-declared site after a separator gets
+  the sequence verdict and class of its own letters (before, a uniquely partnered sticky end
+  could read "sequence undetermined" or "no complement", and "partner in the structure"), and
+  the break test cofolds the loop's own halves. `classify_loops` checks ranges against the
+  nucleotide count. Single-strand designs are read exactly as before. (result) The 6HB-C tile
+  and the 8TVZ import relax and export identically; the 3H-4DT five-copy ring and the TetGI-T
+  trimer no longer print spurious "LEFT ON THE KL MOTIF" lines for their 120KL joins, their
+  energies unchanged.
+- **Assembly starts are cleared of copies passing through each other** (`lattice::clear_start`,
+  `assembly::clear_walk`). A lattice whose start overlaps raises its start radius (`inflate`,
+  a sheet its in-plane spacing) in steps of 0.05 up to 3.0 until no copy overlaps another,
+  keeping the lattice steps and tile orientations. A walk start (chains, strips, branched
+  layouts) moves each copy that passes through an earlier one, with the copies placed from it,
+  along the screw axis of its pose on the copy it was fitted to, in 0.25 nm steps up to 20 nm.
+  Only the start moves; the build and its rests are the join fit's, so the moved joins start
+  open. Ring starts and facing dimers are not cleared. A start that overlaps nothing is
+  unchanged to the bit. The report gives a `start clearance:` line for each start cleared.
+  (result) Of 52 reference setups re-run, the 49 whose starts were clear or are ring or facing
+  starts relax identically (energy, termination, iterations, gradient ratio, hard clashes,
+  loops formed). The three chains whose walk starts passed through each other change: two
+  end lower with no more clashes than before (one from 17 hard clashes to 0), and one ends
+  lower but stalls harder (gradient ratio 0.77 against 3.4e-3, 234 hard clashes against 167).
+  A tube of three tiles around clears at x1.30 and converges with every loop formed; a tube
+  of six around needs x2.50-2.75 and stalls from there.
+- **The start overlap no longer counts a join's own contacts** (`JoinHalves`,
+  `JOIN_CONTACT_FLANK_NT`): a pair with one nucleotide in each half of a join, each half
+  widened by two nucleotides, is the seated loop (a seven-pair loop's flank sits 0.52-0.58 nm
+  from its partner's half), not two copies passing through each other.
+- **A lattice run reports the start it relaxed from.** The final crossover stage builds its
+  own start from its own staged copy, which it does not use; the `lattice start:`, `start
+  clearance:` and `start overlap:` lines are now the first stage's
+  (`AssemblyPlan::start_lines`). Before, a tube's report described the final stage's unused
+  start (a different tile step and overlap count).
+
 - **Blueprint builds no longer share a temporary folder** (`blueprint::write_request`). Each
   call gets its own folder; two builds of designs with the same file stem in one process (an
   import and a build in the app, or tests in parallel) wrote the same request and result files,

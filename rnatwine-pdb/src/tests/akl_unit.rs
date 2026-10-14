@@ -162,6 +162,18 @@ fn the_matcher_fires_on_the_scaffold_whatever_the_four_variable_positions_hold()
 }
 
 #[test]
+fn every_platform_variant_s_closing_tail_is_matched() {
+    let seq = |s: &str| s.chars().collect::<Vec<char>>();
+    for tail in ["AAAU", "CAAU", "GGAU", "UGAU"] {
+        let (s, db, range) = bulge("GCAC", tail);
+        let (p, u) = (pairs_of(&db), declared(&[("k", range)]));
+        let (sites, _b) = akl_sites(&ctx_with(&p, &u), &seq(&s));
+        assert_eq!(sites.len(), 1, "G/{} should match", &tail[..3]);
+        assert_eq!(sites[0].loop_span, (range.0 - 1, range.1 + 4));
+    }
+}
+
+#[test]
 fn the_matcher_refuses_a_loop_that_is_not_the_conserved_scaffold() {
     let lib_seq = |s: &str| s.chars().collect::<Vec<char>>();
     // Wrong opening base, wrong closing tail, and a tail that is merely close.

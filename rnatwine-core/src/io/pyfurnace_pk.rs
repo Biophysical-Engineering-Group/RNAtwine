@@ -96,10 +96,12 @@ pub struct PseudoknotFile {
     /// Half-declarations (an empty `ind_fwd` or `ind_rev`), key -> the raw entry's fields.
     /// [`classify_unpaired`] tells whether the partner is external or in the structure.
     pub incomplete: Vec<(String, RawPkEntry)>,
-    /// The dot-bracket line, when the file carries one.
+    /// The dot-bracket line, when the file carries one. A multi-strand design writes a `&`
+    /// between strands, which is not a nucleotide: index it by nucleotide.
     pub structure: Option<String>,
     /// The `Sequence:` line, when the file carries one. Read over the full IUPAC alphabet,
     /// so an unassigned sequence keeps its placeholder symbols rather than being coerced.
+    /// It may carry `&` between strands too; [`nucleotides`] gives the letters by index.
     pub sequence: Option<String>,
 }
 
@@ -198,6 +200,7 @@ pub enum UnpairedKlMatch {
     },
     /// The loop is its own complement over `bp` bases. A palindrome cannot tell you WHICH
     /// copy its partner is on — identical palindromic loops are ambiguous by construction.
+    /// Reported unless a [`Self::Unique`] partner pairs more than `bp` bases.
     SelfComplementary {
         /// Length of the palindromic run.
         bp: usize,
@@ -205,7 +208,7 @@ pub enum UnpairedKlMatch {
         flanks: (usize, usize),
     },
     /// Exactly one other half-declared loop is complementary at or above
-    /// [`UNPAIRED_SEQ_MATCH_MIN_BP`].
+    /// [`UNPAIRED_SEQ_MATCH_MIN_BP`], and over more bases than the loop's own palindromic run.
     Unique {
         partner: String,
         bp: usize,
@@ -248,8 +251,16 @@ impl UnpairedKlMatch {
 /// is enough — the question is whether the range is paired at all, not how long the loop is.
 pub const UNPAIRED_PARTNER_MIN_BP: usize = 1;
 
+/// The letters of a `Sequence:` or `Structure:` line by nucleotide index: the `&` strand
+/// separators dropped.
+#[must_use]
+pub fn nucleotides(line: &str) -> Vec<char> {
+    line.chars().filter(|&c| c != '&').collect()
+}
+
 /// Classify [`PseudoknotFile::incomplete`] against the file's dot-bracket, in file order; an
 /// external loop yields no helix over its range and reads [`UnpairedKlClass::External`].
+/// Ranges are nucleotide indices into both lines, whatever `&` separators they carry.
 #[must_use]
 pub fn classify_unpaired(pkf: &PseudoknotFile) -> Vec<UnpairedKl> {
     let helices =
@@ -270,13 +281,11 @@ pub fn classify_unpaired(pkf: &PseudoknotFile) -> Vec<UnpairedKl> {
             UnpairedKl { key: key.clone(), range, class, seq_match: None }
         })
         .collect::<Vec<_>>();
-    let seq = pkf.sequence.as_deref();
+    let seq: Option<Vec<char>> = pkf.sequence.as_deref().map(nucleotides);
     let loops: Vec<Option<String>> = out
         .iter()
-        .map(|u| match (seq, u.range) {
-            (Some(s), Some((a, b))) if b < s.chars().count() => {
-                Some(s.chars().skip(a).take(b - a + 1).collect())
-            }
+        .map(|u| match (&seq, u.range) {
+            (Some(s), Some((a, b))) if a <= b && b < s.len() => Some(s[a..=b].iter().collect()),
             _ => None,
         })
         .collect();
@@ -294,13 +303,10 @@ fn verdict(loops: &[Option<String>], keys: &[String], i: usize) -> Option<Unpair
     if placeholders > 0 {
         return Some(UnpairedKlMatch::Undetermined { placeholders });
     }
-    // Self-complementarity is checked FIRST and reported on its own: a palindrome also
-    // "matches" every identical loop, which would report a meaningless tie.
-    let (bp, a, _) = longest_wc_run(s, s);
-    if bp >= UNPAIRED_SEQ_MATCH_MIN_BP {
-        let n = s.chars().count();
-        return Some(UnpairedKlMatch::SelfComplementary { bp, flanks: (a, n - a - bp) });
-    }
+    // The loop's own palindromic run. A palindrome also "matches" every identical loop, so it
+    // is reported on its own unless exactly one other loop pairs more bases than it does: a
+    // sticky end whose letters contain a short palindrome (UGCA) is that couple's duplex.
+    let (bp_self, a_self, _) = longest_wc_run(s, s);
     let mut best = 0usize;
     // Where the winning run starts in THIS loop's range — the length alone does not
     // locate the duplex, so a caller needs the offset to use it as a join site.
@@ -326,6 +332,13 @@ fn verdict(loops: &[Option<String>], keys: &[String], i: usize) -> Option<Unpair
         } else if k == best {
             hits.push(j);
         }
+    }
+    if bp_self >= UNPAIRED_SEQ_MATCH_MIN_BP && !(hits.len() == 1 && best > bp_self) {
+        let n = s.chars().count();
+        return Some(UnpairedKlMatch::SelfComplementary {
+            bp: bp_self,
+            flanks: (a_self, n - a_self - bp_self),
+        });
     }
     Some(match hits.len() {
         0 => UnpairedKlMatch::NoMatch,
@@ -559,10 +572,11 @@ impl PkHelix {
 }
 
 /// Kissing-loop helices read from the dot-bracket pseudoknot layers — recovers loops the
-/// `Pseudoknots info` annotation can miss.
+/// `Pseudoknots info` annotation can miss. Pairs are nucleotide indices: a `&` strand
+/// separator is not a nucleotide.
 #[must_use]
 pub fn pk_helices_from_structure(structure: &str, min_bp: usize) -> Vec<PkHelix> {
-    let chars: Vec<char> = structure.chars().collect();
+    let chars: Vec<char> = structure.chars().filter(|&c| c != '&').collect();
     let mut out: Vec<PkHelix> = Vec::new();
     for (layer, &(open_ch, close_ch)) in PK_BRACKETS.iter().enumerate() {
         let mut stack: Vec<usize> = Vec::new();
@@ -726,9 +740,18 @@ fn nearest_nested(chars: &[char], from: usize, dir: isize, gap: usize) -> Option
     }
 }
 
-/// Classify the context of one pseudoknot half `[lo, hi]`.
+/// Classify the context of one pseudoknot half `[lo, hi]`, nucleotide indices into the
+/// dot-bracket `chars`. A `&` strand separator is not a nucleotide and ends the walk
+/// outward, so a half at a strand end reads [`HalfContext::Open`]; so does a half past the
+/// last nucleotide.
 #[must_use]
 pub fn half_context(chars: &[char], lo: usize, hi: usize, gap: usize) -> HalfContext {
+    // Character position of each nucleotide; the walk below runs on characters.
+    let at: Vec<usize> =
+        chars.iter().enumerate().filter(|&(_, &c)| c != '&').map(|(i, _)| i).collect();
+    let (Some(&lo), Some(&hi)) = (at.get(lo), at.get(hi)) else {
+        return HalfContext::Open;
+    };
     let partner = nested_partners(chars);
     let (Some(p5), Some(p3)) =
         (nearest_nested(chars, lo, -1, gap), nearest_nested(chars, hi, 1, gap))
@@ -746,7 +769,8 @@ pub fn half_context(chars: &[char], lo: usize, hi: usize, gap: usize) -> HalfCon
 
 /// Detect bKLs from the dot-bracket structure, corroborated by coordinates (mean pair
 /// distance, strand-rise asymmetry) when `pos_nm` is supplied. A helix whose halves differ in
-/// context is evidence; two hairpins (the standard KL) are not.
+/// context is evidence; two hairpins (the standard KL) are not. Ranges are nucleotide
+/// indices, whatever `&` separators the structure carries.
 #[must_use]
 pub fn detect_bkls(
     structure: &str,

@@ -62,6 +62,7 @@ fn a_hand_written_ring_config_loads_back_into_the_controls_and_regenerates_join_
         promoted: vec!["1".into(), "2".into()],
         topology: Topology::Ring,
         partners: Default::default(),
+        reversed: Default::default(),
     };
     assert_eq!(panel.to_spec().as_ref(), Some(spec));
 

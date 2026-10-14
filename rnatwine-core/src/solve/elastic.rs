@@ -577,32 +577,41 @@ impl ElasticModel {
 
         // Each term gets a zeroed scratch buffer added in whole, to keep summation order fixed.
         let attached = self.terms.attached_mut();
+        let cap = crate::solve::pool::thread_cap();
         let parallel = !per_vertex
             && n >= PARALLEL_TERMS_MIN_NT
             && attached.len() > 1
+            && cap.is_none_or(|c| c > 1)
             && std::thread::available_parallelism().map_or(1, std::num::NonZero::get) > 1;
         if parallel {
-            // The same per-term buffers, filled concurrently, then added in the serial order.
+            // The same per-term buffers, filled concurrently, then added in the serial order:
+            // every term on its own thread, or under a thread cap that many at a time.
             let mut bufs = std::mem::take(&mut self.scratch);
             bufs.resize_with(attached.len(), Vec::new);
-            let filled: Vec<(&'static str, f64)> = std::thread::scope(|sc| {
-                let handles: Vec<_> = attached
-                    .into_iter()
-                    .zip(bufs.iter_mut())
-                    .map(|(t, buf)| {
-                        sc.spawn(move || {
-                            buf.clear();
-                            buf.resize(n * 3, 0.0);
-                            let e = t.energy_gradient(pos, buf);
-                            (t.name(), e)
+            let per = cap.unwrap_or(attached.len());
+            let mut jobs: Vec<(&mut dyn Term, &mut Vec<f64>)> =
+                attached.into_iter().zip(bufs.iter_mut()).collect();
+            let mut filled: Vec<(&'static str, f64)> = Vec::with_capacity(jobs.len());
+            for group in jobs.chunks_mut(per) {
+                filled.extend(std::thread::scope(|sc| {
+                    let handles: Vec<_> = group
+                        .iter_mut()
+                        .map(|(t, buf)| {
+                            sc.spawn(move || {
+                                buf.clear();
+                                buf.resize(n * 3, 0.0);
+                                let e = t.energy_gradient(pos, buf);
+                                (t.name(), e)
+                            })
                         })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                    .collect()
-            });
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                        .collect::<Vec<_>>()
+                }));
+            }
+            drop(jobs);
             for ((name, e), buf) in filled.into_iter().zip(bufs.iter()) {
                 e_total += e;
                 for (g, s) in grad.iter_mut().zip(buf.iter()) {
@@ -663,7 +672,12 @@ impl ElasticModel {
     ) -> R {
         let n = self.n();
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let workers = crate::solve::pool::workers_for(n, self.terms.attached_mut().len(), cores);
+        let workers = crate::solve::pool::workers_for(
+            n,
+            self.terms.attached_mut().len(),
+            cores,
+            crate::solve::pool::thread_cap(),
+        );
         if workers == 0 {
             return f(&mut |p: &Positions| self.energy_gradient_full(p, false, false));
         }

@@ -366,6 +366,9 @@ pub struct FlippedStep {
     pub segment: usize,
     /// The step's lower pair `(i, j)`, `i < j`; the step runs to `(i + 1, j - 1)`.
     pub pair: (usize, usize),
+    /// Left-handed at the scored geometry, right-handed at the build; `false` for the other
+    /// way round.
+    pub to_left: bool,
 }
 
 /// Handedness of every stacked base-pair step, at the build and at the scored geometry. A
@@ -392,8 +395,33 @@ impl StepHandedness {
     /// Flipped steps grouped by segment ([`FlipRun`]).
     #[must_use]
     pub fn by_segment(&self) -> Vec<FlipRun> {
+        Self::runs(self.flipped.iter())
+    }
+
+    /// The steps left-handed at the scored geometry that the build has right-handed.
+    #[must_use]
+    pub fn new_left(&self) -> Vec<FlippedStep> {
+        self.flipped.iter().copied().filter(|f| f.to_left).collect()
+    }
+
+    /// `first`, then one line per segment holding a step left-handed at the scored geometry
+    /// and right-handed at the build, naming its pairs as [`Self::lines`] does; empty when
+    /// there is no such step. The label for a start, or a result, with a mirror defect the
+    /// build does not have.
+    #[must_use]
+    pub fn new_left_lines(&self, first: String) -> Vec<String> {
+        let runs = Self::runs(self.flipped.iter().filter(|f| f.to_left));
+        if runs.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![first];
+        out.extend(runs.into_iter().map(|r| self.run_line(r)));
+        out
+    }
+
+    fn runs<'a>(steps: impl Iterator<Item = &'a FlippedStep>) -> Vec<FlipRun> {
         let mut out: Vec<FlipRun> = Vec::new();
-        for f in &self.flipped {
+        for f in steps {
             match out.last_mut() {
                 Some(last) if last.0 == f.segment => {
                     last.2 = f.pair;
@@ -418,20 +446,22 @@ impl StepHandedness {
             self.left_built,
             self.left_relaxed
         )];
-        for (seg, lo, last, n) in self.by_segment() {
-            let hi = (last.0 + 1, last.1 - 1);
-            let (copy, lo, hi) = match self.copy_nt.filter(|&l| l > 0) {
-                Some(l) => {
-                    (format!("copy {}, ", lo.0 / l), (lo.0 % l, lo.1 % l), (hi.0 % l, hi.1 % l))
-                }
-                None => (String::new(), lo, hi),
-            };
-            out.push(format!(
-                "  segment {seg:<5} {copy}pairs {}:{} to {}:{}, {n} step(s)",
-                lo.0, lo.1, hi.0, hi.1
-            ));
-        }
+        out.extend(self.by_segment().into_iter().map(|r| self.run_line(r)));
         out
+    }
+
+    /// One segment's run of flipped steps, named by the pairs it spans (within the copy for
+    /// an assembly).
+    fn run_line(&self, (seg, lo, last, n): FlipRun) -> String {
+        let hi = (last.0 + 1, last.1 - 1);
+        let (copy, lo, hi) = match self.copy_nt.filter(|&l| l > 0) {
+            Some(l) => (format!("copy {}, ", lo.0 / l), (lo.0 % l, lo.1 % l), (hi.0 % l, hi.1 % l)),
+            None => (String::new(), lo, hi),
+        };
+        format!(
+            "  segment {seg:<5} {copy}pairs {}:{} to {}:{}, {n} step(s)",
+            lo.0, lo.1, hi.0, hi.1
+        )
     }
 }
 
@@ -478,7 +508,7 @@ pub fn step_handedness(
         h.left_built += usize::from(!b);
         h.left_relaxed += usize::from(!r);
         if b != r {
-            h.flipped.push(FlippedStep { segment, pair: (i, j) });
+            h.flipped.push(FlippedStep { segment, pair: (i, j), to_left: !r });
         }
     }
     h

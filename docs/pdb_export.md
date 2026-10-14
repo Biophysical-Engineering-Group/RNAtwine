@@ -55,8 +55,9 @@ binary carries its own geometry.
 
 **Parallelism** (`par.rs`). Independent units (stacks, for instance) are fanned out on
 scoped threads; results are indexed by input position, never completion order, so a
-parallel run reduces in the same order as a serial one. `RNATWINE_THREADS` pins the worker
-count (unset: one per core). **Progress** (`progress.rs`) reports stage boundaries and each
+parallel run reduces in the same order as a serial one. The run's thread cap
+(`RNATWINE_THREADS`, or the CLI's `--threads`; it bounds the solve too, docs/numerics.md) pins
+the worker count (unset: one per core). **Progress** (`progress.rs`) reports stage boundaries and each
 relief round and iterate through the solver's `Control`, so a front end polls one
 mechanism for solve and export.
 
@@ -422,7 +423,9 @@ and its halves are matched without the loop's own pairs.
 **Site matching is by topology and the conserved scaffold, never by the pairing sequence**: a
 declared pairing run that is unpaired and exactly four long; its unpaired run extends exactly
 one nucleotide 5' and four 3'; both flanking nucleotides paired with adjacent partners (a
-bulge in one duplex, not a hairpin); the 5' nucleotide `G`; the 3' four `AAAU` or `CAAU`. The
+bulge in one duplex, not a hairpin); the 5' nucleotide `G`; the 3' four `AAAU`, `CAAU`, `GGAU` or
+`UGAU` (`AKL_CLOSING_TAILS`, the platform variants; every tail is placed on the AAAU model's
+backbone, with the design's own bases threaded on). The
 four pairing positions are the connector's programmable part, so keying on them would fall
 back silently to the linker path on a new connector; keying on the scaffold fails loudly.
 

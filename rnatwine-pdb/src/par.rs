@@ -2,26 +2,25 @@
 //!
 //! Results are indexed by input position, never completion order, so a parallel run reduces
 //! exactly as a serial one and sums cannot drift with the thread count. Work is handed out
-//! one index at a time (unit costs differ by an order of magnitude). `RNATWINE_THREADS` pins
-//! the worker count; unset means one per core.
+//! one index at a time (unit costs differ by an order of magnitude). The run's thread cap
+//! (`RNATWINE_THREADS`, or the CLI's `--threads`; `rnatwine_core::solve::pool::thread_cap`)
+//! pins the worker count; unset means one per core.
 //!
 //! Long-form notes: docs/pdb_export.md
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Environment variable pinning the worker count. Its purpose is the determinism
-/// check: results must not depend on how many threads produced them, and that is only
-/// testable if the count can be set.
-pub const THREADS_ENV: &str = "RNATWINE_THREADS";
+/// Environment variable pinning the worker count: the run's thread cap, which bounds the
+/// solve too. Its purpose here is the determinism check: results must not depend on how many
+/// threads produced them, and that is only testable if the count can be set.
+pub const THREADS_ENV: &str = rnatwine_core::solve::pool::THREADS_ENV;
 
-/// Workers for `n_items` units of work: `RNATWINE_THREADS` when it parses above zero,
+/// Workers for `n_items` units of work: the thread cap when one is set
+/// (`rnatwine_core::solve::pool::thread_cap`: `--threads`, else `RNATWINE_THREADS` above zero),
 /// otherwise one per available core, and never more than there is work for.
 #[must_use]
 pub fn threads(n_items: usize) -> usize {
-    let want = std::env::var(THREADS_ENV)
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&v| v > 0)
+    let want = rnatwine_core::solve::pool::thread_cap()
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
     want.min(n_items).max(1)
 }

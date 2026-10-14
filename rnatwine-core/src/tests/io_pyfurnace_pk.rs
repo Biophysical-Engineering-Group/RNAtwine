@@ -220,6 +220,41 @@ fn half_contexts_tell_a_hairpin_from_a_bulge_from_an_open_run() {
 }
 
 #[test]
+fn strand_separators_are_not_nucleotides() {
+    // The hairpin/bulge layout above with a strand break in the linker between them: the
+    // halves keep their nucleotide indices and their contexts.
+    let s = "((((((..[[[[[[.))))))..&.((((((((((((....))))))]]]]]].))))))";
+    let chars: Vec<char> = s.chars().collect();
+    assert_eq!(half_context(&chars, 8, 13, BKL_FLANK_GAP), HalfContext::Hairpin);
+    assert_eq!(half_context(&chars, 46, 51, BKL_FLANK_GAP), HalfContext::Bulge);
+    let h = pk_helices_from_structure(s, 4);
+    assert_eq!((h[0].fwd_range(), h[0].rev_range()), ((8, 13), (46, 51)));
+    let b = detect_bkls(s, &[], 4, None);
+    assert_eq!(b.len(), 1);
+    assert_eq!((b[0].fwd_range, b[0].rev_range), ((8, 13), (46, 51)));
+    assert_eq!((b[0].fwd_context, b[0].rev_context), (HalfContext::Hairpin, HalfContext::Bulge));
+
+    // Three copies as an assembly replicates them (`&` between copies, joined halves as
+    // dots): every copy's halves read as copy 0's, at its own nucleotide offset.
+    let copy =
+        "((((((..[[[[[[.))))))...((((((((((((....))))))]]]]]].))))))".replace(['[', ']'], ".");
+    let n = copy.len();
+    let rep: Vec<char> = [copy.as_str(); 3].join("&").chars().collect();
+    for k in 0..3 {
+        assert_eq!(half_context(&rep, 8 + k * n, 13 + k * n, BKL_FLANK_GAP), HalfContext::Hairpin);
+        assert_eq!(half_context(&rep, 46 + k * n, 51 + k * n, BKL_FLANK_GAP), HalfContext::Bulge);
+    }
+    assert_eq!(half_context(&rep, 3 * n, 3 * n + 5, BKL_FLANK_GAP), HalfContext::Open);
+
+    // A separator still ends the walk: a half at a strand's 3' end is open.
+    let s = "((((((..[[[[[[&]]]]]]..))))))";
+    assert_eq!(
+        half_context(&s.chars().collect::<Vec<_>>(), 8, 13, BKL_FLANK_GAP),
+        HalfContext::Open
+    );
+}
+
+#[test]
 fn evidence_reads_onto_the_declared_halves_either_way_round() {
     let s = "((((((..[[[[[[.))))))...((((((((((((....))))))]]]]]].))))))";
     let declared = KissingLoop::from_ranges("0_1", (46, 51), (8, 13), -8.5, 1.0);
@@ -372,9 +407,9 @@ fn a_unique_couple_reports_where_its_duplex_sits_inside_the_declared_range() {
     // `a` and at the very start of `b`.
     //
     // The linker is C rather than A because `GUGCAAA` carries `UGCA`, which is its own
-    // complement - and self-complementarity is tested FIRST, so the classifier correctly
-    // reported that loop as palindromic instead of partnered. An accidental palindrome in
-    // a linker is a real hazard in fixtures, not a quirk of this one.
+    // complement over four bases - as many as the couple pairs, and a partner wins over the
+    // loop's own palindrome only by pairing more, so the classifier would report that loop
+    // as palindromic. An accidental palindrome in a linker is a real hazard in fixtures.
     let mut pkf = PseudoknotFile {
         sequence: Some("AAGCACGUGCCCC".to_string()),
         structure: Some(".............".to_string()),
@@ -395,5 +430,66 @@ fn a_unique_couple_reports_where_its_duplex_sits_inside_the_declared_range() {
             assert_eq!((nb, fb), (4, (0, 3)), "b: a 4 bp core then 3 linker bases");
         }
         other => panic!("expected a unique couple, got {other:?}"),
+    }
+}
+
+#[test]
+fn half_declared_sites_are_read_by_nucleotide_past_a_strand_separator() {
+    use crate::io::pyfurnace_pk::{classify_unpaired, PseudoknotFile, RawPkEntry, UnpairedKlMatch};
+    // Two strands, both sites on the second: `a` GCAC at 8-11 and `b` GUGC at 16-19. Read by
+    // character, every letter after the `&` is taken one nucleotide early.
+    let mut pkf = PseudoknotFile {
+        sequence: Some("GCGCAA&AAGCACAAAAGUGCAA".to_string()),
+        structure: Some("......&................".to_string()),
+        ..Default::default()
+    };
+    for (key, r) in [("a", (8, 11)), ("b", (16, 19))] {
+        pkf.incomplete
+            .push((key.to_string(), RawPkEntry { ind_fwd: vec![r], ..Default::default() }));
+    }
+    let u = classify_unpaired(&pkf);
+    for (key, partner) in [("a", "b"), ("b", "a")] {
+        let x = u.iter().find(|x| x.key == key).unwrap();
+        assert_eq!(x.class, UnpairedKlClass::External, "{key}");
+        match x.seq_match.clone().unwrap() {
+            UnpairedKlMatch::Unique { partner: p, bp, flanks } => {
+                assert_eq!((p.as_str(), bp, flanks), (partner, 4, (0, 0)), "{key}");
+            }
+            other => panic!("{key}: expected the unique couple, got {other:?}"),
+        }
+    }
+    assert_eq!(nucleotides("GC&AU&"), vec!['G', 'C', 'A', 'U']);
+}
+
+#[test]
+fn a_unique_partner_longer_than_a_loop_s_own_palindrome_is_its_partner() {
+    use crate::io::pyfurnace_pk::{classify_unpaired, PseudoknotFile, RawPkEntry, UnpairedKlMatch};
+    // Two 9-nt sticky ends, complementary end to end, each carrying the palindrome UGCA: the
+    // couple pairs nine bases, the palindrome four.
+    let mut pkf = PseudoknotFile {
+        sequence: Some("GAUGCAACCAAAAGGUUGCAUC".to_string()),
+        structure: Some(".".repeat(22)),
+        ..Default::default()
+    };
+    for (key, r) in [("R5", (0, 8)), ("L5", (13, 21))] {
+        pkf.incomplete
+            .push((key.to_string(), RawPkEntry { ind_fwd: vec![r], ..Default::default() }));
+    }
+    for (key, partner) in [("R5", "L5"), ("L5", "R5")] {
+        let u = classify_unpaired(&pkf);
+        match u.iter().find(|x| x.key == key).unwrap().seq_match.clone().unwrap() {
+            UnpairedKlMatch::Unique { partner: p, bp, flanks } => {
+                assert_eq!((p.as_str(), bp, flanks), (partner, 9, (0, 0)), "{key}");
+            }
+            other => panic!("{key}: expected the nine-pair couple, got {other:?}"),
+        }
+    }
+    // A partner no longer than the palindrome leaves the palindrome reported: the same R5
+    // against a partner pairing four bases only.
+    let mut short = pkf.clone();
+    short.sequence = Some("GAUGCAACCAAAAGGUUAAAAA".to_string());
+    match classify_unpaired(&short)[0].seq_match.clone().unwrap() {
+        UnpairedKlMatch::SelfComplementary { bp, flanks } => assert_eq!((bp, flanks), (4, (2, 3))),
+        other => panic!("expected the palindrome, got {other:?}"),
     }
 }

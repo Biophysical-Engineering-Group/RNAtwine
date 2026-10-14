@@ -689,18 +689,28 @@ fn the_cut_compares_a_conformer_only_with_itself_and_those_before_it() {
 #[test]
 fn conformers_solve_side_by_side_only_when_each_solve_takes_one_core() {
     // A small dimer on 18 cores: 9 at once, never more than there are conformers.
-    assert_eq!(conformer_workers(0, 9, 1120, 18).0, 9);
-    assert_eq!(conformer_workers(0, 3, 1120, 18).0, 3);
-    assert_eq!(conformer_workers(0, 9, 1120, 4).0, 2);
-    assert_eq!(conformer_workers(0, 9, 1120, 1).0, 1);
+    assert_eq!(conformer_workers(0, 9, 1120, 18, None).0, 9);
+    assert_eq!(conformer_workers(0, 3, 1120, 18, None).0, 3);
+    assert_eq!(conformer_workers(0, 9, 1120, 4, None).0, 2);
+    assert_eq!(conformer_workers(0, 9, 1120, 1, None).0, 1);
     // From the one-at-a-time size: one at a time, whatever the cores.
     let big = CONFORMERS_ONE_AT_A_TIME_NT;
-    assert_eq!(conformer_workers(0, 9, big, 64).0, 1);
-    assert!(conformer_workers(0, 9, big, 64).1.contains("already runs on several threads"));
-    assert_eq!(conformer_workers(0, 9, usize::MAX, 64).0, 1, "an unreadable size counts as large");
+    assert_eq!(conformer_workers(0, 9, big, 64, None).0, 1);
+    assert!(conformer_workers(0, 9, big, 64, None).1.contains("already runs on several threads"));
+    assert_eq!(
+        conformer_workers(0, 9, usize::MAX, 64, None).0,
+        1,
+        "an unreadable size counts as large"
+    );
     // A number is used as given, capped at the conformers.
-    assert_eq!(conformer_workers(4, 9, big, 64).0, 4);
-    assert_eq!(conformer_workers(12, 9, 1120, 64).0, 9);
+    assert_eq!(conformer_workers(4, 9, big, 64, None).0, 4);
+    assert_eq!(conformer_workers(12, 9, 1120, 64, None).0, 9);
+    // The thread cap bounds all of these, a number set included, and says so.
+    assert_eq!(conformer_workers(0, 9, 1120, 18, Some(3)).0, 3);
+    assert!(conformer_workers(0, 9, 1120, 18, Some(3)).1.contains("thread cap"));
+    assert_eq!(conformer_workers(12, 9, 1120, 64, Some(2)).0, 2);
+    assert_eq!(conformer_workers(0, 9, 1120, 18, Some(64)).0, 9, "a cap never adds");
+    assert_eq!(conformer_workers(0, 9, big, 64, Some(1)).0, 1);
 }
 
 #[test]
@@ -905,4 +915,28 @@ fn a_junction_whose_pivot_opens_a_closed_loop_is_kept_as_drawn_and_says_so() {
     assert_eq!(opts, vec![None], "only the drawn stacking");
     let note = note.expect("the junction left unsearched is reported");
     assert!(note.contains("[10, 11, 40, 41]") && note.contains("3, 4"), "{note}");
+}
+
+#[test]
+fn a_mirrored_start_is_read_left_handed_against_the_build_before_any_solve() {
+    let fx = rnatwine_fixture::labelled("start_handedness", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let flags = Flags::default();
+    let drawn =
+        rnatwine_core::model::build::CaseInputs::read(&files.dat, &files.forces, &files.txt)
+            .expect("fixture reads")
+            .conf
+            .pos_nm();
+    let h = start_handedness(&files, &flags, None, None, &drawn).expect("the build");
+    assert!(h.n_steps > 0, "the fixture has stacked steps");
+    assert!(h.new_left().is_empty(), "the drawing is the build: nothing is mirrored");
+    // Mirrored through a plane: every stacked step is left-handed in the start.
+    let rows: Vec<[f64; 3]> = drawn.rows().map(|p| [-p[0], p[1], p[2]]).collect();
+    let mirror = rnatwine_core::geom::Positions::from_rows(&rows);
+    let h = start_handedness(&files, &flags, None, None, &mirror).expect("the build");
+    assert_eq!(h.new_left().len(), h.n_steps);
+    assert_eq!(h.new_left_lines("x".into()).len(), 1 + h.by_segment().len());
+    // A start of another size is refused before anything is built on it.
+    let short = rnatwine_core::geom::Positions::from_rows(&rows[1..]);
+    assert!(start_handedness(&files, &flags, None, None, &short).is_err());
 }

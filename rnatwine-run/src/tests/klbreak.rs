@@ -110,3 +110,16 @@ fn a_placeholder_site_whose_halves_do_not_pair_by_sequence_gets_the_assumed_ener
     );
     assert!(sequence_decides(&kl, &seq, seq.len()));
 }
+
+#[test]
+fn the_tile_sequence_is_read_by_nucleotide_past_a_strand_separator() {
+    let fx = rnatwine_fixture::labelled("klbreak_seq_sep", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let plain = tile_sequence(&files).expect("the fixture's .txt carries a sequence");
+    let txt = std::fs::read_to_string(&files.txt).unwrap();
+    let line = txt.lines().skip_while(|l| l.trim() != "Sequence:").nth(1).unwrap().trim();
+    // A strand separator after the fifth letter, as a multi-strand export writes one.
+    let split = format!("{}&{}", &line[..5], &line[5..]);
+    std::fs::write(&files.txt, txt.replacen(line, &split, 1)).unwrap();
+    assert_eq!(tile_sequence(&files), Some(plain));
+}

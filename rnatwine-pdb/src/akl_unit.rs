@@ -37,9 +37,10 @@ pub const AKL_LOOP_NT: usize = 1 + AKL_CORE_NT + 4;
 
 /// Conserved base immediately 5' of the pairing positions, inside the bulge.
 pub const AKL_OPEN_BASE: char = 'G';
-/// Conserved four-base tail closing the bulge. `CAAU` is admitted on the author's statement
-/// that it occurs.
-pub const AKL_CLOSING_TAILS: [&str; 2] = ["AAAU", "CAAU"];
+/// Conserved four-base tail closing the bulge: the platform variants the alpha kissing-loop
+/// designs use (G/AAA, G/CAA, G/GGA, G/UGA, each closed by U). The template's tail backbone is
+/// the AAAU model's for all four; the bases are threaded from the design's own letters.
+pub const AKL_CLOSING_TAILS: [&str; 4] = ["AAAU", "CAAU", "GGAU", "UGAU"];
 
 /// Template index of the anchor pair's partner-strand nucleotide.
 pub const AKL_IDX_ANCHOR_PARTNER: usize = 0;

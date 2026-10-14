@@ -1847,7 +1847,14 @@ pub fn build_case_assembled(
     // Copies placed through each other start in a minimum the relax cannot leave. Without a
     // placed start the relax starts from the built copies.
     let start = plan.start_nm.as_ref().unwrap_or(&case.pos_built);
-    plan.notices.push(crate::model::assembly::start_overlap_line(start, &case.pairs, plan.copy_nt));
+    let line = crate::model::assembly::start_overlap_line(
+        start,
+        &case.pairs,
+        plan.copy_nt,
+        &plan.join_halves,
+    );
+    plan.notices.push(line.clone());
+    plan.start_lines.push(line);
     // The copies were cut from this one: its frame, not the placed copies', is the one the
     // design's orientation vectors belong to.
     case.copy_frame = inputs.conf.clone();

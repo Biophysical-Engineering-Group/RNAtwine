@@ -85,7 +85,8 @@ pub struct Lattice {
     /// Which side faces out of a tube. Ignored for a sheet.
     pub face: Face,
     /// The start cylinder's radius over the closed lattice's own, so tiles start clear of
-    /// one another. Ignored for a sheet.
+    /// one another; raised further where copies would start through each other
+    /// ([`clear_start`]). Ignored for a sheet.
     pub inflate: f64,
     /// Which single-copy geometry the start is built from.
     pub template: Template,
@@ -361,6 +362,57 @@ pub struct LatticeStart {
     pub circumference_nm: f64,
     /// The start cylinder's radius, nm (tube only).
     pub radius_nm: f64,
+    /// A sheet's in-plane offsets over the lattice's own; 1.0 for a tube.
+    pub spread: f64,
+}
+
+/// Step of the start clearance search: a tube's `inflate`, or a sheet's spread.
+pub const CLEAR_STEP: f64 = 0.05;
+
+/// Ceiling of the start clearance search, the largest `inflate` [`Lattice::check`] accepts.
+pub const CLEAR_MAX: f64 = 3.0;
+
+/// What [`clear_start`] tried and kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clearance {
+    /// The free parameter it started from: the lattice's `inflate` for a tube, 1.0 for a sheet.
+    pub from: f64,
+    /// The value kept.
+    pub kept: f64,
+    /// Values tried, `from` included.
+    pub tried: usize,
+    /// Overlapping pairs at `from`.
+    pub overlap_from: usize,
+    /// Overlapping pairs at `kept`.
+    pub overlap_kept: usize,
+}
+
+impl Clearance {
+    /// The report's notice, or `None` when the start was clear as configured.
+    #[must_use]
+    pub fn line(&self, closed: bool) -> Option<String> {
+        if self.overlap_from == 0 {
+            return None;
+        }
+        let what = if closed { "start cylinder radius" } else { "in-plane spacing" };
+        let cut = crate::analysis::report::CLASH_CUTOFF_NM;
+        let outcome = if self.overlap_kept == 0 {
+            format!("none at x{:.2}", self.kept)
+        } else {
+            format!(
+                "no value up to x{CLEAR_MAX:.2} clears it, so x{:.2} is kept with the fewest, {} \
+                 pair(s)",
+                self.kept, self.overlap_kept
+            )
+        };
+        Some(format!(
+            "start clearance: the {what} was raised from x{:.2} of the lattice's own so that no \
+             copy starts through another ({} pair(s) of different copies within {cut:.2} nm at \
+             x{:.2}, {outcome}; {} value(s) tried in steps of {CLEAR_STEP:.2}); the lattice \
+             steps and every tile's orientation are the join fit's, so the joins start open",
+            self.from, self.overlap_from, self.from, self.tried
+        ))
+    }
 }
 
 impl LatticeStart {
@@ -386,9 +438,14 @@ impl LatticeStart {
                 lat.inflate
             )
         } else {
+            let spread = if self.spread == 1.0 {
+                String::new()
+            } else {
+                format!(", copies spread x{:.2}", self.spread)
+            };
             format!(
                 "lattice start: open sheet, {} rows x {} tiles laid flat - tile step {:.2} nm, \
-                 row step {:.2} nm at {:.1} deg",
+                 row step {:.2} nm at {:.1} deg{spread}",
                 lat.rows,
                 lat.length,
                 n(self.a_t),
@@ -417,6 +474,67 @@ pub fn lattice_start(
     lat: &Lattice,
     placed: &Positions,
     joins: &[LatticeJoin],
+) -> Result<LatticeStart> {
+    lattice_start_spread(lat, placed, joins, 1.0)
+}
+
+/// The lattice start with its free parameter raised until `overlap` (pairs of different
+/// copies passing through each other at a start) counts none.
+///
+/// The parameter is a tube's start radius (`inflate`, from the lattice's own value) or a
+/// sheet's in-plane spacing (from 1.0), raised in [`CLEAR_STEP`]s up to [`CLEAR_MAX`]. The
+/// lattice steps and the tile's orientation are kept, so only how far apart the joins start
+/// changes. A start that is clear as configured is returned as [`lattice_start`] builds it;
+/// when no value clears it, the first with the fewest pairs is kept.
+///
+/// # Errors
+/// As [`lattice_start`].
+pub fn clear_start(
+    lat: &Lattice,
+    placed: &Positions,
+    joins: &[LatticeJoin],
+    overlap: impl Fn(&Positions) -> usize,
+) -> Result<(LatticeStart, Clearance)> {
+    let from = if lat.closed { lat.inflate } else { 1.0 };
+    let at = |f: f64| -> Result<LatticeStart> {
+        if lat.closed {
+            lattice_start_spread(&Lattice { inflate: f, ..lat.clone() }, placed, joins, 1.0)
+        } else {
+            lattice_start_spread(lat, placed, joins, f)
+        }
+    };
+    let first = at(from)?;
+    let overlap_from = overlap(&first.pos_nm);
+    let (mut best, mut kept, mut fewest, mut tried) = (first, from, overlap_from, 1usize);
+    let mut k = 1usize;
+    while fewest > 0 {
+        // From `from` each time, rounded to the step's decimals, so the values tried do not
+        // drift with the count and print as written.
+        let f = ((from + k as f64 * CLEAR_STEP) * 1e9).round() / 1e9;
+        if f > CLEAR_MAX + 1e-9 {
+            break;
+        }
+        let st = at(f)?;
+        let o = overlap(&st.pos_nm);
+        tried += 1;
+        if o < fewest {
+            (best, kept, fewest) = (st, f, o);
+        }
+        k += 1;
+    }
+    Ok((best, Clearance { from, kept, tried, overlap_from, overlap_kept: fewest }))
+}
+
+/// [`lattice_start`] with a sheet's in-plane offsets from copy 0 scaled by `spread`; a tube
+/// ignores it, its free parameter being the start radius (`lat.inflate`).
+///
+/// # Errors
+/// As [`lattice_start`].
+pub fn lattice_start_spread(
+    lat: &Lattice,
+    placed: &Positions,
+    joins: &[LatticeJoin],
+    spread: f64,
 ) -> Result<LatticeStart> {
     let (rows, lt) = (lat.rows, lat.length);
     let n = rows * lt;
@@ -510,7 +628,8 @@ pub fn lattice_start(
     } else {
         for k in 0..n {
             let lk = lat_xy(k);
-            let shift = add3(sc3(at, lk[0] - l0[0]), sc3(ar, lk[1] - l0[1]));
+            // Scaling by 1.0 is exact, so an unspread sheet is the lattice's own to the bit.
+            let shift = sc3(add3(sc3(at, lk[0] - l0[0]), sc3(ar, lk[1] - l0[1])), spread);
             for i in 0..l {
                 out.push(add3(placed.row(i), shift));
             }
@@ -524,6 +643,7 @@ pub fn lattice_start(
         a_r: ar,
         circumference_nm: clen,
         radius_nm: rcyl,
+        spread: if lat.closed { 1.0 } else { spread },
     })
 }
 

@@ -433,3 +433,28 @@ fn stacked_steps_reads_pairs_either_way_round_and_skips_a_bulge() {
     let steps = stacked_steps(&segs);
     assert_eq!(steps, vec![(0, (0, 10)), (0, (1, 9)), (1, (3, 19))]);
 }
+
+#[test]
+fn only_steps_that_end_left_handed_where_the_build_is_right_handed_are_new_left_steps() {
+    let (built, segments) = three_duplexes();
+    let mut mirrored = built.clone();
+    for &(i, j) in &segments[1] {
+        for v in [i, j] {
+            mirrored[v][0] = 10.0 - mirrored[v][0];
+        }
+    }
+    // Mirrored after the build: four steps turn left-handed, named by their pairs.
+    let h = step_handedness(&pos(&built), &pos(&mirrored), &segments);
+    assert_eq!(h.new_left().len(), 4);
+    assert!(h.flipped.iter().all(|f| f.to_left));
+    let lines = h.new_left_lines("head".to_string());
+    assert_eq!(
+        lines,
+        vec!["head".to_string(), "  segment 1     pairs 20:29 to 24:25, 4 step(s)".into()]
+    );
+    // The same four steps the other way round (left-handed in the build, right-handed after)
+    // still flip, but none is a new left-handed step and the label is empty.
+    let back = step_handedness(&pos(&mirrored), &pos(&built), &segments);
+    assert_eq!((back.flipped.len(), back.new_left().len()), (4, 0));
+    assert!(back.new_left_lines("head".to_string()).is_empty());
+}

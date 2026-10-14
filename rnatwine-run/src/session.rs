@@ -2426,10 +2426,32 @@ pub const CONFORMERS_ONE_AT_A_TIME_NT: usize = 4000;
 
 /// How many conformers of `n` to solve at once, and why: `set` (the flag) when at least 1;
 /// otherwise one at a time for an assembled model of `nt` nucleotides at or above
-/// [`CONFORMERS_ONE_AT_A_TIME_NT`], and up to half of `cores` below it. With more than one at
-/// once, each conformer's solve is serial ([`rnatwine_core::solve::pool::set_serial_on_this_thread`]).
+/// [`CONFORMERS_ONE_AT_A_TIME_NT`], and up to half of `cores` below it; never more than the
+/// thread cap `cap` ([`rnatwine_core::solve::pool::thread_cap`]). With more than one at once,
+/// each conformer's solve is serial ([`rnatwine_core::solve::pool::set_serial_on_this_thread`]).
 #[must_use]
-pub fn conformer_workers(set: usize, n: usize, nt: usize, cores: usize) -> (usize, String) {
+pub fn conformer_workers(
+    set: usize,
+    n: usize,
+    nt: usize,
+    cores: usize,
+    cap: Option<usize>,
+) -> (usize, String) {
+    let (w, why) = conformer_workers_uncapped(set, n, nt, cores);
+    match cap {
+        Some(c) if c.max(1) < w => (
+            c.max(1),
+            format!(
+                "{} at once: the thread cap ({} or --threads)",
+                c.max(1),
+                rnatwine_core::solve::pool::THREADS_ENV
+            ),
+        ),
+        _ => (w, why),
+    }
+}
+
+fn conformer_workers_uncapped(set: usize, n: usize, nt: usize, cores: usize) -> (usize, String) {
     let n = n.max(1);
     if set > 0 {
         return (set.min(n), format!("{} at once as set", set.min(n)));
@@ -2479,7 +2501,13 @@ pub fn solve_junction_states(
         t.lines().skip(3).filter(|l| !l.trim().is_empty()).count() * spec.copies.max(1)
     });
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let (workers, why) = conformer_workers(flags.junction_state_workers, n, nt, cores);
+    let (workers, why) = conformer_workers(
+        flags.junction_state_workers,
+        n,
+        nt,
+        cores,
+        rnatwine_core::solve::pool::thread_cap(),
+    );
     let stall = rnatwine_core::solve::elastic::STALL_GRAD_RATIO;
     let converged = |s: &Solved| s.report.grad_ratio <= stall;
     // Ranked on the fold's energy: under the clasp rule the conformer is chosen while the clasp
@@ -2949,6 +2977,16 @@ pub fn solve_blocking_spec(
             }
             b.start_notice = Some(first.clone());
         }
+        // A lattice's stage builds its start from its own staged copy: the lattice line, any
+        // clearance and the start overlap are the first stage's, in the places the stage's stood.
+        if a.start_lines != b.start_lines {
+            let at = b.notices.iter().position(|n| b.start_lines.contains(n));
+            let stage = std::mem::take(&mut b.start_lines);
+            b.notices.retain(|n| !stage.contains(n));
+            let at = at.unwrap_or(b.notices.len()).min(b.notices.len());
+            b.notices.splice(at..at, a.start_lines.iter().cloned());
+            b.start_lines.clone_from(&a.start_lines);
+        }
     }
     s2.first_stage = Some(FirstStage {
         energy: s1.energy,
@@ -3209,6 +3247,50 @@ fn solve_one(
         },
         Vec::new(),
     )))
+}
+
+/// Stacked-step handedness of a supplied start against the build a relax from it uses, before
+/// anything is solved ([`rnatwine_core::analysis::report::step_handedness`], build first): the
+/// case is built as the relax builds it, without an assembly's one-copy reference solve and
+/// with a lattice's copies cut from the drawn tile, so it costs a build only. Its
+/// [`StepHandedness::new_left`](rnatwine_core::analysis::report::StepHandedness::new_left) are
+/// the start's mirrored steps.
+///
+/// # Errors
+/// As the build, and a start of another nucleotide count.
+pub fn start_handedness(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+    start: &rnatwine_core::geom::Positions,
+) -> Result<rnatwine_core::analysis::report::StepHandedness> {
+    let flags = Flags { assembly_strain_report: false, ..flags.clone() };
+    let spec = assembly.map(|s| {
+        let mut s = s.clone();
+        if let Some(l) = s.lattice.as_mut() {
+            l.template = rnatwine_core::model::lattice::Template::Drawn;
+        }
+        s
+    });
+    let build = spec.as_ref().map_or(BuildSpec::Design, BuildSpec::Assembled);
+    let Some(Built { case, .. }) =
+        build_for(files, &flags, reference, &build, Some(start), None, &[])?
+    else {
+        bail!("the build was cancelled");
+    };
+    if start.len() != case.n_nt() {
+        bail!(
+            "the start carries {} nucleotide(s) and the build {}: not the same structure",
+            start.len(),
+            case.n_nt()
+        );
+    }
+    let copy_nt = case.assembly.as_ref().map(|a| a.copy_nt);
+    Ok(rnatwine_core::analysis::report::StepHandedness {
+        copy_nt,
+        ..rnatwine_core::analysis::report::step_handedness(&case.pos_built, start, &case.segments)
+    })
 }
 
 /// The energy at given coordinates, under the model a relax of the same design and flags

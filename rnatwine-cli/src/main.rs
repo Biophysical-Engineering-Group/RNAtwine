@@ -40,6 +40,12 @@ const PROGRESS_EVERY_S: f64 = 30.0;
                   the built geometry. Reads the same TOML config as the GUI."
 )]
 struct Cli {
+    /// Most threads the run uses at once: a solve's own thread with its term workers, the
+    /// conformers a junction-state search solves side by side, and the PDB export's workers.
+    /// Results are the same for any count; only the wall time changes. Default:
+    /// `RNATWINE_THREADS`, else no cap (a solve takes at most half the cores).
+    #[arg(long, global = true, value_name = "N")]
+    threads: Option<usize>,
     #[command(subcommand)]
     command: Command,
 }
@@ -720,6 +726,12 @@ fn import_cmd(
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(n) = cli.threads {
+        if n == 0 {
+            bail!("--threads takes a count of at least 1");
+        }
+        rnatwine_core::solve::pool::set_thread_cap(n);
+    }
     match cli.command {
         Command::Import {
             input,
@@ -1621,6 +1633,15 @@ fn relax(
         )),
         None => None,
     };
+    if let Some(s) = &start_pos {
+        print_start_handedness(&session::start_handedness(
+            &files,
+            &flags,
+            refs.as_ref(),
+            assembly.as_ref(),
+            s,
+        )?);
+    }
     let solved = session::solve_with_progress_from(
         &files,
         &flags,
@@ -3426,7 +3447,39 @@ fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f6
         r.grad_ratio,
         rnatwine_core::solve::elastic::STALL_GRAD_RATIO
     );
+    // A label on the result, beside its termination: a mirrored stem keeps normal pair and
+    // backbone distances, so neither the energy nor the clash count shows it.
+    let left = r.steps.new_left().len();
+    for l in r.steps.new_left_lines(format!(
+        "handedness        LEFT-HANDED: {left} of {} stacked step(s) end left-handed where the \
+         build is right-handed (a mirrored stem the solve did not unwind, not a fold of the design)",
+        r.steps.n_steps
+    )) {
+        println!("{l}");
+    }
     print_measures(r);
+}
+
+/// Before a relax from a supplied start: the start's stacked steps left-handed where the
+/// build is right-handed, named as `validate` names built defects, or that it has none.
+fn print_start_handedness(h: &rnatwine_core::analysis::report::StepHandedness) {
+    let both = h.left_built.saturating_sub(h.flipped.iter().filter(|f| !f.to_left).count());
+    let lines = h.new_left_lines(format!(
+        "start handedness  WARNING: {} of {} stacked step(s) are left-handed in the start where the \
+         build is right-handed; the relax begins from a mirrored stem and need not unwind it",
+        h.new_left().len(),
+        h.n_steps
+    ));
+    if lines.is_empty() {
+        println!(
+            "start handedness  no stacked step of the start is left-handed where the build is \
+             right-handed ({} step(s); {both} left-handed in both)",
+            h.n_steps
+        );
+    }
+    for l in lines {
+        println!("{l}");
+    }
 }
 
 /// The report's measures of a geometry against the built one: displacement, clashes, stacks,

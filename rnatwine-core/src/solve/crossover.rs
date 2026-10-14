@@ -411,14 +411,28 @@ pub struct KlCoaxInfo {
     pub built: Vec<f64>,
 }
 
-/// Build `stemA | KL | stemB` triples, one per kissing loop. The rest angle is measured from
-/// formed loops (not assumed 180 deg); anchoring is per nucleotide, not per midpoint.
+/// Whether the KL coaxial term restrains the loop `key` of `n_bp` pairs: every loop the term
+/// was fitted on (180KL, 120KL, bKL) except an alpha kissing loop
+/// ([`crate::model::akl_motif::N_BP`] pairs; its arms kiss side by side on their host helices,
+/// with no coaxial stack) and a join on the plain duplex register (`duplex`, an assembly's
+/// [`crate::model::assembly::AssemblyPlan::unstacked_loops`]: a sticky end or an inverted cap,
+/// whose stems continue as one duplex).
 #[must_use]
+pub fn kl_coax_restrains(n_bp: usize, key: &str, duplex: &[String]) -> bool {
+    n_bp != crate::model::akl_motif::N_BP && !duplex.iter().any(|d| d == key)
+}
+
+/// Build `stemA | KL | stemB` triples, one per kissing loop. The rest angle is measured from
+/// formed loops (not assumed 180 deg); anchoring is per nucleotide, not per midpoint. A stem is
+/// walked along its own strand only: the walk stops at a strand end (`strands`).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn kl_coaxial_records(
     pos: &Positions,
     pairs: &[(usize, usize)],
     kissing_loops: &[KlSpec],
     bulge_pairs: &[(usize, usize)],
+    strands: &crate::model::Strands,
     n_stem: usize,
     kl_target_nm: f64,
     formed_tol_nm: f64,
@@ -444,6 +458,10 @@ pub fn kl_coaxial_records(
                     continue;
                 }
                 let idx = idx as usize;
+                // The next index past a strand end is another strand's nucleotide.
+                if idx >= strands.n_nt() || !strands.same_strand(c, idx) {
+                    break;
+                }
                 if let Some(&p) = pm.get(&idx) {
                     r.push((idx, p));
                 }
@@ -587,14 +605,23 @@ pub fn kl_coaxial_term(
     pairs: &[(usize, usize)],
     kissing_loops: &[KlSpec],
     bulge_pairs: &[(usize, usize)],
+    strands: &crate::model::Strands,
     k: f64,
     cap_kcal: Option<f64>,
     scale_factor: f64,
     n_stem: usize,
     kl_target_nm: f64,
 ) -> (Option<CrossoverAngle>, KlCoaxInfo) {
-    let (recs, info) =
-        kl_coaxial_records(pos, pairs, kissing_loops, bulge_pairs, n_stem, kl_target_nm, 0.5);
+    let (recs, info) = kl_coaxial_records(
+        pos,
+        pairs,
+        kissing_loops,
+        bulge_pairs,
+        strands,
+        n_stem,
+        kl_target_nm,
+        0.5,
+    );
     let Some(rest) = info.rest_deg else {
         return (None, info);
     };
