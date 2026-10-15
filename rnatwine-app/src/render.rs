@@ -65,7 +65,7 @@ impl Uniforms {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SphereInstance {
-    /// World-space centre, nm.
+    /// World-space center, nm.
     pub centre: [f32; 3],
     /// Radius, nm.
     pub radius: f32,
@@ -485,7 +485,7 @@ impl Renderer {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(u));
     }
 
-    /// Records the colour pass. The pass, its target and depth buffer belong to the caller (interactive: egui's pass; headless: its own).
+    /// Records the color pass. The pass, its target and depth buffer belong to the caller (interactive: egui's pass; headless: its own).
     ///
     /// Borrows resources independently rather than `&self`, since callers may hand it a `'static` pass.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {

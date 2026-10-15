@@ -189,7 +189,7 @@ pub struct MotifLockPlan {
 
 /// Plan the cages for a design.
 ///
-/// `have` is the model's normalised edge set, `pairs` the design's pair list, `governed` the
+/// `have` is the model's normalized edge set, `pairs` the design's pair list, `governed` the
 /// nucleotides a deposit-derived cage holds. Measured cells ([`MotifCell::measured`]: an
 /// import's locks) are planned first, so a drawn cell over the same nucleotides is the one
 /// skipped. Selection, in order: `autopairing = false`; a declared pairing (unless

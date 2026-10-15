@@ -24,12 +24,12 @@ pub const MAX_UNPAIRED_GAP: usize = 3;
 /// Both are 2 nt, so `MAX_UNPAIRED_GAP` alone cannot distinguish them.
 pub const HINGE_KL_ADJACENT_NT: usize = 2;
 
-/// A neighbour whose centre offset from a KL segment projects below this fraction
+/// A neighbor whose center offset from a KL segment projects below this fraction
 /// onto the KL's own axis is a BRANCH, not a coaxial continuation. In the deposited bKL
 /// motif (`model::bkl_motif`) the branch is the helix 5' of the bulge, C5, at 118 deg to
 /// the loop axis (|cos| 0.47); the hairpin stem B (14 deg) and the helix 3' of the bulge
 /// C3 (170 deg) are the continuations. Continuations and branches separate cleanly on
-/// this fraction, and the lowest-scoring neighbour goes first whatever its score.
+/// this fraction, and the lowest-scoring neighbor goes first whatever its score.
 pub const BRANCH_ALONG_MIN: f64 = 0.45;
 
 /// A clasp whose built gap exceeds this is UNFORMED in the layout, nm.

@@ -2,7 +2,7 @@
 //!
 //! Panels compared across a run use a fixed cap, not a per-panel percentile, which would
 //! renormalise each structure to its own worst value. Strain and bend use absolute caps;
-//! displacement uses a rank ramp with a flat-colour guard for structures that did not move.
+//! displacement uses a rank ramp with a flat-color guard for structures that did not move.
 //!
 //! Long-form notes: docs/app.md
 
@@ -58,16 +58,16 @@ pub mod palette {
     pub const RED: u32 = 0xc1_44_2e;
     /// Amber, for the second-tier callout (unformed-but-closed).
     pub const AMBER: u32 = 0xc9_8a_2e;
-    /// Base-pair rung grey.
+    /// Base-pair rung gray.
     pub const RUNG: u32 = 0xb8_b8_b8;
-    /// Built-geometry overlay grey — deliberately pale, it sits behind.
+    /// Built-geometry overlay gray — deliberately pale, it sits behind.
     pub const BUILT: u32 = 0xd8_d8_d8;
-    /// Unassigned / no-stack grey.
+    /// Unassigned / no-stack gray.
     pub const NEUTRAL: u32 = 0xcf_cf_cf;
     /// Crossover: a covalent step that jumps helices. Green, so it separates
     /// from both the blue backbone and the red KL alerts.
     pub const CROSSOVER: u32 = 0x4f_7a_3a;
-    /// Undeclared bulged kissing loop — violet, distinct from the KL pair and crossover colours.
+    /// Undeclared bulged kissing loop — violet, distinct from the KL pair and crossover colors.
     ///
     /// Marks a pseudoknot helix the dict never declared.
     pub const BKL: u32 = 0xa0_5c_d0;
@@ -82,7 +82,7 @@ pub mod palette {
     ];
 }
 
-/// Diverging blue - grey - brick ramp.
+/// Diverging blue - gray - brick ramp.
 ///
 /// Used for displacement, where mid values should read as neutral.
 #[must_use]
@@ -112,7 +112,7 @@ pub fn thermal_capped(value: f32, cap: f32) -> Rgb {
     thermal(if cap > 0.0 { value / cap } else { 0.0 })
 }
 
-/// Rank-normalise a slice to `0..1` by sort position, returning the ranks and the observed spread.
+/// Rank-normalize a slice to `0..1` by sort position, returning the ranks and the observed spread.
 ///
 /// Ranking avoids linear normalisation wasting contrast on a high-floor quantity; callers must test the returned spread, not the maximum, since near-identical values rank as noise.
 #[must_use]

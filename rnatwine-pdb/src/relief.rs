@@ -3,7 +3,7 @@
 //! Four groups, each in units of its own restraint width: a repulsive-only soft core on
 //! non-bonded heavy-atom pairs (quadratic in the overlap, so a deep overlap can escape),
 //! harmonic bond lengths and angles at the library's ideal geometry, and harmonic positional
-//! restraints to the placed coordinates. Minimised by the core crate's L-BFGS-B.
+//! restraints to the placed coordinates. Minimized by the core crate's L-BFGS-B.
 //!
 //! Long-form notes: docs/pdb_export.md, "All-atom steric relief"
 
@@ -43,7 +43,7 @@ pub const RELIEF_ANGLE_SD_DEG: f64 = 3.0;
 
 /// Restraint width of a sugar stereocentre's signed volume, cubic Angstrom:
 /// [`crate::crossover_unit::UNIT_CHIRAL_SD_ANG3`]'s value; a mirror image is 17 sigma away.
-/// Part of the bonded group: bonds and angles alone leave a centre free to invert through
+/// Part of the bonded group: bonds and angles alone leave a center free to invert through
 /// a planar arrangement.
 pub const RELIEF_CHIRAL_SD_ANG3: f64 = 0.3;
 
@@ -106,7 +106,7 @@ pub struct ReliefRound {
     pub pairs_ms: f64,
     /// Time inside the objective over the round, milliseconds.
     pub energy_ms: f64,
-    /// The minimisation itself, milliseconds.
+    /// The minimization itself, milliseconds.
     pub minimize_ms: f64,
 }
 
@@ -249,7 +249,7 @@ fn flatten(placed: &Placed) -> Atoms {
 }
 
 /// The ideal residue geometry as restraint lists, read off the monomer library: a bond is
-/// any atom pair inside [`RELIEF_BOND_MAX_ANG`], an angle any two bonds sharing a centre.
+/// any atom pair inside [`RELIEF_BOND_MAX_ANG`], an angle any two bonds sharing a center.
 /// That covers the base ring as well as the sugar-phosphate, so relief cannot open space
 /// by flattening a base. `targets`' tables cover the atoms the monomer's naming does not reach.
 struct Ideal {
@@ -832,7 +832,7 @@ fn grad_atom(
 /// A skipped term contributes `0.0`, a bitwise no-op since every sum starts at `+0.0` and
 /// only non-negative terms are added. Each expression is written exactly as [`energy`]
 /// writes it, weight first and left-associated: `w * dev * dev` and `dev * dev / sd.powi(2)`
-/// differ in the last bit, which is enough to move the minimiser onto another path.
+/// differ in the last bit, which is enough to move the minimizer onto another path.
 fn term_energy(
     i: usize,
     x: &[f64],
@@ -1158,7 +1158,7 @@ pub fn relieve_holding(
     })
 }
 
-/// Turns the minimiser's per-iterate callback into a relief progress report, every
+/// Turns the minimizer's per-iterate callback into a relief progress report, every
 /// [`crate::progress::RELIEF_REPORT_EVERY`] iterations (the channel costs more than an iterate).
 struct RoundWatch<'a> {
     obs: &'a mut dyn crate::progress::Observer,

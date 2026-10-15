@@ -10,7 +10,7 @@
 use crate::io::pyfurnace_json::MotifCell;
 use crate::model::helixfit::{duplex_rests, strand_step_nm, HelixParams};
 
-/// Closest two sites of an ideal A-form duplex come without being covalent neighbours (the
+/// Closest two sites of an ideal A-form duplex come without being covalent neighbors (the
 /// bend-sensitive cross-diagonal): the floor a declared pair has to clear.
 #[must_use]
 pub fn ideal_closest_non_neighbour_nm(p: HelixParams) -> f64 {
@@ -63,7 +63,7 @@ pub enum MotifDefect {
         /// Widest, nm.
         max_nm: f64,
     },
-    /// Two sites that are neither covalent neighbours nor a declared pair are closer than
+    /// Two sites that are neither covalent neighbors nor a declared pair are closer than
     /// the model's own hard-clash cutoff: the declared geometry contains a clash.
     SelfClash {
         /// Pairs of sites under the cutoff.
@@ -118,7 +118,7 @@ pub struct MotifVerdict {
     pub steps: Option<(usize, f64, f64, f64)>,
     /// Declared pair widths: min, max, nm.
     pub pairs_nm: Option<(f64, f64)>,
-    /// Closest approach between two sites that are neither covalent neighbours nor a
+    /// Closest approach between two sites that are neither covalent neighbors nor a
     /// declared pair, nm.
     pub closest_non_neighbour_nm: f64,
 }
@@ -142,7 +142,7 @@ impl MotifVerdict {
 }
 
 /// Measure one declared cell against the physical bounds. `sites` are global indices, so
-/// two sites are covalent neighbours exactly when their indices differ by one, which keeps
+/// two sites are covalent neighbors exactly when their indices differ by one, which keeps
 /// a strand break out of the backbone-step measurement.
 #[must_use]
 pub fn check(cell: &MotifCell, p: HelixParams) -> MotifVerdict {

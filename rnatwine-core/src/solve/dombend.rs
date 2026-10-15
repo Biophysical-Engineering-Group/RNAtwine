@@ -48,7 +48,7 @@ struct Stack {
 /// the map's width and contour errors reach about 1%: this is where the map stops giving a
 /// helix the relax can take on. Measured on ideal duplexes of 4 to 16 bp: at 15 deg/bp every
 /// backbone step is within 0.86-1.28 of its unbent length (inside the covalent band) and
-/// sites not neighbours on a strand stay at 0.52 of their unbent closest approach or more; by
+/// sites not neighbors on a strand stay at 0.52 of their unbent closest approach or more; by
 /// 20 deg/bp an 11-bp stack curls onto itself (0.31; 0.27 at 16 bp), and at 70, as an unbounded drive reached
 /// on a one-pair edit of a six-helix bundle, steps run 0.45-2.39.
 pub const DRIVE_BEND_LIMIT_DEG_PER_BP: f64 = 15.0;
@@ -874,7 +874,7 @@ pub fn relax_dombend_q_observed(
 pub const DOM_BEND_MAXITER: usize = 400_000;
 
 /// Iterations between two progress tests inside a stage. The test watches in flight (an
-/// [`crate::solve::lbfgs::Observer`]) because restarting the minimiser per block discards
+/// [`crate::solve::lbfgs::Observer`]) because restarting the minimizer per block discards
 /// its correction-pair memory.
 pub const DOM_BEND_STAGE_BLOCK: usize = 200;
 
@@ -1169,7 +1169,7 @@ struct StallWatch<'a, 'o, 'e> {
     /// The fold's own observer, seeing every iterate first ([`Forward`]).
     fwd: Forward<'a, 'o>,
     model: &'a DomainBendModel,
-    /// The stage's evaluation, shared with its minimisation (never at the same time).
+    /// The stage's evaluation, shared with its minimization (never at the same time).
     eval: &'a std::cell::RefCell<&'a mut Eval<'e>>,
     scales: &'a [f64],
     block: usize,

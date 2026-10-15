@@ -1,7 +1,7 @@
 //! Kissing-loop connectivity from a PyfuRNAce `.txt` export, plus the
 //! dot-bracket structure line and pseudoknot helices read from it.
 //!
-//! KL connectivity comes from the `.txt`, never geometry (a nearest-neighbour search can pick
+//! KL connectivity comes from the `.txt`, never geometry (a nearest-neighbor search can pick
 //! the wrong register). Halves pair ANTIPARALLEL; `dE` is 1.0 closed, 0.5 open; `E` kcal/mol.
 //!
 //! Long-form notes: docs/term_reference.md

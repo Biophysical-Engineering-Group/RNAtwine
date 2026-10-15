@@ -75,7 +75,7 @@ pub enum TemplateSource {
     /// The BAKED 3HT motif — the terminal fallback, and never an error.
     /// Reached when nothing better is available. See [`klmod::kl_template_3ht`].
     Baked3ht,
-    /// The deposited kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing:
+    /// The deposited kissing-loop motif (PDB 7PTQ) on the center-of-mass footing:
     /// an all-pairs cage over the 12 loop sites. See [`crate::model::kl_motif`].
     Motif,
 }
@@ -144,7 +144,7 @@ pub struct CageCoverage {
     pub n_flank_sites: usize,
     /// Bending triples over one motif cage's sites whose rest angle the flank cage set.
     pub n_bends_rested: usize,
-    /// The steps of `n_covalent_rested`, normalised `(min, max)`; the rest retargets
+    /// The steps of `n_covalent_rested`, normalized `(min, max)`; the rest retargets
     /// (`bulge_rest`, `crossover_rest`) leave them alone.
     pub motif_rested: BTreeSet<(usize, usize)>,
     /// Built-rest brace edges dropped for touching a governed site, by family
@@ -583,7 +583,7 @@ pub struct ElasticParams {
     pub k_diagonal: f64,
     /// Stiffness of the bend-sensitive diagonal, pN/nm; `None` means `k_diagonal`.
     pub k_diagonal_bend: Option<f64>,
-    /// Bending rigidity for triples whose CENTRE nucleotide is unpaired,
+    /// Bending rigidity for triples whose CENTER nucleotide is unpaired,
     /// pN*nm^2. `None` applies `ei_strand` everywhere — a category error for a
     /// designed single-stranded hinge.
     pub ei_ssrna: Option<f64>,
@@ -601,7 +601,7 @@ pub struct ElasticParams {
 impl Default for ElasticParams {
     /// The calibrated backbone and strand values, `k_bp = k_diagonal = K_STACK`,
     /// the softened bend diagonal, and the ssRNA bending rigidity applied at
-    /// unpaired centres.
+    /// unpaired centers.
     fn default() -> Self {
         Self {
             k_backbone: K_BACKBONE,
@@ -794,7 +794,7 @@ pub enum TemplateChoice {
     DepositedIntra,
     /// Coarse cross-half plus deposited intra-half; needs a formed loop or a reference.
     CoarseIntra,
-    /// The deposited KL motif (PDB 7PTQ), centre-of-mass footing: all 12 loop sites caged and
+    /// The deposited KL motif (PDB 7PTQ), center-of-mass footing: all 12 loop sites caged and
     /// every scoring reference from the same coordinates. The default and the adopted setting.
     #[default]
     Motif,
@@ -1412,9 +1412,12 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         let first_cage_edge = model.stretch.len();
         let gate_pos = opts.phase_gate_at.as_ref().filter(|p| p.len() == pos.len()).unwrap_or(&pos);
         for loop_ in &caged {
+            // A join on the plain duplex register is not a kissing loop: an ideal A-form duplex
+            // of its own length cages, registers and tests it, whatever that length.
+            let duplex_join = motif_on && unstacked_loops.contains(&loop_.key);
             // Which library entry describes this loop: the branched motif for a bKL, else the entry
             // for its pair count; a length no entry covers is refused by name.
-            let entry = if motif_on && !bkl_of.contains_key(&loop_.key) {
+            let entry = if motif_on && !duplex_join && !bkl_of.contains_key(&loop_.key) {
                 lib::check_loop_size(&loop_.key, loop_.pairs.len())?;
                 let e = lib::covering(loop_.pairs.len()).expect("checked above");
                 if !std::ptr::eq(e, lib::default_entry()) {
@@ -1424,7 +1427,13 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             } else {
                 None
             };
-            let mut tpl = if let Some(&hairpin) = bkl_of.get(&loop_.key) {
+            let mut tpl = if duplex_join {
+                let n = loop_.pairs.len();
+                if let Some(refs) = kl_motif.as_mut() {
+                    refs.loops.insert(loop_.key.clone(), crate::model::duplex_join::refs(n)?);
+                }
+                crate::model::duplex_join::loop_template(n)?
+            } else if let Some(&hairpin) = bkl_of.get(&loop_.key) {
                 crate::model::bkl_motif::loop_template(hairpin)
             } else if let Some(e) = entry {
                 let t = (e.loop_template)();
@@ -1495,9 +1504,9 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                         n_branch_pairs: 0,
                         n_edges: 0,
                         skipped: Some(
-                            "an inverted cap on the duplex register: its flanks are swapped \
-                             relative to the deposit motif, so its stems do not stack and are \
-                             left free"
+                            "a join on the plain duplex register (a sticky end, or an inverted \
+                             cap): no kissing-loop motif describes it, so there is no motif \
+                             closing pair to weld"
                                 .to_string(),
                         ),
                     });

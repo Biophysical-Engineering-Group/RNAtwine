@@ -104,7 +104,7 @@ pub fn canonical_frame(pos: &Positions, reference: Option<&Positions>) -> Canoni
     CanonicalFrame { pos: Positions::from_rows(&rows), flips, reference_nt, centre, axes }
 }
 
-/// An axis-aligned bounding box in world space, with a centre and a radius.
+/// An axis-aligned bounding box in world space, with a center and a radius.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
     pub min: Vec3,
@@ -198,7 +198,7 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// Frame a bounding box: target its centre, back off far enough that the
+    /// Frame a bounding box: target its center, back off far enough that the
     /// enclosing sphere fits the vertical field of view with a small margin.
     #[must_use]
     pub fn framing(bounds: &Bounds, fov_y: f32) -> Self {
@@ -358,7 +358,7 @@ impl Camera {
         self.rotation = quat_normalize(quat_mul(quat_axis_angle(fwd, angle), self.rotation));
     }
 
-    /// World-space ray `(origin, unit direction)` through a viewport point in normalised device
+    /// World-space ray `(origin, unit direction)` through a viewport point in normalized device
     /// coordinates (`x`, `y` in `-1..1`, `y` up), for CPU picking.
     #[must_use]
     pub fn ray(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> (Vec3, Vec3) {

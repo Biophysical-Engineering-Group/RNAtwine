@@ -4,7 +4,7 @@ use crate::analysis::report::RelaxationReport;
 use crate::geom::{sub, Positions};
 use crate::model::Termination;
 
-/// Out-of-plane extent: third singular value of centred coordinates, divided by `sqrt(N)`.
+/// Out-of-plane extent: third singular value of centered coordinates, divided by `sqrt(N)`.
 ///
 /// Fidelity measure only; not for ranking physical plausibility. Returns 0.0 for empty input.
 #[must_use]

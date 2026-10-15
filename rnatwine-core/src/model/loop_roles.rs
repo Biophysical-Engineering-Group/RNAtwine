@@ -115,7 +115,7 @@ pub struct LoopInfo {
     /// The pseudoknot key, e.g. `"0_1"` or `"2"`.
     pub key: String,
     pub bp: usize,
-    /// Distance between the two halves' centres in the drawing, nm.
+    /// Distance between the two halves' centers in the drawing, nm.
     pub drawn_nm: f64,
     /// What the default rule gives; `None` when it asks.
     pub default: Option<Role>,
@@ -173,7 +173,7 @@ pub fn roles_to_toml(roles: &Roles) -> toml::Table {
     roles.iter().map(|(k, r)| (k.clone(), toml::Value::String(r.as_str().to_string()))).collect()
 }
 
-/// Distance between a loop's two halves' centres in the drawing, nm.
+/// Distance between a loop's two halves' centers in the drawing, nm.
 #[must_use]
 pub fn drawn_separation_nm(inputs: &CaseInputs, kl: &KissingLoop) -> f64 {
     let n = inputs.conf.com.len();
@@ -355,7 +355,7 @@ pub fn roles_to_save(loops: &[LoopInfo]) -> Roles {
 
 /// Every loop as tab-separated rows under a header, in declaration order, for programs that
 /// read the roles (`rnatwine loops --tsv`). Halves are 0-based inclusive nucleotide ranges,
-/// the 5' half first; `drawn_nm` is the distance between the halves' centres in the drawing.
+/// the 5' half first; `drawn_nm` is the distance between the halves' centers in the drawing.
 /// `default` is `ask` where the rule gives no role, and `role` is `undecided` where nothing
 /// does.
 #[must_use]

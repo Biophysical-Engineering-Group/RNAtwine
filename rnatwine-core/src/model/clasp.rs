@@ -172,7 +172,7 @@ pub struct HairpinTurn {
 }
 
 /// `pos` with the hairpin carrying each half of each of `loops` turned `deg` about its own stem
-/// axis, through the stem's centre: the start of a clasp's other isomer. The hairpin is the
+/// axis, through the stem's center: the start of a clasp's other isomer. The hairpin is the
 /// stack holding the first paired nucleotide within [`CLASP_STEM_REACH`] steps outside the half
 /// that also encloses it, with every nucleotide between its outermost pair; its axis runs from
 /// its first pair's midpoint to its last's. A hairpin shared by two halves turns once.

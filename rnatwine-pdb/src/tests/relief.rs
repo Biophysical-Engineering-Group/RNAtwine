@@ -60,7 +60,7 @@ fn line(n: usize) -> (Placed, Vec<char>, BTreeMap<char, Residue>) {
 /// The property the byte-identical export rests on: the parallel objective returns the
 /// serial objective's energy and gradient to the bit, for every worker count.
 ///
-/// Bit equality, not a tolerance: the minimiser's path is chaotic in the last bits, so
+/// Bit equality, not a tolerance: the minimizer's path is chaotic in the last bits, so
 /// a gradient that agrees to 1e-15 still moves the exported coordinates.
 #[test]
 fn the_parallel_objective_is_bit_identical_to_the_serial_one() {

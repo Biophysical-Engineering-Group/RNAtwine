@@ -22,7 +22,7 @@ pub const CAGE_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 /// Iteration cap of one ramp stage. A stage is a warm start, not a result.
 pub const CAGE_RAMP_STAGE_MAXITER: usize = 3000;
 
-/// The minimiser's options for one ramp stage: capped at [`CAGE_RAMP_STAGE_MAXITER`], or the
+/// The minimizer's options for one ramp stage: capped at [`CAGE_RAMP_STAGE_MAXITER`], or the
 /// plain fold's when the stage runs to convergence (`kl_cage_ramp_converge`, an assembly).
 #[must_use]
 pub fn stage_options(converge: bool) -> crate::solve::lbfgs::Options {

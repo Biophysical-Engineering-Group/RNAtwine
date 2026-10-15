@@ -1140,6 +1140,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("assembly_join_stack"),
+            group: G::Experimental,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("assembly_place_all_joins"),
             group: G::Assembly,
             kind: Kind::Bool,

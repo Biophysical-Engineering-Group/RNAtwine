@@ -246,7 +246,7 @@ pub fn read_shift(text: &str) -> Option<[f64; 3]> {
 /// [`SHIFT_REMARK`] line after the title.
 ///
 /// # Errors: [`Error::Io`] if the file cannot be created or written; [`Error::Inconsistent`]
-/// if the model is too large for a PDB even centred.
+/// if the model is too large for a PDB even centered.
 pub fn write_pdb(
     path: impl AsRef<std::path::Path>,
     atoms: &[Option<Residue>],

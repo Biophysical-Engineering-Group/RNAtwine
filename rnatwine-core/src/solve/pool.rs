@@ -1,4 +1,4 @@
-//! Attached terms evaluated on threads that stand for one minimisation: started when it
+//! Attached terms evaluated on threads that stand for one minimization: started when it
 //! begins, handed every evaluation, joined when it ends.
 //!
 //! Each term fills its own buffer and the caller adds them in [`super::elastic::TERM_ORDER`]
@@ -16,15 +16,15 @@ use std::time::{Duration, Instant};
 use crate::geom::Positions;
 use crate::solve::term::Term;
 
-/// Nucleotides from which a minimisation evaluates its terms on standing threads; below it
+/// Nucleotides from which a minimization evaluates its terms on standing threads; below it
 /// one evaluation is too short to pay the hand-off.
 pub const POOL_MIN_NT: usize = 1000;
 
-/// Worker threads beside the minimisation's own, at most.
+/// Worker threads beside the minimization's own, at most.
 pub const POOL_WORKERS: usize = 4;
 
 /// How long an idle worker spins for the next evaluation before it sleeps until woken.
-/// Shorter than the minimiser's own work between two evaluations (about 200 us at 1,440 nt),
+/// Shorter than the minimizer's own work between two evaluations (about 200 us at 1,440 nt),
 /// so a worker sleeps through it rather than spinning: on the 6HB-C dimer 300 us took 92 s of
 /// CPU for a 30.0 s relax and 30 us took 47 s for 30.7 s (serial: 35.6 s for 36.0 s).
 pub const POOL_SPIN: Duration = Duration::from_micros(30);
@@ -77,9 +77,9 @@ pub fn serial_on_this_thread() -> bool {
     SERIAL.with(Cell::get)
 }
 
-/// Workers for a minimisation of `n_nt` nucleotides with `n_terms` attached terms on a
+/// Workers for a minimization of `n_nt` nucleotides with `n_terms` attached terms on a
 /// machine of `cores` under the thread cap `cap` ([`thread_cap`]): 0 (serial) below
-/// [`POOL_MIN_NT`], with fewer than two terms, or on a serial thread. The minimisation's own
+/// [`POOL_MIN_NT`], with fewer than two terms, or on a serial thread. The minimization's own
 /// thread and its workers together take at most half the cores, as a conformer search does,
 /// so a solve leaves the rest of the machine free, and at most `cap`.
 #[must_use]
@@ -100,7 +100,7 @@ struct Slot<'t> {
 
 const IDX: u64 = 0xffff_ffff;
 
-/// What the minimisation's thread and the workers share.
+/// What the minimization's thread and the workers share.
 struct Shared<'t> {
     slots: Vec<Mutex<Slot<'t>>>,
     pos: RwLock<Positions>,
@@ -191,7 +191,7 @@ impl Shared<'_> {
     }
 }
 
-/// Ends the workers when the minimisation ends, by return or by panic.
+/// Ends the workers when the minimization ends, by return or by panic.
 struct Stop<'a, 't>(&'a Shared<'t>);
 
 impl Drop for Stop<'_, '_> {

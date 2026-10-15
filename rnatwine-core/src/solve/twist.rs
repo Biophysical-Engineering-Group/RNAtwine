@@ -60,7 +60,7 @@ pub fn short_stack_gain(n_bp: usize) -> f64 {
 pub enum TwistAxis {
     /// The chord between the step's two rung midpoints. The legacy observable.
     Midpoint,
-    /// The chord between rung midpoints [`ONE_TURN_STEPS`] steps apart, centred on the step.
+    /// The chord between rung midpoints [`ONE_TURN_STEPS`] steps apart, centered on the step.
     /// The adopted observable.
     #[default]
     OneTurn,
@@ -325,7 +325,7 @@ pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
 /// One step with its one-turn chord: the rung step, then the `lo` and `hi` pairs whose midpoints end the chord.
 pub type ChordStep = (TwistStep, (usize, usize), (usize, usize));
 
-/// Pair indices `(lo, hi)` ending the one-turn chord for step `k` of an `n`-bp stack: centred,
+/// Pair indices `(lo, hi)` ending the one-turn chord for step `k` of an `n`-bp stack: centered,
 /// `hi - lo = ONE_TURN_STEPS`, shifted inside the stack (whole chord if shorter). `n >= 2`.
 #[must_use]
 pub fn one_turn_chord(k: usize, n: usize) -> (usize, usize) {
@@ -514,6 +514,15 @@ impl TwistTerm {
                 }
             }
         }
+    }
+
+    /// Append another term's steps, built with the same stiffness, observable and band on other
+    /// stacks (or on other rest coordinates), so one term restrains both sets.
+    pub fn append(&mut self, other: Self) {
+        self.steps.extend(other.steps);
+        self.phi0.extend(other.phi0);
+        self.chords.extend(other.chords);
+        self.k_scale.extend(other.k_scale);
     }
 
     /// Twist angle of step `idx` and its gradient as `(site, d(phi)/d(site))` slots; `n` slots are valid.

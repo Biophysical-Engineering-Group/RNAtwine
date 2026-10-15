@@ -21,7 +21,7 @@ pub trait Term: std::fmt::Debug + Send {
     /// `grad` is a flat `3N` buffer, zeroed on entry — write into it, never read it.
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64;
 
-    /// Optional per-vertex energy split, for strain-density colouring.
+    /// Optional per-vertex energy split, for strain-density coloring.
     ///
     /// Accumulate into `ev` (length `N`, **not** zeroed); only stretch, bending, and the point-contact term should write to it.
     fn per_vertex_energy(&mut self, pos: &Positions, ev: &mut [f64]) {

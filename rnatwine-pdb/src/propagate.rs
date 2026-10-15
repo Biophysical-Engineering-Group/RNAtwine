@@ -19,7 +19,7 @@ use crate::error::Result;
 use crate::place::{piece_cloud, PieceCloud, Placed};
 use crate::residues::{prime, set_atom, Residue};
 
-/// Second-difference smoothing weight on the recovered coarse axis: nodes minimise
+/// Second-difference smoothing weight on the recovered coarse axis: nodes minimize
 /// `sum |node - raw|^2 + lambda * sum |second difference|^2`, so it is dimensionless and 0
 /// leaves the raw axis. Settable (`stack_axis_smooth`) because it trades coarse-site noise
 /// against the export following the model; provisional until swept over the reference set.
@@ -46,7 +46,7 @@ pub const PROP_MIN_BP: usize = 3;
 
 /// One base-pair step's local screw, as an axis LINE plus its helical parameters. Entry `q`
 /// of [`screw_axis_steps`] is the rigid motion carrying pairs `(q, q + 1)` onto
-/// `(q + 1, q + 2)`, so it is centred on pair `q + 1`.
+/// `(q + 1, q + 2)`, so it is centered on pair `q + 1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AxisStep {
     /// A point on the screw axis.
@@ -93,7 +93,7 @@ pub struct PropFit {
 }
 
 /// Local screw of every base-pair step of a stack, as an axis line: `n - 2` entries, entry
-/// `q` centred on pair `q + 1`. The motion is the Kabsch fit of pairs `(q, q + 1)`'s four
+/// `q` centered on pair `q + 1`. The motion is the Kabsch fit of pairs `(q, q + 1)`'s four
 /// coarse sites onto `(q + 1, q + 2)`'s; [`screw_params`] gives its axis line exactly, so
 /// on an ideal duplex every entry is the same line.
 #[must_use]
@@ -129,7 +129,7 @@ pub fn screw_axis_steps(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Vec<AxisSte
 }
 
 /// The coarse helical axis of a stack, one point per base pair: pair `k` projected onto the
-/// screw centred on it (the end pairs use the nearest one). `None` for a stack shorter than
+/// screw centered on it (the end pairs use the nearest one). `None` for a stack shorter than
 /// [`PROP_MIN_BP`].
 #[must_use]
 pub fn axis_trace(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Option<Vec<Vec3>> {

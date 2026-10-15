@@ -51,8 +51,8 @@ impl BondKind {
         }
     }
 
-    /// The fixed colour for classes that do not take the per-nucleotide ramp.
-    /// `None` means "inherit the endpoint nucleotides' colours".
+    /// The fixed color for classes that do not take the per-nucleotide ramp.
+    /// `None` means "inherit the endpoint nucleotides' colors".
     #[must_use]
     pub fn fixed_colour(self) -> Option<Rgb> {
         match self {
@@ -92,14 +92,14 @@ pub struct Bond {
 }
 
 /// How a kissing loop failed to form, when it did. Small twist error means a mis-registered
-/// contact; large means it travelled, so the two are never averaged.
+/// contact; large means it traveled, so the two are never averaged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FailureMode {
     /// Passes the twist-register test.
     Formed,
     /// Gap closed, register off by less than [`TRAVELLED_TWIST_DEG`].
     MisRegistered,
-    /// Register off by more than [`TRAVELLED_TWIST_DEG`]: the loop travelled.
+    /// Register off by more than [`TRAVELLED_TWIST_DEG`]: the loop traveled.
     Travelled,
     /// The rung gap itself is still open (the two above have closed gaps).
     GapOpen,
@@ -225,7 +225,7 @@ impl BklUnit {
     }
 }
 
-/// Which per-nucleotide scalar drives the colour ramp.
+/// Which per-nucleotide scalar drives the color ramp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColourMode {
     /// Truss strain from `energy_gradient`'s `per_vertex` split.
@@ -308,13 +308,13 @@ pub struct Scene {
     /// Curvature change, degrees, per nucleotide.
     pub bend_change_deg: Vec<f32>,
     /// Nucleotides whose curvature could not be measured (within `BEND_W` of a break or an
-    /// end): **not** unbent, so drawn in neutral grey rather than ramp-cold.
+    /// end): **not** unbent, so drawn in neutral gray rather than ramp-cold.
     pub bend_unmeasured: Vec<bool>,
     /// Displacement from built, nm, per nucleotide.
     pub displacement_nm: Vec<f32>,
     /// Percentile ranks of `displacement_nm`, and their spread.
     pub displacement_rank: Vec<f32>,
-    /// Observed displacement spread, for the flat-colour guard.
+    /// Observed displacement spread, for the flat-color guard.
     pub displacement_spread: f32,
     /// Hard clashes from the report, indices and distances.
     pub clashes: Vec<Clash>,
@@ -367,7 +367,7 @@ pub struct ReportSummary {
 }
 
 impl Scene {
-    /// The label that must accompany any strain colouring: `per_vertex` is not a partition of
+    /// The label that must accompany any strain coloring: `per_vertex` is not a partition of
     /// total energy, only stretch, bending and point-contact terms are split.
     #[must_use]
     pub fn strain_caveat(&self) -> String {
@@ -436,7 +436,7 @@ impl Scene {
         KlStats { by_mode }
     }
 
-    /// Per-nucleotide colour under a given mode.
+    /// Per-nucleotide color under a given mode.
     #[must_use]
     pub fn colours(&self, mode: ColourMode, strain_cap: f32) -> Vec<Rgb> {
         let neutral = colour::srgb_hex(palette::NEUTRAL);
@@ -521,7 +521,7 @@ pub fn pair_partner(bonds: &[Bond], i: usize) -> Option<usize> {
         .map(|p| p as usize)
 }
 
-/// Where a view centred on nucleotide `i` looks: midway between it and `partner`, or at `i`
+/// Where a view centered on nucleotide `i` looks: midway between it and `partner`, or at `i`
 /// alone. `None` when `i` (or the partner) is not in `pos`.
 #[must_use]
 pub fn pair_centre(pos: &[Vec3], i: usize, partner: Option<usize>) -> Option<Vec3> {

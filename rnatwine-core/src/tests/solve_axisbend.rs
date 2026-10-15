@@ -337,7 +337,7 @@ fn the_axis_bend_term_delivers_the_dsrna_persistence_length() {
 }
 
 /// Cut the truss at the step between pairs `t` and `t + 1`: drop that step's two
-/// cross-diagonals and the two bending triples its four nucleotides centre, leaving the
+/// cross-diagonals and the two bending triples its four nucleotides center, leaving the
 /// two rungs and the two backbone steps. That is what the model carries where a caged
 /// motif meets its flanking helix with nothing bracing the join.
 fn cut_seam(model: &mut ElasticModel, pairs: &[(usize, usize)], t: usize) {

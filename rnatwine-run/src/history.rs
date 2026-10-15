@@ -230,7 +230,7 @@ pub struct KlPair {
     pub formed_a: bool,
     /// Under B.
     pub formed_b: bool,
-    /// True when the loop was already paired in the export, under A: pre-closed and travelled
+    /// True when the loop was already paired in the export, under A: pre-closed and traveled
     /// populations fail differently and must not be pooled.
     pub was_closed: bool,
 }

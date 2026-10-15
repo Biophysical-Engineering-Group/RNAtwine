@@ -3,7 +3,7 @@
 //! oxRNA writes each nucleotide as one rigid template per base type, placed in its site's frame
 //! (`a1`, `a3 x a1`, `a3`). Fitting a template's base ring and C1' onto a residue recovers the
 //! site and both vectors: exactly for oxRNA's own output, and to the base's own fit for any
-//! other structure. Angstrom throughout; the site is oxRNA's centre of mass, the model's footing.
+//! other structure. Angstrom throughout; the site is oxRNA's center of mass, the model's footing.
 //!
 //! Long-form notes: docs/pdb_import.md
 
@@ -15,7 +15,7 @@ use crate::residues::Residue;
 /// A nucleotide's oxRNA frame, angstrom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
-    /// The site, oxRNA's centre of mass.
+    /// The site, oxRNA's center of mass.
     pub site: Vec3,
     /// Base-pairing direction, unit.
     pub a1: Vec3,

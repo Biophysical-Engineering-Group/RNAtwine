@@ -90,7 +90,7 @@ pub fn render_configuration_from_str(
 /// ([`crate::model::build::RelaxationCase::copy_frame`]); each nucleotide's `a1`/`a3` is its
 /// `frame` vector turned by the rotation that best carries its neighbourhood in `frame`
 /// onto the same neighbourhood in its own copy, so a copy's placement never enters. `pairs`
-/// are over every copy; only those within a copy are read, as neighbours. The header, and
+/// are over every copy; only those within a copy are read, as neighbors. The header, and
 /// each row's columns past `a3`, are the template's, rows repeated for every copy.
 ///
 /// For one copy whose `frame` is the template's own rows, the output is

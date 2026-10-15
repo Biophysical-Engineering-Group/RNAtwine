@@ -282,11 +282,11 @@ pub fn read_topology_order(top_path: impl AsRef<Path>) -> crate::Result<Topology
 /// copy as an assembly's nucleotides are: the header's counts multiplied, and the strands
 /// repeated, in the file's own format. In the new format (`N S 5->3`, a strand per line)
 /// each strand line is repeated as written, so one copy is the file itself; in the legacy one (`strand base 3' 5'` per
-/// nucleotide) the strand ids and neighbour indices of copy `k` move up by `k` times the
-/// strand and nucleotide counts, `-1` (no neighbour) kept.
+/// nucleotide) the strand ids and neighbor indices of copy `k` move up by `k` times the
+/// strand and nucleotide counts, `-1` (no neighbor) kept.
 ///
 /// # Errors
-/// A header without the two counts, or a legacy row whose ids or neighbours are not integers.
+/// A header without the two counts, or a legacy row whose ids or neighbors are not integers.
 pub fn replicate_topology(text: &str, copies: usize) -> Result<String, String> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let head: Vec<&str> = lines.first().map(|l| l.split_whitespace().collect()).unwrap_or_default();

@@ -111,7 +111,7 @@ fn cell_of(p: [f64; 3], inv_r: f64) -> (i64, i64, i64) {
     ((p[0] * inv_r).floor() as i64, (p[1] * inv_r).floor() as i64, (p[2] * inv_r).floor() as i64)
 }
 
-/// A maintained neighbour list with Verlet-style deferred rebuilding: rebuilt
+/// A maintained neighbor list with Verlet-style deferred rebuilding: rebuilt
 /// once any point moves more than `skin / 2` since the last rebuild. Purely a
 /// cache — the energy is unaffected by its contents.
 #[derive(Debug, Clone)]

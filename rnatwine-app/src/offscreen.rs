@@ -75,10 +75,10 @@ impl Headless {
     }
 }
 
-/// An offscreen colour+depth target that can be read back as RGBA8.
+/// An offscreen color+depth target that can be read back as RGBA8.
 pub struct OffscreenTarget {
     colour: wgpu::Texture,
-    /// The colour view to render into.
+    /// The color view to render into.
     pub view: wgpu::TextureView,
     depth: DepthTarget,
     readback: wgpu::Buffer,

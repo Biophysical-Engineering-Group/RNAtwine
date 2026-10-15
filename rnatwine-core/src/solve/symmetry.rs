@@ -21,13 +21,13 @@ pub struct CyclicSymmetry {
     /// Unit axis, oriented so the turn from copy `k` to copy `k + 1` is positive about it.
     pub axis: Vec3,
     /// How many `360 / copies` sectors copy `k + 1` lies from copy `k`: 1 for a ring in order,
-    /// another number prime to `copies` for one labelled out of order (a pentagram walk).
+    /// another number prime to `copies` for one labeled out of order (a pentagram walk).
     pub sectors: usize,
     /// `rot[k]`: copy 0 to copy `k`, built directly from its angle rather than by powers.
     rot: Vec<Mat3>,
 }
 
-/// Largest [`CyclicSymmetry::gradient_asymmetry`] read as copies modelled alike: rounding
+/// Largest [`CyclicSymmetry::gradient_asymmetry`] read as copies modeled alike: rounding
 /// gives about 1e-10 on assemblies of 1,000-1,500 nt, a term that treats copies differently
 /// gives 0.4-1.
 pub const ALIKE_TOL: f64 = 1e-6;
@@ -44,10 +44,10 @@ pub struct SymmetryReport {
     /// was moved before the first solve.
     pub start_offset_nm: f64,
     /// [`CyclicSymmetry::gradient_asymmetry`] at the symmetric start: zero to rounding when
-    /// every copy is modelled alike, so the constrained minimum is a stationary point of the
+    /// every copy is modeled alike, so the constrained minimum is a stationary point of the
     /// whole assembly too.
     pub gradient_asymmetry: f64,
-    /// Why the copies are not modelled alike, when the fold knows; `None` when they are, or
+    /// Why the copies are not modeled alike, when the fold knows; `None` when they are, or
     /// when the cause is not one it recognises.
     pub cause: Option<String>,
     /// After the reduced pre-solves, which move each copy's bodies on their own: the copy whose
@@ -57,7 +57,7 @@ pub struct SymmetryReport {
 }
 
 impl SymmetryReport {
-    /// Whether the copies are modelled alike ([`ALIKE_TOL`]): if not, the symmetric minimum
+    /// Whether the copies are modeled alike ([`ALIKE_TOL`]): if not, the symmetric minimum
     /// is a constrained one and not a minimum of the whole assembly.
     #[must_use]
     pub fn alike(&self) -> bool {
@@ -158,7 +158,7 @@ impl CyclicSymmetry {
 
     /// The gradient with respect to copy 0's coordinates from the whole assembly's: each
     /// copy's rows turned back into copy 0's frame and summed. The transpose of
-    /// [`Self::expand`]'s Jacobian, so the minimiser descends the energy of the expansion.
+    /// [`Self::expand`]'s Jacobian, so the minimizer descends the energy of the expansion.
     pub fn fold(&self, grad: &[f64], g: &mut [f64]) {
         let l = self.copy_nt;
         for i in 0..l {

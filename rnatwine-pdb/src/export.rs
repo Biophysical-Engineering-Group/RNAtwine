@@ -1,6 +1,6 @@
 //! Runs the PDB export placement passes in order, then the repairs.
 //!
-//! Passes run stacks first, then neighbour-anchored passes, then coarse
+//! Passes run stacks first, then neighbor-anchored passes, then coarse
 //! placements, then repairs; each pass claims only nucleotides no earlier
 //! pass took, so reordering passes changes ownership of contested nucleotides.
 //!
@@ -35,7 +35,7 @@ pub struct ExportOptions {
     /// Leave `false`: overlaps are a cost of the junction correction (see [`kl::place_kl_rigid`]),
     /// not a bug to relax away; a GUI must not surface this as a checkbox.
     pub kl_relax_ends: bool,
-    /// Invert the stack bend axis. **Not a modelling option — leave `false`**; a test hook a
+    /// Invert the stack bend axis. **Not a modeling option — leave `false`**; a test hook a
     /// GUI must not surface.
     pub stack_axis_flip: bool,
     /// Seed for the pair-consistent random sequence filling N/K placeholders. `None` gives all

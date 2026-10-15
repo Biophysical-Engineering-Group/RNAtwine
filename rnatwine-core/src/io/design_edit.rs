@@ -11,13 +11,13 @@
 //!   no stem pair changes length; the misfit goes into the pairs and nicks that cross from
 //!   inside to outside (kissing loops above all), as in pyFuRNAce's own redraw. A helix of
 //!   one pair between two others (a dovetail) may go to none.
-//! - **Linker.** The new nucleotide is one single-strand step from its neighbour. Where the
+//! - **Linker.** The new nucleotide is one single-strand step from its neighbor. Where the
 //!   loop it sits in has an open step (a nick, a strand end, or a step drawn longer than
 //!   [`OPEN_STEP_OXU`]), the chain between the edit and the nearest open step moves one step,
 //!   as pyFuRNAce redraws such a loop. Otherwise only the linker's run between its two flanking
 //!   nucleotides is redrawn, every step ideal.
 //! - **Unpaired nucleotide after a paired one** (a bulge, or a spacer before what follows).
-//!   It sits flipped out of the helix, one ideal step from each neighbour (`arc_run`) when
+//!   It sits flipped out of the helix, one ideal step from each neighbor (`arc_run`) when
 //!   they are close enough, else on the line between them; after a strand's 3' end, one
 //!   helical step on. Nothing else moves, and removing it again restores the design exactly.
 //!
@@ -108,7 +108,7 @@ impl Frame {
 }
 
 /// pyFuRNAce's local helix step: the rotation and translation taking a nucleotide's frame to
-/// its 3' neighbour's in an ideal helix, both in the nucleotide's own frame. The same on
+/// its 3' neighbor's in an ideal helix, both in the nucleotide's own frame. The same on
 /// either strand and for single strands.
 #[must_use]
 pub fn local_step() -> (Mat3, Vec3) {
@@ -135,8 +135,8 @@ pub fn ideal_step_oxu() -> f64 {
     norm(local_step().1)
 }
 
-/// The world motion that is [`local_step`] at `f`: it takes `f` to where its 3' neighbour sits
-/// in an ideal helix through it (backward, to its 5' neighbour's place, when `inverse`).
+/// The world motion that is [`local_step`] at `f`: it takes `f` to where its 3' neighbor sits
+/// in an ideal helix through it (backward, to its 5' neighbor's place, when `inverse`).
 #[must_use]
 pub fn step(f: &Frame, inverse: bool) -> Motion {
     let (lr, lt) = local_step();
@@ -831,7 +831,7 @@ impl EditableDesign {
         Ok((m, "bulge", new))
     }
 
-    /// Whether the unpaired `c` is a one-nucleotide bulge: its two neighbours on its strand
+    /// Whether the unpaired `c` is a one-nucleotide bulge: its two neighbors on its strand
     /// pair with consecutive nucleotides of one strand, so without it the two pairs stack.
     fn is_bulge(&self, p: &[Option<usize>], c: usize) -> bool {
         c >= 1
@@ -1482,7 +1482,7 @@ impl EditableDesign {
 #[derive(Debug, Clone)]
 struct Insert {
     slot: usize,
-    /// The pyFuRNAce cell it joins: its neighbour's.
+    /// The pyFuRNAce cell it joins: its neighbor's.
     cell: Option<usize>,
     strand: usize,
     base: char,

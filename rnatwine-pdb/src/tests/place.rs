@@ -94,7 +94,7 @@ fn ideal_cloud(n: usize) -> (Vec<Vec3>, Vec<Residue>, Vec<Residue>) {
 /// Coarse sites for a synthetic stack: the C1' atoms of an ideal duplex bent by
 /// `bend_deg`.
 ///
-/// Targeting C1' rather than the coarse centre of mass makes the fit exact when
+/// Targeting C1' rather than the coarse center of mass makes the fit exact when
 /// it succeeds, so a residual is the algorithm's and not the 0.9 A footing
 /// offset production carries.
 fn arc_sites(

@@ -222,6 +222,9 @@ pub struct AssemblyState {
     pub n_seam_stack_klcoax: usize,
     /// Seams whose diagonals the seam-brace finder would also have braced.
     pub n_seam_stack_brace: usize,
+    /// Seams across the nicks of duplex joins between copies, given stack steps whose rests are
+    /// read where the join is seated ([`JointStack`]).
+    pub n_seam_stack_joint: usize,
     /// The formed-pose relaxation's report and the weld retarget's, when `kl_formed_rest` ran.
     /// Check `PoseReport::converged`: a capped pose is not formed geometry, and neither are
     /// the welds retargeted on it.
@@ -281,6 +284,163 @@ pub fn curvature_family_segments(
         pos_built,
         crate::solve::axisbend::AXIS_BEND_BUILT_MAX_DEG,
     )
+}
+
+/// The stack set carried across the duplex joins between copies (a sticky end, an inverted cap):
+/// `case.segments` followed by one segment per joint, the design's seams followed by the joints'
+/// own, and the joints. Every stack record that crosses a joint (seam struts and bend triples,
+/// twist steps, curvature and axis-bend windows) rests where the joint is seated
+/// ([`stk::seated_frame`]), so each joint is stacked as the same duplex drawn in one design.
+#[derive(Debug, Clone)]
+pub struct JointStack {
+    /// The duplex joins, one per segment past `case.segments`.
+    pub joints: Vec<stk::DuplexJoint>,
+    /// `case.segments`, then each joint's own segment.
+    pub segments: Vec<Vec<(usize, usize)>>,
+    /// The design's seams, then the joints' ([`stk::joint_seams`]).
+    pub seams: Vec<stk::CoaxialSeam>,
+    /// How many of `seams` are the design's.
+    pub n_design_seams: usize,
+    /// Nucleotides in one copy.
+    pub copy_nt: usize,
+}
+
+impl JointStack {
+    /// The joints' pairs, normalized `(min, max)`.
+    #[must_use]
+    pub fn pairs(&self) -> std::collections::BTreeSet<(usize, usize)> {
+        self.joints
+            .iter()
+            .flat_map(|j| j.fwd.iter().zip(&j.rev).map(|(&a, &b)| (a.min(b), a.max(b))))
+            .collect()
+    }
+
+    /// The stack runs (merged across every seam when `merge`), split into those inside one copy
+    /// and those crossing a joint, each crossing run with its seated frame.
+    #[must_use]
+    pub fn runs(&self, p0: &Positions, merge: bool) -> (Vec<Vec<(usize, usize)>>, Vec<FramedRun>) {
+        let runs = if merge {
+            stk::merge_seam_segments(&self.segments, &self.seams)
+        } else {
+            self.segments.clone()
+        };
+        let (mut plain, mut framed) = (Vec::new(), Vec::new());
+        for r in runs {
+            match stk::seated_frame(p0, &r, &self.joints, self.copy_nt) {
+                Some(f) => framed.push((r, f)),
+                None => plain.push(r),
+            }
+        }
+        (plain, framed)
+    }
+
+    /// `excl` less the joints' own pairs, which the stack terms read on their seated frames.
+    #[must_use]
+    pub fn without_joint_pairs(&self, excl: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+        let jp = self.pairs();
+        excl.into_iter().filter(|&(a, b)| !jp.contains(&(a.min(b), a.max(b)))).collect()
+    }
+}
+
+/// A stack run crossing a joint, and the coordinates its rests are read on.
+pub type FramedRun = (Vec<(usize, usize)>, Positions);
+
+/// The [`JointStack`] of an assembly whose duplex joins meet stems by covalent steps; `None` for
+/// a single copy, an assembly with no such join, a join that meets no stem, or one the phase
+/// gate reads open where the solve starts. The solve builds it only under
+/// [`Flags::assembly_join_stack`](crate::config::Flags::assembly_join_stack), which is off by
+/// default.
+#[must_use]
+pub fn joint_stack(
+    case: &RelaxationCase,
+    p0: &Positions,
+    design_seams: &[stk::CoaxialSeam],
+) -> Option<JointStack> {
+    let plan = case.assembly.as_ref()?;
+    let l = plan.copy_nt;
+    let (mut joints, mut segments) = (Vec::new(), case.segments.clone());
+    for k in &case.kissing_loops {
+        // A join the phase gate reads open where the solve starts takes rungs only, and its
+        // stack records wait with its cage: a solve from the formed join (the final crossover
+        // stage) reads it met and stacks it.
+        if !plan.unstacked_loops.contains(&k.key)
+            || !case.restrains(&k.key)
+            || !bld::is_join(k, Some(l))
+            || case.phase_free_loops.contains_key(&k.key)
+        {
+            continue;
+        }
+        let j = stk::DuplexJoint {
+            key: k.key.clone(),
+            fwd: k.pairs.iter().map(|p| p.0).collect(),
+            rev: k.pairs.iter().map(|p| p.1).collect(),
+        };
+        if let Some(seg) = j.segment() {
+            segments.push(seg);
+            joints.push(j);
+        }
+    }
+    if joints.is_empty() {
+        return None;
+    }
+    let crossover: std::collections::HashSet<(usize, usize)> = case
+        .edges
+        .iter()
+        .zip(&case.edge_class)
+        .filter(|(_, c)| matches!(c, crate::io::EdgeClass::Crossov))
+        .map(|(&(u, v), _)| (u.min(v), u.max(v)))
+        .collect();
+    let own = stk::joint_seams(
+        p0,
+        &segments,
+        case.segments.len(),
+        &case.strands,
+        &crossover,
+        &stk::seam_ends(design_seams),
+    );
+    if own.is_empty() {
+        return None;
+    }
+    let mut seams = design_seams.to_vec();
+    seams.extend(own);
+    Some(JointStack { joints, segments, seams, n_design_seams: design_seams.len(), copy_nt: l })
+}
+
+/// One curvature-family group: its stack segments, and the frame its built reading is taken on
+/// (`None`: the build itself).
+type FamilyGroup = (Vec<Vec<(usize, usize)>>, Option<Positions>);
+
+/// The curvature-family stack groups with the coordinates each group's built reading is taken
+/// on: one group at the build for the runs inside one copy, and one per run crossing a joint at
+/// its seated frame. Without a [`JointStack`], [`curvature_family_segments`] as one group.
+fn curvature_family_groups(
+    case: &RelaxationCase,
+    flags: &crate::config::Flags,
+    seams: &[stk::CoaxialSeam],
+    joint: Option<&JointStack>,
+    pos_built: &Positions,
+    exclude_pairs: &[(usize, usize)],
+) -> (Vec<FamilyGroup>, usize) {
+    let Some(js) = joint else {
+        let (segs, n_cut) = curvature_family_segments(case, flags, seams, pos_built, exclude_pairs);
+        return (vec![(segs, None)], n_cut);
+    };
+    let max = crate::solve::axisbend::AXIS_BEND_BUILT_MAX_DEG;
+    let (plain, framed) = js.runs(pos_built, !flags.segment_split_declared);
+    let (segs, mut n_cut) =
+        crate::solve::curvature::split_at_register_breaks(&plain, exclude_pairs, pos_built, max);
+    let mut out = vec![(segs, None)];
+    for (r, f) in framed {
+        let (segs, n) = crate::solve::curvature::split_at_register_breaks(
+            std::slice::from_ref(&r),
+            exclude_pairs,
+            &f,
+            max,
+        );
+        n_cut += n;
+        out.push((segs, Some(f)));
+    }
+    (out, n_cut)
 }
 
 /// The loops the KL coaxial term restrains: those carrying their closing restraints, less the
@@ -397,6 +557,7 @@ pub fn build_solve_model(
     // Before the seam braces (which skip edges already present) and before the two
     // rescales (which match the builder's raw diagonal stiffnesses, used here too).
     let mut seams: Vec<stk::CoaxialSeam> = Vec::new();
+    let mut joint: Option<JointStack> = None;
     if flags.coaxial_seam_stack {
         let found = stk::coaxial_seams(
             &p0,
@@ -504,6 +665,37 @@ pub fn build_solve_model(
             state.n_seam_stack_edges = st.edges.len();
             state.n_seam_stack_dup = dup;
             state.n_seam_stack_bends = triples.len();
+            // The nicks of each duplex join between copies, stacked as the design's own seams
+            // are, at the rests of the seated joint.
+            if flags.assembly_join_stack {
+                joint = joint_stack(case, &p0, &mine);
+            }
+            if let Some(js) = &joint {
+                let (_, framed) = js.runs(&p0, true);
+                let norm2 = |(a, b): (usize, usize)| (a.min(b), a.max(b));
+                for sm in &js.seams[js.n_design_seams..] {
+                    let frame = framed
+                        .iter()
+                        .find(|(r, _)| r.iter().any(|&p| norm2(p) == norm2(sm.p1)))
+                        .map_or(&p0, |(_, f)| f);
+                    let have = klmod::normalised_edge_set(&case.model);
+                    let (st, dup) = stk::seam_stack_struts(
+                        frame,
+                        std::slice::from_ref(sm),
+                        crate::units::K_STACK,
+                        bld::K_DIAGONAL_BEND_SOFT,
+                        &have,
+                    );
+                    append_struts(&mut case.model, &st.edges, &st.rest, &st.k);
+                    let triples = stk::seam_bend_triples(std::slice::from_ref(sm), &js.segments);
+                    let ei = vec![crate::units::EI_STRAND; triples.len()];
+                    case.model.append_bend_triples_rested(&triples, &ei, frame)?;
+                    state.n_seam_stack_edges += st.edges.len();
+                    state.n_seam_stack_dup += dup;
+                    state.n_seam_stack_bends += triples.len();
+                }
+                state.n_seam_stack_joint = js.seams.len() - js.n_design_seams;
+            }
             state.seam_stacked = true;
         }
         let js = jnc::find_junctions(
@@ -637,11 +829,15 @@ pub fn build_solve_model(
 
     // Must run before any force-capped term creates max_dev.
     if flags.kl_half_rigid {
+        // A half-declared site is read from the tile's declaration, so on every copy.
+        let (copies, copy_nt) = case.assembly.as_ref().map_or((1, 0), |a| (a.copies, a.copy_nt));
+        let akl_sites = klmod::akl_site_cores(&case.unpaired_loops, copies, copy_nt);
         let rep = klmod::add_kl_half_rigid(
             &mut case.model,
             &p0,
             &case.pairs,
             &case.kissing_loops,
+            &akl_sites,
             flags.kl_half_k,
             crate::units::KL_TARGET_NM,
             flags.kl_half_all,
@@ -908,32 +1104,52 @@ pub fn build_solve_model(
         };
         // Two segments joined by a design-coaxial seam are one helix to the twist term:
         // the seam step and the one-turn chords across it are restrained like any other.
-        let twist_segments = if seams.is_empty() {
-            case.segments.clone()
-        } else {
-            stk::merge_seam_segments(&case.segments, &seams)
-        };
         // The band's wall carries `twist_scale` with the harmonic, so the ratio the wall
         // stiffness is derived from survives a rescale of the term.
         let band = flags.twist_band.then(|| twm::TwistBand {
             k_wall: twm::K_TWIST_WALL * flags.twist_scale,
             ..twm::TwistBand::deposits()
         });
-        let t = twm::TwistTerm::with_axis(
-            &p0,
-            &twist_segments,
-            k * flags.twist_scale,
-            &excl,
-            twm::MIN_STACK_BP,
-            1.0,
-            flags.twist_under_penalty,
-            flags.twist_axis,
-            band,
-        );
+        let build = |pos: &Positions, segs: &[Vec<(usize, usize)>], excl: &[(usize, usize)]| {
+            twm::TwistTerm::with_axis(
+                pos,
+                segs,
+                k * flags.twist_scale,
+                excl,
+                twm::MIN_STACK_BP,
+                1.0,
+                flags.twist_under_penalty,
+                flags.twist_axis,
+                band,
+            )
+        };
+        let (t, band_built) = if let Some(js) = &joint {
+            // A run across a joint between copies rests on its seated frame.
+            let excl = js.without_joint_pairs(excl);
+            let (plain, framed) = js.runs(&p0, true);
+            let mut t = build(&p0, &plain, &excl);
+            let mut built = t.outside_band(&p0);
+            for (r, f) in &framed {
+                let u = build(f, std::slice::from_ref(r), &excl);
+                let b = u.outside_band(f);
+                built = (built.0 + b.0, built.1 + b.1);
+                t.append(u);
+            }
+            (t, built)
+        } else {
+            let twist_segments = if seams.is_empty() {
+                case.segments.clone()
+            } else {
+                stk::merge_seam_segments(&case.segments, &seams)
+            };
+            let t = build(&p0, &twist_segments, &excl);
+            let built = t.outside_band(&p0);
+            (t, built)
+        };
         if !t.is_empty() {
             state.n_twist = t.len();
             state.twist_band = t.band;
-            state.twist_band_built = t.outside_band(&p0);
+            state.twist_band_built = band_built;
             case.model.terms.twist = Some(t);
         }
     }
@@ -942,25 +1158,41 @@ pub fn build_solve_model(
     if flags.curvature_wall {
         // A window over an unformed loop measures a splayed pair, not a duplex.
         let excl = unformed_kl_pairs(case, &p0);
-        let (segs, n_cut) = curvature_family_segments(case, flags, &seams, &p0, &excl);
-        state.n_register_cuts = n_cut;
-        let t = cvm::CurvatureTerm::new(
-            p0.len(),
-            &segs,
-            &excl,
-            cvm::MIN_CURV_BP,
-            1.0,
-            &p0,
-            flags.curvature_scale,
-        );
-        state.curvature_stacks_bp = {
-            let mut v: Vec<usize> = segs.iter().map(Vec::len).collect();
-            v.sort_unstable_by(|a, b| b.cmp(a));
-            v
+        let excl = match &joint {
+            Some(js) => js.without_joint_pairs(excl),
+            None => excl,
         };
-        if !t.is_empty() {
+        let (groups, n_cut) =
+            curvature_family_groups(case, flags, &seams, joint.as_ref(), &p0, &excl);
+        state.n_register_cuts = n_cut;
+        let mut t: Option<cvm::CurvatureTerm> = None;
+        let (mut built, mut stacks_bp) = ((0, 0), Vec::new());
+        for (segs, frame) in &groups {
+            let pos = frame.as_ref().unwrap_or(&p0);
+            let u = cvm::CurvatureTerm::new(
+                p0.len(),
+                segs,
+                &excl,
+                cvm::MIN_CURV_BP,
+                1.0,
+                pos,
+                flags.curvature_scale,
+            );
+            let e = u.exceedances(pos);
+            built = (built.0 + e.0, built.1 + e.1);
+            stacks_bp.extend(segs.iter().map(Vec::len));
+            match &mut t {
+                Some(t) => t.append(u),
+                None => t = Some(u),
+            }
+        }
+        state.curvature_stacks_bp = {
+            stacks_bp.sort_unstable_by(|a, b| b.cmp(a));
+            stacks_bp
+        };
+        if let Some(t) = t.filter(|t| !t.is_empty()) {
             state.n_curvature = t.len();
-            state.curvature_built = t.exceedances(&p0);
+            state.curvature_built = built;
             state.curvature_exempt = t.exempt.clone();
             case.model.terms.curvature = Some(t);
         }
@@ -969,9 +1201,29 @@ pub fn build_solve_model(
     // ── axis bend ──
     if flags.axis_bend {
         let excl = unformed_kl_pairs(case, &p0);
-        let (segs, n_cut) = curvature_family_segments(case, flags, &seams, &p0, &excl);
+        let excl = match &joint {
+            Some(js) => js.without_joint_pairs(excl),
+            None => excl,
+        };
+        let (groups, n_cut) =
+            curvature_family_groups(case, flags, &seams, joint.as_ref(), &p0, &excl);
         state.n_register_cuts = n_cut;
-        let mut t = abm::AxisBendTerm::new(p0.len(), &segs, &excl, 1.0, &p0);
+        let mut t: Option<abm::AxisBendTerm> = None;
+        let mut cond: Option<(usize, usize, f64, f64)> = None;
+        for (segs, frame) in &groups {
+            let pos = frame.as_ref().unwrap_or(&p0);
+            let u = abm::AxisBendTerm::new(p0.len(), segs, &excl, 1.0, pos);
+            let c = u.conditioning(pos);
+            cond = Some(match cond {
+                None => c,
+                Some(a) => (a.0 + c.0, a.1 + c.1, a.2.min(c.2), a.3.min(c.3)),
+            });
+            match &mut t {
+                Some(t) => t.append(u),
+                None => t = Some(u),
+            }
+        }
+        let Some(mut t) = t else { unreachable!("there is always one group") };
         if flags.axis_bend_onset_deg > 0.0 {
             let ks = flags.axis_bend_onset_deg.to_radians();
             t.onset_inv2 = 1.0 / (ks * ks);
@@ -980,7 +1232,7 @@ pub fn build_solve_model(
             state.n_axis_bend = t.len();
             state.axis_bend_max_rest_deg = t.max_rest_deg();
             state.axis_bend_dropped = t.dropped.clone();
-            state.axis_bend_cond_built = t.conditioning(&p0);
+            state.axis_bend_cond_built = cond.unwrap_or_else(|| t.conditioning(&p0));
             case.model.terms.axis_bend = Some(t);
         }
     }
@@ -1137,7 +1389,7 @@ pub fn build_solve_model(
 /// as the copy that carries it most, for a ring of `copies` copies of `copy_nt`; the number
 /// of edges and triples added. A restraint chosen on the built geometry by a threshold or a
 /// tie (a seam, a brace, a junction strut) falls either way by rounding from copy to copy on
-/// an ideal drawing, and the copies are then not modelled alike. Added edges are unwalled and
+/// an ideal drawing, and the copies are then not modeled alike. Added edges are unwalled and
 /// uncapped, as appended braces are; added triples rest on the built geometry.
 ///
 /// # Errors
@@ -1378,7 +1630,7 @@ pub struct Trial {
     pub n_iter: usize,
     /// Infinity norm of the final gradient.
     pub grad_norm: f64,
-    /// The minimiser's own success flag.
+    /// The minimizer's own success flag.
     pub ok: bool,
     /// The three-outcome label.
     pub termination: crate::model::Termination,
@@ -1455,7 +1707,7 @@ fn retightens(flags: &Flags, state: &AssemblyState) -> bool {
 /// The energy at given coordinates, without solving: what [`score_at`] returns.
 #[derive(Debug, Clone)]
 pub struct Scored {
-    /// Energy at the coordinates, under the model the fold's last solve minimises.
+    /// Energy at the coordinates, under the model the fold's last solve minimizes.
     pub energy: f64,
     /// Per-term energies at the coordinates.
     pub terms: Vec<(&'static str, f64)>,
@@ -1477,7 +1729,7 @@ impl Scored {
     }
 }
 
-/// The energy of `at` under the model the final solve of [`fold_plain`] minimises: the same
+/// The energy of `at` under the model the final solve of [`fold_plain`] minimizes: the same
 /// assembly, and the clasps at full stiffness when the fold retightens them. No coordinate
 /// moves. Every model choice (clasps, cages, junction states) is the build's, as in a relax;
 /// `at` changes none.
@@ -1520,7 +1772,7 @@ pub fn score_at(
 
 /// [`fold_plain`] with an observer, for progress reporting and cancellation (the model
 /// assembly is not observable). `start_from` replaces only the geometry the relaxation STARTS
-/// at, so runs differing only in `start_from` minimise the SAME energy.
+/// at, so runs differing only in `start_from` minimize the SAME energy.
 ///
 /// # Errors
 /// [`crate::Error::Inconsistent`] when `start_from` has a different nucleotide count
@@ -2305,7 +2557,7 @@ where
 /// for a case that is not an assembly of two or more copies, and `Some(Err(why))` for an
 /// assembly that is not a ring: a lattice, a join whose image one copy on is not itself a join
 /// ([`crate::model::assembly::not_a_ring`]), or copies no turn carries onto each other. Such
-/// an assembly is solved without the constraint, since the symmetric solve would minimise a
+/// an assembly is solved without the constraint, since the symmetric solve would minimize a
 /// different structure.
 fn symmetric_ring(
     case: &RelaxationCase,
@@ -2347,7 +2599,7 @@ fn ring_refusal(a: &crate::model::assembly::AssemblyPlan) -> Option<String> {
     )
 }
 
-/// The ring report's check that the copies are modelled alike, at the start the first solve
+/// The ring report's check that the copies are modeled alike, at the start the first solve
 /// takes: the gradient asymmetry there, and its cause where the fold knows it.
 fn ring_alike(
     case: &RelaxationCase,

@@ -1,4 +1,4 @@
-//! A four-base-pair orphan-helix kissing motif on the centre-of-mass footing: 8 coarse
+//! A four-base-pair orphan-helix kissing motif on the center-of-mass footing: 8 coarse
 //! sites and the scoring references a loop of this length carries, selected by
 //! [`crate::model::kl_library`] on loop length. The four pairs belong to NEITHER partner's
 //! stack, so the motif abuts no stem and bakes no closing pair.
@@ -72,7 +72,7 @@ pub fn ext_site(a: usize) -> [f64; 3] {
     AKL_MOTIF_COM_SITES_NM[a]
 }
 
-/// Distance between two motif sites on the centre-of-mass footing, nm (plain arithmetic).
+/// Distance between two motif sites on the center-of-mass footing, nm (plain arithmetic).
 #[must_use]
 pub fn site_dist(a: usize, b: usize) -> f64 {
     let (p, q) = (AKL_MOTIF_COM_SITES_NM[a], AKL_MOTIF_COM_SITES_NM[b]);
@@ -98,7 +98,7 @@ pub fn loop_template() -> Vec<TemplateEntry> {
     loop_template_from(N_BP, site_dist)
 }
 
-/// The 8 loop sites, centred, in the register term's row order (half I then half J).
+/// The 8 loop sites, centered, in the register term's row order (half I then half J).
 #[must_use]
 pub fn register_template() -> Vec<[f64; 3]> {
     centred(&AKL_MOTIF_COM_SITES_NM)

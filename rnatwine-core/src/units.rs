@@ -23,7 +23,7 @@ pub const CROSSOVER_THRESHOLD_OXU: f64 = 1.2;
 /// inclusively than [`CROSSOVER_THRESHOLD_OXU`]. Not used by default.
 pub const CROSSOVER_THRESHOLD_INCLUSIVE_OXU: f64 = 1.15;
 
-/// Rest length of a helix-to-helix crossover step, nm, on the centre-of-mass footing:
+/// Rest length of a helix-to-helix crossover step, nm, on the center-of-mass footing:
 /// pooled over 88 crossovers in PDB 7PTQ, 7QDU, 7PTS, 7PTL and 7PTK. The pyFuRNAce built
 /// span is 1.111 nm, so under `crossover_rest_source = "deposit"` every crossover edge
 /// starts 0.19 nm strained.
@@ -33,7 +33,7 @@ pub const CROSSOVER_REST_NM: f64 = 0.920;
 pub const CROSSOVER_REST_SD_NM: f64 = 0.066;
 
 /// Longest crossover span in the deposits on file (PDB 7PTQ chain C, 7PTL chain B), nm, on
-/// the centre-of-mass footing: a floor on the pooled maximum, since the other three deposits
+/// the center-of-mass footing: a floor on the pooled maximum, since the other three deposits
 /// [`CROSSOVER_REST_NM`] pools over are not on hand.
 pub const CROSSOVER_REST_DEPOSIT_MAX_NM: f64 = 1.044;
 
@@ -45,7 +45,7 @@ pub const COAXIAL_STEP_MID_NM: f64 = 0.6;
 /// Rung-vector angle bound of the coaxial step test, degrees.
 pub const COAXIAL_STEP_RUNG_DEG: f64 = 45.0;
 
-/// Median covalent (backbone-class) step length on the centre-of-mass footing, nm: pooled
+/// Median covalent (backbone-class) step length on the center-of-mass footing, nm: pooled
 /// over the phosphodiester steps of PDB 7PTQ chain C and 7PTL chain B, crossovers
 /// excluded (0.508 nm), matching the oxRNA backbone rest (0.509 nm).
 pub const COVALENT_STEP_MEDIAN_NM: f64 = 0.51;

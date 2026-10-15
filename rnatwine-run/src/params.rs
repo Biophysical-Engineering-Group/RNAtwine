@@ -172,7 +172,7 @@ pub fn constants() -> Vec<Row> {
 
 /// The adopted-config flags the panel exposes as editable, with their note.
 ///
-/// A flag missing here is out of scope (refused by the config layer) or not a modelling choice.
+/// A flag missing here is out of scope (refused by the config layer) or not a modeling choice.
 #[must_use]
 pub fn tuned_flags() -> Vec<Row> {
     let f = rnatwine_core::config::Flags::adopted();

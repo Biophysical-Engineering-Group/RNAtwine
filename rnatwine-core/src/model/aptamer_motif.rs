@@ -8,7 +8,7 @@
 //! in a pyFuRNAce design is held to the same shape.
 //!
 //! One aptamer so far, iSpinach, from PDB 5OB3 (2.0 A, the free aptamer pyFuRNAce's
-//! `Ispinach()` is modelled from). An instance is found by its two halves' letters, each
+//! `Ispinach()` is modeled from). An instance is found by its two halves' letters, each
 //! within one strand, closed by the two pairs that bound the motif in the deposit; a design
 //! that declares neither pair does not carry the motif as the deposit folds it.
 
@@ -33,7 +33,7 @@ pub struct AptamerMotif {
     pub members: &'static [(usize, usize)],
     /// The reference's pairs among the members, as indices into [`Self::members`].
     pub pairs: &'static [(usize, usize)],
-    /// Site positions in the reference, nm (an import's site convention), centred.
+    /// Site positions in the reference, nm (an import's site convention), centered.
     pub sites_nm: &'static [[f64; 3]],
 }
 
@@ -84,7 +84,7 @@ pub const ISPINACH_MEMBERS: [(usize, usize); 34] = [
 /// 5'13-3'5.
 pub const ISPINACH_PAIRS: [(usize, usize); 5] = [(0, 33), (2, 31), (8, 28), (12, 18), (13, 17)];
 
-/// Site positions of the 34 members in the 5OB3 import, nm, centred.
+/// Site positions of the 34 members in the 5OB3 import, nm, centered.
 pub const ISPINACH_SITES_NM: [[f64; 3]; 34] = [
     [-1.428573, -0.602324, 1.222737],
     [-1.338809, -0.663313, 0.838243],

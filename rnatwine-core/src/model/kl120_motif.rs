@@ -1,9 +1,9 @@
-//! A seven-base-pair kissing-loop motif (PDB 1BJ2) on the centre-of-mass footing: 18
+//! A seven-base-pair kissing-loop motif (PDB 1BJ2) on the center-of-mass footing: 18
 //! coarse sites, the all-pairs cage over them, and the scoring references a loop of this
 //! length carries; selected by [`crate::model::kl_library`] beside [`crate::model::kl_motif`].
 //!
 //! The closing pairs abut the loop directly, so there is no unpaired flank and
-//! [`flank_edges`] appends no cage edge. Rest lengths are centre-of-mass distances.
+//! [`flank_edges`] appends no cage edge. Rest lengths are center-of-mass distances.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -129,7 +129,7 @@ pub fn k_scale(a: usize, b: usize) -> f64 {
     (r * r).min(1.0)
 }
 
-/// Distance between two motif sites on the centre-of-mass footing, nm (plain arithmetic).
+/// Distance between two motif sites on the center-of-mass footing, nm (plain arithmetic).
 #[must_use]
 pub fn site_dist(a: usize, b: usize) -> f64 {
     let (p, q) = (KL120_MOTIF_COM_SITES_NM[a], KL120_MOTIF_COM_SITES_NM[b]);
@@ -161,7 +161,7 @@ pub fn loop_template() -> Vec<TemplateEntry> {
     t
 }
 
-/// The 14 loop sites, centred, in the register term's row order (half I then half J). The
+/// The 14 loop sites, centered, in the register term's row order (half I then half J). The
 /// pose reference is these positions alone: the arm axis directions scatter 30-37 degrees
 /// across the conformers.
 #[must_use]
@@ -184,7 +184,7 @@ pub fn rung_nm() -> f64 {
 /// Every edge of the 18-site cage that involves a closing-pair site, for one loop.
 ///
 /// Loop-to-loop edges are the loop template's and are not repeated. Edges already on the
-/// model (`have`, normalised `(min, max)`) are skipped, so a stem's own base pair and
+/// model (`have`, normalized `(min, max)`) are skipped, so a stem's own base pair and
 /// stack edges keep their built rests. Rest lengths are motif distances, each edge
 /// softened by [`k_scale`]; `k` is the closing-restraint stiffness.
 #[must_use]

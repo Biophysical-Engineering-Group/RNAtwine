@@ -26,7 +26,7 @@ fn every_table_entry_is_a_covalent_distance_in_the_ideal_monomer() {
 }
 
 /// The table must reach every atom the library has: an atom with no bond
-/// renders as a floating ball, which reads as a modelling error.
+/// renders as a floating ball, which reads as a modeling error.
 #[test]
 fn no_library_atom_is_left_unbonded() {
     let lib = residues::rnalib().expect("library");

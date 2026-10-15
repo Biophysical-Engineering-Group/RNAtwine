@@ -480,7 +480,7 @@ impl DuplexRestSource {
     }
 }
 
-/// [`classify_edges`] with the covalent steps re-labelled by topology instead of span.
+/// [`classify_edges`] with the covalent steps re-labeled by topology instead of span.
 ///
 /// A step `i -> i+1` is a crossover when both nucleotides are paired, their partners
 /// are not consecutive (`partner(i+1) != partner(i) - 1`), the helix does not simply

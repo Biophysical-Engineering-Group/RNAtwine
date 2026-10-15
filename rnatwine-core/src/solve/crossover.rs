@@ -33,7 +33,7 @@ pub const NATURAL_BEND_HI_DEG: f64 = 33.6;
 /// (the equipartition one is an upper bound).
 pub const CROSSOVER_K_BAND: f64 = 1235.0;
 /// Stiffness of the KL coaxial-alignment restraint, pN*nm/rad^2, at the continuous-duplex
-/// value: a formed KL plus its flanking stems is modelled as one helix.
+/// value: a formed KL plus its flanking stems is modeled as one helix.
 pub const KL_COAX_K: f64 = 979.0;
 
 /// Saturation cap for the KL coaxial term, kcal/mol (bounds strain no real stack could store).
@@ -645,7 +645,7 @@ pub fn kl_coaxial_term(
 
 /// Rest of the KL stem-axis angle, degrees: the angle between the two hairpin stems' helix
 /// axes, each pointing away from the loop (180 = coaxial). Measured with [`stem_axis`] on 18
-/// kissing loops on the heavy-atom centre-of-mass footing: PDB 7PTQ (4 loops, mean 168.0),
+/// kissing loops on the heavy-atom center-of-mass footing: PDB 7PTQ (4 loops, mean 168.0),
 /// 7PTS (4, 168.8), 7PTL (5, 164.4) and 7PTK (5, 164.2); pooled 166.1. The layout draws
 /// every such loop straight (180.0).
 pub const KL_COAX_AXIS_REST_DEG: f64 = 166.1;

@@ -1,29 +1,30 @@
 # Synthetic test designs
 
 `rnatwine-fixture` (a dev-dependency, `publish = false`) writes complete design files for
-tests, so the shipped `cargo test` suite never reads real design data and needs no registry.
+tests, so the shipped `cargo test` suite reads only synthetic designs and needs no registry.
 Tests that need real designs live in a separate dev-test crate kept beside the data, outside
 this repository.
 
 ## What a fixture is
 
 `write(tag, &plan)` writes a `.dat` / `.txt` / `_forces.txt` triple into a scratch directory
-of its own (`scratch(tag)`, cleared on the way in so a stale fixture cannot pass for a result)
-and returns a `Fixture`: the paths plus the indices a test asserts against (`first_range`,
-`first_key`).
+of its own and returns a `Fixture`: the paths plus the indices a test asserts against
+(`first_range`, `first_key`). The directory (`scratch(tag)`) is cleared on the way in, so a
+stale fixture can never pass for a result.
 
 - **Geometry** comes from `rnatwine_core::model::helixfit::ideal_duplex` under
-  `HelixParams::default`, so every declared pair sits at the model's own A-form rung length,
-  and a change to the five shape parameters follows through here. Coordinates are written in
+  `HelixParams::default`, so every declared pair sits at the model's own A-form rung length.
+  A change to the five shape parameters follows through here. Coordinates are written in
   oxDNA units, as an export writes them.
-- **Topology.** A design is two helices side by side, antiparallel, each carrying one loop block
-  (`LOOP_BP` = 6 pairs) between two stems (`STEM_BP` = 8). Their open ends are adjacent, so the
-  covalent step joining them is one crossover rest length (`CROSSOVER_REST_NM`): one molecule
-  whose chain nowhere takes a step no real backbone takes. Hairpin turns have `TURN_NT` = 2
-  unpaired nucleotides on a circular arc, every step one ideal strand step (a turn of none would
-  make a step one rung long, the crossover classifier's own threshold).
-- **Single molecule.** A kissing loop's declared indices address the dot-bracket directly, and no
-  `&` separator displaces them.
+- **Topology.** A design is two helices side by side, antiparallel, each carrying one loop
+  block (`LOOP_BP` = 6 pairs) between two stems (`STEM_BP` = 8). Their open ends are adjacent,
+  so the covalent step joining them is one crossover rest length (`CROSSOVER_REST_NM`). The
+  design is one molecule whose every step is one a real backbone can take. Hairpin turns have
+  `TURN_NT` = 2 unpaired nucleotides on a circular arc, every step one ideal strand step. A
+  turn of zero nucleotides would make a step one rung long, which is the crossover
+  classifier's own threshold.
+- **Single molecule.** A kissing loop's declared indices address the dot-bracket directly,
+  free of `&` separators that would displace them.
 
 ## The shapes
 
@@ -36,4 +37,4 @@ and returns a `Fixture`: the paths plus the indices a test asserts against (`fir
 | `labelled(tag, label)` | the shape a solve test picks by label: `"open"`, `"bare"` (closed, pairs never annotated), anything else closed and fully annotated |
 
 The dropped variants exist to be compared with the half-declared ones: the same design and
-dot-bracket with the entry gone, which is the model a half-declaration must not differ from.
+dot-bracket with the entry gone. A half-declaration must give the same model as that.

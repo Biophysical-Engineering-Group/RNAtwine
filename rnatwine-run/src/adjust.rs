@@ -32,7 +32,7 @@ pub const PYTHON_ENV: &str = "RNATWINE_PYFURNACE_PYTHON";
 /// design browser does not scan hidden folders.
 pub const WORK_DIR: &str = ".rnatwine-adjust";
 
-/// Nearest kept neighbours a new nucleotide is placed by ([`carry_positions`]).
+/// Nearest kept neighbors a new nucleotide is placed by ([`carry_positions`]).
 pub const CARRY_NEIGHBOURS: usize = 8;
 
 /// Whether the worker's edits are tested against pyFuRNAce `version`: the versions whose
@@ -810,7 +810,7 @@ fn replay_json(python: &Path, json: &Path, edits: &Path, out: &Path, name: &str)
 /// `current` is the design before the edit where it is now (relaxed, or mid-relax), `map`
 /// takes its indices to the edited design's (-1: removed), and `drawn` is the edited design
 /// as drawn. A nucleotide the edit keeps starts where it is; a new one is placed from
-/// `drawn` by the rigid fit that takes its [`CARRY_NEIGHBOURS`] nearest kept neighbours in
+/// `drawn` by the rigid fit that takes its [`CARRY_NEIGHBOURS`] nearest kept neighbors in
 /// `drawn` onto where they are now (by their mean shift when fewer than three are kept).
 ///
 /// # Errors
@@ -905,7 +905,7 @@ pub fn scene_motion(
 
 /// [`carry_positions`] for an assembly: `copies` copies of one design laid out copy after
 /// copy. `current` holds every copy at the old length; `map` and `drawn` are one copy's. Each
-/// copy is carried on its own, so a new nucleotide follows its neighbours in its own copy.
+/// copy is carried on its own, so a new nucleotide follows its neighbors in its own copy.
 ///
 /// # Errors
 /// When `current` is not `copies` copies of `map`'s length, or a copy cannot be carried.

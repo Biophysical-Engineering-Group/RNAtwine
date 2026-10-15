@@ -2663,11 +2663,17 @@ fn print_motif_extras(case: &rnatwine_core::model::RelaxationCase, r: &Relaxatio
         r.kl_gap_target_ang,
         m.twist_profile_deg.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join("/")
     );
-    // Every loop the default entry does not score, once per distinct reference in use (a
-    // bKL whose hairpin is the reverse half reads the same motif from its other end).
+    // Every loop the default entry does not score, once per distinct reference in use. A bKL
+    // whose hairpin is the reverse half reads the same motif from its other end, and a duplex
+    // join's reference is that of its own length.
     let mut seen: Vec<&rnatwine_core::model::kl_motif::MotifRefs> = Vec::new();
     for b in m.loops.values() {
-        if !seen.iter().any(|x| x.source == b.source && x.hairpin == b.hairpin) {
+        let alike = |x: &&rnatwine_core::model::kl_motif::MotifRefs| {
+            x.source == b.source
+                && x.hairpin == b.hairpin
+                && x.twist_profile_deg.len() == b.twist_profile_deg.len()
+        };
+        if !seen.iter().any(alike) {
             seen.push(b);
         }
     }
@@ -2683,7 +2689,14 @@ fn print_motif_extras(case: &rnatwine_core::model::RelaxationCase, r: &Relaxatio
             "motif reference   {} ({} loop(s) of {} bp{half}): gap target {:.3} A, \
              twist profile {}",
             b.source,
-            m.loops.values().filter(|x| x.source == b.source && x.hairpin == b.hairpin).count(),
+            m.loops
+                .values()
+                .filter(|x| {
+                    x.source == b.source
+                        && x.hairpin == b.hairpin
+                        && x.twist_profile_deg.len() == b.twist_profile_deg.len()
+                })
+                .count(),
             b.twist_profile_deg.len(),
             b.rung_nm * 10.0,
             b.twist_profile_deg.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join("/")
@@ -3042,6 +3055,14 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             st.n_seam_stack_junction,
             st.n_seam_stack_klcoax,
             st.n_seam_stack_brace
+        );
+    }
+    if st.n_seam_stack_joint > 0 {
+        println!(
+            "joint seams       {} seam(s) across the nicks of duplex joins between copies, stacked \
+             as the design's own (diagonals and bend triples counted above); every stack record \
+             across a joint rests where the joint is seated",
+            st.n_seam_stack_joint
         );
     }
     if st.motif_braced && st.motif_brace.ran() {

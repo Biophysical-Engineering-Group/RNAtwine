@@ -328,8 +328,18 @@ fn the_half_braces_hold_each_alpha_arm_whole_with_nothing_released() {
         ElasticModel::new(pos.clone(), vec![(0, 1)], &[1.0], None, Vec::new(), &[], None)
             .expect("model");
     let loops = std::slice::from_ref(&kl);
-    let rep =
-        add_kl_half_rigid(&mut model, &pos, &pairs, loops, 1.0, 1.5, true, true, &BTreeSet::new());
+    let rep = add_kl_half_rigid(
+        &mut model,
+        &pos,
+        &pairs,
+        loops,
+        &[],
+        1.0,
+        1.5,
+        true,
+        true,
+        &BTreeSet::new(),
+    );
     // Two units of thirteen: 78 braces each, none released as flank.
     assert_eq!((rep.n_edges, rep.n_flank_released), (2 * 78, 0));
 }
@@ -346,4 +356,60 @@ fn a_four_pair_half_outside_the_bulge_shape_gives_no_unit() {
     let hairpin: Vec<(usize, usize)> = vec![(0, 14), (1, 13), (2, 12)];
     let kl = KissingLoop::from_ranges("h", (4, 7), (31, 34), 0.0, 0.0);
     assert!(akl_units(54, &hairpin, &[kl]).is_empty());
+}
+
+#[test]
+fn a_half_declared_alpha_site_is_braced_as_an_arm_and_listed_once_when_a_loop_holds_it() {
+    let (pairs, kl) = akl_fixture();
+    let stems: Vec<(usize, usize)> =
+        pairs.iter().copied().filter(|p| !kl.pairs.contains(p)).collect();
+    // Core 1 declared on one side only, with no loop: braced as the declared loop's half is.
+    assert_eq!(akl_arm_units(54, &stems, &[], &[(4, 7)]), vec![unit(3..=11, [23, 24])]);
+    // The same core also held by a loop (a site joined through it): one unit, not two.
+    let both = akl_arm_units(54, &pairs, std::slice::from_ref(&kl), &[(4, 7), (31, 34)]);
+    assert_eq!(both, vec![unit(3..=11, [23, 24]), unit(30..=38, [50, 51])]);
+    // A core outside the bulge shape gives nothing.
+    assert!(akl_arm_units(54, &stems, &[], &[(5, 8)]).is_empty());
+}
+
+#[test]
+fn the_half_braces_hold_a_half_declared_alpha_arm_whole() {
+    let (pairs, kl) = akl_fixture();
+    let stems: Vec<(usize, usize)> =
+        pairs.iter().copied().filter(|p| !kl.pairs.contains(p)).collect();
+    let n = 54;
+    let rows: Vec<[f64; 3]> =
+        (0..n).map(|i| [0.6 * i as f64, (i % 3) as f64, 0.2 * (i % 5) as f64]).collect();
+    let pos = Positions::from_rows(&rows);
+    let mut model =
+        ElasticModel::new(pos.clone(), vec![(0, 1)], &[1.0], None, Vec::new(), &[], None)
+            .expect("model");
+    // No loop at all: the two cores are half-declared sites, each one arm of thirteen.
+    let rep = add_kl_half_rigid(
+        &mut model,
+        &pos,
+        &stems,
+        &[],
+        &[(4, 7), (31, 34)],
+        1.0,
+        1.5,
+        true,
+        true,
+        &BTreeSet::new(),
+    );
+    assert_eq!((rep.n_edges, rep.n_flank_released), (2 * 78, 0));
+}
+
+#[test]
+fn a_half_declared_site_is_listed_on_every_copy_and_only_as_a_four_nucleotide_core() {
+    use crate::io::pyfurnace_pk::{UnpairedKl, UnpairedKlClass};
+    let site = |key: &str, range| UnpairedKl {
+        key: key.into(),
+        range: Some(range),
+        class: UnpairedKlClass::External,
+        seq_match: None,
+    };
+    let unpaired = vec![site("sc", (76, 79)), site("long", (10, 18))];
+    assert_eq!(akl_site_cores(&unpaired, 1, 0), vec![(76, 79)]);
+    assert_eq!(akl_site_cores(&unpaired, 3, 344), vec![(76, 79), (420, 423), (764, 767)]);
 }

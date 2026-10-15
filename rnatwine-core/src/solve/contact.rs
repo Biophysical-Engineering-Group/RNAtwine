@@ -1,4 +1,4 @@
-//! Point steric repulsion over a maintained Verlet neighbour list.
+//! Point steric repulsion over a maintained Verlet neighbor list.
 //!
 //! `ContactTerm` does not implement `Term` and is not attached to the solved energy; it stays available via `energy_gradient` for diagnostics.
 //!
@@ -101,7 +101,7 @@ pub enum DesignedMode {
     Floor,
 }
 
-/// Soft steric repulsion over a maintained neighbour list.
+/// Soft steric repulsion over a maintained neighbor list.
 ///
 /// Does not implement [`crate::solve::term::Term`]; cannot attach to an [`ElasticModel`]. Caching is a pure optimisation, checked by [`Self::verify_cache`].
 #[derive(Debug, Clone)]

@@ -27,7 +27,7 @@ pub const CONTACT_NEAR_ANG: f64 = 2.6;
 /// geometry explains one.
 pub const CONTACT_SEVERE_ANG: f64 = 2.2;
 
-/// Search radius (and grid cell width) of the neighbour grid, Angstrom; above
+/// Search radius (and grid cell width) of the neighbor grid, Angstrom; above
 /// [`CONTACT_NEAR_ANG`] so `closest_ang` is a real number on a clean structure.
 pub const CONTACT_SEARCH_ANG: f64 = 4.0;
 

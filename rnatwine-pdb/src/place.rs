@@ -120,7 +120,7 @@ pub const CHAIN_BOUND_PENALTY_ANG_PER_DEG: f64 = 1.0;
 /// stack that trips it is a coarse-geometry finding.
 pub const CHAIN_REJECT_RMS_ANG: f64 = 3.0;
 
-/// Objective value returned when `apply_bend` fails inside the minimisation; the error is
+/// Objective value returned when `apply_bend` fails inside the minimization; the error is
 /// raised after Powell returns.
 const CHAIN_FAIL_OBJ: f64 = 1.0e9;
 
@@ -861,9 +861,9 @@ struct Body {
     base: usize,
     /// The evaluated chain, at the parameters taken.
     chain: Chain,
-    /// C1' rmsd at the greedy start, before the joint minimisation.
+    /// C1' rmsd at the greedy start, before the joint minimization.
     rms_init: f64,
-    /// Powell's outcome for the joint minimisation.
+    /// Powell's outcome for the joint minimization.
     res: crate::powell::PowellResult,
 }
 
@@ -1258,7 +1258,7 @@ pub fn fit_residual(from: &[Vec3], to: &[Vec3]) -> f64 {
     (s / from.len() as f64).sqrt()
 }
 
-/// `run` with up to [`SOURCE_FLANK_SITES`] covalent neighbours on each side: the sites that
+/// `run` with up to [`SOURCE_FLANK_SITES`] covalent neighbors on each side: the sites that
 /// carry the run's source atoms.
 #[must_use]
 pub fn run_with_flanks(
@@ -1327,8 +1327,8 @@ pub fn place_graft(g: &Graft, placed: &Placed, pos_ang: &[Vec3]) -> Placed {
     out
 }
 
-/// Place unpaired nucleotides between two placed neighbours: one monomer per nucleotide on its
-/// relaxed C1' site, oriented toward the neighbours' P/O3' (not a torsion-closing builder).
+/// Place unpaired nucleotides between two placed neighbors: one monomer per nucleotide on its
+/// relaxed C1' site, oriented toward the neighbors' P/O3' (not a torsion-closing builder).
 pub fn place_linker(
     idx: &[usize],
     prev_nt: Option<usize>,

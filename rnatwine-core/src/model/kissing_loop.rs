@@ -77,9 +77,23 @@ pub fn akl_units(
     pairs: &[(usize, usize)],
     kissing_loops: &[KissingLoop],
 ) -> Vec<Vec<usize>> {
+    akl_arm_units(n, pairs, kissing_loops, &[])
+}
+
+/// [`akl_units`], and after them the arm of every half-declared site in `sites` (its
+/// four-nucleotide core, inclusive) that has the same bulge shape: a connector declared on one
+/// side only (a self-complementary aKL core) is braced as the halves of a declared loop are,
+/// joined or not. An arm a loop already lists (a site joined through that loop) is listed once.
+#[must_use]
+pub fn akl_arm_units(
+    n: usize,
+    pairs: &[(usize, usize)],
+    kissing_loops: &[KissingLoop],
+    sites: &[(usize, usize)],
+) -> Vec<Vec<usize>> {
     let akl: Vec<&KissingLoop> =
         kissing_loops.iter().filter(|k| k.pairs.len() == crate::model::akl_motif::N_BP).collect();
-    if akl.is_empty() {
+    if akl.is_empty() && sites.is_empty() {
         return Vec::new();
     }
     let norm = |a: usize, b: usize| (a.min(b), a.max(b));
@@ -92,33 +106,71 @@ pub fn akl_units(
             partner[b] = a;
         }
     }
-    let paired = |i: usize| partner[i] != usize::MAX;
-    let mut out = Vec::new();
+    let mut out: Vec<Vec<usize>> = Vec::new();
     for k in akl {
-        for (c0, c1) in [k.fwd_range, k.rev_range] {
-            if c1 >= n || c1 < c0 || c1 - c0 + 1 != crate::model::akl_motif::N_BP {
+        for core in [k.fwd_range, k.rev_range] {
+            out.extend(akl_arm_at(core, &partner));
+        }
+    }
+    for &core in sites {
+        if let Some(unit) = akl_arm_at(core, &partner) {
+            if !out.contains(&unit) {
+                out.push(unit);
+            }
+        }
+    }
+    out
+}
+
+/// The thirteen-nucleotide arm around one four-nucleotide core, sorted, or `None` when the
+/// unpaired run about it is not the aKL bulge (one nucleotide 5', four 3', closed on both sides
+/// by pairs to adjacent partners). `partner` is `usize::MAX` where unpaired.
+fn akl_arm_at((c0, c1): (usize, usize), partner: &[usize]) -> Option<Vec<usize>> {
+    let n = partner.len();
+    let paired = |i: usize| partner[i] != usize::MAX;
+    if c1 >= n || c1 < c0 || c1 - c0 + 1 != crate::model::akl_motif::N_BP {
+        return None;
+    }
+    if (c0..=c1).any(paired) {
+        return None;
+    }
+    let (mut lo, mut hi) = (c0, c1);
+    while lo > 0 && !paired(lo - 1) {
+        lo -= 1;
+    }
+    while hi + 1 < n && !paired(hi + 1) {
+        hi += 1;
+    }
+    if lo + 1 != c0 || hi != c1 + 4 || lo == 0 || hi + 1 >= n {
+        return None;
+    }
+    let (p5, p3) = (partner[lo - 1], partner[hi + 1]);
+    if p5.abs_diff(p3) != 1 {
+        return None;
+    }
+    let mut unit: Vec<usize> = (lo - 1..=hi + 1).chain([p5, p3]).collect();
+    unit.sort_unstable();
+    Some(unit)
+}
+
+/// The cores of the half-declared sites [`akl_arm_units`] reads, on every copy: each site whose
+/// declared range is exactly four nucleotides, shifted by `k * copy_nt` for copy `k` of
+/// `copies`. A half-declared site is read from the tile's own declaration, so an assembly lists
+/// it once per copy; the shape test, not this list, decides which arms are braced.
+#[must_use]
+pub fn akl_site_cores(
+    unpaired: &[crate::io::pyfurnace_pk::UnpairedKl],
+    copies: usize,
+    copy_nt: usize,
+) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for k in 0..copies.max(1) {
+        for u in unpaired {
+            let Some((a, b)) = u.range else { continue };
+            if b < a || b - a + 1 != crate::model::akl_motif::N_BP {
                 continue;
             }
-            if (c0..=c1).any(paired) {
-                continue;
-            }
-            let (mut lo, mut hi) = (c0, c1);
-            while lo > 0 && !paired(lo - 1) {
-                lo -= 1;
-            }
-            while hi + 1 < n && !paired(hi + 1) {
-                hi += 1;
-            }
-            if lo + 1 != c0 || hi != c1 + 4 || lo == 0 || hi + 1 >= n {
-                continue;
-            }
-            let (p5, p3) = (partner[lo - 1], partner[hi + 1]);
-            if p5.abs_diff(p3) != 1 {
-                continue;
-            }
-            let mut unit: Vec<usize> = (lo - 1..=hi + 1).chain([p5, p3]).collect();
-            unit.sort_unstable();
-            out.push(unit);
+            out.push((a + k * copy_nt, b + k * copy_nt));
         }
     }
     out
@@ -315,7 +367,7 @@ fn site(kl: &[(usize, usize)], s: Strand, k: usize) -> usize {
 /// controls append order (see [`append_edges`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KlEdge {
-    /// Lower-index endpoint as emitted (not normalised — edge order is part of the contract).
+    /// Lower-index endpoint as emitted (not normalized — edge order is part of the contract).
     pub u: usize,
     /// Other endpoint.
     pub v: usize,
@@ -1306,13 +1358,15 @@ pub fn add_kl_fixture(
 /// Rest lengths come from `pos`, so the term reads zero at built geometry. Must run BEFORE
 /// any force-capped term: that sizes `max_dev` to the edge list, and appending edges after
 /// leaves it short, failing with a broadcast error. An edge touching a `governed` site is
-/// not added: the motif cage already places that member.
+/// not added: the motif cage already places that member. `akl_sites` are half-declared aKL
+/// cores ([`akl_site_cores`]): their arms are braced as a declared loop's are, partner or not.
 #[allow(clippy::too_many_arguments)]
 pub fn add_kl_half_rigid(
     model: &mut ElasticModel,
     pos: &Positions,
     pairs: &[(usize, usize)],
     kissing_loops: &[KissingLoop],
+    akl_sites: &[(usize, usize)],
     k: f64,
     gap_open_nm: f64,
     all_halves: bool,
@@ -1320,7 +1374,7 @@ pub fn add_kl_half_rigid(
     governed: &BTreeSet<usize>,
 ) -> CageReport {
     // The hairpin and bKL halves, then each alpha kissing loop's arm as one unit.
-    let akl = akl_units(pos.len(), pairs, kissing_loops);
+    let akl = akl_arm_units(pos.len(), pairs, kissing_loops, akl_sites);
     let runs: Vec<Vec<usize>> =
         half_runs(pos, pairs, kissing_loops).into_iter().chain(akl.iter().cloned()).collect();
     if runs.is_empty() {
@@ -1328,8 +1382,13 @@ pub fn add_kl_half_rigid(
     }
 
     // EVERY half, not just the open ones: a KL is a rigid motif on the end of a
-    // flexible helix regardless of whether the loop has paired yet.
-    let mut target_nt: HashSet<usize> = HashSet::new();
+    // flexible helix regardless of whether the loop has paired yet. A half-declared aKL core
+    // whose arm matched has no partner to be open against, so it is always a target.
+    let mut target_nt: HashSet<usize> = akl_sites
+        .iter()
+        .filter(|&&(a, b)| akl.iter().any(|u| (a..=b).all(|i| u.binary_search(&i).is_ok())))
+        .flat_map(|&(a, b)| a..=b)
+        .collect();
     for kl in kissing_loops {
         if kl.pairs.is_empty() {
             continue;
@@ -1386,7 +1445,7 @@ pub fn add_kl_half_rigid(
 
 // ─── model mutation helpers ─────────────────────────────────────────────────
 
-/// Every edge on the model as a normalised `(min, max)` pair.
+/// Every edge on the model as a normalized `(min, max)` pair.
 pub fn normalised_edge_set(model: &ElasticModel) -> HashSet<(usize, usize)> {
     model.stretch.edges.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect()
 }

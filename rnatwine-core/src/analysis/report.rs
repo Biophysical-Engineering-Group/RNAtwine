@@ -2,7 +2,7 @@
 //!
 //! `kl_formed` is a twist-register test at [`TWIST_TOL_DEG`], not a distance test: a loop
 //! can close every rung gap and still read unformed if underwound.
-//! [`RelaxationReport::kl_split`] separates pre-closed loops from travelled ones.
+//! [`RelaxationReport::kl_split`] separates pre-closed loops from traveled ones.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -17,7 +17,7 @@ use crate::model::{RelaxationCase, Termination};
 use crate::solve::elastic::RelaxResult;
 use crate::solve::junction::stack_axis;
 
-/// Chain separation below which a close pair is a bonded neighbour, not a clash.
+/// Chain separation below which a close pair is a bonded neighbor, not a clash.
 pub const MIN_CHAIN_SEP: usize = 12;
 
 /// Reporting cutoff for the non-bonded pair list, nm.
@@ -61,7 +61,7 @@ pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
     Positions::from_rows(&moved)
 }
 
-/// The rotation carrying already-centred `src` onto already-centred `dst`:
+/// The rotation carrying already-centered `src` onto already-centered `dst`:
 /// `R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of `H = srcᵀ dst`.
 #[must_use]
 pub(crate) fn kabsch_rotation_pub(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
@@ -139,11 +139,11 @@ pub struct Clash {
     pub i: usize,
     /// Higher index.
     pub j: usize,
-    /// Centre-to-centre distance, nm.
+    /// Centre-to-center distance, nm.
     pub d_nm: f64,
 }
 
-/// Non-bonded nucleotide pairs closer than `cutoff_nm`, sorted by distance. Excludes chain neighbours within `min_chain_sep`, base-paired partners, and the immediate neighbourhood of a pair, which are legitimately close inside a duplex.
+/// Non-bonded nucleotide pairs closer than `cutoff_nm`, sorted by distance. Excludes chain neighbors within `min_chain_sep`, base-paired partners, and the immediate neighbourhood of a pair, which are legitimately close inside a duplex.
 ///
 /// `i + d` can be negative; arithmetic is done in `isize` so an out-of-range key fails to match rather than panicking.
 #[must_use]
@@ -560,7 +560,7 @@ pub struct RelaxationReport {
     pub converged: bool,
     pub termination: Termination,
     /// Final over starting L-infinity gradient norm ([`RelaxResult::grad_ratio`]):
-    /// how far the minimiser actually got, whatever the label says.
+    /// how far the minimizer actually got, whatever the label says.
     pub grad_ratio: f64,
     /// A `converged` that is not a minimum ([`RelaxResult::stalled`]): the
     /// function-reduction exit with the ratio above `solve::elastic::STALL_GRAD_RATIO`.
@@ -682,7 +682,7 @@ impl RelaxationReport {
         self.kl.len()
     }
 
-    /// Formed counts split by loop history: already paired in the export versus travelled, which
+    /// Formed counts split by loop history: already paired in the export versus traveled, which
     /// are different outcomes.
     #[must_use]
     pub fn kl_split(&self) -> KlSplit {
@@ -1075,7 +1075,7 @@ pub fn termination(message: &str, ok: bool, grad_norm: Option<f64>) -> Terminati
 }
 
 /// Per-nucleotide rotation carrying the built neighbourhood onto the new one: a Kabsch fit over
-/// a local window, the identity with fewer than three neighbours.
+/// a local window, the identity with fewer than three neighbors.
 #[must_use]
 pub fn local_rotations(
     pos_built: &Positions,

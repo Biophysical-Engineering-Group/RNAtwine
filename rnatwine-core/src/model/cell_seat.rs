@@ -1,6 +1,6 @@
 //! Seat a cell pyFuRNAce drew among carried cells on the carried nucleotides it bonds to.
 //!
-//! pyFuRNAce places a new cell by its join to one neighbour, so between cells that carry an
+//! pyFuRNAce places a new cell by its join to one neighbor, so between cells that carry an
 //! import's coordinates its other end can land nanometres from the nucleotide it bonds to.
 //! The cell keeps its shape and moves rigidly so the frames it expects at its ends (its
 //! dummy ends) fit those nucleotides on position and stacking normal. oxDNA units throughout.

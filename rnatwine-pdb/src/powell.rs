@@ -1,15 +1,15 @@
-//! Unbounded Powell minimisation, matching SciPy's `minimize(method="Powell")`.
+//! Unbounded Powell minimization, matching SciPy's `minimize(method="Powell")`.
 //!
-//! Reproduces SciPy's driver, line search, Brent scalar minimiser, and bracket routine in the same order with the same constants and tie-breaks, so results match bit-for-bit.
+//! Reproduces SciPy's driver, line search, Brent scalar minimizer, and bracket routine in the same order with the same constants and tie-breaks, so results match bit-for-bit.
 //!
 //! Bounds are not implemented: callers pass none, so bounded code paths are absent.
 //!
 //! Long-form notes: docs/numerics.md
 
-/// Outcome of a Powell minimisation.
+/// Outcome of a Powell minimization.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PowellResult {
-    /// The minimiser.
+    /// The minimizer.
     pub x: Vec<f64>,
     /// The objective there.
     pub fun: f64,

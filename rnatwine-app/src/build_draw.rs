@@ -1,7 +1,7 @@
 //! Turning a [`Scene`] into GPU instances: the representation layer.
 //!
 //! [`build`] is a pure function of `(scene, options)`. The built geometry is drawn
-//! as a thin pale-grey backbone behind the relaxed structure in the same frame,
+//! as a thin pale-gray backbone behind the relaxed structure in the same frame,
 //! toggled by [`ViewOptions::show_built`].
 //!
 //! Long-form notes: docs/app.md
@@ -14,16 +14,16 @@ use rnatwine_run::scene::{BondKind, ColourMode, Scene};
 /// Everything the user can toggle about the picture.
 #[derive(Debug, Clone)]
 pub struct ViewOptions {
-    /// Which scalar drives the nucleotide colour ramp.
+    /// Which scalar drives the nucleotide color ramp.
     pub colour_mode: ColourMode,
     /// Draw base-pair rungs.
     pub show_rungs: bool,
-    /// Draw KL bonds (thick, colour-coded by outcome).
+    /// Draw KL bonds (thick, color-coded by outcome).
     pub show_kl: bool,
-    /// Draw undeclared bKL bonds in their own colour; distinguishes them from
+    /// Draw undeclared bKL bonds in their own color; distinguishes them from
     /// ordinary rungs, which they would otherwise be indistinguishable from.
     pub show_bkl: bool,
-    /// Draw crossovers in their own colour.
+    /// Draw crossovers in their own color.
     pub show_crossovers: bool,
     /// Overlay the built geometry as a pale backbone.
     pub show_built: bool,
@@ -285,7 +285,7 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
 /// `(index, distance along ray)`.
 ///
 /// CPU fallback for picking (used by headless tests): tests distance to the
-/// sphere centre, so it can select a nucleotide hidden behind a nearer one.
+/// sphere center, so it can select a nucleotide hidden behind a nearer one.
 #[must_use]
 pub fn pick_cpu(scene: &Scene, origin: Vec3, dir: Vec3, tolerance: f32) -> Option<(u32, f32)> {
     let dir = normalize_or(dir, [0.0, 0.0, -1.0]);

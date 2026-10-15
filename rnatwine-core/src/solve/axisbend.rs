@@ -160,6 +160,16 @@ impl AxisBendTerm {
         }
     }
 
+    /// Append another term's windows, built on other stacks (or on other rest coordinates) with
+    /// the same stiffness, so one term restrains both sets.
+    pub fn append(&mut self, other: Self) {
+        let n = self.windows.len() + self.dropped.len();
+        self.windows.extend(other.windows);
+        self.steps.extend(other.steps);
+        self.rest.extend(other.rest);
+        self.dropped.extend(other.dropped.into_iter().map(|(i, d)| (i + n, d)));
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.windows.len()

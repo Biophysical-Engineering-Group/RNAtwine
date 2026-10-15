@@ -306,7 +306,8 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `assembly_reference` retired, `assembly_strain_report` (the free copy's solve made
     // skippable): 164. `kl_break_test`, `kl_break_per_copy`, `kl_break_dg_scale` (loops that
     // can break): 167. `assembly_belt_chord` (a belt keeping the join fit's chord): 168.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 168);
+    // `assembly_join_stack` (duplex joins between copies stacked across their nicks): 169.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 169);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -371,8 +372,9 @@ fn no_field_of_flags_is_missing_from_the_table() {
     // + seat_drawn_cells: 114, + assembly_symmetric: 115, + assembly_belt,
     // assembly_belt_radius_nm: 117, + kl_cage_ramp_converge: 118, + clasp_joins: 119;
     // - assembly_reference, + assembly_strain_report: 119; + kl_break_test,
-    // kl_break_per_copy, kl_break_dg_scale: 122; + assembly_belt_chord: 123.
-    assert_eq!(fields.len(), 123, "the in-scope flag count moved");
+    // kl_break_per_copy, kl_break_dg_scale: 122; + assembly_belt_chord: 123;
+    // + assembly_join_stack: 124.
+    assert_eq!(fields.len(), 124, "the in-scope flag count moved");
 }
 
 #[test]
@@ -491,9 +493,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        121,
-        "rendered {} keys; 121 in-scope flags render unconditionally \
-             (123 minus the two reference paths, which are None here)",
+        122,
+        "rendered {} keys; 122 in-scope flags render unconditionally \
+             (124 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -501,7 +503,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 123);
+    assert_eq!(f.to_toml_table().len(), 124);
 }
 
 #[test]

@@ -1154,3 +1154,76 @@ fn a_walk_start_that_overlaps_nothing_is_left_as_placed() {
             .collect();
     assert!(clear_walk(&Positions::from_rows(&rows), 20, &placement, &poses, &[], &[]).is_none());
 }
+
+#[test]
+fn a_joined_self_complementary_alpha_core_is_caged_and_braced_like_a_complementary_loop() {
+    // Two duplexes with a nine-nucleotide bulge each (G core CAAU); bulge 1's core CCGG is
+    // declared on one side only, as a self-complementary aKL connector is.
+    const M: usize = 54;
+    let mut pairs = Vec::new();
+    for base in [0usize, 27] {
+        for k in 0..3 {
+            pairs.push((base + k, base + 26 - k));
+            pairs.push((base + 12 + k, base + 23 - k));
+        }
+    }
+    pairs.sort_unstable();
+    let mut seq: Vec<char> = vec!['A'; M];
+    for (i, c) in "GCCGGCAAU".chars().enumerate() {
+        seq[3 + i] = c;
+    }
+    let rows: Vec<[f64; 3]> = (0..M)
+        .map(|i| [0.6 * (i % 27) as f64, 2.0 * (i / 27) as f64, 0.1 * (i % 4) as f64])
+        .collect();
+    let com = Positions::from_rows(&rows);
+    let conf = Configuration {
+        com: com.clone(),
+        a1: com.clone(),
+        a3: com.clone(),
+        box_size: [100.0, 100.0, 100.0],
+        time: 0.0,
+    };
+    let mut pkf = pk::PseudoknotFile {
+        sequence: Some(seq.iter().collect()),
+        structure: Some(".".repeat(M)),
+        ..Default::default()
+    };
+    pkf.incomplete.push((
+        "sc".to_string(),
+        pk::RawPkEntry { ind_fwd: vec![(4, 7)], e: Some(-6.0), ..Default::default() },
+    ));
+    let tile = CaseInputs {
+        conf,
+        pairs,
+        pkf,
+        strands: Strands::single(M),
+        strand_notices: Vec::new(),
+        export: None,
+        export_notices: Vec::new(),
+        unstacked_loops: Vec::new(),
+    };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "sc".into() },
+            b: JoinSite { copy: 1, site: "sc".into() },
+        }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let (inputs, plan) = replicate(&tile, &spec, register_opts(false)).expect("a palindromic join");
+    // Its four core pairs take the aKL entry of the library, not the duplex register.
+    assert!(plan.motif_sources.iter().any(|s| s.contains("aKL")), "{:?}", plan.motif_sources);
+    assert!(inputs.unstacked_loops.is_empty());
+    let join = inputs.pkf.kissing_loops.iter().find(|k| k.key == "sc#0->sc#1").expect("join");
+    assert_eq!(join.pairs.len(), crate::model::akl_motif::N_BP);
+    // Both arms are braced as thirteen-nucleotide units, as a declared loop's are.
+    let units =
+        crate::model::kissing_loop::akl_units(2 * M, &inputs.pairs, &inputs.pkf.kissing_loops);
+    let arm = |off: usize| {
+        let mut v: Vec<usize> = (2..=12).chain([23, 24]).map(|i| i + off).collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(units, vec![arm(0), arm(M)]);
+}

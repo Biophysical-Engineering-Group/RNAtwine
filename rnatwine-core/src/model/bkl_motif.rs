@@ -1,9 +1,9 @@
-//! The deposited branched kissing-loop motif (PDB 8TVZ) on the centre-of-mass footing: 24
+//! The deposited branched kissing-loop motif (PDB 8TVZ) on the center-of-mass footing: 24
 //! coarse sites, their all-pairs cages, and the scoring references of a bKL under
 //! `kl_bkl_motif`. The J half is a bulge in a kinked helix: C3 (3' of it) is coaxial with the
 //! loop, C5 (5' of it) leaves at 118 degrees and is caged at [`K_BKL_BRANCH`], not `k_kl`.
 //!
-//! Every rest length is a distance between centre-of-mass sites; C1' is provenance.
+//! Every rest length is a distance between center-of-mass sites; C1' is provenance.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -184,7 +184,7 @@ pub const BKL_MOTIF_C5_SPREAD_ANG: f64 = 2.44;
 /// Off-round so no stiffness selector's match window reaches it.
 pub const K_BKL_BRANCH: f64 = 975.5;
 
-/// Distance between two motif sites on the centre-of-mass footing, nm (plain arithmetic, no FMA).
+/// Distance between two motif sites on the center-of-mass footing, nm (plain arithmetic, no FMA).
 #[must_use]
 pub fn site_dist(a: usize, b: usize) -> f64 {
     let (p, q) = (BKL_MOTIF_COM_SITES_NM[a], BKL_MOTIF_COM_SITES_NM[b]);
@@ -202,7 +202,7 @@ pub fn ext_site(a: usize) -> [f64; 3] {
     }
 }
 
-/// Distance between two extended motif sites on the centre-of-mass footing, nm; equal to
+/// Distance between two extended motif sites on the center-of-mass footing, nm; equal to
 /// [`site_dist`] for two baked sites.
 #[must_use]
 pub fn site_dist_ext(a: usize, b: usize) -> f64 {
@@ -291,7 +291,7 @@ pub fn rung_nm() -> f64 {
     (0..N_BP).map(|k| site_dist(k, N_BP + k)).sum::<f64>() / N_BP as f64
 }
 
-/// The 12 loop sites, centred, in the register term's row order (the design's forward
+/// The 12 loop sites, centered, in the register term's row order (the design's forward
 /// half then its reverse half), for a loop whose hairpin half is `hairpin`.
 #[must_use]
 pub fn register_template(hairpin: Strand) -> Vec<[f64; 3]> {
@@ -412,7 +412,7 @@ pub fn loop_nucleotides(kl_pairs: &[(usize, usize)], hairpin: Strand) -> Vec<usi
 }
 
 /// Every edge of the 24-site cage that involves a non-loop site, for one bKL: loop-to-loop
-/// edges are the loop template's, edges already on the model (`have`, normalised) are skipped,
+/// edges are the loop template's, edges already on the model (`have`, normalized) are skipped,
 /// rest lengths are motif distances, and edges touching a C5 site take [`K_BKL_BRANCH`], every
 /// other edge `k`.
 #[must_use]

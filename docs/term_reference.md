@@ -56,10 +56,10 @@ its bend, twist and groove phase against a target fragment. Distinct from
   axis; an SVD-fitted axis introduces a spurious bend. The axis is read off the skew part of
   `M - I`; `AXIS_PT` is the minimum-norm solution of the rank-2 system (solved in the plane
   orthogonal to the axis, `min_norm_solve`), and any other convention moves `apply_twist`'s
-  rotation centre.
+  rotation center.
 - **Bend axis sign** (`oriented_bend_axis`): the principal axis is oriented along strand A's
   5'->3' direction, because `apply_bend` is not symmetric under flipping it (it selects which
-  end the centreline integrates from and which face `phase0_deg` picks).
+  end the centerline integrates from and which face `phase0_deg` picks).
 - **Padding.** `build_bent` builds `PAD_5P_NT` (4) extra 5' nucleotides, scales the bend by
   padded/original length, then trims them, so the arc-end taper is outside the kept region.
   Change `PAD_5P_NT` only together with `PAD_5P_SEQ`.
@@ -86,8 +86,8 @@ its bend, twist and groove phase against a target fragment. Distinct from
   `d = sign(det(Vᵀ Uᵀ))`, with V from the SVD of `H` and U from the SVD of `Hᵀ`: the shortcut
   `u_k = H v_k / sigma_k` loses orthonormality when `H` is near-singular.
 - `local_rotations` gives each nucleotide the Kabsch rotation of its neighbourhood
-  (`window` backbone neighbours either side plus its partner's window; identity below three
-  neighbours). Orientation vectors are not derivable from positions but transform with the
+  (`window` backbone neighbors either side plus its partner's window; identity below three
+  neighbors). Orientation vectors are not derivable from positions but transform with the
   local frame, so written `.dat` files rotate them.
 - `kl_antiparallel` is the dot product of the two loop halves' axes (near -1 when formed),
   each oriented along its own strand's nucleotide-index direction, not by pair-list position.
@@ -99,7 +99,7 @@ its bend, twist and groove phase against a target fragment. Distinct from
 
 `AbRow` is one design under one arm: all four report metrics plus per-KL gaps, since
 formed/total alone cannot tell a closed loop from one that fails the twist check.
-`out_of_plane` (third singular value of centred coordinates over `sqrt(N)`) is a fidelity
+`out_of_plane` (third singular value of centered coordinates over `sqrt(N)`) is a fidelity
 measure only, not a ranking of plausibility.
 
 ### `analysis/kl_break.rs`, `model/kl_release.rs`, `rnatwine-run/src/klbreak.rs`: loops that can break
@@ -107,7 +107,7 @@ measure only, not a ranking of plausibility.
 `kl_break_test` (off) asks, after the relax, whether each closed kissing loop holds. A loop's
 **release** is the elastic energy that drops when it is let go: the structure is relaxed again
 warm, under the final model (`Flags::final_stage`, `quick_start`, no free copy for the strain
-figure, the junction state the relax kept), once as it is and once with the loop RELEASED,
+figure, the junction state the relax kept), once as it is and once with the loop released,
 and the release is the difference. The loop **breaks** when the release exceeds
 `kl_break_dg_scale x |dG| x KCAL_PER_MOL_TO_PN_NM` (6.9477 pN·nm per kcal/mol). A broken loop
 re-closes when closing it again, from the structure it last held in, would cost less. Each
@@ -123,8 +123,8 @@ from the changed structure, until no change passes (at most `2 x groups + 1` rou
   coupling across the loop and nothing else. Opening the loop by its role instead drops its
   pairs at build and returns the stem ends to built rests where the motif cage had set them:
   on the single tiles that alone moved stretch by 26-32 pN·nm, against releases of 18-38
-  pN·nm. A loop whose two sides share a nucleotide (both halves on one helix) is reported NOT
-  TESTED and left closed.
+  pN·nm. A loop whose two sides share a nucleotide (both halves on one helix) is reported
+  `NOT TESTED` and left closed.
 - **Groups.** On an exactly symmetric assembly (`state.symmetry`) a loop is tested in every
   copy at once, keyed by `base_key` (copy markers stripped: `3#2` -> `3`, `1#0->1#1` -> `1->1`),
   against `n x |dG|`, and the re-relaxes keep the symmetry. `kl_break_per_copy` tests each
@@ -180,7 +180,7 @@ between good and defective crossovers. The adopted `deposit` path is in
 ### `pyfurnace_pk.rs`: kissing-loop connectivity
 
 Kissing-loop connectivity comes from the `.txt` export, never from geometry: a
-nearest-neighbour search on coordinates can pick the wrong register. `read_pseudoknots`
+nearest-neighbor search on coordinates can pick the wrong register. `read_pseudoknots`
 parses the `Pseudoknots info:` dict (`{'key': {'ind_fwd': [(a, b)], 'ind_rev': [(c, d)],
 'E': -8.5, 'dE': 0.5}, ...}`, file order preserved; only the first range per side is used)
 and the dot-bracket line.
@@ -227,7 +227,7 @@ fewer than three header lines is `Error::Format`.
 Its orientation frame is one copy as built, `RelaxationCase::copy_frame`: the design after its
 layout repair, and for an assembly in its junction state, before any copy is placed. Each copy's
 rotations are fitted from that frame onto the copy's own relaxed rows, with only the pairs
-inside the copy as neighbours, so a copy's placement cannot enter its vectors. A copy's
+inside the copy as neighbors, so a copy's placement cannot enter its vectors. A copy's
 built geometry would not do: it is placed and turned, not the frame the
 template's vectors belong to (on a dimer whose second copy sits turned 180 degrees,
 copy 0's vectors put 45% of copy 1's stem nucleotides' `a1` toward their partners; the
@@ -287,7 +287,7 @@ splayed, partly zipped loop as closed.
   dot-bracket on `RelaxationCase::unpaired_loops`: `External` (range not bracket-paired, the
   ordinary case) or `PartnerInStructure` (the model omits an interaction the dot-bracket
   declares; the report says so). No partner is invented.
-- **Termination.** `abnormal` after zero iterations carries no ITERATION LIMIT text.
+- **Termination.** `abnormal` after zero iterations carries no `ITERATION LIMIT` text.
   L-BFGS-B also reports `abnormal` when started at a stationary point, so
   `Termination::classify` reads the gradient: `abnormal` with a small gradient is converged.
 
@@ -332,16 +332,16 @@ rest lengths are in [physics.md](physics.md).
 
 ### `model/bending.rs`: bending a point cloud
 
-- `bend_weights(n_bp, min_frac, minor_phase_deg)`: per-step compliance, normalised to 1;
+- `bend_weights(n_bp, min_frac, minor_phase_deg)`: per-step compliance, normalized to 1;
   `min_frac = 1` is isotropic, smaller values concentrate bending on one face with period
   `BP_PER_TURN`. At 11 bp per turn the grid never lands on the minor-groove minimum, so the
   realised anisotropy falls short of `1 / min_frac`.
-- `centreline` returns the cumulative tangent angle and the 2-D bent centreline, arc length
+- `centreline` returns the cumulative tangent angle and the 2-D bent centerline, arc length
   between points exactly `rise`. The first tangent is at `theta[1]` (there is no chord before
   the first point).
 - `apply_bend` estimates the axis by PCA, rotates it to `+z`, applies `phase0_deg` about it to
   choose the bending face, and maps each point by the local frame interpolated at its own `z`.
-  The centreline is isometric; the point map shears a base pair slightly (its two nucleotides
+  The centerline is isometric; the point map shears a base pair slightly (its two nucleotides
   sit at different `z`). The sample grid is sized `n_bp + 2` (`+1` would clamp the last
   point's weight to 0 and displace it at zero bend); `zmin` is added back after integrating
   `c`. Zero bend returns the input unchanged.
@@ -394,7 +394,7 @@ caged. `RelaxationCase::cage` (`CageCoverage`) records which loops were caged, w
 closed at build, and why any was left uncaged; the CLI prints it.
 
 The same coordinates supply, through `KlMotifRefs` on `RelaxationCase::kl_motif`, the
-register/pose Kabsch template (`register_template`, 12 centred rows,
+register/pose Kabsch template (`register_template`, 12 centered rows,
 `RegisterTemplates.source = "motif"`), the formed test's reference profile
 (`rung_angle_profile`: 0 / 28.6 / 58.9 / 86.7 / 113.2 / 133.2 deg under `kl_geometry`'s
 unsigned rung angle) and the gap target (`rung_nm`, 1.029 nm). `report::check` takes them
@@ -523,7 +523,7 @@ B14).
 - *Footing map.* The deposit's ordinary stems (fray excluded) fit the five-parameter duplex at
   r = 8.3964 A, delta 83.49 deg, rise 3.049 A, twist 28.37 deg, stagger -2.847 A, against
   the model's 7.553 A / 81.39 deg / 2.800 A / 32.730 deg / -2.732 A: a radial scale of
-  0.899550, applied in the local frame of a three-pair window centred on each pair so it
+  0.899550, applied in the local frame of a three-pair window centered on each pair so it
   follows the bend (window residual 0.65 A mean, 1.18 A worst; sites move 0.84-0.90 A). Checks:
   the ordinary stem rung reads 11.54 A against a measured 11.487 +/- 0.457, the backbone step
   5.12 A against 5.134 +/- 0.233. The kissing rung is 10.3980 A (+0.1765 A against A-form,
@@ -591,8 +591,8 @@ Helix roles are read off the pair list by sequence (`terminal_sites`), never by 
 by the stem-I rule; C5 the first paired nucleotide within `KL_STEM_MAX_GAP` 5' of J6, C3 the
 first 3' of J1, their partners consecutive on the opposite strand (`C3's partner + 1 ==
 C5's partner`). A bracket-classified bKL whose roles do not resolve stays on the KL motif,
-recorded in `CageCoverage::bkl_fallback` and printed as `classified as a bKL but LEFT ON THE
-KL MOTIF: <why>`. A bKL with a pair count other than 6 is refused (roles are read off J1 and
+recorded in `CageCoverage::bkl_fallback` and printed as
+`classified as a bKL but LEFT ON THE KL MOTIF: <why>`. A bKL with a pair count other than 6 is refused (roles are read off J1 and
 J6). With no structure line nothing is classified (`CageCoverage::bkl_note`).
 
 For a mapped bKL the 12-site cage (`loop_template(hairpin)`), the register/pose template
@@ -605,7 +605,7 @@ at `K_BKL_BRANCH` (`WeldCageReport { motif: "bKL", ... }`). The CLI tags per-loo
 
 `HALF_NT_ACCEPTED` (9 or 6 nt) is the motif's account of the halves: the hairpin half carries
 three flank nucleotides (9), the bulge half none (6). `coaxstack::coax_links` drops, at a
-degree-3 segment, the neighbour least along the segment's axis; under this motif that is C5
+degree-3 segment, the neighbor least along the segment's axis; under this motif that is C5
 (|cos 118 deg| = 0.47 against 0.97 and 0.98). Standard KLs are untouched by the flag.
 `kl_bkl_motif = false` under the motif template puts every loop on the KL motif, for
 comparison.
@@ -695,7 +695,11 @@ loop carries no stack edges (its rungs and diagonals would cement it open).
   An alpha kissing loop (four pairs) is braced arm by arm as a thirteen-nucleotide unit,
   its nine-nucleotide bulge with the two closing pairs (`akl_units`, the exporter's template
   span), with no flank released: the whole bulge is the motif. Open or closed, every arm is
-  braced; a role decides a loop's pairs, never its shape. The unit is not welded to the stacks
+  braced; a role decides a loop's pairs, never its shape. A half-declared site whose declared
+  range is a four-nucleotide core in the same bulge (a self-complementary aKL connector, which
+  the dot-bracket cannot pair) is braced the same way on every copy, partner or not
+  (`akl_arm_units`, `akl_site_cores`); joined through `assembly_palindromic_sites`, its arm is
+  the join's half and is listed once. The unit is not welded to the stacks
   beyond it (`add_kl_fixture` sees hairpin and bKL halves only): a bulge sits mid-helix, and a
   weld both ways would stiffen the helix through it.
 - `append_edges` keeps all four per-edge arrays the same length and appends uncapped (`inf`).
@@ -739,7 +743,7 @@ step and the observables reach the solved model; `axial_struts`, `radial_struts`
   `K_COAXIAL` = 3.0e4 (a junction is where the structure may flex).
 - `seam_braces` brace pairs that stack geometrically but not in register (at a seam the helix
   hands off to a different partner strand, so the builder's register test fails and the pair
-  has a bare rung). A candidate is within `max_rise_nm` of a braced neighbour with rungs
+  has a bare rung). A candidate is within `max_rise_nm` of a braced neighbor with rungs
   within `max_angle_deg`; the brace makes a rigid tetrahedron. Unformed loop pairs go in
   `exclude_pairs`. `SEAM_MAX_RISE_NM` (0.45) is a rung-midpoint separation, not an A-form
   rise. `add_seam_braces` with `k_brace = None` uses the maximum existing stiffness and drops
@@ -777,6 +781,16 @@ twist step.
   angles (`ElasticModel::append_bend_triples`); and one merged pair run per seam chain for the
   twist term, so the seam step and the one-turn chords across it are restrained. Every other
   term and the report keep the original segments.
+- **Joins between copies** (`assembly_join_stack`, off by default). A duplex join between
+  copies (`AssemblyPlan::unstacked_loops`) is one more segment, and `joint_seams` finds its two nicks by topology: a covalent step within
+  one molecule, not a crossover, from the join's end pair into a stem's end pair. A design
+  seam keeps its segment end. The joint seams take the same diagonals and bending triples, and
+  the twist, curvature and axis-bend terms merge them into runs (`pipeline::JointStack`). Every
+  record across a join rests on `seated_frame`, the run's copies posed so that each join it
+  crosses sits on its ideal A-form duplex. A join the phase gate reads open where the solve
+  starts (`phase_free_loops`) waits, as its cage does, for a solve from the formed join. The
+  report's `joint seams` line counts them. It is off by default because closed tubes regress
+  with it on: they relax to higher energies, and some end far from a minimum.
 - An existing diagonal is not doubled (counted); a seam inside one KL-coaxial stem run is left
   to that term (counted); the coaxial-junction strut stays. The CLI reports it on one
   `coaxial seams` line.
@@ -901,11 +915,11 @@ comes from `kl_release_flank` plus the linker rest (`solve::kllinker`), not from
 ### `capsule.rs`: capsule steric exclusion
 
 Volumetric exclusion between helices as chains of capsules (cylinders with hemispherical
-caps) along each smoothed helix centreline, energy `0.5 k (R - d)^2` in the segment-segment
+caps) along each smoothed helix centerline, energy `0.5 k (R - d)^2` in the segment-segment
 distance, monotone in separation. It is the only steric term in the solved energy (point
 repulsion is non-monotone and can reach zero cost when helices interpenetrate).
 `uncovered_runs` finds backbone no helix capsule covers (unpaired runs, and segments shorter
-than `min_bp`, which have no reliable centreline but occupy space), each run within one strand
+than `min_bp`, which have no reliable centerline but occupy space), each run within one strand
 (`CapsuleData::strand_starts`): read by index alone, the free 3' end of one molecule and the
 free 5' end of the next made one run, and an assembly carried a 0.3 nm capsule from each copy's
 3' end to the next copy's 5' end (10-18 nm across one three-copy ring, 829 eligible pairs) but none
@@ -915,8 +929,8 @@ from the last copy back to the first;
 nucleotide positions; a single nucleotide gets a zero-length capsule; each run its own
 synthetic helix index).
 
-- `smoothing_matrix` is a centred moving average (window forced odd) with edge clamping, a
-  clamped index hit twice getting twice the weight; this keeps the centreline from bending
+- `smoothing_matrix` is a centered moving average (window forced odd) with edge clamping, a
+  clamped index hit twice getting twice the weight; this keeps the centerline from bending
   outward at the ends.
 - **Eligibility** (`eligible_pairs`, the one rule every rebuild uses): different helix, no
   shared nucleotides, more than `MIN_NT_SEPARATION` apart along the backbone (nucleotides on
@@ -978,7 +992,7 @@ solve cannot relieve it from the built geometry: the final relax went from 246 i
   `TURN_BP` = 11 (one turn cancels the midpoint spiral); `NT_PER_STRAND_CAPSULE` = 2 (one
   backbone step, so a flexible strand's capsule does not cut corners); `K_CYL` = 6000 pN/nm,
   matched to `K_REP_DEFAULT` so a volume overlap and a point clash are priced comparably;
-  `MIN_NT_SEPARATION` = 6 (coaxial neighbours along the strand touch end to end).
+  `MIN_NT_SEPARATION` = 6 (coaxial neighbors along the strand touch end to end).
 - Monotonicity is tested: point repulsion costs 78.8 kT at 1.8 nm and 0.0 at 1.2 nm between two
   interdigitating duplexes; this term is closer-is-costlier throughout. For the
   finite-difference regimes see [numerics.md](numerics.md).
@@ -1038,7 +1052,7 @@ cannot be attached to the solved `ElasticModel`. It remains usable through
   excluded (bonded, paired, duplex neighbourhood). The floor is always quadratic.
 - Exactly coincident nucleotides are nudged onto a definite axis, not dropped (a divergent
   potential would otherwise score superposition as free). The gradient is `dE/dx`, not the
-  force. The neighbour cache is a pure optimisation (`verify_cache`).
+  force. The neighbor cache is a pure optimisation (`verify_cache`).
 - Scale: at `k = 50` a total overlap costs 4.41 pN*nm (1.03 kT), less than the 4.4 kT of a
   5 deg/bp bend of an 11-bp stack, so a quadratic contact at that stiffness makes clashing the
   rational choice. Constants are in [physics.md](physics.md).
@@ -1082,7 +1096,7 @@ formed loops.
   (k = 409) hit 64/94 while the band (k = 1235) hit 39/94. The band only pushes crossovers to
   the nearest edge, and with the cap far-outside crossovers feel almost nothing. Its premise
   (84% of angle variance is between sites) stands, but acting on it needs per-crossover rests.
-  The adopted path runs with the band on (`crossover_band`), which is the reproduced behaviour.
+  The adopted path runs with the band on (`crossover_band`), which is the reproduced behavior.
   `NATURAL_BEND_LO_DEG` (8.2) and the upper edge are the 10th-90th percentile bend over
   sheet/bundle RNA crossovers, excluding PX-type crossovers (a different, non-parallel
   motif).
@@ -1163,7 +1177,7 @@ from the coarse sites alone. Three constructions stack:
 
 The reading is the angle between two combs one step apart, as `2 asin(|u - v| / 2)` (finite
 derivative at zero, where an undeformed stack sits). `CURV_WINDOW_BP` = 6 pairs; a reading
-belongs to the step between the combs' centres, so the outermost two steps carry none and a
+belongs to the step between the combs' centers, so the outermost two steps carry none and a
 stack under 6 bp is unrestrained. Calibration on the model's own built geometry (35-bp stack,
 24 bend-plane phases):
 
@@ -1182,7 +1196,7 @@ stack length because the window is fixed.
 **`curvature_scale`** sets how far apart the two combs sit. `per_step` compares adjacent
 combs (high-pass). `coherent` (default for the wall) reads one `CURV_COHERENT_WINDOW_BP` = 11
 pair window (one turn at 32.73 deg) and takes the angle between its outermost combs over the 6
-steps between their centres: the per-step rotation vectors telescope to that endpoint
+steps between their centers: the per-step rotation vectors telescope to that endpoint
 difference, so incoherent scatter cancels and a coherent bend does not. Same threshold and
 ceiling at both scales. Coherent gives up a little gain at high bend rates for a 3-4x tighter
 phase spread and 7.2x rejection of site scatter, and restrains only stacks of 11 bp or more.
@@ -1274,7 +1288,7 @@ stage.
 
 **Stiffness.** `K_CURV` and the reason the term exists are in [physics.md](physics.md).
 
-### Why the flag ships OFF
+### Why the flag ships off
 
 `curvature_wall` defaults to false. On six of the eight panel designs it does what it was built
 for: maximum per-step curvature falls from 12-82 deg/step to 1.39-1.53, no window stays above
@@ -1372,7 +1386,7 @@ deposits, split by pairing, give `k = kT / var`:
 A real linker step is about 1.8x softer than a helical one (525 against 925 pooled), not free;
 0.568 is the ratio of the pooled variances, and the ceiling is the larger unpaired 99th
 percentile. These absolute figures are all well **below** `K_BACKBONE` (2631 pN/nm) for both
-classes, and that is not a licence to lower it: a coarse backbone edge is a virtual COM
+classes, and that is not a license to lower it: a coarse backbone edge is a virtual COM
 distance that varies because sugar-phosphate torsions rotate, not because anything stretches.
 The inextensible constraint is the atomistic O3'-P bond, which the coarse model does not
 represent.
@@ -1389,7 +1403,7 @@ lists the slots explicitly (so the borrow checker sees disjoint borrows), in `TE
 list, so "is the twist term on?" is a field, and no `contact` slot. An all-zero-stiffness bend
 set skips the bend loop (the `1/sin` factor could make a zero gradient NaN). `per_vertex` is not a
 partition of the total: only stretch, bending and the point contact are split (each triple's
-energy shared equally over its vertices), so object terms are missing from it and the colouring is
+energy shared equally over its vertices), so object terms are missing from it and the coloring is
 truss strain.
 
 The slots and why each is needed:
@@ -1545,7 +1559,7 @@ Helical stacks as rigid bodies, compliance in junctions, crossovers and unpaired
 in the list, and a symmetric map would merge runs that must stay separate (duplicate keys: last
 wins). `RigidModel`, `build_rigid` and `relax_rigid_q` are reached from the fold only through
 `stage_positions` under `rigid_stage` (off); `dombend` reuses the SO(3) helpers and
-`attach_free_to_bodies`. The reduced solve minimises the same `ElasticModel` energy on the design's
+`attach_free_to_bodies`. The reduced solve minimizes the same `ElasticModel` energy on the design's
 own rests (a restriction, not a second physics); the reduced vector is six numbers per body plus
 three per free nucleotide (per-nucleotide pre-alignment tears backbones). `so3_exp` uses
 `I + K + K^2/2` below `|w| = 1e-9`. `build_rigid`'s `merge_stacked` tests sequence adjacency, so
@@ -1565,11 +1579,11 @@ the straight line with equal first and second derivatives and saturates at
 stack bent past it (L-BFGS here takes no bounds; the Python prototype used a box at 5). The
 limit is where the bend map stops giving a helix the relax can take on, measured on ideal
 duplexes of 4 to 16 bp: at 15 deg/bp backbone steps stay within 0.86-1.28 of unbent and
-non-neighbouring sites at 0.52 of their closest approach or more; by 20 an 11-bp stack curls
+non-neighboring sites at 0.52 of their closest approach or more; by 20 an 11-bp stack curls
 onto itself (closest approach 0.31; 0.27 at 16 bp). It is not `bending::MAX_DEG_PER_BP` (5), where width and contour errors reach
-about 1%. Unbounded, the drive took a one-pair edit of 6HB-C to 71 deg/bp and its relax failed;
-6HB-C itself uses 12.4 and hinged designs such as the closed triangle under 2.2, so the knee
-leaves the latter exactly as they were. The algebraic curve rather than `tanh`: its slope falls
+about 1%. Unbounded, the drive took a one-pair edit of a test tile to 71 deg/bp and its relax failed.
+That tile itself uses 12.4, and hinged designs such as the closed triangle stay under 2.2, so
+the knee leaves the latter exactly as they were. The algebraic curve rather than `tanh`: its slope falls
 off as a power, so a stack whose parameter has run past the limit is still pulled back. The model holds its own copy of the network,
 so no rest is recomputed from a reduced iterate. The bend model is written in Angstrom
 (`ANG_PER_NM` converts both ways).
@@ -1626,7 +1640,7 @@ perpendicular to a unit chord `uhat` and read `phi = atan2(uhat . (v1 x v2), v1 
 - `midpoint` (legacy): the chord between the step's own rung midpoints, tilted by the midpoint
   spiral, reading 37.2 deg/step on built stems whose true twist is 32.3 (`TWIST_OBS_GAIN` =
   1.4312). Stacks under `MIN_STACK_BP` (3) are unrestrained.
-- `one_turn` (adopted): the chord between midpoints `ONE_TURN_STEPS` = 11 apart, centred on the
+- `one_turn` (adopted): the chord between midpoints `ONE_TURN_STEPS` = 11 apart, centered on the
   step and slid to stay inside the stack (`one_turn_chord`). The spiral cancels and the observable
   reads true twist at unit gain (32.3 on the same stems; 32.73 on an ideal helix);
   `K_TWIST_ONE_TURN = C/h`. `phi_and_grad_one_turn` differentiates through all eight sites
@@ -1668,8 +1682,8 @@ relax whose result has steps left-handed where the build is right-handed prints 
 `handedness LEFT-HANDED` line under its gradient ratio, naming them; and `relax --start`
 reads the supplied start against the build before solving (`session::start_handedness`, a
 build without the one-copy reference solve, a lattice cut from the drawn tile) and prints a
-`start handedness` line, a WARNING naming the start's mirrored steps when it has any. A start
-defect is not a prediction of the result: of 120 cryo-ET particle starts of the 6HB-C tile,
+`start handedness` line, a `WARNING` naming the start's mirrored steps when it has any. A start
+defect is not a prediction of the result: of 120 cryo-ET particle starts of one tile,
 every one had a mirrored step at the start and every one was unwound, while 7 ended with two
 mirrored steps elsewhere that no start had.
 
@@ -1739,9 +1753,9 @@ without `twist_term`.
   list, not an error.
 - **`k_rep`** (`params::K_REP_CAVEAT`) reaches the solved energy only through the capsule term's
   stiffness, so it is never shown as a "repulsion" control.
-- **Scene bonds** (`scene.rs`). `BondKind`: `Backbone` (ramp), `Crossover` (green), `Rung` (grey,
+- **Scene bonds** (`scene.rs`). `BondKind`: `Backbone` (ramp), `Crossover` (green), `Rung` (gray,
   thin), `KlFormed` (blue, thick: passes the twist-register test), `KlUnformed` (red, thick: gap
   closed, register not), and `Bkl` (violet: a recovered undeclared loop; `BklUnit` has no formed
   test, since `report::check` never scores it). `KlUnit` carries gap and twist error beside
   `formed`, and `failure_mode` separates registration failure from travel failure.
-  `strain_caveat` must accompany any strain colouring: the per-vertex split is truss strain.
+  `strain_caveat` must accompany any strain coloring: the per-vertex split is truss strain.

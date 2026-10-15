@@ -3,7 +3,7 @@
 //! Four helix ends meet at a four-way junction, joined around it by four strand steps. Two
 //! of the steps are stacked (the helices continue coaxially across a nick) and two cross
 //! over; the drawing fixes which. The junction can also stack the other way: each helix
-//! hands its stack to the neighbour across a crossover, the stacked steps become crossovers
+//! hands its stack to the neighbor across a crossover, the stacked steps become crossovers
 //! and the crossovers become stacks. Every helix end stays stacked; the junction pivots.
 //!
 //! [`pivot`] builds that other state from the drawn junction's own geometry. Going around
@@ -24,7 +24,7 @@ use crate::linalg::{add, mat_vec, Mat3};
 use crate::{Error, Result};
 
 /// A junction put in its other stacking state: the 0-based index of the 5' nucleotide of
-/// each of its four strand steps, ascending, and which neighbour's pose each helix takes.
+/// each of its four strand steps, ascending, and which neighbor's pose each helix takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JunctionPivot {
     /// The four strand steps `s -> s + 1`, by `s`, ascending.

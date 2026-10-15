@@ -2,7 +2,7 @@
 //! deterministic output, helix steps untouched, the crossover closed by the prior, and
 //! the rotation and legacy paths reporting no crossover-unit work.
 //!
-//! Steric relief is pinned off in every arm: it minimises over every atom at once, so it
+//! Steric relief is pinned off in every arm: it minimizes over every atom at once, so it
 //! would couple a crossover-flank move into every residue and leave nothing untouched to
 //! compare. The pass has its own tests.
 

@@ -2,7 +2,7 @@
 //! concentrated in junctions, crossovers and unpaired loops.
 //!
 //! The reduced parameter vector is six numbers per stack plus three per free
-//! nucleotide; the solve minimises the SAME [`ElasticModel`] energy on the design's own
+//! nucleotide; the solve minimizes the SAME [`ElasticModel`] energy on the design's own
 //! rests, so it is a restriction of the full problem, not a second physics.
 //!
 //! Long-form notes: docs/term_reference.md
@@ -383,7 +383,7 @@ pub fn relax_rigid_q(
 
 /// Backbone steps walked out of an unpaired nucleotide when looking for a body.
 ///
-/// A hairpin-loop nucleotide has only unpaired immediate neighbours, so a one-hop test
+/// A hairpin-loop nucleotide has only unpaired immediate neighbors, so a one-hop test
 /// finds no body and leaves it with three coordinates of its own. Twelve hops reaches
 /// the stem the loop hangs from.
 pub const ATTACH_MAX_HOPS: usize = 12;

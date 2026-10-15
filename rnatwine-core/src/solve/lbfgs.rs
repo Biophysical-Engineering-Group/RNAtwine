@@ -63,7 +63,7 @@ impl Default for Options {
     }
 }
 
-/// Why the minimiser stopped, as SciPy's `warnflag` plus the message text. Callers classify
+/// Why the minimizer stopped, as SciPy's `warnflag` plus the message text. Callers classify
 /// a solve by grepping the message for `"ABNORMAL"` and for `"ITERATION"` + `"LIMIT"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {

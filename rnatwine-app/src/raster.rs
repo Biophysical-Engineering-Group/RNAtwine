@@ -38,7 +38,7 @@ impl Image {
         n as f64 / (self.width as f64 * self.height as f64)
     }
 
-    /// Count pixels whose colour is within `tol` of `want` in every channel.
+    /// Count pixels whose color is within `tol` of `want` in every channel.
     #[must_use]
     pub fn count_near(&self, want: [u8; 3], tol: u8) -> usize {
         self.rgba
@@ -77,7 +77,7 @@ struct Hit {
     p: Vec3,
     /// View-space normal.
     n: Vec3,
-    /// Base colour before shading.
+    /// Base color before shading.
     base: [f32; 3],
 }
 
@@ -339,7 +339,7 @@ pub fn render(
     Image { width, height, rgba }
 }
 
-/// The background colour the renders use, as an sRGB byte triple.
+/// The background color the renders use, as an sRGB byte triple.
 #[must_use]
 pub fn background_srgb8() -> [u8; 3] {
     to_srgb8(colour::srgb_hex(colour::palette::BACKGROUND))

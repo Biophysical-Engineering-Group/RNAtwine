@@ -12,6 +12,7 @@ pub mod bending;
 pub mod bkl_motif;
 pub mod cell_seat;
 pub mod clasp;
+pub mod duplex_join;
 pub mod helixfit;
 pub mod junction_state;
 pub mod kissing_loop;

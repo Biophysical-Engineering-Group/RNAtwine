@@ -214,7 +214,7 @@ pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
 /// invented ideal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegisterTemplates {
-    /// The template, centred (mean subtracted), as `2 * n_bp` rows: half A's
+    /// The template, centered (mean subtracted), as `2 * n_bp` rows: half A's
     /// nucleotides then half B's. `None` when no source was available.
     pub template: Option<Vec<[f64; 3]>>,
     /// Index of the source KL in the design, or `-1` for a sibling reference.
@@ -330,7 +330,7 @@ pub fn register_templates(
 
 /// The restrained-loop list with a caller-supplied template, for the motif path.
 ///
-/// `template` is `2 * n_bp` rows, half A then half B, centred here. Closed/open
+/// `template` is `2 * n_bp` rows, half A then half B, centered here. Closed/open
 /// bookkeeping matches [`register_templates`]'s; only `source` and `source_kl = -1` differ.
 #[must_use]
 pub fn register_templates_fixed(
@@ -381,7 +381,7 @@ pub struct KLRegisterTerm {
     pub k: f64,
     /// Per site, the 12 nucleotide indices: half A then half B.
     pub groups: Vec<Vec<usize>>,
-    /// Per site, the centred template (a copy each).
+    /// Per site, the centered template (a copy each).
     pub templates: Vec<Vec<[f64; 3]>>,
     pub kl_index: Vec<usize>,
     /// The template selection record.
@@ -425,7 +425,7 @@ impl KLRegisterTerm {
     }
 
     /// [`Self::from_info`] with per-loop templates: a loop whose index is in `overrides`
-    /// takes that (centred, `2 * n_bp` rows) template instead of the record's - the bKL
+    /// takes that (centered, `2 * n_bp` rows) template instead of the record's - the bKL
     /// motif's, on the motif path.
     #[must_use]
     pub fn from_info_with(

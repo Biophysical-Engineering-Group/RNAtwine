@@ -1,9 +1,9 @@
-//! A six-base-pair kissing-loop motif (PDB 7PTQ) on the centre-of-mass footing: 20 coarse
+//! A six-base-pair kissing-loop motif (PDB 7PTQ) on the center-of-mass footing: 20 coarse
 //! sites, the all-pairs cage templates built from them, and the scoring references a
 //! motif-templated case carries; the default entry of [`crate::model::kl_library`] (a bKL is
 //! scored by [`crate::model::bkl_motif`] under `kl_bkl_motif`).
 //!
-//! Every rest length is a distance between centre-of-mass sites; C1' is provenance.
+//! Every rest length is a distance between center-of-mass sites; C1' is provenance.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -70,7 +70,7 @@ pub const KL_MOTIF_C1_SITES_NM: [[f64; 3]; N_SITES] = [
     [-0.81913, -0.55630, -1.41938],
 ];
 
-/// Radial scale of the C1' -> centre-of-mass footing map, about the helix axis: measured on
+/// Radial scale of the C1' -> center-of-mass footing map, about the helix axis: measured on
 /// 14 stems of >= 7 bp shared by 7PTQ and the same design's oxDNA export, which the mapped
 /// stems reproduce to <= 0.017 nm.
 pub const KL_MOTIF_COM_RADIAL_SCALE: f64 = 0.929_227;
@@ -175,7 +175,7 @@ pub const KL_MOTIF_FLANK_COM_SITES_NM: [[f64; 3]; N_FLANK] = [
 pub const KL_MOTIF_FLANK_SPREAD_ANG: [f64; N_FLANK] = [0.36, 0.62, 0.46, 0.42, 0.63, 0.35];
 
 /// The covalent step from the second 5' flank nucleotide into the first loop nucleotide on
-/// the centre-of-mass footing, nm (mean of both halves of four loops). Every other flank
+/// the center-of-mass footing, nm (mean of both halves of four loops). Every other flank
 /// step is helical; this is why the covalent wall's upper limit sits above 0.72 nm.
 pub const KL_MOTIF_FLANK_STEP_INTO_LOOP_NM: f64 = 0.715;
 
@@ -190,7 +190,7 @@ pub fn ext_site(a: usize) -> [f64; 3] {
     }
 }
 
-/// Distance between two extended motif sites on the centre-of-mass footing, nm; equal to
+/// Distance between two extended motif sites on the center-of-mass footing, nm; equal to
 /// [`site_dist`] for two baked sites. Plain arithmetic, as `site_dist`.
 #[must_use]
 pub fn site_dist_ext(a: usize, b: usize) -> f64 {
@@ -199,7 +199,7 @@ pub fn site_dist_ext(a: usize, b: usize) -> f64 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-/// Distance between two motif sites on the centre-of-mass footing, nm (plain arithmetic, no FMA).
+/// Distance between two motif sites on the center-of-mass footing, nm (plain arithmetic, no FMA).
 #[must_use]
 pub fn site_dist(a: usize, b: usize) -> f64 {
     let (p, q) = (KL_MOTIF_COM_SITES_NM[a], KL_MOTIF_COM_SITES_NM[b]);
@@ -293,7 +293,7 @@ pub fn rung_nm() -> f64 {
     (0..N_BP).map(|k| site_dist(k, N_BP + k)).sum::<f64>() / N_BP as f64
 }
 
-/// The 12 loop sites, centred, in the register term's row order (half I then half J).
+/// The 12 loop sites, centered, in the register term's row order (half I then half J).
 #[must_use]
 pub fn register_template() -> Vec<[f64; 3]> {
     centred(&KL_MOTIF_COM_SITES_NM[..N_LOOP])
@@ -456,7 +456,7 @@ pub struct FlankCageReport {
 }
 
 /// Rest angle of the bending triple over extended motif sites `(a, b, c)`, radians, from the
-/// motif's centre-of-mass geometry: the turning angle between legs `b - a` and `c - b` (zero
+/// motif's center-of-mass geometry: the turning angle between legs `b - a` and `c - b` (zero
 /// when straight), as `ElasticModel::new` measures it.
 #[must_use]
 pub fn motif_angle(site: impl Fn(usize) -> [f64; 3], a: usize, b: usize, c: usize) -> f64 {
@@ -580,7 +580,7 @@ pub struct WeldCageReport {
 }
 
 /// Every edge of the 20-site cage that involves a stem site, for one loop: loop-to-loop edges
-/// are the loop template's, and edges already on the model (`have`, normalised) are skipped
+/// are the loop template's, and edges already on the model (`have`, normalized) are skipped
 /// so a stem's own edges keep their built rests. Rest lengths are motif distances; `k` is the
 /// closing-restraint stiffness.
 #[must_use]

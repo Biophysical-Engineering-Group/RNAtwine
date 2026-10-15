@@ -117,7 +117,7 @@ pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
     (vt, sig)
 }
 
-/// `svd_right` on rows already centred by the caller.
+/// `svd_right` on rows already centered by the caller.
 #[must_use]
 pub fn svd_right_centred(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
     let c = mean(rows);
@@ -207,7 +207,7 @@ pub fn rotation_axis(r: &Mat3) -> Option<Vec3> {
     normalized(best, 1e-12)
 }
 
-/// Kabsch fit: the rotation `r` and translation `t` minimising
+/// Kabsch fit: the rotation `r` and translation `t` minimizing
 /// `sum |src_i @ r^T + t - dst_i|^2`. Reflection-free (determinant corrected),
 /// so `r` is a proper rotation. Apply as `x @ r.T + t`.
 #[must_use]

@@ -5,9 +5,18 @@ fn layout(copies: usize, sites: &[&str], topology: Topology) -> Layout {
         copies,
         promoted: sites.iter().map(|s| (*s).to_string()).collect(),
         topology,
-        partners: std::collections::BTreeMap::new(),
-        reversed: std::collections::BTreeSet::new(),
+        ..Layout::default()
     }
+}
+
+#[test]
+fn the_default_layout_is_one_copy_with_nothing_promoted_and_writes_no_assembly() {
+    // Callers outside this module fill only the fields they set and take the rest from here,
+    // so a field added later reaches them through this one place.
+    let l = Layout::default();
+    assert_eq!((l.copies, l.topology), (1, Topology::Ring));
+    assert!(l.promoted.is_empty() && l.partners.is_empty() && l.reversed.is_empty());
+    assert_eq!(l.to_spec(), None, "the identity writes no [assembly] block");
 }
 
 fn declared(keys: &[&str]) -> Vec<Connector> {
@@ -228,8 +237,7 @@ fn a_strip_layout_round_trips_through_its_join_list() {
         copies: 8,
         promoted: vec!["1".into(), "8".into()],
         topology: Topology::Strip,
-        partners: std::collections::BTreeMap::new(),
-        reversed: std::collections::BTreeSet::new(),
+        ..Layout::default()
     };
     let spec = layout.to_spec().expect("a strip");
     assert_eq!(spec.joins.len(), 14, "two joins per step, seven steps");

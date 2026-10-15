@@ -340,7 +340,7 @@ pub struct Flags {
     /// default — it trades the coaxial-seam defect class for a larger crossover
     /// one; see the flag's note.
     pub export_seam_span: bool,
-    /// Open heavy-atom overlaps in the exported structure by minimising a restrained
+    /// Open heavy-atom overlaps in the exported structure by minimizing a restrained
     /// atomistic objective after placement and closure. Exporter-only: no coarse term,
     /// constant or rest is touched and `relax` is unaffected. ON by default; see the
     /// flag's note for what the objective holds fixed.
@@ -566,6 +566,10 @@ pub struct Flags {
     /// flank 5' - takes the duplex; a coaxial 180 cap and a unique couple take the
     /// library entry for their length).
     pub assembly_join_duplex: bool,
+    /// Stack each duplex join between copies across its two nicks, as the same duplex drawn in
+    /// one design is ([`crate::pipeline::JointStack`]). Off by default: closed tubes regress
+    /// with it on.
+    pub assembly_join_stack: bool,
     /// Place each copy by EVERY join it has with copies already placed, all of them in one
     /// rigid fit, instead of only the joins to the copy the walk reached it from and only
     /// while they agree within one rung.
@@ -741,6 +745,7 @@ impl Default for Flags {
             assembly_belt_chord: false,
             assembly_palindromic_sites: true,
             assembly_join_duplex: false,
+            assembly_join_stack: false,
             assembly_place_all_joins: true,
             assembly_facing: true,
             assembly_facing_offset_nm: None,
@@ -804,6 +809,7 @@ impl Flags {
             assembly_belt_chord: false,
             assembly_palindromic_sites: false,
             assembly_join_duplex: false,
+            assembly_join_stack: false,
             assembly_place_all_joins: false,
             assembly_facing: false,
             assembly_facing_offset_nm: None,
@@ -2800,6 +2806,21 @@ pub static FLAGS: &[FlagSpec] = &[
              are also left out of the KL weld and flank cages, which hold the stems in the \
              coaxial deposit geometry: an inverted-cap self-join held by them is strained on the \
              arms whose drawn step follows the cap.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_join_stack",
+        get: |f| FlagValue::Bool(f.assembly_join_stack),
+        set: |f, v| v.boolean().map(|x| f.assembly_join_stack = x),
+        help: "pipeline::joint_stack - stack each duplex join between copies across its two \
+               nicks, as the same duplex drawn in one design",
+        note: Some(
+            "OFF by default. TRUE makes each duplex join between copies (a sticky end, an \
+             inverted cap) one more stack segment with a seam at each nick, and every stack \
+             record across it rests where the join is seated; a join the phase gate reads open \
+             where the solve starts waits for the final crossover stage. It is off because \
+             closed tubes regress with it on: they relax to higher energies, and some end far \
+             from a minimum. FALSE leaves each join a helix of its own.",
         ),
     },
     FlagSpec {

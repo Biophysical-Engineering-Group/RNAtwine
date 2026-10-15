@@ -551,9 +551,9 @@ pub fn seam_stack_struts(
 }
 
 /// Bending triples the strand chain lacks across each seam: on the strand that is NOT
-/// covalently continuous through the seam, the two triples centred on its two seam
+/// covalently continuous through the seam, the two triples centered on its two seam
 /// nucleotides, each reaching one pair into a segment. The continuous strand already
-/// has its triples from the chain. A one-pair segment contributes no far neighbour on
+/// has its triples from the chain. A one-pair segment contributes no far neighbor on
 /// its side, so that triple is omitted.
 #[must_use]
 pub fn seam_bend_triples(
@@ -655,6 +655,184 @@ pub fn merge_seam_segments(
         }
     }
     out
+}
+
+/// A join between copies on the plain duplex register (a sticky end, an inverted cap), read as a
+/// duplex continuing the stems it abuts: `fwd[k]` pairs `rev[k]`, as the join's loop lists them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuplexJoint {
+    /// The join's loop key.
+    pub key: String,
+    /// The forward half, in pair order.
+    pub fwd: Vec<usize>,
+    /// The reverse half, in pair order.
+    pub rev: Vec<usize>,
+}
+
+impl DuplexJoint {
+    /// The joint's pairs as one helix segment, in the order [`crate::solve::rigid::helix_segments`]
+    /// gives a stem; `None` when they do not form one stacked run.
+    #[must_use]
+    pub fn segment(&self) -> Option<Vec<(usize, usize)>> {
+        let pairs: Vec<(usize, usize)> =
+            self.fwd.iter().zip(&self.rev).map(|(&a, &b)| (a.min(b), a.max(b))).collect();
+        let mut sorted = pairs.clone();
+        sorted.sort_unstable();
+        let segs = crate::solve::rigid::helix_segments(&sorted, 1);
+        (segs.len() == 1 && segs[0].len() == pairs.len()).then(|| segs[0].clone())
+    }
+}
+
+/// The seams from each duplex joint's segment (`segments[n_design..]`, one per joint) to the stem
+/// segments it continues. A seam needs a strand to run covalently from a joint end pair into a
+/// stem end pair: `nt -> nt + 1` within one molecule, on a step that is not a crossover. The test
+/// is topological, so a joint that starts apart gets its seams too. A segment end already in
+/// `taken` (a design seam's) keeps that seam. Sorted by `(lo, hi)`.
+#[must_use]
+pub fn joint_seams(
+    pos: &Positions,
+    segments: &[Vec<(usize, usize)>],
+    n_design: usize,
+    strands: &crate::model::Strands,
+    crossover_steps: &std::collections::HashSet<(usize, usize)>,
+    taken: &BTreeSet<(usize, bool)>,
+) -> Vec<CoaxialSeam> {
+    let mut end_of: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for (si, seg) in segments.iter().enumerate().take(n_design) {
+        for p in [seg.first(), seg.last()].into_iter().flatten() {
+            end_of.insert(p.0, si);
+            end_of.insert(p.1, si);
+        }
+    }
+    let mut ends = taken.clone();
+    let mut out = Vec::new();
+    for js in n_design..segments.len() {
+        let seg = &segments[js];
+        let mut near: BTreeSet<usize> = BTreeSet::new();
+        for p in [seg.first(), seg.last()].into_iter().flatten() {
+            for nt in [p.0, p.1] {
+                for q in [strands.prev(nt), strands.next(nt)].into_iter().flatten() {
+                    if let Some(&si) = end_of.get(&q) {
+                        near.insert(si);
+                    }
+                }
+            }
+        }
+        for si in near {
+            let pairs = [segments[si].clone(), seg.clone()];
+            for mut s in coaxial_seams(pos, &pairs, f64::INFINITY, f64::INFINITY) {
+                let (a, b) = if s.continuous_0 { (s.p1.0, s.p2.0) } else { (s.p1.1, s.p2.1) };
+                let step = (a.min(b), a.max(b));
+                if step.1 != step.0 + 1
+                    || !strands.same_strand(step.0, step.1)
+                    || crossover_steps.contains(&step)
+                {
+                    continue;
+                }
+                let map = [si, js];
+                (s.lo, s.hi) = (map[s.lo], map[s.hi]);
+                let (lo_end, hi_end) = (seam_end_lo(&s), seam_end_hi(&s));
+                if ends.contains(&lo_end) || ends.contains(&hi_end) {
+                    continue;
+                }
+                ends.insert(lo_end);
+                ends.insert(hi_end);
+                out.push(s);
+            }
+        }
+    }
+    out.sort_by_key(|s| (s.lo, s.hi));
+    out
+}
+
+/// The segment ends a seam set occupies, as [`coaxial_seams`] counts them.
+#[must_use]
+pub fn seam_ends(seams: &[CoaxialSeam]) -> BTreeSet<(usize, bool)> {
+    seams.iter().flat_map(|s| [seam_end_lo(s), seam_end_hi(s)]).collect()
+}
+
+/// `pos` with every copy a run passes through posed so that each duplex joint the run crosses is
+/// seated: the first copy stays where `pos` has it, and each next copy is moved rigidly onto the
+/// joint's ideal A-form duplex ([`crate::model::duplex_join::sites`]) from the copy before it.
+/// The rests of a stack record across a joint are read here, so a joint that closes a cycle and
+/// starts apart is held as one the placement seated. `None` when the run crosses no joint. A copy
+/// reached twice (a run around a cycle) keeps its first pose; a move within 1e-9 of the identity
+/// is the identity, so a seated joint's rests are the build's to the bit.
+#[must_use]
+pub fn seated_frame(
+    pos: &Positions,
+    run: &[(usize, usize)],
+    joints: &[DuplexJoint],
+    copy_nt: usize,
+) -> Option<Positions> {
+    use crate::analysis::helixfit::kabsch;
+    use crate::linalg::{add, mat_vec};
+    type Pose = ([[f64; 3]; 3], Vec3);
+    if copy_nt == 0 {
+        return None;
+    }
+    let ident: Pose = ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]);
+    let apply = |p: &Pose, v: Vec3| add(mat_vec(&p.0, v), p.1);
+    let mut of_nt: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for (ji, j) in joints.iter().enumerate() {
+        for &nt in j.fwd.iter().chain(&j.rev) {
+            of_nt.insert(nt, ji);
+        }
+    }
+    let mut poses: std::collections::BTreeMap<usize, Pose> = std::collections::BTreeMap::new();
+    let mut crossed = false;
+    for &(i, j) in run {
+        let (ci, cj) = (i / copy_nt, j / copy_nt);
+        if ci == cj {
+            poses.entry(ci).or_insert(ident);
+            continue;
+        }
+        let Some(&ji) = of_nt.get(&i) else { continue };
+        crossed = true;
+        let jt = &joints[ji];
+        let (ca, cb) = (jt.fwd[0] / copy_nt, jt.rev[0] / copy_nt);
+        if !poses.contains_key(&ca) && !poses.contains_key(&cb) {
+            poses.insert(ca, ident);
+        }
+        let Ok(rows) = crate::model::duplex_join::sites(jt.fwd.len()) else { continue };
+        let (ti, tj) = rows.split_at(jt.fwd.len());
+        // Seat the unposed copy's half onto the duplex the posed copy's half carries.
+        let seat = |from: &[usize], tf: &[Vec3], to: &[usize], tt: &[Vec3], pf: &Pose| {
+            let local: Vec<Vec3> = from.iter().map(|&n| apply(pf, pos.row(n))).collect();
+            let (r1, t1, _) = kabsch(tf, &local);
+            let target: Vec<Vec3> = tt.iter().map(|&v| add(mat_vec(&r1, v), t1)).collect();
+            let mine: Vec<Vec3> = to.iter().map(|&n| pos.row(n)).collect();
+            let (r2, t2, _) = kabsch(&mine, &target);
+            let off =
+                (0..3).flat_map(|a| (0..3).map(move |b| (a, b))).fold(0.0_f64, |m, (a, b)| {
+                    m.max((r2[a][b] - if a == b { 1.0 } else { 0.0 }).abs())
+                });
+            if off < 1e-9 && t2.iter().all(|x| x.abs() < 1e-9) {
+                ident
+            } else {
+                (r2, t2)
+            }
+        };
+        match (poses.get(&ca).copied(), poses.get(&cb).copied()) {
+            (Some(pa), None) => {
+                poses.insert(cb, seat(&jt.fwd, ti, &jt.rev, tj, &pa));
+            }
+            (None, Some(pb)) => {
+                poses.insert(ca, seat(&jt.rev, tj, &jt.fwd, ti, &pb));
+            }
+            _ => {}
+        }
+    }
+    if !crossed {
+        return None;
+    }
+    let rows: Vec<Vec3> = (0..pos.len())
+        .map(|n| match poses.get(&(n / copy_nt)) {
+            Some(p) if *p != ident => apply(p, pos.row(n)),
+            _ => pos.row(n),
+        })
+        .collect();
+    Some(Positions::from_rows(&rows))
 }
 
 #[cfg(test)]

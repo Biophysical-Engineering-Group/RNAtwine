@@ -1,5 +1,5 @@
 //! Volumetric exclusion between helices via chains of capsules (cylinders with
-//! hemispherical caps) along each helix centreline, using `0.5 k (R - d)^2` in
+//! hemispherical caps) along each helix centerline, using `0.5 k (R - d)^2` in
 //! segment-to-segment distance `d`, monotone in separation.
 //!
 //! This is the only steric term in the adopted solved energy; point repulsion can
@@ -35,7 +35,7 @@ pub const HELIX_RADIUS_NM: f64 = 1.00;
 /// Short enough to track a bent helix well, long enough to limit pair count.
 pub const BP_PER_CAPSULE: usize = 4;
 
-/// Smoothing window for centreline extraction, bp.
+/// Smoothing window for centerline extraction, bp.
 ///
 /// One helical turn; cancels the base-pair-midpoint spiral that makes short-stem axis fits unreliable.
 pub const TURN_BP: usize = 11;
@@ -53,7 +53,7 @@ pub const MIN_NT_SEPARATION: usize = 6;
 /// Default margin below the built separation for a floored rest distance, nm.
 pub const FLOOR_MARGIN_NM: f64 = 0.02;
 
-/// A sparse row of the centreline map `W`: `(nucleotide, weight)` pairs.
+/// A sparse row of the centerline map `W`: `(nucleotide, weight)` pairs.
 ///
 /// Kept sparse throughout since each node draws on only one helical turn.
 pub type WRow = Vec<(usize, f64)>;
@@ -87,7 +87,7 @@ pub struct CapsuleData {
 
 /// Moving-average operator with edge clamping, as sparse rows.
 ///
-/// Edge indices clamp to `[0, n-1]`, deliberately duplicating weight at the boundary rather than bending the centreline outward.
+/// Edge indices clamp to `[0, n-1]`, deliberately duplicating weight at the boundary rather than bending the centerline outward.
 #[must_use]
 pub fn smoothing_matrix(n: usize, window: usize) -> Vec<WRow> {
     if n == 0 {
@@ -116,7 +116,7 @@ pub fn smoothing_matrix(n: usize, window: usize) -> Vec<WRow> {
 
 /// Build the capsule chain for every helix, plus the linear map that makes it.
 ///
-/// Stacks shorter than `min_bp` are skipped: too short for a reliable centreline.
+/// Stacks shorter than `min_bp` are skipped: too short for a reliable centerline.
 #[must_use]
 pub fn build_capsules(
     pos: &Positions,
@@ -495,11 +495,11 @@ pub struct MotifEnvelope {
 }
 
 /// A caged motif's capsule radius, nm: half the closest approach between two of its own
-/// DECLARED sites that are not covalent neighbours.
+/// DECLARED sites that are not covalent neighbors.
 ///
 /// A capsule chain whose nodes are the sites themselves is self-consistent exactly up to
 /// this radius; larger would read the motif's own declared geometry as overlapping itself.
-/// Covalent neighbours are excluded because a backbone step is meant to touch, the same
+/// Covalent neighbors are excluded because a backbone step is meant to touch, the same
 /// exclusion [`MIN_NT_SEPARATION`] makes between capsules.
 ///
 /// `None` when the motif declares fewer than two non-adjacent sites, or its closest
@@ -521,7 +521,7 @@ pub fn motif_radius_nm(sites: &[usize], declared_nm: &[[f64; 3]]) -> Option<f64>
     (best.is_finite() && best > 0.0).then_some(0.5 * best)
 }
 
-/// Skin of the capsule neighbour list, nm: a pair is listed when its midpoints are within
+/// Skin of the capsule neighbor list, nm: a pair is listed when its midpoints are within
 /// reach plus this, and the list stands until some node has moved a quarter of it.
 pub const PAIR_LIST_SKIN_NM: f64 = 1.2;
 
@@ -606,7 +606,7 @@ pub struct CapsuleContact {
     pub n_uncovered_before: usize,
     pub cover_all: bool,
     pub n_nt: usize,
-    /// The neighbour list the solver's evaluations go through.
+    /// The neighbor list the solver's evaluations go through.
     pub list: PairList,
 }
 
@@ -881,7 +881,7 @@ impl CapsuleContact {
         self.accumulate_pairs(pos, g, &mut (0..self.data.pairs.len()))
     }
 
-    /// [`Self::accumulate`] through the neighbour list: the same pairs that can contribute,
+    /// [`Self::accumulate`] through the neighbor list: the same pairs that can contribute,
     /// the same order, the same arithmetic, so the same bits. What the solver calls.
     pub fn accumulate_listed(&mut self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.data.pairs.is_empty() {

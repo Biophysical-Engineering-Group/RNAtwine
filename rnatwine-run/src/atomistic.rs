@@ -2,7 +2,7 @@
 //!
 //! Each atom needs an element, a position in nm, and a residue index matching the coarse
 //! model's nucleotide numbering: a wrong index silently mispoints selection and
-//! per-nucleotide strain colouring.
+//! per-nucleotide strain coloring.
 //!
 //! Long-form notes: docs/app.md
 
@@ -34,7 +34,7 @@ impl Element {
         }
     }
 
-    /// CPK colour, the convention every molecular viewer uses.
+    /// CPK color, the convention every molecular viewer uses.
     #[must_use]
     pub fn colour(self) -> Rgb {
         colour::srgb_hex(match self {
@@ -67,7 +67,7 @@ pub const BALL_SCALE_DEFAULT: f32 = 1.0;
 /// ball radius (hydrogen's 0.025) so sticks read as bonds, not fused tubes.
 pub const STICK_RADIUS_NM: f32 = 0.018;
 
-/// Default full-atom colouring on first solve: [`AtomColouring::Residue`], the displacement
+/// Default full-atom coloring on first solve: [`AtomColouring::Residue`], the displacement
 /// ramp, since CPK cannot distinguish fold features. CPK stays selectable in View.
 pub const ATOM_COLOURING_DEFAULT: AtomColouring = AtomColouring::Residue;
 
@@ -102,7 +102,7 @@ impl AtomicStructure {
     }
 
     /// Whether every atom's residue index is inside `n_nt`; check before drawing, since an
-    /// out-of-range index would colour the wrong nucleotide.
+    /// out-of-range index would color the wrong nucleotide.
     #[must_use]
     pub fn residues_within(&self, n_nt: usize) -> bool {
         self.atoms.iter().all(|a| (a.residue as usize) < n_nt)
@@ -117,12 +117,12 @@ pub trait AtomSource {
     fn atoms(&self) -> anyhow::Result<AtomicStructure>;
 }
 
-/// How atoms are coloured.
+/// How atoms are colored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomColouring {
     /// CPK by element.
     Element,
-    /// Per-residue colour supplied by the caller — this is how the coarse
+    /// Per-residue color supplied by the caller — this is how the coarse
     /// model's strain map is carried into the atomistic view.
     Residue,
 }

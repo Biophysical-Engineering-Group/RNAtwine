@@ -70,8 +70,9 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + seat_drawn_cells = 108, + assembly_symmetric = 109, + assembly_belt,
     // assembly_belt_radius_nm = 111, + kl_cage_ramp_converge = 112, + clasp_joins = 113;
     // - assembly_reference (retired), + assembly_strain_report = 113;
-    // + kl_break_test, kl_break_per_copy, kl_break_dg_scale = 116; + assembly_belt_chord = 117.
-    assert_eq!(knobs().len(), 117, "the editable-knob count moved");
+    // + kl_break_test, kl_break_per_copy, kl_break_dg_scale = 116; + assembly_belt_chord = 117;
+    // + assembly_join_stack = 118.
+    assert_eq!(knobs().len(), 118, "the editable-knob count moved");
     // + quick_start (set by the Adjust tab): 5; + xo_final (set by xo_stage): 6.
     assert_eq!(NOT_KNOBS.len(), 6);
 }

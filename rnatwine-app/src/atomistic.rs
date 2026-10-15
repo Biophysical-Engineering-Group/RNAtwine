@@ -14,7 +14,7 @@ use crate::render::{CylinderInstance, DrawData, SphereInstance};
 use rnatwine_run::colour::Rgb;
 
 /// Build ball-and-stick instances. `residue_colours` is indexed by residue for
-/// [`AtomColouring::Residue`]; an out-of-range index falls back to the element colour.
+/// [`AtomColouring::Residue`]; an out-of-range index falls back to the element color.
 ///
 /// `frame` maps atoms from the source file's coordinates into the scene frame used
 /// by `Scene::pos`. `None` leaves atoms in the raw input frame, which will not line

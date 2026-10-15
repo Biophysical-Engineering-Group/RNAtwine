@@ -1,6 +1,6 @@
 //! The residue libraries, embedded — no filesystem dependency.
 //!
-//! Sources: the C1'-centred monomer table and two vendored PDB files, pulled
+//! Sources: the C1'-centered monomer table and two vendored PDB files, pulled
 //! in via `include_str!` so a missing asset fails the build, not a lookup at
 //! runtime.
 //!
@@ -96,7 +96,7 @@ pub fn ring(base: char) -> &'static [&'static str] {
     }
 }
 
-/// The C1'-centred monomer library, in `*` notation and library atom order.
+/// The C1'-centered monomer library, in `*` notation and library atom order.
 ///
 /// Cannot fail for the shipped asset (a test asserts this).
 pub fn rnalib() -> Result<BTreeMap<char, Residue>> {

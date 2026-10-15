@@ -188,7 +188,7 @@ impl Strands {
     /// Split a sorted index list wherever it crosses a boundary.
     ///
     /// A run of free nucleotides spanning two molecules must not be anchored or placed as
-    /// one: its two halves have different neighbours.
+    /// one: its two halves have different neighbors.
     #[must_use]
     pub fn split_run(&self, run: &[usize]) -> Vec<Vec<usize>> {
         let mut out: Vec<Vec<usize>> = Vec::new();
@@ -201,14 +201,14 @@ impl Strands {
         out
     }
 
-    /// The 5' neighbour of `i` within its own molecule, or `None` at a strand start.
+    /// The 5' neighbor of `i` within its own molecule, or `None` at a strand start.
     #[must_use]
     pub fn prev(&self, i: usize) -> Option<usize> {
         let p = i.checked_sub(1)?;
         self.same_strand(p, i).then_some(p)
     }
 
-    /// The 3' neighbour of `i` within its own molecule, or `None` at a strand end.
+    /// The 3' neighbor of `i` within its own molecule, or `None` at a strand end.
     #[must_use]
     pub fn next(&self, i: usize) -> Option<usize> {
         let q = i + 1;

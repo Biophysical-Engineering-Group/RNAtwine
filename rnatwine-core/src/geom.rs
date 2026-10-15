@@ -85,7 +85,7 @@ impl Positions {
         self.data[o + 2] = v[2];
     }
 
-    /// The flat buffer, for handing straight to a minimiser.
+    /// The flat buffer, for handing straight to a minimizer.
     #[must_use]
     pub fn as_slice(&self) -> &[f64] {
         &self.data

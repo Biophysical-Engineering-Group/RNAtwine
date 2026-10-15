@@ -64,7 +64,7 @@ fn describe_nucleotide(scene: &Scene, i: u32) -> String {
     parts.join(" | ")
 }
 
-/// egui colour from a linear RGB triple.
+/// egui color from a linear RGB triple.
 fn ui_colour(c: [f32; 3]) -> Color32 {
     let s = to_srgb8(c);
     Color32::from_rgb(s[0], s[1], s[2])
@@ -227,7 +227,7 @@ pub struct RnatwineApp {
     drawing: Option<DrawingJob>,
     /// Whether the Results tab shows the A/B comparison at all.
     compare_open: bool,
-    /// How atoms are coloured: CPK by element (default), or by the coarse view's
+    /// How atoms are colored: CPK by element (default), or by the coarse view's
     /// [`ColourMode`] ramp, which lets a strain/shift map survive the switch.
     atom_colouring: crate::atomistic::AtomColouring,
     /// Multiplier on each element's van der Waals ball radius.
@@ -3609,7 +3609,7 @@ impl RnatwineApp {
         );
     }
 
-    /// The view panel: colour, visibility, framing.
+    /// The view panel: color, visibility, framing.
     fn view_panel(&mut self, ui: &mut egui::Ui) {
         let Some(l) = &self.loaded else {
             ui.label("Load a design to begin.");

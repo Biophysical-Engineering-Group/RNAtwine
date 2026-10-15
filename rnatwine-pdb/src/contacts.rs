@@ -2,7 +2,7 @@
 //! bonds, classed by the groups they join (base, 2'-OH, O4', phosphate), and base stacks.
 //!
 //! Heavy atoms only, A, with deposited atom names (`O2'`, `OP1`). Every residue pair is
-//! reported, neighbours included; callers decide which contacts count.
+//! reported, neighbors included; callers decide which contacts count.
 //!
 //! Long-form notes: docs/pdb_import.md
 

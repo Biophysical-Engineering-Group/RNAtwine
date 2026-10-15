@@ -601,7 +601,7 @@ pub fn place_kl_rigid(
     (out, rep)
 }
 
-/// The A:A pair as the library builds it: two residues centred on their midpoint.
+/// The A:A pair as the library builds it: two residues centered on their midpoint.
 ///
 /// `None` when the design has no in-run A:A; which endpoint pairs depends on
 /// strand direction from the design's own bulge detection.

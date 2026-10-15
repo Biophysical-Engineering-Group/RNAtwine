@@ -200,7 +200,7 @@ impl CurvWindow {
 }
 
 /// Windows to restrain, and the base-pair steps each reading spans (between the two
-/// reduced combs' centres, so the outermost two steps of a stack carry none). `exclude_pairs`
+/// reduced combs' centers, so the outermost two steps of a stack carry none). `exclude_pairs`
 /// drops a window touching any of them.
 #[must_use]
 pub fn curv_windows(
@@ -325,7 +325,7 @@ pub(crate) struct WindowAxes {
     /// Taper factor and its derivative in the conditioning, one per axis.
     taper: [f64; CURV_AXES_MAX],
     dtaper: [f64; CURV_AXES_MAX],
-    /// The combs, normalised, and their pre-normalisation lengths.
+    /// The combs, normalized, and their pre-normalisation lengths.
     chat: [Vec3; CURV_COMBS_MAX],
     clen: [f64; CURV_COMBS_MAX],
     /// Product of every axis taper — what the window's energy is multiplied by.
@@ -389,7 +389,7 @@ pub(crate) fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes>
 }
 
 /// Curvature of one window, radians PER STEP, or `None` at a degenerate window: the angle
-/// between the first and last comb divided by the steps between their centres (1 at
+/// between the first and last comb divided by the steps between their centers (1 at
 /// [`CurvScale::PerStep`]).
 #[must_use]
 pub fn curvature(pos: &Positions, w: &CurvWindow) -> Option<f64> {
@@ -604,6 +604,17 @@ impl CurvatureTerm {
             e_ceil: CURV_WALL_CEIL_PN_NM,
             n_nt,
         }
+    }
+
+    /// Append another term's windows, built on other stacks (or on other rest coordinates) with
+    /// the same scale and stiffness, so one term restrains both sets.
+    pub fn append(&mut self, other: Self) {
+        let n = self.windows.len();
+        self.windows.extend(other.windows);
+        self.steps.extend(other.steps);
+        self.thr_i.extend(other.thr_i);
+        self.ceil_i.extend(other.ceil_i);
+        self.exempt.extend(other.exempt.into_iter().map(|(i, d)| (i + n, d)));
     }
 
     /// Windows whose onset was moved up to their built curvature.

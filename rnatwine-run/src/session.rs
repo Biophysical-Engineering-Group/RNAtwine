@@ -516,7 +516,7 @@ impl SolveHandle {
     }
 
     /// [`SolveHandle::spawn`] starting from `start` (nm, the solver's frame, one row per
-    /// nucleotide) instead of the drawing. The energy minimised is the same: every rest still
+    /// nucleotide) instead of the drawing. The energy minimized is the same: every rest still
     /// comes from the drawing.
     #[must_use]
     pub fn spawn_from(
@@ -652,7 +652,7 @@ impl SolveHandle {
         }
     }
 
-    /// The most recent mid-solve geometry snapshot, if any: an unscored iterate, to be labelled
+    /// The most recent mid-solve geometry snapshot, if any: an unscored iterate, to be labeled
     /// as a preview.
     #[must_use]
     pub fn preview(&self) -> Option<Vec<f64>> {
@@ -1098,7 +1098,7 @@ pub struct GrowthParams {
     pub density_weight: f64,
     /// How many conformations a new unit may arrive in.
     pub conformers: usize,
-    /// Hold the occupied volume fraction here instead of minimising the radius of
+    /// Hold the occupied volume fraction here instead of minimizing the radius of
     /// gyration. `None` keeps the one-sided compactness objective.
     pub target_occupancy: Option<f64>,
     /// Units added per relaxation: 1 relaxes after every unit.
@@ -2054,7 +2054,7 @@ pub fn solve_with_progress(
 
 /// [`solve_with_progress`] from the coordinates `start` (nm, every copy of an assembly in copy
 /// order) instead of the built ones, or an assembly's placed copies. The model is built from
-/// the design exactly as without it, so the energy minimised is the same.
+/// the design exactly as without it, so the energy minimized is the same.
 ///
 /// # Errors
 /// As [`solve_with_progress`], and a start of another nucleotide count.
@@ -3318,7 +3318,7 @@ pub struct ScoredRun {
 /// Score `at` (nm; an assembly's copies in copy order) without solving: the case is built as
 /// for a relax (an assembly's one-copy reference solve and placement included, in the junction
 /// state its spec names, without the search), and the energy evaluated under the model the
-/// relax's last solve minimises. The phase gate reads the loops at `at`, as a solve reads them
+/// relax's last solve minimizes. The phase gate reads the loops at `at`, as a solve reads them
 /// where it starts.
 ///
 /// # Errors
@@ -4081,7 +4081,7 @@ pub fn export_options(flags: &Flags) -> rnatwine_pdb::ExportOptions {
     }
 }
 
-/// Write a PDB from an already-placed structure and summarise it. `key` must have been
+/// Write a PDB from an already-placed structure and summarize it. `key` must have been
 /// checked against the live one first; see [`ExportKey`].
 ///
 /// # Errors

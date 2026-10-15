@@ -893,13 +893,13 @@ fn find_locks(st: &Staged, pairs: &[(usize, usize)], contact_clusters: bool) -> 
 
 /// The locks of a structure read from atoms by its interaction network. Library loops (each
 /// half's unpaired run, flanks included) are their templates' and take no part. Every other
-/// unpaired nucleotide that is anchored (an H-bond to a non-neighbour, phosphate oxygens
+/// unpaired nucleotide that is anchored (an H-bond to a non-neighbor, phosphate oxygens
 /// aside, or a stack on one) or stacked joins a module with those it contacts or is linked
 /// to, through the stem pairs it touches. A module with [`LOCK_MIN_MODULE_ANCHORED`]
 /// anchored nucleotides is split by rigid component ([`rigidity::rigid_components`], bars as
 /// [`HBOND_BARS`] says); a piece with [`LOCK_MIN_PIECE_ANCHORED`] is locked with the stem
 /// nucleotides of its component that it touches, their partners, and any unpaired
-/// nucleotide between two of its sites. A piece's free neighbours and other pieces stay to
+/// nucleotide between two of its sites. A piece's free neighbors and other pieces stay to
 /// the model.
 fn interaction_locks(st: &Staged, stems: &[(usize, usize)], loops: &[InferredLoop]) -> Vec<Lock> {
     use rnatwine_core::analysis::rigidity;

@@ -67,7 +67,7 @@ pub fn rna_comp(base: char) -> Option<char> {
 /// One library atom: its PDB name and its coordinates in Angstrom.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibAtom {
-    /// Atom name, with any `*` normalised to `'`.
+    /// Atom name, with any `*` normalized to `'`.
     pub name: String,
     /// Coordinates, Angstrom.
     pub xyz: Vec3,
@@ -310,7 +310,7 @@ pub fn step_rise_ang() -> f64 {
     screw_axis().3
 }
 
-/// Over- or under-twist a built duplex by `delta_deg_per_bp`, holding the centre fixed; strand
+/// Over- or under-twist a built duplex by `delta_deg_per_bp`, holding the center fixed; strand
 /// A residue `i` and its partner, strand B `n_bp + 1 - i`, rotate together.
 #[must_use]
 pub fn apply_twist(

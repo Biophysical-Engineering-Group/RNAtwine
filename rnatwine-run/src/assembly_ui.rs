@@ -53,7 +53,7 @@ pub struct Layout {
     /// For a promoted site, the site it pairs with on the NEXT copy when that is not itself:
     /// copy `k`'s `site` joins copy `k + 1`'s `partners[site]`. Absent is the same site.
     pub partners: std::collections::BTreeMap<String, String>,
-    /// Promoted sites joined the other way round between neighbours, for a site whose forward
+    /// Promoted sites joined the other way round between neighbors, for a site whose forward
     /// half sits on the other edge of the tile: copy `k + 1`'s `site` joins copy `k`'s partner
     /// (`a = {copy k + 1}`, `b = {copy k}`). Ring and chain only; a strip ignores it.
     pub reversed: BTreeSet<String>,

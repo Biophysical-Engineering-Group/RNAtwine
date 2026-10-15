@@ -32,7 +32,7 @@ pub const REACH_CROSSOVER_NM: f64 = CROSSOVER_REST_NM + 3.0 * CROSSOVER_REST_SD_
 /// class alike.
 pub const STEP_FLOOR_NM: f64 = COVALENT_STEP_LOWER_NM;
 
-/// Rung length of an A-form base pair on the centre-of-mass footing, nm: [`KL_TARGET_NM`].
+/// Rung length of an A-form base pair on the center-of-mass footing, nm: [`KL_TARGET_NM`].
 pub const RUNG_TARGET_NM: f64 = KL_TARGET_NM;
 
 /// Tolerance on [`RUNG_TARGET_NM`], nm: the largest departure a deposited base pair shows

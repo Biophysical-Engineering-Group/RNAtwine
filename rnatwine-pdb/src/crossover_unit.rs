@@ -178,7 +178,7 @@ const INTRA_ANGLES: [(&str, &str, &str); 17] = [
     ("O2'", "C2'", "C3'"),
 ];
 
-/// Sugar stereocentres as (centre, a, b, c); the signed volume `(a-c0).((b-c0)x(c-c0))`
+/// Sugar stereocentres as (center, a, b, c); the signed volume `(a-c0).((b-c0)x(c-c0))`
 /// is restrained to the library monomer's. `N` is the glycosidic nitrogen.
 const CHIRAL_CENTRES: [(&str, &str, &str, &str); 4] = [
     ("C1'", "O4'", "C2'", "N"),
@@ -496,12 +496,12 @@ type Key = (Side, String);
 /// Where [`fit_step`]'s objective reads one atom from: a row of the mobile vector it
 /// varies, or a row of the fixed table.
 ///
-/// Resolved once before the minimisation rather than looked up by key on each of the
+/// Resolved once before the minimization rather than looked up by key on each of the
 /// thousands of evaluations; resolving to a slot never changes which coordinate is read
 /// or in what order, so the objective is unchanged to the bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
-    /// Index into the mobile-atom vector the minimiser varies.
+    /// Index into the mobile-atom vector the minimizer varies.
     Mobile(usize),
     /// Row of the fixed coordinate table.
     Fixed(usize),

@@ -223,3 +223,308 @@ fn ring_closure_gives_every_copy_the_restraints_any_copy_carries() {
     let again = ring_close_restraints(&mut m, 3, 3).unwrap();
     assert_eq!(again, (0, 0), "a closed set gains nothing");
 }
+
+/// One duplex of `m` ideal pairs whose two strands run on past its ends as `n`-nucleotide
+/// sticky ends, drawn as continuations of the helix: `R` on strand X's 3' end at the right and
+/// `L` on strand Y's 3' end at the left. `R` and `L` are complementary, so copy 0's `R` and copy
+/// 1's `L` pair as one straight duplex with a nick at each end. Strand X is `0..m + n`, strand
+/// Y `m + n..2(m + n)`; `R` is X's last `n`, `L` is Y's last `n`.
+fn sticky_end_tile(m: usize, n: usize) -> crate::model::build::CaseInputs {
+    use crate::model::helixfit::{ideal_duplex, HelixParams};
+    let (a, b) = ideal_duplex(2 * n + m, HelixParams::default()).expect("ideal duplex");
+    let lx = m + n;
+    // X: the helix then R; Y: the helix from the right end, then L past the left end.
+    let mut rows: Vec<[f64; 3]> = (n..2 * n + m).map(|k| a[k]).collect();
+    let mut partner: Vec<[f64; 3]> = (n..2 * n + m).map(|k| b[k]).collect();
+    rows.extend((0..n + m).rev().map(|k| b[k]));
+    partner.extend((0..n + m).rev().map(|k| a[k]));
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let inv = 1.0 / crate::units::OXU_TO_NM;
+    let com: Vec<[f64; 3]> = rows.iter().map(|r| [r[0] * inv, r[1] * inv, r[2] * inv]).collect();
+    let a1: Vec<[f64; 3]> =
+        rows.iter().zip(&partner).map(|(r, q)| unit([q[0] - r[0], q[1] - r[1], 0.0])).collect();
+    let a3: Vec<[f64; 3]> =
+        (0..2 * lx).map(|i| if i < lx { [0.0, 0.0, 1.0] } else { [0.0, 0.0, -1.0] }).collect();
+    let conf = crate::io::elastic_build::Configuration {
+        com: Positions::from_rows(&com),
+        a1: Positions::from_rows(&a1),
+        a3: Positions::from_rows(&a3),
+        box_size: [200.0, 200.0, 200.0],
+        time: 0.0,
+    };
+    let pairs: Vec<(usize, usize)> = (0..m).map(|i| (i, lx + m - 1 - i)).collect();
+    let r: String = "GACUGAAGCUAC".chars().take(n).collect();
+    let l: String = r
+        .chars()
+        .rev()
+        .map(|c| match c {
+            'A' => 'U',
+            'U' => 'A',
+            'G' => 'C',
+            _ => 'G',
+        })
+        .collect();
+    let seq = format!("{}{r}{}{l}", "A".repeat(m), "U".repeat(m));
+    let structure = format!("{}{}{}{}", "(".repeat(m), ".".repeat(n), ")".repeat(m), ".".repeat(n));
+    let mut pkf = crate::io::pyfurnace_pk::PseudoknotFile {
+        sequence: Some(seq),
+        structure: Some(structure),
+        ..Default::default()
+    };
+    for (key, lo) in [("R", m), ("L", lx + m)] {
+        pkf.incomplete.push((
+            key.to_string(),
+            crate::io::pyfurnace_pk::RawPkEntry {
+                ind_fwd: vec![(lo, lo + n - 1)],
+                e: Some(-8.0),
+                ..Default::default()
+            },
+        ));
+    }
+    crate::model::build::CaseInputs {
+        conf,
+        pairs,
+        pkf,
+        strands: crate::model::Strands::from_lengths(
+            &[lx, lx],
+            crate::model::StrandSource::Topology,
+        )
+        .expect("strands"),
+        strand_notices: Vec::new(),
+        export: None,
+        export_notices: Vec::new(),
+        unstacked_loops: Vec::new(),
+    }
+}
+
+/// Two copies of [`sticky_end_tile`], copy 0's `R` joined to copy 1's `L` on the duplex register.
+fn sticky_end_dimer(m: usize, n: usize) -> Result<RelaxationCase> {
+    sticky_end_dimer_with(m, n, &CaseOptions::new())
+}
+
+/// [`sticky_end_dimer`] built under `opts`.
+fn sticky_end_dimer_with(m: usize, n: usize, opts: &CaseOptions) -> Result<RelaxationCase> {
+    use crate::model::assembly::{AssemblySpec, Join, JoinSite, PlacementOptions};
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "R".into() },
+            b: JoinSite { copy: 1, site: "L".into() },
+        }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let popts =
+        PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
+    crate::model::build::build_case_assembled(&sticky_end_tile(m, n), &spec, opts, popts)
+}
+
+#[test]
+fn a_nine_bp_sticky_end_join_builds_on_an_a_form_duplex_of_its_own_length() {
+    let case = sticky_end_dimer(10, 9).expect("a 9-bp sticky end builds");
+    let key = "R#0->L#1";
+    let join = case.kissing_loops.iter().find(|k| k.key == key).expect("the join");
+    assert_eq!(join.pairs.len(), 9);
+    let refs = case.kl_motif.as_ref().expect("motif references").for_loop(key);
+    assert_eq!(refs.source, crate::model::duplex_join::SOURCE);
+    assert_eq!(refs.register_template.len(), 18);
+    // The seven-pair entry of the library is a kissing loop's; a 7-bp sticky end takes the duplex.
+    let seven = sticky_end_dimer(10, 7).expect("a 7-bp sticky end builds");
+    let r7 = seven.kl_motif.as_ref().expect("refs").for_loop(key);
+    assert_eq!(r7.source, crate::model::duplex_join::SOURCE);
+}
+
+#[test]
+fn a_relaxed_sticky_end_join_sits_at_a_form_rest_at_seven_and_nine_bp() {
+    let key = "R#0->L#1";
+    let rung = crate::model::helixfit::duplex_rests(crate::model::helixfit::HelixParams::default())
+        .rung_nm;
+    for n in [7, 9] {
+        let mut case = sticky_end_dimer(10, n).expect("build");
+        let join = case.kissing_loops.iter().find(|k| k.key == key).expect("the join").clone();
+        let refs = crate::model::duplex_join::refs(n).expect("refs");
+        let mut st = AssemblyState::default();
+        let out = fold_plain(&mut case, &Flags::adopted(), &mut st, None).expect("relax");
+        for &(i, j) in &join.pairs {
+            let d = out.pos.dist(i, j);
+            assert!((d - rung).abs() < 0.01, "{n} bp: pair {i}:{j} at {d:.4} nm");
+        }
+        let err = crate::model::kissing_loop::twist_error_with(
+            &out.pos,
+            &join.pairs,
+            &refs.twist_profile_deg,
+        );
+        assert!(err < 1.0, "{n} bp: twist error {err:.3} deg");
+    }
+}
+
+/// `pos` with copy 1 (`l..2l`) turned by `deg` about the x axis through `about` and shifted by
+/// `shift`, nm: a rigid move of one copy against the other.
+fn move_copy_1(pos: &Positions, l: usize, deg: f64, about: [f64; 3], shift: [f64; 3]) -> Positions {
+    let (s, c) = deg.to_radians().sin_cos();
+    let rows: Vec<[f64; 3]> = (0..pos.len())
+        .map(|i| {
+            let p = pos.row(i);
+            if i < l {
+                return p;
+            }
+            let v = [p[0] - about[0], p[1] - about[1], p[2] - about[2]];
+            let r = [v[0], c * v[1] - s * v[2], s * v[1] + c * v[2]];
+            [r[0] + about[0] + shift[0], r[1] + about[1] + shift[1], r[2] + about[2] + shift[2]]
+        })
+        .collect();
+    Positions::from_rows(&rows)
+}
+
+#[test]
+fn a_duplex_joint_meets_its_two_stems_and_is_read_seated_when_it_starts_apart() {
+    let case = sticky_end_dimer(10, 6).expect("build");
+    let l = case.assembly.as_ref().expect("an assembly").copy_nt;
+    let p0 = case.pos_built.clone();
+    let js = joint_stack(&case, &p0, &[]).expect("a duplex joint");
+    assert_eq!(js.joints.len(), 1);
+    assert_eq!(js.seams.len(), 2, "one seam at each nick");
+    let (plain, framed) = js.runs(&p0, true);
+    assert!(plain.is_empty());
+    assert_eq!(framed.len(), 1);
+    assert_eq!(framed[0].0.len(), 10 + 6 + 10, "helix, joint and helix are one run");
+    // Seated in the build: the frame is the build itself.
+    assert_eq!(framed[0].1, p0);
+    // Copy 1 moved away: the seams are found all the same, and read with copy 1 seated again.
+    let apart = move_copy_1(&p0, l, 40.0, [0.0, 0.0, 3.0], [2.0, -1.0, 4.0]);
+    let js2 = joint_stack(&case, &apart, &[]).expect("still a joint");
+    assert_eq!(js2.seams.len(), 2);
+    let (_, framed2) = js2.runs(&apart, true);
+    let f = &framed2[0].1;
+    let worst = (0..p0.len())
+        .map(|i| crate::geom::norm(crate::geom::sub(f.row(i), p0.row(i))))
+        .fold(0.0_f64, f64::max);
+    assert!(worst < 1e-6, "copy 1 reseated within {worst:.2e} nm");
+}
+
+#[test]
+fn a_join_the_phase_gate_reads_open_is_left_unstacked_until_it_forms() {
+    // Where the solve starts with copy 1 swung off the join, the gate gives the join rungs only,
+    // and its stack records wait with its cage; seated, the same join is stacked.
+    let seated = sticky_end_dimer(10, 6).expect("build");
+    let l = seated.assembly.as_ref().expect("an assembly").copy_nt;
+    let apart = move_copy_1(&seated.pos_built, l, 40.0, [0.0, 0.0, 3.0], [2.0, -1.0, 4.0]);
+    let opts = CaseOptions { phase_gate_at: Some(apart), ..CaseOptions::new() };
+    let open = sticky_end_dimer_with(10, 6, &opts).expect("build");
+    assert!(open.phase_free_loops.contains_key("R#0->L#1"), "the gate reads the join open");
+    assert!(joint_stack(&open, &open.pos_built, &[]).is_none(), "an open join is not stacked");
+    assert!(joint_stack(&seated, &seated.pos_built, &[]).is_some(), "a seated join is");
+}
+
+#[test]
+fn a_two_copy_duplex_join_is_left_a_helix_of_its_own_with_the_join_stack_off() {
+    // Off by default, the solve model is the one of a join left as a helix of its own: the
+    // counts and the energy at a loaded pose are those that model reads (energy bits recorded
+    // on that build, compared to 1e-12 relative). With the flag on, the nicks take seams.
+    let flags = Flags::adopted();
+    assert!(!flags.assembly_join_stack, "off by default");
+    for (n, edges, triples, bits) in
+        [(6, 172, 56, 0x40a1_879e_1650_0435_u64), (9, 265, 68, 0x40cb_98c4_6c35_3516)]
+    {
+        let want = f64::from_bits(bits);
+        let mut off = sticky_end_dimer(10, n).expect("build");
+        let l = off.assembly.as_ref().expect("plan").copy_nt;
+        let pos = move_copy_1(&off.pos_built, l, 4.0, [0.0, 0.3, 4.0], [0.02, -0.03, 0.01]);
+        let mut so = AssemblyState::default();
+        build_solve_model(&mut off, &flags, &mut so).expect("solve model");
+        assert_eq!(so.n_seam_stack_joint, 0, "{n} bp: no joint seams");
+        assert_eq!((off.model.stretch.edges.len(), off.model.bend.triples.len()), (edges, triples));
+        let e = off.model.energy_gradient(&pos).0;
+        assert!((e - want).abs() <= 1e-12 * want, "{n} bp: {e} against {want}");
+        let mut on = sticky_end_dimer(10, n).expect("build");
+        let mut sn = AssemblyState::default();
+        let stacked = Flags { assembly_join_stack: true, ..flags.clone() };
+        build_solve_model(&mut on, &stacked, &mut sn).expect("solve model");
+        assert_eq!(sn.n_seam_stack_joint, 2, "{n} bp: a seam at each nick");
+        let e_on = on.model.energy_gradient(&pos).0;
+        assert!(e_on > 1.1 * want, "{n} bp: the stacked joint loads ({e_on} against {want})");
+    }
+}
+
+#[test]
+fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
+    use crate::model::assembly::{replicate, AssemblySpec, Join, JoinSite, PlacementOptions};
+    use crate::solve::term::Term;
+    let (m, n) = (10, 6);
+    let mut joined = sticky_end_dimer(m, n).expect("the assembly");
+    // The same coordinates and pairs as one design: the sticky ends are an ordinary stem with
+    // a nick at each end, and no kissing loop.
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "R".into() },
+            b: JoinSite { copy: 1, site: "L".into() },
+        }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let popts =
+        PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
+    let (mut one, _) = replicate(&sticky_end_tile(m, n), &spec, popts).expect("replicate");
+    one.pkf.kissing_loops.clear();
+    one.pkf.incomplete.clear();
+    one.pkf.structure = None;
+    one.unstacked_loops.clear();
+    let mut drawn = build_case(&one, &CaseOptions::new());
+    fn build_case(i: &crate::model::build::CaseInputs, o: &CaseOptions) -> RelaxationCase {
+        crate::model::build::build_case_from(i, o).expect("one design")
+    }
+    assert_eq!(drawn.pos_built, joined.pos_built, "the same coordinates");
+    let flags = Flags { assembly_join_stack: true, ..Flags::adopted() };
+    let (mut sa, mut sb) = (AssemblyState::default(), AssemblyState::default());
+    build_solve_model(&mut joined, &flags, &mut sa).expect("solve model");
+    build_solve_model(&mut drawn, &flags, &mut sb).expect("solve model");
+    assert_eq!(sa.n_seam_stack_joint, 2);
+    assert_eq!(sb.n_seam_stack, 2, "the drawn duplex's two nicks are design seams");
+    // Copy 1 turned and tilted against copy 0, so every record across the nicks is loaded.
+    let l = joined.assembly.as_ref().expect("plan").copy_nt;
+    let pos = move_copy_1(&joined.pos_built, l, 4.0, [0.0, 0.3, 4.0], [0.02, -0.03, 0.01]);
+    let energy = |t: &mut dyn Term| {
+        let mut g = vec![0.0; 3 * pos.len()];
+        t.energy_gradient(&pos, &mut g)
+    };
+    let mut ta = joined.model.terms.twist.clone().expect("twist");
+    let mut tb = drawn.model.terms.twist.clone().expect("twist");
+    let (ea, eb) = (energy(&mut ta), energy(&mut tb));
+    assert!(eb > 1e-3, "the perturbation loads the twist across the nicks ({eb:.3e})");
+    assert!((ea - eb).abs() <= 1e-9 * eb.abs(), "twist {ea} against {eb}");
+    let mut aa = joined.model.terms.axis_bend.clone().expect("axis bend");
+    let mut ab = drawn.model.terms.axis_bend.clone().expect("axis bend");
+    let (ea, eb) = (energy(&mut aa), energy(&mut ab));
+    assert!(eb > 1e-6, "the perturbation loads the axis bend ({eb:.3e})");
+    assert!((ea - eb).abs() <= 1e-9 * eb.abs(), "axis bend {ea} against {eb}");
+    // The stack diagonals and bend triples across each nick, with their rests and stiffnesses.
+    let seams = stk::coaxial_seams(
+        &drawn.pos_built,
+        &drawn.segments,
+        crate::units::COAXIAL_STEP_MID_NM,
+        crate::units::COAXIAL_STEP_RUNG_DEG,
+    );
+    let edge = |c: &RelaxationCase, u: usize, v: usize| {
+        let st = &c.model.stretch;
+        let k = st.edges.iter().position(|&(a, b)| (a.min(b), a.max(b)) == (u.min(v), u.max(v)));
+        k.map(|k| (st.rest_len[k], st.k_edge[k]))
+    };
+    for sm in &seams {
+        for (u, v) in [(sm.p1.0, sm.p2.1), (sm.p2.0, sm.p1.1)] {
+            let (a, b) = (edge(&joined, u, v), edge(&drawn, u, v));
+            assert!(a.is_some() && a == b, "diagonal {u}-{v}: {a:?} against {b:?}");
+        }
+    }
+    let triple = |c: &RelaxationCase, t: (usize, usize, usize)| {
+        let b = &c.model.bend;
+        b.triples.iter().position(|&x| x == t).map(|k| (b.rest_angle[k], b.l_avg[k], b.k_bend[k]))
+    };
+    for t in stk::seam_bend_triples(&seams, &drawn.segments) {
+        let (a, b) = (triple(&joined, t), triple(&drawn, t));
+        assert!(a.is_some() && a == b, "triple {t:?}: {a:?} against {b:?}");
+    }
+}

@@ -18,7 +18,7 @@ pub const BP_PER_TURN: f64 = 11.0;
 /// The `min_frac` range covering a stiff:compliant anisotropy of 5:1 down to 1.25:1.
 pub const MIN_FRAC_SEARCH: (f64, f64) = (0.20, 0.80);
 
-/// Per-step bend compliance weights, normalised to sum to 1.
+/// Per-step bend compliance weights, normalized to sum to 1.
 ///
 /// Errors if `min_frac` is outside `[0, 1]`.
 pub fn bend_weights(n_bp: usize, min_frac: f64, minor_phase_deg: f64) -> Result<Vec<f64>> {
@@ -45,7 +45,7 @@ pub fn bend_weights(n_bp: usize, min_frac: f64, minor_phase_deg: f64) -> Result<
     Ok(w)
 }
 
-/// The bent centreline: cumulative tangent angle and 2-D points in the bending plane.
+/// The bent centerline: cumulative tangent angle and 2-D points in the bending plane.
 ///
 /// Returns `(theta, c)`; propagates [`bend_weights`] errors.
 pub fn centreline(
@@ -191,15 +191,15 @@ pub const BEND_JAC_H_DEG: f64 = 1.0e-4;
 pub struct BendPre {
     /// Centred input points, Angstrom.
     y: Vec<Vec3>,
-    /// Lower centreline index of each point.
+    /// Lower centerline index of each point.
     k: Vec<usize>,
     /// Interpolation weight of each point between `k` and `k2`.
     a: Vec<f64>,
-    /// Upper centreline index of each point.
+    /// Upper centerline index of each point.
     k2: Vec<usize>,
     /// Cumulative bend weights: `theta = radians(magnitude) * w_cum`.
     w_cum: Vec<f64>,
-    /// Least z of the centred points, Angstrom. Restores the input's own origin.
+    /// Least z of the centered points, Angstrom. Restores the input's own origin.
     zmin: f64,
     /// Base-pair rise, Angstrom.
     rise: f64,

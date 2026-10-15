@@ -174,7 +174,7 @@ pub struct OptionalTerms {
     /// the other terms' accumulation order unchanged.
     pub curvature: Option<crate::solve::curvature::CurvatureTerm>,
 
-    /// Helix roll about a neighbour at a crossover, the mode that rolls a
+    /// Helix roll about a neighbor at a crossover, the mode that rolls a
     /// sheet or kinks a loop out of plane.
     /// Gradient is a deliberate frozen-axis finite difference; do not swap for an analytic axis-tracking version.
     pub curl: Option<Box<dyn Term>>,
@@ -307,7 +307,7 @@ pub struct EnergyGradient {
     pub energy: f64,
     /// Flat `3N` gradient, row-major.
     pub grad: Vec<f64>,
-    /// Per-vertex energy share, for strain-density colouring in the GUI;
+    /// Per-vertex energy share, for strain-density coloring in the GUI;
     /// `None` unless asked for. Not a partition of the total: only stretch,
     /// bending and point contact are split, so `per_vertex.sum() < energy` when an object term is attached.
     pub per_vertex: Option<Vec<f64>>,
@@ -494,6 +494,33 @@ impl ElasticModel {
         Ok(())
     }
 
+    /// [`Self::append_bend_triples`] with the rest angles and Voronoi lengths read on `rest`
+    /// rather than the model's own built geometry: a triple across a joint between copies rests
+    /// where the joint is seated ([`crate::model::stacking::seated_frame`]).
+    ///
+    /// # Errors
+    /// As [`Self::append_bend_triples`], and when `rest` does not hold one row per vertex.
+    pub fn append_bend_triples_rested(
+        &mut self,
+        triples: &[(usize, usize, usize)],
+        k_bend: &[f64],
+        rest: &Positions,
+    ) -> Result<()> {
+        if rest.len() != self.pos0.len() {
+            return Err(Error::Inconsistent(format!(
+                "rest geometry has {} rows for {} vertices",
+                rest.len(),
+                self.pos0.len()
+            )));
+        }
+        let n = self.bend.triples.len();
+        self.append_bend_triples(triples, k_bend)?;
+        let (ra, rl) = (angles(rest, triples), voronoi_lengths(rest, triples));
+        self.bend.rest_angle[n..].copy_from_slice(&ra);
+        self.bend.l_avg[n..].copy_from_slice(&rl);
+        Ok(())
+    }
+
     /// Stretch edges whose current length lies outside their wall band, and the number
     /// of walled edges. `(outside, walled)`.
     #[must_use]
@@ -539,7 +566,7 @@ impl ElasticModel {
 
     /// Total energy and its analytic gradient at `pos`.
     /// Gradient is flat `3N`, row-major, matching [`Positions::as_slice`],
-    /// ready for the minimiser; see [`Self::energy_gradient_full`] for the itemised split.
+    /// ready for the minimizer; see [`Self::energy_gradient_full`] for the itemised split.
     pub fn energy_gradient(&mut self, pos: &Positions) -> (f64, Vec<f64>) {
         let out = self.energy_gradient_full(pos, false, false);
         (out.energy, out.grad)
@@ -927,7 +954,7 @@ pub const STALL_GRAD_RATIO: f64 = 6.0e-5;
 
 /// A single evaluation ([`ElasticModel::energy_gradient_full`]) of a model at least this many
 /// nucleotides evaluates its attached terms on threads started for it (bit-identical: fixed
-/// buffer order); below it the thread start costs more. A minimisation instead keeps threads
+/// buffer order); below it the thread start costs more. A minimization instead keeps threads
 /// standing for its whole run ([`ElasticModel::with_evaluator`], from
 /// [`crate::solve::pool::POOL_MIN_NT`]).
 pub const PARALLEL_TERMS_MIN_NT: usize = 4000;
@@ -935,7 +962,7 @@ pub const PARALLEL_TERMS_MIN_NT: usize = 4000;
 /// The outcome of a relaxation.
 #[derive(Debug, Clone)]
 pub struct RelaxResult {
-    /// Whether the final energy is finite. This is **not** the minimiser's
+    /// Whether the final energy is finite. This is **not** the minimizer's
     /// `success` flag.
     pub ok: bool,
     pub pos: Positions,
@@ -952,7 +979,7 @@ pub struct RelaxResult {
     pub grad_norm0: f64,
     pub n_iter: usize,
     pub n_fev: usize,
-    /// The minimiser's message. Its **text** is load-bearing: `termination`
+    /// The minimizer's message. Its **text** is load-bearing: `termination`
     /// classifies by matching against it.
     pub message: &'static str,
     /// The three-outcome classification, carried here so a caller cannot read
@@ -1263,7 +1290,7 @@ impl<O: crate::solve::lbfgs::Observer + ?Sized> crate::solve::lbfgs::Observer fo
     }
 }
 
-/// A finished solve's record from the minimiser's result and the final evaluation.
+/// A finished solve's record from the minimizer's result and the final evaluation.
 fn relax_result(
     res: &crate::solve::lbfgs::Result_,
     pos: Positions,

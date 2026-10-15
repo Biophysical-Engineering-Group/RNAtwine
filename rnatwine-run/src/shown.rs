@@ -104,7 +104,7 @@ impl Shown {
     }
 
     /// Whether this is a relax in progress or one that stopped without a result: drawn in a
-    /// warning colour, since the geometry is not a minimum.
+    /// warning color, since the geometry is not a minimum.
     #[must_use]
     pub fn provisional(&self) -> bool {
         matches!(self, Self::Live { .. } | Self::Stopped { .. } | Self::Edited { .. })

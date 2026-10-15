@@ -110,7 +110,7 @@ fn unit(v: Vec3) -> Vec3 {
 }
 
 /// Rung-difference axis over pairs `lo..=hi` of a record's local points (pair `t` is points
-/// `2t`, `2t + 1`): the normalised sum of unit cross products of consecutive rung differences.
+/// `2t`, `2t + 1`): the normalized sum of unit cross products of consecutive rung differences.
 fn axis(x: &[Vec3], lo: usize, hi: usize) -> Vec3 {
     let rung = |t: usize| sub(x[2 * t + 1], x[2 * t]);
     let mut s = [0.0; 3];

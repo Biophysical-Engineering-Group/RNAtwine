@@ -211,7 +211,7 @@ impl AssemblySpec {
     }
 
     /// Whether the joins make exactly the ordered ring 0-1-...-(n-1)-0, with any number of
-    /// joins between neighbours and none elsewhere: the only shape the ring construction
+    /// joins between neighbors and none elsewhere: the only shape the ring construction
     /// (copy `k` turned `k` times about one axis) describes. Three copies at least.
     #[must_use]
     pub fn is_single_ring(&self) -> bool {
@@ -532,7 +532,7 @@ pub struct PlacementOptions<'a> {
     /// Whether a dimer joined to itself through one loop both ways is placed facing
     /// (`assembly_facing`, [`facing_site`]).
     pub facing: bool,
-    /// The facing placement's offset between the copies' loop centres, nm; `None` places at
+    /// The facing placement's offset between the copies' loop centers, nm; `None` places at
     /// [`FACING_OFFSET_UNSEARCHED_NM`] (a build outside the session's offset search).
     pub facing_offset_nm: Option<f64>,
     /// Whether a single ring of three or more copies STARTS on a flat belt about the join's
@@ -600,7 +600,7 @@ pub struct Belt {
 /// keeps the orientation the join gives it relative to the axis, and only the turn and the
 /// rise change. Copy 0 is first moved straight out from the axis until its centroid (of
 /// `pos`, the copy the start is cut from) lies at the radius `radius` names. `None` for fewer
-/// than three copies, a join motion with no turn, or a copy centred on the axis.
+/// than three copies, a join motion with no turn, or a copy centered on the axis.
 #[must_use]
 pub fn belt_poses(
     pos: &Positions,
@@ -673,7 +673,7 @@ pub fn facing_site(spec: &AssemblySpec) -> Option<&str> {
 /// hairpin arm turned [`FACING_SWING_DEG`] about its stem base, away from the other half along
 /// the line `u` joining them; then copy 1 is copy 0 turned 180 degrees about `u x n` through a
 /// point `offset_nm / 2` out along `n`, where `n` is perpendicular to `u` and points from the
-/// tile's centre out through the loop's centre. Each half then faces the other copy's
+/// tile's center out through the loop's center. Each half then faces the other copy's
 /// complementary half, `offset_nm` away, in the loop's isomer. `None` when the loop's halves
 /// sit in no two separate hairpin arms.
 /// A facing plan: the swung template and turns, both copies' poses, and the report's note.
@@ -1895,7 +1895,7 @@ impl RingPose {
 }
 
 /// Lay `copies` out on a ring from the DESIGN'S OWN geometry, with no join fitting: one
-/// rotation applied `k` times about the design's smallest principal axis, the centre on the
+/// rotation applied `k` times about the design's smallest principal axis, the center on the
 /// perpendicular bisector of the two connector centroids at `len/(2 tan(phi/2))`, on the side a
 /// POSITIVE turn carries incoming onto outgoing. Closure is exact by construction, so read it
 /// off the RELAXED structure.
