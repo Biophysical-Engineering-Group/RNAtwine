@@ -3343,22 +3343,54 @@ impl RnatwineApp {
             .strong(),
         );
         let Some(b) = &s.copy_baseline else { return };
-        let n = plan.copies as f64;
-        let strain = (s.energy - n * b.energy) / n;
-        ui.label(format!(
-            "per-copy strain {strain:.3} pN.nm   [(E_N - N*E_1)/N; E_N = {:.3} over {} \
-             copies, E_1 = {:.3} = ONE copy relaxed under the same flags with the joined \
-             sites left unrestrained]",
-            s.energy, plan.copies, b.energy
-        ));
-        let label = b.report.termination_label();
+        let strain = b.per_copy_strain(s.energy, plan.copies);
+        let (e1, used) = b.e1();
+        if b.cut.is_empty() {
+            ui.label(format!(
+                "per-copy strain {strain:.3} pN.nm   [(E_N - N*E_1)/N; E_N = {:.3} over {} \
+                 copies, E_1 = {:.3} = ONE copy relaxed under the same flags with the joined \
+                 sites left unrestrained]",
+                s.energy, plan.copies, b.energy
+            ));
+        } else {
+            let cut: Vec<String> = b
+                .cut
+                .iter()
+                .map(|c| {
+                    if c.stands_for > 1 {
+                        format!(
+                            "cut copy {} {:.3} (stands for all {})",
+                            c.copy, c.energy, c.stands_for
+                        )
+                    } else {
+                        format!("cut copy {} {:.3}", c.copy, c.energy)
+                    }
+                })
+                .collect();
+            ui.label(format!(
+                "per-copy strain {strain:.3} pN.nm   [(E_N - N*E_1)/N; E_N = {:.3} over {} \
+                 copies, E_1 = {e1:.3} = the lower of the lone copy {:.3} and {}, each ONE copy \
+                 relaxed under the same flags with the joined sites left unrestrained; used: {}]",
+                s.energy,
+                plan.copies,
+                b.energy,
+                cut.join(", "),
+                match used {
+                    rnatwine_run::session::StrainReference::Lone => "the lone copy".to_string(),
+                    rnatwine_run::session::StrainReference::Cut(i) => {
+                        format!("cut copy {}", b.cut[i].copy)
+                    }
+                }
+            ));
+        }
+        let label = b.e1_report().termination_label();
         if strain < 0.0 || !label.starts_with("converged") {
             ui.colored_label(
                 ui_hex(palette::AMBER),
                 format!(
                     "The E_1 reference terminated {label} (gradient ratio {:.2e}){}. Read \
                      the strain as a BOUND, not a measurement.",
-                    b.report.grad_ratio,
+                    b.e1_report().grad_ratio,
                     if strain < 0.0 {
                         ", and E_N/N is below E_1, so the reference did not reach as low \
                          an internal energy as a copy does in the assembly"

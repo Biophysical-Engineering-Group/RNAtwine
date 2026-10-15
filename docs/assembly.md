@@ -469,14 +469,16 @@ which starts from the staged tile by default (`template = "staged"`; see the lat
 section). The rests are the drawn ones whatever the start.
 
 `assembly_strain_report` (on) still relaxes one free copy, its joined sites unrestrained,
-for the per-copy strain figure `(E_N - N * E_1) / N`. Nothing is placed from it, and off
-skips it. `assembly_reference` (fold-first placement from that relaxed copy) is retired.
+for the per-copy strain figure `(E_N - N * E_1) / N`. After the assembly's relax, it also
+relaxes copies cut from it (below). Nothing is placed from either, and off skips both. `assembly_reference` (fold-first placement from that relaxed copy) is retired.
 
 Copy 0 keeps its coordinates. The walk repeatedly takes the first join in declaration
 order with exactly one end placed and carries the other copy:
 
-- the motif entry the loop length selects supplies a register template, both halves in
-  one frame (half I then half J, `2 * n_bp` rows, `J(k)` pairing `I(k)`)
+- the motif entry the loop selects supplies a register template, both halves in one frame
+  (half I then half J, `2 * n_bp` rows, `J(k)` pairing `I(k)`). The entry is the one for the
+  loop's length, except that a four-pair join is chosen by its two halves' context on the tile
+  (`kl_context_select`), as the build chooses its loops
 - the donating half of that template is superposed on the donating loop as drawn, which
   puts the template in the world
 - the receiving half, read off the same frame, is where the partner belongs
@@ -545,10 +547,36 @@ terminations, loops formed, the ring's hard clashes, and the **closure strain**
 `E_ring - E_chain`. The closure strain is what closing the last join costs, in pN·nm, per
 copy, and in kT (4.28 pN·nm). Each size's ring runs the ring-start search above. The table's
 `start` column names the start kept (`belt-fit`, `belt-chord` or `ring`, or `flags` where the
-flags run one start only). `--csv` writes the table with extra last columns: the start kept
-(`ring_start`), each start's final energy (`ring_belt_fit_pn_nm`, `ring_belt_chord_pn_nm`,
-`ring_axis_pn_nm`, empty for a start skipped) and both belt radii
-(`belt_fit_radius_nm`, `belt_chord_radius_nm`).
+flags run one start only).
+
+**Chain starts.** An open chain is floppy, and one start does not find its minimum. Every ring
+is relaxed first, and then each size's chain from several starts, the lowest kept:
+
+- `own`, the chain's own placement
+- `ring`, the relaxed ring of its size opened at each join (`ring@k` puts copy `k` first)
+- `ring+1`, the chain cut from the relaxed ring one copy larger (`ring+1@k` from its copy `k`)
+- `ring-1`, the relaxed ring one copy smaller, opened, with one copy more on its end
+
+That last copy is carried by the pose between the two copies before it, so its join is seated
+as theirs is. It lands on copy 0 of the closed ring, so it is moved along that pose's screw
+axis by the walk's clearance steps (0.25 nm, up to 20 nm) until it overlaps no copy
+(`walk_one_more`). A ring whose relaxed copies are alike (`session::copies_alike`) gives one
+start of each kind, which stands for all, and a ring one copy larger or smaller is used where
+the scan holds that size. The `from` column names the start kept, `spread` the highest less the
+lowest final energy over the `n` starts.
+
+**The fitted chain.** The chains' energies are fitted to `E_chain = n * mu + b` by least
+squares over the scanned sizes. After the table, the scan prints `mu`, `b`, each size's
+residual, and the closure against the fitted chain beside the closure against its own chain.
+
+`--csv` writes the table with extra last columns: the start kept (`ring_start`), each ring
+start's final energy (`ring_belt_fit_pn_nm`, `ring_belt_chord_pn_nm`, `ring_axis_pn_nm`, empty
+for a start skipped) and both belt radii (`belt_fit_radius_nm`, `belt_chord_radius_nm`). Then
+come the chain starts (`chain_starts`, `chain_start_spread_pn_nm`, `chain_start_energies` as
+`from=E` joined by `;`) and the fit (`chain_fit_mu_pn_nm`, `chain_fit_b_pn_nm`,
+`chain_fit_pn_nm`, `chain_fit_residual_pn_nm`, `closure_fit_pn_nm`, `closure_fit_kt`). The
+columns before them are unchanged, so a reader of the earlier file still reads it. The scan's
+relaxes skip the per-copy strain's reference solves, since the table reports no strain.
 
 The config's `[assembly]` must be a ring or a chain whose copies each join the next through
 the same sites, at any size. Each site always joins the same way round, though the direction
@@ -643,4 +671,27 @@ between the two stems the loop joins (180° is straight).
 Total energy scales with the copy count, so the report also gives **per-copy strain**:
 `(E_N - N * E_1) / N`. Here `E_1` is one copy relaxed under the same flags with its joined
 sites unrestrained. That reference carries the copy's internal energy and no join, so the
-difference is what the joins cost. It is solved in the same run and named in the report.
+difference is what the joins cost. Two references are solved in the same run, and `E_1` is
+the lower of them:
+
+- the **lone copy**, relaxed from the drawn tile
+- each **cut copy**, cut from the relaxed assembly and relaxed again alone from where it sat
+
+A lone copy can settle in a basin above the one its copies reach in the assembly, which reads
+as a negative strain. A cut copy starts at its in-assembly geometry and loses only the joins'
+restraints, so it cannot start above a copy's share of the assembly. One copy stands for all
+when the relaxed copies superpose within 1e-6 nm (`copies_alike`, an exactly symmetric ring).
+Otherwise every copy is cut, a lattice's included. The report gives both references, marks
+the one used, and calls the strain a lower bound only when `E_N / N` is below even the lower
+one.
+
+`assembly_strain_unbraced` (on) builds both references without the kissing-loop braces of their
+joined sites (`kl_fixture`, `kl_stem_braces`, `kl_half_rigid`). A joined site is uncaged on the
+one copy, so these braces would otherwise reach it and hold its halves at the drawn distances,
+which the assembly's caged joins do not. Off braces them as before. The change touches only the
+strain's reference copies, never a design run or the assembly itself. A loop opened by its role
+in a design run keeps these braces: they hold it structured and stacked, so it moves with its
+arm as a rigid body. The lattice's staged template keeps its braces either way, and `ring-scan`
+skips both references, since its table reports no strain. *In the code:*
+`session::CopyBaseline::e1`, `CutCopy`, `cut_copy_references`, `StrainReference`,
+`CaseOptions::unbraced_kl_keys`.

@@ -460,6 +460,17 @@ pub struct Flags {
     /// loop against the deposited bKL motif (PDB 8TVZ) instead of the KL motif. ON by
     /// default; legal only with `kl_template_source = "motif"`.
     pub kl_bkl_motif: bool,
+    /// Choose the motif of a loop the four-pair entry covers by where its halves sit, not by
+    /// its length (`model::kl_library::select`): a loop no four-pair family fits is refused.
+    /// ON by default; off chooses by length.
+    pub kl_context_select: bool,
+    /// The pRNA hand-in-hand motif (`model::hih_motif`, PDB 7JQQ) in the four-pair family: a
+    /// bulge strand kissing a hairpin loop is caged, registered and tested on it, and the
+    /// import reads such a crossing as a loop. ON by default; off leaves the family out.
+    pub kl_hih_motif: bool,
+    /// Kissing-loop families declared per loop or site key, `KEY:FAMILY` comma-separated
+    /// (`model::kl_library::parse_declarations`). Empty by default.
+    pub kl_family: String,
     /// Stiffness continuation on the motif cage when a caged loop is built farther than
     /// `solve::cageramp::CAGE_RAMP_TRIGGER_NM` from a cage rest. ON by default; a design
     /// with no such loop is untouched by it.
@@ -524,6 +535,10 @@ pub struct Flags {
     /// Solve one free copy, its joined sites unrestrained, for an assembly's per-copy strain
     /// figure (`E_N / N` against `E_1`). Nothing is placed from it; off skips the solve.
     pub assembly_strain_report: bool,
+    /// Build the strain's one-copy references without the kissing-loop braces of their joined
+    /// sites (`kl_fixture`, `kl_stem_braces`, `kl_half_rigid`), which the assembly's copies do
+    /// not carry. ON by default; off braces them at the drawn distances, as before.
+    pub assembly_strain_unbraced: bool,
     /// After the relax, open each closed kissing loop in a warm re-relax and leave it open when
     /// that releases more elastic energy than the loop's free energy (`kl_break`). OFF by
     /// default.
@@ -715,6 +730,9 @@ impl Default for Flags {
             kl_template_source: crate::model::build::TemplateChoice::Motif,
             kl_weld_motif: true,
             kl_bkl_motif: true,
+            kl_context_select: true,
+            kl_hih_motif: true,
+            kl_family: String::new(),
             kl_cage_ramp: true,
             kl_cage_ramp_converge: true,
             backbone_wall: true,
@@ -735,6 +753,7 @@ impl Default for Flags {
             dom_bend_stage_stall: crate::solve::dombend::DOM_BEND_STAGE_STALL,
             dom_bend_copy_domain: false,
             assembly_strain_report: true,
+            assembly_strain_unbraced: true,
             kl_break_test: false,
             kl_break_per_copy: false,
             kl_break_dg_scale: crate::analysis::kl_break::KL_BREAK_DG_SCALE,
@@ -838,6 +857,7 @@ impl Flags {
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
             kl_bkl_motif: false,
+            kl_family: String::new(),
             kl_cage_ramp: false,
             kl_cage_ramp_converge: false,
             crossover_rest_source: crate::io::elastic_build::CrossoverRestSource::Inferred,
@@ -2448,6 +2468,65 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "kl_context_select",
+        get: |f| FlagValue::Bool(f.kl_context_select),
+        set: |f, v| v.boolean().map(|x| f.kl_context_select = x),
+        help: "model::kl_library::select - choose a four-pair loop's motif by where its halves \
+               sit, not by its length",
+        note: Some(
+            "ON by default. Under kl_template_source = motif, a loop of four pairs or fewer is \
+             caged on the aKL motif only when both halves lie in an aKL bulge: a 9-nt strand \
+             between same-direction runs of 4 or more pairs, one unpaired nucleotide, the four \
+             kissing nucleotides and the 4-nt tail that holds the A-minor run. A loop no \
+             four-pair family fits is refused with both halves' shapes, so it is never caged on \
+             a template its context does not fit; kl_family declares a family for it. Loops of \
+             six and seven pairs keep the entry for their length, and a bKL is chosen by its own \
+             classification. FALSE chooses by length alone: every loop of four pairs or fewer \
+             on the aKL motif. Inert under any other template, which cages every loop on one \
+             template.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_hih_motif",
+        get: |f| FlagValue::Bool(f.kl_hih_motif),
+        set: |f, v| v.boolean().map(|x| f.kl_hih_motif = x),
+        help: "model::hih_motif - the pRNA hand-in-hand motif (PDB 7JQQ) cages a bulge strand \
+               kissing a hairpin loop",
+        note: Some(
+            "ON by default. A four-pair loop whose one half ends a 6-9 nt bulge strand and whose \
+             other half lies in a 5-7 nt hairpin loop (closing stem of 2 or more pairs, at most \
+             one nucleotide after the four kissing ones) is chosen as hih by kl_context_select, \
+             or by a kl_family declaration. It takes a 16-site cage from the consensus of the \
+             five 7JQQ interfaces: the kissing core, the pairs either side of the bulge and the \
+             hairpin's two stem pairs. The five other bulge nucleotides stay free, so the kink \
+             of the bulge's parent helix comes from the elastics and the assembly. The formed \
+             test reads its own twist profile at 7.5 degrees. The import reads such a crossing \
+             as a loop instead of releasing and locking it. FALSE leaves the family out: such a \
+             loop is refused under kl_context_select, and the import locks it.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_family",
+        get: |f| FlagValue::Text(f.kl_family.clone()),
+        set: |f, v| {
+            let t = v.text()?;
+            crate::model::kl_library::parse_declarations(&t)?;
+            f.kl_family = t;
+            Ok(())
+        },
+        help: "model::kl_library - kissing-loop families declared per loop or site key, \
+               KEY:FAMILY comma-separated",
+        note: Some(
+            "Empty by default. Each entry names a loop key, a site key (a join through the site \
+             takes it) or a join's own key, and a four-pair family (aKL or hih). A declaration \
+             of hih needs one hairpin-loop half and one strand half, and either is refused when \
+             the loop's context fits the other family. A declaration decides \
+             a loop of four pairs or fewer whatever kl_context_select reads, so a loop whose \
+             context fits no family can still be built. A key naming no loop or site of the \
+             design is refused when the design is built.",
+        ),
+    },
+    FlagSpec {
         name: "kl_cage_ramp",
         get: |f| FlagValue::Bool(f.kl_cage_ramp),
         set: |f, v| v.boolean().map(|x| f.kl_cage_ramp = x),
@@ -2987,9 +3066,30 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "model::assembly - solve one free copy for the per-copy strain figure",
         note: Some(
             "ON by default. The copy is relaxed under the same flags with the joined sites left \
-             unrestrained, and the report's per-copy strain is (E_N - N * E_1) / N. Nothing is \
-             placed from it: every assembly is cut from the drawn tile. Off skips the solve, so \
-             the strain line reads NOT COMPUTED and the run takes only the assembly's own time.",
+             unrestrained, and so is each copy cut from the relaxed assembly (one, when the \
+             copies are alike). The report's per-copy strain is (E_N - N * E_1) / N, with E_1 the \
+             lower of the two references; both are reported. Nothing is placed from them: every \
+             assembly is cut from the drawn tile. Off skips the solves, so the strain line reads \
+             NOT COMPUTED and the run takes only the assembly's own time.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_strain_unbraced",
+        get: |f| FlagValue::Bool(f.assembly_strain_unbraced),
+        set: |f, v| v.boolean().map(|x| f.assembly_strain_unbraced = x),
+        help: "model::assembly - the strain's one-copy references carry no braces at their \
+               joined sites",
+        note: Some(
+            "ON by default. The per-copy strain's references (the lone copy, and each copy cut \
+             from the relaxed assembly) leave their joined sites unrestrained. A joined site's \
+             loop is uncaged there, so the KL braces would otherwise reach it: kl_fixture, \
+             kl_stem_braces and kl_half_rigid at the drawn distances, which hold its halves in \
+             the drawn pose. The assembly's copies carry none of them, since their joins are \
+             caged. Under this flag the references are built without those braces at the \
+             joined sites, so a cut copy loses only the joins' restraints. FALSE braces them, \
+             as before. Only the strain's reference copies change: a design run, and a loop \
+             opened by its role there, keep every brace. Inert when assembly_strain_report is \
+             off; the lattice staged template is unaffected.",
         ),
     },
     FlagSpec {

@@ -940,3 +940,137 @@ fn a_mirrored_start_is_read_left_handed_against_the_build_before_any_solve() {
     let short = rnatwine_core::geom::Positions::from_rows(&rows[1..]);
     assert!(start_handedness(&files, &flags, None, None, &short).is_err());
 }
+
+/// The fixture's two copies joined through its loop both ways: the smallest ring.
+fn fixture_dimer(tag: &str) -> (DesignFiles, rnatwine_core::model::assembly::AssemblySpec) {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    let fx = rnatwine_fixture::labelled(tag, "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let key = CaseInputs::read(&fx.dat, &fx.forces, &fx.txt).expect("reads").pkf.kissing_loops[0]
+        .key
+        .clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    (files, spec)
+}
+
+#[test]
+fn copies_are_alike_when_each_superposes_on_the_first() {
+    use rnatwine_core::geom::Vec3;
+    let first: Vec<Vec3> =
+        (0..12).map(|i| [i as f64 * 0.3, (i as f64 * 0.7).sin(), (i % 4) as f64 * 0.2]).collect();
+    // copy 1: copy 0 turned 72 deg about z and shifted
+    let (c, s) = (72f64.to_radians().cos(), 72f64.to_radians().sin());
+    let turned: Vec<Vec3> = first
+        .iter()
+        .map(|p| [c * p[0] - s * p[1] + 4.0, s * p[0] + c * p[1], p[2] - 1.0])
+        .collect();
+    let rows: Vec<Vec3> = first.iter().chain(&turned).copied().collect();
+    assert!(copies_alike(&Positions::from_rows(&rows), 2, 12));
+    let mut bent = rows.clone();
+    bent[20][1] += 0.01;
+    assert!(!copies_alike(&Positions::from_rows(&bent), 2, 12), "0.01 nm off is not alike");
+}
+
+#[test]
+fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_the_assembly() {
+    let (files, spec) = fixture_dimer("session-strain-cut");
+    let flags = Flags::adopted();
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    let b = s.copy_baseline.as_ref().expect("the strain report is on");
+    let plan = s.case.assembly.as_ref().expect("an assembly");
+    let alike = copies_alike(&s.pos, plan.copies, plan.copy_nt);
+    // one cut copy stands for both when the copies are alike, else each is cut
+    let want: Vec<(usize, usize)> = if alike { vec![(0, 2)] } else { vec![(0, 1), (1, 1)] };
+    let got: Vec<(usize, usize)> = b.cut.iter().map(|c| (c.copy, c.stands_for)).collect();
+    assert_eq!(got, want);
+    let (e1, used) = b.e1();
+    let lowest = b.cut.iter().map(|c| c.energy).fold(b.energy, f64::min);
+    assert_eq!(e1.to_bits(), lowest.to_bits());
+    assert_eq!(used == StrainReference::Lone, e1.to_bits() == b.energy.to_bits());
+    // a cut copy starts at its in-assembly geometry and only loses the joins' restraints, so
+    // the lower reference is at or below a copy's share of the assembly: the strain is no
+    // longer negative
+    let share = s.energy / plan.copies as f64;
+    assert!(e1 <= share + 1e-6, "E_1 {e1} vs E_N/N {share} (lone {})", b.energy);
+    assert!(!b.is_lower_bound(s.energy, plan.copies));
+    assert!(b.per_copy_strain(s.energy, plan.copies) >= -1e-6);
+    eprintln!(
+        "strain-cut: lone {:.6} cut {:?} E_N/N {:.6} alike {alike}",
+        b.energy,
+        b.cut.iter().map(|c| c.energy).collect::<Vec<_>>(),
+        share
+    );
+    // Under the reference model, the cut copy's start is a copy's share of the assembly less
+    // its joins: the reference carries no braces at the joined sites. Braced at the drawn
+    // distances (the flag off), the same start pulls its halves back to the drawn pose.
+    let keys = vec![spec.joins[0].a.site.clone()];
+    let l = plan.copy_nt;
+    let cut = Positions::from_rows(&(0..l).map(|i| s.pos.row(i)).collect::<Vec<_>>());
+    let score_ref = |f: &Flags| {
+        let unrestrained = BuildSpec::Unrestrained(&keys, &[]);
+        let mut b = build_for(&files, f, None, &unrestrained, Some(&cut), None, &[])
+            .expect("builds")
+            .expect("not canceled");
+        pipeline::score_at(&mut b.case, f, &mut AssemblyState::default(), &cut)
+            .expect("scores")
+            .energy
+    };
+    let mut a =
+        build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), Some(&s.pos), None, &[])
+            .expect("builds")
+            .expect("not canceled");
+    let scored_share =
+        pipeline::score_at(&mut a.case, &flags, &mut AssemblyState::default(), &s.pos)
+            .expect("scores")
+            .energy
+            / plan.copies as f64;
+    let unbraced = score_ref(&flags);
+    let braced = score_ref(&Flags { assembly_strain_unbraced: false, ..flags.clone() });
+    eprintln!(
+        "strain-ref: cut start unbraced {unbraced:.3} braced {braced:.3} share {scored_share:.3}"
+    );
+    assert!(unbraced <= scored_share, "{unbraced} vs a copy's share {scored_share}");
+    assert!(braced > 100.0 * scored_share, "braced {braced} vs {scored_share}");
+    // off, no reference solve runs and nothing is cut
+    let off = Flags { assembly_strain_report: false, ..flags };
+    let o = solve_blocking_assembled(&files, &off, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    assert!(o.copy_baseline.is_none());
+    assert_eq!(o.energy.to_bits(), s.energy.to_bits(), "the reference places nothing");
+}
+
+#[test]
+fn without_cut_copies_the_strain_is_the_lone_copys_as_before() {
+    let (files, spec) = fixture_dimer("session-strain-lone");
+    let mut flags = Flags::adopted();
+    flags.plain_maxiter = 2;
+    let b = copy_baseline(&files, &flags, None, &spec).expect("solves").expect("two copies");
+    assert!(b.cut.is_empty(), "nothing is cut before the assembly is relaxed");
+    assert_eq!(b.e1(), (b.energy, StrainReference::Lone));
+    assert!(std::ptr::eq(b.e1_report(), &b.report));
+    let e_n = 2.0 * b.energy - 3.0;
+    assert_eq!(b.per_copy_strain(e_n, 2).to_bits(), ((e_n - 2.0 * b.energy) / 2.0).to_bits());
+    assert!(b.is_lower_bound(e_n, 2), "E_N/N below E_1");
+    // a cut copy below the lone one becomes E_1, and the bound is judged against it
+    let mut c = b.clone();
+    c.cut.push(CutCopy {
+        copy: 1,
+        stands_for: 1,
+        energy: b.energy - 2.0,
+        report: b.report.clone(),
+    });
+    assert_eq!(c.e1(), (b.energy - 2.0, StrainReference::Cut(0)));
+    assert!(c.per_copy_strain(e_n, 2) > 0.0 && !c.is_lower_bound(e_n, 2));
+    // a cut copy above it leaves the lone copy as E_1
+    c.cut[0].energy = b.energy + 1.0;
+    assert_eq!(c.e1().1, StrainReference::Lone);
+}

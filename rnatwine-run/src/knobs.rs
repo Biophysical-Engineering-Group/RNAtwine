@@ -461,6 +461,22 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("kl_context_select"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::AdoptedConfig,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("kl_hih_motif"),
+            group: G::KlRegisterPose,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::AdoptedConfig,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("kl_flank_motif"),
             group: G::KlRegisterPose,
             kind: Kind::Bool,
@@ -1259,6 +1275,15 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("assembly_strain_unbraced"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            // The strain's reference solves only: the assembly's case is unchanged.
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("kl_break_test"),
             group: G::KlRegisterPose,
             kind: Kind::Bool,
@@ -1315,7 +1340,7 @@ pub fn knobs() -> Vec<Knob> {
 /// `Flags` fields that are deliberately not knobs, with the reason. Paired with
 /// [`knobs`] this accounts for every field, which is what the accounting test
 /// checks.
-pub const NOT_KNOBS: [(&str, &str); 6] = [
+pub const NOT_KNOBS: [(&str, &str); 7] = [
     (
         "coax_chain",
         "accepted from a config only as `false`, which is the only value it can take here: \
@@ -1333,6 +1358,11 @@ pub const NOT_KNOBS: [(&str, &str); 6] = [
         "clasp_isomer_other",
         "a per-loop choice naming loop keys, which a single text field would let the user \
          misspell; set in a config's [flags] block until the loop table offers it per loop",
+    ),
+    (
+        "kl_family",
+        "per-loop declarations naming loop and site keys, which a single text field would let \
+         the user misspell; set in a config's [flags] block or with --set",
     ),
     (
         "xo_final",

@@ -541,6 +541,13 @@ pub struct PlacementOptions<'a> {
     pub belt: bool,
     /// Where the belt puts copy 0's centroid ([`BeltRadius`]).
     pub belt_radius: BeltRadius,
+    /// Choose a four-pair join's motif by its halves' context (`kl_context_select`,
+    /// [`lib::select`]); the build sets it from its own options.
+    pub kl_context_select: bool,
+    /// The hand-in-hand family in the four-pair library (`kl_hih_motif`).
+    pub kl_hih_motif: bool,
+    /// Kissing-loop families declared per key (`kl_family`).
+    pub kl_family: &'a str,
 }
 
 /// The radius a flat belt start ([`belt_poses`]) puts copy 0's centroid at, from the axis.
@@ -920,7 +927,19 @@ pub fn replicate(
         keys.dedup();
         format!("drawn tile with loop(s) {} turned for the other isomer", keys.join(", "))
     };
-    let geoms = join_geometry(&spec.joins, &declared, &duplex_keys, &isomer)?;
+    let fam = lib::parse_declarations(popts.kl_family)?;
+    let select = lib::Selection {
+        context: popts.kl_context_select,
+        declared: &fam,
+        hih: popts.kl_hih_motif,
+    };
+    let grid = lib::ContextGrid::new(
+        l,
+        &base.pairs,
+        base.pkf.kissing_loops.iter().flat_map(|k| k.pairs.iter().copied()),
+        &base.strands,
+    );
+    let geoms = join_geometry(&spec.joins, &declared, &duplex_keys, &isomer, &grid, select)?;
     let unstacked_loops: Vec<String> =
         geoms.iter().filter(|g| g.source == "ideal duplex").map(|g| g.key.clone()).collect();
     // A join through a loop the tile closes on itself starts from swung arms: otherwise the
@@ -1475,8 +1494,11 @@ fn join_geometry(
     declared: &BTreeMap<&str, &KissingLoop>,
     duplex_keys: &std::collections::BTreeSet<String>,
     isomer_other: &[&str],
+    grid: &lib::ContextGrid,
+    select: lib::Selection<'_>,
 ) -> Result<Vec<JoinGeom>> {
     let mut out = Vec::with_capacity(joins.len());
+    let mut refused: Vec<(String, String)> = Vec::new();
     for j in joins {
         let (ka, kb) = (&declared[j.a.site.as_str()], &declared[j.b.site.as_str()]);
         let (f, r) = (ka.fwd_range, kb.rev_range);
@@ -1518,8 +1540,14 @@ fn join_geometry(
             });
             continue;
         }
-        lib::check_loop_size(&j.a.site, n_bp)?;
-        let entry = lib::covering(n_bp).expect("checked above");
+        let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
+        let entry = match lib::select(&key, n_bp, &grid.halves(f, r), select)? {
+            Ok(p) => p.entry,
+            Err(why) => {
+                refused.push((key, why));
+                continue;
+            }
+        };
         // The register template is the entry's two halves in one frame, `2 * n_bp_motif`
         // rows, half I then half J. A loop shorter than the entry keeps the leading
         // pairs of each half, which is the truncation the cage itself uses.
@@ -1533,7 +1561,7 @@ fn join_geometry(
             tpl_rev = crate::model::clasp::half_turn(&tpl_fwd, &tpl_rev);
         }
         out.push(JoinGeom {
-            key: format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy),
+            key,
             donor: j.a.copy,
             receiver: j.b.copy,
             fwd: (f.0..=f.1).collect(),
@@ -1543,6 +1571,9 @@ fn join_geometry(
             rung_nm: (entry.rung_nm)(),
             source: entry.source,
         });
+    }
+    if !refused.is_empty() {
+        return Err(lib::refusal(&refused, select.hih));
     }
     Ok(out)
 }

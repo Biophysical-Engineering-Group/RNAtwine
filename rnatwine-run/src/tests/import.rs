@@ -367,3 +367,89 @@ fn a_crossing_lock_joins_the_locks_it_touches_and_leaves_the_rest_in_order() {
     assert_eq!(got[1].sites, [3, 4]);
     assert_eq!(got[2].sites, [40, 41]);
 }
+
+/// A 44-nt strand on a gentle helix (any layout serves a given dot-bracket): a duplex with a
+/// 9-nt bulge whose last four nucleotides (9-12) kiss a 7-nt hairpin loop (35-38).
+fn bulge_and_hairpin() -> (Vec<char>, Vec<oxframe::Frame>) {
+    // Stems G/C, the kissing nucleotides AACC and GGUU, the rest A.
+    let mut seq: Vec<char> = HIH_DB
+        .chars()
+        .map(|c| {
+            if c == '(' {
+                'G'
+            } else if c == ')' {
+                'C'
+            } else {
+                'A'
+            }
+        })
+        .collect();
+    for (i, c) in
+        [(9, 'A'), (10, 'A'), (11, 'C'), (12, 'C'), (35, 'G'), (36, 'G'), (37, 'U'), (38, 'U')]
+    {
+        seq[i] = c;
+    }
+    let f = (0..seq.len())
+        .map(|i| {
+            let t = i as f64 * 0.6;
+            oxframe::Frame {
+                site: [12.0 * t.cos(), 12.0 * t.sin(), 3.5 * i as f64],
+                a1: [-t.cos(), -t.sin(), 0.0],
+                a3: [0.0, 0.0, 1.0],
+                fit_rms: 0.0,
+                n_fit: 0,
+            }
+        })
+        .collect();
+    (seq, f)
+}
+
+const HIH_DB: &str = "((((.....[[[[((((....))))))))((((..]]]].)))).";
+
+#[test]
+fn a_bulge_kissing_a_hairpin_loop_imports_as_a_hih_loop_and_off_as_before() {
+    let (seq, f) = bulge_and_hairpin();
+    assert_eq!(seq.len(), HIH_DB.len());
+    let dir = scratch("hih");
+    let pdb = dir.join("tile.pdb");
+    std::fs::write(&pdb, pdb_text(&seq, &f, &[('A', seq.len())])).expect("write");
+    let opts = ImportOptions { dot_bracket: Some(HIH_DB.into()), ..Default::default() };
+    assert!(opts.kl_hih_motif, "on by default");
+    let r = import(&Input::Structure(pdb.clone()), &opts).expect("imports");
+    assert_eq!(r.loops.len(), 1);
+    assert_eq!(r.loop_class, [Some(kl_context::KlClass::Hih)]);
+    let off = ImportOptions { kl_hih_motif: false, ..opts };
+    let r = import(&Input::Structure(pdb), &off).expect("imports");
+    assert_eq!(r.loop_class, [None], "no class, as before the family existed");
+}
+
+#[test]
+fn a_site_may_name_a_bulge_strands_kissing_nucleotides() {
+    // The hand-in-hand loop's bulge half is declared as a site, as its hairpin half is.
+    let (seq, f) = bulge_and_hairpin();
+    let dir = scratch("hih-site");
+    let pdb = dir.join("tile.pdb");
+    std::fs::write(&pdb, pdb_text(&seq, &f, &[('A', seq.len())])).expect("write");
+    let stems: String = HIH_DB.chars().map(|c| if "[]".contains(c) { '.' } else { c }).collect();
+    let opts = ImportOptions {
+        dot_bracket: Some(stems),
+        sites: vec![("R".into(), "9-12".into()), ("L".into(), "A:36-39".into())],
+        ..Default::default()
+    };
+    let r = import(&Input::Structure(pdb), &opts).expect("imports");
+    assert_eq!(
+        r.halves,
+        [
+            HalfLoop { key: "R".into(), range: (9, 12) },
+            HalfLoop { key: "L".into(), range: (35, 38) }
+        ]
+    );
+    let pk = rnatwine_core::io::pyfurnace_pk::read_pseudoknots(&r.paths.txt).expect("txt reads");
+    let keys: Vec<&str> = pk.incomplete.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["R", "L"]);
+    // On the design's stems the bulge site reads as a hand-in-hand strand half.
+    let partner = kl_context::partner_of(seq.len(), &r.stems);
+    let linked: Vec<bool> = (0..seq.len()).map(|i| i + 1 < seq.len()).collect();
+    let s = kl_context::half_site((9, 12), &partner, &linked).expect("a bulge");
+    assert!(kl_context::is_hih_strand_half(&s), "{s:?}");
+}

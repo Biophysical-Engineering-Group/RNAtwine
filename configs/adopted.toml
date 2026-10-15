@@ -79,6 +79,14 @@ k_stack_scale = 0.25
 kl_bend_balance = true
 kl_bend_balance_k = 80000.0
 kl_bkl_motif = true
+# A loop of four pairs or fewer takes its motif from where its halves sit (2026-10-15): the aKL
+# only where both halves lie in an aKL bulge with its A-minor tail. A loop no family fits is
+# refused, and kl_family declares a family per loop or site key.
+kl_context_select = true
+kl_family = ""
+# The pRNA hand-in-hand motif (2026-10-15): a four-pair loop between a bulge strand and a hairpin
+# loop, caged on the consensus of the five 7JQQ interfaces and tested at 7.5 degrees.
+kl_hih_motif = true
 kl_cage_ramp = true
 # An assembly's ramp stages run to convergence (2026-10-09): capped at 3000 iterations, where a
 # stage stopped depended on how far apart the copies started.

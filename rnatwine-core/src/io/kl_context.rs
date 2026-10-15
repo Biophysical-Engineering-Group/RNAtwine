@@ -12,6 +12,7 @@
 //! | 120KL | 7-nt hairpin loop, closing stem of 1 or more, all seven kissing | `([[[[[[[)` |
 //! | bKL | a 180KL half with a 7-nt strand between same-direction runs of 2 or more, 6 kissing then 1 | `))[[[[[[.))` |
 //! | aKL | 9-nt strand between same-direction runs of 4 or more, 1 unpaired, 4 kissing, 4 unpaired | `((((.[[[[....((((` |
+//! | hih | a 6-9 nt bulge strand ending in its 4 kissing nucleotides, with a 5-7 nt hairpin loop (stem of 2 or more) whose 4 kissing nucleotides have at most one unpaired after them | `((.....[[[[((` / `((..]]]].))` |
 //!
 //! Six crossing base pairs are not enough to say which: an H-type pseudoknot pairs a hairpin's
 //! loop with a downstream strand and reads the same. A crossing helix fits a class, or it is
@@ -46,6 +47,9 @@ pub enum KlClass {
     Bkl,
     /// Two 9-nt strands kissing four pairs edge to edge.
     Akl,
+    /// A bulge strand kissing a hairpin loop four pairs, the pRNA hand-in-hand motif
+    /// (`kl_hih_motif`).
+    Hih,
 }
 
 impl KlClass {
@@ -56,6 +60,7 @@ impl KlClass {
             Self::Kl120 => "120KL",
             Self::Bkl => "bKL",
             Self::Akl => "aKL",
+            Self::Hih => "hih",
         }
     }
 }
@@ -155,6 +160,83 @@ fn fits(s: &HalfSite, hairpin: bool, shape: (usize, usize, usize, usize)) -> boo
         && s.run >= shape.3
 }
 
+/// Whether `s` is an aKL half: a 9-nt strand between same-direction runs of 4 or more pairs,
+/// holding one unpaired nucleotide, the four kissing nucleotides and the 4-nt tail where the
+/// A-minor run sits.
+#[must_use]
+pub fn is_akl_half(s: &HalfSite) -> bool {
+    fits(s, false, AKL_STRAND)
+}
+
+/// Kissing nucleotides of a hand-in-hand half.
+pub const HIH_KISSING: usize = 4;
+/// Bulge-strand lengths of a hand-in-hand half, nt: the deposits' 6 to 9.
+pub const HIH_STRAND_LEN: std::ops::RangeInclusive<usize> = 6..=9;
+/// Hairpin-loop lengths of a hand-in-hand half, nt: the deposits' 5 to 7.
+pub const HIH_HAIRPIN_LEN: std::ops::RangeInclusive<usize> = 5..=7;
+
+/// Whether `s` is the strand half of a hand-in-hand loop: a bulge strand of 6-9 nt between
+/// same-direction pairs whose last four nucleotides are the kissing ones.
+#[must_use]
+pub fn is_hih_strand_half(s: &HalfSite) -> bool {
+    !s.hairpin
+        && HIH_STRAND_LEN.contains(&s.len)
+        && s.tail == 0
+        && s.len == s.off + HIH_KISSING
+        && s.run >= 1
+}
+
+/// Whether `s` is the hairpin half of a hand-in-hand loop: a hairpin loop of 5-7 nt on a
+/// closing stem of 2 or more pairs, its four kissing nucleotides followed by at most one
+/// unpaired nucleotide.
+#[must_use]
+pub fn is_hih_hairpin_half(s: &HalfSite) -> bool {
+    s.hairpin
+        && HIH_HAIRPIN_LEN.contains(&s.len)
+        && s.tail <= 1
+        && s.len == s.off + HIH_KISSING + s.tail
+        && s.run >= 2
+}
+
+/// Whether two halves make a hand-in-hand loop, either way round.
+#[must_use]
+pub fn is_hih(f: &HalfSite, r: &HalfSite) -> bool {
+    (is_hih_strand_half(f) && is_hih_hairpin_half(r))
+        || (is_hih_hairpin_half(f) && is_hih_strand_half(r))
+}
+
+/// `s` in words, for a refusal: kind, length, offset, tail and run.
+#[must_use]
+pub fn describe(s: &HalfSite) -> String {
+    format!(
+        "{} of {} nt at offset {}, tail {}, run {}",
+        if s.hairpin { "hairpin loop" } else { "strand" },
+        s.len,
+        s.off,
+        s.tail,
+        s.run
+    )
+}
+
+/// The sites of a loop's two halves, `fwd` and `rev` (inclusive), on the stems `partner` and
+/// the covalent steps `linked`; `None` for a half that runs to a strand end.
+#[must_use]
+pub fn loop_halves(
+    fwd: (usize, usize),
+    rev: (usize, usize),
+    partner: &[usize],
+    linked: &[bool],
+) -> (Option<HalfSite>, Option<HalfSite>) {
+    (half_site(fwd, partner, linked), half_site(rev, partner, linked))
+}
+
+/// The class two halves' sites make, if any, with the hand-in-hand class when `hih`
+/// (`kl_hih_motif`).
+#[must_use]
+pub fn class_of_with(f: &HalfSite, r: &HalfSite, hih: bool) -> Option<KlClass> {
+    class_of(f, r).or_else(|| (hih && is_hih(f, r)).then_some(KlClass::Hih))
+}
+
 /// The class two halves' sites make, if any.
 #[must_use]
 pub fn class_of(f: &HalfSite, r: &HalfSite) -> Option<KlClass> {
@@ -210,12 +292,25 @@ fn determined(c: char) -> bool {
 /// nucleotides unpaired), on `seq` and `linked`.
 #[must_use]
 pub fn resolve(l: &InferredLoop, partner: &[usize], seq: &[char], linked: &[bool]) -> Verdict {
+    resolve_with(l, partner, seq, linked, false)
+}
+
+/// [`resolve`], with the hand-in-hand class when `hih` (`kl_hih_motif`). A hand-in-hand
+/// loop is taken as found; the repairs below are the other classes'.
+#[must_use]
+pub fn resolve_with(
+    l: &InferredLoop,
+    partner: &[usize],
+    seq: &[char],
+    linked: &[bool],
+    hih: bool,
+) -> Verdict {
     let (Some(sf), Some(sr)) =
         (half_site(l.fwd, partner, linked), half_site(l.rev, partner, linked))
     else {
         return Verdict::Released("a half runs to a strand end".into());
     };
-    if let Some(class) = class_of(&sf, &sr) {
+    if let Some(class) = class_of_with(&sf, &sr, hih) {
         return Verdict::Loop { class, loop_: *l, how: Resolution::AsFound };
     }
     // A hairpin loop 2k too long whose k outer nucleotides each side can pair.

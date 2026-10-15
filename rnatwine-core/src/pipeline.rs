@@ -789,14 +789,23 @@ pub fn build_solve_model(
         state.motif_braced = true;
     }
 
+    // The loops the KL braces reach: all but a strain reference's joined sites, which the
+    // assembly's copies carry no braces at (`CaseOptions::unbraced_kl_keys`).
+    let braced: Vec<crate::io::pyfurnace_pk::KissingLoop> = case
+        .kissing_loops
+        .iter()
+        .filter(|k| !case.unbraced_loops.contains(&k.key))
+        .cloned()
+        .collect();
+
     // ── KL stem braces ──
     if flags.kl_stem_braces && !state.kl_stem_braced {
-        let tmpl = klmod::kl_stem_template(&p0, &case.pairs, &case.kissing_loops);
+        let tmpl = klmod::kl_stem_template(&p0, &case.pairs, &braced);
         let rep = klmod::add_kl_stem_braces(
             &mut case.model,
             &p0,
             &case.pairs,
-            &case.kissing_loops,
+            &braced,
             flags.kl_stem_k.unwrap_or(klmod::KL_STEM_K),
             tmpl,
             flags.brace_long_scale,
@@ -813,7 +822,7 @@ pub fn build_solve_model(
             &mut case.model,
             &p0,
             &case.pairs,
-            &case.kissing_loops,
+            &braced,
             &case.segments,
             flags.kl_fixture_k.unwrap_or(klmod::KL_FIXTURE_K),
             1.0,
@@ -836,7 +845,7 @@ pub fn build_solve_model(
             &mut case.model,
             &p0,
             &case.pairs,
-            &case.kissing_loops,
+            &braced,
             &akl_sites,
             flags.kl_half_k,
             crate::units::KL_TARGET_NM,

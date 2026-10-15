@@ -68,7 +68,8 @@ it. The switch changes the theme for the session.
   The line over the view prefixes the stage with `conformer k of n`, the lowest-numbered one
   solving, which is the one drawn. The Designs panel lists every finished conformer with its
   energy or its abandon ratio. Each conformer starts with a one-copy reference solve, named in
-  the view and stopped by Cancel (`copy_baseline_cancellable`), with its iterates undrawn.
+  the view and stopped by Cancel (`copy_baseline_cancellable`), with its iterates undrawn. The
+  run ends with the cut-copy reference solves, named and stopped the same way.
 - **Opening another design** (`forget_design`, the same on every open path) drops its
   results, runs list, exports, assembly setup, loop table and other-isomer choices, all of
   which name that design's loops or connectors. Reopening the same design keeps the isomer
@@ -517,7 +518,8 @@ adopted-path result. Both stamps carry `knobs::provenance_lines`, so the two fil
 run agree.
 
 - PDB: `REMARK 250` records inserted after `TITLE` (at the top if there is none), each
-  truncated to 80 columns.
+  truncated to 80 columns. An export's records end with its kissing loops' families
+  (docs/pdb_export.md).
 - `.dat`: oxDNA `.dat` has no comment syntax, and readers take the three-line header
   positionally. The `E =` line (index 2) is read by no reader here, so a one-line stamp is
   appended there (`dat_stamp`, deviations joined with semicolons). oxView and the oxDNA

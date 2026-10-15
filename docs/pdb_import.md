@@ -15,6 +15,7 @@ the input's own positions.
 rnatwine import <file.pdb | file.cif | file.top file.dat> [--name N] [--out DIR]
                 [--frame K] [--dot-bracket S|FILE] [--sequence S|FILE] [--site KEY=RANGE]...
                 [--unlock RANGE]... [--cage contacts|interactions] [--no-rebuild]
+                [--set kl_hih_motif=false]
 ```
 
 The command writes `<name>.dat`, `.top`, `.txt`, `_forces.txt` and `<name>.import.toml` (the
@@ -28,7 +29,8 @@ writes `<name>.locks.toml`, `<name>.locked_atoms.pdb` and `<name>.ligands.pdb`.
   with these bases.
 - `--site KEY=FIRST-LAST` (design index) or `KEY=CHAIN:FIRST-LAST` (the input's numbering):
   a connector half, written as a half-entry of the pseudoknot block. Its nucleotides stay
-  unpaired on the tile. Loops are keyed `1`, `2`, ..., so a key of digits alone is written
+  unpaired on the tile. A site is a hairpin-loop half or, for a hand-in-hand loop, the bulge
+  strand's four kissing nucleotides. Loops are keyed `1`, `2`, ..., so a key of digits alone is written
   `x<digits>` (ROAD's `X` connectors), with a note, and a bare connector symbol never collides
   with a loop key.
   - An assembly join may name a site (`a = {copy, site = "xA"}`). When the site's own sequence
@@ -40,6 +42,9 @@ writes `<name>.locks.toml`, `<name>.locked_atoms.pdb` and `<name>.ligands.pdb`.
     would, and the assembly notices say so. The two halves must be the same length, which
     selects the library motif.
 - `--frame K`: which configuration of a multi-frame `.dat`.
+- `--set kl_hih_motif=false`: the one flag the import reads. With it off, a four-pair crossing
+  between a bulge strand and a hairpin loop fits no class, so it is released and locked as
+  before the hand-in-hand family.
 
 ## Frames (`rnatwine-pdb/src/oxframe.rs`)
 
@@ -148,6 +153,9 @@ inference:
    - a bKL's branch half as a 7-nt strand between same-direction runs of 2 or more, 6 kissing
      then 1, against a 180KL half (`))[[[[[[.))`)
    - an aKL half as 1 + 4 + 4 of a 9-nt strand between runs of 4 or more (`((((.[[[[....((((`)
+   - a hand-in-hand loop (`hih`, `kl_hih_motif`) as four pairs between a 6-9 nt bulge strand
+     that ends in its four kissing nucleotides and a 5-7 nt hairpin loop on a stem of 2 or more
+     pairs, with at most one nucleotide after its four (`((.....[[[[((` against `((..]]]].))`)
 
    Two repairs come first. A hairpin loop exactly `2k` too long whose `k` outer nucleotides a
    side can pair gets those closing pairs (a deposit's closing pair outside the pair

@@ -6,6 +6,73 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **An exported PDB says how each kissing loop was modeled.** The `REMARK 250` records named the
+  parameter set but not which family each loop was caged on, so a file could not show whether a
+  four-pair loop had been read as an aKL, a hand-in-hand or a bKL. The export now appends, after
+  the unchanged parameter records, whether `kl_context_select`, `kl_hih_motif` and
+  `assembly_strain_unbraced` were on, the `kl_family` declarations, the `clasp_isomer_other`
+  keys, and one record per loop: its family, its pair count and how the family was chosen, or
+  why the cage did not reach it. A refused loop stops the build, so no file names one. The
+  `.dat` sidecar is unchanged. *Code:* `provenance::kl_lines`, `pdb_remarks_for`,
+  `stamp_pdb_file_for`.
+- **`ring-scan` relaxes each chain from more starts, and fits the chains to a line.** A chain
+  was relaxed from its own placement and from the relaxed ring opened at its closing join. Open
+  chains are floppy, so the two starts could settle tens of pN·nm apart, and that spread moved
+  the closure strain. Every ring is now relaxed first. Each size's chain also starts from the
+  relaxed ring opened at each join, from a chain cut from the relaxed ring one copy larger, and
+  from the ring one copy smaller with one copy walked on and cleared along its screw axis. A ring
+  whose copies are alike gives one start of each kind. The lowest is kept, and the table adds
+  the spread of the starts. The chains' energies are fitted to `n * mu + b`, and the scan
+  reports `mu`, the residuals and the closure against the fitted chain as a second column. The
+  CSV keeps its columns and appends the new ones. *Code:* `ring_scan::scan`, `ChainStart`,
+  `chain_from_ring`, `walk_one_more`, `fit_chain`, `fit_table`, `ScanRow::chain_spread`.
+- **The per-copy strain takes the lower of two references, and the references carry no braces at
+  their joined sites (`assembly_strain_unbraced`, on by default).** `E_1` was one copy relaxed
+  alone from the drawn tile. Such a copy can settle above the copies of the relaxed assembly, so
+  the strain came out negative and the report could only call it a lower bound. Each copy is now
+  also cut from the relaxed assembly and relaxed again alone from where it sat, one copy standing
+  for all when the copies are alike. `E_1` is the lower of the lone copy and the cut copies. The
+  report gives every reference, marks the one used, and keeps the lower-bound note only when `E_N
+  / N` is below the lower one. The one-copy build had also kept the kissing-loop braces of its
+  joined sites (`kl_fixture`, `kl_stem_braces`, `kl_half_rigid`) at the drawn distances, though
+  the assembly's caged joins carry none. A cut copy then started far above a copy's share of the
+  assembly and relaxed back to the lone copy's pose. The references are now built without those
+  braces. The change touches only the strain's reference copies, never a design run: a loop opened
+  by its role there keeps its braces, which hold it structured. With the flag off, they keep them,
+  as before. The lattice staged template is unchanged, and `ring-scan` skips both references,
+  which its table never reported. *Code:* `session::cut_copy_references`, `CopyBaseline::e1`,
+  `CutCopy`, `copies_alike`, `Flags::assembly_strain_unbraced`, `CaseOptions::unbraced_kl_keys`.
+- **A bulge kissing a hairpin loop in four pairs is caged on the pRNA hand-in-hand motif
+  (`kl_hih_motif`, on by default).** The library had no family for the phi29 packaging RNA's
+  interface, so such a loop was caged on the aKL by length or, under the context rule, refused.
+  The new `hih` motif is the consensus of the five 7JQQ interfaces on the center-of-mass
+  footing: 16 sites, the eight kissing nucleotides with the bulge's two flank pairs and the
+  hairpin's two stem pairs, and the register's G39-C64 pair. A loop takes it by context where
+  one half is a 6-9 nt bulge strand ending in its four kissing nucleotides and the other a 5-7
+  nt hairpin loop with at most one nucleotide after its four, or by `kl_family = "KEY:hih"`.
+  Either half may come first. The bulge's other unpaired nucleotides stay uncaged, and the
+  formed test reads the motif at 7.5°, since the deposited interfaces lie up to 7.1° from the
+  consensus. The import reads such a loop as class `hih`, and `--site` may name the bulge
+  strand's kissing nucleotides. The PDB export writes it as 16 residues of 7JQQ, half by half,
+  and the report adds the units where any. Loops of other shapes are unchanged, and with the
+  flag off every result is as before. *Code:* `Flags::kl_hih_motif`, `model::hih_motif`,
+  `kl_library::HIH_ENTRIES`, `kl_context::is_hih`, `MotifRefs::twist_tol_deg`,
+  `rnatwine-pdb/src/hih_unit.rs`, `assets/hih_unit.pdb`.
+- **A loop of four pairs or fewer takes its motif from where its halves sit, not from its
+  length (`kl_context_select`, on by default).** The library chose a kissing-loop motif by pair
+  count, so every four-pair loop was caged on the aKL template without a notice, whatever its
+  halves' context. A bulge kissing a hairpin loop, or a bulge without the aKL's A-minor tail,
+  took the aKL's antiparallel-parents geometry. The build now reads each half's unpaired run on
+  the stems, as the import's context rule does, and cages a loop on the aKL only where both
+  halves lie in an aKL bulge: a 9-nt strand between same-direction runs of four or more pairs,
+  one unpaired nucleotide, the four kissing nucleotides and the 4-nt tail that holds the A-minor
+  run. A loop no four-pair family fits is refused with both halves' shapes, and
+  `kl_family = "KEY:aKL"` declares a family for it. The placement walk chooses a join's register
+  template the same way. Loops of six and seven pairs, and bKLs, are unchanged. All 45 four-pair
+  loops in the drawn designs checked sit in aKL bulges on both halves and keep the aKL. With the
+  flag off, every result is as before. The report gains a `four-pair loops` line. *Code:*
+  `Flags::kl_context_select`, `Flags::kl_family`, `kl_library::select`, `kl_library::ContextGrid`,
+  `kl_context::is_akl_half`, `build_case_from_inner`, `assembly::join_geometry`.
 - **Code outside `assembly_ui` builds a `Layout` from its `Default`.** Tests and tools wrote out
   every field of `Layout`, so the `reversed` field added for sites joined in opposite directions
   had to be added at each of them, the development tests included. They now set only the fields

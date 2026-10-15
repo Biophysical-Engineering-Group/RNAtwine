@@ -52,6 +52,7 @@ pub fn refs(n_bp: usize) -> Result<MotifRefs> {
         rung_nm: rung,
         register_template: centred(&s),
         hairpin: None,
+        twist_tol_deg: None,
     })
 }
 

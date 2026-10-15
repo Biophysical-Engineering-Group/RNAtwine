@@ -307,7 +307,10 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // skippable): 164. `kl_break_test`, `kl_break_per_copy`, `kl_break_dg_scale` (loops that
     // can break): 167. `assembly_belt_chord` (a belt keeping the join fit's chord): 168.
     // `assembly_join_stack` (duplex joins between copies stacked across their nicks): 169.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 169);
+    // `kl_context_select`, `kl_family` (four-pair loops chosen by context or declaration): 171.
+    // `kl_hih_motif` (the pRNA hand-in-hand motif): 172. `assembly_strain_unbraced` (the
+    // strain's references without braces at their joined sites): 173.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 173);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -373,8 +376,9 @@ fn no_field_of_flags_is_missing_from_the_table() {
     // assembly_belt_radius_nm: 117, + kl_cage_ramp_converge: 118, + clasp_joins: 119;
     // - assembly_reference, + assembly_strain_report: 119; + kl_break_test,
     // kl_break_per_copy, kl_break_dg_scale: 122; + assembly_belt_chord: 123;
-    // + assembly_join_stack: 124.
-    assert_eq!(fields.len(), 124, "the in-scope flag count moved");
+    // + assembly_join_stack: 124; + kl_context_select, kl_family: 126; + kl_hih_motif: 127;
+    // + assembly_strain_unbraced: 128.
+    assert_eq!(fields.len(), 128, "the in-scope flag count moved");
 }
 
 #[test]
@@ -449,6 +453,10 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 assert_eq!(t, "", "every clasp closes as drawn by default");
                 FlagValue::Text("1".to_string())
             }
+            FlagValue::Text(t) if s.name == "kl_family" => {
+                assert_eq!(t, "", "no family is declared by default");
+                FlagValue::Text("1:aKL".to_string())
+            }
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
         };
@@ -493,9 +501,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        122,
-        "rendered {} keys; 122 in-scope flags render unconditionally \
-             (124 minus the two reference paths, which are None here)",
+        126,
+        "rendered {} keys; 126 in-scope flags render unconditionally \
+             (128 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -503,7 +511,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 124);
+    assert_eq!(f.to_toml_table().len(), 128);
 }
 
 #[test]

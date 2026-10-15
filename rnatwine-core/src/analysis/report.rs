@@ -1,7 +1,7 @@
 //! Post-relaxation assessment: KL formation, clashes, RMSD and disturbed stacks together.
 //!
-//! `kl_formed` is a twist-register test at [`TWIST_TOL_DEG`], not a distance test: a loop
-//! can close every rung gap and still read unformed if underwound.
+//! `kl_formed` is a twist-register test at [`TWIST_TOL_DEG`] (or a motif's own tolerance), not
+//! a distance test: a loop can close every rung gap and still read unformed if underwound.
 //! [`RelaxationReport::kl_split`] separates pre-closed loops from traveled ones.
 //!
 //! Long-form notes: docs/term_reference.md
@@ -524,7 +524,8 @@ pub struct KlDetail {
     pub gap_ang: f64,
     /// RMS twist-register deviation from the reference profile, degrees.
     pub twist_error_deg: f64,
-    /// `twist_error_deg < twist_tol_deg`. A REGISTER test, not a distance test.
+    /// `twist_error_deg` below the loop's tolerance: the motif's own where it sets one (the hih's
+    /// 7.5), else `twist_tol_deg`. A REGISTER test, not a distance test.
     pub formed: bool,
     /// True when the loop was already paired in the export, false when the solver had to close it;
     /// the two populations must not be averaged (see [`RelaxationReport::kl_split`]).
@@ -853,7 +854,8 @@ impl RelaxationReport {
 /// Tolerances [`check`] scores against.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CheckOptions {
-    /// Twist-register tolerance, degrees. Default [`TWIST_TOL_DEG`].
+    /// Twist-register tolerance, degrees, for loops whose motif sets none. Default
+    /// [`TWIST_TOL_DEG`].
     pub twist_tol_deg: f64,
     /// Per-stack rise-change tolerance, nm. Default [`RISE_TOL_NM`].
     pub rise_tol_nm: f64,
@@ -939,13 +941,15 @@ pub fn check(
             (None, Some(m)) => (&m.twist_profile_deg, m.rung_nm, "motif"),
             (None, None) => (&KL_REFERENCE_TWIST_DEG, crate::units::KL_TARGET_NM, "constants"),
         };
-    let per_loop = |key: &str| -> (&[f64], f64, &'static str) {
+    // A motif that sets its own formed tolerance (`hih`) is tested at it.
+    let per_loop = |key: &str| -> (&[f64], f64, &'static str, f64) {
         match (twist_reference, case.kl_motif.as_ref()) {
             (None, Some(m)) => {
                 let r = m.for_loop(key);
-                (r.twist_profile_deg, r.rung_nm, r.source)
+                let tol = r.twist_tol_deg.unwrap_or(opts.twist_tol_deg);
+                (r.twist_profile_deg, r.rung_nm, r.source, tol)
             }
-            _ => (reference, gap_target_nm, reference_source),
+            _ => (reference, gap_target_nm, reference_source, opts.twist_tol_deg),
         }
     };
     let copy_nt = case.assembly.as_ref().map(|a| a.copy_nt);
@@ -954,7 +958,7 @@ pub fn check(
         .iter()
         .filter(|l| !case.unrestrained_loops.contains_key(&l.key))
         .map(|loop_| {
-            let (reference, gap_target_nm, reference_source) = per_loop(&loop_.key);
+            let (reference, gap_target_nm, reference_source, tol) = per_loop(&loop_.key);
             // Sum in pair order, then divide.
             let sum: f64 = loop_
                 .pairs
@@ -978,7 +982,7 @@ pub fn check(
                 key: loop_.key.clone(),
                 gap_ang: d * 10.0,
                 twist_error_deg: err,
-                formed: err < opts.twist_tol_deg,
+                formed: err < tol,
                 was_closed: worst <= KL_WAS_CLOSED_MAX_NM,
                 reference: reference_source,
                 gap_target_ang: gap_target_nm * 10.0,

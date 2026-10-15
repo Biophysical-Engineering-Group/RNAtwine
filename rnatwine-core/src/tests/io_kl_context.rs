@@ -184,3 +184,75 @@ fn a_context_loop_goes_to_the_nearest_of_two_candidates_and_only_when_mutual() {
     let (p, linked, free, site) = drawn(db2, &[(h1, [0.0, 0.0, 0.0]), (h2, [0.0, 0.7, 0.0])]);
     assert!(context_loops(&p, &linked, &free, &site).is_empty());
 }
+
+/// [`verdict`] with the hand-in-hand class on.
+fn verdict_hih(db: &str) -> Verdict {
+    let (p, l, linked) = case(db);
+    resolve_with(&l, &p, &vec!['N'; db.len()], &linked, true)
+}
+
+/// The two half sites of a test string.
+fn halves(db: &str) -> (HalfSite, HalfSite) {
+    let (p, l, linked) = case(db);
+    (half_site(l.fwd, &p, &linked).expect("5'"), half_site(l.rev, &p, &linked).expect("3'"))
+}
+
+#[test]
+fn a_bulge_strand_ending_in_four_kissing_nucleotides_and_a_short_hairpin_loop_are_a_hih() {
+    // 7JQQ (9,5,0) + (7,2,1); 3R4F (6,2,0) + (6,1,1); 7JQQ with U80-G86 paired (9,5,0) +
+    // (5,1,0); and the hairpin as the 5' half.
+    for db in [
+        "((((.....[[[[((((....))))))))((((..]]]].))))",
+        "((((..[[[[((((....))))))))((((.]]]].))))",
+        "((((.....[[[[((((....))))))))((((.]]]]))))",
+        "((((..[[[[.))))((((.....]]]]((((....))))))))",
+    ] {
+        let (f, r) = halves(db);
+        assert!(is_hih(&f, &r), "{db}: {f:?} {r:?}");
+        assert_eq!(class(&verdict_hih(db)), Some(KlClass::Hih), "{db}");
+        // Without the class it is released, as before.
+        assert_eq!(class(&verdict(db, "")), None, "{db}");
+        assert_eq!(class_of_with(&f, &r, false), None);
+    }
+    assert_eq!(KlClass::Hih.word(), "hih");
+}
+
+#[test]
+fn the_hih_shapes_reject_the_akl_bulge_a_tail_on_the_strand_and_other_pair_counts() {
+    let reject = [
+        // The aKL bulge (9,1,4) is not a hih strand half.
+        "((((.[[[[....((((....))))))))((((..]]]].))))",
+        // A strand half with one nucleotide after its four.
+        "((((....[[[[.((((....))))))))((((..]]]].))))",
+        // Three pairs and five pairs.
+        "((((......[[[((((....))))))))((((..]]].))))",
+        "((((....[[[[[((((....))))))))((((..]]]]].))))",
+        // A hairpin loop of 8 nt, and a hairpin half two nucleotides from the stem's end.
+        "((((.....[[[[((((....))))))))((((...]]]].))))",
+        "((((.....[[[[((((....))))))))((((.]]]]..))))",
+        // Two hairpin loops.
+        "((((..[[[[.))))((((..]]]].))))",
+    ];
+    for db in reject {
+        let (f, r) = halves(db);
+        assert!(!is_hih(&f, &r), "{db}: {f:?} {r:?}");
+        assert_ne!(class(&verdict_hih(db)), Some(KlClass::Hih), "{db}");
+    }
+}
+
+#[test]
+fn every_existing_class_keeps_its_verdict_with_the_hih_class_on() {
+    let cases = [
+        ("((((..[[[[[[.))))....((((..]]]]]].))))", Some(KlClass::Kl180)),
+        ("((([[[[[[[)))....(((]]]]]]])))", Some(KlClass::Kl120)),
+        ("((((((..[[[[[[))))))..]]]]]]..((((....))))", None),
+        ("((((.[[[[....((((....))))))))((((.]]]]....((((....))))))))", Some(KlClass::Akl)),
+        ("((((..[[[[[[.))))..((((]]]]]].((((....))))))))", None),
+    ];
+    for (db, want) in cases {
+        assert_eq!(class(&verdict(db, "")), class(&verdict_hih(db)), "{db}");
+        if let Some(w) = want {
+            assert_eq!(class(&verdict_hih(db)), Some(w), "{db}");
+        }
+    }
+}

@@ -184,3 +184,101 @@ fn wrapping_never_loses_a_word() {
         assert!(l.len() <= 30, "{l}");
     }
 }
+
+/// The fixture's design built under `f`, with its files.
+fn fixture_case(tag: &str, f: &Flags) -> (crate::session::DesignFiles, RelaxationCase) {
+    let fx = rnatwine_fixture::labelled(tag, "closed");
+    let files = crate::session::DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let opts = crate::session::build_options(&files, f, None, None).expect("options");
+    let case =
+        rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)
+            .expect("builds");
+    (files, case)
+}
+
+#[test]
+fn the_kl_lines_name_the_selection_flags_the_declarations_and_each_loops_family() {
+    let f = Flags::adopted();
+    let (_, case) = fixture_case("provenance-kl-lines", &f);
+    let lines = kl_lines(&case, &f);
+    assert_eq!(
+        lines[..5],
+        [
+            "KL FLAG kl_context_select: on",
+            "KL FLAG kl_hih_motif: on",
+            "KL FLAG assembly_strain_unbraced: on",
+            "KL FAMILY DECLARED: none",
+            "CLASP ISOMER OTHER: none",
+        ]
+    );
+    // The fixture's two six-pair loops, both on the 180KL motif by their length.
+    assert_eq!(lines.len(), 5 + case.kissing_loops.len());
+    for k in &case.kissing_loops {
+        assert!(lines.contains(&format!("KL LOOP {}: 180KL, 6 bp, by length", k.key)), "{lines:?}");
+    }
+    let g = Flags {
+        kl_context_select: false,
+        kl_hih_motif: false,
+        assembly_strain_unbraced: false,
+        kl_family: "R:hih, L:hih".into(),
+        clasp_isomer_other: "1,2".into(),
+        ..Flags::adopted()
+    };
+    let lines = kl_lines(&case, &g);
+    assert_eq!(
+        lines[..5],
+        [
+            "KL FLAG kl_context_select: off",
+            "KL FLAG kl_hih_motif: off",
+            "KL FLAG assembly_strain_unbraced: off",
+            "KL FAMILY DECLARED: R:hih, L:hih",
+            "CLASP ISOMER OTHER: 1, 2",
+        ]
+    );
+    // How a loop reads when the cage did not reach it, or the bKL classifier did not take it.
+    let mut h = case.clone();
+    let (a, b) = (h.kissing_loops[0].key.clone(), h.kissing_loops[1].key.clone());
+    h.cage.uncaged.insert(a.clone(), "open; its role does not close it".into());
+    h.cage.bkl_fallback.insert(b.clone(), "halves are open/hairpin".into());
+    let lines = kl_lines(&h, &f);
+    assert!(
+        lines.contains(&format!("KL LOOP {a}: not caged, 6 bp (open; its role does not close it)"))
+    );
+    assert!(lines.contains(&format!(
+        "KL LOOP {b}: 180KL, 6 bp, by length; the bKL classifier did not take it (halves are open/hairpin)"
+    )));
+    for (src, fam) in [
+        ("KL motif", "180KL"),
+        ("KL120 motif", "120KL"),
+        ("aKL motif", "aKL"),
+        ("hih motif", "hih"),
+        ("bKL motif", "bKL"),
+        ("A-form duplex", "duplex join"),
+    ] {
+        assert_eq!(family_of(src), fam);
+    }
+}
+
+#[test]
+fn an_export_keeps_the_parameter_records_and_appends_the_kissing_loops_after_them() {
+    let f = Flags::adopted();
+    let (files, case) = fixture_case("provenance-kl-export", &f);
+    let dir = std::env::temp_dir().join("rnatwine-provenance-kl-export");
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let out = dir.join("built.pdb");
+    crate::session::export_pdb(&files, &case, &case.pos_built, &f, &out).expect("exports");
+    let text = std::fs::read_to_string(&out).expect("read");
+    let remarks: Vec<&str> = text.lines().filter(|l| l.starts_with("REMARK 250 ")).collect();
+    let old = pdb_remarks(&f);
+    assert_eq!(remarks[..old.len()], old.iter().map(String::as_str).collect::<Vec<_>>()[..]);
+    let new: Vec<String> = kl_lines(&case, &f).iter().map(|l| format!("REMARK 250 {l}")).collect();
+    assert_eq!(remarks[old.len()..], new.iter().map(String::as_str).collect::<Vec<_>>()[..]);
+    assert_eq!(pdb_remarks_for(&f, &case), [old, new].concat());
+    assert!(remarks.iter().all(|r| r.len() <= 80), "{remarks:?}");
+    // Before the first atom, after the title.
+    let lines: Vec<&str> = text.lines().collect();
+    let first_atom = lines.iter().position(|l| l.starts_with("ATOM")).expect("atoms");
+    let last_remark = lines.iter().rposition(|l| l.starts_with("REMARK 250 ")).expect("remarks");
+    assert!(last_remark < first_atom);
+    std::fs::remove_file(&out).ok();
+}

@@ -16,6 +16,7 @@ use rnatwine_core::config::{CrossoverUnit, StackFitMode};
 use crate::akl_unit::{self, AklReport};
 use crate::crossover_unit::{self, CrossoverUnitReport};
 use crate::error::{Error, Result};
+use crate::hih_unit;
 use crate::kl::{self, KlPlacement, KlRefit};
 use crate::kl120_unit;
 use crate::par;
@@ -269,6 +270,8 @@ pub struct ExportReport {
     pub n_kl_units: usize,
     /// Claimed by the seven-pair (KL120) unit pass, [`crate::kl120_unit`].
     pub n_kl120_units: usize,
+    /// Claimed by the hand-in-hand unit pass, [`crate::hih_unit`].
+    pub n_hih_units: usize,
     /// A:A bulges placed.
     pub n_aa_bulges: usize,
     /// Loop-outs placed.
@@ -717,6 +720,12 @@ pub fn export_observed(
     let k120_nt: BTreeSet<usize> = k120.keys().copied().collect();
     placed.extend(k120);
     kl_rep.extend(k120_rep);
+    // Hand-in-hand loops, which the library unit lays as a plain run: the 7JQQ interface.
+    let (hih, hih_rep) = hih_unit::place_hih_units(case, pos_ang, seq, &lib)?;
+    let n_hih = hih.len();
+    let hih_nt: BTreeSet<usize> = hih.keys().copied().collect();
+    placed.extend(hih);
+    kl_rep.extend(hih_rep);
 
     // Before the bulge, hairpin and linker passes, which would otherwise claim the
     // connector's loop; after the KL units, which own any nucleotide they share.
@@ -834,11 +843,14 @@ pub fn export_observed(
         // A seven-pair core the import never read as one body (a join, or a loop the relax
         // reshaped) keeps the 2BJ2 atoms; one still sitting as read gets the input's own.
         let k120_own = kl120_unit::cores_off_source(case, &k120_nt, &src.built_ang, pos_ang);
+        let hih_own = hih_unit::cores_off_source(case, &hih_nt, &src.built_ang, pos_ang);
         let idx: Vec<usize> = src
             .residues
             .keys()
             .copied()
-            .filter(|i| *i < n && !grafted.contains(i) && !k120_own.contains(i))
+            .filter(|i| {
+                *i < n && !grafted.contains(i) && !k120_own.contains(i) && !hih_own.contains(i)
+            })
             .collect();
         let runs: Vec<Vec<usize>> =
             place::contiguous_runs(&idx).iter().flat_map(|r| case.strands.split_run(r)).collect();
@@ -937,6 +949,7 @@ pub fn export_observed(
         n_short_runs: n_short,
         n_kl_units: n_klunit,
         n_kl120_units: n_kl120,
+        n_hih_units: n_hih,
         n_aa_bulges: n_aa,
         n_loop_outs: n_lo,
         n_from_loops: n_loop,

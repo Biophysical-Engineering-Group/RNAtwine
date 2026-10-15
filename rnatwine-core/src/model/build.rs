@@ -131,6 +131,9 @@ pub struct CageCoverage {
     pub bkl_fallback: BTreeMap<String, String>,
     /// Why no bKL classification ran at all under `kl_bkl_motif`, when it did not.
     pub bkl_note: Option<String>,
+    /// Loops the four-pair entry covers whose family the context or a declaration chose, key
+    /// -> family and how (`"aKL by context"`); empty when selection is by length.
+    pub four_pair: BTreeMap<String, String>,
     /// Nucleotides the motif governs: every loop- or weld-cage endpoint. A built-rest brace
     /// touching one is not added. Empty under every template but the motif.
     pub governed: BTreeSet<usize>,
@@ -238,6 +241,9 @@ pub struct RelaxationCase {
     /// coupling removed when the model is assembled. Counted in every success test as closed
     /// loops are; the break test reads whether they stayed together.
     pub released_loops: BTreeSet<String>,
+    /// Loops the KL braces leave out ([`CaseOptions::unbraced_kl_keys`]): a strain reference's
+    /// joined sites, which the assembly's copies carry no braces at.
+    pub unbraced_loops: BTreeSet<String>,
 
     /// Loops given RUNGS ONLY by the phase gate, key -> number of diagonals dropped: unmet
     /// where the solve starts ([`CaseOptions::phase_gate_at`]). Their halves can rotate into
@@ -853,6 +859,9 @@ pub struct CaseOptions {
     /// then removed ([`crate::model::kl_release`]). The break test's open state. A key naming
     /// no restrained loop is ignored.
     pub release_kl_keys: Vec<String>,
+    /// Loops the KL braces (`kl_fixture`, `kl_stem_braces`, `kl_half_rigid`) leave out: the
+    /// joined sites of a per-copy strain reference (`assembly_strain_unbraced`).
+    pub unbraced_kl_keys: Vec<String>,
     /// KL spring constant. `None` uses [`crate::units::K_KL_PHYSICAL`].
     pub k_kl: Option<f64>,
     /// Give a loop unconnected where the solve starts RUNGS ONLY so its halves can rotate into
@@ -879,6 +888,13 @@ pub struct CaseOptions {
     /// Score, cage and weld every branched kissing loop against the bKL motif (`kl_bkl_motif`).
     /// Legal only with [`TemplateChoice::Motif`].
     pub kl_bkl_motif: bool,
+    /// Choose a loop the four-pair entry covers by its context (`kl_context_select`,
+    /// [`lib::select`]). Inert without [`TemplateChoice::Motif`].
+    pub kl_context_select: bool,
+    /// The hand-in-hand family in the four-pair library (`kl_hih_motif`).
+    pub kl_hih_motif: bool,
+    /// Kissing-loop families declared per key (`kl_family`, [`lib::parse_declarations`]).
+    pub kl_family: String,
     /// Hold each motif the design export could not infer a pairing for at its own exported
     /// geometry (`motif_lock`).
     pub motif_lock: bool,
@@ -926,6 +942,8 @@ impl CaseOptions {
             kl_template_source: TemplateChoice::Motif,
             kl_weld_motif: true,
             kl_bkl_motif: true,
+            kl_context_select: true,
+            kl_hih_motif: true,
             kl_flank_motif: true,
             motif_lock_validate: true,
             degenerate_step_repair: true,
@@ -1378,16 +1396,62 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     let mut kl_motif =
         if motif_on { Some(crate::model::kl_motif::KlMotifRefs::new()) } else { None };
 
+    // A loop the four-pair entry covers is chosen by its context or a declaration, read on the
+    // stems (every loop's pairs left out) and the covalent steps.
+    let declared = lib::parse_declarations(&opts.kl_family)?;
+    lib::check_declared_keys(
+        &declared,
+        kls.iter().map(|k| k.key.as_str()).chain(pkf.incomplete.iter().map(|(k, _)| k.as_str())),
+    )?;
+    let select = lib::Selection {
+        context: opts.kl_context_select,
+        declared: &declared,
+        hih: opts.kl_hih_motif,
+    };
+    let grid = (opts.kl_context_select || !declared.is_empty()).then(|| {
+        lib::ContextGrid::new(
+            pos.len(),
+            &pairs,
+            kls.iter().flat_map(|k| k.pairs.iter().copied()),
+            &strands,
+        )
+    });
+    let mut refused: Vec<(String, String)> = Vec::new();
+
+    // A four-pair loop the context or a declaration puts on the hand-in-hand motif is a bulge
+    // kissing a hairpin, which the bKL classifier would read as a short bKL: it is left out.
+    let hih_keys: BTreeSet<String> = if motif_on && opts.kl_hih_motif {
+        caged
+            .iter()
+            .filter(|k| k.pairs.len() == crate::model::hih_motif::N_BP)
+            .filter(|k| !unstacked_loops.contains(&k.key))
+            .filter(|k| {
+                let ctx = grid.as_ref().map_or(lib::LoopContext { fwd: None, rev: None }, |g| {
+                    g.halves(k.fwd_range, k.rev_range)
+                });
+                matches!(
+                    lib::select(&k.key, k.pairs.len(), &ctx, select),
+                    Ok(Ok(p)) if p.family == Some(lib::Family::Hih)
+                )
+            })
+            .map(|k| k.key.clone())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+
     // Which caged loops are branched kissing loops, and which half is the hairpin; a loop that
     // fails classification stays on the KL motif and says why. `entry_of`: loops the library
     // gives a non-default entry, by key.
     let mut entry_of: BTreeMap<String, &'static lib::MotifEntry> = BTreeMap::new();
     let mut bkl_of: BTreeMap<String, Strand> = BTreeMap::new();
     if let (true, Some(refs)) = (opts.kl_bkl_motif, kl_motif.as_mut()) {
+        let bkl_candidates: Vec<&KissingLoop> =
+            caged.iter().copied().filter(|k| !hih_keys.contains(&k.key)).collect();
         let cls = crate::model::bkl_motif::classify_loops(
             pkf.structure.as_deref(),
             &kls,
-            &caged,
+            &bkl_candidates,
             &pairs,
             klmod::KL_STEM_MAX_GAP,
         )?;
@@ -1416,10 +1480,26 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             // of its own length cages, registers and tests it, whatever that length.
             let duplex_join = motif_on && unstacked_loops.contains(&loop_.key);
             // Which library entry describes this loop: the branched motif for a bKL, else the entry
-            // for its pair count; a length no entry covers is refused by name.
+            // for its pair count, a four-pair loop's by its context; a length no entry covers is
+            // refused by name, a context no family fits by both halves' shapes.
             let entry = if motif_on && !duplex_join && !bkl_of.contains_key(&loop_.key) {
-                lib::check_loop_size(&loop_.key, loop_.pairs.len())?;
-                let e = lib::covering(loop_.pairs.len()).expect("checked above");
+                let ctx = grid.as_ref().map_or(lib::LoopContext { fwd: None, rev: None }, |g| {
+                    g.halves(loop_.fwd_range, loop_.rev_range)
+                });
+                let pick = match lib::select(&loop_.key, loop_.pairs.len(), &ctx, select)? {
+                    Ok(p) => p,
+                    Err(why) => {
+                        refused.push((loop_.key.clone(), why));
+                        continue;
+                    }
+                };
+                if let (Some(f), lib::Chosen::Context | lib::Chosen::Declared) =
+                    (pick.family, pick.chosen)
+                {
+                    cage.four_pair
+                        .insert(loop_.key.clone(), format!("{} {}", f.word(), pick.chosen.word()));
+                }
+                let e = pick.entry;
                 if !std::ptr::eq(e, lib::default_entry()) {
                     entry_of.insert(loop_.key.clone(), e);
                 }
@@ -1474,6 +1554,9 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                 cage.cage_edges.insert(loop_.key.clone(), (start..start + mine.len()).collect());
             }
             new_edges.extend(mine);
+        }
+        if !refused.is_empty() {
+            return Err(lib::refusal(&refused, opts.kl_hih_motif));
         }
         // Each loop the library put on a non-default entry is scored by that entry.
         if let Some(refs) = kl_motif.as_mut() {
@@ -1739,6 +1822,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         segments,
         unrestrained_loops: unrestrained,
         released_loops,
+        unbraced_loops: opts.unbraced_kl_keys.iter().cloned().collect(),
         phase_free_loops: phase_free,
         kl_motif,
         duplex_retarget,
@@ -1785,6 +1869,14 @@ pub fn build_case_assembled(
         &rebuilt
     } else {
         inputs
+    };
+    // The joins' motifs are chosen as the build chooses its loops'.
+    let popts = crate::model::assembly::PlacementOptions {
+        kl_context_select: opts.kl_context_select
+            && opts.kl_template_source == TemplateChoice::Motif,
+        kl_hih_motif: opts.kl_hih_motif,
+        kl_family: &opts.kl_family,
+        ..popts
     };
     let (assembled, mut plan) = crate::model::assembly::replicate(inputs, spec, popts)?;
     // Before the gate below reads the start.

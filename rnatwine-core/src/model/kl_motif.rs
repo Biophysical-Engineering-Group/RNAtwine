@@ -677,8 +677,11 @@ pub struct MotifRefs {
     pub rung_nm: f64,
     /// The register and pose terms' Kabsch template, in the loop's row order.
     pub register_template: Vec<[f64; 3]>,
-    /// Which of the loop's halves is the hairpin (bKL only; `None` for the KL motif).
+    /// Which of the loop's halves is the hairpin (bKL and hih; `None` for the KL motif).
     pub hairpin: Option<Strand>,
+    /// The formed test's twist tolerance for this motif, degrees; `None` takes the report's
+    /// own (`analysis::report::TWIST_TOL_DEG`).
+    pub twist_tol_deg: Option<f64>,
 }
 
 /// Borrowed view of the references that score one loop.
@@ -692,6 +695,8 @@ pub struct LoopRefs<'a> {
     pub rung_nm: f64,
     /// Kabsch template rows.
     pub register_template: &'a [[f64; 3]],
+    /// The formed test's twist tolerance, degrees, when the motif sets its own.
+    pub twist_tol_deg: Option<f64>,
 }
 
 impl KlMotifRefs {
@@ -718,12 +723,14 @@ impl KlMotifRefs {
                 twist_profile_deg: &b.twist_profile_deg,
                 rung_nm: b.rung_nm,
                 register_template: &b.register_template,
+                twist_tol_deg: b.twist_tol_deg,
             },
             None => LoopRefs {
                 source: "KL motif",
                 twist_profile_deg: &self.twist_profile_deg,
                 rung_nm: self.rung_nm,
                 register_template: &self.register_template,
+                twist_tol_deg: None,
             },
         }
     }

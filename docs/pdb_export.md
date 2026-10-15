@@ -22,7 +22,8 @@ correct by construction and places it on that trace, in this order:
    two-fold interface survives exactly and the difference from the coarse trace appears at
    the outer ends. The pass runs after the stacks and overwrites stack atoms where they
    overlap. Each formed seven-pair loop then takes the 2BJ2 core
-   (`kl120_unit::place_kl120_units`, below), and then the alpha kissing-loop half-units
+   (`kl120_unit::place_kl120_units`, below), each formed hand-in-hand loop the 7JQQ unit
+   (`hih_unit::place_hih_units`, below), and then the alpha kissing-loop half-units
    (`akl_unit`, adopted) are placed, one per arm. Then come an imported design's **grafts**
    (`place::place_graft`): locked motifs placed from the atoms they were read with
    ([docs/pdb_import.md](pdb_import.md)). After the kissing-loop refit, an imported design's
@@ -83,6 +84,29 @@ so a front end polls one mechanism for solve and export.
 `rnatwine-run`'s `session::export_pdb` requires the flags as a parameter, so the written file
 always gets `REMARK 250` records naming the parameter set. Pass `Flags::adopted()` for built
 coordinates that no solve touched.
+
+**Kissing-loop provenance.** After the parameter set's records, which are unchanged, the
+export appends `REMARK 250` records saying how each kissing loop was modeled
+(`provenance::kl_lines`):
+
+```
+REMARK 250 KL FLAG kl_context_select: on
+REMARK 250 KL FLAG kl_hih_motif: on
+REMARK 250 KL FLAG assembly_strain_unbraced: on
+REMARK 250 KL FAMILY DECLARED: none
+REMARK 250 CLASP ISOMER OTHER: none
+REMARK 250 KL LOOP 0_1: bKL, 6 bp, by the bKL classifier
+REMARK 250 KL LOOP 0_2: 180KL, 6 bp, by length
+```
+
+- `KL FAMILY DECLARED` lists the `kl_family` entries and `CLASP ISOMER OTHER` the
+  `clasp_isomer_other` keys, or `none`.
+- Each `KL LOOP` line gives the family the loop was caged on (180KL, 120KL, aKL, hih, bKL,
+  or `duplex join`), its pair count, and how the family was chosen: `by length`, `by the bKL
+  classifier`, or the context selection's reason (`by context` or `declared`). A loop the cage
+  did not reach reads `not caged`, with the reason.
+- A loop the library refused stops the build, so an exported file never names one.
+- A record longer than 80 columns wraps onto the next record, as the parameter set's do.
 
 ---
 
@@ -378,6 +402,35 @@ anchor row, since two C1' points fix an axis but leave the rotation about it fre
 only where both designed bases are adenine, since `bulge_pairs` is geometric and also matches
 A:U and A:C. A residue from the template already carries a correct adenine and skips the base
 swap.
+
+### Hand-in-hand loops: the 7JQQ unit (`rnatwine-pdb/src/hih_unit.rs`)
+
+A loop the case puts on the hand-in-hand motif (`hih`) takes the 7JQQ unit after the seven-pair
+cores. Wherever the pass placed a loop, the report line adds `hih n` to the kissing-loop units
+and the placement census adds `hih units`.
+
+**Provenance.** `assets/hih_unit.pdb` holds 16 residues of PDB 7JQQ, the phi29 packaging RNA
+ring in a cryo-EM map (EMD-22441), with 341 heavy atoms in the residue library's names. They are
+the interface K>L, the medoid of the five deposited interfaces. Chain A is the bulge side: G39,
+A45-C49, G62 and C64. Chain B is the hairpin side: G78, A79, G82-U85, U87 and C88. Sites follow
+the coarse motif's order of `model::hih_motif`, the eight kissing nucleotides, the bulge's two
+flank pairs and the hairpin's two stem pairs (`SITE_TO_ASSET`).
+
+**Register.** `hih_register` reads the case's own choice: a loop whose references are the hih
+motif's, in the orientation the library chose. Flank and stem sites come from
+`hih_motif::terminal_sites`, so a design without the deposit's topology there leaves those sites
+unplaced.
+
+**Placement.** Each half, its four kissing nucleotides and its two flank or stem pairs, is
+fitted on its own sites (`HALF_SITES`). The solved half-to-half pose is therefore the one
+written. Bases are retyped to the design's on their deposited glycosidic frames. The bulge's
+other unpaired nucleotides, G40-A44, are left to the later passes, as the motif leaves them
+uncaged. A loop open on the structure being exported is skipped and reported, like the other
+loop units.
+
+**Imported designs.** An imported design's own atoms replace a unit only where all of its placed
+sites still sit as read (`hih_unit::cores_off_source`), as for the seven-pair core. A unit is
+therefore never written half from the input.
 
 ---
 

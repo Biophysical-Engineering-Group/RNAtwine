@@ -80,3 +80,176 @@ fn a_chain_whose_sites_join_in_opposite_directions_scans_at_any_size() {
     // The chain rebuilt at its own size is the file's.
     assert_eq!(ring_and_chain(&chain8, 8).unwrap().1, chain8);
 }
+
+#[test]
+fn the_chain_fit_is_the_least_squares_line_and_needs_two_sizes() {
+    let pts = [(3, 310.0), (4, 405.0), (5, 505.0), (6, 600.0)];
+    let f = fit_chain(&pts).expect("four sizes");
+    assert!((f.mu - 97.0).abs() < 1e-9 && (f.b - 18.5).abs() < 1e-9, "{f:?}");
+    let resid: Vec<f64> = pts.iter().map(|&(n, e)| e - f.at(n)).collect();
+    assert!((resid.iter().sum::<f64>()).abs() < 1e-9, "residuals sum to zero: {resid:?}");
+    assert!((resid[0] - 0.5).abs() < 1e-9 && (resid[1] - (-1.5)).abs() < 1e-9);
+    assert!(fit_chain(&pts[..1]).is_none());
+    assert!(fit_chain(&[(4, 1.0), (4, 2.0)]).is_none(), "one size twice is no line");
+}
+
+/// A ring of `m` copies of a 6-site block, each copy the last turned 360/m degrees about z
+/// around the origin, the block 5 nm out.
+fn synthetic_ring(m: usize) -> Positions {
+    let block: Vec<Vec3> =
+        (0..6).map(|i| [5.0 + 0.3 * i as f64, 0.2 * (i % 2) as f64, 0.15 * i as f64]).collect();
+    let rows: Vec<Vec3> = (0..m)
+        .flat_map(|k| {
+            let a = (k as f64 * 360.0 / m as f64).to_radians();
+            block.iter().map(move |p| {
+                [a.cos() * p[0] - a.sin() * p[1], a.sin() * p[0] + a.cos() * p[1], p[2]]
+            })
+        })
+        .collect();
+    Positions::from_rows(&rows)
+}
+
+#[test]
+fn a_chain_is_taken_from_a_ring_from_any_copy_and_with_one_copy_walked_on() {
+    let ring = synthetic_ring(5);
+    // opened with copy 2 first: chain copy c is ring copy 2 + c, around
+    let opened = chain_from_ring(&ring, 5, 6, 2, 5);
+    for c in 0..5 {
+        for i in 0..6 {
+            assert_eq!(opened.row(c * 6 + i), ring.row(((2 + c) % 5) * 6 + i));
+        }
+    }
+    // four copies cut from the ring of five
+    assert_eq!(chain_from_ring(&ring, 5, 6, 4, 4).len(), 24);
+    // one copy walked on the ring of four's chain lands on its copy 0, then clears along z
+    let four = chain_from_ring(&synthetic_ring(4), 4, 6, 0, 4);
+    let (seated, moved) = walk_one_more(&four, 6, |_| 0);
+    assert_eq!((seated.len(), moved), (30, 0.0));
+    for i in 0..6 {
+        let (a, b) = (seated.row(24 + i), four.row(i));
+        assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-9), "site {i}: {a:?} vs {b:?}");
+    }
+    let near = |p: &Positions| -> usize {
+        (24..30)
+            .flat_map(|i| (0..24).map(move |j| (i, j)))
+            .filter(|&(i, j)| p.dist(i, j) < 1.0)
+            .count()
+    };
+    let (cleared, d) = walk_one_more(&four, 6, near);
+    assert_eq!(near(&cleared), 0);
+    assert!(d > 0.0 && (d / WALK_CLEAR_STEP_NM - (d / WALK_CLEAR_STEP_NM).round()).abs() < 1e-9);
+    let dz = cleared.row(24)[2] - four.row(0)[2];
+    assert!((dz.abs() - d).abs() < 1e-9, "moved along the screw axis: dz {dz} vs {d}");
+    for i in 0..24 {
+        assert_eq!(cleared.row(i), four.row(i), "the earlier copies stay");
+    }
+}
+
+#[test]
+fn the_lowest_start_is_kept_and_the_spread_reads_highest_less_lowest() {
+    let st = |from: &str, energy| ChainStart { from: from.into(), energy };
+    let starts = vec![st("own", 12.0), st("ring", 9.5), st("ring+1", 9.5), st("ring-1", 14.0)];
+    assert_eq!(lowest(&starts), 1, "the first of equals");
+    let row = ScanRow {
+        size: 4,
+        ring_energy: 20.0,
+        ring_termination: "converged".into(),
+        ring_formed: (4, 4),
+        ring_clashes: 0,
+        ring_start: "flags",
+        start_energies: [None; 3],
+        radii_nm: None,
+        chain_energy: 9.5,
+        chain_termination: "converged".into(),
+        chain_formed: (3, 3),
+        chain_own_energy: 12.0,
+        chain_from: "ring".into(),
+        chain_starts: starts,
+        closure_pn_nm: 10.5,
+        chain_fit_pn_nm: Some(9.0),
+        wall_s: 1.0,
+    };
+    assert!((row.chain_spread() - 4.5).abs() < 1e-12);
+    assert_eq!(row.chain_fit_residual(), Some(0.5));
+    assert_eq!(row.closure_fit_pn_nm(), Some(11.0));
+    // The CSV keeps every column it had, in order, and adds the new ones after them.
+    let old =
+        "size,ring_energy_pn_nm,ring_termination,ring_kl_formed,ring_kl_total,ring_hard_clashes,\
+               chain_energy_pn_nm,chain_from,chain_termination,chain_kl_formed,chain_kl_total,\
+               chain_own_energy_pn_nm,closure_pn_nm,closure_per_copy_pn_nm,closure_kt,wall_s,\
+               ring_start,ring_belt_fit_pn_nm,ring_belt_chord_pn_nm,ring_axis_pn_nm,\
+               belt_fit_radius_nm,belt_chord_radius_nm,";
+    let text = csv(std::slice::from_ref(&row));
+    let mut lines = text.lines();
+    let header = lines.next().expect("header");
+    assert!(header.starts_with(old), "{header}");
+    let line = lines.next().expect("row");
+    let (h, v): (Vec<&str>, Vec<&str>) = (header.split(',').collect(), line.split(',').collect());
+    assert_eq!(h.len(), v.len());
+    let col = |name: &str| v[h.iter().position(|c| *c == name).expect(name)];
+    assert_eq!((col("chain_from"), col("chain_starts")), ("ring", "4"));
+    assert_eq!(
+        col("chain_start_energies"),
+        "own=12.000000;ring=9.500000;ring+1=9.500000;ring-1=14.000000"
+    );
+    assert_eq!(col("closure_fit_pn_nm"), "11.000000");
+    assert_eq!(col("chain_fit_mu_pn_nm"), "", "one size fits no line");
+}
+
+#[test]
+fn each_chain_is_relaxed_from_every_start_and_the_lowest_kept() {
+    // The fixture's two copies joined through one loop both ways, scanned at two and three.
+    let fx = rnatwine_fixture::labelled("ring-scan-starts", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let key = rnatwine_core::model::build::CaseInputs::read(&fx.dat, &fx.forces, &fx.txt)
+        .expect("reads")
+        .pkf
+        .kissing_loops[0]
+        .key
+        .clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    // Short relaxes, one ring start and one stage: the test reads which starts ran and which
+    // was kept, not how far each converged.
+    let flags =
+        Flags { plain_maxiter: 80, assembly_belt: false, xo_stage: false, ..Flags::adopted() };
+    let rows = scan(&files, &flags, None, &spec, &[2, 3], |_| {}).expect("scans");
+    let names = |r: &ScanRow| -> Vec<String> {
+        r.chain_starts.iter().map(|c| c.from.split('@').next().unwrap_or("").to_string()).collect()
+    };
+    // the size of two also starts from the ring of three, the size of three from the dimer
+    assert_eq!(names(&rows[0]).first().map(String::as_str), Some("own"));
+    assert!(
+        names(&rows[0]).iter().any(|n| n == "ring")
+            && names(&rows[0]).iter().any(|n| n == "ring+1")
+    );
+    assert!(
+        names(&rows[1]).iter().any(|n| n == "ring")
+            && names(&rows[1]).iter().any(|n| n == "ring-1")
+    );
+    for r in &rows {
+        let low = r.chain_starts.iter().map(|c| c.energy).fold(f64::INFINITY, f64::min);
+        assert_eq!(r.chain_energy.to_bits(), low.to_bits(), "size {}", r.size);
+        assert_eq!(r.chain_starts[0].energy.to_bits(), r.chain_own_energy.to_bits());
+        assert!(r.chain_spread() >= 0.0);
+        assert_eq!((r.closure_pn_nm).to_bits(), (r.ring_energy - r.chain_energy).to_bits());
+        // two sizes: the line passes through both
+        assert!(
+            r.chain_fit_residual().expect("fitted").abs() < 1e-6,
+            "{:?}",
+            r.chain_fit_residual()
+        );
+        eprintln!(
+            "ring-scan-starts {} {:?} spread {:.3}",
+            r.size,
+            r.chain_starts,
+            r.chain_spread()
+        );
+    }
+    assert_eq!(fit_table(&rows).len(), 2 + rows.len());
+}

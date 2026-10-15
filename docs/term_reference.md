@@ -499,6 +499,37 @@ KL "1" has 8 pairs; the motif library has no template for a 8-bp loop
 ```
 
 Caging the first `n` pairs of a longer loop would change its meaning silently.
+
+**Four-pair loops by context** (`kl_context_select`, on). A loop the four-pair entry covers is
+chosen by where its halves sit. `build_case` reads each half's unpaired run on the stems, as the
+import's context rule does (`kl_context::half_site`), and cages the loop on the aKL motif only
+where both halves lie in an aKL bulge. That bulge is a 9-nt strand between same-direction runs of
+four or more pairs: one unpaired nucleotide, the four kissing nucleotides and the 4-nt tail that
+holds the A-minor run. A loop no four-pair family fits is refused with both halves' shapes, so no
+loop is caged on a template its context does not fit:
+
+```
+KL "1": 4 pairs; 5' half in a strand of 9 nt at offset 1, tail 4, run 9; 3' half in a hairpin
+loop of 7 nt at offset 1, tail 2, run 1
+```
+
+Under `kl_hih_motif` (on) a second family is read, the pRNA hand-in-hand motif `hih` (below). A
+loop with one half in a 6-9 nt bulge strand that ends in its four kissing nucleotides, and the
+other in a 5-7 nt hairpin loop with at most one nucleotide after its four, is caged on it. The refusal
+then names both families' shapes. With `kl_hih_motif` off, selection is as without the family.
+
+A declaration in `kl_family` (`KEY:aKL` or `KEY:hih`, comma-separated; a loop key, a site key or a
+join's own key) decides a loop whatever its context. A declaration the halves contradict is
+refused: an aKL whose halves have the hand-in-hand shape, or a hih whose halves both lie in aKL
+bulges or that lacks a hairpin half. Loops of six and seven pairs keep the entry for their
+length, because each length has one member and the bKL has its own classifier. The placement
+walk chooses a join's register template the same way, on the tile's stems. With the flag off,
+every loop of four pairs or fewer takes the aKL, as by length. Under any template but `motif`
+the flag is inert. The report's `four-pair loops` line names each loop's family and how it was
+chosen (`by context` or `declared`). *In the code:* `kl_library::select`, `ContextGrid`,
+`Selection`, `parse_declarations`, `refusal`, `kl_context::is_akl_half`,
+`kl_context::is_hih_strand_half`, `kl_context::is_hih_hairpin_half`.
+
 `KlMotifRefs::loops` carries the scoring set for every loop the default entry does not score
 (a branched loop, or another length); `KlMotifRefs::for_loop` reads it first and falls back
 to the default entry. `TemplateEntry::k_scale` is a per-edge stiffness multiplier (1.0 except
@@ -609,6 +640,45 @@ degree-3 segment, the neighbor least along the segment's axis; under this motif 
 (|cos 118 deg| = 0.47 against 0.97 and 0.98). Standard KLs are untouched by the flag.
 `kl_bkl_motif = false` under the motif template puts every loop on the KL motif, for
 comparison.
+
+### `model/hih_motif.rs`: the hand-in-hand motif
+
+`HIH_MOTIF_COM_SITES_NM` describes the pRNA hand-in-hand interface (`hih`): a four-pair kissing
+loop between a bulge strand and a hairpin loop, as in the phi29 packaging RNA ring. It has sixteen
+coarse sites. Half **I** is the bulge strand's four kissing nucleotides A45-C48, which end the
+bulge, and half **J** the hairpin loop's four, U85 down to G82. Then come the bulge's two flank
+pairs, **B5** (G39-C64) and **B3** (C49-G62), and the hairpin's closing pair **L1** (A79-U87)
+with the pair outside it, **L2** (G78-C88).
+
+**Provenance.** The sites are the consensus of the five interfaces of PDB 7JQQ, a cryo-EM map
+(EMD-22441). Each interface was read on the import's sites and superposed by iterative Kabsch,
+and each lies 0.57-0.87 Å from the consensus. The X-ray tetramer 3R4F, at 3.5 Å with a 6-nt
+bulge, matches the kissing core to 0.99 Å over the eight kissing sites but not the flanks. The
+mean rung is 1.0009 nm, the formed-gap target. The twist profile reads 0 / 35.05 / 60.43 /
+93.13° from the bulge's 5' end. The register pairs G39 with C64, as 7JQQ does.
+
+**Orientation.** The template's hairpin is half J. A loop whose hairpin is its 5' half is read
+from the other end, so either order takes the same cage. The library holds one entry for each
+orientation.
+
+**Cages.** The loop cage is all 28 pairs of the eight loop sites. Under `kl_weld_motif` the weld
+cage adds every edge to a flank or stem site that the model does not already carry, at `k_kl`.
+Flank and stem sites are found by sequence offsets from the kissing nucleotides, never by
+distance. B3 is the pair directly 3' of `I4`. B5 is welded only where five unpaired nucleotides
+separate it from `I1`, as in the deposit. L1 and L2 are welded only where the hairpin loop has
+two nucleotides before its four and one after. A loop of other lengths keeps its loop cage and
+the welds its topology allows. The flank cage adds no edge, and the bulge's other unpaired
+nucleotides (G40-A44) stay uncaged. The kink of the parent helix therefore comes from the
+elastics and the assembly.
+
+**Formed test.** The five deposited interfaces lie 1.8-7.1° from the consensus profile, so the
+formed test reads this motif at `HIH_TWIST_TOL_DEG` = 7.5° rather than the 5° default. The
+tolerance travels with the loop's references, and the report reads it per loop.
+
+*In the code:* `oriented`, `motif_site`, `HIH_ENTRIES`, `hih_entry`, `loop_template`,
+`weld_edges`, `WeldCageReport { motif: "hih", .. }`, `terminal_sites`, `BULGE_LEAD`,
+`LOOP_LEAD`, `LOOP_TRAIL`, `flank_edges`, `MotifRefs::twist_tol_deg`, `refs`,
+`rung_angle_profile`, `register_template`, `loop_nucleotides`, `SOURCE` (`hih motif`).
 
 ### `model/kissing_loop.rs`: geometry, templates and braces
 

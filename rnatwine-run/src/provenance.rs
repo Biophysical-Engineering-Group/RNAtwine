@@ -1,13 +1,15 @@
 //! Stamps an exported artefact (PDB or `.dat`) with the parameters it was run under.
 //!
 //! Both stamps carry the text of `crate::knobs::provenance_lines`, so a PDB and a `.dat`
-//! from one run cannot disagree. The PDB stamp is `REMARK 250` records; the `.dat` stamp is a
-//! SIDECAR, `<name>.dat.provenance.txt`, never in the configuration: an oxDNA configuration
-//! has no comment syntax and its header lines are positional, so readers misparse a stamped one.
+//! from one run cannot disagree. The PDB stamp is `REMARK 250` records, the kissing loops'
+//! families after the parameter set ([`kl_lines`]); the `.dat` stamp is a SIDECAR,
+//! `<name>.dat.provenance.txt`, never in the configuration: an oxDNA configuration has no
+//! comment syntax and its header lines are positional, so readers misparse a stamped one.
 //!
 //! Long-form notes: docs/app.md
 
 use rnatwine_core::config::Flags;
+use rnatwine_core::model::RelaxationCase;
 
 use crate::knobs;
 
@@ -16,6 +18,81 @@ use crate::knobs;
 pub fn pdb_remarks(f: &Flags) -> Vec<String> {
     let mut out = Vec::new();
     for l in knobs::provenance_lines(f) {
+        for chunk in wrap(&l, 69) {
+            out.push(format!("REMARK 250 {chunk}"));
+        }
+    }
+    out
+}
+
+/// The kissing-loop provenance of the exported `case`, one item per line: whether
+/// `kl_context_select`, `kl_hih_motif` and `assembly_strain_unbraced` were on, each `kl_family`
+/// declaration, `clasp_isomer_other`, and every loop's family and how it was chosen, or why the
+/// cage did not reach it. A loop the library refused stops the build, so no export carries one.
+#[must_use]
+pub fn kl_lines(case: &RelaxationCase, f: &Flags) -> Vec<String> {
+    let on = |b: bool| if b { "on" } else { "off" };
+    let list = |s: &str| {
+        let v = rnatwine_core::model::clasp::isomer_keys(s);
+        if v.is_empty() {
+            "none".to_string()
+        } else {
+            v.join(", ")
+        }
+    };
+    let mut out = vec![
+        format!("KL FLAG kl_context_select: {}", on(f.kl_context_select)),
+        format!("KL FLAG kl_hih_motif: {}", on(f.kl_hih_motif)),
+        format!("KL FLAG assembly_strain_unbraced: {}", on(f.assembly_strain_unbraced)),
+        format!("KL FAMILY DECLARED: {}", list(&f.kl_family)),
+        format!("CLASP ISOMER OTHER: {}", list(&f.clasp_isomer_other)),
+    ];
+    for k in &case.kissing_loops {
+        out.push(format!("KL LOOP {}: {}", k.key, loop_family(case, &k.key, k.pairs.len())));
+    }
+    out
+}
+
+/// One loop's family, pair count and how it was chosen, as [`kl_lines`] writes it.
+fn loop_family(case: &RelaxationCase, key: &str, n_bp: usize) -> String {
+    if let Some(why) = case.cage.uncaged.get(key) {
+        return format!("not caged, {n_bp} bp ({why})");
+    }
+    let Some(refs) = case.kl_motif.as_ref() else {
+        return format!("caged on a coarse template, {n_bp} bp, by length");
+    };
+    let source = refs.for_loop(key).source;
+    let how = if let Some(h) = case.cage.four_pair.get(key) {
+        h.split_once(' ').map_or(h.as_str(), |(_, how)| how).to_string()
+    } else if case.cage.bkl_motif.iter().any(|b| b == key) {
+        "by the bKL classifier".into()
+    } else if let Some(why) = case.cage.bkl_fallback.get(key) {
+        format!("by length; the bKL classifier did not take it ({why})")
+    } else {
+        "by length".into()
+    };
+    format!("{}, {n_bp} bp, {how}", family_of(source))
+}
+
+/// The family name of a scoring source.
+fn family_of(source: &str) -> &str {
+    match source {
+        "KL motif" => "180KL",
+        "KL120 motif" => "120KL",
+        "aKL motif" => "aKL",
+        "hih motif" => "hih",
+        "bKL motif" => "bKL",
+        "A-form duplex" => "duplex join",
+        other => other,
+    }
+}
+
+/// [`pdb_remarks`] followed by the kissing-loop lines of `case` ([`kl_lines`]), as `REMARK 250`
+/// records: the parameter set's records are unchanged, and the new ones come after them.
+#[must_use]
+pub fn pdb_remarks_for(f: &Flags, case: &RelaxationCase) -> Vec<String> {
+    let mut out = pdb_remarks(f);
+    for l in kl_lines(case, f) {
         for chunk in wrap(&l, 69) {
             out.push(format!("REMARK 250 {chunk}"));
         }
@@ -84,12 +161,17 @@ pub fn append_dat_provenance(dat_path: &std::path::Path, start: &str) -> std::io
 /// Post-processes rendered text, since `render_pdb`'s own output must stay byte-stable.
 #[must_use]
 pub fn stamp_pdb(text: &str, f: &Flags) -> String {
-    let remarks = pdb_remarks(f);
+    stamp_pdb_with(text, &pdb_remarks(f))
+}
+
+/// [`stamp_pdb`] with the given records.
+#[must_use]
+pub fn stamp_pdb_with(text: &str, remarks: &[String]) -> String {
     let mut out = String::with_capacity(text.len() + remarks.len() * 80);
     let mut inserted = false;
     for line in text.lines() {
         if !inserted && !line.starts_with("TITLE") {
-            for r in &remarks {
+            for r in remarks {
                 out.push_str(r);
                 out.push('\n');
             }
@@ -98,7 +180,7 @@ pub fn stamp_pdb(text: &str, f: &Flags) -> String {
         out.push_str(line);
         out.push('\n');
         if line.starts_with("TITLE") && !inserted {
-            for r in &remarks {
+            for r in remarks {
                 out.push_str(r);
                 out.push('\n');
             }
@@ -106,7 +188,7 @@ pub fn stamp_pdb(text: &str, f: &Flags) -> String {
         }
     }
     if !inserted {
-        for r in &remarks {
+        for r in remarks {
             out.push_str(r);
             out.push('\n');
         }
@@ -119,6 +201,23 @@ pub fn stamp_pdb(text: &str, f: &Flags) -> String {
 /// # Errors
 /// Filesystem failures.
 pub fn stamp_pdb_file(path: &std::path::Path, f: &Flags) -> std::io::Result<()> {
+    stamp_pdb_file_with(path, &pdb_remarks(f))
+}
+
+/// [`stamp_pdb_file`] with the kissing-loop lines of the exported `case` after the parameter
+/// set ([`pdb_remarks_for`]).
+///
+/// # Errors
+/// Filesystem failures.
+pub fn stamp_pdb_file_for(
+    path: &std::path::Path,
+    f: &Flags,
+    case: &RelaxationCase,
+) -> std::io::Result<()> {
+    stamp_pdb_file_with(path, &pdb_remarks_for(f, case))
+}
+
+fn stamp_pdb_file_with(path: &std::path::Path, remarks: &[String]) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path)?;
     // An mmCIF carries the SAME stamp as a comment block: `REMARK 250` is not legal mmCIF, and
     // a non-adopted run has to say so inside the artefact it produced.
@@ -128,7 +227,7 @@ pub fn stamp_pdb_file(path: &std::path::Path, f: &Flags) -> std::io::Result<()> 
         let mut lines = text.lines();
         let head = lines.next().unwrap_or("data_rnatwine");
         let mut out = format!("{head}\n");
-        for l in pdb_remarks(f) {
+        for l in remarks {
             out.push_str("# ");
             out.push_str(l.trim_start_matches("REMARK 250 "));
             out.push('\n');
@@ -139,7 +238,7 @@ pub fn stamp_pdb_file(path: &std::path::Path, f: &Flags) -> std::io::Result<()> 
         }
         return std::fs::write(path, out);
     }
-    std::fs::write(path, stamp_pdb(&text, f))
+    std::fs::write(path, stamp_pdb_with(&text, remarks))
 }
 
 /// Break a line at whitespace to fit `width`, never mid-token.

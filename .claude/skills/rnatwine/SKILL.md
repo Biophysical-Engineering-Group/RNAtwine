@@ -151,8 +151,12 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   relaxes the config's join layout as a ring and as an open chain of each size. It prints the
   closure strain (`E_ring - E_chain`, also per copy and in kT). Each ring is the best of the
   ring starts below (the `start` column, and the CSV adds each start's energy and both radii).
-  Each chain is relaxed from its own placement and from the ring, so a size takes four or five
-  relaxes. Several sizes within about 1 kT per copy of the lowest is the expected result,
+  Each chain is relaxed from several starts and the lowest kept: its own placement, the ring
+  opened at each join, and chains cut from the rings one copy larger and smaller (the `from`
+  column, and `spread` over the starts). Every ring is relaxed first, and a ring of alike
+  copies gives one start of each kind, so a size takes about six to eight relaxes. After the
+  table it prints the chains' line fit (`mu`, `b`, residuals) and the closure against the
+  fitted chain. Several sizes within about 1 kT per copy of the lowest is the expected result,
   since the experiments show a distribution of ring sizes too. Report the set of near-equal
   sizes rather than one predicted size.
 - **Junction stacking states:** for two-copy assemblies (`assembly_junction_states = "dimers"`,

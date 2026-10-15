@@ -249,16 +249,82 @@ pub struct FirstStage {
 }
 
 /// ONE copy relaxed under the run's own flags with the joined sites unrestrained: the per-copy
-/// strain's `E_1` (`assembly_strain_report`). Nothing is placed from it.
+/// strain's lone-copy reference (`assembly_strain_report`). Nothing is placed from it. The
+/// strain's `E_1` is the lower of it and the copies cut from the relaxed assembly ([`Self::e1`]).
 #[derive(Debug, Clone)]
 pub struct CopyBaseline {
     /// Relaxed coordinates of the one copy, nm, in the design's own nucleotide order.
     pub pos: Positions,
-    /// Its energy — the `E_1` of the per-copy strain.
+    /// Its energy, the lone-copy reference.
     pub energy: f64,
     /// Its report, for the termination and gradient ratio that say whether `E_1` is a
     /// minimum or a stall.
     pub report: RelaxationReport,
+    /// The copies cut from the relaxed assembly and relaxed again alone
+    /// ([`cut_copy_references`]); empty until the assembly is relaxed.
+    pub cut: Vec<CutCopy>,
+}
+
+/// One copy cut from the relaxed assembly and relaxed again alone under the run's flags, its
+/// joined sites unrestrained: the per-copy strain's second reference. It starts at its
+/// in-assembly geometry and loses only the joins' restraints.
+#[derive(Debug, Clone)]
+pub struct CutCopy {
+    /// The copy cut, from 0.
+    pub copy: usize,
+    /// How many copies it stands for: all of an assembly whose copies are alike, else one.
+    pub stands_for: usize,
+    /// Its energy after the relax.
+    pub energy: f64,
+    /// Its report, for the termination and gradient ratio.
+    pub report: RelaxationReport,
+}
+
+/// Which reference the per-copy strain's `E_1` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrainReference {
+    /// The lone copy relaxed from the drawn tile ([`CopyBaseline::energy`]).
+    Lone,
+    /// The cut copy at this index of [`CopyBaseline::cut`].
+    Cut(usize),
+}
+
+impl CopyBaseline {
+    /// The per-copy strain's `E_1`: the lower of the lone copy and every cut copy, and which it
+    /// is. A tie keeps the lone copy.
+    #[must_use]
+    pub fn e1(&self) -> (f64, StrainReference) {
+        self.cut.iter().enumerate().fold((self.energy, StrainReference::Lone), |best, (i, c)| {
+            if c.energy < best.0 {
+                (c.energy, StrainReference::Cut(i))
+            } else {
+                best
+            }
+        })
+    }
+
+    /// The report of the reference [`Self::e1`] chose.
+    #[must_use]
+    pub fn e1_report(&self) -> &RelaxationReport {
+        match self.e1().1 {
+            StrainReference::Lone => &self.report,
+            StrainReference::Cut(i) => &self.cut[i].report,
+        }
+    }
+
+    /// `(E_N - N * E_1) / N` for an assembly of `copies` copies at energy `e_n`, pN·nm.
+    #[must_use]
+    pub fn per_copy_strain(&self, e_n: f64, copies: usize) -> f64 {
+        let n = copies as f64;
+        (e_n - n * self.e1().0) / n
+    }
+
+    /// Whether the strain is only a lower bound: `E_N / N` below even the lower reference,
+    /// which then did not reach as low an internal energy as a copy does in the assembly.
+    #[must_use]
+    pub fn is_lower_bound(&self, e_n: f64, copies: usize) -> bool {
+        self.per_copy_strain(e_n, copies) < 0.0
+    }
 }
 
 impl Solved {
@@ -703,6 +769,9 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
+    opts.kl_context_select = flags.kl_context_select;
+    opts.kl_hih_motif = flags.kl_hih_motif;
+    opts.kl_family.clone_from(&flags.kl_family);
     opts.kl_flank_motif = flags.kl_flank_motif;
     opts.elastic.crossover_rest_source = flags.crossover_rest_source;
     opts.elastic.duplex_rest_source = flags.duplex_rest_source;
@@ -2148,6 +2217,25 @@ pub fn solve_blocking_assembled(
         s.solve_s += report.wall_s;
         s.kl_break = Some(report);
     }
+    // The per-copy strain's second reference, from the structure the run reports: each copy
+    // cut from it and relaxed again with its joins released (one, when the copies are alike).
+    if let (Some(spec), true) = (assembly, s.copy_baseline.is_some()) {
+        let cancel = wiring.map(|(_, c, _, _, live)| {
+            if let Ok(mut l) = live.lock() {
+                l.phase = "cut-copy reference solve".into();
+            }
+            c
+        });
+        match cut_copy_references(files, flags, reference, spec, &s, cancel) {
+            Ok(cut) => {
+                if let Some(b) = s.copy_baseline.as_mut() {
+                    b.cut = cut;
+                }
+            }
+            Err(_) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
     Ok(Some(s))
 }
 
@@ -2205,31 +2293,133 @@ pub fn copy_baseline_cancellable(
     if spec.copies < 2 {
         return Ok(None);
     }
-    let mut keys: Vec<String> =
-        spec.joins.iter().flat_map(|j| [j.a.site.clone(), j.b.site.clone()]).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    // Its own wiring, sharing only the run's cancel flag: this solve's iterates are not the
-    // run's progress, and nothing of it is published.
-    let (tx, _rx) = mpsc::channel();
-    let (preview, snapshots) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)));
-    let live = Arc::new(Mutex::new(Live::default()));
-    let quiet = Arc::new(AtomicBool::new(false));
-    let c = cancel.unwrap_or(&quiet);
-    let solved = solve_blocking_spec(
+    let keys = joined_site_keys(spec);
+    let solved = solve_aside(
         files,
         flags,
         reference,
         &BuildSpec::Unrestrained(&keys, &spec.pivots),
         None,
-        Some((&tx, c, &preview, &snapshots, &live)),
-    )?
-    .context("the one-copy reference solve was canceled")?;
+        cancel,
+    )?;
     Ok(Some(CopyBaseline {
         pos: solved.pos.clone(),
         energy: solved.energy,
         report: solved.report.clone(),
+        cut: Vec::new(),
     }))
+}
+
+/// Largest rms, nm, at which two copies of a relaxed assembly count as alike: an exactly
+/// symmetric solve gives them to rounding.
+pub const COPIES_ALIKE_NM: f64 = 1e-6;
+
+/// Whether every copy of `pos` (`copies` blocks of `copy_nt` nucleotides) superposes on copy 0
+/// within [`COPIES_ALIKE_NM`] rms, as the copies of an exactly symmetric ring do.
+#[must_use]
+pub fn copies_alike(pos: &Positions, copies: usize, copy_nt: usize) -> bool {
+    let block = |c: usize| -> Vec<rnatwine_core::geom::Vec3> {
+        (c * copy_nt..(c + 1) * copy_nt).map(|i| pos.row(i)).collect()
+    };
+    let first = block(0);
+    (1..copies).all(|c| {
+        let other = block(c);
+        let (r, t) = rnatwine_core::solve::klregister::kabsch(&other, &first);
+        let ss: f64 = other
+            .iter()
+            .zip(&first)
+            .map(|(x, y)| {
+                (0..3)
+                    .map(|k| {
+                        (r[k][0] * x[0] + r[k][1] * x[1] + r[k][2] * x[2] + t[k] - y[k]).powi(2)
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        (ss / copy_nt as f64).sqrt() <= COPIES_ALIKE_NM
+    })
+}
+
+/// The copies of the relaxed assembly `solved`, each cut out and relaxed again alone under
+/// `flags` from where it sits, its joined sites unrestrained: the per-copy strain's second
+/// reference. One copy stands for all when the copies are alike ([`copies_alike`], an exactly
+/// symmetric ring), and every copy is cut otherwise, a lattice's included. Empty for anything
+/// that assembles fewer than two copies.
+///
+/// # Errors
+/// As [`solve_blocking_spec`] on the one-copy builds, or cancelled by `cancel`.
+pub fn cut_copy_references(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    solved: &Solved,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Vec<CutCopy>> {
+    let Some(plan) = solved.case.assembly.as_ref() else { return Ok(Vec::new()) };
+    let (n, l) = (plan.copies, plan.copy_nt);
+    if n < 2 || solved.pos.len() != n * l {
+        return Ok(Vec::new());
+    }
+    let keys = joined_site_keys(spec);
+    let alike = copies_alike(&solved.pos, n, l);
+    let cut: Vec<usize> = if alike { vec![0] } else { (0..n).collect() };
+    let mut out = Vec::with_capacity(cut.len());
+    for c in cut {
+        let start = Positions::from_rows(
+            &(c * l..(c + 1) * l).map(|i| solved.pos.row(i)).collect::<Vec<_>>(),
+        );
+        let one = solve_aside(
+            files,
+            flags,
+            reference,
+            &BuildSpec::Unrestrained(&keys, &solved.pivots),
+            Some(&start),
+            cancel,
+        )?;
+        out.push(CutCopy {
+            copy: c,
+            stands_for: if alike { n } else { 1 },
+            energy: one.energy,
+            report: one.report,
+        });
+    }
+    Ok(out)
+}
+
+/// Every site a join of `spec` names, sorted: the keys a one-copy reference leaves unrestrained.
+fn joined_site_keys(spec: &AssemblySpec) -> Vec<String> {
+    let mut keys: Vec<String> =
+        spec.joins.iter().flat_map(|j| [j.a.site.clone(), j.b.site.clone()]).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// One solve on its own wiring, sharing only the run's cancel flag: its iterates are not the
+/// run's progress, and nothing of it is published.
+fn solve_aside(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start: Option<&Positions>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Solved> {
+    let (tx, _rx) = mpsc::channel();
+    let (preview, snapshots) = (Arc::new(Mutex::new(None)), Arc::new(AtomicUsize::new(0)));
+    let live = Arc::new(Mutex::new(Live::default()));
+    let quiet = Arc::new(AtomicBool::new(false));
+    let c = cancel.unwrap_or(&quiet);
+    solve_blocking_spec(
+        files,
+        flags,
+        reference,
+        build,
+        start,
+        Some((&tx, c, &preview, &snapshots, &live)),
+    )?
+    .context("the one-copy reference solve was canceled")
 }
 
 /// A lattice's staged template (`template = "staged"`, the lattice style's exception to the
@@ -2251,7 +2441,8 @@ pub fn staged_template(
     {
         return Ok(None);
     }
-    let f1 = Flags { plain_maxiter: 1, ..flags.clone() };
+    // The staged tile places the lattice, so it keeps the braces it was built with.
+    let f1 = Flags { plain_maxiter: 1, assembly_strain_unbraced: false, ..flags.clone() };
     copy_baseline(files, &f1, reference, spec)
 }
 
@@ -2270,6 +2461,9 @@ pub fn placement_options(flags: &Flags) -> rnatwine_core::model::assembly::Place
         facing_offset_nm: flags.assembly_facing_offset_nm,
         belt: flags.assembly_belt,
         belt_radius: belt_radius(flags),
+        kl_context_select: flags.kl_context_select,
+        kl_hih_motif: flags.kl_hih_motif,
+        kl_family: &flags.kl_family,
     }
 }
 
@@ -2867,6 +3061,10 @@ fn build_for(
         BuildSpec::Design => build_case(&files.dat, &files.forces, &files.txt, &opts),
         BuildSpec::Unrestrained(keys, pivots) => {
             opts.skip_kl_keys.extend(keys.iter().cloned());
+            // The joined sites carry no braces on the assembly's copies, so neither here.
+            if flags.assembly_strain_unbraced {
+                opts.unbraced_kl_keys.extend(keys.iter().cloned());
+            }
             opts.junction_pivots = pivots.to_vec();
             build_case(&files.dat, &files.forces, &files.txt, &opts)
         }
@@ -3494,7 +3692,8 @@ impl ExportSummary {
     }
 
     /// The kissing-loop units as one line: how many loops each unit placed, the KL120 halves'
-    /// worst fit and site deviation, and every loop left to a fallback or not placed.
+    /// worst fit and site deviation, the hih units where any, and every loop left to a fallback
+    /// or not placed.
     #[must_use]
     pub fn kl_unit_line(&self) -> String {
         let placed = |u: &str| self.kl_units.iter().filter(|p| p.unit == u && p.n_nt > 0).count();
@@ -3518,6 +3717,10 @@ impl ExportSummary {
             },
             placed("fallback")
         );
+        let hih = placed("hih");
+        if hih > 0 {
+            t.push_str(&format!(", hih {hih}"));
+        }
         let fallback: Vec<&str> = self
             .kl_units
             .iter()
@@ -3882,7 +4085,8 @@ impl<T> PerGeometry<T> {
 /// Export an atomistic PDB; refuses coordinates that don't match the topology.
 ///
 /// `flags` is required - pass `Flags::adopted()` when exporting unsolved coordinates,
-/// since the written file's `REMARK 250` records name the parameter set used.
+/// since the written file's `REMARK 250` records name the parameter set used. The records
+/// after them name each kissing loop's family (`provenance::kl_lines`).
 pub fn export_pdb(
     files: &DesignFiles,
     case: &RelaxationCase,
@@ -3905,7 +4109,7 @@ pub fn export_pdb(
     .with_context(|| format!("exporting {}", out.as_ref().display()))?;
 
     // Added after the writer, not inside it: `render_pdb` output is tested byte for byte.
-    crate::provenance::stamp_pdb_file(out.as_ref(), flags)
+    crate::provenance::stamp_pdb_file_for(out.as_ref(), flags, case)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
 
     Ok(summarise_export(&rep))
@@ -4095,7 +4299,7 @@ pub fn export_pdb_from_placed(
 ) -> Result<ExportSummary> {
     let rep = rnatwine_pdb::write_placed_pdb(case, placed, out.as_ref(), &export_title(files))
         .with_context(|| format!("exporting {}", out.as_ref().display()))?;
-    crate::provenance::stamp_pdb_file(out.as_ref(), flags)
+    crate::provenance::stamp_pdb_file_for(out.as_ref(), flags, case)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
     Ok(summarise_export(&rep))
 }
@@ -4134,7 +4338,7 @@ fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummar
             .collect(),
         placement_census: {
             let e = &rep.export;
-            vec![
+            let mut c = vec![
                 ("stacks", e.n_from_stacks),
                 ("short paired runs", e.n_from_short_runs),
                 ("rigid KL units", e.n_kl_units),
@@ -4146,7 +4350,12 @@ fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummar
                 ("from input atoms", e.n_from_input),
                 ("input atoms over templates", e.n_input_over_templates),
                 ("linkers", e.n_from_linkers),
-            ]
+            ];
+            // Named only where the pass placed residues, so a census without hih loops reads as before.
+            if e.n_hih_units > 0 {
+                c.insert(4, ("hih units", e.n_hih_units));
+            }
+            c
         },
         stack_fit: rep.export.stack_fit.clone(),
         stack_prop: rep.export.stack_prop.clone(),

@@ -174,7 +174,7 @@ impl Input {
 }
 
 /// How to import.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImportOptions {
     /// Design name; defaults to the input's file stem.
     pub name: Option<String>,
@@ -194,6 +194,25 @@ pub struct ImportOptions {
     pub unlock: Vec<usize>,
     /// How unexplained regions are locked.
     pub cage: CageScheme,
+    /// Read a four-pair crossing between a bulge strand and a hairpin loop as a hand-in-hand
+    /// loop (`kl_hih_motif`, on), instead of releasing and locking it.
+    pub kl_hih_motif: bool,
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        Self {
+            name: None,
+            out_dir: None,
+            frame: 0,
+            dot_bracket: None,
+            sequence: None,
+            sites: Vec::new(),
+            unlock: Vec::new(),
+            cage: CageScheme::default(),
+            kl_hih_motif: true,
+        }
+    }
 }
 
 /// A strand break and why.
@@ -1409,7 +1428,7 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     let (mut kept, mut loop_class, mut loop_context, mut context_released) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for l in loops {
-        match kl_context::resolve(&l, &partner, &st.seq, &linked) {
+        match kl_context::resolve_with(&l, &partner, &st.seq, &linked, opts.kl_hih_motif) {
             kl_context::Verdict::Loop { class, loop_, how }
                 if judge || how == kl_context::Resolution::AsFound =>
             {

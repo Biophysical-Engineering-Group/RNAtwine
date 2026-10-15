@@ -587,6 +587,7 @@ impl BklClassification {
             rung_nm: rung_nm(),
             register_template: register_template(h),
             hairpin: Some(h),
+            twist_tol_deg: None,
         })
     }
 }

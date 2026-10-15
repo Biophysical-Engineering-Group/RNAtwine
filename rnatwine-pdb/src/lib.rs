@@ -14,6 +14,7 @@ pub mod crossover_unit;
 pub mod duplex;
 pub mod error;
 pub mod export;
+pub mod hih_unit;
 pub mod kl;
 pub mod kl120_unit;
 pub mod la;

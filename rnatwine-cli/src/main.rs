@@ -79,9 +79,14 @@ enum Command {
         #[arg(long = "no-rebuild")]
         no_rebuild: bool,
         /// A connector site, `KEY=FIRST-LAST` by design index or `KEY=CHAIN:FIRST-LAST` by the
-        /// PDB's numbering; repeatable.
+        /// PDB's numbering; repeatable. A site may be a hairpin-loop half or a bulge strand's
+        /// kissing nucleotides (a hand-in-hand loop's bulge half).
         #[arg(long = "site", value_name = "KEY=RANGE")]
         sites: Vec<String>,
+        /// A flag the import reads, `--set kl_hih_motif=false` (the only one): a four-pair
+        /// crossing between a bulge strand and a hairpin loop is then released and locked.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
         /// Decline the lock holding any of these design indices, `FIRST-LAST` or one index;
         /// repeatable. The region then takes the model's own restraints.
         #[arg(long = "unlock", value_name = "RANGE")]
@@ -568,12 +573,21 @@ fn import_cmd(
     dot_bracket: Option<String>,
     sequence: Option<String>,
     sites: &[String],
+    set: &[String],
     unlock: &[String],
     cage: &str,
     rebuild: bool,
 ) -> Result<()> {
     use rnatwine_run::import;
     let src = import::Input::from_paths(input)?;
+    // The import reads one flag; any other would be accepted and ignored.
+    for item in set {
+        let key = item.split_once('=').map_or(item.as_str(), |(k, _)| k).trim();
+        if key != "kl_hih_motif" {
+            bail!("import --set {item:?}: the import reads only kl_hih_motif");
+        }
+    }
+    let kl_hih_motif = apply_overrides(Flags::adopted(), set)?.kl_hih_motif;
     let text_or_file = |s: Option<String>| -> Result<Option<String>> {
         Ok(match s {
             Some(v) if std::path::Path::new(&v).is_file() => Some(std::fs::read_to_string(&v)?),
@@ -608,6 +622,7 @@ fn import_cmd(
             .collect::<Result<Vec<_>>>()?
             .concat(),
         cage: import::CageScheme::parse(cage)?,
+        kl_hih_motif,
     };
     let r = import::import(&src, &opts)?;
     println!(
@@ -742,6 +757,7 @@ fn main() -> Result<()> {
             sequence,
             no_rebuild,
             sites,
+            set,
             unlock,
             cage,
         } => import_cmd(
@@ -752,6 +768,7 @@ fn main() -> Result<()> {
             dot_bracket,
             sequence,
             &sites,
+            &set,
             &unlock,
             &cage,
             !no_rebuild,
@@ -1763,11 +1780,20 @@ fn ring_scan_cmd(
         sizes,
         ring_scan::KT_PN_NM
     );
+    println!(
+        "chain starts      the chain's own placement, the relaxed ring opened at each join, and \
+         chains cut from the relaxed rings one copy larger and smaller where scanned; the \
+         lowest is kept (from), and spread = highest - lowest over the n starts. Every ring is \
+         relaxed first."
+    );
     let header = ring_scan::table(&[]);
     println!("{}", header[0]);
     let rows = ring_scan::scan(&files, &flags, None, &spec, &sizes, |r| {
         println!("{}", ring_scan::table(std::slice::from_ref(r))[1]);
     })?;
+    for line in ring_scan::fit_table(&rows) {
+        println!("{line}");
+    }
     if let Some(p) = csv {
         std::fs::write(p, ring_scan::csv(&rows))
             .with_context(|| format!("writing {}", p.display()))?;
@@ -2809,6 +2835,14 @@ fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
     if let Some(note) = &c.bkl_note {
         println!("  bKL classification did not run: {note}");
     }
+    // Four-pair loops whose family the context or a declaration chose, grouped by the choice.
+    let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (key, how) in &c.four_pair {
+        by.entry(how.as_str()).or_default().push(key.as_str());
+    }
+    for (how, keys) in &by {
+        println!("four-pair loops   {how} ({}): {}", keys.len(), keys.join(", "));
+    }
 }
 
 /// `kl_formed_rest` derives weld rests from an iteratively relaxed formed
@@ -3226,6 +3260,60 @@ fn print_junction_states(solved: &session::Solved) {
     }
 }
 
+/// The per-copy strain against the lower of its references, each reference on its own line
+/// and the one used marked; a lower bound only when `E_N / N` is below even the lower one.
+fn strain_lines(b: &session::CopyBaseline, e_n: f64, copies: usize) -> Vec<String> {
+    let (e1, used) = b.e1();
+    let mark = |r: session::StrainReference| if r == used { "  <- E_1" } else { "" };
+    let mut out = vec![format!(
+        "  per-copy strain {:.3} pN.nm   [(E_N - N*E_1)/N; E_N = {:.3} over {} copies, E_1 = \
+         {:.3} = the lower of two references, each ONE copy relaxed under the same flags with \
+         the joined sites left unrestrained: the copy relaxed alone from the drawn tile, and \
+         each copy cut from the relaxed assembly and relaxed again from where it sat; used: {}]",
+        b.per_copy_strain(e_n, copies),
+        e_n,
+        copies,
+        e1,
+        match used {
+            session::StrainReference::Lone => "the lone copy".to_string(),
+            session::StrainReference::Cut(i) => format!("cut copy {}", b.cut[i].copy),
+        }
+    )];
+    out.push(format!(
+        "    E_1 lone copy {:>12.3}  {} , grad ratio {:.2e}, {} iteration(s){}",
+        b.energy,
+        b.report.termination_label(),
+        b.report.grad_ratio,
+        b.report.n_iter,
+        mark(session::StrainReference::Lone)
+    ));
+    for (i, c) in b.cut.iter().enumerate() {
+        out.push(format!(
+            "    E_1 cut copy {} {:>11.3}  {} , grad ratio {:.2e}, {} iteration(s){}{}",
+            c.copy,
+            c.energy,
+            c.report.termination_label(),
+            c.report.grad_ratio,
+            c.report.n_iter,
+            if c.stands_for > 1 {
+                format!("  [stands for all {} copies, which are alike]", c.stands_for)
+            } else {
+                String::new()
+            },
+            mark(session::StrainReference::Cut(i))
+        ));
+    }
+    if b.is_lower_bound(e_n, copies) {
+        out.push(
+            "    [E_N/N is BELOW the lower E_1, so neither reference reached as low an internal \
+             energy as a copy does in the assembly: read the strain as a LOWER bound, not a \
+             measurement]"
+                .to_string(),
+        );
+    }
+    out
+}
+
 fn print_assembly(solved: &session::Solved, baseline: Option<&session::CopyBaseline>) {
     let Some(plan) = solved.case.assembly.as_ref() else { return };
     let (case, pos) = (&solved.case, &solved.pos);
@@ -3238,7 +3326,7 @@ fn print_assembly(solved: &session::Solved, baseline: Option<&session::CopyBasel
 
     // ── per-copy strain ──
     match baseline {
-        Some(b) => {
+        Some(b) if b.cut.is_empty() => {
             let excess = solved.energy - (plan.copies as f64) * b.energy;
             println!(
                 "  per-copy strain {:.3} pN.nm   [(E_N - N*E_1)/N; E_N = {:.3} over {} copies, \
@@ -3263,6 +3351,11 @@ fn print_assembly(solved: &session::Solved, baseline: Option<&session::CopyBasel
                     ""
                 }
             );
+        }
+        Some(b) => {
+            for line in strain_lines(b, solved.energy, plan.copies) {
+                println!("{line}");
+            }
         }
         None => println!(
             "  per-copy strain NOT COMPUTED — the single-copy reference solve did not run, \

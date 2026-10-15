@@ -76,3 +76,400 @@ fn an_entrys_refs_carry_its_own_profile_and_target() {
     assert!(last(&a.twist_profile_deg) > a.twist_profile_deg[a.twist_profile_deg.len() - 2]);
     assert!(last(&b.twist_profile_deg) < b.twist_profile_deg[b.twist_profile_deg.len() - 2]);
 }
+
+// ─── selection by context (`kl_context_select`, `kl_family`) ─────────────────────────────
+
+use crate::io::elastic_build::Configuration;
+use crate::io::kl_context::{half_site, partner_of};
+use crate::io::pyfurnace_pk::{self as pk, KissingLoop};
+use crate::model::build::{build_case_from, CaseInputs, CaseOptions};
+use crate::model::Strands;
+
+/// Stem pairs of a dot-bracket's `(` `)` layer.
+fn stems_of(db: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut open = Vec::new();
+    for (i, c) in db.chars().enumerate() {
+        match c {
+            '(' => open.push(i),
+            ')' => out.push((open.pop().expect("balanced"), i)),
+            _ => {}
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// A loop of a test tile: key, 5' half and 3' half (inclusive).
+type TileLoop = (&'static str, (usize, usize), (usize, usize));
+
+/// A one-strand tile: stems from `db`, each loop `(key, fwd, rev)` pairing `fwd` antiparallel
+/// with `rev`, sites on a gentle helix so no covalent step is degenerate.
+fn tile(db: &str, loops: &[TileLoop]) -> CaseInputs {
+    let n = db.chars().count();
+    let rows: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = i as f64 * 0.6;
+            [1.2 * t.cos(), 1.2 * t.sin(), 0.35 * i as f64]
+        })
+        .collect();
+    let com = crate::geom::Positions::from_rows(&rows);
+    let conf = Configuration {
+        com: com.clone(),
+        a1: com.clone(),
+        a3: com,
+        box_size: [100.0, 100.0, 100.0],
+        time: 0.0,
+    };
+    let mut pairs = stems_of(db);
+    let kissing: Vec<KissingLoop> =
+        loops.iter().map(|&(k, f, r)| KissingLoop::from_ranges(k, f, r, -6.0, 1.0)).collect();
+    pairs.extend(kissing.iter().flat_map(|k| k.pairs.iter().copied()));
+    pairs.sort_unstable();
+    let pkf = pk::PseudoknotFile {
+        kissing_loops: kissing,
+        sequence: Some("A".repeat(n)),
+        structure: Some(db.to_string()),
+        ..Default::default()
+    };
+    CaseInputs {
+        conf,
+        pairs,
+        pkf,
+        strands: Strands::single(n),
+        strand_notices: Vec::new(),
+        export: None,
+        export_notices: Vec::new(),
+        unstacked_loops: Vec::new(),
+    }
+}
+
+/// Two duplexes, each with a 9-nt aKL bulge (one unpaired, the four-nt core 5-8 / 34-37,
+/// the 4-nt tail) between 4-pair stems; loop "1" pairs the two cores.
+const AKL_DB: &str = "((((.........((((....))))))))((((.........((((....))))))))";
+const AKL_LOOP: TileLoop = ("1", (5, 8), (34, 37));
+/// The first duplex as above; the second a hairpin with a 7-nt loop holding the core at
+/// offset 1 with a 2-nt tail: an aKL bulge kissing a hairpin loop.
+const HP7_DB: &str = "((((.........((((....))))))))((((.......))))";
+const HP7_LOOP: TileLoop = ("1", (5, 8), (34, 37));
+
+fn context(db: &str, l: TileLoop) -> LoopContext {
+    let n = db.chars().count();
+    let partner = partner_of(n, &stems_of(db));
+    let linked: Vec<bool> = (0..n).map(|i| i + 1 < n).collect();
+    LoopContext { fwd: half_site(l.1, &partner, &linked), rev: half_site(l.2, &partner, &linked) }
+}
+
+#[test]
+fn the_fixtures_read_as_an_akl_pair_and_as_a_bulge_kissing_a_hairpin() {
+    let a = context(AKL_DB, AKL_LOOP);
+    assert!(a.is_akl(), "{}", a.describe());
+    let l = context(HP7_DB, HP7_LOOP);
+    assert!(!l.is_akl());
+    let r = l.rev.expect("a hairpin loop");
+    assert!(r.hairpin && (r.len, r.off, r.tail) == (7, 1, 2), "{r:?}");
+    // One pair fewer in the stems leaves the bulge between runs of 3: not the aKL's context.
+    let short = "(((.........(((....))))))(((.........(((....))))))";
+    let s = context(short, ("1", (4, 7), (29, 32)));
+    assert_eq!(s.fwd.map(|h| (h.len, h.off, h.tail, h.run)), Some((9, 1, 4, 3)));
+    assert!(!s.is_akl());
+}
+
+#[test]
+fn a_four_pair_loop_is_caged_on_the_akl_only_where_its_context_is_the_akls() {
+    let none = Declarations::new();
+    let on = Selection { context: true, declared: &none, hih: true };
+    let off = Selection { context: false, declared: &none, hih: true };
+    let a = context(AKL_DB, AKL_LOOP);
+    let p = select("1", 4, &a, on).expect("sized").expect("fits");
+    assert_eq!(
+        (p.entry.source, p.family, p.chosen),
+        ("aKL motif", Some(Family::Akl), Chosen::Context)
+    );
+    let l = context(HP7_DB, HP7_LOOP);
+    let why = select("1", 4, &l, on).expect("sized").expect_err("no family fits");
+    assert!(why.contains("strand of 9 nt at offset 1, tail 4"), "{why}");
+    assert!(why.contains("hairpin loop of 7 nt at offset 1, tail 2"), "{why}");
+    // Off: by length, as before, whatever the context.
+    let p = select("1", 4, &l, off).expect("sized").expect("by length");
+    assert_eq!((p.entry.source, p.chosen), ("aKL motif", Chosen::Length));
+    // Six and seven pairs keep the entry for their length either way.
+    for (n, src) in [(6, "KL motif"), (7, "KL120 motif"), (5, "KL motif")] {
+        let p = select("1", n, &l, on).expect("sized").expect("by length");
+        assert_eq!((p.entry.source, p.family, p.chosen), (src, None, Chosen::Length), "{n}");
+    }
+    // A loop longer than every entry is still refused by its length, before any context.
+    assert!(select("1", 8, &l, on).is_err());
+}
+
+#[test]
+fn a_declaration_decides_a_loop_no_family_fits_and_is_read_off_a_joins_sites() {
+    let l = context(HP7_DB, HP7_LOOP);
+    let decl = parse_declarations("1:aKL").expect("parses");
+    let sel = Selection { context: true, declared: &decl, hih: true };
+    let p = select("1", 4, &l, sel).expect("sized").expect("declared");
+    assert_eq!((p.entry.source, p.chosen), ("aKL motif", Chosen::Declared));
+    // A join answers to either site and a copy's loop to its own key.
+    let sites = parse_declarations(" R:akl, L : aKL ").expect("parses");
+    assert_eq!(key_names("R#0->L#1"), vec!["R#0->L#1", "R", "L"]);
+    assert_eq!(key_names("3#2"), vec!["3#2", "3"]);
+    assert_eq!(declared_family(&sites, "R#0->L#1"), Some(Family::Akl));
+    assert_eq!(declared_family(&sites, "3#1"), None);
+    let sel = Selection { context: true, declared: &sites, hih: true };
+    let p = select("R#0->L#1", 4, &l, sel).expect("sized").expect("declared");
+    assert_eq!(p.chosen, Chosen::Declared);
+    // Malformed text is refused, by what is wrong with it.
+    for (bad, says) in [
+        ("1", "is not KEY:FAMILY"),
+        (":aKL", "names no key"),
+        ("1:KL180", "is not a four-pair family"),
+        ("1:aKL,1:aKL", "twice"),
+    ] {
+        let e = parse_declarations(bad).expect_err(bad).to_string();
+        assert!(e.contains(says), "{bad}: {e}");
+    }
+    assert!(parse_declarations("").expect("empty").is_empty());
+    let e = check_declared_keys(&decl, ["2", "x#0->x#1"]).expect_err("no loop 1").to_string();
+    assert!(e.contains("\"1\"") && e.contains("no loop or site"), "{e}");
+    assert!(check_declared_keys(&sites, ["R#0->L#1"]).is_ok());
+}
+
+#[test]
+fn a_build_refuses_a_four_pair_loop_no_family_fits_and_names_both_halves() {
+    let hp7 = tile(HP7_DB, &[HP7_LOOP]);
+    let e = build_case_from(&hp7, &CaseOptions::new()).expect_err("refused").to_string();
+    assert!(e.contains("KL \"1\"") && e.contains("kl_context_select"), "{e}");
+    assert!(e.contains("strand of 9 nt") && e.contains("hairpin loop of 7 nt"), "{e}");
+    // By length it builds on the aKL, as before; declared, it builds on the aKL and says so.
+    let off = CaseOptions { kl_context_select: false, ..CaseOptions::new() };
+    let c = build_case_from(&hp7, &off).expect("by length");
+    assert_eq!(c.kl_motif.as_ref().expect("motif").for_loop("1").source, "aKL motif");
+    assert!(c.cage.four_pair.is_empty(), "by length is not reported as a choice");
+    let decl = CaseOptions { kl_family: "1:aKL".into(), ..CaseOptions::new() };
+    let d = build_case_from(&hp7, &decl).expect("declared");
+    assert_eq!(d.cage.four_pair.get("1").map(String::as_str), Some("aKL declared"));
+    assert_eq!(format!("{:?}", d.model), format!("{:?}", c.model), "the same aKL cage");
+    let bad = CaseOptions { kl_family: "9:aKL".into(), ..CaseOptions::new() };
+    assert!(build_case_from(&hp7, &bad).is_err(), "a key naming no loop");
+}
+
+#[test]
+fn an_akl_design_builds_the_same_model_with_the_context_read_or_not() {
+    let akl = tile(AKL_DB, &[AKL_LOOP]);
+    let on = build_case_from(&akl, &CaseOptions::new()).expect("an aKL by context");
+    let off = CaseOptions { kl_context_select: false, ..CaseOptions::new() };
+    let off = build_case_from(&akl, &off).expect("an aKL by length");
+    assert_eq!(on.cage.four_pair.get("1").map(String::as_str), Some("aKL by context"));
+    assert_eq!(format!("{:?}", on.model), format!("{:?}", off.model));
+    assert_eq!(format!("{:?}", on.kl_motif), format!("{:?}", off.kl_motif));
+    assert_eq!(on.pos_built, off.pos_built);
+}
+
+#[test]
+fn a_join_between_copies_is_chosen_by_the_context_of_its_two_halves() {
+    use crate::model::assembly::{replicate, AssemblySpec, Join, JoinSite, PlacementOptions};
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "1".into() },
+            b: JoinSite { copy: 1, site: "1".into() },
+        }],
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let on = PlacementOptions { kl_context_select: true, ..PlacementOptions::default() };
+    let (_, plan) = replicate(&tile(AKL_DB, &[AKL_LOOP]), &spec, on).expect("an aKL join");
+    assert!(plan.motif_sources.iter().any(|s| s.contains("aKL")), "{:?}", plan.motif_sources);
+    let hp7 = tile(HP7_DB, &[HP7_LOOP]);
+    let e = replicate(&hp7, &spec, on).expect_err("no family fits").to_string();
+    assert!(e.contains("KL \"1#0->1#1\"") && e.contains("hairpin loop of 7 nt"), "{e}");
+    assert!(replicate(&hp7, &spec, PlacementOptions::default()).is_ok(), "by length, as before");
+    let decl = PlacementOptions { kl_family: "1:aKL", ..on };
+    assert!(replicate(&hp7, &spec, decl).is_ok(), "declared");
+}
+
+// ─── the hand-in-hand family (`kl_hih_motif`) ───────────────────────────────────────────
+
+/// A duplex with a 9-nt bulge whose last four nucleotides (9-12) kiss a 7-nt hairpin loop
+/// (core 35-38 at offset 2, one nucleotide after): the 7JQQ shapes (9,5,0) and (7,2,1).
+const HIH_DB: &str = "((((.........((((....))))))))((((.......))))";
+const HIH_LOOP: TileLoop = ("1", (9, 12), (35, 38));
+/// The same pair declared from the hairpin's end: the hairpin first in the strand.
+const HIH_REV_DB: &str = "((((.......))))((((.........((((....))))))))";
+const HIH_REV_LOOP: TileLoop = ("1", (6, 9), (24, 27));
+
+#[test]
+fn a_bulge_kissing_a_hairpin_in_the_deposits_shapes_is_caged_on_the_hih() {
+    let none = Declarations::new();
+    let on = Selection { context: true, declared: &none, hih: true };
+    let c = context(HIH_DB, HIH_LOOP);
+    let p = select("1", 4, &c, on).expect("sized").expect("hih");
+    assert_eq!(
+        (p.entry.source, p.family, p.chosen),
+        ("hih motif", Some(Family::Hih), Chosen::Context)
+    );
+    assert_eq!(p.entry.hairpin, Some(Strand::J), "the hairpin is the 3' half");
+    let r = context(HIH_REV_DB, HIH_REV_LOOP);
+    let q = select("1", 4, &r, on).expect("sized").expect("hih");
+    assert_eq!(q.entry.hairpin, Some(Strand::I), "the hairpin is the 5' half");
+    assert!(std::ptr::eq(q.entry, hih_entry(Strand::I)));
+    // The aKL keeps its own loops, and a bulge kissing a 7-nt hairpin is neither.
+    let a = select("1", 4, &context(AKL_DB, AKL_LOOP), on).expect("sized").expect("aKL");
+    assert_eq!(a.family, Some(Family::Akl));
+    let why = select("1", 4, &context(HP7_DB, HP7_LOOP), on).expect("sized").expect_err("neither");
+    assert!(why.contains("hairpin loop of 7 nt at offset 1, tail 2"), "{why}");
+    // Three or five pairs are not a hand-in-hand loop.
+    assert!(select("1", 3, &c, on).expect("sized").is_err());
+    assert_eq!(select("1", 5, &c, on).expect("sized").expect("by length").entry.n_bp, 6);
+    // Without the family, the loop is refused as before it existed, and by length is the aKL.
+    let off = Selection { context: true, declared: &none, hih: false };
+    let why = select("1", 4, &c, off).expect("sized").expect_err("no family");
+    assert_eq!(why, format!("4 pairs; {}", c.describe()));
+    let len = Selection { context: false, declared: &none, hih: true };
+    assert_eq!(select("1", 4, &c, len).expect("sized").expect("aKL").family, Some(Family::Akl));
+}
+
+#[test]
+fn a_hih_declaration_needs_a_hairpin_and_a_strand_and_never_overrides_another_familys_shape() {
+    // A 10-nt bulge is outside the deposits' bounds: hih only by declaration.
+    let wide = "((((..........((((....))))))))((((.......))))";
+    let w = context(wide, ("1", (10, 13), (36, 39)));
+    let none = Declarations::new();
+    let on = Selection { context: true, declared: &none, hih: true };
+    assert!(select("1", 4, &w, on).expect("sized").is_err(), "outside the bounds");
+    let d = parse_declarations("1:hih").expect("parses");
+    let sel = Selection { context: true, declared: &d, hih: true };
+    let p = select("1", 4, &w, sel).expect("sized").expect("declared");
+    assert_eq!(
+        (p.family, p.chosen, p.entry.hairpin),
+        (Some(Family::Hih), Chosen::Declared, Some(Strand::J))
+    );
+    // Declared hih on two aKL bulges, or on two strands, is refused with the reason.
+    let e = select("1", 4, &context(AKL_DB, AKL_LOOP), sel).expect("sized").expect_err("aKL");
+    assert!(e.contains("both halves lie in aKL bulges"), "{e}");
+    let short = "(((.........(((....))))))(((.........(((....))))))";
+    let e = select("1", 4, &context(short, ("1", (4, 7), (29, 32))), sel).expect("sized");
+    assert!(e.expect_err("two strands").contains("one hairpin-loop half and one strand half"));
+    // Declared aKL on a hand-in-hand loop's shapes is refused; with the family off it is
+    // the only four-pair family and is taken.
+    let a = parse_declarations("1:aKL").expect("parses");
+    let sel = Selection { context: true, declared: &a, hih: true };
+    let e = select("1", 4, &context(HIH_DB, HIH_LOOP), sel).expect("sized").expect_err("hih");
+    assert!(e.contains("a hand-in-hand loop's"), "{e}");
+    let off = Selection { context: true, declared: &a, hih: false };
+    assert_eq!(
+        select("1", 4, &context(HIH_DB, HIH_LOOP), off).expect("s").expect("aKL").family,
+        Some(Family::Akl)
+    );
+    let off = Selection { context: true, declared: &d, hih: false };
+    let e = select("1", 4, &w, off).expect("sized").expect_err("off");
+    assert!(e.contains("kl_hih_motif is off"), "{e}");
+}
+
+#[test]
+fn a_hih_loop_builds_on_the_hih_cage_and_is_tested_at_its_own_tolerance() {
+    let t = tile(HIH_DB, &[HIH_LOOP]);
+    let c = build_case_from(&t, &CaseOptions::new()).expect("a hih loop builds");
+    assert_eq!(c.cage.four_pair.get("1").map(String::as_str), Some("hih by context"));
+    let refs = c.kl_motif.as_ref().expect("motif refs");
+    let r = refs.for_loop("1");
+    assert_eq!((r.source, r.twist_tol_deg), ("hih motif", Some(7.5)));
+    assert_eq!(refs.loops["1"].hairpin, Some(Strand::J));
+    // The weld reached the bulge's two flank pairs and the hairpin's closing and second pairs.
+    let w = refs.welds.iter().find(|w| w.key == "1").expect("weld report");
+    assert_eq!((w.motif, w.n_stem_pairs_i, w.n_stem_pairs_j), ("hih", 2, 2), "{w:?}");
+    assert!(!c.cage.bkl_fallback.contains_key("1"), "not read as a short bKL");
+    // Off, the build refuses it as it did before the family existed.
+    let off = CaseOptions { kl_hih_motif: false, ..CaseOptions::new() };
+    let e = build_case_from(&t, &off).expect_err("no family").to_string();
+    let n_tree = super::refusal(
+        &[("1".into(), format!("4 pairs; {}", context(HIH_DB, HIH_LOOP).describe()))],
+        false,
+    );
+    assert_eq!(e, n_tree.to_string());
+}
+
+#[test]
+fn without_a_hih_loop_the_family_changes_no_build() {
+    for (db, l) in [(AKL_DB, AKL_LOOP), (HP7_DB, HP7_LOOP)] {
+        let t = tile(db, &[l]);
+        for ctx in [true, false] {
+            let on = CaseOptions { kl_context_select: ctx, ..CaseOptions::new() };
+            let off = CaseOptions { kl_hih_motif: false, ..on.clone() };
+            match (build_case_from(&t, &on), build_case_from(&t, &off)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(format!("{:?}", a.model), format!("{:?}", b.model));
+                    assert_eq!(format!("{:?}", a.kl_motif), format!("{:?}", b.kl_motif));
+                    assert_eq!(format!("{:?}", a.cage), format!("{:?}", b.cage));
+                }
+                // Off, the refusal is the one before the family existed; on, it adds the
+                // family's shapes to the same loop lines.
+                (Err(a), Err(b)) => {
+                    let why = format!("4 pairs; {}", context(db, l).describe());
+                    let before = super::refusal(&[("1".into(), why.clone())], false);
+                    assert_eq!(b.to_string(), before.to_string());
+                    assert!(a.to_string().contains(&why) && a.to_string().contains("The hih"));
+                }
+                (a, b) => panic!("{db}: {:?} against {:?}", a.is_ok(), b.is_ok()),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ring_of_five_joined_bulge_to_hairpin_is_built_on_the_hih_and_solved_as_an_exact_ring() {
+    use crate::model::assembly::{AssemblySpec, Join, JoinSite, PlacementOptions};
+    // The hih tile with its two kissing halves declared as sites: R the bulge's four (AACC),
+    // L the hairpin loop's four (GGUU), complementary.
+    let mut t = tile(HIH_DB, &[]);
+    let mut seq: Vec<char> = "A".repeat(HIH_DB.len()).chars().collect();
+    for (i, c) in
+        [(9, 'A'), (10, 'A'), (11, 'C'), (12, 'C'), (35, 'G'), (36, 'G'), (37, 'U'), (38, 'U')]
+    {
+        seq[i] = c;
+    }
+    t.pkf.sequence = Some(seq.iter().collect());
+    for (key, range) in [("R", (9, 12)), ("L", (35, 38))] {
+        t.pkf.incomplete.push((
+            key.to_string(),
+            pk::RawPkEntry { ind_fwd: vec![range], e: Some(-6.0), ..Default::default() },
+        ));
+    }
+    let n = 5;
+    let spec = AssemblySpec {
+        copies: n,
+        joins: (0..n)
+            .map(|k| Join {
+                a: JoinSite { copy: k, site: "R".into() },
+                b: JoinSite { copy: (k + 1) % n, site: "L".into() },
+            })
+            .collect(),
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let opts = CaseOptions { symmetric_ring: true, ..CaseOptions::new() };
+    let popts = PlacementOptions { palindromic_sites: true, ..PlacementOptions::default() };
+    let mut case = crate::model::build::build_case_assembled(&t, &spec, &opts, popts)
+        .expect("a ring of hih joins builds");
+    let plan = case.assembly.clone().expect("an assembly");
+    assert_eq!((plan.copies, plan.joins.len()), (n, n), "one join per copy");
+    assert!(plan.motif_sources.iter().any(|s| s.contains("hih motif")), "{:?}", plan.motif_sources);
+    let refs = case.kl_motif.clone().expect("motif refs");
+    for k in 0..n {
+        let key = format!("R#{k}->L#{}", (k + 1) % n);
+        assert_eq!(refs.for_loop(&key).source, "hih motif", "{key}");
+        assert_eq!(refs.loops[&key].hairpin, Some(Strand::J), "{key}");
+        assert_eq!(case.cage.four_pair.get(&key).map(String::as_str), Some("hih by context"));
+    }
+    // Every copy carries the same join pair, so the solve takes it as an exact C5 ring.
+    let flags = crate::config::Flags { plain_maxiter: 20, ..crate::config::Flags::adopted() };
+    let mut st = crate::pipeline::AssemblyState::default();
+    crate::pipeline::fold_plain(&mut case, &flags, &mut st, None).expect("relax");
+    let sym = st.symmetry.expect("solved as a ring");
+    assert_eq!(sym.copies, n, "{sym:?}");
+    // The turn between copies is a whole multiple of 360/5 (the synthetic tile's walk winds
+    // twice), and the copies are modeled alike.
+    let steps = sym.turn_deg / 72.0;
+    assert!((steps - steps.round()).abs() < 1e-6 && steps.round() != 0.0, "{sym:?}");
+    assert!(sym.gradient_asymmetry < 1e-6 && sym.cause.is_none(), "{sym:?}");
+}
