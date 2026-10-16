@@ -444,14 +444,16 @@ fn curvature_family_groups(
 }
 
 /// The loops the KL coaxial term restrains: those carrying their closing restraints, less the
-/// alpha kissing loops and the duplex-register joins ([`cx::kl_coax_restrains`]). The seam
-/// stacking leaves exactly these loops' stem runs to the term.
+/// alpha kissing loops and the duplex-register joins ([`cx::kl_coax_restrains`]) and the loops
+/// declared on the A-form family, whose stems no deposit fitted the term on. The seam stacking
+/// leaves exactly these loops' stem runs to the term.
 #[must_use]
 pub fn kl_coax_specs(case: &RelaxationCase) -> Vec<cx::KlSpec> {
     let duplex: &[String] = case.assembly.as_ref().map_or(&[], |a| a.unstacked_loops.as_slice());
     case.kissing_loops
         .iter()
         .filter(|k| case.restrains(&k.key) && cx::kl_coax_restrains(k.pairs.len(), &k.key, duplex))
+        .filter(|k| !case.cage.aform.contains(&k.key))
         .map(|k| cx::KlSpec { pairs: k.pairs.clone() })
         .collect()
 }

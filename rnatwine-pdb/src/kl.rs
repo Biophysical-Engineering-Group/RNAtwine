@@ -266,8 +266,9 @@ pub fn kl_unit_register(
     };
     let mot = if motif { kl_motif_register(case) } else { BTreeMap::new() };
     let kl120 = kl120_keys(case);
+    let aform = crate::aform_unit::aform_keys(case);
     for (key, hs) in kl_halves(case, pos_ang) {
-        if hs.len() != 2 || kl120.contains(&key) {
+        if hs.len() != 2 || kl120.contains(&key) || aform.contains(&key) {
             continue;
         }
         let mut halves = match mot.get(&key) {
@@ -293,6 +294,7 @@ pub fn kl_unit_register(
 pub fn kl120_keys(case: &RelaxationCase) -> BTreeSet<String> {
     case.kissing_loops
         .iter()
+        .filter(|kl| !crate::aform_unit::is_aform(case, &kl.key))
         .filter(|kl| crate::kl120_unit::kl120_register(&case.pairs, kl).is_some())
         .map(|kl| kl.key.clone())
         .collect()

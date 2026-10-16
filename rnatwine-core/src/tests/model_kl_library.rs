@@ -182,21 +182,18 @@ fn a_four_pair_loop_is_caged_on_the_akl_only_where_its_context_is_the_akls() {
     let off = Selection { context: false, declared: &none, hih: true };
     let a = context(AKL_DB, AKL_LOOP);
     let p = select("1", 4, &a, on).expect("sized").expect("fits");
-    assert_eq!(
-        (p.entry.source, p.family, p.chosen),
-        ("aKL motif", Some(Family::Akl), Chosen::Context)
-    );
+    assert_eq!((p.source(), p.family, p.chosen), ("aKL motif", Some(Family::Akl), Chosen::Context));
     let l = context(HP7_DB, HP7_LOOP);
     let why = select("1", 4, &l, on).expect("sized").expect_err("no family fits");
     assert!(why.contains("strand of 9 nt at offset 1, tail 4"), "{why}");
     assert!(why.contains("hairpin loop of 7 nt at offset 1, tail 2"), "{why}");
     // Off: by length, as before, whatever the context.
     let p = select("1", 4, &l, off).expect("sized").expect("by length");
-    assert_eq!((p.entry.source, p.chosen), ("aKL motif", Chosen::Length));
+    assert_eq!((p.source(), p.chosen), ("aKL motif", Chosen::Length));
     // Six and seven pairs keep the entry for their length either way.
     for (n, src) in [(6, "KL motif"), (7, "KL120 motif"), (5, "KL motif")] {
         let p = select("1", n, &l, on).expect("sized").expect("by length");
-        assert_eq!((p.entry.source, p.family, p.chosen), (src, None, Chosen::Length), "{n}");
+        assert_eq!((p.source(), p.family, p.chosen), (src, None, Chosen::Length), "{n}");
     }
     // A loop longer than every entry is still refused by its length, before any context.
     assert!(select("1", 8, &l, on).is_err());
@@ -208,7 +205,7 @@ fn a_declaration_decides_a_loop_no_family_fits_and_is_read_off_a_joins_sites() {
     let decl = parse_declarations("1:aKL").expect("parses");
     let sel = Selection { context: true, declared: &decl, hih: true };
     let p = select("1", 4, &l, sel).expect("sized").expect("declared");
-    assert_eq!((p.entry.source, p.chosen), ("aKL motif", Chosen::Declared));
+    assert_eq!((p.source(), p.chosen), ("aKL motif", Chosen::Declared));
     // A join answers to either site and a copy's loop to its own key.
     let sites = parse_declarations(" R:akl, L : aKL ").expect("parses");
     assert_eq!(key_names("R#0->L#1"), vec!["R#0->L#1", "R", "L"]);
@@ -222,7 +219,7 @@ fn a_declaration_decides_a_loop_no_family_fits_and_is_read_off_a_joins_sites() {
     for (bad, says) in [
         ("1", "is not KEY:FAMILY"),
         (":aKL", "names no key"),
-        ("1:KL180", "is not a four-pair family"),
+        ("1:KL180", "is not a kissing-loop family"),
         ("1:aKL,1:aKL", "twice"),
     ] {
         let e = parse_declarations(bad).expect_err(bad).to_string();
@@ -304,15 +301,12 @@ fn a_bulge_kissing_a_hairpin_in_the_deposits_shapes_is_caged_on_the_hih() {
     let on = Selection { context: true, declared: &none, hih: true };
     let c = context(HIH_DB, HIH_LOOP);
     let p = select("1", 4, &c, on).expect("sized").expect("hih");
-    assert_eq!(
-        (p.entry.source, p.family, p.chosen),
-        ("hih motif", Some(Family::Hih), Chosen::Context)
-    );
-    assert_eq!(p.entry.hairpin, Some(Strand::J), "the hairpin is the 3' half");
+    assert_eq!((p.source(), p.family, p.chosen), ("hih motif", Some(Family::Hih), Chosen::Context));
+    assert_eq!(p.entry.and_then(|e| e.hairpin), Some(Strand::J), "the hairpin is the 3' half");
     let r = context(HIH_REV_DB, HIH_REV_LOOP);
     let q = select("1", 4, &r, on).expect("sized").expect("hih");
-    assert_eq!(q.entry.hairpin, Some(Strand::I), "the hairpin is the 5' half");
-    assert!(std::ptr::eq(q.entry, hih_entry(Strand::I)));
+    assert_eq!(q.entry.and_then(|e| e.hairpin), Some(Strand::I), "the hairpin is the 5' half");
+    assert!(std::ptr::eq(q.entry.expect("an entry"), hih_entry(Strand::I)));
     // The aKL keeps its own loops, and a bulge kissing a 7-nt hairpin is neither.
     let a = select("1", 4, &context(AKL_DB, AKL_LOOP), on).expect("sized").expect("aKL");
     assert_eq!(a.family, Some(Family::Akl));
@@ -320,7 +314,10 @@ fn a_bulge_kissing_a_hairpin_in_the_deposits_shapes_is_caged_on_the_hih() {
     assert!(why.contains("hairpin loop of 7 nt at offset 1, tail 2"), "{why}");
     // Three or five pairs are not a hand-in-hand loop.
     assert!(select("1", 3, &c, on).expect("sized").is_err());
-    assert_eq!(select("1", 5, &c, on).expect("sized").expect("by length").entry.n_bp, 6);
+    assert_eq!(
+        select("1", 5, &c, on).expect("sized").expect("by length").entry.map(|e| e.n_bp),
+        Some(6)
+    );
     // Without the family, the loop is refused as before it existed, and by length is the aKL.
     let off = Selection { context: true, declared: &none, hih: false };
     let why = select("1", 4, &c, off).expect("sized").expect_err("no family");
@@ -341,7 +338,7 @@ fn a_hih_declaration_needs_a_hairpin_and_a_strand_and_never_overrides_another_fa
     let sel = Selection { context: true, declared: &d, hih: true };
     let p = select("1", 4, &w, sel).expect("sized").expect("declared");
     assert_eq!(
-        (p.family, p.chosen, p.entry.hairpin),
+        (p.family, p.chosen, p.entry.and_then(|e| e.hairpin)),
         (Some(Family::Hih), Chosen::Declared, Some(Strand::J))
     );
     // Declared hih on two aKL bulges, or on two strands, is refused with the reason.
@@ -472,4 +469,261 @@ fn a_ring_of_five_joined_bulge_to_hairpin_is_built_on_the_hih_and_solved_as_an_e
     let steps = sym.turn_deg / 72.0;
     assert!((steps - steps.round()).abs() < 1e-6 && steps.round() != 0.0, "{sym:?}");
     assert!(sym.gradient_asymmetry < 1e-6 && sym.cause.is_none(), "{sym:?}");
+}
+
+// ─── the A-form family (`kl_family = "KEY:aform"`) ──────────────────────────────────────
+
+/// A 12-nt bulge whose last seven (9-15) kiss a 10-nt hairpin loop (38-44, two before and one
+/// after): a seven-pair bulge-to-hairpin loop, (12,5,0) and (10,2,1).
+const BH7_DB: &str = "((((............((((....))))))))((((..........))))";
+const BH7_LOOP: TileLoop = ("1", (9, 15), (38, 44));
+/// The same with a 9-nt bulge (two before the seven), which the dot-bracket reads as a bulge.
+const BH7_LEAD2_DB: &str = "((((.........((((....))))))))((((..........))))";
+const BH7_LEAD2_LOOP: TileLoop = ("1", (6, 12), (35, 41));
+/// An eight-pair bulge-to-hairpin loop, longer than every library entry.
+const BH8_DB: &str = "((((.............((((....))))))))((((...........))))";
+const BH8_LOOP: TileLoop = ("1", (9, 16), (39, 46));
+
+fn declared(text: &str) -> CaseOptions {
+    CaseOptions { kl_family: text.into(), ..CaseOptions::new() }
+}
+
+#[test]
+fn aform_is_declared_for_a_loop_of_any_length_and_chosen_by_nothing_else() {
+    assert_eq!(Family::parse(" AFORM "), Some(Family::Aform));
+    assert_eq!(Family::Aform.word(), "aform");
+    let none = Declarations::new();
+    let d = parse_declarations("1:aform").expect("parses");
+    let (on, sel) = (
+        Selection { context: true, declared: &none, hih: true },
+        Selection { context: true, declared: &d, hih: true },
+    );
+    for (db, l) in [(BH7_DB, BH7_LOOP), (HP7_DB, HP7_LOOP), (AKL_DB, AKL_LOOP)] {
+        let c = context(db, l);
+        // Declared: every length, the four-pair entry's and those past the library's included.
+        for n in 1..=9 {
+            let p = select("1", n, &c, sel).expect("no length refusal").expect("declared");
+            assert_eq!(
+                (p.entry.is_none(), p.family, p.chosen, p.source()),
+                (true, Some(Family::Aform), Chosen::Declared, duplex_join::AFORM_SOURCE),
+                "{n}"
+            );
+        }
+        // Undeclared: the length and context rules as before.
+        for n in [6, 7] {
+            let p = select("1", n, &c, on).expect("sized").expect("by length");
+            assert_eq!((p.family, p.chosen), (None, Chosen::Length), "{n}");
+        }
+        assert!(select("1", 8, &c, on).is_err(), "eight pairs, undeclared");
+    }
+    let p = select("1", 7, &context(BH7_DB, BH7_LOOP), on).expect("sized").expect("by length");
+    assert_eq!(p.source(), "KL120 motif", "a seven-pair bulge-to-hairpin loop, undeclared");
+}
+
+#[test]
+fn an_aform_declaration_is_read_off_a_joins_sites_and_refused_where_they_disagree() {
+    let c = context(BH7_DB, BH7_LOOP);
+    let both = parse_declarations("R:aform, L:AForm").expect("parses");
+    let one = parse_declarations("R:aform").expect("parses");
+    for d in [&both, &one] {
+        let sel = Selection { context: true, declared: d, hih: true };
+        let p = select("R#0->L#1", 7, &c, sel).expect("sized").expect("declared");
+        assert_eq!((p.family, p.chosen), (Some(Family::Aform), Chosen::Declared));
+    }
+    let mixed = parse_declarations("R:aform, L:aKL").expect("parses");
+    let sel = Selection { context: true, declared: &mixed, hih: true };
+    let why = select("R#0->L#1", 4, &c, sel).expect("sized").expect_err("the sites disagree");
+    assert!(why.contains("declare different families"), "{why}");
+    // The join's own key decides over its sites, either way round.
+    let own = parse_declarations("R#0->L#1:aKL, R:aform").expect("parses");
+    let sel = Selection { context: true, declared: &own, hih: true };
+    let p = select("R#0->L#1", 4, &c, sel).expect("sized").expect("declared");
+    assert_eq!(p.family, Some(Family::Akl));
+    let own = parse_declarations("R#0->L#1:aform, R:aKL").expect("parses");
+    let sel = Selection { context: true, declared: &own, hih: true };
+    let p = select("R#0->L#1", 7, &c, sel).expect("sized").expect("declared");
+    assert_eq!(p.family, Some(Family::Aform));
+    // A refusal names the A-form family as a way out.
+    let e = refusal(&[("1".into(), "4 pairs".into())], true).to_string();
+    assert!(e.contains("\"KEY:aform\" for an A-form helix of the loop's own length"), "{e}");
+}
+
+#[test]
+fn a_declared_loop_is_caged_on_the_a_form_duplex_of_its_length_with_no_weld() {
+    for (db, l, n) in
+        [(BH7_DB, BH7_LOOP, 7), (BH7_LEAD2_DB, BH7_LEAD2_LOOP, 7), (BH8_DB, BH8_LOOP, 8)]
+    {
+        let c = build_case_from(&tile(db, &[l]), &declared("1:aform")).expect("declared builds");
+        let refs = c.kl_motif.as_ref().expect("motif refs");
+        assert_eq!(
+            format!("{:?}", refs.loops["1"]),
+            format!("{:?}", duplex_join::aform_refs(n).expect("refs")),
+            "{db}"
+        );
+        assert_eq!(refs.for_loop("1").twist_tol_deg, None, "the report's default tolerance");
+        assert_eq!(c.cage.aform, vec!["1".to_string()]);
+        assert!(c.cage.four_pair.is_empty() && c.cage.bkl_motif.is_empty());
+        assert!(!c.cage.bkl_fallback.contains_key("1"), "never read by the bKL classifier");
+        let w = refs.welds.iter().find(|w| w.key == "1").expect("weld report");
+        assert_eq!((w.motif, w.n_edges), ("aform", 0));
+        assert!(w.skipped.as_deref().is_some_and(|s| s.contains("welds no stem")), "{w:?}");
+        let f = refs.flanks.iter().find(|f| f.key == "1").expect("flank report");
+        assert_eq!((f.motif, f.n_edges, &f.skipped), ("aform", 0, &w.skipped));
+        // The loop's cage is the duplex template, less the covalent steps it already has and
+        // the entries the phase gate holds off a loop unmet at the start.
+        let tpl = duplex_join::loop_template(n).expect("template");
+        let held = c.phase_free_loops.get("1").copied().unwrap_or(0);
+        assert_eq!(c.cage.cage_edges["1"].len() + c.cage.n_covalent_skipped + held, tpl.len());
+        // The KL coaxial term, fitted on the deposits' stems, leaves it to the elastics.
+        assert!(crate::pipeline::kl_coax_specs(&c).is_empty(), "{db}");
+    }
+}
+
+#[test]
+fn without_a_declaration_a_seven_or_eight_pair_bulge_to_hairpin_loop_is_built_as_before() {
+    // By length on the 120KL, the bKL classifier noting the halves it does not take.
+    let c = build_case_from(&tile(BH7_DB, &[BH7_LOOP]), &CaseOptions::new()).expect("builds");
+    assert_eq!(c.kl_motif.as_ref().expect("refs").for_loop("1").source, "KL120 motif");
+    assert_eq!(
+        c.cage.bkl_fallback.get("1").map(String::as_str),
+        Some("halves are open/hairpin, not hairpin/bulge")
+    );
+    assert!(c.cage.aform.is_empty());
+    assert_eq!(crate::pipeline::kl_coax_specs(&c).len(), 1, "the KL coaxial term restrains it");
+    // Refused by the bKL classifier for its size, and by the library for its length.
+    let e = build_case_from(&tile(BH7_LEAD2_DB, &[BH7_LEAD2_LOOP]), &CaseOptions::new());
+    assert!(e.expect_err("refused").to_string().contains("bKL \"1\" has 7 pairs"));
+    let e = build_case_from(&tile(BH8_DB, &[BH8_LOOP]), &CaseOptions::new());
+    assert!(e.expect_err("refused").to_string().contains("no template for a 8-bp loop"));
+    // A declaration naming another loop's key leaves this one's model as it was.
+    let two = |db: &str, l: TileLoop| {
+        let mut t = tile(&format!("{db}{AKL_DB}"), &[]);
+        let n = db.len();
+        let k = |r: (usize, usize)| (r.0 + n, r.1 + n);
+        let loops = [l, ("2", k(AKL_LOOP.1), k(AKL_LOOP.2))];
+        t.pkf.kissing_loops = loops
+            .iter()
+            .map(|&(key, f, r)| KissingLoop::from_ranges(key, f, r, -6.0, 1.0))
+            .collect();
+        t.pairs.extend(t.pkf.kissing_loops.iter().flat_map(|k| k.pairs.iter().copied()));
+        t.pairs.sort_unstable();
+        t
+    };
+    let t = two(BH7_DB, BH7_LOOP);
+    let a = build_case_from(&t, &CaseOptions::new()).expect("undeclared");
+    let b = build_case_from(&t, &declared("1:aform")).expect("loop 1 declared");
+    let r = |c: &crate::model::RelaxationCase, k: &str| {
+        format!("{:?}", c.kl_motif.as_ref().expect("motif refs").loops[k])
+    };
+    assert_eq!(r(&a, "2"), r(&b, "2"), "the aKL loop's references");
+    let edges = |c: &crate::model::RelaxationCase| {
+        let s = &c.model.stretch;
+        let e: Vec<((usize, usize), u64, u64)> = c.cage.cage_edges["2"]
+            .iter()
+            .map(|&i| (s.edges[i], s.rest_len[i].to_bits(), s.k_edge[i].to_bits()))
+            .collect();
+        e
+    };
+    assert_eq!(edges(&a), edges(&b), "the aKL loop's cage");
+}
+
+/// [`BH7_DB`] with its two kissing halves declared as sites, complementary: R the bulge's seven
+/// (AGUGGAC), L the hairpin loop's seven (GUCCACU).
+fn bh7_sites() -> CaseInputs {
+    let mut t = tile(BH7_DB, &[]);
+    let mut seq: Vec<char> = "A".repeat(BH7_DB.len()).chars().collect();
+    for (at, s) in [(9, "AGUGGAC"), (38, "GUCCACU")] {
+        for (k, c) in s.chars().enumerate() {
+            seq[at + k] = c;
+        }
+    }
+    t.pkf.sequence = Some(seq.iter().collect());
+    for (key, range) in [("R", (9, 15)), ("L", (38, 44))] {
+        t.pkf.incomplete.push((
+            key.to_string(),
+            pk::RawPkEntry { ind_fwd: vec![range], e: Some(-6.0), ..Default::default() },
+        ));
+    }
+    t
+}
+
+#[test]
+fn a_ring_of_five_seven_pair_joins_declared_aform_builds_solves_as_a_ring_and_closes_in_register() {
+    use crate::model::assembly::{AssemblySpec, Join, JoinSite, PlacementOptions};
+    let n = 5;
+    let spec = AssemblySpec {
+        copies: n,
+        joins: (0..n)
+            .map(|k| Join {
+                a: JoinSite { copy: k, site: "R".into() },
+                b: JoinSite { copy: (k + 1) % n, site: "L".into() },
+            })
+            .collect(),
+        lattice: None,
+        pivots: Vec::new(),
+    };
+    let opts = CaseOptions { symmetric_ring: true, ..declared("R:aform") };
+    let popts = PlacementOptions { palindromic_sites: true, ..PlacementOptions::default() };
+    let mut case = crate::model::build::build_case_assembled(&bh7_sites(), &spec, &opts, popts)
+        .expect("a ring of A-form joins builds");
+    let plan = case.assembly.clone().expect("an assembly");
+    assert_eq!((plan.copies, plan.joins.len()), (n, n), "one join per copy");
+    assert!(
+        plan.motif_sources.iter().all(|s| s.contains(duplex_join::AFORM_SOURCE)),
+        "the placement walk reads the joins on the A-form duplex: {:?}",
+        plan.motif_sources
+    );
+    let refs = case.kl_motif.clone().expect("motif refs");
+    let want = format!("{:?}", duplex_join::aform_refs(7).expect("refs"));
+    for k in 0..n {
+        let key = format!("R#{k}->L#{}", (k + 1) % n);
+        assert_eq!(format!("{:?}", refs.loops[&key]), want, "{key}");
+        assert!(case.cage.aform.contains(&key), "{key}");
+    }
+    assert!(case.cage.bkl_fallback.is_empty(), "{:?}", case.cage.bkl_fallback);
+    // Undeclared, the same ring is caged on the 120KL by length, as before.
+    let off = CaseOptions { symmetric_ring: true, ..CaseOptions::new() };
+    let c = crate::model::build::build_case_assembled(&bh7_sites(), &spec, &off, popts)
+        .expect("undeclared builds");
+    assert!(c.cage.aform.is_empty());
+    assert_eq!(c.kl_motif.as_ref().expect("refs").for_loop("R#0->L#1").source, "KL120 motif");
+    // Every copy carries the same join, so the solve takes it as an exact C5 ring.
+    let flags = crate::config::Flags { plain_maxiter: 20, ..crate::config::Flags::adopted() };
+    let mut st = crate::pipeline::AssemblyState::default();
+    crate::pipeline::fold_plain(&mut case, &flags, &mut st, None).expect("relax");
+    let sym = st.symmetry.expect("solved as a ring");
+    assert_eq!(sym.copies, n, "{sym:?}");
+    let steps = sym.turn_deg / 72.0;
+    assert!((steps - steps.round()).abs() < 1e-6 && steps.round() != 0.0, "{sym:?}");
+    assert!(sym.gradient_asymmetry < 1e-6 && sym.cause.is_none(), "{sym:?}");
+    // Drawn on an A-form strand, the walk seats four joins on the duplex where the solve starts,
+    // and the relax closes all five in register with no hard clash.
+    let mut t = bh7_sites();
+    let rows: Vec<[f64; 3]> = (0..BH7_DB.len())
+        .map(|i| {
+            let a = i as f64 * crate::model::helixfit::AFORM_TWIST_DEG.to_radians();
+            let r = crate::model::helixfit::AFORM_R_BB_NM;
+            [r * a.cos(), r * a.sin(), crate::model::helixfit::AFORM_RISE_NM * i as f64]
+        })
+        .collect();
+    let com = crate::geom::Positions::from_rows(&rows);
+    (t.conf.com, t.conf.a1, t.conf.a3) = (com.clone(), com.clone(), com);
+    let mut case = crate::model::build::build_case_assembled(&t, &spec, &opts, popts)
+        .expect("a ring of A-form joins builds");
+    assert_eq!(case.phase_free_loops.len(), 1, "{:?}", case.phase_free_loops);
+    let flags = crate::config::Flags::adopted();
+    let mut st = crate::pipeline::AssemblyState::default();
+    let f = crate::pipeline::fold_plain(&mut case, &flags, &mut st, None).expect("relax");
+    let r = crate::analysis::report::check(
+        &case,
+        &f.relax,
+        None,
+        crate::analysis::report::CheckOptions::default(),
+    );
+    assert_eq!(f.relax.termination, crate::model::Termination::Converged);
+    assert_eq!(r.n_clashes_045, 0);
+    assert_eq!((r.kl.iter().filter(|k| k.formed).count(), r.kl.len()), (n, n), "{:?}", r.kl);
+    for k in &r.kl {
+        assert!((k.gap_ang - k.gap_target_ang).abs() < 0.1 && k.twist_error_deg < 1.0, "{k:?}");
+    }
 }

@@ -1,9 +1,9 @@
-//! The cage, register and formed-test references of a join on the plain duplex register (a
-//! sticky end under `assembly_join_duplex`, an inverted cap): an ideal A-form duplex of the
-//! join's own length, from the generator the stems' A-form rests come from.
+//! The cage, register and formed-test references of an ideal A-form duplex of a loop's own
+//! length: a join on the plain duplex register (a sticky end under `assembly_join_duplex`, an
+//! inverted cap) or a kissing loop declared on the A-form family (`kl_family = "KEY:aform"`).
 //!
-//! Any length is described, so nothing is refused for length; a kissing-loop motif of the
-//! library is never used for such a join. Sites are on the center-of-mass footing.
+//! Any length is described, so nothing is refused for length, and no stem is welded. Sites are on
+//! the center-of-mass footing, from the generator the stems' A-form rests come from.
 //!
 //! Long-form notes: docs/assembly.md
 
@@ -15,6 +15,8 @@ use crate::model::kl_motif::{centred, loop_template_from, MotifRefs};
 
 /// The scoring source a duplex join carries, as [`MotifRefs::source`] reports it.
 pub const SOURCE: &str = "A-form duplex";
+/// The scoring source of a kissing loop on the A-form family.
+pub const AFORM_SOURCE: &str = "A-form motif";
 
 /// The join's `2 * n_bp` sites, half I (the forward half, 5' to 3') then half J (`J[k]` pairs
 /// `I[k]`), nm: [`ideal_duplex`] at the default helix parameters.
@@ -41,13 +43,26 @@ pub fn loop_template(n_bp: usize) -> Result<Vec<TemplateEntry>> {
 /// # Errors
 /// As [`sites`].
 pub fn refs(n_bp: usize) -> Result<MotifRefs> {
+    refs_as(n_bp, SOURCE)
+}
+
+/// [`refs`] for an `n_bp` kissing loop on the A-form family: the same geometry, scored under
+/// [`AFORM_SOURCE`] at the report's default tolerance.
+///
+/// # Errors
+/// As [`sites`].
+pub fn aform_refs(n_bp: usize) -> Result<MotifRefs> {
+    refs_as(n_bp, AFORM_SOURCE)
+}
+
+fn refs_as(n_bp: usize, source: &'static str) -> Result<MotifRefs> {
     let s = sites(n_bp)?;
     let pairs: Vec<(usize, usize)> = (0..n_bp).map(|k| (k, n_bp + k)).collect();
     let twist =
         crate::model::kissing_loop::kl_geometry(&Positions::from_rows(&s), &pairs).twist_deg;
     let rung = (0..n_bp).map(|k| norm(sub(s[k], s[n_bp + k]))).sum::<f64>() / n_bp as f64;
     Ok(MotifRefs {
-        source: SOURCE,
+        source,
         twist_profile_deg: twist,
         rung_nm: rung,
         register_template: centred(&s),

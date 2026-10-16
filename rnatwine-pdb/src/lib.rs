@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aform_unit;
 pub mod akl_unit;
 pub mod contacts;
 pub mod crossover_unit;

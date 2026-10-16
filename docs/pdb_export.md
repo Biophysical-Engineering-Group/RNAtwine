@@ -23,7 +23,8 @@ correct by construction and places it on that trace, in this order:
    the outer ends. The pass runs after the stacks and overwrites stack atoms where they
    overlap. Each formed seven-pair loop then takes the 2BJ2 core
    (`kl120_unit::place_kl120_units`, below), each formed hand-in-hand loop the 7JQQ unit
-   (`hih_unit::place_hih_units`, below), and then the alpha kissing-loop half-units
+   (`hih_unit::place_hih_units`, below), each formed loop declared on the A-form family one
+   A-form stack (`aform_unit::place_aform_units`, below), and then the alpha kissing-loop half-units
    (`akl_unit`, adopted) are placed, one per arm. Then come an imported design's **grafts**
    (`place::place_graft`): locked motifs placed from the atoms they were read with
    ([docs/pdb_import.md](pdb_import.md)). After the kissing-loop refit, an imported design's
@@ -102,8 +103,8 @@ REMARK 250 KL LOOP 0_2: 180KL, 6 bp, by length
 - `KL FAMILY DECLARED` lists the `kl_family` entries and `CLASP ISOMER OTHER` the
   `clasp_isomer_other` keys, or `none`.
 - Each `KL LOOP` line gives the family the loop was caged on (180KL, 120KL, aKL, hih, bKL,
-  or `duplex join`), its pair count, and how the family was chosen: `by length`, `by the bKL
-  classifier`, or the context selection's reason (`by context` or `declared`). A loop the cage
+  aform, or `duplex join`), its pair count, and how the family was chosen: `by length`, `by the
+  bKL classifier`, or the context selection's reason (`by context` or `declared`). A loop the cage
   did not reach reads `not caged`, with the reason.
 - A loop the library refused stops the build, so an exported file never names one.
 - A record longer than 80 columns wraps onto the next record, as the parameter set's do.
@@ -431,6 +432,16 @@ loop units.
 **Imported designs.** An imported design's own atoms replace a unit only where all of its placed
 sites still sit as read (`hih_unit::cores_off_source`), as for the seven-pair core. A unit is
 therefore never written half from the input.
+
+### Loops on the A-form family (`rnatwine-pdb/src/aform_unit.rs`)
+
+A loop declared on the A-form family (`kl_family = "KEY:aform"`) has no deposit unit. The library
+unit, the KL120 unit and the hih unit leave it out (`aform_unit::aform_keys`), so no deposit's
+atoms are written for it, whatever its length. After the hih unit, each formed such loop is placed
+as one A-form stack fitted on its `2n` relaxed sites, by the fit a stem takes (`fit_one_stack`).
+A loop open on the structure being exported is skipped and reported, like the other loop units.
+Wherever the pass placed a loop, the report line adds `aform n` to the kissing-loop units and the
+placement census adds `aform units`.
 
 ---
 

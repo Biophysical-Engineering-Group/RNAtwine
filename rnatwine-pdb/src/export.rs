@@ -13,6 +13,7 @@ use rnatwine_core::model::build::RelaxationCase;
 
 use rnatwine_core::config::{CrossoverUnit, StackFitMode};
 
+use crate::aform_unit;
 use crate::akl_unit::{self, AklReport};
 use crate::crossover_unit::{self, CrossoverUnitReport};
 use crate::error::{Error, Result};
@@ -272,6 +273,8 @@ pub struct ExportReport {
     pub n_kl120_units: usize,
     /// Claimed by the hand-in-hand unit pass, [`crate::hih_unit`].
     pub n_hih_units: usize,
+    /// Claimed by the A-form pass, [`crate::aform_unit`].
+    pub n_aform_units: usize,
     /// A:A bulges placed.
     pub n_aa_bulges: usize,
     /// Loop-outs placed.
@@ -726,6 +729,13 @@ pub fn export_observed(
     let hih_nt: BTreeSet<usize> = hih.keys().copied().collect();
     placed.extend(hih);
     kl_rep.extend(hih_rep);
+    // Loops on the A-form family, which no deposit unit describes: one stack each, as a stem.
+    let (af, af_rep) = aform_unit::place_aform_units(case, pos_ang, |seg| {
+        fit_one_stack(seg, pos_ang, seq, &lib, opts).map(|p| p.at)
+    })?;
+    let n_aform = af.len();
+    placed.extend(af);
+    kl_rep.extend(af_rep);
 
     // Before the bulge, hairpin and linker passes, which would otherwise claim the
     // connector's loop; after the KL units, which own any nucleotide they share.
@@ -950,6 +960,7 @@ pub fn export_observed(
         n_kl_units: n_klunit,
         n_kl120_units: n_kl120,
         n_hih_units: n_hih,
+        n_aform_units: n_aform,
         n_aa_bulges: n_aa,
         n_loop_outs: n_lo,
         n_from_loops: n_loop,

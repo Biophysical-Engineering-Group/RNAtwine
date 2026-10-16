@@ -254,6 +254,7 @@ fn the_kl_lines_name_the_selection_flags_the_declarations_and_each_loops_family(
         ("hih motif", "hih"),
         ("bKL motif", "bKL"),
         ("A-form duplex", "duplex join"),
+        ("A-form motif", "aform"),
     ] {
         assert_eq!(family_of(src), fam);
     }
@@ -280,5 +281,37 @@ fn an_export_keeps_the_parameter_records_and_appends_the_kissing_loops_after_the
     let first_atom = lines.iter().position(|l| l.starts_with("ATOM")).expect("atoms");
     let last_remark = lines.iter().rposition(|l| l.starts_with("REMARK 250 ")).expect("remarks");
     assert!(last_remark < first_atom);
+    std::fs::remove_file(&out).ok();
+}
+
+#[test]
+fn a_loop_declared_aform_is_recorded_as_declared_and_exported_as_an_a_form_stack() {
+    let f = Flags::adopted();
+    let (files, plain) = fixture_case("provenance-aform-plain", &f);
+    let (key, other) = (plain.kissing_loops[0].key.clone(), plain.kissing_loops[1].key.clone());
+    let g = Flags { kl_family: format!("{key}:aform"), ..Flags::adopted() };
+    let (_, case) = fixture_case("provenance-aform", &g);
+    let lines = kl_lines(&case, &g);
+    assert_eq!(lines[3], format!("KL FAMILY DECLARED: {key}:aform"));
+    assert!(lines.contains(&format!("KL LOOP {key}: aform, 6 bp, declared")), "{lines:?}");
+    assert!(lines.contains(&format!("KL LOOP {other}: 180KL, 6 bp, by length")), "{lines:?}");
+    // The undeclared run's records are as before: five, then one per loop by length.
+    assert_eq!(kl_lines(&plain, &f).len(), 5 + plain.kissing_loops.len());
+    let dir = std::env::temp_dir().join("rnatwine-provenance-aform");
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let out = dir.join("built.pdb");
+    let s = crate::session::export_pdb(&files, &case, &case.pos_built, &g, &out).expect("exports");
+    let line = s.kl_unit_line();
+    assert!(
+        line.starts_with("kissing-loop units: 6-bp 1,") && line.contains(", aform 1"),
+        "{line}"
+    );
+    assert!(s.placement_line().contains("aform units 12"), "{}", s.placement_line());
+    let text = std::fs::read_to_string(&out).expect("read");
+    assert!(text.contains(&format!("REMARK 250 KL LOOP {key}: aform, 6 bp, declared")));
+    let t =
+        crate::session::export_pdb(&files, &plain, &plain.pos_built, &f, &out).expect("exports");
+    assert!(!t.kl_unit_line().contains("aform") && !t.placement_line().contains("aform"));
+    assert!(t.kl_unit_line().starts_with("kissing-loop units: 6-bp 2,"), "{}", t.kl_unit_line());
     std::fs::remove_file(&out).ok();
 }

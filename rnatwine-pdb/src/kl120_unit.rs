@@ -219,6 +219,7 @@ pub fn place_kl120_units(
     let regs: Vec<(&KissingLoop, [Option<usize>; N_SITES])> = case
         .kissing_loops
         .iter()
+        .filter(|kl| !crate::aform_unit::is_aform(case, &kl.key))
         .filter_map(|kl| kl120_register(&case.pairs, kl).map(|r| (kl, r)))
         .collect();
     if regs.is_empty() {

@@ -2843,6 +2843,9 @@ fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
     for (how, keys) in &by {
         println!("four-pair loops   {how} ({}): {}", keys.len(), keys.join(", "));
     }
+    if !c.aform.is_empty() {
+        println!("A-form loops      declared ({}): {}", c.aform.len(), c.aform.join(", "));
+    }
 }
 
 /// `kl_formed_rest` derives weld rests from an iteratively relaxed formed

@@ -134,6 +134,9 @@ pub struct CageCoverage {
     /// Loops the four-pair entry covers whose family the context or a declaration chose, key
     /// -> family and how (`"aKL by context"`); empty when selection is by length.
     pub four_pair: BTreeMap<String, String>,
+    /// Loops declared on the A-form family (`kl_family = "KEY:aform"`), in `kissing_loops`
+    /// order.
+    pub aform: Vec<String>,
     /// Nucleotides the motif governs: every loop- or weld-cage endpoint. A built-rest brace
     /// touching one is not added. Empty under every template but the motif.
     pub governed: BTreeSet<usize>,
@@ -468,6 +471,10 @@ impl CrossoverRestTarget {
         }
     }
 }
+
+/// Why a loop declared on the A-form family has no weld or flank cage, as both reports say.
+const AFORM_UNWELDED: &str = "the A-form family welds no stem: the loop's stems and unpaired \
+                              flanks are held by the elastics and the backbone alone";
 
 /// How far a declared pair's width must be from the A-form ideal before its rests are
 /// retargeted, nm: half the A-form pair width ([`crate::units::KL_TARGET_NM`]). It sits in an
@@ -1439,6 +1446,26 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     } else {
         BTreeSet::new()
     };
+    // A loop declared on the A-form family takes no motif of the library and no weld; like a
+    // hih loop it is left out of the bKL classifier, which reads a bulge kissing a hairpin.
+    let aform_keys: BTreeSet<String> = if motif_on {
+        caged
+            .iter()
+            .filter(|k| !unstacked_loops.contains(&k.key))
+            .filter(|k| {
+                let ctx = grid.as_ref().map_or(lib::LoopContext { fwd: None, rev: None }, |g| {
+                    g.halves(k.fwd_range, k.rev_range)
+                });
+                matches!(
+                    lib::select(&k.key, k.pairs.len(), &ctx, select),
+                    Ok(Ok(p)) if p.family == Some(lib::Family::Aform)
+                )
+            })
+            .map(|k| k.key.clone())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
 
     // Which caged loops are branched kissing loops, and which half is the hairpin; a loop that
     // fails classification stays on the KL motif and says why. `entry_of`: loops the library
@@ -1446,8 +1473,11 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     let mut entry_of: BTreeMap<String, &'static lib::MotifEntry> = BTreeMap::new();
     let mut bkl_of: BTreeMap<String, Strand> = BTreeMap::new();
     if let (true, Some(refs)) = (opts.kl_bkl_motif, kl_motif.as_mut()) {
-        let bkl_candidates: Vec<&KissingLoop> =
-            caged.iter().copied().filter(|k| !hih_keys.contains(&k.key)).collect();
+        let bkl_candidates: Vec<&KissingLoop> = caged
+            .iter()
+            .copied()
+            .filter(|k| !hih_keys.contains(&k.key) && !aform_keys.contains(&k.key))
+            .collect();
         let cls = crate::model::bkl_motif::classify_loops(
             pkf.structure.as_deref(),
             &kls,
@@ -1479,10 +1509,12 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             // A join on the plain duplex register is not a kissing loop: an ideal A-form duplex
             // of its own length cages, registers and tests it, whatever that length.
             let duplex_join = motif_on && unstacked_loops.contains(&loop_.key);
+            // A loop declared on the A-form family is caged as a duplex join is, at its own length.
+            let aform = aform_keys.contains(&loop_.key);
             // Which library entry describes this loop: the branched motif for a bKL, else the entry
             // for its pair count, a four-pair loop's by its context; a length no entry covers is
             // refused by name, a context no family fits by both halves' shapes.
-            let entry = if motif_on && !duplex_join && !bkl_of.contains_key(&loop_.key) {
+            let entry = if motif_on && !duplex_join && !aform && !bkl_of.contains_key(&loop_.key) {
                 let ctx = grid.as_ref().map_or(lib::LoopContext { fwd: None, rev: None }, |g| {
                     g.halves(loop_.fwd_range, loop_.rev_range)
                 });
@@ -1499,7 +1531,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                     cage.four_pair
                         .insert(loop_.key.clone(), format!("{} {}", f.word(), pick.chosen.word()));
                 }
-                let e = pick.entry;
+                let e = pick.entry.expect("an aform loop is caged before the library is read");
                 if !std::ptr::eq(e, lib::default_entry()) {
                     entry_of.insert(loop_.key.clone(), e);
                 }
@@ -1507,10 +1539,18 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             } else {
                 None
             };
-            let mut tpl = if duplex_join {
+            let mut tpl = if duplex_join || aform {
                 let n = loop_.pairs.len();
                 if let Some(refs) = kl_motif.as_mut() {
-                    refs.loops.insert(loop_.key.clone(), crate::model::duplex_join::refs(n)?);
+                    let r = if aform {
+                        crate::model::duplex_join::aform_refs(n)?
+                    } else {
+                        crate::model::duplex_join::refs(n)?
+                    };
+                    refs.loops.insert(loop_.key.clone(), r);
+                }
+                if aform {
+                    cage.aform.push(loop_.key.clone());
                 }
                 crate::model::duplex_join::loop_template(n)?
             } else if let Some(&hairpin) = bkl_of.get(&loop_.key) {
@@ -1595,6 +1635,18 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                     });
                     continue;
                 }
+                if aform_keys.contains(&loop_.key) {
+                    refs.welds.push(crate::model::kl_motif::WeldCageReport {
+                        key: loop_.key.clone(),
+                        motif: "aform",
+                        n_stem_pairs_i: 0,
+                        n_stem_pairs_j: 0,
+                        n_branch_pairs: 0,
+                        n_edges: 0,
+                        skipped: Some(AFORM_UNWELDED.to_string()),
+                    });
+                    continue;
+                }
                 let (e, rep) = match bkl_of.get(&loop_.key) {
                     Some(&hairpin) => crate::model::bkl_motif::weld_edges(
                         &loop_.key,
@@ -1652,6 +1704,19 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                 }
                 for loop_ in &caged {
                     if unstacked_loops.contains(&loop_.key) {
+                        continue;
+                    }
+                    if aform_keys.contains(&loop_.key) {
+                        refs.flanks.push(crate::model::kl_motif::FlankCageReport {
+                            key: loop_.key.clone(),
+                            motif: "aform",
+                            n_flank_sites: 0,
+                            n_edges: 0,
+                            covalent_rested: Vec::new(),
+                            bends_rested: Vec::new(),
+                            sites: Vec::new(),
+                            skipped: Some(AFORM_UNWELDED.to_string()),
+                        });
                         continue;
                     }
                     let is_bkl = bkl_of.contains_key(&loop_.key);

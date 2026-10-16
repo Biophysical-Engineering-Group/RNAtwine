@@ -64,6 +64,8 @@ fn loop_family(case: &RelaxationCase, key: &str, n_bp: usize) -> String {
     let source = refs.for_loop(key).source;
     let how = if let Some(h) = case.cage.four_pair.get(key) {
         h.split_once(' ').map_or(h.as_str(), |(_, how)| how).to_string()
+    } else if case.cage.aform.iter().any(|a| a == key) {
+        "declared".into()
     } else if case.cage.bkl_motif.iter().any(|b| b == key) {
         "by the bKL classifier".into()
     } else if let Some(why) = case.cage.bkl_fallback.get(key) {
@@ -83,6 +85,7 @@ fn family_of(source: &str) -> &str {
         "hih motif" => "hih",
         "bKL motif" => "bKL",
         "A-form duplex" => "duplex join",
+        "A-form motif" => "aform",
         other => other,
     }
 }

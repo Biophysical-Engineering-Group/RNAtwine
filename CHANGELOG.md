@@ -6,6 +6,22 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **A loop of any length can be declared on an ideal A-form kissing helix (`kl_family =
+  "KEY:aform"`).** The library had families only for loops a deposit describes. A pairing no
+  deposit fits, such as seven pairs between a bulge strand and a hairpin loop, was caged on the
+  120KL by its length or refused by the bKL classifier, and a loop of more than seven pairs was
+  refused for its length. The new A-form family takes a loop by declaration only. Its cage,
+  register template and formed test are a duplex join's: an ideal A-form duplex of the loop's own
+  length, tested at the default 5°. No stem is welded and no flank caged, and the KL coaxial term
+  leaves the loop out, so its stems are held by the elastics and the backbone alone. The
+  declaration is read before the length rule, so a loop longer than every entry builds, and neither
+  the bKL classifier nor the four-pair context rule reads it. A join through a declared site is
+  placed on the same duplex. The PDB export lays the loop as one A-form stack fitted to its sites,
+  not a deposit unit. The report adds `aform n` to the units line and `aform units` to the census,
+  and the `REMARK 250` loop record reads `aform, n bp, declared`. Nothing else chooses the family,
+  so a design that declares none builds and exports as before. *Code:* `kl_library::Family::Aform`,
+  `Pick::entry`, `Pick::source`, `duplex_join::aform_refs`, `AFORM_SOURCE`, `CageCoverage::aform`,
+  `pipeline::kl_coax_specs`, `rnatwine-pdb/src/aform_unit.rs`.
 - **An exported PDB says how each kissing loop was modeled.** The `REMARK 250` records named the
   parameter set but not which family each loop was caged on, so a file could not show whether a
   four-pair loop had been read as an aKL, a hand-in-hand or a bKL. The export now appends, after

@@ -431,7 +431,10 @@ motif-library entry the loop's length selects, so a joined site is restrained ex
 intra-copy loop it replaces. A join on the plain duplex register (a sticky end, or an inverted
 cap) is not a kissing loop. Its cage, register template and formed test come from an ideal
 A-form duplex of its own length, built by the generator the stems' A-form rests come from, so
-a duplex join of any length builds. *In the code:* `model::duplex_join`.
+a duplex join of any length builds. A join declared on the A-form family (`kl_family =
+"SITE:aform"`, or the join's own key) is a kissing loop on the same duplex, and the placement walk
+seats it there. The walk and the build read the declaration alike. *In the code:*
+`model::duplex_join`.
 
 `assembly_join_duplex` (off) forces the plain A-form duplex register on every join instead
 of choosing it by arm type. `assembly_palindromic_sites` (on) lets a join name a

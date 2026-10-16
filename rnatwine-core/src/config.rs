@@ -2518,12 +2518,15 @@ pub static FLAGS: &[FlagSpec] = &[
                KEY:FAMILY comma-separated",
         note: Some(
             "Empty by default. Each entry names a loop key, a site key (a join through the site \
-             takes it) or a join's own key, and a four-pair family (aKL or hih). A declaration \
-             of hih needs one hairpin-loop half and one strand half, and either is refused when \
-             the loop's context fits the other family. A declaration decides \
-             a loop of four pairs or fewer whatever kl_context_select reads, so a loop whose \
-             context fits no family can still be built. A key naming no loop or site of the \
-             design is refused when the design is built.",
+             takes it) or a join's own key, and a family: a four-pair family (aKL or hih), or \
+             aform. A declaration of hih needs one hairpin-loop half and one strand half, and \
+             either four-pair family is refused when the loop's context fits the other. A \
+             declaration decides a loop of four pairs or fewer whatever kl_context_select reads, \
+             so a loop whose context fits no family can still be built. aform cages the loop as \
+             an ideal A-form helix of its own length, registered and tested on it at the default \
+             tolerance, with no stem welded: any loop of any length or context may be declared \
+             on it, and nothing else chooses it. A key naming no loop or site of the design is \
+             refused when the design is built.",
         ),
     },
     FlagSpec {

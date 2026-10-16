@@ -1541,8 +1541,8 @@ fn join_geometry(
             continue;
         }
         let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
-        let entry = match lib::select(&key, n_bp, &grid.halves(f, r), select)? {
-            Ok(p) => p.entry,
+        let pick = match lib::select(&key, n_bp, &grid.halves(f, r), select)? {
+            Ok(p) => p,
             Err(why) => {
                 refused.push((key, why));
                 continue;
@@ -1550,8 +1550,15 @@ fn join_geometry(
         };
         // The register template is the entry's two halves in one frame, `2 * n_bp_motif`
         // rows, half I then half J. A loop shorter than the entry keeps the leading
-        // pairs of each half, which is the truncation the cage itself uses.
-        let tpl = (entry.register_template)();
+        // pairs of each half, which is the truncation the cage itself uses. A join declared
+        // on the A-form family has its own length's duplex.
+        let (tpl, rung_nm, source) = match pick.entry {
+            Some(e) => ((e.register_template)(), (e.rung_nm)(), e.source),
+            None => {
+                let r = crate::model::duplex_join::aform_refs(n_bp)?;
+                (r.register_template, r.rung_nm, r.source)
+            }
+        };
         let m = tpl.len() / 2;
         let tpl_fwd: Vec<Vec3> = tpl[..n_bp].to_vec();
         let mut tpl_rev: Vec<Vec3> = tpl[m..m + n_bp].to_vec();
@@ -1568,8 +1575,8 @@ fn join_geometry(
             rev: (r.0..=r.1).rev().collect(),
             tpl_fwd,
             tpl_rev,
-            rung_nm: (entry.rung_nm)(),
-            source: entry.source,
+            rung_nm,
+            source,
         });
     }
     if !refused.is_empty() {

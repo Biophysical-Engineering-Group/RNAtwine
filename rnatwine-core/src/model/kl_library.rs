@@ -4,7 +4,7 @@
 //! A loop takes the entry for its pair count, or the shortest longer entry truncated; a loop
 //! longer than every entry is refused by name. A loop the four-pair entry covers is chosen by
 //! where its halves sit (`kl_context_select`) or by declaration (`kl_family`), and refused
-//! when no family fits.
+//! when no family fits. A loop declared on the A-form family takes neither rule.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -15,7 +15,7 @@ use crate::io::kl_context::{describe, is_akl_half, is_hih, HalfSite};
 use crate::model::build::{Strand, TemplateEntry};
 use crate::model::kissing_loop::KlEdge;
 use crate::model::kl_motif::{FlankCageReport, MotifRefs, WeldCageReport};
-use crate::model::{akl_motif, hih_motif, kl120_motif, kl_motif};
+use crate::model::{akl_motif, duplex_join, hih_motif, kl120_motif, kl_motif};
 
 /// A weld cage builder: `(key, kl_pairs, pairs, have, k, max_gap)`.
 type WeldFn = fn(
@@ -243,19 +243,23 @@ pub fn check_loop_size(key: &str, n_pairs: usize) -> Result<()> {
     )))
 }
 
-/// A family of the four-pair motifs: what a loop of four pairs or fewer is caged on when its
-/// context, or a declaration, decides it (`kl_context_select`, `kl_family`).
+/// A family a loop can be declared on (`kl_family`): the four-pair motifs, which the context
+/// also chooses for a loop of four pairs or fewer (`kl_context_select`), and the A-form family,
+/// which only a declaration chooses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
     /// The alpha kissing loop: both halves in 9-nt bulges with the A-minor tail.
     Akl,
     /// The pRNA hand-in-hand loop: a bulge strand kissing a hairpin loop (`kl_hih_motif`).
     Hih,
+    /// An ideal A-form kissing helix of the loop's own length, any length and any context, with
+    /// no stem welded ([`duplex_join::aform_refs`]).
+    Aform,
 }
 
 impl Family {
     /// Every family, in declaration order.
-    pub const ALL: [Family; 2] = [Family::Akl, Family::Hih];
+    pub const ALL: [Family; 3] = [Family::Akl, Family::Hih, Family::Aform];
 
     /// The family's name, as `kl_family` writes it.
     #[must_use]
@@ -263,6 +267,7 @@ impl Family {
         match self {
             Self::Akl => "aKL",
             Self::Hih => "hih",
+            Self::Aform => "aform",
         }
     }
 
@@ -294,7 +299,7 @@ pub fn parse_declarations(text: &str) -> Result<Declarations> {
         let fam = Family::parse(f).ok_or_else(|| {
             let names: Vec<&str> = Family::ALL.iter().map(|f| f.word()).collect();
             Error::Inconsistent(format!(
-                "kl_family {part:?}: {:?} is not a four-pair family; the library has {names:?}",
+                "kl_family {part:?}: {:?} is not a kissing-loop family; the library has {names:?}",
                 f.trim()
             ))
         })?;
@@ -381,18 +386,27 @@ impl Chosen {
 /// What the library cages a loop on, and how that was chosen.
 #[derive(Clone, Copy)]
 pub struct Pick {
-    /// The entry.
-    pub entry: &'static MotifEntry,
-    /// The four-pair family, for a loop the four-pair entry covers.
+    /// The entry; `None` for the A-form family, whose geometry is the loop's own length
+    /// ([`duplex_join`]).
+    pub entry: Option<&'static MotifEntry>,
+    /// The declared family, or the four-pair family for a loop the four-pair entry covers.
     pub family: Option<Family>,
     /// How.
     pub chosen: Chosen,
 }
 
+impl Pick {
+    /// The scoring source the loop is scored on: the entry's, or [`duplex_join::AFORM_SOURCE`].
+    #[must_use]
+    pub fn source(&self) -> &'static str {
+        self.entry.map_or(duplex_join::AFORM_SOURCE, |e| e.source)
+    }
+}
+
 impl std::fmt::Debug for Pick {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pick")
-            .field("entry", &self.entry.source)
+            .field("entry", &self.source())
             .field("family", &self.family)
             .field("chosen", &self.chosen)
             .finish()
@@ -489,8 +503,35 @@ impl LoopContext {
     }
 }
 
+/// A loop declared on the A-form family: `Some(Ok)` where its own key or every site that
+/// declares a family declares `aform`, `Some(Err)` where its sites disagree and one of them
+/// declares it, `None` where nothing declares it.
+fn aform_declared(key: &str, declared: &Declarations) -> Option<std::result::Result<(), String>> {
+    if let Some(&f) = declared.get(key) {
+        return (f == Family::Aform).then_some(Ok(()));
+    }
+    let names: Vec<&str> = key_names(key).into_iter().skip(1).collect();
+    let fams: Vec<Family> = names.iter().filter_map(|k| declared.get(*k).copied()).collect();
+    if !fams.contains(&Family::Aform) {
+        return None;
+    }
+    Some(if fams.iter().all(|&f| f == Family::Aform) {
+        Ok(())
+    } else {
+        Err(sites_disagree(&names, key))
+    })
+}
+
+fn sites_disagree(names: &[&str], key: &str) -> String {
+    format!(
+        "its sites {names:?} declare different families in kl_family; declare the loop {key:?} \
+         itself"
+    )
+}
+
 /// The entry loop `key` of `n_pairs` pairs is caged on: by length, except that a loop the
-/// four-pair entry covers is chosen by its context under `sel.context`, or by a declaration.
+/// four-pair entry covers is chosen by its context under `sel.context`, or by a declaration,
+/// and a loop of any length declared on the A-form family takes it.
 ///
 /// The outer `Result` is a loop the library cannot describe at all ([`check_loop_size`]); the
 /// inner `Err` is a refusal by context, with its reason, which the caller collects so one
@@ -504,12 +545,20 @@ pub fn select(
     ctx: &LoopContext,
     sel: Selection<'_>,
 ) -> Result<std::result::Result<Pick, String>> {
+    // The A-form family describes every length, so its declaration is read before the length
+    // rule; a loop it does not name takes the rules below unchanged.
+    let aform = Pick { entry: None, family: Some(Family::Aform), chosen: Chosen::Declared };
+    match aform_declared(key, sel.declared) {
+        Some(Ok(())) => return Ok(Ok(aform)),
+        Some(Err(why)) => return Ok(Err(why)),
+        None => {}
+    }
     check_loop_size(key, n_pairs)?;
     let base = covering(n_pairs).expect("checked above");
     if base.n_bp != akl_motif::N_BP {
-        return Ok(Ok(Pick { entry: base, family: None, chosen: Chosen::Length }));
+        return Ok(Ok(Pick { entry: Some(base), family: None, chosen: Chosen::Length }));
     }
-    let akl = Pick { entry: base, family: Some(Family::Akl), chosen: Chosen::Length };
+    let akl = Pick { entry: Some(base), family: Some(Family::Akl), chosen: Chosen::Length };
     let declared = match sel.declared.get(key) {
         Some(&f) => Some(f),
         None => {
@@ -517,17 +566,15 @@ pub fn select(
             let fams: Vec<Family> =
                 names.iter().filter_map(|k| sel.declared.get(*k).copied()).collect();
             if fams.windows(2).any(|w| w[0] != w[1]) {
-                return Ok(Err(format!(
-                    "its sites {names:?} declare different families in kl_family; declare the \
-                     loop {key:?} itself"
-                )));
+                return Ok(Err(sites_disagree(&names, key)));
             }
             fams.first().copied()
         }
     };
     // Without `kl_hih_motif` the library has no hand-in-hand family to read the context for.
     let hih_ctx = if sel.hih && n_pairs == hih_motif::N_BP { ctx.hih_hairpin() } else { None };
-    let hih = |h: Strand, chosen| Pick { entry: hih_entry(h), family: Some(Family::Hih), chosen };
+    let hih =
+        |h: Strand, chosen| Pick { entry: Some(hih_entry(h)), family: Some(Family::Hih), chosen };
     let shapes = || format!("{n_pairs} pairs; {}", ctx.describe());
     match declared {
         Some(Family::Akl) if hih_ctx.is_some() => Ok(Err(format!(
@@ -554,6 +601,8 @@ pub fn select(
                 shapes()
             ))),
         },
+        // Taken before the length rule; the arm keeps the match whole.
+        Some(Family::Aform) => Ok(Ok(aform)),
         None if !sel.context => Ok(Ok(akl)),
         None if ctx.is_akl() => Ok(Ok(Pick { chosen: Chosen::Context, ..akl })),
         None => match hih_ctx {
@@ -583,7 +632,8 @@ pub fn refusal(refused: &[(String, String)], hih: bool) -> Error {
          cages no loop on a template its context does not fit (kl_context_select):\n{}\nThe \
          aKL needs both halves in a 9-nt strand between same-direction runs of 4 or more pairs, \
          at offset 1 with a 4-nt tail (the A-minor run).{hih_shape} Declare a loop's family \
-         with kl_family = \"KEY:aKL\"{hih_key}, or set kl_context_select = false to choose by \
+         with kl_family = \"KEY:aKL\"{hih_key}, or \"KEY:aform\" for an A-form helix of the \
+         loop's own length with no stem welded, or set kl_context_select = false to choose by \
          loop length",
         refused.len(),
         lines.join("\n")

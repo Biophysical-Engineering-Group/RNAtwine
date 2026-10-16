@@ -3692,8 +3692,8 @@ impl ExportSummary {
     }
 
     /// The kissing-loop units as one line: how many loops each unit placed, the KL120 halves'
-    /// worst fit and site deviation, the hih units where any, and every loop left to a fallback
-    /// or not placed.
+    /// worst fit and site deviation, the hih and A-form units where any, and every loop left to
+    /// a fallback or not placed.
     #[must_use]
     pub fn kl_unit_line(&self) -> String {
         let placed = |u: &str| self.kl_units.iter().filter(|p| p.unit == u && p.n_nt > 0).count();
@@ -3720,6 +3720,10 @@ impl ExportSummary {
         let hih = placed("hih");
         if hih > 0 {
             t.push_str(&format!(", hih {hih}"));
+        }
+        let aform = placed(rnatwine_pdb::aform_unit::UNIT);
+        if aform > 0 {
+            t.push_str(&format!(", aform {aform}"));
         }
         let fallback: Vec<&str> = self
             .kl_units
@@ -4351,9 +4355,14 @@ fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummar
                 ("input atoms over templates", e.n_input_over_templates),
                 ("linkers", e.n_from_linkers),
             ];
-            // Named only where the pass placed residues, so a census without hih loops reads as before.
+            // Named only where the pass placed residues, so a census without hih or A-form loops
+            // reads as before.
             if e.n_hih_units > 0 {
                 c.insert(4, ("hih units", e.n_hih_units));
+            }
+            if e.n_aform_units > 0 {
+                let at = c.iter().position(|(k, _)| *k == "aKL units").expect("listed above");
+                c.insert(at, ("aform units", e.n_aform_units));
             }
             c
         },

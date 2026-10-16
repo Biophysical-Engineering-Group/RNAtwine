@@ -41,3 +41,18 @@ fn a_duplex_join_s_register_and_formed_test_are_its_own_length() {
     assert!(crate::model::kl_library::check_loop_size("x", 9).is_err());
     assert!(refs(9).is_ok() && loop_template(10).is_ok());
 }
+
+#[test]
+fn the_a_form_family_scores_on_the_duplex_join_s_geometry_under_its_own_source() {
+    for n in 1..=9 {
+        let (a, j) = (aform_refs(n).expect("any length"), refs(n).expect("any length"));
+        assert_eq!((a.source, j.source), (AFORM_SOURCE, SOURCE));
+        assert_eq!(MotifRefs { source: SOURCE, ..a.clone() }, j, "{n}");
+        assert_eq!(
+            (a.hairpin, a.twist_tol_deg),
+            (None, None),
+            "either end alike, default tolerance"
+        );
+    }
+    assert_ne!(AFORM_SOURCE, SOURCE);
+}

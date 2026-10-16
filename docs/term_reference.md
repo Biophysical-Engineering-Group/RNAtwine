@@ -530,6 +530,20 @@ chosen (`by context` or `declared`). *In the code:* `kl_library::select`, `Conte
 `Selection`, `parse_declarations`, `refusal`, `kl_context::is_akl_half`,
 `kl_context::is_hih_strand_half`, `kl_context::is_hih_hairpin_half`.
 
+**The A-form family, by declaration** (`kl_family = "KEY:aform"`). A loop of any length, in any
+context, can be declared on an ideal A-form kissing helix of its own length. The cage, register
+template and formed test are a duplex join's (`duplex_join::aform_refs`; docs/assembly.md): all
+pairs over the `2n` sites, the centred sites, and the ideal duplex's own twist profile and rung at
+the report's default 5° tolerance. No stem is welded and no flank is caged, so the loop's stems and
+unpaired flanks are held by the elastics and the backbone alone. The KL coaxial term, fitted on the
+deposits' stems, leaves the loop out, as it leaves a duplex join out. The declaration is read
+before the length rule: a loop longer than every entry builds, and the loop is never read by the
+bKL classifier or the four-pair context rule. Nothing but a declaration chooses the family, so a
+design that declares none builds as before. The placement walk gives a declared join the same
+duplex. The report's `A-form loops` line lists the declared loops, and the weld and flank reports
+give the reason for skipping them. *In the code:* `Family::Aform`, `Pick::entry` (`None` for this
+family), `Pick::source`, `CageCoverage::aform`, `duplex_join::AFORM_SOURCE`.
+
 `KlMotifRefs::loops` carries the scoring set for every loop the default entry does not score
 (a branched loop, or another length); `KlMotifRefs::for_loop` reads it first and falls back
 to the default entry. `TemplateEntry::k_scale` is a per-edge stiffness multiplier (1.0 except
@@ -1184,7 +1198,9 @@ formed loops.
   kissing loop (four pairs: its arms kiss side by side on their host helices with no coaxial
   stack) and an assembly join on the plain duplex register (`AssemblyPlan::unstacked_loops`: a
   sticky end under `assembly_join_duplex`, or an inverted cap), whose stems continue as one
-  duplex. Restraining either at the KL rest left one record saturated at the cap per interface,
+  duplex. A loop declared on the A-form family (`CageCoverage::aform`) is left out as well: the
+  term's rest was fitted on deposits, and that family describes no stem. Restraining an alpha
+  loop or a duplex join at the KL rest left one record saturated at the cap per interface,
   `3.4 x 6.9477 x kl_coaxial_scale` = 141.7 pN*nm that no relax removes. The design-coaxial seam
   stacking leaves exactly these loops' stem runs to the term.
 - **Numerics.** The cosine is clamped to `+/-(1 - 1e-12)`, not `+/-1`, keeping the `1/sin`
