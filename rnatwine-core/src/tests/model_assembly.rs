@@ -51,7 +51,7 @@ fn ring(copies: usize) -> AssemblySpec {
             b: JoinSite { copy: (k + 1) % copies, site: "x".into() },
         })
         .collect();
-    AssemblySpec { copies, joins, lattice: None, pivots: Vec::new() }
+    AssemblySpec { copies, joins, lattice: None, pivots: Vec::new(), per_copy: Vec::new() }
 }
 
 #[test]
@@ -214,6 +214,7 @@ fn only_an_ordered_single_ring_takes_the_ring_step() {
     assert!(ring(3).is_single_ring());
     // a chain, a tree and a lattice are not rings
     let chain = AssemblySpec {
+        per_copy: Vec::new(),
         copies: 4,
         joins: ring(4).joins[..3].to_vec(),
         lattice: None,
@@ -269,6 +270,7 @@ fn a_join_graph_with_no_cycle_has_no_closure_to_report() {
         ],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let (out, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a branch point");
     assert!(plan.closure.is_empty(), "an acyclic join list closes on nothing: {:?}", plan.closure);
@@ -280,6 +282,109 @@ fn a_join_graph_with_no_cycle_has_no_closure_to_report() {
         let d = pos.dist(site.0, k * N + site.1);
         assert!(d < 2.0, "join to copy {k} left its halves {d:.3} nm apart");
     }
+}
+
+/// Every order of `joins` this test reads: as given, reversed, each rotation, and the last
+/// moved to the front (the closing join of a ring first, the order that moved the 3WJ squares'
+/// starts).
+fn orders(joins: &[Join]) -> Vec<Vec<Join>> {
+    let mut out = vec![joins.to_vec()];
+    out.push(joins.iter().rev().cloned().collect());
+    for r in 1..joins.len() {
+        let mut v = joins.to_vec();
+        v.rotate_left(r);
+        out.push(v);
+    }
+    let mut v = joins.to_vec();
+    v.rotate_right(1);
+    out.push(v);
+    out
+}
+
+#[test]
+fn the_walk_and_the_start_do_not_depend_on_the_order_the_joins_are_declared_in() {
+    let base = fixture();
+    // A four-copy ring, and a branch with a cycle through two sites: copy 0 to 1 and 2 on `x`,
+    // copy 1 to 2 and 2 to 3 on `y`.
+    let site = |copy: usize, s: &str| JoinSite { copy, site: s.into() };
+    let branch = AssemblySpec {
+        copies: 4,
+        joins: vec![
+            Join { a: site(0, "x"), b: site(1, "x") },
+            Join { a: site(2, "x"), b: site(0, "x") },
+            Join { a: site(1, "y"), b: site(2, "y") },
+            Join { a: site(2, "y"), b: site(3, "y") },
+        ],
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
+    for spec in [ring(4), branch] {
+        let (out0, plan0) = replicate(&base, &spec, PlacementOptions::default()).expect("builds");
+        let walk0: Vec<(usize, Option<usize>)> =
+            plan0.placement.iter().map(|p| (p.copy, p.from)).collect();
+        // The lowest-numbered unplaced copy next, from its highest-numbered placed neighbour.
+        let mut placed = vec![0usize];
+        for &(copy, from) in &walk0[1..] {
+            let reach = |k: usize| {
+                spec.joins.iter().any(|j| {
+                    (j.a.copy == k && placed.contains(&j.b.copy))
+                        || (j.b.copy == k && placed.contains(&j.a.copy))
+                })
+            };
+            let next = (0..spec.copies).find(|&k| !placed.contains(&k) && reach(k));
+            assert_eq!(Some(copy), next, "{walk0:?}");
+            let top = placed.iter().copied().filter(|&p| {
+                spec.joins
+                    .iter()
+                    .any(|j| (j.a.copy, j.b.copy) == (p, copy) || (j.a.copy, j.b.copy) == (copy, p))
+            });
+            assert_eq!(from, top.max(), "{walk0:?}");
+            placed.push(copy);
+        }
+        let bits0: Vec<u64> = out0.conf.pos_nm().as_slice().iter().map(|v| v.to_bits()).collect();
+        for joins in orders(&spec.joins) {
+            let permuted = AssemblySpec { joins: joins.clone(), ..spec.clone() };
+            let (out, plan) =
+                replicate(&base, &permuted, PlacementOptions::default()).expect("builds");
+            let walk: Vec<(usize, Option<usize>)> =
+                plan.placement.iter().map(|p| (p.copy, p.from)).collect();
+            assert_eq!(walk, walk0, "declared {joins:?}");
+            let bits: Vec<u64> = out.conf.pos_nm().as_slice().iter().map(|v| v.to_bits()).collect();
+            assert!(bits == bits0, "the start moved with the declaration order {joins:?}");
+            let keys = |p: &AssemblyPlan| p.joins.iter().map(|j| j.key.clone()).collect::<Vec<_>>();
+            assert_eq!(keys(&plan), keys(&plan0), "the joins reach the model in one order");
+            assert_eq!(out.pairs, out0.pairs);
+        }
+    }
+}
+
+#[test]
+fn a_parsed_spec_carries_its_joins_in_canonical_order_and_refuses_by_the_declared_entry() {
+    let text = r#"
+copies = 3
+[[join]]
+a = { copy = 2, site = "x" }
+b = { copy = 0, site = "x" }
+[[join]]
+a = { copy = 0, site = "x" }
+b = { copy = 1, site = "x" }
+[[join]]
+a = { copy = 1, site = "x" }
+b = { copy = 2, site = "x" }
+"#;
+    let spec = AssemblySpec::from_toml(&text.parse::<toml::Table>().unwrap()).expect("parses");
+    let order: Vec<(usize, usize)> = spec.joins.iter().map(|j| (j.a.copy, j.b.copy)).collect();
+    assert_eq!(order, vec![(0, 1), (1, 2), (2, 0)]);
+    let mut again = spec.clone();
+    again.sort_joins();
+    assert_eq!(again, spec, "idempotent");
+    // A refusal still names the entry as written.
+    let bad =
+        text.replace("copy = 1, site = \"x\" }\n[[join]]", "copy = 7, site = \"x\" }\n[[join]]");
+    assert_ne!(bad, text);
+    let e = AssemblySpec::from_toml(&bad.parse::<toml::Table>().unwrap()).expect_err("refused");
+    assert!(e.to_string().contains("assembly.join[1]"), "{e}");
 }
 
 #[test]
@@ -303,6 +408,7 @@ fn a_reciprocal_pair_places_one_copy_from_both_of_its_joins() {
         ],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let (_, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
     let step = plan.placement.iter().find(|p| p.copy == 1).expect("copy 1 is placed");
@@ -339,6 +445,7 @@ fn a_copy_reached_by_three_joins_is_placed_by_the_same_step_as_one_reached_by_on
         ],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let (_, plan) =
         replicate(&base, &spec, PlacementOptions::default()).expect("three joins onto one copy");
@@ -363,6 +470,7 @@ fn a_copy_no_join_reaches_is_offset_clear_rather_than_stacked() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let (out, plan) =
         replicate(&base, &spec, PlacementOptions::default()).expect("a disconnected spec");
@@ -422,6 +530,7 @@ fn a_join_naming_a_pseudoknot_the_design_does_not_declare_is_refused() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let e = replicate(&base, &spec, PlacementOptions::default())
         .expect_err("an unknown site must not build");
@@ -456,6 +565,7 @@ fn a_two_copy_dimer_is_two_molecules_with_both_sites_joined() {
         ],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let (out, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
     assert_eq!(plan.joins.len(), 2);
@@ -548,6 +658,7 @@ fn a_join_on_a_palindromic_half_declaration_is_refused_without_the_flag() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let popts = PlacementOptions {
         expand: false,
@@ -618,6 +729,7 @@ fn self_join_p1() -> AssemblySpec {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     }
 }
 
@@ -643,6 +755,7 @@ fn a_palindromic_site_pairs_its_core_only_and_gets_a_duplex_register() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let popts = PlacementOptions {
         expand: false,
@@ -678,6 +791,7 @@ fn a_branch_point_may_carry_a_join_on_every_arm() {
     // dendrimer is this shape repeated, so a placement that assumed one join in and one
     // out per copy could not express it.
     let spec = AssemblySpec {
+        per_copy: Vec::new(),
         copies: 4,
         joins: (0..3)
             .map(|i| Join {
@@ -716,6 +830,7 @@ fn a_join_through_a_loop_whose_halves_share_one_stem_starts_as_fitted_and_says_w
         joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let (_, plan) = replicate(&base, &spec, PlacementOptions::default()).expect("a dimer");
     assert!(
@@ -776,7 +891,13 @@ fn joins(pairs: &[(usize, &str, usize, &str)]) -> Vec<Join> {
 
 #[test]
 fn only_a_dimer_joined_to_itself_through_one_loop_both_ways_is_placed_facing() {
-    let spec = |copies, j| AssemblySpec { copies, joins: j, lattice: None, pivots: Vec::new() };
+    let spec = |copies, j| AssemblySpec {
+        copies,
+        joins: j,
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
     assert_eq!(facing_site(&spec(2, joins(&[(0, "p", 1, "p"), (1, "p", 0, "p")]))), Some("p"));
     assert_eq!(facing_site(&spec(2, joins(&[(0, "p", 1, "p")]))), None, "one way only");
     assert_eq!(facing_site(&spec(2, joins(&[(0, "p", 1, "q"), (1, "q", 0, "p")]))), None);
@@ -1011,6 +1132,7 @@ fn join_p1_p2() -> AssemblySpec {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     }
 }
 
@@ -1051,9 +1173,17 @@ fn a_strip_alternates_its_sites_and_joins_each_step_both_ways() {
             (3, "1", 2, "1")
         ]
     );
-    let spec = AssemblySpec { copies: 4, joins: j, lattice: None, pivots: Vec::new() };
+    let spec = AssemblySpec {
+        copies: 4,
+        joins: j,
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
     assert!(spec.check().is_ok(), "no half is used twice");
-    // the config shorthand writes the same list
+    // the config shorthand writes the same joins, in the canonical order a parsed spec carries
+    let mut spec = spec;
+    spec.sort_joins();
     let t: toml::Table = "copies = 4\n[strip]\nsites = [\"1\", \"8\"]\n".parse().unwrap();
     assert_eq!(AssemblySpec::from_toml(&t).unwrap(), spec);
     let one: toml::Table = "copies = 4\n[strip]\nsites = [\"1\"]\n".parse().unwrap();
@@ -1067,14 +1197,36 @@ fn copies_placed_through_each_other_are_counted_at_the_start() {
         (0..40).map(|i| [(i % 20) as f64 * 0.6, if i < 20 { 0.0 } else { gap }, 0.0]).collect()
     };
     let close = Positions::from_rows(&rows(0.3));
-    let o = start_overlap(&close, &[], 20, &[]);
+    let o = start_overlap(&close, &[], &lay(&close, 20), &[]);
     assert_eq!(o.len(), 1);
     assert_eq!(o[0].0, (0, 1));
     assert!(o[0].1 >= 20, "{o:?}");
-    assert!(start_overlap_line(&close, &[], 20, &[]).contains("copies 0-1"));
+    assert!(start_overlap_line(&close, &[], &lay(&close, 20), &[]).contains("copies 0-1"));
     let apart = Positions::from_rows(&rows(5.0));
-    assert!(start_overlap(&apart, &[], 20, &[]).is_empty());
-    assert!(start_overlap_line(&apart, &[], 20, &[]).starts_with("start overlap: none"));
+    assert!(start_overlap(&apart, &[], &lay(&apart, 20), &[]).is_empty());
+    assert!(
+        start_overlap_line(&apart, &[], &lay(&apart, 20), &[]).starts_with("start overlap: none")
+    );
+}
+
+#[test]
+fn a_copys_3_end_against_the_next_copys_5_end_is_counted_at_the_start() {
+    // Two 20-nt copies on lines 5 nm apart, but copy 1's first nucleotide (20) drawn 0.17 nm
+    // past copy 0's last (19): adjacent indices, two strands.
+    let mut rows: Vec<[f64; 3]> =
+        (0..40).map(|i| [(i % 20) as f64 * 0.6, if i < 20 { 0.0 } else { 5.0 }, 0.0]).collect();
+    rows[20] = [19.0 * 0.6 + 0.17, 0.0, 0.0];
+    let pos = Positions::from_rows(&rows);
+    // Chain separation read in one numbering skips the pair as neighbours.
+    assert!(crate::analysis::report::clashes(&pos, &[]).is_empty());
+    assert_eq!(start_overlap(&pos, &[], &lay(&pos, 20), &[]), vec![((0, 1), 1)]);
+    let line = start_overlap_line(&pos, &[], &lay(&pos, 20), &[]);
+    assert!(line.starts_with("start overlap: 1 nucleotide pair(s)"), "{line}");
+    // A base pair's neighbourhood is still left out, each neighbour within its own copy.
+    assert!(start_overlap(&pos, &[(18, 21)], &lay(&pos, 20), &[]).is_empty());
+    // Within one copy the same two indices are neighbours along its strand, as before.
+    let one = CopyLayout::uniform(1, 40);
+    assert!(start_overlap(&pos, &[], &one, &[]).is_empty());
 }
 
 #[test]
@@ -1086,14 +1238,23 @@ fn a_seated_joins_own_contacts_are_not_overlap() {
         (0..20).map(|i| [i as f64 * 0.7, if (8..=11).contains(&i) { 0.5 } else { 3.0 }, 0.0]),
     );
     let pos = Positions::from_rows(&rows);
-    let all = start_overlap(&pos, &[], 20, &[]);
+    let all = start_overlap(&pos, &[], &lay(&pos, 20), &[]);
     assert_eq!(all, vec![((0, 1), 4)], "the four facing sites, nothing diagonal");
-    let join = JoinHalves { fwd: (9, 10), rev: (29, 30) };
+    let join =
+        JoinHalves { fwd: (9, 10), rev: (29, 30), fwd_nick: Vec::new(), rev_nick: Vec::new() };
     assert!(join.owns(8, 28) && join.owns(31, 11), "the halves widened by the motif flanks");
     assert!(!join.owns(8, 34) && !join.owns(5, 29));
-    assert!(start_overlap(&pos, &[], 20, &[join]).is_empty(), "every contact is the join's own");
-    let narrow = JoinHalves { fwd: (14, 15), rev: (34, 35) };
-    assert_eq!(start_overlap(&pos, &[], 20, &[narrow]), all, "another join owns none of them");
+    assert!(
+        start_overlap(&pos, &[], &lay(&pos, 20), &[join]).is_empty(),
+        "every contact is the join's own"
+    );
+    let narrow =
+        JoinHalves { fwd: (14, 15), rev: (34, 35), fwd_nick: Vec::new(), rev_nick: Vec::new() };
+    assert_eq!(
+        start_overlap(&pos, &[], &lay(&pos, 20), &[narrow]),
+        all,
+        "another join owns none of them"
+    );
 }
 
 /// A walk of three 20-site bars: copy 1 crosses copy 0 at right angles 0.3 nm above it, turned
@@ -1123,9 +1284,10 @@ fn crossing_walk() -> (Positions, Vec<PlacedCopy>, Vec<(Mat3, Vec3)>) {
 #[test]
 fn a_walk_copy_placed_through_another_starts_moved_out_along_its_screw_axis() {
     let (start, placement, poses) = crossing_walk();
-    assert!(!start_overlap(&start, &[], 20, &[]).is_empty(), "the fixture crosses");
-    let (out, note) = clear_walk(&start, 20, &placement, &poses, &[], &[]).expect("cleared");
-    assert!(start_overlap(&out, &[], 20, &[]).is_empty(), "{note}");
+    assert!(!start_overlap(&start, &[], &lay(&start, 20), &[]).is_empty(), "the fixture crosses");
+    let (out, note) =
+        clear_walk(&start, &lay(&start, 20), &placement, &poses, &[], &[]).expect("cleared");
+    assert!(start_overlap(&out, &[], &lay(&out, 20), &[]).is_empty(), "{note}");
     assert!(note.starts_with("start clearance:") && note.contains("copy 1 by 0.25 nm"), "{note}");
     // copy 0 stays; copies 1 and 2 move together, straight up the turn's axis (z), by the least
     // step that clears: the nearest sites (x = +-0.3 on copy 0, y = +-0.3 on copy 1) are 0.52 nm
@@ -1152,7 +1314,8 @@ fn a_walk_start_that_overlaps_nothing_is_left_as_placed() {
                 }
             })
             .collect();
-    assert!(clear_walk(&Positions::from_rows(&rows), 20, &placement, &poses, &[], &[]).is_none());
+    let p = Positions::from_rows(&rows);
+    assert!(clear_walk(&p, &lay(&p, 20), &placement, &poses, &[], &[]).is_none());
 }
 
 #[test]
@@ -1210,6 +1373,7 @@ fn a_joined_self_complementary_alpha_core_is_caged_and_braced_like_a_complementa
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let (inputs, plan) = replicate(&tile, &spec, register_opts(false)).expect("a palindromic join");
     // Its four core pairs take the aKL entry of the library, not the duplex register.
@@ -1226,4 +1390,366 @@ fn a_joined_self_complementary_alpha_core_is_caged_and_braced_like_a_complementa
         v
     };
     assert_eq!(units, vec![arm(0), arm(M)]);
+}
+
+#[test]
+fn a_copy_table_gives_one_copy_its_own_letters_and_refuses_what_cannot_be_one() {
+    let base = r#"
+copies = 2
+[[join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+"#;
+    let with = |extra: &str| -> Result<AssemblySpec> {
+        AssemblySpec::from_toml(&format!("{base}{extra}").parse::<toml::Table>().expect("toml"))
+    };
+    let s = with("[[copy]]\ncopy = 1\nsequence = \"gg cu&AU\"\n").expect("reads");
+    assert_eq!(
+        s.per_copy,
+        vec![CopyEntry { copy: 1, sequence: Some("GGCUAU".into()), design: None }],
+        "capitals, whitespace and strand breaks dropped"
+    );
+    let back = AssemblySpec::from_toml(&s.to_toml_table()).expect("round trip");
+    assert_eq!(back, s);
+    for (extra, why) in [
+        ("[[copy]]\ncopy = 2\nsequence = \"A\"\n", "names copy 2"),
+        ("[[copy]]\ncopy = 1\nsequence = \"ANA\"\n", "holds 'N'"),
+        ("[[copy]]\ncopy = 1\n[[copy]]\ncopy = 1\n", "twice"),
+        ("[[copy]]\ncopy = 1\nletters = \"A\"\n", "unknown key \"letters\""),
+    ] {
+        let e = with(extra).expect_err(extra).to_string();
+        assert!(e.contains(why), "{extra}: {e}");
+    }
+    // A design of N nucleotides takes exactly N letters per copy.
+    let n = fixture().conf.n();
+    let mut spec = ring(3);
+    spec.per_copy = vec![CopyEntry { copy: 2, sequence: Some("A".repeat(n - 1)), design: None }];
+    let e = replicate(&fixture(), &spec, PlacementOptions::default()).unwrap_err().to_string();
+    assert!(e.contains(&format!("{} letters; its design has {n} nucleotides", n - 1)), "{e}");
+    spec.per_copy[0].sequence = Some("C".repeat(n));
+    let (_, plan) = replicate(&fixture(), &spec, PlacementOptions::default()).expect("builds");
+    assert_eq!(plan.copy_sequences.keys().copied().collect::<Vec<_>>(), vec![2]);
+    assert_eq!(plan.copy_sequences[&2], vec!['C'; n]);
+}
+
+#[test]
+fn a_four_pair_family_declared_on_a_join_on_the_duplex_register_is_refused() {
+    // The inverted cap's join is a plain duplex; an aKL declared on it cannot be honoured.
+    let popts = PlacementOptions { kl_family: "p1:aKL", ..register_opts(false) };
+    let e =
+        replicate(&palindromic_tile(), &self_join_p1(), popts).expect_err("refused").to_string();
+    assert!(e.contains("KL \"p1#0->p1#1\"") && e.contains("plain duplex register"), "{e}");
+    // The A-form family is that duplex's own geometry, and builds.
+    let popts = PlacementOptions { kl_family: "p1:aform", ..register_opts(false) };
+    assert!(replicate(&palindromic_tile(), &self_join_p1(), popts).is_ok());
+}
+
+/// A hairpin whose 3' strand runs on as a palindromic tail, all on one ideal A-form helix: the
+/// stem's 5' strand 0-7 (strand b, pairs 7 to 0), a 4-nt loop 8-11, the 3' strand 12-19 (strand
+/// a, pairs 0 to 7), and the tail 20-25 (strand a, pairs 8 to 13), half-declared as site "P".
+/// Two copies joined tail to tail make one duplex continuing copy 0's stem, the partner tail's
+/// 3' end stacked on copy 0's nucleotide 0 across the nick.
+fn nick_tile() -> CaseInputs {
+    nick_tile_stem(8)
+}
+
+/// [`nick_tile`] with a stem of `s` pairs: the tail is the last six nucleotides, `2s+4 ..`.
+fn nick_tile_stem(s: usize) -> CaseInputs {
+    use crate::model::helixfit::{ideal_duplex, HelixParams};
+    let (a, b) = ideal_duplex(s + 6, HelixParams::default()).expect("an ideal duplex");
+    let mut rows: Vec<Vec3> = (0..s).map(|i| b[s - 1 - i]).collect();
+    for t in 1..=4 {
+        let f = t as f64 / 5.0;
+        let lift = -0.6 * (std::f64::consts::PI * f).sin();
+        rows.push(std::array::from_fn(|k| {
+            b[0][k] + (a[0][k] - b[0][k]) * f + if k == 2 { lift } else { 0.0 }
+        }));
+    }
+    rows.extend(a.iter().copied());
+    let com = Positions::from_rows(
+        &rows.iter().map(|p| p.map(|x| x / crate::units::OXU_TO_NM)).collect::<Vec<_>>(),
+    );
+    let n = rows.len();
+    assert_eq!(n, 2 * s + 10);
+    let conf = Configuration {
+        com: com.clone(),
+        a1: com.clone(),
+        a3: com,
+        box_size: [100.0; 3],
+        time: 0.0,
+    };
+    let stem5: String = "GCAUGCAUGCAU".chars().take(s).collect();
+    let comp = |c: char| match c {
+        'A' => 'U',
+        'U' => 'A',
+        'G' => 'C',
+        _ => 'G',
+    };
+    let stem3: String = stem5.chars().rev().map(comp).collect();
+    let mut pkf = pk::PseudoknotFile {
+        sequence: Some(format!("{stem5}GAAA{stem3}GGAUCC")),
+        structure: Some(format!("{}....{}......", "(".repeat(s), ")".repeat(s))),
+        ..Default::default()
+    };
+    pkf.incomplete.push((
+        "P".to_string(),
+        pk::RawPkEntry {
+            ind_fwd: vec![(2 * s + 4, 2 * s + 9)],
+            e: Some(-10.0),
+            ..Default::default()
+        },
+    ));
+    CaseInputs {
+        conf,
+        pairs: (0..s).map(|i| (i, 2 * s + 3 - i)).collect(),
+        pkf,
+        strands: Strands::single(n),
+        strand_notices: Vec::new(),
+        export: None,
+        export_notices: Vec::new(),
+        unstacked_loops: Vec::new(),
+    }
+}
+
+/// `copies` nick tiles joined tail to tail as a duplex, in pairs: copy 2k's "P" to copy 2k+1's.
+fn tail_to_tail() -> AssemblySpec {
+    AssemblySpec {
+        copies: 2,
+        joins: vec![Join {
+            a: JoinSite { copy: 0, site: "P".into() },
+            b: JoinSite { copy: 1, site: "P".into() },
+        }],
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    }
+}
+
+#[test]
+fn the_nucleotide_stacked_across_a_duplex_joins_nick_is_the_joins_own_contact() {
+    let tile = nick_tile();
+    for (what, popts) in [
+        ("declared aform", PlacementOptions { kl_family: "P:aform", ..register_opts(false) }),
+        ("duplex register", register_opts(true)),
+    ] {
+        let (inputs, plan) = replicate(&tile, &tail_to_tail(), popts).expect(what);
+        let h = &plan.join_halves[0];
+        assert_eq!((h.fwd, h.rev), ((20, 25), (46, 51)), "{what}");
+        // Each tail's flanks 18-19 pair 1-0 in its own copy: the nick partners.
+        assert_eq!((h.fwd_nick.as_slice(), h.rev_nick.as_slice()), (&[0, 1][..], &[26, 27][..]));
+        // Seated, copy 1's tail end sits on copy 0's nucleotide 0 across the nick ...
+        let start = plan.start_nm.clone().unwrap_or_else(|| inputs.conf.pos_nm());
+        let d = crate::geom::norm(sub(start.row(51), start.row(0)));
+        assert!(d < crate::analysis::report::CLASH_CUTOFF_NM, "{what}: {d:.3} nm");
+        // ... which is the join's own contact: no overlap is counted and nothing is moved.
+        let pairs: Vec<(usize, usize)> = inputs.pairs.clone();
+        assert!(
+            start_overlap(&start, &pairs, &lay(&start, 26), &plan.join_halves).is_empty(),
+            "{what}"
+        );
+        assert!(
+            plan.start_lines.iter().all(|l| !l.contains("moved")),
+            "{what}: {:?}",
+            plan.start_lines
+        );
+        let line = start_overlap_line(&start, &pairs, &lay(&start, 26), &plan.join_halves);
+        assert!(line.starts_with("start overlap: none"), "{what}: {line}");
+        // Without its nick partners the same contact is an overlap: the rule, not the fixture.
+        let bare: Vec<JoinHalves> = plan
+            .join_halves
+            .iter()
+            .map(|h| JoinHalves { fwd_nick: Vec::new(), rev_nick: Vec::new(), ..h.clone() })
+            .collect();
+        assert!(!start_overlap(&start, &pairs, &lay(&start, 26), &bare).is_empty(), "{what}");
+    }
+}
+
+/// Copies of `l` sites each over all of `p`.
+fn lay(p: &Positions, l: usize) -> CopyLayout {
+    CopyLayout::uniform(p.len() / l, l)
+}
+
+/// [`tail_to_tail`] with copy 1 cut from its own design, `design`.
+fn tail_to_tail_from(design: &str) -> AssemblySpec {
+    let mut s = tail_to_tail();
+    s.per_copy =
+        vec![CopyEntry { copy: 1, sequence: None, design: Some(std::path::PathBuf::from(design)) }];
+    s
+}
+
+#[test]
+fn a_copy_cut_from_a_design_of_its_own_is_laid_out_paired_and_placed_from_that_design() {
+    let (base, other) = (nick_tile(), nick_tile_stem(10));
+    let given = vec![(1, other.clone())];
+    let popts =
+        PlacementOptions { kl_family: "P:aform", copy_designs: &given, ..register_opts(false) };
+    let (inputs, plan) =
+        replicate(&base, &tail_to_tail_from("dir/longer.dat"), popts).expect("builds");
+    // Copy 0 is 26 nt, copy 1 30, one after the other.
+    assert_eq!((plan.layout.len(0), plan.layout.len(1), plan.layout.total()), (26, 30, 56));
+    assert_eq!(plan.layout.uniform_len(), None);
+    assert_eq!(inputs.strands.lengths(), vec![26, 30]);
+    assert_eq!(plan.copy_designs.get(&1).map(String::as_str), Some("longer"));
+    assert!(plan.copies_line().contains("copy 1 of longer (30 nt)"), "{}", plan.copies_line());
+    // Each copy's own stem pairs, copy 1's at its own offset.
+    for i in 0..8 {
+        assert!(inputs.pairs.contains(&(i, 19 - i)), "copy 0 pair {i}");
+    }
+    for i in 0..10 {
+        assert!(inputs.pairs.contains(&(26 + i, 26 + 23 - i)), "copy 1 pair {i}");
+    }
+    // The join pairs copy 0's tail 20-25 with copy 1's tail 50-55, antiparallel.
+    let join = inputs.pkf.kissing_loops.iter().find(|k| k.key == "P#0->P#1").expect("the join");
+    assert_eq!(join.pairs, (0..6).map(|t| (20 + t, 55 - t)).collect::<Vec<_>>());
+    // Copy 1 is its own design moved rigidly: its internal distances are that design's.
+    let pos = inputs.conf.pos_nm();
+    let own = other.conf.pos_nm();
+    for (i, j) in [(0, 29), (3, 17), (12, 25)] {
+        let d = crate::geom::norm(sub(pos.row(26 + i), pos.row(26 + j)));
+        let d0 = crate::geom::norm(sub(own.row(i), own.row(j)));
+        assert!((d - d0).abs() < 1e-9, "copy 1 {i}-{j}: {d} vs {d0}");
+    }
+    // Seated tail to tail across the nick, as for one design: nothing to clear.
+    assert!(plan.start_lines.iter().all(|l| !l.contains("moved")), "{:?}", plan.start_lines);
+    assert_eq!(plan.half_site_cores, Vec::<(usize, usize)>::new(), "no four-nt site");
+    // One design's copies keep their layout uniform, and the plan says nothing of designs.
+    let (_, one) = replicate(&base, &tail_to_tail(), popts).expect("builds");
+    assert_eq!(one.layout.uniform_len(), Some(26));
+    assert!(one.copy_designs.is_empty());
+    assert_eq!(one.copies_line(), "2 copies of a 26-nt design");
+}
+
+#[test]
+fn a_copy_design_is_refused_where_it_cannot_be_read_or_cannot_mean_anything() {
+    let (base, other) = (nick_tile(), nick_tile_stem(10));
+    // The caller did not read the copy's design.
+    let e = replicate(&base, &tail_to_tail_from("x.dat"), register_opts(false))
+        .expect_err("not given")
+        .to_string();
+    assert!(e.contains("copy 1 is cut from x.dat") && e.contains("not given"), "{e}");
+    // A copy design whose loops the run's design does not have takes no roles.
+    let mut odd = other.clone();
+    odd.pkf.kissing_loops.push(KissingLoop::from_ranges("Q", (0, 1), (22, 23), -5.0, 1.0));
+    let given = vec![(1, odd)];
+    let popts = PlacementOptions { copy_designs: &given, ..register_opts(false) };
+    let e = replicate(&base, &tail_to_tail_from("odd.dat"), popts).expect_err("Q").to_string();
+    assert!(e.contains("odd declares loop(s) [\"Q\"]"), "{e}");
+    // A clasp isomer names one design's loops.
+    let given = vec![(1, other)];
+    let popts =
+        PlacementOptions { copy_designs: &given, isomer_other: "P", ..register_opts(false) };
+    let e = replicate(&base, &tail_to_tail_from("o.dat"), popts).expect_err("isomer").to_string();
+    assert!(e.contains("clasp_isomer_other"), "{e}");
+    // A lattice tiles one design, refused when the spec is read.
+    let t: toml::Table = "[lattice]\nrows = 2\nlength = 2\nup_site = \"1\"\ndown_site = \"2\"\n\n[[copy]]\ncopy = 1\ndesign = \"o.dat\"\n"
+        .parse()
+        .expect("toml");
+    let e = AssemblySpec::from_toml(&t).expect_err("a lattice").to_string();
+    assert!(e.contains("a lattice tiles one design"), "{e}");
+}
+
+#[test]
+fn a_copy_design_path_round_trips_and_a_config_file_resolves_it_from_its_own_folder() {
+    let dir = std::env::temp_dir().join(format!("rnatwine-copy-design-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let cfg = dir.join("run.toml");
+    std::fs::write(
+        &cfg,
+        "[assembly]\ncopies = 2\n[[assembly.join]]\na = { copy = 0, site = \"P\" }\nb = { copy = 1, site = \"P\" }\n\
+         [[assembly.copy]]\ncopy = 1\ndesign = \"tailed/tailed.dat\"\n[[assembly.copy]]\ncopy = 0\nsequence = \"A\"\n",
+    )
+    .expect("writes");
+    let c = crate::config::Config::load(&cfg).expect("loads");
+    let a = c.assembly.expect("an assembly");
+    assert_eq!(
+        a.copy_design_paths().collect::<Vec<_>>(),
+        vec![(1, dir.join("tailed/tailed.dat").as_path())]
+    );
+    assert!(a.has_copy_designs());
+    let back = AssemblySpec::from_toml(&a.to_toml_table()).expect("round trip");
+    assert_eq!(back, a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_site_joined_on_every_copy_that_carries_it_is_not_reported_unpaired() {
+    use crate::analysis::report::unpaired_outside_joins;
+    use crate::model::build::{build_case_assembled, CaseOptions};
+    let tile = nick_tile();
+    let popts = PlacementOptions { kl_family: "P:aform", ..register_opts(false) };
+    let opts = CaseOptions::new();
+    let keys = |c: &crate::model::RelaxationCase| -> Vec<String> {
+        unpaired_outside_joins(c).into_iter().map(|u| u.key).collect()
+    };
+    // The tail joined on both copies: the design's half site has its partner across copies.
+    let both = build_case_assembled(&tile, &tail_to_tail(), &opts, popts).expect("builds");
+    assert_eq!(both.unpaired_loops.iter().map(|u| u.key.as_str()).collect::<Vec<_>>(), ["P"]);
+    assert_eq!(both.assembly.as_ref().expect("plan").unpaired_site_copies["P"], [0, 1]);
+    assert!(keys(&both).is_empty(), "{:?}", keys(&both));
+    // A third copy left free keeps the site listed: one copy's tail has no partner.
+    let mut three = tail_to_tail();
+    three.copies = 3;
+    let open = build_case_assembled(&tile, &three, &opts, popts).expect("builds");
+    assert_eq!(keys(&open), ["P"]);
+}
+
+#[test]
+fn the_start_overlap_line_describes_a_supplied_start_when_the_relax_is_given_one() {
+    use crate::model::build::{build_case_assembled, CaseOptions};
+    let tile = nick_tile();
+    let popts = PlacementOptions { kl_family: "P:aform", ..register_opts(false) };
+    let line_of = |c: &crate::model::RelaxationCase| -> String {
+        let plan = c.assembly.as_ref().expect("plan");
+        plan.start_lines.iter().find(|l| l.starts_with("start overlap")).cloned().expect("a line")
+    };
+    let placed =
+        build_case_assembled(&tile, &tail_to_tail(), &CaseOptions::new(), popts).expect("builds");
+    assert!(line_of(&placed).starts_with("start overlap: none"), "{}", line_of(&placed));
+    // A start with copy 1 laid on copy 0: every nucleotide of one copy on the other's.
+    let n = placed.pos_built.len() / 2;
+    let mut through = placed
+        .assembly
+        .as_ref()
+        .and_then(|p| p.start_nm.clone())
+        .unwrap_or_else(|| placed.pos_built.clone());
+    for i in 0..n {
+        let r = through.row(i);
+        through.set_row(n + i, r);
+    }
+    let opts = CaseOptions { start_at: Some(through.clone()), ..CaseOptions::new() };
+    let given = build_case_assembled(&tile, &tail_to_tail(), &opts, popts).expect("builds");
+    let line = line_of(&given);
+    assert!(line.starts_with("start overlap (the supplied start): "), "{line}");
+    assert!(!line.contains(": none"), "{line}");
+    assert_eq!(
+        given.assembly.as_ref().expect("plan").notices.iter().filter(|l| **l == line).count(),
+        1
+    );
+    // A start of another length describes the placement.
+    let short = Positions::from_rows(&[[0.0; 3]; 3]);
+    let opts = CaseOptions { start_at: Some(short), ..CaseOptions::new() };
+    let other = build_case_assembled(&tile, &tail_to_tail(), &opts, popts).expect("builds");
+    assert_eq!(line_of(&other), line_of(&placed));
+}
+
+#[test]
+fn an_assembly_reports_the_contacts_inside_one_copy_beside_its_start_overlap() {
+    use crate::model::build::{build_case_assembled, CaseOptions};
+    let tile = nick_tile();
+    let popts = PlacementOptions { kl_family: "P:aform", ..register_opts(false) };
+    let c =
+        build_case_assembled(&tile, &tail_to_tail(), &CaseOptions::new(), popts).expect("builds");
+    let lines = &c.assembly.as_ref().expect("plan").start_lines;
+    let at = |p: &str| lines.iter().position(|l| l.starts_with(p));
+    let (tile_at, overlap_at) = (at("drawn tile: "), at("start overlap"));
+    assert!(tile_at.is_some() && overlap_at.is_some(), "{lines:?}");
+    assert!(tile_at < overlap_at, "{lines:?}");
+    // The fixture's drawing has none: the line says so in the count's own words.
+    let (n, _) = crate::analysis::report::hard_contacts_within(
+        &c.pos_built,
+        &c.pairs,
+        &c.segments,
+        Some(0..c.pos_built.len() / 2),
+    );
+    assert_eq!(n == 0, lines[tile_at.unwrap()].contains("no hard contact"), "{lines:?}");
 }

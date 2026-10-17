@@ -310,3 +310,16 @@ fn a_junction_state_follows_an_edit_or_is_dropped_when_a_step_breaks() {
     // No pivots (the drawn state) stay none.
     assert_eq!(renumber_pivots(&[], &map), Some(Vec::new()));
 }
+
+#[test]
+fn two_replays_of_one_design_in_one_process_never_share_a_folder() {
+    // Parallel replays (tests on one design, two app sessions) each take their own folder, so
+    // neither reads the other's result nor removes the folder under it.
+    let dirs: Vec<std::path::PathBuf> = std::thread::scope(|s| {
+        let h: Vec<_> = (0..8).map(|_| s.spawn(|| replay_dir("6HBC_prog"))).collect();
+        h.into_iter().map(|t| t.join().expect("joins")).collect()
+    });
+    let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
+    assert_eq!(distinct.len(), dirs.len(), "{dirs:?}");
+    assert!(dirs.iter().all(|d| d.to_string_lossy().ends_with("-6HBC_prog")));
+}

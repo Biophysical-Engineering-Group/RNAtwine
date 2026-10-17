@@ -39,6 +39,7 @@ fn a_ring_setup_round_trips_with_its_roles_and_only_its_changed_flags() {
             .collect(),
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let mut roles = Roles::new();
     roles.insert("1".into(), Role::Join);

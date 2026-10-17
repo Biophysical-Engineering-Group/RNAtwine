@@ -401,8 +401,14 @@ pub struct Flags {
     pub stall_kicks: usize,
     /// Standard deviation of each site's displacement in a stall kick, nm.
     pub stall_kick_nm: f64,
-    /// Continue a stalled final relax with curl's exact gradient, before any stall kick.
+    /// Continue a stalled final relax with curl's exact gradient, before any stall kick. Acts
+    /// only under `curl_frozen_axis`: otherwise the gradient already is the exact one.
     pub curl_polish: bool,
+    /// Curl's gradient as the Python computed it: the axis frozen per evaluation and the four
+    /// flanking nucleotides differenced, an approximation of the energy's derivative. Opt-in
+    /// only, off in every shipped set, the legacy one included: one consistent gradient serves
+    /// every flag set (2026-10-17).
+    pub curl_frozen_axis: bool,
     /// From a supplied start shape, skip the start-up stages and run the final relax on the
     /// assembled model at once. Inert when the relax starts from the drawing.
     pub quick_start: bool,
@@ -704,6 +710,7 @@ impl Default for Flags {
             stall_kicks: 3,
             stall_kick_nm: 0.03,
             curl_polish: true,
+            curl_frozen_axis: false,
             quick_start: false,
             junction_state_workers: 0,
             junction_state_cut: 3.0,
@@ -813,10 +820,10 @@ impl Flags {
     /// `crossover_rest_source = "inferred"`, `crossover_unit = "rotate"`,
     /// `stack_fit = "grid"`, `k_stack_scale = 1/30`, `k_diagonal_bend = 459.5`,
     /// `curl_scale = 0.5`, `backbone_wall = false`, `coaxial_seam_stack = false`,
-    /// `kl_flank_motif = false`, with the later terms off.
+    /// `kl_flank_motif = false`, `kl_coax_axis = false`, with the later terms off.
     ///
-    /// Not the shipped default. Every value is pinned rather than inherited, so moving an
-    /// adopted default cannot move this set.
+    /// Not the shipped default. Every value listed is pinned rather than inherited, so moving
+    /// an adopted default cannot move it; a flag not listed takes the adopted default.
     #[must_use]
     pub fn legacy_python() -> Self {
         Self {
@@ -852,6 +859,7 @@ impl Flags {
             stall_kicks: 0,
             stall_kick_nm: 0.03,
             curl_polish: false,
+            curl_frozen_axis: false,
             quick_start: false,
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
@@ -874,6 +882,10 @@ impl Flags {
             steric_relief: false,
             akl_unit: false,
             capsule_chain_local: false,
+            // The legacy KL coaxial restraint is the centroid angle. The axis form came in on
+            // 2026-09-26 with its default on and, unpinned here, moved the legacy 3HT from its
+            // recorded 96.101070 to 98.849294.
+            kl_coax_axis: false,
             // Off: this geometry reads no design export, and the two cage-boundary flags read the
             // export's cages.
             motif_lock: false,
@@ -2181,11 +2193,27 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.boolean().map(|x| f.curl_polish = x),
         help: "pipeline - continues a stalled final relax with curl's exact gradient",
         note: Some(
-            "Curl descends a frozen-axis gradient, an approximation of its energy; where that \
-             approximation is most of the gradient left, the relax stalls. A stalled final relax \
-             (gradient ratio above the converged range) is then continued with the exact gradient, \
-             before any stall kick, and kept on the same rule as a kick. A relax that converges \
-             is never touched.",
+            "Under curl_frozen_axis curl descends a frozen-axis gradient, an approximation of its \
+             energy; where that approximation is most of the gradient left, the relax stalls. A \
+             stalled final relax (gradient ratio above the converged range) is then continued \
+             with the exact gradient, before any stall kick, and kept on the same rule as a kick. \
+             A relax that converges is never touched, and without curl_frozen_axis (every \
+             shipped set) nothing is: the gradient already is the exact one.",
+        ),
+    },
+    FlagSpec {
+        name: "curl_frozen_axis",
+        get: |f| FlagValue::Bool(f.curl_frozen_axis),
+        set: |f, v| v.boolean().map(|x| f.curl_frozen_axis = x),
+        help: "curl - the Python's frozen-axis gradient instead of the energy's own (opt-in)",
+        note: Some(
+            "Curl's gradient is the derivative of its energy: the axis refitted per evaluation \
+             and differentiated through the fit. With this on it is the approximation the \
+             Python descended, the axis frozen per evaluation and only the four flanking \
+             nucleotides differenced; a relax descending it can stall where the approximation is \
+             most of what is left (curl_polish then continues it with the exact difference). \
+             Off in every shipped set, the legacy one included; kept for comparison with the \
+             Python.",
         ),
     },
     FlagSpec {
@@ -2209,10 +2237,10 @@ pub static FLAGS: &[FlagSpec] = &[
         set: |f, v| v.float().map(|x| f.curl_scale = x),
         help: "CurlTerm scale",
         note: Some(
-            "HAZARD, not a preference: CurlTerm's frozen-axis finite-difference gradient is NOT \
-             conservative, so a line search assuming g.d < 0 implies descent can stall. Raising \
-             this makes an abnormal termination more likely — check the termination label, not \
-             only the energy. The adopted 0.05 (units::CURL_SCALE) was tuned against deposited \
+            "Under curl_frozen_axis (opt-in) CurlTerm's frozen-axis finite-difference gradient \
+             is NOT conservative, so a line search assuming g.d < 0 implies descent can stall, \
+             and raising this makes an abnormal termination more likely; otherwise the gradient \
+             is the energy's own. The adopted 0.05 (units::CURL_SCALE) was tuned against deposited \
              structures together with k_stack_scale and k_diagonal_bend, and halved from 0.1 on \
              a screen against 7PTL, 7PTK and EMD-13592; the legacy value is 0.5. Curl \
              must still outprice propeller rather than silence it: K_CURL * curl_scale stays \
@@ -2522,7 +2550,9 @@ pub static FLAGS: &[FlagSpec] = &[
              aform. A declaration of hih needs one hairpin-loop half and one strand half, and \
              either four-pair family is refused when the loop's context fits the other. A \
              declaration decides a loop of four pairs or fewer whatever kl_context_select reads, \
-             so a loop whose context fits no family can still be built. aform cages the loop as \
+             so a loop whose context fits no family can still be built. A four-pair family \
+             declared on a longer loop, or on a join on the plain duplex register, is refused, \
+             and so is any declaration under a template other than motif. aform cages the loop as \
              an ideal A-form helix of its own length, registered and tested on it at the default \
              tolerance, with no stem welded: any loop of any length or context may be declared \
              on it, and nothing else chooses it. A key naming no loop or site of the design is \
@@ -3616,7 +3646,12 @@ impl Config {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let p = path.as_ref();
         let text = std::fs::read_to_string(p).map_err(|e| Error::io(p, e))?;
-        Self::from_toml(&text)
+        let mut c = Self::from_toml(&text)?;
+        // A copy's own design is named relative to the config, as the config is moved with it.
+        if let (Some(a), Some(dir)) = (c.assembly.as_mut(), p.parent()) {
+            a.resolve_copy_designs(dir);
+        }
+        Ok(c)
     }
 
     /// Parse TOML text already in hand.

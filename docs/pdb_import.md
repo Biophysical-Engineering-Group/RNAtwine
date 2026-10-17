@@ -557,6 +557,13 @@ it in the import panel. The manifest's `[rebuild]` table records `severe_clashes
 prints the warning before it solves (`import::untrustworthy_input`). Clean rebuilds of designs
 and deposits read 0-13 per 1000 nt, and the one ROAD build that interpenetrates reads 529.
 
+**Which helices.** Under the table `import` also names the parts of the coarse model drawn
+through each other: every hard contact (under `CLASH_HARD_NM` = 0.45 nm, the report's own
+exclusions) grouped by the stems it joins, each stem by its two strands' ranges, or by a run of
+unpaired nucleotides (`report::hard_contacts_within`, `Comparison::coarse_contacts`). The
+ZigZag-B-2X design (an RNAbuild import) reads 83 at its drawing (`validate`), 30 of them between
+stem 157-177/185-205 and stem 239-249/259-269.
+
 ## Source numbering (`rnatwine-run/src/source_numbering.rs`)
 
 `export-pdb --source-numbering`, and `relax --pdb ... --source-numbering`, write the input's
@@ -568,6 +575,14 @@ superposition. A PDB refuses chain IDs longer than one character and residue num
 four columns, so write `.cif` for those. A design imported from an oxRNA configuration has no
 input numbering (its `origin` entries are `config N`), so its exports keep their own numbering
 and the option has nothing to apply.
+
+An assembly of an imported design is numbered copy by copy, a chain per copy
+(`SourceNumbering::for_copies`). Copy 0 keeps the input's chain IDs, so it still overlays the
+input residue for residue. Each later copy takes fresh IDs, one per input chain in the order
+the input names them, drawn from `A`-`Z`, `a`-`z`, `0`-`9` past the IDs copy 0 holds, and keeps
+the input's residue numbers. After 62 one-character IDs the pool goes on in two letters (`AA`,
+`AB`, ...), which only `.cif` holds. Every ligand is carried for every copy, by that copy's
+pocket from copy 0's built sites (the frame the ligand was read in), under that copy's chain.
 
 ## Manifest (`<name>.import.toml`)
 

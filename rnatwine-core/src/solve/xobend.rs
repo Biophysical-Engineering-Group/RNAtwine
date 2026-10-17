@@ -3,7 +3,10 @@
 //! One record per helix per crossover: the axis over the [`LEV`] steps before the crossover
 //! pair against the [`LEV`] after, read in the plane toward the partner helix's pair, held
 //! harmonically about [`XO_BEND_REST_DEG`]. Axes are rung-difference combs as in
-//! `solve::curvature`; the gradient is a central difference over the record's 20 nucleotides.
+//! `solve::curvature`, and a record whose comb cross products are ill-conditioned fades toward
+//! its worst case ([`reading_weighted`], [`XoBendTerm::e_max`]): a degenerate reading is a
+//! barrier, never an escape; the gradient is a central difference over the
+//! record's 20 nucleotides.
 //! The after-axis starts at the crossover pair, so a sharp kink there reads larger than its
 //! angle (about 1.7x at 10 degrees); the rest was measured on this same reading.
 //!
@@ -110,30 +113,50 @@ fn unit(v: Vec3) -> Vec3 {
 }
 
 /// Rung-difference axis over pairs `lo..=hi` of a record's local points (pair `t` is points
-/// `2t`, `2t + 1`): the normalized sum of unit cross products of consecutive rung differences.
-fn axis(x: &[Vec3], lo: usize, hi: usize) -> Vec3 {
+/// `2t`, `2t + 1`): the normalized sum of unit cross products of consecutive rung differences,
+/// and the product of their conditioning tapers. A cross product near zero has no direction (it
+/// reverses through zero), so each is tapered on its norm as the curvature term's window axes
+/// are ([`crate::solve::curvature::AXIS_COND_LO`], [`crate::solve::curvature::AXIS_COND_HI`],
+/// in units of [`crate::solve::curvature::AXIS_CROSS_AFORM_NM2`]).
+fn axis(x: &[Vec3], lo: usize, hi: usize) -> (Vec3, f64) {
     let rung = |t: usize| sub(x[2 * t + 1], x[2 * t]);
     let mut s = [0.0; 3];
+    let mut w = 1.0;
     for t in lo..hi - 1 {
         let g0 = sub(rung(t + 1), rung(t));
         let g1 = sub(rung(t + 2), rung(t + 1));
-        s = add(s, unit(cross(g0, g1)));
+        let c = cross(g0, g1);
+        w *= crate::solve::curvature::cond_taper(
+            norm(c) / crate::solve::curvature::AXIS_CROSS_AFORM_NM2,
+        )
+        .0;
+        s = add(s, unit(c));
     }
-    unit(s)
+    (unit(s), w)
 }
 
 /// The bend toward the partner, radians, from a record's local points: its own pairs, then the
 /// partner pair's two nucleotides.
 #[must_use]
 pub fn reading(x: &[Vec3]) -> f64 {
-    let u1 = axis(x, 0, LEV);
-    let u2 = axis(x, LEV, 2 * LEV);
+    reading_weighted(x).0
+}
+
+/// [`reading`] and the weight the record carries: the product of both axes' tapers, 0 where a
+/// comb cross product is under [`crate::solve::curvature::AXIS_COND_LO`] (the axis is not
+/// determined there and the reading jumps; the record is priced at its worst case,
+/// [`XoBendTerm::e_max`]), 1 where every one is at least
+/// [`crate::solve::curvature::AXIS_COND_HI`].
+#[must_use]
+pub fn reading_weighted(x: &[Vec3]) -> (f64, f64) {
+    let (u1, w1) = axis(x, 0, LEV);
+    let (u2, w2) = axis(x, LEV, 2 * LEV);
     let mid = |a: Vec3, b: Vec3| scale(add(a, b), 0.5);
     let own = mid(x[2 * LEV], x[2 * LEV + 1]);
     let par = mid(x[2 * N_PAIRS], x[2 * N_PAIRS + 1]);
     let n0 = sub(par, own);
     let n = unit(sub(n0, scale(u1, dot(n0, u1))));
-    dot(u2, n).atan2(dot(u2, u1))
+    (dot(u2, n).atan2(dot(u2, u1)), w1 * w2)
 }
 
 impl XoBendTerm {
@@ -145,6 +168,15 @@ impl XoBendTerm {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.recs.is_empty()
+    }
+
+    /// A record's worst-case energy: at the reading farthest from the rest, a half-turn plus
+    /// the rest's own offset (the reading spans `(-pi, pi]`, the deviation is not wrapped), the
+    /// value a record whose axes are not determined is priced at.
+    #[must_use]
+    pub fn e_max(&self) -> f64 {
+        let d = std::f64::consts::PI + self.rest.abs();
+        0.5 * self.k * d * d
     }
 
     #[must_use]
@@ -170,6 +202,31 @@ impl XoBendTerm {
         (x, id)
     }
 
+    /// Records at a conditioning barrier ([`crate::solve::barrier`]): a comb cross product under
+    /// [`crate::solve::curvature::AXIS_COND_HI`] A-form units.
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        let mut t = crate::solve::barrier::BarrierTally::new("xo_bend");
+        let hi = crate::solve::curvature::AXIS_COND_HI;
+        for r in &self.recs {
+            let (x, _) = Self::local(pos, r);
+            let rung = |k: usize| sub(x[2 * k + 1], x[2 * k]);
+            let mut v = Vec::with_capacity(6);
+            for (lo, top) in [(0, LEV), (LEV, 2 * LEV)] {
+                for k in lo..top - 1 {
+                    let c = cross(sub(rung(k + 1), rung(k)), sub(rung(k + 2), rung(k + 1)));
+                    v.push((
+                        "comb_cross_aform",
+                        norm(c) / crate::solve::curvature::AXIS_CROSS_AFORM_NM2,
+                        hi,
+                    ));
+                }
+            }
+            t.record(&v);
+        }
+        t.finish()
+    }
+
     /// Each record's bend toward its partner at `pos`, degrees.
     #[must_use]
     pub fn readings_deg(&self, pos: &Positions) -> Vec<f64> {
@@ -183,21 +240,50 @@ impl crate::solve::Term for XoBendTerm {
     }
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
+        let e_max = self.e_max();
         let mut e = 0.0;
         for r in &self.recs {
             let (mut x, id) = Self::local(pos, r);
-            let d = reading(&x) - self.rest;
-            e += 0.5 * self.k * d * d;
-            let coef = self.k * d;
+            let (rd, w) = reading_weighted(&x);
+            if w == 0.0 {
+                // Undetermined: the worst case, no force (the weight is flat at 0).
+                e += e_max;
+                continue;
+            }
+            let d = rd - self.rest;
+            if w == 1.0 {
+                // Untapered: priced exactly as without the taper.
+                e += 0.5 * self.k * d * d;
+                let coef = self.k * d;
+                for s in 0..x.len() {
+                    for c in 0..3 {
+                        let x0 = x[s][c];
+                        x[s][c] = x0 + self.h;
+                        let fp = reading(&x);
+                        x[s][c] = x0 - self.h;
+                        let fm = reading(&x);
+                        x[s][c] = x0;
+                        grad[id[s] * 3 + c] += coef * (fp - fm) / (2.0 * self.h);
+                    }
+                }
+                continue;
+            }
+            // In the taper: the record's whole energy, faded toward its worst case, differenced.
+            let f = |x: &[Vec3]| {
+                let (rd, w) = reading_weighted(x);
+                let d = rd - self.rest;
+                w * 0.5 * self.k * d * d + (1.0 - w) * e_max
+            };
+            e += w * 0.5 * self.k * d * d + (1.0 - w) * e_max;
             for s in 0..x.len() {
                 for c in 0..3 {
                     let x0 = x[s][c];
                     x[s][c] = x0 + self.h;
-                    let fp = reading(&x);
+                    let fp = f(&x);
                     x[s][c] = x0 - self.h;
-                    let fm = reading(&x);
+                    let fm = f(&x);
                     x[s][c] = x0;
-                    grad[id[s] * 3 + c] += coef * (fp - fm) / (2.0 * self.h);
+                    grad[id[s] * 3 + c] += (fp - fm) / (2.0 * self.h);
                 }
             }
         }

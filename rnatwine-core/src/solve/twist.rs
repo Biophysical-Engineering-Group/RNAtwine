@@ -98,9 +98,20 @@ impl TwistAxis {
 /// Minimum stack length to restrain, bp (a 2-bp step has a poorly defined axis).
 pub const MIN_STACK_BP: usize = 3;
 
-/// Perpendicular rung length below which a step is degenerate and exerts no force, nm: twist
-/// is undefined there and the analytic gradient diverges.
-pub const TWIST_DEGENERATE_PERP_NM: f64 = 0.005;
+/// Length at and below which one of the three vectors a step's twist is read from leaves it
+/// undefined, nm: either rung's component perpendicular to the chord, or the chord itself. A
+/// step with any of the three this short is priced at its worst case ([`TwistTerm::e_max`]) and
+/// exerts no force; `d(phi)/d(v)` is
+/// `1/|v_perp|` for a rung and grows as `1/|u|` for the chord, so each is tapered on its own
+/// length, not on a product another vector can hold up.
+pub const TWIST_COND_LO_NM: f64 = 0.05;
+
+/// Length at and above which each of the three is priced at full stiffness, nm: below every
+/// rung's perpendicular length (0.328 nm at least) and every chord (0.248 nm at least) over
+/// 136,632 rungs of the healthy regression and fixture geometries (relaxed, built and relaxed +
+/// 0.05 nm), so none is tapered there; the steps tapered are rungs turned onto the chord (down to
+/// 0.001 nm, on three 24-copy chains, a 24-tile tube and one fixture) and collapsed chords.
+pub const TWIST_COND_HI_NM: f64 = 0.20;
 
 /// Asymmetry between under- and overtwist (`1.0` symmetric), multiplying the undertwist side
 /// only: undertwisting opens backbone separation, overtwist merely shortens the helix.
@@ -248,9 +259,41 @@ pub fn twist_steps(
     out
 }
 
-/// Signed rotation from rung `v1` to `v2` about the chord `u`, and `d(phi)/d(v1, v2, u)`;
-/// `None` gradient at a degenerate step (do not substitute a reciprocal floor on `1/den`).
-fn rotation_about(v1: Vec3, v2: Vec3, u: Vec3) -> (f64, Option<[Vec3; 3]>) {
+/// Smoothstep taper on one vector's length, and its derivative: 0 at and below
+/// [`TWIST_COND_LO_NM`], 1 at and above [`TWIST_COND_HI_NM`], C1 at both. Also the crossover
+/// arms' ([`crate::solve::crossover::XO_ARM_COND_LO_NM`]).
+pub(crate) fn cond_taper(len: f64) -> (f64, f64) {
+    if len <= TWIST_COND_LO_NM {
+        return (0.0, 0.0);
+    }
+    if len >= TWIST_COND_HI_NM {
+        return (1.0, 0.0);
+    }
+    let span = TWIST_COND_HI_NM - TWIST_COND_LO_NM;
+    let x = (len - TWIST_COND_LO_NM) / span;
+    (x * x * (3.0 - 2.0 * x), 6.0 * x * (1.0 - x) / span)
+}
+
+/// One step's twist read: the angle, the weight its energy is priced at (the product of the
+/// tapers on its two perpendicular rungs and its chord), and the gradient of each in the
+/// read's `N` sites. Both gradients are zero where the weight is zero, and `dweight` is zero
+/// where it is one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepRead<const N: usize> {
+    /// Signed rotation from the first rung to the second about the chord, radians.
+    pub phi: f64,
+    /// Conditioning weight in `[0, 1]`.
+    pub weight: f64,
+    /// `d(phi)/d(site)`.
+    pub dphi: [Vec3; N],
+    /// `d(weight)/d(site)`.
+    pub dweight: [Vec3; N],
+}
+
+/// Signed rotation from rung `v1` to `v2` about the chord `u`, its conditioning weight, and the
+/// derivatives of both in `(v1, v2, u)`; zero derivatives at weight zero (do not substitute a
+/// reciprocal floor on `1/den`).
+fn rotation_about(v1: Vec3, v2: Vec3, u: Vec3) -> (f64, f64, [Vec3; 3], [Vec3; 3]) {
     let un = norm(u);
     let uh = scale(u, 1.0 / un);
     let cx = cross(v1, v2);
@@ -260,22 +303,32 @@ fn rotation_about(v1: Vec3, v2: Vec3, u: Vec3) -> (f64, Option<[Vec3; 3]>) {
     let c = crate::geom::dot(v1, v2) - d1 * d2;
     let phi = s.atan2(c);
 
-    let den = s * s + c * c;
-    // `sqrt(den)` is the perpendicular rung length: the singular case.
-    let perp = den.max(0.0).sqrt();
-    if perp < TWIST_DEGENERATE_PERP_NM {
-        return (phi, None);
+    // Each rung's component perpendicular to the chord, and the chord: the three lengths the
+    // read is conditioned on.
+    let p1 = sub(v1, scale(uh, d1));
+    let p2 = sub(v2, scale(uh, d2));
+    let (q1, q2) = (norm(p1), norm(p2));
+    let (t1, dt1) = cond_taper(q1);
+    let (t2, dt2) = cond_taper(q2);
+    let (tu, dtu) = cond_taper(un);
+    let weight = t1 * t2 * tu;
+    let zero = [[0.0; 3]; 3];
+    if weight == 0.0 {
+        return (phi, 0.0, zero, zero);
     }
-    let w = 1.0 / den;
 
+    // `den = |p1|^2 |p2|^2`, bounded below by `TWIST_COND_LO_NM^4` wherever the weight is not
+    // zero.
+    let den = s * s + c * c;
+    let inv_den = 1.0 / den;
     let ds_v1 = cross(v2, uh);
     let ds_v2 = cross(uh, v1);
     let ds_uh = cx;
     let dc_v1 = sub(v2, scale(uh, d2));
     let dc_v2 = sub(v1, scale(uh, d1));
     let dc_uh = scale(crate::linalg::add(scale(v2, d1), scale(v1, d2)), -1.0);
-    let kk = c * w;
-    let ll = s * w;
+    let kk = c * inv_den;
+    let ll = s * inv_den;
     let comb = |dsx: Vec3, dcx: Vec3| -> Vec3 {
         [kk * dsx[0] - ll * dcx[0], kk * dsx[1] - ll * dcx[1], kk * dsx[2] - ll * dcx[2]]
     };
@@ -285,7 +338,20 @@ fn rotation_about(v1: Vec3, v2: Vec3, u: Vec3) -> (f64, Option<[Vec3; 3]>) {
     // uh = u/|u|  ->  d/du = (I - uh uh^T)/|u|
     let proj = crate::geom::dot(dphi_uh, uh);
     let dphi_u = scale(sub(dphi_uh, scale(uh, proj)), 1.0 / un);
-    (phi, Some([dphi_v1, dphi_v2, dphi_u]))
+    let dphi = [dphi_v1, dphi_v2, dphi_u];
+    if weight == 1.0 {
+        return (phi, 1.0, dphi, zero);
+    }
+
+    // d|p|/dv = p/|p|; d|p|/du = -(v . uh) p / (|p| |u|) (p is perpendicular to uh); d|u|/du = uh.
+    let (w1, w2, wu) = (dt1 * t2 * tu, t1 * dt2 * tu, t1 * t2 * dtu);
+    let dw_v1 = scale(p1, w1 / q1);
+    let dw_v2 = scale(p2, w2 / q2);
+    let dw_u = crate::linalg::add(
+        crate::linalg::add(scale(p1, -w1 * d1 / (q1 * un)), scale(p2, -w2 * d2 / (q2 * un))),
+        scale(uh, wu),
+    );
+    (phi, weight, dphi, [dw_v1, dw_v2, dw_u])
 }
 
 /// Half the difference of two pair midpoints, `mid(hi) - mid(lo)`, from four site rows.
@@ -297,29 +363,52 @@ fn midpoint_chord(lo_a: Vec3, lo_b: Vec3, hi_a: Vec3, hi_b: Vec3) -> Vec3 {
     ]
 }
 
-/// Twist angle of one step about its midpoint chord, and `d(phi)/d(position)` for its four
-/// nucleotides (all zero at a degenerate step).
+/// Site gradients of a read whose rungs are `b - a` for each pair and whose chord is
+/// `mid(hi) - mid(lo)`: `-d/dv1, d/dv1, -d/dv2, d/dv2` on the rung sites and `-+ d/du / 2` on
+/// the chord ends, in the order [`phi_and_grad`] (chord ends on the rung pairs, summed) or
+/// [`phi_and_grad_one_turn`] (chord ends as four more slots) uses.
+fn midpoint_sites(d: [Vec3; 3]) -> [Vec3; 4] {
+    let [dv1, dv2, du] = d;
+    // v1 = b1 - a1, v2 = b2 - a2, u = (a2 + b2)/2 - (a1 + b1)/2
+    let half = scale(du, 0.5);
+    [
+        scale(crate::linalg::add(dv1, half), -1.0), // a1: -dphi_v1 - half
+        sub(dv1, half),                             // b1
+        sub(half, dv2),                             // a2: -dphi_v2 + half
+        crate::linalg::add(dv2, half),              // b2
+    ]
+}
+
+/// As [`midpoint_sites`] for the one-turn read's eight sites
+/// `(a1, b1, a2, b2, lo_a, lo_b, hi_a, hi_b)`.
+fn one_turn_sites(d: [Vec3; 3]) -> [Vec3; 8] {
+    let [dv1, dv2, du] = d;
+    // v1 = b1 - a1, v2 = b2 - a2, u = (hi_a + hi_b)/2 - (lo_a + lo_b)/2
+    let half = scale(du, 0.5);
+    let neg_half = scale(half, -1.0);
+    [
+        scale(dv1, -1.0), // a1
+        dv1,              // b1
+        scale(dv2, -1.0), // a2
+        dv2,              // b2
+        neg_half,         // lo_a
+        neg_half,         // lo_b
+        half,             // hi_a
+        half,             // hi_b
+    ]
+}
+
+/// Twist read of one step about its midpoint chord, with gradients for its four nucleotides
+/// (all zero where the weight is).
 #[must_use]
-pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> (f64, [Vec3; 4]) {
+pub fn phi_and_grad(pos: &Positions, step: TwistStep) -> StepRead<4> {
     let (i_a1, i_b1, i_a2, i_b2) = step;
     let (a1, b1, a2, b2) = (pos.row(i_a1), pos.row(i_b1), pos.row(i_a2), pos.row(i_b2));
     let v1 = sub(b1, a1);
     let v2 = sub(b2, a2);
     let u = midpoint_chord(a1, b1, a2, b2);
-    let (phi, d) = rotation_about(v1, v2, u);
-    let Some([dphi_v1, dphi_v2, dphi_u]) = d else {
-        return (phi, [[0.0; 3]; 4]);
-    };
-
-    // v1 = b1 - a1, v2 = b2 - a2, u = (a2 + b2)/2 - (a1 + b1)/2
-    let half = scale(dphi_u, 0.5);
-    let g = [
-        scale(crate::linalg::add(dphi_v1, half), -1.0), // a1: -dphi_v1 - half
-        sub(dphi_v1, half),                             // b1
-        sub(half, dphi_v2),                             // a2: -dphi_v2 + half
-        crate::linalg::add(dphi_v2, half),              // b2
-    ];
-    (phi, g)
+    let (phi, weight, dphi, dweight) = rotation_about(v1, v2, u);
+    StepRead { phi, weight, dphi: midpoint_sites(dphi), dweight: midpoint_sites(dweight) }
 }
 
 /// One step with its one-turn chord: the rung step, then the `lo` and `hi` pairs whose midpoints end the chord.
@@ -378,34 +467,17 @@ pub fn one_turn_steps_with_len(
     out
 }
 
-/// Twist angle of one step about its one-turn chord, and `d(phi)/d(position)` for its eight
-/// sites `(a1, b1, a2, b2, lo_a, lo_b, hi_a, hi_b)`; coinciding slots are summed by the caller.
+/// Twist read of one step about its one-turn chord, with gradients for its eight sites
+/// `(a1, b1, a2, b2, lo_a, lo_b, hi_a, hi_b)`; coinciding slots are summed by the caller.
 #[must_use]
-pub fn phi_and_grad_one_turn(pos: &Positions, step: ChordStep) -> (f64, [Vec3; 8]) {
+pub fn phi_and_grad_one_turn(pos: &Positions, step: ChordStep) -> StepRead<8> {
     let ((i_a1, i_b1, i_a2, i_b2), (i_la, i_lb), (i_ha, i_hb)) = step;
     let (a1, b1, a2, b2) = (pos.row(i_a1), pos.row(i_b1), pos.row(i_a2), pos.row(i_b2));
     let v1 = sub(b1, a1);
     let v2 = sub(b2, a2);
     let u = midpoint_chord(pos.row(i_la), pos.row(i_lb), pos.row(i_ha), pos.row(i_hb));
-    let (phi, d) = rotation_about(v1, v2, u);
-    let Some([dphi_v1, dphi_v2, dphi_u]) = d else {
-        return (phi, [[0.0; 3]; 8]);
-    };
-
-    // v1 = b1 - a1, v2 = b2 - a2, u = (hi_a + hi_b)/2 - (lo_a + lo_b)/2
-    let half = scale(dphi_u, 0.5);
-    let neg_half = scale(half, -1.0);
-    let g = [
-        scale(dphi_v1, -1.0), // a1
-        dphi_v1,              // b1
-        scale(dphi_v2, -1.0), // a2
-        dphi_v2,              // b2
-        neg_half,             // lo_a
-        neg_half,             // lo_b
-        half,                 // hi_a
-        half,                 // hi_b
-    ];
-    (phi, g)
+    let (phi, weight, dphi, dweight) = rotation_about(v1, v2, u);
+    StepRead { phi, weight, dphi: one_turn_sites(dphi), dweight: one_turn_sites(dweight) }
 }
 
 /// Restraint on per-step twist, resting at the built geometry; `under_penalty > 1` stiffens
@@ -446,7 +518,7 @@ impl TwistTerm {
         under_penalty: f64,
     ) -> Self {
         let steps = twist_steps(segments, exclude_pairs, min_bp);
-        let phi0 = steps.iter().map(|&s| phi_and_grad(pos_built, s).0).collect();
+        let phi0 = steps.iter().map(|&s| phi_and_grad(pos_built, s).phi).collect();
         Self {
             steps,
             k: k * scale_factor,
@@ -496,8 +568,10 @@ impl TwistTerm {
             },
             TwistAxis::OneTurn => {
                 let with_len = one_turn_steps_with_len(segments, exclude_pairs, min_bp);
-                let phi0 =
-                    with_len.iter().map(|&(s, _)| phi_and_grad_one_turn(pos_built, s).0).collect();
+                let phi0 = with_len
+                    .iter()
+                    .map(|&(s, _)| phi_and_grad_one_turn(pos_built, s).phi)
+                    .collect();
                 let steps = with_len.iter().map(|&((s, _, _), _)| s).collect();
                 let chords = with_len.iter().map(|&((_, lo, hi), _)| (lo, hi)).collect();
                 let k_scale = with_len.iter().map(|&(_, n)| short_stack_gain(n).powi(-2)).collect();
@@ -525,27 +599,32 @@ impl TwistTerm {
         self.k_scale.extend(other.k_scale);
     }
 
-    /// Twist angle of step `idx` and its gradient as `(site, d(phi)/d(site))` slots; `n` slots are valid.
-    fn step_phi_grad(&self, pos: &Positions, idx: usize) -> (f64, [(usize, Vec3); 8], usize) {
+    /// Twist read of step `idx`: its angle, its weight, and `(site, d(phi)/d(site),
+    /// d(weight)/d(site))` slots; `n` slots are valid.
+    fn step_phi_grad(
+        &self,
+        pos: &Positions,
+        idx: usize,
+    ) -> (f64, f64, [(usize, Vec3, Vec3); 8], usize) {
         let step = self.steps[idx];
-        let mut slots = [(0usize, [0.0; 3]); 8];
+        let mut slots = [(0usize, [0.0; 3], [0.0; 3]); 8];
         match self.axis {
             TwistAxis::Midpoint => {
-                let (phi, g) = phi_and_grad(pos, step);
+                let r = phi_and_grad(pos, step);
                 let nts = [step.0, step.1, step.2, step.3];
-                for (slot, (&nt, &gi)) in slots.iter_mut().zip(nts.iter().zip(g.iter())) {
-                    *slot = (nt, gi);
+                for (k, slot) in slots.iter_mut().take(4).enumerate() {
+                    *slot = (nts[k], r.dphi[k], r.dweight[k]);
                 }
-                (phi, slots, 4)
+                (r.phi, r.weight, slots, 4)
             }
             TwistAxis::OneTurn => {
                 let (lo, hi) = self.chords[idx];
-                let (phi, g) = phi_and_grad_one_turn(pos, (step, lo, hi));
+                let r = phi_and_grad_one_turn(pos, (step, lo, hi));
                 let nts = [step.0, step.1, step.2, step.3, lo.0, lo.1, hi.0, hi.1];
-                for (slot, (&nt, &gi)) in slots.iter_mut().zip(nts.iter().zip(g.iter())) {
-                    *slot = (nt, gi);
+                for (k, slot) in slots.iter_mut().enumerate() {
+                    *slot = (nts[k], r.dphi[k], r.dweight[k]);
                 }
-                (phi, slots, 8)
+                (r.phi, r.weight, slots, 8)
             }
         }
     }
@@ -553,10 +632,10 @@ impl TwistTerm {
     /// Twist angle of step `idx`, radians.
     fn step_phi(&self, pos: &Positions, idx: usize) -> f64 {
         match self.axis {
-            TwistAxis::Midpoint => phi_and_grad(pos, self.steps[idx]).0,
+            TwistAxis::Midpoint => phi_and_grad(pos, self.steps[idx]).phi,
             TwistAxis::OneTurn => {
                 let (lo, hi) = self.chords[idx];
-                phi_and_grad_one_turn(pos, (self.steps[idx], lo, hi)).0
+                phi_and_grad_one_turn(pos, (self.steps[idx], lo, hi)).phi
             }
         }
     }
@@ -617,6 +696,36 @@ impl TwistTerm {
             .collect()
     }
 
+    /// Steps at a conditioning barrier ([`crate::solve::barrier`]): a rung's length
+    /// perpendicular to the chord, or the chord's, under [`TWIST_COND_HI_NM`].
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        let mut t = crate::solve::barrier::BarrierTally::new("twist");
+        for idx in 0..self.steps.len() {
+            let (i_a1, i_b1, i_a2, i_b2) = self.steps[idx];
+            let (a1, b1, a2, b2) = (pos.row(i_a1), pos.row(i_b1), pos.row(i_a2), pos.row(i_b2));
+            let (v1, v2) = (sub(b1, a1), sub(b2, a2));
+            let u = match self.axis {
+                TwistAxis::Midpoint => midpoint_chord(a1, b1, a2, b2),
+                TwistAxis::OneTurn => {
+                    let (lo, hi) = self.chords[idx];
+                    midpoint_chord(pos.row(lo.0), pos.row(lo.1), pos.row(hi.0), pos.row(hi.1))
+                }
+            };
+            let un = norm(u);
+            let (q1, q2) = if un > 0.0 {
+                let uh = scale(u, 1.0 / un);
+                let perp = |v: Vec3| norm(sub(v, scale(uh, crate::geom::dot(v, uh))));
+                (perp(v1), perp(v2))
+            } else {
+                (0.0, 0.0)
+            };
+            let hi = TWIST_COND_HI_NM;
+            t.record(&[("rung_perp_nm", q1, hi), ("rung_perp_nm", q2, hi), ("chord_nm", un, hi)]);
+        }
+        t.finish()
+    }
+
     /// Energy and gradient, allocating the gradient (the solver uses [`Self::accumulate`]).
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
@@ -625,38 +734,73 @@ impl TwistTerm {
         (e, g)
     }
 
+    /// Step `idx`'s energy at the wrapped deviation `d` and `dE/d|d|`.
+    fn step_energy(&self, idx: usize, d: f64) -> (f64, f64) {
+        let scale = self.k_scale.get(idx).copied().unwrap_or(1.0);
+        let k_step = self.k * scale;
+        let kk = if d < 0.0 { k_step * self.under_penalty } else { k_step };
+        match self.band {
+            None => (0.5 * kk * d * d, kk * d.abs()),
+            Some(b) => {
+                // The gain carries the band edge and wall stiffness into this step's coordinate (edge UP by
+                // the gain, stiffness DOWN by its square); read from the gain, not `k_scale`, which is empty
+                // under the midpoint chord.
+                let gain = self.obs_gain(idx);
+                let kw = b.k_wall / (gain * gain) * if d < 0.0 { self.under_penalty } else { 1.0 };
+                banded(d, kk, b.half_width(d) * gain, kw)
+            }
+        }
+    }
+
+    /// Step `idx`'s worst-case energy: its energy a half-turn from its built twist, on the
+    /// costlier side (undertwist under a penalty above 1), the value a step whose read is not
+    /// determined is priced at.
+    #[must_use]
+    pub fn e_max(&self, idx: usize) -> f64 {
+        let pi = std::f64::consts::PI;
+        self.step_energy(idx, -pi).0.max(self.step_energy(idx, pi).0)
+    }
+
     /// Energy, writing the gradient into a zeroed `3N` buffer. The deviation is wrapped before
-    /// squaring, and the asymmetric branch stays C1 at `d = 0`.
+    /// squaring, and the asymmetric branch stays C1 at `d = 0`. A step whose read is not
+    /// determined fades toward its worst case: `E = w E(d) + (1 - w) e_max`, `w` its read's
+    /// weight ([`TWIST_COND_LO_NM`], [`TWIST_COND_HI_NM`]) and `e_max` [`Self::e_max`], so a step
+    /// whose rung lies along its chord, or whose chord has collapsed, is a barrier, never an
+    /// escape, and one entering the taper does so continuously.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.steps.is_empty() {
             return 0.0;
         }
         let mut e = 0.0;
         for idx in 0..self.steps.len() {
-            let (phi, slots, n) = self.step_phi_grad(pos, idx);
+            let (phi, weight, slots, n) = self.step_phi_grad(pos, idx);
+            if weight == 0.0 {
+                // Undetermined: the worst case, no force (the weight is flat at 0).
+                e += self.e_max(idx);
+                continue;
+            }
             let raw = phi - self.phi0[idx];
             let d = raw.sin().atan2(raw.cos());
-            let scale = self.k_scale.get(idx).copied().unwrap_or(1.0);
-            let k_step = self.k * scale;
-            let kk = if d < 0.0 { k_step * self.under_penalty } else { k_step };
-            let (e_step, de) = match self.band {
-                None => (0.5 * kk * d * d, kk * d.abs()),
-                Some(b) => {
-                    // The gain carries the band edge and wall stiffness into this step's coordinate (edge UP by
-                    // the gain, stiffness DOWN by its square); read from the gain, not `k_scale`, which is empty
-                    // under the midpoint chord.
-                    let gain = self.obs_gain(idx);
-                    let kw =
-                        b.k_wall / (gain * gain) * if d < 0.0 { self.under_penalty } else { 1.0 };
-                    banded(d, kk, b.half_width(d) * gain, kw)
-                }
-            };
-            e += e_step;
+            let (e_step, de) = self.step_energy(idx, d);
             let coef = de * d.signum();
             // Slots sharing a site (a chord end on a rung pair) sum, as the chain rule requires.
-            for &(nt, dphi) in &slots[..n] {
-                for c in 0..3 {
-                    g[nt * 3 + c] += coef * dphi[c];
+            if weight == 1.0 {
+                // Untapered: the step exactly as it is priced without the taper.
+                e += e_step;
+                for &(nt, dphi, _) in &slots[..n] {
+                    for c in 0..3 {
+                        g[nt * 3 + c] += coef * dphi[c];
+                    }
+                }
+            } else {
+                let e_max = self.e_max(idx);
+                e += weight * e_step + (1.0 - weight) * e_max;
+                let wc = weight * coef;
+                let de_dw = e_step - e_max;
+                for &(nt, dphi, dw) in &slots[..n] {
+                    for c in 0..3 {
+                        g[nt * 3 + c] += wc * dphi[c] + de_dw * dw[c];
+                    }
                 }
             }
         }

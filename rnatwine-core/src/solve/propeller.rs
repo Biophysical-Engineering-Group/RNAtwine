@@ -29,6 +29,15 @@ pub const MIN_STACK_BP: usize = 6;
 /// Finite-difference step, nm.
 pub const PROPELLER_FD_H: f64 = 1e-5;
 
+/// Length, nm, at and below which a propeller record's angle is not determined: either pair
+/// vector perpendicular to the shaft, or (live shaft) the step between the two pairs' midpoints
+/// the shaft is read from. Twist's threshold ([`crate::solve::twist::TWIST_COND_LO_NM`]).
+pub const PROPELLER_COND_LO_NM: f64 = crate::solve::twist::TWIST_COND_LO_NM;
+
+/// Length, nm, at and above which the record is fully determined
+/// ([`crate::solve::twist::TWIST_COND_HI_NM`]).
+pub const PROPELLER_COND_HI_NM: f64 = crate::solve::twist::TWIST_COND_HI_NM;
+
 /// Smoothing window for the stack-axis fit, bp — one helical turn.
 pub const STACK_AXIS_WINDOW_BP: usize = 11;
 
@@ -301,21 +310,61 @@ impl PropellerTerm {
             .collect()
     }
 
-    /// Per-record energy for every record.
+    /// Record `r`'s conditioning about shaft `ax`: the product of C1 tapers on the lengths
+    /// of its two pair vectors perpendicular to the shaft and, under the live shaft, on the
+    /// step between the two pairs' midpoints the shaft is read from
+    /// ([`PROPELLER_COND_LO_NM`], [`PROPELLER_COND_HI_NM`]). Where any vanishes the angle takes
+    /// every value within a vanishing displacement.
+    #[must_use]
+    pub fn cond_weight(&self, pos: &Positions, r: &PropellerRecord, ax: Vec3) -> f64 {
+        let taper = |x: f64| crate::solve::twist::cond_taper(x).0;
+        let mut w = 1.0;
+        if self.live_shaft {
+            let mid =
+                |p: (usize, usize)| scale(crate::linalg::add(pos.row(p.0), pos.row(p.1)), 0.5);
+            w *= taper(norm(sub(mid(r.pair_b), mid(r.pair_a))));
+        }
+        for q in [r.pair_a, r.pair_b] {
+            let v = sub(pos.row(q.1), pos.row(q.0));
+            w *= taper(norm(sub(v, scale(ax, dot(v, ax)))));
+        }
+        w
+    }
+
+    /// Record `ri`'s worst-case energy: a quarter-turn from its rest, the farthest the folded
+    /// angle reaches.
+    #[must_use]
+    pub fn e_max(&self, ri: usize) -> f64 {
+        let q = std::f64::consts::FRAC_PI_2;
+        0.5 * self.k * q * q * self.weights.get(ri).copied().unwrap_or(1.0)
+    }
+
+    /// Per-record energy for every record: `W e + (1 - W) e_max`, a record whose angle is not
+    /// determined ([`Self::cond_weight`]) faded toward its worst case ([`Self::e_max`]), so a
+    /// degenerate reading is a barrier, never an escape. At `W = 1` the record is untapered bit
+    /// for bit. The gradient differences this, so it carries the weight's own derivative.
     #[must_use]
     pub fn e_batch(&self, pos: &Positions) -> Vec<f64> {
         self.recs
             .iter()
             .enumerate()
             .map(|(ri, r)| {
-                match self.shaft(pos, r).and_then(|ax| phi(pos, r.pair_a, r.pair_b, ax)) {
-                    // A degenerate projection (norm below 1e-9 nm) yields 0 energy here,
-                    // matching the batch path's floor at 1e-12 used by the solver.
-                    None => 0.0,
+                let Some(ax) = self.shaft(pos, r) else { return self.e_max(ri) };
+                let w = self.cond_weight(pos, r, ax);
+                if w == 0.0 {
+                    return self.e_max(ri);
+                }
+                match phi(pos, r.pair_a, r.pair_b, ax) {
+                    None => self.e_max(ri),
                     Some(p) => {
                         let d = p - r.rest;
                         let d = wrap_half_turn(d);
-                        0.5 * self.k * d * d * self.weights.get(ri).copied().unwrap_or(1.0)
+                        let e = 0.5 * self.k * d * d * self.weights.get(ri).copied().unwrap_or(1.0);
+                        if w == 1.0 {
+                            e
+                        } else {
+                            w * e + (1.0 - w) * self.e_max(ri)
+                        }
                     }
                 }
             })
@@ -372,7 +421,39 @@ impl PropellerTerm {
     }
 }
 
+impl PropellerTerm {
+    /// Records at a conditioning barrier ([`crate::solve::barrier`]): a pair vector, or the
+    /// live shaft's midpoint step, under [`PROPELLER_COND_HI_NM`].
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        let mut t = crate::solve::barrier::BarrierTally::new("propeller");
+        let hi = PROPELLER_COND_HI_NM;
+        let mid = |p: (usize, usize)| scale(crate::linalg::add(pos.row(p.0), pos.row(p.1)), 0.5);
+        for r in &self.recs {
+            let mut v = Vec::with_capacity(3);
+            if self.live_shaft {
+                v.push(("shaft_nm", norm(sub(mid(r.pair_b), mid(r.pair_a))), hi));
+            }
+            match self.shaft(pos, r) {
+                Some(ax) => {
+                    for q in [r.pair_a, r.pair_b] {
+                        let w = sub(pos.row(q.1), pos.row(q.0));
+                        v.push(("pair_perp_nm", norm(sub(w, scale(ax, dot(w, ax)))), hi));
+                    }
+                }
+                None => v.push(("shaft_nm", 0.0, hi)),
+            }
+            t.record(&v);
+        }
+        t.finish()
+    }
+}
+
 impl crate::solve::Term for PropellerTerm {
+    fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        PropellerTerm::barrier(self, pos)
+    }
+
     fn name(&self) -> &'static str {
         "propeller"
     }

@@ -101,23 +101,38 @@ sees only free variables. This conditions better than bounding, since a bounded 
 its bound still occupies a row of the limited-memory matrix. An out-of-range fixed index or
 a length mismatch is `Error::Inconsistent`.
 
-### The stall reading
+### The gradient stop and the labels
 
-`Termination::classify` labels L-BFGS-B's function-reduction exit
-(`RELATIVE REDUCTION OF F <= FACTR*EPSMCH`) `converged` whatever the gradient says, as SciPy
-does. That test fires whenever one step gains less than ~2e-9 of |F|. A stiff cage, a capped
-contact term holding hard clashes, or a term whose gradient disagrees with its energy
-(curl's frozen-axis difference) can produce such a step far from stationarity.
+Every solve stops wherever the gradient's inf-norm is at or below `Options::grad_stop`
+(`GRAD_STOP_PN`, 1e-3 pN), tested at the start and after every iteration. The stop is a
+property of the point, so it adds no dependence on the start or the path. SciPy's own
+gradient test (`gtol`, 1e-10) sits below it and no longer decides an exit; the
+function-reduction test, the iteration cap and the evaluation cap still do.
 
-`RelaxResult::stalled` is true when the exit is that one and `grad_ratio()` exceeds
-`STALL_GRAD_RATIO` (6e-5; the runs that set it are on the constant). The three labels stay as
-they are. The qualifier `converged (stalled: grad ratio 9.2e-5)` and
-`Termination::STALL_CAVEAT` are printed wherever the label is: the CLI report, the run file,
-the app's metrics and history rows, and the A/B. The run file carries `Summary::stalled` and
-`Summary::grad_ratio`, and a file without them reads `false` / `NaN`. After a continuation
-the ratio is taken against the built geometry under full stiffness. A stall from curl's
-frozen-axis gradient is the one the curl polish addresses ([physics.md](physics.md)), and
-the kicks follow it.
+`Termination::classify` reads the final gradient first: `converged` means exactly that the
+energy is finite and |g|_inf is at or below the stop at exit, whatever the exit route (a cap,
+a function-reduction exit or a line-search failure that ends there is converged). Above the
+stop the label names the exit: `iteration_cap`, `stalled` (the function-reduction test fired
+and every fresh start was spent) or `abnormal` (a line-search failure, or a non-finite
+energy). Every report gives |g|_inf beside a label that is not `converged`: the CLI's
+`termination` line (`iteration_cap at |g|inf 6.4e-02 pN (stop 1e-3)`) and its `gradient`
+line, and the run file's `Summary::grad_inf_pn` (`NaN` in an older file).
+
+A function-reduction exit, or a line-search failure with an empty correction memory, can come
+far from stationarity: on the three-copy fixture ring the relax ended abnormal at 865.57
+pN*nm, about 24 above the 841.68 the same model reaches. Above the stop such an exit starts
+the iteration afresh from where it stopped: the correction memory is discarded and the next
+step is sized as a first iteration's (`stp = min(1/||d||, stpmax)`), at most
+`Options::fresh_restarts` (`FRESH_RESTARTS`, 8) times. A fresh start counts in
+`Result_::n_restarts`. `fresh_restarts = 0` with `grad_stop = 0` is SciPy's path exactly
+(`a_line_search_that_cannot_improve_stalls_where_scipy_stalls`).
+
+`RelaxResult::stalled` is the `stalled` label. A `converged` label carries no qualifier; a run
+file written before the stop may carry `converged` with `Summary::stalled`, and reads as
+`converged (stalled: grad ratio 9.2e-5)` with `Termination::STALL_CAVEAT`. The gradient ratio
+(`grad_ratio()`, final over the built geometry's |g|_inf under full stiffness) is still
+reported, and above `STALL_GRAD_RATIO` (6e-5) it triggers the stall remedies (the curl polish,
+the stall kicks; [physics.md](physics.md)); it decides no label.
 
 ### Parallel term evaluation
 
@@ -185,8 +200,10 @@ A motif cage on a loop built 1-2 nm open starts at ~1e6 pN·nm (66 edges at 3e4 
 line search, or exits on function reduction after a few hundred iterations with hard clashes
 left.
 
-`plan` measures each caged loop against the built geometry: the largest `|built - rest|`
-over its loop-cage, weld and branch edges. When any loop exceeds `CAGE_RAMP_TRIGGER_NM`
+`plan` measures each caged loop where the solve starts (the coordinates it is given, else the
+built geometry): the largest `|start - rest|` over its loop-cage, weld and branch edges. The
+ramp is a schedule, run for a loop that starts far from its cage, so a start already at its
+cages runs none. When any loop exceeds `CAGE_RAMP_TRIGGER_NM`
 (0.4 nm), the stiffness of all cage edges is scaled through `CAGE_RAMP_STAGES` (1e-3,
 1e-2, 1e-1). Each stage relaxes from the previous stage's pose under
 `CAGE_RAMP_STAGE_MAXITER` (3000). The assembled stiffness is then restored by copy, never by
@@ -280,13 +297,13 @@ reports the worst absolute error scaled by the gradient's infinity norm. `eps = 
 near the crossover of truncation error (`eps^2`) and cancellation error (`1/eps`) at these
 stiffnesses (up to 3e5), and changing it changes the reported residuals.
 
-`CurlTerm` uses a deliberate frozen-axis finite-difference gradient, so the full-model
-residual stays above the floor at large perturbations. `Tolerance` encodes the expected
-range, and `check_full_model` fails a residual an order of magnitude off in **either**
-direction. A residual far below the expected one means that curl is missing or has been
-given an analytic axis-tracking gradient, which descends a different path. At the built
-geometry (residual ~1.4e-10, near the central-difference floor) only the upper bound is
-checked.
+Under `curl_frozen_axis` (opt-in, the Python's gradient) `CurlTerm` uses a frozen-axis
+finite-difference gradient, so the full-model residual stays above the floor at large
+perturbations. `Tolerance` encodes that path's measured range, and `check_full_model` fails a
+residual an order of magnitude off in **either** direction: far below means curl is missing or
+not on the frozen path. At the built geometry (residual ~1.4e-10, near the central-difference
+floor) only the upper bound is checked. In every shipped set curl's gradient is its energy's
+own (`CurlTerm::accumulate_analytic`, 2026-10-17) and every term reaches `curl_detached`.
 
 ### `solve/termcheck.rs`: per-term checks
 
@@ -305,6 +322,22 @@ before concluding that the gradient is wrong.
 `model::kissing_loop::max_rel_fd_error` reports the worst error relative to the largest
 gradient component over the probe, rather than per coordinate, because at an exact minimum
 both values sit at the noise floor.
+
+### The per-term check on a design (`gradcheck::term_gradient_probe`, `rnatwine grad-check`)
+
+A dev tool for the model a design's relax minimizes, not a unit check. Each term's own
+gradient (`ElasticModel::itemised_gradients`, in the itemisation's order) is compared at every
+probed coordinate with a central difference of that term's energy; one itemised evaluation per
+displaced geometry serves every term. A coordinate is reported when `|fd - analytic|` is above
+`TERM_REL_TOL` (1e-6) times the larger of the two and above `16 eps max(|E|, 1) / h`. The worst
+coordinate of each term is swept over `TERM_SWEEP_H` (1e-4 to 1e-7 nm) and classed by
+`classify_sweep`: `gradient mismatch` when the differences agree with each other to a tenth of
+their distance from the gradient; `energy jump` when each decade of `h` multiplies the
+disagreement by 5 to 20; `converges` when the first two decades each at least halve it
+(truncation falls as `h^2`, a C1 boundary as `h`); otherwise `kink or noise`. Only the first two
+mean the gradient is not the energy's derivative (`TermProbe::inconsistent`). The CLI builds the
+case as `score` does, so the check reads the whole-cage model of the final solve, and can
+displace the geometry by a seeded Gaussian (`gradcheck::perturbed`).
 
 ### Cases that need their own tolerance
 

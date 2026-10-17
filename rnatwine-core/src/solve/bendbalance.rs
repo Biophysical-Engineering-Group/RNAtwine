@@ -112,7 +112,17 @@ pub fn bend_sites(
     out
 }
 
-/// Harmonic restraint on the signed bend imbalance across each KL.
+/// Length, nm, at and below which a bend-balance site's signal is not determined: either stem
+/// direction (between its two anchor midpoints) or the chord between the stems. Twist's
+/// threshold ([`crate::solve::twist::TWIST_COND_LO_NM`]), read through its taper.
+pub const BEND_BALANCE_COND_LO_NM: f64 = crate::solve::twist::TWIST_COND_LO_NM;
+
+/// Length, nm, at and above which the site is fully determined
+/// ([`crate::solve::twist::TWIST_COND_HI_NM`]).
+pub const BEND_BALANCE_COND_HI_NM: f64 = crate::solve::twist::TWIST_COND_HI_NM;
+
+/// Harmonic restraint on the signed bend imbalance across each KL; a site whose vectors have
+/// collapsed fades toward its worst case ([`BendBalanceTerm::e_max`]).
 ///
 /// The gradient is analytic and finite-difference exact.
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +196,16 @@ impl BendBalanceTerm {
         Some(Signal { s: dot(u1, ch) + dot(u2, ch), u1, u2, ch, n1, n2, nc })
     }
 
+    /// A site's worst-case energy: the signal `u1 . c + u2 . c` spans `[-2, 2]`, so at most
+    /// `2 + |target|` from its target. A site whose stem directions or chord are shorter than
+    /// [`BEND_BALANCE_COND_LO_NM`] is priced here: a degenerate reading is a barrier, never an
+    /// escape.
+    #[must_use]
+    pub fn e_max(&self) -> f64 {
+        let r = 2.0 + self.target.abs();
+        0.5 * self.k * r * r
+    }
+
     /// Per-KL signed imbalance, for reporting.
     ///
     /// A degenerate site reports `NaN`, not zero (zero would read as balanced).
@@ -204,13 +224,56 @@ impl BendBalanceTerm {
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
         let mut e = 0.0;
+        let e_max = self.e_max();
         for st in &self.sites {
             let Some(sig) = self.signal(pos, st) else {
+                // A vector collapsed: the worst case, no force.
+                e += e_max;
                 continue;
             };
+            // Each vector's length conditions the signal: a site whose stem direction or chord
+            // has collapsed fades toward its worst case, `W E + (1 - W) e_max`.
+            let (t1, dt1) = crate::solve::twist::cond_taper(sig.n1);
+            let (t2, dt2) = crate::solve::twist::cond_taper(sig.n2);
+            let (tc, dtc) = crate::solve::twist::cond_taper(sig.nc);
+            let wc = t1 * t2 * tc;
+            if wc == 0.0 {
+                e += e_max;
+                continue;
+            }
             let r = sig.s - self.target;
-            e += 0.5 * self.k * r * r;
-            let w = self.k * r;
+            let e0 = 0.5 * self.k * r * r;
+            let w = if wc == 1.0 {
+                e += e0;
+                self.k * r
+            } else {
+                e += wc * e0 + (1.0 - wc) * e_max;
+                let de_dw = e0 - e_max;
+                // d|P - Q| = u . d(P - Q); each midpoint takes half on each of its two members.
+                let ((p1a, p1b), (q1a, q1b)) = st.a1;
+                let ((p2a, p2b), (q2a, q2b)) = st.a2;
+                let terms = [
+                    (de_dw * dt1 * t2 * tc, sig.u1, [p1a, p1b], [q1a, q1b]),
+                    (de_dw * t1 * dt2 * tc, sig.u2, [p2a, p2b], [q2a, q2b]),
+                    (de_dw * t1 * t2 * dtc, sig.ch, [p2a, p2b], [p1a, p1b]),
+                ];
+                for (c, u, plus, minus) in terms {
+                    if c == 0.0 {
+                        continue;
+                    }
+                    for i in plus {
+                        for d in 0..3 {
+                            g[i * 3 + d] += 0.5 * c * u[d];
+                        }
+                    }
+                    for i in minus {
+                        for d in 0..3 {
+                            g[i * 3 + d] -= 0.5 * c * u[d];
+                        }
+                    }
+                }
+                wc * self.k * r
+            };
 
             // d(u·c)/du projected off u (the unit-vector derivative), and the
             // matching term for the chord.
@@ -268,9 +331,40 @@ impl BendBalanceTerm {
     }
 }
 
+impl BendBalanceTerm {
+    /// Sites at a conditioning barrier ([`crate::solve::barrier`]): a stem direction or the
+    /// chord under [`BEND_BALANCE_COND_HI_NM`].
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        let mut t = crate::solve::barrier::BarrierTally::new("bend_balance");
+        let hi = BEND_BALANCE_COND_HI_NM;
+        let mid = |a: usize, b: usize| -> Vec3 {
+            let (x, y) = (pos.row(a), pos.row(b));
+            [0.5 * (x[0] + y[0]), 0.5 * (x[1] + y[1]), 0.5 * (x[2] + y[2])]
+        };
+        let d = |a: Vec3, b: Vec3| Self::unit([a[0] - b[0], a[1] - b[1], a[2] - b[2]]).1;
+        for st in &self.sites {
+            let p1 = mid(st.a1.0 .0, st.a1.0 .1);
+            let q1 = mid(st.a1.1 .0, st.a1.1 .1);
+            let p2 = mid(st.a2.0 .0, st.a2.0 .1);
+            let q2 = mid(st.a2.1 .0, st.a2.1 .1);
+            t.record(&[
+                ("stem_dir_nm", d(p1, q1), hi),
+                ("stem_dir_nm", d(p2, q2), hi),
+                ("chord_nm", d(p2, p1), hi),
+            ]);
+        }
+        t.finish()
+    }
+}
+
 impl crate::solve::Term for BendBalanceTerm {
     fn name(&self) -> &'static str {
         "bend_balance"
+    }
+
+    fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        BendBalanceTerm::barrier(self, pos)
     }
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {

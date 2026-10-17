@@ -4,7 +4,7 @@
 //!
 //! Long-form notes: docs/app.md
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
@@ -170,22 +170,42 @@ pub struct Solved {
     /// The junction state this assembly was built in: the pivots named (empty for the drawn
     /// state, and for a run that assembles nothing). After a conformer search, the kept one's.
     pub pivots: Vec<rnatwine_core::model::junction_state::JunctionPivot>,
+    /// The assembly this run built, its `pivots` the kept junction state; `None` for a run that
+    /// assembles nothing. What a run file records, so an export from it rebuilds the assembly.
+    pub assembly: Option<AssemblySpec>,
     /// The relax before the final crossover stage (`xo_stage`), when there was one.
     pub first_stage: Option<FirstStage>,
+    /// Without `xo_stage`, the relax before the final solve with every cage whole, when the
+    /// phase gate held a loop in it.
+    pub gate_first: Option<FirstStage>,
+    /// The loops the first solve's phase gate held to rungs (key, edges held off): the
+    /// schedule. The final solve, and so the energy, carries every cage whole.
+    pub phase_scheduled: BTreeMap<String, usize>,
     /// The kissing-loop break test (`kl_break_test`); when a loop broke, the structure above
     /// is the tested one.
     pub kl_break: Option<crate::klbreak::BreakReport>,
     /// The ring-start search, when it ran: each start, its energy, and the one kept.
     pub ring_starts: Option<RingStarts>,
+    /// A supplied start already at a minimum of the run's final model: the stages skipped, the
+    /// start's gradient and the threshold. `None` for a run that took its schedule.
+    pub start_at_minimum: Option<crate::runfile::StartAtMinimum>,
 }
+
+/// Final energies of a ring's starts within this of the lowest are tied, pN·nm: a tenth of the
+/// thermal energy at 37 °C ([`crate::ring_scan::KT_PN_NM`]). Tied starts are reported as a set,
+/// and the first of them in search order is kept.
+pub const RING_START_TIE_PN_NM: f64 = 0.1 * crate::ring_scan::KT_PN_NM;
 
 /// Which start of a single ring's search ([`RingStart`]) a relax kept, and every start tried.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RingStarts {
     /// Every start in search order, with its final energy; `None` for a start not relaxed.
     pub tried: Vec<(RingStart, Option<f64>)>,
-    /// The start the lowest final energy came from.
+    /// The start kept: the first in search order of [`Self::tied`].
     pub kept: RingStart,
+    /// The starts whose final energies lie within [`RING_START_TIE_PN_NM`] of the lowest, in
+    /// search order: one start when nothing ties.
+    pub tied: Vec<RingStart>,
     /// The join fit's own belt radius and the chord radius at this size, nm; `None` when the
     /// copies gave no belt.
     pub radii_nm: Option<(f64, f64)>,
@@ -353,6 +373,10 @@ impl Solved {
             txt: self.files.txt.clone(),
             reference,
             flags: self.flags.clone(),
+            assembly: self.assembly.clone(),
+            roles: self.files.roles.clone(),
+            phase_held: Some(self.phase_scheduled.keys().cloned().collect()),
+            start_at_minimum: self.start_at_minimum.clone(),
             pos: self.pos.clone(),
             pos_built: self.case.pos_built.clone(),
             summary: {
@@ -1674,6 +1698,7 @@ pub fn grow_units(
             joins: st.joins.clone(),
             lattice: None,
             pivots: Vec::new(),
+            per_copy: Vec::new(),
         };
         let Some(re) = solve_blocking_spec(
             files,
@@ -1777,6 +1802,7 @@ pub fn grow_units(
                         }],
                         lattice: None,
                         pivots: Vec::new(),
+                        per_copy: Vec::new(),
                     };
                     let opts = build_options(files, flags, reference, Some(&probe))?;
                     match rnatwine_core::model::build::build_case_assembled(
@@ -1901,6 +1927,7 @@ pub fn grow_units(
                     joins: joins.clone(),
                     lattice: None,
                     pivots: Vec::new(),
+                    per_copy: Vec::new(),
                 };
                 if let Some(fin) = solve_blocking_spec(
                     files,
@@ -1965,7 +1992,13 @@ pub fn grow_units(
                 a: rnatwine_core::model::assembly::JoinSite { copy: k, site: psite },
                 b: rnatwine_core::model::assembly::JoinSite { copy: n - 1, site: csite },
             });
-            let spec = AssemblySpec { copies: n, joins: trial, lattice: None, pivots: Vec::new() };
+            let spec = AssemblySpec {
+                copies: n,
+                joins: trial,
+                lattice: None,
+                pivots: Vec::new(),
+                per_copy: Vec::new(),
+            };
             // Wired on every unit: a growth run lasts minutes to hours, and wiring only the
             // final relax leaves a viewer blank and Cancel inert until then.
             let w = wiring;
@@ -2031,6 +2064,7 @@ pub fn grow_units(
                     joins: joins.clone(),
                     lattice: None,
                     pivots: Vec::new(),
+                    per_copy: Vec::new(),
                 };
                 let stem = dir.join(format!("copies_{n:04}"));
                 if let Err(e) = std::fs::create_dir_all(dir) {
@@ -2102,6 +2136,7 @@ pub fn grow_units(
         joins,
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     Ok(Some(Grown { solved, spec, steps, arrested, stopped }))
 }
@@ -2182,7 +2217,7 @@ pub fn relax_open(
     open: &[String],
 ) -> Result<Solved> {
     let spec = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
-    solve_one(files, flags, reference, &spec, Some(start), None, open)?
+    solve_one(files, flags, reference, &spec, Some(start), PhaseGate::Off, None, open)?
         .context("a re-relax without wiring cannot be cancelled")
 }
 
@@ -2357,7 +2392,9 @@ pub fn cut_copy_references(
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Vec<CutCopy>> {
     let Some(plan) = solved.case.assembly.as_ref() else { return Ok(Vec::new()) };
-    let (n, l) = (plan.copies, plan.copy_nt);
+    // Copies of different designs have no one reference copy (the report says so at the build).
+    let Some(l) = plan.layout.uniform_len() else { return Ok(Vec::new()) };
+    let n = plan.copies;
     if n < 2 || solved.pos.len() != n * l {
         return Ok(Vec::new());
     }
@@ -2446,6 +2483,23 @@ pub fn staged_template(
     copy_baseline(files, &f1, reference, spec)
 }
 
+/// The designs `spec`'s `[[assembly.copy]]` tables name, read, by copy: what
+/// [`PlacementOptions::copy_designs`](rnatwine_core::model::assembly::PlacementOptions) takes.
+///
+/// # Errors
+/// A named design whose files are not all there, or do not read.
+pub fn read_copy_designs(spec: &AssemblySpec) -> Result<Vec<(usize, CaseInputs)>> {
+    spec.copy_design_paths()
+        .map(|(k, p)| {
+            let f = DesignFiles::discover(p)
+                .with_context(|| format!("copy {k}'s design ([[assembly.copy]] design)"))?;
+            let inputs = CaseInputs::read(&f.dat, &f.forces, &f.txt)
+                .with_context(|| format!("reading copy {k}'s design {}", f.name))?;
+            Ok((k, inputs))
+        })
+        .collect()
+}
+
 /// The placement options the flags ask for. Every assembly is cut from the drawn tile, so no
 /// solved copy is passed; a lattice's staged template is set by the caller.
 #[must_use]
@@ -2464,6 +2518,7 @@ pub fn placement_options(flags: &Flags) -> rnatwine_core::model::assembly::Place
         kl_context_select: flags.kl_context_select,
         kl_hih_motif: flags.kl_hih_motif,
         kl_family: &flags.kl_family,
+        copy_designs: &[],
     }
 }
 
@@ -2703,7 +2758,7 @@ pub fn solve_junction_states(
         rnatwine_core::solve::pool::thread_cap(),
     );
     let stall = rnatwine_core::solve::elastic::STALL_GRAD_RATIO;
-    let converged = |s: &Solved| s.report.grad_ratio <= stall;
+    let converged = |s: &Solved| s.report.ratio_unmeasured || s.report.grad_ratio <= stall;
     // Ranked on the fold's energy: under the clasp rule the conformer is chosen while the clasp
     // stems are soft, and the matured energy that follows describes that choice, not a new one.
     let rank = |s: &Solved| s.state.clasp_fold.as_ref().map_or(s.energy, |f| f.energy);
@@ -2976,8 +3031,10 @@ pub fn export_assembly_start(
     let mut opts = build_options(files, flags, reference, Some(spec))?;
     opts.junction_pivots = spec.pivots.clone();
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+    let copy_inputs = read_copy_designs(spec)?;
     let mut popts = placement_options(flags);
     popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+    popts.copy_designs = &copy_inputs;
     let case = build_case_assembled(&inputs, spec, &opts, popts)
         .with_context(|| format!("build_case({})", files.name))?;
     let start = case
@@ -2998,16 +3055,33 @@ struct Built {
     assembled_start: Option<rnatwine_core::geom::Positions>,
 }
 
+/// Which loops a solve's phase gate holds to rungs. The gate sets the schedule only: the final
+/// solve of every run has none, so the energy a run minimises is one function of the
+/// coordinates, and the gate is read where the solve starts, so a relax from a shape whose
+/// loops are formed (its own result, say) runs the final solve alone.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PhaseGate<'a> {
+    /// Loops unmet where the solve starts are held to rungs: the coordinates the solve is given,
+    /// else the build's own start (an assembly's placement, a design's drawn tile).
+    Start(Option<&'a rnatwine_core::geom::Positions>),
+    /// No gate: every cage whole. The final solve of every run, the break test's re-relaxes,
+    /// and what a score evaluates.
+    Off,
+}
+
 /// The case for `build`: the one-copy reference solve and the placement for an assembly, then
-/// the build. `None` when cancelled.
+/// the build, its phase gate read as `gate` says and its start lines describing `start` (the
+/// coordinates the fold is given, when it is given any). `None` when cancelled.
+#[allow(clippy::too_many_arguments)]
 fn build_for(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     build: &BuildSpec<'_>,
-    start: Option<&rnatwine_core::geom::Positions>,
+    gate: PhaseGate<'_>,
     wiring: Option<Wiring<'_>>,
     extra_open: &[String],
+    start: Option<&rnatwine_core::geom::Positions>,
 ) -> Result<Option<Built>> {
     // Every loop needs a role before anything is solved, the free copy included. The free copy
     // (`Unrestrained`) leaves the assembly's joined sites free, so they are its joined loops.
@@ -3022,7 +3096,7 @@ fn build_for(
     // placed from it. `None` for everything that assembles nothing, which is every design run.
     // Named in the view, and stopped by the run's Cancel, though its iterates are not drawn.
     let baseline = match build {
-        BuildSpec::Assembled(spec) if flags.assembly_strain_report => {
+        BuildSpec::Assembled(spec) if flags.assembly_strain_report && !spec.has_copy_designs() => {
             let cancel = wiring.map(|(_, c, _, _, live)| {
                 if spec.copies > 1 {
                     if let Ok(mut l) = live.lock() {
@@ -3055,8 +3129,13 @@ fn build_for(
     // Loops the break test releases, by the case's own keys (a copy's `k#c`, a join's
     // `a#c->b#d`): built closed, the coupling across them removed.
     opts.release_kl_keys.extend(extra_open.iter().cloned());
-    // The phase gate reads a loop's halves where the solve starts.
-    opts.phase_gate_at = start.cloned();
+    match gate {
+        PhaseGate::Off => opts.phase_gate = false,
+        // Read where the solve starts; with no start given the build reads its own.
+        PhaseGate::Start(at) => opts.phase_gate_at = at.cloned(),
+    }
+    // The report's start lines describe the start the fold is given.
+    opts.start_at = start.cloned();
     let case = match build {
         BuildSpec::Design => build_case(&files.dat, &files.forces, &files.txt, &opts),
         BuildSpec::Unrestrained(keys, pivots) => {
@@ -3070,13 +3149,25 @@ fn build_for(
         }
         BuildSpec::Assembled(spec) => {
             let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
+            let copy_inputs = read_copy_designs(spec)?;
             let mut popts = placement_options(flags);
             popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+            popts.copy_designs = &copy_inputs;
             opts.junction_pivots = spec.pivots.clone();
             build_case_assembled(&inputs, spec, &opts, popts)
         }
     }
     .with_context(|| format!("build_case({})", files.name))?;
+    let mut case = case;
+    if let (BuildSpec::Assembled(spec), Some(plan)) = (build, case.assembly.as_mut()) {
+        if spec.has_copy_designs() && flags.assembly_strain_report {
+            plan.notices.push(
+                "the per-copy strain is not reported: it is measured against one lone copy of \
+                 one design, and these copies are cut from different designs"
+                    .to_string(),
+            );
+        }
+    }
     let build_s = t0.elapsed().as_secs_f64();
     // A placed start (facing, belt, swung arms, a turned isomer, a lattice); rests stay drawn.
     let assembled_start = case.assembly.as_ref().and_then(|p| p.start_nm.clone());
@@ -3085,8 +3176,10 @@ fn build_for(
 
 /// [`solve_blocking`] over an explicit [`BuildSpec`]. Under `xo_stage`, two relaxes: the relax,
 /// then the final crossover stage ([`Flags::final_stage`]) from its result, the second returned
-/// with the first's times added and its summary in [`Solved::first_stage`]. Each is a whole
-/// relax, an assembly's junction-state search included.
+/// with the first's times added and its summary in [`Solved::first_stage`]. Without it, a relax
+/// whose phase gate held a loop is followed the same way by a final solve with every cage whole
+/// ([`Solved::gate_first`]). The first solve's gate is the schedule ([`Solved::phase_scheduled`]);
+/// the final solve has none. Each is a whole relax, an assembly's junction-state search included.
 ///
 /// # Errors
 /// As [`solve_blocking`], plus the assembly's own checks.
@@ -3101,7 +3194,10 @@ pub fn solve_blocking_spec(
     // A facing dimer's offset is chosen by relaxing from each and keeping the lowest final
     // energy. A supplied start replaces the placement, so there is nothing to choose.
     if let BuildSpec::Assembled(spec) = build {
+        // Both searches vary a start copies of different designs do not take.
+        let one_design = !spec.has_copy_designs();
         if flags.assembly_facing
+            && one_design
             && flags.assembly_facing_offset_nm.is_none()
             && start_from.is_none()
             && rnatwine_core::model::assembly::facing_site(spec).is_some()
@@ -3113,6 +3209,7 @@ pub fn solve_blocking_spec(
         // suits a different kind of ring, so each is relaxed and the lowest final energy kept.
         // A set belt radius asks for the belt alone.
         if flags.assembly_belt
+            && one_design
             && flags.assembly_expand
             && flags.assembly_belt_radius_nm.is_none()
             && start_from.is_none()
@@ -3130,6 +3227,7 @@ pub fn solve_blocking_spec(
         if flags.assembly_junction_states.applies(spec.copies)
             && spec.pivots.is_empty()
             && spec.lattice.is_none()
+            && !spec.has_copy_designs()
         {
             let (states, opens) = junction_states_noted(files, spec)?;
             if states.len() > 1 {
@@ -3140,21 +3238,91 @@ pub fn solve_blocking_spec(
             }
             search_notes = opens;
         }
+        if flags.assembly_junction_states.applies(spec.copies) && spec.has_copy_designs() {
+            search_notes.push(
+                "the junction-state search reads one design's junctions, and these copies are \
+                 cut from different designs, so it was not run"
+                    .to_string(),
+            );
+        }
     }
-    let Some(last) = flags.final_stage() else {
-        return Ok(solve_one(files, flags, reference, build, start_from, wiring, &[])?
-            .map(|s| with_notices(s, search_notes)));
-    };
+    // The phase gate sets the schedule only: the first solve holds a loop unmet where the build
+    // starts to its rungs, so its halves can turn into register, and the final solve carries
+    // every cage whole. The final energy is therefore one function of the coordinates, whatever
+    // the start, the placement or the path. Under `xo_stage` the final solve is the final
+    // crossover stage; without it, a final solve runs when the first held anything.
+    // A supplied start already at a minimum of the energy the run minimises needs no schedule:
+    // its gradient under the final model (every cage whole, the model a score evaluates) within
+    // the solver's gradient stop, the final relax alone runs from it, without its start-up
+    // stages, so a relax from its own result returns that result.
+    let staged = flags.final_stage();
+    if let Some(start) = start_from {
+        if let Some(g) = start_gradient_under_final_model(files, flags, reference, build, start)?
+            .filter(|&g| g <= rnatwine_core::solve::lbfgs::GRAD_STOP_PN)
+        {
+            let last = staged.clone().unwrap_or_else(|| Flags { dom_bend: false, ..flags.clone() });
+            let quick = Flags { quick_start: true, ..last };
+            let out = solve_one(
+                files,
+                &quick,
+                reference,
+                build,
+                Some(start),
+                PhaseGate::Off,
+                wiring,
+                &[],
+            )?;
+            return Ok(out.map(|mut s| {
+                let mut skipped = vec![if staged.is_some() {
+                    "first crossover stage (crossovers off, phase gate)".to_string()
+                } else {
+                    "phase gate".to_string()
+                }];
+                skipped.extend(s.state.quick_skipped.iter().map(|k| (*k).to_string()));
+                s.start_at_minimum = Some(crate::runfile::StartAtMinimum {
+                    grad_inf_pn: g,
+                    stop_pn: rnatwine_core::solve::lbfgs::GRAD_STOP_PN,
+                    skipped,
+                });
+                // The run is described by the flags it was asked for.
+                s.flags = flags.clone();
+                with_notices(s, search_notes)
+            }));
+        }
+    }
     let first = Flags { xo_stage: false, ..flags.clone() };
-    let Some(s1) = solve_one(files, &first, reference, build, start_from, wiring, &[])? else {
+    let Some(s1) = solve_one(
+        files,
+        &first,
+        reference,
+        build,
+        start_from,
+        PhaseGate::Start(start_from),
+        wiring,
+        &[],
+    )?
+    else {
         return Ok(None);
+    };
+    let last = match &staged {
+        Some(last) => last.clone(),
+        None if s1.case.phase_free_loops.is_empty() => {
+            return Ok(Some(with_notices(s1, search_notes)));
+        }
+        // From a relaxed shape, as the final crossover stage: the domain-bend drive is off.
+        None => Flags { dom_bend: false, ..flags.clone() },
     };
     if let Some((_, _, _, _, live)) = wiring {
         if let Ok(mut l) = live.lock() {
-            l.phase = "final crossover stage".into();
+            l.phase = if staged.is_some() {
+                "final crossover stage".into()
+            } else {
+                "final solve, every cage whole".into()
+            };
         }
     }
-    let Some(mut s2) = solve_one(files, &last, reference, build, Some(&s1.pos), wiring, &[])?
+    let Some(mut s2) =
+        solve_one(files, &last, reference, build, Some(&s1.pos), PhaseGate::Off, wiring, &[])?
     else {
         return Ok(None);
     };
@@ -3186,16 +3354,125 @@ pub fn solve_blocking_spec(
             b.start_lines.clone_from(&a.start_lines);
         }
     }
-    s2.first_stage = Some(FirstStage {
+    let record = FirstStage {
         energy: s1.energy,
         termination: s1.report.termination.as_str().to_string(),
         iterations: s1.report.n_iter,
         build_s: s1.build_s,
         solve_s: s1.solve_s,
-    });
+    };
+    if staged.is_some() {
+        s2.first_stage = Some(record);
+    } else {
+        s2.gate_first = Some(record);
+    }
+    s2.phase_scheduled = s1.case.phase_free_loops.clone();
     // The run is described by the flags it was asked for; the stage's own are derived.
     s2.flags = flags.clone();
     Ok(Some(with_notices(s2, search_notes)))
+}
+
+/// A per-term finite-difference check of the model a [`score`] evaluates, at one geometry.
+#[derive(Debug, Clone)]
+pub struct GradientCheck {
+    /// Nucleotides in the case.
+    pub n_nt: usize,
+    /// The model's energy at the checked geometry.
+    pub energy: f64,
+    /// One probe per term, in the itemisation's order.
+    pub probes: Vec<rnatwine_core::solve::gradcheck::TermProbe>,
+    /// Build time, seconds.
+    pub build_s: f64,
+    /// Probe time, seconds.
+    pub check_s: f64,
+}
+
+/// Central-difference every term of the model a relax's last solve minimises (the model
+/// [`score`] builds: every cage whole) at `at` (the built geometry when `None`), displaced by a
+/// seeded Gaussian of `perturb.0` nm when that is positive, over `sample` coordinates spread
+/// over the structure (every one at 0), each term against its own analytic gradient
+/// ([`rnatwine_core::solve::gradcheck::term_gradient_probe`]). A dev tool: it reports where a
+/// term's gradient is not the derivative of its energy, or its energy jumps.
+///
+/// # Errors
+/// As the build, and coordinates of another nucleotide count.
+#[allow(clippy::too_many_arguments)]
+pub fn gradient_check(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    assembly: Option<&AssemblySpec>,
+    at: Option<&rnatwine_core::geom::Positions>,
+    perturb: (f64, u64),
+    sample: usize,
+    eps: f64,
+    rel_tol: f64,
+) -> Result<GradientCheck> {
+    let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
+    let model = final_model(flags);
+    let Some(Built { mut case, build_s, .. }) =
+        build_for(files, &model, reference, &build, PhaseGate::Off, None, &[], None)?
+    else {
+        anyhow::bail!("the build was cancelled");
+    };
+    let base = at.cloned().unwrap_or_else(|| case.pos_built.clone());
+    let at = if perturb.0 > 0.0 {
+        rnatwine_core::solve::gradcheck::perturbed(&base, perturb.0, perturb.1)
+    } else {
+        base
+    };
+    // Assembles the model exactly as a score does, and checks the coordinate count.
+    let scored = pipeline::score_at(&mut case, &model, &mut AssemblyState::default(), &at)
+        .with_context(|| format!("checking {}", files.name))?;
+    // `sample` coordinates spread over the structure, or every one.
+    let coords = if sample == 0 {
+        Vec::new()
+    } else {
+        rnatwine_core::solve::gradcheck::sample_indices(at.len() * 3, sample)
+    };
+    let t = std::time::Instant::now();
+    let probes = rnatwine_core::solve::gradcheck::term_gradient_probe(
+        &mut case.model,
+        &at,
+        &coords,
+        eps,
+        rel_tol,
+    );
+    Ok(GradientCheck {
+        n_nt: at.len(),
+        energy: scored.energy,
+        probes,
+        build_s,
+        check_s: t.elapsed().as_secs_f64(),
+    })
+}
+
+/// The model the relax's last solve minimises, and so the one [`score`] evaluates and a start
+/// at a minimum is tested under: the final crossover stage's when it runs, else the run's own,
+/// every cage whole either way (each is built with [`PhaseGate::Off`]).
+fn final_model(flags: &Flags) -> Flags {
+    flags.final_stage().unwrap_or_else(|| flags.clone())
+}
+
+/// The inf-norm gradient of `start` under the run's final model with every cage whole
+/// ([`final_model`], [`PhaseGate::Off`]): what a [`score`] of `start` reads. `None` when the
+/// build was cancelled or `start` does not fit it.
+fn start_gradient_under_final_model(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start: &rnatwine_core::geom::Positions,
+) -> Result<Option<f64>> {
+    let model = final_model(flags);
+    let Some(Built { mut case, .. }) =
+        build_for(files, &model, reference, build, PhaseGate::Off, None, &[], None)?
+    else {
+        return Ok(None);
+    };
+    Ok(pipeline::score_at(&mut case, &model, &mut AssemblyState::default(), start)
+        .ok()
+        .map(|sc| sc.grad_inf))
 }
 
 /// The facing dimer relaxed from each of [`FACING_OFFSETS_NM`], the lowest final energy kept,
@@ -3275,7 +3552,7 @@ fn solve_ring_starts(
         }
         RingStart::Ring => Flags { assembly_belt: false, ..flags.clone() },
     };
-    let mut best: Option<(RingStart, Solved)> = None;
+    let mut solved: Vec<(RingStart, Solved)> = Vec::new();
     let mut tried: Vec<(RingStart, Option<f64>)> = Vec::new();
     let mut words = Vec::new();
     let mut radii_nm: Option<(f64, f64)> = None;
@@ -3319,36 +3596,62 @@ fn solve_ring_starts(
         };
         words.push(format!("{}{radius} E {:.6}", start.describe(), s.energy));
         tried.push((start, Some(s.energy)));
-        if best.as_ref().is_none_or(|(_, b)| s.energy < b.energy) {
-            best = Some((start, s));
-        }
+        solved.push((start, s));
     }
-    let Some((kept, mut s)) = best else { return Ok(None) };
+    let Some(lowest) = solved.iter().map(|(_, s)| s.energy).min_by(f64::total_cmp) else {
+        return Ok(None);
+    };
+    // Starts within the tie of the lowest are one result as far as the energy can tell: the
+    // first of them in search order is kept, so rounding does not choose among them.
+    let tied: Vec<RingStart> = solved
+        .iter()
+        .filter(|(_, s)| s.energy - lowest <= RING_START_TIE_PN_NM)
+        .map(|(k, _)| *k)
+        .collect();
+    let kept = tied[0];
+    let Some((_, mut s)) = solved.into_iter().find(|(k, _)| *k == kept) else {
+        return Ok(None);
+    };
     s.flags = flags.clone();
-    s.ring_starts = Some(RingStarts { tried, kept, radii_nm });
-    Ok(Some(with_notices(
-        s,
-        vec![format!(
+    let line = if tied.len() > 1 {
+        format!(
+            "ring starts relaxed: {}; {} starts are tied, their final energies within {:.2} pN·nm \
+             (0.1 kT) of the lowest: {}; kept the first of them in search order, the {} \
+             (alone: {}), and the choice among them is not one the energy makes",
+            words.join("; "),
+            tied.len(),
+            RING_START_TIE_PN_NM,
+            tied.iter().map(|t| t.describe()).collect::<Vec<_>>().join(", "),
+            kept.describe(),
+            kept.alone()
+        )
+    } else {
+        format!(
             "ring starts relaxed: {}; kept the {}, the lowest final energy (alone: {})",
             words.join("; "),
             kept.describe(),
             kept.alone()
-        )],
-    )))
+        )
+    };
+    s.ring_starts = Some(RingStarts { tried, kept, tied, radii_nm });
+    Ok(Some(with_notices(s, vec![line])))
 }
 
-/// One relax: [`solve_blocking_spec`] without the final crossover stage.
+/// One relax: [`solve_blocking_spec`] without the final crossover stage, from `start_from`
+/// (the build's own start when `None`), its phase gate read as `gate` says.
+#[allow(clippy::too_many_arguments)]
 fn solve_one(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     build: &BuildSpec<'_>,
     start_from: Option<&rnatwine_core::geom::Positions>,
+    gate: PhaseGate<'_>,
     wiring: Option<Wiring<'_>>,
     extra_open: &[String],
 ) -> Result<Option<Solved>> {
     let Some(Built { mut case, loops, baseline, build_s, assembled_start }) =
-        build_for(files, flags, reference, build, start_from, wiring, extra_open)?
+        build_for(files, flags, reference, build, gate, wiring, extra_open, start_from)?
     else {
         return Ok(None);
     };
@@ -3439,9 +3742,16 @@ fn solve_one(
                 BuildSpec::Assembled(spec) => spec.pivots.clone(),
                 BuildSpec::Design | BuildSpec::Unrestrained(..) => Vec::new(),
             },
+            assembly: match build {
+                BuildSpec::Assembled(spec) => Some((*spec).clone()),
+                BuildSpec::Design | BuildSpec::Unrestrained(..) => None,
+            },
             first_stage: None,
+            gate_first: None,
+            phase_scheduled: BTreeMap::new(),
             kl_break: None,
             ring_starts: None,
+            start_at_minimum: None,
         },
         Vec::new(),
     )))
@@ -3473,7 +3783,7 @@ pub fn start_handedness(
     });
     let build = spec.as_ref().map_or(BuildSpec::Design, BuildSpec::Assembled);
     let Some(Built { case, .. }) =
-        build_for(files, &flags, reference, &build, Some(start), None, &[])?
+        build_for(files, &flags, reference, &build, PhaseGate::Start(None), None, &[], None)?
     else {
         bail!("the build was cancelled");
     };
@@ -3484,9 +3794,8 @@ pub fn start_handedness(
             case.n_nt()
         );
     }
-    let copy_nt = case.assembly.as_ref().map(|a| a.copy_nt);
     Ok(rnatwine_core::analysis::report::StepHandedness {
-        copy_nt,
+        copies: case.assembly.as_ref().map(|a| a.layout.clone()),
         ..rnatwine_core::analysis::report::step_handedness(&case.pos_built, start, &case.segments)
     })
 }
@@ -3516,8 +3825,8 @@ pub struct ScoredRun {
 /// Score `at` (nm; an assembly's copies in copy order) without solving: the case is built as
 /// for a relax (an assembly's one-copy reference solve and placement included, in the junction
 /// state its spec names, without the search), and the energy evaluated under the model the
-/// relax's last solve minimizes. The phase gate reads the loops at `at`, as a solve reads them
-/// where it starts.
+/// relax's last solve minimizes: every cage whole, as the final solve carries them, whatever
+/// gate scheduled the solve that `at` came from.
 ///
 /// # Errors
 /// As the build, and coordinates of another nucleotide count.
@@ -3529,11 +3838,10 @@ pub fn score(
     at: &rnatwine_core::geom::Positions,
 ) -> Result<ScoredRun> {
     let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
-    // The model the relax's last solve minimises: the final crossover stage's, when it runs.
-    let last = flags.final_stage();
-    let model_flags = last.as_ref().unwrap_or(flags);
+    let model = final_model(flags);
+    let model_flags = &model;
     let Some(Built { mut case, loops, build_s, .. }) =
-        build_for(files, model_flags, reference, &build, Some(at), None, &[])?
+        build_for(files, model_flags, reference, &build, PhaseGate::Off, None, &[], None)?
     else {
         anyhow::bail!("the build was cancelled");
     };
@@ -3594,6 +3902,12 @@ fn with_notices(mut s: Solved, notes: Vec<String>) -> Solved {
 /// then as the rendering and the writes fail.
 pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<Option<PathBuf>> {
     let out = out.as_ref();
+    if solved.case.assembly.as_ref().is_some_and(|a| !a.copy_designs.is_empty()) {
+        bail!(
+            "a relaxed .dat holds copies of one design (its rows repeat the design's own), and \
+             this assembly's copies are cut from different designs; export the PDB instead"
+        );
+    }
     let frame = &solved.case.copy_frame;
     let copies = if frame.com.is_empty() { 1 } else { solved.pos.len() / frame.com.len() };
     let top_out = out.with_extension("top");
@@ -4116,7 +4430,7 @@ pub fn export_pdb(
     crate::provenance::stamp_pdb_file_for(out.as_ref(), flags, case)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
 
-    Ok(summarise_export(&rep))
+    Ok(summarise_export(&rep, case))
 }
 
 /// The `TITLE` record's text for a design.
@@ -4178,7 +4492,7 @@ fn reading_frame(
         return Some(((0..n).map(|i| case.pos_built.row(i).map(|v| v * 10.0)).collect(), n, 1));
     };
     let one = read_coords_nm(dat).ok()?;
-    let n1 = plan.copy_nt;
+    let n1 = plan.layout.uniform_len()?;
     if n1 == 0 || one.len() != n1 || n != n1 * plan.copies {
         return None;
     }
@@ -4305,17 +4619,24 @@ pub fn export_pdb_from_placed(
         .with_context(|| format!("exporting {}", out.as_ref().display()))?;
     crate::provenance::stamp_pdb_file_for(out.as_ref(), flags, case)
         .with_context(|| format!("adding provenance records to {}", out.as_ref().display()))?;
-    Ok(summarise_export(&rep))
+    Ok(summarise_export(&rep, case))
 }
 
 /// The four export numbers and their company, from the exporter's own report.
-fn summarise_export(rep: &rnatwine_pdb::export::ExportPdbReport) -> ExportSummary {
+fn summarise_export(
+    rep: &rnatwine_pdb::export::ExportPdbReport,
+    case: &RelaxationCase,
+) -> ExportSummary {
+    let mut seq_source = describe_sequence_source(&rep.seq_source);
+    if let Some(note) = rnatwine_pdb::export::copy_sequence_note(case, &rep.seq) {
+        seq_source = format!("{seq_source}; {note}");
+    }
     ExportSummary {
         n_atoms: rep.n_atoms,
         in_tolerance: rep.o3p_in_tolerance,
         median_o3p_ang: rep.o3p_median_ang,
         n_defects: rep.n_backbone_defects,
-        seq_source: describe_sequence_source(&rep.seq_source),
+        seq_source,
         crossover_steps: {
             let c = &rep.export.crossover_unit;
             (c.n_steps, c.n_prior, c.n_rotation, c.n_unreachable)

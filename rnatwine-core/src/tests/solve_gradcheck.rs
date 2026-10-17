@@ -237,3 +237,71 @@ fn the_covalent_wall_is_differentiable_across_both_band_edges() {
     assert!(f(0.90) > 2.0 * f(0.80), "{} vs {}", f(0.90), f(0.80));
     assert!((f(0.85) - (2631.0 * 0.34 + 7.5e4 * 0.10)).abs() < 1e-6, "{}", f(0.85));
 }
+
+#[test]
+fn a_per_term_probe_passes_every_term_of_a_consistent_model() {
+    let (mut m, p) = chain_model();
+    let probes = term_gradient_probe(&mut m, &p, &[], 1e-6, TERM_REL_TOL);
+    let names: Vec<&str> = probes.iter().map(|t| t.term).collect();
+    assert_eq!(names, ["stretch", "bend"]);
+    for t in &probes {
+        assert_eq!(t.n_probe, 12);
+        assert!(t.n_touched > 0, "{}: nothing touched", t.term);
+        assert_eq!(t.n_over, 0, "{}: {t:?}", t.term);
+        assert!(t.class.is_none());
+    }
+    // The per-term gradients sum to the model's.
+    let full = m.energy_gradient_full(&p, false, false);
+    let parts = m.itemised_gradients(&p);
+    let e: f64 = parts.iter().map(|x| x.1).sum();
+    assert!((e - full.energy).abs() <= 1e-12 * full.energy.abs());
+    for k in 0..full.grad.len() {
+        let g: f64 = parts.iter().map(|x| x.2[k]).sum();
+        assert!((g - full.grad[k]).abs() <= 1e-12 * full.grad[k].abs().max(1.0));
+    }
+}
+
+#[test]
+fn the_per_term_probe_names_the_term_and_tells_a_wrong_gradient_from_a_jump() {
+    // Three terms of one coordinate x at 0.5: x^2 with its own gradient, x^2 with a gradient
+    // 1.5 times too large, and a unit step at 0.5 with no gradient.
+    let pos = Positions::from_rows(&[[0.5, 0.0, 0.0]]);
+    let energies = |p: &Positions| {
+        let x = p.row(0)[0];
+        vec![x * x, x * x, if x > 0.5 { 1.0 } else { 0.0 }]
+    };
+    let g = |v: f64| vec![v, 0.0, 0.0];
+    let analytic = [("good", 0.25, g(1.0)), ("wrong", 0.25, g(1.5)), ("step", 0.0, g(0.0))];
+    let probes = probe_terms(&analytic, energies, &pos, &[], 1e-6, TERM_REL_TOL);
+    assert_eq!(probes[0].n_over, 0, "{:?}", probes[0]);
+    assert_eq!((probes[1].n_over, probes[1].worst), (1, Some(0)));
+    assert_eq!(probes[1].class, Some(Disagreement::GradientMismatch), "{:?}", probes[1].sweep);
+    assert!((probes[1].worst_numeric - 1.0).abs() < 1e-6 && probes[1].worst_analytic == 1.5);
+    assert_eq!(probes[2].class, Some(Disagreement::EnergyJump), "{:?}", probes[2].sweep);
+    assert_eq!(probes[2].sweep.len(), TERM_SWEEP_H.len());
+    assert!(probes[1].inconsistent() && probes[2].inconsistent() && !probes[0].inconsistent());
+}
+
+#[test]
+fn a_sweep_closing_on_the_analytic_value_is_truncation_not_a_defect() {
+    // x^4 at 1 differenced centrally: the error is 4 h^2, a hundredfold smaller each decade;
+    // a one-sided quadratic at its onset (a C1 boundary) gives an error of h / 2.
+    let quartic: Vec<(f64, f64)> = TERM_SWEEP_H.iter().map(|&h| (h, 4.0 + 4.0 * h * h)).collect();
+    assert_eq!(classify_sweep(&quartic, 4.0), Disagreement::Converges);
+    let onset: Vec<(f64, f64)> = TERM_SWEEP_H.iter().map(|&h| (h, 0.5 * h)).collect();
+    assert_eq!(classify_sweep(&onset, 0.0), Disagreement::Converges);
+    let wrong: Vec<(f64, f64)> = TERM_SWEEP_H.iter().map(|&h| (h, 2.0 + 1e-3 * h)).collect();
+    assert_eq!(classify_sweep(&wrong, 2.5), Disagreement::GradientMismatch);
+}
+
+#[test]
+fn a_perturbed_geometry_is_reproducible_from_its_seed() {
+    let (_, p) = chain_model();
+    let (a, b, c) = (perturbed(&p, 0.05, 7), perturbed(&p, 0.05, 7), perturbed(&p, 0.05, 8));
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    let rms = (a.as_slice().iter().zip(p.as_slice()).map(|(x, y)| (x - y).powi(2)).sum::<f64>()
+        / 12.0)
+        .sqrt();
+    assert!(rms > 0.01 && rms < 0.15, "{rms}");
+}

@@ -124,7 +124,8 @@ fn strained_ring_model() -> ElasticModel {
 fn a_symmetric_relax_ends_exactly_symmetric_at_the_unconstrained_minimum() {
     let start = perturbed(&ring(3, 1), 0.05, 11);
     let sym = CyclicSymmetry::fit(&start, 3, 5).unwrap();
-    let opt = Options::default();
+    // The toy's own precision, below the gradient stop: exactness is what is tested.
+    let opt = Options { grad_stop: 0.0, ..Options::default() };
 
     let mut free = strained_ring_model();
     let r_free = relax(&mut free, Some(&sym.symmetrize(&start)), &[], None, &opt, false).unwrap();
@@ -211,7 +212,8 @@ fn the_approach_moves_copy_0_rigidly_onto_a_ring_it_was_moved_off() {
             let e = s.iter().zip(&t).map(|(a, b)| (a - b).powi(2)).sum();
             (e, s.iter().zip(&t).map(|(a, b)| 2.0 * (a - b)).collect())
         },
-        &Options::default(),
+        // The toy's own precision, below the gradient stop.
+        &Options { grad_stop: 0.0, ..Options::default() },
         true,
     );
     assert!(max_diff(&end, &target) < 1e-6, "missed by {}", max_diff(&end, &target));

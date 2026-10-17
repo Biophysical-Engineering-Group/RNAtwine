@@ -123,9 +123,12 @@ pub struct LoopInfo {
     pub role: Role,
     /// Where `role` came from.
     pub source: Source,
-    /// The two halves as nucleotide index ranges (0-based, inclusive): the 5' half, then
-    /// the half it pairs with.
+    /// The two halves as nucleotide index ranges (0-based, inclusive), the lower-indexed
+    /// half first.
     pub halves: [(usize, usize); 2],
+    /// The same two halves as the design declares them: `ind_fwd`, then `ind_rev`. A design
+    /// may declare the later range as `ind_fwd` (Pentagon_tile, the Filament designs).
+    pub declared: [(usize, usize); 2],
 }
 
 impl LoopInfo {
@@ -285,6 +288,7 @@ pub fn resolve(
                 role,
                 source,
                 halves,
+                declared: [a, b],
             }
         })
         .collect())
@@ -354,18 +358,22 @@ pub fn roles_to_save(loops: &[LoopInfo]) -> Roles {
 }
 
 /// Every loop as tab-separated rows under a header, in declaration order, for programs that
-/// read the roles (`rnatwine loops --tsv`). Halves are 0-based inclusive nucleotide ranges,
-/// the 5' half first; `drawn_nm` is the distance between the halves' centers in the drawing.
-/// `default` is `ask` where the rule gives no role, and `role` is `undecided` where nothing
-/// does.
+/// read the roles (`rnatwine loops --tsv`). Halves are 0-based inclusive nucleotide ranges:
+/// `a_*` the lower-indexed half and `b_*` the other, then `fwd_*` and `rev_*` the same two as
+/// the design declares them (`ind_fwd`, `ind_rev`), which may be the later range first.
+/// `drawn_nm` is the distance between the halves' centers in the drawing. `default` is `ask`
+/// where the rule gives no role, and `role` is `undecided` where nothing does.
 #[must_use]
 pub fn loops_tsv(loops: &[LoopInfo]) -> String {
-    let mut s =
-        String::from("key\tbp\tdrawn_nm\tdefault\trole\tsource\ta_start\ta_end\tb_start\tb_end\n");
+    let mut s = String::from(
+        "key\tbp\tdrawn_nm\tdefault\trole\tsource\ta_start\ta_end\tb_start\tb_end\t\
+             fwd_start\tfwd_end\trev_start\trev_end\n",
+    );
     for l in loops {
         let [(a0, a1), (b0, b1)] = l.halves;
+        let [(f0, f1), (r0, r1)] = l.declared;
         s.push_str(&format!(
-            "{}\t{}\t{:.3}\t{}\t{}\t{}\t{a0}\t{a1}\t{b0}\t{b1}\n",
+            "{}\t{}\t{:.3}\t{}\t{}\t{}\t{a0}\t{a1}\t{b0}\t{b1}\t{f0}\t{f1}\t{r0}\t{r1}\n",
             l.key,
             l.bp,
             l.drawn_nm,

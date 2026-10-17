@@ -69,6 +69,19 @@ pub fn not_a_ring<'a>(
         })
 }
 
+/// One `[[assembly.copy]]` table: what one copy carries that the design does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyEntry {
+    /// Copy index, `0 .. copies`.
+    pub copy: usize,
+    /// The copy's own letters (A, C, G, U), its strands in the design's order. Only the
+    /// atomistic export reads them; the coarse model has no sequence.
+    pub sequence: Option<String>,
+    /// The design the copy is cut from in place of the run's own, by any of its files; relative
+    /// to the config's folder when read from a file ([`crate::config::Config::load`]).
+    pub design: Option<std::path::PathBuf>,
+}
+
 /// The `[assembly]` block; absent means one copy and no rewriting.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssemblySpec {
@@ -83,12 +96,21 @@ pub struct AssemblySpec {
     /// Junctions built in their other stacking state (`[[assembly.pivot]]`); empty for the
     /// drawn state. See [`crate::model::junction_state`].
     pub pivots: Vec<crate::model::junction_state::JunctionPivot>,
+    /// `[[assembly.copy]]`, by copy index ascending; empty when no copy carries anything of its
+    /// own.
+    pub per_copy: Vec<CopyEntry>,
 }
 
 impl Default for AssemblySpec {
     /// One copy, no joins — the identity.
     fn default() -> Self {
-        Self { copies: 1, joins: Vec::new(), lattice: None, pivots: Vec::new() }
+        Self {
+            copies: 1,
+            joins: Vec::new(),
+            lattice: None,
+            pivots: Vec::new(),
+            per_copy: Vec::new(),
+        }
     }
 }
 
@@ -101,12 +123,17 @@ impl AssemblySpec {
     /// [`Self::check`] refuses.
     pub fn from_toml(t: &toml::Table) -> Result<Self> {
         for k in t.keys() {
-            if k != "copies" && k != "join" && k != "lattice" && k != "pivot" && k != "strip" {
+            if !["copies", "join", "lattice", "pivot", "strip", "copy"].contains(&k.as_str()) {
                 return Err(Error::Inconsistent(format!(
-                    "unknown key {k:?} in [assembly]; expected copies, join, lattice, strip or pivot"
+                    "unknown key {k:?} in [assembly]; expected copies, join, lattice, strip, pivot \
+                     or copy"
                 )));
             }
         }
+        let per_copy = match t.get("copy") {
+            Some(v) => copies_from_toml(v)?,
+            None => Vec::new(),
+        };
         let pivots = match t.get("pivot") {
             Some(v) => pivots_from_toml(v)?,
             None => Vec::new(),
@@ -128,7 +155,9 @@ impl AssemblySpec {
                         .into(),
                 ));
             }
-            let spec = Self::from_lattice(crate::model::lattice::Lattice::from_toml(lt)?)?;
+            let mut spec = Self::from_lattice(crate::model::lattice::Lattice::from_toml(lt)?)?;
+            spec.per_copy = per_copy;
+            spec.check()?;
             if let Some(c) = t.get("copies") {
                 if c.as_integer() != Some(spec.copies as i64) {
                     return Err(Error::Inconsistent(format!(
@@ -205,9 +234,24 @@ impl AssemblySpec {
                 joins.push(Join { a: end(jt, "a", n)?, b: end(jt, "b", n)? });
             }
         }
-        let out = Self { copies, joins, lattice: None, pivots };
+        let mut out = Self { copies, joins, lattice: None, pivots, per_copy };
+        // Checked in declaration order, so a refusal names the entry as written; then canonical.
         out.check()?;
+        out.sort_joins();
         Ok(out)
+    }
+
+    /// Put the joins in their canonical order, `(a.copy, b.copy, a.site, b.site)` ascending, so
+    /// nothing downstream (the placement walk, its fit groups, the terms) depends on the order
+    /// the input declared them in. Applied once where a spec enters ([`Self::from_toml`],
+    /// [`Self::from_lattice`], [`replicate`]); idempotent. Of the orders this sort could take, it
+    /// is the one most configs already declare (381 of 544 multi-join configs on 2026-10-17,
+    /// the Shu rings among them), so those keep their results to the bit.
+    pub fn sort_joins(&mut self) {
+        self.joins.sort_by(|x, y| {
+            (x.a.copy, x.b.copy, &x.a.site, &x.b.site)
+                .cmp(&(y.a.copy, y.b.copy, &y.a.site, &y.b.site))
+        });
     }
 
     /// Whether the joins make exactly the ordered ring 0-1-...-(n-1)-0, with any number of
@@ -244,8 +288,15 @@ impl AssemblySpec {
     pub fn from_lattice(lat: crate::model::lattice::Lattice) -> Result<Self> {
         lat.check()?;
         let joins = lat.joins().into_iter().map(|j| j.join).collect();
-        let out = Self { copies: lat.copies(), joins, lattice: Some(lat), pivots: Vec::new() };
+        let mut out = Self {
+            copies: lat.copies(),
+            joins,
+            lattice: Some(lat),
+            pivots: Vec::new(),
+            per_copy: Vec::new(),
+        };
         out.check()?;
+        out.sort_joins();
         Ok(out)
     }
 
@@ -254,6 +305,10 @@ impl AssemblySpec {
     pub fn to_toml_table(&self) -> toml::Table {
         let mut t = toml::Table::new();
         t.insert("copies".into(), toml::Value::Integer(self.copies as i64));
+        if !self.per_copy.is_empty() {
+            let rows: Vec<toml::Value> = self.per_copy.iter().map(copy_table).collect();
+            t.insert("copy".into(), toml::Value::Array(rows));
+        }
         if let Some(l) = &self.lattice {
             // The lattice IS the join list: writing it keeps the config readable and makes
             // it regenerate the same joins on reload.
@@ -339,6 +394,30 @@ impl AssemblySpec {
                 )));
             }
         }
+        if self.lattice.is_some() && self.has_copy_designs() {
+            return Err(Error::Inconsistent(
+                "[[assembly.copy]] cuts copies from different designs, and a lattice tiles one \
+                 design; give the lattice one design or the copies a join list"
+                    .into(),
+            ));
+        }
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for e in &self.per_copy {
+            if e.copy >= self.copies {
+                return Err(Error::Inconsistent(format!(
+                    "[[assembly.copy]] names copy {} but the run has {} copy/copies (0 .. {})",
+                    e.copy,
+                    self.copies,
+                    self.copies - 1
+                )));
+            }
+            if !seen.insert(e.copy) {
+                return Err(Error::Inconsistent(format!(
+                    "[[assembly.copy]] names copy {} twice; give each copy one table",
+                    e.copy
+                )));
+            }
+        }
         if self.copies > 1 && self.joins.is_empty() {
             return Err(Error::Inconsistent(format!(
                 "assembly.copies = {} with no [[assembly.join]]: the copies would be \
@@ -347,6 +426,26 @@ impl AssemblySpec {
             )));
         }
         Ok(())
+    }
+
+    /// The copies cut from a design of their own, with its path as given.
+    pub fn copy_design_paths(&self) -> impl Iterator<Item = (usize, &std::path::Path)> + '_ {
+        self.per_copy.iter().filter_map(|e| e.design.as_deref().map(|d| (e.copy, d)))
+    }
+
+    /// Whether any copy is cut from a design of its own.
+    #[must_use]
+    pub fn has_copy_designs(&self) -> bool {
+        self.copy_design_paths().next().is_some()
+    }
+
+    /// Each relative `[[assembly.copy]] design` path joined onto `dir` (a config file's folder).
+    pub fn resolve_copy_designs(&mut self, dir: &std::path::Path) {
+        for e in &mut self.per_copy {
+            if let Some(d) = e.design.as_mut().filter(|d| d.is_relative()) {
+                *d = dir.join(&*d);
+            }
+        }
     }
 
     /// Whether this spec leaves the design exactly as declared.
@@ -365,6 +464,79 @@ impl AssemblySpec {
         }
         out
     }
+}
+
+fn copy_table(e: &CopyEntry) -> toml::Value {
+    let mut t = toml::Table::new();
+    t.insert("copy".into(), toml::Value::Integer(e.copy as i64));
+    if let Some(s) = &e.sequence {
+        t.insert("sequence".into(), toml::Value::String(s.clone()));
+    }
+    if let Some(d) = &e.design {
+        t.insert("design".into(), toml::Value::String(d.display().to_string()));
+    }
+    toml::Value::Table(t)
+}
+
+/// `[[assembly.copy]]` tables: `copy` and what that copy carries (`sequence`, `design`), sorted
+/// by copy.
+/// A sequence is read in capitals with whitespace and `&` (a strand break) dropped, and must
+/// be A, C, G and U only.
+fn copies_from_toml(v: &toml::Value) -> Result<Vec<CopyEntry>> {
+    let arr = v.as_array().ok_or_else(|| {
+        Error::Inconsistent("assembly.copy must be a list of [[assembly.copy]] tables".into())
+    })?;
+    let mut out = Vec::new();
+    for (n, v) in arr.iter().enumerate() {
+        let ct = v
+            .as_table()
+            .ok_or_else(|| Error::Inconsistent(format!("assembly.copy[{n}] is not a table")))?;
+        for k in ct.keys() {
+            if k != "copy" && k != "sequence" && k != "design" {
+                return Err(Error::Inconsistent(format!(
+                    "unknown key {k:?} in assembly.copy[{n}]; expected copy, sequence and design"
+                )));
+            }
+        }
+        let copy = ct
+            .get("copy")
+            .and_then(toml::Value::as_integer)
+            .and_then(|x| usize::try_from(x).ok())
+            .ok_or_else(|| {
+                Error::Inconsistent(format!("assembly.copy[{n}].copy must be a whole number"))
+            })?;
+        let sequence = match ct.get("sequence") {
+            None => None,
+            Some(s) => {
+                let raw = s.as_str().ok_or_else(|| {
+                    Error::Inconsistent(format!("assembly.copy[{n}].sequence must be a string"))
+                })?;
+                let letters: String = raw
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && *c != '&')
+                    .map(|c| c.to_ascii_uppercase())
+                    .collect();
+                if let Some(bad) = letters.chars().find(|c| !matches!(c, 'A' | 'C' | 'G' | 'U')) {
+                    return Err(Error::Inconsistent(format!(
+                        "assembly.copy[{n}].sequence holds {bad:?}; a copy's letters are A, C, G \
+                         and U"
+                    )));
+                }
+                Some(letters)
+            }
+        };
+        let design = match ct.get("design") {
+            None => None,
+            Some(d) => Some(std::path::PathBuf::from(d.as_str().ok_or_else(|| {
+                Error::Inconsistent(format!(
+                    "assembly.copy[{n}].design must be a path to one of the design's files"
+                ))
+            })?)),
+        };
+        out.push(CopyEntry { copy, sequence, design });
+    }
+    out.sort_by_key(|e| e.copy);
+    Ok(out)
 }
 
 fn site_table(s: &JoinSite) -> toml::Table {
@@ -467,6 +639,10 @@ pub struct JoinPlan {
     pub n_bp: usize,
     /// Whether the two ends are in different copies.
     pub inter_copy: bool,
+    /// The join's seat, nm: the rigid motion taking the `b` copy's built rows to where the
+    /// join's motif seats them against the `a` copy's built rows. The declared geometry of the
+    /// join, whatever the placement: what a term reads between the two copies.
+    pub seat_nm: (Mat3, Vec3),
 }
 
 /// One copy as the placement put it.
@@ -548,6 +724,101 @@ pub struct PlacementOptions<'a> {
     pub kl_hih_motif: bool,
     /// Kissing-loop families declared per key (`kl_family`).
     pub kl_family: &'a str,
+    /// The designs `[[assembly.copy]]` names, read, by copy index; a copy whose table names a
+    /// design must have its inputs here ([`replicate`] refuses otherwise).
+    pub copy_designs: &'a [(usize, CaseInputs)],
+}
+
+/// Where each copy's nucleotides lie in the assembled case: copy `k` holds `start(k) ..
+/// start(k + 1)`, copy after copy. Copies of one design are all one length; copies of different
+/// designs ([`CopyEntry::design`]) are not, so a copy's nucleotides are read off this, never off
+/// a uniform length.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CopyLayout {
+    /// Each copy's first index, then the total: `copies + 1` entries.
+    starts: Vec<usize>,
+}
+
+impl CopyLayout {
+    /// `copies` copies of `len` nucleotides each.
+    #[must_use]
+    pub fn uniform(copies: usize, len: usize) -> Self {
+        Self::from_lengths(&vec![len; copies])
+    }
+
+    /// Copies of these lengths, in order.
+    #[must_use]
+    pub fn from_lengths(lengths: &[usize]) -> Self {
+        let mut starts = Vec::with_capacity(lengths.len() + 1);
+        let mut at = 0usize;
+        starts.push(0);
+        for &n in lengths {
+            at += n;
+            starts.push(at);
+        }
+        Self { starts }
+    }
+
+    /// How many copies.
+    #[must_use]
+    pub fn copies(&self) -> usize {
+        self.starts.len().saturating_sub(1)
+    }
+
+    /// Copy `k`'s first index.
+    #[must_use]
+    pub fn start(&self, k: usize) -> usize {
+        self.starts[k]
+    }
+
+    /// Copy `k`'s nucleotide count.
+    #[must_use]
+    pub fn len(&self, k: usize) -> usize {
+        self.starts[k + 1] - self.starts[k]
+    }
+
+    /// Whether there are no nucleotides.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+
+    /// Copy `k`'s indices.
+    #[must_use]
+    pub fn range(&self, k: usize) -> std::ops::Range<usize> {
+        self.starts[k]..self.starts[k + 1]
+    }
+
+    /// Nucleotides over every copy.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0)
+    }
+
+    /// The copy holding index `i` (the last copy for an index past the end).
+    #[must_use]
+    pub fn copy_of(&self, i: usize) -> usize {
+        self.starts
+            .partition_point(|&s| s <= i)
+            .saturating_sub(1)
+            .min(self.copies().saturating_sub(1))
+    }
+
+    /// Whether `i` and `j` lie in one copy.
+    #[must_use]
+    pub fn same_copy(&self, i: usize, j: usize) -> bool {
+        self.copy_of(i) == self.copy_of(j)
+    }
+
+    /// The one length every copy has, `None` when the copies differ (or there are none).
+    #[must_use]
+    pub fn uniform_len(&self) -> Option<usize> {
+        if self.copies() == 0 {
+            return None;
+        }
+        let l = self.len(0);
+        (0..self.copies()).all(|k| self.len(k) == l).then_some(l)
+    }
 }
 
 /// The radius a flat belt start ([`belt_poses`]) puts copy 0's centroid at, from the axis.
@@ -768,8 +1039,17 @@ fn facing_geometry(
 pub struct AssemblyPlan {
     /// Copies instantiated.
     pub copies: usize,
-    /// Nucleotides in one copy.
-    pub copy_nt: usize,
+    /// Where each copy's nucleotides lie ([`CopyLayout`]).
+    pub layout: CopyLayout,
+    /// Copies cut from a design of their own (`[[assembly.copy]] design`), with its name; empty
+    /// when every copy is the run's design.
+    pub copy_designs: BTreeMap<usize, String>,
+    /// The four-nucleotide half-declared sites of every copy, assembled indices: what the aKL
+    /// half braces read.
+    pub half_site_cores: Vec<(usize, usize)>,
+    /// The copies whose design leaves each loop unpaired (no partner of its own), by key: the
+    /// sites a join can take. A report counts a loop unpaired only where no join takes it.
+    pub unpaired_site_copies: BTreeMap<String, Vec<usize>>,
     /// What the copies were cut from: the drawn tile, with any clasp turned for its other
     /// isomer named.
     pub reference: String,
@@ -813,9 +1093,46 @@ pub struct AssemblyPlan {
     /// weld and flank cages nor the KL coaxial term restrain them. Also
     /// [`CaseInputs::unstacked_loops`].
     pub unstacked_loops: Vec<String>,
+    /// The copies that carry letters of their own (`[[assembly.copy]] sequence`), by copy: what
+    /// the atomistic export writes for them in place of the design's.
+    pub copy_sequences: BTreeMap<usize, Vec<char>>,
 }
 
 impl AssemblyPlan {
+    /// Nucleotides in a copy of the run's own design.
+    #[must_use]
+    pub fn design_nt(&self) -> usize {
+        (0..self.copies)
+            .find(|k| !self.copy_designs.contains_key(k))
+            .map_or(0, |k| self.layout.len(k))
+    }
+
+    /// The copies in words: `N copies of a L-nt design`, or which copies are cut from which
+    /// other design.
+    #[must_use]
+    pub fn copies_line(&self) -> String {
+        if self.copy_designs.is_empty() {
+            return format!("{} copies of a {}-nt design", self.copies, self.design_nt());
+        }
+        let mut by: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (k, d) in &self.copy_designs {
+            by.entry(d.as_str()).or_default().push(*k);
+        }
+        let other: Vec<String> = by
+            .iter()
+            .map(|(d, ks)| {
+                let ks: Vec<String> = ks.iter().map(ToString::to_string).collect();
+                format!("copy {} of {d} ({} nt)", ks.join(", "), self.layout.len(ks_first(&ks)))
+            })
+            .collect();
+        format!(
+            "{} copies, {}, the others of the run's design ({} nt)",
+            self.copies,
+            other.join("; "),
+            self.design_nt()
+        )
+    }
+
     /// Keys of the joins that cross copies — the population a report keeps separate.
     #[must_use]
     pub fn inter_copy_keys(&self) -> BTreeSet<String> {
@@ -837,18 +1154,76 @@ pub fn replicate(
     popts: PlacementOptions<'_>,
 ) -> Result<(CaseInputs, AssemblyPlan)> {
     spec.check()?;
+    // The build entry: the joins in their canonical order however the spec was made, so the
+    // walk, its fit groups and every term see one order ([`AssemblySpec::sort_joins`]).
+    let mut canonical = spec.clone();
+    canonical.sort_joins();
+    let spec = &canonical;
     let n = spec.copies;
-    let l = base.conf.n();
+    // The design each copy is cut from: the drawn tile, or its own `[[assembly.copy]] design`.
+    let (kinds, kind_of) = copy_kinds(base, spec, popts.copy_designs)?;
+    let mixed = kinds.len() > 1;
+    let layout =
+        CopyLayout::from_lengths(&kind_of.iter().map(|&t| kinds[t].conf.n()).collect::<Vec<_>>());
+    if mixed {
+        refuse_for_mixed(spec, &popts)?;
+        // A copy's loops take the run's design's roles, by key.
+        let own: BTreeSet<&str> = base.pkf.kissing_loops.iter().map(|k| k.key.as_str()).collect();
+        for (t, kind) in kinds.iter().enumerate().skip(1) {
+            let extra: Vec<&str> = kind
+                .pkf
+                .kissing_loops
+                .iter()
+                .map(|k| k.key.as_str())
+                .filter(|k| !own.contains(k))
+                .collect();
+            if !extra.is_empty() {
+                return Err(Error::Inconsistent(format!(
+                    "{} declares loop(s) {extra:?} the run's design does not; a copy's loops take \
+                     the run's design's roles by key, so declare them in both designs or as \
+                     half-declared sites",
+                    kind_name(spec, &kind_of, t)
+                )));
+            }
+        }
+    }
+    let mut copy_sequences: BTreeMap<usize, Vec<char>> = BTreeMap::new();
+    // A copy of another design takes that design's own letters when it has them.
+    for k in (0..n).filter(|&k| kind_of[k] > 0) {
+        let own: Option<Vec<char>> = kinds[kind_of[k]]
+            .pkf
+            .sequence
+            .as_deref()
+            .map(|s| s.chars().filter(|&c| c != '&').map(|c| c.to_ascii_uppercase()).collect());
+        if let Some(s) = own.filter(|s| s.len() == layout.len(k)) {
+            copy_sequences.insert(k, s);
+        }
+    }
+    for e in &spec.per_copy {
+        let Some(s) = &e.sequence else { continue };
+        let want = layout.len(e.copy);
+        if s.chars().count() != want {
+            return Err(Error::Inconsistent(format!(
+                "[[assembly.copy]] gives copy {} {} letters; its design has {want} nucleotides",
+                e.copy,
+                s.chars().count()
+            )));
+        }
+        copy_sequences.insert(e.copy, s.chars().collect());
+    }
     // A palindromic half-declaration becomes a joinable site: the pairing is the loop's
     // complementary CORE against the same core on the partner copy; flanks stay linkers.
     let named: std::collections::BTreeSet<&str> =
         spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
-    let mut duplex_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut synthesised: Vec<KissingLoop> = Vec::new();
+    let mut duplex_keys: Vec<BTreeSet<String>> = vec![BTreeSet::new(); kinds.len()];
+    let mut synthesised: Vec<Vec<KissingLoop>> = vec![Vec::new(); kinds.len()];
     let mut site_notices: Vec<String> = Vec::new();
-    if popts.palindromic_sites {
-        let unpaired = crate::io::pyfurnace_pk::classify_unpaired(&base.pkf);
-        for (u, (_, raw)) in unpaired.iter().zip(base.pkf.incomplete.iter()) {
+    for (t, kind) in kinds.iter().enumerate().filter(|_| popts.palindromic_sites) {
+        let (duplex_keys, synthesised) = (&mut duplex_keys[t], &mut synthesised[t]);
+        let of =
+            if t == 0 { String::new() } else { format!(" of {}", kind_name(spec, &kind_of, t)) };
+        let unpaired = crate::io::pyfurnace_pk::classify_unpaired(&kind.pkf);
+        for (u, (_, raw)) in unpaired.iter().zip(kind.pkf.incomplete.iter()) {
             if !named.contains(u.key.as_str()) {
                 continue;
             }
@@ -875,8 +1250,8 @@ pub fn replicate(
                 // whole declared range pairs, as a declared loop of that length would.
                 _ => {
                     site_notices.push(format!(
-                        "joined site {:?} ({a}-{b}): its sequence names no partner, so the join \
-                         list's partner pairs the whole declared range",
+                        "joined site {:?}{of} ({a}-{b}): its sequence names no partner, so the \
+                         join list's partner pairs the whole declared range",
                         u.key
                     ));
                     ((a, b), false)
@@ -894,20 +1269,30 @@ pub fn replicate(
             }
         }
     }
-    let declared: BTreeMap<&str, &KissingLoop> = base
-        .pkf
-        .kissing_loops
+    let declared_by: Vec<BTreeMap<&str, &KissingLoop>> = kinds
         .iter()
-        .chain(synthesised.iter())
-        .map(|k| (k.key.as_str(), k))
+        .zip(&synthesised)
+        .map(|(kind, syn)| {
+            kind.pkf.kissing_loops.iter().chain(syn.iter()).map(|k| (k.key.as_str(), k)).collect()
+        })
         .collect();
     for j in &spec.joins {
         for e in [&j.a, &j.b] {
+            let declared = &declared_by[kind_of[e.copy]];
             if !declared.contains_key(e.site.as_str()) {
                 let have: Vec<&str> = declared.keys().copied().collect();
+                let which = if kind_of[e.copy] == 0 {
+                    "this design".to_string()
+                } else {
+                    format!(
+                        "copy {}'s design {}",
+                        e.copy,
+                        kind_name(spec, &kind_of, kind_of[e.copy])
+                    )
+                };
                 return Err(Error::Inconsistent(format!(
-                    "a join names pseudoknot {:?}, which this design does not declare; it \
-                     declares {have:?}",
+                    "a join names pseudoknot {:?}, which {which} does not declare; it declares \
+                     {have:?}",
                     e.site
                 )));
             }
@@ -933,32 +1318,50 @@ pub fn replicate(
         declared: &fam,
         hih: popts.kl_hih_motif,
     };
-    let grid = lib::ContextGrid::new(
-        l,
-        &base.pairs,
-        base.pkf.kissing_loops.iter().flat_map(|k| k.pairs.iter().copied()),
-        &base.strands,
-    );
-    let geoms = join_geometry(&spec.joins, &declared, &duplex_keys, &isomer, &grid, select)?;
+    let grids: Vec<lib::ContextGrid> = kinds
+        .iter()
+        .map(|kind| {
+            lib::ContextGrid::new(
+                kind.conf.n(),
+                &kind.pairs,
+                kind.pkf.kissing_loops.iter().flat_map(|k| k.pairs.iter().copied()),
+                &kind.strands,
+            )
+        })
+        .collect();
+    let by_copy = JoinSides { declared: &declared_by, kind_of: &kind_of, duplex: &duplex_keys };
+    let geoms = join_geometry(&spec.joins, &by_copy, &isomer, &grids, select)?;
+    // Each copy's own drawn tile, nm, what the walk places it from.
+    let drawn: Vec<Positions> = kinds.iter().map(|kind| kind.conf.pos_nm()).collect();
     let unstacked_loops: Vec<String> =
         geoms.iter().filter(|g| g.source == "ideal duplex").map(|g| g.key.clone()).collect();
     // A join through a loop the tile closes on itself starts from swung arms: otherwise the
     // partner slot is the tile's own other half and the copies start on top of each other.
     let mut swing_notices = Vec::new();
-    let swing = if spec.lattice.is_none() && n > 1 {
+    let swing = if spec.lattice.is_none() && n > 1 && !mixed {
         swing_plan(base, &src, spec, &geoms, popts.place_all_joins, &mut swing_notices)
     } else {
         None
     };
     let place_pos = swing.as_ref().map_or_else(|| src.clone(), |s| s.template.clone());
-    let mut place = place_copies(&place_pos, n, &geoms, popts.place_all_joins)?;
+    let templates: Vec<&Positions> =
+        (0..n).map(|k| if kind_of[k] == 0 { &place_pos } else { &drawn[kind_of[k]] }).collect();
+    let mut place = place_copies(&templates, &geoms, popts.place_all_joins)?;
     place.notices.extend(swing_notices);
+    if mixed {
+        place.notices.push(
+            "copies of different designs start as the walk places them: the arm swing, the \
+             facing and belt starts and the ring step read one design's copies, so none was \
+             applied"
+                .to_string(),
+        );
+    }
     // A facing dimer STARTS facing, cut from the tile the copies are placed from; the build, its
     // rests and the placement above are the join fit's as for any assembly.
     // The facing geometry seats the joined loop in its isomer itself, so its own hairpins
     // start as drawn; any other clasp named for its other isomer is turned.
     let facing = match facing_site(spec) {
-        Some(key) if popts.facing => {
+        Some(key) if popts.facing && !mixed => {
             let others: Vec<&str> = isomer.iter().copied().filter(|k| *k != key).collect();
             let (fsrc, fturns) = isomer_start(base, &others)?;
             let from = if fturns.is_empty() {
@@ -983,13 +1386,14 @@ pub fn replicate(
     // and on a belt it would turn every join away from the axis. Where that copy gives no turn
     // (its partner slot is its own other half), the swung copy the walk used.
     let belt = if popts.belt
+        && !mixed
         && spec.lattice.is_none()
         && spec.is_single_ring()
         && not_a_ring(n, false, spec.joins.iter().map(|j| (&j.a, &j.b))).is_none()
     {
         let open = swing
             .as_ref()
-            .and_then(|_| place_copies(&src, n, &geoms, popts.place_all_joins).ok())
+            .and_then(|_| place_copies(&vec![&src; n], &geoms, popts.place_all_joins).ok())
             .and_then(|p| belt_poses(&src, &p.poses, n, popts.belt_radius))
             .map(|(p, b)| (p, b, false));
         open.or_else(|| {
@@ -1016,7 +1420,7 @@ pub fn replicate(
                 .to_string(),
         );
     }
-    if popts.expand && belt.is_none() && spec.lattice.is_none() && spec.is_single_ring() {
+    if popts.expand && !mixed && belt.is_none() && spec.lattice.is_none() && spec.is_single_ring() {
         let pos_nm = place_pos.clone();
         let mut out_sites: Vec<usize> = Vec::new();
         let mut in_sites: Vec<usize> = Vec::new();
@@ -1055,12 +1459,16 @@ pub fn replicate(
     for k in 0..n {
         let (rot, tr) = place.poses[k];
         let tr_ox = scale(tr, 1.0 / crate::units::OXU_TO_NM);
-        for i in 0..l {
-            com.push(add(mat_vec(&rot, base.conf.com.row(i)), tr_ox));
-            a1.push(mat_vec(&rot, base.conf.a1.row(i)));
-            a3.push(mat_vec(&rot, base.conf.a3.row(i)));
+        let conf = &kinds[kind_of[k]].conf;
+        for i in 0..layout.len(k) {
+            com.push(add(mat_vec(&rot, conf.com.row(i)), tr_ox));
+            a1.push(mat_vec(&rot, conf.a1.row(i)));
+            a3.push(mat_vec(&rot, conf.a3.row(i)));
         }
     }
+    // The uniform copy length the start constructions below are written for; a mixed assembly
+    // reaches none of them.
+    let l = base.conf.n();
     // A clasp turned for its other isomer starts so; the turn is rigid within each hairpin
     // and leaves the drawn tile's frame, so the copies' poses carry it unchanged.
     if !isomer_turns.is_empty() {
@@ -1188,7 +1596,8 @@ pub fn replicate(
                 crate::model::lattice::Template::Staged => match popts.lattice_template {
                     Some(s) if s.len() == l => {
                         let sc = reoriented(base, s);
-                        let sp = place_copies(&sc.pos_nm(), n, &geoms, popts.place_all_joins)?;
+                        let sc_nm = sc.pos_nm();
+                        let sp = place_copies(&vec![&sc_nm; n], &geoms, popts.place_all_joins)?;
                         place.notices.push(
                         "the lattice starts from its staged template: one copy taken through the \
                          pre-relax ramps before the copies are placed (template = \"staged\")"
@@ -1213,16 +1622,18 @@ pub fn replicate(
     let claimed = spec.claimed();
     let mut drop: BTreeSet<(usize, usize)> = BTreeSet::new();
     for (&k, sites) in &claimed {
+        let o = layout.start(k);
         for s in sites {
-            for &(x, y) in &declared[s].pairs {
-                drop.insert(norm_pair(x + k * l, y + k * l));
+            for &(x, y) in &declared_by[kind_of[k]][s].pairs {
+                drop.insert(norm_pair(x + o, y + o));
             }
         }
     }
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
     for k in 0..n {
-        for &(x, y) in &base.pairs {
-            let p = norm_pair(x + k * l, y + k * l);
+        let o = layout.start(k);
+        for &(x, y) in &kinds[kind_of[k]].pairs {
+            let p = norm_pair(x + o, y + o);
             if !drop.contains(&p) {
                 pairs.insert(p);
             }
@@ -1234,7 +1645,7 @@ pub fn replicate(
     let mut kls: Vec<KissingLoop> = Vec::new();
     let mut intra_keys: Vec<String> = Vec::new();
     for k in 0..n {
-        for kl in &base.pkf.kissing_loops {
+        for kl in &kinds[kind_of[k]].pkf.kissing_loops {
             if claimed.get(&k).is_some_and(|s| s.contains(kl.key.as_str())) {
                 continue;
             }
@@ -1242,20 +1653,35 @@ pub fn replicate(
             intra_keys.push(key.clone());
             kls.push(KissingLoop::from_ranges(
                 key,
-                shift(kl.fwd_range, k * l),
-                shift(kl.rev_range, k * l),
+                shift(kl.fwd_range, layout.start(k)),
+                shift(kl.rev_range, layout.start(k)),
                 kl.energy_kcal,
                 kl.d_e,
             ));
         }
     }
+    // Each join's seat in the built frame: the `b` copy's built rows taken back to its drawn
+    // tile, seated on the `a` copy's drawn tile by the join's motif, and carried with that copy.
+    let drawn_tpls: Vec<&Positions> = (0..n).map(|k| &drawn[kind_of[k]]).collect();
+    let seat_of: BTreeMap<String, (Mat3, Vec3)> = geoms
+        .iter()
+        .map(|g| {
+            const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            let (src, dst) = slot(&drawn_tpls, g, g.donor, (IDENTITY, [0.0; 3]));
+            let seat = rigid_align(&src, &dst);
+            let (pd, pr) = (place.poses[g.donor], place.poses[g.receiver]);
+            let back = (transpose(&pr.0), scale(mat_vec(&transpose(&pr.0), pr.1), -1.0));
+            (g.key.clone(), compose(pd, compose(seat, back)))
+        })
+        .collect();
     let mut joins: Vec<JoinPlan> = Vec::new();
-    let mut join_halves: Vec<JoinHalves> = Vec::new();
+    let mut join_halves: Vec<((usize, usize), (usize, usize))> = Vec::new();
     for j in &spec.joins {
-        let (ka, kb) = (&declared[j.a.site.as_str()], &declared[j.b.site.as_str()]);
-        let fwd = shift(ka.fwd_range, j.a.copy * l);
-        let rev = shift(kb.rev_range, j.b.copy * l);
-        join_halves.push(JoinHalves { fwd, rev });
+        let ka = &declared_by[kind_of[j.a.copy]][j.a.site.as_str()];
+        let kb = &declared_by[kind_of[j.b.copy]][j.b.site.as_str()];
+        let fwd = shift(ka.fwd_range, layout.start(j.a.copy));
+        let rev = shift(kb.rev_range, layout.start(j.b.copy));
+        join_halves.push((fwd, rev));
         let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
         // The declared `a` half is the forward column whichever copy holds the lower index,
         // as the single copy's own loop lays it. A motif's two halves differ (KL120's rest
@@ -1266,27 +1692,44 @@ pub fn replicate(
         for &(x, y) in &kl.pairs {
             pairs.insert(norm_pair(x, y));
         }
+        let seat_nm = seat_of.get(&key).copied().ok_or_else(|| {
+            Error::Inconsistent(format!("join {key} has no geometry to seat it by"))
+        })?;
         joins.push(JoinPlan {
             key,
             a: j.a.clone(),
             b: j.b.clone(),
             n_bp: kl.pairs.len(),
             inter_copy: j.a.copy != j.b.copy,
+            seat_nm,
         });
         kls.push(kl);
     }
+    // Each half's nick partners, read off the assembled pairing within the half's own copy.
+    let partner: BTreeMap<usize, usize> =
+        pairs.iter().flat_map(|&(x, y)| [(x, y), (y, x)]).collect();
+    let join_halves: Vec<JoinHalves> = join_halves
+        .into_iter()
+        .map(|(fwd, rev)| JoinHalves::new(fwd, rev, &partner, |x, y| layout.same_copy(x, y)))
+        .collect();
 
     // The dot-bracket, replicated per copy with the joined sites' brackets cleared: the format
     // cannot name a partner in another copy, and the pairing travels on the loop list above.
-    let structure = base.pkf.structure.as_deref().map(|s| replicate_structure(s, &declared, spec));
+    let structures: Option<Vec<&str>> =
+        kinds.iter().map(|kind| kind.pkf.structure.as_deref()).collect();
+    let structure = structures.map(|s| replicate_structure(&s, &declared_by, &kind_of, spec));
 
     // ── the design export ───────────────────────────────────────────────────
-    let export = base.export.as_ref().map(|e| replicate_export(e, n, l));
+    let export = base.export.as_ref().map(|_| {
+        let each: Vec<Option<&crate::io::pyfurnace_json::Export>> =
+            kind_of.iter().map(|&t| kinds[t].export.as_ref()).collect();
+        replicate_export(&each, &layout)
+    });
 
     // ── strands ─────────────────────────────────────────────────────────────
     let mut lengths: Vec<usize> = Vec::new();
-    for _ in 0..n {
-        lengths.extend(base.strands.lengths());
+    for &t in &kind_of {
+        lengths.extend(kinds[t].strands.lengths());
     }
     let source = if n > 1 { StrandSource::Topology } else { base.strands.source() };
     let strands = Strands::from_lengths(&lengths, source)?;
@@ -1299,19 +1742,19 @@ pub fn replicate(
     let mut start_lines: Vec<String> = Vec::new();
     if let Some((lat, placed)) = &lattice_placed {
         let count = |s: &Positions| -> usize {
-            start_overlap(s, &pair_list, l, &join_halves).iter().map(|o| o.1).sum()
+            start_overlap(s, &pair_list, &layout, &join_halves).iter().map(|o| o.1).sum()
         };
         let (ls, clr) = crate::model::lattice::clear_start(lat, placed, &lat.joins(), count)?;
         let inflate = if lat.closed { clr.kept } else { lat.inflate };
         start_lines.push(ls.line(&crate::model::lattice::Lattice { inflate, ..(*lat).clone() }));
         start_lines.extend(clr.line(lat.closed));
         start_nm = Some(ls.pos_nm);
-    } else if n > 1 && belt.is_none() && facing.is_none() && !spec.is_single_ring() {
+    } else if n > 1 && belt.is_none() && facing.is_none() && (mixed || !spec.is_single_ring()) {
         let walk = start_nm
             .clone()
             .unwrap_or_else(|| Positions::from_rows(&com).scaled(crate::units::OXU_TO_NM));
         if let Some((cleared, note)) =
-            clear_walk(&walk, l, &place.placement, &place.poses, &pair_list, &join_halves)
+            clear_walk(&walk, &layout, &place.placement, &place.poses, &pair_list, &join_halves)
         {
             start_lines.push(note);
             start_nm = Some(cleared);
@@ -1322,7 +1765,32 @@ pub fn replicate(
     let mut notices = base.strand_notices.clone();
     notices.extend(site_notices);
     notices.extend(place.notices.iter().cloned());
-    if n > 1 {
+    if mixed {
+        let others: Vec<String> = (1..kinds.len())
+            .map(|t| {
+                let at: Vec<String> =
+                    (0..n).filter(|&k| kind_of[k] == t).map(|k| k.to_string()).collect();
+                format!(
+                    "copy/copies {} of {} ({} nt)",
+                    at.join(", "),
+                    kind_name(spec, &kind_of, t),
+                    kinds[t].conf.n()
+                )
+            })
+            .collect();
+        notices.push(format!(
+            "{n} copies of {} designs: {}, the others of the drawn design ({l} nt), each cut from \
+             its own drawn tile, no copy relaxed first; copy 0 keeps its geometry untransformed \
+             and every other copy is fitted onto the partner half of the motif its join's loop \
+             length selects ({}). {} join(s) placed a copy, {} reach two already-placed copies \
+             and are measured instead",
+            kinds.len(),
+            others.join("; "),
+            place.motif_sources.join(", "),
+            place.placement.iter().filter(|p| p.from.is_some()).count(),
+            place.closure.len()
+        ));
+    } else if n > 1 {
         notices.push(format!(
             "{n} copies of a {l}-nucleotide design, {} strand(s) each, cut from the {cut_from}, no \
              copy relaxed first; copy 0 keeps that geometry untransformed and every other \
@@ -1343,9 +1811,45 @@ pub fn replicate(
             isomer_turns.len()
         ));
     }
+    // Every copy's four-nucleotide half-declared sites, as the aKL half braces read them.
+    let half_site_cores: Vec<(usize, usize)> = (0..n)
+        .flat_map(|k| {
+            let o = layout.start(k);
+            crate::model::kissing_loop::akl_site_cores(
+                &crate::io::pyfurnace_pk::classify_unpaired(&kinds[kind_of[k]].pkf),
+                1,
+                0,
+            )
+            .into_iter()
+            .map(move |(a, b)| (a + o, b + o))
+        })
+        .collect();
+    let copy_designs: BTreeMap<usize, String> = (0..n)
+        .filter(|&k| kind_of[k] > 0)
+        .map(|k| (k, kind_name(spec, &kind_of, kind_of[k])))
+        .collect();
+    // The half-declared entries, each design's own indices: the drawn design's, then any
+    // other design's keys it does not declare.
+    let mut incomplete = base.pkf.incomplete.clone();
+    for kind in kinds.iter().skip(1) {
+        for (key, raw) in &kind.pkf.incomplete {
+            if !incomplete.iter().any(|(k, _)| k == key) {
+                incomplete.push((key.clone(), raw.clone()));
+            }
+        }
+    }
+    let mut unpaired_site_copies: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (c, &t) in kind_of.iter().enumerate() {
+        for u in pk::classify_unpaired(&kinds[t].pkf) {
+            unpaired_site_copies.entry(u.key).or_default().push(c);
+        }
+    }
     let plan = AssemblyPlan {
         copies: n,
-        copy_nt: l,
+        layout,
+        copy_designs,
+        half_site_cores,
+        unpaired_site_copies,
         reference: cut_from,
         joins,
         intra_keys,
@@ -1361,6 +1865,7 @@ pub fn replicate(
         join_halves,
         start_lines,
         unstacked_loops: unstacked_loops.clone(),
+        copy_sequences,
     };
 
     let inputs = CaseInputs {
@@ -1377,7 +1882,7 @@ pub fn replicate(
             // The replicated sequence is not assembled here, so no sequence verdict is
             // offered for an assembly rather than one derived from a single copy.
             sequence: None,
-            incomplete: base.pkf.incomplete.clone(),
+            incomplete,
             structure,
         },
         strands,
@@ -1387,6 +1892,88 @@ pub fn replicate(
         unstacked_loops,
     };
     Ok((inputs, plan))
+}
+
+/// The first copy index of a list written out for a report.
+fn ks_first(ks: &[String]) -> usize {
+    ks.first().and_then(|k| k.parse().ok()).unwrap_or(0)
+}
+
+/// The designs the copies are cut from (`base` first, then each other one `[[assembly.copy]]`
+/// names, in copy order) and each copy's index into them.
+///
+/// # Errors
+/// [`Error::Inconsistent`] for a copy whose table names a design the build was not given.
+fn copy_kinds<'a>(
+    base: &'a CaseInputs,
+    spec: &AssemblySpec,
+    given: &'a [(usize, CaseInputs)],
+) -> Result<(Vec<&'a CaseInputs>, Vec<usize>)> {
+    let mut kinds: Vec<&CaseInputs> = vec![base];
+    let mut named: Vec<Option<&std::path::Path>> = vec![None];
+    let mut kind_of = vec![0usize; spec.copies];
+    for e in &spec.per_copy {
+        let Some(d) = &e.design else { continue };
+        let inputs = given.iter().find(|(k, _)| *k == e.copy).map(|(_, c)| c).ok_or_else(|| {
+            Error::Inconsistent(format!(
+                "copy {} is cut from {} ([[assembly.copy]] design), which this build was not \
+                 given; the caller reads every copy's design",
+                e.copy,
+                d.display()
+            ))
+        })?;
+        kind_of[e.copy] = match named.iter().position(|p| *p == Some(d.as_path())) {
+            Some(t) => t,
+            None => {
+                kinds.push(inputs);
+                named.push(Some(d.as_path()));
+                kinds.len() - 1
+            }
+        };
+    }
+    Ok((kinds, kind_of))
+}
+
+/// The name a report gives design `t` of [`copy_kinds`]: its file's stem.
+fn kind_name(spec: &AssemblySpec, kind_of: &[usize], t: usize) -> String {
+    let copy = kind_of.iter().position(|&k| k == t);
+    spec.per_copy
+        .iter()
+        .find(|e| Some(e.copy) == copy)
+        .and_then(|e| e.design.as_ref())
+        .and_then(|d| d.file_stem())
+        .map_or_else(|| "the drawn design".to_string(), |s| s.to_string_lossy().into_owned())
+}
+
+/// Refuse what an assembly of copies of different designs cannot mean: a lattice tiles one
+/// design, and a clasp isomer is named by one design's loop keys.
+///
+/// # Errors
+/// [`Error::Inconsistent`] for a lattice or `clasp_isomer_other`.
+fn refuse_for_mixed(spec: &AssemblySpec, popts: &PlacementOptions<'_>) -> Result<()> {
+    if spec.lattice.is_some() {
+        return Err(Error::Inconsistent(
+            "[[assembly.copy]] cuts copies from different designs, and a lattice tiles one \
+             design; give the lattice one design or the copies a join list"
+                .into(),
+        ));
+    }
+    if !crate::model::clasp::isomer_keys(popts.isomer_other).is_empty() {
+        return Err(Error::Inconsistent(
+            "clasp_isomer_other names loops of one design, and [[assembly.copy]] cuts copies \
+             from different designs; turn the clasp in the design itself"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// What a join's two ends read off their copies: each design's declared loops (synthesised
+/// sites included) and its duplex-register sites, and each copy's design.
+struct JoinSides<'s, 'k> {
+    declared: &'s [BTreeMap<&'k str, &'k KissingLoop>],
+    kind_of: &'s [usize],
+    duplex: &'s [BTreeSet<String>],
 }
 
 /// The drawn tile, nm, with the hairpins carrying each half of every loop named in `isomer` (the
@@ -1491,16 +2078,17 @@ struct JoinGeom {
 /// library describes no loop of that length.
 fn join_geometry(
     joins: &[Join],
-    declared: &BTreeMap<&str, &KissingLoop>,
-    duplex_keys: &std::collections::BTreeSet<String>,
+    sides: &JoinSides<'_, '_>,
     isomer_other: &[&str],
-    grid: &lib::ContextGrid,
+    grids: &[lib::ContextGrid],
     select: lib::Selection<'_>,
 ) -> Result<Vec<JoinGeom>> {
     let mut out = Vec::with_capacity(joins.len());
     let mut refused: Vec<(String, String)> = Vec::new();
     for j in joins {
-        let (ka, kb) = (&declared[j.a.site.as_str()], &declared[j.b.site.as_str()]);
+        let (ta, tb) = (sides.kind_of[j.a.copy], sides.kind_of[j.b.copy]);
+        let (ka, kb) =
+            (&sides.declared[ta][j.a.site.as_str()], &sides.declared[tb][j.b.site.as_str()]);
         let (f, r) = (ka.fwd_range, kb.rev_range);
         if span(f) != span(r) {
             return Err(Error::Inconsistent(format!(
@@ -1518,7 +2106,21 @@ fn join_geometry(
         // A PALINDROMIC site is not a kissing loop and must not be given one's geometry: swapped
         // flanks disrupt the coaxial stack, so the model is a plain duplex over the matched run
         // with the flanks left free, not the deposit's inter-stem angle.
-        if duplex_keys.contains(&j.a.site) || duplex_keys.contains(&j.b.site) {
+        if sides.duplex[ta].contains(&j.a.site) || sides.duplex[tb].contains(&j.b.site) {
+            let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
+            if let Some(f @ (lib::Family::Akl | lib::Family::Hih)) =
+                lib::declared_family(select.declared, &key)
+            {
+                refused.push((
+                    key,
+                    format!(
+                        "declared {} in kl_family, but the join is on the plain duplex register \
+                         (an inverted cap, or assembly_join_duplex)",
+                        f.word()
+                    ),
+                ));
+                continue;
+            }
             let (ta, tb) = crate::model::helixfit::ideal_duplex(
                 n_bp,
                 crate::model::helixfit::HelixParams::default(),
@@ -1541,7 +2143,10 @@ fn join_geometry(
             continue;
         }
         let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
-        let pick = match lib::select(&key, n_bp, &grid.halves(f, r), select)? {
+        // Each half's context on its own copy's design.
+        let ctx =
+            lib::LoopContext { fwd: grids[ta].halves(f, f).fwd, rev: grids[tb].halves(r, r).rev };
+        let pick = match lib::select(&key, n_bp, &ctx, select)? {
             Ok(p) => p,
             Err(why) => {
                 refused.push((key, why));
@@ -1678,7 +2283,7 @@ fn swing_plan(
     for (label, w) in options {
         let t = if label == "as drawn" { Some(pos.clone()) } else { sw::swung(pos, &all, w) };
         let Some(t) = t else { continue };
-        let Ok(p) = place_copies(&t, n, geoms, all_joins) else { continue };
+        let Ok(p) = place_copies(&vec![&t; n], geoms, all_joins) else { continue };
         let mut posed = Vec::with_capacity(n * l);
         for &pose in &p.poses {
             posed.extend((0..l).map(|i| apply(pose, t.row(i))));
@@ -1742,23 +2347,24 @@ struct Placement {
 
 /// Place the copies by walking the join graph, one step at a time.
 ///
-/// Copy 0 keeps the design's coordinates. Each step takes the first join with exactly one end
-/// placed and fits the receiving copy's loop onto the motif half superposed on the donating
-/// loop. Without `all_joins`, further joins to that copy enter the fit only while within the
+/// Copy 0 keeps the design's coordinates. Each step places the lowest-numbered unplaced copy
+/// joined to the placed set, from its highest-numbered placed neighbour (ties by the joins'
+/// canonical order, [`AssemblySpec::sort_joins`]), and fits the receiving copy's loop onto the
+/// motif half superposed on the donating loop. The walk is therefore one function of the join
+/// graph, whatever order the joins were declared in. Without `all_joins`, further joins to that copy enter the fit only while within the
 /// motif's rung separation; with it, every join to a placed copy is fitted together. Joins
 /// between two placed copies are measured (the closure); an unreached component is offset clear.
-fn place_copies(
-    pos: &Positions,
-    copies: usize,
-    geoms: &[JoinGeom],
-    all_joins: bool,
-) -> Result<Placement> {
+fn place_copies(tpl: &[&Positions], geoms: &[JoinGeom], all_joins: bool) -> Result<Placement> {
     const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let copies = tpl.len();
     let mut poses: Vec<Option<(Mat3, Vec3)>> = vec![None; copies];
     let mut placement: Vec<PlacedCopy> = Vec::new();
     let mut notices: Vec<String> = Vec::new();
     let mut used = vec![false; geoms.len()];
-    let extent = bbox_extent(pos);
+    let extent = tpl
+        .iter()
+        .map(|p| bbox_extent(p))
+        .fold([0.0_f64; 3], |m, e| [m[0].max(e[0]), m[1].max(e[1]), m[2].max(e[2])]);
     let mut components = 0usize;
     // A component root: copy 0 first, then the lowest copy still unplaced.
     while let Some(root) = (0..copies).find(|&k| poses[k].is_none()) {
@@ -1781,11 +2387,20 @@ fn place_copies(
             ));
         }
         components += 1;
-        // Grow the component: the first join in declaration order with one end placed.
+        // Grow the component: the lowest-numbered unplaced copy joined to it, from its
+        // highest-numbered placed neighbour, ties by canonical join order.
         while let Some(g) = geoms
             .iter()
             .enumerate()
-            .find(|(i, g)| !used[*i] && (poses[g.donor].is_some() != poses[g.receiver].is_some()))
+            .filter(|(i, g)| !used[*i] && (poses[g.donor].is_some() != poses[g.receiver].is_some()))
+            .min_by_key(|(i, g)| {
+                let (from, to) = if poses[g.donor].is_some() {
+                    (g.donor, g.receiver)
+                } else {
+                    (g.receiver, g.donor)
+                };
+                (to, std::cmp::Reverse(from), *i)
+            })
         {
             let (from, to) = if poses[g.1.donor].is_some() {
                 (g.1.donor, g.1.receiver)
@@ -1812,7 +2427,7 @@ fn place_copies(
             for i in candidates {
                 let placed_end =
                     if geoms[i].donor != to { geoms[i].donor } else { geoms[i].receiver };
-                let (s, d) = slot(pos, &geoms[i], placed_end, poses[placed_end].expect("placed"));
+                let (s, d) = slot(tpl, &geoms[i], placed_end, poses[placed_end].expect("placed"));
                 let (try_src, try_dst): (Vec<Vec3>, Vec<Vec3>) = (
                     src.iter().copied().chain(s).collect(),
                     dst.iter().copied().chain(d).collect(),
@@ -1854,7 +2469,9 @@ fn place_copies(
         g.fwd
             .iter()
             .zip(&g.rev)
-            .map(|(&i, &j)| norm(sub(apply(a, pos.row(i)), apply(b, pos.row(j)))))
+            .map(|(&i, &j)| {
+                norm(sub(apply(a, tpl[g.donor].row(i)), apply(b, tpl[g.receiver].row(j))))
+            })
             .collect()
     };
     let placed: Vec<f64> =
@@ -1867,7 +2484,7 @@ fn place_copies(
             continue;
         }
         let anchor = poses[g.donor];
-        let (src, dst) = slot(pos, g, g.donor, anchor);
+        let (src, dst) = slot(tpl, g, g.donor, anchor);
         let here: Vec<Vec3> = src.iter().map(|&p| apply(poses[g.receiver], p)).collect();
         let (rot, tr) = rigid_align(&here, &dst);
         let rungs = rung(g);
@@ -2008,24 +2625,30 @@ fn ring_placement(
 /// the moving copy's own loop sites and the motif's other half superposed on the anchored
 /// loop. A rigid fit of one onto the other is the placement.
 fn slot(
-    pos: &Positions,
+    tpl: &[&Positions],
     g: &JoinGeom,
     anchor_copy: usize,
     anchor: (Mat3, Vec3),
 ) -> (Vec<Vec3>, Vec<Vec3>) {
     let donating = anchor_copy == g.donor;
     let (here, there) = if donating { (&g.fwd, &g.rev) } else { (&g.rev, &g.fwd) };
+    let other = if donating { g.receiver } else { g.donor };
     let (tpl_here, tpl_there) =
         if donating { (&g.tpl_fwd, &g.tpl_rev) } else { (&g.tpl_rev, &g.tpl_fwd) };
-    let world: Vec<Vec3> = here.iter().map(|&i| apply(anchor, pos.row(i))).collect();
+    let world: Vec<Vec3> = here.iter().map(|&i| apply(anchor, tpl[anchor_copy].row(i))).collect();
     let (rot, tr) = rigid_align(tpl_here, &world);
     let target: Vec<Vec3> = tpl_there.iter().map(|&p| add(mat_vec(&rot, p), tr)).collect();
-    (there.iter().map(|&i| pos.row(i)).collect(), target)
+    (there.iter().map(|&i| tpl[other].row(i)).collect(), target)
 }
 
 /// `pose` applied to a point.
 fn apply(pose: (Mat3, Vec3), p: Vec3) -> Vec3 {
     add(mat_vec(&pose.0, p), pose.1)
+}
+
+/// `a` after `b`: the pose applying `b` first.
+fn compose(a: (Mat3, Vec3), b: (Mat3, Vec3)) -> (Mat3, Vec3) {
+    (matmul(&a.0, &b.0), apply(a, b.1))
 }
 
 /// Rotation angle of a rotation matrix, degrees.
@@ -2085,32 +2708,34 @@ fn span(r: (usize, usize)) -> usize {
 
 /// The dot-bracket of the assembly: one copy per strand, with the claimed sites cleared.
 fn replicate_structure(
-    s: &str,
-    declared: &BTreeMap<&str, &KissingLoop>,
+    by_kind: &[&str],
+    declared: &[BTreeMap<&str, &KissingLoop>],
+    kind_of: &[usize],
     spec: &AssemblySpec,
 ) -> String {
-    let base: Vec<char> = s.chars().filter(|&c| c != '&').collect();
-    let sep: Vec<usize> = {
-        let mut v = Vec::new();
-        let mut n = 0usize;
-        for c in s.chars() {
-            if c == '&' {
-                v.push(n);
-            } else {
-                n += 1;
-            }
-        }
-        v
-    };
     let claimed = spec.claimed();
     let mut out = String::new();
     for k in 0..spec.copies {
+        let s = by_kind[kind_of[k]];
+        let base: Vec<char> = s.chars().filter(|&c| c != '&').collect();
+        let sep: Vec<usize> = {
+            let mut v = Vec::new();
+            let mut n = 0usize;
+            for c in s.chars() {
+                if c == '&' {
+                    v.push(n);
+                } else {
+                    n += 1;
+                }
+            }
+            v
+        };
         if k > 0 {
             out.push('&');
         }
-        let mut copy = base.clone();
+        let mut copy = base;
         for site in claimed.get(&k).into_iter().flatten() {
-            let Some(kl) = declared.get(site) else { continue };
+            let Some(kl) = declared[kind_of[k]].get(site) else { continue };
             for r in [kl.fwd_range, kl.rev_range] {
                 for i in r.0..=r.1.min(copy.len().saturating_sub(1)) {
                     copy[i] = '.';
@@ -2127,30 +2752,39 @@ fn replicate_structure(
     out
 }
 
-/// The design export with every cell's sites moved into each copy's index range; site
-/// coordinates are internal distances and travel unchanged, the row label is offset.
+/// The design exports of the copies (`each`, by copy; `None` for a copy whose design has none),
+/// every cell's sites moved into its copy's index range; site coordinates are internal distances
+/// and travel unchanged, the row label is offset past the copies before. `each` holds at least
+/// one export.
 fn replicate_export(
-    e: &crate::io::pyfurnace_json::Export,
-    copies: usize,
-    copy_nt: usize,
+    each: &[Option<&crate::io::pyfurnace_json::Export>],
+    layout: &CopyLayout,
 ) -> crate::io::pyfurnace_json::Export {
-    let row_span = e.cells.iter().map(|c| c.row).max().unwrap_or(0) + 1;
-    let mut cells = Vec::with_capacity(e.cells.len() * copies);
-    for k in 0..copies {
+    let first = each.iter().flatten().next().expect("at least one copy's design has an export");
+    let (mut cells, mut row0) = (Vec::new(), 0usize);
+    let (mut n_carried, mut n_nt, mut n_ok, mut n_failed) = (0, 0, 0, 0);
+    for (k, e) in each.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let row_span = e.cells.iter().map(|c| c.row).max().unwrap_or(0) + 1;
         for c in &e.cells {
             let mut c2 = c.clone();
-            c2.row += k * row_span;
-            c2.sites = c.sites.iter().map(|&s| s + k * copy_nt).collect();
+            c2.row += row0;
+            c2.sites = c.sites.iter().map(|&s| s + layout.start(k)).collect();
             cells.push(c2);
         }
+        row0 += row_span;
+        n_carried += e.n_carried;
+        n_nt += e.n_nt;
+        n_ok += e.n_sequence_verified;
+        n_failed += e.n_sequence_failed;
     }
     crate::io::pyfurnace_json::Export {
-        version: e.version.clone(),
+        version: first.version.clone(),
         cells,
-        n_carried: e.n_carried * copies,
-        n_nt: e.n_nt * copies,
-        n_sequence_verified: e.n_sequence_verified * copies,
-        n_sequence_failed: e.n_sequence_failed * copies,
+        n_carried,
+        n_nt,
+        n_sequence_verified: n_ok,
+        n_sequence_failed: n_failed,
         // Seated on the tile before it was copied.
         seats: Vec::new(),
     }
@@ -2192,37 +2826,69 @@ pub fn strip_joins(
 pub const JOIN_CONTACT_FLANK_NT: usize = 2;
 
 /// The two halves one join pairs, assembled indices, inclusive: `fwd` in its `a` copy, `rev`
-/// in its `b` copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// in its `b` copy. `fwd_nick` and `rev_nick` are each half's nick partners: the nucleotides of
+/// its own copy paired with its flanks ([`JOIN_CONTACT_FLANK_NT`] either side). Where the joined
+/// helix continues a stem, the partner half's end stacks on one of them across the nick.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinHalves {
     pub fwd: (usize, usize),
     pub rev: (usize, usize),
+    pub fwd_nick: Vec<usize>,
+    pub rev_nick: Vec<usize>,
 }
 
 impl JoinHalves {
-    /// Whether `i` and `j` are the join's own contact: one in each half, the halves widened by
-    /// [`JOIN_CONTACT_FLANK_NT`].
+    /// The halves `fwd` and `rev`, their nick partners read off `partner` (a nucleotide's
+    /// base-pair partner) where `same_copy` holds.
+    #[must_use]
+    pub fn new(
+        fwd: (usize, usize),
+        rev: (usize, usize),
+        partner: &BTreeMap<usize, usize>,
+        same_copy: impl Fn(usize, usize) -> bool,
+    ) -> Self {
+        let nick = |r: (usize, usize)| -> Vec<usize> {
+            let flanks = (r.0.saturating_sub(JOIN_CONTACT_FLANK_NT)..r.0)
+                .chain(r.1 + 1..=r.1 + JOIN_CONTACT_FLANK_NT);
+            let mut out: Vec<usize> = flanks
+                .filter(|&x| same_copy(x, r.0))
+                .filter_map(|x| partner.get(&x).copied())
+                .filter(|&p| same_copy(p, r.0) && !(r.0..=r.1).contains(&p))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        Self { fwd, rev, fwd_nick: nick(fwd), rev_nick: nick(rev) }
+    }
+
+    /// Whether `i` and `j` are the join's own contact: one on each side, a side being its half
+    /// widened by [`JOIN_CONTACT_FLANK_NT`] and its nick partners.
     #[must_use]
     pub fn owns(&self, i: usize, j: usize) -> bool {
-        let within = |r: (usize, usize), x: usize| {
-            x + JOIN_CONTACT_FLANK_NT >= r.0 && x <= r.1 + JOIN_CONTACT_FLANK_NT
+        let side = |r: (usize, usize), nick: &[usize], x: usize| {
+            (x + JOIN_CONTACT_FLANK_NT >= r.0 && x <= r.1 + JOIN_CONTACT_FLANK_NT)
+                || nick.contains(&x)
         };
-        (within(self.fwd, i) && within(self.rev, j)) || (within(self.fwd, j) && within(self.rev, i))
+        let (f, r) = (|x| side(self.fwd, &self.fwd_nick, x), |x| side(self.rev, &self.rev_nick, x));
+        (f(i) && r(j)) || (f(j) && r(i))
     }
 }
 
 /// Every pair of nucleotides of different copies closer than the report's clash distance at
 /// `start`, as `(i, j)`, `i < j`. Base pairs (joins formed at the start) and a join's own
-/// contacts ([`JoinHalves::owns`]) are not counted.
+/// contacts ([`JoinHalves::owns`]) are not counted. Copies are separate strands, so no chain
+/// separation applies between them: copy k's 3' end against copy k + 1's 5' end counts
+/// although their indices are adjacent.
 fn overlap_contacts(
     start: &Positions,
     pairs: &[(usize, usize)],
-    copy_nt: usize,
+    layout: &CopyLayout,
     halves: &[JoinHalves],
 ) -> Vec<(usize, usize)> {
-    crate::analysis::report::clashes(start, pairs)
+    use crate::analysis::report::{clashes_between_parts, CLASH_CUTOFF_NM};
+    clashes_between_parts(start, pairs, CLASH_CUTOFF_NM, |i| layout.copy_of(i))
         .into_iter()
-        .filter(|c| c.i / copy_nt != c.j / copy_nt)
         .filter(|c| !halves.iter().any(|h| h.owns(c.i, c.j)))
         .map(|c| (c.i, c.j))
         .collect()
@@ -2236,12 +2902,12 @@ fn overlap_contacts(
 pub fn start_overlap(
     start: &Positions,
     pairs: &[(usize, usize)],
-    copy_nt: usize,
+    layout: &CopyLayout,
     halves: &[JoinHalves],
 ) -> Vec<((usize, usize), usize)> {
     let mut by: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for (i, j) in overlap_contacts(start, pairs, copy_nt, halves) {
-        let (a, b) = (i / copy_nt, j / copy_nt);
+    for (i, j) in overlap_contacts(start, pairs, layout, halves) {
+        let (a, b) = (layout.copy_of(i), layout.copy_of(j));
         *by.entry((a.min(b), a.max(b))).or_default() += 1;
     }
     let mut out: Vec<((usize, usize), usize)> = by.into_iter().collect();
@@ -2267,14 +2933,15 @@ pub const WALK_CLEAR_MAX_NM: f64 = 20.0;
 /// every join among the moved copies stays seated.
 fn clear_walk(
     start: &Positions,
-    l: usize,
+    layout: &CopyLayout,
     placement: &[PlacedCopy],
     poses: &[(Mat3, Vec3)],
     pairs: &[(usize, usize)],
     halves: &[JoinHalves],
 ) -> Option<(Positions, String)> {
-    let total =
-        |s: &Positions| -> usize { start_overlap(s, pairs, l, halves).iter().map(|o| o.1).sum() };
+    let total = |s: &Positions| -> usize {
+        start_overlap(s, pairs, layout, halves).iter().map(|o| o.1).sum()
+    };
     let before = total(start);
     if before == 0 {
         return None;
@@ -2297,10 +2964,10 @@ fn clear_walk(
     };
     // Sites of copy `c` against sites of copies flagged in `earlier`, as `(in c, in earlier)`.
     let hits = |rows: &[Vec3], c: usize, earlier: &[bool]| -> Vec<(usize, usize)> {
-        overlap_contacts(&Positions::from_rows(rows), pairs, l, halves)
+        overlap_contacts(&Positions::from_rows(rows), pairs, layout, halves)
             .into_iter()
             .filter_map(|(i, j)| {
-                let (a, b) = (i / l, j / l);
+                let (a, b) = (layout.copy_of(i), layout.copy_of(j));
                 if a == c && earlier[b] {
                     Some((i, j))
                 } else if b == c && earlier[a] {
@@ -2318,12 +2985,12 @@ fn clear_walk(
         let c = p.copy;
         let h0 = hits(&rows, c, &earlier);
         if !h0.is_empty() {
-            let mine = centroid(&rows, &mut (c * l..(c + 1) * l));
+            let mine = centroid(&rows, &mut layout.range(c));
             let theirs = centroid(&rows, &mut h0.iter().map(|&(_, j)| j));
             let away = sub(mine, theirs);
             let axis = p.from.and_then(|f| {
                 let rel = matmul(&poses[c].0, &transpose(&poses[f].0));
-                let along = unit(sub(mine, centroid(&rows, &mut (f * l..(f + 1) * l))));
+                let along = unit(sub(mine, centroid(&rows, &mut layout.range(f))));
                 if turn_of(&rel) < 1.0 {
                     Some(along)
                 } else {
@@ -2342,7 +3009,7 @@ fn clear_walk(
                 let d = scale(u, t);
                 let mut out = rows.clone();
                 for &g in &group {
-                    for r in &mut out[g * l..(g + 1) * l] {
+                    for r in &mut out[layout.range(g)] {
                         *r = add(*r, d);
                     }
                 }
@@ -2405,10 +3072,10 @@ fn clear_walk(
 pub fn start_overlap_line(
     start: &Positions,
     pairs: &[(usize, usize)],
-    copy_nt: usize,
+    layout: &CopyLayout,
     halves: &[JoinHalves],
 ) -> String {
-    let o = start_overlap(start, pairs, copy_nt, halves);
+    let o = start_overlap(start, pairs, layout, halves);
     let n: usize = o.iter().map(|(_, k)| k).sum();
     if n == 0 {
         return format!(

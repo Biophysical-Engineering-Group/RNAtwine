@@ -6,6 +6,487 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Two edit replays in one process no longer share a folder.** `adjust`'s pyFuRNAce replay
+  (`replay_json`, behind undo and save) wrote into a temporary folder named by process and design
+  only, and removed it when done, so two replays of one design at once (the dev tests' three
+  6HBC_prog adjust tests, run in parallel) read each other's result or lost the folder mid-run: a
+  different one of them failed in two of the six dev-test runs since 2026-10-16. Each replay now
+  takes its own folder (`replay_dir`, a per-call counter, as the blueprint build already did).
+  *Code:* `adjust::replay_dir`.
+- **The start does not depend on the order the joins are written in.** The placement walk took the
+  first join in declaration order with one end placed, and fitted a copy's joins in that order, so
+  two configs listing the same joins differently could start, and end, apart (the 3WJ square
+  `w3sq`: 346.413833 with its closing join written first, 396.315451 with it last). The joins are
+  now sorted once where a spec enters (`AssemblySpec::sort_joins`, `(a.copy, b.copy, a.site,
+  b.site)`, the order most configs already declare; at `from_toml`, `from_lattice` and
+  `replicate`, after the declared-order checks, so a refusal still names the entry as written),
+  and the walk places the lowest-numbered unplaced copy joined to the placed set, from its
+  highest-numbered placed neighbour, ties by that order. A permuted join list gives a
+  bit-identical start and result. This is a determinism fix, not a new start: it changes which
+  walk a config gets only where the declared order chose a different one. Of the 544 multi-join
+  configs under the data folders on 2026-10-17, 381 already declare the canonical order: with
+  their walk unchanged they keep their results to the bit (checked: the Shu rings r3/r5/r7, the
+  bKL chains LZB13 chain4_T, LZB13 chain8, RZB13-24 chain12 and LCS27 chain8, 3H-2DT ring5,
+  coordinates bit-identical). The walk changes for 66 (nanotubes 16, squares mixed 16, to12 figure
+  4, tRNA mixed 12, alphaKL arrays 11, origami2014 7); measured old -> new: of 15 squares, 10 end
+  within 1e-5 pN nm of their old energy (w3sq 396.315451 as with its closing join written last),
+  w3ladder2 1165.266413 -> 713.345717, w3ladder3 3431.558657 -> 1089.344433, w3array2 678.828374
+  -> 1024.664199, tTarr2 553.871226 -> 558.839049, tTohc2 505.685353 -> 505.685365; of 5 tRNA
+  mixed, 3 within 1e-3, ap_FLfree_hand 687.773967 -> 702.106121, ap_FLfree_hs 675.707604 ->
+  676.912147. Configs whose declared order is not canonical change their term order, so their
+  start moves at rounding level and a long solve can take another path (the bKL chain24s RZB14-36
+  dbl and LZB19-47 rail3).
+  *Code:* `AssemblySpec::sort_joins`, `assembly::replicate`, `assembly::place_copies`.
+- **`converged` is the gradient stop, tested at every iteration.** A solve now stops wherever
+  the gradient's inf-norm is at or below `GRAD_STOP_PN` (1e-3 pN), at its start or after any
+  iteration; before, the stop was read only when a stall ended the iteration, and a solve that
+  passed it ran on to SciPy's own tests (|g| 1e-10, or the function-reduction test). The stop
+  is a property of the point, so it adds no dependence on the start or the path. `converged`
+  means exactly |g|_inf at or below the stop at exit, whatever the route (the function-reduction
+  exit, a line-search failure or the cap included); every other label names its exit:
+  `iteration_cap`, `stalled` (new: the function-reduction test above the stop, every fresh start
+  spent; it replaces the `converged (stalled: ...)` qualifier, which older run files still
+  read as) or `abnormal`. The CLI's `termination` line gives |g|_inf beside every label that
+  is not `converged`, a `gradient` line gives it always, and the run file's `[summary]` carries
+  `grad_inf_pn` (`NaN` in older files). The gradient ratio still triggers the stall remedies
+  (curl polish, stall kicks) as before and decides no label; the 1e-4 pN reclassification of
+  an `abnormal` exit (`STATIONARY_GRAD_TOL`) is folded into the stop. A solve that never reaches
+  the stop takes the same path as before (a run capped above it stays capped), and no plateau
+  rule is added. Each solve now ends at the first iterate within the stop, so results that ran on
+  below it move by a path change, not a model change. Shu rings: r3 301.8634442195 ->
+  301.8634442928 pN nm (+7.3e-8; 4880 -> 3296 iterations), r5 503.1057403659 -> 503.1057403805
+  (+1.5e-8; 4945 -> 3181); coordinates move by at most 1.06e-3 nm (rms 2.6e-4 nm) and 6.6e-4 nm
+  (rms 2.0e-4 nm). Because every stage of a schedule stops there too, a multi-stage relax can
+  reach another minimum: the three-copy fixture ring from its build ends at 857.534250 instead of
+  865.271843 (xo_stage: 841.676300 instead of 865.271843), both within the stop; a relax from its
+  own result moves 3e-15 nm (was 8e-10). References: 3HT 143.239090 converged in 10,536 iterations
+  (was abnormal, 12,013), 5HTA 256.412958 -> 256.412959 converged (27,641; was abnormal, 29,219).
+  *Code:* `lbfgs::minimize`, `Termination::{classify, Stalled}`, `RelaxResult::is_stall`,
+  `RelaxationReport::grad_inf_pn`, `Summary::grad_inf_pn`.
+- **A result reports the records held at a conditioning barrier.** Every degenerate reading
+  is a barrier (above), and a relax can come to rest against one: at the 2026-10-17 re-measure,
+  196 records of the 24-copy chains, the tube and one fixture sat at a band's top or inside it,
+  none at any built or deposit geometry. The report now says so, beside the clash counts:
+  `conditioning barrier: N record(s) with W < 1 (term: count, lowest reading vs band top)` on
+  the CLI summary of a relax and of a score, and the same per term in the run file's
+  `[summary]` (`n_barrier`, `barrier` rows; absent in older files, read as unmeasured). Nothing
+  about the solve changes. *Code:* `solve::barrier` (`BarrierCount`, `BarrierTally`,
+  `barriers`, `line`), `Term::barrier` and each conditioned term's `barrier`,
+  `RelaxationReport::barriers`, `runfile::BarrierRow`, `Summary::barriers`.
+- **Every remaining degenerate reading is a barrier.** Five more readings priced a degenerate
+  geometry at zero: the curvature wall's and the axis bend's windows (their comb-axis
+  conditioning taper faded to 0, and a window with no axis was skipped), the propeller (a pair
+  vector along the shaft, or a live shaft whose two midpoints meet, under 1e-9 nm), bend balance
+  (a stem direction or chord under 1e-9 nm) and the kl_coax axis form (a stem axis sum under
+  1e-12 nm^2). Each now fades toward its worst case, `W E + (1 - W) e_max`, as every other
+  conditioned reading does: the windows on their existing comb tapers (`AXIS_COND_LO` /
+  `AXIS_COND_HI`), the propeller and bend balance on tapers on their vectors' lengths (0.05 /
+  0.20 nm, twist's thresholds; `PROPELLER_COND_*_NM`, `BEND_BALANCE_COND_*_NM`), the kl_coax
+  axis form on each stem's mean cross product in A-form units with the windows' thresholds.
+  `e_max` is each record's energy at its farthest reading (`CurvatureTerm::e_max`,
+  `AxisBendTerm::e_max`, `PropellerTerm::e_max`, `BendBalanceTerm::e_max`,
+  `KlAxisTerm::e_max`). At weight 1 every record is untapered bit for bit. With this the rule
+  holds for every term: a degenerate reading is a barrier, never an escape.
+  At the re-measure before this patch, the readings it prices were escapes, never healthy
+  geometry: 34 propeller records sat inside the new band (pair vectors down to 3.5e-4 nm; built
+  0.80-0.96 nm) and 36 axis-bend windows of the 24-tile tube (down to 0.0013 in A-form units); no
+  built or deposit record of any design reads inside a band. The references are unchanged in
+  energy but one (Pentagon_tile ring5 919.924944 in 57,322 iterations against 54,162): Triangle_fix
+  closed moves 1985.758649 -> 2701.454351, both at the 400,000-iteration cap, and its result has one
+  left-handed stacked step (none before) and 5 hard clashes (3). Its loop halves are drawn about
+  150 nm apart, so the solve travels far, and the route now differs from the first stage on; which
+  of the five barriers diverts it is not traced.
+  *Code:* the five `e_max`, `PropellerTerm::cond_weight`, `propeller::PROPELLER_COND_LO_NM`,
+  `PROPELLER_COND_HI_NM`, `bendbalance::BEND_BALANCE_COND_LO_NM`, `BEND_BALANCE_COND_HI_NM`.
+- **A twist step or crossover-bend record whose reading is not determined is a barrier, not
+  free.** The twist step tapers (on each rung's length perpendicular to the chord and on the
+  chord) and the crossover-bend record tapers (on its comb cross products) faded a degenerate
+  reading to zero energy and no force, so a relax could lower its energy by driving a reading
+  into the band. Each now fades toward the reading's worst case, as curl's and the crossover's
+  do: `E = w E + (1 - w) e_max`, with `e_max` a twist step's energy a half-turn from its built
+  twist on the costlier side (`TwistTerm::e_max`) and a crossover-bend record's energy a
+  half-turn plus the rest's offset away (`XoBendTerm::e_max`). One form for every
+  degenerate-geometry taper: a degenerate reading is a barrier, never an escape. At weight 1
+  every step and record is untapered bit for bit.
+  Shipped with the curl entry above as one patch; its measurements are there.
+  *Code:* `TwistTerm::accumulate`, `TwistTerm::e_max`, `XoBendTerm::e_max`.
+- **A crossover record whose arm has collapsed is a barrier.** Where an arm of a crossover (or
+  centroid kl_coax) record - the step from the junction's centroid to a far centroid - vanishes,
+  the three-point angle takes every value within a vanishing displacement and reverses across
+  it. The record was skipped below 1e-9 nm (energy 0), and a 24-tile tube's relax had parked an
+  arm there: energy 0 at the point, 25,060 pN*nm 1e-6 nm away (the jump the gradient check found
+  at its relaxed result). Each record is now `E = W E(theta) + (1 - W) e_max`, `W` the product of
+  C1 tapers on the two arm lengths (0 at `XO_ARM_COND_LO_NM` = 0.05 nm, 1 at
+  `XO_ARM_COND_HI_NM` = 0.20 nm, twist's thresholds) and `e_max` the record's energy at the angle
+  farthest from its rest or band (`CrossoverAngle::e_max`, capped or not). At `W = 1` the record
+  is untapered bit for bit.
+  The 24-tile tube of the regression set (plain duplex joins, kl_coaxial off), which the analytic
+  curl gradient (before its facing taper) had sent to 367,503 pN nm through this escape, relaxes
+  to 11,600.134941 (abnormal) with it. The references are unchanged to six decimals.
+  *Code:* `CrossoverAngle::accumulate`, `CrossoverAngle::e_max`, `crossover::XO_ARM_COND_LO_NM`,
+  `XO_ARM_COND_HI_NM`; `twist::cond_taper` is now crate-visible.
+- **Curl's gradient is its energy's own, and a curl record whose reading is not determined is a
+  barrier.** The gradient check found curl the one term whose gradient was not its energy's
+  derivative, at every relaxed or displaced geometry of every design with curl: it froze each
+  record's axis per call and differenced only the four flanking nucleotides, as the Python did
+  (term_reference.md said it must not be "fixed"; C.G. chose to fix it, 2026-10-17). The axis is
+  now differentiated through its fit (`CurlTerm::accumulate_analytic`): the azimuth is a rotation
+  about the axis, the axis the null right singular vector of the stack's midpoint second
+  differences, whose change `dv3 = sum_k v_k (v_k^T dM v3) / (l3 - l_k)` is carried to every
+  nucleotide of the stack. Three readings are not determined: where the two smallest singular
+  values meet the axis swaps (and that derivative diverges; an energy jump on a 24-tile tube);
+  where the axis turns perpendicular to the stack's mean step its sign, taken from the mean step,
+  flips; and where the facing step between the two pairs' midpoints, or the flanking rung, has no
+  length perpendicular to the axis the azimuth takes every value within a vanishing displacement
+  (an exact-gradient relax of the legacy Nanopore_8H_bKL fixture collapsed one record's facing
+  step from 1.23 nm built to 4.9e-7 nm, its energy 2.5e-13 there and 2,576 pN*nm 1e-5 nm away).
+  Each record is now `E = W e + (1 - W) e_max` (`CurlTerm::priced`): its harmonic energy faded by
+  its conditioning `W` toward its worst case `e_max = k pi^2 / 2` (times its weight), the energy
+  a half-turn away, so a degenerate reading is a barrier, never an escape. `W` is the product of
+  C1 tapers on `|cos|` between axis and mean step (0 at `CURL_SIGN_COND_LO` = 0.1, 1 at
+  `CURL_SIGN_COND_HI` = 0.5), on the relative gap `1 - sigma_3/sigma_2` (0 at
+  `CURL_GAP_COND_LO` = 0.03, 1 at `CURL_GAP_COND_HI` = 0.15) and on the facing step's and the
+  rung's lengths perpendicular to the axis (0 at `CURL_FACING_COND_LO_NM` = 0.05 nm, 1 at
+  `CURL_FACING_COND_HI_NM` = 0.20 nm, twist's thresholds), and the gradient carries their
+  derivatives. Built and relaxed records of the dev-test fixtures and the references, and of the
+  regression set outside three 24-copy chains and the tube, read `|cos|` >= 0.83 and gap >= 0.27,
+  every record facing >= 0.26 nm and rung >= 0.41 nm; the deposits' (7PTL, 7PTK, 7PTQ, 7PTS)
+  0.88, 0.53, 0.90 and 0.98 nm. The frozen-axis path is kept unchanged as the opt-in setting
+  `curl_frozen_axis`, off in every shipped set, the legacy one included: one consistent gradient
+  for every flag set (the legacy goldens past 3HT were already not the Python's), and the legacy
+  fixtures are refreshed with it (cause "curl exact gradient"). `curl_polish` acts only under it
+  (otherwise the gradient already is the exact one).
+  Measured with the twist and crossover-bend entry below, shipped with it as one patch: on the
+  three-copy fixture ring each change alone leaves the relax stalled above the gradient stop (this
+  one alone ends at 865.271843 pN nm and a re-relax moves it 0.019 nm; the tapers alone fail three
+  of the session's start tests), and the two together reach it. References (stage AM -> this
+  patch): 3HT 143.330703 -> 143.239090 pN nm, 5HTA 256.525559 -> 256.412958, Pentagon_tile ring5
+  920.818617 -> 919.924944, Triangle_fix closed 1994.496835 -> 1985.758649 (at the iteration cap);
+  3Arm_new (120.596559) and the nanostar dimer (241.534730) unchanged.
+  The dev tests' legacy fixtures, frozen -> exact curl: lower or equal on all 23 (6HBC_prog
+  4570.838271 -> 4052.685145, Nanopore_8H_bKL 3972.328249 -> 3833.749449, 3785.982386 with the
+  facing taper), with longer solves (seven reach the 400,000-iteration cap). A per-term gradient
+  check of the 14-case regression set, the references and the fixtures finds curl consistent at
+  every geometry.
+  New flag `curl_frozen_axis` (the in-scope flag count 128 -> 129, the knob count 121 -> 122).
+  *Code:* `CurlTerm::accumulate_analytic`, `CurlTerm::priced`, `CurlTerm::e_max`,
+  `curl::facing_weight`, `curl::exact_axis_weighted`, `curl::smoothed_axis_weighted`,
+  `CurlTerm::frozen_axis`, `CurlTerm::accumulate_frozen`, `Flags::curl_frozen_axis`,
+  `curl::CURL_SIGN_COND_LO`, `CURL_SIGN_COND_HI`, `CURL_GAP_COND_LO`, `CURL_GAP_COND_HI`,
+  `CURL_FACING_COND_LO_NM`, `CURL_FACING_COND_HI_NM`.
+- **The crossover bend prices a record only where its axes are determined.** Each of a
+  record's two axes is the sum of three unit cross products of rung differences, and a cross
+  product reverses through zero, so the reading and the energy jumped there (a 24-tile tube's
+  record at 1.8e-10 A-form units: the energy jump the gradient check found). Each record is now
+  priced at the product of its six cross products' tapers, the curvature term's own
+  (`AXIS_COND_LO`, `AXIS_COND_HI`, in units of `AXIS_CROSS_AFORM_NM2`), and its gradient is the
+  weighted energy's central difference. None of the 72 records of the deposits 7PTL, 7PTK, 7PTQ
+  and 7PTS (36 crossovers, a record per helix, on C1' atoms) is tapered, so `XO_BEND_REST_DEG`
+  stands: the smallest cross product reads 0.114 (7PTK) against 0.107. Built and relaxed records
+  of the regression set and the references read 0.51 or more; tapered are six records of the
+  relaxed tube and records of geometries displaced 0.05 nm. A weight of 1 prices a record as
+  before, bit for bit. (result) The gradient check (14 regression cases, 6 references and 23
+  fixture solves, at relaxed, built and relaxed + 0.05 nm) finds the crossover bend consistent at
+  every geometry. At the same coordinates only tapered records change (5059.18 -> 4800.22 pN nm on
+  the relaxed tube). Shu's rings of three and five are bit-identical, and so are the legacy
+  fixtures (no final crossover stage). One reference takes another path: Triangle_fix closed
+  1993.342330/51779 -> 1994.496835/43364; 3HT, 5HTA, Pentagon_tile ring of five and the two
+  3Arm_new references are unchanged. *Code:* `xobend::reading_weighted`, `curvature::cond_taper`.
+- **A twist step is tapered on each of its three vectors, not on a product.** A step's twist is
+  read from its two rungs' components perpendicular to its chord and from the chord. The rule
+  it replaces dropped the gradient (and kept the energy) where the product of the two
+  perpendicular lengths fell under 0.005 nm^2 (`TWIST_DEGENERATE_PERP_NM`, documented as nm). A
+  rung lying along its chord passed it under a ~0.9 nm partner: on three 24-copy chains, rungs
+  of 0.003-0.018 nm gave twist gradients that were not their energy's derivative (central
+  differences 1.0-1.8x off). On the synthetic five-copy hih ring the vector was the chord itself,
+  5e-11 nm long at the first solve's start, under rungs 1.2-4.2 nm across. Each step is now priced
+  at `weight * E(d)`, the weight the product of three C1 smoothstep tapers, one per vector, from
+  0 at `TWIST_COND_LO_NM` = 0.05 nm to 1 at `TWIST_COND_HI_NM` = 0.20 nm, and the gradient carries
+  the weight's derivative. At weight 0 a step costs nothing and exerts no force; at weight 1 it is
+  priced as before, bit for bit. The thresholds sit below every healthy rung (0.328 nm at least)
+  and chord (0.248 nm) over 136,632 rungs of the regression set, the references and the dev-test
+  fixtures at their relaxed, built and relaxed + 0.05 nm geometries. (result) The gradient check
+  (14 regression cases, 6 references and 23 fixture solves, at relaxed, built and relaxed + 0.05 nm)
+  finds twist consistent at every geometry. At the same coordinates only steps in the taper
+  change: twist energy 47963.37 -> 46059.79 pN nm on LCS16_chain24, 33918.45 -> 33740.67 on
+  LZB19-47_rail3_chain24, 19118.65 -> 18847.79 on RZB14-36_dbl_chain24, and 9280.70 -> 9279.69 on
+  the 24-tile tube (relaxed). Shu's rings of three and five are bit-identical (301.863444 and
+  503.105740). Solves whose line searches try a geometry with a step in the taper take another
+  path (3HT: 2 of 70,464 twist evaluations): references 3HT 143.332914/1400 -> 143.330703/1209,
+  5HTA 256.531812/7039 -> 256.525559/8484, Triangle_fix closed 1994.184662/52172 ->
+  1993.342330/51779, Pentagon_tile ring of five 922.380701/8755 -> 920.818617/14813; the 3Arm_new
+  monomer and nanostar dimer are unchanged. The hih ring test asserts the report's alike check on
+  every term again (twist included, below 1e-6), the per-term check at the solve's end it carried
+  meanwhile removed. *Code:* `twist::TWIST_COND_LO_NM`, `twist::TWIST_COND_HI_NM`,
+  `twist::StepRead`, `phi_and_grad`, `phi_and_grad_one_turn`, `TwistTerm::accumulate`.
+- **The legacy flag set pins the KL axis restraint off.** `Flags::legacy_python` lists the
+  values it pins and takes every other from the adopted set, and its doc said every value was
+  pinned. `kl_coax_axis`, which came in on 2026-09-26 (c429c59) with its default on, was not
+  listed, so the legacy runs took it: the dev tests' legacy 3HT moved from its recorded
+  96.101070 pN nm (converged, 5120 iterations) to 98.849294 (10048), and has failed against
+  the registry golden since. Traced by building the legacy solve at each commit: 96.101070 at
+  a256b9d, 98.849294 from c429c59 on; with the axis restraint off, 96.101070 at c429c59 and at
+  aed11cf. The set now pins it off, and its doc says what is pinned. Under batch 4's gradient
+  stop the legacy 3HT relaxes further, to 96.090167 (abnormal, 11620 iterations, at the cap on
+  fresh starts); the registry golden the dev tests read (`designs.toml`, outside the
+  repository) needs that value, and its refresh is proposed with this cause. *Test:*
+  `the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields` (was thirty-nine;
+  `kl_coax_axis` is the fortieth).
+- **`rnatwine loops --tsv` says which half is which.** The two halves were listed in index
+  order under `a_start`..`b_end`, which the docs called the 5' half first, while a design may
+  declare its later range as `ind_fwd` (Pentagon_tile, the Filament designs): a program reading
+  the columns as fwd/rev paired the wrong halves. The `a_*`/`b_*` columns keep index order,
+  now documented as such, and four columns follow with the halves as the design declares them,
+  `fwd_start fwd_end rev_start rev_end`. *Code:* `LoopInfo::declared`, `loops_tsv`.
+- **Copies are separate strands to the start overlap.** The count of nucleotide pairs of
+  different copies within 0.60 nm where the relax starts read the report's chain separation
+  (pairs fewer than 12 nucleotides apart are neighbours) in the whole assembly's numbering, so
+  copy k's 3' end against copy k + 1's 5' end was never counted (the Shu foot starts: 0.17 nm,
+  reported `none`), and the walk clearance, which reads the same count, never moved a copy
+  for it. Between copies no chain separation applies now; a base pair's neighbourhood is still
+  left out, each neighbour within its own copy (`report::clashes_between_parts`). Test:
+  `a_copys_3_end_against_the_next_copys_5_end_is_counted_at_the_start`.
+- **A symmetric ring is gated where its solve starts, whoever builds it.** The solve of an
+  exact ring starts from its start moved onto the ring; when the placement is itself the start
+  (a walk, or the ring about the copy's principal axis), the solve moves the placement there,
+  but the phase gate read the placement unmoved. On a walked ring the gate then held the
+  copies' joins differently, which is what `assembly_symmetric` promises it never does. The
+  build now moves the placement onto the ring for the gate in that case, so
+  `build_case_assembled` with `symmetric_ring` and no `phase_gate_at` gates a ring as the
+  session does, and the notice names what was moved. In the session a belt start carries a
+  start of its own and is unchanged; the ring about the principal axis is exact as placed, so
+  its gate's input moves only by rounding; a walked ring (`assembly_belt` and
+  `assembly_expand` off) is gated alike now. Where the placement's copies admit no ring
+  (copies that coincide), the notice now says the ring was not fitted; it used to say the start
+  was moved when nothing was. On the synthetic five-copy A-form ring (`model_kl_library`), the
+  gate held only the closing join and the relax ended at 3829.37 pN nm with the twist met; held
+  alike, all five end at their gap 9.2 deg off the A-form twist, at 204.19 pN nm, and the
+  report counts them unformed (`KL_FORMED_TWIST_TOL_DEG`). On the synthetic five-copy hih ring
+  the gate now holds all five joins, the pre-solves take another path, and where the first solve
+  starts a twist record has one long vector and one near zero: the degenerate-record rule, which
+  tests their product, lets its gradient (about 1e10 pN) magnify rounding between copies, and
+  the report's alike check reads 1.1e-2, all of it the twist term's (the gradient defect (a) of
+  `SPEC_gradient_defects_2026-10-17`). That test now checks every term alike, to 1e-6, on the
+  ring the solve ends on, and says to restore the report's check once (a) is fixed. Tests:
+  `a_ring_is_gated_the_same_through_the_direct_api_as_through_the_session` (session), and the
+  A-form and hih ring tests (`model_kl_library`), updated.
+- **Contacts inside one copy are reported, and an import names the helices drawn through each
+  other.** A start clearance moves copies apart, but a contact inside one copy of the drawn tile
+  is the drawing's own, and no start removes it: ZigZag-B-2X's 83 such contacts were all of its
+  final clashes. An assembly's report now prints, beside `start overlap:`, `drawn tile: N hard
+  contact(s) under 0.45 nm within it: stem 157-177/185-205 against stem 239-249/259-269 (30,
+  closest 0.00 nm), ...`: every contact under `CLASH_HARD_NM` by the report's own exclusions,
+  grouped by the stems (named by their strands' ranges) or unpaired runs it joins. A copy cut from
+  a design of its own gets its own line. `rnatwine validate` prints the same for the drawing,
+  and `import` prints it for the coarse model under the quality table. Of the 13 ROAD designs,
+  ZigZag-B-2X reads 83 and the others 0 to 3, each a single contact at 0.43-0.45 nm. *Code:*
+  `report::hard_contacts_within`, `report::hard_contacts_line`, `Comparison::coarse_contacts`,
+  `build_case_assembled`.
+- **The start-overlap line describes a supplied start.** Under `relax --start` the
+  `start overlap:` line counted the placement's pairs, which the relax does not start from: a
+  start laid through itself could be reported as `none`. The build now reads the coordinates
+  the fold is given and says so, `start overlap (the supplied start): N nucleotide pair(s)
+  ...`; a start of another length, and every relax from its own placement, reads as before.
+  (Ring starts were already described after their move onto the exact ring.) A two-copy
+  fixture with copy 1 laid on copy 0 reports its pairs where the placement reports none, and
+  `relax --start` on a dimer prints the start's count. *Code:* `CaseOptions::start_at`,
+  `build_case_assembled`, `session::build_for`.
+- **ring-scan says when a closure is no strain; tied ring starts are a set; a joined site is
+  not "unpaired".** A ring-scan closure is `E_ring - E_chain`. A negative one, or one smaller
+  than the spread of the chain's own starts, measures which chain start was kept rather than
+  what closing the ring costs. The scan now prints a `WARNING` line for each (and for a negative
+  closure against the fitted chain), and the CSV ends with `closure_flags` and
+  `ring_starts_tied`. The ring-start search kept the first strictly lower final energy, so a
+  start lower by rounding displaced an equal one. Starts within a tenth of kT of the lowest are
+  now tied: the report names them, and the first in search order is kept. A half-declared site
+  that an assembly joins on every copy carrying it was still listed under `KL unpaired` (with
+  "no partner declared"), though its join is caged, registered and tested. It is now left out;
+  a site some copy leaves free (an open chain's end) is still listed. *Code:*
+  `ScanRow::closure_flags`, `ring_scan::warnings`, `session::RING_START_TIE_PN_NM`,
+  `RingStarts::tied`, `AssemblyPlan::unpaired_site_copies`, `report::unpaired_outside_joins`.
+- **A per-term gradient check (dev tool).** `rnatwine grad-check <design> [--config]
+  [--coords] [--perturb-nm --seed] [--sample] [--h] [--rel-tol] [--tsv]` (hidden from the help)
+  central-differences every term of the model `score` evaluates, each against its own analytic
+  gradient, and reports for each term the coordinates where the two disagree by more than
+  `TERM_REL_TOL` (1e-6) relative and above the round-off floor. The worst one is swept over
+  `h` = 1e-4 to 1e-7 nm and classed: `gradient mismatch` (the differences agree with each other
+  and not with the gradient), `energy jump` (the difference grows as `1/h`), `converges`
+  (truncation, or a C1 boundary such as a contact's onset) or `kink or noise`. Run on Shu's rings
+  of three, five and seven, 6HBC_prog and its type-1 dimer, four bKL chains, the five-copy
+  3H-2DT ring, a 24-tile tube and three 24-copy chains, at the relaxed, built and relaxed +
+  0.05 nm geometries, it finds three terms whose gradient is not the derivative of their energy
+  or whose energy jumps: curl (its frozen-axis gradient, at every relaxed or displaced geometry
+  of every design that has curl), twist (steps below `TWIST_DEGENERATE_PERP_NM`, on the three
+  24-copy chains) and the crossover bend (a jump on the tube). The cosine clamp of `kl_coax` at
+  exactly collinear stems also reads a 3.6e-4 pN gradient on a flat energy at 6HBC_prog's
+  drawing. Every other term agrees, or disagrees only by truncation, at a C1 boundary or at a
+  kink or the round-off floor (bend and axis bend at drawn geometries, capsule at contact onsets). *Code:* `gradcheck::term_gradient_probe`,
+  `gradcheck::probe_terms`, `gradcheck::classify_sweep`, `ElasticModel::itemised_gradients`,
+  `session::gradient_check`.
+- **The contact term between copies reads the joins, never the placement.** The capsule
+  term read two things across copies from an assembly's built geometry, which the placement
+  sets. One was the coaxial chains that exempt a stack from repelling itself: stack ends were
+  found by walking consecutive indices, which run from one copy's last nucleotide to the next
+  copy's first, and a join was bridged to the helices nearest it as placed. The other was the
+  floors of pairs at a joined loop's interface. Two placements of the three-copy fixture ring
+  (a belt at a set radius, and the belt at the join fit's own radius) therefore priced the same
+  coordinates differently in this term: scored at the set-radius build's geometry, every term
+  agreed but the capsule term, 23,434.13 against 46,152.02 pN*nm, and the placement parity
+  test, run on the previous tree, fails at the capsule term at the relaxed coordinates, 52.87
+  against 48.09 pN*nm. Chains are now walked, and loops bridged, inside each copy only.
+  Between copies the declared joins decide: two helix capsules holding the two sides of one
+  join (the helices stacked across it), and a pair with a joined loop's interface capsule, are
+  floored on the join's seat (its one copy moved to where the join's motif seats it on the
+  other, recorded per join at the build); every other pair, a free-strand capsule over a join's
+  flank included, takes its full contact distance, as before. The two placements now agree in every term within the parity test's
+  tolerance of 1e-12 relative (largest difference measured: 1.3e-14 relative at the relaxed
+  coordinates, 1.6e-16 at either build's geometry), not to the bit, as each copy's rests are
+  read from its placed rows, a rigid image of its tile. *Code:* `coaxstack::coax_chains_in_units`,
+  `CapsuleContact::between_copies`, `JoinPlan::seat_nm`, `pipeline::capsule_segments`.
+- **The schedule is read where the solve starts.** The phase gate (which loops the first solve
+  holds to rungs) and the cage ramp's plan (which cages are stiffened in stages) were read at
+  the build's own start whatever start a solve was given. A relax from its own result therefore
+  held its formed joins to rungs again and ramped their cages again, and those stages carried it
+  off the minimum: on the three-copy fixture ring the result 865.566920 relaxed again to
+  865.390544, 0.43 nm away (865.365175 to 865.495817, 0.27 nm, under `xo_stage`). Both are now
+  read at the coordinates the solve is given, else at the build's start. This reverses the
+  rule of the entry *A relax from given coordinates uses the relax's own model* below, that the
+  gate reads the build's own start whatever start a solve is given. That rule kept the energy
+  free of the start while the gate still changed the energy; since the gate sets the schedule
+  only (the phase-gate entry below), reading it where the solve starts changes no energy. On
+  its own it did not make the relax return its result; the next two entries do. *Code:* `session::PhaseGate::Start`, `CaseOptions::phase_gate_at`,
+  `cageramp::plan` (its `at`).
+- **A solve that stalls above a gradient stop starts afresh.** A function-reduction exit, or a
+  line-search failure with an empty memory (`abnormal`), could end a solve well short of a
+  minimum: the fixture ring's relax ended abnormal at 865.566920, and the same model reaches
+  841.676300. Such an exit with the gradient's inf-norm above `GRAD_STOP_PN` (1e-3 pN) now
+  starts the iteration again from where it stopped, its memory discarded and its first step
+  sized as a first iteration's, at most `FRESH_RESTARTS` (8) times; every other exit is
+  SciPy's, and `fresh_restarts = 0` is SciPy's path exactly. It applies to every solve. 1e-4 pN
+  sits below the precision floor the fixture reached (about 5e-4 pN). Measured against the same
+  tree with no fresh starts: of 29 dev-test numbers (22 fixtures under the legacy flags, the
+  coax-off recipe, 6 references), 19 energies moved at six decimals (9 lower, 10 higher; the
+  largest the five-tile ring reference, 920.874760 to 922.380701, and Box_straight_flexible_lids,
+  1181.491873 to 1180.584231; the rest within 6e-4 relative), 22 iteration counts and 17 labels
+  (each `converged` to `abnormal`: a function-reduction exit above the stop starts afresh, and
+  the solve then ends on a line-search failure); solve time 1.06x in total, 2.8x at most. Of
+  the 23 fixture solves, 19 end at the eighth fresh start still above the stop (|g|inf 7e-3 to
+  0.16 pN, one at 1.9e3), one reaches it after three and three end below it without one. Shu's rings of three,
+  five and seven take no fresh start and are unchanged. Where a term's gradient disagrees with its energy the fresh starts cannot help
+  and the solve still ends above the stop: twist steps below `TWIST_DEGENERATE_PERP_NM`, whose
+  gradient is dropped while their energy is kept (24-copy chains, |g|inf 900 to 39,000 pN),
+  curl's frozen-axis gradient (a five-copy ROAD ring, 0.27 pN), and jumps in the crossover-bend
+  and curl energies (a 24-tile tube, 2.7x the solve time). *Code:* `lbfgs::Options::grad_stop`,
+  `lbfgs::Options::fresh_restarts`, `lbfgs::GRAD_STOP_PN`, `lbfgs::FRESH_RESTARTS`.
+- **A start already at a minimum runs the final relax alone.** A supplied start whose gradient
+  under the run's final model (every cage whole, the model `score` evaluates) is within
+  `GRAD_STOP_PN` is at a minimum of the energy the run minimizes: the final relax alone runs
+  from it, without the first solve or first crossover stage and without its start-up stages
+  (`quick_start`). The same test is applied to every start, and the energy function is
+  unchanged. A relax is therefore a fixed point on its own output: the fixture ring relaxed
+  from its own result returns 841.676299698 and moves 7e-15 nm (6.7e-10 nm under `xo_stage`),
+  where before it moved 0.43 nm; a start pushed to twice the stop takes the full schedule. The
+  report's `schedule` line and the run file's `[gate] start_grad_inf_pn`, `start_stop_pn` and
+  `skipped` say which stages were skipped, the start's gradient and the threshold. *Code:*
+  `session::start_gradient_under_final_model`, `Solved::start_at_minimum`,
+  `runfile::StartAtMinimum`, `AssemblyState::quick_skipped`.
+- **The phase gate sets the schedule only; every final energy carries every cage whole.** The
+  phase gate cages a loop whose halves are unmet where the build starts by its rungs only, so
+  they turn into register instead of docking rigidly. Without `xo_stage` the gate held through
+  the only solve, so a gated loop's non-rung template entries (84 per 7-bp join) were left out
+  of the energy a run minimized. Under `xo_stage` the final stage re-read the gate at the first
+  stage's result, so a loop unmet there stayed rungs-only. Which loops were gated depended on
+  the placement and the path, and so did the energy function: the same coordinates scored under
+  a gate that held every join and under one that held none differed six-fold on a fixture ring.
+  Now the first solve is gated and the final solve of every run has no gate
+  (`session::PhaseGate::Off`): the final crossover stage under `xo_stage`, otherwise a final
+  solve from the first solve's result whenever the gate held a loop. A run that gated nothing
+  is unchanged. `score` builds the whole-cage model always, so a relax's own result scores at
+  its energy to the bit. The run file's `[gate] held` records the first solve's loops as the
+  schedule. The break test's re-relaxes carry every cage whole. Every rest a cage carries is
+  its library template's (no rest is read across an open join), so a whole cage is the same
+  geometry a gated loop was meant to reach; results with gated loops move, and their energies
+  rise. *Code:* `session::solve_blocking_spec`, `session::PhaseGate`,
+  `Solved::phase_scheduled`, `Solved::gate_first`, `session::score`.
+- **A relax from given coordinates uses the relax's own model.** The phase gate read the loops
+  at whatever coordinates came in: `relax --start` at the supplied start, `score` at the scored
+  coordinates. A relax whose joins started apart on a ring therefore minimized a model with
+  those joins caged by rungs, while its own result, given back as a start or scored, was gated
+  with them formed and caged in full, another model (the result scored far above its energy,
+  all of the difference in stretch). The gate now reads the build's own start (an assembly's
+  placement, a design's drawn tile) whatever start a solve is given, and the symmetric ring's
+  decision and turn are read there too: only the ring's axis is fitted to a supplied start. This
+  reverses the earlier rule that a supplied start is gated where it lies. The CLI prints a
+  `phase gate` line saying which loops the first solve held. (The gate's part of this rule is
+  reversed again above, *The schedule is read where the solve starts*, once the gate set the
+  schedule only.) *Code:* `session::build_for`, `pipeline::fold_plain_observed`.
+- **A build already at its own minimum calls no stall.** The stall test divides the final
+  gradient by the one at the built geometry. A monomer whose every rest is drawn from its own
+  build starts at a gradient within the solver's tolerance, so any start rounded off it (a `.dat`
+  holds 6 decimals) gave a ratio of hundreds, a `stalled` label and three stall kicks at energy
+  0. A ratio against a starting gradient at or below the solver's own tolerance
+  (`STALL_REF_FLOOR`, the default `gtol`) is no longer read as a stall by the label, the curl
+  polish, the kicks or the junction-state ranking, and the report's `grad ratio` line says so.
+  *Code:* `RelaxResult::ratio_measures`, `RelaxResult::above_stall_ratio`,
+  `RelaxationReport::ratio_unmeasured`.
+- **An assembly can hold copies of different designs (`[[assembly.copy]] design`).** Every copy
+  was cut from the one design the run names, so an assembly in which some subunits differ, such
+  as one tailed subunit per ring, could not be built. A `[[assembly.copy]]` table may now name a
+  `design` (any of its files, relative to the config) that the copy is cut from: its own drawn
+  tile, pairs, loops, strands and letters, at its own length. The copies lie one after another,
+  each at its own length, and every reader of a copy's nucleotides (the phase gate, the start
+  overlap and clearance, the joint stacks, the capsule floors, the reports, the export, the source
+  numbering) reads them off the layout. A join reads each end's site, and each half's context,
+  on that end's own design. What reads one design's copies does not run and says so (the arm
+  swing, the facing and belt starts, the ring step and the start searches, the symmetric solve,
+  the per-copy strain, the junction-state search), or is refused (a lattice,
+  `clasp_isomer_other`, `kl_break_test`, `ring-scan`, a relaxed `.dat`). An assembly of one design
+  builds as before. *Code:* `assembly::CopyLayout`, `CopyEntry::design`, `AssemblyPlan::layout`,
+  `AssemblyPlan::copy_designs`, `AssemblyPlan::half_site_cores`, `AssemblyPlan::copies_line`,
+  `PlacementOptions::copy_designs`, `session::read_copy_designs`,
+  `source_numbering::SourceNumbering::concat`.
+- **The nucleotide stacked across a duplex join's nick is the join's own contact.** The start
+  overlap left out each join's two halves, widened by two nucleotides. Where the joined helix
+  continues a stem, the partner half's end stacks on the stem nucleotide paired with the half's
+  flank, across the nick, about 0.5 nm off. That contact was counted as two copies passing
+  through each other, so the start clearance moved the copy out by about 1 nm and the join
+  started open. A join's side now also holds its nick partners, the nucleotides of the half's
+  own copy paired with its flanks, for every join alike. *Code:* `assembly::JoinHalves::new`,
+  `JoinHalves::fwd_nick`, `JoinHalves::rev_nick`, `JoinHalves::owns`.
+- **A `kl_family` declaration is applied or refused, never dropped.** `kl_library::select` returned
+  by length for a loop of five pairs or more before it read the declarations, so `KEY:aKL` or
+  `KEY:hih` on such a loop was accepted and ignored: the loop was built on the 180KL or 120KL and
+  the export recorded it "by length". The bKL classifier and the duplex register of an inverted
+  cap took their loops before the declaration was read as well. A declaration is now read first.
+  An aKL or hih on a loop of more than four pairs, or on a join on the plain duplex register, is
+  refused with the reason. A declared loop is left out of the bKL classifier. Under
+  `kl_template_source = "coarse"`, which cages no library family, any declaration is refused.
+  The refusal's heading names declarations as well as contexts. Undeclared loops build as before.
+  *Code:* `kl_library::select`, `kl_library::refusal`, `build::build_case_from`,
+  `assembly::join_geometry`.
+- **An assembly's copy can carry its own sequence in the export (`[[assembly.copy]]`).** Every
+  copy was exported with the design's letters, so subunits that share a fold and differ in
+  sequence, such as the six pRNA subunits of a ring, could not be written as such. A
+  `[[assembly.copy]]` table with `copy` and `sequence` gives one copy its letters, one per
+  nucleotide, A, C, G or U. The atomistic export writes them for that copy; the coarse model,
+  which has no sequence, is unchanged. The export's sequence line names those copies and counts
+  the declared pairs touching them that are neither Watson-Crick nor G-U. *Code:*
+  `assembly::CopyEntry`, `AssemblySpec::per_copy`, `AssemblyPlan::copy_sequences`,
+  `export::resolve_sequence`, `export::copy_sequence_note`.
+- **`--source-numbering` numbers every copy of an assembly, a chain per copy.** The input's
+  numbering covers one copy, so an export of several copies of an imported design refused with
+  "the structure has more residues than the design's numbering". Copy 0 now keeps the input's
+  chain IDs and residue numbers. Each later copy keeps the residue numbers on fresh chain IDs, one
+  per input chain, and each copy carries its own ligands, moved with its own pocket. A one-copy
+  export is unchanged. *Code:* `source_numbering::SourceNumbering::for_copies`, `fresh_chains`,
+  `apply`, `Applied::copies`.
+- **`export-pdb` from an assembly's run file exports the assembly.** A run file recorded the
+  design paths and the flags but not the assembly, so an export from it rebuilt one copy and
+  refused with "the design files changed since the run was saved", which they had not. The run
+  file now records the `[assembly]` the solve built, with the junction state it kept, and the loop
+  roles given for the run. The export rebuilds from them and says how many copies it rebuilt,
+  and `report` names the assembly. A run file written before reads as one copy, as before. *Code:*
+  `RunFile::assembly`, `RunFile::roles`, `Solved::assembly`.
 - **A loop of any length can be declared on an ideal A-form kissing helix (`kl_family =
   "KEY:aform"`).** The library had families only for loops a deposit describes. A pairing no
   deposit fits, such as seven pairs between a bulge strand and a hairpin loop, was caged on the

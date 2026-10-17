@@ -283,7 +283,13 @@ fn overlapping_locks_merge_and_disjoint_ones_stay_apart() {
 
 fn comparison(n_severe: usize, n_residues: usize) -> Comparison {
     let rebuild = rnatwine_pdb::quality::Quality { n_severe, n_residues, ..Default::default() };
-    Comparison { input: None, rebuild, c1_rms: None, rebuild_path: PathBuf::new() }
+    Comparison {
+        input: None,
+        rebuild,
+        c1_rms: None,
+        rebuild_path: PathBuf::new(),
+        coarse_contacts: (0, Vec::new()),
+    }
 }
 
 #[test]

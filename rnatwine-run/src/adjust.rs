@@ -774,10 +774,24 @@ impl NativeEditor {
     }
 }
 
+/// One folder per replay, as [`crate::blueprint::write_request`] keeps one per build: two
+/// replays of designs with the same name in one process (parallel tests, two app sessions)
+/// must not share the script and result files, nor remove each other's folder on the way out.
+/// Until 2026-10-17 the folder was named by process and design only, and the dev tests'
+/// 6HBC_prog adjust tests, run in parallel, failed at random when one removed it under another.
+fn replay_dir(name: &str) -> std::path::PathBuf {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "rnatwine-replay-{}-{}-{name}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
+}
+
 /// The edits log `edits` replayed through pyFuRNAce on `json`, and only the `.json` of the
 /// result kept, as `out/<name>.json`: the drawing stays RNAtwine's.
 fn replay_json(python: &Path, json: &Path, edits: &Path, out: &Path, name: &str) -> Result<()> {
-    let tmp = std::env::temp_dir().join(format!("rnatwine-replay-{}-{name}", std::process::id()));
+    let tmp = replay_dir(name);
     std::fs::create_dir_all(&tmp)?;
     let script = tmp.join("pyfurnace_edit.py");
     std::fs::write(&script, EDIT_SCRIPT)?;

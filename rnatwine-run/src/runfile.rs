@@ -3,7 +3,8 @@
 //! Coordinates are raw IEEE-754 bytes, not decimal text: a decimal round trip can
 //! shift a coordinate by 1 ulp, which reaches ~sqrt(eps) in a twist angle.
 //! [`RunFile::load`] asserts an exact round trip, rebuilds the case from the design
-//! files, and does not re-score the stored report.
+//! files, and does not re-score the stored report. An assembly's run carries its `[assembly]`
+//! and its given loop roles, so the case it rebuilds is the one the run solved.
 //!
 //! Long-form notes: docs/app.md
 
@@ -14,6 +15,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use rnatwine_core::analysis::report::RelaxationReport;
 use rnatwine_core::config::Flags;
 use rnatwine_core::geom::Positions;
+use rnatwine_core::model::assembly::AssemblySpec;
+use rnatwine_core::model::loop_roles::Roles;
 
 /// Magic line. The version is bumped when the layout changes; a reader that
 /// finds a version it does not know refuses rather than misreading a block.
@@ -34,6 +37,19 @@ pub struct RunFile {
     pub reference: Option<(PathBuf, PathBuf)>,
     /// The flags the solve ran under.
     pub flags: Flags,
+    /// The `[assembly]` the solve built, with the junction state it kept; `None` for one copy
+    /// and in files written before assemblies were recorded.
+    pub assembly: Option<AssemblySpec>,
+    /// The loop roles given for the run (a config's `[loops]`, `--role`); `None` when none were.
+    pub roles: Option<Roles>,
+    /// The loops the phase gate of the run's first solve held to rungs, by key (`[gate] held`):
+    /// the schedule's record. The final solve carries every cage whole, and a score builds that.
+    /// `None` in files written before it was recorded.
+    pub phase_held: Option<Vec<String>>,
+    /// A supplied start already at a minimum of the run's final model, so the schedule was not
+    /// run (`[gate] start_grad_inf_pn`, `start_stop_pn`, `skipped`); `None` otherwise and in
+    /// files written before it was recorded.
+    pub start_at_minimum: Option<StartAtMinimum>,
     /// Relaxed coordinates, nm.
     pub pos: Positions,
     /// Built coordinates, nm — stored so the built-overlay and the RMSD are
@@ -41,6 +57,19 @@ pub struct RunFile {
     pub pos_built: Positions,
     /// What the solve reported.
     pub summary: Summary,
+}
+
+/// A supplied start whose gradient under the run's final model (every cage whole, the model
+/// a score evaluates) was within the solver's gradient stop, so only the final relax ran from
+/// it, without its start-up stages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartAtMinimum {
+    /// The start's gradient, inf-norm over every coordinate, pN.
+    pub grad_inf_pn: f64,
+    /// The threshold it was within (`lbfgs::GRAD_STOP_PN`), pN.
+    pub stop_pn: f64,
+    /// The stages the run's schedule would otherwise have run, in order.
+    pub skipped: Vec<String>,
 }
 
 /// The metrics a run carries, as saved.
@@ -52,13 +81,17 @@ pub struct Summary {
     pub n_nt: usize,
     /// Final energy.
     pub energy: f64,
-    /// `converged` | `iteration_cap` | `abnormal` — a caveat, not a success flag.
+    /// `converged` | `iteration_cap` | `stalled` | `abnormal` — a caveat, not a success flag.
+    /// `converged` is the gradient stop; files written before it may carry a `converged` that
+    /// [`Summary::stalled`] qualifies.
     pub termination: String,
-    /// A `converged` that stalled on the function-reduction test (see
-    /// `RelaxResult::stalled`). Absent in older files: read as `false`.
+    /// The `stalled` label (see `RelaxResult::stalled`); in older files, a `converged` that
+    /// stalled on the function-reduction test. Absent in older files: read as `false`.
     pub stalled: bool,
     /// Final over starting gradient norm; `NaN` in older files.
     pub grad_ratio: f64,
+    /// The final gradient's infinity norm, pN, which decides the label; `NaN` in older files.
+    pub grad_inf_pn: f64,
     /// Iterations.
     pub n_iter: usize,
     /// Kissing loops that passed the 5-degree twist-register test, over the
@@ -70,6 +103,9 @@ pub struct Summary {
     pub n_clashes_045: usize,
     /// Contacts under 0.60 nm, minus the hard ones.
     pub n_contacts_soft: usize,
+    /// Records held at a conditioning barrier, per term (weight below 1); `None` in files
+    /// written before the count existed.
+    pub barriers: Option<Vec<BarrierRow>>,
     /// Kabsch-aligned RMSD from built, nm.
     pub rmsd_nm: f64,
     /// Stacks whose rise moved beyond tolerance, over the total.
@@ -82,6 +118,52 @@ pub struct Summary {
     /// Stiffness-ramp stages taken before the final relax, in order; empty when the
     /// ramp did not run.
     pub ramp: Vec<RampRow>,
+}
+
+/// One term's records at a conditioning barrier, as saved
+/// ([`rnatwine_core::solve::barrier::BarrierCount`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarrierRow {
+    /// The term's slot name.
+    pub term: String,
+    /// Records with a weight below 1.
+    pub n: usize,
+    /// The reading lowest against its band's top, its value and the top.
+    pub quantity: String,
+    pub reading: f64,
+    pub top: f64,
+}
+
+impl BarrierRow {
+    /// The report's rows.
+    #[must_use]
+    pub fn from_counts(b: &[rnatwine_core::solve::barrier::BarrierCount]) -> Vec<Self> {
+        b.iter()
+            .map(|x| Self {
+                term: x.term.to_string(),
+                n: x.n,
+                quantity: x.quantity.to_string(),
+                reading: x.reading,
+                top: x.top,
+            })
+            .collect()
+    }
+
+    /// The report line for saved rows, as [`rnatwine_core::solve::barrier::line`] prints it.
+    #[must_use]
+    pub fn line(rows: &[Self]) -> String {
+        let n: usize = rows.iter().map(|x| x.n).sum();
+        if rows.is_empty() {
+            return "0 records with W < 1".to_string();
+        }
+        let parts: Vec<String> = rows
+            .iter()
+            .map(|x| {
+                format!("{}: {}, {} {:.4} vs {:.4}", x.term, x.n, x.quantity, x.reading, x.top)
+            })
+            .collect();
+        format!("{n} record(s) with W < 1 ({})", parts.join("; "))
+    }
 }
 
 /// One stiffness-ramp stage, as saved.
@@ -129,7 +211,7 @@ impl Summary {
     /// The termination label with the stall qualifier when it applies.
     #[must_use]
     pub fn termination_label(&self) -> String {
-        if self.stalled {
+        if self.stalled && self.termination == "converged" {
             format!("{} (stalled: grad ratio {:.1e})", self.termination, self.grad_ratio)
         } else {
             self.termination.clone()
@@ -145,6 +227,7 @@ impl Summary {
             termination: r.termination.as_str().to_string(),
             stalled: r.stalled,
             grad_ratio: r.grad_ratio,
+            grad_inf_pn: r.grad_inf_pn,
             n_iter: r.n_iter,
             kl_formed: (r.kl_formed_n(), r.kl_total()),
             kl_detail: r
@@ -160,6 +243,7 @@ impl Summary {
                 .collect(),
             n_clashes_045: r.n_clashes_045,
             n_contacts_soft: r.clash_pairs.len().saturating_sub(r.n_clashes_045),
+            barriers: Some(BarrierRow::from_counts(&r.barriers)),
             rmsd_nm: r.rmsd_nm,
             stacks: (r.stacks_disturbed, r.stacks_total),
             winding_defects: Some(r.winding_defects),
@@ -285,6 +369,30 @@ impl RunFile {
         }
         t.insert("design".into(), toml::Value::Table(design));
         t.insert("flags".into(), toml::Value::Table(self.flags.to_toml_table()));
+        if let Some(a) = &self.assembly {
+            t.insert("assembly".into(), toml::Value::Table(a.to_toml_table()));
+        }
+        if let Some(r) = &self.roles {
+            t.insert(
+                "loops".into(),
+                toml::Value::Table(rnatwine_core::model::loop_roles::roles_to_toml(r)),
+            );
+        }
+        if self.phase_held.is_some() || self.start_at_minimum.is_some() {
+            let mut g = toml::Table::new();
+            if let Some(h) = &self.phase_held {
+                g.insert("held".into(), toml::Value::Array(h.iter().map(|k| s(k)).collect()));
+            }
+            if let Some(m) = &self.start_at_minimum {
+                g.insert("start_grad_inf_pn".into(), toml::Value::Float(m.grad_inf_pn));
+                g.insert("start_stop_pn".into(), toml::Value::Float(m.stop_pn));
+                g.insert(
+                    "skipped".into(),
+                    toml::Value::Array(m.skipped.iter().map(|k| s(k)).collect()),
+                );
+            }
+            t.insert("gate".into(), toml::Value::Table(g));
+        }
 
         let m = &self.summary;
         let mut sum = toml::Table::new();
@@ -295,11 +403,28 @@ impl RunFile {
         sum.insert("termination".into(), s(&m.termination));
         sum.insert("stalled".into(), toml::Value::Boolean(m.stalled));
         sum.insert("grad_ratio".into(), toml::Value::Float(m.grad_ratio));
+        sum.insert("grad_inf_pn".into(), toml::Value::Float(m.grad_inf_pn));
         sum.insert("n_iter".into(), i(m.n_iter));
         sum.insert("kl_formed".into(), i(m.kl_formed.0));
         sum.insert("kl_total".into(), i(m.kl_formed.1));
         sum.insert("n_clashes_045".into(), i(m.n_clashes_045));
         sum.insert("n_contacts_soft".into(), i(m.n_contacts_soft));
+        if let Some(b) = &m.barriers {
+            sum.insert("n_barrier".into(), i(b.iter().map(|x| x.n).sum()));
+            let rows: Vec<toml::Value> = b
+                .iter()
+                .map(|x| {
+                    let mut r = toml::Table::new();
+                    r.insert("term".into(), s(&x.term));
+                    r.insert("n".into(), i(x.n));
+                    r.insert("quantity".into(), s(&x.quantity));
+                    r.insert("reading".into(), toml::Value::Float(x.reading));
+                    r.insert("top".into(), toml::Value::Float(x.top));
+                    toml::Value::Table(r)
+                })
+                .collect();
+            sum.insert("barrier".into(), toml::Value::Array(rows));
+        }
         sum.insert("rmsd_nm".into(), toml::Value::Float(m.rmsd_nm));
         sum.insert("stacks_disturbed".into(), i(m.stacks.0));
         sum.insert("stacks_total".into(), i(m.stacks.1));
@@ -386,6 +511,73 @@ impl RunFile {
         }
         let flags = Flags::from_toml(&recorded)
             .map_err(|e| anyhow!("run header's [flags] is not a valid config: {e}"))?;
+        // Read through the config file's own readers, so a recorded assembly the build would
+        // refuse is refused here.
+        let assembly = t
+            .get("assembly")
+            .map(|v| -> Result<AssemblySpec> {
+                let at = v
+                    .as_table()
+                    .ok_or_else(|| anyhow!("run header's [assembly] is not a table"))?;
+                AssemblySpec::from_toml(at)
+                    .map_err(|e| anyhow!("run header's [assembly] does not read: {e}"))
+            })
+            .transpose()?;
+        let roles = t
+            .get("loops")
+            .map(|v| -> Result<Roles> {
+                let lt =
+                    v.as_table().ok_or_else(|| anyhow!("run header's [loops] is not a table"))?;
+                rnatwine_core::model::loop_roles::roles_from_toml(lt)
+                    .map_err(|e| anyhow!("run header's [loops] does not read: {e}"))
+            })
+            .transpose()?;
+        let phase_held = match t.get("gate").and_then(|g| g.get("held")) {
+            None => None,
+            Some(v) => Some(
+                v.as_array()
+                    .ok_or_else(|| anyhow!("run header's [gate] held is not a list"))?
+                    .iter()
+                    .map(|k| {
+                        k.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| anyhow!("run header's [gate] held names a non-string"))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+        };
+        let start_at_minimum = match t.get("gate").and_then(|g| g.get("start_grad_inf_pn")) {
+            None => None,
+            Some(v) => {
+                let g = &t["gate"];
+                let num = |v: &toml::Value, key: &str| {
+                    v.as_float()
+                        .or_else(|| v.as_integer().map(|i| i as f64))
+                        .ok_or_else(|| anyhow!("run header's [gate] {key} is not a number"))
+                };
+                let stop = g.get("start_stop_pn").ok_or_else(|| {
+                    anyhow!("run header's [gate] has start_grad_inf_pn without start_stop_pn")
+                })?;
+                let skipped = match g.get("skipped") {
+                    None => Vec::new(),
+                    Some(v) => v
+                        .as_array()
+                        .ok_or_else(|| anyhow!("run header's [gate] skipped is not a list"))?
+                        .iter()
+                        .map(|k| {
+                            k.as_str().map(str::to_string).ok_or_else(|| {
+                                anyhow!("run header's [gate] skipped names a non-string")
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                };
+                Some(StartAtMinimum {
+                    grad_inf_pn: num(v, "start_grad_inf_pn")?,
+                    stop_pn: num(stop, "start_stop_pn")?,
+                    skipped,
+                })
+            }
+        };
 
         let s = sect("summary")?;
         let kl_detail = s
@@ -438,11 +630,33 @@ impl RunFile {
             termination: get_str(s, "termination")?,
             stalled: s.get("stalled").and_then(toml::Value::as_bool).unwrap_or(false),
             grad_ratio: s.get("grad_ratio").and_then(toml::Value::as_float).unwrap_or(f64::NAN),
+            grad_inf_pn: s.get("grad_inf_pn").and_then(toml::Value::as_float).unwrap_or(f64::NAN),
             n_iter: get_i(s, "n_iter")?,
             kl_formed: (get_i(s, "kl_formed")?, get_i(s, "kl_total")?),
             kl_detail,
             n_clashes_045: get_i(s, "n_clashes_045")?,
             n_contacts_soft: get_i(s, "n_contacts_soft")?,
+            // Absent in files written before the count existed.
+            barriers: s
+                .contains_key("n_barrier")
+                .then(|| {
+                    s.get("barrier")
+                        .and_then(toml::Value::as_array)
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .filter_map(toml::Value::as_table)
+                        .map(|r| {
+                            Ok(BarrierRow {
+                                term: get_str(r, "term")?,
+                                n: get_i(r, "n")?,
+                                quantity: get_str(r, "quantity")?,
+                                reading: get_f(r, "reading")?,
+                                top: get_f(r, "top")?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?,
             rmsd_nm: get_f(s, "rmsd_nm")?,
             stacks: (get_i(s, "stacks_disturbed")?, get_i(s, "stacks_total")?),
             winding_defects: s
@@ -460,6 +674,10 @@ impl RunFile {
             txt: PathBuf::from(get_str(d, "txt")?),
             reference,
             flags,
+            assembly,
+            roles,
+            phase_held,
+            start_at_minimum,
             // Filled by `load` from the binary block.
             pos: Positions::from_rows(&[]),
             pos_built: Positions::from_rows(&[]),

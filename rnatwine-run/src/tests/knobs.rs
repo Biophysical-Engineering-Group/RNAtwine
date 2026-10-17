@@ -72,8 +72,8 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // - assembly_reference (retired), + assembly_strain_report = 113;
     // + kl_break_test, kl_break_per_copy, kl_break_dg_scale = 116; + assembly_belt_chord = 117;
     // + assembly_join_stack = 118; + kl_context_select = 119; + kl_hih_motif = 120;
-    // + assembly_strain_unbraced = 121.
-    assert_eq!(knobs().len(), 121, "the editable-knob count moved");
+    // + assembly_strain_unbraced = 121; + curl_frozen_axis = 122.
+    assert_eq!(knobs().len(), 122, "the editable-knob count moved");
     // + quick_start (set by the Adjust tab): 5; + xo_final (set by xo_stage): 6;
     // + kl_family (per-loop declarations): 7.
     assert_eq!(NOT_KNOBS.len(), 7);
@@ -661,6 +661,7 @@ fn a_written_assembly_block_reloads_as_the_same_spec() {
             .collect(),
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let text = to_config_toml_with(&Flags::adopted(), Some(&spec));
     let back = Config::from_toml(&text).expect("the app's own output must reload");

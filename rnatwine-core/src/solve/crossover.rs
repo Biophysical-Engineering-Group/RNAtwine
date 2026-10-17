@@ -45,6 +45,17 @@ pub const CROSSOVER_CAP_KCAL: f64 = 3.4;
 /// pN*nm per kcal/mol.
 pub const PN_NM_PER_KCAL: f64 = 6.9477;
 
+/// Arm length, nm, at and below which a record's angle is not determined: where either arm -
+/// the step from the junction's centroid to a far centroid - vanishes, the angle takes every
+/// value within a vanishing displacement, so the record is priced at its worst case
+/// ([`CrossoverAngle::e_max`]). Twist's threshold ([`crate::solve::twist::TWIST_COND_LO_NM`]),
+/// one length below which a vector gives no direction.
+pub const XO_ARM_COND_LO_NM: f64 = crate::solve::twist::TWIST_COND_LO_NM;
+
+/// Arm length, nm, at and above which both arms determine the angle fully
+/// ([`crate::solve::twist::TWIST_COND_HI_NM`]).
+pub const XO_ARM_COND_HI_NM: f64 = crate::solve::twist::TWIST_COND_HI_NM;
+
 /// One three-point restraint: two distal centroid groups and the junction group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AngleRecord {
@@ -178,7 +189,11 @@ fn centroid_of(pos: &Positions, idx: &[usize]) -> Vec3 {
 
 /// Saturating three-point angle restraint; `rest` is the target angle in radians
 /// (`pi - rest_bend`). Energy saturates smoothly at `cap`, so a fully
-/// saturated crossover exerts almost no force.
+/// saturated crossover exerts almost no force. A record whose arms do not determine its angle
+/// fades, C1, toward its worst case: `E = W E(theta) + (1 - W) e_max`, `W` the product of
+/// tapers on the two arms' lengths ([`XO_ARM_COND_LO_NM`], [`XO_ARM_COND_HI_NM`]) and `e_max`
+/// the record's energy at its worst angle ([`Self::e_max`]), so a collapsed arm is a barrier,
+/// never an escape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrossoverAngle {
     /// The restrained triples.
@@ -286,12 +301,54 @@ impl CrossoverAngle {
             .collect()
     }
 
+    /// The deviation from the rest, or from the band's nearer edge, at the angle `th`; `None`
+    /// inside the band.
+    fn deviation(&self, th: f64) -> Option<f64> {
+        match self.band {
+            None => Some(th - self.rest),
+            Some((lo, hi)) => {
+                let bend = std::f64::consts::PI - th; // 0 = collinear
+                if lo <= bend && bend <= hi {
+                    return None; // inside the observed band: free
+                }
+                Some(th - (std::f64::consts::PI - if bend < lo { lo } else { hi }))
+            }
+        }
+    }
+
+    /// A unit-weight record's energy at deviation `d` and its derivative in the angle.
+    fn energy_at(&self, d: f64) -> (f64, f64) {
+        // Uncapped is the pure quadratic the cap is an exponential softening of, so
+        // the restoring torque grows with the deviation instead of vanishing.
+        match self.cap {
+            Some(cap) => {
+                let x = 0.5 * self.k * d * d / cap;
+                let ex = (-x).exp();
+                (cap * (1.0 - ex), self.k * d * ex) // smooth, -> 0 when saturated
+            }
+            None => (0.5 * self.k * d * d, self.k * d),
+        }
+    }
+
+    /// A unit-weight record's worst-case energy: its energy at the angle farthest from its rest
+    /// or band (collinear or folded back, `theta` = pi or 0), the value a record whose arms do
+    /// not determine its angle is priced at.
+    #[must_use]
+    pub fn e_max(&self) -> f64 {
+        let d = match self.band {
+            None => self.rest.max(std::f64::consts::PI - self.rest),
+            Some((lo, hi)) => lo.max(std::f64::consts::PI - hi),
+        };
+        self.energy_at(d).0
+    }
+
     /// Energy, writing the gradient into a zeroed `3N` buffer; each centroid's force is spread
     /// evenly over its nucleotides.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() || self.k <= 0.0 || self.cap.is_some_and(|c| c <= 0.0) {
             return 0.0;
         }
+        let e_max = self.e_max();
         let mut e = 0.0;
         for (ri, r) in self.recs.iter().enumerate() {
             let w = self.weights.get(ri).copied().unwrap_or(1.0);
@@ -301,7 +358,12 @@ impl CrossoverAngle {
             let u = sub(p_a, p_j);
             let v = sub(p_b, p_j);
             let (nu, nv) = (norm(u), norm(v));
-            if nu < 1e-9 || nv < 1e-9 {
+            let (tu, dtu) = crate::solve::twist::cond_taper(nu);
+            let (tv, dtv) = crate::solve::twist::cond_taper(nv);
+            let wc = tu * tv;
+            if wc == 0.0 {
+                // An arm collapsed: the worst case, no force (both tapers flat there).
+                e += w * e_max;
                 continue;
             }
             let uh = scale(u, 1.0 / nu);
@@ -309,38 +371,35 @@ impl CrossoverAngle {
             // Clamped to +/-(1 - 1e-12), not +/-1, to avoid a NaN gradient at exact collinearity.
             let c = dot(uh, vh).clamp(-1.0 + 1e-12, 1.0 - 1e-12);
             let th = c.acos();
-            let d = match self.band {
-                None => th - self.rest,
-                Some((lo, hi)) => {
-                    let bend = std::f64::consts::PI - th; // 0 = collinear
-                    if lo <= bend && bend <= hi {
-                        continue; // inside the observed band: free
-                    }
-                    th - (std::f64::consts::PI - if bend < lo { lo } else { hi })
+            let dev = self.deviation(th);
+            let (e_th, de_dth) = dev.map_or((0.0, 0.0), |d| self.energy_at(d));
+            let (mut ga, mut gb) = ([0.0; 3], [0.0; 3]);
+            if wc == 1.0 {
+                if dev.is_none() {
+                    continue;
                 }
-            };
-            // Uncapped is the pure quadratic the cap is an exponential softening of, so
-            // the restoring torque grows with the deviation instead of vanishing.
-            let de_dth = match self.cap {
-                Some(cap) => {
-                    let x = 0.5 * self.k * d * d / cap;
-                    let ex = (-x).exp();
-                    e += w * (cap * (1.0 - ex));
-                    w * (self.k * d * ex) // smooth, -> 0 when saturated
+                e += w * e_th;
+                let s = (1.0 - c * c).max(1e-12).sqrt();
+                let dth_dc = -1.0 / s;
+                // d(cos)/d(pA) and d(cos)/d(pB) for a unit-vector dot product.
+                let dc_dpa = scale(sub(vh, scale(uh, c)), 1.0 / nu);
+                let dc_dpb = scale(sub(uh, scale(vh, c)), 1.0 / nv);
+                let f = w * de_dth * dth_dc;
+                ga = scale(dc_dpa, f);
+                gb = scale(dc_dpb, f);
+            } else {
+                // Faded: E = wc E(theta) + (1 - wc) e_max, each arm's taper on its length.
+                e += w * (wc * e_th + (1.0 - wc) * e_max);
+                if de_dth != 0.0 {
+                    let s = (1.0 - c * c).max(1e-12).sqrt();
+                    let f = -w * wc * de_dth / s;
+                    ga = scale(sub(vh, scale(uh, c)), f / nu);
+                    gb = scale(sub(uh, scale(vh, c)), f / nv);
                 }
-                None => {
-                    e += w * (0.5 * self.k * d * d);
-                    w * (self.k * d)
-                }
-            };
-            let s = (1.0 - c * c).max(1e-12).sqrt();
-            let dth_dc = -1.0 / s;
-            // d(cos)/d(pA) and d(cos)/d(pB) for a unit-vector dot product.
-            let dc_dpa = scale(sub(vh, scale(uh, c)), 1.0 / nu);
-            let dc_dpb = scale(sub(uh, scale(vh, c)), 1.0 / nv);
-            let f = de_dth * dth_dc;
-            let ga = scale(dc_dpa, f);
-            let gb = scale(dc_dpb, f);
+                let de_dw = w * (e_th - e_max);
+                ga = crate::linalg::add(ga, scale(uh, de_dw * dtu * tv));
+                gb = crate::linalg::add(gb, scale(vh, de_dw * tu * dtv));
+            }
             // pJ enters through both u and v.
             let gj = scale(crate::linalg::add(ga, gb), -1.0);
             for (idx, force) in [(&r.far_a, ga), (&r.far_b, gb), (&r.mid, gj)] {
@@ -370,9 +429,30 @@ impl CrossoverAngle {
     }
 }
 
+impl CrossoverAngle {
+    /// Records at a conditioning barrier ([`crate::solve::barrier`]): an arm under
+    /// [`XO_ARM_COND_HI_NM`].
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        let mut t = crate::solve::barrier::BarrierTally::new(self.slot);
+        for r in &self.recs {
+            let p_j = centroid_of(pos, &r.mid);
+            t.record(&[
+                ("arm_nm", norm(sub(centroid_of(pos, &r.far_a), p_j)), XO_ARM_COND_HI_NM),
+                ("arm_nm", norm(sub(centroid_of(pos, &r.far_b), p_j)), XO_ARM_COND_HI_NM),
+            ]);
+        }
+        t.finish()
+    }
+}
+
 impl crate::solve::Term for CrossoverAngle {
     fn name(&self) -> &'static str {
         self.slot
+    }
+
+    fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        CrossoverAngle::barrier(self, pos)
     }
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
@@ -723,6 +803,17 @@ pub struct KlAxisTerm {
 }
 
 impl KlAxisTerm {
+    /// A record's worst-case energy: at the angle farthest from the rest, collinear or folded
+    /// back. A record whose stem axes are not determined is priced here.
+    #[must_use]
+    pub fn e_max(&self) -> f64 {
+        let d = self.rest.max(std::f64::consts::PI - self.rest);
+        match self.cap {
+            Some(cap) => cap * (1.0 - (-0.5 * self.k * d * d / cap).exp()),
+            None => 0.5 * self.k * d * d,
+        }
+    }
+
     /// Build from the centroid records' stems: each stem is its STACKED pairs outward from the
     /// loop, at most `n_stem` ([`stacked_stem`]); `pos` fixes each axis's orientation once,
     /// from the stem itself: the axis is turned to point from the stem's innermost pair toward
@@ -828,43 +919,93 @@ impl KlAxisTerm {
     }
 }
 
+impl KlAxisTerm {
+    /// Records at a conditioning barrier ([`crate::solve::barrier`]): a stem axis whose mean
+    /// cross product is under [`crate::solve::curvature::AXIS_COND_HI`] A-form units.
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        let mut t = crate::solve::barrier::BarrierTally::new("kl_coax");
+        let hi = crate::solve::curvature::AXIS_COND_HI;
+        let cond = |s: &[(usize, usize)]| {
+            stem_axis(pos, s).map(|a| {
+                norm(a) / ((s.len() - 2) as f64 * crate::solve::curvature::AXIS_CROSS_AFORM_NM2)
+            })
+        };
+        for r in &self.recs {
+            let (Some(a), Some(b)) = (cond(&r.a), cond(&r.b)) else { continue };
+            t.record(&[("stem_axis_aform", a, hi), ("stem_axis_aform", b, hi)]);
+        }
+        t.finish()
+    }
+}
+
 impl crate::solve::Term for KlAxisTerm {
     fn name(&self) -> &'static str {
         "kl_coax"
+    }
+
+    fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        KlAxisTerm::barrier(self, pos)
     }
 
     fn energy_gradient(&mut self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() || self.k <= 0.0 || self.cap.is_some_and(|c| c <= 0.0) {
             return 0.0;
         }
+        let e_max = self.e_max();
         let mut e = 0.0;
         for r in &self.recs {
             let (Some(sa), Some(sb)) = (stem_axis(pos, &r.a), stem_axis(pos, &r.b)) else {
                 continue;
             };
             let (na, nb) = (norm(sa), norm(sb));
-            if na < 1e-12 || nb < 1e-12 {
+            // Each stem axis is a sum of cross products of rung differences, conditioned on its
+            // mean cross product in A-form units as the curvature windows are: where they
+            // cancel or vanish the axis is not determined, and the record fades toward its
+            // worst case.
+            let unit_a = (r.a.len() - 2) as f64 * crate::solve::curvature::AXIS_CROSS_AFORM_NM2;
+            let unit_b = (r.b.len() - 2) as f64 * crate::solve::curvature::AXIS_CROSS_AFORM_NM2;
+            let (ta, dta) = crate::solve::curvature::cond_taper(na / unit_a);
+            let (tb, dtb) = crate::solve::curvature::cond_taper(nb / unit_b);
+            let wc = ta * tb;
+            if wc == 0.0 || na < 1e-12 || nb < 1e-12 {
+                e += e_max;
                 continue;
             }
             let u = scale(sa, r.sign_a / na);
             let v = scale(sb, r.sign_b / nb);
             let c = dot(u, v).clamp(-1.0 + 1e-12, 1.0 - 1e-12);
             let d = c.acos() - self.rest;
-            let de_dth = match self.cap {
+            let (e_th, de_dth) = match self.cap {
                 Some(cap) => {
                     let ex = (-0.5 * self.k * d * d / cap).exp();
-                    e += cap * (1.0 - ex);
-                    self.k * d * ex
+                    (cap * (1.0 - ex), self.k * d * ex)
                 }
-                None => {
-                    e += 0.5 * self.k * d * d;
-                    self.k * d
-                }
+                None => (0.5 * self.k * d * d, self.k * d),
             };
             let f = de_dth * (-1.0 / (1.0 - c * c).max(1e-12).sqrt());
             // c = u.v with u = sign_a * S_a/|S_a|: dc/dS_a = sign_a (v - c u) / |S_a|
-            let g_sa = scale(sub(v, scale(u, c)), f * r.sign_a / na);
-            let g_sb = scale(sub(u, scale(v, c)), f * r.sign_b / nb);
+            let (g_sa, g_sb) = if wc == 1.0 {
+                e += e_th;
+                (
+                    scale(sub(v, scale(u, c)), f * r.sign_a / na),
+                    scale(sub(u, scale(v, c)), f * r.sign_b / nb),
+                )
+            } else {
+                e += wc * e_th + (1.0 - wc) * e_max;
+                let de_dw = e_th - e_max;
+                // d|S| / dS = S / |S|.
+                (
+                    crate::linalg::add(
+                        scale(sub(v, scale(u, c)), wc * f * r.sign_a / na),
+                        scale(sa, de_dw * dta * tb / (unit_a * na)),
+                    ),
+                    crate::linalg::add(
+                        scale(sub(u, scale(v, c)), wc * f * r.sign_b / nb),
+                        scale(sb, de_dw * ta * dtb / (unit_b * nb)),
+                    ),
+                )
+            };
             Self::scatter(pos, &r.a, g_sa, g);
             Self::scatter(pos, &r.b, g_sb, g);
         }

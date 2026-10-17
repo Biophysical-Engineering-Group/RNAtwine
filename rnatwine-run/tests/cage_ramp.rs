@@ -57,7 +57,7 @@ fn a_design_with_no_far_open_loop_skips_the_ramp_and_solves_identically() {
     off.duplex_rest_source = rnatwine_core::io::elastic_build::DuplexRestSource::Built;
     for name in ["closed", "bare"] {
         let mut a = case_for(name, &flags);
-        let plan = cageramp::plan(&a, CAGE_RAMP_TRIGGER_NM);
+        let plan = cageramp::plan(&a, &a.pos_built, CAGE_RAMP_TRIGGER_NM);
         assert_eq!(plan.per_loop.len(), a.kissing_loops.len(), "{name}: every loop measured");
         assert!(!plan.runs(), "{name}: {:?}", plan.per_loop);
         let mut b = case_for(name, &off);
@@ -78,7 +78,7 @@ fn a_design_with_no_far_open_loop_skips_the_ramp_and_solves_identically() {
 fn a_loop_built_far_from_its_cage_triggers_the_ramp_and_the_stiffness_comes_back_exactly() {
     let flags = Flags::adopted();
     let mut case = case_for("open", &flags);
-    let plan = cageramp::plan(&case, CAGE_RAMP_TRIGGER_NM);
+    let plan = cageramp::plan(&case, &case.pos_built, CAGE_RAMP_TRIGGER_NM);
     assert!(plan.runs());
     // The design's one loop, named by the design rather than by this test.
     let key = case.kissing_loops.first().expect("the design declares a loop").key.clone();
@@ -117,6 +117,6 @@ fn the_legacy_template_has_no_cage_for_the_ramp_to_measure() {
     let flags = Flags::legacy_python();
     let case = case_for("open", &flags);
     assert!(case.cage.cage_edges.is_empty());
-    let plan = cageramp::plan(&case, CAGE_RAMP_TRIGGER_NM);
+    let plan = cageramp::plan(&case, &case.pos_built, CAGE_RAMP_TRIGGER_NM);
     assert!(plan.per_loop.is_empty() && !plan.runs());
 }

@@ -1,5 +1,11 @@
 use super::*;
 
+/// SciPy's own convergence: no gradient stop above `gtol`, for the tests of the port's precision
+/// on unit-scale toys, where 1e-3 is not a force.
+fn scipy() -> Options {
+    Options { grad_stop: 0.0, ..Options::default() }
+}
+
 /// A quadratic in n dimensions with a known minimum, used to check that L-BFGS-B converges quickly with good scaling.
 fn quadratic(x: &[f64], g: &mut [f64]) -> f64 {
     // f = sum_i i_scale * (x_i - i)^2
@@ -19,7 +25,7 @@ fn quadratic(x: &[f64], g: &mut [f64]) -> f64 {
 #[test]
 fn finds_a_quadratic_minimum() {
     let x0 = vec![5.0; 8];
-    let r = minimize(quadratic, &x0, &Options::default());
+    let r = minimize(quadratic, &x0, &scipy());
     assert!(r.exit.success(), "{:?} {}", r.exit, r.exit.message());
     for (i, &v) in r.x.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)]
@@ -124,7 +130,7 @@ fn rosenbrock(x: &[f64], g: &mut [f64]) -> f64 {
 
 #[test]
 fn solves_rosenbrock() {
-    let r = minimize(rosenbrock, &[-1.2, 1.0, -1.2, 1.0, -1.2], &Options::default());
+    let r = minimize(rosenbrock, &[-1.2, 1.0, -1.2, 1.0, -1.2], &scipy());
     assert!(r.exit.success(), "{:?}", r.exit);
     assert!(r.fun < 1e-12, "f = {}", r.fun);
     assert!(r.x.iter().all(|v| (v - 1.0).abs() < 1e-5), "{:?}", r.x);
@@ -166,7 +172,7 @@ fn the_evaluation_cap_is_distinct_from_the_iteration_cap() {
 fn a_loose_ftol_converges_on_the_relative_reduction_test() {
     // `RELATIVE REDUCTION OF F <= FACTR*EPSMCH` is the branch most `converged`
     // exits come from.
-    let opt = Options { ftol: 1e-2, ..Options::default() };
+    let opt = Options { ftol: 1e-2, ..scipy() };
     let r = minimize(quadratic, &[5.0; 8], &opt);
     assert_eq!(r.exit, Exit::ConvergedFunction);
     assert!(r.exit.success());
@@ -175,7 +181,8 @@ fn a_loose_ftol_converges_on_the_relative_reduction_test() {
 #[test]
 fn a_linear_objective_runs_out_of_evaluations_rather_than_converging() {
     // Linear f: curvature test always fails, so the search extrapolates to stpmax forever - expect a cap, not an abnormal exit.
-    let opt = Options { maxfun: 2000, ..Options::default() };
+    // Its gradient (1e-8) is below the gradient stop, which would end it at the start.
+    let opt = Options { maxfun: 2000, ..scipy() };
     let r = minimize(
         |x: &[f64], g: &mut [f64]| {
             g.iter_mut().for_each(|v| *v = 1e-8);
@@ -205,6 +212,25 @@ fn a_non_finite_objective_at_the_start_is_abnormal_not_a_hang() {
 #[test]
 fn a_line_search_that_cannot_improve_stalls_where_scipy_stalls() {
     // Misleading gradient: `dcsrch` hits the `xtol` warning, `mainlb` accepts the tiny step, and relative-reduction fires next - not abnormal.
+    // SciPy's own path: no fresh starts towards the gradient stop.
+    let opt = Options { fresh_restarts: 0, ..Options::default() };
+    let r = minimize(
+        |x: &[f64], g: &mut [f64]| {
+            g[0] = -1.0;
+            x[0].abs() * 1e3 + 1.0
+        },
+        &[0.0],
+        &opt,
+    );
+    assert_eq!(r.exit, Exit::ConvergedFunction);
+    assert_eq!(r.n_iter, 1);
+    assert_eq!(r.n_corrections, 0, "the memory must still be empty");
+}
+
+#[test]
+fn a_stall_above_the_gradient_stop_starts_afresh_until_the_cap_and_never_reports_convergence() {
+    // The same misleading gradient never falls below `grad_stop`, so every stall starts afresh;
+    // once the fresh starts run out the exit is not a convergence.
     let r = minimize(
         |x: &[f64], g: &mut [f64]| {
             g[0] = -1.0;
@@ -213,9 +239,65 @@ fn a_line_search_that_cannot_improve_stalls_where_scipy_stalls() {
         &[0.0],
         &Options::default(),
     );
-    assert_eq!(r.exit, Exit::ConvergedFunction);
-    assert_eq!(r.n_iter, 1);
-    assert_eq!(r.n_corrections, 0, "the memory must still be empty");
+    assert!(r.n_restarts >= FRESH_RESTARTS, "{} fresh starts", r.n_restarts);
+    assert!(inf_norm(&r.jac) > GRAD_STOP_PN);
+    assert_ne!(r.exit, Exit::ConvergedGradient);
+}
+
+#[test]
+fn a_solve_reaching_the_gradient_stop_ends_on_it_and_takes_no_fresh_start() {
+    // The stop is tested before the function test, so no stall is ever read below it: the
+    // solve ends on the gradient, the same bit for bit as one that takes no fresh starts.
+    let opt = Options { ftol: 1e-6, ..Options::default() };
+    let r = minimize(quadratic, &[5.0; 6], &Options { fresh_restarts: 0, ..opt });
+    let with = minimize(quadratic, &[5.0; 6], &opt);
+    assert_eq!(r.exit, Exit::ConvergedGradient);
+    assert!(inf_norm(&r.jac) <= GRAD_STOP_PN, "{:e}", inf_norm(&r.jac));
+    assert_eq!(with.x, r.x);
+    assert_eq!(with.n_iter, r.n_iter);
+    assert_eq!(with.n_restarts, 0);
+}
+
+#[test]
+fn the_gradient_stop_ends_a_solve_at_the_first_iterate_within_it() {
+    // Tested after every iteration: the solve is SciPy's path, bit for bit, up to the first
+    // iterate whose gradient is within the stop, and ends there.
+    let x0 = [5.0; 8];
+    let r = minimize(quadratic, &x0, &Options::default());
+    assert_eq!(r.exit, Exit::ConvergedGradient);
+    assert!(inf_norm(&r.jac) <= GRAD_STOP_PN, "{:e}", inf_norm(&r.jac));
+    assert!(r.n_iter > 0);
+    let same = minimize(quadratic, &x0, &Options { maxiter: r.n_iter, ..scipy() });
+    assert_eq!(same.x, r.x, "the same iterates as SciPy's path");
+    let before = minimize(quadratic, &x0, &Options { maxiter: r.n_iter - 1, ..scipy() });
+    assert!(inf_norm(&before.jac) > GRAD_STOP_PN, "the iterate before is outside the stop");
+}
+
+#[test]
+fn a_start_within_the_gradient_stop_takes_no_iteration() {
+    // A start whose gradient is within the stop is converged as it stands: zero iterations,
+    // one evaluation, the start returned unchanged.
+    let x0 = [0.0, 1.0 + 1.0e-4, 2.0, 3.0];
+    let mut g = vec![0.0; 4];
+    quadratic(&x0, &mut g);
+    assert!(inf_norm(&g) <= GRAD_STOP_PN && inf_norm(&g) > 1.0e-10);
+    let r = minimize(quadratic, &x0, &Options::default());
+    assert_eq!(r.exit, Exit::ConvergedGradient);
+    assert_eq!((r.n_iter, r.n_fev), (0, 1));
+    assert_eq!(r.x, x0.to_vec());
+}
+
+#[test]
+fn a_stall_above_the_gradient_stop_starts_afresh_and_reaches_it() {
+    // A loose function test stops the quadratic early; the fresh starts carry it on to the
+    // gradient stop.
+    let opt = Options { ftol: 1e-2, ..Options::default() };
+    let r = minimize(quadratic, &[5.0; 6], &Options { fresh_restarts: 0, ..opt });
+    let with = minimize(quadratic, &[5.0; 6], &opt);
+    assert!(inf_norm(&r.jac) > GRAD_STOP_PN, "{:e}", inf_norm(&r.jac));
+    assert!(with.n_restarts >= 1);
+    assert!(inf_norm(&with.jac) <= GRAD_STOP_PN, "{:e}", inf_norm(&with.jac));
+    assert!(with.fun < r.fun);
 }
 
 #[test]
@@ -264,7 +346,7 @@ fn agrees_with_a_finite_difference_of_its_own_objective() {
         g[1] = 28.0 * (x[1] + 2.0).powi(3);
         e
     };
-    let r = minimize(f, &[0.0, 0.0], &Options::default());
+    let r = minimize(f, &[0.0, 0.0], &scipy());
     assert!((r.x[0] - 3.0).abs() < 1e-6, "{:?}", r.x);
     assert!((r.x[1] + 2.0).abs() < 1e-2, "quartic valley: {:?}", r.x);
 }

@@ -705,6 +705,94 @@ fn the_a_form_cross_product_is_the_conditioning_unit() {
 }
 
 #[test]
+fn an_untwisted_window_is_priced_at_its_worst_case_without_a_jump() {
+    // At zero twist the comb cross products vanish and reverse, and the reading jumps to
+    // 180 deg/step: every window fades to its worst case instead, a barrier and not a free
+    // reading - the curvature wall's and the axis bend's alike.
+    let (pos, pairs) = ideal_duplex(14);
+    let tw = crate::model::helixfit::AFORM_TWIST_DEG;
+    let curv = CurvatureTerm::new(
+        pos.len(),
+        std::slice::from_ref(&pairs),
+        &[],
+        MIN_CURV_BP,
+        1.0,
+        &pos,
+        CurvScale::PerStep,
+    );
+    let ab = crate::solve::axisbend::AxisBendTerm::new(
+        pos.len(),
+        std::slice::from_ref(&pairs),
+        &[],
+        1.0,
+        &pos,
+    );
+    assert!(!curv.windows.is_empty() && !ab.windows.is_empty());
+    let curv_max: f64 = (0..curv.windows.len()).map(|i| curv.e_max(i)).sum();
+    let ab_max: f64 = (0..ab.windows.len()).map(|i| ab.e_max(i)).sum();
+    let eg_ab = |p: &Positions| ab.energy_gradient(p);
+    // Exactly untwisted: every window has no axis.
+    let flat = retwist(&pos, &pairs, -tw);
+    assert!((curv.energy_gradient(&flat).0 - curv_max).abs() <= 1e-9 * curv_max);
+    assert!((eg_ab(&flat).0 - ab_max).abs() <= 1e-9 * ab_max);
+    // No jump: refining the scan halves the largest step in energy (a jump would keep it).
+    let scan = |n: u32| {
+        let (mut last, mut worst, mut seen_band) = ((f64::NAN, f64::NAN), (0.0_f64, 0.0_f64), 0);
+        for k in 0..=n {
+            let x = -tw - 20.0 + 40.0 * f64::from(k) / f64::from(n);
+            let p = retwist(&pos, &pairs, x);
+            let (ec, gc) = curv.energy_gradient(&p);
+            let (ea, ga) = eg_ab(&p);
+            assert!(ec.is_finite() && gc.iter().all(|v| v.is_finite()), "twist {x}");
+            assert!(ea.is_finite() && ga.iter().all(|v| v.is_finite()), "twist {x}");
+            assert!(ec <= curv_max * (1.0 + 1e-12) && ea <= ab_max * (1.0 + 1e-12), "twist {x}");
+            let w = window_axes(&p, &curv.windows[0]).map_or(0.0, |a| a.weight());
+            if w > 0.0 && w < 1.0 {
+                seen_band += 1;
+            }
+            if k > 0 {
+                worst = (worst.0.max((ec - last.0).abs()), worst.1.max((ea - last.1).abs()));
+            }
+            last = (ec, ea);
+        }
+        (worst, seen_band)
+    };
+    let ((c1, a1), seen_band) = scan(800);
+    let ((c2, a2), _) = scan(1600);
+    assert!(
+        c2 < 0.6 * c1 && a2 < 0.6 * a1,
+        "a jump: curvature {c1} -> {c2}, axis bend {a1} -> {a2}"
+    );
+    assert!(seen_band > 10, "the scan crosses the taper: {seen_band}");
+    // Inside the band the gradient is the faded energy's derivative.
+    for x in [-tw - 3.0, -tw - 2.5, -tw + 2.5, -tw + 3.0] {
+        let p = roughen(&retwist(&pos, &pairs, x), 0.002, 3);
+        let w = window_axes(&p, &curv.windows[0]).map_or(0.0, |a| a.weight());
+        assert!(w > 0.0 && w < 1.0, "twist {x}: weight {w}");
+        for (name, rel) in [
+            (
+                "curvature",
+                crate::solve::termcheck::central_difference_max_abs(
+                    &p,
+                    |q| curv.energy_gradient(q),
+                    1e-6,
+                    None,
+                )
+                .1,
+            ),
+            (
+                "axis bend",
+                crate::solve::termcheck::central_difference_max_abs(&p, eg_ab, 1e-6, None).1,
+            ),
+        ] {
+            // The faded energy is ~1e6 pN nm here (the worst case of every window), so the
+            // difference's rounding alone is ~1e-4 pN at h = 1e-6.
+            assert!(rel < 1e-5, "{name} at twist {x}: {rel:e}");
+        }
+    }
+}
+
+#[test]
 fn the_taper_band_is_the_thermal_twist_fluctuation() {
     // sqrt(kT h / C) from the twist term's own modulus: the angle a duplex step's
     // twist wanders by at 300 K.

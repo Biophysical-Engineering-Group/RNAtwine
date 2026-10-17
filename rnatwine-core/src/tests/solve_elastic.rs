@@ -123,59 +123,87 @@ fn record(
         stalled: false,
         per_vertex_energy: None,
     };
-    r.stalled = r.stall_by_ratio();
+    r.stalled = r.is_stall();
     r
 }
 
 #[test]
-fn a_function_reduction_exit_above_the_ratio_is_a_stall_and_says_so() {
+fn a_function_reduction_exit_above_the_gradient_stop_is_labelled_stalled() {
     use crate::model::Termination as T;
-    use crate::solve::lbfgs::Exit;
-    let r = record(Exit::ConvergedFunction.message(), T::Converged, 2.0 * STALL_GRAD_RATIO);
+    use crate::solve::lbfgs::{Exit, GRAD_STOP_PN};
+    let msg = Exit::ConvergedFunction.message();
+    assert_eq!(T::classify(false, msg, true, Some(2.0 * GRAD_STOP_PN)), T::Stalled);
+    let r = record(msg, T::Stalled, 2.0 * GRAD_STOP_PN / 1.0e3);
     assert!(r.stalled);
-    assert_eq!(r.termination, T::Converged, "the label itself is unchanged");
-    assert_eq!(
-        r.termination_label(),
-        format!("converged (stalled: grad ratio {:.1e})", r.grad_ratio())
-    );
-    assert!(
-        r.report().starts_with("elastic relax [converged (stalled: grad ratio"),
-        "{}",
-        r.report()
-    );
+    assert_eq!(r.termination_label(), "stalled", "a stall is its own label, unqualified");
+    assert!(r.report().starts_with("elastic relax [stalled"), "{}", r.report());
 }
 
 #[test]
-fn only_the_function_reduction_exit_can_stall() {
+fn converged_is_the_gradient_stop_whatever_the_exit() {
     use crate::model::Termination as T;
-    use crate::solve::lbfgs::Exit;
+    use crate::solve::lbfgs::{Exit, GRAD_STOP_PN};
+    let routes = [
+        (false, Exit::ConvergedGradient.message(), T::Stalled),
+        (false, Exit::ConvergedFunction.message(), T::Stalled),
+        (false, Exit::AbnormalLineSearch.message(), T::Abnormal),
+        (true, Exit::IterationLimit.message(), T::IterationCap),
+    ];
+    for (cap, msg, above) in routes {
+        // At or below the stop every route is converged; above it, the exit names itself.
+        assert_eq!(T::classify(cap, msg, true, Some(GRAD_STOP_PN)), T::Converged, "{msg}");
+        assert_eq!(T::classify(cap, msg, true, Some(0.01 * GRAD_STOP_PN)), T::Converged);
+        assert_eq!(T::classify(cap, msg, true, Some(1.0001 * GRAD_STOP_PN)), above, "{msg}");
+        // A non-finite energy is never converged, whatever the gradient reads.
+        let not_ok = if cap { T::IterationCap } else { T::Abnormal };
+        assert_eq!(T::classify(cap, msg, false, Some(0.0)), not_ok, "{msg}");
+    }
+    // Only the stall label sets the stall flag.
     let high = 2.0 * STALL_GRAD_RATIO;
-    // The same ratio under every other exit reads no stall.
     assert!(!record(Exit::ConvergedGradient.message(), T::Converged, high).stalled);
     assert!(!record(Exit::AbnormalLineSearch.message(), T::Abnormal, high).stalled);
     assert!(!record(Exit::IterationLimit.message(), T::IterationCap, high).stalled);
-    // And the function-reduction exit at or below the ratio is a minimum.
-    assert!(!record(Exit::ConvergedFunction.message(), T::Converged, STALL_GRAD_RATIO).stalled);
-    assert!(
-        !record(Exit::ConvergedFunction.message(), T::Converged, 0.1 * STALL_GRAD_RATIO).stalled
-    );
+    assert!(!record(Exit::ConvergedFunction.message(), T::Converged, high).stalled);
     assert_eq!(
-        record(Exit::ConvergedFunction.message(), T::Converged, 0.1 * STALL_GRAD_RATIO)
-            .termination_label(),
-        "converged"
+        record(Exit::ConvergedFunction.message(), T::Converged, high).termination_label(),
+        "converged",
+        "the gradient ratio qualifies no label"
     );
 }
 
 #[test]
-fn rebasing_the_starting_norm_moves_the_stall_reading() {
+fn a_start_already_at_a_minimum_triggers_no_stall_remedy_whatever_its_ratio() {
+    use crate::model::Termination as T;
+    use crate::solve::lbfgs::Exit;
+    // The floor is far below any force that moves a structure, and far above rounding.
+    const { assert!(STALL_REF_FLOOR < 1.0e-5 * 4.1 && STALL_REF_FLOOR > 1.0e3 * f64::EPSILON) };
+    // A build at its own minimum: the start's gradient is rounding, and any end over it a
+    // ratio far above the stall's; the remedies do not read it as one.
+    let mut r = record(Exit::ConvergedFunction.message(), T::Converged, 1.0);
+    r.grad_norm0 = 0.5 * STALL_REF_FLOOR;
+    r.grad_norm = 3.0e2 * r.grad_norm0;
+    assert!(r.grad_ratio() > STALL_GRAD_RATIO);
+    assert!(!r.ratio_measures());
+    assert!(!r.above_stall_ratio());
+    assert!(!r.is_stall());
+    assert_eq!(r.termination_label(), "converged");
+    // Above the floor the same ratio triggers the remedies; the label is still the stop's.
+    r.grad_norm0 = 2.0 * STALL_REF_FLOOR;
+    r.grad_norm = 3.0e2 * r.grad_norm0;
+    assert!(r.above_stall_ratio());
+    assert!(!r.is_stall());
+}
+
+#[test]
+fn rebasing_the_starting_norm_moves_the_remedy_trigger_not_the_label() {
     use crate::model::Termination as T;
     use crate::solve::lbfgs::Exit;
     let mut r = record(Exit::ConvergedFunction.message(), T::Converged, 0.5 * STALL_GRAD_RATIO);
-    assert!(!r.stalled);
+    assert!(!r.above_stall_ratio());
     // A smaller starting norm (the ramp rebases to the built geometry) raises the ratio.
     r.grad_norm0 /= 4.0;
-    assert!(r.stall_by_ratio(), "the reading follows the norms, not the stored flag");
-    assert!(!r.stalled, "until recomputed");
+    assert!(r.above_stall_ratio(), "the trigger follows the norms");
+    assert!(!r.is_stall(), "the label does not");
 }
 
 #[test]

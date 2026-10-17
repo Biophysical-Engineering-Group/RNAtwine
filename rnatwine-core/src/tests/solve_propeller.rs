@@ -233,6 +233,49 @@ fn the_stack_axis_here_is_a_different_routine_from_the_other_two() {
     );
 }
 
+/// `pos` with record 0's first pair turned onto the shaft: its vector's component
+/// perpendicular to the shaft is `1 - lam` of what it was.
+fn pair_onto_shaft(t: &PropellerTerm, pos: &Positions, lam: f64) -> Positions {
+    let r = &t.recs[0];
+    let ax = r.axis;
+    let v = sub(pos.row(r.pair_a.1), pos.row(r.pair_a.0));
+    let perp = sub(v, scale(ax, dot(v, ax)));
+    let mut p = pos.clone();
+    p.set_row(r.pair_a.1, sub(pos.row(r.pair_a.1), scale(perp, lam)));
+    p
+}
+
+#[test]
+fn a_pair_turned_onto_the_shaft_rises_to_the_worst_case_without_a_jump() {
+    // Where a pair vector has no length perpendicular to the shaft the angle takes every
+    // value within a vanishing displacement: the record fades to its worst case instead.
+    let (pos, segs) = propeller_fixture(11, 2.3, 10.0);
+    let t = term_for(&pos, &segs);
+    assert!(!t.is_empty());
+    let r = &t.recs[0];
+    let v = sub(pos.row(r.pair_a.1), pos.row(r.pair_a.0));
+    let p0 = norm(sub(v, scale(r.axis, dot(v, r.axis))));
+    let (mut last, mut seen_band) = (f64::NAN, 0);
+    let n = 4000;
+    for k in 0..=n {
+        let lam = 0.8 + 0.4 * k as f64 / n as f64;
+        let p = pair_onto_shaft(&t, &pos, lam);
+        let e0 = t.e_batch(&p)[0];
+        assert!(e0.is_finite() && e0 <= t.e_max(0) * (1.0 + 1e-12), "lam {lam}: {e0}");
+        let q = (1.0 - lam).abs() * p0;
+        if q <= PROPELLER_COND_LO_NM {
+            assert_eq!(e0.to_bits(), t.e_max(0).to_bits(), "lam {lam}: the worst case");
+        } else if q < PROPELLER_COND_HI_NM {
+            seen_band += 1;
+        }
+        if k > 0 {
+            assert!((e0 - last).abs() < 0.02 * t.e_max(0), "lam {lam}: {last} -> {e0}");
+        }
+        last = e0;
+    }
+    assert!(seen_band > 10, "the scan crosses the taper: {seen_band}");
+}
+
 #[test]
 fn the_departure_wraps_on_the_same_half_turn_as_the_fold() {
     use crate::solve::propeller::wrap_half_turn;

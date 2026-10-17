@@ -505,8 +505,15 @@ through the validated reader, so a header naming an out-of-scope flag fails as a
 would. The header is edited as a `toml::Table`, never by patching the file, which is part text
 and part raw bytes.
 
-The run file leaves out the `RelaxationCase`. Loading rebuilds it from the design paths and
-re-attaches the stored coordinates. The stored report (`Summary`: four metrics plus
+The run file leaves out the `RelaxationCase`. Loading rebuilds it from the design paths, the
+recorded `[assembly]` (its joins, lattice and kept junction state, as `AssemblySpec::to_toml_table`
+writes them) and the given loop roles (`[loops]`), and re-attaches the stored coordinates. The
+header also records the loops the first solve's phase gate held to rungs (`[gate] held`), a
+record of the schedule: the final solve carries every cage whole, and `score` builds that. A
+relax from a start already at a minimum of that model records the start's gradient, the
+threshold and the stages it skipped (`[gate] start_grad_inf_pn`, `start_stop_pn`, `skipped`;
+`runfile::StartAtMinimum`). Both tables are read by the config file's own readers. A file written before they were recorded
+reads as one copy with no roles given. The stored report (`Summary`: four metrics plus
 termination) is a record and is read back as stored. A half-present reference pair is
 refused, because a design solved with a borrowed template and reloaded without one would get
 different physics.

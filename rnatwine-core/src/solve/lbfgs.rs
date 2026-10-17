@@ -12,6 +12,14 @@ const EPSMCH: f64 = f64::EPSILON;
 /// `mainlb`'s unbounded maximum step, `big`.
 const STPMAX_UNBOUNDED: f64 = 1.0e10;
 
+/// Default [`Options::grad_stop`], pN: the gradient stop. A solve stops wherever the infinity
+/// norm of its gradient is at or below it, tested at the start and after every iteration (a
+/// property of the point, so it adds no dependence on the start or the path), and a result is
+/// `converged` exactly when its gradient is at or below it at exit, whatever the exit route.
+pub const GRAD_STOP_PN: f64 = 1.0e-3;
+/// Default [`Options::fresh_restarts`].
+pub const FRESH_RESTARTS: usize = 8;
+
 /// Line-search tolerances, fixed by `mainlb`'s declarations; not tunable options.
 const LS_FTOL: f64 = 1.0e-3;
 const LS_GTOL: f64 = 0.9;
@@ -34,6 +42,13 @@ pub struct Options {
     pub maxls: usize,
     /// Which line search to use; [`LineSearch::MoreThuente`] is the Fortran's default.
     pub line_search: LineSearch,
+    /// The gradient stop, pN (inf-norm): the solve stops at or below it, at the start or after
+    /// any iteration; a function-reduction or line-search exit above it starts the iteration
+    /// afresh from where it stopped (memory discarded, the step sized as a first iteration's), up
+    /// to [`Options::fresh_restarts`] times.
+    pub grad_stop: f64,
+    /// Most fresh starts a solve takes to reach [`Options::grad_stop`].
+    pub fresh_restarts: usize,
 }
 
 /// Which line search the driver uses. [`LineSearch::Backtracking`] enforces no curvature
@@ -59,6 +74,8 @@ impl Default for Options {
             maxfun: 800_000,
             maxls: 20,
             line_search: LineSearch::MoreThuente,
+            grad_stop: GRAD_STOP_PN,
+            fresh_restarts: FRESH_RESTARTS,
         }
     }
 }
@@ -258,6 +275,8 @@ where
     let mut n_iter = 0;
     let mut n_restarts = 0;
     let mut n_skipped = 0;
+    // Fresh starts taken towards `grad_stop`, and whether the next step is sized as a first one.
+    let (mut n_fresh, mut fresh) = (0usize, false);
 
     // `factr * epsmch` in the Fortran, reached via SciPy's `factr = ftol/eps`.
     let f_tol = opt.ftol;
@@ -279,7 +298,10 @@ where
     // With no bounds the projected gradient is the gradient, and its norm is
     // the INFINITY norm, not the L2 norm.
     let mut sbgnrm = inf_norm(&g);
-    if sbgnrm <= opt.gtol {
+    // The gradient stop is the convergence test (`GRAD_STOP_PN`), tested here and after every
+    // iteration; `gtol` is the Fortran's own, below it.
+    let g_conv = opt.gtol.max(opt.grad_stop);
+    if sbgnrm <= g_conv {
         return Outcome::Completed(Box::new(Result_ {
             x,
             fun: fx,
@@ -306,7 +328,8 @@ where
         let dnorm = dtd.sqrt();
 
         // `lnsrlb`: first iteration takes a unit-length step, later ones stp = 1.
-        let mut stp = if n_iter == 0 { (1.0 / dnorm).min(STPMAX_UNBOUNDED) } else { 1.0 };
+        let mut stp = if n_iter == 0 || fresh { (1.0 / dnorm).min(STPMAX_UNBOUNDED) } else { 1.0 };
+        fresh = false;
 
         x_old.copy_from_slice(&x);
         g_old.copy_from_slice(&g);
@@ -383,6 +406,13 @@ where
             g.copy_from_slice(&g_old);
             fx = f_old;
             if mem.len() == 0 {
+                if n_iter > 0 && inf_norm(&g) > opt.grad_stop && n_fresh < opt.fresh_restarts {
+                    // A stall above the gradient stop: start afresh from here.
+                    n_fresh += 1;
+                    n_restarts += 1;
+                    fresh = true;
+                    continue;
+                }
                 // Nothing left to try: the `abnormal` exit; `iter` increments before exit (Fortran order).
                 n_iter += 1;
                 break Exit::AbnormalLineSearch;
@@ -396,12 +426,20 @@ where
         n_iter += 1;
 
         sbgnrm = inf_norm(&g);
-        if sbgnrm <= opt.gtol {
+        if sbgnrm <= g_conv {
             break Exit::ConvergedGradient;
         }
         // `mainlb`: ddum = max(|fold|, |f|, 1).
         let ddum = f_old.abs().max(fx.abs()).max(1.0);
         if f_old - fx <= f_tol * ddum {
+            if sbgnrm > opt.grad_stop && n_fresh < opt.fresh_restarts {
+                // The energy stopped falling above the gradient stop: start afresh from here.
+                n_fresh += 1;
+                n_restarts += 1;
+                mem.reset();
+                fresh = true;
+                continue;
+            }
             break Exit::ConvergedFunction;
         }
         // Checked AFTER the convergence tests, so a run converging on the last allowed iteration reports convergence, not a cap.

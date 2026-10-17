@@ -182,9 +182,10 @@ pub fn tuned_flags() -> Vec<Row> {
             value: f.curl_scale,
             unit: "",
             provenance: Provenance::Measured,
-            note: "CurlTerm's frozen-axis finite-difference gradient is NOT conservative, \
-                   so a line search assuming g.d < 0 implies descent can stall. Raising \
-                   this makes that more likely.",
+            note: "Under curl_frozen_axis (opt-in) CurlTerm's frozen-axis \
+                   finite-difference gradient is NOT conservative, so a line search assuming \
+                   g.d < 0 implies descent can stall, and raising this makes that more likely. \
+                   Otherwise the gradient is the energy's own.",
         },
         Row {
             name: "propeller_scale",

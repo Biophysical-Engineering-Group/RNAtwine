@@ -509,6 +509,7 @@ fn an_undecided_loop_stops_every_solve_and_names_the_ways_to_decide() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let j = crate::session::loop_roles_for(&f, &flags, Some(&spec)).expect("joined");
     assert_eq!(
@@ -563,6 +564,7 @@ fn a_design_without_a_four_way_junction_has_only_its_drawn_state() {
         joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let states = junction_states(&files, &spec).expect("enumerates");
     assert_eq!(
@@ -800,6 +802,27 @@ fn a_start_at_the_built_geometry_relaxes_bit_for_bit_and_a_score_returns_the_rel
 }
 
 #[test]
+fn a_relax_and_a_score_report_records_held_at_a_conditioning_barrier() {
+    let fx = rnatwine_fixture::labelled("session-barrier", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let flags = Flags::adopted();
+    let plain = solve_blocking_assembled(&files, &flags, None, None, None, None).unwrap().unwrap();
+    let s = score(&files, &flags, None, None, &plain.pos).unwrap();
+    assert_eq!(s.report.barriers, plain.report.barriers, "a score reports what the relax did");
+    // One rung collapsed onto its first nucleotide: the twist step it opens is undetermined.
+    let tw = s.case.model.terms.twist.as_ref().expect("a twist term");
+    let (a1, b1, _, _) = tw.steps[0];
+    let mut at = plain.pos.clone();
+    at.set_row(b1, at.row(a1));
+    let c = score(&files, &flags, None, None, &at).unwrap();
+    let b =
+        c.report.barriers.iter().find(|x| x.term == "twist").expect("a twist step at a barrier");
+    assert!(b.n >= 1, "{b:?}");
+    assert_eq!((b.reading, b.top), (0.0, rnatwine_core::solve::twist::TWIST_COND_HI_NM));
+    assert!(rnatwine_core::solve::barrier::line(&c.report.barriers).contains("twist: "));
+}
+
+#[test]
 fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
     use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
     let fx = rnatwine_fixture::labelled("session-side-atoms-copies", "closed");
@@ -812,15 +835,25 @@ fn an_assembly_places_every_copy_from_the_import_atoms_in_the_import_frame() {
         joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let mut flags = Flags::adopted();
     flags.plain_maxiter = 1;
-    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None, &[])
-        .expect("builds")
-        .expect("not canceled")
-        .case;
+    let case = build_for(
+        &files,
+        &flags,
+        None,
+        &BuildSpec::Assembled(&spec),
+        PhaseGate::Start(None),
+        None,
+        &[],
+        None,
+    )
+    .expect("builds")
+    .expect("not canceled")
+    .case;
     let plan = case.assembly.as_ref().expect("an assembly");
-    let n1 = plan.copy_nt;
+    let n1 = plan.design_nt();
     // a side file holding one copy's atoms for two nucleotides, numbered by design index
     let line = |i: usize, name: &str, x: f64| {
         format!(
@@ -872,15 +905,25 @@ fn an_assembly_export_repeats_the_designs_letters_for_every_copy() {
         joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let mut flags = Flags::adopted();
     flags.plain_maxiter = 1;
-    let case = build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), None, None, &[])
-        .expect("builds")
-        .expect("not canceled")
-        .case;
+    let case = build_for(
+        &files,
+        &flags,
+        None,
+        &BuildSpec::Assembled(&spec),
+        PhaseGate::Start(None),
+        None,
+        &[],
+        None,
+    )
+    .expect("builds")
+    .expect("not canceled")
+    .case;
     let plan = case.assembly.as_ref().expect("an assembly");
-    let (n1, n) = (plan.copy_nt, plan.copies * plan.copy_nt);
+    let (n1, n) = (plan.design_nt(), plan.copies * plan.design_nt());
     // one copy's letters, written as a .top and as the .txt's Sequence: block
     let one: String = "ACGU".chars().cycle().take(n1).collect();
     let top = format!("{n1} 1 5->3\n{one} type=RNA circular=false\n");
@@ -955,6 +998,7 @@ fn fixture_dimer(tag: &str) -> (DesignFiles, rnatwine_core::model::assembly::Ass
         joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     (files, spec)
 }
@@ -986,7 +1030,7 @@ fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_th
         .expect("not canceled");
     let b = s.copy_baseline.as_ref().expect("the strain report is on");
     let plan = s.case.assembly.as_ref().expect("an assembly");
-    let alike = copies_alike(&s.pos, plan.copies, plan.copy_nt);
+    let alike = copies_alike(&s.pos, plan.copies, plan.design_nt());
     // one cut copy stands for both when the copies are alike, else each is cut
     let want: Vec<(usize, usize)> = if alike { vec![(0, 2)] } else { vec![(0, 1), (1, 1)] };
     let got: Vec<(usize, usize)> = b.cut.iter().map(|c| (c.copy, c.stands_for)).collect();
@@ -1012,21 +1056,29 @@ fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_th
     // its joins: the reference carries no braces at the joined sites. Braced at the drawn
     // distances (the flag off), the same start pulls its halves back to the drawn pose.
     let keys = vec![spec.joins[0].a.site.clone()];
-    let l = plan.copy_nt;
+    let l = plan.design_nt();
     let cut = Positions::from_rows(&(0..l).map(|i| s.pos.row(i)).collect::<Vec<_>>());
     let score_ref = |f: &Flags| {
         let unrestrained = BuildSpec::Unrestrained(&keys, &[]);
-        let mut b = build_for(&files, f, None, &unrestrained, Some(&cut), None, &[])
+        let mut b = build_for(&files, f, None, &unrestrained, PhaseGate::Off, None, &[], None)
             .expect("builds")
             .expect("not canceled");
         pipeline::score_at(&mut b.case, f, &mut AssemblyState::default(), &cut)
             .expect("scores")
             .energy
     };
-    let mut a =
-        build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), Some(&s.pos), None, &[])
-            .expect("builds")
-            .expect("not canceled");
+    let mut a = build_for(
+        &files,
+        &flags,
+        None,
+        &BuildSpec::Assembled(&spec),
+        PhaseGate::Off,
+        None,
+        &[],
+        None,
+    )
+    .expect("builds")
+    .expect("not canceled");
     let scored_share =
         pipeline::score_at(&mut a.case, &flags, &mut AssemblyState::default(), &s.pos)
             .expect("scores")
@@ -1037,7 +1089,13 @@ fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_th
     eprintln!(
         "strain-ref: cut start unbraced {unbraced:.3} braced {braced:.3} share {scored_share:.3}"
     );
-    assert!(unbraced <= scored_share, "{unbraced} vs a copy's share {scored_share}");
+    // A copy's share less its joins, to within the built-rest stretch and bend edges at the
+    // joined sites: the reference copy carries no braces there but keeps those edges at their
+    // drawn rests, which in the assembly the join's cage replaces (the motif governs the sites).
+    assert!(
+        (unbraced - scored_share).abs() <= 0.02 * scored_share,
+        "{unbraced} vs a copy's share {scored_share}"
+    );
     assert!(braced > 100.0 * scored_share, "braced {braced} vs {scored_share}");
     // off, no reference solve runs and nothing is cut
     let off = Flags { assembly_strain_report: false, ..flags };
@@ -1073,4 +1131,528 @@ fn without_cut_copies_the_strain_is_the_lone_copys_as_before() {
     // a cut copy above it leaves the lone copy as E_1
     c.cut[0].energy = b.energy + 1.0;
     assert_eq!(c.e1().1, StrainReference::Lone);
+}
+
+#[test]
+fn a_copy_declaring_its_own_letters_is_exported_with_them_and_its_mismatched_pairs_counted() {
+    use rnatwine_core::model::assembly::CopyEntry;
+    use rnatwine_pdb::export::{copy_sequence_note, resolve_sequence};
+    let (files, mut spec) = fixture_dimer("session-copy-letters");
+    let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt).expect("reads");
+    let n1 = inputs.conf.n();
+    // Copy 1's letters: copy 0's complement-free all-A, so every pair touching copy 1 is A-A.
+    spec.per_copy = vec![CopyEntry { copy: 1, sequence: Some("A".repeat(n1)), design: None }];
+    let mut flags = Flags::adopted();
+    flags.plain_maxiter = 1;
+    let case = build_for(
+        &files,
+        &flags,
+        None,
+        &BuildSpec::Assembled(&spec),
+        PhaseGate::Start(None),
+        None,
+        &[],
+        None,
+    )
+    .expect("builds")
+    .expect("not canceled")
+    .case;
+    let one: String = "GC".chars().cycle().take(n1).collect();
+    let top = format!("{n1} 1 5->3\n{one} type=RNA circular=false\n");
+    let (seq, _) = resolve_sequence(&case, Some(&top), None, 2 * n1, Some(1)).expect("resolves");
+    assert_eq!(seq[..n1].iter().collect::<String>(), one, "copy 0 keeps the design's letters");
+    assert!(seq[n1..].iter().all(|&c| c == 'A'), "copy 1 takes its own");
+    let touching = case.pairs.iter().filter(|&&(i, j)| i >= n1 || j >= n1).count();
+    let note = copy_sequence_note(&case, &seq).expect("a copy declares letters");
+    assert!(note.contains("copies 1 their own letters"), "{note}");
+    assert!(note.contains(&format!("{touching} declared pair(s)")), "{note}: {touching}");
+    // The written file carries them: copy 1's residues are all adenosine.
+    std::fs::write(files.dat.with_extension("top"), &top).expect("writes the .top");
+    let files = DesignFiles::discover(&files.dat).expect("rediscovers with the .top");
+    let out = files.dat.with_file_name("copy_letters.pdb");
+    let e = export_pdb(&files, &case, &case.pos_built, &flags, &out).expect("exports");
+    assert!(e.line().contains("copies 1 their own letters"), "{}", e.line());
+    let pdb = std::fs::read_to_string(&out).expect("reads the export");
+    let mut names: Vec<(String, String)> = Vec::new();
+    for l in pdb.lines().filter(|l| l.starts_with("ATOM  ")) {
+        let id = l[21..27].to_string();
+        if names.last().is_none_or(|(k, _)| *k != id) {
+            names.push((id, l[17..20].trim().to_string()));
+        }
+    }
+    assert_eq!(names.len(), 2 * n1);
+    assert!(names[n1..].iter().all(|(_, r)| r == "A"), "copy 1: {:?}", &names[n1..n1 + 4]);
+    assert_eq!(names[..n1].iter().map(|(_, r)| r.as_str()).collect::<String>(), one);
+}
+
+#[test]
+fn an_assembly_of_two_designs_relaxes_saves_reloads_and_exports_every_copy_from_its_own_design() {
+    use rnatwine_core::model::assembly::CopyEntry;
+    let (files, mut spec) = fixture_dimer("session-two-designs");
+    // Copy 1 is cut from the same fixture drawn with one stem pair more per stem.
+    let longer = rnatwine_fixture::write(
+        "session-two-designs-longer",
+        &rnatwine_fixture::Plan { stem_bp: rnatwine_fixture::STEM_BP + 1, ..Default::default() },
+    );
+    let (n0, n1) = (
+        CaseInputs::read(&files.dat, &files.forces, &files.txt).expect("reads").conf.n(),
+        longer.n_nt,
+    );
+    assert_ne!(n0, n1);
+    spec.per_copy = vec![CopyEntry { copy: 1, sequence: None, design: Some(longer.dat.clone()) }];
+    let mut flags = Flags::adopted();
+    flags.plain_maxiter = 60;
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    let plan = s.case.assembly.as_ref().expect("an assembly");
+    assert_eq!((plan.layout.len(0), plan.layout.len(1)), (n0, n1));
+    assert_eq!(s.report.n_nt, n0 + n1);
+    assert!(s.copy_baseline.is_none(), "no one lone copy stands for two designs");
+    assert!(plan.notices.iter().any(|n| n.contains("per-copy strain is not reported")));
+    assert!(plan.notices.iter().any(|n| n.contains("copies of 2 designs")), "{:?}", plan.notices);
+    // Both joins measured, as for one design.
+    assert_eq!(s.report.kl.iter().filter(|k| k.key.contains("->")).count(), 2);
+    // The run file records the copy's design and rebuilds the same case.
+    let dir = rnatwine_fixture::scratch("session-two-designs-out");
+    let run = dir.join("two.rtrun");
+    s.to_runfile(None).save(&run).expect("saves");
+    let back = crate::runfile::RunFile::load(&run).expect("loads");
+    assert_eq!(back.assembly.as_ref(), Some(&spec));
+    let pdb = dir.join("two.pdb");
+    let e = export_pdb(&files, &s.case, &s.pos, &s.flags, &pdb).expect("exports");
+    assert!(e.n_atoms > 0);
+    let text = std::fs::read_to_string(&pdb).expect("reads");
+    let mut last = String::new();
+    let mut residues = 0;
+    for l in text.lines().filter(|l| l.starts_with("ATOM  ")) {
+        if l[21..27] != last {
+            residues += 1;
+            last = l[21..27].to_string();
+        }
+    }
+    assert_eq!(residues, n0 + n1);
+    // A relaxed .dat repeats one design's rows, so it is refused with the reason.
+    let err = write_relaxed_dat(&s, dir.join("two.dat")).expect_err("refused").to_string();
+    assert!(err.contains("export the PDB instead"), "{err}");
+}
+
+/// The fixture's three copies joined through its loop round a ring, each join one copy's half
+/// with the next copy's: placed on a belt, the joins start apart, so the phase gate holds them
+/// where the build starts.
+fn fixture_ring3(tag: &str) -> (DesignFiles, rnatwine_core::model::assembly::AssemblySpec) {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    let (files, two) = fixture_dimer(tag);
+    let key = two.joins[0].a.site.clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 3,
+        joins: (0..3).map(|k| Join { a: site(k), b: site((k + 1) % 3) }).collect(),
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
+    (files, spec)
+}
+
+/// RMS, nm, between `a` and `b` after superposing `b` on `a`.
+fn rms_nm(a: &Positions, b: &Positions) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let (p, q): (Vec<_>, Vec<_>) = (b.rows().collect(), a.rows().collect());
+    let (r, t) = rnatwine_core::solve::klregister::kabsch(&p, &q);
+    let sq: f64 = p
+        .iter()
+        .zip(&q)
+        .map(|(x, y)| {
+            (0..3)
+                .map(|k| (r[k][0] * x[0] + r[k][1] * x[1] + r[k][2] * x[2] + t[k] - y[k]).powi(2))
+                .sum::<f64>()
+        })
+        .sum();
+    (sq / a.len() as f64).sqrt()
+}
+
+/// The ring's flags for the parity tests: the joins declared A-form, and one start, a belt at
+/// a set radius, on which the joins start apart.
+fn ring3_flags(xo_stage: bool) -> Flags {
+    let mut flags = Flags::adopted();
+    flags.kl_family = "loop1:aform".into();
+    flags.xo_stage = xo_stage;
+    flags.assembly_belt_radius_nm = Some(6.0);
+    flags
+}
+
+#[test]
+fn a_relax_does_not_depend_on_the_order_the_joins_are_declared_in() {
+    // Every order of the ring's three joins: the same start and the same result, to the bit,
+    // from the belt and from the placement walk.
+    let (files, spec) = fixture_ring3("session-join-order");
+    let mut walk = ring3_flags(false);
+    walk.assembly_belt = false;
+    walk.assembly_belt_radius_nm = None;
+    for flags in [ring3_flags(false), walk] {
+        let solve = |joins: Vec<rnatwine_core::model::assembly::Join>| {
+            let spec = rnatwine_core::model::assembly::AssemblySpec { joins, ..spec.clone() };
+            solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+                .expect("relaxes")
+                .expect("not canceled")
+        };
+        let bits = |p: &Positions| p.as_slice().iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let s0 = solve(spec.joins.clone());
+        let j = &spec.joins;
+        for joins in [
+            vec![j[2].clone(), j[0].clone(), j[1].clone()],
+            vec![j[1].clone(), j[2].clone(), j[0].clone()],
+            vec![j[2].clone(), j[1].clone(), j[0].clone()],
+        ] {
+            let s = solve(joins);
+            assert!(bits(&s.case.pos_built) == bits(&s0.case.pos_built), "the start moved");
+            assert_eq!(s.report.energy_final.to_bits(), s0.report.energy_final.to_bits());
+            assert!(bits(&s.pos) == bits(&s0.pos), "the result moved");
+        }
+    }
+}
+
+#[test]
+fn a_relax_from_its_own_result_and_a_score_of_it_return_its_energy() {
+    let (files, spec) = fixture_ring3("session-start-parity");
+    let flags = ring3_flags(false);
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    // The joins start apart on the belt: the first solve holds them to rungs, and the final
+    // solve carries every cage whole.
+    let held: BTreeSet<String> = s.phase_scheduled.keys().cloned().collect();
+    assert_eq!(held.len(), 3, "{:?}", s.phase_scheduled);
+    assert!(s.case.phase_free_loops.is_empty(), "{:?}", s.case.phase_free_loops);
+    assert!(s.gate_first.is_some());
+    assert!(s.state.symmetry.is_some(), "{:?}", s.state.symmetry_declined);
+    let again = solve_blocking_assembled(&files, &flags, None, Some(&spec), Some(&s.pos), None)
+        .expect("relaxes")
+        .expect("not canceled");
+    assert!(again.case.phase_free_loops.is_empty());
+    let (e0, e1) = (s.report.energy_final, again.report.energy_final);
+    let moved = rms_nm(&s.pos, &again.pos);
+    eprintln!("start parity: E {e0:.9} again {e1:.9} moved {moved:.2e} nm");
+    assert!((e1 - e0).abs() <= 1.0e-6 * e0.abs().max(1.0), "{e1} vs {e0}");
+    assert!(moved < 0.05, "moved {moved} nm");
+    // Scored: its energy, to the bit.
+    let sc = score(&files, &flags, None, Some(&spec), &s.pos).expect("scores");
+    assert_eq!(sc.scored.energy.to_bits(), e0.to_bits(), "{} vs {e0}", sc.scored.energy);
+    // The run file records the schedule's loops.
+    let run = s.to_runfile(None);
+    let p = rnatwine_fixture::scratch("session-start-parity-run").join("r.rtrun");
+    run.save(&p).expect("saves");
+    let rec: BTreeSet<String> = crate::runfile::RunFile::load(&p)
+        .expect("loads")
+        .phase_held
+        .expect("recorded")
+        .into_iter()
+        .collect();
+    assert_eq!(rec, held);
+}
+
+#[test]
+fn a_relax_of_a_relaxed_output_returns_it_and_records_the_schedule_it_skipped() {
+    let (files, spec) = fixture_ring3("session-start-at-minimum");
+    let flags = ring3_flags(false);
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    assert!(s.start_at_minimum.is_none(), "a relax from its build takes its schedule");
+    let again = solve_blocking_assembled(&files, &flags, None, Some(&spec), Some(&s.pos), None)
+        .expect("relaxes")
+        .expect("not canceled");
+    let m = again.start_at_minimum.as_ref().expect("the start is at a minimum");
+    // The test reads the whole-cage model a score evaluates.
+    let sc = score(&files, &flags, None, Some(&spec), &s.pos).expect("scores");
+    assert_eq!(m.grad_inf_pn.to_bits(), sc.scored.grad_inf.to_bits());
+    assert!(m.grad_inf_pn <= m.stop_pn, "{:e} vs {:e}", m.grad_inf_pn, m.stop_pn);
+    assert_eq!(m.stop_pn, rnatwine_core::solve::lbfgs::GRAD_STOP_PN);
+    assert_eq!(m.skipped.first().map(String::as_str), Some("phase gate"), "{:?}", m.skipped);
+    assert!(again.state.quick_start);
+    let (e0, e1) = (s.report.energy_final, again.report.energy_final);
+    let moved = rms_nm(&s.pos, &again.pos);
+    eprintln!("start at minimum: E {e0:.12} again {e1:.12} moved {moved:.2e} nm, {:?}", m.skipped);
+    assert!((e1 - e0).abs() <= 1.0e-9 * e0.abs(), "{e1} vs {e0}");
+    assert!(moved < 1.0e-3, "moved {moved} nm");
+    // The run file says so.
+    let p = rnatwine_fixture::scratch("session-start-at-minimum-run").join("r.rtrun");
+    again.to_runfile(None).save(&p).expect("saves");
+    let back = crate::runfile::RunFile::load(&p).expect("loads");
+    assert_eq!(back.start_at_minimum.as_ref(), Some(m));
+}
+
+#[test]
+fn a_gradient_check_of_the_fixture_ring_reports_every_term_and_flags_none() {
+    use rnatwine_core::solve::gradcheck::TERM_REL_TOL;
+    let (files, spec) = fixture_ring3("session-gradient-check");
+    let flags = ring3_flags(false);
+    // The ring's build displaced by 0.05 nm, so no term sits at its rest.
+    let g =
+        gradient_check(&files, &flags, None, Some(&spec), None, (0.05, 3), 0, 1e-6, TERM_REL_TOL)
+            .expect("checks");
+    assert_eq!(g.n_nt, 276);
+    let sc = score(
+        &files,
+        &flags,
+        None,
+        Some(&spec),
+        &rnatwine_core::solve::gradcheck::perturbed(
+            &build_for(
+                &files,
+                &final_model(&flags),
+                None,
+                &BuildSpec::Assembled(&spec),
+                PhaseGate::Off,
+                None,
+                &[],
+                None,
+            )
+            .expect("builds")
+            .expect("not cancelled")
+            .case
+            .pos_built,
+            0.05,
+            3,
+        ),
+    )
+    .expect("scores");
+    assert_eq!(g.energy.to_bits(), sc.scored.energy.to_bits(), "the model a score evaluates");
+    let names: Vec<&str> = g.probes.iter().map(|p| p.term).collect();
+    for p in &g.probes {
+        assert_eq!(p.n_probe, 276 * 3, "every coordinate");
+        // Curl included: its gradient is its energy's own since 2026-10-17 (term_reference.md).
+        assert_eq!(p.n_over, 0, "{}: {p:?}", p.term);
+    }
+    assert!(names.contains(&"curl") && names.contains(&"twist") && names.contains(&"capsule"));
+}
+
+#[test]
+fn a_start_just_above_the_gradient_stop_takes_the_full_schedule() {
+    let (files, spec) = fixture_ring3("session-start-above-stop");
+    let flags = ring3_flags(false);
+    let stop = rnatwine_core::solve::lbfgs::GRAD_STOP_PN;
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    // One coordinate pushed until the start's gradient under the final model is twice the stop.
+    let mut case = build_for(
+        &files,
+        &flags,
+        None,
+        &BuildSpec::Assembled(&spec),
+        PhaseGate::Off,
+        None,
+        &[],
+        None,
+    )
+    .expect("builds")
+    .expect("not canceled")
+    .case;
+    let grad = |case: &mut rnatwine_core::model::RelaxationCase, at: &Positions| {
+        pipeline::score_at(case, &flags, &mut AssemblyState::default(), at)
+            .expect("scores")
+            .grad_inf
+    };
+    assert!(grad(&mut case, &s.pos) <= stop);
+    let (mut d, mut start, mut g) = (1.0e-10, s.pos.clone(), 0.0);
+    while g < 2.0 * stop {
+        start = s.pos.clone();
+        start.as_mut_slice()[0] += d;
+        g = grad(&mut case, &start);
+        d *= 1.1;
+    }
+    assert!(g < 2.5 * stop, "{g:e}");
+    let again = solve_blocking_assembled(&files, &flags, None, Some(&spec), Some(&start), None)
+        .expect("relaxes")
+        .expect("not canceled");
+    eprintln!(
+        "start above stop: |g| {g:.3e}, E {:.9} again {:.9}",
+        s.report.energy_final, again.report.energy_final
+    );
+    assert!(again.start_at_minimum.is_none(), "{:?}", again.start_at_minimum);
+    assert!(!again.state.quick_start, "the start-up stages ran");
+}
+
+#[test]
+fn the_same_coordinates_score_the_same_whatever_gate_the_start_had() {
+    let (files, spec) = fixture_ring3("session-gate-parity");
+    let flags = ring3_flags(false);
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    assert_eq!(s.phase_scheduled.len(), 3, "the first solve held the joins");
+    let at = |gate: PhaseGate| {
+        let mut b =
+            build_for(&files, &flags, None, &BuildSpec::Assembled(&spec), gate, None, &[], None)
+                .expect("builds")
+                .expect("not canceled");
+        let n = b.case.phase_free_loops.len();
+        let e = pipeline::score_at(&mut b.case, &flags, &mut AssemblyState::default(), &s.pos)
+            .expect("scores")
+            .energy;
+        (n, e)
+    };
+    // The first solve's model (its gate held the three joins) prices the result otherwise;
+    // the final energy is the ungated model's, which is what the run minimised and a score
+    // evaluates, to the bit.
+    let ((n_gated, e_gated), (n_off, e_off)) = (at(PhaseGate::Start(None)), at(PhaseGate::Off));
+    assert_eq!((n_gated, n_off), (3, 0));
+    assert_ne!(e_gated.to_bits(), e_off.to_bits());
+    assert_eq!(
+        e_off.to_bits(),
+        s.report.energy_final.to_bits(),
+        "{e_off} vs {}",
+        s.report.energy_final
+    );
+    let sc = score(&files, &flags, None, Some(&spec), &s.pos).expect("scores");
+    assert_eq!(sc.scored.energy.to_bits(), e_off.to_bits());
+}
+
+/// The direct API, as a caller writes it (`build_case_assembled` with `symmetric_ring` and no
+/// `phase_gate_at`), gates a ring where the session does: both read the placement moved onto
+/// the exact ring the solve starts from, so both hold the same joins and build the same model.
+/// Two placements: the ring about the copy's principal axis, on which the joins start apart,
+/// and the walk, whose copies here coincide, so no ring is fitted and the notice says so.
+#[test]
+fn a_ring_is_gated_the_same_through_the_direct_api_as_through_the_session() {
+    use rnatwine_core::solve::symmetry::CyclicSymmetry;
+    let (files, spec) = fixture_ring3("session-direct-gate");
+    let ring = ring3_flags(false);
+    let walk = Flags {
+        assembly_belt_radius_nm: None,
+        assembly_expand: false,
+        assembly_belt_chord: false,
+        ..ring.clone()
+    };
+    for (flags, held, moved) in [(ring, 3, true), (walk, 0, false)] {
+        assert!(flags.assembly_symmetric);
+        let build = BuildSpec::Assembled(&spec);
+        let session =
+            build_for(&files, &flags, None, &build, PhaseGate::Start(None), None, &[], None)
+                .expect("builds")
+                .expect("not canceled")
+                .case;
+        let loops = loop_roles_joined(&files, &flags, &spec.sites_joined_across()).expect("roles");
+        let mut opts = options_for(&flags, None, &loops, spec.copies);
+        opts.symmetric_ring = true;
+        assert!(opts.phase_gate_at.is_none());
+        let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt).expect("reads");
+        let direct =
+            build_case_assembled(&inputs, &spec, &opts, placement_options(&flags)).expect("builds");
+        let plan = |c: &RelaxationCase| c.assembly.clone().expect("an assembly");
+        let (ps, pd) = (plan(&session), plan(&direct));
+        assert_eq!(direct.phase_free_loops.len(), held, "{:?}", direct.phase_free_loops);
+        assert_eq!(direct.phase_free_loops, session.phase_free_loops);
+        assert_eq!(pd.start_nm, ps.start_nm);
+        assert_eq!(direct.pos_built, session.pos_built);
+        assert_eq!(pd.notices, ps.notices);
+        let note = if moved {
+            "symmetric ring: moved onto the nearest exact C3 ring: the placement the solve starts \
+             from, where the phase gate reads it,"
+        } else {
+            "symmetric ring: not moved onto a ring"
+        };
+        assert!(pd.notices.iter().any(|n| n.starts_with(note)), "{:?}", pd.notices);
+        let start = pd.start_nm.clone().unwrap_or_else(|| direct.pos_built.clone());
+        let l = pd.layout.uniform_len().expect("one design");
+        assert_eq!(CyclicSymmetry::fit(&start, spec.copies, l).is_ok(), moved);
+        let e = |mut c: RelaxationCase| {
+            pipeline::score_at(&mut c, &flags, &mut AssemblyState::default(), &start)
+                .expect("scores")
+                .energy
+        };
+        let (e_direct, e_session) = (e(direct), e(session));
+        assert_eq!(e_direct.to_bits(), e_session.to_bits(), "{e_direct} vs {e_session}");
+    }
+}
+
+#[test]
+fn a_relax_through_the_final_stage_from_its_own_result_returns_its_energy() {
+    let (files, spec) = fixture_ring3("session-start-parity-xo");
+    let flags = ring3_flags(true);
+    assert!(flags.final_stage().is_some());
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    assert!(s.case.phase_free_loops.is_empty(), "the final stage carries every cage whole");
+    let again = solve_blocking_assembled(&files, &flags, None, Some(&spec), Some(&s.pos), None)
+        .expect("relaxes")
+        .expect("not canceled");
+    let (e0, e1) = (s.report.energy_final, again.report.energy_final);
+    let moved = rms_nm(&s.pos, &again.pos);
+    eprintln!("start parity xo: E {e0:.9} again {e1:.9} moved {moved:.2e} nm");
+    let m = again.start_at_minimum.as_ref().expect("the start is at a minimum");
+    assert!(m.skipped[0].starts_with("first crossover stage"), "{:?}", m.skipped);
+    assert!((e1 - e0).abs() <= 1.0e-6 * e0.abs().max(1.0), "{e1} vs {e0}");
+    assert!(moved < 0.05, "moved {moved} nm");
+    let sc = score(&files, &flags, None, Some(&spec), &s.pos).expect("scores");
+    assert_eq!(sc.scored.energy.to_bits(), e0.to_bits(), "{} vs {e0}", sc.scored.energy);
+}
+
+#[test]
+fn the_same_coordinates_score_the_same_in_every_term_whatever_the_placement() {
+    let (files, spec) = fixture_ring3("session-placement-parity");
+    // Two placements of one assembly: the ring step on a belt at a set radius, and the belt at
+    // the join fit's own radius without it. They place the copies differently (the built
+    // geometry the rests and the contact term are read from is not the same).
+    let set = ring3_flags(false);
+    let fit = Flags { assembly_belt_radius_nm: None, assembly_expand: false, ..set.clone() };
+    let build = |f: &Flags| {
+        build_for(&files, f, None, &BuildSpec::Assembled(&spec), PhaseGate::Off, None, &[], None)
+            .expect("builds")
+            .expect("not canceled")
+            .case
+    };
+    let (mut a, mut b) = (build(&set), build(&fit));
+    assert_ne!(a.pos_built, b.pos_built, "two placements");
+    let s = solve_blocking_assembled(&files, &set, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    for (k, at) in [&s.pos, &a.pos_built.clone(), &b.pos_built.clone()].into_iter().enumerate() {
+        let ea =
+            pipeline::score_at(&mut a, &set, &mut AssemblyState::default(), at).expect("scores");
+        let eb =
+            pipeline::score_at(&mut b, &fit, &mut AssemblyState::default(), at).expect("scores");
+        assert_eq!(ea.terms.len(), eb.terms.len());
+        let mut worst = (0.0_f64, "");
+        for ((na, va), (nb, vb)) in ea.terms.iter().zip(&eb.terms) {
+            assert_eq!(na, nb);
+            // Not to the bit: each copy's rests are read from its placed rows, a rigid image of
+            // its tile, so the two placements agree within a relative tolerance, not exactly.
+            let rel = (va - vb).abs() / va.abs().max(1.0);
+            if rel > worst.0 {
+                worst = (rel, na);
+            }
+            assert!(rel <= 1.0e-12, "{na}: {va} vs {vb}");
+        }
+        eprintln!(
+            "placement parity at coordinates {k}: worst relative term difference {:.1e} ({})",
+            worst.0, worst.1
+        );
+    }
+}
+
+#[test]
+fn tied_ring_starts_are_a_set_and_the_first_in_search_order_is_kept() {
+    let (files, spec) = fixture_ring3("session-ring-tie");
+    let flags = Flags { kl_family: "loop1:aform".into(), xo_stage: false, ..Flags::adopted() };
+    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    let r = s.ring_starts.as_ref().expect("the ring-start search ran");
+    let lowest = r.tried.iter().filter_map(|(_, e)| *e).fold(f64::INFINITY, f64::min);
+    let want: Vec<RingStart> = r
+        .tried
+        .iter()
+        .filter(|(_, e)| e.is_some_and(|e| e - lowest <= RING_START_TIE_PN_NM))
+        .map(|(k, _)| *k)
+        .collect();
+    eprintln!("ring starts: tried {:?} tied {:?} kept {:?}", r.tried, r.tied, r.kept);
+    assert_eq!(r.tied, want);
+    assert_eq!(r.kept, want[0], "the first tied start in search order");
+    let plan = s.case.assembly.as_ref().expect("an assembly");
+    let line = plan.notices.iter().find(|n| n.starts_with("ring starts relaxed")).expect("noted");
+    assert_eq!(line.contains("are tied"), want.len() > 1, "{line}");
 }

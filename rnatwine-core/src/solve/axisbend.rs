@@ -237,21 +237,49 @@ impl AxisBendTerm {
         }
     }
 
-    /// Energy, writing the gradient into a zeroed `3N` buffer.
+    /// Windows at a conditioning barrier ([`crate::solve::barrier`]), as the curvature wall's.
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        crate::solve::curvature::window_barrier("axis_bend", &self.windows, pos)
+    }
+
+    /// Window `idx`'s worst-case energy: its energy at the reading farthest from its rest,
+    /// zero or a half-turn between its end combs over its baseline.
+    #[must_use]
+    pub fn e_max(&self, idx: usize) -> f64 {
+        let top = std::f64::consts::PI / self.windows[idx].baseline_steps() as f64;
+        let rest = self.rest[idx];
+        self.law(rest).0.max(self.law(top - rest).0)
+    }
+
+    /// Energy, writing the gradient into a zeroed `3N` buffer. A window whose axes are not
+    /// determined fades toward its worst case ([`Self::e_max`]): a degenerate reading is a
+    /// barrier, never an escape.
     pub fn accumulate(&self, pos: &Positions, grad: &mut [f64]) -> f64 {
         let mut e_tot = 0.0;
         for (idx, w) in self.windows.iter().enumerate() {
-            let Some(a) = window_axes(pos, w) else { continue };
+            let Some(a) = window_axes(pos, w) else {
+                // No axis at all: the worst case, no force.
+                e_tot += self.e_max(idx);
+                continue;
+            };
             let d = curvature_from_axes(&a, w) - self.rest[idx];
             let (e, de) = self.law(d);
-            // The conditioning taper multiplies the window's energy, so the gradient
-            // carries both halves of the product rule.
+            // The conditioning taper fades the window's energy toward its worst case, so the
+            // gradient carries both halves of the product rule.
             let wt = a.weight();
-            e_tot += wt * e;
+            let de_dw = if wt == 1.0 {
+                e_tot += e;
+                e
+            } else {
+                let e_max = self.e_max(idx);
+                e_tot += wt * e + (1.0 - wt) * e_max;
+                e - e_max
+            };
             if wt > 0.0 {
                 scatter_gradient(&a, w, wt * de, grad);
             }
-            scatter_weight_gradient(&a, w, e, grad);
+            scatter_weight_gradient(&a, w, de_dw, grad);
         }
         e_tot
     }

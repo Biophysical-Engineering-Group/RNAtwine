@@ -86,10 +86,72 @@ fn a_degenerate_site_reports_nan_not_zero() {
     sites[0].a1 = ((0, 1), (0, 1)); // P1 == Q1
     let t = BendBalanceTerm::new(sites, K_BEND_BALANCE, BEND_TARGET);
     assert!(t.imbalances(&pos)[0].1.is_nan());
-    // ...and it contributes no energy rather than a NaN total.
+    // ...and it is priced at its worst case, a barrier rather than a NaN total or a free
+    // site.
     let (e, g) = t.energy_gradient(&pos);
-    assert_eq!(e, 0.0);
+    assert_eq!(e.to_bits(), t.e_max().to_bits());
     assert!(g.iter().all(|x| x.is_finite()));
+}
+
+/// [`bent_site`] with stem 2 translated by `-lam` times the chord `P2 - P1`: the chord is
+/// `1 - lam` of what it was, collapsed at `lam = 1`.
+fn chord_collapsed(lam: f64) -> (Positions, Vec<BendSite>) {
+    let (pos, sites) = bent_site(35.0, -8.0);
+    let mid =
+        |a: usize, b: usize| crate::linalg::scale(crate::linalg::add(pos.row(a), pos.row(b)), 0.5);
+    let ch = crate::geom::sub(mid(12, 13), mid(0, 1));
+    let mut rows: Vec<Vec3> = pos.rows().collect();
+    for row in rows.iter_mut().skip(12) {
+        *row = crate::geom::sub(*row, crate::linalg::scale(ch, lam));
+    }
+    (Positions::from_rows(&rows), sites)
+}
+
+#[test]
+fn a_collapsed_chord_rises_to_the_worst_case_without_a_jump() {
+    let (_, sites) = chord_collapsed(0.0);
+    let t = BendBalanceTerm::new(sites, K_BEND_BALANCE, BEND_TARGET);
+    let e_max = t.e_max();
+    let (mut last, mut seen_band) = (f64::NAN, 0);
+    let n = 4000;
+    for k in 0..=n {
+        let lam = 0.9 + 0.2 * k as f64 / n as f64;
+        let (pos, _) = chord_collapsed(lam);
+        let (e, g) = t.energy_gradient(&pos);
+        assert!(e.is_finite() && g.iter().all(|x| x.is_finite()), "lam {lam}");
+        assert!(e <= e_max * (1.0 + 1e-12), "lam {lam}: {e} above {e_max}");
+        let nc = (1.0 - lam).abs() * 4.0_f64.hypot(2.0);
+        if nc <= BEND_BALANCE_COND_LO_NM {
+            assert_eq!(
+                e.to_bits(),
+                e_max.to_bits(),
+                "lam {lam}: a collapsed chord is the worst case"
+            );
+        } else if nc < BEND_BALANCE_COND_HI_NM {
+            seen_band += 1;
+        }
+        if k > 0 {
+            assert!((e - last).abs() < 0.01 * e_max, "lam {lam}: {last} -> {e}");
+        }
+        last = e;
+    }
+    assert!(seen_band > 10, "the scan crosses the taper: {seen_band}");
+}
+
+#[test]
+fn the_gradient_holds_inside_the_chord_taper() {
+    let (_, sites) = chord_collapsed(0.0);
+    let t = BendBalanceTerm::new(sites, K_BEND_BALANCE, BEND_TARGET);
+    for lam in [0.96, 0.97, 0.98, 1.02, 1.03] {
+        let (pos, _) = chord_collapsed(lam);
+        let (worst, rel) = crate::solve::termcheck::central_difference_max_abs(
+            &pos,
+            |p| t.energy_gradient(p),
+            1e-6,
+            None,
+        );
+        assert!(rel < 1e-6, "lam {lam}: {worst:e}, {rel:e}");
+    }
 }
 
 #[test]

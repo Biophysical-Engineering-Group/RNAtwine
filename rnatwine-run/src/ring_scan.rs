@@ -16,7 +16,9 @@ use anyhow::{bail, Context, Result};
 use rnatwine_core::config::Flags;
 use rnatwine_core::geom::{dot, sub, Positions, Vec3};
 use rnatwine_core::linalg::{add, mat_vec, mean, normalized, scale};
-use rnatwine_core::model::assembly::{start_overlap, WALK_CLEAR_MAX_NM, WALK_CLEAR_STEP_NM};
+use rnatwine_core::model::assembly::{
+    start_overlap, CopyLayout, WALK_CLEAR_MAX_NM, WALK_CLEAR_STEP_NM,
+};
 use rnatwine_core::model::AssemblySpec;
 
 use crate::assembly_ui::{infer, Layout, Topology};
@@ -150,6 +152,46 @@ impl ScanRow {
     #[must_use]
     pub fn chain_fit_residual(&self) -> Option<f64> {
         self.chain_fit_pn_nm.map(|f| self.chain_energy - f)
+    }
+
+    /// Why [`Self::closure_pn_nm`] is not a closure strain, as short codes: `negative` (the
+    /// ring relaxed below its own chain), `spread` (the chain's starts spread more than the
+    /// closure), `fit_negative` (the closure against the fitted chain is negative). Empty when
+    /// none applies.
+    #[must_use]
+    pub fn closure_flags(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.closure_pn_nm < 0.0 {
+            out.push("negative");
+        }
+        if self.chain_spread() > self.closure_pn_nm.abs() {
+            out.push("spread");
+        }
+        if self.closure_fit_pn_nm().is_some_and(|c| c < 0.0) {
+            out.push("fit_negative");
+        }
+        out
+    }
+
+    /// The ring starts tied with the kept one ([`crate::session::RING_START_TIE_PN_NM`]), in
+    /// search order, as table words; empty when no two tie.
+    #[must_use]
+    pub fn ring_starts_tied(&self) -> Vec<&'static str> {
+        let Some(lowest) = self.start_energies.iter().flatten().copied().min_by(f64::total_cmp)
+        else {
+            return Vec::new();
+        };
+        let tied: Vec<&'static str> = RING_STARTS
+            .iter()
+            .zip(&self.start_energies)
+            .filter(|(_, e)| e.is_some_and(|e| e - lowest <= crate::session::RING_START_TIE_PN_NM))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        if tied.len() > 1 {
+            tied
+        } else {
+            Vec::new()
+        }
     }
 
     /// `E_ring - (n * mu + b)`, pN·nm: closure against the fitted chain, once fitted.
@@ -318,6 +360,12 @@ pub fn scan(
     // The scan reports energies, never the per-copy strain, so its relaxes skip the strain's
     // reference solves (`assembly_strain_report`), which place nothing.
     let flags = &Flags { assembly_strain_report: false, ..flags.clone() };
+    if spec.has_copy_designs() {
+        bail!(
+            "ring-scan relaxes rings of one design at every size, and the config cuts copies \
+             from designs of their own ([[assembly.copy]] design)"
+        );
+    }
     let relax = |s: &AssemblySpec, start: Option<&Positions>| -> Result<Solved> {
         solve_blocking_assembled(files, flags, reference, Some(s), start, None)?
             .context("a relax without wiring cannot be cancelled")
@@ -330,7 +378,8 @@ pub fn scan(
         let r = relax(&ring, None)?;
         rings.insert(n, (r, t0.elapsed().as_secs_f64()));
     }
-    let copy_nt = |s: &Solved| s.case.assembly.as_ref().map_or(0, |a| a.copy_nt);
+    let copy_nt =
+        |s: &Solved| s.case.assembly.as_ref().and_then(|a| a.layout.uniform_len()).unwrap_or(0);
     let mut out = Vec::new();
     for &n in sizes {
         let t0 = std::time::Instant::now();
@@ -374,7 +423,7 @@ pub fn scan(
                 solved[0].case.assembly.as_ref().map(|a| a.join_halves.clone()).unwrap_or_default(),
             );
             let overlaps = |p: &Positions| -> usize {
-                start_overlap(p, pairs, l, &halves)
+                start_overlap(p, pairs, &CopyLayout::uniform(n, l), &halves)
                     .iter()
                     .filter(|((a, b), _)| *a == n - 1 || *b == n - 1)
                     .map(|o| o.1)
@@ -517,6 +566,49 @@ pub fn fit_table(rows: &[ScanRow]) -> Vec<String> {
     out
 }
 
+/// One line per row whose closure is not a closure strain ([`ScanRow::closure_flags`]), and
+/// per row whose ring starts tied ([`ScanRow::ring_starts_tied`]); empty when none.
+#[must_use]
+pub fn warnings(rows: &[ScanRow]) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in rows {
+        let n = r.size;
+        for f in r.closure_flags() {
+            out.push(match f {
+                "negative" => format!(
+                    "size {n}: the closure {:.2} pN·nm is negative: the ring relaxed below its own \
+                     open chain, so no chain start reached the chain's lowest fold, and the \
+                     closure is not a strain",
+                    r.closure_pn_nm
+                ),
+                "spread" => format!(
+                    "size {n}: the chain's {} starts spread {:.2} pN·nm, more than the closure's \
+                     {:.2}: which start the chain is kept from moves the closure by more than its \
+                     size, so the closure is not meaningful",
+                    r.chain_starts.len(),
+                    r.chain_spread(),
+                    r.closure_pn_nm.abs()
+                ),
+                _ => format!(
+                    "size {n}: the closure against the fitted chain, {:.2} pN·nm, is negative",
+                    r.closure_fit_pn_nm().unwrap_or(f64::NAN)
+                ),
+            });
+        }
+        let tied = r.ring_starts_tied();
+        if !tied.is_empty() {
+            out.push(format!(
+                "size {n}: ring starts {} are tied (final energies within {:.2} pN·nm, 0.1 kT); \
+                 the {} was kept as the first in search order",
+                tied.join(", "),
+                crate::session::RING_START_TIE_PN_NM,
+                r.ring_start
+            ));
+        }
+    }
+    out
+}
+
 /// The rows as CSV, with a header. The columns before `chain_starts` are as they were, and the
 /// new ones follow them.
 #[must_use]
@@ -528,7 +620,8 @@ pub fn csv(rows: &[ScanRow]) -> String {
          ring_start,ring_belt_fit_pn_nm,ring_belt_chord_pn_nm,ring_axis_pn_nm,\
          belt_fit_radius_nm,belt_chord_radius_nm,chain_starts,chain_start_spread_pn_nm,\
          chain_start_energies,chain_fit_mu_pn_nm,chain_fit_b_pn_nm,chain_fit_pn_nm,\
-         chain_fit_residual_pn_nm,closure_fit_pn_nm,closure_fit_kt\n",
+         chain_fit_residual_pn_nm,closure_fit_pn_nm,closure_fit_kt,closure_flags,\
+         ring_starts_tied\n",
     );
     let opt = |v: Option<f64>, d: usize| v.map_or(String::new(), |x| format!("{x:.d$}"));
     let fit = fit_of(rows);
@@ -536,7 +629,7 @@ pub fn csv(rows: &[ScanRow]) -> String {
         let energies: Vec<String> =
             r.chain_starts.iter().map(|c| format!("{}={:.6}", c.from, c.energy)).collect();
         s.push_str(&format!(
-            "{},{:.6},{},{},{},{},{:.6},{},{},{},{},{:.6},{:.6},{:.6},{:.4},{:.2},{},{},{},{},{},{},{},{:.6},{},{},{},{},{},{},{}\n",
+            "{},{:.6},{},{},{},{},{:.6},{},{},{},{},{:.6},{:.6},{:.6},{:.4},{:.2},{},{},{},{},{},{},{},{:.6},{},{},{},{},{},{},{},{},{}\n",
             r.size,
             r.ring_energy,
             r.ring_termination,
@@ -567,7 +660,9 @@ pub fn csv(rows: &[ScanRow]) -> String {
             opt(r.chain_fit_pn_nm, 6),
             opt(r.chain_fit_residual(), 6),
             opt(r.closure_fit_pn_nm(), 6),
-            opt(r.closure_fit_pn_nm().map(|c| c / KT_PN_NM), 4)
+            opt(r.closure_fit_pn_nm().map(|c| c / KT_PN_NM), 4),
+            r.closure_flags().join(";"),
+            r.ring_starts_tied().join(";")
         ));
     }
     s

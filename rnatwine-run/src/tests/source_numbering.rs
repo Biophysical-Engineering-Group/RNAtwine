@@ -40,7 +40,7 @@ fn origin_entries_read_chain_number_and_insertion_code() {
 fn a_pdb_takes_the_input_numbering_and_keeps_its_coordinates() {
     let sn = numbering(&[("C", 4041, ' '), ("C", 4042, 'A'), ("D", 1, ' ')]);
     let (out, a) = renumber_pdb(WRITTEN, &sn, &[]).expect("renumbers");
-    assert_eq!(a, Applied { n_residues: 3, n_ligands: 0, n_ligand_atoms: 0 });
+    assert_eq!(a, Applied { copies: 1, n_residues: 3, n_ligands: 0, n_ligand_atoms: 0 });
     let atoms: Vec<&str> = out.lines().filter(|l| l.starts_with("ATOM")).collect();
     assert_eq!(&atoms[0][21..27], "C4041 ");
     assert_eq!(&atoms[3][21..27], "C4042A");
@@ -173,7 +173,10 @@ fn a_design_imported_from_a_configuration_keeps_its_own_numbering() {
     let out = dir.join("x_rebuild.pdb");
     std::fs::write(&out, WRITTEN).unwrap();
     let p = Positions::from_rows(&[[0.0; 3]; 3]);
-    assert_eq!(apply(&out, &dat, &p, &p).expect("applies"), Applied::default());
+    assert_eq!(
+        apply(&out, std::slice::from_ref(&dat), &p, &p).expect("applies"),
+        Applied::default()
+    );
     assert_eq!(std::fs::read_to_string(&out).unwrap(), WRITTEN, "the export is left as written");
     // a manifest mixing both forms is still read as an input's numbering, and refused
     std::fs::write(dir.join("x.import.toml"), "origin = [\"config 0\", \"A:1 G\"]\n").unwrap();
@@ -226,5 +229,150 @@ fn a_configuration_maps_by_chain_residue_and_name_into_each_copy() {
     // configurations imported from oxRNA files have nothing to map by
     let conf = imported(&dir, "conf", &["config 0", "config 1", "config 2"], 0.0);
     assert!(map_configuration(&mono, &conf, &[]).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// [`WRITTEN`] twice over, as the writer lays out two copies of a three-residue design.
+fn written_twice() -> String {
+    let atoms: Vec<&str> = WRITTEN.lines().filter(|l| l.starts_with("ATOM")).collect();
+    let mut t = String::from("TITLE     t\n");
+    for copy in 0..2 {
+        for (k, l) in atoms.iter().enumerate() {
+            let res = 3 * copy + k / 2 + 1;
+            t.push_str(&format!("{}{:>4}{}\n", &l[..22], res, &l[26..]));
+        }
+        t.push_str("TER\n");
+    }
+    t.push_str("END\n");
+    t
+}
+
+#[test]
+fn every_copy_is_numbered_on_chains_of_its_own_and_copy_0_keeps_the_inputs() {
+    let mut one = numbering(&[("C", 41, ' '), ("C", 42, 'A'), ("A", 1, ' ')]);
+    one.ligands.push(CarriedLigand {
+        name: "MG".into(),
+        chain: "C".into(),
+        number: 101,
+        icode: ' ',
+        atoms: Vec::new(),
+        pocket: vec![0, 1],
+    });
+    let three = one.for_copies(3);
+    let ids: Vec<(String, i64, char)> =
+        three.residues.iter().map(|r| (r.chain.clone(), r.number, r.icode)).collect();
+    let want: Vec<(String, i64, char)> = [
+        ("C", 41, ' '),
+        ("C", 42, 'A'),
+        ("A", 1, ' '),
+        // The input's chains C and A are taken; the fresh IDs run B, D, E, F, ...
+        ("B", 41, ' '),
+        ("B", 42, 'A'),
+        ("D", 1, ' '),
+        ("E", 41, ' '),
+        ("E", 42, 'A'),
+        ("F", 1, ' '),
+    ]
+    .iter()
+    .map(|&(c, n, i)| (c.to_string(), n, i))
+    .collect();
+    assert_eq!(ids, want);
+    let ligs: Vec<(&str, &[usize])> =
+        three.ligands.iter().map(|l| (l.chain.as_str(), l.pocket.as_slice())).collect();
+    assert_eq!(ligs, vec![("C", &[0, 1][..]), ("B", &[3, 4][..]), ("E", &[6, 7][..])]);
+    assert_eq!(one.for_copies(1), one, "one copy is the input's numbering");
+    // Past the 62 one-character IDs the pool goes on in two letters, which only mmCIF holds.
+    let used = std::collections::BTreeSet::new();
+    let pool: Vec<String> = fresh_chains(&used).take(64).collect();
+    assert_eq!((pool[61].as_str(), pool[62].as_str(), pool[63].as_str()), ("9", "AA", "AB"));
+}
+
+#[test]
+fn an_assembly_export_is_renumbered_copy_by_copy_and_each_copy_carries_its_ligand() {
+    let dir = std::env::temp_dir().join(format!("rnatwine-sn-copies-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dat = imported(&dir, "x", &["C:41 G", "C:42A A", "A:1 U"], 0.0);
+    std::fs::write(
+        dir.join("x.import.toml"),
+        "origin = [\"C:41 G\", \"C:42A A\", \"A:1 U\"]\n\n[[ligand]]\nname = \"MG\"\nchain = \"C\"\n\
+         number = 101\ncarry_by = [0, 1, 2]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("x.ligands.pdb"),
+        "HETATM    1 MG    MG C 101       1.000   1.000   0.000  1.00  0.00          MG\n",
+    )
+    .unwrap();
+    // Copy 0 where the import sat; copy 1 the same three sites moved 5 nm along x.
+    let built = Positions::from_rows(&[
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [6.0, 0.0, 0.0],
+        [5.0, 1.0, 0.0],
+    ]);
+    let out = dir.join("x_pair.pdb");
+    std::fs::write(&out, written_twice()).unwrap();
+    let a = apply(&out, &[dat.clone(), dat.clone()], &built, &built).expect("applies");
+    assert_eq!((a.copies, a.n_residues, a.n_ligands), (2, 6, 2));
+    let text = std::fs::read_to_string(&out).unwrap();
+    let ids: Vec<&str> =
+        text.lines().filter(|l| l.starts_with("ATOM")).map(|l| &l[21..27]).collect();
+    assert_eq!(
+        ids.iter().step_by(2).copied().collect::<Vec<_>>(),
+        ["C  41 ", "C  42A", "A   1 ", "B  41 ", "B  42A", "D   1 "]
+    );
+    let mg: Vec<(String, f64)> = text
+        .lines()
+        .filter(|l| l.starts_with("HETATM"))
+        .map(|l| (l[21..22].to_string(), l[30..38].trim().parse().unwrap()))
+        .collect();
+    // Each copy's ion sits in its own pocket: copy 1's 50 A on along x.
+    assert_eq!(mg, vec![("C".to_string(), 1.0), ("B".to_string(), 51.0)]);
+    // The one-copy path refuses the two-copy file, as before.
+    std::fs::write(&out, written_twice()).unwrap();
+    assert!(apply(&out, std::slice::from_ref(&dat), &built, &built).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn copies_of_two_imported_designs_are_numbered_each_from_its_own_manifest() {
+    let dir = std::env::temp_dir().join(format!("rnatwine-sn-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Copy 0: chain C, two residues; copy 1: chain C again, three (the longer design).
+    let a = imported(&dir, "a", &["C:41 G", "C:42 A"], 0.0);
+    let b = imported(&dir, "b", &["C:41 G", "C:42 A", "C:43 U"], 0.0);
+    let written = "TITLE     t\n".to_string()
+        + &(0..5)
+            .map(|k| {
+                format!(
+                    "ATOM  {:>5}  P     G A{:>4}       1.000   2.000   3.000  1.00  0.00           P\n",
+                    k + 1,
+                    k + 1
+                )
+            })
+            .collect::<String>()
+        + "END\n";
+    let out = dir.join("pair.pdb");
+    std::fs::write(&out, &written).unwrap();
+    let now = Positions::from_rows(&[[0.0; 3]; 5]);
+    let applied = apply(&out, &[a.clone(), b.clone()], &now, &now).expect("applies");
+    assert_eq!((applied.copies, applied.n_residues), (2, 5));
+    let ids: Vec<String> = std::fs::read_to_string(&out)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("ATOM"))
+        .map(|l| l[21..27].to_string())
+        .collect();
+    assert_eq!(ids, ["C  41 ", "C  42 ", "A  41 ", "A  42 ", "A  43 "]);
+    // A copy whose design has no input numbering next to one that has is refused.
+    let c = dir.join("c.dat");
+    std::fs::copy(&a, &c).unwrap();
+    std::fs::write(dir.join("c.import.toml"), "origin = [\"config 0\", \"config 1\"]\n").unwrap();
+    std::fs::write(&out, &written).unwrap();
+    assert!(apply(&out, &[c, b], &now, &now).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

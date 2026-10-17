@@ -53,6 +53,76 @@ refused. A saved config writes the join list out, and the app's Strip topology r
 In the app the same block is edited in the Assemble tab (Tile / copies, Tube / sheet). It can
 be saved per design as `<design>.setups/<name>.toml` ([app.md](app.md)).
 
+**What one copy carries of its own.** A `[[assembly.copy]]` table names a copy and what it
+carries that the design does not:
+
+```toml
+[[assembly.copy]]
+copy = 1
+sequence = "GGAAUUGUGA..."   # the copy's own letters, its strands in the design's order
+
+[[assembly.copy]]
+copy = 3
+design = "../tailed/tailed.dat"   # the copy is cut from this design instead of the run's
+```
+
+**Copies of different designs (`design`).** A copy whose table names a `design` is cut from
+that design: its own drawn tile, pairs, loops, strands and letters, at its own length. `design`
+is any one of the design's three files (`.dat`, `.txt`, `_forces.txt`), as `relax` takes, and
+a relative path is read from the config file's folder. Every other copy is the design the run
+names. The copies lie one after another, each at its own length (`AssemblyPlan::layout`, a
+`CopyLayout`); nothing reads a copy's nucleotides off a uniform length. A join names each
+end's site in that end's own design, and its motif is chosen from the two halves' contexts,
+each on its own design. A run of two n-copy rings joined by one duplex, one tailed copy per
+ring, reads:
+
+```toml
+[assembly]
+copies = 6                       # ring 1 is copies 0-2, ring 2 is copies 3-5
+[[assembly.join]]                # ring 1: R of copy k to L of copy k + 1
+a = { copy = 0, site = "R" }
+b = { copy = 1, site = "L" }
+# ... the other ring joins as for one design ...
+[[assembly.join]]                # the two tails, one 6-bp duplex
+a = { copy = 0, site = "P" }
+b = { copy = 3, site = "P" }
+[[assembly.copy]]
+copy = 0
+design = "designs/tailed/tailed.dat"
+[[assembly.copy]]
+copy = 3
+design = "designs/tailed/tailed.dat"
+[flags]
+kl_family = "R:aform,L:aform,P:aform"
+```
+
+What reads one design's copies is not applied, or is refused, and says so:
+
+- The copies start as the walk places them, cleared as any walk start is. The arm swing, the
+  facing and belt starts, the ring step and the ring-start and facing-offset searches read one
+  design's copies, so none runs; a notice says so.
+- The symmetric ring solve declines (no turn carries one copy onto the next), and the per-copy
+  strain is not reported (it is measured against one lone copy of one design); a notice says
+  so. The junction-state search is not run, and a notice says so.
+- A lattice, `clasp_isomer_other` and `kl_break_test` are refused, as are `ring-scan` and a
+  relaxed `.dat` (export the PDB instead).
+- A copy's loops take the run's design's roles by key, so a copy design that declares a loop
+  the run's design does not is refused.
+
+The export writes each copy's own letters (its design's `.txt` `Sequence:` block, unless the
+table gives `sequence`), and `--source-numbering` numbers each copy from its own design's
+manifest. The run file records the tables, so `export-pdb` from it rebuilds the same copies.
+
+`sequence` gives the letters the atomistic export writes for that copy, for subunits that share
+a fold and differ in sequence. The coarse model has no sequence, so the build, the solve and the
+four metrics are those of the same assembly without the table. The letters are A, C, G and U,
+read in capitals with whitespace and `&` (a strand break) dropped, one per nucleotide of the
+design; another count is refused when the assembly is built. Copies with no table keep the
+design's letters (from the `.top`, else the `.txt` `Sequence:` block, else the random
+pair-consistent draw). The export's sequence line names the copies that declared letters and
+counts the declared pairs with an end in one of them that are neither Watson-Crick nor G-U, so
+a sequence that does not pair as the design does shows in the report.
+
 ## Kissing-loop roles
 
 pyFuRNAce declares every kissing loop as two halves on one strand, whether the halves pair
@@ -124,7 +194,9 @@ by default or with another joined site (`assembly_ui::Layout::partners`). A cros
 so set up without writing the join list by hand. A site whose forward half sits on the other
 edge of the tile joins the other way round (`Layout::reversed`: `a = {copy k + 1, site}`,
 `b = {copy k, partner}`). A file that joins it so is read back into the same layout
-(`assembly_ui::infer`, which reads each site's direction from its first join). The app keeps
+(`assembly_ui::infer`, which reads each site's direction from its first join between
+neighbouring copies; a two-copy ring joins each site both ways, so there the two directions are
+one join list). The app keeps
 that direction, though it has no control to set it.
 
 ## Joins through a loop that closes on its own tile
@@ -208,8 +280,11 @@ plane, where the join fit of a copy against its neighbor can give a turn far fro
 With `assembly_belt` and `assembly_expand` on and no radius set, the run relaxes from up to
 three starts (`RingStart`): the belt at the fit's radius, the belt at the chord radius, and the
 ring. Each is a full relax with its own junction-state search. The run keeps the lowest final
-energy, without reference to any deposit. The report lists every start with its radius and
-energy (`ring starts relaxed`) and names the flags that run the kept one alone:
+energy, without reference to any deposit. Starts whose final energies lie within a tenth of kT
+of the lowest (0.43 pN·nm, `session::RING_START_TIE_PN_NM`) are tied: the report names them
+as a set, and the first of them in search order is kept, so rounding does not choose among
+them. The report lists every start with its radius and energy (`ring starts relaxed`) and
+names the flags that run the kept one alone:
 `assembly_belt_chord` picks the chord radius, and `assembly_expand = false` drops the ring. The
 chord start is skipped when its radius is within 1 % of the fit's (`BELT_CHORD_SKIP_FRAC`),
 where it would repeat the fit's start. A set radius, a supplied start, or either flag off runs
@@ -306,11 +381,15 @@ refits to the first stage's exact ring. The result is symmetric to rounding, and
 observer of a solve sees every copy.
 
 **Built for the ring.** Two things the build reads would otherwise differ from copy to copy.
-The first is the phase gate, which reads where the solve starts. The start and the gate's
-geometry are therefore moved onto the nearest exact ring in the build
-(`CaseOptions::symmetric_ring`) before the gate reads them. From a placement walk the gate
+The first is the phase gate, which reads where the build places the copies and sets the first
+solve's schedule. The start and the gate's geometry are therefore moved onto the nearest exact
+ring in the build (`CaseOptions::symmetric_ring`) before the gate reads them. From a placement walk the gate
 otherwise rested the loops of different copies differently (gradient asymmetry 0.26 on the
-five-copy ring). The second is a restraint chosen on the built geometry by a threshold or a
+five-copy ring). When the placement is itself the start (a walk, or the ring about the copy's
+principal axis, with no separate start and no geometry given for the gate), the gate reads
+the placement moved onto the exact ring, which is where the solve starts. A caller of
+`build_case_assembled` and the session therefore gate a ring alike; before this the gate read
+such a placement unmoved and held only the closing join of a walked five-copy ring. The second is a restraint chosen on the built geometry by a threshold or a
 tie: coaxial junction struts, seam stack steps and seam braces. On an ideal drawing such a
 restraint falls either way by rounding from copy to copy. After the model is assembled, every
 stretch edge and bending triple is given its image in every copy, as many times as the copy
@@ -351,16 +430,37 @@ an asymmetric minimum.
 `rnatwine relax --start X` relaxes from `X` instead of the built geometry or the placed
 copies. `X` is a run file's exact positions, an oxDNA `.dat`, or a positions file, with an
 assembly's copies one after another. The model is built from the design exactly as without
-it, so the energy minimized is the same. `clasp_isomer_other` leaves a supplied
-start as given. The start's path and an FNV-1a digest of its bytes are printed and
-written to the relaxed `.dat`'s provenance sidecar.
+it, so the energy minimized is the same. `clasp_isomer_other` leaves a supplied start as given.
+The start's path and an FNV-1a digest of its bytes are printed and written to the relaxed
+`.dat`'s provenance sidecar.
+
+**The phase gate sets the schedule, not the energy.** A loop whose halves are unmet where the
+solve starts (the coordinates it is given, else the build's start: an assembly's placement, a
+design's drawn tile) is caged by its rungs only in the first solve, so its halves can turn into
+register instead of docking rigidly (`session::PhaseGate::Start`). The cage ramp's plan is read
+at the same coordinates. The final solve of every run carries every cage whole: under
+`xo_stage` it is the final crossover stage, and without it a final solve runs from the first
+solve's result whenever the gate held a loop (the report's `phase gate` and `final solve`
+lines). The energy a run minimizes is therefore one function of the coordinates, whatever the
+start, the placement or the path. A supplied start whose gradient under that final model (the
+model a score evaluates) is within the solver's gradient stop (`lbfgs::GRAD_STOP_PN`, 1e-3 pN
+inf-norm) is already at a minimum of it: the final relax alone runs from it, without the first
+solve or first crossover stage and without the start-up stages (`quick_start`), and the
+report's `schedule` line and the run file's `[gate] start_grad_inf_pn`, `start_stop_pn` and
+`skipped` record what was skipped. A relax from its own result therefore returns its energy
+and structure (on the three-copy fixture ring, to 2e-15 relative and 7e-15 nm), and the same
+coordinates score the same under any placement.
 
 `rnatwine score --coords X` builds the same case and evaluates `X` under the model that the
 relax's last solve minimizes (`pipeline::score_at`: the clasps at full stiffness when the fold
-restores them). The case includes an assembly's one-copy reference solve and placement, in
-the junction state its `[[assembly.pivot]]` names or else in the drawn state, and the search
-is skipped. Nothing moves. A relax's own positions score at its energy to the bit. A `.dat`
-holds 6 decimals, so its score agrees to about 1e-5. A structure from outside the model,
+restores them; every cage whole). The case includes an assembly's one-copy reference solve and
+placement, in the junction state its `[[assembly.pivot]]` names or else in the drawn state, and
+the search is skipped. Nothing moves. A relax's own positions score at its energy to the bit.
+A run file records the loops its first solve held (`[gate] held`) as a record of the schedule.
+A `.dat` holds 6 decimals, so the score of one matches its relax's energy to about 1e-5. A run
+written before every final solve carried its cages whole may have minimized another energy, and
+scores above it.
+A structure from outside the model,
 such as a deposit, scores high on local deviations from the ideal helices alone. A score
 therefore compares arrangements only between geometries relaxed in the same model.
 
@@ -475,8 +575,14 @@ section). The rests are the drawn ones whatever the start.
 for the per-copy strain figure `(E_N - N * E_1) / N`. After the assembly's relax, it also
 relaxes copies cut from it (below). Nothing is placed from either, and off skips both. `assembly_reference` (fold-first placement from that relaxed copy) is retired.
 
-Copy 0 keeps its coordinates. The walk repeatedly takes the first join in declaration
-order with exactly one end placed and carries the other copy:
+Copy 0 keeps its coordinates. The joins are put in one canonical order where a spec enters
+(`AssemblySpec::sort_joins`: `(a.copy, b.copy, a.site, b.site)` ascending, at `from_toml`,
+`from_lattice` and `replicate`), so the walk, its fit groups and every term see the same order
+however the file lists them, and a permuted join list gives a bit-identical start and result
+(since 2026-10-17; before, the walk took the first join in declaration order, and the 3WJ
+squares' start moved with where the closing join was written). The walk then repeatedly places
+the lowest-numbered unplaced copy joined to the placed set, from its highest-numbered placed
+neighbour (ties by that order), and carries it:
 
 - the motif entry the loop selects supplies a register template, both halves in one frame
   (half I then half J, `2 * n_bp` rows, `J(k)` pairing `I(k)`). The entry is the one for the
@@ -516,10 +622,19 @@ converted, and the rotation is unit-free.
 **Start overlap.** Every assembly's notices count the nucleotide pairs of different copies
 within the report's clash distance (0.60 nm) where the relax starts, worst copy pairs first
 (`start_overlap`). The count leaves out base pairs (a join formed at the start, with each
-partner's neighbors) and a join's own contact: one nucleotide in each of the join's two halves,
-each half widened by two nucleotides (`JOIN_CONTACT_FLANK_NT`, the motifs' flanks). A seated
-seven-pair loop puts a flank 0.52-0.58 nm from its partner's half, and that is the loop rather
-than two copies passing through each other. Copies placed through each other start in a
+partner's neighbors) and a join's own contact: one nucleotide on each of the join's two sides.
+A side is its half widened by two nucleotides (`JOIN_CONTACT_FLANK_NT`, the motifs' flanks)
+and its nick partners, the nucleotides of the half's own copy paired with those flanks
+(`JoinHalves::new`). A seated seven-pair loop puts a flank 0.52-0.58 nm from its partner's
+half. Where the joined helix continues a stem, as a duplex join coaxial with its stems does,
+the partner half's end stacks on a nick partner across the nick, about 0.5 nm off. Both are the
+join rather than two copies passing through each other, for every join alike. No chain
+separation applies between copies: they are separate strands, so copy k's 3' end against copy
+k + 1's 5' end counts like any other pair, although their indices are adjacent
+(`report::clashes_between_parts`). Until batch 4 the count skipped every pair less than 12
+nucleotides apart in the whole assembly's numbering (the report's `MIN_CHAIN_SEP`, which is
+for neighbours along one strand), and missed exactly those copy-boundary contacts; the walk
+clearance reads the same count. Copies placed through each other start in a
 minimum the relax may not leave, so the expected reading is none.
 
 **Start clearance.** A start that overlaps is cleared before the relax by moving copies,
@@ -536,7 +651,12 @@ copies so start open (rungs only, under the phase gate), and every join among th
 stays seated. The `start clearance:` notice names each copy moved and how far. A start that
 overlaps nothing is the placement as before, to the bit. A ring's starts (the belts and the
 principal-axis ring) and a facing dimer keep their own constructions without clearance, and
-their `start overlap:` line still reports them.
+their `start overlap:` line still reports them, as they start after the move onto the exact
+ring. A relax given its start (`relax --start`, the app's carried shape) is described at that
+start, not at the placement it does not use: `start overlap (the supplied start):`
+(`CaseOptions::start_at`). Before it, `drawn tile:` counts the hard contacts inside one copy
+(under 0.45 nm, grouped by the stems they join), which no start clears; a copy cut from a design
+of its own has its own line.
 
 Under the final crossover stage a lattice's stage builds its own start from its own staged
 copy, which the stage does not use. The report's `lattice start:`, `start clearance:` and
@@ -568,6 +688,12 @@ start of each kind, which stands for all, and a ring one copy larger or smaller 
 the scan holds that size. The `from` column names the start kept, `spread` the highest less the
 lowest final energy over the `n` starts.
 
+**When a closure is not a strain.** After the tables the scan prints a `WARNING` line for each
+size whose closure means nothing as a strain: a negative closure (the ring relaxed below its
+own open chain, so no chain start reached the chain's lowest fold), a chain-start spread larger
+than the closure (which start the chain is kept from moves the closure by more than its size),
+or a negative closure against the fitted chain. Tied ring starts get a line too.
+
 **The fitted chain.** The chains' energies are fitted to `E_chain = n * mu + b` by least
 squares over the scanned sizes. After the table, the scan prints `mu`, `b`, each size's
 residual, and the closure against the fitted chain beside the closure against its own chain.
@@ -577,8 +703,10 @@ start's final energy (`ring_belt_fit_pn_nm`, `ring_belt_chord_pn_nm`, `ring_axis
 for a start skipped) and both belt radii (`belt_fit_radius_nm`, `belt_chord_radius_nm`). Then
 come the chain starts (`chain_starts`, `chain_start_spread_pn_nm`, `chain_start_energies` as
 `from=E` joined by `;`) and the fit (`chain_fit_mu_pn_nm`, `chain_fit_b_pn_nm`,
-`chain_fit_pn_nm`, `chain_fit_residual_pn_nm`, `closure_fit_pn_nm`, `closure_fit_kt`). The
-columns before them are unchanged, so a reader of the earlier file still reads it. The scan's
+`chain_fit_pn_nm`, `chain_fit_residual_pn_nm`, `closure_fit_pn_nm`, `closure_fit_kt`), and
+last the warnings as codes (`closure_flags`: `negative`, `spread`, `fit_negative`, joined by `;`)
+and the tied ring starts (`ring_starts_tied`). The columns before them are unchanged, so a reader
+of the earlier file still reads it. The scan's
 relaxes skip the per-copy strain's reference solves, since the table reports no strain.
 
 The config's `[assembly]` must be a ring or a chain whose copies each join the next through

@@ -2062,6 +2062,10 @@ pub struct Comparison {
     /// The rebuild written in the input's numbering: `<name>_rebuild.cif` for an mmCIF input
     /// or a model larger than a PDB holds, `<name>_rebuild.pdb` otherwise.
     pub rebuild_path: PathBuf,
+    /// Hard contacts of the coarse model at the imported positions, by the stems (or unpaired
+    /// runs) they join ([`rnatwine_core::analysis::report::hard_contacts_within`]): helices
+    /// drawn through each other, named.
+    pub coarse_contacts: (usize, Vec<rnatwine_core::analysis::report::ContactGroup>),
 }
 
 /// Severe atom clashes per 1000 nucleotides in the clean rebuild above which an input is
@@ -2162,7 +2166,12 @@ pub fn rebuild_and_compare(
     let ext = if cif_in || span_a + 50.0 > max - min { "cif" } else { "pdb" };
     let out = r.paths.dat.with_file_name(format!("{}_rebuild.{ext}", r.name));
     crate::session::export_pdb(&files, &case, &case.pos_built, flags, &out)?;
-    crate::source_numbering::apply(&out, &files.dat, &case.pos_built, &case.pos_built)?;
+    crate::source_numbering::apply(
+        &out,
+        std::slice::from_ref(&files.dat),
+        &case.pos_built,
+        &case.pos_built,
+    )?;
     let rebuilt = pdbread::read_structure(&std::fs::read_to_string(&out)?)?;
     let breaks: Vec<usize> = case.strands.starts().to_vec();
     let seq: Vec<char> = rebuilt.residues.iter().map(|x| x.base).collect();
@@ -2194,7 +2203,13 @@ pub fn rebuild_and_compare(
             (Some(q), quality::c1_rms(&rb, &ib))
         }
     };
-    let c = Comparison { input, rebuild, c1_rms, rebuild_path: out };
+    let coarse_contacts = rnatwine_core::analysis::report::hard_contacts_within(
+        &case.pos_built,
+        &case.pairs,
+        &case.segments,
+        None,
+    );
+    let c = Comparison { input, rebuild, c1_rms, rebuild_path: out, coarse_contacts };
     record_rebuild(&r.manifest, &c)?;
     Ok(c)
 }

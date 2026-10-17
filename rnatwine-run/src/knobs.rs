@@ -743,6 +743,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: false,
         },
         Knob {
+            spec: spec("curl_frozen_axis"),
+            group: G::Solver,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::CodeDefault,
+            changes_the_case: false,
+        },
+        Knob {
             spec: spec("crossover_rest"),
             group: G::Crossovers,
             kind: Kind::Bool,

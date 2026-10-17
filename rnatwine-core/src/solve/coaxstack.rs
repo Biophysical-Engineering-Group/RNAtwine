@@ -72,6 +72,19 @@ pub fn coax_links(
     kissing_loops: &[KissingLoop],
     drop_branches: bool,
 ) -> Vec<(usize, usize)> {
+    coax_links_in(pos, segments, kissing_loops, drop_branches, None)
+}
+
+/// [`coax_links`] with the walk kept inside one unit (`unit` names each nucleotide's: an
+/// assembly's copy): two helices of different units never stack by the walk, however the
+/// units are placed. `None` walks the whole index range.
+fn coax_links_in(
+    pos: &Positions,
+    segments: &[Vec<(usize, usize)>],
+    kissing_loops: &[KissingLoop],
+    drop_branches: bool,
+    unit: Option<&dyn Fn(usize) -> usize>,
+) -> Vec<(usize, usize)> {
     let own = owner(segments);
     let n = pos.len();
     // Nucleotides inside a KL's declared halves, so a junction run can be told
@@ -99,6 +112,9 @@ pub fn coax_links(
         let Some(&b) = own.get(&j) else { continue };
         if b == a {
             continue; // hairpin turn back into the same helix
+        }
+        if unit.is_some_and(|u| u(i) != u(j)) {
+            continue; // consecutive indices of two units: no strand runs between them
         }
         if gap > 0 {
             let lo = (i + 1).saturating_sub(HINGE_KL_ADJACENT_NT);
@@ -201,6 +217,18 @@ pub fn kl_bridges(
     kissing_loops: &[KissingLoop],
     links: &[(usize, usize)],
 ) -> Vec<KlBridge> {
+    kl_bridges_in(pos, segments, kissing_loops, links, None)
+}
+
+/// [`kl_bridges`] with each half's flanking helices taken in the half's own unit only
+/// (`unit`: an assembly's copy of each nucleotide); `None` reads the whole index range.
+fn kl_bridges_in(
+    pos: &Positions,
+    segments: &[Vec<(usize, usize)>],
+    kissing_loops: &[KissingLoop],
+    links: &[(usize, usize)],
+    unit: Option<&dyn Fn(usize) -> usize>,
+) -> Vec<KlBridge> {
     let own = owner(segments);
     let n = pos.len();
     let mut par: Vec<usize> = (0..segments.len()).collect();
@@ -221,15 +249,16 @@ pub fn kl_bridges(
     let flanking = |range: (usize, usize)| -> BTreeSet<usize> {
         let (a, b) = range;
         let mut out = BTreeSet::new();
-        // Flanking segments within 3 nt of either end of the range.
+        // Flanking segments within 3 nt of either end of the range, in its own unit.
+        let mine = |x: usize| unit.is_none_or(|u| u(x) == u(a));
         for d in 1..=3usize {
-            if let Some(x) = a.checked_sub(d) {
+            if let Some(x) = a.checked_sub(d).filter(|&x| mine(x)) {
                 if let Some(&s) = own.get(&x) {
                     out.insert(s);
                 }
             }
             let x = b + d;
-            if x < n {
+            if x < n && mine(x) {
                 if let Some(&s) = own.get(&x) {
                     out.insert(s);
                 }
@@ -297,8 +326,42 @@ pub fn coax_chains(
         }
         links = set.into_iter().collect();
     }
+    chains_from_links(segments, &links)
+}
+
+/// [`coax_chains`] for an assembly whose units (copies) `unit` names: stacks are walked, and
+/// loops bridged, inside each unit only, so each copy's chains come from its own geometry,
+/// which a rigid placement does not change. No chain runs between units: what a join between
+/// copies exempts is its own contact, read off its declaration by the term that asks
+/// ([`crate::solve::capsule::CapsuleContact::between_copies`]).
+#[must_use]
+pub fn coax_chains_in_units(
+    pos: &Positions,
+    segments: &[Vec<(usize, usize)>],
+    kissing_loops: &[KissingLoop],
+    unit: &dyn Fn(usize) -> usize,
+) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let links = coax_links_in(pos, segments, kissing_loops, true, Some(unit));
+    let within: Vec<KissingLoop> = kissing_loops
+        .iter()
+        .filter(|k| unit(k.fwd_range.0) == unit(k.rev_range.0))
+        .cloned()
+        .collect();
+    let mut set: BTreeSet<(usize, usize)> = links.iter().copied().collect();
+    for b in kl_bridges_in(pos, segments, &within, &links, Some(unit)) {
+        set.insert((b.seg_a, b.seg_b));
+    }
+    chains_from_links(segments, &set.into_iter().collect::<Vec<_>>())
+}
+
+/// Chains from `links` over `segments`: connected components, largest first, plus the
+/// segments that stack with nothing.
+fn chains_from_links(
+    segments: &[Vec<(usize, usize)>],
+    links: &[(usize, usize)],
+) -> (Vec<Vec<usize>>, Vec<usize>) {
     let mut adj: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for &(a, b) in &links {
+    for &(a, b) in links {
         adj.entry(a).or_default().insert(b);
         adj.entry(b).or_default().insert(a);
     }
@@ -375,6 +438,20 @@ mod tests {
         let (chains, unstacked) = coax_chains(&pos, &segs, &[], true, true);
         assert_eq!(chains, vec![vec![0, 1]]);
         assert!(unstacked.is_empty());
+    }
+
+    /// The same two helices as two units (an assembly's copies, 0-7 and 8-15): consecutive
+    /// indices across the units are no strand, so they do not stack.
+    #[test]
+    fn helices_of_two_units_stack_only_through_a_join() {
+        let rows: Vec<Vec3> = (0..16).map(|i| [f64::from(i) * 0.1, 0.0, 0.0]).collect();
+        let pos = Positions::from_rows(&rows);
+        let segs =
+            vec![vec![(0, 7), (1, 6), (2, 5), (3, 4)], vec![(8, 15), (9, 14), (10, 13), (11, 12)]];
+        let unit = |i: usize| i / 8;
+        let (chains, unstacked) = coax_chains_in_units(&pos, &segs, &[], &unit);
+        assert!(chains.is_empty(), "{chains:?}");
+        assert_eq!(unstacked, vec![0, 1]);
     }
 
     /// A step at or beyond the crossover length is not a coaxial continuation.

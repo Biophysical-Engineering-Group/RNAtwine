@@ -94,6 +94,16 @@ its bend, twist and groove phase against a target fragment. Distinct from
 - `stack_rise_change` is the per-stack change in rise per pair, 0.0 (never NaN) for segments
   under two pairs; the axis is `solve::junction::stack_axis`, refitted in each geometry.
 - Close-contact exclusion also covers `(i+1, j-1)` beside each pair `(i, j)`.
+- `barriers` (`solve::barrier`): per term, the records whose conditioning weight is below 1
+  at the scored geometry, which fade toward their worst case. A result with such records is
+  held there by a barrier, not by the physics the term restrains, and the report says so:
+  `conditioning barrier: N record(s) with W < 1 (term: count, lowest reading vs band top; ...)`
+  on the CLI summary of a relax and of a score, and `n_barrier` with one `barrier` row per term
+  in the run file's `[summary]` (absent in files written before 2026-10-17: unmeasured, not
+  zero). The quantity named is the reading lowest against its band's top: a rung's or facing
+  step's perpendicular length, an arm, a pair vector, a stem direction or chord (nm), an axis's
+  `|cos|` or gap, a comb or window conditioning or stem-axis sum (A-form units). A reading that
+  cannot be taken (no axis) counts as 0.
 
 ### `analysis/ab.rs`
 
@@ -273,23 +283,27 @@ splayed, partly zipped loop as closed.
 - `TemplateEntry`: two `(strand, offset)` sites and a rest in nm, strand `i` or `j`, offset
   from the start of the loop (index-free). A 6-bp coarse template has 16 entries: 6 rungs and
   two diagonal sets of 5, asymmetric to encode handedness.
-- **Phase gate** (`opts.phase_gate`): a loop whose halves have not met gets rungs only
-  (distance restrained, relative phase free), so the halves rotate into register rather than
-  dock rigidly. One rule for a loop within a copy and a join between copies: met or not met,
-  judged on the rungs (`template_is_connected`), nothing else. The halves are read where the solve starts (`opts.phase_gate_at`: a supplied
-  start, an assembly's placed start, else the built geometry), and the loops gated are on
-  `RelaxationCase::phase_free_loops` and the report's `phase gate` line. Read on the build, an
-  assembly's placement met one join of a ring and not the next, so two of three joins kept
-  rungs only through every stage; the final crossover stage starts from the first stage's
-  result, where they have met, and now cages them whole.
+- **Phase gate** (`opts.phase_gate`): a schedule, not a term of the energy. In a run's first
+  solve, a loop whose halves have not met where the solve starts gets rungs only (distance
+  restrained, relative phase free), so the halves rotate into register rather than dock
+  rigidly. One rule for a loop within a copy and a join between copies: met or not met, judged
+  on the rungs (`template_is_connected`), nothing else. The halves are read where the solve
+  starts: the coordinates it is given (`session::PhaseGate::Start`,
+  `CaseOptions::phase_gate_at`), else the build's own start (an assembly's placed start, else
+  the built geometry). The final solve of every run has no gate (`session::PhaseGate::Off`): under `xo_stage`
+  the final crossover stage, without it a final solve from the first solve's result whenever
+  the gate held a loop. Every cage is therefore whole in the energy a run minimizes and a score
+  evaluates. The loops the first solve held are `Solved::phase_scheduled` and the report's
+  `phase gate` line.
 - **Half-declared entries** are not an error: a loop with no partner takes no cage, register,
   formed test or pull and never becomes a `KissingLoop`. Each is classified against the
   dot-bracket on `RelaxationCase::unpaired_loops`: `External` (range not bracket-paired, the
   ordinary case) or `PartnerInStructure` (the model omits an interaction the dot-bracket
   declares; the report says so). No partner is invented.
 - **Termination.** `abnormal` after zero iterations carries no `ITERATION LIMIT` text.
-  L-BFGS-B also reports `abnormal` when started at a stationary point, so
-  `Termination::classify` reads the gradient: `abnormal` with a small gradient is converged.
+  `Termination::classify` reads the gradient first: `converged` is |g|_inf at or below the
+  gradient stop (`lbfgs::GRAD_STOP_PN`, 1e-3 pN) at exit, whatever the exit; above it the
+  label is the exit's (`iteration_cap`, `stalled`, `abnormal`) ([numerics.md](numerics.md)).
 
 ### `model/loop_roles.rs`: which loops close
 
@@ -522,10 +536,15 @@ A declaration in `kl_family` (`KEY:aKL` or `KEY:hih`, comma-separated; a loop ke
 join's own key) decides a loop whatever its context. A declaration the halves contradict is
 refused: an aKL whose halves have the hand-in-hand shape, or a hih whose halves both lie in aKL
 bulges or that lacks a hairpin half. Loops of six and seven pairs keep the entry for their
-length, because each length has one member and the bKL has its own classifier. The placement
+length, because each length has one member and the bKL has its own classifier. A declaration is
+never dropped: an aKL or hih declared on a loop of five pairs or more is refused (both describe
+four pairs), as is one declared on a join on the plain duplex register (an inverted cap, or
+`assembly_join_duplex`). A declared loop is left out of the bKL classifier, so it takes its
+family or is refused. Under any template but `motif` a declaration of any family is refused at
+the build, since no library family is caged there. The placement
 walk chooses a join's register template the same way, on the tile's stems. With the flag off,
 every loop of four pairs or fewer takes the aKL, as by length. Under any template but `motif`
-the flag is inert. The report's `four-pair loops` line names each loop's family and how it was
+the context flag is inert. The report's `four-pair loops` line names each loop's family and how it was
 chosen (`by context` or `declared`). *In the code:* `kl_library::select`, `ContextGrid`,
 `Selection`, `parse_declarations`, `refusal`, `kl_context::is_akl_half`,
 `kl_context::is_hih_strand_half`, `kl_context::is_hih_hairpin_half`.
@@ -992,7 +1011,11 @@ terminal pairs; `u2` points outward the other way, so a symmetric bend gives `s 
 direction uses `NSTEP` (4) steps inward; a shorter stem is omitted, not guessed. Sites are
 built for closing loops only (`closing_loops`): an open loop's chord is the gap to its
 partner, and balancing the stems on it swings them toward each other. A degenerate
-site reports `NaN` from `imbalances`, not zero. Each midpoint receives half the vector
+site reports `NaN` from `imbalances`, not zero. Each of the three vectors conditions the signal:
+a smoothstep taper on each length (0 at `BEND_BALANCE_COND_LO_NM` = 0.05 nm, 1 at
+`BEND_BALANCE_COND_HI_NM` = 0.20 nm, twist's thresholds) fades the site toward its worst case,
+`e_max = k (2 + |target|)^2 / 2` (the signal spans `[-2, 2]`), so a collapsed stem direction
+or chord is a barrier, never an escape (until 2026-10-17 a vector under 1e-9 nm cost nothing). Each midpoint receives half the vector
 derivative. `K_BEND_BALANCE` is in [physics.md](physics.md). The long bond at the KL-stem seam
 comes from `kl_release_flank` plus the linker rest (`solve::kllinker`), not from this term.
 
@@ -1033,6 +1056,25 @@ synthetic helix index).
   straight helix the new pairs sit beyond contact and carry no energy; a pair already closer
   as drawn is floored at its drawn separation, like every other pair. The report's `capsule
   chains` line counts the pairs added. Legacy set: off.
+- **Between the copies of an assembly, from the joins only.** The term is one function of the
+  coordinates whatever the copies' placement. Within a copy, floors and coaxial chains are read
+  from that copy's own geometry, which a rigid placement does not change: two placements of
+  one ring agree in every term within 1e-12 relative, not to the bit
+  (`the_same_coordinates_score_the_same_in_every_term_whatever_the_placement`).
+  Coaxial chains are walked, and loops bridged, inside each copy only
+  (`coaxstack::coax_chains_in_units`): two consecutive indices in different copies are no stack,
+  and no chain runs from copy to copy, so no group exempts one copy's capsules from another's.
+  Between copies the declared joins decide. A pair the join defines is floored at its
+  separation on the join's seat (`assembly::JoinPlan::seat_nm`: the one copy's rows moved to
+  where the join's motif seats them on the other's): two helix capsules, each of one copy, that
+  hold the two sides of one join (`JoinHalves::owns`: its halves, `JOIN_CONTACT_FLANK_NT` flanks
+  and nick partners), which are the helices stacked across it, and a pair with a joined loop's
+  interface capsule (one covering two copies a join connects). A free-strand capsule of one copy
+  against another copy's capsule takes the full contact distance, at a join as anywhere: the
+  seat places a flank where the drawn tile has it, which the join does not define. Every other
+  pair between copies takes its full contact distance, as
+  a floor read from any arrangement of two copies would make their overlap free
+  (`CapsuleContact::between_copies`, the report's `capsule floors` line).
 
 **Caged-motif envelopes (`motif_capsule`, off).** A caged motif is not a helix, so it is
 covered only by free-strand capsules, which inherit the coaxial chain of the helix they
@@ -1167,6 +1209,24 @@ formed loops.
   155.9 deg angle). `E = cap (1 - exp(-x))`, `x = 0.5 k d^2 / cap`: harmonic for small `d`,
   saturating at `cap`, a stacking free energy (3.4 kcal/mol), what a crossover can give up. The
   gradient inherits `exp(-x)`, so a saturated crossover exerts almost no force.
+- **A collapsed arm is a barrier** (`CrossoverAngle::accumulate`, since 2026-10-17). Where an
+  arm - the step from the junction's centroid to a far centroid - vanishes, the angle takes
+  every value within a vanishing displacement and reverses across it; the record was skipped
+  below 1e-9 nm (energy 0), and a 24-tile tube's relax had parked an arm there, its energy 0 at
+  the point and 25,060 pN*nm 1e-6 nm away. Each record is now `E = W E(theta) + (1 - W) e_max`:
+  `W` the product of smoothstep (C1) tapers on the two arm lengths, 0 at and below
+  `XO_ARM_COND_LO_NM` = 0.05 nm and 1 at and above `XO_ARM_COND_HI_NM` = 0.20 nm (twist's
+  thresholds), and `e_max` the record's energy at the angle farthest from its rest or band
+  (`CrossoverAngle::e_max`), so a degenerate reading is a barrier, never an escape. Both
+  instances (crossover and the centroid kl_coax) carry it; at `W = 1` the record is untapered
+  bit for bit.
+- **The kl_coax axis form** (`KlAxisTerm`, `kl_coax_axis`, adopted) reads each stem's axis as
+  the sum of the cross products of consecutive rung differences (`stem_axis`). Where they cancel
+  or vanish (an untwisted stem) the axis is not determined; the record was skipped below
+  1e-12 nm^2. Each stem axis is now conditioned on its mean cross product in A-form units, the
+  curvature windows' quantity, with their thresholds (`AXIS_COND_LO` / `AXIS_COND_HI`, one and
+  five thermal twist fluctuations), and the record fades toward its worst case at the angle
+  farthest from its rest (`KlAxisTerm::e_max`).
 - **The cap is optional per instance.** `crossover_uncapped` (on, adopted with `axis_bend`)
   selects the pure quadratic for the crossover instance only: `build_solve_model` passes
   `Some(KL_COAX_CAP_KCAL)` (3.4) at the `kl_coaxial_term` site and reads the flag only at the
@@ -1216,17 +1276,33 @@ Curl restrains a helix's roll about its own axis (where on the circumference a c
 leaves) harmonically at the built azimuth, so designed curvature is free; propeller stays
 comparatively free (`propeller_scale` well below curl's).
 
-**The frozen-axis gradient must not be "fixed".** `CurlTerm::energy_gradient` refits every
-record's axis once, freezes it, and central-differences only the four flanking nucleotides per
-record (batched per slot and coordinate across records; where a nucleotide appears in two
-records' same slot the batched form accumulates the shared derivative twice, which is
-preserved). It is the exact derivative of the frozen-axis energy (`e_batch`) and only an
-approximation of `CurlTerm::energy`, which refits per evaluation. An analytic axis-tracking
-gradient would descend a different path and change every result. `h = 1e-5`: the energy is a
-wrapped arctangent, and at 1e-6 cancellation outweighs the truncation saved. On some designs
-`curl_term = true` stalls where `false` converges; do not change the default to work around it:
-`curl_polish` continues a stalled final relax with the exact gradient
-(`accumulate_consistent`), and a relax that converges never runs it.
+**The gradient is the energy's own** (`CurlTerm::accumulate_analytic`, since 2026-10-17). Each
+record's axis is refitted per evaluation and differentiated through its fit: the azimuth is a
+rotation about the axis, and the axis is the null right singular vector `v3` of the midpoint
+second differences `E`, whose first-order change is `dv3 = sum_k v_k (v_k^T dM v3) / (l3 - l_k)`
+for `M = E^T E` and its eigenvalues `l`; the derivative is carried from the second differences
+to the midpoints and so to every nucleotide of stack A. It diverges as `l2` meets `l3`, which
+the gap taper below prevents (the record reaches its worst case before), and the conditioning
+weight's own derivative completes it. Checked against central differences of `CurlTerm::energy` below 1e-6
+of the gradient norm, inside the tapers too. A record the closed form cannot fit (a mean-step or
+boxcar fallback, degenerate stacks only) is central-differenced.
+
+*Why it changed.* Until 2026-10-17 the gradient froze each record's axis per call and
+central-differenced only the four flanking nucleotides (batched per slot and coordinate, a
+nucleotide in two records' same slot accumulating twice), as the Python did: the exact
+derivative of the frozen-axis energy (`e_batch`) and only an approximation of
+`CurlTerm::energy`. This document said it must not be "fixed", since an axis-tracking gradient
+descends another path and changes every result. The gradient check
+(`SPEC_gradient_defects_2026-10-17`, defect b) found it the one term whose gradient disagreed
+with its energy at every relaxed or displaced geometry of every design with curl, and the solve
+cannot reach the gradient stop where that disagreement is what is left; C.G. chose to fix it in
+batch 4 (2026-10-17), for every flag set: one consistent gradient serves the adopted and the
+legacy set alike (the legacy references were refreshed with it). The frozen path is kept,
+unchanged, as the opt-in setting `curl_frozen_axis` (off in every shipped set), for comparison
+with the Python and for the frozen-axis tests (`h = 1e-5` there: the energy is a wrapped
+arctangent, and at 1e-6 cancellation outweighs the truncation saved). `curl_polish` continues a
+stalled final relax with the exact central difference (`accumulate_consistent`) under
+`curl_frozen_axis` only; otherwise it has nothing to switch.
 
 - `K_CURL` = 1400 pN*nm/rad^2, calibrated from base stacking, substantially stiffer than
   `K_PROPELLER`. Do not raise it without checking a kissing loop can still close.
@@ -1236,6 +1312,29 @@ wrapped arctangent, and at 1e-6 cancellation outweighs the truncation saved. On 
   midpoints (`MIN_EXACT_MIDPOINTS`). A straight run falls back to the mean step. On deformed
   structures it needs >= 8 midpoints to stay within ~2 deg, hence `MIN_AXIS_BP` = 8 on both
   flanking stacks; other modules' floors are separate.
+- **Where a reading is not determined the record is priced at its worst case**
+  (`CurlTerm::priced`): `E = W e + (1 - W) e_max`, the harmonic energy `e` faded by the
+  record's conditioning `W` toward `e_max = k pi^2 / 2` (times the record's weight), its energy
+  at a half-turn, so a degenerate reading is a barrier, never an escape. `W` is the product of
+  three C1 smoothstep weights. The axis's (`exact_axis_weighted`): the null direction carries no
+  sign; the mean step gives it one, and within `CURL_SIGN_COND_LO` = 0.1 of perpendicular to
+  the mean step (`|cos|`) that sign, and the azimuth's with it, flips; where the two smallest
+  singular values cross the null direction swaps with the other, and the axis turns through
+  ~90 deg in one step. Tapers on `|cos|` (0 at `CURL_SIGN_COND_LO`, 1 at `CURL_SIGN_COND_HI` =
+  0.5) and on the relative gap `1 - sigma_3/sigma_2` (0 at `CURL_GAP_COND_LO` = 0.03, 1 at
+  `CURL_GAP_COND_HI` = 0.15); each was an energy jump the gradient check found on a 24-tile tube.
+  The azimuth's (`facing_weight`): where the facing step between the two pairs' midpoints, or
+  the flanking rung on A, has no length perpendicular to the axis the azimuth takes every value
+  within a vanishing displacement; a taper on each perpendicular length (0 at
+  `CURL_FACING_COND_LO_NM` = 0.05 nm, 1 at `CURL_FACING_COND_HI_NM` = 0.20 nm, twist's rung
+  thresholds). An exact-gradient relax of the legacy Nanopore_8H_bKL fixture had collapsed one
+  record's facing step from 1.23 nm (built) to 4.9e-7 nm, where its energy rose from 2.5e-13 to
+  2,576 pN*nm within 1e-5 nm. At their built and relaxed geometries every record of the
+  dev-test fixtures and the references, and of the regression set outside three 24-copy chains
+  and the 24-tile tube, reads `|cos|` >= 0.83 and gap >= 0.27, and every record facing >= 0.26 nm
+  and rung >= 0.41 nm; every record of the deposits 7PTL/7PTK/7PTQ/7PTS reads 0.88, 0.53, 0.90 nm
+  and 0.98 nm. None of those is tapered (weight 1 is the untapered record bit for bit); below
+  the axis tapers' tops read only records of the three chains and the tube.
 - `azimuth` projects both vectors perpendicular to the axis: a pure roll, unaffected by
   propeller or axial sliding. `curl_pairs` stores `axis_nt` so the gradient knows every
   coordinate the observable depends on.
@@ -1321,8 +1420,13 @@ has a noise floor of 14.7 deg/step, its whole median.
 `g_t+1` is the local twist, so the window axis is defined only while the duplex is wound; as
 the twist passes zero the cross product reverses and the reading jumps to 180 deg/step (on a
 12-bp stack at 8 deg twist per step, moving one site 0.02 nm does it). `AXIS_COND_LO` /
-`AXIS_COND_HI` taper each axis estimate to zero before that, on `|g_t x g_t+1|` in units of
-`AXIS_CROSS_AFORM_NM2` = 0.166565 nm^2 (A-form reads 1.0). The band sits on the thermal twist
+`AXIS_COND_HI` taper each axis estimate's weight to zero before that, on `|g_t x g_t+1|` in
+units of `AXIS_CROSS_AFORM_NM2` = 0.166565 nm^2 (A-form reads 1.0), and a window's energy fades
+with the product of its weights toward its worst case, `W E + (1 - W) e_max`, `e_max` its
+energy at the largest reading its window can give (a half-turn between its end combs over its
+baseline; `CurvatureTerm::e_max`, `AxisBendTerm::e_max` the farther of zero and that from its
+rest): an untwisted window is a barrier, never an escape (until 2026-10-17 it cost nothing). A
+window `window_axes` finds no axis for at all is priced at `e_max` too. The band sits on the thermal twist
 fluctuation `sqrt(kT h / C_TORSION)` = 3.0372 deg/step: zero weight at one fluctuation of twist
 (conditioning 8.670e-4), full weight at five (0.106557). The smoothstep taper carries its own
 gradient (`scatter_weight_gradient`), so energy and gradient agree. At built geometry no
@@ -1619,11 +1723,18 @@ effective propeller (`CURL_TO_PROPELLER_RATIO`).
   crossover's own rung), not between stack centroids; among the `SHAFT_CANDIDATES` (64) closest,
   both pair vectors must be transverse to it (`TRANSVERSE_MIN_DEG`), else the crossover is left
   unrestrained rather than restrained on an ill-conditioned angle.
+- **A record whose angle is not determined is a barrier** (`PropellerTerm::cond_weight`, since
+  2026-10-17). Where a pair vector turns onto the shaft, or the live shaft's two midpoints meet,
+  the angle takes every value within a vanishing displacement; the record was priced 0 below
+  1e-9 nm. A smoothstep taper on each of those lengths (0 at `PROPELLER_COND_LO_NM` = 0.05 nm,
+  1 at `PROPELLER_COND_HI_NM` = 0.20 nm, twist's thresholds) now fades it toward its worst case,
+  a quarter-turn from rest (`PropellerTerm::e_max`); the central difference carries the
+  weight's derivative.
 - `phi` folds onto `(-90, 90]`, since a pair vector's sense depends on which strand is listed
   first.
 - The gradient is a central difference over the four defining nucleotides with the axis fixed at
   construction (`rec.axis`), so it agrees with the exact derivative to truncation error (no
-  frozen-axis approximation, unlike curl).
+  frozen-axis approximation, unlike curl under `curl_frozen_axis`).
 - A shaft fixed at construction is a lab-frame vector: a rigid rotation of the whole structure
   changes every record's angle, and so the energy, and each crossover is held to its built
   orientation in space. `propeller_live_shaft` reads the shaft each evaluation as the vector
@@ -1720,8 +1831,26 @@ undertwist side; the branch is C1 at zero. The deviation is wrapped before squar
 
 **The two observables** (`TwistAxis`, flag `twist_axis`). Both project the two rung vectors
 perpendicular to a unit chord `uhat` and read `phi = atan2(uhat . (v1 x v2), v1 . v2)`
-(`phi_and_grad`; a degenerate step with perpendicular rung under `TWIST_DEGENERATE_PERP_NM`
-= 0.005 nm exerts no force, since the force direction is undefined there, not merely large).
+(`phi_and_grad`).
+
+**Conditioning.** The read is undefined when either rung lies along the chord or the chord
+collapses, and its gradient grows as `1/|v_perp|` at a rung and as `1/|u|` at the chord ends. So
+each step carries a weight, the product of three smoothstep tapers (C1), one on each rung's
+component perpendicular to the chord and one on the chord's length: 0 at and below
+`TWIST_COND_LO_NM` = 0.05 nm, 1 at and above `TWIST_COND_HI_NM` = 0.20 nm. The step's energy
+is `weight * E(d) + (1 - weight) * e_max`, faded toward its worst case `e_max` (its energy a
+half-turn from the built twist on the costlier side, `TwistTerm::e_max`), and its gradient
+`weight * E'(d) * d(phi) + (E(d) - e_max) * d(weight)`; at weight 0 it is `e_max` and exerts no
+force - a degenerate read is a barrier, never an escape (until 2026-10-17 it cost nothing,
+which a relax can exploit) - and at weight 1 it is the untapered step bit for bit. Each vector
+is tapered on its own, so a rung along the chord is not held up by a long partner (the product
+of the two perpendicular lengths, the rule before 2026-10-17, was: 0.003-0.018 nm rungs under
+~0.9 nm partners passed it on three 24-copy chains and their gradient disagreed with the
+energy). The thresholds sit below every healthy rung (0.328 nm at least) and chord (0.248 nm)
+over 136,632 rungs of the regression set and the dev-test fixtures at their relaxed, built and
+relaxed + 0.05 nm geometries; tapered are the rungs turned onto the chord on the 24-copy chains,
+a 24-tile tube and one fixture (down to 0.001 nm), and collapsed chords (a synthetic hih ring's
+start, 5e-11 nm). Checked against central differences across the band, both ways.
 
 - `midpoint` (legacy): the chord between the step's own rung midpoints, tilted by the midpoint
   spiral, reading 37.2 deg/step on built stems whose true twist is 32.3 (`TWIST_OBS_GAIN` =

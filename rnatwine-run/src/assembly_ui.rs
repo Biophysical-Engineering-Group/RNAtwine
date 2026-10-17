@@ -73,8 +73,8 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// The `[assembly]` block this layout means, or `None` for the identity. Copy loop outer,
-    /// site loop inner. Both ends of a join name the same site (or its partner): copy `k`'s
+    /// The `[assembly]` block this layout means, or `None` for the identity, its joins in the
+    /// canonical order ([`AssemblySpec::sort_joins`]). Both ends of a join name the same site (or its partner): copy `k`'s
     /// forward half pairs copy `k + 1`'s reverse half of the same loop, the design's own pairing
     /// moved between copies, or copy `k + 1`'s forward half copy `k`'s for a site in
     /// [`Self::reversed`].
@@ -92,12 +92,15 @@ impl Layout {
                     &self.promoted,
                     &self.partners,
                 );
-                return Some(AssemblySpec {
+                let mut spec = AssemblySpec {
                     copies: self.copies,
                     joins,
                     lattice: None,
                     pivots: Vec::new(),
-                });
+                    per_copy: Vec::new(),
+                };
+                spec.sort_joins();
+                return Some(spec);
             }
         };
         let mut joins = Vec::with_capacity(steps * self.promoted.len());
@@ -111,7 +114,16 @@ impl Layout {
                 });
             }
         }
-        Some(AssemblySpec { copies: self.copies, joins, lattice: None, pivots: Vec::new() })
+        // In the canonical order a parsed spec carries, so the panel's list and the file's agree.
+        let mut spec = AssemblySpec {
+            copies: self.copies,
+            joins,
+            lattice: None,
+            pivots: Vec::new(),
+            per_copy: Vec::new(),
+        };
+        spec.sort_joins();
+        Some(spec)
     }
 }
 
@@ -122,10 +134,12 @@ impl Layout {
 pub fn infer(spec: &AssemblySpec) -> Option<Layout> {
     // Sites in order of first appearance, from joins naming one site at both ends; a site may
     // pair with a different one on the next copy, but always the same one. A site's first join
-    // (copy 0 and copy 1 in the generated order) says which way round it runs.
+    // between neighbouring copies (not a ring's wrap, which the canonical order can put first)
+    // says which way round it runs.
     let mut promoted: Vec<String> = Vec::new();
     let mut partners = std::collections::BTreeMap::new();
     let mut reversed = BTreeSet::new();
+    let mut read: BTreeSet<String> = BTreeSet::new();
     for j in &spec.joins {
         match partners.get(&j.a.site) {
             Some(p) if p != &j.b.site => return None,
@@ -134,9 +148,10 @@ pub fn infer(spec: &AssemblySpec) -> Option<Layout> {
         partners.insert(j.a.site.clone(), j.b.site.clone());
         if !promoted.iter().any(|s| s == &j.a.site) {
             promoted.push(j.a.site.clone());
-            if j.a.copy == j.b.copy + 1 {
-                reversed.insert(j.a.site.clone());
-            }
+        }
+        let neighbours = j.a.copy + 1 == j.b.copy || j.a.copy == j.b.copy + 1;
+        if neighbours && read.insert(j.a.site.clone()) && j.a.copy == j.b.copy + 1 {
+            reversed.insert(j.a.site.clone());
         }
     }
     partners.retain(|a, b| a != b);

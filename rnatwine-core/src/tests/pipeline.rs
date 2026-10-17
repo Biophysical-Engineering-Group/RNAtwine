@@ -316,6 +316,7 @@ fn sticky_end_dimer_with(m: usize, n: usize, opts: &CaseOptions) -> Result<Relax
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let popts =
         PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
@@ -382,7 +383,7 @@ fn move_copy_1(pos: &Positions, l: usize, deg: f64, about: [f64; 3], shift: [f64
 #[test]
 fn a_duplex_joint_meets_its_two_stems_and_is_read_seated_when_it_starts_apart() {
     let case = sticky_end_dimer(10, 6).expect("build");
-    let l = case.assembly.as_ref().expect("an assembly").copy_nt;
+    let l = case.assembly.as_ref().expect("an assembly").design_nt();
     let p0 = case.pos_built.clone();
     let js = joint_stack(&case, &p0, &[]).expect("a duplex joint");
     assert_eq!(js.joints.len(), 1);
@@ -410,7 +411,7 @@ fn a_join_the_phase_gate_reads_open_is_left_unstacked_until_it_forms() {
     // Where the solve starts with copy 1 swung off the join, the gate gives the join rungs only,
     // and its stack records wait with its cage; seated, the same join is stacked.
     let seated = sticky_end_dimer(10, 6).expect("build");
-    let l = seated.assembly.as_ref().expect("an assembly").copy_nt;
+    let l = seated.assembly.as_ref().expect("an assembly").design_nt();
     let apart = move_copy_1(&seated.pos_built, l, 40.0, [0.0, 0.0, 3.0], [2.0, -1.0, 4.0]);
     let opts = CaseOptions { phase_gate_at: Some(apart), ..CaseOptions::new() };
     let open = sticky_end_dimer_with(10, 6, &opts).expect("build");
@@ -431,7 +432,7 @@ fn a_two_copy_duplex_join_is_left_a_helix_of_its_own_with_the_join_stack_off() {
     {
         let want = f64::from_bits(bits);
         let mut off = sticky_end_dimer(10, n).expect("build");
-        let l = off.assembly.as_ref().expect("plan").copy_nt;
+        let l = off.assembly.as_ref().expect("plan").design_nt();
         let pos = move_copy_1(&off.pos_built, l, 4.0, [0.0, 0.3, 4.0], [0.02, -0.03, 0.01]);
         let mut so = AssemblyState::default();
         build_solve_model(&mut off, &flags, &mut so).expect("solve model");
@@ -465,6 +466,7 @@ fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let popts =
         PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
@@ -485,7 +487,7 @@ fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
     assert_eq!(sa.n_seam_stack_joint, 2);
     assert_eq!(sb.n_seam_stack, 2, "the drawn duplex's two nicks are design seams");
     // Copy 1 turned and tilted against copy 0, so every record across the nicks is loaded.
-    let l = joined.assembly.as_ref().expect("plan").copy_nt;
+    let l = joined.assembly.as_ref().expect("plan").design_nt();
     let pos = move_copy_1(&joined.pos_built, l, 4.0, [0.0, 0.3, 4.0], [0.02, -0.03, 0.01]);
     let energy = |t: &mut dyn Term| {
         let mut g = vec![0.0; 3 * pos.len()];

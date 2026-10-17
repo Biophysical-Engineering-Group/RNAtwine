@@ -298,7 +298,7 @@ fn d_unit_dot(u_hat: Vec3, u_len: f64, t: Vec3) -> Vec3 {
 /// Smoothstep taper on one axis estimate's conditioning, and its derivative: C1 at
 /// [`AXIS_COND_LO`] and [`AXIS_COND_HI`], so a window entering or leaving the band moves
 /// the energy and gradient continuously.
-fn cond_taper(r: f64) -> (f64, f64) {
+pub(crate) fn cond_taper(r: f64) -> (f64, f64) {
     if r <= AXIS_COND_LO {
         return (0.0, 0.0);
     }
@@ -386,6 +386,22 @@ pub(crate) fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes>
         clen[t] = n;
     }
     Some(WindowAxes { rung, g, ahat, alen, cond, taper, dtaper, chat, clen, weight })
+}
+
+/// Windows at a conditioning barrier, for the curvature wall and the axis bend alike: each
+/// window's smallest axis conditioning against [`AXIS_COND_HI`] (0 where it has no axis).
+pub(crate) fn window_barrier(
+    term: &'static str,
+    windows: &[CurvWindow],
+    pos: &Positions,
+) -> Option<crate::solve::barrier::BarrierCount> {
+    let mut t = crate::solve::barrier::BarrierTally::new(term);
+    for w in windows {
+        let c = window_axes(pos, w)
+            .map_or(0.0, |a| a.cond[..w.n_bp - 2].iter().copied().fold(f64::INFINITY, f64::min));
+        t.record(&[("window_cond_aform", c, AXIS_COND_HI)]);
+    }
+    t.finish()
 }
 
 /// Curvature of one window, radians PER STEP, or `None` at a degenerate window: the angle
@@ -657,22 +673,51 @@ impl CurvatureTerm {
         (e, g)
     }
 
-    /// Energy, writing the gradient into a zeroed `3N` buffer.
+    /// Windows at a conditioning barrier ([`crate::solve::barrier`]): an axis estimate under
+    /// [`AXIS_COND_HI`] A-form units.
+    #[must_use]
+    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        window_barrier("curvature", &self.windows, pos)
+    }
+
+    /// Window `idx`'s worst-case energy: at the largest reading its window can give, a
+    /// half-turn between its end combs over its baseline.
+    #[must_use]
+    pub fn e_max(&self, idx: usize) -> f64 {
+        let phi = std::f64::consts::PI / self.windows[idx].baseline_steps() as f64;
+        wall_energy(phi, self.k, self.thr_i[idx], self.ceil_i[idx], self.e_ceil).0
+    }
+
+    /// Energy, writing the gradient into a zeroed `3N` buffer. A window whose axes are not
+    /// determined fades toward its worst case ([`Self::e_max`]): a degenerate reading is a
+    /// barrier, never an escape.
     pub fn accumulate(&self, pos: &Positions, grad: &mut [f64]) -> f64 {
         let mut e_tot = 0.0;
         for (idx, w) in self.windows.iter().enumerate() {
-            let Some(a) = window_axes(pos, w) else { continue };
+            let Some(a) = window_axes(pos, w) else {
+                // No axis at all: the worst case, no force.
+                e_tot += self.e_max(idx);
+                continue;
+            };
             let phi = curvature_from_axes(&a, w);
             let (e, de_dphi) =
                 wall_energy(phi, self.k, self.thr_i[idx], self.ceil_i[idx], self.e_ceil);
-            // Weighted by the conditioning taper, and the weight carries its own
-            // gradient: the window's energy is `weight(x) * E(phi(x))`.
+            // Weighted by the conditioning taper and faded toward the worst case, and the
+            // weight carries its own gradient: the window's energy is
+            // `weight(x) * E(phi(x)) + (1 - weight(x)) * e_max`.
             let wt = a.weight();
-            e_tot += wt * e;
+            let de_dw = if wt == 1.0 {
+                e_tot += e;
+                e
+            } else {
+                let e_max = self.e_max(idx);
+                e_tot += wt * e + (1.0 - wt) * e_max;
+                e - e_max
+            };
             if wt > 0.0 {
                 scatter_gradient(&a, w, wt * de_dphi, grad);
             }
-            scatter_weight_gradient(&a, w, e, grad);
+            scatter_weight_gradient(&a, w, de_dw, grad);
         }
         e_tot
     }

@@ -273,6 +273,7 @@ fn a_join_between_copies_is_chosen_by_the_context_of_its_two_halves() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let on = PlacementOptions { kl_context_select: true, ..PlacementOptions::default() };
     let (_, plan) = replicate(&tile(AKL_DB, &[AKL_LOOP]), &spec, on).expect("an aKL join");
@@ -434,6 +435,7 @@ fn a_ring_of_five_joined_bulge_to_hairpin_is_built_on_the_hih_and_solved_as_an_e
     }
     let n = 5;
     let spec = AssemblySpec {
+        per_copy: Vec::new(),
         copies: n,
         joins: (0..n)
             .map(|k| Join {
@@ -465,7 +467,10 @@ fn a_ring_of_five_joined_bulge_to_hairpin_is_built_on_the_hih_and_solved_as_an_e
     let sym = st.symmetry.expect("solved as a ring");
     assert_eq!(sym.copies, n, "{sym:?}");
     // The turn between copies is a whole multiple of 360/5 (the synthetic tile's walk winds
-    // twice), and the copies are modeled alike.
+    // twice), and the copies are modeled alike: every term, twist included, at the start the
+    // first solve takes. There a whole-stack chord of each copy is 5e-11 nm long; the twist
+    // read about it is not priced (`TWIST_COND_LO_NM`), so its gradient no longer magnifies
+    // rounding between copies.
     let steps = sym.turn_deg / 72.0;
     assert!((steps - steps.round()).abs() < 1e-6 && steps.round() != 0.0, "{sym:?}");
     assert!(sym.gradient_asymmetry < 1e-6 && sym.cause.is_none(), "{sym:?}");
@@ -652,6 +657,7 @@ fn a_ring_of_five_seven_pair_joins_declared_aform_builds_solves_as_a_ring_and_cl
     use crate::model::assembly::{AssemblySpec, Join, JoinSite, PlacementOptions};
     let n = 5;
     let spec = AssemblySpec {
+        per_copy: Vec::new(),
         copies: n,
         joins: (0..n)
             .map(|k| Join {
@@ -696,8 +702,11 @@ fn a_ring_of_five_seven_pair_joins_declared_aform_builds_solves_as_a_ring_and_cl
     let steps = sym.turn_deg / 72.0;
     assert!((steps - steps.round()).abs() < 1e-6 && steps.round() != 0.0, "{sym:?}");
     assert!(sym.gradient_asymmetry < 1e-6 && sym.cause.is_none(), "{sym:?}");
-    // Drawn on an A-form strand, the walk seats four joins on the duplex where the solve starts,
-    // and the relax closes all five in register with no hard clash.
+    // Drawn on an A-form strand, the walk seats four joins on the duplex; the solve starts from
+    // the walk moved onto the exact ring, and the gate reads it there, so every join is gated
+    // alike and the copies are modeled alike. The relax closes all five alike, each at its gap,
+    // with no hard clash. (Gated on the walk, only the closing join was held: the run ended
+    // at 3829.37 pN nm with the twist met; held alike it ends at 204.19, about 9 deg off.)
     let mut t = bh7_sites();
     let rows: Vec<[f64; 3]> = (0..BH7_DB.len())
         .map(|i| {
@@ -710,10 +719,14 @@ fn a_ring_of_five_seven_pair_joins_declared_aform_builds_solves_as_a_ring_and_cl
     (t.conf.com, t.conf.a1, t.conf.a3) = (com.clone(), com.clone(), com);
     let mut case = crate::model::build::build_case_assembled(&t, &spec, &opts, popts)
         .expect("a ring of A-form joins builds");
-    assert_eq!(case.phase_free_loops.len(), 1, "{:?}", case.phase_free_loops);
+    assert_eq!(case.phase_free_loops.len(), n, "{:?}", case.phase_free_loops);
+    let held: std::collections::BTreeSet<usize> = case.phase_free_loops.values().copied().collect();
+    assert_eq!(held.len(), 1, "each join holds the same entries: {:?}", case.phase_free_loops);
     let flags = crate::config::Flags::adopted();
     let mut st = crate::pipeline::AssemblyState::default();
     let f = crate::pipeline::fold_plain(&mut case, &flags, &mut st, None).expect("relax");
+    let sym = st.symmetry.expect("solved as a ring");
+    assert!(sym.gradient_asymmetry < 1e-6 && sym.cause.is_none(), "{sym:?}");
     let r = crate::analysis::report::check(
         &case,
         &f.relax,
@@ -722,8 +735,69 @@ fn a_ring_of_five_seven_pair_joins_declared_aform_builds_solves_as_a_ring_and_cl
     );
     assert_eq!(f.relax.termination, crate::model::Termination::Converged);
     assert_eq!(r.n_clashes_045, 0);
-    assert_eq!((r.kl.iter().filter(|k| k.formed).count(), r.kl.len()), (n, n), "{:?}", r.kl);
+    assert_eq!(r.kl.len(), n);
+    let tw0 = r.kl[0].twist_error_deg;
     for k in &r.kl {
-        assert!((k.gap_ang - k.gap_target_ang).abs() < 0.1 && k.twist_error_deg < 1.0, "{k:?}");
+        assert!((k.gap_ang - k.gap_target_ang).abs() < 0.1, "{k:?}");
+        assert!((k.twist_error_deg - tw0).abs() < 1e-6 && k.formed == r.kl[0].formed, "{k:?}");
     }
+}
+
+// ─── a declaration is applied or refused, never dropped ─────────────────────────────────
+
+/// Two duplexes with a 6-nt hairpin loop each; loop "1" pairs the two loops' cores (6 pairs).
+const HP6_DB: &str = "((((......))))((((......))))";
+const HP6_LOOP: TileLoop = ("1", (4, 9), (18, 23));
+
+#[test]
+fn a_four_pair_family_declared_on_a_longer_loop_is_refused_with_the_reason_not_dropped() {
+    let l = context(HP6_DB, HP6_LOOP);
+    for (decl, family) in [("1:aKL", "aKL"), ("1:hih", "hih"), ("R:aKL,L:aKL", "aKL")] {
+        let d = parse_declarations(decl).expect("parses");
+        let sel = Selection { context: true, declared: &d, hih: true };
+        let key = if decl.starts_with('R') { "R#0->L#1" } else { "1" };
+        for n in [5, 6, 7] {
+            let why = select(key, n, &l, sel).expect("sized").expect_err(decl);
+            assert!(
+                why.contains(&format!("declared {family} in kl_family"))
+                    && why.contains(&format!("4 pairs or fewer, not {n}")),
+                "{decl} on {n} pairs: {why}"
+            );
+        }
+    }
+    // Undeclared, and declared on the family that fits any length, as before.
+    let none = Declarations::new();
+    let sel = Selection { context: true, declared: &none, hih: true };
+    let p = select("1", 6, &l, sel).expect("sized").expect("by length");
+    assert_eq!((p.source(), p.chosen), ("KL motif", Chosen::Length));
+    let a = parse_declarations("1:aform").expect("parses");
+    let sel = Selection { context: true, declared: &a, hih: true };
+    assert_eq!(select("1", 6, &l, sel).expect("sized").expect("aform").family, Some(Family::Aform));
+    // Sites that disagree are reported on a longer loop too.
+    let d = parse_declarations("R:aKL,L:hih").expect("parses");
+    let sel = Selection { context: true, declared: &d, hih: true };
+    let why = select("R#0->L#1", 6, &l, sel).expect("sized").expect_err("disagree");
+    assert!(why.contains("declare different families"), "{why}");
+}
+
+#[test]
+fn a_build_refuses_a_four_pair_family_declared_on_a_six_pair_loop_and_builds_it_undeclared() {
+    let hp6 = tile(HP6_DB, &[HP6_LOOP]);
+    let plain = build_case_from(&hp6, &CaseOptions::new()).expect("by length");
+    assert_eq!(plain.kl_motif.as_ref().expect("motif").for_loop("1").source, "KL motif");
+    for decl in ["1:aKL", "1:hih"] {
+        let o = CaseOptions { kl_family: decl.into(), ..CaseOptions::new() };
+        let e = build_case_from(&hp6, &o).expect_err(decl).to_string();
+        assert!(e.contains("KL \"1\"") && e.contains("4 pairs or fewer, not 6"), "{decl}: {e}");
+    }
+    // A declaration the coarse templates cannot honour is refused at the build, not dropped.
+    let coarse = CaseOptions {
+        kl_family: "1:aform".into(),
+        kl_template_source: crate::model::build::TemplateChoice::Coarse,
+        kl_weld_motif: false,
+        kl_bkl_motif: false,
+        ..CaseOptions::new()
+    };
+    let e = build_case_from(&hp6, &coarse).expect_err("coarse").to_string();
+    assert!(e.contains("kl_template_source") && e.contains("would be dropped"), "{e}");
 }

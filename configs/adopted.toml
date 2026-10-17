@@ -51,6 +51,10 @@ stall_kick_nm = 0.03
 # Before any kick, a stalled final relax is continued with curl's exact gradient (curl descends a
 # frozen-axis approximation, which is what stalls it where little else is left).
 curl_polish = true
+# Curl's gradient is its energy's own, the axis differentiated through its fit; the Python's
+# frozen-axis approximation is opt-in only, off in every shipped set (2026-10-17). With it off
+# the polish above has nothing to do.
+curl_frozen_axis = false
 # A dimer's conformers solved side by side when each solve takes one core (0: chosen from the
 # model's size and the machine's cores), and one far behind at the end of the rigid-body drive
 # abandoned (2026-09-29).

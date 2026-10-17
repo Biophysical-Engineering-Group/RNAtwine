@@ -176,6 +176,10 @@ pub struct AssemblyState {
     pub n_capsule_chain_pairs: usize,
     /// Capsule floors removed between copies of an assembly.
     pub n_capsule_unfloored: usize,
+    /// Capsule pairs between copies floored at a declared join's seat.
+    pub n_capsule_seated: usize,
+    /// Capsule pairs between copies read at a declared join's seat as its own contact.
+    pub n_capsule_join_own: usize,
     /// Keys of the clasps whose stems the fold softened (`model::clasp`).
     pub clasps: Vec<String>,
     /// Crossover, propeller and curl records softened on those stems.
@@ -241,6 +245,9 @@ pub struct AssemblyState {
     pub start_from_rmsd_nm: Option<f64>,
     /// The start-up stages were skipped: a supplied start under `quick_start`.
     pub quick_start: bool,
+    /// Under `quick_start`, the start-up stages the flags and model would otherwise have run,
+    /// in pipeline order.
+    pub quick_skipped: Vec<&'static str>,
     /// What the KL-diagonal boost delivered, read back off the model; `None` when it did not run.
     pub kl_diag: Option<kld::DiagReport>,
     /// The ring the fold was solved as under `assembly_symmetric`; `None` without it.
@@ -301,8 +308,8 @@ pub struct JointStack {
     pub seams: Vec<stk::CoaxialSeam>,
     /// How many of `seams` are the design's.
     pub n_design_seams: usize,
-    /// Nucleotides in one copy.
-    pub copy_nt: usize,
+    /// Where each copy's nucleotides lie.
+    pub layout: crate::model::assembly::CopyLayout,
 }
 
 impl JointStack {
@@ -326,7 +333,7 @@ impl JointStack {
         };
         let (mut plain, mut framed) = (Vec::new(), Vec::new());
         for r in runs {
-            match stk::seated_frame(p0, &r, &self.joints, self.copy_nt) {
+            match stk::seated_frame(p0, &r, &self.joints, &self.layout) {
                 Some(f) => framed.push((r, f)),
                 None => plain.push(r),
             }
@@ -357,7 +364,6 @@ pub fn joint_stack(
     design_seams: &[stk::CoaxialSeam],
 ) -> Option<JointStack> {
     let plan = case.assembly.as_ref()?;
-    let l = plan.copy_nt;
     let (mut joints, mut segments) = (Vec::new(), case.segments.clone());
     for k in &case.kissing_loops {
         // A join the phase gate reads open where the solve starts takes rungs only, and its
@@ -365,7 +371,7 @@ pub fn joint_stack(
         // stage) reads it met and stacks it.
         if !plan.unstacked_loops.contains(&k.key)
             || !case.restrains(&k.key)
-            || !bld::is_join(k, Some(l))
+            || !bld::is_join(k, Some(&plan.layout))
             || case.phase_free_loops.contains_key(&k.key)
         {
             continue;
@@ -403,7 +409,13 @@ pub fn joint_stack(
     }
     let mut seams = design_seams.to_vec();
     seams.extend(own);
-    Some(JointStack { joints, segments, seams, n_design_seams: design_seams.len(), copy_nt: l })
+    Some(JointStack {
+        joints,
+        segments,
+        seams,
+        n_design_seams: design_seams.len(),
+        layout: plan.layout.clone(),
+    })
 }
 
 /// One curvature-family group: its stack segments, and the frame its built reading is taken on
@@ -841,8 +853,14 @@ pub fn build_solve_model(
     // Must run before any force-capped term creates max_dev.
     if flags.kl_half_rigid {
         // A half-declared site is read from the tile's declaration, so on every copy.
-        let (copies, copy_nt) = case.assembly.as_ref().map_or((1, 0), |a| (a.copies, a.copy_nt));
-        let akl_sites = klmod::akl_site_cores(&case.unpaired_loops, copies, copy_nt);
+        // An assembly's copies each read their own design's sites.
+        let akl_sites = match case.assembly.as_ref() {
+            Some(a) => match a.layout.uniform_len() {
+                Some(l) => klmod::akl_site_cores(&case.unpaired_loops, a.copies, l),
+                None => a.half_site_cores.clone(),
+            },
+            None => klmod::akl_site_cores(&case.unpaired_loops, 1, 0),
+        };
         let rep = klmod::add_kl_half_rigid(
             &mut case.model,
             &p0,
@@ -1052,6 +1070,7 @@ pub fn build_solve_model(
             crate::units::MIN_AXIS_BP,
             cu::CURL_FD_H,
         );
+        t.frozen_axis = flags.curl_frozen_axis;
         t.weights = crate::model::clasp::weights(
             &t.recs.iter().map(|r| Some((r.body_a, r.body_b))).collect::<Vec<_>>(),
             &clasp_stems,
@@ -1368,6 +1387,8 @@ pub fn build_solve_model(
         let (t, n_envelope, n_unfloored) = capsule_term(case, flags, &p0, radius);
         state.n_motif_envelope = n_envelope;
         state.n_capsule_unfloored = n_unfloored;
+        state.n_capsule_seated = t.n_seated_between_copies;
+        state.n_capsule_join_own = t.n_join_contacts;
         state.n_capsule_pairs = t.data.pairs.len();
         state.n_capsule_chain_pairs = t.n_chain_pairs;
         state.motif_capsule_caps = t.motif_caps.clone();
@@ -1388,8 +1409,8 @@ pub fn build_solve_model(
     // Last, over every restraint the blocks above appended.
     if flags.assembly_symmetric && state.ring_closed.is_none() {
         if let Some(a) = case.assembly.as_ref().filter(|a| ring_refusal(a).is_none()) {
-            let (copies, copy_nt) = (a.copies, a.copy_nt);
-            state.ring_closed = Some(ring_close_restraints(&mut case.model, copies, copy_nt)?);
+            let copy_nt = a.layout.uniform_len().expect("ring_refusal takes copies of one length");
+            state.ring_closed = Some(ring_close_restraints(&mut case.model, a.copies, copy_nt)?);
         }
     }
 
@@ -1505,7 +1526,14 @@ pub fn capsule_segments(case: &RelaxationCase, p0: &Positions, min_bp: usize) ->
     let closing = case.closing_loops();
     let kl_pairs: Vec<Vec<(usize, usize)>> = closing.iter().map(|k| k.pairs.clone()).collect();
     let pseudo = cap::segments_with_closable_loops(&case.segments, &kl_pairs, min_bp);
-    let (chains, _unstacked) = cst::coax_chains(p0, &case.segments, &closing, true, true);
+    // An assembly's chains are read inside each copy, so no placement of the copies changes
+    // them; between copies the contact term reads the declared joins.
+    let (chains, _unstacked) = match case.assembly.as_ref().filter(|a| a.copies > 1) {
+        Some(a) => {
+            cst::coax_chains_in_units(p0, &case.segments, &closing, &|i| a.layout.copy_of(i))
+        }
+        None => cst::coax_chains(p0, &case.segments, &closing, true, true),
+    };
     (pseudo, chains)
 }
 
@@ -1562,12 +1590,19 @@ fn capsule_term(
         cap::chain_reach(&ungrouped.data, &pseudo, &linked, cap::CHAIN_OVERLAP_STEPS)
     });
     let mut t = build(Some(groups), reach);
-    // Copies have no drawn separation to floor at: only a rigid placement.
-    let n_unfloored = case
-        .assembly
-        .as_ref()
-        .filter(|p| p.copies > 1)
-        .map_or(0, |plan| t.unfloor_between_copies(plan.copy_nt));
+    // Copies have no drawn separation to floor at, only a placement: a pair between copies is
+    // read at a declared join's seat where the join defines it, else takes its full contact
+    // distance.
+    let n_unfloored = case.assembly.as_ref().filter(|p| p.copies > 1).map_or(0, |plan| {
+        let joins: Vec<_> = plan
+            .joins
+            .iter()
+            .zip(&plan.join_halves)
+            .filter(|(j, _)| j.inter_copy)
+            .map(|(j, h)| (h.clone(), (j.a.copy, j.b.copy, j.seat_nm)))
+            .collect();
+        t.between_copies(&plan.layout, p0, &joins, cap::FLOOR_MARGIN_NM)
+    });
     (t, motifs.len(), n_unfloored)
 }
 
@@ -1838,6 +1873,7 @@ where
     // `quick_start` it is past what the start-up stages do.
     let quick = flags.quick_start && start_from.is_some();
     state.quick_start = quick;
+    state.quick_skipped.clear();
 
     // ── clasp isomers: a named clasp starts with its hairpins turned for its other isomer ──
     // Only on a single copy here; an assembly's copies are turned on the drawn tile before they
@@ -1871,10 +1907,26 @@ where
 
     // ── cyclic symmetry: the ring is fitted to the start as given, which the reduced pre-solves
     // then start from on the ring; they move each copy's bodies on their own, so their result is
-    // put back on the ring below. Every solve after that runs over copy 0.
+    // put back on the ring below. Every solve after that runs over copy 0. Whether the ring
+    // holds, and its turn, are read on the build's own start (an assembly's placement), as the
+    // phase gate reads its loops there, so a supplied start cannot switch the constraint on or
+    // off: only the ring's axis is the start's.
     let mut ring = None;
     if flags.assembly_symmetric {
-        match symmetric_ring(case, &start) {
+        let own = case.assembly.as_ref().and_then(|a| a.start_nm.as_ref()).unwrap_or(&p0);
+        let fitted = match symmetric_ring(case, own) {
+            Some(Ok((built, _))) => match symmetric_ring(case, &start) {
+                Some(Ok((sym, rep))) if sym.turn_deg() == built.turn_deg() => Some(Ok((sym, rep))),
+                Some(Ok((sym, _))) => Some(Err(format!(
+                    "the start's copies are turned {:.1} deg one to the next and the build's {:.1} deg",
+                    sym.turn_deg(),
+                    built.turn_deg()
+                ))),
+                other => other,
+            },
+            other => other,
+        };
+        match fitted {
             Some(Ok((sym, rep))) => {
                 start = sym.symmetrize(&start);
                 ring = Some((sym, rep));
@@ -1883,9 +1935,14 @@ where
             None => {}
         }
     }
+    // Where the fold begins, for the gradient ratio's reference (`ratio_reference`).
+    let start0 = start.clone();
 
     // Staged rigid-body drive, ahead of every continuation: the reduced solve runs on a copy and
     // returns coordinates only; its cage edges are the ones the stiffness continuation scales.
+    if flags.rigid_stage && quick {
+        state.quick_skipped.push("rigid stage");
+    }
     if flags.rigid_stage && !quick {
         let groups = crate::solve::junction::domain_groups(
             &p0,
@@ -1938,6 +1995,9 @@ where
     // ── domain-bend drive ──
     // Stacks and domains come from ONE list (helix_segments at min_bp, then domain_groups over
     // it), so a group index names the helix it is applied to.
+    if flags.dom_bend && quick {
+        state.quick_skipped.push("domain-bend drive");
+    }
     if flags.dom_bend && !quick {
         let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
         let groups =
@@ -1960,7 +2020,7 @@ where
         // index range. Empty without an assembly.
         let copies: Vec<Vec<usize>> = match &case.assembly {
             Some(a) if flags.dom_bend_copy_domain && a.copies > 1 => {
-                (0..a.copies).map(|k| (k * a.copy_nt..(k + 1) * a.copy_nt).collect()).collect()
+                (0..a.copies).map(|k| a.layout.range(k).collect()).collect()
             }
             _ => Vec::new(),
         };
@@ -2004,6 +2064,9 @@ where
     // ── bending polish ──
     // Between the reduced pre-solves and every continuation, and independent of both. Each
     // stack keeps six rigid parameters, so junction and linker strain can relax.
+    if flags.bend_polish && quick {
+        state.quick_skipped.push("bend polish");
+    }
     if flags.bend_polish && !quick {
         let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
         let (polished, rep) = crate::solve::dombend::polish_positions(
@@ -2042,7 +2105,7 @@ where
     // Report and plan are held apart, not as one pair: the stage loop writes the report
     // while it reads the plan's edge list.
     let cage_plan =
-        flags.kl_cage_ramp.then(|| cageramp::plan(case, cageramp::CAGE_RAMP_TRIGGER_NM));
+        flags.kl_cage_ramp.then(|| cageramp::plan(case, &start, cageramp::CAGE_RAMP_TRIGGER_NM));
     let mut ramp_report =
         cage_plan.as_ref().map(|p| cageramp::RampReport::new(p, cageramp::CAGE_RAMP_TRIGGER_NM));
     // The second continuation over the same stages: a retargeted duplex rest walks from its
@@ -2058,6 +2121,12 @@ where
         stages: Vec::new(),
     });
     if quick {
+        if cage_runs {
+            state.quick_skipped.push("cage ramp");
+        }
+        if rest.runs() {
+            state.quick_skipped.push("duplex rest continuation");
+        }
         // The values every stage exit writes back.
         restore_continuation(case, cage_runs, cage_edges, &k_assembled(case, cage_edges), &rest);
         ramp_report = None;
@@ -2144,6 +2213,7 @@ where
     if quick {
         if let Some(t) = case.model.terms.curvature.as_mut() {
             t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
+            state.quick_skipped.push("curvature ramp");
         }
     } else if case.model.terms.curvature.is_some() {
         let stage_opt = Options {
@@ -2202,6 +2272,7 @@ where
     if quick {
         if case.model.terms.axis_bend.is_some() {
             set_axis_bend_onset_mul(case, 1.0);
+            state.quick_skipped.push("axis-bend ramp");
         }
     } else if let Some(k_full) = case.model.terms.axis_bend.as_ref().map(|t| t.k) {
         let stage_opt = Options {
@@ -2292,6 +2363,7 @@ where
     let mut band_ramp: Vec<twm::TwistBandRampStage> = Vec::new();
     if quick {
         if let Some(full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
+            state.quick_skipped.push("twist-band ramp");
             set_twist_band_width(case, &full, 1.0);
         }
     } else if let Some(band_full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
@@ -2371,10 +2443,8 @@ where
         || state.dom_bend.is_some()
         || state.bend_polish.is_some()
     {
-        let eg0 = case.model.energy_gradient_full(&p0, false, false);
-        r.energy0 = eg0.energy;
-        r.grad_norm0 = eg0.grad_inf();
-        r.stalled = r.stall_by_ratio();
+        (r.energy0, r.grad_norm0) = ratio_reference(case, &p0, &start0);
+        r.stalled = r.is_stall();
     }
 
     // ── curl polish: continue a stalled final relax with curl's exact gradient ──
@@ -2383,10 +2453,9 @@ where
     // a kept polish leaves curl exact for anything after it (the kicks included).
     state.curl_polish = None;
     if flags.curl_polish {
-        let eg0 = case.model.energy_gradient_full(&p0, false, false);
-        let stalled = |x: &crate::solve::elastic::RelaxResult| {
-            x.stalled || x.grad_ratio() > crate::solve::elastic::STALL_GRAD_RATIO
-        };
+        let eg0 = ratio_reference(case, &p0, &start0);
+        // The remedies' own trigger, the gradient ratio; the gradient stop leaves it unchanged.
+        let stalled = |x: &crate::solve::elastic::RelaxResult| x.above_stall_ratio();
         // Every term switched, not only the first (so no short-circuiting `any`).
         let mut switched = false;
         if stalled(&r) {
@@ -2410,9 +2479,8 @@ where
                     return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
                 }
             };
-            r2.energy0 = eg0.energy;
-            r2.grad_norm0 = eg0.grad_inf();
-            r2.stalled = r2.stall_by_ratio();
+            (r2.energy0, r2.grad_norm0) = eg0;
+            r2.stalled = r2.is_stall();
             let (s1, s2) = (stalled(&r), stalled(&r2));
             let kept = (s1 && !s2) || (s1 == s2 && r2.energy < r.energy);
             let sq: f64 = r
@@ -2442,10 +2510,9 @@ where
 
     // ── stall kicks: restart a stalled final relax from its own end, every site displaced ──
     if flags.stall_kicks > 0 {
-        let eg0 = case.model.energy_gradient_full(&p0, false, false);
-        let stalled = |x: &crate::solve::elastic::RelaxResult| {
-            x.stalled || x.grad_ratio() > crate::solve::elastic::STALL_GRAD_RATIO
-        };
+        let eg0 = ratio_reference(case, &p0, &start0);
+        // The remedies' own trigger, the gradient ratio; the gradient stop leaves it unchanged.
+        let stalled = |x: &crate::solve::elastic::RelaxResult| x.above_stall_ratio();
         let mut rng = SplitMix64(STALL_KICK_SEED);
         for _ in 0..flags.stall_kicks {
             if !stalled(&r) {
@@ -2480,9 +2547,8 @@ where
                     return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
                 }
             };
-            r2.energy0 = eg0.energy;
-            r2.grad_norm0 = eg0.grad_inf();
-            r2.stalled = r2.stall_by_ratio();
+            (r2.energy0, r2.grad_norm0) = eg0;
+            r2.stalled = r2.is_stall();
             let (s1, s2) = (stalled(&r), stalled(&r2));
             let kept = (s1 && !s2) || (s1 == s2 && r2.energy < r.energy);
             state.stall_kicks.push(StallKick {
@@ -2522,10 +2588,8 @@ where
         };
         // Measured against the built geometry under the full model, like every staged solve,
         // so `grad_ratio` describes the whole fold.
-        let eg0 = case.model.energy_gradient_full(&p0, false, false);
-        r.energy0 = eg0.energy;
-        r.grad_norm0 = eg0.grad_inf();
-        r.stalled = r.stall_by_ratio();
+        (r.energy0, r.grad_norm0) = ratio_reference(case, &p0, &start0);
+        r.stalled = r.is_stall();
         state.clasp_fold = Some(fold);
     }
 
@@ -2570,6 +2634,22 @@ where
 /// ([`crate::model::assembly::not_a_ring`]), or copies no turn carries onto each other. Such
 /// an assembly is solved without the constraint, since the symmetric solve would minimize a
 /// different structure.
+/// The energy and gradient (`|g|_inf`) a fold's gradient ratio is measured against: the built
+/// geometry's under the full model, so the ratio describes the whole solve whatever stages ran.
+/// Where the build is already a minimum (its gradient at or below
+/// [`crate::solve::elastic::STALL_REF_FLOOR`], which is rounding), the ratio is measured against
+/// the gradient where the fold began, `start`, instead; where that is a minimum too, the record
+/// says the ratio measures nothing ([`crate::solve::elastic::RelaxResult::ratio_measures`]). The
+/// energy is the built geometry's either way.
+fn ratio_reference(case: &mut RelaxationCase, p0: &Positions, start: &Positions) -> (f64, f64) {
+    let eg0 = case.model.energy_gradient_full(p0, false, false);
+    let g0 = eg0.grad_inf();
+    if g0 > crate::solve::elastic::STALL_REF_FLOOR || start == p0 {
+        return (eg0.energy, g0);
+    }
+    (eg0.energy, case.model.energy_gradient_full(start, false, false).grad_inf())
+}
+
 fn symmetric_ring(
     case: &RelaxationCase,
     start: &Positions,
@@ -2584,7 +2664,8 @@ fn symmetric_ring(
         return Some(Err(why));
     }
     let n = a.copies;
-    let sym = match crate::solve::symmetry::CyclicSymmetry::fit(start, n, a.copy_nt) {
+    let copy_nt = a.layout.uniform_len().expect("ring_refusal takes copies of one length");
+    let sym = match crate::solve::symmetry::CyclicSymmetry::fit(start, n, copy_nt) {
         Ok(s) => s,
         Err(e) => return Some(Err(format!("no turn carries the copies onto each other: {e}"))),
     };
@@ -2603,6 +2684,12 @@ fn symmetric_ring(
 
 /// Why the assembly `a` is not a ring the symmetric solve takes, or `None` when it is.
 fn ring_refusal(a: &crate::model::assembly::AssemblyPlan) -> Option<String> {
+    if a.layout.uniform_len().is_none() {
+        return Some(
+            "its copies are cut from different designs, so no turn carries one onto the next"
+                .into(),
+        );
+    }
     crate::model::assembly::not_a_ring(
         a.copies,
         a.lattice.is_some(),

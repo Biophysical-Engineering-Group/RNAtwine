@@ -19,6 +19,8 @@ fn the_stall_qualifier_is_appended_only_when_asked() {
         "converged (stalled: grad ratio 9.2e-5)"
     );
     assert_eq!(Termination::Abnormal.label_with_stall(false, 1.0), "abnormal");
+    // A stall is its own label: the qualifier is for older files' `converged` only.
+    assert_eq!(Termination::Stalled.label_with_stall(true, 9.22e-5), "stalled");
     assert!(Termination::STALL_CAVEAT.contains("suspect"));
 }
 
@@ -30,18 +32,33 @@ fn abnormal_with_a_stationary_gradient_is_converged() {
 }
 
 #[test]
-fn abnormal_with_a_large_gradient_stays_abnormal() {
-    let t = Termination::classify(false, "ABNORMAL: ", true, Some(3.0e-4));
+fn abnormal_above_the_gradient_stop_stays_abnormal() {
+    let t = Termination::classify(false, "ABNORMAL: ", true, Some(3.0e-3));
     assert_eq!(t, Termination::Abnormal);
+    // Below the stop the same exit is converged: the label is the gradient's.
+    assert_eq!(
+        Termination::classify(false, "ABNORMAL: ", true, Some(3.0e-4)),
+        Termination::Converged
+    );
     // ok=false is abnormal regardless of the message.
     assert_eq!(Termination::classify(false, "CONVERGENCE", false, None), Termination::Abnormal);
 }
 
 #[test]
-fn normal_exit_is_converged() {
-    let t = Termination::classify(false, "CONVERGENCE: REL_REDUCTION_OF_F", true, Some(1.0));
+fn a_normal_exit_is_converged_at_the_gradient_stop_and_stalled_above_it() {
+    let t = Termination::classify(false, "CONVERGENCE: REL_REDUCTION_OF_F", true, Some(5.0e-4));
     assert_eq!(t, Termination::Converged);
     assert_eq!(t.as_str(), "converged");
+    let t = Termination::classify(false, "CONVERGENCE: REL_REDUCTION_OF_F", true, Some(1.0));
+    assert_eq!(t, Termination::Stalled);
+    assert_eq!(t.as_str(), "stalled");
+}
+
+#[test]
+fn a_capped_run_at_the_gradient_stop_is_converged() {
+    let cap = "STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT";
+    assert_eq!(Termination::classify(true, cap, true, Some(1.0e-3)), Termination::Converged);
+    assert_eq!(Termination::classify(true, cap, true, Some(1.1e-3)), Termination::IterationCap);
 }
 
 /// A scratch directory this test owns, cleared on the way in so a stale fixture cannot
@@ -452,14 +469,22 @@ fn a_loop_closed_in_the_drawing_and_open_in_a_copy_is_listed_for_that_copy() {
         rev_range: (12, 13),
     };
     let drawn = Positions::from_rows(&[[0.0; 3]; 20]);
+    // Each copy is read on its own offset, as the assembly reads each copy's design.
+    let each = |built: &Positions,
+                start: Option<&Positions>,
+                loops: &[&KissingLoop],
+                drawn: &Positions|
+     -> Vec<String> {
+        (0..2).flat_map(|c| opened_within_copies(loops, drawn, c, 20 * c, built, start)).collect()
+    };
     let mut built = Positions::from_rows(&[[0.0; 3]; 40]);
-    assert!(opened_within_copies(&[&k], &drawn, 2, 20, &built, None).is_empty());
+    assert!(each(&built, None, &[&k], &drawn).is_empty());
     // copy 1's half 32-33 moved 4 nm off
     for i in 32..=33 {
         built.set_row(i, [4.0, 0.0, 0.0]);
     }
     let start = Positions::from_rows(&[[0.0; 3]; 40]);
-    let lines = opened_within_copies(&[&k], &drawn, 2, 20, &built, Some(&start));
+    let lines = each(&built, Some(&start), &[&k], &drawn);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].starts_with("loop 7#1 ") && lines[0].contains("4.00 nm in the rest geometry"),
@@ -469,7 +494,7 @@ fn a_loop_closed_in_the_drawing_and_open_in_a_copy_is_listed_for_that_copy() {
     // a loop already open in the drawing is not one the assembly opened
     let mut open = drawn.clone();
     open.set_row(12, [3.0, 0.0, 0.0]);
-    assert!(opened_within_copies(&[&k], &open, 2, 20, &built, None).is_empty());
+    assert!(each(&built, None, &[&k], &open).is_empty());
 }
 
 #[test]
@@ -498,7 +523,10 @@ fn a_loop_apart_at_the_start_gets_rungs_only_whether_within_a_copy_or_a_join() {
     assert!(kl.pairs.iter().all(|&(a, b)| a.max(b) >= lo));
     let join = CaseOptions {
         phase_gate_at: Some(apart),
-        phase_gate_join_copy_nt: Some(lo),
+        phase_gate_join_layout: Some(crate::model::assembly::CopyLayout::from_lengths(&[
+            lo,
+            d.n_nt - lo,
+        ])),
         ..CaseOptions::new()
     };
     let j = build_case(&d.dat, &d.forces, &d.txt, &join).expect("the design builds");
@@ -514,7 +542,13 @@ fn a_join_between_copies_is_never_closed_at_build_and_a_loop_within_a_copy_still
     assert!(!built.open_loops.iter().any(|k| k.key == kl.key), "within a copy: closed at build");
     // The same loop read as a join (a copy boundary between its halves) travels.
     let lo = kl.pairs.iter().map(|&(a, b)| a.min(b)).max().unwrap() + 1;
-    let join = CaseOptions { phase_gate_join_copy_nt: Some(lo), ..CaseOptions::new() };
+    let join = CaseOptions {
+        phase_gate_join_layout: Some(crate::model::assembly::CopyLayout::from_lengths(&[
+            lo,
+            d.n_nt - lo,
+        ])),
+        ..CaseOptions::new()
+    };
     let j = build_case(&d.dat, &d.forces, &d.txt, &join).expect("the design builds");
     assert!(j.open_loops.iter().any(|k| k.key == kl.key), "{:?}", j.open_loops);
     assert!(!j.cage.closed_at_build.contains(&kl.key));

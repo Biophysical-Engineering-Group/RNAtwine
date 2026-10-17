@@ -593,9 +593,18 @@ pub struct CapsuleContact {
     /// How many rest distances were floored below `r_a + r_b`.
     pub n_floored: usize,
     /// How many floors between copies of an assembly were removed
-    /// ([`CapsuleContact::unfloor_between_copies`]).
+    /// ([`CapsuleContact::between_copies`]).
     pub n_unfloored_between_copies: usize,
+    /// How many pairs between copies were floored at a declared join's seat
+    /// ([`CapsuleContact::between_copies`]).
+    pub n_seated_between_copies: usize,
+    /// How many pairs between copies were two helix capsules holding a declared join's two
+    /// sides, read at its seat ([`CapsuleContact::between_copies`]).
+    pub n_join_contacts: usize,
     pub n_strand_caps: usize,
+    /// Capsules over helices (and kissing-loop pseudo-segments), the first this many: the
+    /// free-strand and motif capsules follow them.
+    pub n_helix_caps: usize,
     /// Capsules added over caged motifs, and the radius each motif was given, nm.
     pub motif_caps: Vec<(usize, f64)>,
     /// Nucleotides those capsules cover.
@@ -610,34 +619,116 @@ pub struct CapsuleContact {
     pub list: PairList,
 }
 
+/// A join between two copies as [`CapsuleContact::between_copies`] reads it: the copy the seat
+/// holds still, the copy it moves, and the seat (rotation, translation) taking the second's
+/// built rows to the first's frame.
+pub type JoinSeat = (usize, usize, (crate::linalg::Mat3, Vec3));
+
 impl CapsuleContact {
-    /// Give every pair between two copies of an assembly (`copy_nt` nucleotides each) its full
-    /// contact distance `r_a + r_b`, removing any floor. The floor keeps a drawn tile's own
-    /// tight packing from repelling; copies have no drawn separation, only a rigid placement,
-    /// and a floor read from a placement that overlaps the copies makes that overlap free. A
-    /// capsule covering nucleotides of both copies (a joined loop's interface) keeps its floor.
-    /// Returns how many floors it removed.
-    pub fn unfloor_between_copies(&mut self, copy_nt: usize) -> usize {
-        if copy_nt == 0 {
+    /// The pairs between copies of an assembly (laid out as `layout`, built at `pos0`) as its
+    /// declared joins define them, never its placement. A pair within one copy keeps its floor,
+    /// read from that copy's own geometry, which a rigid placement does not change. A pair
+    /// between two copies a join connects is floored at its separation with the one copy seated
+    /// on the other by that join (`joins`: each inter-copy join's halves, its copies and the seat
+    /// taking the second copy's built rows to the first's frame,
+    /// [`crate::model::assembly::JoinPlan::seat_nm`]) when it is two helix capsules, each of one
+    /// copy, holding the join's two sides ([`JoinHalves::owns`]: its halves, flanks and nick
+    /// partners), the helices stacked across the join, or when it holds the joined loop's
+    /// interface capsule (one covering nucleotides of both copies). Every other pair between
+    /// copies, a free-strand capsule over a join's flank included, takes its full contact
+    /// distance `r_a + r_b`: a floor read from any arrangement of two copies would make their
+    /// overlap there free. Returns how many floors it changed from the placement's.
+    ///
+    /// [`JoinHalves::owns`]: crate::model::assembly::JoinHalves::owns
+    pub fn between_copies(
+        &mut self,
+        layout: &crate::model::assembly::CopyLayout,
+        pos0: &Positions,
+        joins: &[(crate::model::assembly::JoinHalves, JoinSeat)],
+        floor_margin_nm: f64,
+    ) -> usize {
+        if layout.is_empty() {
             return 0;
         }
-        let copy_of = |c: usize| -> Option<usize> {
-            let nt = &self.data.cap_nt[c];
-            let k = nt.first()? / copy_nt;
-            nt.iter().all(|&i| i / copy_nt == k).then_some(k)
+        let copies_of = |c: usize| -> BTreeSet<usize> {
+            self.data.cap_nt[c].iter().map(|&i| layout.copy_of(i)).collect()
         };
-        let mut n = 0;
-        for (i, &(a, b)) in self.data.pairs.iter().enumerate() {
-            let (Some(ka), Some(kb)) = (copy_of(a), copy_of(b)) else { continue };
+        // The first join whose two sides capsules `a` and `b` hold, one each.
+        let owner = |a: usize, b: usize| {
+            let (na, nb) = (&self.data.cap_nt[a], &self.data.cap_nt[b]);
+            joins.iter().position(|(h, _)| na.iter().any(|&i| nb.iter().any(|&j| h.owns(i, j))))
+        };
+        // Each join's seated geometry: the second copy's rows moved onto the first, the nodes
+        // read there; built once per join, when a pair needs it.
+        let mut seated: Vec<Option<Vec<Vec3>>> = vec![None; joins.len()];
+        let (mut changed, mut at_seat, mut own) = (0, 0, 0);
+        for i in 0..self.data.pairs.len() {
+            let (a, b) = self.data.pairs[i];
+            let mut ks = copies_of(a);
+            ks.extend(copies_of(b));
+            if ks.len() < 2 {
+                continue;
+            }
             let full = self.data.radius[a] + self.data.radius[b];
-            if ka != kb && self.rest[i] < full {
-                self.rest[i] = full;
-                n += 1;
+            let single = copies_of(a).len() == 1 && copies_of(b).len() == 1;
+            let interface = !single;
+            let helices = a < self.n_helix_caps && b < self.n_helix_caps;
+            // The join that defines the pair: for two helix capsules, the join whose own contact
+            // they are (the helices stacked across it); for a pair with an interface capsule,
+            // the first join between its two copies. A free-strand or motif capsule of one copy
+            // against another copy's takes the full distance, a join's flanks included.
+            let seat = if single {
+                owner(a, b).filter(|_| helices).inspect(|_| own += 1)
+            } else if interface && ks.len() == 2 {
+                joins.iter().position(|(_, (p, q, _))| p != q && ks.contains(p) && ks.contains(q))
+            } else {
+                None
+            };
+            let rest = match seat {
+                Some(s) => {
+                    let nodes = seated[s].get_or_insert_with(|| {
+                        let (_, (_, q, pose)) = joins[s];
+                        let rows: Vec<Vec3> = (0..pos0.len())
+                            .map(|x| {
+                                let p = pos0.row(x);
+                                if layout.copy_of(x) == q {
+                                    add(crate::linalg::mat_vec(&pose.0, p), pose.1)
+                                } else {
+                                    p
+                                }
+                            })
+                            .collect();
+                        self.nodes(&Positions::from_rows(&rows))
+                    });
+                    let (a0, a1) = self.data.caps[a];
+                    let (b0, b1) = self.data.caps[b];
+                    let d = seg_seg(nodes[a0], nodes[a1], nodes[b0], nodes[b1]).0;
+                    self.d_built[i] = d;
+                    let floor = (d - floor_margin_nm).max(0.0);
+                    if floor < full {
+                        at_seat += 1;
+                    }
+                    full.min(floor)
+                }
+                None => full,
+            };
+            if rest != self.rest[i] {
+                self.rest[i] = rest;
+                changed += 1;
             }
         }
-        self.n_floored -= n;
-        self.n_unfloored_between_copies += n;
-        n
+        self.n_join_contacts += own;
+        let radius = &self.data.radius;
+        self.n_floored = self
+            .data
+            .pairs
+            .iter()
+            .zip(&self.rest)
+            .filter(|(&(a, b), &r)| r < radius[a] + radius[b])
+            .count();
+        self.n_unfloored_between_copies += changed;
+        self.n_seated_between_copies += at_seat;
+        changed
     }
 
     /// Build the term.
@@ -703,6 +794,7 @@ impl CapsuleContact {
     ) -> Self {
         let mut data = build_capsules(pos0, segments, min_bp, bp_per_capsule, radius_nm, TURN_BP);
         data.strand_starts = strand_starts.to_vec();
+        let n_helix_caps = data.caps.len();
         let (mut n_strand_caps, mut n_uncovered_before) = (0, 0);
         let mut motif_caps: Vec<(usize, f64)> = Vec::new();
         let mut n_motif_nt = 0;
@@ -788,7 +880,10 @@ impl CapsuleContact {
             n_chain_pairs,
             n_floored: 0,
             n_unfloored_between_copies: 0,
+            n_seated_between_copies: 0,
+            n_join_contacts: 0,
             n_strand_caps,
+            n_helix_caps,
             motif_caps,
             n_motif_nt,
             n_motif_pairs: 0,

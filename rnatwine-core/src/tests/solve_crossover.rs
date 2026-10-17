@@ -1,6 +1,6 @@
 use super::*;
 use crate::solve::junction::{find_junctions, COAXIAL_K_THETA};
-use crate::solve::termcheck::central_difference_max_rel;
+use crate::solve::termcheck::{central_difference_max_abs, central_difference_max_rel};
 
 /// The instance's saturation cap in pN*nm. Every instance built here is capped; an
 /// uncapped one has no cap to read and the test that wants one says so.
@@ -271,6 +271,109 @@ fn the_gradient_matches_a_central_difference_in_both_forms() {
         let worst =
             central_difference_max_rel(&pos, |p| t.energy_gradient(p), 1e-6, Some(&touched));
         assert!(worst < 1e-7, "band={band:?}: max relative error {worst:e}");
+    }
+}
+
+/// `pos` with the record's far-A nucleotides translated by `-lam` times its arm `u = pA - pJ`:
+/// the arm is `1 - lam` of what it was, collapsed at `lam = 1` and reversed past it.
+fn arm_collapsed(t: &CrossoverAngle, pos: &Positions, lam: f64) -> Positions {
+    let r = &t.recs[0];
+    let u = sub(centroid_of(pos, &r.far_a), centroid_of(pos, &r.mid));
+    let mut p = pos.clone();
+    for &i in &r.far_a {
+        p.set_row(i, sub(p.row(i), scale(u, lam)));
+    }
+    p
+}
+
+#[test]
+fn a_collapsed_arm_prices_the_record_at_its_worst_case_without_a_jump() {
+    // Where an arm vanishes the angle takes every value within a vanishing displacement, and
+    // across it reverses: the record fades to its worst case instead, so the collapse is a
+    // barrier, not a free reading (a 24-tile tube's relax had parked an arm at |u| < 1e-9 nm,
+    // the energy 0 there and 25,060 pN*nm 1e-6 nm away).
+    for band in [None, Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG))] {
+        let (pos, segs) = crossover_pair(11, 20.0, 2.3);
+        let t = term_for(&pos, &segs, band);
+        assert_eq!(t.len(), 1, "one record");
+        let e_max = t.e_max();
+        let (mut last, mut seen_band, mut seen_zero) = (f64::NAN, 0, 0);
+        let n = 4000;
+        for k in 0..=n {
+            let lam = 0.8 + 0.4 * k as f64 / n as f64;
+            let p = arm_collapsed(&t, &pos, lam);
+            let (e, g) = t.energy_gradient(&p);
+            assert!(e.is_finite() && g.iter().all(|x| x.is_finite()), "lam {lam}");
+            assert!(e <= e_max * (1.0 + 1e-12), "band {band:?}, lam {lam}: {e} above {e_max}");
+            let r = &t.recs[0];
+            let nu = norm(sub(centroid_of(&p, &r.far_a), centroid_of(&p, &r.mid)));
+            if nu <= XO_ARM_COND_LO_NM {
+                seen_zero += 1;
+                assert_eq!(
+                    e.to_bits(),
+                    e_max.to_bits(),
+                    "lam {lam}: a collapsed arm is the worst case"
+                );
+            } else if nu < XO_ARM_COND_HI_NM {
+                seen_band += 1;
+            }
+            if k > 0 {
+                assert!((e - last).abs() < 0.01 * e_max, "band {band:?}, lam {lam}: {last} -> {e}");
+            }
+            last = e;
+        }
+        assert!(seen_band > 10 && seen_zero > 0, "band {seen_band}, collapsed {seen_zero}");
+    }
+}
+
+#[test]
+fn the_gradient_holds_inside_the_arm_taper() {
+    for band in [None, Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG))] {
+        let (pos, segs) = crossover_pair(11, 20.0, 2.3);
+        let t = term_for(&pos, &segs, band);
+        let r = &t.recs[0];
+        let u0 = norm(sub(centroid_of(&pos, &r.far_a), centroid_of(&pos, &r.mid)));
+        let touched: Vec<usize> =
+            r.far_a.iter().chain(r.mid.iter()).chain(r.far_b.iter()).copied().collect();
+        let mut seen = 0;
+        for len in [0.07, 0.1, 0.13, 0.16, 0.19] {
+            for side in [1.0, -1.0] {
+                let p = arm_collapsed(&t, &pos, 1.0 - side * len / u0);
+                let e = t.energy_gradient(&p).0;
+                if e > 0.0 && e < t.e_max() {
+                    seen += 1;
+                }
+                // Absolute, against the gradient's infinity norm: the fixture is planar, and the
+                // out-of-plane components are zero up to the difference's own noise.
+                let (worst, rel) =
+                    central_difference_max_abs(&p, |q| t.energy_gradient(q), 1e-6, Some(&touched));
+                assert!(rel < 1e-6, "band {band:?}, arm {len} nm ({side}): {worst:e}, {rel:e}");
+            }
+        }
+        assert!(seen >= 5, "band {band:?}: too few geometries in the taper ({seen})");
+    }
+}
+
+#[test]
+fn the_worst_case_is_the_energy_at_the_angle_farthest_from_rest() {
+    for band in [None, Some((NATURAL_BEND_LO_DEG, NATURAL_BEND_HI_DEG))] {
+        for cap in [Some(CROSSOVER_CAP_KCAL), None] {
+            let (pos, segs) = crossover_pair(11, 20.0, 2.3);
+            let mut t = term_for(&pos, &segs, band);
+            t.cap = cap.map(|c| c * PN_NM_PER_KCAL);
+            let mut top = 0.0_f64;
+            for k in 0..=10_000 {
+                let th = std::f64::consts::PI * k as f64 / 10_000.0;
+                let e = t.deviation(th).map_or(0.0, |d| t.energy_at(d).0);
+                assert!(e <= t.e_max() * (1.0 + 1e-12), "band {band:?} cap {cap:?} th {th}");
+                top = top.max(e);
+            }
+            assert!(
+                top >= t.e_max() * (1.0 - 1e-9),
+                "band {band:?} cap {cap:?}: {top} < {}",
+                t.e_max()
+            );
+        }
     }
 }
 
@@ -552,6 +655,87 @@ fn the_axis_term_gradient_matches_central_differences() {
             rel < 1e-6,
             "cap {cap:?}: worst gradient error {worst:e}, {rel:e} of |g|inf {ginf:e}"
         );
+    }
+}
+
+/// [`two_stems`] with stem A's twist per pair set to `twist_a_deg` (B's stays A-form).
+fn two_stems_twist_a(
+    m: usize,
+    bend_deg: f64,
+    twist_a_deg: f64,
+) -> (Positions, Vec<(usize, usize)>) {
+    let (pos, pairs, _) = two_stems(m, bend_deg);
+    let (rise, rad) = (0.28, 0.9);
+    let half = bend_deg.to_radians() / 2.0;
+    let ax = [half.cos(), half.sin(), 0.0];
+    let e1 = [0.0, 0.0, 1.0];
+    let e2 = crate::linalg::cross(ax, e1);
+    let mut rows: Vec<Vec3> = pos.rows().collect();
+    for k in 0..m {
+        let c0 = scale(ax, 1.0 + rise * k as f64);
+        let ph = twist_a_deg.to_radians() * k as f64;
+        let at = |p: f64| {
+            crate::linalg::add(
+                c0,
+                crate::linalg::add(scale(e1, rad * p.cos()), scale(e2, rad * p.sin())),
+            )
+        };
+        rows[m - 1 - k] = at(ph);
+        rows[m + k] = at(ph + 2.6);
+    }
+    (Positions::from_rows(&rows), pairs)
+}
+
+#[test]
+fn a_stem_axis_that_vanishes_prices_the_kl_axis_record_at_its_worst_case_without_a_jump() {
+    // An untwisted stem's rung differences vanish, and with them the cross products its axis
+    // sums: the record fades to its worst case instead of reading an undefined angle.
+    let (pos, pairs, rec) = two_stems(6, 27.0);
+    for cap in [None, Some(KL_COAX_CAP_KCAL)] {
+        let t = KlAxisTerm::from_records(
+            &pos,
+            &pairs,
+            std::slice::from_ref(&rec),
+            6,
+            KL_COAX_K,
+            cap,
+            6.0,
+        );
+        let eg = |p: &Positions| {
+            let mut tt = t.clone();
+            let mut g = vec![0.0; 3 * p.len()];
+            let e = crate::solve::Term::energy_gradient(&mut tt, p, &mut g);
+            (e, g)
+        };
+        let e_max = t.e_max();
+        let (flat, _) = two_stems_twist_a(6, 27.0, 0.0);
+        assert_eq!(eg(&flat).0.to_bits(), e_max.to_bits(), "cap {cap:?}: an untwisted stem");
+        let (mut last, mut seen_band) = (f64::NAN, 0);
+        for k in 0..=3000 {
+            let tw = 40.0 * f64::from(k) / 3000.0;
+            let (p, _) = two_stems_twist_a(6, 27.0, tw);
+            let (e, g) = eg(&p);
+            assert!(e.is_finite() && g.iter().all(|x| x.is_finite()), "cap {cap:?}, twist {tw}");
+            assert!(e <= e_max * (1.0 + 1e-12), "cap {cap:?}, twist {tw}: {e} above {e_max}");
+            let s = stem_axis(&p, &t.recs[0].a).expect("a stem axis");
+            let cond = norm(s)
+                / ((t.recs[0].a.len() - 2) as f64 * crate::solve::curvature::AXIS_CROSS_AFORM_NM2);
+            if cond > crate::solve::curvature::AXIS_COND_LO
+                && cond < crate::solve::curvature::AXIS_COND_HI
+            {
+                seen_band += 1;
+                if k % 50 == 0 {
+                    let (worst, rel) =
+                        crate::solve::termcheck::central_difference_max_abs(&p, eg, 1e-6, None);
+                    assert!(rel < 1e-6, "cap {cap:?}, twist {tw}: {worst:e}, {rel:e}");
+                }
+            }
+            if k > 0 {
+                assert!((e - last).abs() < 0.02 * e_max, "cap {cap:?}, twist {tw}: {last} -> {e}");
+            }
+            last = e;
+        }
+        assert!(seen_band > 50, "cap {cap:?}: the scan crosses the taper ({seen_band})");
     }
 }
 

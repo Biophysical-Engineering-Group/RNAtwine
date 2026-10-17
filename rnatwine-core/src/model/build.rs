@@ -318,26 +318,25 @@ impl RelaxationCase {
     }
 }
 
-/// How a solve ended: `'converged' | 'iteration_cap' | 'abnormal'`. Only the
-/// first is a gradient-converged minimum. "Capped" is not "converged", and an
+/// How a solve ended: `'converged' | 'iteration_cap' | 'stalled' | 'abnormal'`. `converged`
+/// means exactly that the gradient's infinity norm is at or below the gradient stop
+/// ([`crate::solve::lbfgs::GRAD_STOP_PN`]) at exit, whatever the exit route; every other label
+/// names the exit of a run that did not get there. "Capped" is not "converged", and an
 /// abnormal exit is suspect whatever its energy says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Termination {
     Converged,
-    /// Stopped at the iteration limit. Not automatically a failure, but not a
-    /// minimum either.
+    /// Stopped at the iteration limit above the gradient stop: not a minimum.
     IterationCap,
-    /// The line search failed, or the run terminated for another reason; may be a converged run
-    /// wearing the wrong label (see [`Termination::classify`]).
+    /// The energy stopped falling above the gradient stop and every fresh start was spent.
+    Stalled,
+    /// The line search failed above the gradient stop, or the energy is not finite.
     Abnormal,
 }
 
-/// Gradient below which an `abnormal` L-BFGS-B exit is reclassified as converged.
-pub const STATIONARY_GRAD_TOL: f64 = 1.0e-4;
-
 impl Termination {
-    /// Classify a solver outcome: iteration cap first, then the abnormal test
-    /// with its stationary-point reclassification, then converged.
+    /// Classify a solver outcome: `converged` when the energy is finite and the gradient is at
+    /// or below the gradient stop, whatever the exit; otherwise the exit's own label.
     #[must_use]
     pub fn classify(
         hit_iteration_cap: bool,
@@ -345,18 +344,19 @@ impl Termination {
         ok: bool,
         grad_norm: Option<f64>,
     ) -> Self {
+        if ok && grad_norm.is_some_and(|g| g <= crate::solve::lbfgs::GRAD_STOP_PN) {
+            return Self::Converged;
+        }
         if hit_iteration_cap {
             return Self::IterationCap;
         }
-        let abnormal = message.to_uppercase().contains("ABNORMAL") || !ok;
-        if abnormal {
-            // An abnormal result with ok=true and a stationary gradient is an
-            // L-BFGS-B line-search failure at the minimum, not a solve failure.
-            if ok && grad_norm.is_some_and(|g| g <= STATIONARY_GRAD_TOL) {
-                return Self::Converged;
-            }
+        if message.to_uppercase().contains("ABNORMAL") || !ok {
             return Self::Abnormal;
         }
+        if message.to_uppercase().contains("CONVERGENCE") && grad_norm.is_some() {
+            return Self::Stalled;
+        }
+        // No gradient to read (a classification from the message alone): the exit's own word.
         Self::Converged
     }
 
@@ -365,27 +365,29 @@ impl Termination {
         match self {
             Self::Converged => "converged",
             Self::IterationCap => "iteration_cap",
+            Self::Stalled => "stalled",
             Self::Abnormal => "abnormal",
         }
     }
 
-    /// The label with the stall qualifier appended when `stalled`, e.g.
-    /// `converged (stalled: grad ratio 9.2e-5)`.
+    /// The label, with the stall qualifier a `converged` label carried before the gradient
+    /// stop defined it (`converged (stalled: grad ratio 9.2e-5)`, read from older run files).
+    /// A stall is now its own label, `stalled`, which needs no qualifier.
     #[must_use]
     pub fn label_with_stall(self, stalled: bool, grad_ratio: f64) -> String {
-        if stalled {
+        if stalled && self == Self::Converged {
             format!("{} (stalled: grad ratio {grad_ratio:.1e})", self.as_str())
         } else {
             self.as_str().to_string()
         }
     }
 
-    /// What to suspect when a `converged` label carries the stall qualifier.
+    /// What to suspect at a stall: the function-reduction test fired above the gradient stop.
     pub const STALL_CAVEAT: &'static str = "the function-reduction test fired while the \
-         gradient was still well above its converged range: suspect hard clashes that the \
-         capped contact term can no longer trade against, a term whose gradient disagrees \
-         with its energy, or a loop that never moved. Read clashes and KL formed before \
-         the energy.";
+         gradient was still above the gradient stop, after every fresh start: suspect hard \
+         clashes that the capped contact term can no longer trade against, a term whose \
+         gradient disagrees with its energy, or a loop that never moved. Read clashes and KL \
+         formed before the energy.";
 }
 
 // ─── constants ──────────────────────────────────────────────────────────────
@@ -877,14 +879,19 @@ pub struct CaseOptions {
     /// Tolerance for the phase gate's connectivity test, nm.
     pub phase_lock_tol_nm: f64,
     /// Where the phase gate reads a loop's halves, nm, in the case's nucleotide order: the
-    /// geometry the solve starts from. `None` reads them on the built geometry, which is the
-    /// start when none is supplied. An assembly's copies start from a placement of their own
-    /// ([`crate::model::assembly::AssemblyPlan::start_nm`]), used when this is `None`.
+    /// coordinates a solve is given (the session sets them from its start). `None` reads them
+    /// on the build's own start: the built geometry, or an assembly's placement
+    /// ([`crate::model::assembly::AssemblyPlan::start_nm`]).
     pub phase_gate_at: Option<Positions>,
-    /// An assembly's copy length, nt, so the build knows a join between copies (a loop whose
-    /// halves lie in different copies): a join is never closed at build, so the placement walk
-    /// does not change how it is caged. `None` outside an assembly.
-    pub phase_gate_join_copy_nt: Option<usize>,
+    /// The coordinates the fold will start from when a solve is given them, nm, in the case's
+    /// nucleotide order: an assembly's `start overlap:` line describes them ("the supplied
+    /// start") instead of the placement. `None`, or a start of another length, describes the
+    /// placement (or the built copies).
+    pub start_at: Option<Positions>,
+    /// An assembly's copy layout, so the build knows a join between copies (a loop whose halves
+    /// lie in different copies): a join is never closed at build, so the placement walk does
+    /// not change how it is caged. `None` outside an assembly.
+    pub phase_gate_join_layout: Option<crate::model::assembly::CopyLayout>,
     /// Take the template from this KL key rather than the first closed one.
     pub template_from: Option<String>,
     /// Which template family to build; the motif and deposited variants need no reference.
@@ -922,7 +929,9 @@ pub struct CaseOptions {
     /// Build an assembly of identical copies for an exact-ring solve (`assembly_symmetric`):
     /// its start and where the phase gate reads are each moved onto the nearest exact ring
     /// before the gate reads them, so every copy's loops are gated alike
-    /// ([`crate::solve::symmetry`]). The placed copies the rests come from are left as placed.
+    /// ([`crate::solve::symmetry`]). With neither (the placement is the start), the gate reads
+    /// the placement moved onto the ring, where the solve starts. The placed copies the rests
+    /// come from are left as placed.
     pub symmetric_ring: bool,
     /// Junctions built in their other stacking state: the drawing is pivoted before any rest
     /// is read ([`crate::model::junction_state`]). Empty for the drawn state.
@@ -1153,10 +1162,11 @@ pub fn build_case_from(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Relaxa
     build_case_from_inner(inputs, opts)
 }
 
-/// Whether `k` joins two copies of `copy_nt` nucleotides: its halves lie in different copies.
+/// Whether `k` joins two copies of an assembly laid out as `layout`: its halves lie in different
+/// copies.
 #[must_use]
-pub fn is_join(k: &KissingLoop, copy_nt: Option<usize>) -> bool {
-    copy_nt.is_some_and(|l| l > 0 && k.pairs.iter().any(|&(i, j)| i / l != j / l))
+pub fn is_join(k: &KissingLoop, layout: Option<&crate::model::assembly::CopyLayout>) -> bool {
+    layout.is_some_and(|l| !l.is_empty() && k.pairs.iter().any(|&(i, j)| !l.same_copy(i, j)))
 }
 
 fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<RelaxationCase> {
@@ -1192,8 +1202,8 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // A join between copies is never closed at build: the relax forms it against its cage.
     // The placement walk closes the joins it seats copies by and leaves a ring's last one
     // open, so read on the build a ring's joins through two half-declared sites would differ.
-    let join_nt = opts.phase_gate_join_copy_nt;
-    let built_open = |k: &KissingLoop| is_join(k, join_nt) || k.open_by_geometry_default(&pos);
+    let join_layout = opts.phase_gate_join_layout.as_ref();
+    let built_open = |k: &KissingLoop| is_join(k, join_layout) || k.open_by_geometry_default(&pos);
     let open_loops: Vec<KissingLoop> =
         kls.iter().filter(|k| built_open(k) || role_open(k)).cloned().collect();
     let closed: Vec<&KissingLoop> =
@@ -1410,6 +1420,13 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         &declared,
         kls.iter().map(|k| k.key.as_str()).chain(pkf.incomplete.iter().map(|(k, _)| k.as_str())),
     )?;
+    if !declared.is_empty() && !motif_on {
+        return Err(Error::Inconsistent(format!(
+            "kl_family declares families, but kl_template_source = \"{}\" cages no loop on a \
+             library family, so the declarations would be dropped",
+            opts.kl_template_source.as_str()
+        )));
+    }
     let select = lib::Selection {
         context: opts.kl_context_select,
         declared: &declared,
@@ -1477,6 +1494,8 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             .iter()
             .copied()
             .filter(|k| !hih_keys.contains(&k.key) && !aform_keys.contains(&k.key))
+            // A declared loop takes its family or is refused by `select`, never the bKL instead.
+            .filter(|k| lib::declared_family(&declared, &k.key).is_none())
             .collect();
         let cls = crate::model::bkl_motif::classify_loops(
             pkf.structure.as_deref(),
@@ -1509,6 +1528,19 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             // A join on the plain duplex register is not a kissing loop: an ideal A-form duplex
             // of its own length cages, registers and tests it, whatever that length.
             let duplex_join = motif_on && unstacked_loops.contains(&loop_.key);
+            if let (true, Some(f @ (lib::Family::Akl | lib::Family::Hih))) =
+                (duplex_join, lib::declared_family(&declared, &loop_.key))
+            {
+                refused.push((
+                    loop_.key.clone(),
+                    format!(
+                        "declared {} in kl_family, but the join is on the plain duplex register (an \
+                         inverted cap, or assembly_join_duplex)",
+                        f.word()
+                    ),
+                ));
+                continue;
+            }
             // A loop declared on the A-form family is caged as a duplex join is, at its own length.
             let aform = aform_keys.contains(&loop_.key);
             // Which library entry describes this loop: the branched motif for a bKL, else the entry
@@ -1957,7 +1989,25 @@ pub fn build_case_assembled(
     let opts = if opts.symmetric_ring && is_ring {
         let mut o = opts.clone();
         let (mut start, mut gate) = (plan.start_nm.clone(), o.phase_gate_at.clone());
-        match onto_exact_ring(plan.copies, plan.copy_nt, &mut start, &mut gate) {
+        // With no start of its own the solve starts from the placement moved onto the ring
+        // (`pipeline`'s cyclic symmetry), so the gate reads it there: every copy gated alike,
+        // whichever placement was drawn and whoever calls.
+        let from_placement = start.is_none() && gate.is_none();
+        if from_placement {
+            let mut b = o.clone();
+            b.junction_pivots.clear();
+            gate = Some(placement_nm(&assembled, &b)?);
+        }
+        let gate_what = if from_placement {
+            "the placement the solve starts from, where the phase gate reads it,"
+        } else {
+            "the phase gate's geometry"
+        };
+        let ring = match plan.layout.uniform_len() {
+            Some(l) => onto_exact_ring(plan.copies, l, &mut start, &mut gate, gate_what),
+            None => Err(Error::Inconsistent("its copies are cut from different designs".into())),
+        };
+        match ring {
             Ok(note) => {
                 (plan.start_nm, o.phase_gate_at) = (start, gate);
                 plan.notices.push(note);
@@ -1990,7 +2040,7 @@ pub fn build_case_assembled(
     if let (None, Some(start)) = (&gated_opts.phase_gate_at, &plan.start_nm) {
         gated_opts.phase_gate_at = Some(start.clone());
     }
-    gated_opts.phase_gate_join_copy_nt = Some(plan.copy_nt);
+    gated_opts.phase_gate_join_layout = Some(plan.layout.clone());
     let build_opts = &gated_opts;
     let mut case = build_case_from(&assembled, build_opts)?;
     if opts.repairs_layout() {
@@ -2002,23 +2052,62 @@ pub fn build_case_assembled(
         spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
     let within: Vec<&KissingLoop> =
         drawn.pkf.kissing_loops.iter().filter(|k| !joined.contains(k.key.as_str())).collect();
-    plan.notices.extend(opened_within_copies(
-        &within,
-        &scaled(&drawn.conf.com, crate::units::OXU_TO_NM),
-        plan.copies,
-        plan.copy_nt,
-        &case.pos_built,
-        plan.start_nm.as_ref(),
-    ));
-    // Copies placed through each other start in a minimum the relax cannot leave. Without a
-    // placed start the relax starts from the built copies.
-    let start = plan.start_nm.as_ref().unwrap_or(&case.pos_built);
-    let line = crate::model::assembly::start_overlap_line(
+    // Each copy of another design reads its own design's loops and drawing.
+    for k in 0..plan.copies {
+        let own =
+            popts.copy_designs.iter().find(|(c, _)| *c == k && plan.copy_designs.contains_key(c));
+        let (loops, tile): (Vec<&KissingLoop>, &CaseInputs) = match own {
+            Some((_, d)) => (
+                d.pkf.kissing_loops.iter().filter(|k| !joined.contains(k.key.as_str())).collect(),
+                d,
+            ),
+            None => (within.clone(), drawn),
+        };
+        plan.notices.extend(opened_within_copies(
+            &loops,
+            &scaled(&tile.conf.com, crate::units::OXU_TO_NM),
+            k,
+            plan.layout.start(k),
+            &case.pos_built,
+            plan.start_nm.as_ref(),
+        ));
+    }
+    // Copies placed through each other start in a minimum the relax cannot leave. The line
+    // describes the start the relax uses: a supplied one, else the placement, else the built
+    // copies.
+    let supplied = opts.start_at.as_ref().filter(|p| p.len() == case.pos_built.len());
+    let start = supplied.or(plan.start_nm.as_ref()).unwrap_or(&case.pos_built);
+    let mut line = crate::model::assembly::start_overlap_line(
         start,
         &case.pairs,
-        plan.copy_nt,
+        &plan.layout,
         &plan.join_halves,
     );
+    if supplied.is_some() {
+        line = line.replacen("start overlap:", "start overlap (the supplied start):", 1);
+    }
+    // Beside it, what no start can clear: hard contacts inside one copy, as the drawing has them
+    // (every copy cut from one drawing carries the same), for the run's design and for each
+    // copy cut from a design of its own.
+    let mut tiles: Vec<(String, std::ops::Range<usize>)> = vec![(
+        "drawn tile".to_string(),
+        plan.layout.start(0)..plan.layout.start(0) + plan.layout.len(0),
+    )];
+    for (&k, name) in &plan.copy_designs {
+        let r = plan.layout.start(k)..plan.layout.start(k) + plan.layout.len(k);
+        tiles.push((format!("drawn tile of copy {k} ({name})"), r));
+    }
+    for (what, r) in tiles {
+        let (n, groups) = crate::analysis::report::hard_contacts_within(
+            &case.pos_built,
+            &case.pairs,
+            &case.segments,
+            Some(r),
+        );
+        let l = crate::analysis::report::hard_contacts_line(&what, n, &groups);
+        plan.notices.push(l.clone());
+        plan.start_lines.push(l);
+    }
     plan.notices.push(line.clone());
     plan.start_lines.push(line);
     // The copies were cut from this one: its frame, not the placed copies', is the one the
@@ -2028,10 +2117,22 @@ pub fn build_case_assembled(
     Ok(case)
 }
 
+/// The positions, nm, a build of `inputs` under `opts` starts from: the layout repaired as
+/// [`build_case_from`] repairs it.
+fn placement_nm(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Positions> {
+    if opts.repairs_layout() {
+        let mut fixed = inputs.clone();
+        fixed.repair_layout(opts)?;
+        return Ok(fixed.conf.pos_nm());
+    }
+    Ok(inputs.conf.pos_nm())
+}
+
 /// `start` and `gate_at` (a plan of `n` copies of `l` nucleotides) each moved onto the nearest
-/// exact ring, each fitted on its own: the report's notice. Both are left as they were on an
-/// error. The placed copies the rests are read from stay as placed: a
-/// placement walk is a helix far from any ring, and the nearest ring would open its joins.
+/// exact ring, each fitted on its own: the report's notice, which names the gate's geometry
+/// `gate_what`. Both are left as they were on an error. The placed copies the rests are read
+/// from stay as placed: a placement walk is a helix far from any ring, and the nearest ring
+/// would open its joins.
 ///
 /// # Errors
 /// As [`crate::solve::symmetry::CyclicSymmetry::fit`]: copies that coincide or a turn that
@@ -2041,12 +2142,11 @@ fn onto_exact_ring(
     l: usize,
     start: &mut Option<Positions>,
     gate_at: &mut Option<Positions>,
+    gate_what: &str,
 ) -> Result<String> {
     use crate::solve::symmetry::CyclicSymmetry;
     let mut note = format!("symmetric ring: moved onto the nearest exact C{n} ring:");
-    for (what, p) in
-        [("the start", start.as_mut()), ("the phase gate's geometry", gate_at.as_mut())]
-    {
+    for (what, p) in [("the start", start.as_mut()), (gate_what, gate_at.as_mut())] {
         if let Some(p) = p {
             let r = CyclicSymmetry::fit(p, n, l)?;
             note.push_str(&format!(" {what} {:.3} nm rms,", r.rms_offset(p)));
@@ -2062,15 +2162,15 @@ fn scaled(p: &Positions, f: f64) -> Positions {
     Positions::from_rows(&(0..p.len()).map(|i| p.row(i).map(|x| x * f)).collect::<Vec<_>>())
 }
 
-/// A line for each copy of each loop in `loops` (one copy's indices) that is formed in the
-/// drawing `drawn_nm` but not in the assembly's rest geometry `built_nm` or its start
-/// `start_nm`: copy `c` holds nucleotides `c * copy_nt ..`, and formed is the widest kissing
-/// pair within [`crate::solve::coaxstack::UNFORMED_CLASP_NM`].
+/// A line for each loop in `loops` (one copy's indices) that is formed in the drawing
+/// `drawn_nm` but not, on copy `c` (its nucleotides from `offset`), in the assembly's rest
+/// geometry `built_nm` or its start `start_nm`; formed is the widest kissing pair within
+/// [`crate::solve::coaxstack::UNFORMED_CLASP_NM`].
 fn opened_within_copies(
     loops: &[&KissingLoop],
     drawn_nm: &Positions,
-    copies: usize,
-    copy_nt: usize,
+    c: usize,
+    offset: usize,
     built_nm: &Positions,
     start_nm: Option<&Positions>,
 ) -> Vec<String> {
@@ -2086,19 +2186,17 @@ fn opened_within_copies(
         let Some(g0) = clasp_gap_nm(drawn_nm, k).filter(|&g| g <= UNFORMED_CLASP_NM) else {
             continue;
         };
-        for c in 0..copies {
-            let kc = shifted(k, c * copy_nt);
-            let gb = clasp_gap_nm(built_nm, &kc).unwrap_or(f64::NAN);
-            let gs = start_nm.and_then(|p| clasp_gap_nm(p, &kc));
-            if gb > UNFORMED_CLASP_NM || gs.is_some_and(|g| g > UNFORMED_CLASP_NM) {
-                let at_start = gs.map_or_else(String::new, |g| format!(", {g:.2} nm at the start"));
-                out.push(format!(
-                    "loop {}#{c} closes within the tile in the drawing (widest kissing pair \
-                     {g0:.2} nm) but the assembly opens it: {gb:.2} nm in the rest \
-                     geometry{at_start}",
-                    k.key
-                ));
-            }
+        let kc = shifted(k, offset);
+        let gb = clasp_gap_nm(built_nm, &kc).unwrap_or(f64::NAN);
+        let gs = start_nm.and_then(|p| clasp_gap_nm(p, &kc));
+        if gb > UNFORMED_CLASP_NM || gs.is_some_and(|g| g > UNFORMED_CLASP_NM) {
+            let at_start = gs.map_or_else(String::new, |g| format!(", {g:.2} nm at the start"));
+            out.push(format!(
+                "loop {}#{c} closes within the tile in the drawing (widest kissing pair \
+                 {g0:.2} nm) but the assembly opens it: {gb:.2} nm in the rest \
+                 geometry{at_start}",
+                k.key
+            ));
         }
     }
     out

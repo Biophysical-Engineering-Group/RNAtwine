@@ -763,14 +763,15 @@ pub fn seated_frame(
     pos: &Positions,
     run: &[(usize, usize)],
     joints: &[DuplexJoint],
-    copy_nt: usize,
+    layout: &crate::model::assembly::CopyLayout,
 ) -> Option<Positions> {
     use crate::analysis::helixfit::kabsch;
     use crate::linalg::{add, mat_vec};
     type Pose = ([[f64; 3]; 3], Vec3);
-    if copy_nt == 0 {
+    if layout.is_empty() {
         return None;
     }
+    let copy_of = |n: usize| layout.copy_of(n);
     let ident: Pose = ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]);
     let apply = |p: &Pose, v: Vec3| add(mat_vec(&p.0, v), p.1);
     let mut of_nt: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
@@ -782,7 +783,7 @@ pub fn seated_frame(
     let mut poses: std::collections::BTreeMap<usize, Pose> = std::collections::BTreeMap::new();
     let mut crossed = false;
     for &(i, j) in run {
-        let (ci, cj) = (i / copy_nt, j / copy_nt);
+        let (ci, cj) = (copy_of(i), copy_of(j));
         if ci == cj {
             poses.entry(ci).or_insert(ident);
             continue;
@@ -790,7 +791,7 @@ pub fn seated_frame(
         let Some(&ji) = of_nt.get(&i) else { continue };
         crossed = true;
         let jt = &joints[ji];
-        let (ca, cb) = (jt.fwd[0] / copy_nt, jt.rev[0] / copy_nt);
+        let (ca, cb) = (copy_of(jt.fwd[0]), copy_of(jt.rev[0]));
         if !poses.contains_key(&ca) && !poses.contains_key(&cb) {
             poses.insert(ca, ident);
         }
@@ -827,7 +828,7 @@ pub fn seated_frame(
         return None;
     }
     let rows: Vec<Vec3> = (0..pos.len())
-        .map(|n| match poses.get(&(n / copy_nt)) {
+        .map(|n| match poses.get(&copy_of(n)) {
             Some(p) if *p != ident => apply(p, pos.row(n)),
             _ => pos.row(n),
         })

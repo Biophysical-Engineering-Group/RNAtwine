@@ -7,7 +7,8 @@
 //! the ligand side file (`<stem>.ligands.pdb`, the input frame). A ligand is carried by the
 //! superposition of its `carry_by` sites (its lock's, the frame its pocket's grafted atoms use)
 //! from their imported positions to the exported ones, so it moves with the pocket. Applied after the writer, like the provenance stamp:
-//! the writer's own output stays byte for byte what its tests pin.
+//! the writer's own output stays byte for byte what its tests pin. An assembly's copies are
+//! numbered one after another, a chain per copy ([`SourceNumbering::for_copies`]).
 //!
 //! Long-form notes: docs/pdb_import.md
 
@@ -48,9 +49,78 @@ pub struct SourceNumbering {
 /// What [`apply`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Applied {
+    /// Copies numbered, each on chains of its own.
+    pub copies: usize,
     pub n_residues: usize,
     pub n_ligands: usize,
     pub n_ligand_atoms: usize,
+}
+
+impl SourceNumbering {
+    /// The numbering of `copies` copies of the design, one after another. Copy 0 keeps the
+    /// input's chain IDs, so it compares residue for residue with the input; every later copy
+    /// takes fresh IDs ([`fresh_chains`]), one per input chain, in the order the input names them,
+    /// with the input's residue numbers. Each ligand is carried for every copy, by that copy's
+    /// pocket and under that copy's chain.
+    #[must_use]
+    pub fn for_copies(&self, copies: usize) -> Self {
+        if copies <= 1 {
+            return self.clone();
+        }
+        Self::concat(&vec![self; copies])
+    }
+
+    /// The numbering of copies of possibly different designs, one after another (`each[k]`,
+    /// copy `k`'s design's numbering): copy 0 keeps its input's chain IDs, and every later copy
+    /// takes fresh IDs, one per chain of its own input in the order that input names them.
+    #[must_use]
+    pub fn concat(each: &[&Self]) -> Self {
+        let chains_of = |s: &Self| -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            for c in s.residues.iter().map(|r| &r.chain).chain(s.ligands.iter().map(|l| &l.chain)) {
+                if !out.contains(c) {
+                    out.push(c.clone());
+                }
+            }
+            out
+        };
+        let mut out = Self { residues: Vec::new(), ligands: Vec::new() };
+        let Some(first) = each.first() else { return out };
+        let used: std::collections::BTreeSet<String> = chains_of(first).into_iter().collect();
+        let mut pool = fresh_chains(&used);
+        let mut offset = 0usize;
+        for (k, s) in each.iter().enumerate() {
+            let map: std::collections::BTreeMap<String, String> = chains_of(s)
+                .into_iter()
+                .map(|c| {
+                    let to = if k == 0 { c.clone() } else { pool.next().unwrap_or_default() };
+                    (c, to)
+                })
+                .collect();
+            out.residues.extend(
+                s.residues
+                    .iter()
+                    .map(|r| SourceResidue { chain: map[&r.chain].clone(), ..r.clone() }),
+            );
+            out.ligands.extend(s.ligands.iter().map(|l| CarriedLigand {
+                chain: map[&l.chain].clone(),
+                pocket: l.pocket.iter().map(|&i| i + offset).collect(),
+                ..l.clone()
+            }));
+            offset += s.residues.len();
+        }
+        out
+    }
+}
+
+/// Chain IDs not in `used`, in a fixed order: `A`-`Z`, `a`-`z`, `0`-`9`, then two letters
+/// `AA`, `AB`, ... (which only mmCIF holds).
+pub fn fresh_chains(
+    used: &std::collections::BTreeSet<String>,
+) -> impl Iterator<Item = String> + '_ {
+    let one = ('A'..='Z').chain('a'..='z').chain('0'..='9').map(String::from);
+    let two = ('A'..='Z').flat_map(|a| ('A'..='Z').map(move |b| format!("{a}{b}")));
+    one.chain(two).filter(move |c| !used.contains(c))
 }
 
 /// The manifest beside `dat`.
@@ -283,7 +353,7 @@ pub fn renumber_pdb(
         bail!("the structure has {k} residues, the design's numbering {}", sn.residues.len());
     }
     let n_ligand_atoms = ligand_atoms.iter().map(Vec::len).sum();
-    Ok((out, Applied { n_residues: k, n_ligands: sn.ligands.len(), n_ligand_atoms }))
+    Ok((out, Applied { copies: 1, n_residues: k, n_ligands: sn.ligands.len(), n_ligand_atoms }))
 }
 
 fn pdb_chain(c: &str) -> Result<char> {
@@ -420,21 +490,51 @@ pub fn renumber_cif(
         bail!("the structure has {k} residues, the design's numbering {}", sn.residues.len());
     }
     let n_ligand_atoms = ligand_atoms.iter().map(Vec::len).sum();
-    Ok((out, Applied { n_residues: k, n_ligands: sn.ligands.len(), n_ligand_atoms }))
+    Ok((out, Applied { copies: 1, n_residues: k, n_ligands: sn.ligands.len(), n_ligand_atoms }))
 }
 
-/// Rewrite the exported file `out` of the imported design at `dat` with its source numbering
-/// and carried ligands. `built_nm` is the design's as-imported sites, `now_nm` the exported.
+/// Rewrite the exported file `out` of the copies of imported designs at `dats` (copy `k`'s
+/// design's `.dat`, one per copy; one entry for a design exported alone) with their source
+/// numbering ([`SourceNumbering::concat`]) and carried ligands. `built_nm` is the build, its
+/// copy 0 the design's as-imported sites; `now_nm` the exported. Copies of one design carry
+/// their ligands from copy 0's built sites, the frame they were read in; copies of different
+/// designs from each design's own configuration.
 ///
 /// # Errors
-/// As [`read`], [`renumber_pdb`] and [`renumber_cif`], and file I/O.
-pub fn apply(out: &Path, dat: &Path, built_nm: &Positions, now_nm: &Positions) -> Result<Applied> {
-    let sn = read(dat)?;
-    if sn.residues.is_empty() && sn.ligands.is_empty() {
+/// As [`read`], [`renumber_pdb`] and [`renumber_cif`], and file I/O; a mix of designs with and
+/// without an input numbering.
+pub fn apply(
+    out: &Path,
+    dats: &[PathBuf],
+    built_nm: &Positions,
+    now_nm: &Positions,
+) -> Result<Applied> {
+    let Some(dat) = dats.first() else { return Ok(Applied::default()) };
+    let copies = dats.len();
+    if dats.iter().any(|d| d != dat) {
+        return apply_designs(out, dats, now_nm);
+    }
+    let one = read(dat)?;
+    if one.residues.is_empty() && one.ligands.is_empty() {
         // Imported from a configuration: the export keeps its own numbering.
         return Ok(Applied::default());
     }
-    let lig = carry(&sn.ligands, built_nm, now_nm);
+    let sn = one.for_copies(copies);
+    let lig = if copies <= 1 {
+        carry(&sn.ligands, built_nm, now_nm)
+    } else {
+        // Copy k's pocket in the frame its ligand was read in: copy 0's built sites.
+        let n = one.residues.len();
+        if built_nm.len() != copies * n {
+            bail!(
+                "the build has {} sites, not {copies} copies of the design's {n}-residue numbering",
+                built_nm.len()
+            );
+        }
+        let frame =
+            Positions::from_rows(&(0..copies * n).map(|i| built_nm.row(i % n)).collect::<Vec<_>>());
+        carry(&sn.ligands, &frame, now_nm)
+    };
     let text =
         std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
     let is_cif =
@@ -442,7 +542,55 @@ pub fn apply(out: &Path, dat: &Path, built_nm: &Positions, now_nm: &Positions) -
     let (new, applied) =
         if is_cif { renumber_cif(&text, &sn, &lig)? } else { renumber_pdb(&text, &sn, &lig)? };
     std::fs::write(out, new).with_context(|| format!("writing {}", out.display()))?;
-    Ok(applied)
+    Ok(Applied { copies: copies.max(1), ..applied })
+}
+
+/// [`apply`] for copies of different designs: each copy numbered from its own design's
+/// manifest, its ligands carried from that design's own configuration.
+fn apply_designs(out: &Path, dats: &[PathBuf], now_nm: &Positions) -> Result<Applied> {
+    let mut cache: std::collections::BTreeMap<&Path, (SourceNumbering, Positions)> =
+        std::collections::BTreeMap::new();
+    for d in dats {
+        if !cache.contains_key(d.as_path()) {
+            cache.insert(d, (read(d)?, crate::session::read_coords_nm(d)?));
+        }
+    }
+    let none: Vec<&Path> = cache
+        .iter()
+        .filter(|(_, (s, _))| s.residues.is_empty() && s.ligands.is_empty())
+        .map(|(d, _)| *d)
+        .collect();
+    if none.len() == cache.len() {
+        return Ok(Applied::default());
+    }
+    if let Some(d) = none.first() {
+        bail!(
+            "{} has no input numbering (imported from a configuration) and other copies' designs \
+             have one; number all of them or none",
+            d.display()
+        );
+    }
+    let each: Vec<&SourceNumbering> = dats.iter().map(|d| &cache[d.as_path()].0).collect();
+    let sn = SourceNumbering::concat(&each);
+    let frame: Vec<Vec3> = dats
+        .iter()
+        .flat_map(|d| {
+            let p = &cache[d.as_path()].1;
+            (0..p.len()).map(|i| p.row(i)).collect::<Vec<_>>()
+        })
+        .collect();
+    if frame.len() != now_nm.len() {
+        bail!("the designs cover {} sites and the export {}", frame.len(), now_nm.len());
+    }
+    let lig = carry(&sn.ligands, &Positions::from_rows(&frame), now_nm);
+    let text =
+        std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
+    let is_cif =
+        out.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cif"));
+    let (new, applied) =
+        if is_cif { renumber_cif(&text, &sn, &lig)? } else { renumber_pdb(&text, &sn, &lig)? };
+    std::fs::write(out, new).with_context(|| format!("writing {}", out.display()))?;
+    Ok(Applied { copies: dats.len(), ..applied })
 }
 
 /// The manifest's `origin` entries beside `dat` (`<stem>.import.toml`).

@@ -152,7 +152,9 @@ A long relax prints a progress line on stderr every 30 s, and the report goes to
 ### Reading the output
 
 Four numbers describe a solve, and the report prints all four: energy, termination,
-hard clashes and kissing loops formed. Read them together, never the energy alone.
+hard clashes and kissing loops formed. Read them together, never the energy alone. The
+`conditioning barrier` line counts records held at a degenerate-reading barrier (weight below
+1): a result is reported as resting on one when it does.
 `termination` is `converged`, `iteration_cap` or `abnormal`, and a capped or abnormal
 run is a caveat on its energy.
 

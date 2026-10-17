@@ -176,7 +176,8 @@ pub struct OptionalTerms {
 
     /// Helix roll about a neighbor at a crossover, the mode that rolls a
     /// sheet or kinks a loop out of plane.
-    /// Gradient is a deliberate frozen-axis finite difference; do not swap for an analytic axis-tracking version.
+    /// Gradient is the energy's own, the axis differentiated through its fit; the Python's
+    /// frozen-axis finite difference under `curl_frozen_axis` (opt-in).
     pub curl: Option<Box<dyn Term>>,
 
     /// Per-step axis curvature as a two-sided harmonic about the BUILT curvature, calibrated
@@ -687,6 +688,35 @@ impl ElasticModel {
         }
     }
 
+    /// Every term's energy and its own gradient at `pos`, each in a buffer of its own, in the
+    /// order and under the names [`Self::energy_gradient_full`] itemises them; serial. For a
+    /// per-term gradient check ([`crate::solve::gradcheck::term_gradient_probe`]): the sum of
+    /// the energies is the model's energy, and of the gradients its gradient up to the order
+    /// of summation.
+    pub fn itemised_gradients(&mut self, pos: &Positions) -> Vec<(&'static str, f64, Vec<f64>)> {
+        let n = pos.len();
+        let mut out = Vec::new();
+        let mut g = vec![0.0; n * 3];
+        let e = self.stretch_energy_gradient(pos, &mut g, None);
+        out.push(("stretch", e, g));
+        let mut g = vec![0.0; n * 3];
+        let e = self.bend_energy_gradient(pos, &mut g, None);
+        out.push(("bend", e, g));
+        for t in self.terms.attached_mut() {
+            let mut g = vec![0.0; n * 3];
+            let e = t.energy_gradient(pos, &mut g);
+            out.push((t.name(), e, g));
+        }
+        if let Some(gap) = self.terms.contact_gap.filter(|g| *g != 0.0) {
+            if self.k_rep > 0.0 {
+                let mut g = vec![0.0; n * 3];
+                let e = self.inline_repulsion(pos, gap, &mut g, None);
+                out.push(("contact_gap", e, g));
+            }
+        }
+        out
+    }
+
     /// Run `f` with an evaluation of this model's energy and gradient at a position set:
     /// [`Self::energy_gradient_full`] without the per-vertex split or the itemisation. From
     /// [`crate::solve::pool::POOL_MIN_NT`] nucleotides the attached terms run on threads that
@@ -947,10 +977,19 @@ impl ElasticModel {
     }
 }
 
-/// Gradient ratio above which a `ConvergedFunction` exit is a stall, not a minimum: the
-/// function-reduction test can fire far from stationarity. Set in the gap between clean exits
-/// (up to 4.09e-5) and stalled ones (from 9.22e-5) on the reference set.
+/// Gradient ratio above which the stall remedies (the curl polish, the stall kicks) treat a final
+/// relax as unfinished. Set in the gap between clean exits (up to 4.09e-5) and stalled ones (from
+/// 9.22e-5) on the reference set. Not a label: `converged` is the gradient stop alone
+/// ([`crate::solve::lbfgs::GRAD_STOP_PN`]).
 pub const STALL_GRAD_RATIO: f64 = 6.0e-5;
+
+/// Reference gradient (`|g|_inf`, pN) at or below which a build is already a minimum and the
+/// gradient ratio measures nothing against it: a millionth of the thermal force scale (kT/nm,
+/// 4.1 pN at 298 K). A build whose every rest is drawn from itself sits at zero energy with a
+/// gradient of rounding (1.0e-9 pN on a 123-nt monomer), and any end over that reads a ratio of
+/// hundreds; the fold then measures against its start's gradient instead
+/// (`pipeline::fold_plain_observed`).
+pub const STALL_REF_FLOOR: f64 = 1.0e-6;
 
 /// A single evaluation ([`ElasticModel::energy_gradient_full`]) of a model at least this many
 /// nucleotides evaluates its attached terms on threads started for it (bit-identical: fixed
@@ -985,25 +1024,36 @@ pub struct RelaxResult {
     /// The three-outcome classification, carried here so a caller cannot read
     /// the energy without the label being at hand.
     pub termination: crate::model::Termination,
-    /// A `converged` label that is not a minimum: the exit was the function-reduction
-    /// test and [`Self::grad_ratio`] is above [`STALL_GRAD_RATIO`]. Never true for any
-    /// other exit; the label itself is unchanged.
+    /// The `stalled` label ([`crate::model::Termination::Stalled`]): the energy stopped falling
+    /// above the gradient stop once every fresh start was spent. Never true for any other label.
     pub stalled: bool,
     /// Per-vertex energy at the final structure, when asked for.
     pub per_vertex_energy: Option<Vec<f64>>,
 }
 
 impl RelaxResult {
-    /// Whether this record is a stall by [`STALL_GRAD_RATIO`]. Recompute after
-    /// changing `grad_norm0`.
+    /// Whether this record is a stall: its label is `stalled`. A property of the exit and the
+    /// final gradient, so it does not change with `grad_norm0`.
     #[must_use]
-    pub fn stall_by_ratio(&self) -> bool {
-        self.termination == crate::model::Termination::Converged
-            && self.message == crate::solve::lbfgs::Exit::ConvergedFunction.message()
-            && self.grad_ratio() > STALL_GRAD_RATIO
+    pub fn is_stall(&self) -> bool {
+        self.termination == crate::model::Termination::Stalled
     }
 
-    /// The label with the stall qualifier: `converged (stalled: grad ratio 9.2e-5)`.
+    /// Whether [`Self::grad_ratio`] measures anything: the gradient it is measured against is
+    /// above [`STALL_REF_FLOOR`]. Not when the start is already a minimum.
+    #[must_use]
+    pub fn ratio_measures(&self) -> bool {
+        self.grad_norm0 > STALL_REF_FLOOR
+    }
+
+    /// [`Self::grad_ratio`] above [`STALL_GRAD_RATIO`], where the ratio measures anything
+    /// ([`Self::ratio_measures`]): the stall remedies' trigger.
+    #[must_use]
+    pub fn above_stall_ratio(&self) -> bool {
+        self.ratio_measures() && self.grad_ratio() > STALL_GRAD_RATIO
+    }
+
+    /// The termination label ([`crate::model::Termination::label_with_stall`]).
     #[must_use]
     pub fn termination_label(&self) -> String {
         crate::model::Termination::label_with_stall(
@@ -1322,7 +1372,7 @@ fn relax_result(
         stalled: false,
         per_vertex_energy: eg.per_vertex,
     };
-    out.stalled = out.stall_by_ratio();
+    out.stalled = out.is_stall();
     out
 }
 

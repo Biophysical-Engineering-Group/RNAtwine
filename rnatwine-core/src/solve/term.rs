@@ -45,6 +45,12 @@ pub trait Term: std::fmt::Debug + Send {
     fn set_consistent_gradient(&mut self, _on: bool) -> bool {
         false
     }
+    /// The term's records at a conditioning barrier at `pos` (a weight below 1,
+    /// [`crate::solve::barrier`]); `None` for a term without conditioned readings or with none
+    /// at a barrier.
+    fn barrier(&self, _pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
+        None
+    }
 }
 
 impl Clone for Box<dyn Term> {

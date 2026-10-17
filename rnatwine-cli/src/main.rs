@@ -144,7 +144,9 @@ enum Command {
         #[arg(long)]
         save: bool,
         /// Print every loop as tab-separated rows with a header, for other programs: key,
-        /// bp, drawn_nm, default, role, source, and the two halves' 0-based inclusive ranges.
+        /// bp, drawn_nm, default, role, source, the two halves' 0-based inclusive ranges in
+        /// index order (`a_*`, `b_*`), and the same two as the design declares them
+        /// (`fwd_*`, `rev_*`: `ind_fwd`, `ind_rev`, which may be the later range first).
         #[arg(long)]
         tsv: bool,
     },
@@ -307,6 +309,44 @@ enum Command {
         /// config's `[loops]`.
         #[arg(long = "role", value_name = "KEY=ROLE")]
         role: Vec<String>,
+    },
+    /// Dev tool: central-difference every term of the model `score` evaluates at given (or
+    /// built) coordinates, each against its own analytic gradient, and report every term where
+    /// the two disagree (a gradient that is not the energy's derivative, or an energy jump).
+    #[command(hide = true)]
+    GradCheck {
+        /// Any file of the design.
+        design: PathBuf,
+        /// The coordinates, as for `score`; the built geometry when omitted.
+        #[arg(long)]
+        coords: Option<PathBuf>,
+        /// Run config, as for `score`.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Override one flag, as for `relax`.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Give one loop a role, as for `score`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
+        /// Displace every coordinate by a Gaussian of this standard deviation first, nm.
+        #[arg(long, default_value_t = 0.0)]
+        perturb_nm: f64,
+        /// Seed of the displacement.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Probe this many coordinates, spread over the structure; 0 probes every one.
+        #[arg(long, default_value_t = 0)]
+        sample: usize,
+        /// Central-difference step, nm.
+        #[arg(long, default_value_t = 1e-6)]
+        h: f64,
+        /// Relative disagreement above which a coordinate is reported.
+        #[arg(long, default_value_t = rnatwine_core::solve::gradcheck::TERM_REL_TOL)]
+        rel_tol: f64,
+        /// Write one row per term as TSV here.
+        #[arg(long)]
+        tsv: Option<PathBuf>,
     },
     /// Write another import's coordinates in this design's order: each nucleotide found by
     /// its chain, residue number and residue name in both imports' origin maps.
@@ -561,6 +601,11 @@ fn print_comparison(
     if let Some(w) = c.untrustworthy_line() {
         println!("  {w}");
     }
+    let (n, groups) = &c.coarse_contacts;
+    println!(
+        "  {}",
+        rnatwine_core::analysis::report::hard_contacts_line("the coarse model", *n, groups)
+    );
     Ok(())
 }
 
@@ -853,6 +898,29 @@ fn main() -> Result<()> {
         Command::RingScan { design, config, sizes, set, role, csv } => {
             ring_scan_cmd(&design, &config, &sizes, &set, &role, csv.as_deref())
         }
+        Command::GradCheck {
+            design,
+            coords,
+            config,
+            set,
+            role,
+            perturb_nm,
+            seed,
+            sample,
+            h,
+            rel_tol,
+            tsv,
+        } => grad_check_cmd(
+            &design,
+            coords.as_deref(),
+            config.as_deref(),
+            &set,
+            &role,
+            (perturb_nm, seed),
+            sample,
+            (h, rel_tol),
+            tsv.as_deref(),
+        ),
         Command::MapCoords { design, from, chains, out } => {
             map_coords_cmd(&design, &from, &chains, &out)
         }
@@ -1542,6 +1610,16 @@ fn validate(
     for c in builtcheck::BuiltDefectClass::all() {
         println!("{:<18}{}", c.as_str(), v.count(c));
     }
+    let (n_hard, groups) = rnatwine_core::analysis::report::hard_contacts_within(
+        &case.pos_built,
+        &case.pairs,
+        &case.segments,
+        None,
+    );
+    println!(
+        "hard contacts     {}",
+        rnatwine_core::analysis::report::hard_contacts_line("the drawing", n_hard, &groups)
+    );
     // A step whose partners are not adjacent but which is not crossover-class is judged
     // against the tighter limit. Reported, not silently exempted.
     let jumping = v
@@ -1679,6 +1757,8 @@ fn relax(
         println!("layout repair     {n}");
     }
     print_terms(&solved);
+    print_phase_schedule(&solved);
+    print_start_at_minimum(&solved);
     if let Some(f) = &solved.first_stage {
         println!(
             "final stage       relaxed again from the relax's result (E {:.6}, {}, {} iteration(s), \
@@ -1740,7 +1820,7 @@ fn relax(
         let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, p)?;
         println!("\nPDB export ({})", p.display());
         if source_numbering {
-            print_source_numbering(p, &files.dat, &solved.case.pos_built, &solved.pos)?;
+            print_source_numbering(p, &files.dat, assembly.as_ref(), &solved.case, &solved.pos)?;
         }
         println!("  {}", e.line());
         println!("  {}", e.placement_line());
@@ -1794,6 +1874,9 @@ fn ring_scan_cmd(
     for line in ring_scan::fit_table(&rows) {
         println!("{line}");
     }
+    for line in ring_scan::warnings(&rows) {
+        println!("WARNING           {line}");
+    }
     if let Some(p) = csv {
         std::fs::write(p, ring_scan::csv(&rows))
             .with_context(|| format!("writing {}", p.display()))?;
@@ -1814,11 +1897,29 @@ fn score_cmd(
     let assembly = load_assembly(config)?;
     print_arm(&flags);
     let at = session::read_coords_nm(coords)?;
+    // A saved run records the loops its first solve's gate held: the schedule, not the energy.
+    let held: Option<Vec<String>> =
+        if is_run_file(coords) { RunFile::load(coords)?.phase_held } else { None };
     let s = session::score(&files, &flags, None, assembly.as_ref(), &at)?;
     let r = &s.report;
     println!("design            {}  ({} nt)", files.name, r.n_nt);
     println!("coordinates       {} (FNV-1a {})", coords.display(), session::file_digest(coords)?);
     println!("built in          {:.2} s", s.build_s);
+    println!(
+        "phase gate        none: every cage whole, as a relax's final solve carries them{}",
+        match &held {
+            Some(h) if !h.is_empty() => format!(
+                "; the run's first solve held {} loop(s) to rungs ({}), its schedule only",
+                h.len(),
+                h.join(", ")
+            ),
+            None if is_run_file(coords) => "; the run file predates the gate record: a relax \
+                 written before every final solve carried its cages whole may have minimised \
+                 another energy (its log's phase gate line)"
+                .to_string(),
+            _ => String::new(),
+        }
+    );
     println!(
         "not solved        the energy at these coordinates under the model a relax minimises{}",
         if s.scored.retightened { ", its clasps at full stiffness as a relax ends" } else { "" }
@@ -1827,9 +1928,13 @@ fn score_cmd(
     println!("energy            {:.6}", s.scored.energy);
     println!("energy at built   {:.6}", s.scored.energy_built);
     println!(
-        "grad ratio        {:.2e}   [|g|_inf here / at the built geometry; a converged relax reads below {:.0e}]",
-        s.scored.grad_ratio(),
-        rnatwine_core::solve::elastic::STALL_GRAD_RATIO
+        "gradient          |g|_inf {:.2e} pN   [a relax is converged at or below {:.0e} pN]",
+        s.scored.grad_inf,
+        rnatwine_core::solve::lbfgs::GRAD_STOP_PN
+    );
+    println!(
+        "grad ratio        {:.2e}   [|g|_inf here / at the built geometry]",
+        s.scored.grad_ratio()
     );
     let mut rows = s.scored.terms.clone();
     rows.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -1841,6 +1946,117 @@ fn score_cmd(
         for n in &plan.notices {
             println!("assembly          {n}");
         }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn grad_check_cmd(
+    design: &Path,
+    coords: Option<&Path>,
+    config: Option<&Path>,
+    set: &[String],
+    roles: &[String],
+    (perturb_nm, seed): (f64, u64),
+    sample: usize,
+    (h, rel_tol): (f64, f64),
+    tsv: Option<&Path>,
+) -> Result<()> {
+    use rnatwine_core::solve::gradcheck;
+    let files = design_files(design, config, roles)?;
+    let flags = load_flags(config, set)?;
+    let assembly = load_assembly(config)?;
+    let at = coords.map(session::read_coords_nm).transpose()?;
+    let g = session::gradient_check(
+        &files,
+        &flags,
+        None,
+        assembly.as_ref(),
+        at.as_ref(),
+        (perturb_nm, seed),
+        sample,
+        h,
+        rel_tol,
+    )?;
+    println!("design            {}  ({} nt)", files.name, g.n_nt);
+    println!(
+        "coordinates       {}{}",
+        coords.map_or_else(|| "the built geometry".to_string(), |c| c.display().to_string()),
+        if perturb_nm > 0.0 {
+            format!(", each displaced by a Gaussian of {perturb_nm} nm (seed {seed})")
+        } else {
+            String::new()
+        }
+    );
+    println!(
+        "probe             {} coordinate(s), central differences at h = {h:e} nm, reported above \
+         {rel_tol:e} relative and the round-off floor; {:.2} s",
+        g.probes.first().map_or(0, |p| p.n_probe),
+        g.check_s
+    );
+    println!("energy            {:.6}", g.energy);
+    println!();
+    println!(
+        "{:<16} {:>16} {:>11} {:>8} {:>7} {:>9}  {:<18} {:>14} {:>14}  class",
+        "term",
+        "energy",
+        "|g|inf",
+        "touched",
+        "over",
+        "worst rel",
+        "worst at",
+        "analytic",
+        "difference"
+    );
+    let mut rows = Vec::new();
+    for p in &g.probes {
+        let at_s = p.worst.map_or_else(
+            || "-".to_string(),
+            |k| format!("nt {} {}", k / 3, ["x", "y", "z"][k % 3]),
+        );
+        let class = p.class.map_or("consistent", gradcheck::Disagreement::as_str);
+        println!(
+            "{:<16} {:>16.6} {:>11.3e} {:>8} {:>7} {:>9.2e}  {:<18} {:>14.6e} {:>14.6e}  {class}",
+            p.term,
+            p.energy,
+            p.grad_inf,
+            p.n_touched,
+            p.n_over,
+            p.worst_rel,
+            at_s,
+            p.worst_analytic,
+            p.worst_numeric
+        );
+        if !p.sweep.is_empty() {
+            let sw: Vec<String> =
+                p.sweep.iter().map(|(hh, d)| format!("h {hh:.0e}: {d:.6e}")).collect();
+            println!("{:<16} sweep {}", "", sw.join(", "));
+        }
+        rows.push(format!(
+            "{}\t{}\t{:.9e}\t{:.6e}\t{}\t{}\t{}\t{:.6e}\t{}\t{:.9e}\t{:.9e}\t{:.3e}\t{}\t{}",
+            files.name,
+            p.term,
+            p.energy,
+            p.grad_inf,
+            p.n_probe,
+            p.n_touched,
+            p.n_over,
+            p.worst_rel,
+            p.worst.map_or_else(String::new, |k| k.to_string()),
+            p.worst_analytic,
+            p.worst_numeric,
+            p.noise,
+            class,
+            p.sweep.iter().map(|(hh, d)| format!("{hh:e}:{d:e}")).collect::<Vec<_>>().join(";")
+        ));
+    }
+    if let Some(path) = tsv {
+        let head =
+            "design\tterm\tenergy\tgrad_inf\tprobed\ttouched\tover\tworst_rel\tworst_coord\t\
+                    analytic\tdifference\tnoise\tclass\tsweep";
+        std::fs::write(path, format!("{head}\n{}\n", rows.join("\n")))
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("written           {}", path.display());
     }
     Ok(())
 }
@@ -1871,7 +2087,15 @@ fn relax_line(s: &Solved) -> String {
         "E {:.6}, grad ratio {:.2e}{}, {} iterations, KL {}/{}, {} hard clashes, {:.2} s",
         r.energy_final,
         r.grad_ratio,
-        if r.grad_ratio < 6.0e-5 { "" } else { " (not converged)" },
+        if r.converged {
+            String::new()
+        } else {
+            format!(
+                " ({}{})",
+                r.termination.as_str(),
+                grad_stop_fragment(r.termination.as_str(), r.grad_inf_pn)
+            )
+        },
         r.n_iter,
         r.kl_formed_n(),
         r.kl_total(),
@@ -2071,10 +2295,17 @@ fn ab(
 fn print_source_numbering(
     out: &Path,
     dat: &Path,
-    built: &rnatwine_core::geom::Positions,
+    spec: Option<&AssemblySpec>,
+    case: &rnatwine_core::model::RelaxationCase,
     now: &rnatwine_core::geom::Positions,
 ) -> Result<()> {
-    let a = rnatwine_run::source_numbering::apply(out, dat, built, now)?;
+    // Each copy's own design: the run's, or the one its `[[assembly.copy]]` names.
+    let copies = case.assembly.as_ref().map_or(1, |a| a.copies);
+    let mut dats = vec![dat.to_path_buf(); copies];
+    for (k, p) in spec.into_iter().flat_map(AssemblySpec::copy_design_paths) {
+        dats[k] = DesignFiles::discover(p)?.dat;
+    }
+    let a = rnatwine_run::source_numbering::apply(out, &dats, &case.pos_built, now)?;
     if a == rnatwine_run::source_numbering::Applied::default() {
         return Ok(()); // imported from a configuration: nothing to restore
     }
@@ -2082,6 +2313,13 @@ fn print_source_numbering(
         "source numbering {} residues renumbered from the input; {} ligand(s), {} atoms, carried with their pockets",
         a.n_residues, a.n_ligands, a.n_ligand_atoms
     );
+    if a.copies > 1 {
+        println!(
+            "                 {} copies, a chain per copy: copy 0 on the input's chain IDs, each later \
+             copy on fresh ones",
+            a.copies
+        );
+    }
     Ok(())
 }
 
@@ -2098,11 +2336,12 @@ fn export_pdb(
     source_numbering: bool,
 ) -> Result<()> {
     // A run file short-circuits the solve: rebuild the case from the recorded
-    // paths, re-attach the recorded coordinates, export.
+    // paths, assembly and loop roles, re-attach the recorded coordinates, export.
     if is_run_file(design) {
         let run = RunFile::load(design)?;
-        let files = DesignFiles::discover(&run.dat)?;
-        let case = rebuild_case(&files, &run.flags, run.reference.as_ref(), None)?;
+        let mut files = DesignFiles::discover(&run.dat)?;
+        files.roles.clone_from(&run.roles);
+        let case = rebuild_case(&files, &run.flags, run.reference.as_ref(), run.assembly.as_ref())?;
         if case.pos_built.len() != run.pos.len() {
             bail!(
                 "the run file has {} vertices and the design now builds {} — the design \
@@ -2119,9 +2358,12 @@ fn export_pdb(
         // any flags given on the command line.
         let e = session::export_pdb(&files, &case, pos, &run.flags, out)?;
         if source_numbering {
-            print_source_numbering(out, &files.dat, &case.pos_built, pos)?;
+            print_source_numbering(out, &files.dat, run.assembly.as_ref(), &case, pos)?;
         }
         println!("{} ({:?}, from a saved run — not re-solved)", files.name, geometry);
+        if let Some(a) = &case.assembly {
+            println!("  assembly        {}, as the run built it", a.copies_line());
+        }
         print_arm(&run.flags);
         println!("  {}", e.line());
         println!("  {}", e.placement_line());
@@ -2168,7 +2410,7 @@ fn export_pdb(
             };
             let e = session::export_pdb(&files, &case, &pos, &flags, out)?;
             if source_numbering {
-                print_source_numbering(out, &files.dat, &case.pos_built, &pos)?;
+                print_source_numbering(out, &files.dat, assembly.as_ref(), &case, &pos)?;
             }
             println!("{} ({what})", files.name);
             print_provisional(&files, &flags, assembly.as_ref())?;
@@ -2212,7 +2454,13 @@ fn export_pdb(
             print_junction_states(&solved);
             let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, out)?;
             if source_numbering {
-                print_source_numbering(out, &files.dat, &solved.case.pos_built, &solved.pos)?;
+                print_source_numbering(
+                    out,
+                    &files.dat,
+                    assembly.as_ref(),
+                    &solved.case,
+                    &solved.pos,
+                )?;
             }
             println!("\nPDB export ({})", out.display());
             println!("  {}", e.line());
@@ -2320,8 +2568,10 @@ fn rebuild_case(
             )?;
             // The placement is part of the build: the drawn tile, or a lattice's staged template.
             let staged = session::staged_template(files, flags, reference, spec)?;
+            let copy_inputs = session::read_copy_designs(spec)?;
             let mut popts = session::placement_options(flags);
             popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+            popts.copy_designs = &copy_inputs;
             rnatwine_core::model::build::build_case_assembled(&inputs, spec, &opts, popts)
         }
     }
@@ -2348,20 +2598,30 @@ fn report_from_run(run: &Path) -> Result<()> {
     let s = &r.summary;
     println!("design            {}  ({} nt)", r.design, s.n_nt);
     println!("saved from        {}", r.dat.display());
+    if let Some(a) = &r.assembly {
+        println!("assembly          {} copies, {} join(s)", a.copies, a.joins.len());
+    }
     println!();
     println!("energy            {:.6}", s.energy);
     println!(
-        "termination       {}{}",
+        "termination       {}{}{}",
         s.termination_label(),
+        grad_stop_fragment(&s.termination, s.grad_inf_pn),
         termination_caveat(&s.termination, s.stalled)
     );
     println!("iterations        {}", s.n_iter);
+    if s.grad_inf_pn.is_finite() {
+        println!("gradient          |g|_inf {:.2e} pN", s.grad_inf_pn);
+    }
     if s.grad_ratio.is_finite() {
         println!("grad ratio        {:.2e}", s.grad_ratio);
     }
     println!("RMSD from built   {:.6} nm", s.rmsd_nm);
     println!("hard clashes      {} (< 0.45 nm)", s.n_clashes_045);
     println!("close contacts    {} (0.45-0.60 nm)", s.n_contacts_soft);
+    if let Some(b) = &s.barriers {
+        println!("conditioning barrier: {}", rnatwine_run::runfile::BarrierRow::line(b));
+    }
     match s.winding_defects {
         Some(w) => println!("stacks disturbed  {}/{}, winding defects {w}", s.stacks.0, s.stacks.1),
         None => println!("stacks disturbed  {}/{}", s.stacks.0, s.stacks.1),
@@ -2616,6 +2876,7 @@ fn print_rest_continuation(rest: Option<&rnatwine_core::solve::cageramp::RestRep
 
 fn termination_caveat(t: &str, stalled: bool) -> String {
     match t {
+        // A `converged` qualified as stalled: only in a file written before the gradient stop.
         "converged" if stalled => {
             format!("   [STALLED — {}]", rnatwine_core::model::Termination::STALL_CAVEAT)
         }
@@ -2623,8 +2884,25 @@ fn termination_caveat(t: &str, stalled: bool) -> String {
         "iteration_cap" => {
             "   [CAPPED — this is NOT converged; the run hit its iteration limit]".to_string()
         }
+        "stalled" => format!(
+            "   [STALLED — this is NOT converged; {}]",
+            rnatwine_core::model::Termination::STALL_CAVEAT
+        ),
         "abnormal" => "   [ABNORMAL — suspect whatever the energy says]".to_string(),
         _ => "   [unrecognized label]".to_string(),
+    }
+}
+
+/// The final gradient beside a label that is not `converged`: what the label was decided by.
+/// Empty for `converged`, and for a file written before the field.
+fn grad_stop_fragment(t: &str, grad_inf_pn: f64) -> String {
+    if t == "converged" || !grad_inf_pn.is_finite() {
+        String::new()
+    } else {
+        format!(
+            " at |g|inf {grad_inf_pn:.2e} pN (stop {:.0e})",
+            rnatwine_core::solve::lbfgs::GRAD_STOP_PN
+        )
     }
 }
 
@@ -2747,6 +3025,46 @@ fn print_motif_extras(case: &rnatwine_core::model::RelaxationCase, r: &Relaxatio
 /// Which loops the closing cage reached. Under the motif that is every loop, closed at
 /// build included; a loop left uncaged is scored by the formed test all the same, so the
 /// line says why it was left.
+/// A supplied start at a minimum of the final model: the stages skipped, its gradient and the
+/// threshold.
+fn print_start_at_minimum(solved: &session::Solved) {
+    let Some(m) = &solved.start_at_minimum else { return };
+    println!(
+        "schedule          the start is at a minimum of the final model (|g|inf {:.3e} pN <= \
+         the gradient stop {:.1e} pN, every cage whole), so the final relax alone ran from it; \
+         skipped: {}",
+        m.grad_inf_pn,
+        m.stop_pn,
+        m.skipped.join(", ")
+    );
+}
+
+/// The loops the run's first solve held to rungs, and the final solve that carried them whole.
+fn print_phase_schedule(solved: &session::Solved) {
+    if solved.phase_scheduled.is_empty() {
+        return;
+    }
+    let keys: Vec<String> =
+        solved.phase_scheduled.iter().map(|(k, n)| format!("{k} ({n} held off)")).collect();
+    println!(
+        "phase gate        {} loop(s) unmet where the build starts were held to rungs in the first \
+         solve, so their halves could turn into register: {}",
+        solved.phase_scheduled.len(),
+        keys.join(", ")
+    );
+    match (&solved.gate_first, &solved.first_stage) {
+        (Some(f), _) => println!(
+            "final solve       relaxed again from that solve's result (E {:.6}, {}, {} iteration(s), \
+             {:.2} s) with every cage whole; the energy above is the final solve's",
+            f.energy, f.termination, f.iterations, f.solve_s
+        ),
+        (None, Some(_)) => println!(
+            "                  the final crossover stage below carries every cage whole"
+        ),
+        (None, None) => {}
+    }
+}
+
 fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
     let c = &case.cage;
     println!();
@@ -2768,7 +3086,7 @@ fn print_cage_coverage(case: &rnatwine_core::model::RelaxationCase) {
         let keys: Vec<String> =
             case.phase_free_loops.iter().map(|(k, n)| format!("{k} ({n} held off)")).collect();
         println!(
-            "  phase gate      {} loop(s) caged by rungs only, unmet where the solve starts, so they \
+            "  phase gate      {} loop(s) caged by rungs only, unmet where the build starts, so they \
              can turn into register: {}",
             case.phase_free_loops.len(),
             keys.join(", ")
@@ -3184,13 +3502,15 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             rnatwine_core::solve::capsule::CHAIN_OVERLAP_STEPS
         );
     }
-    if st.n_capsule_unfloored > 0 {
+    if st.n_capsule_unfloored > 0 || st.n_capsule_seated > 0 || st.n_capsule_join_own > 0 {
         println!(
-            "capsule floors    {} pair(s) between copies given the full contact distance [copies \\
-             have no drawn separation to floor at, only a placement]",
-            st.n_capsule_unfloored
+            "capsule floors    between copies: {} helix pair(s) stacked across a declared join, \
+             {} pair(s) floored at a join's seat, {} changed from the placement's [the term reads \
+             the joins, never the placement]",
+            st.n_capsule_join_own, st.n_capsule_seated, st.n_capsule_unfloored
         );
     }
+
     if st.n_motif_envelope > 0 {
         let caps: usize = st.motif_capsule_caps.iter().map(|&(n, _)| n).sum();
         let radii: Vec<String> =
@@ -3321,7 +3641,7 @@ fn print_assembly(solved: &session::Solved, baseline: Option<&session::CopyBasel
     let Some(plan) = solved.case.assembly.as_ref() else { return };
     let (case, pos) = (&solved.case, &solved.pos);
     println!();
-    println!("assembly          {} copies of a {}-nt design", plan.copies, plan.copy_nt);
+    println!("assembly          {}", plan.copies_line());
     for n in &plan.notices {
         println!("                  {n}");
     }
@@ -3461,7 +3781,9 @@ fn print_placement(
             );
         }
     }
-    let steps = copy_steps(pos, plan.copies, plan.copy_nt);
+    // Copy-to-copy steps compare copies of one design.
+    let Some(copy_nt) = plan.layout.uniform_len() else { return };
+    let steps = copy_steps(pos, plan.copies, copy_nt);
     if steps.is_empty() {
         return;
     }
@@ -3554,16 +3876,32 @@ fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f6
     println!();
     println!("energy            {:.6}", r.energy_final);
     println!(
-        "termination       {}{}",
+        "termination       {}{}{}",
         r.termination_label(),
+        grad_stop_fragment(r.termination.as_str(), r.grad_inf_pn),
         termination_caveat(r.termination.as_str(), r.stalled)
     );
     println!("iterations        {}", r.n_iter);
     println!(
-        "grad ratio        {:.2e}   [final / starting |g|_inf; a converged label above {:.0e} is a stall]",
-        r.grad_ratio,
-        rnatwine_core::solve::elastic::STALL_GRAD_RATIO
+        "gradient          |g|_inf {:.2e} pN   [converged at or below {:.0e} pN]",
+        r.grad_inf_pn,
+        rnatwine_core::solve::lbfgs::GRAD_STOP_PN
     );
+    if r.ratio_unmeasured {
+        println!(
+            "grad ratio        {:.2e}   [final / starting |g|_inf; the starting |g|_inf is at or below \
+             {:.0e} pN, rounding: the start is already a minimum, so the ratio measures nothing \
+             and calls no stall]",
+            r.grad_ratio,
+            rnatwine_core::solve::elastic::STALL_REF_FLOOR
+        );
+    } else {
+        println!(
+            "grad ratio        {:.2e}   [final / starting |g|_inf; the stall remedies run above {:.0e}]",
+            r.grad_ratio,
+            rnatwine_core::solve::elastic::STALL_GRAD_RATIO
+        );
+    }
     // A label on the result, beside its termination: a mirrored stem keeps normal pair and
     // backbone distances, so neither the energy nor the clash count shows it.
     let left = r.steps.new_left().len();
@@ -3608,6 +3946,7 @@ fn print_measures(r: &RelaxationReport) {
         "close contacts    {} (0.45-0.60 nm)",
         r.clash_pairs.len().saturating_sub(r.n_clashes_045)
     );
+    println!("conditioning barrier: {}", rnatwine_core::solve::barrier::line(&r.barriers));
     for l in r.steps.lines() {
         println!("{l}");
     }

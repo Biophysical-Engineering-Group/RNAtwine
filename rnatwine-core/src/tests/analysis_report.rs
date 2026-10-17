@@ -136,7 +136,7 @@ fn hit_iteration_cap_needs_both_words() {
 }
 
 #[test]
-fn termination_routes_through_the_three_outcome_contract() {
+fn termination_routes_through_the_four_outcome_contract() {
     assert_eq!(
         termination("STOP: TOTAL NO. of ITERATIONS REACHED LIMIT", true, None),
         Termination::IterationCap
@@ -148,8 +148,13 @@ fn termination_routes_through_the_three_outcome_contract() {
     // abnormal + stationary gradient = converged.
     assert_eq!(termination("ABNORMAL: ", true, Some(2.2e-8)), Termination::Converged);
     assert_eq!(
-        termination("CONVERGENCE: NORM_OF_PROJECTED_GRADIENT", true, Some(1.0)),
+        termination("CONVERGENCE: NORM_OF_PROJECTED_GRADIENT", true, Some(1.0e-4)),
         Termination::Converged
+    );
+    // Above the gradient stop a convergence message is a stall, not a minimum.
+    assert_eq!(
+        termination("CONVERGENCE: REL_REDUCTION_OF_F", true, Some(1.0)),
+        Termination::Stalled
     );
 }
 
@@ -457,4 +462,40 @@ fn only_steps_that_end_left_handed_where_the_build_is_right_handed_are_new_left_
     let back = step_handedness(&pos(&mirrored), &pos(&built), &segments);
     assert_eq!((back.flipped.len(), back.new_left().len()), (4, 0));
     assert!(back.new_left_lines("head".to_string()).is_empty());
+}
+
+#[test]
+fn two_helices_drawn_through_each_other_are_named_as_their_stems() {
+    // Two 5-bp stems of 0.34 nm rise, strands 1.8 nm apart; the second (nt 20-24 / 25-29) is
+    // drawn 0.1 nm off the first (nt 0-4 / 5-9), with ten unpaired nucleotides far away.
+    let mut rows = vec![[0.0; 3]; 30];
+    for k in 0..5 {
+        let z = 0.34 * k as f64;
+        rows[k] = [0.0, 0.0, z];
+        rows[9 - k] = [1.8, 0.0, z];
+        rows[20 + k] = [0.1, 0.0, z];
+        rows[29 - k] = [1.9, 0.0, z];
+    }
+    for (k, r) in rows.iter_mut().enumerate().take(20).skip(10) {
+        *r = [50.0 + k as f64, 0.0, 0.0];
+    }
+    let pos = Positions::from_rows(&rows);
+    let pairs: Vec<(usize, usize)> =
+        (0..5).map(|k| (k, 9 - k)).chain((0..5).map(|k| (20 + k, 29 - k))).collect();
+    let segments = vec![
+        (0..5).map(|k| (k, 9 - k)).collect::<Vec<_>>(),
+        (0..5).map(|k| (20 + k, 29 - k)).collect(),
+    ];
+    let (n, groups) = hard_contacts_within(&pos, &pairs, &segments, None);
+    assert!(n >= 10, "{n}");
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!((groups[0].a.as_str(), groups[0].b.as_str()), ("stem 0-4/5-9", "stem 20-24/25-29"));
+    assert!((groups[0].min_nm - 0.1).abs() < 1e-9);
+    let line = hard_contacts_line("drawn tile", n, &groups);
+    assert!(line.starts_with(&format!("drawn tile: {n} hard contact(s)")), "{line}");
+    assert!(line.contains("stem 0-4/5-9 against stem 20-24/25-29"), "{line}");
+    // Restricted to the first stem and the unpaired run, nothing touches.
+    let (m, none) = hard_contacts_within(&pos, &pairs, &segments, Some(0..20));
+    assert_eq!((m, none.len()), (0, 0));
+    assert!(hard_contacts_line("drawn tile", 0, &[]).starts_with("drawn tile: no hard contact"));
 }

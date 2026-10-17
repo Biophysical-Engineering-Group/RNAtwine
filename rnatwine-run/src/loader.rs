@@ -187,8 +187,10 @@ pub fn assembled_scene_at(
     let mut opts = crate::session::build_options(files, flags, reference, Some(spec))?;
     opts.junction_pivots = spec.pivots.clone();
     let staged = crate::session::staged_template(files, flags, reference, spec)?;
+    let copy_inputs = crate::session::read_copy_designs(spec)?;
     let mut popts = crate::session::placement_options(flags);
     popts.lattice_template = staged.as_ref().map(|b| &b.pos);
+    popts.copy_designs = &copy_inputs;
     let case = rnatwine_core::model::build::build_case_assembled(&inputs, spec, &opts, popts)
         .with_context(|| format!("build_case_assembled({})", files.name))?;
     let at = pos.cloned().unwrap_or_else(|| case.pos_built.clone());

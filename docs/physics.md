@@ -126,6 +126,12 @@ see it. Scoring the same coordinates against absolute limits makes "design-place
 set: an exported backbone defect either sits on a step the input already put outside these
 limits, or it is the model's or the exporter's.
 
+`validate` also prints the drawing's hard contacts (`hard contacts` line): pairs under
+`CLASH_HARD_NM` = 0.45 nm by the report's exclusions, grouped by the stems or unpaired runs they
+join (`report::hard_contacts_within`). No start clears them; an assembly prints the same count
+for one copy beside its `start overlap:` line (`drawn tile:`). Of the 13 ROAD designs,
+ZigZag-B-2X reads 83 and the others 0 to 3, each a single contact at 0.43-0.45 nm.
+
 Three classes, all on the COM footing, are judged on `pos_built`:
 
 - `unreachable_linker`: a covalent step longer than `REACH_INTRA_NM` =
@@ -515,6 +521,15 @@ final crossover stage (`Flags::final_stage`), with three changes:
   the median over the 36 records of 7PTL, 7PTK, 7PTQ and 7PTS read on C1' atoms. The drawings
   read 0. A crossover is a covalent step between paired nucleotides of two stacked runs through
   at most two unpaired nucleotides, and a crossover nearer a run end than `LEV` gets no record.
+  Each axis is the normalized sum of three unit cross products of consecutive rung
+  differences; a cross product reverses through zero, so each is tapered on its norm as the
+  curvature term's window axes are (`AXIS_COND_LO`, `AXIS_COND_HI`); a record's energy is
+  faded by the product of its six tapers toward its worst case, `W E + (1 - W) e_max` with
+  `e_max` the energy a half-turn plus the rest's offset away (`xobend::reading_weighted`,
+  `XoBendTerm::e_max`), so an undetermined axis is a barrier, never an escape. None of the 72 records the
+  deposits 7PTL, 7PTK, 7PTQ and 7PTS give (their 36 crossovers, a record per helix, on C1'
+  atoms) is tapered: the smallest cross product reads 0.114 A-form units (7PTK), against
+  `AXIS_COND_HI` = 0.107.
 - **Propeller rests** move `xo_propeller_offset_deg` (16 degrees) off the drawn angle, at
   `propeller_scale` = `xo_propeller_scale` (1.5). The deposits cross about that much more than
   the drawing on average, and their per-crossover angles are too scattered to use one by one.
@@ -540,10 +555,11 @@ that removes kinks from a clasp tile without failing a start.
 
 ### Curl polish (`pipeline.rs`, `solve/curl.rs`)
 
-Curl descends a frozen-axis gradient, an approximation of its energy that every result depends
-on (see [term_reference.md](term_reference.md)). Where little else is left, as on a structure
-imported nearly at rest, the approximation is most of the gradient and the relax stalls. With
-`curl_polish` (adopted), a final relax whose gradient ratio stays above `STALL_GRAD_RATIO`
+Under `curl_frozen_axis` (opt-in, off in every shipped set; otherwise curl's gradient is its
+energy's own since 2026-10-17) curl descends a frozen-axis gradient, an approximation of its energy (see
+[term_reference.md](term_reference.md)). Where little else is left, as on a structure imported
+nearly at rest, the approximation is most of the gradient and the relax stalls. With
+`curl_polish`, a final relax whose gradient ratio stays above `STALL_GRAD_RATIO`
 continues from its end with curl's exact gradient (`CurlTerm::accumulate_consistent`: per
 record, central differences over the flanking and axis nucleotides, about ten times the frozen
 cost). The polish runs before any stall kick and is kept on the kicks' rule. A kept polish

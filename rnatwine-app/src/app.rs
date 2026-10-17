@@ -2198,7 +2198,7 @@ impl RnatwineApp {
         if let Some(s) = &self.solved {
             if s.files.name == self.files.as_ref()?.name {
                 return Some(
-                    s.case.assembly.as_ref().map_or(s.case.pos_built.len(), |p| p.copy_nt),
+                    s.case.assembly.as_ref().map_or(s.case.pos_built.len(), |p| p.design_nt()),
                 );
             }
         }
@@ -3333,10 +3333,8 @@ impl RnatwineApp {
         ui.heading("Assembly");
         ui.label(
             RichText::new(format!(
-                "{} copies of a {}-nt design, {} inter-copy join(s), {} loop(s) left as \
-                 the design declares them",
-                plan.copies,
-                plan.copy_nt,
+                "{}, {} inter-copy join(s), {} loop(s) left as the design declares them",
+                plan.copies_line(),
                 plan.joins.len(),
                 plan.intra_keys.len()
             ))

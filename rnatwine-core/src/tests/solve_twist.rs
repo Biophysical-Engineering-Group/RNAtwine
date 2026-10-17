@@ -123,8 +123,143 @@ fn a_degenerate_rung_exerts_no_force_instead_of_diverging() {
     let ginf = g.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
     assert!(
         ginf.is_finite() && ginf < 1e5,
-        "degenerate step must be zeroed, not clamped; gradient inf-norm {ginf:e}"
+        "a degenerate step must exert no force, not a clamped one; gradient inf-norm {ginf:e}"
     );
+}
+
+/// One step read about a chord of its own (sites 4-7, along z, `chord` nm long), the first
+/// rung leaning onto the chord so its perpendicular component is `q1` nm, the second rung
+/// `len2` nm long and perpendicular to it, turned 15 deg past the rest the term was built at
+/// (both rungs 1 nm across, 35 deg apart).
+fn chord_step(q1: f64, len2: f64, chord: f64) -> (TwistTerm, Positions) {
+    let at = |q1: f64, len2: f64, chord: f64, deg: f64| {
+        let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+        Positions::from_rows(&[
+            [0.0, 0.0, 0.0],
+            [q1, 0.0, 0.9],
+            [0.0, 0.0, 0.3],
+            [len2 * c, len2 * s, 0.3],
+            [-0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [-0.5, 0.0, chord],
+            [0.5, 0.0, chord],
+        ])
+    };
+    let built = at(1.0, 1.0, 3.0, 35.0);
+    let segs = vec![vec![(0, 1), (2, 3)]];
+    let mut t = one_turn_term(&built, &segs);
+    t.steps = vec![(0, 1, 2, 3)];
+    t.chords = vec![((4, 5), (6, 7))];
+    t.k_scale = vec![1.0];
+    t.phi0 = vec![phi_and_grad_one_turn(&built, ((0, 1, 2, 3), (4, 5), (6, 7))).phi];
+    t.n_nt = 8;
+    (t, at(q1, len2, chord, 50.0))
+}
+
+#[test]
+fn a_rung_along_the_chord_is_priced_at_its_worst_case_however_long_the_other_rung_is() {
+    // The product of the two perpendicular lengths (the rule this replaces) passes a step
+    // whose second rung is long: 0.004 x 10 nm = 0.04 nm^2. Each rung is tapered on its own.
+    for q1 in [0.0, 0.004, 0.04, TWIST_COND_LO_NM] {
+        let (t, pos) = chord_step(q1, 10.0, 3.0);
+        let r = phi_and_grad_one_turn(&pos, ((0, 1, 2, 3), (4, 5), (6, 7)));
+        assert_eq!(r.weight, 0.0, "q1 {q1}");
+        let (e, g) = t.energy_gradient(&pos);
+        assert_eq!(
+            e.to_bits(),
+            t.e_max(0).to_bits(),
+            "q1 {q1}: a step this degenerate is a barrier"
+        );
+        assert!(g.iter().all(|&x| x == 0.0), "q1 {q1}: and exerts no force");
+    }
+    // Inside the taper the gradient stays bounded whatever the other rung's length: here
+    // 1/q1 is at most 1/LO, against ~1/q1 unbounded under the product rule.
+    for len2 in [1.0, 10.0, 100.0] {
+        for q1 in [0.06, 0.1, 0.15, 0.199] {
+            let (t, pos) = chord_step(q1, len2, 3.0);
+            let (_e, g) = t.energy_gradient(&pos);
+            let ginf = g.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
+            let bound = t.k * std::f64::consts::PI * 2.0 / TWIST_COND_LO_NM;
+            assert!(ginf < bound, "q1 {q1}, len2 {len2}: |g|inf {ginf:e} against {bound:e}");
+        }
+    }
+}
+
+#[test]
+fn a_collapsed_chord_is_priced_at_its_worst_case() {
+    // The synthetic five-copy hih ring starts with a whole-stack chord 5e-11 nm long under
+    // rungs 1.2 to 4.2 nm across: the twist's axis is undefined, and its gradient was ~1e10 pN.
+    for chord in [5e-11, 0.01, TWIST_COND_LO_NM] {
+        let (t, pos) = chord_step(1.0, 1.0, chord);
+        let (e, g) = t.energy_gradient(&pos);
+        assert_eq!(e.to_bits(), t.e_max(0).to_bits(), "chord {chord}");
+        assert!(g.iter().all(|&x| x == 0.0), "chord {chord}");
+    }
+}
+
+#[test]
+fn the_worst_case_is_a_half_turn_on_the_costlier_side() {
+    let (built, segs) = duplex(11, 32.73);
+    let pi = std::f64::consts::PI;
+    for penalty in [1.0, 3.0] {
+        let t = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, penalty);
+        assert_eq!(t.e_max(0), 0.5 * t.k * penalty * pi * pi, "penalty {penalty}");
+    }
+}
+
+#[test]
+fn the_taper_is_continuous_and_its_gradient_is_the_derivative_of_its_energy() {
+    // Across the band, for the rung's perpendicular length and the chord's: the energy enters
+    // from the worst case and leaves at the untapered value continuously, and the analytic
+    // gradient, taper included, agrees with central differences.
+    let lo = TWIST_COND_LO_NM;
+    let hi = TWIST_COND_HI_NM;
+    let mut last = None;
+    for k in 0..=40 {
+        let q1 = lo * 0.5 + (hi * 1.25 - lo * 0.5) * f64::from(k) / 40.0;
+        for (q, chord) in [(q1, 3.0), (1.0, q1)] {
+            let (t, pos) = chord_step(q, 3.0, chord);
+            // The second value is the error over the gradient's infinity norm (floored at 1):
+            // near the band's foot the energy is the worst case, and its difference's rounding
+            // is that much larger in absolute terms.
+            let (err, rel) = central_difference_max_abs(&pos, |p| t.energy_gradient(p), 1e-6, None);
+            assert!(rel < 1e-6, "q {q}, chord {chord}: error {err:e}, relative {rel:e}");
+        }
+        let (t, pos) = chord_step(q1, 3.0, 3.0);
+        let e = t.energy_gradient(&pos).0;
+        if let Some((q0, e0)) = last {
+            let de: f64 = e - e0;
+            // The smoothstep's slope is at most 1.5 / (hi - lo), across at most the worst case.
+            assert!(
+                de.abs() < 1.5 * (q1 - q0) / (hi - lo) * t.e_max(0),
+                "a jump at {q0}..{q1}: {e0} to {e}"
+            );
+        }
+        last = Some((q1, e));
+    }
+    // At and beyond the band's top the step is priced as without the taper.
+    let (t, pos) = chord_step(hi, 3.0, 3.0);
+    let r = phi_and_grad_one_turn(&pos, ((0, 1, 2, 3), (4, 5), (6, 7)));
+    assert_eq!(r.weight, 1.0);
+    assert!(r.dweight.iter().all(|v| *v == [0.0; 3]));
+    let d = r.phi - t.phi0[0];
+    let d = d.sin().atan2(d.cos());
+    assert_eq!(t.energy_gradient(&pos).0, 0.5 * t.k * d * d);
+}
+
+#[test]
+fn every_step_of_a_drawn_or_twisted_stem_carries_full_weight() {
+    // A-form rungs are ~0.98 nm across and the chords 0.28 (midpoint) to 2.8 nm (one turn):
+    // the taper touches none of them, so no healthy stack's energy changes.
+    for twist in [27.0, 32.73, 38.0] {
+        let (pos, segs) = duplex(14, twist);
+        for s in twist_steps(&segs, &[], MIN_STACK_BP) {
+            assert_eq!(phi_and_grad(&pos, s).weight, 1.0, "midpoint, {twist}");
+        }
+        for s in one_turn_steps(&segs, &[], MIN_STACK_BP) {
+            assert_eq!(phi_and_grad_one_turn(&pos, s).weight, 1.0, "one turn, {twist}");
+        }
+    }
 }
 
 #[test]

@@ -1034,8 +1034,10 @@ pub struct ExportPdbReport {
 /// design's `Sequence:` block, then a random pair-consistent draw.
 ///
 /// An assembly's `.top` and `.txt` are the design's, one copy; its copies are laid out one
-/// after another (`copy * copy_nt + i`), so one copy's letters are repeated for each. Before
-/// 2026-10-08 every assembly export fell through to the random draw.
+/// after another (`AssemblyPlan::layout`), so one copy's letters are repeated for each copy of
+/// the design. A copy with letters of its own (`AssemblyPlan::copy_sequences`: declared, or
+/// its own design's) then takes them, whatever the other copies' source; a copy of another
+/// design with none takes the random pair-consistent draw's.
 ///
 /// # Errors: never - `Result` is kept for a future stricter policy.
 pub fn resolve_sequence(
@@ -1045,17 +1047,87 @@ pub fn resolve_sequence(
     n_expected: usize,
     seed: Option<u64>,
 ) -> Result<(Vec<char>, SequenceSource)> {
-    let copies = case
-        .assembly
-        .as_ref()
-        .filter(|a| a.copies > 1 && a.copies * a.copy_nt == n_expected)
-        .map(|a| (a.copies, a.copy_nt));
+    let (mut seq, source) = resolve_design_sequence(case, top_text, txt_text, n_expected, seed)?;
+    if let Some(a) = case.assembly.as_ref().filter(|a| a.layout.total() == seq.len()) {
+        for (&k, letters) in &a.copy_sequences {
+            seq[a.layout.range(k)].copy_from_slice(letters);
+        }
+        let bare: Vec<usize> =
+            a.copy_designs.keys().copied().filter(|k| !a.copy_sequences.contains_key(k)).collect();
+        if let (false, Some(seed)) = (bare.is_empty(), seed) {
+            let (draw, _) = crate::seq::random_sequence(case, seed, 0.5);
+            for k in bare {
+                let r = a.layout.range(k);
+                seq[r.clone()].copy_from_slice(&draw[r]);
+            }
+        }
+    }
+    Ok((seq, source))
+}
+
+/// What the copies with letters of their own took, for the export's sequence line: which copies,
+/// and how many declared pairs with an end in one of them are neither Watson-Crick nor G-U under
+/// `seq`. `None` when no copy declares letters.
+#[must_use]
+pub fn copy_sequence_note(case: &RelaxationCase, seq: &[char]) -> Option<String> {
+    let a = case.assembly.as_ref().filter(|a| !a.copy_sequences.is_empty())?;
+    let own =
+        |i: usize| !a.layout.is_empty() && a.copy_sequences.contains_key(&a.layout.copy_of(i));
+    let pairs_ok = |x: char, y: char| {
+        matches!(
+            (x, y),
+            ('A', 'U') | ('U', 'A') | ('G', 'C') | ('C', 'G') | ('G', 'U') | ('U', 'G')
+        )
+    };
+    let bad = case
+        .pairs
+        .iter()
+        .filter(|&&(i, j)| own(i) || own(j))
+        .filter(|&&(i, j)| match (seq.get(i), seq.get(j)) {
+            (Some(&x), Some(&y)) => !pairs_ok(x, y),
+            _ => false,
+        })
+        .count();
+    let keys: Vec<String> = a.copy_sequences.keys().map(ToString::to_string).collect();
+    Some(format!(
+        "copies {} their own letters ([[assembly.copy]]); {bad} declared pair(s) with an end in them \
+         neither Watson-Crick nor G-U",
+        keys.join(", ")
+    ))
+}
+
+/// The design's letters for every copy, before any copy's own: [`resolve_sequence`]'s
+/// preference order.
+fn resolve_design_sequence(
+    case: &RelaxationCase,
+    top_text: Option<&str>,
+    txt_text: Option<&str>,
+    n_expected: usize,
+    seed: Option<u64>,
+) -> Result<(Vec<char>, SequenceSource)> {
+    // The design's own copies and its length; a copy of another design is filled with `N`
+    // here and takes its own letters in [`resolve_sequence`].
+    let plan = case.assembly.as_ref().filter(|a| a.copies > 1 && a.layout.total() == n_expected);
+    let copies = plan.and_then(|a| {
+        let first = (0..a.copies).find(|k| !a.copy_designs.contains_key(k))?;
+        Some((a, a.layout.len(first)))
+    });
     let fit = |s: Vec<char>| -> Option<Vec<char>> {
         if s.len() == n_expected {
             return Some(s);
         }
         match copies {
-            Some((k, n1)) if s.len() == n1 => Some(s.repeat(k)),
+            Some((a, n1)) if s.len() == n1 => Some(
+                (0..a.copies)
+                    .flat_map(|k| {
+                        if a.copy_designs.contains_key(&k) {
+                            vec!['N'; a.layout.len(k)]
+                        } else {
+                            s.clone()
+                        }
+                    })
+                    .collect(),
+            ),
             _ => None,
         }
     };

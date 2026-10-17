@@ -5,6 +5,7 @@
 pub mod elastic;
 
 pub mod axisbend;
+pub mod barrier;
 pub mod bendbalance;
 pub mod cageramp;
 pub mod capsule;

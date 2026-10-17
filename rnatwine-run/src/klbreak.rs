@@ -252,7 +252,10 @@ pub fn kl_break_test(
 ) -> Result<(Option<Solved>, BreakReport)> {
     let t0 = std::time::Instant::now();
     let case = &solved.case;
-    let copy_nt = case.assembly.as_ref().map_or(case.n_nt(), |a| a.copy_nt);
+    let layout = case.assembly.as_ref().map_or_else(
+        || rnatwine_core::model::assembly::CopyLayout::uniform(1, case.n_nt()),
+        |a| a.layout.clone(),
+    );
     let symmetric =
         !flags.kl_break_per_copy && solved.state.symmetry.is_some() && case.assembly.is_some();
     let mut rf = flags.final_stage().unwrap_or_else(|| flags.clone());
@@ -276,9 +279,16 @@ pub fn kl_break_test(
         .kissing_loops
         .iter()
         .filter(|k| !case.unrestrained_loops.contains_key(&k.key))
-        .map(|k| (k.key.clone(), rnatwine_core::model::build::is_join(k, Some(copy_nt))))
+        .map(|k| (k.key.clone(), rnatwine_core::model::build::is_join(k, Some(&layout))))
         .collect();
     let groups = kb::groups(&loops, symmetric);
+    // Each loop's free energy is read off one design's sequence.
+    let Some(copy_nt) = layout.uniform_len() else {
+        anyhow::bail!(
+            "kl_break_test reads one design's sequence, and this assembly's copies are cut from \
+             different designs ([[assembly.copy]] design); set kl_break_test = false"
+        );
+    };
     let dgs: Vec<LoopDg> = groups
         .iter()
         .map(|g| {

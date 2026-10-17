@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::geom::Positions;
 use crate::model::build::RelaxationCase;
 use crate::model::Termination;
 
@@ -171,9 +172,11 @@ impl RampPlan {
     }
 }
 
-/// Measure every caged loop's cage against the built geometry; reads the case only.
+/// Measure every caged loop's cage against `at`, the coordinates the solve starts from (a
+/// supplied start, else the built geometry): the ramp is a schedule, run for a loop that starts
+/// far from its cage, and a start already at the cage needs none. Reads the case only.
 #[must_use]
-pub fn plan(case: &RelaxationCase, trigger_nm: f64) -> RampPlan {
+pub fn plan(case: &RelaxationCase, at: &Positions, trigger_nm: f64) -> RampPlan {
     let m = &case.model.stretch;
     let mut per_loop = BTreeMap::new();
     let mut edges = Vec::new();
@@ -182,7 +185,7 @@ pub fn plan(case: &RelaxationCase, trigger_nm: f64) -> RampPlan {
             .iter()
             .map(|&i| {
                 let (u, v) = m.edges[i];
-                (case.pos_built.dist(u, v) - m.rest_len[i]).abs()
+                (at.dist(u, v) - m.rest_len[i]).abs()
             })
             .fold(0.0_f64, f64::max);
         per_loop.insert(key.clone(), worst);

@@ -23,7 +23,7 @@ fn ring5() -> AssemblySpec {
             });
         }
     }
-    AssemblySpec { copies: 5, joins, lattice: None, pivots: Vec::new() }
+    AssemblySpec { copies: 5, joins, lattice: None, pivots: Vec::new(), per_copy: Vec::new() }
 }
 
 #[test]
@@ -46,6 +46,7 @@ fn a_strip_has_no_ring_to_scan() {
         joins: strip_joins(6, &s, &Default::default()),
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let e = ring_and_chain(&strip, 4).unwrap_err().to_string();
     assert!(e.contains("ring or a chain"), "{e}");
@@ -68,7 +69,8 @@ fn a_chain_whose_sites_join_in_opposite_directions_scans_at_any_size() {
             b: JoinSite { copy: k, site: "6".into() },
         });
     }
-    let chain8 = AssemblySpec { copies: 8, joins, lattice: None, pivots: Vec::new() };
+    let chain8 =
+        AssemblySpec { copies: 8, joins, lattice: None, pivots: Vec::new(), per_copy: Vec::new() };
     let (ring, chain) = ring_and_chain(&chain8, 12).expect("a chain layout");
     assert_eq!((ring.copies, ring.joins.len(), chain.joins.len()), (12, 48, 44));
     let six = |s: &AssemblySpec| -> Vec<(usize, usize)> {
@@ -213,6 +215,7 @@ fn each_chain_is_relaxed_from_every_start_and_the_lowest_kept() {
         joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     // Short relaxes, one ring start and one stage: the test reads which starts ran and which
     // was kept, not how far each converged.
@@ -252,4 +255,51 @@ fn each_chain_is_relaxed_from_every_start_and_the_lowest_kept() {
         );
     }
     assert_eq!(fit_table(&rows).len(), 2 + rows.len());
+}
+
+#[test]
+fn a_closure_that_is_no_strain_is_flagged_and_tied_ring_starts_are_named() {
+    let st = |from: &str, energy| ChainStart { from: from.into(), energy };
+    let row = |closure: f64, starts: Vec<ChainStart>, energies: [Option<f64>; 3]| ScanRow {
+        size: 5,
+        ring_energy: 10.0 + closure,
+        ring_termination: "converged".into(),
+        ring_formed: (5, 5),
+        ring_clashes: 0,
+        ring_start: "belt-fit",
+        start_energies: energies,
+        radii_nm: None,
+        chain_energy: 10.0,
+        chain_termination: "converged".into(),
+        chain_formed: (4, 4),
+        chain_own_energy: starts[0].energy,
+        chain_from: "own".into(),
+        chain_starts: starts,
+        closure_pn_nm: closure,
+        chain_fit_pn_nm: None,
+        wall_s: 1.0,
+    };
+    let distinct = [Some(20.0), Some(25.0), Some(30.0)];
+    // A sound closure: positive, the chain's starts within it, no tie.
+    let ok = row(8.0, vec![st("own", 10.0), st("ring", 11.0)], distinct);
+    assert!(ok.closure_flags().is_empty() && ok.ring_starts_tied().is_empty());
+    assert!(warnings(std::slice::from_ref(&ok)).is_empty());
+    // Negative, and the chain's starts spread more than the closure.
+    let bad = row(-2.0, vec![st("own", 10.0), st("ring", 13.0)], distinct);
+    assert_eq!(bad.closure_flags(), vec!["negative", "spread"]);
+    let w = warnings(std::slice::from_ref(&bad));
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w[0].contains("is negative") && w[1].contains("spread 3.00"), "{w:?}");
+    // Two starts within a tenth of kT of the lowest are one set; a third further off is not.
+    let tie = crate::session::RING_START_TIE_PN_NM;
+    let tied = row(8.0, vec![st("own", 10.0)], [Some(20.0), Some(20.0 + 0.5 * tie), Some(21.0)]);
+    assert_eq!(tied.ring_starts_tied(), vec!["belt-fit", "belt-chord"]);
+    assert!(warnings(std::slice::from_ref(&tied))[0].contains("are tied"));
+    let text = csv(&[bad, tied]);
+    let mut lines = text.lines();
+    let h: Vec<&str> = lines.next().expect("header").split(',').collect();
+    let at = |name: &str| h.iter().position(|c| *c == name).expect(name);
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows[0][at("closure_flags")], "negative;spread");
+    assert_eq!(rows[1][at("ring_starts_tied")], "belt-fit;belt-chord");
 }

@@ -531,7 +531,9 @@ fn sites_disagree(names: &[&str], key: &str) -> String {
 
 /// The entry loop `key` of `n_pairs` pairs is caged on: by length, except that a loop the
 /// four-pair entry covers is chosen by its context under `sel.context`, or by a declaration,
-/// and a loop of any length declared on the A-form family takes it.
+/// and a loop of any length declared on the A-form family takes it. A declaration is applied
+/// wherever its family fits and refused with the reason where it does not, never dropped: the
+/// aKL and the hih describe four pairs, so either declared on a longer loop is refused.
 ///
 /// The outer `Result` is a loop the library cannot describe at all ([`check_loop_size`]); the
 /// inner `Err` is a refusal by context, with its reason, which the caller collects so one
@@ -555,10 +557,6 @@ pub fn select(
     }
     check_loop_size(key, n_pairs)?;
     let base = covering(n_pairs).expect("checked above");
-    if base.n_bp != akl_motif::N_BP {
-        return Ok(Ok(Pick { entry: Some(base), family: None, chosen: Chosen::Length }));
-    }
-    let akl = Pick { entry: Some(base), family: Some(Family::Akl), chosen: Chosen::Length };
     let declared = match sel.declared.get(key) {
         Some(&f) => Some(f),
         None => {
@@ -571,6 +569,18 @@ pub fn select(
             fams.first().copied()
         }
     };
+    if base.n_bp != akl_motif::N_BP {
+        return Ok(match declared {
+            Some(f @ (Family::Akl | Family::Hih)) => Err(format!(
+                "declared {} in kl_family, which describes loops of {} pairs or fewer, not \
+                 {n_pairs}; declare \"KEY:aform\" for an A-form helix of the loop's own length",
+                f.word(),
+                akl_motif::N_BP
+            )),
+            _ => Ok(Pick { entry: Some(base), family: None, chosen: Chosen::Length }),
+        });
+    }
+    let akl = Pick { entry: Some(base), family: Some(Family::Akl), chosen: Chosen::Length };
     // Without `kl_hih_motif` the library has no hand-in-hand family to read the context for.
     let hih_ctx = if sel.hih && n_pairs == hih_motif::N_BP { ctx.hih_hairpin() } else { None };
     let hih =
@@ -628,8 +638,9 @@ pub fn refusal(refused: &[(String, String)], hih: bool) -> Error {
         ("", "")
     };
     Error::Inconsistent(format!(
-        "no four-pair kissing-loop family fits the context of {} loop(s), and the library \
-         cages no loop on a template its context does not fit (kl_context_select):\n{}\nThe \
+        "no kissing-loop family fits the context or the declaration of {} loop(s), and the \
+         library cages no loop on a template that does not fit it (kl_context_select, \
+         kl_family):\n{}\nThe \
          aKL needs both halves in a 9-nt strand between same-direction runs of 4 or more pairs, \
          at offset 1 with a 4-nt tail (the A-minor run).{hih_shape} Declare a loop's family \
          with kl_family = \"KEY:aKL\"{hih_key}, or \"KEY:aform\" for an A-form helix of the \

@@ -112,6 +112,7 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
         ],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     assert_eq!(infer(&branching), None, "a branch is not a ring or a chain");
 
@@ -123,6 +124,7 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     // One site pairing a DIFFERENT one on the next copy is a partner, and is recovered.
     let l = infer(&across_sites).expect("a uniform cross-site join is a partner");
@@ -143,6 +145,7 @@ fn a_join_list_the_two_controls_cannot_express_is_not_inferred() {
         ],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     assert_eq!(infer(&drifting), None, "a partner that changes per step is outside the generator");
 
@@ -187,6 +190,7 @@ fn a_copy_no_join_reaches_is_refused() {
         }],
         lattice: None,
         pivots: Vec::new(),
+        per_copy: Vec::new(),
     };
     let errs = validate(&spec, &declared(&["1"]), Topology::Chain);
     assert!(errs.iter().any(|e| e.contains("copy 2") || e.contains("copies 2")), "{errs:?}");
@@ -262,12 +266,21 @@ fn a_site_joined_the_other_way_round_is_inferred_and_regenerated() {
             let mut l = layout(copies, &["1", "3", "6"], topology);
             l.reversed.insert("6".into());
             let spec = l.to_spec().expect("a layout");
-            let six: Vec<_> = shape(&spec).into_iter().filter(|j| j.1 == "6").collect();
-            assert_eq!((six[0].0, six[0].2), (1, 0), "{copies} {topology:?}: k + 1 -> k");
+            let six: Vec<(usize, usize)> =
+                shape(&spec).into_iter().filter(|j| j.1 == "6").map(|j| (j.0, j.2)).collect();
+            // In canonical order, so found by content.
+            assert!(six.contains(&(1, 0)), "{copies} {topology:?}: k + 1 -> k");
             if topology == Topology::Ring {
-                assert_eq!((six[copies - 1].0, six[copies - 1].2), (0, copies - 1), "the wrap");
+                assert!(six.contains(&(0, copies - 1)), "the wrap");
             }
-            assert_eq!(infer(&spec), Some(l.clone()), "{copies} {topology:?}");
+            if copies == 2 && topology == Topology::Ring {
+                // A two-copy ring joins each site both ways round, so the reversal names the same
+                // joins: the inferred layout regenerates the spec, whichever it reads.
+                let back = infer(&spec).expect("a layout");
+                assert_eq!(back.to_spec(), Some(spec.clone()), "{copies} {topology:?}");
+            } else {
+                assert_eq!(infer(&spec), Some(l.clone()), "{copies} {topology:?}");
+            }
         }
     }
     // A site joined both ways round is not one layout.

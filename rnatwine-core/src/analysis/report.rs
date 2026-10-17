@@ -182,6 +182,157 @@ pub fn clashes(pos: &Positions, pairs: &[(usize, usize)]) -> Vec<Clash> {
     clashes_with(pos, pairs, MIN_CHAIN_SEP, CLASH_CUTOFF_NM)
 }
 
+/// Pairs of nucleotides in different parts (`part_of`: an assembly's copies) closer than
+/// `cutoff_nm`, sorted by distance. Two parts are separate strands, so no chain separation
+/// applies, however close their indices are (one copy's 3' end and the next copy's 5' end).
+/// Base-paired partners and a pair's immediate neighbourhood are excluded as in
+/// [`clashes_with`], each neighbour taken within its own part.
+#[must_use]
+pub fn clashes_between_parts(
+    pos: &Positions,
+    pairs: &[(usize, usize)],
+    cutoff_nm: f64,
+    part_of: impl Fn(usize) -> usize,
+) -> Vec<Clash> {
+    let bp: HashMap<usize, usize> = pairs.iter().flat_map(|&(i, j)| [(i, j), (j, i)]).collect();
+    let n = pos.len();
+    // `i`'s neighbours within its part: itself and the steps either side.
+    let near = |i: usize| -> Vec<usize> {
+        [i.checked_sub(1), Some(i), Some(i + 1)]
+            .into_iter()
+            .flatten()
+            .filter(|&k| k < n && part_of(k) == part_of(i))
+            .collect()
+    };
+    let mut out: Vec<Clash> = Vec::new();
+    for (i, j) in crate::solve::neighbor::pairs_within(pos, cutoff_nm) {
+        let (i, j) = (i.min(j), i.max(j));
+        if part_of(i) == part_of(j) {
+            continue;
+        }
+        let (ni, nj) = (near(i), near(j));
+        let paired = ni.iter().any(|a| nj.iter().any(|b| bp.get(a) == Some(b)));
+        if paired {
+            continue;
+        }
+        out.push(Clash { i, j, d_nm: crate::geom::norm(sub(pos.row(j), pos.row(i))) });
+    }
+    out.sort_by(|a, b| a.d_nm.partial_cmp(&b.d_nm).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// Hard contacts inside one structure joining two parts of it: the parts (a stem as its two
+/// strands' ranges, or a run of unpaired nucleotides), how many contacts, the closest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContactGroup {
+    /// The earlier part, `stem 12-18/40-46` or `nt 20-23`.
+    pub a: String,
+    /// The later part (the same as `a` for contacts within one part).
+    pub b: String,
+    /// Contacts between them under [`CLASH_HARD_NM`].
+    pub n: usize,
+    /// The closest of them, nm.
+    pub min_nm: f64,
+}
+
+/// Hard contacts under [`CLASH_HARD_NM`] among `nts` (every nucleotide when `None`), by
+/// [`clashes_with`]'s exclusions at [`MIN_CHAIN_SEP`], grouped by the parts they join: each
+/// stem of `segments` (named by its strands' ranges) and each run of nucleotides no stem
+/// holds. The total, and the groups, most contacts first.
+#[must_use]
+pub fn hard_contacts_within(
+    pos: &Positions,
+    pairs: &[(usize, usize)],
+    segments: &[Vec<(usize, usize)>],
+    nts: Option<std::ops::Range<usize>>,
+) -> (usize, Vec<ContactGroup>) {
+    let n = pos.len();
+    // Part of every nucleotide: a stem's index, else its unpaired run's first nucleotide.
+    let mut part: Vec<Option<usize>> = vec![None; n];
+    let mut label: Vec<String> = Vec::new();
+    for seg in segments {
+        let (mut f, mut r) = ((usize::MAX, 0), (usize::MAX, 0));
+        for &(i, j) in seg {
+            let (i, j) = (i.min(j), i.max(j));
+            f = (f.0.min(i), f.1.max(i));
+            r = (r.0.min(j), r.1.max(j));
+            for x in [i, j] {
+                if x < n {
+                    part[x] = Some(label.len());
+                }
+            }
+        }
+        label.push(format!("stem {}-{}/{}-{}", f.0, f.1, r.0, r.1));
+    }
+    let mut run_of: Vec<usize> = vec![usize::MAX; n];
+    let mut i = 0;
+    while i < n {
+        if part[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < n && part[i].is_none() {
+            i += 1;
+        }
+        let id = label.len();
+        label.push(if i - s == 1 { format!("nt {s}") } else { format!("nt {s}-{}", i - 1) });
+        run_of[s..i].iter_mut().for_each(|x| *x = id);
+    }
+    let id = |x: usize| part[x].unwrap_or(run_of[x]);
+    let within = |x: usize| nts.as_ref().is_none_or(|r| r.contains(&x));
+    let hard: Vec<Clash> = clashes_with(pos, pairs, MIN_CHAIN_SEP, CLASH_HARD_NM)
+        .into_iter()
+        .filter(|c| c.d_nm < CLASH_HARD_NM && within(c.i) && within(c.j))
+        .collect();
+    let mut groups: std::collections::BTreeMap<(usize, usize), (usize, f64, usize)> =
+        std::collections::BTreeMap::new();
+    for c in &hard {
+        let (p, q) = (id(c.i), id(c.j));
+        let key = (p.min(q), p.max(q));
+        let first = c.i.min(c.j);
+        let e = groups.entry(key).or_insert((0, f64::INFINITY, first));
+        e.0 += 1;
+        e.1 = e.1.min(c.d_nm);
+        e.2 = e.2.min(first);
+    }
+    let mut out: Vec<(usize, ContactGroup)> = groups
+        .into_iter()
+        .map(|((p, q), (k, d, first))| {
+            (first, ContactGroup { a: label[p].clone(), b: label[q].clone(), n: k, min_nm: d })
+        })
+        .collect();
+    out.sort_by(|x, y| y.1.n.cmp(&x.1.n).then(x.0.cmp(&y.0)));
+    (hard.len(), out.into_iter().map(|x| x.1).collect())
+}
+
+/// The line [`hard_contacts_within`] gives, after `what` ("drawn tile", say): none, or the
+/// count and up to four groups.
+#[must_use]
+pub fn hard_contacts_line(what: &str, total: usize, groups: &[ContactGroup]) -> String {
+    if total == 0 {
+        return format!("{what}: no hard contact within it (none under {CLASH_HARD_NM:.2} nm)");
+    }
+    let shown: Vec<String> = groups
+        .iter()
+        .take(4)
+        .map(|g| {
+            let parts = if g.a == g.b {
+                format!("{} against itself", g.a)
+            } else {
+                format!("{} against {}", g.a, g.b)
+            };
+            format!("{parts} ({}, closest {:.2} nm)", g.n, g.min_nm)
+        })
+        .collect();
+    format!(
+        "{what}: {total} hard contact(s) under {CLASH_HARD_NM:.2} nm within it: {}{}; no start \
+         clears a contact the drawing has, and parts drawn through each other stay so",
+        shown.join(", "),
+        if groups.len() > 4 { ", ..." } else { "" }
+    )
+}
+
 /// Per-stack change in rise per base pair, nm: zero means the stack moved as a unit, nonzero
 /// that it stretched; segments shorter than two pairs read 0.0.
 #[must_use]
@@ -344,8 +495,8 @@ pub fn stack_net_twist_deviation(
                 .map(|k| {
                     let (lo, hi) = one_turn_chord(k, seg.len());
                     let step = ((seg[k].0, seg[k].1, seg[k + 1].0, seg[k + 1].1), seg[lo], seg[hi]);
-                    let d = phi_and_grad_one_turn(pos_relaxed, step).0
-                        - phi_and_grad_one_turn(pos_built, step).0;
+                    let d = phi_and_grad_one_turn(pos_relaxed, step).phi
+                        - phi_and_grad_one_turn(pos_built, step).phi;
                     d.sin().atan2(d.cos()).to_degrees()
                 })
                 .sum()
@@ -384,8 +535,8 @@ pub struct StepHandedness {
     pub left_relaxed: usize,
     /// Steps whose sign changed from the build, in segment order.
     pub flipped: Vec<FlippedStep>,
-    /// Nucleotides per copy when the case is an assembly, so a step can be named by copy.
-    pub copy_nt: Option<usize>,
+    /// The copies' layout when the case is an assembly, so a step can be named by copy.
+    pub copies: Option<crate::model::assembly::CopyLayout>,
 }
 
 /// Flipped steps of one segment: `(segment, first lower pair, last lower pair, count)`.
@@ -454,8 +605,12 @@ impl StepHandedness {
     /// an assembly).
     fn run_line(&self, (seg, lo, last, n): FlipRun) -> String {
         let hi = (last.0 + 1, last.1 - 1);
-        let (copy, lo, hi) = match self.copy_nt.filter(|&l| l > 0) {
-            Some(l) => (format!("copy {}, ", lo.0 / l), (lo.0 % l, lo.1 % l), (hi.0 % l, hi.1 % l)),
+        let (copy, lo, hi) = match self.copies.as_ref().filter(|l| !l.is_empty()) {
+            Some(l) => {
+                let k = l.copy_of(lo.0);
+                let o = l.start(k);
+                (format!("copy {k}, "), (lo.0 - o, lo.1 - o), (hi.0 - o, hi.1 - o))
+            }
             None => (String::new(), lo, hi),
         };
         format!(
@@ -556,16 +711,24 @@ pub struct RelaxationReport {
     pub n_nt: usize,
     /// Final energy, pN*nm.
     pub energy_final: f64,
-    /// `termination == Converged`. **Not** "the solver returned" — a capped run
-    /// is not converged.
+    /// `termination == Converged`: the gradient is at or below the gradient stop
+    /// (`solve::lbfgs::GRAD_STOP_PN`). **Not** "the solver returned" — a capped run is not
+    /// converged.
     pub converged: bool,
     pub termination: Termination,
+    /// The final gradient's infinity norm, pN ([`RelaxResult::grad_norm`]): the number the
+    /// label is decided by, reported beside every label that is not `converged`.
+    pub grad_inf_pn: f64,
     /// Final over starting L-infinity gradient norm ([`RelaxResult::grad_ratio`]):
     /// how far the minimizer actually got, whatever the label says.
     pub grad_ratio: f64,
-    /// A `converged` that is not a minimum ([`RelaxResult::stalled`]): the
-    /// function-reduction exit with the ratio above `solve::elastic::STALL_GRAD_RATIO`.
+    /// The `stalled` label ([`RelaxResult::stalled`]): the function-reduction exit above the
+    /// gradient stop, every fresh start spent.
     pub stalled: bool,
+    /// The gradient the ratio is measured against is at or below
+    /// `solve::elastic::STALL_REF_FLOOR` ([`RelaxResult::ratio_measures`] false): the build is
+    /// already a minimum, the ratio measures nothing, and no stall is called by it.
+    pub ratio_unmeasured: bool,
     pub n_iter: usize,
     /// RMS displacement from the built structure after superposition, nm.
     pub rmsd_nm: f64,
@@ -635,6 +798,10 @@ pub struct RelaxationReport {
     pub rise_change_nm: Vec<f64>,
     /// Non-bonded contacts closer than [`CLASH_HARD_NM`].
     pub n_clashes_045: usize,
+    /// Records held at a conditioning barrier at the scored geometry, per term
+    /// ([`crate::solve::barrier::barriers`]): a degenerate reading is a barrier, and a record
+    /// resting on one is reported as such, beside the clash counts.
+    pub barriers: Vec<crate::solve::barrier::BarrierCount>,
     /// Closest non-bonded contact, nm; NaN when none is within [`CLASH_CUTOFF_NM`].
     pub closest_nonbonded_nm: f64,
     /// Every contact within [`CLASH_CUTOFF_NM`], sorted by distance.
@@ -809,6 +976,7 @@ impl RelaxationReport {
         let label = match self.termination {
             Termination::Converged => "converged",
             Termination::IterationCap => "PLATEAU AT CAP",
+            Termination::Stalled => "STALLED ABOVE THE GRADIENT STOP",
             Termination::Abnormal => "ABNORMAL TERMINATION",
         };
         let s = self.kl_split();
@@ -952,7 +1120,7 @@ pub fn check(
             _ => (reference, gap_target_nm, reference_source, opts.twist_tol_deg),
         }
     };
-    let copy_nt = case.assembly.as_ref().map(|a| a.copy_nt);
+    let copies = case.assembly.as_ref().map(|a| &a.layout);
     let kl: Vec<KlDetail> = case
         .kissing_loops
         .iter()
@@ -969,7 +1137,7 @@ pub fn check(
             let err = twist_error_with(pos_r, &loop_.pairs, reference);
             // Was this loop already closed? Judged by the WORST rung - see `KL_WAS_CLOSED_MAX_NM`.
             // A join between copies never is: the build treats it as travelling.
-            let worst = if crate::model::build::is_join(loop_, copy_nt) {
+            let worst = if crate::model::build::is_join(loop_, copies) {
                 f64::INFINITY
             } else {
                 loop_
@@ -1013,8 +1181,10 @@ pub fn check(
         energy_final: result.energy,
         converged: result.termination == Termination::Converged,
         termination: result.termination,
+        grad_inf_pn: result.grad_norm,
         grad_ratio: result.grad_ratio(),
         stalled: result.stalled,
+        ratio_unmeasured: !result.ratio_measures(),
         n_iter: result.n_iter,
         rmsd_nm: mean_sq.sqrt(),
         max_disp_nm: disp.iter().copied().fold(f64::NEG_INFINITY, f64::max),
@@ -1034,7 +1204,7 @@ pub fn check(
         step_abs_built: step_split(pos_b, &case.edges, &case.edge_class, &case.pairs),
         step_abs_relaxed: step_split(pos_r, &case.edges, &case.edge_class, &case.pairs),
         kl,
-        unpaired_kl: case.unpaired_loops.clone(),
+        unpaired_kl: unpaired_outside_joins(case),
         kl_left_open: case.unrestrained_loops.keys().cloned().collect(),
         stacks_total: case.segments.len(),
         stacks_disturbed: rise.iter().filter(|&&r| r > opts.rise_tol_nm).count(),
@@ -1046,12 +1216,16 @@ pub fn check(
         rise_change_nm: rise,
         net_twist_deviation_deg: net_twist,
         winding_defects,
-        steps: StepHandedness { copy_nt, ..step_handedness(pos_b, pos_r, &case.segments) },
+        steps: StepHandedness {
+            copies: copies.cloned(),
+            ..step_handedness(pos_b, pos_r, &case.segments)
+        },
         curvature_deg: curv_r,
         curvature_built_deg: curv_b,
         curvature_exceed_built: curv_ex_b,
         curvature_exceed_relaxed: curv_ex_r,
         n_clashes_045: n_hard,
+        barriers: crate::solve::barrier::barriers(&case.model.terms, pos_r),
         closest_nonbonded_nm: cl.first().map_or(f64::NAN, |c| c.d_nm),
         clash_pairs: cl,
         kl_gap_target_ang: gap_target_nm * 10.0,
@@ -1645,6 +1819,27 @@ fn bp_centroid(pos: &Positions, bps: &[(usize, usize)]) -> Vec3 {
     }
     let n = bps.len().max(1) as f64;
     [s[0] / n, s[1] / n, s[2] / n]
+}
+
+/// The design's unpaired loops, less those an assembly joins on every copy that carries them:
+/// such a site has its partner across copies, and is caged, registered and tested under its
+/// join's key. A site some copy leaves free (an open chain's end, say) is still listed.
+pub(crate) fn unpaired_outside_joins(case: &RelaxationCase) -> Vec<UnpairedKl> {
+    let Some(plan) = case.assembly.as_ref() else { return case.unpaired_loops.clone() };
+    let joined = |c: usize, key: &str| {
+        plan.joins
+            .iter()
+            .any(|j| (j.a.copy == c && j.a.site == key) || (j.b.copy == c && j.b.site == key))
+    };
+    case.unpaired_loops
+        .iter()
+        .filter(|u| {
+            let all: Vec<usize> = (0..plan.copies).collect();
+            let copies = plan.unpaired_site_copies.get(&u.key).unwrap_or(&all);
+            copies.is_empty() || !copies.iter().all(|&c| joined(c, &u.key))
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
