@@ -6,6 +6,74 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **An import's rebuild too wide for a PDB's coordinate columns is written as mmCIF.** The
+  rebuild check read the build's span, in nm, in oxDNA units (x8.518) instead of A (x10), so a
+  design 1,095 to 1,286 nm across was judged to fit the columns, written as `.pdb`, and then
+  refused by the writer. The span is now read in A. *Code:* `import::largest_span_a`,
+  `import::rebuild_extension`.
+- **`bulge_rest` retargets only over-stretched steps of restrained kissing complexes.**
+  `correct_bulge_rest` set the two leading backbone steps of every declared loop's KL-unit runs
+  to the library's 0.70 / 0.83 nm whenever the drawn step was over `BULGE_REST_MIN_NM`: it
+  lengthened steps drawn shorter than the target (39 of 125 retargets in 24 designs, 33 of them
+  bKL A:A flanks drawn 0.808 nm), and it retargeted loops the model leaves open (RA-sd_L1 alone,
+  loop 1 role-open: 19.195701 pN nm against RA-A's 0). Now (C.G.'s decision,
+  finding 2(ii); both conditions chosen by the deposit census) only loops the model restrains
+  as a kissing complex are retargeted, and a step is only shortened. The deposits' A:A flank
+  steps read 0.544 / 0.755 nm (36 steps), under both targets; whether the library targets
+  themselves should move is a calibration question left open. Measured: RA-sd_L1 and RA-sd_L5
+  alone (loop 1 open) 19.195701 -> 0.000000 pN nm; RA-A alone stays 0; the Shu rings and the bKL
+  chains LZB13 chain4_T, LZB13 chain8, RZB13-24 chain12 and LCS27 chain8 are identical to
+  6 decimals.
+  *Code:* `kissing_loop::correct_bulge_rest`, `pipeline` (the restrained loops' runs).
+- **Strand and motif capsules take the chain-local exemption too (`capsule_chain_local`).**
+  The exemption between two capsules of one coaxial chain held only within 7 stacking steps
+  for helix capsules; a strand or motif capsule kept its group's whole exemption, so an
+  unpaired run on one chain never repelled the rest of that chain, wherever it folded (C.G.'s
+  decision, finding 2(i)). `chain_reach` now gives every capsule its 7-step reach.
+  On the RA-sd_L1 rings of 2 to 8 copies the chain-local pairs grow from 4-16 to 106-424 and the
+  hard clashes go 4/3/4/0/6/0/0 -> 0/0/0/0/6/0/0, with energies unchanged to 6 decimals
+  (n x 120.277782: the clashes were removable at no cost); the Shu rings and feet are
+  unchanged. *Code:* `capsule::chain_reach`.
+- **Every duplex join between copies stacks across its nicks (`assembly_join_stack`,
+  adopted).** C.G.'s decision: one model. A duplex join between copies (a sticky end or an
+  inverted cap on the plain duplex register, or a palindromic duplex declared on the A-form
+  family, as the Shu foot-to-foot P join is) is one more segment with a seam at each nick, as
+  the same duplex drawn in one design is. The palindromic sites are recorded on the plan
+  (`AssemblyPlan::palindromic_sites`); a kissing loop declared on the A-form family (the Shu
+  rings' R/L joins) is a loop and is not stacked, so the Shu rings are unchanged to the bit.
+  A duplex written as adjacent joins (a sticky end declared as two half-site joins, as the
+  split nanotube tiles do because the motif library refuses joins over 7 bp) is one joint:
+  joins whose pairs continue one helix are merged before the seams are found
+  (`merge_continuous_joints`), so the duplex takes one segment and a seam at each nick, and no
+  boundary between its halves is left unseamed. The capsule term reads them the same way: a
+  closing loop takes a helix pseudo-segment only from `min_bp` (6) pairs on, so each 4- or 3-bp
+  half was covered by strand capsules with no join floor, which the partner copy's stem helix
+  then overlapped once the joint held it coaxial (the split model read 13,039.5 pN nm of capsule
+  at the unsplit tube's relaxed shape, against 13.96); merged, the duplex takes the one
+  pseudo-segment and the one set of join floors it takes written whole
+  (`capsule_loop_pairs`, `capsule_join_halves`). With neither merge the split t23_7 tube4x2 rose
+  from 520.533725 to 4815.061532 pN nm, and with the joint merge alone to 4978.712501. Known
+  input-wording dependence, not changed here: each half-join keeps a cage of its own (a 4- and
+  a 3-bp A-form duplex, not one of 7 bp) and is placed on its own, so the split and unsplit
+  wordings of one tube start apart (by up to 3.95 nm on tube4x2, where the start's phase gate
+  also reads a different join open) and relax to different energies (at AQ2, before this
+  change: 520.533725 against 488.576123); one cage per continuous duplex is left for later.
+  The flag was off by default because closed tubes regressed with it on; re-run on the
+  consistent gradients: the Shu rings r3/r5/r7 are
+  unchanged to the bit; the Shu feet (n = 3/5/7, seat and twist90 starts) gain 36.405047 pN nm
+  in every case (624.793043 -> 661.198090 at n = 3), seat and twist90 still equal to 1e-6, and
+  the P join's nicks sit at 0.404-0.406 nm under the seated reading of the build, 0.444 nm (the
+  tailed design's seam G1 is drawn 0.08 nm off the ideal continuation). Closed tubes converge
+  with no hard clash, narrower and rounder: t22_6 4x2/6x2/8x2 488.527591/732.734622/977.089614
+  (the last at the cap; 7/12/11 clashes; outer diameter 10.1/14.1/18.3 nm) -> 766.484512/
+  810.510199/1066.848919 (0 clashes; 7.6/9.2/11.0 nm); t23_7 4x2 488.576123 (4 clashes, 12.7 nm)
+  -> 792.758305 (0, 8.9 nm); the split t24_8 4x2 488.471569 -> 905.320092 (0 clashes). The split
+  t23_7 4x2 from its own start ends abnormal at 1588.759617; from the unsplit tube's relaxed
+  shape the same model converges at 776.261466, so that is the split start's path, a section-B
+  case. The legacy set keeps it off.
+  *Code:* `Flags::assembly_join_stack`, `pipeline::joint_stack`,
+  `stacking::merge_continuous_joints`, `pipeline::capsule_loop_pairs`,
+  `pipeline::capsule_join_halves`, `AssemblyPlan::palindromic_sites`.
 - **Two edit replays in one process no longer share a folder.** `adjust`'s pyFuRNAce replay
   (`replay_json`, behind undo and save) wrote into a temporary folder named by process and design
   only, and removed it when done, so two replays of one design at once (the dev tests' three

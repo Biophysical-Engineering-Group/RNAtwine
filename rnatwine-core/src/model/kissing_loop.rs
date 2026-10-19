@@ -705,7 +705,10 @@ pub struct BulgeRestRecord {
 /// Retarget over-stretched backbone steps at A:A bulges to library geometry.
 ///
 /// Mutates `model.stretch.rest_len`, over **KL-unit runs** (the two leading steps need
-/// different lengths). Steps in `protect` are the motif cage's and are left alone.
+/// different lengths). Steps in `protect` are the motif cage's and are left alone. A step is
+/// only ever shortened: one drawn at or under its target keeps its drawn rest (since
+/// 2026-10-17), so no drawn step is priced against a length it was never stretched to. Each
+/// edge is decided once, by the first target proposed for it.
 pub fn correct_bulge_rest(
     model: &mut ElasticModel,
     runs: &[Vec<usize>],
@@ -751,8 +754,12 @@ pub fn correct_bulge_rest(
         for key in order {
             let (n, tgt) = chosen[&key];
             let before = model.stretch.rest_len[n];
-            model.stretch.rest_len[n] = tgt;
             seen.insert(key);
+            // Never lengthen: the library target corrects an over-stretched drawn step only.
+            if tgt >= before {
+                continue;
+            }
+            model.stretch.rest_len[n] = tgt;
             recs.push(BulgeRestRecord { u: key.0, v: key.1, before_nm: before, after_nm: tgt });
         }
     }

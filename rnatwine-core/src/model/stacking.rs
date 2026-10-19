@@ -683,6 +683,88 @@ impl DuplexJoint {
     }
 }
 
+/// Joints whose pairs continue one another as one stacked run merged into one joint: a duplex
+/// declared as several adjacent joins (a sticky end written as two half-site joins) is the same
+/// duplex as when declared as one, so the model does not depend on how it is written. Two joints
+/// merge when the union of their pairs is one helix run ([`crate::solve::rigid::helix_segments`]);
+/// a merged joint keeps its first member's orientation (`fwd` 5' to 3' along the strand its first
+/// member's `fwd` lies on) and joins the members' keys with `+` in strand order. A joint that
+/// continues no other is returned unchanged, and the order is the joints' own (each merged joint
+/// at its first member's place), so the merge is canonical: the same pairs give the same joints
+/// whatever the declaration.
+#[must_use]
+pub fn merge_continuous_joints(joints: Vec<DuplexJoint>) -> Vec<DuplexJoint> {
+    let norm = |j: &DuplexJoint| -> Vec<(usize, usize)> {
+        let mut v: Vec<(usize, usize)> =
+            j.fwd.iter().zip(&j.rev).map(|(&a, &b)| (a.min(b), a.max(b))).collect();
+        v.sort_unstable();
+        v
+    };
+    let one_run = |pairs: &[(usize, usize)]| {
+        let segs = crate::solve::rigid::helix_segments(pairs, 1);
+        segs.len() == 1 && segs[0].len() == pairs.len()
+    };
+    // Groups of member indices with their pairs, merged until no two groups continue one another.
+    type Group = (Vec<usize>, Vec<(usize, usize)>);
+    let mut groups: Vec<Group> =
+        joints.iter().enumerate().map(|(i, j)| (vec![i], norm(j))).collect();
+    loop {
+        let mut hit = None;
+        'find: for a in 0..groups.len() {
+            for b in a + 1..groups.len() {
+                let mut u = groups[a].1.clone();
+                u.extend_from_slice(&groups[b].1);
+                u.sort_unstable();
+                u.dedup();
+                if u.len() == groups[a].1.len() + groups[b].1.len() && one_run(&u) {
+                    hit = Some((a, b, u));
+                    break 'find;
+                }
+            }
+        }
+        let Some((a, b, u)) = hit else { break };
+        let (members, _) = groups.remove(b);
+        groups[a].0.extend(members);
+        groups[a].1 = u;
+    }
+    groups
+        .into_iter()
+        .map(|(mut members, pairs)| {
+            if members.len() == 1 {
+                return joints[members[0]].clone();
+            }
+            members.sort_unstable();
+            let first = &joints[members[0]];
+            let seg = crate::solve::rigid::helix_segments(&pairs, 1).remove(0);
+            // `seg` runs the lower nucleotides ascending; the first member's `fwd` says which
+            // strand the merged joint's `fwd` lies on.
+            let lower = first.fwd[0] < first.rev[0];
+            let (fwd, rev): (Vec<usize>, Vec<usize>) = if lower {
+                seg.iter().copied().unzip()
+            } else {
+                seg.iter().rev().map(|&(a, b)| (b, a)).unzip()
+            };
+            // Keys in strand order: by each member's place along the merged `fwd`.
+            let mut keyed: Vec<(usize, &str)> = members
+                .iter()
+                .map(|&m| {
+                    let j = &joints[m];
+                    let at = j
+                        .fwd
+                        .iter()
+                        .chain(&j.rev)
+                        .filter_map(|n| fwd.iter().position(|f| f == n))
+                        .min();
+                    (at.unwrap_or(usize::MAX), j.key.as_str())
+                })
+                .collect();
+            keyed.sort_unstable();
+            let key = keyed.iter().map(|(_, k)| *k).collect::<Vec<_>>().join("+");
+            DuplexJoint { key, fwd, rev }
+        })
+        .collect()
+}
+
 /// The seams from each duplex joint's segment (`segments[n_design..]`, one per joint) to the stem
 /// segments it continues. A seam needs a strand to run covalently from a joint end pair into a
 /// stem end pair: `nt -> nt + 1` within one molecule, on a step that is not a crossover. The test

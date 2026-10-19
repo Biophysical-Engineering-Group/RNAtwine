@@ -459,3 +459,17 @@ fn a_site_may_name_a_bulge_strands_kissing_nucleotides() {
     let s = kl_context::half_site((9, 12), &partner, &linked).expect("a bulge");
     assert!(kl_context::is_hih_strand_half(&s), "{s:?}");
 }
+
+#[test]
+fn a_rebuild_too_wide_for_pdb_columns_is_written_as_mmcif() {
+    // Positions are nm; the span is read in A (x10). 1200 nm is 12,000 A, past the 10,999.998 A
+    // the columns hold; read as oxDNA units (x8.518) it was 10,222 A and went to a PDB the
+    // writer then refused.
+    let rows = [[0.0, 0.0, 0.0], [1200.0, 1.0, -1.0]];
+    let pos = rnatwine_core::geom::Positions::from_rows(&rows);
+    assert!((largest_span_a(&pos) - 12_000.0).abs() < 1e-9);
+    assert_eq!(rebuild_extension(false, largest_span_a(&pos)), "cif");
+    let small = rnatwine_core::geom::Positions::from_rows(&[[0.0; 3], [100.0, 0.0, 0.0]]);
+    assert_eq!(rebuild_extension(false, largest_span_a(&small)), "pdb");
+    assert_eq!(rebuild_extension(true, largest_span_a(&small)), "cif");
+}

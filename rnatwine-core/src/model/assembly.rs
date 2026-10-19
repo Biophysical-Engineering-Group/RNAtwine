@@ -1093,6 +1093,10 @@ pub struct AssemblyPlan {
     /// weld and flank cages nor the KL coaxial term restrain them. Also
     /// [`CaseInputs::unstacked_loops`].
     pub unstacked_loops: Vec<String>,
+    /// The joinable sites synthesised from palindromic half-declarations (a self-complementary
+    /// core, paired against the same core on another copy): a join through one is a duplex, not
+    /// a kissing loop, whatever register it takes. A half-declared kissing loop is not here.
+    pub palindromic_sites: BTreeSet<String>,
     /// The copies that carry letters of their own (`[[assembly.copy]] sequence`), by copy: what
     /// the atomistic export writes for them in place of the design's.
     pub copy_sequences: BTreeMap<usize, Vec<char>>,
@@ -1217,6 +1221,8 @@ pub fn replicate(
         spec.joins.iter().flat_map(|j| [j.a.site.as_str(), j.b.site.as_str()]).collect();
     let mut duplex_keys: Vec<BTreeSet<String>> = vec![BTreeSet::new(); kinds.len()];
     let mut synthesised: Vec<Vec<KissingLoop>> = vec![Vec::new(); kinds.len()];
+    // The synthesised sites whose sequence pairs with itself: a join through one is a duplex.
+    let mut palindromic_sites: BTreeSet<String> = BTreeSet::new();
     let mut site_notices: Vec<String> = Vec::new();
     for (t, kind) in kinds.iter().enumerate().filter(|_| popts.palindromic_sites) {
         let (duplex_keys, synthesised) = (&mut duplex_keys[t], &mut synthesised[t]);
@@ -1231,6 +1237,12 @@ pub fn replicate(
             // from ITS OWN core; which loop and copy it pairs is the join list's to say, and pairing
             // it inside one copy would fold the tile shut.
             let Some((a, b)) = u.range else { continue };
+            if matches!(
+                u.seq_match,
+                Some(crate::io::pyfurnace_pk::UnpairedKlMatch::SelfComplementary { .. })
+            ) {
+                palindromic_sites.insert(u.key.clone());
+            }
             // The REGISTER follows the arm type, from where the paired core sits in the declared loop
             // (`flanks` = unpaired nucleotides 5' and 3' of the core): a palindromic cap with its SHORTER
             // flank 5' is the INVERTED kissing loop (linker + ideal duplex + linker, coaxial stack
@@ -1865,6 +1877,7 @@ pub fn replicate(
         join_halves,
         start_lines,
         unstacked_loops: unstacked_loops.clone(),
+        palindromic_sites,
         copy_sequences,
     };
 

@@ -352,11 +352,11 @@ impl JointStack {
 /// A stack run crossing a joint, and the coordinates its rests are read on.
 pub type FramedRun = (Vec<(usize, usize)>, Positions);
 
-/// The [`JointStack`] of an assembly whose duplex joins meet stems by covalent steps; `None` for
-/// a single copy, an assembly with no such join, a join that meets no stem, or one the phase
-/// gate reads open where the solve starts. The solve builds it only under
-/// [`Flags::assembly_join_stack`](crate::config::Flags::assembly_join_stack), which is off by
-/// default.
+/// The [`JointStack`] of an assembly whose duplex joins (on the plain duplex register, or
+/// through palindromic sites declared on the A-form family) meet stems by covalent steps; `None` for a single copy, an
+/// assembly with no such join, a join that meets no stem, or one the phase gate reads open where
+/// the solve starts. The solve builds it under
+/// [`Flags::assembly_join_stack`](crate::config::Flags::assembly_join_stack), adopted.
 #[must_use]
 pub fn joint_stack(
     case: &RelaxationCase,
@@ -369,23 +369,38 @@ pub fn joint_stack(
         // A join the phase gate reads open where the solve starts takes rungs only, and its
         // stack records wait with its cage: a solve from the formed join (the final crossover
         // stage) reads it met and stacks it.
-        if !plan.unstacked_loops.contains(&k.key)
+        // A duplex join between copies: one on the plain duplex register (`unstacked_loops`), or
+        // one through palindromic sites declared on the A-form family, which is caged as a
+        // duplex of its own length. One model: every inter-copy duplex join stacks across its
+        // nicks. A kissing loop declared on the A-form family is a loop, not a duplex join.
+        let palindromic = plan.joins.iter().find(|j| j.key == k.key).is_some_and(|j| {
+            plan.palindromic_sites.contains(&j.a.site) && plan.palindromic_sites.contains(&j.b.site)
+        });
+        let duplex = plan.unstacked_loops.contains(&k.key)
+            || (palindromic && case.cage.aform.contains(&k.key));
+        if !duplex
             || !case.restrains(&k.key)
             || !bld::is_join(k, Some(&plan.layout))
             || case.phase_free_loops.contains_key(&k.key)
         {
             continue;
         }
-        let j = stk::DuplexJoint {
+        joints.push(stk::DuplexJoint {
             key: k.key.clone(),
             fwd: k.pairs.iter().map(|p| p.0).collect(),
             rev: k.pairs.iter().map(|p| p.1).collect(),
-        };
-        if let Some(seg) = j.segment() {
-            segments.push(seg);
-            joints.push(j);
-        }
+        });
     }
+    // A duplex declared as adjacent joins (a sticky end written as two half-site joins) is one
+    // joint, as when declared as one join: one segment, a seam at each nick.
+    let joints: Vec<stk::DuplexJoint> = stk::merge_continuous_joints(joints)
+        .into_iter()
+        .filter_map(|j| {
+            let seg = j.segment()?;
+            segments.push(seg);
+            Some(j)
+        })
+        .collect();
     if joints.is_empty() {
         return None;
     }
@@ -766,7 +781,11 @@ pub fn build_solve_model(
         note_dropped(&mut case.cage, "bulge_pairs", dropped);
         if flags.bulge_rest {
             // Runs from KL units, not per-bulge windows, so the two leading steps get distinct lengths.
-            let runs = klmod::kl_unit_runs(&p0, &case.pairs, &case.kissing_loops);
+            // Only the loops the model restrains as a kissing complex: the retarget is the
+            // complex's bulge geometry, and a loop left open or unrestrained has none.
+            let restrained: Vec<_> =
+                case.kissing_loops.iter().filter(|k| case.restrains(&k.key)).cloned().collect();
+            let runs = klmod::kl_unit_runs(&p0, &case.pairs, &restrained);
             let recs = klmod::correct_bulge_rest(&mut case.model, &runs, &case.cage.motif_rested);
             state.n_bulge_rest = recs.len();
         }
@@ -1513,6 +1532,118 @@ fn ring_close_restraints(
     Ok((n_edges, n_triples))
 }
 
+/// The closing loops between copies of an assembly as joints, and the merged joint each
+/// belongs to ([`stk::merge_continuous_joints`]: a duplex written as adjacent joins is one), as
+/// `key -> (merged joint index, its member count)`.
+fn continuous_join_groups(
+    case: &RelaxationCase,
+    closing: &[crate::io::KissingLoop],
+) -> std::collections::HashMap<String, (usize, usize)> {
+    let Some(plan) = case.assembly.as_ref().filter(|a| a.copies > 1) else {
+        return std::collections::HashMap::new();
+    };
+    let joints: Vec<stk::DuplexJoint> = closing
+        .iter()
+        .filter(|k| {
+            k.pairs.first().is_some_and(|p| plan.layout.copy_of(p.0) != plan.layout.copy_of(p.1))
+        })
+        .map(|k| stk::DuplexJoint {
+            key: k.key.clone(),
+            fwd: k.pairs.iter().map(|p| p.0).collect(),
+            rev: k.pairs.iter().map(|p| p.1).collect(),
+        })
+        .collect();
+    let mut out = std::collections::HashMap::new();
+    for (g, j) in stk::merge_continuous_joints(joints).into_iter().enumerate() {
+        let n = j.key.split('+').count();
+        for m in j.key.split('+') {
+            out.insert(m.to_string(), (g, n));
+        }
+    }
+    out
+}
+
+/// Each closing loop's pairs, in loop order, as the capsule term's pseudo-segments take them:
+/// joins between copies that continue one helix merged into one run of pairs at their first
+/// member's place, as the joint stack merges them; every other loop as it is.
+fn capsule_loop_pairs(
+    case: &RelaxationCase,
+    closing: &[crate::io::KissingLoop],
+) -> Vec<Vec<(usize, usize)>> {
+    let groups = continuous_join_groups(case, closing);
+    let mut runs: std::collections::HashMap<usize, Vec<(usize, usize)>> =
+        std::collections::HashMap::new();
+    for k in closing {
+        if let Some(&(g, _)) = groups.get(&k.key).filter(|&&(_, n)| n > 1) {
+            runs.entry(g).or_default().extend_from_slice(&k.pairs);
+        }
+    }
+    let mut out = Vec::new();
+    for k in closing {
+        match groups.get(&k.key).filter(|&&(_, n)| n > 1) {
+            None => out.push(k.pairs.clone()),
+            Some(&(g, _)) => {
+                // The merged run, ordered along its helix, at the first member's place.
+                if let Some(mut pairs) = runs.remove(&g) {
+                    let norm: Vec<(usize, usize)> =
+                        pairs.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+                    let seg = crate::solve::rigid::helix_segments(&norm, 1);
+                    if seg.len() == 1 && seg[0].len() == pairs.len() {
+                        let lower = k.pairs[0].0 < k.pairs[0].1;
+                        pairs = if lower {
+                            seg[0].clone()
+                        } else {
+                            seg[0].iter().rev().map(|&(a, b)| (b, a)).collect()
+                        };
+                    }
+                    out.push(pairs);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The inter-copy joins as the capsule term's floors between copies read them (halves, nick
+/// partners, seat), with the joins that continue one helix read as one: the union of their
+/// halves and nick partners, at the first member's seat. Every other join as declared.
+fn capsule_join_halves(
+    case: &RelaxationCase,
+    plan: &crate::model::assembly::AssemblyPlan,
+) -> Vec<(crate::model::assembly::JoinHalves, cap::JoinSeat)> {
+    let groups = continuous_join_groups(case, &case.closing_loops());
+    let mut out: Vec<(crate::model::assembly::JoinHalves, cap::JoinSeat)> = Vec::new();
+    let mut first_at: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for (j, h) in plan.joins.iter().zip(&plan.join_halves).filter(|(j, _)| j.inter_copy) {
+        let group = groups.get(&j.key).filter(|&&(_, n)| n > 1).map(|&(g, _)| g);
+        let Some(i) = group.and_then(|g| first_at.get(&g).copied()) else {
+            if let Some(g) = group {
+                first_at.insert(g, out.len());
+            }
+            out.push((h.clone(), (j.a.copy, j.b.copy, j.seat_nm)));
+            continue;
+        };
+        // A later member: its halves join the first member's, oriented by copy.
+        let (first, (ca, _, _)) = &mut out[i];
+        let same = j.a.copy == *ca;
+        let (f, r) = if same { (h.fwd, h.rev) } else { (h.rev, h.fwd) };
+        let (fnick, rnick) =
+            if same { (&h.fwd_nick, &h.rev_nick) } else { (&h.rev_nick, &h.fwd_nick) };
+        first.fwd = (first.fwd.0.min(f.0), first.fwd.1.max(f.1));
+        first.rev = (first.rev.0.min(r.0), first.rev.1.max(r.1));
+        let (fw, rv) = (first.fwd, first.rev);
+        let outside = |v: &mut Vec<usize>, extra: &[usize]| {
+            v.extend_from_slice(extra);
+            v.retain(|&x| !(fw.0..=fw.1).contains(&x) && !(rv.0..=rv.1).contains(&x));
+            v.sort_unstable();
+            v.dedup();
+        };
+        outside(&mut first.fwd_nick, fnick);
+        outside(&mut first.rev_nick, rnick);
+    }
+    out
+}
+
 /// [`capsule_segments`]: the capsule segments (pairs), and the coaxial chains over them
 /// (segment indices).
 pub type CapsuleSegments = (Vec<Vec<(usize, usize)>>, Vec<Vec<usize>>);
@@ -1520,11 +1651,13 @@ pub type CapsuleSegments = (Vec<Vec<(usize, usize)>>, Vec<Vec<usize>>);
 /// The capsule term's segments and coaxial chains: the helix segments plus one
 /// pseudo-segment per loop that closes (so a clasp travelling to close carries exclusion
 /// volume), grouped into chains linked through those loops. A loop left open adds neither:
-/// its pairs are no helix, and its two stems repel like any others.
+/// its pairs are no helix, and its two stems repel like any others. Joins between copies that
+/// continue one helix take one pseudo-segment (`capsule_loop_pairs`), so a duplex written as
+/// two half-site joins is covered as when it is written as one.
 #[must_use]
 pub fn capsule_segments(case: &RelaxationCase, p0: &Positions, min_bp: usize) -> CapsuleSegments {
     let closing = case.closing_loops();
-    let kl_pairs: Vec<Vec<(usize, usize)>> = closing.iter().map(|k| k.pairs.clone()).collect();
+    let kl_pairs = capsule_loop_pairs(case, &closing);
     let pseudo = cap::segments_with_closable_loops(&case.segments, &kl_pairs, min_bp);
     // An assembly's chains are read inside each copy, so no placement of the copies changes
     // them; between copies the contact term reads the declared joins.
@@ -1594,13 +1727,7 @@ fn capsule_term(
     // read at a declared join's seat where the join defines it, else takes its full contact
     // distance.
     let n_unfloored = case.assembly.as_ref().filter(|p| p.copies > 1).map_or(0, |plan| {
-        let joins: Vec<_> = plan
-            .joins
-            .iter()
-            .zip(&plan.join_halves)
-            .filter(|(j, _)| j.inter_copy)
-            .map(|(j, h)| (h.clone(), (j.a.copy, j.b.copy, j.seat_nm)))
-            .collect();
+        let joins = capsule_join_halves(case, plan);
         t.between_copies(&plan.layout, p0, &joins, cap::FLOOR_MARGIN_NM)
     });
     (t, motifs.len(), n_unfloored)

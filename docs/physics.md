@@ -294,9 +294,10 @@ helix can kink.
 
 ### Joins between copies can be stacked across their nicks
 
-A duplex join between copies (a sticky end, or an inverted cap) continues a stem on each copy,
-as a nicked stem continues within one design. Under `assembly_join_stack` RNAtwine treats each
-such join as one more segment, and each of its two nicks as a seam to the stem it continues. The seam test is
+A duplex join between copies (a sticky end, an inverted cap, or a palindromic duplex declared on
+the A-form family) continues a stem on each copy, as a nicked stem continues within one design.
+Under `assembly_join_stack` (adopted since 2026-10-19: one model, every inter-copy duplex join
+stacks across its nicks) RNAtwine treats each such join as one more segment, and each of its two nicks as a seam to the stem it continues. The seam test is
 topological: a strand runs covalently from the join's end pair into the stem's end pair, on a
 step that is not a crossover. The seams take the members of a design seam (both diagonals and
 the missing bending triples), and the twist, curvature and axis-bend terms read the runs they
@@ -306,10 +307,19 @@ formed join, stacks it. A formed join can sit off its ideal geometry, as when it
 or a tube, so every stack record across a join rests where that join is seated: the next
 copy is moved rigidly onto the join's ideal A-form duplex from the copy before it. A join the placement seated rests on the build itself, so a
 two-copy join is stacked exactly as the same duplex drawn in one design with two nicks.
-It is off by default because closed tubes regress with it on: they relax to higher energies,
-and some end far from a minimum. With it off, each join stays a helix of its own.
-*In the code:* `Flags::assembly_join_stack`, `stacking::DuplexJoint`, `joint_seams`,
-`seated_frame`, `pipeline::JointStack`.
+A kissing loop declared on the A-form family is a loop, not a duplex join, and is not stacked.
+A duplex written as adjacent joins (a sticky end declared as two half-site joins) is one
+joint: joins whose pairs continue one helix are merged before the seams are found, so the
+duplex takes one segment and a seam at each nick, as when it is written as one join. Each
+half still takes a cage of its own, so the two wordings are stacked alike, and capsuled alike
+(one helix pseudo-segment and one set of join floors for the duplex), but not caged alike.
+Until 2026-10-19 the flag was off by default because closed tubes regressed with it on; the
+regression set was re-run on the consistent gradients (the Shu rings unchanged to the bit, the Shu
+feet +36.405 pN nm with their nicks held at 0.404-0.406 nm, and closed tubes converged with no hard
+clash, narrower and rounder). With it off (the legacy
+set), each join stays a helix of its own.
+*In the code:* `Flags::assembly_join_stack`, `stacking::DuplexJoint`,
+`merge_continuous_joints`, `joint_seams`, `seated_frame`, `pipeline::JointStack`.
 
 ### Reproduced axis tilt in the stacking fixture
 

@@ -2132,6 +2132,30 @@ pub fn untrustworthy_input(dat: &Path) -> Option<String> {
     Some(untrustworthy_text(n, r.get("severe_per_1000")?.as_float()?))
 }
 
+/// The largest extent of `pos` (nm) along x, y or z, in A.
+fn largest_span_a(pos: &rnatwine_core::geom::Positions) -> f64 {
+    (0..3)
+        .map(|k| {
+            let v = (0..pos.len()).map(|i| pos.row(i)[k]);
+            let (lo, hi) =
+                v.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+            (hi - lo) * 10.0
+        })
+        .fold(0.0f64, f64::max)
+}
+
+/// The format a rebuild is written in: mmCIF for an mmCIF input, or for a model whose atoms
+/// would not fit a PDB's coordinate columns (atoms sit within a few A of their nucleotide's
+/// centre; 50 A covers them), PDB otherwise.
+fn rebuild_extension(cif_in: bool, span_a: f64) -> &'static str {
+    let (min, max) = rnatwine_pdb::write::PDB_COORD_RANGE;
+    if cif_in || span_a + 50.0 > max - min {
+        "cif"
+    } else {
+        "pdb"
+    }
+}
+
 /// Rebuild the imported design at its imported positions (the pre-relax export, source
 /// numbered) and measure it against the input. The rebuild's severe clash count is recorded in
 /// the manifest ([`untrustworthy_input`]).
@@ -2153,17 +2177,7 @@ pub fn rebuild_and_compare(
     let cif_in = matches!(src, Input::Structure(p) if p.extension().is_some_and(|e| {
         e.eq_ignore_ascii_case("cif") || e.eq_ignore_ascii_case("mmcif")
     }));
-    let (min, max) = rnatwine_pdb::write::PDB_COORD_RANGE;
-    let span_a = (0..3)
-        .map(|k| {
-            let v = (0..case.pos_built.len()).map(|i| case.pos_built.row(i)[k]);
-            let (lo, hi) =
-                v.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
-            (hi - lo) * rnatwine_core::units::OXU_TO_ANG
-        })
-        .fold(0.0f64, f64::max);
-    // Atoms sit within a few A of their nucleotide's centre; 50 A covers them.
-    let ext = if cif_in || span_a + 50.0 > max - min { "cif" } else { "pdb" };
+    let ext = rebuild_extension(cif_in, largest_span_a(&case.pos_built));
     let out = r.paths.dat.with_file_name(format!("{}_rebuild.{ext}", r.name));
     crate::session::export_pdb(&files, &case, &case.pos_built, flags, &out)?;
     crate::source_numbering::apply(

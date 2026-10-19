@@ -534,8 +534,10 @@ fn reach_counts_a_pair_as_one_place_and_stops_at_a_strand_break() {
         Some([0, 1, 8, 9].into_iter().collect()),
         "one step: the next pair, both strands"
     );
-    assert_eq!(r[1], None, "a strand capsule keeps the group's exemption");
-    assert_eq!(r[2], None, "so does a motif capsule");
+    // A strand capsule and a motif capsule take the same reach (2026-10-17): the unpaired
+    // nucleotide's covalent neighbours, and the motif's next pairs, both strands.
+    assert_eq!(r[1], Some([3, 4, 5].into_iter().collect()), "a strand capsule's reach");
+    assert_eq!(r[2], Some([0, 1, 2, 7, 8, 9].into_iter().collect()), "a motif capsule's reach");
     assert_eq!(chain_reach(&d, &segs, &all, 2)[0], Some([0, 1, 2, 7, 8, 9].into_iter().collect()));
     // Broken after 0 and after 8: nothing is reachable from the pair (0, 9).
     let broken = |i: usize| i != 0 && i != 8;

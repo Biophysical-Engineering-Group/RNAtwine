@@ -413,3 +413,33 @@ fn a_half_declared_site_is_listed_on_every_copy_and_only_as_a_four_nucleotide_co
     assert_eq!(akl_site_cores(&unpaired, 1, 0), vec![(76, 79)]);
     assert_eq!(akl_site_cores(&unpaired, 3, 344), vec![(76, 79), (420, 423), (764, 767)]);
 }
+
+#[test]
+fn the_bulge_rest_retarget_shortens_an_over_stretched_step_and_never_lengthens_one() {
+    // One KL-unit run of six nucleotides, five backbone steps. The leading steps from each end
+    // are proposed 0.70 / 0.83 nm: step 0-1 drawn 0.85 (shortened to 0.70), step 1-2 drawn 0.80
+    // (under its 0.83 target: kept), step 4-5 drawn 0.86 (shortened), step 3-4 drawn 0.50 (under
+    // `BULGE_REST_MIN_NM`: not a bulge step, skipped).
+    let rows: Vec<[f64; 3]> = (0..6).map(|i| [0.6 * f64::from(i), 0.0, 0.0]).collect();
+    let pos = Positions::from_rows(&rows);
+    let edges: Vec<(usize, usize)> = (0..5).map(|i| (i, i + 1)).collect();
+    let drawn = vec![0.85, 0.80, 0.50, 0.50, 0.86];
+    let mut m = crate::solve::elastic::ElasticModel::new(
+        pos,
+        edges,
+        &[100.0],
+        Some(drawn.clone()),
+        Vec::new(),
+        &[1.0],
+        None,
+    )
+    .expect("a model");
+    let recs = correct_bulge_rest(&mut m, &[vec![0, 1, 2, 3, 4, 5]], &BTreeSet::new());
+    let got: Vec<(usize, usize, f64)> = recs.iter().map(|r| (r.u, r.v, r.after_nm)).collect();
+    assert_eq!(got, vec![(0, 1, BULGE_REST_SHORT_NM), (4, 5, BULGE_REST_SHORT_NM)]);
+    assert!(recs.iter().all(|r| r.after_nm < r.before_nm), "every retarget shortens");
+    assert_eq!(m.stretch.rest_len[1], 0.80, "drawn under its target: kept");
+    assert_eq!(m.stretch.rest_len[3], 0.50);
+    // Idempotent: a second pass finds nothing over-stretched.
+    assert!(correct_bulge_rest(&mut m, &[vec![0, 1, 2, 3, 4, 5]], &BTreeSet::new()).is_empty());
+}

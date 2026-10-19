@@ -209,8 +209,8 @@ fn pairs_with(
     groups: Option<&[BTreeSet<usize>]>,
     reach: Option<&[Option<BTreeSet<usize>>]>,
 ) -> Vec<(usize, usize)> {
-    // Whether an exemption holds between two capsules: always without a reach table, and
-    // between two helix capsules only when one lies within the other's reach.
+    // Whether an exemption holds between two capsules: always without a reach table, and with
+    // one only when one lies within the other's reach (helix, strand and motif capsules alike).
     let near = |a: usize, b: usize| match reach.map(|r| (&r[a], &r[b])) {
         Some((Some(ra), Some(_))) => data.cap_nt[b].iter().any(|i| ra.contains(i)),
         _ => true,
@@ -302,8 +302,10 @@ pub fn pairs_excluding_groups(
 /// never touch, and meet only where the chain folds back on itself.
 pub const CHAIN_OVERLAP_STEPS: usize = 7;
 
-/// For each helix capsule, the nucleotides within `steps` stacking steps of it; `None` for a
-/// strand or motif capsule, which keeps its group's whole exemption.
+/// For each capsule, the nucleotides within `steps` stacking steps of it; `None` only for a
+/// capsule with no nucleotides. Helix, strand and motif capsules alike (since 2026-10-17: before,
+/// a strand or motif capsule kept its group's whole exemption, so an unpaired run on one
+/// coaxial chain never repelled the chain beyond the window).
 ///
 /// A step is one covalent link (`linked(i)`: `i` joins `i + 1`) and a pair of `segments` is one
 /// place, so a step along a stack advances one base pair, and a stack stacked end to end on the
@@ -332,12 +334,8 @@ pub fn chain_reach(
     };
     data.cap_nt
         .iter()
-        .enumerate()
-        .map(|(c, nt)| {
-            let helix = data.cap_motif.get(c).copied().flatten().is_none()
-                && !nt.is_empty()
-                && nt.iter().all(|&i| i < n && partner[i] != usize::MAX);
-            if !helix {
+        .map(|nt| {
+            if nt.is_empty() || nt.iter().any(|&i| i >= n) {
                 return None;
             }
             let mut seen = BTreeSet::new();

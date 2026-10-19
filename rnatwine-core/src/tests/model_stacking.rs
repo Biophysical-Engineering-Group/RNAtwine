@@ -560,3 +560,31 @@ fn a_seam_runs_forward_by_its_continuous_strand_or_across_a_loop_by_its_numberin
     assert!(seam_runs_forward((10, 50), (14, 45)));
     assert!(!seam_runs_forward((14, 45), (10, 50)));
 }
+
+#[test]
+fn a_duplex_written_as_two_adjacent_joins_merges_into_the_joint_written_as_one() {
+    // A 7-bp sticky end between copy A (nts 82-88) and copy B (its 112-118, offset 200), and the
+    // same duplex written as a 4 + 3 split: R5a 82-85 with L5b, R5b 86-88 with L5a.
+    let j = |key: &str, f: std::ops::RangeInclusive<usize>, r: std::ops::RangeInclusive<usize>| {
+        DuplexJoint { key: key.into(), fwd: f.collect(), rev: r.rev().collect() }
+    };
+    let whole = j("R5", 82..=88, 312..=318);
+    let (a, b) = (j("R5a", 82..=85, 315..=318), j("R5b", 86..=88, 312..=314));
+    let other = j("R3", 105..=111, 335..=341);
+    for order in
+        [vec![a.clone(), b.clone(), other.clone()], vec![b.clone(), other.clone(), a.clone()]]
+    {
+        let m = merge_continuous_joints(order);
+        assert_eq!(m.len(), 2);
+        let merged = m.iter().find(|x| x.fwd[0] == 82).expect("the merged joint");
+        assert_eq!((&merged.fwd, &merged.rev), (&whole.fwd, &whole.rev));
+        assert_eq!(merged.key, "R5a+R5b");
+        assert_eq!(merged.segment(), whole.segment());
+        assert!(m.contains(&other));
+    }
+    // Joints that continue nothing are returned as they are, in their order.
+    assert_eq!(merge_continuous_joints(vec![whole.clone(), other.clone()]), vec![whole, other]);
+    // A half that does not stack onto the other (a gap of one pair) stays apart.
+    let apart = j("x", 87..=89, 312..=314);
+    assert_eq!(merge_continuous_joints(vec![a, apart]).len(), 2);
+}

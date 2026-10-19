@@ -204,6 +204,10 @@ assembly_belt_radius_nm = "none"
 # fit's copy-to-copy chord (skipped within 1 % of the fit's), and the ring construction. This
 # flag only picks the chord radius for a belt started alone.
 assembly_belt_chord = false
+# Every duplex join between copies (on the plain duplex register, or through palindromic sites
+# declared on the A-form family) stacks across its two nicks, as the same duplex drawn in one design does (2026-10-17,
+# C.G.: one model).
+assembly_join_stack = true
 # A declared loop drawn farther apart than the deposited clasp (4.15 nm) closes only when told
 # to (2026-10-13): a join when the run's assembly joins it, otherwise the run asks for a role.
 loop_roles_default = "ask"

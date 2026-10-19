@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_one_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -87,8 +87,10 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
     // stop at their cap in the legacy one. `kl_coax_axis` IS here: the adopted KL coaxial
     // restraint reads the stems' helix axes, the legacy one the centroid angle (unpinned until
     // 2026-10-17, it moved the legacy 3HT off its golden from 2026-09-26). `curl_frozen_axis` is
-    // NOT here: off in both, one consistent curl gradient for every set (2026-10-17). A
-    // forty-first means an adopted default leaked into the legacy set
+    // NOT here: off in both, one consistent curl gradient for every set (2026-10-17).
+    // `assembly_join_stack` IS here: every inter-copy duplex join stacks across its nicks in the
+    // adopted set (2026-10-17), the legacy set keeps each join a helix of its own. A
+    // forty-second means an adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
@@ -102,6 +104,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_fields() {
             "assembly_belt",
             "assembly_expand",
             "assembly_facing",
+            "assembly_join_stack",
             "assembly_junction_states",
             "assembly_palindromic_sites",
             "assembly_place_all_joins",
@@ -729,6 +732,7 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         assembly_belt: true,
         kl_cage_ramp_converge: true,
         kl_coax_axis: true,
+        assembly_join_stack: true,
         ..l
     };
     assert_eq!(restored, Flags::adopted());

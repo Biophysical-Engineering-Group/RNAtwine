@@ -406,6 +406,117 @@ fn a_duplex_joint_meets_its_two_stems_and_is_read_seated_when_it_starts_apart() 
     assert!(worst < 1e-6, "copy 1 reseated within {worst:.2e} nm");
 }
 
+/// [`sticky_end_dimer`] with the sticky end written as two adjacent half-site joins, `Ra`/`Lb`
+/// (`cut` pairs) and `Rb`/`La` (the rest), declared in reverse order.
+fn sticky_end_split_dimer(m: usize, n: usize, cut: usize) -> RelaxationCase {
+    use crate::model::assembly::{AssemblySpec, Join, JoinSite, PlacementOptions};
+    let lx = m + n;
+    let mut tile = sticky_end_tile(m, n);
+    let site = |lo: usize, len: usize| crate::io::pyfurnace_pk::RawPkEntry {
+        ind_fwd: vec![(lo, lo + len - 1)],
+        e: Some(-8.0),
+        ..Default::default()
+    };
+    // R[k] pairs L[n - 1 - k]: R's first `cut` with L's last `cut`, R's rest with L's first.
+    tile.pkf.incomplete = vec![
+        ("Ra".to_string(), site(m, cut)),
+        ("Rb".to_string(), site(m + cut, n - cut)),
+        ("La".to_string(), site(lx + m, n - cut)),
+        ("Lb".to_string(), site(lx + m + n - cut, cut)),
+    ];
+    let join = |a: &str, b: &str| Join {
+        a: JoinSite { copy: 0, site: a.into() },
+        b: JoinSite { copy: 1, site: b.into() },
+    };
+    let spec = AssemblySpec {
+        copies: 2,
+        // Written in the other order on purpose: the joint is read in strand order.
+        joins: vec![join("Rb", "La"), join("Ra", "Lb")],
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
+    let popts =
+        PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
+    crate::model::build::build_case_assembled(&tile, &spec, &CaseOptions::new(), popts)
+        .expect("the split sticky end builds")
+}
+
+#[test]
+fn a_sticky_end_written_as_two_half_site_joins_stacks_as_the_one_written_whole() {
+    // A sticky end declared as two adjacent half-site joins (the split nanotube tiles: the motif
+    // library refuses joins over 7 bp) is one duplex, so one joint: the joint pairs, segments and
+    // seams of the sticky end written as one join. Each half keeps a cage of its own, so the
+    // energies of the two wordings are not compared here.
+    let (m, n, cut) = (10, 7, 4);
+    let whole = sticky_end_dimer(m, n).expect("build");
+    let split = sticky_end_split_dimer(m, n, cut);
+    assert_eq!(split.kissing_loops.len(), 2, "two joins as written");
+    let a = joint_stack(&whole, &whole.pos_built, &[]).expect("whole: a joint");
+    let b = joint_stack(&split, &split.pos_built, &[]).expect("split: a joint");
+    assert_eq!(b.joints.len(), 1, "two halves, one joint");
+    assert_eq!(b.joints[0].key, "Ra#0->Lb#1+Rb#0->La#1");
+    assert_eq!(a.joints[0].fwd, b.joints[0].fwd);
+    assert_eq!(a.joints[0].rev, b.joints[0].rev);
+    assert_eq!(a.pairs(), b.pairs());
+    assert_eq!(a.segments, b.segments);
+    let seams = |js: &JointStack| {
+        js.seams.iter().map(|s| (s.lo, s.hi, s.p1, s.p2, s.continuous_0)).collect::<Vec<_>>()
+    };
+    assert_eq!(seams(&a), seams(&b));
+    assert_eq!(seams(&b).len(), 2, "a seam at each nick, none between the halves");
+    // The solve model stacks the same joint seams.
+    let mut flags = Flags::adopted();
+    flags.assembly_join_stack = true;
+    let mut counts = Vec::new();
+    for mut case in [whole, split] {
+        let mut st = AssemblyState::default();
+        build_solve_model(&mut case, &flags, &mut st).expect("solve model");
+        counts.push((st.n_seam_stack_joint, st.n_seam_stack_edges, st.n_seam_stack_bends));
+    }
+    assert_eq!(counts[0], counts[1]);
+    assert_eq!(counts[0].0, 2);
+}
+
+#[test]
+fn a_sticky_end_written_as_two_half_site_joins_is_capsuled_as_the_one_written_whole() {
+    // The capsule term covers a closing loop with a helix pseudo-segment only from `min_bp`
+    // pairs on; a sticky end written as 4 + 3 half-site joins is one duplex, so it takes the one
+    // pseudo-segment and the one set of join floors that the 7-bp join written whole takes.
+    // A single join is read as declared (the merge leaves it as it is).
+    let (m, n, cut) = (10, 7, 4);
+    let whole = sticky_end_dimer(m, n).expect("build");
+    let split = sticky_end_split_dimer(m, n, cut);
+    let flags = Flags::adopted();
+    let (sw, ss) = (
+        capsule_segments(&whole, &whole.pos_built, flags.min_bp),
+        capsule_segments(&split, &split.pos_built, flags.min_bp),
+    );
+    assert_eq!(sw.0, ss.0, "the same capsule segments, pseudo-segments included");
+    let declared: Vec<Vec<(usize, usize)>> =
+        whole.closing_loops().iter().map(|k| k.pairs.clone()).collect();
+    assert_eq!(
+        sw.0,
+        crate::solve::capsule::segments_with_closable_loops(
+            &whole.segments,
+            &declared,
+            flags.min_bp
+        ),
+        "a single join as declared"
+    );
+    assert_eq!(sw.0.len(), whole.segments.len() + 1, "the 7-bp join is covered");
+    let radius = crate::solve::capsule::HELIX_RADIUS_NM;
+    let (tw, _, _) = capsule_term(&whole, &flags, &whole.pos_built, radius);
+    let (ts, _, _) = capsule_term(&split, &flags, &split.pos_built, radius);
+    assert_eq!(tw.data.pairs, ts.data.pairs);
+    assert_eq!(
+        (tw.n_join_contacts, tw.n_seated_between_copies),
+        (ts.n_join_contacts, ts.n_seated_between_copies),
+        "the same join floors"
+    );
+    assert_eq!(tw.rest, ts.rest);
+}
+
 #[test]
 fn a_join_the_phase_gate_reads_open_is_left_unstacked_until_it_forms() {
     // Where the solve starts with copy 1 swung off the join, the gate gives the join rungs only,
@@ -422,11 +533,13 @@ fn a_join_the_phase_gate_reads_open_is_left_unstacked_until_it_forms() {
 
 #[test]
 fn a_two_copy_duplex_join_is_left_a_helix_of_its_own_with_the_join_stack_off() {
-    // Off by default, the solve model is the one of a join left as a helix of its own: the
-    // counts and the energy at a loaded pose are those that model reads (energy bits recorded
-    // on that build, compared to 1e-12 relative). With the flag on, the nicks take seams.
-    let flags = Flags::adopted();
-    assert!(!flags.assembly_join_stack, "off by default");
+    // With the flag off (the legacy set; adopted on since 2026-10-19), the solve model is the one
+    // of a join left as a helix of its own: the counts and the energy at a loaded pose are those
+    // that model reads (energy bits recorded on that build when off was the default, compared to
+    // 1e-12 relative). With the flag on, the nicks take seams.
+    assert!(Flags::adopted().assembly_join_stack, "adopted on");
+    assert!(!Flags::legacy_python().assembly_join_stack, "legacy off");
+    let flags = Flags { assembly_join_stack: false, ..Flags::adopted() };
     for (n, edges, triples, bits) in
         [(6, 172, 56, 0x40a1_879e_1650_0435_u64), (9, 265, 68, 0x40cb_98c4_6c35_3516)]
     {

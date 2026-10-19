@@ -587,9 +587,10 @@ pub struct Flags {
     /// flank 5' - takes the duplex; a coaxial 180 cap and a unique couple take the
     /// library entry for their length).
     pub assembly_join_duplex: bool,
-    /// Stack each duplex join between copies across its two nicks, as the same duplex drawn in
-    /// one design is ([`crate::pipeline::JointStack`]). Off by default: closed tubes regress
-    /// with it on.
+    /// Stack each duplex join between copies (on the plain duplex register, or through
+    /// palindromic sites declared on the A-form family) across its two nicks, as the same duplex drawn in one design is
+    /// ([`crate::pipeline::JointStack`]). Adopted (C.G., 2026-10-16: one model, every inter-copy
+    /// duplex join stacks across its nicks); off under the legacy flags.
     pub assembly_join_stack: bool,
     /// Place each copy by EVERY join it has with copies already placed, all of them in one
     /// rigid fit, instead of only the joins to the copy the walk reached it from and only
@@ -771,7 +772,7 @@ impl Default for Flags {
             assembly_belt_chord: false,
             assembly_palindromic_sites: true,
             assembly_join_duplex: false,
-            assembly_join_stack: false,
+            assembly_join_stack: true,
             assembly_place_all_joins: true,
             assembly_facing: true,
             assembly_facing_offset_nm: None,

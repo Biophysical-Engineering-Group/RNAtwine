@@ -818,6 +818,12 @@ step, and `K_BACKBONE` would pin them there), only above `BULGE_REST_MIN_NM` = 0
 reference duplex step is 0.557, the export's bulge step 0.861). It works on KL-unit runs
 (`kl_unit_runs`: halves of any length >= 6, grouped by strand, since the outer A:A member can
 be separated by an unpaired loop-out), because the two leading steps take different lengths.
+Since 2026-10-19 it does so under two conditions: only the units of loops the model restrains
+as a kissing complex (a loop left open or unrestrained has no complex, and keeps its drawn
+steps), and only to shorten a step (one drawn at or under its target keeps its drawn rest).
+The deposits support both: across the 36 A:A flank steps of the KL deposits the steps read
+0.544 nm (q10-q90 0.496-0.598) from the end and 0.755 nm (0.718-0.820) next, under both
+library targets (0.70 / 0.83), so a drawn step under its target is not over-stretched.
 `bend.l_avg` is untouched.
 
 ### `model/reference.rs`: axes and coaxial steps
@@ -884,16 +890,17 @@ twist step.
   angles (`ElasticModel::append_bend_triples`); and one merged pair run per seam chain for the
   twist term, so the seam step and the one-turn chords across it are restrained. Every other
   term and the report keep the original segments.
-- **Joins between copies** (`assembly_join_stack`, off by default). A duplex join between
-  copies (`AssemblyPlan::unstacked_loops`) is one more segment, and `joint_seams` finds its two nicks by topology: a covalent step within
+- **Joins between copies** (`assembly_join_stack`, adopted since 2026-10-19). A duplex join
+  between copies (`AssemblyPlan::unstacked_loops`, or a join through palindromic sites,
+  `AssemblyPlan::palindromic_sites`, declared on the A-form family) is one more segment, and `joint_seams` finds its two nicks by topology: a covalent step within
   one molecule, not a crossover, from the join's end pair into a stem's end pair. A design
   seam keeps its segment end. The joint seams take the same diagonals and bending triples, and
   the twist, curvature and axis-bend terms merge them into runs (`pipeline::JointStack`). Every
   record across a join rests on `seated_frame`, the run's copies posed so that each join it
   crosses sits on its ideal A-form duplex. A join the phase gate reads open where the solve
   starts (`phase_free_loops`) waits, as its cage does, for a solve from the formed join. The
-  report's `joint seams` line counts them. It is off by default because closed tubes regress
-  with it on: they relax to higher energies, and some end far from a minimum.
+  report's `joint seams` line counts them. A kissing loop declared on the A-form family (the Shu
+  rings' R/L joins) is a loop, not a duplex join, and is not stacked. Off under the legacy flags.
 - An existing diagonal is not doubled (counted); a seam inside one KL-coaxial stem run is left
   to that term (counted); the coaxial-junction strut stays. The CLI reports it on one
   `coaxial seams` line.
@@ -1050,9 +1057,12 @@ synthetic helix index).
   they let a chain fold back through itself: at a one-pair step whose drawn kink cuts the
   bending windows (the register cuts), nothing else held the angle, and a closed tile folded
   one hairpin through the next. `chain_reach` walks `CHAIN_OVERLAP_STEPS` = 7 stacking steps
-  out from each helix capsule (a covalent link is a step, a pair one place; seven A-form rises
+  out from each capsule (a covalent link is a step, a pair one place; seven A-form rises
   make one helix diameter), and two capsules of one helix or chain are exempt only when one
-  lies within the other's reach. Strand and motif capsules keep the whole exemption. On a
+  lies within the other's reach. Strand and motif capsules take the same reach (since
+  2026-10-19; before, they kept the whole exemption, so an unpaired run on one coaxial chain
+  never repelled that chain beyond the window: the RA-sd_L1 rings of 2 to 8 copies, hard clashes 4/3/4/0/6/0/0 before and
+  0/0/0/0/6/0/0 after, at unchanged energies). On a
   straight helix the new pairs sit beyond contact and carry no energy; a pair already closer
   as drawn is floored at its drawn separation, like every other pair. The report's `capsule
   chains` line counts the pairs added. Legacy set: off.
@@ -1108,6 +1118,11 @@ solve cannot relieve it from the built geometry: the final relax went from 246 i
   nucleotides are unpaired and absent from `segments` at any threshold; a loop left open has
   no pair helix, and its halves may be far apart); a 6-bp loop needs `min_bp <= 6`,
   the default. Its pairs are already rungs 0..n-1, consecutive steps as a segment assumes.
+  Joins between copies whose pairs continue one helix (a duplex written as adjacent half-site
+  joins) take one pseudo-segment, and their floors between copies are read as one join's
+  (`pipeline::capsule_loop_pairs`, `capsule_join_halves`), so the duplex is covered as when it is
+  written as one join; below `min_bp` each half alone would get none, and its nucleotides strand
+  capsules with no join floor.
 - `capsule_groups`: two helices stacked end to end in one coaxial chain must share a group or
   they repel at the junction. A strand capsule inherits its parent chain (nearest covalently
   adjacent helix on its own strand, searched out to `STRAND_PARENT_WINDOW` = 12 nt, widening one
