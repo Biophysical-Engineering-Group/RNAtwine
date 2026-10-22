@@ -3342,6 +3342,24 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             rnatwine_core::solve::xobend::XO_BEND_REST_DEG
         );
     }
+    if st.n_nick_soft_design + st.n_nick_soft_joint > 0 {
+        println!(
+            "nick bend   {} seam bend triple(s) softened at a design's own seams, {} at joins \
+             (of {} seam bend triples)",
+            st.n_nick_soft_design, st.n_nick_soft_joint, st.n_seam_stack_bends
+        );
+    }
+    if !st.natural.is_empty() {
+        println!(
+            "natural junctions {} multi-way loop(s) of 3+ stems with unpaired nucleotides: {} \
+             crossover junction(s) out of the crossover angle, propeller and curl, {} \
+             crossover-bend record(s) out of the final stage (perfect junctions, every origami \
+             crossover, stay crossovers)",
+            st.natural.loops.len(),
+            st.natural.crossovers.len(),
+            st.n_xo_bend_natural
+        );
+    }
     if st.n_axis_bend > 0 {
         use rnatwine_core::solve::axisbend as abm;
         use rnatwine_core::solve::curvature as cvm2;

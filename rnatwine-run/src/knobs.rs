@@ -1061,6 +1061,22 @@ pub fn knobs() -> Vec<Knob> {
             provenance: P::CodeDefault,
             changes_the_case: false,
         },
+        Knob {
+            spec: spec("natural_junction"),
+            group: G::Junctions,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("nick_bend_scale"),
+            group: G::Junctions,
+            kind: Kind::Num { min: 0.0, max: 1.0, speed: 0.01 },
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
         // ── solver ──────────────────────────────────────────────────────────
         Knob {
             spec: spec("plain_maxiter"),

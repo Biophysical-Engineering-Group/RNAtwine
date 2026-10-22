@@ -6,6 +6,26 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Natural junctions leave the crossover family (`natural_junction`, H1).** A crossover junction
+  at a multi-way loop of three or more stems with an unpaired nucleotide (a tRNA's, a pRNA's, a
+  ribozyme core's; never an origami crossover, which is a perfect junction) takes no crossover
+  angle, propeller, curl or crossover-bend record. By topology alone; no new term or stiffness.
+  On by default (`legacy_python` keeps it off). Measured (quick tier vs 1019a): TO1-2 antiprism
+  1356.847 -> 1217.407 (hs) / 1220.846 (hier) pN nm, square warp 1.92/1.93 -> 1.20/1.29 (hs) and
+  0.06/0.06 nm (hier); every other case bit-identical (ROCK cores are reached but carry no
+  crossover-family record). *Code:* `solve::natural`, `pipeline` (the `family` filter, the
+  crossover-bend filter).
+- **Seam bend at true nicks softened (`nick_bend_scale`, H1).** The bending triples across a
+  coaxial seam where the broken strand's backbone is cut (a strand terminus on at least one side:
+  a design's own nicks and the nicks of duplex joins between copies alike) at 0.1 of
+  `EI_STRAND` by default (1 before; `legacy_python` keeps 1); crossover exits keep `EI_STRAND`.
+  Measured with the natural class (vs 1019a): TO1-2 square warp 0.03/0.12 (hs start, E 1172.755)
+  and 0.34/0.34 nm (hier, E 1181.639); 6HB-C barrel bend unchanged (20.3, 18.9, 23.5 deg); Table 1
+  rms within 0.005 nm except 8BTZ 0.2702 -> 0.2569 and 8BU8 0.7596 -> 0.7809; the cold type-1 and
+  type-2 dimers 564.738298 / 677.164102 pN nm, converged, every KL formed; the ROAD ring scans put
+  the published size within 1 kT/tile of the lowest for all four tiles (3H-3DT's 8: 1.054 kT on the
+  10-13 library, 0.078 now). *Code:* `pipeline::seam_is_nick`, `pipeline` (design and joint seam
+  bend triples).
 - **An import's rebuild too wide for a PDB's coordinate columns is written as mmCIF.** The
   rebuild check read the build's span, in nm, in oxDNA units (x8.518) instead of A (x10), so a
   design 1,095 to 1,286 nm across was judged to fit the columns, written as `.pdb`, and then

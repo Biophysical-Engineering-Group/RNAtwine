@@ -72,8 +72,9 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // - assembly_reference (retired), + assembly_strain_report = 113;
     // + kl_break_test, kl_break_per_copy, kl_break_dg_scale = 116; + assembly_belt_chord = 117;
     // + assembly_join_stack = 118; + kl_context_select = 119; + kl_hih_motif = 120;
-    // + assembly_strain_unbraced = 121; + curl_frozen_axis = 122.
-    assert_eq!(knobs().len(), 122, "the editable-knob count moved");
+    // + assembly_strain_unbraced = 121; + curl_frozen_axis = 122; + natural_junction,
+    // nick_bend_scale = 124.
+    assert_eq!(knobs().len(), 124, "the editable-knob count moved");
     // + quick_start (set by the Adjust tab): 5; + xo_final (set by xo_stage): 6;
     // + kl_family (per-loop declarations): 7.
     assert_eq!(NOT_KNOBS.len(), 7);

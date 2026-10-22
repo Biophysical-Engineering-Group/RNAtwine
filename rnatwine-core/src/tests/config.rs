@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_one_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_three_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -89,8 +89,12 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_one_fields() {
     // 2026-10-17, it moved the legacy 3HT off its golden from 2026-09-26). `curl_frozen_axis` is
     // NOT here: off in both, one consistent curl gradient for every set (2026-10-17).
     // `assembly_join_stack` IS here: every inter-copy duplex join stacks across its nicks in the
-    // adopted set (2026-10-17), the legacy set keeps each join a helix of its own. A
-    // forty-second means an adopted default leaked into the legacy set
+    // adopted set (2026-10-17), the legacy set keeps each join a helix of its own.
+    // `natural_junction` and `nick_bend_scale` ARE here (H1, batch 5b): crossovers at natural
+    // junctions leave the crossover family and true nicks bend at 0.1 of the helix's EI in the
+    // adopted set; the legacy set keeps every crossover in the family and every seam at the
+    // helix's EI, as the references were generated. A
+    // forty-fourth means an adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
@@ -134,6 +138,8 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_one_fields() {
             "loop_roles_default",
             "motif_lock",
             "motif_lock_validate",
+            "natural_junction",
+            "nick_bend_scale",
             "propeller_live_shaft",
             "propeller_scale",
             "stack_fit",
@@ -317,8 +323,9 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // `kl_context_select`, `kl_family` (four-pair loops chosen by context or declaration): 171.
     // `kl_hih_motif` (the pRNA hand-in-hand motif): 172. `assembly_strain_unbraced` (the
     // strain's references without braces at their joined sites): 173. `curl_frozen_axis` (the
-    // Python's frozen-axis curl gradient, opt-in): 174.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 174);
+    // Python's frozen-axis curl gradient, opt-in): 174. `natural_junction`, `nick_bend_scale`
+    // (H1: natural junctions out of the crossover family; the seam bend at true nicks): 176.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 176);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -385,8 +392,9 @@ fn no_field_of_flags_is_missing_from_the_table() {
     // - assembly_reference, + assembly_strain_report: 119; + kl_break_test,
     // kl_break_per_copy, kl_break_dg_scale: 122; + assembly_belt_chord: 123;
     // + assembly_join_stack: 124; + kl_context_select, kl_family: 126; + kl_hih_motif: 127;
-    // + assembly_strain_unbraced: 128; + curl_frozen_axis: 129.
-    assert_eq!(fields.len(), 129, "the in-scope flag count moved");
+    // + assembly_strain_unbraced: 128; + curl_frozen_axis: 129; + natural_junction,
+    // nick_bend_scale: 131.
+    assert_eq!(fields.len(), 131, "the in-scope flag count moved");
 }
 
 #[test]
@@ -509,9 +517,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        127,
-        "rendered {} keys; 127 in-scope flags render unconditionally \
-             (129 minus the two reference paths, which are None here)",
+        129,
+        "rendered {} keys; 129 in-scope flags render unconditionally \
+             (131 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -519,7 +527,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 129);
+    assert_eq!(f.to_toml_table().len(), 131);
 }
 
 #[test]
@@ -733,6 +741,8 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         kl_cage_ramp_converge: true,
         kl_coax_axis: true,
         assembly_join_stack: true,
+        natural_junction: true,
+        nick_bend_scale: 0.1,
         ..l
     };
     assert_eq!(restored, Flags::adopted());

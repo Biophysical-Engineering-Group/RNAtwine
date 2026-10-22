@@ -904,6 +904,23 @@ twist step.
 - An existing diagonal is not doubled (counted); a seam inside one KL-coaxial stem run is left
   to that term (counted); the coaxial-junction strut stays. The CLI reports it on one
   `coaxial seams` line.
+- **Nick bend (`nick_bend_scale`, H1, batch 5b).** At a true nick the bending triples a seam
+  adds are at `EI_STRAND` times `nick_bend_scale`. A seam is a true nick when the backbone of the
+  strand it breaks is cut there: a strand terminus on at least one side (a 3' end stacked on a 5'
+  end, or a terminus stacked on a strand that runs on as a flap, as at the TO1-2 tail joins,
+  whose tails pair 6 nt and leave a 2-nt 3' flap). A crossover exit, where the strand runs on
+  out of the helix on both sides, keeps `EI_STRAND`. One rule by topology at a design's own seams
+  and at the joint seams alike, so a nick drawn inside one design and the same nick written as a
+  join between copies are softened alike. 1 is the helix's own stiffness; the default is
+  0.1 (swept 0.05-0.5 on TO1-2 with the natural class, every seam softened: at 0.15 and
+  below the hs start's squares are within 0.12 nm of flat and the hier start's at 0.32-0.34 nm;
+  at 0.25 and above the hs start stays warped, 0.65-1.24 nm; 0.1 and the true-nick scope chosen
+  by C.G., 2026-10-21). On TO1-2 the true-nick scope gives the same square warp as softening every
+  seam, within 0.07 pN nm in energy (all 16 softened triples are at the joins), and it leaves the
+  deposits' crossover exits stiff (8BU8: 0.8289 nm rms with every seam softened, 0.7809 with true nicks,
+  0.7596 before). Only the bending triples are scaled: the seam's stacking diagonals, the twist
+  step and the coaxial-junction strut keep their stiffness. The CLI reports the softened
+  triples on one `nick bend` line.
 
 ---
 
@@ -1661,6 +1678,28 @@ angle comes from; `curl`, `propeller` and `crossover` enumerate their records ov
   `LINKER_K_THETA_1NT` = 40 (a 1-nt linker, Lp ~ 2 nm: it stops free hinging, holds no geometry).
 - `domain_groups` groups stacks into rigid domains by crossover and inter-stack backbone edges
   (plus coaxial junctions if asked), with a module-local union-find.
+
+### `natural.rs`: natural junctions
+
+Flag `natural_junction` (H1, batch 5b). A multi-way junction of a design's stems is **natural**
+by topology alone: one loop that closes three or more stems and holds at least one unpaired
+nucleotide (`unpaired_multiloops`, on the stem pairs within one strand; kissing-loop pairs and
+pairs between strands left out). A crossover junction (`find_junctions`) is natural when the two
+base pairs that end its stacks there both close the same natural loop. It then takes no
+crossover-family record: no crossover angle, no propeller, no curl, no crossover-bend record in
+the final stage. The junction is held only by what every nucleotide has (backbone, stacking
+struts, bending, twist, exclusion). There is no hinge term and no new stiffness.
+
+- Origami crossovers are perfect junctions, four (or six) stems with no unpaired nucleotide:
+  every ROAD tile, PX motif and pyFuRNAce bundle in the harness set (census over 32 designs:
+  none is natural). A natural junction with no unpaired nucleotide (a perfect four-way junction
+  in a ribozyme) is read as a crossover: the rule cannot tell them apart.
+- How the design was input does not enter: a tRNA drawn by hand and the same tRNA imported from
+  a structure are classed alike.
+- Reached in the set: the TO1-2 tRNA units (one loop, 5 stems and 3 unpaired, one crossover
+  junction each), the pRNA monomer, and the ROCK ribozyme cores. The ROCK models carry no
+  crossover-family record at those junctions, so they are unchanged.
+- The CLI reports it on one `natural junctions` line.
 
 ### `klformed.rs`: open/closed classification
 

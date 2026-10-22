@@ -393,6 +393,16 @@ pub struct Flags {
     pub xo_final: bool,
     /// Stiffness of the crossover bend (`solve::xobend`) in the final stage, per rad^2.
     pub xo_bend_k: f64,
+    /// Natural junctions (`solve::natural`): a crossover junction at a multi-way loop of three
+    /// or more stems with an unpaired nucleotide takes no crossover angle, propeller, curl or
+    /// crossover-bend record.
+    pub natural_junction: bool,
+    /// Factor on the bend stiffness of every true nick: the bending triples a coaxial seam adds
+    /// on the strand that breaks there (`model::stacking::seam_bend_triples`), where that
+    /// strand's backbone is cut (a strand terminus on at least one side), at a design's own
+    /// nicks and at the nicks of duplex joins between copies alike. Crossover exits keep the
+    /// helix's stiffness. 1 is the helix's own.
+    pub nick_bend_scale: f64,
     /// Offset added to every propeller record's drawn rest in the final stage, degrees.
     pub xo_propeller_offset_deg: f64,
     /// `propeller_scale` in the final stage.
@@ -706,6 +716,8 @@ impl Default for Flags {
             xo_stage: true,
             xo_final: false,
             xo_bend_k: crate::solve::xobend::XO_BEND_K,
+            natural_junction: true,
+            nick_bend_scale: 0.1,
             xo_propeller_offset_deg: crate::solve::xobend::XO_PROPELLER_OFFSET_DEG,
             xo_propeller_scale: crate::solve::xobend::XO_PROPELLER_SCALE,
             stall_kicks: 3,
@@ -855,6 +867,8 @@ impl Flags {
             xo_stage: false,
             xo_final: false,
             xo_bend_k: crate::solve::xobend::XO_BEND_K,
+            natural_junction: false,
+            nick_bend_scale: 1.0,
             xo_propeller_offset_deg: crate::solve::xobend::XO_PROPELLER_OFFSET_DEG,
             xo_propeller_scale: crate::solve::xobend::XO_PROPELLER_SCALE,
             stall_kicks: 0,
@@ -2117,6 +2131,33 @@ pub static FLAGS: &[FlagSpec] = &[
         ),
     },
     FlagSpec {
+        name: "natural_junction",
+        get: |f| FlagValue::Bool(f.natural_junction),
+        set: |f, v| v.boolean().map(|x| f.natural_junction = x),
+        help: "solve::natural - crossovers at natural junctions leave the crossover family",
+        note: Some(
+            "By topology alone: a crossover junction whose two stack ends close one multi-way \
+             loop of three or more stems with at least one unpaired nucleotide (kissing-loop \
+             pairs and pairs between strands left out) takes no crossover angle, propeller, curl \
+             or crossover-bend record. Perfect junctions (no unpaired nucleotide: every origami \
+             crossover in the set) are unaffected. Adopted 2026-10-22 (H1, batch 5b-1); off in legacy_python.",
+        ),
+    },
+    FlagSpec {
+        name: "nick_bend_scale",
+        get: |f| FlagValue::Float(f.nick_bend_scale),
+        set: |f, v| v.float().map(|x| f.nick_bend_scale = x),
+        help: "pipeline - bend stiffness factor at every true nick (seam bend triples)",
+        note: Some(
+            "One rule by topology: a coaxial seam (the stacked step across a strand break inside \
+             a helix) where the broken strand's backbone is cut - a strand terminus on at least \
+             one side, in a design or at a duplex join between copies alike - has its bend \
+             triples on that strand at this factor of the helix's EI. Crossover exits (the strand \
+             runs on, out of the helix, on both sides) keep the helix's EI. The stacking struts \
+             themselves are unchanged. Adopted 2026-10-22 (H1, batch 5b-1); off in legacy_python.",
+        ),
+    },
+    FlagSpec {
         name: "xo_propeller_offset_deg",
         get: |f| FlagValue::Float(f.xo_propeller_offset_deg),
         set: |f, v| v.float().map(|x| f.xo_propeller_offset_deg = x),
@@ -3298,9 +3339,11 @@ impl Flags {
                     .into(),
             ));
         }
-        for (name, v) in
-            [("xo_bend_k", self.xo_bend_k), ("xo_propeller_scale", self.xo_propeller_scale)]
-        {
+        for (name, v) in [
+            ("xo_bend_k", self.xo_bend_k),
+            ("xo_propeller_scale", self.xo_propeller_scale),
+            ("nick_bend_scale", self.nick_bend_scale),
+        ] {
             if !(v >= 0.0 && v.is_finite()) {
                 return Err(Error::Inconsistent(format!(
                     "{name} = {v} is not a stiffness: it must be finite and not negative"

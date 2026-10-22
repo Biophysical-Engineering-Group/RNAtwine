@@ -72,6 +72,33 @@ pub struct CurlPolish {
 /// Seed of the stall kicks' displacements, so a run is reproducible.
 pub const STALL_KICK_SEED: u64 = 1;
 
+/// The stem pairs the natural-junction class reads its loops from (`solve::natural`): every base
+/// pair but the kissing loops' (closed or open) and those between two strands (an assembly's
+/// joins), which are not a design's own nested stems.
+fn natural_stems(case: &RelaxationCase) -> Vec<(usize, usize)> {
+    let kl: std::collections::HashSet<(usize, usize)> = case
+        .kissing_loops
+        .iter()
+        .chain(&case.open_loops)
+        .flat_map(|k| k.pairs.iter().map(|&(i, j)| (i.min(j), i.max(j))))
+        .collect();
+    case.pairs
+        .iter()
+        .copied()
+        .filter(|&(i, j)| !kl.contains(&(i.min(j), i.max(j))) && case.strands.same_strand(i, j))
+        .collect()
+}
+
+/// Whether a coaxial seam is a true nick: the backbone of the strand it breaks is cut there,
+/// i.e. a strand terminus on at least one side (a 3' end stacked on a 5' end, or a terminus
+/// stacked on a strand that runs on as a flap; inside one design or across a join alike). A
+/// crossover exit - the strand runs on, out of the helix, on both sides - is not a nick.
+fn seam_is_nick(s: &stk::CoaxialSeam, strands: &crate::model::strands::Strands) -> bool {
+    let (b1, b2) = if s.continuous_0 { (s.p1.1, s.p2.1) } else { (s.p1.0, s.p2.0) };
+    let end = |i: usize| strands.prev(i).is_none() || strands.next(i).is_none();
+    end(b1) || end(b2)
+}
+
 /// Idempotence flags and per-term counters for the adopted model assembly.
 ///
 /// Caller-owned: passed in explicitly so re-assembling onto a fresh record can't double-restrain the model.
@@ -217,6 +244,15 @@ pub struct AssemblyState {
     pub n_seam_stack_bends: usize,
     /// Crossover bend records (final crossover stage only).
     pub n_xo_bend: usize,
+    /// Natural junctions (`solve::natural`) found under `natural_junction`.
+    pub natural: crate::solve::natural::NaturalJunctions,
+    /// Crossover-bend records left out at natural junctions (final crossover stage only).
+    pub n_xo_bend_natural: usize,
+    /// Seam bend triples softened by `nick_bend_scale` (true nicks only): at a design's own
+    /// seams, and at joins.
+    pub n_nick_soft_design: usize,
+    /// See `n_nick_soft_design`.
+    pub n_nick_soft_joint: usize,
     /// Seams at a clasp stem's crossover, their stacking softened by `clasp_scale`.
     pub n_seam_clasp_softened: usize,
     /// Seams that also carry a coaxial junction strut (`COAXIAL_K_SEP`), which stays.
@@ -654,6 +690,21 @@ pub fn build_solve_model(
             let mut st = st;
             let triples = stk::seam_bend_triples(&mine, &case.segments);
             let mut ei = vec![crate::units::EI_STRAND; triples.len()];
+            if flags.nick_bend_scale != 1.0 {
+                // Seam by seam, in `seam_bend_triples`' order: only true nicks.
+                let mut k = 0;
+                for s in &mine {
+                    let m = stk::seam_bend_triples(std::slice::from_ref(s), &case.segments).len();
+                    if seam_is_nick(s, &case.strands) {
+                        for x in &mut ei[k..k + m] {
+                            *x *= flags.nick_bend_scale;
+                        }
+                        state.n_nick_soft_design += m;
+                    }
+                    k += m;
+                }
+                debug_assert_eq!(k, ei.len());
+            }
             // The clasp rule: stacking across a seam at a clasp stem's crossover is softened
             // with that crossover's other junction restraints.
             let (_, stems) = clasp_stems(case, flags);
@@ -717,7 +768,13 @@ pub fn build_solve_model(
                     );
                     append_struts(&mut case.model, &st.edges, &st.rest, &st.k);
                     let triples = stk::seam_bend_triples(std::slice::from_ref(sm), &js.segments);
-                    let ei = vec![crate::units::EI_STRAND; triples.len()];
+                    let mut ei = vec![crate::units::EI_STRAND; triples.len()];
+                    if flags.nick_bend_scale != 1.0 && seam_is_nick(sm, &case.strands) {
+                        for x in &mut ei {
+                            *x *= flags.nick_bend_scale;
+                        }
+                        state.n_nick_soft_joint += ei.len();
+                    }
                     case.model.append_bend_triples_rested(&triples, &ei, frame)?;
                     state.n_seam_stack_edges += st.edges.len();
                     state.n_seam_stack_dup += dup;
@@ -1071,8 +1128,8 @@ pub fn build_solve_model(
     let (keys, clasp_stems) = clasp_stems(case, flags);
     state.clasps = keys;
 
-    // ── curl ──
-    if flags.curl_term {
+    // ── natural junctions (`solve::natural`): out of the crossover family ──
+    let natural = if flags.natural_junction {
         let js = jnc::find_junctions(
             &p0,
             &case.segments,
@@ -1080,6 +1137,23 @@ pub fn build_solve_model(
             None,
             Some(&case.strands),
         );
+        crate::solve::natural::natural_junctions(&p0, &case.segments, &js, &natural_stems(case))
+    } else {
+        crate::solve::natural::NaturalJunctions::default()
+    };
+    // The crossover family's junctions: every one but the natural (all of them, untouched,
+    // when there is none).
+    let family = |js: Vec<jnc::Junction>| if natural.is_empty() { js } else { natural.keep(&js) };
+
+    // ── curl ──
+    if flags.curl_term {
+        let js = family(jnc::find_junctions(
+            &p0,
+            &case.segments,
+            jnc::COAXIAL_K_THETA,
+            None,
+            Some(&case.strands),
+        ));
         let mut t = cu::CurlTerm::new(
             &p0,
             &case.segments,
@@ -1104,13 +1178,13 @@ pub fn build_solve_model(
 
     // ── propeller ──
     if flags.propeller_term {
-        let js = jnc::find_junctions(
+        let js = family(jnc::find_junctions(
             &p0,
             &case.segments,
             jnc::COAXIAL_K_THETA,
             None,
             Some(&case.strands),
-        );
+        ));
         let mut t = prp::PropellerTerm::new(
             &p0,
             &case.segments,
@@ -1298,7 +1372,12 @@ pub fn build_solve_model(
             })
             .map(|(&(u, v), _)| (u.min(v), u.max(v)))
             .collect();
-        let recs = crate::solve::xobend::records(&runs, &bonded, case.pos_built.len());
+        let mut recs = crate::solve::xobend::records(&runs, &bonded, case.pos_built.len());
+        if !natural.is_empty() {
+            let before = recs.len();
+            recs.retain(|r| !natural.same_loop(r.pairs[crate::solve::xobend::LEV], r.partner));
+            state.n_xo_bend_natural = before - recs.len();
+        }
         state.n_xo_bend = recs.len();
         if !recs.is_empty() {
             case.model.terms.xo_bend = Some(crate::solve::xobend::XoBendTerm::new(
@@ -1360,13 +1439,13 @@ pub fn build_solve_model(
 
     // Not zero at built geometry by design: it carries the lattice's stored tension.
     if flags.crossover_natural {
-        let js = jnc::find_junctions(
+        let js = family(jnc::find_junctions(
             &p0,
             &case.segments,
             jnc::COAXIAL_K_THETA,
             None,
             Some(&case.strands),
-        );
+        ));
         let band = if flags.crossover_band {
             Some((cx::NATURAL_BEND_LO_DEG, cx::NATURAL_BEND_HI_DEG))
         } else {
@@ -1399,6 +1478,8 @@ pub fn build_solve_model(
         state.n_crossover = t.len();
         case.model.terms.crossover = Some(Box::new(t));
     }
+
+    state.natural = natural;
 
     // ── volumetric helix exclusion ──
     if flags.capsules {

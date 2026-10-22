@@ -23,6 +23,7 @@ pub mod klformed;
 pub mod kllinker;
 pub mod klregister;
 pub mod lbfgs;
+pub mod natural;
 pub mod neighbor;
 pub mod pool;
 pub mod propeller;
