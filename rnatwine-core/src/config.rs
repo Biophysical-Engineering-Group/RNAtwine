@@ -472,6 +472,12 @@ pub struct Flags {
     /// Legal only with `kl_template_source = "motif"` and without `kl_formed_rest`; a config
     /// that departs from either must also set `kl_weld_motif = false`.
     pub kl_weld_motif: bool,
+    /// Which geometry the six-pair KL motif reads (`model::kl_library::KlTemplate`): `tilted`
+    /// (the default; the loop and flanks on the import's bead footing, each stem's two welded
+    /// pairs the model's A-form unit at 7PTQ's measured tilt, azimuth and roll) or `deposit`
+    /// (every site through the C1' -> COM footing map; the legacy value). Inert without
+    /// `kl_template_source = "motif"`.
+    pub kl_template: crate::model::kl_library::KlTemplate,
     /// Score, cage and weld every loop the dot-bracket classifies as a branched kissing
     /// loop against the deposited bKL motif (PDB 8TVZ) instead of the KL motif. ON by
     /// default; legal only with `kl_template_source = "motif"`.
@@ -749,6 +755,7 @@ impl Default for Flags {
             // register template and formed test all come from the same coordinates.
             kl_template_source: crate::model::build::TemplateChoice::Motif,
             kl_weld_motif: true,
+            kl_template: crate::model::kl_library::KlTemplate::Tilted,
             kl_bkl_motif: true,
             kl_context_select: true,
             kl_hih_motif: true,
@@ -879,6 +886,7 @@ impl Flags {
             twist_axis: crate::solve::twist::TwistAxis::Midpoint,
             kl_template_source: crate::model::build::TemplateChoice::Coarse,
             kl_weld_motif: false,
+            kl_template: crate::model::kl_library::KlTemplate::Deposit,
             kl_bkl_motif: false,
             kl_family: String::new(),
             kl_cage_ramp: false,
@@ -2514,6 +2522,30 @@ pub static FLAGS: &[FlagSpec] = &[
              with fewer than two pairs is caged as far as it exists and reported. Refused with \
              any other template (it would be a silent no-op) and with kl_formed_rest: a config \
              choosing either must set kl_weld_motif = false explicitly.",
+        ),
+    },
+    FlagSpec {
+        name: "kl_template",
+        get: |f| FlagValue::Text(f.kl_template.as_str().to_string()),
+        set: |f, v| {
+            f.kl_template = crate::model::kl_library::KlTemplate::parse(&v.text()?)?;
+            Ok(())
+        },
+        help: "model::kl_motif::Geometry - the six-pair KL motif's geometry: tilted or deposit",
+        note: Some(
+            "tilted (the DEFAULT) reads the four 7PTQ loops on the bead footing rnatwine import \
+             gives them (loop and flank sites, distance-averaged, each then averaged with the \
+             loop's two-fold image of its partner) and places each stem's two welded pairs as \
+             the model's own ideal A-form unit at one tilt against the kiss axis, the mean of \
+             7PTQ's two (15.4 deg), stem J the two-fold image of stem I: the weld holds the \
+             stems where the deposit has them, on the model's own helix, and the template is \
+             exactly two-fold symmetric, so a six-pair loop (read from its lower-numbered half) \
+             builds the same whichever half a design declares first. deposit (the legacy value) \
+             reads every site through the C1' -> COM footing map, whose stem sites sit on the \
+             loop's frame, and each loop as declared. Every cage, weld, flank, register and \
+             formed-test reference of a six-pair loop comes from the one geometry. Inert \
+             without kl_template_source = motif. Adopted 2026-10-23 (H2, batch 5b-2; one \
+             symmetric tilt, BA); deposit in legacy_python.",
         ),
     },
     FlagSpec {

@@ -270,6 +270,9 @@ pub const CROSSOVER_UNITS: &[&str] = &rnatwine_core::config::CrossoverUnit::NAME
 /// The two helical-stack fits, in the order the panel offers them.
 pub const STACK_FITS: &[&str] = &rnatwine_core::config::StackFitMode::NAMES;
 
+/// The six-pair KL motif's two geometries (`kl_template`), in the order the panel offers them.
+pub const KL_TEMPLATES: &[&str] = &rnatwine_core::model::kl_library::KlTemplate::NAMES;
+
 /// Choices for the `curvature_scale` knob.
 pub const CURVATURE_SCALES: &[&str] = &rnatwine_core::solve::curvature::CurvScale::NAMES;
 
@@ -450,6 +453,14 @@ pub fn knobs() -> Vec<Knob> {
             kind: Kind::Bool,
             unit: "",
             provenance: P::AdoptedConfig,
+            changes_the_case: true,
+        },
+        Knob {
+            spec: spec("kl_template"),
+            group: G::KlRegisterPose,
+            kind: Kind::Choice(KL_TEMPLATES),
+            unit: "",
+            provenance: P::Measured,
             changes_the_case: true,
         },
         Knob {

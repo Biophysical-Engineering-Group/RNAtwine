@@ -53,7 +53,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
 }
 
 #[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_three_fields() {
+fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_four_fields() {
     // The Python-parity contract: five template/ramp flags, the crossover rest
     // source, the export crossover closure, the export stack fit, the covalent
     // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
@@ -93,8 +93,10 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_three_fields() {
     // `natural_junction` and `nick_bend_scale` ARE here (H1, batch 5b): crossovers at natural
     // junctions leave the crossover family and true nicks bend at 0.1 of the helix's EI in the
     // adopted set; the legacy set keeps every crossover in the family and every seam at the
-    // helix's EI, as the references were generated. A
-    // forty-fourth means an adopted default leaked into the legacy set
+    // helix's EI, as the references were generated. `kl_template` IS here (H2, batch 5b-2): the
+    // adopted six-pair KL motif holds its stems at 7PTQ's tilt on the model's own helix
+    // (`tilted`); the legacy set keeps the deposited template (`deposit`). A
+    // forty-fifth means an adopted default leaked into the legacy set
     // (or the reverse); a missing one means a legacy pin was dropped and a moved default
     // now moves the goldens.
     let (a, l) = (Flags::adopted(), Flags::legacy_python());
@@ -133,6 +135,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_three_fields() {
             "kl_cage_ramp_converge",
             "kl_coax_axis",
             "kl_flank_motif",
+            "kl_template",
             "kl_template_source",
             "kl_weld_motif",
             "loop_roles_default",
@@ -325,7 +328,8 @@ fn the_in_scope_flag_count_matches_the_contract() {
     // strain's references without braces at their joined sites): 173. `curl_frozen_axis` (the
     // Python's frozen-axis curl gradient, opt-in): 174. `natural_junction`, `nick_bend_scale`
     // (H1: natural junctions out of the crossover family; the seam bend at true nicks): 176.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 176);
+    // `kl_template` (H2: the six-pair KL motif's geometry): 177.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 177);
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -393,8 +397,8 @@ fn no_field_of_flags_is_missing_from_the_table() {
     // kl_break_per_copy, kl_break_dg_scale: 122; + assembly_belt_chord: 123;
     // + assembly_join_stack: 124; + kl_context_select, kl_family: 126; + kl_hih_motif: 127;
     // + assembly_strain_unbraced: 128; + curl_frozen_axis: 129; + natural_junction,
-    // nick_bend_scale: 131.
-    assert_eq!(fields.len(), 131, "the in-scope flag count moved");
+    // nick_bend_scale: 131; + kl_template: 132.
+    assert_eq!(fields.len(), 132, "the in-scope flag count moved");
 }
 
 #[test]
@@ -440,6 +444,10 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
             FlagValue::Text(t) if s.name == "stack_fit" => {
                 assert_ne!(t, "grid");
                 FlagValue::Text("grid".to_string())
+            }
+            FlagValue::Text(t) if s.name == "kl_template" => {
+                assert_ne!(t, "deposit");
+                FlagValue::Text("deposit".to_string())
             }
             FlagValue::Text(t) if s.name == "curvature_scale" => {
                 assert_ne!(t, "per_step");
@@ -517,9 +525,9 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     let t = Flags::adopted().to_toml_table();
     assert_eq!(
         t.len(),
-        129,
-        "rendered {} keys; 129 in-scope flags render unconditionally \
-             (131 minus the two reference paths, which are None here)",
+        130,
+        "rendered {} keys; 130 in-scope flags render unconditionally \
+             (132 minus the two reference paths, which are None here)",
         t.len()
     );
     let f = Flags {
@@ -527,7 +535,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
         reference_txt: Some("a.txt".into()),
         ..Flags::adopted()
     };
-    assert_eq!(f.to_toml_table().len(), 131);
+    assert_eq!(f.to_toml_table().len(), 132);
 }
 
 #[test]
@@ -743,6 +751,7 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         assembly_join_stack: true,
         natural_junction: true,
         nick_bend_scale: 0.1,
+        kl_template: crate::model::kl_library::KlTemplate::Tilted,
         ..l
     };
     assert_eq!(restored, Flags::adopted());

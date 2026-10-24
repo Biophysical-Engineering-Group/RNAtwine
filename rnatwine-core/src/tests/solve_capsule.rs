@@ -626,3 +626,232 @@ fn a_strand_capsule_never_bridges_two_strands() {
     let pair = (end_a.min(end_b), end_a.max(end_b));
     assert!(t.data.pairs.contains(&pair), "the two strand ends must be an eligible pair");
 }
+
+/// A mutual clasp between two copies of 60 nt: copy 0 (0..60) carries helix A (pairs 0..8 with
+/// 8..16), copy 1 (60..120) helix B (60..68 with 68..76); join 0 kisses copy 0's 30..34 with
+/// copy 1's 110..114, join 1 copy 1's 90..94 with copy 0's 50..54, each kiss a four-pair
+/// segment whose capsule covers both copies (an interface capsule). Join 0 seats copy 1 where it
+/// was built; join 1 seats it 0.8 nm along y, so the two seats read different separations.
+fn mutual_clasp() -> (
+    CapsuleContact,
+    crate::model::assembly::CopyLayout,
+    Positions,
+    Vec<(crate::model::assembly::JoinHalves, JoinSeat)>,
+) {
+    use crate::model::assembly::{CopyLayout, JoinHalves};
+    let mut rows: Vec<Vec3> = (0..120).map(|i| [20.0 + 0.1 * i as f64, 20.0, 20.0]).collect();
+    let (r_bb, rise) = (0.7553_f64, 0.281_f64);
+    for (base, dx) in [(0, 0.0), (60, 2.6)] {
+        for k in 0..8 {
+            let om = 32.73_f64.to_radians() * k as f64;
+            rows[base + k] = [dx + r_bb * om.cos(), r_bb * om.sin(), rise * k as f64];
+            let om2 = om + 81.39_f64.to_radians();
+            rows[base + 8 + k] =
+                [dx + r_bb * om2.cos(), r_bb * om2.sin(), rise * k as f64 - 0.2732];
+        }
+    }
+    for k in 0..4 {
+        let z = 0.3 * k as f64;
+        rows[30 + k] = [1.0, -0.3, z];
+        rows[110 + k] = [1.6, -0.3, z];
+        rows[90 + k] = [1.2, 1.2, z];
+        rows[50 + k] = [0.6, 1.2, z];
+    }
+    let pos = Positions::from_rows(&rows);
+    let segs: Vec<Vec<(usize, usize)>> = vec![
+        (0..8).map(|k| (k, 8 + k)).collect(),
+        (0..8).map(|k| (60 + k, 68 + k)).collect(),
+        (0..4).map(|k| (30 + k, 110 + k)).collect(),
+        (0..4).map(|k| (90 + k, 50 + k)).collect(),
+    ];
+    let t = CapsuleContact::new(
+        &pos,
+        &segs,
+        4,
+        HELIX_RADIUS_NM,
+        K_CYL,
+        BP_PER_CAPSULE,
+        true,
+        FLOOR_MARGIN_NM,
+        false,
+        SINGLE_STRAND_RADIUS_NM,
+        None,
+    );
+    let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let half = |fwd: (usize, usize), rev: (usize, usize)| JoinHalves {
+        fwd,
+        rev,
+        fwd_nick: Vec::new(),
+        rev_nick: Vec::new(),
+        fwd_motif: Vec::new(),
+        rev_motif: Vec::new(),
+        motif_sites: Vec::new(),
+        motif_loop: 0,
+        motif_helices: Vec::new(),
+    };
+    let joins = vec![
+        (half((30, 33), (110, 113)), (0, 1, (eye, [0.0, 0.0, 0.0]))),
+        (half((90, 93), (50, 53)), (0, 1, (eye, [0.0, 0.8, 0.0]))),
+    ];
+    (t, CopyLayout::uniform(2, 60), pos, joins)
+}
+
+#[test]
+fn an_interface_capsule_is_floored_at_its_own_joins_seat_in_whatever_order_the_joins_come() {
+    // Two joins between the same two copies (a mutual clasp, as the 6HB-C type-2 dimer's two KL1
+    // clasps): each joined loop's interface capsule is floored at the seat of the join it
+    // belongs to, so listing the joins the other way round floors every pair alike. (Read at
+    // the first join between the copies, the type-2 dimer's C2 images were floored apart, and
+    // its C2-symmetric solve stalled on the antisymmetric remainder.)
+    let (t, layout, pos, joins) = mutual_clasp();
+    let mut listed = t.clone();
+    listed.between_copies(&layout, &pos, &joins, FLOOR_MARGIN_NM);
+    let mut swapped = t.clone();
+    let rev: Vec<_> = joins.iter().rev().cloned().collect();
+    swapped.between_copies(&layout, &pos, &rev, FLOOR_MARGIN_NM);
+    assert_eq!(listed.rest, swapped.rest, "the floors depend on the order of the joins");
+    assert_eq!(listed.d_built, swapped.d_built);
+    // Each interface pair is read at its own join's seat; two interface capsules of different
+    // joins at the larger of their two seated separations.
+    let seated = |shift: [f64; 3]| {
+        let rows: Vec<Vec3> = (0..pos.len())
+            .map(|x| {
+                let p = pos.row(x);
+                if layout.copy_of(x) == 1 {
+                    add(p, shift)
+                } else {
+                    p
+                }
+            })
+            .collect();
+        t.nodes(&Positions::from_rows(&rows))
+    };
+    let (n0, n1) = (seated(joins[0].1 .2 .1), seated(joins[1].1 .2 .1));
+    let at = |n: &[Vec3], a: usize, b: usize| {
+        let ((a0, a1), (b0, b1)) = (t.data.caps[a], t.data.caps[b]);
+        seg_seg(n[a0], n[a1], n[b0], n[b1]).0
+    };
+    let kiss = |c: usize| {
+        let nt = &t.data.cap_nt[c];
+        if nt.contains(&30) {
+            Some(0)
+        } else if nt.contains(&90) {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    let mut seen = [0_usize; 3];
+    for (i, &(a, b)) in listed.data.pairs.iter().enumerate() {
+        let (want, kind) = match (kiss(a), kiss(b)) {
+            (Some(0), None) | (None, Some(0)) => (at(&n0, a, b), 0),
+            (Some(_), None) | (None, Some(_)) => {
+                let d = at(&n1, a, b);
+                assert!((d - at(&n0, a, b)).abs() > 0.05, "the two seats must read apart here");
+                (d, 1)
+            }
+            (Some(_), Some(_)) => (at(&n0, a, b).max(at(&n1, a, b)), 2),
+            (None, None) => continue,
+        };
+        assert!((listed.d_built[i] - want).abs() < 1e-12, "pair {a}-{b}: {}", listed.d_built[i]);
+        let full = t.data.radius[a] + t.data.radius[b];
+        assert_eq!(listed.rest[i], full.min((want - FLOOR_MARGIN_NM).max(0.0)), "pair {a}-{b}");
+        seen[kind] += 1;
+    }
+    assert!(seen.iter().all(|&n| n > 0), "every kind of interface pair is present: {seen:?}");
+    assert!(listed.n_floored > 0, "some interface pair is floored below contact");
+}
+
+#[test]
+fn a_free_strand_capsule_at_a_join_is_floored_only_where_the_joins_motif_places_it() {
+    // Two copies of 30 nt: an eight-pair helix (0..8 with 8..16), a four-nucleotide tail
+    // 16..20 and ten nucleotides far off, copy 1 drawn 0.3 nm off copy 0, the join pairing the
+    // two tails. A tail is a
+    // free-strand capsule: with no motif footprint (a duplex or A-form join, whose seat leaves
+    // a flank where the drawn tile has it) it keeps the full distance between copies; a motif
+    // site on each tail (a bKL's 5' linker, a KL's flanks) floors it on the seat. The helices
+    // the join's nick partners sit in are floored on the seat either way.
+    use crate::model::assembly::{CopyLayout, JoinHalves};
+    let (r_bb, rise) = (0.7553_f64, 0.281_f64);
+    let mut rows: Vec<Vec3> = Vec::new();
+    for c in 0..2 {
+        let dy = 0.3 * c as f64;
+        let mut copy: Vec<Vec3> =
+            (0..30).map(|k| [40.0 + 0.6 * k as f64, 40.0 + dy, 0.0]).collect();
+        for k in 0..8 {
+            let om = 32.73_f64.to_radians() * k as f64;
+            copy[k] = [r_bb * om.cos(), dy + r_bb * om.sin(), rise * k as f64];
+            let om2 = om + 81.39_f64.to_radians();
+            copy[15 - k] = [r_bb * om2.cos(), dy + r_bb * om2.sin(), rise * k as f64 - 0.2732];
+        }
+        for k in 0..4 {
+            copy[16 + k] = [1.2 + 0.6 * k as f64, dy, -0.4];
+        }
+        rows.extend(copy);
+    }
+    let pos = Positions::from_rows(&rows);
+    let segs: Vec<Vec<(usize, usize)>> =
+        (0..2).map(|c| (0..8).map(|k| (30 * c + k, 30 * c + 15 - k)).collect()).collect();
+    let t = CapsuleContact::new(
+        &pos,
+        &segs,
+        4,
+        HELIX_RADIUS_NM,
+        K_CYL,
+        BP_PER_CAPSULE,
+        true,
+        FLOOR_MARGIN_NM,
+        true,
+        SINGLE_STRAND_RADIUS_NM,
+        None,
+    );
+    let layout = CopyLayout::uniform(2, 30);
+    let partner: std::collections::BTreeMap<usize, usize> =
+        segs.iter().flatten().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
+    let halves = JoinHalves::new((16, 19), (46, 49), &partner, |x, y| x / 30 == y / 30);
+    let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let read = |h: JoinHalves| {
+        let mut u = t.clone();
+        u.between_copies(&layout, &pos, &[(h, (0, 1, (eye, [0.0; 3])))], FLOOR_MARGIN_NM);
+        u
+    };
+    let tail = |c: usize| t.data.cap_nt[c].iter().any(|&x| (16..20).contains(&(x % 30)));
+    let between = |a: usize, b: usize| {
+        let ca: BTreeSet<usize> = t.data.cap_nt[a].iter().map(|&x| x / 30).collect();
+        let cb: BTreeSet<usize> = t.data.cap_nt[b].iter().map(|&x| x / 30).collect();
+        ca.len() == 1 && cb.len() == 1 && ca != cb
+    };
+    let nodes = t.nodes(&pos);
+    let d = |a: usize, b: usize| {
+        let ((a0, a1), (b0, b1)) = (t.data.caps[a], t.data.caps[b]);
+        seg_seg(nodes[a0], nodes[a1], nodes[b0], nodes[b1]).0
+    };
+    let plain = read(halves.clone());
+    let mut motif = halves.clone();
+    motif.fwd_motif = (16..20).collect();
+    motif.rev_motif = (46..50).collect();
+    motif.motif_sites = (16..20).chain(46..50).map(|x| (x, pos.row(x))).collect();
+    let sited = read(motif);
+    let (mut tails, mut helices) = (0, 0);
+    for (i, &(a, b)) in t.data.pairs.iter().enumerate() {
+        if !between(a, b) {
+            continue;
+        }
+        let full = t.data.radius[a] + t.data.radius[b];
+        let floor = full.min((d(a, b) - FLOOR_MARGIN_NM).max(0.0));
+        if a >= t.n_helix_caps && b >= t.n_helix_caps && tail(a) && tail(b) {
+            assert!(d(a, b) < full, "the tails are drawn in contact");
+            assert_eq!(
+                plain.rest[i], full,
+                "a flank strand no motif places keeps the full distance"
+            );
+            assert_eq!(sited.rest[i], floor, "a motif's flank strand is floored on the seat");
+            tails += 1;
+        } else if a < t.n_helix_caps && b < t.n_helix_caps && plain.rest[i] < full {
+            assert_eq!(plain.rest[i], floor);
+            assert_eq!(sited.rest[i], floor);
+            helices += 1;
+        }
+    }
+    assert!(tails > 0 && helices > 0, "tails {tails}, helices {helices}: the test is vacuous");
+}

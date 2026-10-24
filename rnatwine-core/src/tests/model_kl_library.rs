@@ -801,3 +801,95 @@ fn a_build_refuses_a_four_pair_family_declared_on_a_six_pair_loop_and_builds_it_
     let e = build_case_from(&hp6, &coarse).expect_err("coarse").to_string();
     assert!(e.contains("kl_template_source") && e.contains("would be dropped"), "{e}");
 }
+
+#[test]
+fn the_six_pair_entry_reads_the_template_in_force_and_no_other_entry_moves() {
+    assert_eq!(KlTemplate::default(), KlTemplate::Tilted, "the adopted geometry");
+    for n in KlTemplate::NAMES {
+        assert_eq!(KlTemplate::parse(n).expect("a name it lists").as_str(), n);
+    }
+    let e = KlTemplate::parse("rebuilt").expect_err("not a template");
+    assert!(e.to_string().contains("tilted or deposit"), "{e}");
+    assert!(std::ptr::eq(kl_entry(KlTemplate::Deposit), default_entry()));
+    assert!(std::ptr::eq(kl_entry(KlTemplate::Tilted), &KL_TILTED_ENTRY));
+    for t in [KlTemplate::Tilted, KlTemplate::Deposit] {
+        assert!(std::ptr::eq(in_force(default_entry(), t), kl_entry(t)));
+        for e in KL_MOTIFS.iter().chain(HIH_ENTRIES.iter()) {
+            if !std::ptr::eq(e, default_entry()) {
+                assert!(std::ptr::eq(in_force(e, t), e), "{} moved", e.source);
+            }
+        }
+    }
+    // The tilted entry is the six-pair entry in every field but its geometry.
+    let (d, t) = (default_entry(), &KL_TILTED_ENTRY);
+    assert_eq!(
+        (d.n_bp, d.source, d.deposit, d.n_sites, d.n_stem_sites, d.n_flank),
+        (t.n_bp, t.source, t.deposit, t.n_sites, t.n_stem_sites, t.n_flank)
+    );
+    assert_eq!((d.hairpin, d.twist_tol_deg), (t.hairpin, t.twist_tol_deg));
+    assert_eq!((t.loop_template)(), kl_motif::TILTED.loop_template());
+    assert_eq!((t.register_template)(), kl_motif::TILTED.register_template());
+    assert_eq!((t.ext_site)(kl_motif::N_SITES), kl_motif::TILTED.flank[0]);
+    assert_eq!((t.ext_site)(kl_motif::STEM_I_SECOND.0), kl_motif::TILTED.sites[14]);
+    assert_eq!(template_span(&(t.loop_template)()), 6);
+    assert_ne!((t.loop_template)(), (d.loop_template)());
+}
+
+/// Two hairpins on 4-pair stems, each with a 9-nt loop in the deposit's context (two unpaired
+/// 5' of the kiss, one 3'); loop "1" kisses 6-11 with 23-28.
+const KL6_DB: &str = "((((.........))))((((.........))))";
+const KL6_LOOP: TileLoop = ("1", (6, 11), (23, 28));
+
+#[test]
+fn a_six_pair_loop_is_caged_and_scored_on_the_template_in_force() {
+    // kl_template chooses the six-pair motif's geometry for the whole build: the case's
+    // references and the loop, weld and flank rests all come from it, never a mix.
+    let t = tile(KL6_DB, &[KL6_LOOP]);
+    let build = |k: KlTemplate| {
+        build_case_from(&t, &CaseOptions { kl_template: k, ..CaseOptions::new() })
+            .expect("a six-pair loop builds")
+    };
+    assert_eq!(CaseOptions::new().kl_template, KlTemplate::Tilted);
+    assert_eq!(CaseOptions::legacy_python().kl_template, KlTemplate::Deposit);
+    let (tilted, deposit) = (build(KlTemplate::Tilted), build(KlTemplate::Deposit));
+    for (c, g) in [(&tilted, kl_motif::TILTED), (&deposit, kl_motif::DEPOSIT)] {
+        let refs = c.kl_motif.as_ref().expect("motif refs");
+        let r = refs.for_loop("1");
+        assert_eq!(r.source, "KL motif");
+        assert_eq!(r.register_template, g.register_template().as_slice());
+        assert_eq!(r.rung_nm, g.rung_nm());
+        assert_eq!(r.twist_profile_deg, g.rung_angle_profile().as_slice());
+        assert_eq!(refs.register_template, g.register_template(), "the case's own references");
+    }
+    assert_ne!(tilted.model.stretch.rest_len, deposit.model.stretch.rest_len);
+}
+
+#[test]
+fn a_six_pair_loop_builds_and_relaxes_alike_whichever_half_is_declared_first() {
+    // On the tilted template, symmetric under the loop's two-fold, a six-pair loop is read from
+    // its lower-numbered half: its two declarations are one model, to the bit, and relax to the
+    // same coordinates. The deposited template (legacy) tells its halves apart.
+    let (lo, hi) = ((6, 11), (23, 28));
+    let as_written = tile(KL6_DB, &[("1", hi, lo)]);
+    let mut reversed = tile(KL6_DB, &[("1", lo, hi)]);
+    // Only the declaration differs: the design's base pairs are read from its own files.
+    reversed.pairs.clone_from(&as_written.pairs);
+    let build = |t: &CaseInputs, k: KlTemplate| {
+        build_case_from(t, &CaseOptions { kl_template: k, ..CaseOptions::new() })
+            .expect("a six-pair loop builds")
+    };
+    let (a, b) = (build(&as_written, KlTemplate::Tilted), build(&reversed, KlTemplate::Tilted));
+    assert_eq!(a.model.stretch.edges, b.model.stretch.edges);
+    assert_eq!(a.model.stretch.rest_len, b.model.stretch.rest_len);
+    assert_eq!(a.model.bend.rest_angle, b.model.bend.rest_angle);
+    let relax = |mut c: crate::model::build::RelaxationCase| {
+        let flags = crate::config::Flags { plain_maxiter: 300, ..crate::config::Flags::adopted() };
+        let mut st = crate::pipeline::AssemblyState::default();
+        crate::pipeline::fold_plain(&mut c, &flags, &mut st, None).expect("relax").relax
+    };
+    let (ra, rb) = (relax(a), relax(b));
+    assert_eq!(ra.energy.to_bits(), rb.energy.to_bits(), "{} against {}", ra.energy, rb.energy);
+    assert_eq!(ra.pos, rb.pos);
+    let (da, db) = (build(&as_written, KlTemplate::Deposit), build(&reversed, KlTemplate::Deposit));
+    assert_ne!(da.model.stretch.rest_len, db.model.stretch.rest_len);
+}

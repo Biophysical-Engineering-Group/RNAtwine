@@ -792,6 +792,7 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     // it did not reach this call it would silently fall back to `coarse`.
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
+    opts.kl_template = flags.kl_template;
     opts.kl_bkl_motif = flags.kl_bkl_motif;
     opts.kl_context_select = flags.kl_context_select;
     opts.kl_hih_motif = flags.kl_hih_motif;
@@ -2518,6 +2519,8 @@ pub fn placement_options(flags: &Flags) -> rnatwine_core::model::assembly::Place
         kl_context_select: flags.kl_context_select,
         kl_hih_motif: flags.kl_hih_motif,
         kl_family: &flags.kl_family,
+        kl_template: flags.kl_template,
+        kl_bkl_motif: flags.kl_bkl_motif,
         copy_designs: &[],
     }
 }

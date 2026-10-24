@@ -724,6 +724,14 @@ pub struct PlacementOptions<'a> {
     pub kl_hih_motif: bool,
     /// Kissing-loop families declared per key (`kl_family`).
     pub kl_family: &'a str,
+    /// Which geometry a six-pair join's KL motif reads (`kl_template`, [`lib::in_force`]): the one
+    /// its cage rests on, so a copy is placed where the cage holds it; the build sets it from its
+    /// own options.
+    pub kl_template: lib::KlTemplate,
+    /// Whether a six-pair join of a hairpin half with a bulge half is a branched kissing loop,
+    /// placed on the bKL motif (`kl_bkl_motif`, [`crate::model::bkl_motif`]) as the build cages
+    /// it; the build sets it from its own options.
+    pub kl_bkl_motif: bool,
     /// The designs `[[assembly.copy]]` names, read, by copy index; a copy whose table names a
     /// design must have its inputs here ([`replicate`] refuses otherwise).
     pub copy_designs: &'a [(usize, CaseInputs)],
@@ -1342,7 +1350,13 @@ pub fn replicate(
         })
         .collect();
     let by_copy = JoinSides { declared: &declared_by, kind_of: &kind_of, duplex: &duplex_keys };
-    let geoms = join_geometry(&spec.joins, &by_copy, &isomer, &grids, select)?;
+    let bkl = if popts.kl_bkl_motif {
+        bkl_joins(&spec.joins, &by_copy, &kinds, &fam)?
+    } else {
+        vec![None; spec.joins.len()]
+    };
+    let geoms =
+        join_geometry(&spec.joins, &by_copy, &isomer, &grids, select, popts.kl_template, &bkl)?;
     // Each copy's own drawn tile, nm, what the walk places it from.
     let drawn: Vec<Positions> = kinds.iter().map(|kind| kind.conf.pos_nm()).collect();
     let unstacked_loops: Vec<String> =
@@ -2084,6 +2098,68 @@ struct JoinGeom {
     source: &'static str,
 }
 
+/// The hairpin half of each join that is a branched kissing loop, read as the build reads one
+/// ([`crate::model::bkl_motif::classify_loops`] over the join's two halves, each on its own
+/// copy's design): `None` for every other join, a duplex-register join and a join declared on a
+/// family (which takes that family) included.
+///
+/// # Errors
+/// As [`crate::model::bkl_motif::classify_loops`] (a branched loop not of six pairs).
+fn bkl_joins(
+    joins: &[Join],
+    sides: &JoinSides<'_, '_>,
+    kinds: &[&CaseInputs],
+    declared: &lib::Declarations,
+) -> Result<Vec<Option<crate::model::build::Strand>>> {
+    use crate::model::bkl_motif as bkl;
+    let mut out = Vec::with_capacity(joins.len());
+    for j in joins {
+        let (ta, tb) = (sides.kind_of[j.a.copy], sides.kind_of[j.b.copy]);
+        let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
+        let (f, r) = (
+            sides.declared[ta][j.a.site.as_str()].fwd_range,
+            sides.declared[tb][j.b.site.as_str()].rev_range,
+        );
+        if span(f) != crate::model::kl_motif::N_BP
+            || span(r) != crate::model::kl_motif::N_BP
+            || sides.duplex[ta].contains(&j.a.site)
+            || sides.duplex[tb].contains(&j.b.site)
+            || lib::declared_family(declared, &key).is_some()
+        {
+            out.push(None);
+            continue;
+        }
+        // Both halves in one numbering: the second design's after the first's when they differ.
+        let (a, b) = (kinds[ta], kinds[tb]);
+        let shift = if ta == tb { 0 } else { a.conf.n() };
+        let kl = KissingLoop::from_ranges(key.clone(), f, (r.0 + shift, r.1 + shift), 0.0, 0.0);
+        let mut pairs: Vec<(usize, usize)> = a.pairs.clone();
+        if ta != tb {
+            pairs.extend(b.pairs.iter().map(|&(x, y)| (x + shift, y + shift)));
+        }
+        pairs.extend(kl.pairs.iter().copied());
+        let structure = match (a.pkf.structure.as_deref(), b.pkf.structure.as_deref()) {
+            (Some(sa), _) if ta == tb => Some(sa.to_string()),
+            (Some(sa), Some(sb)) => Some(format!("{sa}{sb}")),
+            _ => None,
+        };
+        let all: Vec<KissingLoop> = if ta == tb {
+            a.pkf.kissing_loops.iter().cloned().chain(std::iter::once(kl.clone())).collect()
+        } else {
+            vec![kl.clone()]
+        };
+        let cls = bkl::classify_loops(
+            structure.as_deref(),
+            &all,
+            &[&kl],
+            &pairs,
+            crate::model::kissing_loop::KL_STEM_MAX_GAP,
+        )?;
+        out.push(cls.hairpin_of.get(&key).copied());
+    }
+    Ok(out)
+}
+
 /// Resolve every join to its two halves and the motif rows that relate them.
 ///
 /// # Errors
@@ -2095,10 +2171,12 @@ fn join_geometry(
     isomer_other: &[&str],
     grids: &[lib::ContextGrid],
     select: lib::Selection<'_>,
+    kl_template: lib::KlTemplate,
+    bkl: &[Option<crate::model::build::Strand>],
 ) -> Result<Vec<JoinGeom>> {
     let mut out = Vec::with_capacity(joins.len());
     let mut refused: Vec<(String, String)> = Vec::new();
-    for j in joins {
+    for (j, hairpin) in joins.iter().zip(bkl) {
         let (ta, tb) = (sides.kind_of[j.a.copy], sides.kind_of[j.b.copy]);
         let (ka, kb) =
             (&sides.declared[ta][j.a.site.as_str()], &sides.declared[tb][j.b.site.as_str()]);
@@ -2156,6 +2234,31 @@ fn join_geometry(
             continue;
         }
         let key = format!("{}#{}->{}#{}", j.a.site, j.a.copy, j.b.site, j.b.copy);
+        // A branched kissing loop is placed on its own motif, as the build cages it: the bKL
+        // motif's 12 loop sites, oriented by which half is the hairpin, never the six-pair entry
+        // its loop length would select.
+        if let Some(h) = *hairpin {
+            let tpl = crate::model::bkl_motif::register_template(h);
+            let tpl_fwd: Vec<Vec3> = tpl[..n_bp].to_vec();
+            let mut tpl_rev: Vec<Vec3> = tpl[n_bp..2 * n_bp].to_vec();
+            if isomer_other.contains(&j.a.site.as_str())
+                || isomer_other.contains(&j.b.site.as_str())
+            {
+                tpl_rev = crate::model::clasp::half_turn(&tpl_fwd, &tpl_rev);
+            }
+            out.push(JoinGeom {
+                key,
+                donor: j.a.copy,
+                receiver: j.b.copy,
+                fwd: (f.0..=f.1).collect(),
+                rev: (r.0..=r.1).rev().collect(),
+                tpl_fwd,
+                tpl_rev,
+                rung_nm: crate::model::bkl_motif::rung_nm(),
+                source: "bKL motif",
+            });
+            continue;
+        }
         // Each half's context on its own copy's design.
         let ctx =
             lib::LoopContext { fwd: grids[ta].halves(f, f).fwd, rev: grids[tb].halves(r, r).rev };
@@ -2171,7 +2274,10 @@ fn join_geometry(
         // pairs of each half, which is the truncation the cage itself uses. A join declared
         // on the A-form family has its own length's duplex.
         let (tpl, rung_nm, source) = match pick.entry {
-            Some(e) => ((e.register_template)(), (e.rung_nm)(), e.source),
+            Some(e) => {
+                let e = lib::in_force(e, kl_template);
+                ((e.register_template)(), (e.rung_nm)(), e.source)
+            }
             None => {
                 let r = crate::model::duplex_join::aform_refs(n_bp)?;
                 (r.register_template, r.rung_nm, r.source)
@@ -2842,12 +2948,25 @@ pub const JOIN_CONTACT_FLANK_NT: usize = 2;
 /// in its `b` copy. `fwd_nick` and `rev_nick` are each half's nick partners: the nucleotides of
 /// its own copy paired with its flanks ([`JOIN_CONTACT_FLANK_NT`] either side). Where the joined
 /// helix continues a stem, the partner half's end stacks on one of them across the nick.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JoinHalves {
     pub fwd: (usize, usize),
     pub rev: (usize, usize),
     pub fwd_nick: Vec<usize>,
     pub rev_nick: Vec<usize>,
+    /// The join's motif footprint on the `fwd` half's copy and on the `rev` half's copy
+    /// ([`crate::model::build::RelaxationCase::motif_footprint`]): the abutting helices'
+    /// terminal pairs and flanks its motif carries. Empty until the build has read them
+    /// ([`JoinHalves::with_motif`]); the placement's own contact test leaves them empty.
+    pub fwd_motif: Vec<usize>,
+    pub rev_motif: Vec<usize>,
+    /// The motif's own geometry over the footprint, both copies' nucleotides: each nucleotide
+    /// with its site in the motif's frame, nm, the loop's `motif_loop` sites first. The capsule
+    /// term seats the join's contacts on it.
+    pub motif_sites: Vec<(usize, Vec3)>,
+    pub motif_loop: usize,
+    /// The helices the motif abuts, each the nucleotides of its stacked run, both copies'.
+    pub motif_helices: Vec<Vec<usize>>,
 }
 
 impl JoinHalves {
@@ -2872,18 +2991,79 @@ impl JoinHalves {
             out.dedup();
             out
         };
-        Self { fwd, rev, fwd_nick: nick(fwd), rev_nick: nick(rev) }
+        Self {
+            fwd,
+            rev,
+            fwd_nick: nick(fwd),
+            rev_nick: nick(rev),
+            fwd_motif: Vec::new(),
+            rev_motif: Vec::new(),
+            motif_sites: Vec::new(),
+            motif_loop: 0,
+            motif_helices: Vec::new(),
+        }
+    }
+
+    /// These halves with the join's motif footprint added to their sides: its nucleotides on
+    /// the `fwd` half's copy to that side, those on the `rev` half's to the other (`copy_of`),
+    /// so [`JoinHalves::owns`] reads every contact the motif holds, and its sites kept.
+    #[must_use]
+    pub fn with_motif(
+        mut self,
+        footprint: &crate::model::build::MotifFootprint,
+        copy_of: impl Fn(usize) -> usize,
+    ) -> Self {
+        let (cf, cr) = (copy_of(self.fwd.0), copy_of(self.rev.0));
+        self.motif_sites = footprint.sites.clone();
+        self.motif_loop = footprint.n_loop;
+        self.motif_helices = footprint.helices.clone();
+        for &(x, _) in &footprint.sites {
+            if copy_of(x) == cf {
+                self.fwd_motif.push(x);
+            } else if copy_of(x) == cr {
+                self.rev_motif.push(x);
+            }
+        }
+        for v in [&mut self.fwd_motif, &mut self.rev_motif] {
+            v.sort_unstable();
+            v.dedup();
+        }
+        self
+    }
+
+    /// Every nucleotide on one side of the join (`fwd_side`: the `fwd` half's, else the `rev`
+    /// half's): its half widened by [`JOIN_CONTACT_FLANK_NT`], its nick partners and its motif
+    /// footprint, ascending.
+    #[must_use]
+    pub fn side(&self, fwd_side: bool) -> Vec<usize> {
+        let (r, nick, motif) = if fwd_side {
+            (self.fwd, &self.fwd_nick, &self.fwd_motif)
+        } else {
+            (self.rev, &self.rev_nick, &self.rev_motif)
+        };
+        let mut out: Vec<usize> = (r.0.saturating_sub(JOIN_CONTACT_FLANK_NT)
+            ..=r.1 + JOIN_CONTACT_FLANK_NT)
+            .chain(nick.iter().copied())
+            .chain(motif.iter().copied())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Whether `i` and `j` are the join's own contact: one on each side, a side being its half
-    /// widened by [`JOIN_CONTACT_FLANK_NT`] and its nick partners.
+    /// widened by [`JOIN_CONTACT_FLANK_NT`], its nick partners and its motif footprint.
     #[must_use]
     pub fn owns(&self, i: usize, j: usize) -> bool {
-        let side = |r: (usize, usize), nick: &[usize], x: usize| {
+        let side = |r: (usize, usize), nick: &[usize], motif: &[usize], x: usize| {
             (x + JOIN_CONTACT_FLANK_NT >= r.0 && x <= r.1 + JOIN_CONTACT_FLANK_NT)
                 || nick.contains(&x)
+                || motif.binary_search(&x).is_ok()
         };
-        let (f, r) = (|x| side(self.fwd, &self.fwd_nick, x), |x| side(self.rev, &self.rev_nick, x));
+        let (f, r) = (
+            |x| side(self.fwd, &self.fwd_nick, &self.fwd_motif, x),
+            |x| side(self.rev, &self.rev_nick, &self.rev_motif, x),
+        );
         (f(i) && r(j)) || (f(j) && r(i))
     }
 }

@@ -1092,8 +1092,11 @@ fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_th
     // A copy's share less its joins, to within the built-rest stretch and bend edges at the
     // joined sites: the reference copy carries no braces there but keeps those edges at their
     // drawn rests, which in the assembly the join's cage replaces (the motif governs the sites).
+    // On the tilted KL template (`kl_template`, 2026-10-23) the cage seats each stem at 7PTQ's
+    // tilt, off the drawn rests the reference copy keeps: 235.093 against a share of 216.862
+    // (+8.4 %); 194.478 against 192.784 (+0.9 %) on the deposited template, bound 2 % then.
     assert!(
-        (unbraced - scored_share).abs() <= 0.02 * scored_share,
+        (unbraced - scored_share).abs() <= 0.10 * scored_share,
         "{unbraced} vs a copy's share {scored_share}"
     );
     assert!(braced > 100.0 * scored_share, "braced {braced} vs {scored_share}");

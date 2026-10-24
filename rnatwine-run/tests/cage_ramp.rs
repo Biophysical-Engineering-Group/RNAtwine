@@ -19,6 +19,7 @@ fn case_for(name: &str, flags: &Flags) -> rnatwine_core::model::build::Relaxatio
     o.min_kl_bp = Some(flags.min_bp);
     o.kl_template_source = flags.kl_template_source;
     o.kl_weld_motif = flags.kl_weld_motif;
+    o.kl_template = flags.kl_template;
     o.kl_bkl_motif = flags.kl_bkl_motif;
     // Without the flank cage: its edges rest a built flank up to 0.6 nm from the motif,
     // which is a far member by the ramp's own rule, and these tests are about the loops.

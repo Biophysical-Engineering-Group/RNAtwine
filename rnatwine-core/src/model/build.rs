@@ -258,6 +258,13 @@ pub struct RelaxationCase {
     /// `kl_template_source = "motif"`; every other path scores against the constants.
     pub kl_motif: Option<crate::model::kl_motif::KlMotifRefs>,
 
+    /// Each caged loop's motif footprint, by key ([`MotifFootprint`]): the nucleotides of the
+    /// motif in force's extended sites the design has (loop, the abutting helices' terminal
+    /// pairs, flanks; a bKL's B, C5, C3 and fI_5a/fI_5b/fI_3/fJ_3), each with its site. Between
+    /// copies the capsule term seats a join's own contacts over it. Empty off
+    /// `kl_template_source = "motif"`.
+    pub motif_footprint: BTreeMap<String, MotifFootprint>,
+
     /// Duplex edges rested off their built length by `duplex_rest_source = "aform"`, and
     /// where they came from; empty under `"built"`.
     pub duplex_retarget: DuplexRetarget,
@@ -899,6 +906,10 @@ pub struct CaseOptions {
     /// Extend the motif cage to the two terminal pairs of each abutting stem (`kl_weld_motif`).
     /// Legal only with [`TemplateChoice::Motif`]; `build_case` refuses it otherwise.
     pub kl_weld_motif: bool,
+    /// Which geometry the six-pair KL motif entry reads (`kl_template`, [`lib::KlTemplate`]):
+    /// the tilted template (the default) or the deposited one (the legacy value). Inert
+    /// without [`TemplateChoice::Motif`].
+    pub kl_template: lib::KlTemplate,
     /// Score, cage and weld every branched kissing loop against the bKL motif (`kl_bkl_motif`).
     /// Legal only with [`TemplateChoice::Motif`].
     pub kl_bkl_motif: bool,
@@ -957,6 +968,7 @@ impl CaseOptions {
             elastic: ElasticParams::default(),
             kl_template_source: TemplateChoice::Motif,
             kl_weld_motif: true,
+            kl_template: lib::KlTemplate::Tilted,
             kl_bkl_motif: true,
             kl_context_select: true,
             kl_hih_motif: true,
@@ -975,6 +987,7 @@ impl CaseOptions {
         Self {
             kl_template_source: TemplateChoice::Coarse,
             kl_weld_motif: false,
+            kl_template: lib::KlTemplate::Deposit,
             kl_bkl_motif: false,
             kl_flank_motif: false,
             degenerate_step_repair: false,
@@ -1021,6 +1034,19 @@ pub fn build_case(
 ) -> Result<RelaxationCase> {
     let inputs = CaseInputs::read(dat_path, forces_path, txt_path)?;
     build_case_from(&inputs, opts)
+}
+
+/// One loop's motif footprint: each nucleotide the motif in force has a site for, assembled
+/// index, with that site in the motif's own frame, nm (the motif's center-of-mass geometry,
+/// what its cages rest on); the loop's `n_loop` sites first, in the motif's site order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MotifFootprint {
+    pub sites: Vec<(usize, [f64; 3])>,
+    pub n_loop: usize,
+    /// Each helix the motif abuts, as the design pairs it: every nucleotide of the stacked run
+    /// through its terminal pairs' sites. The motif places the run's end; the run follows it
+    /// rigidly.
+    pub helices: Vec<Vec<usize>>,
 }
 
 /// Everything [`build_case`] reads off disk, in memory, so an assembly takes the same build.
@@ -1189,7 +1215,36 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     let first = build_elastic_from(conf, in_pairs, &opts.elastic, None, &[], &strands)?;
     let pos = first.pos;
 
-    let kls = pkf.kissing_loops.clone();
+    // A six-pair loop on the tilted template is read from its lower-numbered half. The template
+    // is symmetric under the loop's two-fold, so which half it calls I changes no rest; reading
+    // every such loop from one end makes the rest of the build (the loop's capsules, laid from
+    // its first pair, and every cage, register and sum in pair order) the same whichever half
+    // the design declares first. Joins between copies and the deposited template read as
+    // declared.
+    let kls: Vec<KissingLoop> = pkf
+        .kissing_loops
+        .iter()
+        .map(|k| {
+            let len = |r: (usize, usize)| r.1 + 1 - r.0;
+            let six = len(k.fwd_range) == crate::model::kl_motif::N_BP
+                && len(k.rev_range) == crate::model::kl_motif::N_BP;
+            if opts.kl_template == lib::KlTemplate::Tilted
+                && six
+                && k.rev_range.0 < k.fwd_range.0
+                && !is_join(k, opts.phase_gate_join_layout.as_ref())
+            {
+                KissingLoop::from_ranges(
+                    k.key.clone(),
+                    k.rev_range,
+                    k.fwd_range,
+                    k.energy_kcal,
+                    k.d_e,
+                )
+            } else {
+                k.clone()
+            }
+        })
+        .collect();
     // A half-declared entry has no partner: no cage, template or formed test (see
     // [`RelaxationCase::unpaired_loops`]).
     let unpaired_loops = pk::classify_unpaired(pkf);
@@ -1320,7 +1375,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // The template chain. Each deposited-family variant is tested ahead of
     // `template_from` and the coarse lift.
     let (template, source) = if opts.kl_template_source == TemplateChoice::Motif {
-        (crate::model::kl_motif::loop_template(), TemplateSource::Motif)
+        ((lib::kl_entry(opts.kl_template).loop_template)(), TemplateSource::Motif)
     } else if opts.kl_template_source == TemplateChoice::Deposited {
         (klmod::kl_template_deposited(6), TemplateSource::Deposited)
     } else if opts.kl_template_source == TemplateChoice::DepositedIntra {
@@ -1410,8 +1465,14 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             opts.kl_template_source.as_str()
         )));
     }
-    let mut kl_motif =
-        if motif_on { Some(crate::model::kl_motif::KlMotifRefs::new()) } else { None };
+    // The six-pair KL entry of the template in force: every loop on it is scored on the
+    // case's top-level references, its own entry otherwise.
+    let kl_default = lib::kl_entry(opts.kl_template);
+    let mut kl_motif = if motif_on {
+        Some(crate::model::kl_motif::KlMotifRefs::with_default(kl_default.refs()))
+    } else {
+        None
+    };
 
     // A loop the four-pair entry covers is chosen by its context or a declaration, read on the
     // stems (every loop's pairs left out) and the covalent steps.
@@ -1515,6 +1576,8 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         cage.bkl_note = cls.note;
     }
 
+    // Each caged loop's motif footprint (see `RelaxationCase::motif_footprint`).
+    let mut motif_footprint: BTreeMap<String, MotifFootprint> = BTreeMap::new();
     if !caged.is_empty() {
         let n_tpl = klmod::template_span(&template);
         let mut new_edges: Vec<klmod::KlEdge> = Vec::new();
@@ -1563,8 +1626,11 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                     cage.four_pair
                         .insert(loop_.key.clone(), format!("{} {}", f.word(), pick.chosen.word()));
                 }
-                let e = pick.entry.expect("an aform loop is caged before the library is read");
-                if !std::ptr::eq(e, lib::default_entry()) {
+                let e = lib::in_force(
+                    pick.entry.expect("an aform loop is caged before the library is read"),
+                    opts.kl_template,
+                );
+                if !std::ptr::eq(e, kl_default) {
                     entry_of.insert(loop_.key.clone(), e);
                 }
                 Some(e)
@@ -1643,6 +1709,98 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             cage.governed.extend(new_edges.iter().flat_map(|e| [e.u, e.v]));
         }
 
+        // Each caged loop's motif footprint, assembled indices: its loop, the abutting helices'
+        // terminal pairs and its flanks as the motif in force reads them (the flank cage's site
+        // map, whatever cages are on), so the capsule term seats a join's own contacts
+        // (`CapsuleContact::between_copies`). A duplex-register or A-form join has no footprint
+        // beyond its halves.
+        if motif_on {
+            let none: HashSet<(usize, usize)> = HashSet::new();
+            let mut partner_of: BTreeMap<usize, usize> = BTreeMap::new();
+            for &(a, b) in &pairs {
+                partner_of.insert(a, b);
+                partner_of.insert(b, a);
+            }
+            // Every kissing loop's own pairs stop a helix run: a stem ends where a loop begins.
+            let loop_nt: HashSet<usize> =
+                kls.iter().flat_map(|k| k.pairs.iter().flat_map(|&(a, b)| [a, b])).collect();
+            for loop_ in &caged {
+                if unstacked_loops.contains(&loop_.key) || aform_keys.contains(&loop_.key) {
+                    continue;
+                }
+                let (_, rep) = match bkl_of.get(&loop_.key) {
+                    Some(&hairpin) => crate::model::bkl_motif::flank_edges(
+                        &loop_.key,
+                        &loop_.pairs,
+                        &pairs,
+                        &none,
+                        &none,
+                        hairpin,
+                        k_kl,
+                        klmod::KL_STEM_MAX_GAP,
+                    ),
+                    None => (entry_of.get(&loop_.key).copied().unwrap_or(kl_default).flank_edges)(
+                        &loop_.key,
+                        &loop_.pairs,
+                        &pairs,
+                        &none,
+                        &none,
+                        k_kl,
+                        klmod::KL_STEM_MAX_GAP,
+                    ),
+                };
+                let is_bkl = bkl_of.contains_key(&loop_.key);
+                let site: fn(usize) -> [f64; 3] = if is_bkl {
+                    crate::model::bkl_motif::ext_site
+                } else {
+                    entry_of.get(&loop_.key).copied().unwrap_or(kl_default).ext_site
+                };
+                let mut at = rep.sites.clone();
+                // The bKL's fI_5a is the motif's though no cage site: the nucleotide 5' of fI_5b.
+                if is_bkl {
+                    let (a, b) =
+                        (crate::model::bkl_motif::FLANK_I_5A, crate::model::bkl_motif::FLANK_I_5B);
+                    if let Some(&Some(n)) = at.get(b) {
+                        at[a] = Some(n - 1);
+                    }
+                }
+                let n_loop = 2 * loop_.pairs.len();
+                let sites: Vec<(usize, [f64; 3])> =
+                    at.iter().enumerate().filter_map(|(s, n)| n.map(|n| (n, site(s)))).collect();
+                // Each abutting helix: the stacked run of design pairs through a terminal site.
+                let mut helices: Vec<Vec<usize>> = Vec::new();
+                for &(n, _) in sites.iter().skip(n_loop) {
+                    let Some(&p) = partner_of.get(&n) else { continue };
+                    if helices.iter().any(|h| h.contains(&n)) {
+                        continue;
+                    }
+                    let mut run = vec![n, p];
+                    for dir in [-1isize, 1] {
+                        let (mut x, mut y) = (n, p);
+                        while let (Some(x2), Some(y2)) =
+                            (x.checked_add_signed(dir), y.checked_add_signed(-dir))
+                        {
+                            if partner_of.get(&x2) != Some(&y2)
+                                || loop_nt.contains(&x2)
+                                || loop_nt.contains(&y2)
+                            {
+                                break;
+                            }
+                            run.extend([x2, y2]);
+                            (x, y) = (x2, y2);
+                        }
+                    }
+                    run.sort_unstable();
+                    run.dedup();
+                    helices.push(run);
+                }
+                if at.iter().take(n_loop).all(Option::is_some) {
+                    motif_footprint
+                        .insert(loop_.key.clone(), MotifFootprint { sites, n_loop, helices });
+                }
+            }
+        }
+
         // The weld cage goes on after the loop cage and before the pipeline's stem
         // braces, fixture and half cages, all of which skip edges already present.
         if let (true, Some(refs)) = (opts.kl_weld_motif, kl_motif.as_mut()) {
@@ -1689,11 +1847,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                         k_kl,
                         klmod::KL_STEM_MAX_GAP,
                     ),
-                    None => (entry_of
-                        .get(&loop_.key)
-                        .copied()
-                        .unwrap_or_else(lib::default_entry)
-                        .weld_edges)(
+                    None => (entry_of.get(&loop_.key).copied().unwrap_or(kl_default).weld_edges)(
                         &loop_.key,
                         &loop_.pairs,
                         &pairs,
@@ -1763,19 +1917,17 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                             k_kl,
                             klmod::KL_STEM_MAX_GAP,
                         ),
-                        None => (entry_of
-                            .get(&loop_.key)
-                            .copied()
-                            .unwrap_or_else(lib::default_entry)
-                            .flank_edges)(
-                            &loop_.key,
-                            &loop_.pairs,
-                            &pairs,
-                            &have,
-                            &covalent,
-                            k_kl,
-                            klmod::KL_STEM_MAX_GAP,
-                        ),
+                        None => {
+                            (entry_of.get(&loop_.key).copied().unwrap_or(kl_default).flank_edges)(
+                                &loop_.key,
+                                &loop_.pairs,
+                                &pairs,
+                                &have,
+                                &covalent,
+                                k_kl,
+                                klmod::KL_STEM_MAX_GAP,
+                            )
+                        }
                     };
                     cage.n_covalent_rested += rest_existing_edges(
                         &mut model,
@@ -1807,11 +1959,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                             let site: fn(usize) -> [f64; 3] = if is_bkl {
                                 crate::model::bkl_motif::ext_site
                             } else {
-                                entry_of
-                                    .get(&loop_.key)
-                                    .copied()
-                                    .unwrap_or_else(lib::default_entry)
-                                    .ext_site
+                                entry_of.get(&loop_.key).copied().unwrap_or(kl_default).ext_site
                             };
                             model.bend.rest_angle[t] =
                                 crate::model::kl_motif::motif_angle(site, sa, sb, sc);
@@ -1922,6 +2070,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         unbraced_loops: opts.unbraced_kl_keys.iter().cloned().collect(),
         phase_free_loops: phase_free,
         kl_motif,
+        motif_footprint,
         duplex_retarget,
         motif_lock,
         strands,
@@ -1973,6 +2122,8 @@ pub fn build_case_assembled(
             && opts.kl_template_source == TemplateChoice::Motif,
         kl_hih_motif: opts.kl_hih_motif,
         kl_family: &opts.kl_family,
+        kl_template: opts.kl_template,
+        kl_bkl_motif: opts.kl_bkl_motif && opts.kl_template_source == TemplateChoice::Motif,
         ..popts
     };
     let (assembled, mut plan) = crate::model::assembly::replicate(inputs, spec, popts)?;

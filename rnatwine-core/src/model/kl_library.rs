@@ -147,6 +147,89 @@ pub static KL_MOTIFS: [MotifEntry; 3] = [
     },
 ];
 
+/// Which geometry the six-pair KL entry reads (`kl_template`): the same four 7PTQ loops either
+/// way ([`kl_motif::Geometry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KlTemplate {
+    /// The loop and flanks on the import's bead footing, each stem's two welded pairs the
+    /// model's A-form unit at 7PTQ's mean stem tilt, the whole symmetric under the loop's
+    /// two-fold ([`kl_motif::TILTED`]); a six-pair loop is read from its lower-numbered half.
+    /// The default and the adopted setting.
+    #[default]
+    Tilted,
+    /// Every site through the C1' -> COM footing map ([`kl_motif::DEPOSIT`]). The legacy value.
+    Deposit,
+}
+
+impl KlTemplate {
+    /// Every accepted name, in the order a panel offers them.
+    pub const NAMES: [&'static str; 2] = ["tilted", "deposit"];
+
+    /// The config name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tilted => Self::NAMES[0],
+            Self::Deposit => Self::NAMES[1],
+        }
+    }
+
+    /// Parse a config name.
+    ///
+    /// # Errors
+    /// [`Error::Inconsistent`] for a name that is neither.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim() {
+            "tilted" => Ok(Self::Tilted),
+            "deposit" => Ok(Self::Deposit),
+            other => Err(Error::Inconsistent(format!(
+                "unknown kl_template {other:?}; expected tilted or deposit"
+            ))),
+        }
+    }
+}
+
+/// The six-pair KL entry on the tilted template: [`KL_MOTIFS`]'s six-pair entry with every site
+/// read from [`kl_motif::TILTED`]. Not in the length list: [`in_force`] puts a loop on it.
+pub static KL_TILTED_ENTRY: MotifEntry = MotifEntry {
+    n_bp: kl_motif::N_BP,
+    source: "KL motif",
+    deposit: "7PTQ",
+    n_sites: kl_motif::N_SITES,
+    n_stem_sites: 8,
+    n_flank: kl_motif::N_FLANK,
+    loop_template: kl_motif::loop_template_tilted,
+    register_template: kl_motif::register_template_tilted,
+    twist_profile_deg: kl_motif::twist_profile_deg_tilted,
+    rung_nm: kl_motif::rung_nm_tilted,
+    ext_site: kl_motif::ext_site_tilted,
+    weld_edges: kl_motif::weld_edges_tilted,
+    flank_edges: kl_motif::flank_edges_tilted,
+    hairpin: None,
+    twist_tol_deg: None,
+};
+
+/// The six-pair KL entry of template `t`: [`default_entry`] on the deposited template,
+/// [`KL_TILTED_ENTRY`] on the tilted one.
+#[must_use]
+pub fn kl_entry(t: KlTemplate) -> &'static MotifEntry {
+    match t {
+        KlTemplate::Tilted => &KL_TILTED_ENTRY,
+        KlTemplate::Deposit => default_entry(),
+    }
+}
+
+/// The entry a loop is caged on under template `t`: `e` itself, except the six-pair KL entry
+/// ([`default_entry`]), which is [`kl_entry`]`(t)`. Every other entry has one geometry.
+#[must_use]
+pub fn in_force(e: &'static MotifEntry, t: KlTemplate) -> &'static MotifEntry {
+    if std::ptr::eq(e, default_entry()) {
+        kl_entry(t)
+    } else {
+        e
+    }
+}
+
 /// The hand-in-hand motif (`hih`): a four-pair loop between a bulge strand and a hairpin loop,
 /// chosen by context or declaration ([`select`]), never by length. One entry per orientation,
 /// indexed by [`hih_entry`]: the hairpin as the loop's 3' half, then as its 5' half.

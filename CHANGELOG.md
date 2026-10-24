@@ -6,6 +6,108 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Every join seats its own motif (capsule fix, bKL regression).** Since the coaxial chains are
+  walked inside each copy (`coax_chains_in_units`, 2026-10-17), a capsule pair between copies is
+  floored only where a join defines it, and a branched kissing-loop join defined almost none of
+  its own contacts: it was placed and seated on the six-pair KL entry its length selects, only
+  two helix capsules could hold its sides, and its motif's contacts between the two copies (the
+  hairpin half's 5' linker `fI_5a`/`fI_5b` against the partner copy's C5 stem, the stems'
+  terminal pairs) took the full contact distance. The CZB12b11 cage of 4 relaxed to 4,456.869 pN
+  nm (capsule 1,572.73; 2,109.084 with those pairs exempt as before), LZB13 chain of 23 to
+  23,515.450 (capsule 7,542.57) and LZB15 chain of 22 to 21,316.746 (capsule 6,733.15), the
+  LZB15 ladder wound shut (83.1 +/- 12.2 deg per tile against rev12's 31.0 +/- 14.4). Now (1) a
+  six-pair join of a hairpin half with a bulge half is placed and seated on the bKL motif, as
+  the build cages it (`kl_bkl_motif`; the report's motif line reads `bKL motif for 6 bp`); (2)
+  each caged loop under the motif template carries its motif footprint
+  (`RelaxationCase::motif_footprint`: the loop, the abutting helices' terminal pairs and the
+  flanks, each nucleotide with its motif site, and each abutting helix's stacked run; none for a
+  duplex-register or A-form join), which joins the join's sides (`JoinHalves::with_motif`,
+  `JoinHalves::owns`); (3) between copies a pair of two one-copy capsules is floored by every
+  join whose two sides they hold (a helix capsule by any nucleotide of a side, a free-strand or
+  motif capsule by a motif site), at the largest of those joins' seated separations less
+  `FLOOR_MARGIN_NM`, whatever order the joins are listed in; (4) on a join's seat its footprint
+  stands on the motif's own geometry: the motif's sites, fitted on the seated loop, replace the
+  drawn ones, and each abutting helix follows its terminal pairs' sites rigidly. No parameter or
+  flag is added; the margin is unchanged. Measured against the BA tree: the cage 2,073.946
+  (converged, 19,668 iterations, 8/8 formed, capsule 0.94; the rev12 coordinates score 0.233 of
+  capsule, 3,740.674 before); LZB13 10,919.072 (converged, 138,057; capsule 3.62; 48.6 +/- 8.8
+  deg per tile over copies 3-20, 42.3 +/- 11.6 before, rev12 36.1 +/- 9.3; C1' rms to rev12 8.78
+  nm, 9.53 before); LZB15 10,485.390 (converged, 156,412; capsule 3.93; 37.2 +/- 9.8 deg per
+  tile, rise 4.29 nm against rev12's 3.94; rms to rev12 8.80 nm, 12.34 before). Bit-identical
+  (coordinates equal): the 5HTB_3X sheet, 5HT-A, 5HT-B, the mature and young 6HB-C, the three
+  deposit fixtures, the four ROCK assemblies (AzoGI-T, FMNrsw-T, TetGI-T, TetGI-D: no KL120
+  footprint floor binds), the aKL 3x ring of 6, the pRNA F-J foot of 5 (A-form joins: no
+  footprint), the warm type-2 dimer. Six-pair joins move where a footprint floor binds: the
+  TO1-2 antiprism from the hs start 1,179.099 (1,199.947; warp 0.46 / 0.55 nm against 0.37 /
+  0.51), from the hier start 1,195.562 (1,206.727; warp 0.37 / 0.37 against 0.34 / 0.35); the
+  cold and warm type-1 dimer reach the same energy (350.936161) by another path (0.037 / 0.003
+  nm rms; 9SD9 / 9ZC8 1.6968 / 1.6574 nm against 1.6969 / 1.6575), the type-2 dimer cold and
+  warm bit-identical. The ROAD ring guards (3H-3DT 7-9, Trapazoid-120 4-6, 3H-4DT 3-8) reproduce
+  BA's ring and chain energies, closures, formed counts and clashes to the printed digit (no
+  footprint floor binds there): the published sizes rank as on BA. Read on the drawn seat
+  instead of the motif's geometry, the cage stayed at 4,438.185 (the drawn linker sits 1.70 /
+  1.76 nm from the C5 stem, past the 1.30 nm full distance); a free-strand capsule floored over
+  a duplex join's flank (no motif places it) let TO1-2's sticky-end termini close to 0.20 nm (10
+  and 11 hard clashes). *Code:* `CapsuleContact::between_copies`, `JoinHalves`,
+  `assembly::bkl_joins`, `build::MotifFootprint`, `pipeline::capsule_join_halves`. *Tests:*
+  `a_two_copy_bkl_join_is_seated_on_the_bkl_motif`,
+  `a_bkl_motifs_own_geometry_scores_zero_capsule_at_its_seat`,
+  `bkl_joins_floor_their_contacts_alike_in_either_order`,
+  `a_free_strand_capsule_at_a_join_is_floored_only_where_the_joins_motif_places_it`.
+- **An interface capsule is floored at its own join's seat (capsule fix, H2).** Between copies,
+  a pair holding a joined loop's interface capsule (one covering nucleotides of both copies)
+  was floored on the seat of the first join listed between its two copies, whatever join the
+  capsule belongs to. In a mutual clasp (two joins between the same two copies: the 6HB-C
+  type-2 dimer's two KL1 clasps) the second loop's interface was floored on the first loop's
+  seat, so a pair and its C2 image had different floors (2.000 against 1.473 nm), and the
+  C2-symmetric solve stalled on the antisymmetric remainder (symmetrised |g|inf 9.35e-4 pN,
+  full 4.48 pN, under the tilted KL template). Now the pair takes the seat of the join whose two
+  halves the capsule holds (`JoinHalves::owns` on a nucleotide of each copy; the first join
+  between the copies only when none does), and two interface capsules of different joins the
+  larger of their two seated separations, so the floors no longer depend on the order of the
+  joins. Floors that move (every harness assembly and ring scan checked): type-1 dimer 30 pairs,
+  type-2 10 (floored 10 -> 8), TetGI-D 1, ROAD ZigZag-B-2X 98 (0 -> 98), Ribbon-9H 50
+  (10 -> 60), the 3H-4DT ring scans (n pairs at size n). Measured on 1022a + the fix: the
+  6HB-C dimers and TetGI-D reach the energies they had (cold type-2 677.164102 pN nm in 134,021
+  iterations, 156,080 before, 0.042 nm rms from the earlier result; cold type-1 bit-identical);
+  3H-4DT's published 5 at +0.756 kT/tile (+0.634 before); the two fibers move (Ribbon-9H
+  11,921.839 at the iteration cap, 11,962.182 converged before; ZigZag-B-2X abnormal at 1,329
+  iterations, abnormal at 86,416 before). *Code:* `CapsuleContact::between_copies`.
+- **The KL motif's stems at 7PTQ's mean tilt on the model's own helix, two-fold symmetric
+  (`kl_template`, H2).** The six-pair KL motif every reader of a six-pair loop takes its geometry
+  from (loop, weld and flank cages, bend retarget, register and pose templates, formed test, an
+  assembly's placement) is rebuilt from the same four 7PTQ loops: loop and flank sites on the
+  bead footing `rnatwine import` gives the deposit (the C1' -> COM footing map put the stems on
+  the wrong helix: radius 0.781 nm, strand phase 77.8 deg, stagger -0.292 nm against 0.734 /
+  82.9 / -0.264 on the import beads, 0.079 nm per site), each averaged with the image of its
+  partner under the loop's pseudo two-fold (`Ik` <-> `J(7-k)`, stem I <-> stem J, flank 5' <->
+  5' and 3' <-> 3'; the 180-degree rotation perpendicular to the kiss axis fits the 26 sites to
+  0.061 nm), and each stem's two welded pairs the model's own ideal A-form unit at one tilt
+  against the kiss axis, the mean of 7PTQ's two (11.94 and 18.91 -> 15.425 deg), stem J the
+  two-fold image of stem I. The template is symmetric to the bit, and a six-pair loop on it is
+  read from its lower-numbered half (a loop's capsules are laid from its first pair), so a design
+  builds and relaxes the same whichever half it declares first: 5HT-A with all four loops
+  reversed and 6HB-C with KL1 reversed give identical energies and coordinates (the deposited
+  template differs by up to 9.2 pN nm). Fit to the four 7PTQ loops: 0.073 nm per site in either
+  labelling of the halves (the deposited template 0.090 / 0.094). The weld, both pairs as before,
+  then holds each stem where the deposit has it without straining the stem's steps.
+  `tilted` by default; `deposit`, the template before, is the legacy value (`legacy_python`),
+  each loop read as declared. Measured with the capsule fix (quick tier, cold dimers, ring scans;
+  against 1022a): 6HB-C barrel bend young / mature / type-1 18.9 / 20.3 / 23.5 -> 11.2 / 19.8 /
+  25.4 deg (deposits 1.4 / 13.0 / 16.5), the KL band's counter-bend 0.4 / -0.2 -> 8.9 / 4.4 deg
+  (deposits +16.7 / +14.9), helix 688.. 42.0 / 31.9 / 28.1 -> 36.0 / 20.9 / 24.1 deg; C1' rms
+  young 0.7747 -> 0.7199, mature 0.8694 -> 0.9490, cold type-1 9SD9 1.5389 -> 1.6969 and type-2
+  (9ZCC, shape) 0.8530 -> 0.8421 nm, both dimers converged with every KL formed; the 5HT-B sheet
+  in EMD-13592 0.265 -> 0.243 nm (middle-tile sag 1.79 -> 2.27 nm); Table 1 5HT-A 1.2173 -> 1.1399
+  (helices 470.. / 429.. 9.2 / 15.5 -> 26.9 / 23.0 deg, 7PTQ 7.6 / 15.4), 5HT-B 0.9086 -> 0.9628,
+  5HTA_TC 0.7779 -> 0.7946, 8BTZ, 8BU8 and the ROCK cases bit-identical; TO1-2 square warp 0.03 /
+  0.12 -> 0.37 / 0.51 nm (hs start, one hard clash) and 0.34 / 0.34 -> 0.34 / 0.35 (hier); every
+  quick case converged; the ROAD ring scans' published size lowest for 3H-3DT (8) and
+  Trapazoid-120 (5), 3H-4DT's 5 at +0.847 kT/tile (7 lowest; size 6's ring relaxed into a higher
+  state, 2435.04 against 2305.99 pN nm on 1023a). The bKL motif keeps its footing-mapped sites.
+  *Code:* `kl_motif::Geometry` (`TILTED`, `DEPOSIT`), `kl_library::KL_TILTED_ENTRY`,
+  `kl_library::in_force`, `model::build` (the build's six-pair entry and its reading of a loop),
+  `assembly::join_geometry` (the placement's), flag `kl_template`.
 - **Natural junctions leave the crossover family (`natural_junction`, H1).** A crossover junction
   at a multi-way loop of three or more stems with an unpaired nucleotide (a tRNA's, a pRNA's, a
   ribozyme core's; never an origami crossover, which is a perfect junction) takes no crossover

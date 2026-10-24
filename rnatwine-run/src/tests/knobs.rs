@@ -73,8 +73,8 @@ fn the_knob_count_is_the_number_this_track_reports() {
     // + kl_break_test, kl_break_per_copy, kl_break_dg_scale = 116; + assembly_belt_chord = 117;
     // + assembly_join_stack = 118; + kl_context_select = 119; + kl_hih_motif = 120;
     // + assembly_strain_unbraced = 121; + curl_frozen_axis = 122; + natural_junction,
-    // nick_bend_scale = 124.
-    assert_eq!(knobs().len(), 124, "the editable-knob count moved");
+    // nick_bend_scale = 124; + kl_template = 125.
+    assert_eq!(knobs().len(), 125, "the editable-knob count moved");
     // + quick_start (set by the Adjust tab): 5; + xo_final (set by xo_stage): 6;
     // + kl_family (per-loop declarations): 7.
     assert_eq!(NOT_KNOBS.len(), 7);
@@ -445,7 +445,7 @@ fn min_bp_warns_that_it_can_silently_drop_kl_restraints() {
 
 #[test]
 fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
-    // `min_bp`, `min_kl_bp`, `kl_template_source`, `kl_weld_motif`, `kl_bkl_motif`,
+    // `min_bp`, `min_kl_bp`, `kl_template_source`, `kl_weld_motif`, `kl_template`, `kl_bkl_motif`,
     // `kl_context_select`, `kl_hih_motif`, `kl_flank_motif`, `crossover_rest_source`, `duplex_rest_source`, `motif_lock`,
     // `motif_lock_unpaired`, `aptamer_motif`, `assembly_expand`,
     // `assembly_palindromic_sites`, `assembly_join_duplex`, `assembly_facing` and
@@ -461,6 +461,7 @@ fn only_min_bp_the_template_source_and_the_crossover_rest_rebuild_the_case() {
             "min_bp",
             "kl_template_source",
             "kl_weld_motif",
+            "kl_template",
             "kl_bkl_motif",
             "kl_context_select",
             "kl_hih_motif",

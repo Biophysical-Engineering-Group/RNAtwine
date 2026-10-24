@@ -1695,7 +1695,12 @@ fn capsule_join_halves(
     let groups = continuous_join_groups(case, &case.closing_loops());
     let mut out: Vec<(crate::model::assembly::JoinHalves, cap::JoinSeat)> = Vec::new();
     let mut first_at: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for (j, h) in plan.joins.iter().zip(&plan.join_halves).filter(|(j, _)| j.inter_copy) {
+    for (j, h0) in plan.joins.iter().zip(&plan.join_halves).filter(|(j, _)| j.inter_copy) {
+        // The join's own motif footprint joins its sides: every contact its motif holds.
+        let h = &match case.motif_footprint.get(&j.key) {
+            Some(fp) => h0.clone().with_motif(fp, |i| plan.layout.copy_of(i)),
+            None => h0.clone(),
+        };
         let group = groups.get(&j.key).filter(|&&(_, n)| n > 1).map(|&(g, _)| g);
         let Some(i) = group.and_then(|g| first_at.get(&g).copied()) else {
             if let Some(g) = group {
@@ -1721,6 +1726,15 @@ fn capsule_join_halves(
         };
         outside(&mut first.fwd_nick, fnick);
         outside(&mut first.rev_nick, rnick);
+        // Its footprint joins the first member's sides; the seat's geometry stays the first
+        // member's motif, each loop's sites being in its own motif's frame.
+        let (fm, rm) =
+            if same { (&h.fwd_motif, &h.rev_motif) } else { (&h.rev_motif, &h.fwd_motif) };
+        for (v, extra) in [(&mut first.fwd_motif, fm), (&mut first.rev_motif, rm)] {
+            v.extend_from_slice(extra);
+            v.sort_unstable();
+            v.dedup();
+        }
     }
     out
 }

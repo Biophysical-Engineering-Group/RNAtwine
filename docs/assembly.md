@@ -528,7 +528,11 @@ and design export are replicated at that copy's index offset. Then, for each joi
 
 The cage, register template and formed test of a joined kissing loop come from the
 motif-library entry the loop's length selects, so a joined site is restrained exactly as the
-intra-copy loop it replaces. A join on the plain duplex register (a sticky end, or an inverted
+intra-copy loop it replaces. A six-pair join of a hairpin half with a bulge half is a branched
+kissing loop (`kl_bkl_motif`, on): the build cages it on the bKL motif, and the placement walk
+seats it there too (the bKL motif's 12 loop sites, oriented by which half is the hairpin; the
+report's motif line reads `bKL motif for 6 bp`), so the seat the capsule term reads a join's
+contacts on is the geometry its cage holds. A join on the plain duplex register (a sticky end, or an inverted
 cap) is not a kissing loop. Its cage, register template and formed test come from an ideal
 A-form duplex of its own length, built by the generator the stems' A-form rests come from, so
 a duplex join of any length builds. A join declared on the A-form family (`kl_family =

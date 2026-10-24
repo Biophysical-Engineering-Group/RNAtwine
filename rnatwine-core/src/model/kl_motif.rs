@@ -3,6 +3,13 @@
 //! motif-templated case carries; the default entry of [`crate::model::kl_library`] (a bKL is
 //! scored by [`crate::model::bkl_motif`] under `kl_bkl_motif`).
 //!
+//! Two geometries of the same four loops ([`Geometry`], chosen by `kl_template`): the tilted
+//! template ([`TILTED`], the default), the loop and flanks on the bead footing `rnatwine
+//! import` gives the deposit and each stem's two welded pairs the model's own A-form unit at
+//! 7PTQ's mean tilt, the whole symmetric under the loop's pseudo two-fold (one tilt for both
+//! stems); and the deposited template ([`DEPOSIT`], the legacy value), every site through the
+//! C1' -> COM footing map.
+//!
 //! Every rest length is a distance between center-of-mass sites; C1' is provenance.
 //!
 //! Long-form notes: docs/term_reference.md
@@ -179,32 +186,168 @@ pub const KL_MOTIF_FLANK_SPREAD_ANG: [f64; N_FLANK] = [0.36, 0.62, 0.46, 0.42, 0
 /// step is helical; this is why the covalent wall's upper limit sits above 0.72 nm.
 pub const KL_MOTIF_FLANK_STEP_INTO_LOOP_NM: f64 = 0.715;
 
-/// Centre-of-mass position of extended site `a` (`0..N_SITES` baked, `N_SITES..N_SITES_EXT`
-/// flanks), nm.
-#[must_use]
-pub fn ext_site(a: usize) -> [f64; 3] {
-    if a < N_SITES {
-        KL_MOTIF_COM_SITES_NM[a]
-    } else {
-        KL_MOTIF_FLANK_COM_SITES_NM[a - N_SITES]
+// The tilted template (`kl_template = "tilted"`, the default), symmetric under the loop's pseudo
+// two-fold. Built from the four 7PTQ chain C loops on the bead footing `rnatwine import` gives them
+// (no C1' -> COM map; loop-superposed, the 26 x 26 site distances averaged and embedded by
+// classical MDS with stress refinement), each stem's two welded pairs the model's own ideal A-form
+// unit (32.73 deg and 0.280 nm per step, radius 0.7553 nm, strand phase 81.39 deg, stagger -0.2732
+// nm). The two-fold is the 180-degree rotation about a line perpendicular to the kiss axis that
+// best maps each site onto its partner (rms 0.061 nm over the 26 sites): `Ik` <-> `J(7-k)` (pair k
+// onto pair 7-k, halves exchanged, as a loop declared the other way round reads), stem I <-> stem J
+// pair by pair and strand by strand, flank I 5' <-> flank J 5', flank I 3' <-> flank J 3'. Each
+// loop and flank site is the mean of itself and the two-fold image of its partner. Stem I sits at
+// the mean of 7PTQ's two stem tilts (11.94 and 18.91 -> 15.425 deg against the 12-site kiss axis,
+// read on the 3-pair stem axis, x the abutting kiss rung), its azimuth and roll the circular mean
+// of 7PTQ's stem I and the two-fold image of its stem J (-76.01 and -109.66 deg), its closing
+// pair's midpoint the mean of 7PTQ's two closing pairs' (the second carried by the two-fold); stem
+// J is the two-fold image of stem I. Frame: x along the two-fold, z the kiss axis (the
+// least-squares cylinder axis of the 12 loop sites before the averaging, rung 1 -> rung 6), origin
+// on the two-fold. The two-fold is then (x, y, z) -> (x, -y, -z) exactly: half J is that image of
+// half I, so every rest, angle and template a loop reads is the same whichever half a design
+// declares first.
+
+/// The 20 baked sites of the tilted template, nm, in the motif site order.
+pub const KL_MOTIF_TILTED_COM_SITES_NM: [[f64; 3]; N_SITES] = [
+    [-0.74215, -0.70052, -0.42422],
+    [-0.28690, -0.78740, -0.20134],
+    [0.11080, -0.63557, 0.04322],
+    [0.33294, -0.29539, 0.28177],
+    [0.39796, 0.13436, 0.53884],
+    [0.18734, 0.54413, 0.74768],
+    [0.18734, -0.54413, -0.74768],
+    [0.39796, -0.13436, -0.53884],
+    [0.33294, 0.29539, -0.28177],
+    [0.11080, 0.63557, -0.04322],
+    [-0.28690, 0.78740, 0.20134],
+    [-0.74215, 0.70052, 0.42422],
+    [-1.09719, -0.07414, 1.08520],
+    [-0.62613, 0.83064, 1.15051],
+    [-0.90629, -0.36764, 1.45530],
+    [-0.97632, 0.65192, 1.47452],
+    [-1.09719, 0.07414, -1.08520],
+    [-0.62613, -0.83064, -1.15051],
+    [-0.90629, 0.36764, -1.45530],
+    [-0.97632, -0.65192, -1.47452],
+];
+
+/// The six flank sites of the tilted template, nm (the import footing's, as its loop sites).
+pub const KL_MOTIF_TILTED_FLANK_COM_SITES_NM: [[f64; 3]; N_FLANK] = [
+    [-0.94918, -0.02785, 0.56301],
+    [-0.90900, -0.25895, 0.09444],
+    [-0.18448, 0.76586, 0.91434],
+    [-0.94918, 0.02785, -0.56301],
+    [-0.90900, 0.25895, -0.09444],
+    [-0.18448, -0.76586, -0.91434],
+];
+
+/// One geometry of the six-pair motif: its 20 baked sites and six flank sites, nm. Every rest,
+/// template and scoring reference of the motif is read from one geometry, never a mix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Geometry {
+    /// The 20 baked sites, in the motif site order.
+    pub sites: &'static [[f64; 3]; N_SITES],
+    /// The six flank sites, indices `N_SITES..N_SITES_EXT`.
+    pub flank: &'static [[f64; 3]; N_FLANK],
+}
+
+/// The deposited template: [`KL_MOTIF_COM_SITES_NM`] and [`KL_MOTIF_FLANK_COM_SITES_NM`]
+/// (`kl_template = "deposit"`, the legacy value).
+pub const DEPOSIT: Geometry =
+    Geometry { sites: &KL_MOTIF_COM_SITES_NM, flank: &KL_MOTIF_FLANK_COM_SITES_NM };
+
+/// The tilted template: [`KL_MOTIF_TILTED_COM_SITES_NM`] and
+/// [`KL_MOTIF_TILTED_FLANK_COM_SITES_NM`] (`kl_template = "tilted"`, the default).
+pub const TILTED: Geometry =
+    Geometry { sites: &KL_MOTIF_TILTED_COM_SITES_NM, flank: &KL_MOTIF_TILTED_FLANK_COM_SITES_NM };
+
+impl Geometry {
+    /// Position of extended site `a` (`0..N_SITES` baked, `N_SITES..N_SITES_EXT` flanks), nm.
+    #[must_use]
+    pub fn ext_site(&self, a: usize) -> [f64; 3] {
+        if a < N_SITES {
+            self.sites[a]
+        } else {
+            self.flank[a - N_SITES]
+        }
+    }
+
+    /// Distance between two extended sites, nm; equal to [`Geometry::site_dist`] for two baked
+    /// sites. Plain arithmetic, as `site_dist`.
+    #[must_use]
+    pub fn site_dist_ext(&self, a: usize, b: usize) -> f64 {
+        let (p, q) = (self.ext_site(a), self.ext_site(b));
+        let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    }
+
+    /// Distance between two baked sites, nm (plain arithmetic, no FMA).
+    #[must_use]
+    pub fn site_dist(&self, a: usize, b: usize) -> f64 {
+        let (p, q) = (self.sites[a], self.sites[b]);
+        let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    }
+
+    /// The 66-entry all-pairs cage over the 12 loop sites ([`loop_template`]'s order).
+    #[must_use]
+    pub fn loop_template(&self) -> Vec<TemplateEntry> {
+        loop_template_from(N_BP, |a, b| self.site_dist(a, b))
+    }
+
+    /// The 12 loop sites as a coordinate set, in pair order `(Ik, Jk)`.
+    fn loop_positions(&self) -> (Positions, Vec<(usize, usize)>) {
+        let rows: Vec<[f64; 3]> = self.sites[..N_LOOP].to_vec();
+        (Positions::from_rows(&rows), (0..N_BP).map(|k| (k, N_BP + k)).collect())
+    }
+
+    /// Cumulative twist profile under the formed test's own observable, degrees
+    /// ([`rung_angle_profile`]).
+    #[must_use]
+    pub fn rung_angle_profile(&self) -> [f64; N_BP] {
+        let (pos, pairs) = self.loop_positions();
+        let tw = kl_geometry(&pos, &pairs).twist_deg;
+        let mut out = [0.0; N_BP];
+        out.copy_from_slice(&tw);
+        out
+    }
+
+    /// Mean rung, nm - the formed-gap target on the motif path.
+    #[must_use]
+    pub fn rung_nm(&self) -> f64 {
+        (0..N_BP).map(|k| self.site_dist(k, N_BP + k)).sum::<f64>() / N_BP as f64
+    }
+
+    /// The 12 loop sites, centered, in the register term's row order (half I then half J).
+    #[must_use]
+    pub fn register_template(&self) -> Vec<[f64; 3]> {
+        centred(&self.sites[..N_LOOP])
     }
 }
 
-/// Distance between two extended motif sites on the center-of-mass footing, nm; equal to
+/// Centre-of-mass position of extended site `a` (`0..N_SITES` baked, `N_SITES..N_SITES_EXT`
+/// flanks) of the deposited template, nm.
+#[must_use]
+pub fn ext_site(a: usize) -> [f64; 3] {
+    DEPOSIT.ext_site(a)
+}
+
+/// [`ext_site`] of the tilted template.
+#[must_use]
+pub fn ext_site_tilted(a: usize) -> [f64; 3] {
+    TILTED.ext_site(a)
+}
+
+/// Distance between two extended motif sites of the deposited template, nm; equal to
 /// [`site_dist`] for two baked sites. Plain arithmetic, as `site_dist`.
 #[must_use]
 pub fn site_dist_ext(a: usize, b: usize) -> f64 {
-    let (p, q) = (ext_site(a), ext_site(b));
-    let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    DEPOSIT.site_dist_ext(a, b)
 }
 
-/// Distance between two motif sites on the center-of-mass footing, nm (plain arithmetic, no FMA).
+/// Distance between two motif sites of the deposited template, nm (plain arithmetic, no FMA).
 #[must_use]
 pub fn site_dist(a: usize, b: usize) -> f64 {
-    let (p, q) = (KL_MOTIF_COM_SITES_NM[a], KL_MOTIF_COM_SITES_NM[b]);
-    let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    DEPOSIT.site_dist(a, b)
 }
 
 /// Motif site index of loop site `(strand, k)`.
@@ -263,22 +406,18 @@ pub fn loop_template_from(n_bp: usize, dist: impl Fn(usize, usize) -> f64) -> Ve
     t
 }
 
-/// The 12 loop sites as a coordinate set, in pair order `(Ik, Jk)`.
-fn loop_positions() -> (Positions, Vec<(usize, usize)>) {
-    let rows: Vec<[f64; 3]> = KL_MOTIF_COM_SITES_NM[..N_LOOP].to_vec();
-    (Positions::from_rows(&rows), (0..N_BP).map(|k| (k, N_BP + k)).collect())
+/// [`loop_template`] of the tilted template.
+#[must_use]
+pub fn loop_template_tilted() -> Vec<TemplateEntry> {
+    TILTED.loop_template()
 }
 
-/// Cumulative twist profile of the motif under the formed test's own observable
+/// Cumulative twist profile of the deposited template under the formed test's own observable
 /// ([`kl_geometry`]'s unsigned rung angle), degrees: the reference a caged loop can
 /// actually reach.
 #[must_use]
 pub fn rung_angle_profile() -> [f64; N_BP] {
-    let (pos, pairs) = loop_positions();
-    let tw = kl_geometry(&pos, &pairs).twist_deg;
-    let mut out = [0.0; N_BP];
-    out.copy_from_slice(&tw);
-    out
+    DEPOSIT.rung_angle_profile()
 }
 
 /// [`rung_angle_profile`] as the library's entry and the formed test consume it.
@@ -287,16 +426,35 @@ pub fn twist_profile_deg() -> Vec<f64> {
     rung_angle_profile().to_vec()
 }
 
-/// Mean rung of the motif, nm - the formed-gap target on the motif path.
+/// [`twist_profile_deg`] of the tilted template.
 #[must_use]
-pub fn rung_nm() -> f64 {
-    (0..N_BP).map(|k| site_dist(k, N_BP + k)).sum::<f64>() / N_BP as f64
+pub fn twist_profile_deg_tilted() -> Vec<f64> {
+    TILTED.rung_angle_profile().to_vec()
 }
 
-/// The 12 loop sites, centered, in the register term's row order (half I then half J).
+/// Mean rung of the deposited template, nm - the formed-gap target on the motif path.
+#[must_use]
+pub fn rung_nm() -> f64 {
+    DEPOSIT.rung_nm()
+}
+
+/// [`rung_nm`] of the tilted template.
+#[must_use]
+pub fn rung_nm_tilted() -> f64 {
+    TILTED.rung_nm()
+}
+
+/// The deposited template's 12 loop sites, centered, in the register term's row order (half I
+/// then half J).
 #[must_use]
 pub fn register_template() -> Vec<[f64; 3]> {
-    centred(&KL_MOTIF_COM_SITES_NM[..N_LOOP])
+    DEPOSIT.register_template()
+}
+
+/// [`register_template`] of the tilted template.
+#[must_use]
+pub fn register_template_tilted() -> Vec<[f64; 3]> {
+    TILTED.register_template()
 }
 
 /// `rows` with their centroid subtracted; the register and pose terms' template form.
@@ -471,9 +629,38 @@ pub fn motif_angle(site: impl Fn(usize) -> [f64; 3], a: usize, b: usize, c: usiz
 /// Every cage edge over the extended sites the loop and weld cages did not append, for one
 /// loop: all pairs touching a flank site, plus the covalent steps between two motif sites
 /// (returned in `covalent_rested`; the caller rests their backbone edge on the motif
-/// distance). `k` is the closing-restraint stiffness.
+/// distance). `k` is the closing-restraint stiffness. Rests from the deposited template.
 #[must_use]
 pub fn flank_edges(
+    key: &str,
+    kl_pairs: &[(usize, usize)],
+    pairs: &[(usize, usize)],
+    have: &HashSet<(usize, usize)>,
+    covalent: &HashSet<(usize, usize)>,
+    k: f64,
+    max_gap: usize,
+) -> (Vec<KlEdge>, FlankCageReport) {
+    flank_edges_on(&DEPOSIT, key, kl_pairs, pairs, have, covalent, k, max_gap)
+}
+
+/// [`flank_edges`] with rests from the tilted template.
+#[must_use]
+pub fn flank_edges_tilted(
+    key: &str,
+    kl_pairs: &[(usize, usize)],
+    pairs: &[(usize, usize)],
+    have: &HashSet<(usize, usize)>,
+    covalent: &HashSet<(usize, usize)>,
+    k: f64,
+    max_gap: usize,
+) -> (Vec<KlEdge>, FlankCageReport) {
+    flank_edges_on(&TILTED, key, kl_pairs, pairs, have, covalent, k, max_gap)
+}
+
+/// [`flank_edges`] on geometry `g`.
+#[allow(clippy::too_many_arguments)]
+fn flank_edges_on(
+    g: &Geometry,
     key: &str,
     kl_pairs: &[(usize, usize)],
     pairs: &[(usize, usize)],
@@ -508,7 +695,7 @@ pub fn flank_edges(
     nt.extend(stems.iter().copied());
     nt.extend(flanks.iter().copied());
     let new =
-        ext_cage_edges(&nt, N_SITES, have, covalent, |a, b| (site_dist_ext(a, b), k), &mut rep);
+        ext_cage_edges(&nt, N_SITES, have, covalent, |a, b| (g.site_dist_ext(a, b), k), &mut rep);
     rep.sites = nt;
     if new.is_empty() && rep.n_flank_sites == 0 {
         rep.skipped = Some("no flank nucleotide in the motif's context on either side".into());
@@ -582,9 +769,35 @@ pub struct WeldCageReport {
 /// Every edge of the 20-site cage that involves a stem site, for one loop: loop-to-loop edges
 /// are the loop template's, and edges already on the model (`have`, normalized) are skipped
 /// so a stem's own edges keep their built rests. Rest lengths are motif distances; `k` is the
-/// closing-restraint stiffness.
+/// closing-restraint stiffness. Rests from the deposited template.
 #[must_use]
 pub fn weld_edges(
+    key: &str,
+    kl_pairs: &[(usize, usize)],
+    pairs: &[(usize, usize)],
+    have: &HashSet<(usize, usize)>,
+    k: f64,
+    max_gap: usize,
+) -> (Vec<KlEdge>, WeldCageReport) {
+    weld_edges_on(&DEPOSIT, key, kl_pairs, pairs, have, k, max_gap)
+}
+
+/// [`weld_edges`] with rests from the tilted template.
+#[must_use]
+pub fn weld_edges_tilted(
+    key: &str,
+    kl_pairs: &[(usize, usize)],
+    pairs: &[(usize, usize)],
+    have: &HashSet<(usize, usize)>,
+    k: f64,
+    max_gap: usize,
+) -> (Vec<KlEdge>, WeldCageReport) {
+    weld_edges_on(&TILTED, key, kl_pairs, pairs, have, k, max_gap)
+}
+
+/// [`weld_edges`] on geometry `g`.
+fn weld_edges_on(
+    g: &Geometry,
     key: &str,
     kl_pairs: &[(usize, usize)],
     pairs: &[(usize, usize)],
@@ -628,7 +841,7 @@ pub fn weld_edges(
         if u == v || !seen.insert(key) {
             return;
         }
-        new.push(KlEdge { u, v, rest_nm: site_dist(a, b), k });
+        new.push(KlEdge { u, v, rest_nm: g.site_dist(a, b), k });
     };
     for s in N_LOOP..N_SITES {
         for l in 0..N_LOOP {
@@ -700,13 +913,27 @@ pub struct LoopRefs<'a> {
 }
 
 impl KlMotifRefs {
-    /// The default entry's references, with no per-loop sets and no weld reports yet.
+    /// The deposited template's references, with no per-loop sets and no weld reports yet.
     #[must_use]
     pub fn new() -> Self {
         Self {
             twist_profile_deg: rung_angle_profile().to_vec(),
             rung_nm: rung_nm(),
             register_template: register_template(),
+            loops: BTreeMap::new(),
+            welds: Vec::new(),
+            flanks: Vec::new(),
+        }
+    }
+
+    /// The references of a build's default entry (`refs`, its [`MotifRefs`]: the six-pair
+    /// entry of the template in force), with no per-loop sets and no weld reports yet.
+    #[must_use]
+    pub fn with_default(refs: MotifRefs) -> Self {
+        Self {
+            twist_profile_deg: refs.twist_profile_deg,
+            rung_nm: refs.rung_nm,
+            register_template: refs.register_template,
             loops: BTreeMap::new(),
             welds: Vec::new(),
             flanks: Vec::new(),

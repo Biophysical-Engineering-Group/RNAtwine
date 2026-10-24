@@ -376,3 +376,178 @@ fn the_flank_cage_completes_the_twenty_six_site_cage_and_rests_the_covalent_step
     assert!(none.is_empty() && rep.covalent_rested.is_empty());
     assert!(rep.skipped.as_deref().is_some_and(|s| s.contains("5 pairs")));
 }
+
+// ─── the tilted template (`kl_template`, the default) ───────────────────────
+
+/// The six distances among a stem's four welded sites on geometry `g`, ascending.
+fn unit_distances(g: &Geometry, closing: (usize, usize), second: (usize, usize)) -> Vec<f64> {
+    let s = [closing.0, closing.1, second.0, second.1];
+    let mut d: Vec<f64> = Vec::new();
+    for a in 0..4 {
+        for b in a + 1..4 {
+            d.push(g.site_dist(s[a], s[b]));
+        }
+    }
+    d.sort_by(f64::total_cmp);
+    d
+}
+
+#[test]
+fn the_tilted_stems_are_the_models_own_a_form_unit() {
+    // Two pairs of the model's ideal A-form helix (32.73 deg and 0.280 nm per step, radius
+    // 0.7553 nm, strand phase 81.39 deg, stagger -0.2732 nm), placed rigidly: the six distances
+    // among each stem's four welded sites are the unit's, to the constants' five decimals.
+    let (r, rise, phase, stagger) = (0.7553_f64, 0.280_f64, 81.39_f64.to_radians(), -0.2732_f64);
+    let site = |strand: usize, k: usize| {
+        let om = 32.73_f64.to_radians() * k as f64 + if strand == 1 { phase } else { 0.0 };
+        let z = rise * k as f64 + if strand == 1 { stagger } else { 0.0 };
+        [r * om.cos(), r * om.sin(), z]
+    };
+    let p = [site(0, 0), site(1, 0), site(0, 1), site(1, 1)];
+    let mut want: Vec<f64> = Vec::new();
+    for a in 0..4 {
+        for b in a + 1..4 {
+            let d = [p[b][0] - p[a][0], p[b][1] - p[a][1], p[b][2] - p[a][2]];
+            want.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+        }
+    }
+    want.sort_by(f64::total_cmp);
+    for (closing, second) in [(STEM_I_CLOSING, STEM_I_SECOND), (STEM_J_CLOSING, STEM_J_SECOND)] {
+        let got = unit_distances(&TILTED, closing, second);
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w).abs() < 1e-4, "stem at {closing:?}: {got:?} against {want:?}");
+        }
+        // The deposited template's stems are the deposit's own pairs through the footing map,
+        // 0.04 nm off the model's unit.
+        let dep = unit_distances(&DEPOSIT, closing, second);
+        assert!(dep.iter().zip(&want).any(|(g, w)| (g - w).abs() > 0.03), "{dep:?}");
+    }
+}
+
+/// The extended site the loop's two-fold carries site `a` onto: `Ik` <-> `J(7-k)` (pair k onto
+/// pair 7-k, halves exchanged, as a loop declared the other way round reads), stem I <-> stem J
+/// pair by pair and strand by strand, flank I 5' <-> flank J 5', flank I 3' <-> flank J 3'.
+fn two_fold_partner(a: usize) -> usize {
+    match a {
+        0..=5 => N_BP + (N_BP - 1 - a),
+        6..=11 => N_BP - 1 - (a - N_BP),
+        12..=15 => a + 4,
+        16..=19 => a - 4,
+        20..=22 => a + 3,
+        _ => a - 3,
+    }
+}
+
+#[test]
+fn the_tilted_template_is_its_own_two_fold_image() {
+    // Half J is half I turned 180 degrees about x, to the bit: every distance, and so every
+    // rest the loop's cage, welds and flank steps read, is the same from either half.
+    assert_eq!(
+        (0..N_SITES_EXT).map(two_fold_partner).map(two_fold_partner).collect::<Vec<_>>(),
+        (0..N_SITES_EXT).collect::<Vec<_>>()
+    );
+    for a in 0..N_SITES_EXT {
+        let (p, q) = (TILTED.ext_site(a), TILTED.ext_site(two_fold_partner(a)));
+        assert_eq!(q, [p[0], -p[1], -p[2]], "site {a}");
+        for b in 0..N_SITES_EXT {
+            let (pa, pb) = (two_fold_partner(a), two_fold_partner(b));
+            assert_eq!(
+                TILTED.site_dist_ext(a, b).to_bits(),
+                TILTED.site_dist_ext(pa, pb).to_bits(),
+                "{a}-{b} against {pa}-{pb}"
+            );
+        }
+    }
+    // The two stems therefore lean alike; the deposited template's do not.
+    let lean = |g: &Geometry, c: (usize, usize), s: (usize, usize), loop_end: usize| {
+        let mid = |x: (usize, usize)| {
+            let (p, q) = (g.ext_site(x.0), g.ext_site(x.1));
+            [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, (p[2] + q[2]) / 2.0]
+        };
+        let (m0, m1, e) = (mid(c), mid(s), g.ext_site(loop_end));
+        let (u, v) = (
+            [m1[0] - m0[0], m1[1] - m0[1], m1[2] - m0[2]],
+            [m0[0] - e[0], m0[1] - e[1], m0[2] - e[2]],
+        );
+        let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        let n = |w: [f64; 3]| (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        dot / (n(u) * n(v))
+    };
+    let i = lean(&TILTED, STEM_I_CLOSING, STEM_I_SECOND, N_BP - 1);
+    let j = lean(&TILTED, STEM_J_CLOSING, STEM_J_SECOND, N_BP);
+    assert_eq!(i.to_bits(), j.to_bits());
+    let (di, dj) = (
+        lean(&DEPOSIT, STEM_I_CLOSING, STEM_I_SECOND, N_BP - 1),
+        lean(&DEPOSIT, STEM_J_CLOSING, STEM_J_SECOND, N_BP),
+    );
+    assert!((di - dj).abs() > 1e-3, "{di} {dj}");
+}
+
+#[test]
+fn every_reference_of_a_geometry_comes_from_its_own_sites() {
+    for g in [DEPOSIT, TILTED] {
+        for e in g.loop_template() {
+            let (a, b) = (loop_site(e.a.0, e.a.1), loop_site(e.b.0, e.b.1));
+            assert_eq!(e.rest_nm, g.site_dist(a, b));
+        }
+        assert_eq!(g.register_template(), centred(&g.sites[..N_LOOP]));
+        let rung = (0..N_BP).map(|k| g.site_dist(k, N_BP + k)).sum::<f64>() / N_BP as f64;
+        assert_eq!(g.rung_nm(), rung);
+        for k in 0..N_FLANK {
+            assert_eq!(g.ext_site(N_SITES + k), g.flank[k]);
+        }
+        for a in 0..N_SITES {
+            for b in 0..N_SITES {
+                assert_eq!(g.site_dist_ext(a, b), g.site_dist(a, b));
+            }
+        }
+    }
+    // The free functions read the deposited template; the `_tilted` twins the tilted one.
+    assert_eq!(loop_template(), DEPOSIT.loop_template());
+    assert_eq!(register_template(), DEPOSIT.register_template());
+    assert_eq!(rung_nm(), DEPOSIT.rung_nm());
+    assert_eq!(site_dist_ext(3, N_SITES + 1), DEPOSIT.site_dist_ext(3, N_SITES + 1));
+    assert_eq!(loop_template_tilted(), TILTED.loop_template());
+    assert_eq!(register_template_tilted(), TILTED.register_template());
+    assert_eq!(rung_nm_tilted(), TILTED.rung_nm());
+    assert_eq!(twist_profile_deg_tilted(), TILTED.rung_angle_profile().to_vec());
+    assert_eq!(ext_site_tilted(N_SITES + 2), TILTED.flank[2]);
+    let r = KlMotifRefs::with_default(crate::model::kl_library::KL_TILTED_ENTRY.refs());
+    assert_eq!(
+        (r.twist_profile_deg, r.rung_nm, r.register_template),
+        (twist_profile_deg_tilted(), rung_nm_tilted(), register_template_tilted())
+    );
+    assert_eq!(
+        KlMotifRefs::with_default(crate::model::kl_library::default_entry().refs()),
+        KlMotifRefs::new()
+    );
+}
+
+#[test]
+fn the_tilted_weld_and_flank_cages_rest_on_the_tilted_sites() {
+    // The same edges as the deposited template's, each at the tilted distance of its two sites.
+    let (kl, pairs) = hairpin_layout();
+    let have: HashSet<(usize, usize)> = HashSet::new();
+    let (dep, _) = weld_edges("0_1", &kl, &pairs, &have, K_KL_PHYSICAL, KL_STEM_MAX_GAP);
+    let (til, rep) = weld_edges_tilted("0_1", &kl, &pairs, &have, K_KL_PHYSICAL, KL_STEM_MAX_GAP);
+    assert_eq!(rep.skipped, None);
+    assert_eq!(dep.len(), til.len());
+    for (d, t) in dep.iter().zip(&til) {
+        assert_eq!((d.u, d.v, d.k), (t.u, t.v, t.k));
+    }
+    let w = til.iter().find(|e| (e.u, e.v) == (306, 308)).expect("I6 to SI1_3");
+    assert_eq!(w.rest_nm, TILTED.site_dist(5, STEM_I_CLOSING.1));
+    assert!(dep.iter().zip(&til).any(|(d, t)| (d.rest_nm - t.rest_nm).abs() > 0.01));
+
+    let (kl, pairs) = flank_layout();
+    let covalent: HashSet<(usize, usize)> = HashSet::new();
+    let (dep, _) = flank_edges("0_1", &kl, &pairs, &have, &covalent, 1.0, KL_STEM_MAX_GAP);
+    let (til, rep) = flank_edges_tilted("0_1", &kl, &pairs, &have, &covalent, 1.0, KL_STEM_MAX_GAP);
+    assert!(rep.n_flank_sites > 0, "{rep:?}");
+    assert_eq!(dep.len(), til.len());
+    let site_of = |n: usize| rep.sites.iter().position(|&s| s == Some(n)).expect("a motif site");
+    for (d, t) in dep.iter().zip(&til) {
+        assert_eq!((d.u, d.v), (t.u, t.v));
+        assert_eq!(t.rest_nm, TILTED.site_dist_ext(site_of(t.u), site_of(t.v)));
+    }
+}

@@ -1240,16 +1240,34 @@ fn a_seated_joins_own_contacts_are_not_overlap() {
     let pos = Positions::from_rows(&rows);
     let all = start_overlap(&pos, &[], &lay(&pos, 20), &[]);
     assert_eq!(all, vec![((0, 1), 4)], "the four facing sites, nothing diagonal");
-    let join =
-        JoinHalves { fwd: (9, 10), rev: (29, 30), fwd_nick: Vec::new(), rev_nick: Vec::new() };
+    let join = JoinHalves {
+        fwd: (9, 10),
+        rev: (29, 30),
+        fwd_nick: Vec::new(),
+        rev_nick: Vec::new(),
+        fwd_motif: Vec::new(),
+        rev_motif: Vec::new(),
+        motif_sites: Vec::new(),
+        motif_loop: 0,
+        motif_helices: Vec::new(),
+    };
     assert!(join.owns(8, 28) && join.owns(31, 11), "the halves widened by the motif flanks");
     assert!(!join.owns(8, 34) && !join.owns(5, 29));
     assert!(
         start_overlap(&pos, &[], &lay(&pos, 20), &[join]).is_empty(),
         "every contact is the join's own"
     );
-    let narrow =
-        JoinHalves { fwd: (14, 15), rev: (34, 35), fwd_nick: Vec::new(), rev_nick: Vec::new() };
+    let narrow = JoinHalves {
+        fwd: (14, 15),
+        rev: (34, 35),
+        fwd_nick: Vec::new(),
+        rev_nick: Vec::new(),
+        fwd_motif: Vec::new(),
+        rev_motif: Vec::new(),
+        motif_sites: Vec::new(),
+        motif_loop: 0,
+        motif_helices: Vec::new(),
+    };
     assert_eq!(
         start_overlap(&pos, &[], &lay(&pos, 20), &[narrow]),
         all,
@@ -1752,4 +1770,35 @@ fn an_assembly_reports_the_contacts_inside_one_copy_beside_its_start_overlap() {
         Some(0..c.pos_built.len() / 2),
     );
     assert_eq!(n == 0, lines[tile_at.unwrap()].contains("no hard contact"), "{lines:?}");
+}
+
+/// [`fixture`] with one declared loop `"x"` of six pairs (0-5 with 14-19), the length the
+/// six-pair KL entry describes, and the same two stem pairs.
+fn fixture_six() -> CaseInputs {
+    let mut f = fixture();
+    let x = KissingLoop::from_ranges("x", (0, 5), (14, 19), -10.0, 1.0);
+    let mut pairs: Vec<(usize, usize)> = vec![(7, 12), (8, 11)];
+    pairs.extend(x.pairs.iter().map(|&(a, b)| (a.min(b), a.max(b))));
+    pairs.sort_unstable();
+    f.pairs = pairs;
+    f.pkf.kissing_loops = vec![x];
+    f
+}
+
+#[test]
+fn a_six_pair_join_is_placed_on_the_kl_template_its_cage_rests_on() {
+    // The placement fits each copy onto the partner half of the join's motif: under
+    // `kl_template` the same geometry the build cages the loop on, so a copy starts where the
+    // cage holds it (the tilted template by default, the deposited one under its legacy value).
+    use crate::model::kl_library::KlTemplate;
+    let base = fixture_six();
+    let target = |t: KlTemplate| {
+        let popts = PlacementOptions { kl_template: t, ..PlacementOptions::default() };
+        let (_, plan) = replicate(&base, &ring(5), popts).expect("a ring");
+        assert_eq!(plan.closure.len(), 1, "a five-ring closes on exactly one join");
+        plan.closure[0].target_rung_nm
+    };
+    assert_eq!(PlacementOptions::default().kl_template, KlTemplate::Tilted);
+    assert_eq!(target(KlTemplate::Tilted), crate::model::kl_motif::rung_nm_tilted());
+    assert_eq!(target(KlTemplate::Deposit), crate::model::kl_motif::rung_nm());
 }

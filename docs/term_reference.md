@@ -391,6 +391,39 @@ the loop frame although their stems tilt 10-13 deg off the loop axis, a misplace
 ~0.02 nm, below the deposit's per-site uncertainty at the weld. Why the motif is on the COM
 footing: [physics.md](physics.md).
 
+**The tilted template** (`kl_template`, default `tilted`; `deposit`, the legacy value, is the
+footing-mapped template above). The footing map puts the 7PTQ stems on the wrong helix
+(radius 0.781 nm, strand phase 77.8 deg, stagger -0.292 nm, against 0.734 / 82.9 / -0.264 on
+the beads `rnatwine import` gives the deposit and 0.748 / 82.8 / -0.253 for the model's own
+helix; 0.079 nm per site), since it was calibrated on distances, which do not pin the three
+apart. The tilted template (`kl_motif::TILTED`, `KL_MOTIF_TILTED_COM_SITES_NM`,
+`KL_MOTIF_TILTED_FLANK_COM_SITES_NM`) reads the same four loops on the import's bead footing:
+loop-superposed, the 26 x 26 site distances averaged and embedded (classical MDS, stress rms
+0.0014 nm), then made exactly symmetric under the loop's pseudo two-fold: the 180-degree
+rotation about a line perpendicular to the kiss axis that best maps each site onto its partner,
+`Ik` <-> `J(7-k)` (pair k onto pair 7-k, halves exchanged), stem I <-> stem J, flank I 5' <->
+flank J 5' and flank I 3' <-> flank J 3' (rms 0.061 nm over the 26 sites; flank 0.033). Each
+loop and flank site is the mean of itself and the two-fold image of its partner. Each stem's two
+welded pairs are the model's own ideal A-form unit, placed rigidly at one tilt against the kiss
+axis, the mean of 7PTQ's two (11.94 and 18.91 -> 15.425 deg), stem I's azimuth and roll the
+circular mean of 7PTQ's stem I and the two-fold image of its stem J (-76.01 and -109.66 deg),
+stem J the two-fold image of stem I. In the template's frame (x the two-fold, z the kiss axis)
+the two-fold is (x, y, z) -> (x, -y, -z) to the bit, so every rest, angle and template reads the
+same from either half; a six-pair loop on it is read from its lower-numbered half, so the build
+(the loop's capsules, laid from its first pair, and every cage and sum in pair order) and the
+relaxed coordinates do not depend on which half a design declares first (the deposited template
+reads each loop as declared). The weld then holds each stem where the deposit has it, on the
+model's helix, without straining the stem's own steps. Against the deposited template: loop
+distances within 0.112 nm (mean 0.046), rung 1.004 nm (1.029), welds I6-SI1_3 0.952, J6-SI1_3
+0.747, I6-SI1_5 1.465, J6-SI1_5 1.078 nm (1.001 / 0.787 / 1.535 / 1.104), stem J's the same.
+Fitted to each 7PTQ loop (loop sites superposed, rms over the 20 sites) it gives 0.073 nm in
+either labelling of the halves (deposited template 0.090 / 0.094). One geometry serves
+every reader of a six-pair loop (loop, weld and flank cages, the bend retarget, register and
+pose templates, the formed test, and an assembly's placement, which fits each copy onto the
+partner half of the same geometry): the library's six-pair entry is `KL_TILTED_ENTRY` under
+`tilted` (`kl_library::in_force`). The bKL motif keeps its own footing-mapped sites
+(`BKL_MOTIF_COM_SITES_NM`, the same map; not changed).
+
 **The loop cage** (`loop_template`). `kl_template_source = "motif"` applies the all-pairs
 cage over the 12 loop sites (66 entries: rungs, the A/B diagonals per step, the remaining
 cross-half pairs, the intra-half pairs) at the closing stiffness (`k_kl`, `K_KL_PHYSICAL`)
@@ -1091,17 +1124,46 @@ synthetic helix index).
   Coaxial chains are walked, and loops bridged, inside each copy only
   (`coaxstack::coax_chains_in_units`): two consecutive indices in different copies are no stack,
   and no chain runs from copy to copy, so no group exempts one copy's capsules from another's.
-  Between copies the declared joins decide. A pair the join defines is floored at its
-  separation on the join's seat (`assembly::JoinPlan::seat_nm`: the one copy's rows moved to
-  where the join's motif seats them on the other's): two helix capsules, each of one copy, that
-  hold the two sides of one join (`JoinHalves::owns`: its halves, `JOIN_CONTACT_FLANK_NT` flanks
-  and nick partners), which are the helices stacked across it, and a pair with a joined loop's
-  interface capsule (one covering two copies a join connects). A free-strand capsule of one copy
-  against another copy's capsule takes the full contact distance, at a join as anywhere: the
-  seat places a flank where the drawn tile has it, which the join does not define. Every other
-  pair between copies takes its full contact distance, as
-  a floor read from any arrangement of two copies would make their overlap free
-  (`CapsuleContact::between_copies`, the report's `capsule floors` line).
+  Between copies the declared joins decide: every join seats its own motif. A pair the join
+  defines is floored at its separation on the join's seat less `FLOOR_MARGIN_NM`
+  (`assembly::JoinPlan::seat_nm`: the one copy's rows moved to where the join's motif seats
+  them on the other's; a bKL join is placed and seated on the bKL motif, `bkl_motif`, as the
+  build cages it): two capsules, each of one copy, that hold the two sides of one join
+  (`JoinHalves::owns`: its halves, `JOIN_CONTACT_FLANK_NT` flanks, nick partners and its motif
+  footprint), a helix capsule by any nucleotide of a side and a free-strand or motif capsule by
+  a nucleotide of the join's motif footprint, and a pair with a joined loop's interface capsule (one
+  covering two copies a join connects), read on the seat of the join that capsule belongs to:
+  the one whose two halves it holds (`JoinHalves::owns` on a nucleotide of each copy), else the
+  first join between its copies. A pair more than one join holds takes the larger of their
+  seated separations, whatever order the joins are listed in
+  (`bkl_joins_floor_their_contacts_alike_in_either_order`). The motif footprint
+  (`RelaxationCase::motif_footprint`, per caged loop under the motif template; none for an
+  A-form or duplex-register join) is every nucleotide the motif in force has a site for: the
+  loop, the abutting helices' terminal pairs and the flanks (a bKL's B, C5, C3 and `fI_5a`,
+  `fI_5b`, `fI_3`, `fJ_3`; a six-pair KL's stems I and J and its flanks; KL120 and aKL as their
+  entries carry). On the seat the footprint stands on the motif's own geometry: the motif's
+  sites, fitted on the seated loop, replace the drawn ones, and each abutting helix (its stacked
+  run of design pairs) follows its terminal pairs' sites rigidly. So the floor of a contact the
+  motif holds is the motif's separation, not the drawn tile's: on the drawn seat of the
+  CZB12b11 cage the hairpin's 5' linker sat 1.70 / 1.76 nm from the partner copy's C5 stem,
+  past the 1.30 nm full distance, while the motif holds it 0.45 / 0.75 nm from the C5 axis
+  (`a_bkl_motifs_own_geometry_scores_zero_capsule_at_its_seat`). A free-strand capsule over a
+  flank the motif does not place (a duplex-register or A-form join's, which has no footprint
+  beyond its halves) keeps the full distance: its seat is the drawn tile's, and floored there
+  the TO1-2 antiprism's sticky-end termini of the two squares closed to 0.20-0.44 nm (10 and 11
+  hard clashes from the hs and hier starts, against 1 and 0). Before 2026-10-23 only two
+  helix capsules held a join's sides, a free-strand capsule over a join's flank took the full
+  distance, a bKL join was placed on the six-pair KL entry, and a pair took the first join
+  listed; once the coaxial chains were read per copy (above) the motif's own contacts were
+  priced in full (relaxed capsule 1,572.7 pN nm on the CZB12b11 cage, 7,542.6 on the LZB13
+  chain of 23; 0.94 and 3.6 now). Read on the first join between the
+  copies whatever the capsule (before 2026-10-23), a mutual clasp's two interfaces were floored
+  on one join's seat, the C2 images apart, and the type-2 dimer's symmetric solve stalled on the
+  antisymmetric remainder
+  (`an_interface_capsule_is_floored_at_its_own_joins_seat_in_whatever_order_the_joins_come`).
+  Every other pair between copies takes its full contact distance, as a floor read from any
+  arrangement of two copies would make their overlap free (`CapsuleContact::between_copies`,
+  the report's `capsule floors` line).
 
 **Caged-motif envelopes (`motif_capsule`, off).** A caged motif is not a helix, so it is
 covered only by free-strand capsules, which inherit the coaxial chain of the helix they

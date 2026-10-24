@@ -596,8 +596,8 @@ pub struct CapsuleContact {
     /// How many pairs between copies were floored at a declared join's seat
     /// ([`CapsuleContact::between_copies`]).
     pub n_seated_between_copies: usize,
-    /// How many pairs between copies were two helix capsules holding a declared join's two
-    /// sides, read at its seat ([`CapsuleContact::between_copies`]).
+    /// How many pairs between copies were two one-copy capsules holding a declared join's two
+    /// sides (motif footprint included), read at its seat ([`CapsuleContact::between_copies`]).
     pub n_join_contacts: usize,
     pub n_strand_caps: usize,
     /// Capsules over helices (and kissing-loop pseudo-segments), the first this many: the
@@ -629,13 +629,20 @@ impl CapsuleContact {
     /// between two copies a join connects is floored at its separation with the one copy seated
     /// on the other by that join (`joins`: each inter-copy join's halves, its copies and the seat
     /// taking the second copy's built rows to the first's frame,
-    /// [`crate::model::assembly::JoinPlan::seat_nm`]) when it is two helix capsules, each of one
-    /// copy, holding the join's two sides ([`JoinHalves::owns`]: its halves, flanks and nick
-    /// partners), the helices stacked across the join, or when it holds the joined loop's
-    /// interface capsule (one covering nucleotides of both copies). Every other pair between
-    /// copies, a free-strand capsule over a join's flank included, takes its full contact
-    /// distance `r_a + r_b`: a floor read from any arrangement of two copies would make their
-    /// overlap there free. Returns how many floors it changed from the placement's.
+    /// [`crate::model::assembly::JoinPlan::seat_nm`], placed on the join's own motif) when its
+    /// two capsules, each of one copy, hold the join's two sides ([`JoinHalves::owns`]: its
+    /// halves, flanks, nick partners and motif footprint: every contact the join's motif
+    /// holds), a helix capsule by any nucleotide of a side and a free-strand or motif capsule by
+    /// a nucleotide of the join's motif footprint (a flank strand the motif does not place, as a
+    /// duplex join's, keeps the full distance: the seat leaves it where the drawn tile has it),
+    /// or when it holds the joined loop's interface
+    /// capsule (one covering nucleotides of both copies), read at the seat of the join that
+    /// capsule belongs to (the one whose two halves it holds; the first join between its copies
+    /// only when none does). A pair more than one join holds takes the larger of their seated
+    /// separations, whatever order the joins are listed in. Every other pair between copies
+    /// takes its full contact distance `r_a + r_b`: a floor read from any arrangement of two
+    /// copies would make their overlap there free. Returns how many floors it changed from the
+    /// placement's.
     ///
     /// [`JoinHalves::owns`]: crate::model::assembly::JoinHalves::owns
     pub fn between_copies(
@@ -651,10 +658,53 @@ impl CapsuleContact {
         let copies_of = |c: usize| -> BTreeSet<usize> {
             self.data.cap_nt[c].iter().map(|&i| layout.copy_of(i)).collect()
         };
-        // The first join whose two sides capsules `a` and `b` hold, one each.
-        let owner = |a: usize, b: usize| {
-            let (na, nb) = (&self.data.cap_nt[a], &self.data.cap_nt[b]);
-            joins.iter().position(|(h, _)| na.iter().any(|&i| nb.iter().any(|&j| h.owns(i, j))))
+        // Each capsule's join sides: (join, fwd side?) for every join one of whose sides
+        // ([`JoinHalves::side`]: half, flanks, nick partners and motif footprint) it holds.
+        let mut side_of: std::collections::BTreeMap<usize, Vec<(usize, bool)>> =
+            std::collections::BTreeMap::new();
+        for (s, (h, _)) in joins.iter().enumerate() {
+            for fwd_side in [true, false] {
+                for x in h.side(fwd_side) {
+                    side_of.entry(x).or_default().push((s, fwd_side));
+                }
+            }
+        }
+        // The same over each join's motif footprint only: what the motif places on its seat.
+        let mut motif_side_of: std::collections::BTreeMap<usize, Vec<(usize, bool)>> =
+            std::collections::BTreeMap::new();
+        for (s, (h, _)) in joins.iter().enumerate() {
+            for (fwd_side, nts) in [(true, &h.fwd_motif), (false, &h.rev_motif)] {
+                for &x in nts {
+                    motif_side_of.entry(x).or_default().push((s, fwd_side));
+                }
+            }
+        }
+        // A helix capsule holds a side by any of its nucleotides; a free-strand or motif capsule
+        // only by a motif site, where the join's motif defines its geometry.
+        let sides = |c: usize| -> BTreeSet<(usize, bool)> {
+            let by = if c < self.n_helix_caps { &side_of } else { &motif_side_of };
+            self.data.cap_nt[c].iter().filter_map(|i| by.get(i)).flatten().copied().collect()
+        };
+        // Every join whose two sides capsules `a` and `b` hold, one each: the join's own
+        // contact, read at its seat. Never the listing order of the joins.
+        let owners = |a: usize, b: usize| -> Vec<usize> {
+            let (sa, sb) = (sides(a), sides(b));
+            let mut out: Vec<usize> =
+                sa.iter().filter(|&&(s, f)| sb.contains(&(s, !f))).map(|&(s, _)| s).collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        // The join an interface capsule belongs to: the one whose two halves it holds, one
+        // nucleotide of each copy. Never the listing order of the joins: two joins between the
+        // same two copies (a mutual clasp) each floor their own loop's interface.
+        let interface_owner = |c: usize| {
+            let n = &self.data.cap_nt[c];
+            joins.iter().position(|(h, _)| {
+                n.iter().any(|&i| {
+                    n.iter().any(|&j| layout.copy_of(i) != layout.copy_of(j) && h.owns(i, j))
+                })
+            })
         };
         // Each join's seated geometry: the second copy's rows moved onto the first, the nodes
         // read there; built once per join, when a pair needs it.
@@ -670,45 +720,96 @@ impl CapsuleContact {
             let full = self.data.radius[a] + self.data.radius[b];
             let single = copies_of(a).len() == 1 && copies_of(b).len() == 1;
             let interface = !single;
-            let helices = a < self.n_helix_caps && b < self.n_helix_caps;
-            // The join that defines the pair: for two helix capsules, the join whose own contact
-            // they are (the helices stacked across it); for a pair with an interface capsule,
-            // the first join between its two copies. A free-strand or motif capsule of one copy
-            // against another copy's takes the full distance, a join's flanks included.
-            let seat = if single {
-                owner(a, b).filter(|_| helices).inspect(|_| own += 1)
+            // The joins that define the pair: for two one-copy capsules, every join whose own
+            // contact they are (its two sides, motif footprint included; a free-strand or motif
+            // capsule by a motif site); for a pair with an interface capsule, the join that capsule belongs to (both,
+            // for two interface capsules of different joins), else the first join between its two
+            // copies. Any other pair between copies takes the full distance.
+            let seats: Vec<usize> = if single {
+                let s = owners(a, b);
+                own += usize::from(!s.is_empty());
+                s
             } else if interface && ks.len() == 2 {
-                joins.iter().position(|(_, (p, q, _))| p != q && ks.contains(p) && ks.contains(q))
+                let between = |s: &usize| {
+                    let (_, (p, q, _)) = &joins[*s];
+                    p != q && ks.contains(p) && ks.contains(q)
+                };
+                let mut s: Vec<usize> = [a, b]
+                    .into_iter()
+                    .filter(|&c| copies_of(c).len() > 1)
+                    .filter_map(&interface_owner)
+                    .filter(between)
+                    .collect();
+                s.sort_unstable();
+                s.dedup();
+                if s.is_empty() {
+                    s.extend((0..joins.len()).find(between));
+                }
+                s
             } else {
-                None
+                Vec::new()
             };
-            let rest = match seat {
-                Some(s) => {
+            let rest = if seats.is_empty() {
+                full
+            } else {
+                let mut d = f64::NEG_INFINITY;
+                for &s in &seats {
                     let nodes = seated[s].get_or_insert_with(|| {
-                        let (_, (_, q, pose)) = joins[s];
-                        let rows: Vec<Vec3> = (0..pos0.len())
+                        let (h, (_, q, pose)) = &joins[s];
+                        let mut rows: Vec<Vec3> = (0..pos0.len())
                             .map(|x| {
                                 let p = pos0.row(x);
-                                if layout.copy_of(x) == q {
+                                if layout.copy_of(x) == *q {
                                     add(crate::linalg::mat_vec(&pose.0, p), pose.1)
                                 } else {
                                     p
                                 }
                             })
                             .collect();
+                        // The join's own motif seats its footprint: the motif's sites, fitted
+                        // on the seated loop, stand in for the drawn ones, so its contacts are
+                        // read where its cage holds them.
+                        // An abutting helix follows its terminal pairs' sites rigidly.
+                        if h.motif_loop >= 3 && h.motif_sites.len() >= h.motif_loop {
+                            let (lp, _) = h.motif_sites.split_at(h.motif_loop);
+                            let src: Vec<Vec3> = lp.iter().map(|&(_, v)| v).collect();
+                            let dst: Vec<Vec3> = lp.iter().map(|&(n, _)| rows[n]).collect();
+                            let (r, t) = crate::linalg::rigid_align(&src, &dst);
+                            let at = |v: Vec3| add(crate::linalg::mat_vec(&r, v), t);
+                            for run in &h.motif_helices {
+                                let ends: Vec<(usize, Vec3)> = h
+                                    .motif_sites
+                                    .iter()
+                                    .skip(h.motif_loop)
+                                    .filter(|(n, _)| run.binary_search(n).is_ok())
+                                    .map(|&(n, v)| (n, at(v)))
+                                    .collect();
+                                if ends.len() < 3 {
+                                    continue;
+                                }
+                                let from: Vec<Vec3> = ends.iter().map(|&(n, _)| rows[n]).collect();
+                                let to: Vec<Vec3> = ends.iter().map(|&(_, v)| v).collect();
+                                let (rh, th) = crate::linalg::rigid_align(&from, &to);
+                                for &n in run {
+                                    rows[n] = add(crate::linalg::mat_vec(&rh, rows[n]), th);
+                                }
+                            }
+                            for &(n, v) in &h.motif_sites {
+                                rows[n] = at(v);
+                            }
+                        }
                         self.nodes(&Positions::from_rows(&rows))
                     });
                     let (a0, a1) = self.data.caps[a];
                     let (b0, b1) = self.data.caps[b];
-                    let d = seg_seg(nodes[a0], nodes[a1], nodes[b0], nodes[b1]).0;
-                    self.d_built[i] = d;
-                    let floor = (d - floor_margin_nm).max(0.0);
-                    if floor < full {
-                        at_seat += 1;
-                    }
-                    full.min(floor)
+                    d = d.max(seg_seg(nodes[a0], nodes[a1], nodes[b0], nodes[b1]).0);
                 }
-                None => full,
+                self.d_built[i] = d;
+                let floor = (d - floor_margin_nm).max(0.0);
+                if floor < full {
+                    at_seat += 1;
+                }
+                full.min(floor)
             };
             if rest != self.rest[i] {
                 self.rest[i] = rest;

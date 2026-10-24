@@ -643,3 +643,424 @@ fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
         assert!(a.is_some() && a == b, "triple {t:?}: {a:?} against {b:?}");
     }
 }
+
+// ─── a branched kissing loop between copies ─────────────────────────────────
+
+/// The `()` pairs of a dot-bracket, ascending (`[]` is the loop the tile declares).
+fn bracket_pairs(structure: &str) -> Vec<(usize, usize)> {
+    let mut stack = Vec::new();
+    let mut out = Vec::new();
+    for (i, c) in structure.chars().enumerate() {
+        match c {
+            '(' => stack.push(i),
+            ')' => out.push((stack.pop().expect("balanced"), i)),
+            _ => {}
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// A tile drawn at `rows`, nm, as a design: `structure` with its loop `K` declared from the
+/// `[` half `i` to the `]` half `j` (both on the tile, so a join `K#a -> K#b` pairs copy a's
+/// `i` with copy b's `j`), G/C stems, a non-palindromic loop, `strands` long.
+fn bkl_tile_inputs(
+    structure: &str,
+    strands: &[usize],
+    rows: &[[f64; 3]],
+    i: (usize, usize),
+    j: (usize, usize),
+) -> crate::model::build::CaseInputs {
+    let n = structure.len();
+    assert_eq!(rows.len(), n);
+    let pairs = bracket_pairs(structure);
+    let kl = crate::io::pyfurnace_pk::KissingLoop::from_ranges("K", i, j, -8.5, 1.0);
+    let mut partner = vec![None; n];
+    for &(a, b) in pairs.iter().chain(&kl.pairs) {
+        partner[a] = Some(b);
+        partner[b] = Some(a);
+    }
+    let seq: String = structure
+        .chars()
+        .enumerate()
+        .map(|(x, c)| match c {
+            '(' => 'G',
+            ')' => 'C',
+            '[' => "GACUGA".as_bytes()[x - i.0] as char,
+            ']' => "UCAGUC".as_bytes()[x - j.0] as char,
+            _ => 'A',
+        })
+        .collect();
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let inv = 1.0 / crate::units::OXU_TO_NM;
+    let com: Vec<[f64; 3]> = rows.iter().map(|r| [r[0] * inv, r[1] * inv, r[2] * inv]).collect();
+    let a3: Vec<[f64; 3]> = (0..n)
+        .map(|x| {
+            if x + 1 < n {
+                unit(sub(rows[x + 1], rows[x]))
+            } else {
+                unit(sub(rows[x], rows[x - 1]))
+            }
+        })
+        .collect();
+    let a1: Vec<[f64; 3]> = (0..n)
+        .map(|x| {
+            let to = partner[x].map_or(crate::linalg::mean(rows), |p| rows[p]);
+            let v = sub(to, rows[x]);
+            let along = v[0] * a3[x][0] + v[1] * a3[x][1] + v[2] * a3[x][2];
+            unit(sub(v, crate::linalg::scale(a3[x], along)))
+        })
+        .collect();
+    let conf = crate::io::elastic_build::Configuration {
+        com: Positions::from_rows(&com),
+        a1: Positions::from_rows(&a1),
+        a3: Positions::from_rows(&a3),
+        box_size: [200.0, 200.0, 200.0],
+        time: 0.0,
+    };
+    let pkf = crate::io::pyfurnace_pk::PseudoknotFile {
+        kissing_loops: vec![kl],
+        sequence: Some(seq),
+        structure: Some(structure.to_string()),
+        ..Default::default()
+    };
+    crate::model::build::CaseInputs {
+        conf,
+        pairs,
+        pkf,
+        strands: crate::model::Strands::from_lengths(strands, crate::model::StrandSource::Topology)
+            .expect("strands"),
+        strand_notices: Vec::new(),
+        export: None,
+        export_notices: Vec::new(),
+        unstacked_loops: Vec::new(),
+    }
+}
+
+/// Continue a stem A-form from its two placed terminal pairs: `out` its pairs from the
+/// terminal pair outward, the first two placed.
+fn continue_stem(rows: &mut [Option<[f64; 3]>], out: &[(usize, usize)]) {
+    use crate::model::helixfit::{ideal_duplex, HelixParams};
+    let m = out.len();
+    let (a, b) = ideal_duplex(m, HelixParams::default()).expect("ideal duplex");
+    // The nucleotide whose strand steps 5'-ward outward takes strand `a`, read from its 3' end.
+    let uv = |p: (usize, usize)| if out[1].0 > out[0].0 { (p.1, p.0) } else { p };
+    let ((u0, v0), (u1, v1)) = (uv(out[0]), uv(out[1]));
+    let src = [a[m - 1], b[m - 1], a[m - 2], b[m - 2]];
+    let dst = [u0, v0, u1, v1].map(|x| rows[x].expect("a terminal site"));
+    let (r, t) = crate::linalg::rigid_align(&src, &dst);
+    let at = |v: [f64; 3]| crate::linalg::add(crate::linalg::mat_vec(&r, v), t);
+    for (k, &p) in out.iter().enumerate().skip(2) {
+        let (u, v) = uv(p);
+        rows[u] = Some(at(a[m - 1 - k]));
+        rows[v] = Some(at(b[m - 1 - k]));
+    }
+}
+
+/// Unpaired nucleotides strictly between `from` and `to`, on an arc bulging `height` nm along
+/// `dir` from the chord.
+fn arc(rows: &mut [Option<[f64; 3]>], from: usize, to: usize, dir: [f64; 3], height: f64) {
+    let (p, q) = (rows[from].expect("placed"), rows[to].expect("placed"));
+    let n = to - from;
+    for k in 1..n {
+        let t = k as f64 / n as f64;
+        let h = height * (std::f64::consts::PI * t).sin();
+        rows[from + k] = Some(std::array::from_fn(|c| p[c] + (q[c] - p[c]) * t + dir[c] * h));
+    }
+}
+
+/// A two-strand tile carrying a branched kissing loop's two halves for copies to join. Strand
+/// 1 is a hairpin whose loop holds the hairpin half I on stem B; strand 2 the branch, C3
+/// continuous with C5 (closed by a four-nucleotide turn) across the bulge half J. Every
+/// nucleotide the bKL motif has a site for is drawn on it, the hairpin's in the motif's frame,
+/// the branch's displaced by `shift`, nm, so a copy displaced by `-shift` seats its J on the I
+/// as the motif does. The stems continue A-form from their two terminal pairs.
+fn bkl_branch_tile(
+    shift: [f64; 3],
+) -> (crate::model::build::CaseInputs, (usize, usize), (usize, usize)) {
+    use crate::model::bkl_motif as bklm;
+    let st = "((((((..[[[[[[.))))))((((((((((((....))))))]]]]]].))))))";
+    let (n1, n) = (21, st.len());
+    let (i, j) = ((8, 13), (43, 48));
+    let pairs = bracket_pairs(st);
+    let kl = crate::io::pyfurnace_pk::KissingLoop::from_ranges("K", i, j, -8.5, 1.0);
+    let none = std::collections::HashSet::new();
+    let (_, rep) = bklm::flank_edges(
+        "K",
+        &kl.pairs,
+        &pairs,
+        &none,
+        &none,
+        crate::model::build::Strand::I,
+        1.0,
+        crate::model::kissing_loop::KL_STEM_MAX_GAP,
+    );
+    let mut at = rep.sites.clone();
+    at[bklm::FLANK_I_5A] = at[bklm::FLANK_I_5B].map(|x| x - 1);
+    let j_side = |s: usize| (6..12).contains(&s) || (16..24).contains(&s) || s == bklm::FLANK_J_3;
+    let mut rows: Vec<Option<[f64; 3]>> = vec![None; n];
+    for (s, x) in at.iter().enumerate() {
+        let x = x.unwrap_or_else(|| panic!("motif site {s} has no nucleotide: {at:?}"));
+        let v = bklm::ext_site(s);
+        rows[x] = Some(if j_side(s) { crate::linalg::add(v, shift) } else { v });
+    }
+    // B from the loop outward; C5 from the bulge to the turn; C3 from the bulge outward.
+    let b: Vec<(usize, usize)> = (0..6).rev().map(|k| (k, n1 - 1 - k)).collect();
+    let c5: Vec<(usize, usize)> = (0..6).map(|k| (n1 + 6 + k, n1 + 21 - k)).collect();
+    let c3: Vec<(usize, usize)> = (0..6).rev().map(|k| (n1 + k, n - 1 - k)).collect();
+    for stem in [&b, &c5, &c3] {
+        continue_stem(&mut rows, stem);
+    }
+    let mid = |p: (usize, usize)| {
+        let (x, y) = (rows[p.0].expect("placed"), rows[p.1].expect("placed"));
+        [0.5 * (x[0] + y[0]), 0.5 * (x[1] + y[1]), 0.5 * (x[2] + y[2])]
+    };
+    let (e, f) = (mid(c5[5]), mid(c5[4]));
+    let out =
+        crate::linalg::normalized([e[0] - f[0], e[1] - f[1], e[2] - f[2]], 1e-9).expect("axis");
+    arc(&mut rows, n1 + 11, n1 + 16, out, 0.8);
+    let rows: Vec<[f64; 3]> = rows
+        .iter()
+        .enumerate()
+        .map(|(x, r)| r.unwrap_or_else(|| panic!("nt {x} unplaced")))
+        .collect();
+    (bkl_tile_inputs(st, &[n1, n - n1], &rows, i, j), i, j)
+}
+
+/// Copies of a bKL tile, copy 1 cut from `other` when given, joined as `joins` lists them,
+/// each `(a, b)` copy a's I to copy b's J, under the adopted build.
+fn bkl_assembly(
+    inputs: &crate::model::build::CaseInputs,
+    other: Option<&crate::model::build::CaseInputs>,
+    copies: usize,
+    joins: &[(usize, usize)],
+) -> RelaxationCase {
+    use crate::model::assembly::{AssemblySpec, CopyEntry, Join, JoinSite, PlacementOptions};
+    let given: Vec<(usize, crate::model::build::CaseInputs)> =
+        other.map(|o| (1, o.clone())).into_iter().collect();
+    let spec = AssemblySpec {
+        copies,
+        joins: joins
+            .iter()
+            .map(|&(a, b)| Join {
+                a: JoinSite { copy: a, site: "K".into() },
+                b: JoinSite { copy: b, site: "K".into() },
+            })
+            .collect(),
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: given
+            .iter()
+            .map(|(c, _)| CopyEntry {
+                copy: *c,
+                sequence: None,
+                design: Some(std::path::PathBuf::from("other.dat")),
+            })
+            .collect(),
+    };
+    let popts = PlacementOptions { copy_designs: &given, ..Default::default() };
+    crate::model::build::build_case_assembled(inputs, &spec, &bld::CaseOptions::new(), popts)
+        .expect("the bKL assembly builds")
+}
+
+/// The 12 loop sites of the bKL motif in the loop's own row order (I then J, `Jk` pairing
+/// `Ik`), and their rigid-fit RMS to `rows`, nm.
+fn bkl_loop_rms(rows: &[[f64; 3]]) -> f64 {
+    use crate::model::bkl_motif as bklm;
+    let tpl = bklm::register_template(crate::model::build::Strand::I);
+    let (r, t) = crate::linalg::rigid_align(&tpl, rows);
+    let ss: f64 = tpl
+        .iter()
+        .zip(rows)
+        .map(|(&p, q)| {
+            let v = crate::linalg::add(crate::linalg::mat_vec(&r, p), t);
+            (0..3).map(|c| (v[c] - q[c]).powi(2)).sum::<f64>()
+        })
+        .sum();
+    (ss / tpl.len() as f64).sqrt()
+}
+
+#[test]
+fn a_two_copy_bkl_join_is_seated_on_the_bkl_motif() {
+    // A join of a hairpin half with a bulge half is a branched kissing loop: the placement seats
+    // it on the bKL motif, as the build cages it, never on the six-pair KL entry its loop length
+    // selects. Both halves are drawn on the motif's own sites, so the seat reproduces the
+    // motif's loop to rounding.
+    let shift = [12.0, 0.0, 0.0];
+    let (inputs, i, j) = bkl_branch_tile(shift);
+    let case = bkl_assembly(&inputs, None, 2, &[(0, 1)]);
+    let plan = case.assembly.as_ref().expect("an assembly");
+    assert_eq!(
+        plan.motif_sources,
+        vec!["bKL motif for 6 bp".to_string()],
+        "{:?}",
+        plan.motif_sources
+    );
+    let l = plan.design_nt();
+    let (rot, tr) = plan.joins[0].seat_nm;
+    let built = |x: usize| case.pos_built.row(x);
+    // The register rows: I in order, then J read back (`Jk` pairs `Ik`).
+    let mut rows: Vec<[f64; 3]> = (i.0..=i.1).map(built).collect();
+    rows.extend(
+        (j.0..=j.1)
+            .rev()
+            .map(|x| crate::linalg::add(crate::linalg::mat_vec(&rot, built(x + l)), tr)),
+    );
+    let rms = bkl_loop_rms(&rows);
+    assert!(rms < 1e-6, "the seated loop is {rms:.6} nm off the bKL motif");
+    // The placed copy is the seated one.
+    let placed: Vec<[f64; 3]> = (j.0..=j.1).rev().map(|x| built(x + l)).collect();
+    assert!(bkl_loop_rms(&[&rows[..6], &placed[..]].concat()) < 1e-6);
+}
+
+#[test]
+fn a_bkl_motifs_own_geometry_scores_zero_capsule_at_its_seat() {
+    // Every contact the bKL motif holds between the two copies it joins (its hairpin's 5'
+    // linker against the branch's C5 stem, the stems' terminal pairs, the flanks) is the
+    // join's own: at the motif's own geometry the capsule term scores nothing, though those
+    // capsules are closer than their full contact distance.
+    let shift = [12.0, 0.0, 0.0];
+    let (inputs, i, j) = bkl_branch_tile(shift);
+    let case = bkl_assembly(&inputs, None, 2, &[(0, 1)]);
+    let plan = case.assembly.as_ref().expect("an assembly");
+    let l = plan.design_nt();
+    // Copy 1 moved rigidly so its J sits on copy 0's I as the motif seats them, whatever the
+    // placement did.
+    let tpl = crate::model::bkl_motif::register_template(crate::model::build::Strand::I);
+    let i0: Vec<[f64; 3]> = (i.0..=i.1).map(|x| case.pos_built.row(x)).collect();
+    let (rm, tm) = crate::linalg::rigid_align(&tpl[..6], &i0);
+    let want: Vec<[f64; 3]> =
+        tpl[6..].iter().map(|&p| crate::linalg::add(crate::linalg::mat_vec(&rm, p), tm)).collect();
+    let j1: Vec<[f64; 3]> = (j.0..=j.1).rev().map(|x| case.pos_built.row(x + l)).collect();
+    let (r1, t1) = crate::linalg::rigid_align(&j1, &want);
+    let rows: Vec<[f64; 3]> = (0..case.pos_built.len())
+        .map(|x| {
+            let p = case.pos_built.row(x);
+            if x < l {
+                p
+            } else {
+                crate::linalg::add(crate::linalg::mat_vec(&r1, p), t1)
+            }
+        })
+        .collect();
+    let motif = Positions::from_rows(&rows);
+    let mut j_rows: Vec<[f64; 3]> = i0.clone();
+    j_rows.extend((j.0..=j.1).rev().map(|x| motif.row(x + l)));
+    assert!(bkl_loop_rms(&j_rows) < 1e-6, "the arrangement is the motif's");
+    let flags = Flags::adopted();
+    let (t, _, _) =
+        capsule_term(&case, &flags, &case.pos_built, crate::solve::capsule::HELIX_RADIUS_NM);
+    let nodes = t.nodes(&motif);
+    let copies = |c: usize| -> std::collections::BTreeSet<usize> {
+        t.data.cap_nt[c].iter().map(|&x| plan.layout.copy_of(x)).collect()
+    };
+    let mut touching = 0;
+    for &(a, b) in &t.data.pairs {
+        let mut both = copies(a);
+        both.extend(copies(b));
+        if both.len() < 2 {
+            continue;
+        }
+        let ((a0, a1), (b0, b1)) = (t.data.caps[a], t.data.caps[b]);
+        let d = crate::solve::capsule::seg_seg(nodes[a0], nodes[a1], nodes[b0], nodes[b1]).0;
+        touching += usize::from(d < t.data.radius[a] + t.data.radius[b]);
+    }
+    assert!(touching > 0, "no capsule pair between the copies is in contact: the test is vacuous");
+    let (e, _) = t.energy_gradient(&motif);
+    assert!(e.abs() < 1e-12, "the bKL motif's own geometry scores {e:.6} pN nm of capsule");
+}
+
+/// A one-strand tile whose stem carries both halves of a bKL: the hairpin half I closes stem
+/// B, and the bulge half J sits 3' of the same stem, which is the C5 of J, with C3 past the
+/// bulge. In a mutual clasp of two copies a capsule over that stem is both joins' own (B of
+/// one, C5 of the other). Drawn as one ideal helix with the loop arched `loop_nm` off its end
+/// and the bulge `bulge_nm` off its side.
+fn bkl_shared_stem_tile(loop_nm: f64, bulge_nm: f64) -> crate::model::build::CaseInputs {
+    use crate::model::helixfit::{ideal_duplex, HelixParams};
+    let st = "((((((((((((..[[[[[[.))))))]]]]]].))))))";
+    let n = st.len();
+    let (a, b) = ideal_duplex(12, HelixParams::default()).expect("ideal duplex");
+    let mut rows: Vec<Option<[f64; 3]>> = vec![None; n];
+    for k in 0..12 {
+        rows[k] = Some(a[k]);
+        rows[if k < 6 { n - 1 - k } else { 32 - k }] = Some(b[k]);
+    }
+    arc(&mut rows, 11, 21, [0.0, 0.0, 1.0], loop_nm);
+    let (p, q) = (rows[26].expect("placed"), rows[34].expect("placed"));
+    let c = crate::linalg::mean(&a[5..7]);
+    let m = [0.5 * (p[0] + q[0]) - c[0], 0.5 * (p[1] + q[1]) - c[1], 0.0];
+    let out = crate::linalg::normalized(m, 1e-9).expect("radial");
+    arc(&mut rows, 26, 34, out, bulge_nm);
+    let rows: Vec<[f64; 3]> = rows
+        .iter()
+        .enumerate()
+        .map(|(x, r)| r.unwrap_or_else(|| panic!("nt {x} unplaced")))
+        .collect();
+    bkl_tile_inputs(st, &[n], &rows, (14, 19), (27, 32))
+}
+
+#[test]
+fn bkl_joins_floor_their_contacts_alike_in_either_order() {
+    // A mutual clasp of two bKL joins between the same two copies: each copy's stem is the B
+    // of one join and the C5 of the other, so a pair of its capsules is both joins' own. The
+    // pair is read at the larger of the two joins' seated separations whichever join is
+    // listed first, so the floors and the energy do not depend on the order of the joins.
+    // Copy 1 is drawn apart from copy 0 so the two joins seat their copies differently.
+    let (a, b) = (bkl_shared_stem_tile(2.0, 2.0), bkl_shared_stem_tile(2.6, 1.4));
+    let case = bkl_assembly(&a, Some(&b), 2, &[(0, 1), (1, 0)]);
+    let plan = case.assembly.as_ref().expect("an assembly");
+    assert_eq!(plan.motif_sources, vec!["bKL motif for 6 bp".to_string()]);
+    let flags = Flags::adopted();
+    let p0 = &case.pos_built;
+    let (t, _, _) = capsule_term(&case, &flags, p0, crate::solve::capsule::HELIX_RADIUS_NM);
+    let joins = capsule_join_halves(&case, plan);
+    assert_eq!(joins.len(), 2);
+    let read = |js: &[(crate::model::assembly::JoinHalves, crate::solve::capsule::JoinSeat)]| {
+        let mut u = t.clone();
+        u.between_copies(&plan.layout, p0, js, crate::solve::capsule::FLOOR_MARGIN_NM);
+        u
+    };
+    let listed = read(&joins);
+    let rev: Vec<_> = joins.iter().rev().cloned().collect();
+    let swapped = read(&rev);
+    // The fixture holds what it is for: a pair of helix capsules each join alone floors, and
+    // floors differently.
+    let (one, other) = (read(&joins[..1]), read(&joins[1..]));
+    let full = |p: usize| {
+        let (a, b) = t.data.pairs[p];
+        t.data.radius[a] + t.data.radius[b]
+    };
+    let shared = (0..t.data.pairs.len())
+        .filter(|&p| {
+            let (a, b) = t.data.pairs[p];
+            a < t.n_helix_caps
+                && b < t.n_helix_caps
+                && one.rest[p] < full(p)
+                && other.rest[p] < full(p)
+                && (one.rest[p] - other.rest[p]).abs() > 1e-3
+        })
+        .count();
+    assert!(shared > 0, "no helix pair is both joins' own, seated apart: the test is vacuous");
+    assert_eq!(listed.rest, swapped.rest, "the floors depend on the order of the joins");
+    let shake: Vec<[f64; 3]> = (0..p0.len())
+        .map(|x| {
+            let p = p0.row(x);
+            let w = x as f64;
+            [
+                p[0] + 0.3 * (0.7 * w).sin(),
+                p[1] + 0.3 * (1.3 * w).cos(),
+                p[2] + 0.3 * (0.4 * w).sin(),
+            ]
+        })
+        .collect();
+    let at = Positions::from_rows(&shake);
+    let (ea, ga) = listed.energy_gradient(&at);
+    let (eb, gb) = swapped.energy_gradient(&at);
+    assert!(ea > 0.0, "the loaded pose scores capsule");
+    assert_eq!(ea.to_bits(), eb.to_bits(), "{ea} vs {eb}");
+    assert_eq!(ga, gb);
+}
