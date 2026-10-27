@@ -170,7 +170,7 @@ fn the_comparison_reports_all_four_metrics_for_both_runs() {
     let names: Vec<&str> = c.metrics.iter().map(|m| m.name).collect();
     for want in [
         "KLs formed (twist register)",
-        "hard clashes (<0.45 nm)",
+        rnatwine_core::analysis::report::HARD_CLASHES_METRIC,
         "RMSD from built, nm",
         "stacks disturbed",
         "termination",

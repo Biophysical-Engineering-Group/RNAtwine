@@ -419,7 +419,7 @@ fn the_diff_names_what_moved_and_from_what() {
         Value::Float(rnatwine_core::pipeline::K_STACK_SCALE_DEFAULT)
     );
     assert_eq!(by("capsules").current, Value::Bool(false));
-    assert!(by("k_stack_scale").line().contains("0.250000"));
+    assert!(by("k_stack_scale").line().contains("4.000000"));
     assert!(by("k_stack_scale").line().contains("0.200000"));
     assert!(!is_adopted(&f));
 }
@@ -545,7 +545,7 @@ fn the_adopted_values_are_the_ones_the_config_file_names() {
     assert_eq!(get(&a, "curl_scale"), Some(Value::Float(0.05)));
     assert_eq!(get(&a, "propeller_scale"), Some(Value::Float(0.15)));
     assert_eq!(get(&a, "k_diagonal_bend"), Some(Value::OptFloat(Some(8065.0))));
-    assert_eq!(get(&a, "k_stack_scale"), Some(Value::Float(0.25)));
+    assert_eq!(get(&a, "k_stack_scale"), Some(Value::Float(4.0)));
     assert_eq!(get(&a, "kl_bend_balance_k"), Some(Value::Float(8.0e4)));
     assert_eq!(get(&a, "kl_release_flank"), Some(Value::Bool(true)));
     assert_eq!(get(&a, "kl_register"), Some(Value::Bool(true)));

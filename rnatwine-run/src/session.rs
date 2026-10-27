@@ -3453,6 +3453,59 @@ pub fn gradient_check(
 /// The model the relax's last solve minimises, and so the one [`score`] evaluates and a start
 /// at a minimum is tested under: the final crossover stage's when it runs, else the run's own,
 /// every cage whole either way (each is built with [`PhaseGate::Off`]).
+/// PROBE (scratch tree only): the case a relax's last solve minimises, assembled at `at` exactly
+/// as [`gradient_check`] does, for the stall probe example.
+///
+/// # Errors
+/// As the build.
+pub fn probe_final_case(
+    files: &DesignFiles,
+    flags: &Flags,
+    assembly: Option<&AssemblySpec>,
+    at: &rnatwine_core::geom::Positions,
+) -> Result<rnatwine_core::model::build::RelaxationCase> {
+    let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
+    let model = final_model(flags);
+    let Some(Built { mut case, .. }) =
+        build_for(files, &model, None, &build, PhaseGate::Off, None, &[], None)?
+    else {
+        anyhow::bail!("the build was cancelled");
+    };
+    pipeline::score_at(&mut case, &model, &mut AssemblyState::default(), at)?;
+    Ok(case)
+}
+
+/// PROBE (scratch tree only): the case a relax's FIRST solve minimises (crossover stage off, the
+/// phase gate read at `start`), assembled at `at`, for the propeller-gradient probe.
+///
+/// # Errors
+/// As the build.
+pub fn probe_first_case(
+    files: &DesignFiles,
+    flags: &Flags,
+    assembly: Option<&AssemblySpec>,
+    start: &rnatwine_core::geom::Positions,
+    at: &rnatwine_core::geom::Positions,
+) -> Result<rnatwine_core::model::build::RelaxationCase> {
+    let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
+    let first = Flags { xo_stage: false, ..flags.clone() };
+    let Some(Built { mut case, .. }) = build_for(
+        files,
+        &first,
+        None,
+        &build,
+        PhaseGate::Start(Some(start)),
+        None,
+        &[],
+        Some(start),
+    )?
+    else {
+        anyhow::bail!("the build was cancelled");
+    };
+    pipeline::score_at(&mut case, &first, &mut AssemblyState::default(), at)?;
+    Ok(case)
+}
+
 fn final_model(flags: &Flags) -> Flags {
     flags.final_stage().unwrap_or_else(|| flags.clone())
 }
@@ -3598,6 +3651,24 @@ fn solve_ring_starts(
             _ => String::new(),
         };
         words.push(format!("{}{radius} E {:.6}", start.describe(), s.energy));
+        // PROBE (scratch tree only): the start's result scored under the design-built model.
+        if std::env::var("PROBE_START_CHECK").is_ok() {
+            if let BuildSpec::Assembled(spec) = build {
+                match score(files, flags, reference, Some(spec), &s.pos) {
+                    Ok(sc) => eprintln!(
+                        "PROBE START CHECK {}: relax E {:.6} score E {:.6} diff {:+.3e} {}",
+                        start.describe(),
+                        s.energy,
+                        sc.scored.energy,
+                        s.energy - sc.scored.energy,
+                        if (s.energy - sc.scored.energy).abs() <= 1e-6 { "OK" } else { "FAIL" }
+                    ),
+                    Err(e) => {
+                        eprintln!("PROBE START CHECK {}: score failed: {e}", start.describe())
+                    }
+                }
+            }
+        }
         tried.push((start, Some(s.energy)));
         solved.push((start, s));
     }

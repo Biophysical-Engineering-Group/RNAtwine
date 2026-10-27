@@ -511,6 +511,19 @@ fn curvature_family_groups(
 /// declared on the A-form family, whose stems no deposit fitted the term on. The seam stacking
 /// leaves exactly these loops' stem runs to the term.
 #[must_use]
+/// The stacked non-canonical pairs the KL coaxial term anchors on, read within each copy of an
+/// assembly only (a pair across copies is where a start happens to place them), all of them
+/// for a single design. PROBE_OLD_KLCOAX=1 reads them across copies as before.
+fn kl_coax_bulge_pairs(case: &RelaxationCase, p0: &Positions) -> Vec<(usize, usize)> {
+    let bp = klmod::bulge_pairs(p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
+    match case.assembly.as_ref().filter(|a| a.copies > 1) {
+        Some(a) if std::env::var("PROBE_OLD_KLCOAX").is_err() => {
+            bp.into_iter().filter(|&(i, j)| a.layout.same_copy(i, j)).collect()
+        }
+        _ => bp,
+    }
+}
+
 pub fn kl_coax_specs(case: &RelaxationCase) -> Vec<cx::KlSpec> {
     let duplex: &[String] = case.assembly.as_ref().map_or(&[], |a| a.unstacked_loops.as_slice());
     case.kissing_loops
@@ -537,6 +550,146 @@ pub fn unformed_kl_pairs(case: &RelaxationCase, pos: &Positions) -> Vec<(usize, 
         }
     }
     out
+}
+
+/// An assembly's seam braces with their rests ([`stk::seam_braces_framed`]), read in frames no
+/// placement changes: each copy's own rows of `p0` (a rigid cut of the drawn tile), and each
+/// inter-copy join's seated pose, copy `a`'s rows with copy `b`'s moved by the join's seat
+/// ([`crate::model::assembly::JoinPlan::seat_nm`], as the capsule floors and joint seams read
+/// it). An intra-copy pair is a candidate in its copy's frame and in every frame of a join
+/// touching its copy; a join's own cross-copy pair only in that join's frame. Ties are decided
+/// copy-relatively: the copy frame, then the join's site on the pair's copy and that copy's
+/// role in it, then the partner's side and copy-local indices. A kissing loop is unformed (its
+/// pairs not braced) by the same test as [`unformed_kl_pairs`], read in its own frame. A
+/// cross-copy pair no join owns stays on `p0`, as before.
+#[must_use]
+pub fn assembly_seam_braces(
+    case: &RelaxationCase,
+    plan: &crate::model::assembly::AssemblyPlan,
+    p0: &Positions,
+) -> Vec<((usize, usize), f64)> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let layout = &plan.layout;
+    let norm2 = |(a, b): (usize, usize)| (a.min(b), a.max(b));
+    let pl: Vec<(usize, usize)> = case.pairs.iter().map(|&p| norm2(p)).collect();
+    let intra = |(a, b): (usize, usize)| {
+        let (ca, cb) = (layout.copy_of(a), layout.copy_of(b));
+        (ca == cb).then_some(ca)
+    };
+    let local = |i: usize| i - layout.start(layout.copy_of(i));
+    let mut positions = vec![p0.clone()];
+    let mut frames: Vec<stk::SeamFrame> = (0..layout.copies())
+        .map(|c| stk::SeamFrame {
+            pos: 0,
+            members: (0..pl.len()).filter(|&k| intra(pl[k]) == Some(c)).collect(),
+            key: (0, String::new(), String::new()),
+        })
+        .collect();
+    let kl_pairs: BTreeMap<&str, BTreeSet<(usize, usize)>> = case
+        .kissing_loops
+        .iter()
+        .map(|k| (k.key.as_str(), k.pairs.iter().map(|&p| norm2(p)).collect()))
+        .collect();
+    let mut join_frames: Vec<(usize, &crate::model::assembly::JoinPlan)> = Vec::new();
+    for jp in &plan.joins {
+        if !jp.inter_copy || jp.a.copy == jp.b.copy {
+            continue;
+        }
+        let (r, t) = &jp.seat_nm;
+        let mut rows: Vec<crate::geom::Vec3> = p0.rows().collect();
+        for x in layout.range(jp.b.copy) {
+            rows[x] = crate::linalg::add(crate::linalg::mat_vec(r, p0.row(x)), *t);
+        }
+        positions.push(Positions::from_rows(&rows));
+        let own = kl_pairs.get(jp.key.as_str());
+        let members = (0..pl.len())
+            .filter(|&k| match intra(pl[k]) {
+                Some(c) => c == jp.a.copy || c == jp.b.copy,
+                None => own.is_some_and(|o| o.contains(&pl[k])),
+            })
+            .collect();
+        frames.push(stk::SeamFrame {
+            pos: positions.len() - 1,
+            members,
+            key: (1, jp.a.site.clone(), jp.b.site.clone()),
+        });
+        join_frames.push((frames.len() - 1, jp));
+    }
+    frames.push(stk::SeamFrame {
+        pos: 0,
+        members: (0..pl.len()).collect(),
+        key: (2, String::new(), String::new()),
+    });
+    let global = frames.len() - 1;
+    let holders: Vec<Vec<(usize, stk::FrameRank)>> = (0..pl.len())
+        .map(|k| match intra(pl[k]) {
+            Some(c) => {
+                let mut h = vec![(c, (0, String::new(), 0))];
+                for (f, jp) in &join_frames {
+                    if jp.a.copy == c {
+                        h.push((*f, (1, jp.a.site.clone(), 0)));
+                    }
+                    if jp.b.copy == c {
+                        h.push((*f, (1, jp.b.site.clone(), 1)));
+                    }
+                }
+                h
+            }
+            None => {
+                let h: Vec<(usize, stk::FrameRank)> = join_frames
+                    .iter()
+                    .filter(|(f, _)| frames[*f].members.contains(&k))
+                    .map(|(f, _)| (*f, (1, String::new(), 0)))
+                    .collect();
+                if h.is_empty() {
+                    vec![(global, (2, String::new(), 0))]
+                } else {
+                    h
+                }
+            }
+        })
+        .collect();
+    let partner_key = |k: usize, m: usize| -> (u8, usize, usize) {
+        let side = match (intra(pl[k]), intra(pl[m])) {
+            (_, None) => 2,
+            (Some(ck), Some(cm)) if ck == cm => 0,
+            _ => 1,
+        };
+        (side, local(pl[m].0), local(pl[m].1))
+    };
+    // Unformed kissing loops, each read in its own frame.
+    let mut excl: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for kl in &case.kissing_loops {
+        if kl.pairs.is_empty() {
+            continue;
+        }
+        let cross = kl.pairs.iter().any(|&p| intra(norm2(p)).is_none());
+        let pos = if cross {
+            join_frames
+                .iter()
+                .find(|(_, jp)| jp.key == kl.key)
+                .map_or(p0, |(f, _)| &positions[frames[*f].pos])
+        } else {
+            p0
+        };
+        let worst = kl.pairs.iter().map(|&(a, b)| pos.dist(a, b)).fold(0.0f64, f64::max);
+        if worst > 2.0 * crate::units::KL_TARGET_NM {
+            excl.extend(kl.pairs.iter().map(|&p| norm2(p)));
+        }
+    }
+    let in_seg: BTreeSet<(usize, usize)> =
+        seam_segments(case).iter().flatten().map(|&p| norm2(p)).collect();
+    let skip: Vec<bool> = pl.iter().map(|p| in_seg.contains(p) || excl.contains(p)).collect();
+    stk::seam_braces_framed(
+        &pl,
+        &positions,
+        &frames,
+        &holders,
+        &partner_key,
+        &skip,
+        stk::SEAM_MAX_RISE_NM,
+        stk::SEAM_MAX_ANGLE_DEG,
+    )
 }
 
 /// Base pairs of every open kissing loop, as `build_case` judged openness.
@@ -633,7 +786,7 @@ pub fn build_solve_model(
         // A seam inside a KL coaxial stem run is that term's to hold.
         let klcoax_runs: Vec<std::collections::BTreeSet<usize>> = if flags.kl_coaxial {
             let specs = kl_coax_specs(case);
-            let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
+            let bp = kl_coax_bulge_pairs(case, &p0);
             let (recs, _) = cx::kl_coaxial_records(
                 &p0,
                 &case.pairs,
@@ -661,16 +814,23 @@ pub fn build_solve_model(
         state.n_seam_stack_klcoax = theirs.len();
         if !state.seam_stacked {
             let have = klmod::normalised_edge_set(&case.model);
-            let brace_edges: std::collections::BTreeSet<(usize, usize)> = stk::seam_braces(
-                &p0,
-                &case.pairs,
-                &seam_segments(case),
-                stk::SEAM_MAX_RISE_NM,
-                stk::SEAM_MAX_ANGLE_DEG,
-                &unformed_kl_pairs(case, &p0),
-            )
-            .into_iter()
-            .collect();
+            let placed = std::env::var("PROBE_SEAM_PLACED").is_ok_and(|v| v == "1");
+            let brace_edges: std::collections::BTreeSet<(usize, usize)> =
+                match case.assembly.as_ref().filter(|_| !placed) {
+                    Some(plan) => {
+                        assembly_seam_braces(case, plan, &p0).into_iter().map(|(e, _)| e).collect()
+                    }
+                    None => stk::seam_braces(
+                        &p0,
+                        &case.pairs,
+                        &seam_segments(case),
+                        stk::SEAM_MAX_RISE_NM,
+                        stk::SEAM_MAX_ANGLE_DEG,
+                        &unformed_kl_pairs(case, &p0),
+                    )
+                    .into_iter()
+                    .collect(),
+                };
             state.n_seam_stack_brace = mine
                 .iter()
                 .filter(|s| {
@@ -800,18 +960,38 @@ pub fn build_solve_model(
 
     // Must run before the k_stack_scale rescale, which matches on k_edge == K_STACK and would rescale a later brace too.
     if flags.seam_braces && !state.seam_braced {
-        let excl = unformed_kl_pairs(case, &p0);
-        let s = stk::add_seam_braces(
-            &p0,
-            &case.pairs,
-            &seam_segments(case),
-            &case.model.stretch.edges,
-            &case.model.stretch.k_edge,
-            None,
-            stk::SEAM_MAX_RISE_NM,
-            stk::SEAM_MAX_ANGLE_DEG,
-            &excl,
-        );
+        // An assembly's braces are read in placement-independent frames (each copy's own rows,
+        // each join's seated pose), so no start or placement changes the model; a design that is
+        // not an assembly keeps the one geometry it has, p0, bit for bit as before.
+        // PROBE (scratch tree only, census): PROBE_SEAM_PLACED=1 reads an assembly's braces on p0 as before P8c.
+        let placed = std::env::var("PROBE_SEAM_PLACED").is_ok_and(|v| v == "1");
+        let s = if let Some(plan) = case.assembly.as_ref().filter(|_| !placed) {
+            let have: std::collections::BTreeSet<(usize, usize)> =
+                case.model.stretch.edges.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+            let kept: Vec<((usize, usize), f64)> = assembly_seam_braces(case, plan, &p0)
+                .into_iter()
+                .filter(|(e, _)| !have.contains(e))
+                .collect();
+            let k = case.model.stretch.k_edge.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            stk::Struts {
+                edges: kept.iter().map(|x| x.0).collect(),
+                rest: kept.iter().map(|x| x.1).collect(),
+                k: vec![k; kept.len()],
+            }
+        } else {
+            let excl = unformed_kl_pairs(case, &p0);
+            stk::add_seam_braces(
+                &p0,
+                &case.pairs,
+                &seam_segments(case),
+                &case.model.stretch.edges,
+                &case.model.stretch.k_edge,
+                None,
+                stk::SEAM_MAX_RISE_NM,
+                stk::SEAM_MAX_ANGLE_DEG,
+                &excl,
+            )
+        };
         let keep: Vec<usize> = (0..s.edges.len())
             .filter(|&i| !(governed.contains(&s.edges[i].0) || governed.contains(&s.edges[i].1)))
             .collect();
@@ -1269,6 +1449,158 @@ pub fn build_solve_model(
             let built = t.outside_band(&p0);
             (t, built)
         };
+        // PROBE (scratch tree only): twist rests read on each motif's own geometry
+        // (`model::motif_rest`); a held step rests on the template, or leaves the term under
+        // PROBE_HELD_TWIST=drop.
+        let mut t = t;
+        {
+            use crate::model::motif_rest::{Class, Plan, RestReport};
+            let stage = crate::model::motif_rest::stage();
+            if let Ok(path) = std::env::var("PROBE_TWIST_DUMP_DRAWN") {
+                // PROBE: the drawn twist rests before the rule, with each step's class (0 held,
+                // 1 seated, 2 run interior, by Plan::classify; '-' = everything else).
+                let plan = (!case.motif_footprint.is_empty()).then(|| {
+                    Plan::new(&case.motif_footprint, &case.cage.governed, &case.pairs)
+                        .with_layout(case.assembly.as_ref().map(|a| &a.layout))
+                });
+                let mut s = String::new();
+                for i in 0..t.steps.len() {
+                    let (a1, b1, a2, b2) = t.steps[i];
+                    let c = plan.as_ref().and_then(|p| p.classify(&[a1, b1, a2, b2]));
+                    let c = c.map_or("-".to_string(), |(c, f)| format!("{}:{f}", c as u8));
+                    s.push_str(&format!("{a1}\t{b1}\t{a2}\t{b2}\t{:.12}\t{c}\n", t.phi0[i]));
+                }
+                let _ = std::fs::write(path, s);
+            }
+            if stage > 0 && !case.motif_footprint.is_empty() && !t.is_empty() {
+                let plan = Plan::new(&case.motif_footprint, &case.cage.governed, &case.pairs)
+                    .with_layout(case.assembly.as_ref().map(|a| &a.layout));
+                // S3c, on the same drawing the stretch and bend pass read ([`Plan::with_conserved_twist`]).
+                let plan = if stage >= 3 && crate::model::motif_rest::s3c_on() {
+                    plan.with_conserved_twist(&case.pos_built)
+                } else {
+                    plan
+                };
+                let drop = crate::model::motif_rest::held_twist_drop();
+                let mut rep =
+                    RestReport { stage, n_footprints: plan.geoms.len(), ..RestReport::default() };
+                let mut rows: std::collections::BTreeMap<usize, Positions> =
+                    std::collections::BTreeMap::new();
+                let chord_segs: Vec<Vec<(usize, usize)>> = if seams.is_empty() {
+                    case.segments.clone()
+                } else {
+                    stk::merge_seam_segments(&case.segments, &seams)
+                };
+                let mut keep = vec![true; t.steps.len()];
+                for i in 0..t.steps.len() {
+                    let (a1, b1, a2, b2) = t.steps[i];
+                    let Some((c, f)) = plan.classify(&[a1, b1, a2, b2]) else { continue };
+                    if !Plan::in_stage(c, stage) {
+                        continue;
+                    }
+                    if c == Class::Held && drop {
+                        keep[i] = false;
+                        rep.twist_dropped += 1;
+                        continue;
+                    }
+                    if t.chords.is_empty() {
+                        let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
+                        t.phi0[i] = twm::phi_and_grad(x, t.steps[i]).phi;
+                    } else {
+                        let ((la, lb), (ha, hb)) = t.chords[i];
+                        let missing: Vec<(usize, usize)> = [(la, lb), (ha, hb)]
+                            .into_iter()
+                            .filter(|&(u, v)| plan.pos(f, u).is_none() || plan.pos(f, v).is_none())
+                            .collect();
+                        if !missing.is_empty() {
+                            let seg = chord_segs.iter().find(|s| {
+                                s.iter().any(|&p| {
+                                    (p.0.min(p.1), p.0.max(p.1)) == (a1.min(b1), a1.max(b1))
+                                })
+                            });
+                            let virt: Option<Vec<[(usize, crate::geom::Vec3); 2]>> =
+                                seg.and_then(|s| {
+                                    missing.iter().map(|&m| plan.virtual_pair(f, s, m)).collect()
+                                });
+                            if let Some(v) = virt {
+                                let base = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
+                                let mut rr: Vec<crate::geom::Vec3> = base.rows().collect();
+                                for pr in &v {
+                                    for &(n, x) in pr {
+                                        rr[n] = x;
+                                    }
+                                }
+                                let x = Positions::from_rows(&rr);
+                                t.phi0[i] = twm::phi_and_grad_one_turn(
+                                    &x,
+                                    (t.steps[i], (la, lb), (ha, hb)),
+                                )
+                                .phi;
+                                *rep.twist_rested.entry(c).or_default() += 1;
+                                rep.twist_chord_virtual += 1;
+                                continue;
+                            }
+                        }
+                        if [la, lb, ha, hb].iter().any(|&n| plan.pos(f, n).is_none()) {
+                            rep.twist_chord_off_geom += 1;
+                            if rep.twist_chord_off_geom <= 6 && std::env::var("PROBE_DEBUG").is_ok()
+                            {
+                                eprintln!(
+                                    "PROBE chord off: fp {} class {:?} step {:?} chord lo ({},{}) hi ({},{}) missing {:?}",
+                                    plan.geoms[f].key, c, t.steps[i], la, lb, ha, hb,
+                                    [la, lb, ha, hb].iter().filter(|&&n| plan.pos(f, n).is_none()).collect::<Vec<_>>()
+                                );
+                            }
+                            continue;
+                        }
+                        let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
+                        t.phi0[i] =
+                            twm::phi_and_grad_one_turn(x, (t.steps[i], (la, lb), (ha, hb))).phi;
+                    }
+                    *rep.twist_rested.entry(c).or_default() += 1;
+                }
+                if keep.iter().any(|k| !k) {
+                    let idx: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
+                    if !t.chords.is_empty() {
+                        t.chords = idx.iter().map(|&i| t.chords[i]).collect();
+                    }
+                    if !t.k_scale.is_empty() {
+                        t.k_scale = idx.iter().map(|&i| t.k_scale[i]).collect();
+                    }
+                    t.phi0 = idx.iter().map(|&i| t.phi0[i]).collect();
+                    t.steps = idx.iter().map(|&i| t.steps[i]).collect();
+                }
+                if std::env::var("PROBE_HASH").is_ok() {
+                    let mut w: Vec<u64> = Vec::new();
+                    for i in 0..t.steps.len() {
+                        let (a1, b1, a2, b2) = t.steps[i];
+                        w.extend([a1 as u64, b1 as u64, a2 as u64, b2 as u64, t.phi0[i].to_bits()]);
+                    }
+                    let mut cl: Vec<u64> = Vec::new();
+                    for &(a1, b1, a2, b2) in &t.steps {
+                        if let Some((c, f)) = plan.classify(&[a1, b1, a2, b2]) {
+                            cl.extend([a1 as u64, c as u64, f as u64]);
+                        }
+                    }
+                    eprintln!(
+                        "PROBE HASH twist {} steps phi0 {:016x} class+footprint {:016x}",
+                        t.steps.len(),
+                        crate::model::motif_rest::probe_hash(w),
+                        crate::model::motif_rest::probe_hash(cl)
+                    );
+                }
+                if let Ok(path) = std::env::var("PROBE_TWIST_DUMP") {
+                    let mut s = String::new();
+                    for i in 0..t.steps.len() {
+                        let (a1, b1, a2, b2) = t.steps[i];
+                        let ch = t.chords.get(i).map(|c| format!("{:?}", c)).unwrap_or_default();
+                        s.push_str(&format!("{a1}\t{b1}\t{a2}\t{b2}\t{:.12}\t{ch}\n", t.phi0[i]));
+                    }
+                    let _ = std::fs::write(path, s);
+                }
+                eprintln!("{}", rep.line());
+            }
+        }
         if !t.is_empty() {
             state.n_twist = t.len();
             state.twist_band = t.band;
@@ -1388,12 +1720,26 @@ pub fn build_solve_model(
         }
     }
 
+    // The one steric rule (P8d): every pair the report's clash finder counts repels below the
+    // onset (`steric::CONTACT_D0_NM`), at `k_rep`; zero at and beyond it. Replaces nick_contact.
+    // PROBE (scratch tree): `PROBE_CONTACT=0` detaches it.
+    if std::env::var("PROBE_CONTACT").map_or(true, |v| v != "0") {
+        case.model.terms.contact = Some(Box::new(crate::solve::steric::StericTerm::new(
+            case.pos_built.len(),
+            &case.pairs,
+            crate::solve::steric::CONTACT_D0_NM,
+            flags.k_rep,
+        )));
+    }
+
     // Rest angle comes from the design's own already-formed loops; skipped when none exist.
     if flags.kl_coaxial && flags.kl_coax_axis {
         // The stem axes, not the centroids: needs no formed loop, since its rest is the
         // deposits' and not the design's.
         let specs = kl_coax_specs(case);
-        let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
+        // Read on each copy's own geometry (the drawn tile, placed rigidly), never across copies:
+        // where a start places the copies must not decide which loops the term restrains.
+        let bp = kl_coax_bulge_pairs(case, &p0);
         let (recs, _) = cx::kl_coaxial_records(
             &p0,
             &case.pairs,
@@ -1418,7 +1764,7 @@ pub fn build_solve_model(
             (!t.is_empty()).then(|| Box::new(t) as Box<dyn crate::solve::Term>);
     } else if flags.kl_coaxial {
         let specs = kl_coax_specs(case);
-        let bp = klmod::bulge_pairs(&p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
+        let bp = kl_coax_bulge_pairs(case, &p0);
         let (t, info) = cx::kl_coaxial_term(
             &p0,
             &case.pairs,
@@ -1659,24 +2005,53 @@ fn capsule_loop_pairs(
             runs.entry(g).or_default().extend_from_slice(&k.pairs);
         }
     }
+    // A loop's pseudo-segment is ordered as a stem is, by its lower-index strand 5'->3', so
+    // the half a join declares first does not move the capsule nodes sampled along it.
+    // Ordered by the strand that comes first within its own copy (copy-relative index, then the
+    // global index), so every join of a ring, the closing one included, is cut alike.
+    let layout = case.assembly.as_ref().map(|a| &a.layout).filter(|l| !l.is_empty());
+    let global_tie = std::env::var("PROBE_GLOBAL_TIE").is_ok();
+    let local = |i: usize| -> usize {
+        match layout {
+            Some(l) if !global_tie => i - l.start(l.copy_of(i)),
+            _ => i,
+        }
+    };
+    let orient = |v: Vec<(usize, usize)>| -> Vec<(usize, usize)> {
+        // `v` runs along the helix with its first members on one strand; take the strand whose
+        // nucleotides come first as the one read 5'->3'.
+        let kx = v.iter().map(|&(x, _)| (local(x), x)).min();
+        let ky = v.iter().map(|&(_, y)| (local(y), y)).min();
+        if ky < kx {
+            let mut w: Vec<(usize, usize)> = v.iter().map(|&(x, y)| (y, x)).collect();
+            w.sort_unstable();
+            w
+        } else {
+            let mut w = v;
+            w.sort_unstable();
+            w
+        }
+    };
+    let canon = |p: &[(usize, usize)]| -> Vec<(usize, usize)> { orient(p.to_vec()) };
     let mut out = Vec::new();
     for k in closing {
         match groups.get(&k.key).filter(|&&(_, n)| n > 1) {
-            None => out.push(k.pairs.clone()),
+            None => out.push(if std::env::var("PROBE_OLD_KL_CAPS").is_ok() {
+                k.pairs.clone()
+            } else {
+                canon(&k.pairs)
+            }),
             Some(&(g, _)) => {
                 // The merged run, ordered along its helix, at the first member's place.
                 if let Some(mut pairs) = runs.remove(&g) {
                     let norm: Vec<(usize, usize)> =
                         pairs.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
                     let seg = crate::solve::rigid::helix_segments(&norm, 1);
-                    if seg.len() == 1 && seg[0].len() == pairs.len() {
-                        let lower = k.pairs[0].0 < k.pairs[0].1;
-                        pairs = if lower {
-                            seg[0].clone()
-                        } else {
-                            seg[0].iter().rev().map(|&(a, b)| (b, a)).collect()
-                        };
-                    }
+                    pairs = if seg.len() == 1 && seg[0].len() == pairs.len() {
+                        orient(seg[0].clone())
+                    } else {
+                        canon(&pairs)
+                    };
                     out.push(pairs);
                 }
             }

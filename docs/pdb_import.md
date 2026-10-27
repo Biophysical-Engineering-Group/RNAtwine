@@ -558,11 +558,12 @@ prints the warning before it solves (`import::untrustworthy_input`). Clean rebui
 and deposits read 0-13 per 1000 nt, and the one ROAD build that interpenetrates reads 529.
 
 **Which helices.** Under the table `import` also names the parts of the coarse model drawn
-through each other: every hard contact (under `CLASH_HARD_NM` = 0.45 nm, the report's own
-exclusions) grouped by the stems it joins, each stem by its two strands' ranges, or by a run of
-unpaired nucleotides (`report::hard_contacts_within`, `Comparison::coarse_contacts`). The
-ZigZag-B-2X design (an RNAbuild import) reads 83 at its drawing (`validate`), 30 of them between
-stem 157-177/185-205 and stem 239-249/259-269.
+through each other: every hard contact (under `CLASH_HARD_NM`, the report's own exclusions;
+0.26 nm since P8d, 0.45 nm before) grouped by the stems it joins, each stem by its two strands'
+ranges, or by a run of unpaired nucleotides (`report::hard_contacts_within`,
+`Comparison::coarse_contacts`). At the 0.45 nm line the ZigZag-B-2X design (an RNAbuild import)
+read 83 at its drawing (`validate`), 30 of them between stem 157-177/185-205 and stem
+239-249/259-269.
 
 ## Source numbering (`rnatwine-run/src/source_numbering.rs`)
 

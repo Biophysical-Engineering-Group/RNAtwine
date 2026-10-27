@@ -588,3 +588,194 @@ fn a_duplex_written_as_two_adjacent_joins_merges_into_the_joint_written_as_one()
     let apart = j("x", 87..=89, 312..=314);
     assert_eq!(merge_continuous_joints(vec![a, apart]).len(), 2);
 }
+
+// ── P8c: seam braces read in placement-independent frames ──
+
+/// A rigid motion: turn `deg` about z, then shift.
+fn moved(p: Vec3, deg: f64, t: Vec3) -> Vec3 {
+    let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+    [c * p[0] - s * p[1] + t[0], s * p[0] + c * p[1] + t[1], p[2] + t[2]]
+}
+
+/// The motion undoing [`moved`], as a seat `(R, t)` with `x' = R x + t`.
+fn seat_undoing(deg: f64, t: Vec3) -> (crate::linalg::Mat3, Vec3) {
+    let (c, s) = ((-deg).to_radians().cos(), (-deg).to_radians().sin());
+    let r = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
+    let mt = [-t[0], -t[1], -t[2]];
+    (r, crate::linalg::mat_vec(&r, mt))
+}
+
+/// pairs, the placed positions, per-frame positions, the frames, and each pair's frame holders.
+type TwoCopyFrames =
+    (Vec<(usize, usize)>, Positions, Vec<Positions>, Vec<SeamFrame>, Vec<Vec<(usize, FrameRank)>>);
+
+/// Two copies of two nucleotides each: copy 0's pair (0, 1) and copy 1's (2, 3), which their
+/// join seats stacked 0.44 nm above it with parallel rungs (inside the 0.45 nm rise). Copy 1 is
+/// placed by `(deg, t)` away from its seat; the frames are built as the assembly glue builds
+/// them, the join frame from the seat.
+fn two_copy_frames(deg: f64, t: Vec3) -> TwoCopyFrames {
+    let seated: Vec<Vec3> =
+        vec![[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0], [-0.5, 0.05, 0.44], [0.5, 0.05, 0.44]];
+    let rows: Vec<Vec3> =
+        seated.iter().enumerate().map(|(i, &p)| if i < 2 { p } else { moved(p, deg, t) }).collect();
+    let p0 = Positions::from_rows(&rows);
+    let (r, s) = seat_undoing(deg, t);
+    let mut jr = rows.clone();
+    for x in 2..4 {
+        jr[x] = crate::linalg::add(crate::linalg::mat_vec(&r, rows[x]), s);
+    }
+    let positions = vec![p0.clone(), Positions::from_rows(&jr)];
+    let frames = vec![
+        SeamFrame { pos: 0, members: vec![0], key: (0, String::new(), String::new()) },
+        SeamFrame { pos: 0, members: vec![1], key: (0, String::new(), String::new()) },
+        SeamFrame { pos: 1, members: vec![0, 1], key: (1, "1".into(), "1".into()) },
+    ];
+    let holders = vec![
+        vec![(0, (0, String::new(), 0)), (2, (1, "1".into(), 0))],
+        vec![(1, (0, String::new(), 0)), (2, (1, "1".into(), 1))],
+    ];
+    (vec![(0, 1), (2, 3)], p0, positions, frames, holders)
+}
+
+#[test]
+fn an_inter_copy_brace_is_read_on_the_join_seat_whatever_the_placement() {
+    // Seated (placement = seat) and placed 0.7 nm farther and turned 25 deg (a belt-like start):
+    // the placed-geometry reading loses the near-threshold brace, the framed one keeps it, with
+    // the same edges and the seat's rests.
+    let pk = |_k: usize, m: usize| (1u8, m, m);
+    let mut got = Vec::new();
+    for (deg, t) in [(0.0, [0.0, 0.0, 0.0]), (25.0, [0.3, -0.2, 0.7])] {
+        let (pairs, p0, positions, frames, holders) = two_copy_frames(deg, t);
+        let placed = seam_braces(&p0, &pairs, &[], SEAM_MAX_RISE_NM, SEAM_MAX_ANGLE_DEG, &[]);
+        assert_eq!(placed.is_empty(), deg != 0.0, "the placed reading depends on the placement");
+        got.push(seam_braces_framed(
+            &pairs,
+            &positions,
+            &frames,
+            &holders,
+            &pk,
+            &[false, false],
+            SEAM_MAX_RISE_NM,
+            SEAM_MAX_ANGLE_DEG,
+        ));
+    }
+    assert_eq!(got[0].len(), 4, "one quad: {:?}", got[0]);
+    let edges = |v: &[((usize, usize), f64)]| v.iter().map(|x| x.0).collect::<Vec<_>>();
+    assert_eq!(edges(&got[0]), edges(&got[1]));
+    for (a, b) in got[0].iter().zip(&got[1]) {
+        assert!((a.1 - b.1).abs() < 1e-12, "rest {} vs {}", a.1, b.1);
+    }
+}
+
+#[test]
+fn an_intra_copy_brace_survives_another_copys_pair_placed_nearer() {
+    // Copy 0's pairs (0, 1) and (2, 3) stack 0.44 nm apart. Copy 1's pair (4, 5) is PLACED 0.2 nm
+    // from the first, rung across it, and seated far away: on the placed geometry it is the
+    // nearest pair and fails the angle, so the intra brace is lost (Trapazoid-120 rings 3/4); in
+    // the copy's own frame and the join's seat it is not a candidate within reach.
+    let c0: Vec<Vec3> =
+        vec![[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0], [-0.5, 0.0, 0.44], [0.5, 0.0, 0.44]];
+    let seated1: Vec<Vec3> = vec![[0.0, 3.0, 0.1], [0.0, 4.0, 0.1]];
+    let placed1: Vec<Vec3> = vec![[0.0, -0.5, 0.2], [0.0, 0.5, 0.2]];
+    let rows: Vec<Vec3> = c0.iter().chain(&placed1).copied().collect();
+    let p0 = Positions::from_rows(&rows);
+    let pairs = vec![(0, 1), (2, 3), (4, 5)];
+    let placed = seam_braces(&p0, &pairs, &[], SEAM_MAX_RISE_NM, SEAM_MAX_ANGLE_DEG, &[]);
+    assert!(!placed.contains(&(0, 2)), "the placed reading loses it: {placed:?}");
+    let mut jr = rows.clone();
+    jr[4] = seated1[0];
+    jr[5] = seated1[1];
+    let positions = vec![p0, Positions::from_rows(&jr)];
+    let frames = vec![
+        SeamFrame { pos: 0, members: vec![0, 1], key: (0, String::new(), String::new()) },
+        SeamFrame { pos: 0, members: vec![2], key: (0, String::new(), String::new()) },
+        SeamFrame { pos: 1, members: vec![0, 1, 2], key: (1, "1".into(), "1".into()) },
+    ];
+    let holders = vec![
+        vec![(0, (0, String::new(), 0)), (2, (1, "1".into(), 0))],
+        vec![(0, (0, String::new(), 0)), (2, (1, "1".into(), 0))],
+        vec![(1, (0, String::new(), 0)), (2, (1, "1".into(), 1))],
+    ];
+    let pk = |k: usize, m: usize| (u8::from((k == 2) != (m == 2)), m, m);
+    let got = seam_braces_framed(
+        &pairs,
+        &positions,
+        &frames,
+        &holders,
+        &pk,
+        &[false; 3],
+        SEAM_MAX_RISE_NM,
+        SEAM_MAX_ANGLE_DEG,
+    );
+    let e: Vec<(usize, usize)> = got.iter().map(|x| x.0).collect();
+    assert_eq!(e, vec![(0, 2), (0, 3), (1, 2), (1, 3)], "{got:?}");
+}
+
+#[test]
+fn an_exact_tie_goes_by_copy_relative_keys_not_by_list_order() {
+    // The middle copy's pair (2, 3) has two partners at exactly the same rise, one in each
+    // neighbour's join frame (C3-like): the copy-relative rank decides (its copy as the join's
+    // `a` end first), and listing the frames or holders in another order changes nothing.
+    let rows: Vec<Vec3> = vec![
+        [-0.5, 0.0, -0.40],
+        [0.5, 0.0, -0.40], // copy 0, below
+        [-0.5, 0.0, 0.0],
+        [0.5, 0.0, 0.0], // copy 1
+        [-0.5, 0.0, 0.40],
+        [0.5, 0.0, 0.40], // copy 2, above
+    ];
+    let p = Positions::from_rows(&rows);
+    let pairs = vec![(0, 1), (2, 3), (4, 5)];
+    let positions = vec![p.clone(), p.clone(), p];
+    let mk = |order: [usize; 2]| {
+        // frame 0: copy 1's own; join frames: (1 -> 2, site "1", copy 1 is a), (0 -> 1, site "1", copy 1 is b)
+        let jf = [
+            SeamFrame { pos: 1, members: vec![1, 2], key: (1, "1".into(), "1".into()) },
+            SeamFrame { pos: 2, members: vec![0, 1], key: (1, "1".into(), "1".into()) },
+        ];
+        let mut frames =
+            vec![SeamFrame { pos: 0, members: vec![1], key: (0, String::new(), String::new()) }];
+        frames.push(jf[order[0]].clone());
+        frames.push(jf[order[1]].clone());
+        let at = |j: usize| 1 + order.iter().position(|&o| o == j).unwrap();
+        let roles = [(at(0), (1, "1".to_string(), 0u8)), (at(1), (1, "1".to_string(), 1u8))];
+        let mut h1 = vec![(0, (0, String::new(), 0))];
+        if order[0] == 0 {
+            h1.extend(roles.iter().cloned());
+        } else {
+            h1.extend(roles.iter().rev().cloned());
+        }
+        (frames, vec![Vec::new(), h1, Vec::new()])
+    };
+    let pk = |_k: usize, m: usize| (1u8, 0, m % 2);
+    let skip = [true, false, true];
+    let (f1, h1) = mk([0, 1]);
+    let (f2, h2) = mk([1, 0]);
+    let a = seam_braces_framed(
+        &pairs,
+        &positions,
+        &f1,
+        &h1,
+        &pk,
+        &skip,
+        SEAM_MAX_RISE_NM,
+        SEAM_MAX_ANGLE_DEG,
+    );
+    let b = seam_braces_framed(
+        &pairs,
+        &positions,
+        &f2,
+        &h2,
+        &pk,
+        &skip,
+        SEAM_MAX_RISE_NM,
+        SEAM_MAX_ANGLE_DEG,
+    );
+    assert_eq!(a, b);
+    let e: Vec<(usize, usize)> = a.iter().map(|x| x.0).collect();
+    assert_eq!(
+        e,
+        vec![(2, 4), (2, 5), (3, 4), (3, 5)],
+        "copy 1 as the a end of its join to copy 2 wins: {a:?}"
+    );
+}

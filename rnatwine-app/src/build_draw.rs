@@ -248,7 +248,7 @@ pub fn build(scene: &Scene, opts: &ViewOptions) -> DrawData {
             if c.i >= scene.n_nt || c.j >= scene.n_nt {
                 continue;
             }
-            // Hard clashes (< 0.45 nm) and close contacts (0.45-0.60 nm) are drawn differently.
+            // Hard clashes (< CLASH_HARD_NM) and close contacts (CLASH_HARD_NM-0.60 nm) are drawn differently.
             let hard = c.d_nm < rnatwine_core::analysis::report::CLASH_HARD_NM;
             let marker = if hard { clash_col } else { soft_col };
             let radius = if hard { CLASH_MARKER_NM } else { CLASH_MARKER_NM * 0.55 };

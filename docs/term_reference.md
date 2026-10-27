@@ -27,7 +27,8 @@ the model the config describes (so `configs/coax_off.toml` loads); `true` is ref
 
 The point-contact term that `k_rep` and `contact_mode` configure is not attached to the
 solved model (see `solve/contact.rs` below); `contact_mode` accepts only `"quadratic"` and is
-kept so a config round-trips.
+kept so a config round-trips. `k_rep` itself is live: it is the stiffness of the capsule term
+and of the steric `contact` rule (`solve/steric.rs`, under `elastic.rs` below).
 
 ---
 
@@ -304,6 +305,22 @@ splayed, partly zipped loop as closed.
   `Termination::classify` reads the gradient first: `converged` is |g|_inf at or below the
   gradient stop (`lbfgs::GRAD_STOP_PN`, 1e-3 pN) at exit, whatever the exit; above it the
   label is the exit's (`iteration_cap`, `stalled`, `abnormal`) ([numerics.md](numerics.md)).
+
+### `model/motif_rest.rs`: template-consistent motif rests
+
+Every stretch edge, bend triple and twist step lying wholly within one motif footprint and its
+abutting helices takes its rest from the motif's own geometry (2026-10-26); before, the footprint
+was caged and seated on its motif but kept rests read on the drawn tile, so the relax pulled the
+seated motif back toward the drawing (the relaxed ladders over-wound). Each abutting helix is
+laid as the model's ideal A-form duplex from the template's two terminal pairs. Classes, by
+where an element's nucleotides sit: held (every nucleotide a caged motif site; rest on the
+template), seated (touches a site; rest on that footprint's laid run), run interior (no site;
+rest on the ideal A-form duplex: rung 1.0221 nm, diagonal 0.8327 nm, strand step 0.5095 nm,
+turn 27.23 deg). Ties between footprints go to the nearer, then copy-relatively, so every copy
+of an assembly (a ring's closing copy included) chooses alike. Every other element keeps its
+rest. The twist term's axis is unchanged (each step about its one-turn chord); only the rest
+value changes. `PROBE_MOTIF_REST_STAGE` / `PROBE_S3C` are probe switches (release default:
+stage 3, S3c off).
 
 ### `model/loop_roles.rs`: which loops close
 
@@ -890,6 +907,16 @@ step and the observables reach the solved model; `axial_struts`, `radial_struts`
   `exclude_pairs`. `SEAM_MAX_RISE_NM` (0.45) is a rung-midpoint separation, not an A-form
   rise. `add_seam_braces` with `k_brace = None` uses the maximum existing stiffness and drops
   edges already present.
+- **An assembly's seam braces are read in placement-independent frames** (`seam_braces_framed`,
+  `pipeline::assembly_seam_braces`, 2026-10-26). A pair's nearest stacked partner used to be
+  taken over the whole placed assembly, so two starts of one ring braced different pairs (the
+  Trapazoid-120 ring of 7's belt start had 28 inter-copy braces its ring start lacked). Now each
+  copy's pairs are read in that copy's own rows, and each inter-copy join's pairs in the join's
+  seated pose (`JoinPlan::seat_nm`, as the capsule floors read it), with the same rise and angle
+  limits. The rest and orientation are read in the winning frame. A tie within `SEAM_TIE_NM`
+  (1e-9 nm, rounding) goes by copy-relative keys (copy frame first, then the join's site and the
+  pair copy's role in it, then the partner's side and local index), never by declaration order.
+  Unformed-loop exclusion is read per frame. Designs that are not assemblies are read as before.
 - Observables: `stack_rise` (midpoints projected on the frame axis and differenced; raw
   midpoint spacing is not the rise), `orbit_radius` (collapse toward zero is the mode radial
   struts prevent, invisible to strand-local distances), `turning_angle` (axis-free, preferred
@@ -979,7 +1006,7 @@ not the formed geometry, so callers check `PoseReport::converged`.
 1. Seam braces before both rescales: `add_seam_braces` defaults `k_brace` to the maximum
    existing stiffness (`K_STACK`), and the `k_stack_scale` selector matches that value, so
    braces end at `K_STACK * k_stack_scale` with the truss. Afterwards they would be
-   `1/k_stack_scale` too stiff (4x at 0.25).
+   `1/k_stack_scale` off (4x too soft at the adopted 4.0).
 2. Bulge rungs at unscaled `K_STACK` (a base pair, and visible to the selector).
 3. `kl_half_rigid` before any force-capped term creates `max_dev`.
 4. `k_diagonal_bend`'s selector matches both build-time values (`K_DIAGONAL_BEND_SOFT` is
@@ -1040,9 +1067,16 @@ straight the same measurement lands 2.4x above the constrained minimum. At the a
 
 | axis_bend | +5 deg | +15 deg |
 |---|---|---|
-| off | 14.38 nm | 14.36 nm |
-| on, 44.9 (first derivation) | 67.01 nm | 67.77 nm |
-| on, 38.9 (shipped) | 60.36 nm | 60.31 nm |
+| off, k_stack_scale 0.25 | 14.38 nm | 14.36 nm |
+| on, 44.9 (first derivation), 0.25 | 67.01 nm | 67.77 nm |
+| on, 38.9, 0.25 (through P8d) | 60.36 nm | 60.31 nm |
+| off, k_stack_scale 4.0 (P8f) | 27.41 nm | 27.80 nm |
+| on, 38.9, 4.0 (P8f) | 73.38 nm | 73.41 nm |
+
+Since P8f the test checks the measured dsRNA range, not a single target: Lipfert et al. 2014
+(57 +/- 2 nm), Abels et al. 2005 (63.8 +/- 0.7 nm), Kebbekus et al. 1995 (72 +/- 7 nm), so
+55-79 nm. axis_bend attaches only where a stack is drawn as a regular screw (6HB-C, 5HT); a
+helix the term does not attach to (the drawn ROAD stems) bends at the truss's 27.4 nm.
 
 The derivation `60 - Lp_truss` over-delivers by ~12% because the contributions do not add:
 the term suppresses the cheap local mode, so the truss delivers more under it. The shipped
@@ -1256,8 +1290,9 @@ energy.**
 
 ### `contact.rs`: point repulsion (not in the solved energy)
 
-`ContactTerm` does **not** implement `Term`, and `OptionalTerms` has no `contact` slot: it
-cannot be attached to the solved `ElasticModel`. It remains usable through
+`ContactTerm` does **not** implement `Term`: it cannot be attached to the solved
+`ElasticModel`. (The `contact` slot of `OptionalTerms` holds the steric rule,
+`steric::StericTerm`, not this term; see `elastic.rs` below.) It remains usable through
 `ContactTerm::energy_gradient` for diagnostics. The inline `contact_gap` / `k_rep` path inside
 `ElasticModel::energy_gradient` is a separate mechanism, dormant when `contact_gap = None`.
 
@@ -1679,12 +1714,13 @@ represent.
 
 **Accumulation.** `energy_gradient_full` returns energy, gradient, and optionally the
 per-vertex split and per-term itemisation (computed in the same pass, so the itemisation
-reproduces the total exactly). Order: stretch, bend, then `TERM_ORDER` (the nine optional
+reproduces the total exactly). Order: stretch, bend, then `TERM_ORDER` (the 13 optional
 slots of `OptionalTerms`), then the inline `contact_gap` repulsion. Float addition is not
 associative, so the order is load-bearing; each term gets a zeroed scratch buffer added whole
 (see [numerics.md](numerics.md) for the parallel evaluation that preserves this). `attached_mut`
 lists the slots explicitly (so the borrow checker sees disjoint borrows), in `TERM_ORDER`. `OptionalTerms` has named `Option` slots rather than an anonymous
-list, so "is the twist term on?" is a field, and no `contact` slot. An all-zero-stiffness bend
+list, so "is the twist term on?" is a field; the inline `contact_gap` repulsion is not a slot
+(the `contact` slot is the steric rule). An all-zero-stiffness bend
 set skips the bend loop (the `1/sin` factor could make a zero gradient NaN). `per_vertex` is not a
 partition of the total: only stretch, bending and the point contact are split (each triple's
 energy shared equally over its vertices), so object terms are missing from it and the coloring is
@@ -1704,6 +1740,44 @@ The slots and why each is needed:
   ball joint otherwise).
 - `bend_balance`: the difference of the two stem angles across a rigid loop; not zero at build
   when the layout is asymmetric.
+- `contact` (`steric.rs`, P8d, 2026-10-27; replaces `nick_contact`): one steric rule for every
+  bead pair the report's clash finder counts (`report::clashes_with`), whatever its class:
+  unpaired, paired, across a nick or crossover, within a copy or between copies.
+  - **Pairs.** The report's exclusions, read from the case's pairs and the coordinates alone:
+    index separation at least `report::MIN_CHAIN_SEP` (12), and no base pair between `i` or a
+    neighbour of it and `j` or a neighbour of it (`StericTerm::counted`, tested equal to the
+    report's own finder). Nothing reads the drawing, the placement or the input order.
+  - **Energy.** `1/2 k_rep (d0 - d)^2` below `d0 = CONTACT_D0_NM` = 0.28 nm, exactly 0 with zero
+    gradient at and beyond it, with the existing `k_rep` flag (adopted 6000 pN/nm). No parameter
+    is added.
+  - **Why 0.28 nm.** It is the ground-truth line. The fixed-coordinate contact census of the 36
+    imported deposits, mapped to beads by the import, has no non-excluded pair closer than
+    0.287 nm (5HTA_TC, inside a motif). Across-nick pairs reach 0.364 nm and unpaired ones
+    0.318 nm, and no pair of two paired nucleotides is closer than 0.528 nm. The P8c
+    `nick_contact` onset, 0.47 nm, sat above 54 real across-nick pairs in 14 deposits.
+  - **One constant for the rule and the report.** The report's hard-clash line is
+    `report::CLASH_HARD_NM = CONTACT_D0_NM - CONTACT_REPORT_MARGIN_NM` = 0.26 nm (it was a
+    separate 0.45 nm). `HARD_CLASHES_METRIC` ("hard clashes (<0.26 nm)") and the CLI and app
+    labels are formatted from it, so the rule and the report cannot drift. The margin keeps a
+    pair the rule holds at or above the line rather than just under it. Hard-clash counts read
+    before P8d are at 0.45 nm and are not comparable.
+  - **motif_check on the shared line.** The drawn-motif self-clash refusal
+    (`model::motif_check`, `MOTIF_SELF_CLASH_NM`) is `CLASH_HARD_NM`, 0.26 nm (it was 0.45 nm).
+    Every cell refused at 0.26 nm was also refused at 0.45 nm. No current endpoint has a refused
+    cell under either line.
+  - **Neighbours.** A Verlet list over `neighbor::pairs_within` out to `d0 + skin` (skin
+    `contact::VERLET_SKIN_NM`, 0.30 nm), filtered by the exclusions. It is rebuilt only when
+    some bead has moved more than `skin / 2` since the last build. The list is a cache: the energy
+    and gradient equal a fresh search's to the bit (tested).
+  - **What changed against `nick_contact`.** Across-nick pairs closer than 12 in index are
+    excluded by the report rule and are no longer priced. Pairs of every other class are
+    priced, but only below 0.28 nm, not 0.47 nm. At P8c's endpoints the change is confined to
+    endpoints with a pair under 0.28 nm or an active `nick_contact`. Every other endpoint scores
+    identically to the bit.
+  - **Cost.** At fixed coordinates an evaluation costs 0.98-1.014x P8c's (LCS16 chain of 24,
+    Strip_3x chain of 16, RZB14-36 double chain of 24, at 1 and 3 threads). A rebuild is a
+    full grid search, so evaluations along a continuously moving path cost more: up to 2.6x in a
+    straight built-to-endpoint probe.
 
 **Relaxation reporting.** `RelaxResult::grad_norm` is the **L-infinity** norm over the free
 vertices, not L2; compare across designs by `grad_ratio` = `grad_norm / grad_norm0`, and quote it
@@ -1851,6 +1925,16 @@ effective propeller (`CURL_TO_PROPELLER_RATIO`).
 - The gradient is a central difference over the four defining nucleotides with the axis fixed at
   construction (`rec.axis`), so it agrees with the exact derivative to truncation error (no
   frozen-axis approximation, unlike curl under `curl_frozen_axis`).
+- **One-sided at the taper corners** (2026-10-26). The taper is C1 at its corners (LO, HI), so a
+  central difference whose stencil straddles one is off by up to about 7% (relative), which
+  stalled relaxes where a record parks there. A record whose stencil would straddle a corner, on
+  the live chord or on either pair's perpendicular length, takes a second-order one-sided stencil
+  at step h/10 on the side its current length lies on (2.0e-6 relative against the exact
+  derivative). Every other record keeps the central difference bit for bit. The energy is
+  unchanged. An analytic gradient exists for tests (`accumulate_analytic`); it is not used by
+  the solve, because from far starts its trajectory crossed the twist barrier where the
+  finite-difference one did not (and the reverse elsewhere: which trajectory crosses is a matter
+  of rounding).
 - A shaft fixed at construction is a lab-frame vector: a rigid rotation of the whole structure
   changes every record's angle, and so the energy, and each crossover is held to its built
   orientation in space. `propeller_live_shaft` reads the shaft each evaluation as the vector

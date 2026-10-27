@@ -286,7 +286,11 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
             (ra.kl_formed_n(), ra.kl_total()),
             (rb.kl_formed_n(), rb.kl_total()),
         ),
-        cnt("hard clashes (<0.45 nm)", ra.n_clashes_045, rb.n_clashes_045),
+        cnt(
+            rnatwine_core::analysis::report::HARD_CLASHES_METRIC,
+            ra.n_clashes_045,
+            rb.n_clashes_045,
+        ),
         frac(
             "flipped steps (handedness)",
             (ra.steps.flipped.len(), ra.steps.n_steps),

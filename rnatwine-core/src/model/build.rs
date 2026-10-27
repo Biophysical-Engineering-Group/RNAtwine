@@ -1982,6 +1982,127 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         }
     }
 
+    // PROBE (scratch tree only): stretch and bend rests read on each motif's own geometry
+    // (`model::motif_rest`), staged by PROBE_MOTIF_REST_STAGE. Off (0) leaves the build as BB.
+    {
+        use crate::model::motif_rest::{turn, Plan, RestReport};
+        let stage = crate::model::motif_rest::stage();
+        if stage > 0 && !motif_footprint.is_empty() {
+            let plan = Plan::new(&motif_footprint, &cage.governed, &pairs)
+                .with_layout(opts.phase_gate_join_layout.as_ref());
+            // S3c: run interiors at the drawing's own total twist (PROBE_S3C=0: the P6 rule).
+            let plan = if stage >= 3 && crate::model::motif_rest::s3c_on() {
+                let p = plan.with_conserved_twist(&model.pos0);
+                let (n, skip, worst) = p.s3c_summary();
+                eprintln!("PROBE S3c: {n} run(s) relaid at their drawn total twist, {skip} left A-form; largest |tau - A-form| {worst:.2} deg");
+                p
+            } else {
+                plan
+            };
+            let mut rep =
+                RestReport { stage, n_footprints: plan.geoms.len(), ..RestReport::default() };
+            for g in &plan.geoms {
+                rep.runs += g.n_runs;
+                rep.runs_unanchored += g.n_runs_unanchored;
+                rep.runs_skipped += g.n_runs_skipped;
+                rep.worst_anchor_resid_nm = rep.worst_anchor_resid_nm.max(g.worst_anchor_resid_nm);
+            }
+            for k in 0..edges.len().min(model.stretch.edges.len()) {
+                if !matches!(
+                    cls[k],
+                    EdgeClass::Backbone
+                        | EdgeClass::Rung
+                        | EdgeClass::DiagonalT
+                        | EdgeClass::DiagonalB
+                ) {
+                    continue;
+                }
+                let (i, j) = model.stretch.edges[k];
+                if (i.min(j), i.max(j)) != (edges[k].0.min(edges[k].1), edges[k].0.max(edges[k].1))
+                {
+                    continue;
+                }
+                let Some((c, f)) = plan.classify(&[i, j]) else { continue };
+                if !Plan::in_stage(c, stage) {
+                    continue;
+                }
+                let (Some(p), Some(q)) = (plan.pos(f, i), plan.pos(f, j)) else { continue };
+                model.stretch.rest_len[k] =
+                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+                cage.motif_rested.insert((i.min(j), i.max(j)));
+                *rep.stretch.entry(c).or_default() += 1;
+            }
+            for t in 0..model.bend.triples.len() {
+                let (x, y, z) = model.bend.triples[t];
+                let Some((c, f)) = plan.classify(&[x, y, z]) else { continue };
+                if !Plan::in_stage(c, stage) {
+                    continue;
+                }
+                let (Some(p), Some(q), Some(r)) = (plan.pos(f, x), plan.pos(f, y), plan.pos(f, z))
+                else {
+                    continue;
+                };
+                model.bend.rest_angle[t] = turn(p, q, r);
+                *rep.bend.entry(c).or_default() += 1;
+            }
+            eprintln!("{}", rep.line());
+        }
+        if std::env::var("PROBE_HASH").is_ok() {
+            let hs = crate::model::motif_rest::probe_hash(
+                model
+                    .stretch
+                    .edges
+                    .iter()
+                    .zip(&model.stretch.rest_len)
+                    .flat_map(|(&(i, j), r)| [i as u64, j as u64, r.to_bits()]),
+            );
+            let hb = crate::model::motif_rest::probe_hash(
+                model
+                    .bend
+                    .triples
+                    .iter()
+                    .zip(&model.bend.rest_angle)
+                    .flat_map(|(&(x, y, z), r)| [x as u64, y as u64, z as u64, r.to_bits()]),
+            );
+            let plan = Plan::new(&motif_footprint, &cage.governed, &pairs)
+                .with_layout(opts.phase_gate_join_layout.as_ref());
+            let mut cl: Vec<u64> = Vec::new();
+            for &(i, j) in &model.stretch.edges {
+                if let Some((c, f)) = plan.classify(&[i, j]) {
+                    cl.extend([i as u64, j as u64, c as u64, f as u64]);
+                }
+            }
+            for &(x, y, z) in &model.bend.triples {
+                if let Some((c, f)) = plan.classify(&[x, y, z]) {
+                    cl.extend([x as u64, y as u64, z as u64, c as u64, f as u64]);
+                }
+            }
+            if let Ok(dir) = std::env::var("PROBE_REST_DUMP") {
+                let k = crate::model::motif_rest::PROBE_DUMP_SEQ
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut s = String::new();
+                for (&(i, j), r) in model.stretch.edges.iter().zip(&model.stretch.rest_len) {
+                    s.push_str(&format!("s\t{i}\t{j}\t\t{r:.17e}\n"));
+                }
+                for (&(x, y, z), r) in model.bend.triples.iter().zip(&model.bend.rest_angle) {
+                    s.push_str(&format!("b\t{x}\t{y}\t{z}\t{r:.17e}\n"));
+                }
+                let fp: Vec<String> = motif_footprint
+                    .iter()
+                    .map(|(key, f)| {
+                        format!("f\t{key}\t{:?}", f.sites.iter().take(4).collect::<Vec<_>>())
+                    })
+                    .collect();
+                s.push_str(&fp.join("\n"));
+                let _ = std::fs::write(format!("{dir}/build_{k:03}_{}.tsv", pairs.len()), s);
+            }
+            eprintln!(
+                "PROBE HASH build n_nt {} stretch {:016x} bend {:016x} class+footprint {:016x} ({} edges, {} triples)",
+                pairs.len(), hs, hb, crate::model::motif_rest::probe_hash(cl), model.stretch.edges.len(), model.bend.triples.len()
+            );
+        }
+    }
+
     // Last of the cages: a library aptamer at its reference deposit's geometry, then a
     // declared motif at its own exported geometry only where nothing deposit-derived (a
     // kissing-loop template or an aptamer) governs the nucleotides.

@@ -659,7 +659,7 @@ their `start overlap:` line still reports them, as they start after the move ont
 ring. A relax given its start (`relax --start`, the app's carried shape) is described at that
 start, not at the placement it does not use: `start overlap (the supplied start):`
 (`CaseOptions::start_at`). Before it, `drawn tile:` counts the hard contacts inside one copy
-(under 0.45 nm, grouped by the stems they join), which no start clears; a copy cut from a design
+(under `CLASH_HARD_NM`, 0.26 nm since P8d and 0.45 nm before, grouped by the stems they join), which no start clears; a copy cut from a design
 of its own has its own line.
 
 Under the final crossover stage a lattice's stage builds its own start from its own staged

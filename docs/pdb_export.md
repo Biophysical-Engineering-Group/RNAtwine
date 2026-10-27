@@ -622,7 +622,7 @@ that is the whole claim.
 
 `relief::relieve` is on by default (`steric_relief`). An export can hold every backbone step
 at 1.60 Å and still drive two residues through each other. The coarse model is blind to this:
-its hard-clash test is 0.45 nm between COM sites, and it reports zero clashes on structures
+its hard-clash test is 0.26 nm between COM sites (0.45 nm before P8d), and it reports zero clashes on structures
 whose all-atom geometry has hundreds of heavy-atom pairs under 2.6 Å. The exporter closes the
 gap.
 

@@ -6,6 +6,91 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Stack truss stiffness `k_stack_scale` 0.25 -> 4.0 (P8f).** The adopted rescale of edges built at `K_STACK`. At
+  0.25 the stems carrying joining kissing loops bent at about a quarter of dsRNA's cost, and the ROAD 3H-4DT ring scan
+  picked a ring of 3; at 4.0 it picks the observed 5, narrowly (0.2 kT below 4). 7PTL/7PTK RMSD, the EMD-13592 sheet twist and its map fit are
+  unchanged within 0.01 nm. Results equal P8d with `--set k_stack_scale=4.0` bit for bit (checked on 6HB-C young). Ring scans of small strained
+  rings run up to 2.5x longer. Persistence length on the ideal stack: truss 27.4 nm (was 14.4), truss + axis_bend 73.4 nm
+  (was 60.4); the calibration test now checks the measured dsRNA range 55-79 nm (Lipfert 2014, Abels 2005, Kebbekus 1995).
+- **One steric rule for every bead pair the report counts (`contact`, P8d); `nick_contact` is removed.** Every pair
+  the report's clash finder counts repels as 1/2 k_rep (d0 - d)^2 below d0 = 0.28 nm, with the existing k_rep. Those
+  pairs are at least 12 apart in index, with no base pair between either nucleotide or a neighbour of it and the
+  other or a neighbour of it. The energy is zero at and beyond d0. Unpaired, paired, across-nick, within-copy and
+  between-copy pairs all take the same rule, read from the pairs and the coordinates alone. No parameter or flag is
+  added.
+  - Basis (ground truth): in a fixed-coordinate contact census of 36 imported deposits, no non-excluded pair is closer
+    than 0.287 nm (5HTA_TC, inside a motif). Across-nick pairs reach 0.364 nm and unpaired ones 0.318 nm, and no pair
+    of two paired nucleotides is closer than 0.528 nm. `nick_contact`'s onset, 0.47 nm, sat above 54 real across-nick
+    pairs in 14 deposits.
+  - One constant: the report's hard-clash line is now d0 - 0.02 = 0.26 nm (it was 0.45 nm), labelled "hard clashes
+    (<0.26 nm)", and the drawn-motif self-clash check (`motif_check`) uses the same line. Hard-clash counts from
+    before this entry are at 0.45 nm and are not comparable.
+  - `nick_contact` (`solve/nickcontact.rs`, added above) is removed. Across-nick pairs closer than 12 in index are
+    excluded by the report rule and are no longer priced.
+  - Neighbours come from a Verlet list (skin 0.30 nm), rebuilt when a bead has moved half the skin. It is a cache:
+    the energy and gradient equal a fresh search's to the bit.
+  - CPU: one evaluation at fixed coordinates costs 0.98-1.014x the previous release (LCS16 chain of 24, Strip_3x chain
+    of 16, RZB14-36 double chain of 24; 1 and 3 threads). On a smoke tier of 14 end-to-end runs (both releases at the
+    same thread count) the median wall is 0.99x and the median solver time 1.05x.
+  - Shipped scores: 46 of the 90 distinct endpoints score differently at their own coordinates, each with a pair under
+    0.28 nm or an active `nick_contact`; these are rerun. The other 44 score identically to the bit. Example: the flat
+    RA tectoRNA square relaxes to 4.100238 pN nm under both, with hard clashes under 0.26 nm 4 -> 0. The RZB14-25 rings
+    keep their previous models (C.G.): their only change is `nick_contact`'s residual, about 0.007 pN nm.
+  - Tests: +5 (`solve_steric`: the rule counts exactly the report's pairs; the report line sits one margin below the
+    onset; zero beyond the onset, finite-difference gradient below it; the cache equals a fresh search to the bit;
+    the hard-clash label names the shared line), -2 (`solve_nickcontact`). Workspace: 1551 passed, 0 failed,
+    2 ignored. clippy -D warnings and fmt are clean.
+
+- **Motif footprints relax on the motif's own geometry (template-consistent rests).** A kissing-loop or bKL join's
+  footprint used to be caged and seated on its motif. Every stretch edge, bend triple and twist step inside it,
+  though, kept the rest read on the drawn tile, so the relax pulled the seated motif back toward the drawing. The
+  relaxed ladders over-wound: LCS27 chain of 15 at 29.0 deg per tile, pitch 6.8 nm, fit IoU 0.21.
+  Now every element lying wholly within one footprint and its abutting helices takes its rest from the template,
+  in one of three classes:
+  - held: every nucleotide is a caged motif site; the rest is read on the template.
+  - seated: the element touches a site; the rest is read on that footprint's laid run.
+  - run interior: none of its nucleotides is a site; the rest is the model's ideal A-form duplex.
+
+  Each abutting helix is laid as the model's ideal A-form duplex from the template's two terminal pairs. An element
+  is classified by where its nucleotides sit. A tie between two footprints goes to the nearer one, then to the one
+  on its own copy, so every copy of an assembly (a ring's closing copy included) chooses alike. All other elements
+  keep their rests. No parameter or flag is added.
+  Results at the release candidate:
+  - LCS27: 3,522.87 pN nm, 10.6 deg per tile, straightness 0.994, IoU 0.53.
+  - LZB13 chain of 23: 10.4 tiles per turn. LZB15 chain of 22: 6.4.
+  - TO1-2 antiprism (hier): 696.06 pN nm (BB 1,195.56), plane spacing 6.35 nm, twist 64.8 deg.
+  - Deposit 5HTA_TC: 588.33 -> 73.35 pN nm relaxed (67.05 before nick_contact), almost all of it the held KL
+    duplex's stretch (-414) and twist (-87) rests.
+- **A ring's KL capsule pseudo-segment is read on its own copy.** The four-pair sampling of a KL capsule read the
+  strand order of the declaration, so the cut depended on which half was declared first. It now reads copy-relatively.
+  At the drawn coordinates no shipped score changes (LCS27 7,461.067261, LZB13 10,919.072225).
+- **kl_coax anchoring is read within each copy.** The anchoring records were read on the start placement, so a
+  relax started without them scored differently from its own result. They are now read on each copy's drawn
+  geometry. At the drawn coordinates only RZB14-36 changes, by -992.131560 pN nm (chain of 8: 4,471.412453 ->
+  3,479.280893; ring of 9: 6,175.343725 -> 5,183.212165).
+- **Bases stacked across a nick or crossover can no longer pass through each other (`nick_contact`).** No steric
+  term saw such a pair. The solve has no bead repulsion, the capsules skip it, and the seam's bend triples hold it
+  as a leg. Under the template rests the 3H-3DT ring of 8 pressed G249 onto U324 at 0.438 nm in every copy.
+  - Which pairs: every pair, not covalently bonded, whose base-pair partners are one covalent step apart. Read from
+    the case's pairs and strands, joins between copies included.
+  - Energy: 1/2 k_rep (d0 - d)^2 below d0 = `CLASH_HARD_NM + FLOOR_MARGIN_NM` (0.47 nm), with the existing k_rep. Zero
+    at and beyond d0, so the nick stays free to bend.
+  - Effect: the 3H-3DT ring of 8 now relaxes with 0 hard clashes. At the drawn coordinates the term adds energy only
+    where such a pair is closer than 0.47 nm: the 3H-3DT ring of 8 3,089.154024 -> 3,090.728013, the 3H-3DT dimer
+    712.171106 -> 713.781987, and deposit 5HTA_TC 588.329304 -> 597.660667. The TO1-2 antiprism is unchanged.
+- **Propeller gradient is one-sided at the twist-conditioning taper's corners.** The batched central differences
+  (h = 1e-5 nm) were wrong by about 7% (relative) wherever a record's stencil straddled a corner of the taper (0.05 or
+  0.20 nm), and that stalled some relaxes. Such a record now takes a second-order one-sided stencil (step h/10) on the
+  side its length lies on: 2.0e-6 relative error against the exact derivative. Everywhere else the gradient is
+  bit-identical to the previous release. The energy is unchanged at any coordinates.
+- **Seam braces no longer depend on where a ring's copies were placed.** A seam stack brace took its partner pair from
+  the whole placed assembly, so two starts of the same ring could relax different models. At the Trapazoid-120 ring of
+  7, the belt start had 28 inter-copy braces that the ring start lacked (relaxed 6,523.10 pN nm, rescored
+  52,512,295). Braces are now read in each copy's own geometry and in each inter-copy join's seated pose, with the
+  same rise and angle limits. A tie within rounding goes copy-relatively, never by declaration order. Every start
+  of a ring now relaxes and scores the same model: Trapazoid-120 rings of 3, 4 and 7 score their relaxed endpoints
+  exactly from all three starts. Designs that are not assemblies are unchanged.
+
 - **Every join seats its own motif (capsule fix, bKL regression).** Since the coaxial chains are
   walked inside each copy (`coax_chains_in_units`, 2026-10-17), a capsule pair between copies is
   floored only where a join defines it, and a branched kissing-loop join defined almost none of

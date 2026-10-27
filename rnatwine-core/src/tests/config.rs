@@ -27,7 +27,7 @@ curl_scale       = 0.05
 propeller_term   = true
 propeller_scale  = 0.15
 k_diagonal_bend  = 8065.0
-k_stack_scale    = 0.25
+k_stack_scale    = 4.0
 
 [constants]
 "solve.curl.MIN_AXIS_BP" = 8
@@ -41,7 +41,7 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
     assert_eq!(c.flags.curl_scale, 0.05);
     assert_eq!(c.flags.propeller_scale, 0.15);
     assert_eq!(c.flags.k_diagonal_bend, Some(8065.0));
-    assert!((c.flags.k_stack_scale - 0.25).abs() < 1e-15);
+    assert!((c.flags.k_stack_scale - 4.0).abs() < 1e-15);
     assert_eq!(c.flags.kl_bend_balance_k, 8.0e4);
     // From the defaults.
     assert_eq!(c.flags.k_rep, 6000.0);
@@ -161,7 +161,7 @@ fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_four_fields() {
     assert!((l.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
     assert_eq!(l.k_diagonal_bend, Some(459.5));
     assert_eq!(l.curl_scale, 0.5);
-    assert!((a.k_stack_scale - 0.25).abs() < 1e-15);
+    assert!((a.k_stack_scale - 4.0).abs() < 1e-15);
     assert_eq!(a.k_diagonal_bend, Some(8065.0));
     assert_eq!(a.curl_scale, 0.05);
     assert_eq!(l.propeller_scale, 0.25);

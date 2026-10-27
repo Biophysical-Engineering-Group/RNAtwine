@@ -59,7 +59,7 @@ fn tiny_scene() -> Scene {
         displacement_nm: vec![0.1; n],
         displacement_rank: vec![0.5; n],
         displacement_spread: 0.0,
-        clashes: vec![rnatwine_core::analysis::report::Clash { i: 1, j: 6, d_nm: 0.31 }],
+        clashes: vec![rnatwine_core::analysis::report::Clash { i: 1, j: 6, d_nm: 0.21 }],
         report_summary: ReportSummary {
             energy: 48.0,
             termination: "converged".into(),
@@ -74,7 +74,7 @@ fn tiny_scene() -> Scene {
             rmsd_nm: 0.01,
             stacks: (0, 2),
             winding_defects: 0,
-            closest_nonbonded_nm: 0.31,
+            closest_nonbonded_nm: 0.21,
         },
         bounds: Bounds::of(&pos),
         frame_flips: [1.0, 1.0, 1.0],
@@ -164,11 +164,11 @@ fn an_undeclared_bkl_is_drawn_distinctly_from_an_ordinary_rung() {
 
 #[test]
 fn a_soft_contact_is_not_drawn_as_a_hard_clash() {
-    // `clash_pairs` holds every contact within 0.60 nm; only those under 0.45 are hard clashes.
+    // `clash_pairs` holds every contact within 0.60 nm; only those under CLASH_HARD_NM are hard clashes.
     // Hard and soft contacts must be drawn distinguishably.
     let mut s = tiny_scene();
     s.clashes = vec![
-        rnatwine_core::analysis::report::Clash { i: 1, j: 6, d_nm: 0.31 },
+        rnatwine_core::analysis::report::Clash { i: 1, j: 6, d_nm: 0.21 },
         rnatwine_core::analysis::report::Clash { i: 0, j: 5, d_nm: 0.4594 },
     ];
     let d = build(&s, &ViewOptions::default());

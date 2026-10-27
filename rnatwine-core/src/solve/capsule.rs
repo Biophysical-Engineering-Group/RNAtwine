@@ -706,6 +706,107 @@ impl CapsuleContact {
                 })
             })
         };
+        // PROBE C3 (scratch tree only, PROBE_C3=1): each join's motif set. Its footprint capsules
+        // (any capsule holding a nucleotide of the join's motif footprint, either copy, and its
+        // interface capsules) and the shell (capsules in full contact with a footprint capsule of
+        // the other copy at the join's seated geometry). A between-copy pair of the join's two
+        // copies is unscored when one capsule is a footprint capsule and the other is a footprint
+        // or shell capsule; every other pair keeps the treatment below.
+        let c3 = std::env::var("PROBE_C3").is_ok_and(|v| v == "1");
+        let seated_nodes = |s: usize| -> Vec<Vec3> {
+            let (h, (_, q, pose)) = &joins[s];
+            let mut rows: Vec<Vec3> = (0..pos0.len())
+                .map(|x| {
+                    let p = pos0.row(x);
+                    if layout.copy_of(x) == *q {
+                        add(crate::linalg::mat_vec(&pose.0, p), pose.1)
+                    } else {
+                        p
+                    }
+                })
+                .collect();
+            if h.motif_loop >= 3 && h.motif_sites.len() >= h.motif_loop {
+                let (lp, _) = h.motif_sites.split_at(h.motif_loop);
+                let src: Vec<Vec3> = lp.iter().map(|&(_, v)| v).collect();
+                let dst: Vec<Vec3> = lp.iter().map(|&(n, _)| rows[n]).collect();
+                let (r, t) = crate::linalg::rigid_align(&src, &dst);
+                let at = |v: Vec3| add(crate::linalg::mat_vec(&r, v), t);
+                for run in &h.motif_helices {
+                    let ends: Vec<(usize, Vec3)> = h
+                        .motif_sites
+                        .iter()
+                        .skip(h.motif_loop)
+                        .filter(|(n, _)| run.binary_search(n).is_ok())
+                        .map(|&(n, v)| (n, at(v)))
+                        .collect();
+                    if ends.len() < 3 {
+                        continue;
+                    }
+                    let from: Vec<Vec3> = ends.iter().map(|&(n, _)| rows[n]).collect();
+                    let to: Vec<Vec3> = ends.iter().map(|&(_, v)| v).collect();
+                    let (rh, th) = crate::linalg::rigid_align(&from, &to);
+                    for &n in run {
+                        rows[n] = add(crate::linalg::mat_vec(&rh, rows[n]), th);
+                    }
+                }
+                for &(n, v) in &h.motif_sites {
+                    rows[n] = at(v);
+                }
+            }
+            self.nodes(&Positions::from_rows(&rows))
+        };
+        let ncap = self.data.cap_nt.len();
+        let mut fp_of: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); joins.len()];
+        let mut shell_of: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); joins.len()];
+        if c3 {
+            let mut nt_join: std::collections::BTreeMap<usize, Vec<usize>> =
+                std::collections::BTreeMap::new();
+            for (s, (h, _)) in joins.iter().enumerate() {
+                for &x in h.fwd_motif.iter().chain(&h.rev_motif) {
+                    nt_join.entry(x).or_default().push(s);
+                }
+            }
+            for cidx in 0..ncap {
+                for i in &self.data.cap_nt[cidx] {
+                    for &s in nt_join.get(i).into_iter().flatten() {
+                        fp_of[s].insert(cidx);
+                    }
+                }
+                if copies_of(cidx).len() > 1 {
+                    let n = &self.data.cap_nt[cidx];
+                    for (s, (h, _)) in joins.iter().enumerate() {
+                        if n.iter().any(|&i| {
+                            n.iter()
+                                .any(|&j| layout.copy_of(i) != layout.copy_of(j) && h.owns(i, j))
+                        }) {
+                            fp_of[s].insert(cidx);
+                        }
+                    }
+                }
+            }
+            for s in 0..joins.len() {
+                let (_, (p, q, _)) = &joins[s];
+                let nodes = seated_nodes(s);
+                for &(a, b) in &self.data.pairs {
+                    let mut ks = copies_of(a);
+                    ks.extend(copies_of(b));
+                    if ks != BTreeSet::from([*p, *q]) {
+                        continue;
+                    }
+                    let (fa, fb) = (fp_of[s].contains(&a), fp_of[s].contains(&b));
+                    if fa == fb {
+                        continue;
+                    }
+                    let (a0, a1) = self.data.caps[a];
+                    let (b0, b1) = self.data.caps[b];
+                    let d = seg_seg(nodes[a0], nodes[a1], nodes[b0], nodes[b1]).0;
+                    if d < self.data.radius[a] + self.data.radius[b] {
+                        shell_of[s].insert(if fa { b } else { a });
+                    }
+                }
+            }
+        }
+        let mut n_c3_unscored = 0usize;
         // Each join's seated geometry: the second copy's rows moved onto the first, the nodes
         // read there; built once per join, when a pair needs it.
         let mut seated: Vec<Option<Vec<Vec3>>> = vec![None; joins.len()];
@@ -720,6 +821,23 @@ impl CapsuleContact {
             let full = self.data.radius[a] + self.data.radius[b];
             let single = copies_of(a).len() == 1 && copies_of(b).len() == 1;
             let interface = !single;
+            if c3 {
+                let skip = joins.iter().enumerate().any(|(s, (_, (p, q, _)))| {
+                    ks == BTreeSet::from([*p, *q])
+                        && ((fp_of[s].contains(&a)
+                            && (fp_of[s].contains(&b) || shell_of[s].contains(&b)))
+                            || (fp_of[s].contains(&b)
+                                && (fp_of[s].contains(&a) || shell_of[s].contains(&a))))
+                });
+                if skip {
+                    n_c3_unscored += 1;
+                    if self.rest[i] != 0.0 {
+                        self.rest[i] = 0.0;
+                        changed += 1;
+                    }
+                    continue;
+                }
+            }
             // The joins that define the pair: for two one-copy capsules, every join whose own
             // contact they are (its two sides, motif footprint included; a free-strand or motif
             // capsule by a motif site); for a pair with an interface capsule, the join that capsule belongs to (both,
@@ -815,6 +933,50 @@ impl CapsuleContact {
                 self.rest[i] = rest;
                 changed += 1;
             }
+        }
+        if std::env::var("PROBE_HASH").is_ok() {
+            let h = crate::model::motif_rest::probe_hash(
+                self.data
+                    .pairs
+                    .iter()
+                    .zip(&self.rest)
+                    .flat_map(|(&(a, b), r)| [a as u64, b as u64, r.to_bits()]),
+            );
+            eprintln!(
+                "PROBE HASH capsule {} pairs rest {:016x} (C3 {})",
+                self.data.pairs.len(),
+                h,
+                std::env::var("PROBE_C3").is_ok()
+            );
+        }
+        if let Ok(path) = std::env::var("PROBE_CAPS_DUMP") {
+            let mut s = String::from("a\tb\tnts_a\tnts_b\tfull\trest\n");
+            for (i, &(a, b)) in self.data.pairs.iter().enumerate() {
+                let mut ks = copies_of(a);
+                ks.extend(copies_of(b));
+                if ks.len() < 2 {
+                    continue;
+                }
+                let na = &self.data.cap_nt[a];
+                let nb = &self.data.cap_nt[b];
+                let key = |n: &Vec<usize>| {
+                    let mut v = n.clone();
+                    v.sort_unstable();
+                    format!("{:?}", v)
+                };
+                s.push_str(&format!(
+                    "{a}\t{b}\t{}\t{}\t{:.9}\t{:.9}\n",
+                    key(na),
+                    key(nb),
+                    self.data.radius[a] + self.data.radius[b],
+                    self.rest[i]
+                ));
+            }
+            let _ = std::fs::write(path, s);
+        }
+        if c3 {
+            eprintln!("PROBE C3: {} between-copy pair(s) unscored in the joins' motif sets; footprint caps {}, shell caps {}",
+                n_c3_unscored, fp_of.iter().map(BTreeSet::len).sum::<usize>(), shell_of.iter().map(BTreeSet::len).sum::<usize>());
         }
         self.n_join_contacts += own;
         let radius = &self.data.radius;

@@ -3961,14 +3961,17 @@ impl RnatwineApp {
                 if r.winding_defects > 0 { ui_hex(palette::RED) } else { ui_hex(palette::BLUE) },
             ));
             ui.end_row();
-            ui.label("hard clashes (<0.45 nm)");
+            ui.label(rnatwine_core::analysis::report::HARD_CLASHES_METRIC);
             ui.label(RichText::new(r.n_clashes.to_string()).color(if r.n_clashes > 0 {
                 ui_hex(palette::RED)
             } else {
                 ui_hex(palette::BLUE)
             }));
             ui.end_row();
-            ui.label("close contacts (0.45-0.60)");
+            ui.label(format!(
+                "close contacts ({:.2}-0.60)",
+                rnatwine_core::analysis::report::CLASH_HARD_NM
+            ));
             ui.label(r.n_contacts_soft.to_string());
             ui.end_row();
         });

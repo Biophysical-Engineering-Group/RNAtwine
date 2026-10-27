@@ -7,6 +7,11 @@
 //!
 //! Long-form notes: docs/physics.md
 
+/// A drawn motif cell is refused as a cage when two of its non-neighbour sites are closer than
+/// this, nm: the report's hard-clash line, the one shared constant
+/// ([`crate::analysis::report::CLASH_HARD_NM`] = `steric::CONTACT_D0_NM - 0.02`; C.G., P8d).
+pub const MOTIF_SELF_CLASH_NM: f64 = crate::analysis::report::CLASH_HARD_NM;
+
 use crate::io::pyfurnace_json::MotifCell;
 use crate::model::helixfit::{duplex_rests, strand_step_nm, HelixParams};
 
@@ -97,7 +102,7 @@ impl MotifDefect {
             Self::SelfClash { n, closest_nm } => format!(
                 "{n} non-neighbor site pair(s) closer than the {:.2} nm hard-clash cutoff \
                  (closest {closest_nm:.4} nm)",
-                crate::analysis::report::CLASH_HARD_NM
+                MOTIF_SELF_CLASH_NM
             ),
         }
     }
@@ -224,7 +229,7 @@ pub fn check(cell: &MotifCell, p: HelixParams) -> MotifVerdict {
             }
             let d = cell.site_dist_nm(i, j);
             closest = closest.min(d);
-            if d < crate::analysis::report::CLASH_HARD_NM {
+            if d < MOTIF_SELF_CLASH_NM {
                 n_clash += 1;
             }
         }

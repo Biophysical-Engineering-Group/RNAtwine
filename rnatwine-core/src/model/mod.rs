@@ -27,6 +27,7 @@ pub mod linker_rebuild;
 pub mod loop_roles;
 pub mod motif_check;
 pub mod motif_lock;
+pub mod motif_rest;
 pub mod motifseam;
 pub mod reference;
 pub mod stacking;

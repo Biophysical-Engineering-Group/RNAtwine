@@ -543,7 +543,7 @@ The scene is the coarse structure reduced for drawing, with the conventions the 
 - `FailureMode`: a loop with a small twist error is in contact and mis-registered, and one
   with a large twist error traveled across the structure. `TRAVELLED_TWIST_DEG` (45) is a
   reporting split only, and `formed` stays `report::check`'s 5° test.
-- `n_clashes` is hard clashes under `CLASH_HARD_NM` (0.45 nm), rather than the count of
+- `n_clashes` is hard clashes under `CLASH_HARD_NM` (0.26 nm since P8d; 0.45 nm before), rather than the count of
   contacts within the 0.60 nm reporting cutoff.
 - Cross-diagonals are left undrawn, since they would turn every duplex into an opaque ladder,
   and are reported in the stats panel.

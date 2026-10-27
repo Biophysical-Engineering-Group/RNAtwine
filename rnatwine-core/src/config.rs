@@ -236,7 +236,7 @@ impl JunctionStates {
 pub struct Flags {
     /// Rigid-body decomposition floor, bp. Also the capsule term's floor.
     pub min_bp: usize,
-    /// Point-repulsion stiffness. Reaches only the capsule term.
+    /// Point-repulsion stiffness. Reaches the capsule term and the steric contact rule (`solve::steric`).
     pub k_rep: f64,
     /// Volumetric helix exclusion.
     pub capsules: bool,
@@ -1307,7 +1307,7 @@ pub static FLAGS: &[FlagSpec] = &[
         help: "rescales the bend-sensitive stretch diagonal",
         note: Some(
             "TUNED VALUE — the adopted config sets 8065.0 (units::K_DIAGONAL_BEND), validated \
-             against deposited structures together with k_stack_scale = 0.25 and curl_scale = \
+             against deposited structures together with k_stack_scale = 0.25 (adopted 4.0 since P8f) and curl_scale = \
              0.1. The legacy value is the measured/fitted 459.5, the unsoftened 919.0 halved \
              (\"bending at 50%\"), which the builder emits. Applied to the bend-sensitive \
              diagonal only: twist is a zero-energy mode of this truss, so stiffening the other \

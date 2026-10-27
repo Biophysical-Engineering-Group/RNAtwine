@@ -306,6 +306,140 @@ pub fn seam_braces(
     out.into_iter().filter(|e| seen.insert(*e)).collect()
 }
 
+/// Two candidate partner distances within this of each other are one distance, decided by the
+/// copy-relative keys of [`seam_braces_framed`] instead: a rigid copy or a seated join read in two
+/// placements differs only in rounding (about 1e-15 nm), and a symmetric ring's images tie by
+/// construction. A rounding tolerance, not a model parameter.
+pub const SEAM_TIE_NM: f64 = 1e-9;
+
+/// One frame a seam brace is read in ([`seam_braces_framed`]): which coordinate set, and the
+/// pairs (indices into the pair list) it holds as candidate partners.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeamFrame {
+    /// Index of the frame's coordinates in the `positions` slice.
+    pub pos: usize,
+    /// Pairs the frame holds, as indices into the pair list.
+    pub members: Vec<usize>,
+    /// Order-free, copy-label-free key of the frame itself: `(0, "", "")` for a copy's own rows,
+    /// `(1, site a, site b)` for a join's seated pose. Decides which frame's rests a brace edge
+    /// two pairs reach in different frames keeps.
+    pub key: (u8, String, String),
+}
+
+/// A frame holding one pair, with the pair's copy-relative rank of that frame (lower wins a tie
+/// of distances): `(0, "", 0)` its copy's own rows; `(1, the join's site on the pair's copy, 0 if
+/// the pair's copy is the join's `a` end else 1)` a join's seated pose.
+pub type FrameRank = (u8, String, u8);
+
+/// [`seam_braces`] read in placement-independent frames instead of on one placed geometry. Pair
+/// `k` (of `pairs`, normalised `(min, max)`) not flagged in `skip` takes its nearest partner by
+/// rung midpoint over every frame in `holders[k]` (each frame's own members, `k` excluded). Ties
+/// within [`SEAM_TIE_NM`] go to the lower [`FrameRank`], then the lower `partner_key(k, m)` (the
+/// partner's side and copy-local indices), never to a list or declaration order. The chosen pair
+/// is braced as [`seam_braces`] braces it (rise within `max_rise_nm`, rungs within
+/// `max_angle_deg` of parallel or antiparallel, the quad oriented by proximity), with the
+/// orientation and every rest read in the frame that won. An edge two quads reach keeps the rest
+/// of the nearer quad, then of the frame with the lower [`SeamFrame::key`], then the shorter rest.
+/// The result is sorted by edge.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn seam_braces_framed(
+    pairs: &[(usize, usize)],
+    positions: &[Positions],
+    frames: &[SeamFrame],
+    holders: &[Vec<(usize, FrameRank)>],
+    partner_key: &dyn Fn(usize, usize) -> (u8, usize, usize),
+    skip: &[bool],
+    max_rise_nm: f64,
+    max_angle_deg: f64,
+) -> Vec<((usize, usize), f64)> {
+    let cos_tol = max_angle_deg.to_radians().cos();
+    let mid =
+        |p: &Positions, (i, j): (usize, usize)| scale(crate::linalg::add(p.row(i), p.row(j)), 0.5);
+    let unit = |p: &Positions, (i, j): (usize, usize)| {
+        let v = sub(p.row(j), p.row(i));
+        let n = norm(v);
+        scale(v, 1.0 / if n == 0.0 { 1.0 } else { n })
+    };
+    // edge -> (origin distance, frame key, rest)
+    type EdgePick = (f64, (u8, String, String), f64);
+    // (distance, frame rank, partner key, partner pair, frame)
+    type PairPick = (f64, FrameRank, (u8, usize, usize), usize, usize);
+    let mut best_edge: std::collections::BTreeMap<(usize, usize), EdgePick> =
+        std::collections::BTreeMap::new();
+    for (k, &p) in pairs.iter().enumerate() {
+        if skip[k] {
+            continue;
+        }
+        let mut best: Option<PairPick> = None;
+        for (f, rank) in &holders[k] {
+            let fr = &frames[*f];
+            let pos = &positions[fr.pos];
+            let mk = mid(pos, p);
+            for &m in &fr.members {
+                if m == k {
+                    continue;
+                }
+                let d = norm(sub(mid(pos, pairs[m]), mk));
+                let pk = partner_key(k, m);
+                let better = match &best {
+                    None => true,
+                    Some((bd, br, bpk, _, _)) => {
+                        if d < bd - SEAM_TIE_NM {
+                            true
+                        } else if d <= bd + SEAM_TIE_NM {
+                            (rank, &pk) < (br, bpk)
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if better {
+                    best = Some((d, rank.clone(), pk, m, *f));
+                }
+            }
+        }
+        let Some((d, _, _, m, f)) = best else { continue };
+        if d > max_rise_nm {
+            continue;
+        }
+        let pos = &positions[frames[f].pos];
+        if dot(unit(pos, p), unit(pos, pairs[m])).abs() < cos_tol {
+            continue;
+        }
+        let (i, j) = p;
+        let (a, b) = pairs[m];
+        let straight = norm(sub(pos.row(i), pos.row(a))) + norm(sub(pos.row(j), pos.row(b)));
+        let crossed = norm(sub(pos.row(i), pos.row(b))) + norm(sub(pos.row(j), pos.row(a)));
+        let quad = if straight <= crossed {
+            [(i, a), (j, b), (i, b), (a, j)]
+        } else {
+            [(i, b), (j, a), (i, a), (j, b)]
+        };
+        for (u, v) in quad {
+            let e = (u.min(v), u.max(v));
+            let rest = norm(sub(pos.row(e.0), pos.row(e.1)));
+            let cand = (d, frames[f].key.clone(), rest);
+            let keep = match best_edge.get(&e) {
+                None => true,
+                Some((od, okey, orest)) => {
+                    if d < od - SEAM_TIE_NM {
+                        true
+                    } else if d <= od + SEAM_TIE_NM {
+                        (&cand.1, cand.2) < (okey, *orest)
+                    } else {
+                        false
+                    }
+                }
+            };
+            if keep {
+                best_edge.insert(e, cand);
+            }
+        }
+    }
+    best_edge.into_iter().map(|(e, (_, _, r))| (e, r)).collect()
+}
+
 /// Seam braces appended to an existing edge set (the caller applies them). `k_brace = None`
 /// uses the max existing stiffness; existing edges are dropped so a repeat call adds nothing.
 #[must_use]

@@ -187,12 +187,16 @@ pub struct OptionalTerms {
     /// Directional helix bend at crossovers, in the final crossover stage only; after
     /// `axis_bend` in [`TERM_ORDER`], so attaching it leaves the other terms' order unchanged.
     pub xo_bend: Option<crate::solve::xobend::XoBendTerm>,
+
+    /// The one steric rule over every pair the report's clash finder counts
+    /// ([`crate::solve::steric`]); zero at and beyond its onset.
+    pub contact: Option<Box<dyn Term>>,
 }
 
 /// Order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
 /// Load-bearing, not cosmetic: a different order won't reproduce a given
 /// total bit-for-bit. `stretch`/`bend` precede this list; `contact_gap` is last.
-pub const TERM_ORDER: [&str; 12] = [
+pub const TERM_ORDER: [&str; 13] = [
     "propeller",
     "curl",
     "kl_register",
@@ -205,6 +209,7 @@ pub const TERM_ORDER: [&str; 12] = [
     "curvature",
     "axis_bend",
     "xo_bend",
+    "contact",
 ];
 
 impl OptionalTerms {
@@ -248,6 +253,9 @@ impl OptionalTerms {
         if let Some(t) = self.xo_bend.as_mut() {
             out.push(t as &mut dyn Term);
         }
+        if let Some(t) = self.contact.as_mut() {
+            out.push(&mut **t);
+        }
         out
     }
 
@@ -267,6 +275,7 @@ impl OptionalTerms {
             ("curvature", self.curvature.is_some()),
             ("axis_bend", self.axis_bend.is_some()),
             ("xo_bend", self.xo_bend.is_some()),
+            ("contact", self.contact.is_some()),
         ];
         present.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect()
     }

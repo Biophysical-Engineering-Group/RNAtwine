@@ -1694,7 +1694,33 @@ pub fn replicate(
         .map(|g| {
             const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             let (src, dst) = slot(&drawn_tpls, g, g.donor, (IDENTITY, [0.0; 3]));
-            let seat = rigid_align(&src, &dst);
+            let mut seat = rigid_align(&src, &dst);
+            // PROBE C3 (PROBE_C3=1): the seat both halves agree on. One motif instance and the
+            // receiver's pose are fitted together on both drawn halves, so the seat is the same
+            // whichever half the declaration names first (a fit anchored on one half is not).
+            if std::env::var("PROBE_C3").is_ok_and(|v| v == "1") {
+                let here: Vec<Vec3> = g.fwd.iter().map(|&i| drawn_tpls[g.donor].row(i)).collect();
+                let mut msrc: Vec<Vec3> = g.tpl_fwd.clone();
+                msrc.extend(g.tpl_rev.iter().copied());
+                for _ in 0..20000 {
+                    let mut mdst = here.clone();
+                    mdst.extend(src.iter().map(|&p| apply(seat, p)));
+                    let f = rigid_align(&msrc, &mdst);
+                    let tgt: Vec<Vec3> = g.tpl_rev.iter().map(|&p| apply(f, p)).collect();
+                    let next = rigid_align(&src, &tgt);
+                    let mut dmax: f64 = 0.0;
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            dmax = dmax.max((next.0[r][c] - seat.0[r][c]).abs());
+                        }
+                        dmax = dmax.max((next.1[r] - seat.1[r]).abs());
+                    }
+                    seat = next;
+                    if dmax < 1e-15 {
+                        break;
+                    }
+                }
+            }
             let (pd, pr) = (place.poses[g.donor], place.poses[g.receiver]);
             let back = (transpose(&pr.0), scale(mat_vec(&transpose(&pr.0), pr.1), -1.0));
             (g.key.clone(), compose(pd, compose(seat, back)))

@@ -101,12 +101,20 @@ is `1/2 k_bend theta^2 / l` with `l` in oU, and the continuum form is `1/2 EI th
 
 ### Adopted physics values
 
-`K_DIAGONAL_BEND` = 8065.0, `CURL_SCALE` = 0.05 and `K_STACK_SCALE` = 0.25 are what
+`K_DIAGONAL_BEND` = 8065.0, `CURL_SCALE` = 0.05 and `K_STACK_SCALE` = 4.0 are what
 `configs/adopted.toml` sets for `k_diagonal_bend`, `curl_scale` and `k_stack_scale`. They are
 tuned together against deposited structures (7PTL, 7PTK and EMD-13592) and are the single
 source that `Flags::adopted()`, `Flags::default()` and `pipeline::K_STACK_SCALE_DEFAULT` read.
 They are tuned values rather than measurements. The knob keeps `Measured` provenance, so a
 departure is reported as leaving 8065.0.
+
+`K_STACK_SCALE` was 0.25 until P8f (2026-10-27). At 0.25 the stems that carry a joining kissing
+loop bent 52–67° in the ROAD 3H-4DT ring of 3 (20–25° in the observed ring of 5) at about a quarter
+of dsRNA's bending cost, and the ring scan picked 3. At 4.0 the scan picks 5, narrowly (0.2 kT below the ring of 4). The 7PTL and 7PTK C1′ RMSDs
+(0.951 and 0.715 nm), the EMD-13592 sheet twist (−2.303°/nm against −2.833) and its map fit (0.237 nm)
+are unchanged within 0.01 nm. 8.0 was tried and rejected (the ring of 3 crumples). On the ideal 44-bp stack
+the truss alone delivers 27.4 nm at 4.0 (14.4 nm at 0.25) and truss + axis_bend 73.4 nm (60.4), inside the
+measured dsRNA range of 57-72 nm (Lipfert et al. 2014; Abels et al. 2005; Kebbekus et al. 1995).
 
 The legacy flag set (`Flags::legacy_python()`) pins `K_DIAGONAL_BEND_LEGACY` = 459.5
 (`K_DIAGONAL_BEND_UNSOFTENED` halved), `CURL_SCALE_LEGACY` = 0.5 and `K_STACK_SCALE_LEGACY`
@@ -127,10 +135,10 @@ set: an exported backbone defect either sits on a step the input already put out
 limits, or it is the model's or the exporter's.
 
 `validate` also prints the drawing's hard contacts (`hard contacts` line): pairs under
-`CLASH_HARD_NM` = 0.45 nm by the report's exclusions, grouped by the stems or unpaired runs they
+`CLASH_HARD_NM` (0.26 nm since P8d; 0.45 nm before) by the report's exclusions, grouped by the stems or unpaired runs they
 join (`report::hard_contacts_within`). No start clears them; an assembly prints the same count
-for one copy beside its `start overlap:` line (`drawn tile:`). Of the 13 ROAD designs,
-ZigZag-B-2X reads 83 and the others 0 to 3, each a single contact at 0.43-0.45 nm.
+for one copy beside its `start overlap:` line (`drawn tile:`). At the 0.45 nm line, of the 13
+ROAD designs, ZigZag-B-2X read 83 and the others 0 to 3, each a single contact at 0.43-0.45 nm.
 
 Three classes, all on the COM footing, are judged on `pos_built`:
 

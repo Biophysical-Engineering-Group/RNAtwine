@@ -24,7 +24,12 @@ pub const MIN_CHAIN_SEP: usize = 12;
 pub const CLASH_CUTOFF_NM: f64 = 0.60;
 
 /// Distance below which a non-bonded contact is interpenetration, nm.
-pub const CLASH_HARD_NM: f64 = 0.45;
+pub const CLASH_HARD_NM: f64 =
+    crate::solve::steric::CONTACT_D0_NM - crate::solve::steric::CONTACT_REPORT_MARGIN_NM;
+
+/// The hard-clash metric's name where a static label is needed (run history, app); a test pins
+/// its number to [`CLASH_HARD_NM`].
+pub const HARD_CLASHES_METRIC: &str = "hard clashes (<0.26 nm)";
 
 /// Twist-register tolerance for [`KlDetail::formed`], degrees.
 pub const TWIST_TOL_DEG: f64 = 5.0;
@@ -996,7 +1001,7 @@ impl RelaxationReport {
         format!(
             "{} nt | E {:.4} ({}, {} iter) | RMSD {:.3} nm | crossovers {:.2}-{:.2} A | \
              KLs formed {}/{} (pre {}/{}, traveled {}/{}){} | stacks disturbed {}/{}, winding \
-             defects {} | clashes<0.45nm {}",
+             defects {} | clashes<{:.2}nm {}",
             self.n_nt,
             self.energy_final,
             label,
@@ -1014,6 +1019,7 @@ impl RelaxationReport {
             self.stacks_disturbed,
             self.stacks_total,
             self.winding_defects,
+            CLASH_HARD_NM,
             self.n_clashes_045
         )
     }

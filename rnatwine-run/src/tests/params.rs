@@ -35,7 +35,7 @@ fn the_values_are_the_ones_the_brief_names() {
     assert!((g("curl_scale") - 0.05).abs() < 1e-9);
     assert!((g("propeller_scale") - 0.15).abs() < 1e-9);
     assert!((g("k_diagonal_bend") - 8065.0).abs() < 1e-9);
-    assert!((g("k_stack_scale") - 0.25).abs() < 1e-9);
+    assert!((g("k_stack_scale") - 4.0).abs() < 1e-9);
     assert!((g("kl_bend_balance_k") - 8.0e4).abs() < 1e-9);
 }
 

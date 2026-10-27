@@ -293,7 +293,7 @@ pub struct StepRead<const N: usize> {
 /// Signed rotation from rung `v1` to `v2` about the chord `u`, its conditioning weight, and the
 /// derivatives of both in `(v1, v2, u)`; zero derivatives at weight zero (do not substitute a
 /// reciprocal floor on `1/den`).
-fn rotation_about(v1: Vec3, v2: Vec3, u: Vec3) -> (f64, f64, [Vec3; 3], [Vec3; 3]) {
+pub(crate) fn rotation_about(v1: Vec3, v2: Vec3, u: Vec3) -> (f64, f64, [Vec3; 3], [Vec3; 3]) {
     let un = norm(u);
     let uh = scale(u, 1.0 / un);
     let cx = cross(v1, v2);

@@ -6,7 +6,7 @@ use rnatwine_fixture as fixture;
 fn the_plain_routes_truss_scale_is_the_default_not_one() {
     // `fold`'s None resolves to K_STACK_SCALE_DEFAULT, which is what reaches
     // build_solve_model — NOT the staged route's 1.0.
-    assert!((K_STACK_SCALE_DEFAULT - 0.25).abs() < 1e-15);
+    assert!((K_STACK_SCALE_DEFAULT - 4.0).abs() < 1e-15);
     assert!((K_STACK_SCALE_DEFAULT - crate::units::K_STACK_SCALE).abs() < 1e-15);
     assert!((crate::units::K_STACK_SCALE_LEGACY - 1.0 / 30.0).abs() < 1e-15);
     assert!((Flags::default().k_stack_scale - K_STACK_SCALE_DEFAULT).abs() < 1e-15);
@@ -551,8 +551,14 @@ fn a_two_copy_duplex_join_is_left_a_helix_of_its_own_with_the_join_stack_off() {
         build_solve_model(&mut off, &flags, &mut so).expect("solve model");
         assert_eq!(so.n_seam_stack_joint, 0, "{n} bp: no joint seams");
         assert_eq!((off.model.stretch.edges.len(), off.model.bend.triples.len()), (edges, triples));
-        let e = off.model.energy_gradient(&pos).0;
-        assert!((e - want).abs() <= 1e-12 * want, "{n} bp: {e} against {want}");
+        // The steric contact rule (P8d; nick_contact before it) is the one term added since the bits
+        // were recorded: at this loaded pose it prices the pairs the moved copy brings under its onset.
+        // The rest of the model must still read the recorded energy.
+        let eg = off.model.energy_gradient_full(&pos, false, true);
+        let nick = eg.term("contact").unwrap_or(0.0);
+        assert!(nick >= 0.0, "{n} bp: contact {nick}");
+        let e = eg.energy - nick;
+        assert!((e - want).abs() <= 1e-12 * want, "{n} bp: {e} (+ contact {nick}) against {want}");
         let mut on = sticky_end_dimer(10, n).expect("build");
         let mut sn = AssemblyState::default();
         let stacked = Flags { assembly_join_stack: true, ..flags.clone() };

@@ -1659,3 +1659,173 @@ fn tied_ring_starts_are_a_set_and_the_first_in_search_order_is_kept() {
     let line = plan.notices.iter().find(|n| n.starts_with("ring starts relaxed")).expect("noted");
     assert_eq!(line.contains("are tied"), want.len() > 1, "{line}");
 }
+
+// ── P8c: seam braces read in placement-independent frames ──
+
+/// The three ring starts' flags, as `solve_ring_starts` sets them.
+fn ring_start_flags(flags: &Flags) -> Vec<(&'static str, Flags)> {
+    vec![
+        ("belt-fit", Flags { assembly_expand: false, assembly_belt_chord: false, ..flags.clone() }),
+        (
+            "belt-chord",
+            Flags { assembly_expand: false, assembly_belt_chord: true, ..flags.clone() },
+        ),
+        ("ring", Flags { assembly_belt: false, ..flags.clone() }),
+    ]
+}
+
+/// The final-solve case built under `flags` for `spec`.
+fn final_case_for(
+    files: &DesignFiles,
+    flags: &Flags,
+    spec: &rnatwine_core::model::assembly::AssemblySpec,
+) -> rnatwine_core::model::build::RelaxationCase {
+    build_for(
+        files,
+        &final_model(flags),
+        None,
+        &BuildSpec::Assembled(spec),
+        PhaseGate::Off,
+        None,
+        &[],
+        None,
+    )
+    .expect("builds")
+    .expect("not canceled")
+    .case
+}
+
+/// Stretch edges, normalised, with their rests.
+fn edge_rests(
+    case: &rnatwine_core::model::build::RelaxationCase,
+) -> BTreeMap<(usize, usize), Vec<f64>> {
+    let s = &case.model.stretch;
+    let mut m: BTreeMap<(usize, usize), Vec<f64>> = BTreeMap::new();
+    for (n, &(a, b)) in s.edges.iter().enumerate() {
+        m.entry((a.min(b), a.max(b))).or_default().push(s.rest_len[n]);
+    }
+    for v in m.values_mut() {
+        v.sort_by(f64::total_cmp);
+    }
+    m
+}
+
+#[test]
+fn every_ring_start_placement_builds_one_edge_set_and_scores_its_own_relax() {
+    // The ring's three starts place the copies differently; the model each start relaxes is
+    // the one a score builds: the same edges (rests to rounding), and each start's relax E is
+    // its score E under the run's own flags.
+    let (files, spec) = fixture_ring3("session-p8c-starts");
+    let flags = Flags::adopted();
+    let base = edge_rests(&final_case_for(&files, &flags, &spec));
+    let plan_case = final_case_for(&files, &flags, &spec);
+    let braces = assembly_seam_braces_for_test(&plan_case);
+    eprintln!("p8c ring3: {} brace edge(s) on the frames", braces.len());
+    for (name, f) in ring_start_flags(&flags) {
+        let Ok(Some(b)) = build_for(
+            &files,
+            &final_model(&f),
+            None,
+            &BuildSpec::Assembled(&spec),
+            PhaseGate::Off,
+            None,
+            &[],
+            None,
+        ) else {
+            continue;
+        };
+        let got = edge_rests(&b.case);
+        assert_eq!(
+            got.keys().collect::<Vec<_>>(),
+            base.keys().collect::<Vec<_>>(),
+            "{name}: the edge set moved with the placement"
+        );
+        for (e, r) in &got {
+            let r0 = &base[e];
+            assert_eq!(r.len(), r0.len(), "{name} {e:?}");
+            for (x, y) in r.iter().zip(r0) {
+                assert!((x - y).abs() <= 1e-12 * y.abs().max(1.0), "{name} {e:?}: rest {x} vs {y}");
+            }
+        }
+        let s = solve_blocking_assembled(&files, &f, None, Some(&spec), None, None)
+            .expect("relaxes")
+            .expect("not canceled");
+        let sc = score(&files, &flags, None, Some(&spec), &s.pos).expect("scores");
+        assert!(
+            (s.energy - sc.scored.energy).abs() <= 1e-6,
+            "{name}: relax E {} score E {}",
+            s.energy,
+            sc.scored.energy
+        );
+    }
+}
+
+/// The assembly brace set of a built case, sorted.
+fn assembly_seam_braces_for_test(
+    case: &rnatwine_core::model::build::RelaxationCase,
+) -> Vec<((usize, usize), f64)> {
+    let plan = case.assembly.as_ref().expect("an assembly");
+    rnatwine_core::pipeline::assembly_seam_braces(case, plan, &case.pos_built)
+}
+
+#[test]
+fn the_brace_set_ignores_join_order_and_copy_labels_and_is_ring_symmetric() {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    let (files, spec) = fixture_ring3("session-p8c-labels");
+    let flags = Flags::adopted();
+    let case = final_case_for(&files, &flags, &spec);
+    let l = case.assembly.as_ref().expect("plan").design_nt();
+    let b0 = assembly_seam_braces_for_test(&case);
+    // (i) every order of the three joins: bit for bit
+    let j = &spec.joins;
+    for joins in [
+        vec![j[2].clone(), j[0].clone(), j[1].clone()],
+        vec![j[1].clone(), j[2].clone(), j[0].clone()],
+    ] {
+        let c = final_case_for(&files, &flags, &AssemblySpec { joins, ..spec.clone() });
+        let b = assembly_seam_braces_for_test(&c);
+        assert_eq!(
+            b.iter().map(|x| (x.0, x.1.to_bits())).collect::<Vec<_>>(),
+            b0.iter().map(|x| (x.0, x.1.to_bits())).collect::<Vec<_>>(),
+            "join order"
+        );
+    }
+    // (i) the copies relabelled (0, 1, 2) -> (0, 2, 1): the same ring, so the same braces mapped
+    let sigma = [0usize, 2, 1];
+    let key = j[0].a.site.clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let relabelled = AssemblySpec {
+        joins: (0..3).map(|k| Join { a: site(sigma[k]), b: site(sigma[(k + 1) % 3]) }).collect(),
+        ..spec.clone()
+    };
+    let c = final_case_for(&files, &flags, &relabelled);
+    let map = |i: usize| sigma[i / l] * l + i % l;
+    let mut mapped: Vec<((usize, usize), f64)> = b0
+        .iter()
+        .map(|&((u, v), r)| {
+            let (a, b) = (map(u), map(v));
+            ((a.min(b), a.max(b)), r)
+        })
+        .collect();
+    mapped.sort_by_key(|x| x.0);
+    let b1 = assembly_seam_braces_for_test(&c);
+    assert_eq!(
+        b1.iter().map(|x| x.0).collect::<Vec<_>>(),
+        mapped.iter().map(|x| x.0).collect::<Vec<_>>(),
+        "copy labels"
+    );
+    for (x, y) in b1.iter().zip(&mapped) {
+        assert!((x.1 - y.1).abs() <= 1e-12, "relabelled rest {} vs {}", x.1, y.1);
+    }
+    // (ii) C3: copy k's braces are copy 0's turned by k
+    let set: BTreeMap<(usize, usize), f64> = b0.iter().copied().collect();
+    for (&(u, v), &r) in &set {
+        let turn = |i: usize| (i + l) % (3 * l);
+        let (a, b) = (turn(u), turn(v));
+        let r1 = set
+            .get(&(a.min(b), a.max(b)))
+            .unwrap_or_else(|| panic!("brace ({u}, {v}) has no image"));
+        assert!((r1 - r).abs() <= 1e-12, "image rest {r1} vs {r}");
+    }
+    eprintln!("p8c ring3 labels: {} brace edge(s)", b0.len());
+}

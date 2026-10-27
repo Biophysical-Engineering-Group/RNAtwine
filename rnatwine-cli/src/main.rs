@@ -2617,8 +2617,16 @@ fn report_from_run(run: &Path) -> Result<()> {
         println!("grad ratio        {:.2e}", s.grad_ratio);
     }
     println!("RMSD from built   {:.6} nm", s.rmsd_nm);
-    println!("hard clashes      {} (< 0.45 nm)", s.n_clashes_045);
-    println!("close contacts    {} (0.45-0.60 nm)", s.n_contacts_soft);
+    println!(
+        "hard clashes      {} (< {:.2} nm)",
+        s.n_clashes_045,
+        rnatwine_core::analysis::report::CLASH_HARD_NM
+    );
+    println!(
+        "close contacts    {} ({:.2}-0.60 nm)",
+        s.n_contacts_soft,
+        rnatwine_core::analysis::report::CLASH_HARD_NM
+    );
     if let Some(b) = &s.barriers {
         println!("conditioning barrier: {}", rnatwine_run::runfile::BarrierRow::line(b));
     }
@@ -3959,10 +3967,15 @@ fn print_start_handedness(h: &rnatwine_core::analysis::report::StepHandedness) {
 /// loops, poses. A score prints these without the solve lines above them.
 fn print_measures(r: &RelaxationReport) {
     println!("RMSD from built   {:.6} nm  (max {:.6} nm)", r.rmsd_nm, r.max_disp_nm);
-    println!("hard clashes      {} (< 0.45 nm)", r.n_clashes_045);
     println!(
-        "close contacts    {} (0.45-0.60 nm)",
-        r.clash_pairs.len().saturating_sub(r.n_clashes_045)
+        "hard clashes      {} (< {:.2} nm)",
+        r.n_clashes_045,
+        rnatwine_core::analysis::report::CLASH_HARD_NM
+    );
+    println!(
+        "close contacts    {} ({:.2}-0.60 nm)",
+        r.clash_pairs.len().saturating_sub(r.n_clashes_045),
+        rnatwine_core::analysis::report::CLASH_HARD_NM
     );
     println!("conditioning barrier: {}", rnatwine_core::solve::barrier::line(&r.barriers));
     for l in r.steps.lines() {

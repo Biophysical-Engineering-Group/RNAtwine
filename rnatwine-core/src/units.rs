@@ -142,9 +142,11 @@ pub const K_DIAGONAL_BEND: f64 = 8065.0;
 /// halved ("bending at 50%").
 pub const K_DIAGONAL_BEND_LEGACY: f64 = 459.5;
 /// `k_stack_scale` from `configs/adopted.toml`: the truss rescale applied to
-/// edges built at [`K_STACK`], tuned against deposited structures together
-/// with [`K_DIAGONAL_BEND`] and [`CURL_SCALE`].
-pub const K_STACK_SCALE: f64 = 0.25;
+/// edges built at [`K_STACK`]. Tuned at 0.25 against deposited structures together
+/// with [`K_DIAGONAL_BEND`] and [`CURL_SCALE`]; raised to 4.0 in P8f (2026-10-27) so the
+/// stems that carry joining kissing loops resist bending (ROAD 3H-4DT closes as the
+/// observed ring of 5). At 4.0 the 7PTL, 7PTK and EMD-13592 fits are unchanged.
+pub const K_STACK_SCALE: f64 = 4.0;
 /// `k_stack_scale` in the legacy set.
 pub const K_STACK_SCALE_LEGACY: f64 = 1.0 / 30.0;
 /// `kl_bend_balance_k` from `configs/adopted.toml`: the lowest value on the ladder

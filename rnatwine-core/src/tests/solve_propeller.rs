@@ -292,3 +292,247 @@ fn the_departure_wraps_on_the_same_half_turn_as_the_fold() {
     let (a, b) = (e(deg(89.999 - 60.0)), e(deg(-89.999 - 60.0)));
     assert!((a - b).abs() < 1e-3, "{a} vs {b}");
 }
+
+// ── The analytic gradient (a probe, off by default) against central differences of the same energy ──
+
+/// One record on four nucleotides: pair_a (0, 1), pair_b (2, 3), shaft along +z.
+fn one_record(live: bool, rest: f64) -> PropellerTerm {
+    let rec = PropellerRecord {
+        body_a: 0,
+        body_b: 1,
+        pair_a: (0, 1),
+        pair_b: (2, 3),
+        axis: [0.0, 0.0, 1.0],
+        rest,
+    };
+    PropellerTerm {
+        recs: vec![rec],
+        k: K_PROPELLER * PROPELLER_SCALE_WITH_CURL,
+        live_shaft: live,
+        h: PROPELLER_FD_H,
+        n_nt: 4,
+        weights: Vec::new(),
+    }
+}
+
+fn lcg(seed: &mut u64) -> f64 {
+    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    ((*seed >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+}
+
+fn total(t: &PropellerTerm, x: &[f64]) -> f64 {
+    t.e_batch(&Positions::from_flat(x.to_vec()).unwrap()).iter().sum()
+}
+
+#[test]
+fn the_analytic_gradient_matches_central_differences_at_random_states() {
+    let mut seed = 7u64;
+    for live in [true, false] {
+        for trial in 0..40 {
+            let rest = 0.6 * lcg(&mut seed);
+            let t = one_record(live, rest);
+            // Pair a along x at z = 0, pair b turned by a random angle at z = 0.34, both jittered.
+            let th = 1.2 * lcg(&mut seed);
+            // Odd trials tilt pair b nearly along the shaft, its perpendicular part inside the
+            // conditioning taper (0.05-0.20 nm), so the weight and its derivative are exercised.
+            let (rb, zb, jit) = if trial % 2 == 0 { (0.5, 0.0, 0.08) } else { (0.065, 0.45, 0.02) };
+            let base = [
+                [-0.5, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [-rb * th.cos(), -rb * th.sin(), 0.34 - zb],
+                [rb * th.cos(), rb * th.sin(), 0.34 + zb],
+            ];
+            let x: Vec<f64> = base
+                .iter()
+                .flat_map(|p| p.iter().map(|v| v + jit * lcg(&mut seed)).collect::<Vec<_>>())
+                .collect();
+            let pos = Positions::from_flat(x.clone()).unwrap();
+            let mut g = vec![0.0; 12];
+            let e = t.accumulate_analytic(&pos, &mut g);
+            let mut gf = vec![0.0; 12];
+            assert_eq!(
+                e.to_bits(),
+                t.accumulate_fd(&pos, &mut gf).to_bits(),
+                "the energy is the batched one, bit for bit"
+            );
+            for k in 0..12 {
+                let h = 1e-6;
+                let (mut xp, mut xm) = (x.clone(), x.clone());
+                xp[k] += h;
+                xm[k] -= h;
+                let fd = (total(&t, &xp) - total(&t, &xm)) / (2.0 * h);
+                assert!(
+                    (fd - g[k]).abs() < 1e-5 * (1.0 + fd.abs()),
+                    "live {live} trial {trial} coord {k}: analytic {} fd {fd}",
+                    g[k]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn on_the_conditioning_taper_corner_the_analytic_slope_matches_the_energy() {
+    // Pair b's vector has a perpendicular part of exactly the taper's upper corner about the
+    // live shaft: the energy is C1 there, its second derivative jumps.
+    let t = one_record(true, 0.2);
+    let hi = PROPELLER_COND_HI_NM;
+    let vb = [hi * 0.8f64.cos(), hi * 0.8f64.sin(), 0.9];
+    let mb = [0.0, 0.0, 0.34];
+    let x = vec![
+        -0.5,
+        0.0,
+        0.0,
+        0.5,
+        0.0,
+        0.0,
+        mb[0] - 0.5 * vb[0],
+        mb[1] - 0.5 * vb[1],
+        mb[2] - 0.5 * vb[2],
+        mb[0] + 0.5 * vb[0],
+        mb[1] + 0.5 * vb[1],
+        mb[2] + 0.5 * vb[2],
+    ];
+    let pos = Positions::from_flat(x.clone()).unwrap();
+    let mut g = vec![0.0; 12];
+    t.accumulate_analytic(&pos, &mut g);
+    let mut seed = 11u64;
+    for _ in 0..20 {
+        let dir: Vec<f64> = (0..12).map(|_| lcg(&mut seed)).collect();
+        let nd = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let dir: Vec<f64> = dir.iter().map(|v| v / nd).collect();
+        let h = 1e-9;
+        let xp: Vec<f64> = x.iter().zip(&dir).map(|(a, b)| a + h * b).collect();
+        let xm: Vec<f64> = x.iter().zip(&dir).map(|(a, b)| a - h * b).collect();
+        let fd = (total(&t, &xp) - total(&t, &xm)) / (2.0 * h);
+        let an: f64 = g.iter().zip(&dir).map(|(a, b)| a * b).sum();
+        assert!((fd - an).abs() < 1e-4, "slope along a direction: analytic {an} energy {fd}");
+    }
+}
+
+// ── P8b: the shipped gradient is the batched central difference, one-sided at the taper corners ──
+
+/// Pair a along x at z = 0; pair b's vector has a part `perp` perpendicular to +z (both the
+/// construction-time and the live shaft here) and 0.9 nm along it, centred at z = 0.34.
+fn corner_state(perp: f64, th: f64) -> Vec<f64> {
+    let vb = [perp * th.cos(), perp * th.sin(), 0.9];
+    let mb = [0.0, 0.0, 0.34];
+    vec![
+        -0.5,
+        0.0,
+        0.0,
+        0.5,
+        0.0,
+        0.0,
+        mb[0] - 0.5 * vb[0],
+        mb[1] - 0.5 * vb[1],
+        mb[2] - 0.5 * vb[2],
+        mb[0] + 0.5 * vb[0],
+        mb[1] + 0.5 * vb[1],
+        mb[2] + 0.5 * vb[2],
+    ]
+}
+
+#[test]
+fn away_from_the_taper_corners_the_gradient_is_the_previous_releases_bit_for_bit() {
+    // Random one-record states, inside and outside the taper band but no length within 4 h of a
+    // corner, and a two-stack fixture turned off its rest: the default gradient is the previous
+    // release's batched central difference, every coordinate bit for bit.
+    let corners = [PROPELLER_COND_LO_NM, PROPELLER_COND_HI_NM];
+    let mut seed = 23u64;
+    let mut tested = 0;
+    for live in [true, false] {
+        for trial in 0..40 {
+            let t = one_record(live, 0.6 * lcg(&mut seed));
+            let th = 1.2 * lcg(&mut seed);
+            let (rb, zb, jit) = if trial % 2 == 0 { (0.5, 0.0, 0.08) } else { (0.065, 0.45, 0.02) };
+            let base = [
+                [-0.5, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [-rb * th.cos(), -rb * th.sin(), 0.34 - zb],
+                [rb * th.cos(), rb * th.sin(), 0.34 + zb],
+            ];
+            let x: Vec<f64> = base
+                .iter()
+                .flat_map(|p| p.iter().map(|v| v + jit * lcg(&mut seed)).collect::<Vec<_>>())
+                .collect();
+            let pos = Positions::from_flat(x).unwrap();
+            let q = t.cond_lengths(&pos, &t.recs[0]);
+            if q.iter().any(|l| corners.iter().any(|c| (l - c).abs() < 4.0 * t.h)) {
+                continue;
+            }
+            let (mut g, mut g6) = (vec![0.0; 12], vec![0.0; 12]);
+            let e = t.accumulate_fd(&pos, &mut g);
+            let e6 = t.accumulate_fd_central(&pos, &mut g6);
+            assert_eq!(e.to_bits(), e6.to_bits());
+            for k in 0..12 {
+                assert_eq!(
+                    g[k].to_bits(),
+                    g6[k].to_bits(),
+                    "live {live} trial {trial} coord {k}: {} vs {}",
+                    g[k],
+                    g6[k]
+                );
+            }
+            tested += 1;
+        }
+    }
+    assert!(tested >= 60, "only {tested} states tested");
+    let (pos, segs) = propeller_fixture(11, 2.3, 0.0);
+    let t = term_for(&pos, &segs);
+    let th = 20.0_f64.to_radians();
+    let mut p = pos.clone();
+    for &(i, j) in &segs[1] {
+        for x in [i, j] {
+            let r = p.row(x);
+            let (dx, dy) = (r[0] - 2.3, r[1]);
+            p.set_row(
+                x,
+                [2.3 + dx * th.cos() - dy * th.sin(), dx * th.sin() + dy * th.cos(), r[2]],
+            );
+        }
+    }
+    let (mut g, mut g6) = (vec![0.0; p.len() * 3], vec![0.0; p.len() * 3]);
+    t.accumulate_fd(&p, &mut g);
+    t.accumulate_fd_central(&p, &mut g6);
+    assert!(g.iter().zip(&g6).all(|(a, b)| a.to_bits() == b.to_bits()), "fixture gradient differs");
+    assert!(g.iter().any(|v| *v != 0.0), "must be active to test");
+}
+
+#[test]
+fn across_a_taper_corner_the_one_sided_stencil_matches_the_derivative_on_its_side() {
+    // A pair's perpendicular length 3e-6 nm either side of each corner (h = 1e-5 nm): the central
+    // stencil straddles the corner, where the energy's second derivative jumps, and is biased; the
+    // one-sided one stays on the record's side and matches the exact derivative there to its own
+    // second-order truncation.
+    let (mut worst_central, mut worst_one_sided) = (0.0_f64, 0.0_f64);
+    for live in [true, false] {
+        for c in [PROPELLER_COND_LO_NM, PROPELLER_COND_HI_NM] {
+            for delta in [-3e-6, 3e-6] {
+                let t = one_record(live, 0.05);
+                assert!((t.h - 1e-5).abs() < 1e-18);
+                let x = corner_state(c + delta, 0.8);
+                let pos = Positions::from_flat(x).unwrap();
+                let (mut ga, mut gf, mut gc) = (vec![0.0; 12], vec![0.0; 12], vec![0.0; 12]);
+                t.accumulate_analytic(&pos, &mut ga);
+                t.accumulate_fd(&pos, &mut gf);
+                t.accumulate_fd_central(&pos, &mut gc);
+                for k in 0..12 {
+                    worst_one_sided =
+                        worst_one_sided.max((gf[k] - ga[k]).abs() / (1.0 + ga[k].abs()));
+                    worst_central = worst_central.max((gc[k] - ga[k]).abs() / (1.0 + ga[k].abs()));
+                }
+            }
+        }
+    }
+    // The one-sided stencil's O(s^2) truncation where the taper's third derivative is largest,
+    // against the straddling central difference's O(h) bias.
+    eprintln!(
+        "corner states: one-sided worst rel error {worst_one_sided:e}, central {worst_central:e}"
+    );
+    assert!(worst_one_sided < 2e-5, "one-sided worst relative error {worst_one_sided:e}");
+    assert!(
+        worst_central > 100.0 * worst_one_sided,
+        "the states must straddle a corner (central {worst_central:e})"
+    );
+}
