@@ -6,8 +6,8 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
-- **`library/`: the inputs that regenerate every figure model.** 73 designs with their configs and start files;
-  `figures.csv` (230 commands, paths relative to `library/`); `designs.csv` (each design's origin: 4 pyFuRNAce-native,
+- **`library/`: the inputs that regenerate every figure model.** 73 designs with their setups beside them and start files;
+  `figures.csv` (229 commands, paths relative to `library/`); `designs.csv` (each design's origin: 4 pyFuRNAce-native,
   4 ROCK blueprints carrying imported motif 3D, 65 imported from atomistic models); `references.csv` and
   `fetch_references.py`, which fetch the compared deposits (RCSB, EMDB) instead of shipping them. Only files rnatwine
   reads are included (checked with `inventory` on every design and one relax per family). The imported designs are

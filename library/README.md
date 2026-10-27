@@ -11,13 +11,22 @@ commands of `figures.csv` from here with `rnatwine` on the PATH, built from this
   `.dat .top .txt _forces.txt .json .loops.toml .locks.toml .import.toml .loop_atoms.pdb .locked_atoms.pdb .ligands.pdb`,
   as each design has them. Published_Set designs keep their folder names (`ROAD_*`, `ROCK_*`); the others take the
   name of their design folder.
-- `configs/<Name>/`: a Published_Set design's setups.
-- `configs/<group>/`: every other config (ring and chain assemblies, the ROAD ring-scan configs, warm starts, exports),
-  grouped by the pipeline that used it.
+- `designs/<Name>/<stem>.setups/<setup>.toml`: the design's figure setups (131), where the app lists them (Assemble >
+  Saved setups for this design) and where `rnatwine relax <design> --config <setup>` reads them. Published_Set designs
+  keep Published_Set's setup names. The other setups are named after the case, without the design prefix and without
+  the start it used (`LZB14_ring14__ownstart` -> `ring14`). A setup carries no start file: a figure command that uses
+  one adds `--start` (column `start` in `figures.csv`).
+- `configs/<group>/`: the 42 configs the app cannot open as a setup, kept in their pipeline group:
+  - `road_ringscan/` (23): `rnatwine ring-scan --sizes` inputs; the app has no ring scan.
+  - `exports/` (2): `export-pdb --built --start` inputs, exported from a start file, not relaxed.
+  - `bkl/` (5), `antiprism/` and `antiprism_harness/` (7), `prna_foot/` (5): join lists the Assemble controls cannot
+    express (rail and double chains, the TO1-2 multi-unit assemblies, the pRNA foot). The app checks such a list
+    against the ring topology it opens with and refuses to relax it; the pRNA foot also joins the P6 design's site
+    `P`, which ExBa_7JQQ_K does not declare.
 - `starts/<group>/`: the start files the commands give with `--start`.
 - `figures.csv`: one row per figure case, with columns family, case, feeds (figures or tables), command, design, config,
   start, start_kind, source_of_command, note. Each command writes to `runs/<case>.*`.
-- `designs.csv`: one row per design, with columns family, origin, motif_3d, files, bytes.
+- `designs.csv`: one row per design, with columns family, origin, motif_3d, files, bytes (design files only), setups.
 - `references.csv` and `fetch_references.py`: the deposits the figures compare with (RCSB mmCIF, EMDB maps), fetched on
   demand into `reference/`.
 
@@ -43,7 +52,7 @@ commands of `figures.csv` from here with `rnatwine` on the PATH, built from this
   candidate commands are listed.
 - **Generated configs.** The ring-series configs (bKL own starts, alphaKL rings 5 and 7, pRNA chains) were written at run
   time by `gen_config`; they ship as written.
-- **Path edits.** 15 configs name designs inside them (`design = "..."`). Only those paths were edited, to point into
-  `designs/` relative to the config. Every other file is a byte copy.
+- **Path edits.** 15 configs name designs inside them (`design = "..."`): the 3 square setups and 12 of the configs
+  left in `configs/`. Only those paths were edited, relative to the file. Every other file is a byte copy.
 - **Provenance only.** `.import.toml` files still name their original source files by absolute path. rnatwine
   never reads those paths.

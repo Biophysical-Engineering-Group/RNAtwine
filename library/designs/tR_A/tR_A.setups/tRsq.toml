@@ -16,11 +16,11 @@ a = { copy = 3, site = "K5" }
 b = { copy = 0, site = "K3" }
 [[assembly.copy]]
 copy = 1
-design = "../../designs/tR_B/tR_B.dat"
+design = "../../tR_B/tR_B.dat"
 [[assembly.copy]]
 copy = 2
-design = "../../designs/tR_C/tR_C.dat"
+design = "../../tR_C/tR_C.dat"
 [[assembly.copy]]
 copy = 3
-design = "../../designs/tR_D/tR_D.dat"
+design = "../../tR_D/tR_D.dat"
 # one model (2026-10-19): the adopted flags; the three M2 overrides removed
