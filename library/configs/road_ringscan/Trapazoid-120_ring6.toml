@@ -1,0 +1,58 @@
+# Trapazoid-120 ring of 6, written 2026-10-13 with the joins of configs/Trapazoid-120_ring5.toml
+[assembly]
+copies = 6
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+[[assembly.join]]
+a = { copy = 0, site = "4" }
+b = { copy = 1, site = "4" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "3" }
+b = { copy = 2, site = "3" }
+[[assembly.join]]
+a = { copy = 1, site = "4" }
+b = { copy = 2, site = "4" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "3" }
+b = { copy = 3, site = "3" }
+[[assembly.join]]
+a = { copy = 2, site = "4" }
+b = { copy = 3, site = "4" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "3" }
+b = { copy = 4, site = "3" }
+[[assembly.join]]
+a = { copy = 3, site = "4" }
+b = { copy = 4, site = "4" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "3" }
+b = { copy = 5, site = "3" }
+[[assembly.join]]
+a = { copy = 4, site = "4" }
+b = { copy = 5, site = "4" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 0, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "3" }
+b = { copy = 0, site = "3" }
+[[assembly.join]]
+a = { copy = 5, site = "4" }
+b = { copy = 0, site = "4" }
+[flags]

@@ -1,0 +1,67 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+crossing = []
+ligand = []
+loop = []
+not_a_loop = []
+notes = ["1 5MU read as its parent base (U)", "1 H2U read as its parent base (U)", "1 PSU read as its parent base (U)", "sequence replaced as given (35 bases changed)"]
+origin = ["A:1 C", "A:2 C", "A:3 U", "A:4 C", "A:5 C", "A:6 C", "A:7 U", "A:8 C", "A:9 G", "A:10 C", "A:11 G", "A:12 G", "A:13 G", "A:14 5MU", "A:15 PSU", "A:16 C", "A:17 G", "A:18 A", "A:19 A", "A:20 U", "A:21 C", "A:22 C", "A:23 C", "A:24 G", "A:25 C", "A:26 C", "A:27 C", "A:28 U", "A:29 C", "A:30 U", "A:31 C", "A:32 C", "A:33 C", "A:34 U", "A:35 G", "A:36 G", "A:37 A", "A:38 U", "A:39 G", "A:40 A", "A:41 A", "A:42 G", "A:43 U", "A:44 G", "A:45 G", "A:46 A", "A:47 C", "A:48 A", "A:49 C", "A:50 A", "A:51 U", "A:52 C", "A:53 C", "A:54 A", "A:55 G", "A:56 G", "A:57 C", "A:58 U", "A:59 G", "A:60 A", "A:61 G", "A:62 G", "A:63 U", "A:64 G", "A:65 C", "A:66 C", "A:67 C", "A:68 G", "A:69 A", "A:70 G", "A:71 U", "A:72 G", "A:73 G", "A:74 C", "A:75 H2U", "A:76 G", "A:77 A", "A:78 A", "A:79 G", "A:80 G", "A:81 G", "A:82 A", "A:83 C", "A:84 U", "A:85 C", "A:86 G", "A:87 U", "A:88 A", "A:89 G", "A:90 U", "A:91 G", "A:92 A", "A:93 A", "A:94 G", "A:95 U", "A:96 C", "A:97 C", "A:98 A", "A:99 C", "A:100 A", "A:101 C", "A:102 A", "A:103 C", "A:104 U", "A:105 A", "A:106 C", "A:107 G", "A:108 A", "A:109 G", "A:110 U", "A:111 A", "A:112 G", "A:113 G", "A:114 G", "A:115 G", "A:116 G", "A:117 G", "A:118 C"]
+patches = ["modified nucleotides modelled as unmodified RNA: 1 5MU as U, 1 H2U as U, 1 PSU as U; the modification is not modelled (its extra atoms are not exported)"]
+
+[[candidate]]
+from = "A:14 5MU .. A:20 U"
+range = [13, 19]
+sequence = "UUCGAAU"
+
+[[candidate]]
+from = "A:40 A .. A:48 A"
+range = [39, 47]
+sequence = "AAGCGAGCA"
+
+[[candidate]]
+from = "A:92 A .. A:100 A"
+range = [91, 99]
+sequence = "AAGCAGGCA"
+
+[[lock]]
+from = "A:7 U .. A:111 A"
+reason = "rigid interaction cluster: 11 anchored of 11 unpaired nucleotides, 30 H-bonds, 10 stacks; rigid interaction cluster: 9 anchored of 9 unpaired nucleotides, 18 H-bonds, 7 stacks"
+sequence = "UCGUUCGAAUCUGGCCGAGCGGUGAAGGCA"
+sites = [6, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 74, 75, 76, 77, 78, 79, 80, 110]
+
+[rebuild]
+residues = 118
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[[site]]
+key = "K5"
+range = [41, 46]
+sequence = "GCGAGC"
+
+[[site]]
+key = "K3"
+range = [93, 98]
+sequence = "GCAGGC"
+
+[source]
+kind = "structure"
+path = "/Users/cgeary/ClaudeScience/RNAmodeling/_scratch/rerun_P8d/onemodel/squares_fig/career/squares/mixed_2026-10-17/figure_squares_antiprism/build/inputs/trna09/trna09_input.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+cage = "interactions"
+connector_sites = 2
+link_median_A = 1.601
+links_stretched = 2
+loops = 0
+nucleotides = 118
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = true
+stem_pairs = 39
+strands = [118]
+template_fit_rms_max_A = 0.4728
+template_fit_rms_median_A = 0.0526

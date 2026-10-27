@@ -1,0 +1,16 @@
+design,pdb,emdb,chains,figure,compared,note
+6HBC_prog,7PTL,EMD-13630,origami chain (the chain with most C1' atoms),Fig. 2a,mature tile: C1' rms of the relaxed model,setup mature_7PTL
+6HBC_prog,7PTK,EMD-13628,origami chain (the chain with most C1' atoms),Fig. 2b,young tile (clasp loop 1 other isomer): C1' rms,setup young_7PTK_other_isomer
+6HBC_prog,9SD9,EMD-54779,both chains (dimer),Fig. 3a,type-1 dimer: C1' rms (dimer and per chain),setup type1_dimer_9SD9
+6HBC_prog,9ZCC,EMD-70040,both chains (dimer),Fig. 3 / Table 1,type-2 dimer: by shape only (different design),setup type2_dimer_9ZCC_other_isomer
+5HTA,7PTQ,EMD-13633,origami chain,Fig. 2c,tile: C1' rms,setup tile_7PTQ
+5HTB,7PTS,EMD-13636,origami chain,Fig. 2d,tile: C1' rms (design file 5HTB_ss),setup tile_7PTS
+5HTB_3X,,EMD-13592,map,Fig. 2e,three-tile sheet: mean distance to the map density,map hand-corrected in the paper; tile reference 7PTS
+ROCK_TetGI-T,7R6N,EMD-24283,the entry's one chain (symmetry-expanded monomer),Fig. 3c / Table 1,trimer: C1' rms to the C3 ring rebuilt from 7R6N; copy spacing,source monomer 7EZ0 / EMD-31385
+ROCK_TetGI-D,7R6M,EMD-24282,monomer chain (C2 dimer rebuilt),fig_rock_assemblies d,e,dimer: core C1' centroid spacing and rms to the rebuilt dimer,also 7R6L / EMD-24281 (TetGI-DS); source 7EZ0
+ROCK_AzoGI-T,,EMD-24284,map,fig_rock_assemblies b,e,trimer: map-lobe copy spacing,source monomer 1U6B
+ROCK_FMNrsw-T,,EMD-24285,map,fig_rock_assemblies c,e,trimer: map-lobe copy spacing,source monomer 3F2Q
+8BTZ_PXT,8BTZ,EMD-16244,origami chain,Table S1 / fig_deposits,C1' rms to the deposit (all and paired nucleotides); stem axes; PX crossing angles,Sampedro Vallina et al. Small 2023
+8BU8_2PXT,8BU8,,origami chain,Table S1 / fig_deposits,C1' rms to the deposit,EMDB entry not recorded in the deposits table; fetch_references.py reads it from the RCSB entry
+8BU8_2PXT_int,8BU8,,origami chain,Table S1 / fig_deposits,C1' rms to the deposit (interaction locks),same deposit as 8BU8_2PXT
+5HTA_TC,7QDU,EMD-13926,origami chain,Table S1 / fig_deposits,C1' rms to the deposit,McRae et al. Nat. Nanotechnol. 2023

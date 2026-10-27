@@ -1,0 +1,7 @@
+>RZB14-25
+Sequence:
+GGAUAUUCACGGAGGCACUGAUGGACUACUGAAGCCUCCACGGUAGUUCAUCAGGUGAGUAUCCCGGUAUUUGUCGCGAGCACUGCUUUGAGUGUCUAUAGGACCUGAAGCUCGCACGGGUCUUAUAGGCACUCAGAGCAGGACAAGUACCG
+Structure:
+(((((((((([[[[[[.((((((((((((((..]]]]]].))))))))))))))))))))))))((((((((((([[[[[[.(((((((((((((((((((((((((..]]]]]].))))))))))))))))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(10, 15)], 'ind_rev': [(33, 38)], 'dE': 1.0}, '2': {'ind_fwd': [(75, 80)], 'ind_rev': [(109, 114)], 'dE': 1.0}}

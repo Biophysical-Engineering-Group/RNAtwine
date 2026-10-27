@@ -1,0 +1,60 @@
+# Setup 'chain6_AFM' for ZigZag-B-4X (Publised_Set reference library, 2026-10-13).
+# fig_road_assemblies_2026-10-13 panel a (fiber) and c; fig_road_chains_views_2026-10-13; AFM galleries.
+# Open chain of 6 copies (6 for tiles of 1,000 nt or more). Source: RNAtwine_manuscript/data/road_assemblies_2026-10-13/configs/ZigZag-B-4X_chain6.toml.
+# 2026-10-13 data (2026-10-10 22:01 build): E 20492.441653, abnormal, grad ratio 4.99e-06, 28 hard clashes, 111/111;
+# screw repeat 40.0 nm, tile along the fiber 41.6 nm.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 6
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "2" }
+b = { copy = 2, site = "2" }
+[[assembly.join]]
+a = { copy = 1, site = "3" }
+b = { copy = 2, site = "3" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "2" }
+b = { copy = 3, site = "2" }
+[[assembly.join]]
+a = { copy = 2, site = "3" }
+b = { copy = 3, site = "3" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "2" }
+b = { copy = 4, site = "2" }
+[[assembly.join]]
+a = { copy = 3, site = "3" }
+b = { copy = 4, site = "3" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "2" }
+b = { copy = 5, site = "2" }
+[[assembly.join]]
+a = { copy = 4, site = "3" }
+b = { copy = 5, site = "3" }
+
+[loops]
+"1" = "join"   # halves drawn 43.8 nm apart
+"2" = "join"   # halves drawn 47.6 nm apart
+"3" = "join"   # halves drawn 52.8 nm apart

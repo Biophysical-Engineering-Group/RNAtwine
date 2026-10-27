@@ -1,0 +1,7 @@
+>u_C1t
+Sequence:
+GGCAGCCUCCGUGGUUCGAAUCCACGUACCAGCCUGGAUGAAGCGAGCACGUCCAGGCUGGUAUGGCCGAGCGGCUGAAGGCACUCGUAGUGAAGCAGGCACGCUACGAGUAGGUUGCCCCAGAGUC
+Structure:
+((((((((.(((((.......)))))((((((((((((((..[[[[[[.))))))))))))))..(((...........)))((((((((((..]]]]]].))))))))))))))))))........
+Pseudoknots info:
+{'1': {'ind_fwd': [(42, 47)], 'ind_rev': [(94, 99)], 'dE': 1.0}, 'T': {'ind_fwd': [(119, 124)], 'ind_rev': [], 'dE': 1.0}}

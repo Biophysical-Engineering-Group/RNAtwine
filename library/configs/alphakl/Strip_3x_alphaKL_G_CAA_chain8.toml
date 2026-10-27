@@ -1,0 +1,74 @@
+# Open chain of 8 copies of Strip_3x_alphaKL_G_CAA (alphaKL fibril; alphakl_2026-10-13/fibrils).
+# Copy k's connector halves pair copy k+1's partner halves through every aKL connector, head to tail
+# (paper Fig. 4c / 6e scheme: a-a', b-b', c-c'...). No [flags]: the adopted set of the binary that runs it.
+
+[assembly]
+copies = 8
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "2" }
+b = { copy = 2, site = "2" }
+[[assembly.join]]
+a = { copy = 1, site = "3" }
+b = { copy = 2, site = "3" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "2" }
+b = { copy = 3, site = "2" }
+[[assembly.join]]
+a = { copy = 2, site = "3" }
+b = { copy = 3, site = "3" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "2" }
+b = { copy = 4, site = "2" }
+[[assembly.join]]
+a = { copy = 3, site = "3" }
+b = { copy = 4, site = "3" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "2" }
+b = { copy = 5, site = "2" }
+[[assembly.join]]
+a = { copy = 4, site = "3" }
+b = { copy = 5, site = "3" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 6, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "2" }
+b = { copy = 6, site = "2" }
+[[assembly.join]]
+a = { copy = 5, site = "3" }
+b = { copy = 6, site = "3" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 7, site = "1" }
+[[assembly.join]]
+a = { copy = 6, site = "2" }
+b = { copy = 7, site = "2" }
+[[assembly.join]]
+a = { copy = 6, site = "3" }
+b = { copy = 7, site = "3" }
+
+[loops]
+"1" = "join"
+"2" = "join"
+"3" = "join"

@@ -1,0 +1,7 @@
+>CZB12b11
+Sequence:
+GGAUCGGUCGGAGGCACUGACUGUCUGGAACUACUCAUGUGCUGAAGCUCGCACGGCACGUGAGCCAGACGGUCAGGACUGAUCCCGGUAUUUGUCGCGAGCACUGCUUUGAUGGAACUACUUAGGACCUGAAGCCUCCACGGGUCUUAAGCCAUCAGAGCAGGACAAGUACCG
+Structure:
+((((((((([[[[[[.((((((((((((.....(((((((((((..[[[[[[.))))))))))))))))))))))))))))))))(((((((((((]]]]]].((((((((((((.....(((((((((((..]]]]]].))))))))))))))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(9, 14)], 'ind_rev': [(133, 138)], 'dE': 1.0}, '2': {'ind_fwd': [(46, 51)], 'ind_rev': [(96, 101)], 'dE': 1.0}}

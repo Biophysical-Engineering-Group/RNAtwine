@@ -1,0 +1,22 @@
+# Setup 'trimer_EMD-24285' for FMNrswT_3F2Q (Publised_Set reference library, 2026-10-13).
+# ROCK trimer against the map EMD-24285 (no model deposited); ROCK figure 2026-10-13.
+# Source: RNAtwine_manuscript/data/rock_maps_2026-10-13/build/configs/rock_trimer.toml (as tetgit_trimer.toml).
+# 2026-10-13 (binary _scratch/road_1013/bin/rnatwine_1013): E 40.096617, converged, grad ratio 2.11e-9,
+# 9 hard clashes, 3/3.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 3
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 0, site = "1" }
+
+[loops]
+"1" = "join"   # the KL120 join, drawn 5.76 nm apart

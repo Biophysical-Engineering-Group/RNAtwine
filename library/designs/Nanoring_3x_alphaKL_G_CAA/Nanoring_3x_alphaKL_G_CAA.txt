@@ -1,0 +1,7 @@
+>Nanoring_3x_alphaKL_G_CAA
+Sequence:
+GGGAAUCCGCCUACUGAUCACGGAGCCCUUUGUUCGCAAGGGGUGGAGCCAAUUCCGUGGUUAGCACUGGAGGGUGCCGGCAAUUCUGUGGAUAGGUGCCUGGGGUGGCUCCAAUUCCCAUGUUCGCGUGGGAGCCCUAGGUACGGCCUUGCUGUGUUCGCGCAGCGAGGGAGGCAACCAUCGCUUCGCAUCCGAAUCCCUCACGGGUGCCCUCGAUGAAUACCGCACGUCGACUGUCCGCAGAGCCUUCCGGUGGCGCUCGGAAGCGGUAACUGAGCUCUGCAGAAGAGGGAACUGUAGAGAGUGUGCGAGAUGGUUUCGUACGCUCGCUAGGUGGGUUCUCU
+Structure:
+((((((((((((((((((((((((((((((((....)))))))).[[[[....)))))))))))(((((((((((.........((((((((((((((((((((((.]]]]....(((((((....))))))))))))))))))((((((((((((....))))))))))((((([[[[[[[)))))(((((((..[[[[[[.)))))))))((((((..[[[[[[.))))))))))))))))))))))))))))((((((((..]]]]]].))))))(((((((..]]]]]].)))))))((((((((((]]]]]]]))))))))))))))))))))))))).
+Pseudoknots info:
+{'1': {'ind_fwd': [(45, 48)], 'ind_rev': [(107, 110)], 'dE': 1.0}, '2': {'ind_fwd': [(175, 181)], 'ind_rev': [(311, 317)], 'dE': 1.0}, '3': {'ind_fwd': [(196, 201)], 'ind_rev': [(287, 292)], 'dE': 1.0}, '4': {'ind_fwd': [(220, 225)], 'ind_rev': [(265, 270)], 'dE': 1.0}, 'sc': {'ind_fwd': [(76, 79)], 'ind_rev': [], 'dE': 1.0}}

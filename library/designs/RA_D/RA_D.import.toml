@@ -1,0 +1,57 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+crossing = []
+ligand = []
+lock = []
+loop = []
+not_a_loop = []
+notes = ["sequence replaced as given (7 bases changed)"]
+origin = ["A:1 G", "A:2 G", "A:3 G", "A:4 A", "A:5 A", "A:6 A", "A:7 G", "A:8 C", "A:9 C", "A:10 A", "A:11 U", "A:12 G", "A:13 G", "A:14 A", "A:15 C", "A:16 A", "A:17 U", "A:18 G", "A:19 G", "A:20 U", "A:21 G", "A:22 A", "A:23 A", "A:24 G", "A:25 G", "A:26 A", "A:27 G", "A:28 G", "A:29 C", "A:30 A", "A:31 C", "A:32 G", "A:33 C", "A:34 C", "A:35 A", "A:36 U", "A:37 G", "A:38 U", "A:39 C", "A:40 C", "A:41 G", "A:42 U", "A:43 G", "A:44 G", "A:45 C", "A:46 A", "A:47 A", "A:48 G", "A:49 U", "A:50 C", "A:51 A", "A:52 G", "A:53 A", "A:54 C", "A:55 C", "A:56 G", "A:57 A", "A:58 A", "A:59 C", "A:60 G", "A:61 U", "A:62 G", "A:63 A", "A:64 A", "A:65 G", "A:66 U", "A:67 G", "A:68 G", "A:69 A", "A:70 C", "A:71 A", "A:72 C", "A:73 G", "A:74 C", "A:75 G", "A:76 U", "A:77 U", "A:78 C", "A:79 G", "A:80 G", "A:81 U", "A:82 C", "A:83 U", "A:84 G", "A:85 G", "A:86 C", "A:87 A", "A:88 C", "A:89 U", "A:90 A", "A:91 G", "A:92 C", "A:93 G", "A:94 U", "A:95 G", "A:96 U"]
+patches = []
+
+[[candidate]]
+from = "A:22 A .. A:30 A"
+range = [21, 29]
+sequence = "AAGCUCGCA"
+
+[[candidate]]
+from = "A:63 A .. A:71 A"
+range = [62, 70]
+sequence = "AAGCCUCCA"
+
+[rebuild]
+residues = 96
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[[site]]
+key = "K5"
+range = [23, 28]
+sequence = "GCUCGC"
+
+[[site]]
+key = "K3"
+range = [64, 69]
+sequence = "GCCUCC"
+
+[source]
+kind = "structure"
+path = "/Users/cgeary/ClaudeScience/RNAmodeling/_scratch/rerun_P8d/onemodel/squares_fig/work/build/ra_full/ra_input.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+cage = "interactions"
+connector_sites = 2
+link_median_A = 1.607
+links_stretched = 4
+loops = 0
+nucleotides = 96
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = false
+stem_pairs = 30
+strands = [96]
+template_fit_rms_max_A = 0.0854
+template_fit_rms_median_A = 0.0444

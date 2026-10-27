@@ -6,6 +6,12 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **`library/`: the inputs that regenerate every figure model.** 73 designs with their configs and start files;
+  `figures.csv` (230 commands, paths relative to `library/`); `designs.csv` (each design's origin: 4 pyFuRNAce-native,
+  4 ROCK blueprints carrying imported motif 3D, 65 imported from atomistic models); `references.csv` and
+  `fetch_references.py`, which fetch the compared deposits (RCSB, EMDB) instead of shipping them. Only files rnatwine
+  reads are included (checked with `inventory` on every design and one relax per family). The imported designs are
+  as imported; their pyFuRNAce rebuild waits on an exporter change. No code changes.
 - **Stack truss stiffness `k_stack_scale` 0.25 -> 4.0 (P8f).** The adopted rescale of edges built at `K_STACK`. At
   0.25 the stems carrying joining kissing loops bent at about a quarter of dsRNA's cost, and the ROAD 3H-4DT ring scan
   picked a ring of 3; at 4.0 it picks the observed 5, narrowly (0.2 kT below 4). 7PTL/7PTK RMSD, the EMD-13592 sheet twist and its map fit are

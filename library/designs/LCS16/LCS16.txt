@@ -1,0 +1,7 @@
+>LCS16
+Sequence:
+GGAUCAUCGGAGGCACUGAUGGACUACUGAAGCUCGCACGGUAGUUCAUCAGGAUGAUCCCGUGACUCGCGAGCACUGCUUUGAUGCUGAAGCCUCCACGGCAUCAGAGCAGGAGUCACG
+Structure:
+(((((((([[[[[[.((((((((((((((..[[[[[[.))))))))))))))))))))))((((((((]]]]]].((((((((((((((..]]]]]].))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(8, 13)], 'ind_rev': [(91, 96)], 'dE': 1.0}, '2': {'ind_fwd': [(31, 36)], 'ind_rev': [(68, 73)], 'dE': 1.0}}

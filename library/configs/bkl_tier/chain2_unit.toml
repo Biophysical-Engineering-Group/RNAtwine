@@ -1,0 +1,17 @@
+# PROBE: the 2-copy unit of chain6_AFM (copies 0-1, its three joins), for the copy-to-copy transform.
+[assembly]
+copies = 2
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+
+[loops]
+"1" = "join"   # halves drawn 43.8 nm apart
+"2" = "join"   # halves drawn 47.6 nm apart
+"3" = "join"   # halves drawn 52.8 nm apart

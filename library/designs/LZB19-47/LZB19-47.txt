@@ -1,0 +1,7 @@
+>LZB19-47
+Sequence:
+GGAUAUUCACGGAGGCACUGAUGGUCUAGCGUACUGAAGCCUCCACGGUACGUUAGACUAUCAGGUGAGUAUCCCGGUAUUUGUCGCGAGCACUGCUUUGAUGAGGUCUACGUACAUCUAUCAGCUAGUCGGUUCACUGAAGCUCGCACGGUGAACUGACUAGUUGAUAGGUGUAUGUAGAUCUCAUCAGAGCAGGACAAGUACCG
+Structure:
+(((((((((([[[[[[.(((((((((((((((((((..]]]]]].)))))))))))))))))))))))))))))((((((((((([[[[[[.(((((((((((((((((((((((((((((((((((((((((((((((..]]]]]].))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(10, 15)], 'ind_rev': [(38, 43)], 'dE': 1.0}, '2': {'ind_fwd': [(85, 90)], 'ind_rev': [(141, 146)], 'dE': 1.0}}

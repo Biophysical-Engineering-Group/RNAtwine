@@ -1,0 +1,7 @@
+>Nanoring_control_no_motif
+Sequence:
+GGGAAUCCGCCUACUGAUCACGGAGCCCUUUGUUCGCAAGGGGUUCCGUGGUUAGCACUGGAGGGUUCUGUGGAUAGGUGCCUGGGGUUCCCAUGUUCGCGUGGGAGCCCUAGGUACGGCCUUGCUGUGUUCGCGCAGCGAGGGAGGCAACCAUCGCUUCGCAUCCGAAUCCCUCACGGGUGCCCUCGAUGAAUACCGCACGUCGACUGUCCGCAGAGCCUUCCGGUGGCGCUCGGAAGCGGUAACUGAGCUCUGCAGAAGAGGGAACUGUAGAGAGUGUGCGAGAUGGUUUCGUACGCUCGCUAGGUGGGUUCUCU
+Structure:
+((((((((((((((((((((((((((((((((....)))))))))))))))))))((((((((((((((((((((((((((((((((((((((((....))))))))))))))))))((((((((((((....))))))))))((((([[[[[[[)))))(((((((..[[[[[[.)))))))))((((((..[[[[[[.))))))))))))))))))))))))))))((((((((..]]]]]].))))))(((((((..]]]]]].)))))))((((((((((]]]]]]]))))))))))))))))))))))))).
+Pseudoknots info:
+{'1': {'ind_fwd': [(148, 154)], 'ind_rev': [(284, 290)], 'dE': 1.0}, '2': {'ind_fwd': [(169, 174)], 'ind_rev': [(260, 265)], 'dE': 1.0}, '3': {'ind_fwd': [(193, 198)], 'ind_rev': [(238, 243)], 'dE': 1.0}}

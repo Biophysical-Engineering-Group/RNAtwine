@@ -1,0 +1,7 @@
+>RA_sd_L1
+Sequence:
+GGGAAAGCCAUGGACAUGGUGAAGGAGGCACGCCAUGUCCGUGGCAAGUCAGACCGAACGUGAAGCCUCCACGCGUUCGGUCUGGCACUAGCGUGU
+Structure:
+......(((((((((((((((..[[[[[[.)))))))))))))))..(((((((((((((((..]]]]]].)))))))))))))))..........
+Pseudoknots info:
+{'1': {'ind_fwd': [(23, 28)], 'ind_rev': [(64, 69)], 'dE': 1.0}}

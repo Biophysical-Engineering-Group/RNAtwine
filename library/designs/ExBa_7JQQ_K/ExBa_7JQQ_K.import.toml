@@ -1,0 +1,56 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+crossing = []
+ligand = []
+lock = []
+loop = []
+not_a_loop = []
+notes = ["sequence replaced as given (0 bases changed)"]
+origin = ["A:1 G", "A:2 G", "A:3 A", "A:4 A", "A:5 U", "A:6 G", "A:7 G", "A:8 U", "A:9 A", "A:10 C", "A:11 G", "A:12 G", "A:13 U", "A:14 A", "A:15 C", "A:16 U", "A:17 U", "A:18 C", "A:19 C", "A:20 A", "A:21 U", "A:22 U", "A:23 G", "A:24 U", "A:25 C", "A:26 A", "A:27 U", "A:28 G", "A:29 U", "A:30 G", "A:31 U", "A:32 A", "A:33 U", "A:34 G", "A:35 U", "A:36 U", "A:37 G", "A:38 G", "A:39 G", "A:40 G", "A:41 A", "A:42 U", "A:43 U", "A:44 A", "A:45 A", "A:46 C", "A:47 A", "A:48 G", "A:49 G", "A:50 C", "A:51 A", "A:52 C", "A:53 U", "A:54 G", "A:55 A", "A:56 U", "A:57 U", "A:58 G", "A:59 A", "A:60 G", "A:61 U", "A:62 U", "A:63 C", "A:64 A", "A:65 G", "A:66 C", "A:67 C", "A:68 C", "A:69 A", "A:70 C", "A:71 A", "A:72 U", "A:73 A", "A:74 C", "A:75 U", "A:76 U", "A:77 U", "A:78 G", "A:79 U", "A:80 U", "A:81 G", "A:82 A", "A:83 U", "A:84 U", "A:85 G", "A:86 U", "A:87 C", "A:88 C", "A:89 A", "A:90 C", "A:91 U", "A:92 G", "A:93 U", "A:94 C", "A:95 A", "A:96 A", "A:97 U", "A:98 C", "A:99 A", "A:100 U", "A:101 G", "A:102 G", "A:103 C", "A:104 A", "A:105 A", "A:106 A", "A:107 A", "A:108 G", "A:109 U", "A:110 G", "A:111 C", "A:112 A", "A:113 C", "A:114 G", "A:115 C", "A:116 U", "A:117 A", "A:118 C", "A:119 U", "A:120 U", "A:121 U", "A:122 C", "A:123 C"]
+patches = []
+
+[[candidate]]
+from = "A:56 U .. A:61 U"
+range = [55, 60]
+sequence = "UUGAGU"
+
+[[candidate]]
+from = "A:83 U .. A:92 G"
+range = [82, 91]
+sequence = "UUGUCCACUG"
+
+[rebuild]
+residues = 123
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[[site]]
+key = "R"
+range = [44, 50]
+sequence = "ACAGGCA"
+
+[[site]]
+key = "L"
+range = [84, 90]
+sequence = "GUCCACU"
+
+[source]
+kind = "structure"
+path = "build/ExBa_7JQQ_K_input.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 2
+link_median_A = 1.607
+links_stretched = 0
+loops = 0
+nucleotides = 123
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = false
+stem_pairs = 38
+strands = [123]
+template_fit_rms_max_A = 0.1027
+template_fit_rms_median_A = 0.0484

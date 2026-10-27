@@ -1,0 +1,2420 @@
+{
+type = mutual_trap
+particle = 18
+ref_particle = 25
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 25
+ref_particle = 18
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 17
+ref_particle = 26
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 26
+ref_particle = 17
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 16
+ref_particle = 27
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 27
+ref_particle = 16
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 15
+ref_particle = 28
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 28
+ref_particle = 15
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 14
+ref_particle = 29
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 29
+ref_particle = 14
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 13
+ref_particle = 30
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 30
+ref_particle = 13
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 12
+ref_particle = 31
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 31
+ref_particle = 12
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 11
+ref_particle = 32
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 32
+ref_particle = 11
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 10
+ref_particle = 33
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 33
+ref_particle = 10
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 9
+ref_particle = 34
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 34
+ref_particle = 9
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 51
+ref_particle = 59
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 59
+ref_particle = 51
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 46
+ref_particle = 60
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 60
+ref_particle = 46
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 45
+ref_particle = 61
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 61
+ref_particle = 45
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 44
+ref_particle = 62
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 62
+ref_particle = 44
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 43
+ref_particle = 63
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 63
+ref_particle = 43
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 42
+ref_particle = 64
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 64
+ref_particle = 42
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 41
+ref_particle = 65
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 65
+ref_particle = 41
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 40
+ref_particle = 67
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 67
+ref_particle = 40
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 39
+ref_particle = 68
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 68
+ref_particle = 39
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 38
+ref_particle = 69
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 69
+ref_particle = 38
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 37
+ref_particle = 70
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 70
+ref_particle = 37
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 36
+ref_particle = 71
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 71
+ref_particle = 36
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 127
+ref_particle = 132
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 132
+ref_particle = 127
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 126
+ref_particle = 133
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 133
+ref_particle = 126
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 125
+ref_particle = 134
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 134
+ref_particle = 125
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 124
+ref_particle = 135
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 135
+ref_particle = 124
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 123
+ref_particle = 136
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 136
+ref_particle = 123
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 122
+ref_particle = 137
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 137
+ref_particle = 122
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 121
+ref_particle = 138
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 138
+ref_particle = 121
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 120
+ref_particle = 139
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 139
+ref_particle = 120
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 119
+ref_particle = 140
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 140
+ref_particle = 119
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 144
+ref_particle = 152
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 152
+ref_particle = 144
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 143
+ref_particle = 153
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 153
+ref_particle = 143
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 116
+ref_particle = 158
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 158
+ref_particle = 116
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 115
+ref_particle = 159
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 159
+ref_particle = 115
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 114
+ref_particle = 160
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 160
+ref_particle = 114
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 112
+ref_particle = 167
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 167
+ref_particle = 112
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 111
+ref_particle = 168
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 168
+ref_particle = 111
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 110
+ref_particle = 169
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 169
+ref_particle = 110
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 109
+ref_particle = 170
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 170
+ref_particle = 109
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 107
+ref_particle = 171
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 171
+ref_particle = 107
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 106
+ref_particle = 172
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 172
+ref_particle = 106
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 105
+ref_particle = 173
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 173
+ref_particle = 105
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 99
+ref_particle = 178
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 178
+ref_particle = 99
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 97
+ref_particle = 180
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 180
+ref_particle = 97
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 96
+ref_particle = 181
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 181
+ref_particle = 96
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 95
+ref_particle = 182
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 182
+ref_particle = 95
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 94
+ref_particle = 183
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 183
+ref_particle = 94
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 90
+ref_particle = 186
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 186
+ref_particle = 90
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 89
+ref_particle = 187
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 187
+ref_particle = 89
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 88
+ref_particle = 189
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 189
+ref_particle = 88
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 87
+ref_particle = 190
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 190
+ref_particle = 87
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 86
+ref_particle = 191
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 191
+ref_particle = 86
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 85
+ref_particle = 192
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 192
+ref_particle = 85
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 212
+ref_particle = 220
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 220
+ref_particle = 212
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 211
+ref_particle = 221
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 221
+ref_particle = 211
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 210
+ref_particle = 222
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 222
+ref_particle = 210
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 209
+ref_particle = 223
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 223
+ref_particle = 209
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 208
+ref_particle = 224
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 224
+ref_particle = 208
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 207
+ref_particle = 225
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 225
+ref_particle = 207
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 206
+ref_particle = 226
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 226
+ref_particle = 206
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 201
+ref_particle = 230
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 230
+ref_particle = 201
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 200
+ref_particle = 231
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 231
+ref_particle = 200
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 199
+ref_particle = 232
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 232
+ref_particle = 199
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 194
+ref_particle = 237
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 237
+ref_particle = 194
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 193
+ref_particle = 238
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 238
+ref_particle = 193
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 80
+ref_particle = 252
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 252
+ref_particle = 80
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 78
+ref_particle = 254
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 254
+ref_particle = 78
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 77
+ref_particle = 255
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 255
+ref_particle = 77
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 76
+ref_particle = 256
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 256
+ref_particle = 76
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 75
+ref_particle = 257
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 257
+ref_particle = 75
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 74
+ref_particle = 258
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 258
+ref_particle = 74
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 266
+ref_particle = 272
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 272
+ref_particle = 266
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 265
+ref_particle = 273
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 273
+ref_particle = 265
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 264
+ref_particle = 274
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 274
+ref_particle = 264
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 263
+ref_particle = 275
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 275
+ref_particle = 263
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 262
+ref_particle = 276
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 276
+ref_particle = 262
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 261
+ref_particle = 277
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 277
+ref_particle = 261
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 260
+ref_particle = 278
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 278
+ref_particle = 260
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 302
+ref_particle = 307
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 307
+ref_particle = 302
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 301
+ref_particle = 308
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 308
+ref_particle = 301
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 300
+ref_particle = 309
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 309
+ref_particle = 300
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 299
+ref_particle = 310
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 310
+ref_particle = 299
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 298
+ref_particle = 311
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 311
+ref_particle = 298
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 326
+ref_particle = 333
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 333
+ref_particle = 326
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 325
+ref_particle = 334
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 334
+ref_particle = 325
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 324
+ref_particle = 335
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 335
+ref_particle = 324
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 323
+ref_particle = 336
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 336
+ref_particle = 323
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 320
+ref_particle = 340
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 340
+ref_particle = 320
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 318
+ref_particle = 341
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 341
+ref_particle = 318
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 317
+ref_particle = 342
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 342
+ref_particle = 317
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 316
+ref_particle = 343
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 343
+ref_particle = 316
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 315
+ref_particle = 344
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 344
+ref_particle = 315
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 314
+ref_particle = 345
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 345
+ref_particle = 314
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 313
+ref_particle = 346
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 346
+ref_particle = 313
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 312
+ref_particle = 347
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 347
+ref_particle = 312
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 360
+ref_particle = 368
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 368
+ref_particle = 360
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 359
+ref_particle = 369
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 369
+ref_particle = 359
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 358
+ref_particle = 370
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 370
+ref_particle = 358
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 357
+ref_particle = 371
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 371
+ref_particle = 357
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 356
+ref_particle = 372
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 372
+ref_particle = 356
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 355
+ref_particle = 373
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 373
+ref_particle = 355
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 354
+ref_particle = 374
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 374
+ref_particle = 354
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 353
+ref_particle = 375
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 375
+ref_particle = 353
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 352
+ref_particle = 376
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 376
+ref_particle = 352
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 351
+ref_particle = 377
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 377
+ref_particle = 351
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 350
+ref_particle = 378
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 378
+ref_particle = 350
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 349
+ref_particle = 379
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 379
+ref_particle = 349
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 296
+ref_particle = 382
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 382
+ref_particle = 296
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 295
+ref_particle = 383
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+
+{
+type = mutual_trap
+particle = 383
+ref_particle = 295
+stiff = 0.09
+stiff_rate = 0
+r0 = 1.2
+rate = 0
+PBC = 1
+}
+

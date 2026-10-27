@@ -1,0 +1,75 @@
+>5HTB_ss
+Sequence:
+GGAACUUAUUCAUUAUACCCCUCAUUUUCGAGUGAGGCGGAUUAGAUUCGUCUGAUCGUAGUGGUGGUGGCUUGCUUCGGCGAGCCCGGCAGGCCUUCGGGCUUGCUCAGGGGUUCGCUCCUGAGAUUAUCAUCCAACCUCCAAGGAUGGUAAUCCGGCGUCGAUUGUAAGGUCUAAACAAUUGACGCACCACUACUACAGUCCCAACGACUGAGGGACUCGUCGACUCGGUUAAGAUCGGAAACCGGGUCGAGGUAUAGUGAAUGAGUUCCAAUUCUCCAUUUACGGCAUCUUGUGCGAACCGAUCACGCACGAGAUGGUCCUUACGGGGUGUCCCAACAGUCGAGGGGCACGCAGGAUGCCUAGAAUAGACCACUAGGUAUCCUCAGUGCGCCAUGCAAUGGAGGAGCAUGGUGCACUGCAGGGCUCCUGAAAAGGAGUCCUGGCAGAAGGGUUCGCCUUUCUCCCGUAGGGACGACUUUCUUUGAAAAAAGGAAGUCCCAGUUUGCUUCGGCGAACUCCGACUCUAGGAAACUAGGGUCGGGUAGAUGGAGAAUU
+Structure:
+((((((((((((((((((((((((((....)))))))(((((((((....)))))))((((((((((((((((((....)))))))(((((((((....)))))))(((((((....)))))))(((((((((((..[[[[[[.)))))))))))))(((((((((((..[[[[[[.))))))))))))))))))))))((((((..[[[[[[.))))))))(((((((((((..[[[[[[.))))))))))))))))))))))))))))))(((((((((((((((((((((((((((..]]]]]].)))))))))))((((((((((((((((((..]]]]]].)))))))(((((((((((((..]]]]]].)))))))))))(((((((((((((..]]]]]].)))))))))))))((((((((((....))))))))))))(((((((....))))))))))))))))))((((((((((....))))))))))))(((((((....)))))))((((((((((....))))))))))))))))))))))))
+Pseudoknots info:
+{'0_1': {'ind_fwd': [(301, 306)], 'ind_rev': [(235, 240)], 'E': -7.0, 'dE': 1.0}, '0_2': {'ind_fwd': [(339, 344)], 'ind_rev': [(207, 212)], 'E': -7.0, 'dE': 1.0}, '0_3': {'ind_fwd': [(368, 373)], 'ind_rev': [(170, 175)], 'E': -7.0, 'dE': 1.0}, '0_4': {'ind_fwd': [(401, 406)], 'ind_rev': [(137, 142)], 'E': -7.0, 'dE': 1.0}}
+
+Blueprint:
+
+╭AACUAGGGUCGG────GUAGAUGGAGAAUU─3 5─GGAACUUAUUCAUUAUACC────CCUCAUUUU╮                   
+│  ┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊  │                   
+╰AGGAUCUCAGCC╮╭──CAUUUACCUCUUAA─────CCUUGAGUAAGUGAUAUGG╮╭──GGAGUGAGC╯                   
+             ││                                        ││                               
+             ↑↓                                        ↑↓                               
+             ││                 ╭───────╮              ││                               
+   ╭CGGCGAACU╯╰GG──CAUCUUGUGCGAA┼─CCGAUC╯╭─AAACCGGGUCGA╯╰CG──GAUUAGAUU╮                 
+   │  ┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊  │                 
+   ╰UUCGUUUGA──CC╮╭GUAGAGCACGCA─╯╭GGCUAG─┼AAUUGGCUCAGCU──GC╮╭CUAGUCUGC╯                 
+                 ││              ╰───────╯                 ││                           
+                 ││                                        ││                           
+                 ↑↓                                        ↑↓                           
+                 ││                      ╭───────╮         ││                           
+    ╭AAAAAGGAAGUC╯╰GUCCUUACGGG──GUGUCCCAA┼─CAGUCG╯╭─AGGGACU╯╰GUAGUGGUGGU──GGCUUGCUU╮    
+    │  ┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊┊┊  │    
+    ╰AGUUUCUUUCAG──CAGGGAUGCCC╮╭CACGGGGA─╯╭GUCAGC─┼AACCCUGA──CAUCAUCACCA╮╭CCGAGCGGC╯    
+                              ││          ╰───────╯                     ││              
+                              ││                                        ││              
+                              ↑↓                                        ↑↓              
+                              ││                 ╭───────╮              ││              
+                    ╭CGCCUUUCU╯╰GC──AGGAUGCCUAGAA┼─UAGACC╯╭─AACAAUUGACGC╯╰CG──GCAGGCCUU╮
+                    │  ┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊  │
+                    ╰UUGGGAAGA──CG╮╭UCCUAUGGAUCA─╯╭AUCUGG─┼AAUGUUAGCUGCG──GC╮╭CGUUCGGGC╯
+                                  ││              ╰───────╯                 ││          
+                                  ││                                        ││          
+                                  ↑↓                                        ↑↓          
+                                  ││               ╭───────╮                ││          
+                   ╭AAAGGAGUCCUG──╯╰CAGUGCGCCAUGCAA┼─UGGAGG╯╭─AGGAUGGUAAUC──╯╰UCAGGGGUU╮
+                   │  ┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊  │
+                   ╰AGUCCUCGGGAC────GUCACGUGGUACGA─╯╭ACCUCC─┼AACCUACUAUUAG────AGUCCUCGC╯
+                                                    ╰───────╯                           
+
+Folding Barriers:
+
+╭───────────────────────────────3 5─────────────────────────────────╮                   
+│  ┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊┊┊┊┊┊┊     ┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊  │                   
+╰────────────╮╭────────────────────────────────────────╮╭───────────╯                   
+             ││                                        ││                               
+             ↑↓                                        ↑↓                               
+             ││                 ╭───────╮              ││                               
+   ╭─────────╯╰▄▄───────────────┼───────╯╭─────────────╯╰─────────────╮                 
+   │  ┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊  │                 
+   ╰───────────▄▄╮╭─────────────╯╭───────┼─────────────────╮╭─────────╯                 
+                 ││              ╰───────╯                 ││                           
+                 ││                                        ││                           
+                 ↑↓                                        ↑↓                           
+                 ││                      ╭───────╮         ││                           
+    ╭────────────╯╰──────────────────────┼───────╯╭────────╯╰──────────────────────╮    
+    │  ┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊┊┊┊┊┊  │    
+    ╰─────────────────────────╮╭─────────╯╭───────┼─────────────────────╮╭─────────╯    
+                              ││          ╰───────╯                     ││              
+                              ││                                        ││              
+                              ↑↓                                        ↑↓              
+                              ││                 ╭───────╮              ││              
+                    ╭─────────╯╰─────────────────┼───────╯╭─────────────╯╰─────────────╮
+                    │  ┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊  ┊┊  ┊┊┊┊┊┊┊  │
+                    ╰─────────────╮╭─────────────╯╭───────┼─────────────────╮╭─────────╯
+                                  ││              ╰───────╯                 ││          
+                                  ││                                        ││          
+                                  ↑↓                                        ↑↓          
+                                  ││               ╭───────╮                ││          
+                   ╭──────────────╯╰───────────────┼───────╯╭───────────────╯╰─────────╮
+                   │  ┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊┊┊┊┊┊┊  │ ┊┊┊┊┊┊ │  ┊┊┊┊┊┊┊┊┊┊┊    ┊┊┊┊┊┊┊  │
+                   ╰───────────────────────────────╯╭───────┼──────────────────────────╯
+                                                    ╰───────╯                           

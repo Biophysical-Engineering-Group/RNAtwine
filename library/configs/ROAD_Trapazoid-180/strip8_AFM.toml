@@ -1,0 +1,56 @@
+# Setup 'strip8_AFM' for Trapazoid-180 (Publised_Set reference library, 2026-10-13).
+# fig_road_assemblies_2026-10-13 panel a (the strip) and c; chains views; AFM galleries.
+# Alternating 2-fold strip of 8 copies through loops 1 and 8, both given role 'join' (loop 8 is drawn 9.9 nm
+# apart, under the old 10 nm 'drawn' rule, which closed it on the tile and on the strip's end copies).
+# Source: RNAtwine_manuscript/data/road_assemblies_2026-10-13/configs/Trapazoid-180_strip8_roles.toml. 2026-10-13 data: E 10495.934465, converged, grad ratio 4.38e-06, 7 hard clashes, 62/62.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 8
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 0, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "8" }
+b = { copy = 2, site = "8" }
+[[assembly.join]]
+a = { copy = 2, site = "8" }
+b = { copy = 1, site = "8" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "8" }
+b = { copy = 4, site = "8" }
+[[assembly.join]]
+a = { copy = 4, site = "8" }
+b = { copy = 3, site = "8" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "8" }
+b = { copy = 6, site = "8" }
+[[assembly.join]]
+a = { copy = 6, site = "8" }
+b = { copy = 5, site = "8" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 7, site = "1" }
+[[assembly.join]]
+a = { copy = 7, site = "1" }
+b = { copy = 6, site = "1" }
+
+[loops]
+"1" = "join"   # halves drawn 11.7 nm apart
+"8" = "join"   # halves drawn 9.9 nm apart

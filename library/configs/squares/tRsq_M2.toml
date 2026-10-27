@@ -1,0 +1,26 @@
+# tRNA-square: copies 0-3 = tRNA-A..D (copy k K5 to copy k+1 K3); KL joins only
+# run design (copy 0): designs/tR_A/tR_A.dat
+[assembly]
+copies = 4
+[[assembly.join]]
+a = { copy = 0, site = "K5" }
+b = { copy = 1, site = "K3" }
+[[assembly.join]]
+a = { copy = 1, site = "K5" }
+b = { copy = 2, site = "K3" }
+[[assembly.join]]
+a = { copy = 2, site = "K5" }
+b = { copy = 3, site = "K3" }
+[[assembly.join]]
+a = { copy = 3, site = "K5" }
+b = { copy = 0, site = "K3" }
+[[assembly.copy]]
+copy = 1
+design = "../../designs/tR_B/tR_B.dat"
+[[assembly.copy]]
+copy = 2
+design = "../../designs/tR_C/tR_C.dat"
+[[assembly.copy]]
+copy = 3
+design = "../../designs/tR_D/tR_D.dat"
+# one model (2026-10-19): the adopted flags; the three M2 overrides removed

@@ -1,0 +1,78 @@
+# Setup 'chain8_AFM' for ZigZag-B-1X (Publised_Set reference library, 2026-10-13).
+# fig_road_assemblies_2026-10-13 panel a (fiber) and c; fig_road_chains_views_2026-10-13; AFM galleries.
+# Open chain of 8 copies (6 for tiles of 1,000 nt or more). Source: RNAtwine_manuscript/data/road_assemblies_2026-10-13/configs/ZigZag-B-1X_chain8.toml.
+# 2026-10-13 data (2026-10-10 22:01 build): E 9090.184756, converged, grad ratio 2.2e-05, 0 hard clashes, 53/53;
+# screw repeat 16.2 nm, tile along the fiber 16.9 nm.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 8
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "2" }
+b = { copy = 2, site = "2" }
+[[assembly.join]]
+a = { copy = 1, site = "3" }
+b = { copy = 2, site = "3" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "2" }
+b = { copy = 3, site = "2" }
+[[assembly.join]]
+a = { copy = 2, site = "3" }
+b = { copy = 3, site = "3" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "2" }
+b = { copy = 4, site = "2" }
+[[assembly.join]]
+a = { copy = 3, site = "3" }
+b = { copy = 4, site = "3" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "2" }
+b = { copy = 5, site = "2" }
+[[assembly.join]]
+a = { copy = 4, site = "3" }
+b = { copy = 5, site = "3" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 6, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "2" }
+b = { copy = 6, site = "2" }
+[[assembly.join]]
+a = { copy = 5, site = "3" }
+b = { copy = 6, site = "3" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 7, site = "1" }
+[[assembly.join]]
+a = { copy = 6, site = "2" }
+b = { copy = 7, site = "2" }
+[[assembly.join]]
+a = { copy = 6, site = "3" }
+b = { copy = 7, site = "3" }
+
+[loops]
+"1" = "join"   # halves drawn 17.3 nm apart
+"2" = "join"   # halves drawn 19.8 nm apart
+"3" = "join"   # halves drawn 25.8 nm apart

@@ -1,0 +1,10 @@
+# Setup 'mature_7PTL' for 6HBC_prog (Publised_Set reference library, 2026-10-13).
+# Fig. 2a (fig_monomers row a): 6HB-C with its clasp as drawn against PDB 7PTL (mature conformer).
+# Source: RNAtwine_manuscript/data/experimental_set_2026-10-10, run 'mature' (logs/mature.log): adopted defaults, no config.
+# 2026-10-10 build: E 343.932007, 9,079 iterations, grad ratio 8.07e-8 (labelled abnormal), 0 hard clashes, 5/5;
+# C1' rms 0.866 nm to 7PTL (as drawn 1.126). This is also the build-check run.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[loops]
+"1" = "close"   # the clasp, drawn 4.148 nm apart: within the 4.15 nm 'ask' limit by 0.002 nm, so stated

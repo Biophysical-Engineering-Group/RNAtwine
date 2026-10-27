@@ -1,0 +1,7 @@
+>ExBa_7JQQ_K_P6
+Sequence:
+GGAAUGGUACGGUACUUCCAUUGUCAUGUGUAUGUUGGGGAUUAACAGGCACUGAUUGAGUUCAGCCCACAUACUUUGUUGAUUGUCCACUGUCAAUCAUGGCAAAAGUGCACGCUACUUUCCCGAUCG
+Structure:
+((((.((((((((((((...((((((((..((((.(.((............((.(......).)).)))))))....(.(((..........))).))))))))))))))).)).))))))))......
+Pseudoknots info:
+{'R': {'ind_fwd': [(44, 50)], 'ind_rev': [], 'dE': 1.0}, 'L': {'ind_fwd': [(84, 90)], 'ind_rev': [], 'dE': 1.0}, 'P': {'ind_fwd': [(123, 128)], 'ind_rev': [], 'dE': 1.0}}

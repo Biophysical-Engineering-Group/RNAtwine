@@ -1,0 +1,171 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+crossing = []
+ligand = []
+lock = []
+not_a_loop = []
+notes = []
+origin = ["A:1 G", "A:2 G", "A:3 U", "A:4 C", "A:5 A", "A:6 A", "A:7 C", "A:8 A", "A:9 C", "A:10 G", "A:11 U", "A:12 G", "A:13 G", "A:14 C", "A:15 U", "A:16 C", "A:17 C", "A:18 U", "A:19 A", "A:20 U", "A:21 C", "A:22 A", "A:23 U", "A:24 G", "A:25 A", "A:26 G", "A:27 A", "A:28 C", "A:29 A", "A:30 G", "A:31 C", "A:32 C", "A:33 A", "A:34 U", "A:35 C", "A:36 U", "A:37 A", "A:38 U", "A:39 A", "A:40 G", "A:41 A", "A:42 G", "A:43 C", "A:44 G", "A:45 A", "A:46 U", "A:47 U", "A:48 U", "A:49 G", "A:50 C", "A:51 A", "A:52 G", "A:53 C", "A:54 C", "A:55 C", "A:56 C", "A:57 G", "A:58 A", "A:59 C", "A:60 C", "A:61 U", "A:62 A", "A:63 G", "A:64 A", "A:65 U", "A:66 G", "A:67 G", "A:68 U", "A:69 U", "A:70 U", "A:71 A", "A:72 G", "A:73 G", "A:74 U", "A:75 C", "A:76 G", "A:77 G", "A:78 G", "A:79 G", "A:80 C", "A:81 U", "A:82 C", "A:83 G", "A:84 G", "A:85 A", "A:86 C", "A:87 A", "A:88 U", "A:89 U", "A:90 U", "A:91 C", "A:92 G", "A:93 A", "A:94 U", "A:95 G", "A:96 U", "A:97 C", "A:98 C", "A:99 G", "A:100 C", "A:101 C", "A:102 U", "A:103 C", "A:104 G", "A:105 G", "A:106 C", "A:107 C", "A:108 C", "A:109 A", "A:110 A", "A:111 U", "A:112 U", "A:113 U", "A:114 C", "A:115 G", "A:116 C", "A:117 A", "A:118 G", "A:119 A", "A:120 C", "A:121 G", "A:122 A", "A:123 U", "A:124 G", "A:125 G", "A:126 U", "A:127 U", "A:128 G", "A:129 U", "A:130 C", "A:131 U", "A:132 G", "A:133 C", "A:134 G", "A:135 A", "A:136 A", "A:137 A", "A:138 C", "A:139 A", "A:140 U", "A:141 G", "A:142 C", "A:143 C", "A:144 A", "A:145 G", "A:146 A", "A:147 U", "A:148 U", "A:149 C", "A:150 G", "A:151 U", "A:152 C", "A:153 U", "A:154 G", "A:155 G", "A:156 C", "A:157 A", "A:158 G", "A:159 A", "A:160 C", "A:161 G", "A:162 A", "A:163 G", "A:164 C", "A:165 U", "A:166 C", "A:167 A", "A:168 C", "A:169 C", "A:170 C", "A:171 C", "A:172 C", "A:173 U", "A:174 A", "A:175 A", "A:176 C", "A:177 G", "A:178 U", "A:179 G", "A:180 A", "A:181 U", "A:182 G", "A:183 G", "A:184 U", "A:185 U", "A:186 A", "A:187 C", "A:188 G", "A:189 U", "A:190 U", "A:191 A", "A:192 G", "A:193 G", "A:194 G", "A:195 G", "A:196 G", "A:197 U", "A:198 G", "A:199 A", "A:200 G", "A:201 C", "A:202 U", "A:203 C", "A:204 G", "A:205 U", "A:206 C", "A:207 C", "A:208 U", "A:209 A", "A:210 U", "A:211 A", "A:212 U", "A:213 G", "A:214 U", "A:215 C", "A:216 G", "A:217 G", "A:218 A", "A:219 A", "A:220 U", "A:221 A", "A:222 A", "A:223 G", "A:224 C", "A:225 G", "A:226 A", "A:227 C", "A:228 C", "A:229 G", "A:230 A", "A:231 C", "A:232 A", "A:233 U", "A:234 A", "A:235 U", "A:236 A", "A:237 G", "A:238 U", "A:239 G", "A:240 C", "A:241 G", "A:242 G", "A:243 A", "A:244 U", "A:245 U", "A:246 G", "A:247 U", "A:248 C", "A:249 A", "A:250 C", "A:251 A", "A:252 A", "A:253 A", "A:254 U", "A:255 G", "A:256 A", "A:257 U", "A:258 A", "A:259 A", "A:260 G", "A:261 U", "A:262 G", "A:263 A", "A:264 C", "A:265 A", "A:266 A", "A:267 U", "A:268 C", "A:269 C", "A:270 G", "A:271 U", "A:272 U", "A:273 G", "A:274 G", "A:275 G", "A:276 C", "A:277 C", "A:278 G", "A:279 A", "A:280 G", "A:281 G", "A:282 A", "A:283 U", "A:284 U", "A:285 G", "A:286 U", "A:287 A", "A:288 A", "A:289 A", "A:290 C", "A:291 G", "A:292 C", "A:293 A", "A:294 C", "A:295 U", "A:296 A", "A:297 U", "A:298 A", "A:299 C", "A:300 A", "A:301 A", "A:302 U", "A:303 A", "A:304 G", "A:305 A", "A:306 A", "A:307 U", "A:308 C", "A:309 A", "A:310 U", "A:311 C", "A:312 C", "A:313 C", "A:314 G", "A:315 A", "A:316 A", "A:317 A", "A:318 U", "A:319 A", "A:320 U", "A:321 A", "A:322 A", "A:323 U", "A:324 A", "A:325 U", "A:326 C", "A:327 G", "A:328 G", "A:329 G", "A:330 A", "A:331 U", "A:332 G", "A:333 A", "A:334 U", "A:335 U", "A:336 C", "A:337 U", "A:338 G", "A:339 C", "A:340 A", "A:341 A", "A:342 A", "A:343 U", "A:344 C", "A:345 G", "A:346 C", "A:347 U", "A:348 C", "A:349 U", "A:350 A", "A:351 U", "A:352 A", "A:353 G", "A:354 A", "A:355 U", "A:356 G", "A:357 G", "A:358 C", "A:359 U", "A:360 G", "A:361 U", "A:362 C", "A:363 U", "A:364 C", "A:365 A", "A:366 U", "A:367 G", "A:368 A", "A:369 U", "A:370 A", "A:371 U", "A:372 A", "A:373 G", "A:374 A", "A:375 A", "A:376 C", "A:377 U", "A:378 C", "A:379 A", "A:380 C", "A:381 G", "A:382 A", "A:383 A", "A:384 A", "A:385 U", "A:386 U", "A:387 A", "A:388 U", "A:389 A", "A:390 A", "A:391 C", "A:392 G", "A:393 U", "A:394 G", "A:395 A", "A:396 G", "A:397 U", "A:398 U", "A:399 C", "A:400 U", "A:401 A", "A:402 U", "A:403 C", "A:404 C", "A:405 G", "A:406 A", "A:407 U", "A:408 C", "A:409 C", "A:410 C", "A:411 A", "A:412 G", "A:413 A", "A:414 U", "A:415 A", "A:416 G", "A:417 A", "A:418 A", "A:419 A", "A:420 A", "A:421 A", "A:422 A", "A:423 G", "A:424 U", "A:425 G", "A:426 C", "A:427 G", "A:428 A", "A:429 U", "A:430 U", "A:431 U", "A:432 C", "A:433 U", "A:434 A", "A:435 U", "A:436 G", "A:437 U", "A:438 C", "A:439 U", "A:440 G", "A:441 A", "A:442 U", "A:443 C", "A:444 A", "A:445 U", "A:446 A", "A:447 C", "A:448 U", "A:449 A", "A:450 A", "A:451 U", "A:452 A", "A:453 U", "A:454 C", "A:455 A", "A:456 U", "A:457 A", "A:458 A", "A:459 G", "A:460 U", "A:461 A", "A:462 U", "A:463 G", "A:464 A", "A:465 U", "A:466 C", "A:467 A", "A:468 G", "A:469 U", "A:470 U", "A:471 U", "A:472 G", "A:473 A", "A:474 G", "A:475 G", "A:476 G", "A:477 G", "A:478 G", "A:479 G", "A:480 G", "A:481 A", "A:482 A", "A:483 A", "A:484 C", "A:485 G", "A:486 C", "A:487 U", "A:488 U", "A:489 A", "A:490 A", "A:491 U", "A:492 C", "A:493 C", "A:494 C", "A:495 C", "A:496 C", "A:497 C", "A:498 C", "A:499 U", "A:500 C", "A:501 A", "A:502 A", "A:503 A", "A:504 U", "A:505 U", "A:506 A", "A:507 G", "A:508 G", "A:509 C", "A:510 G", "A:511 U", "A:512 A", "A:513 U", "A:514 G", "A:515 A", "A:516 A", "A:517 U", "A:518 G", "A:519 G", "A:520 C", "A:521 U", "A:522 C", "A:523 A", "A:524 C", "A:525 A", "A:526 U", "A:527 A", "A:528 C", "A:529 G", "A:530 C", "A:531 C", "A:532 U", "A:533 A", "A:534 A", "A:535 A", "A:536 C", "A:537 G", "A:538 U", "A:539 C", "A:540 U", "A:541 A", "A:542 U", "A:543 C", "A:544 A", "A:545 U", "A:546 C", "A:547 G", "A:548 A", "A:549 A", "A:550 G", "A:551 A", "A:552 U", "A:553 U", "A:554 U", "A:555 G", "A:556 A", "A:557 C", "A:558 G", "A:559 A", "A:560 U", "A:561 G", "A:562 A", "A:563 U", "A:564 A", "A:565 G", "A:566 A", "A:567 C", "A:568 C", "A:569 U", "A:570 G", "A:571 G", "A:572 G", "A:573 A", "A:574 U", "A:575 C", "A:576 G", "A:577 G", "A:578 A", "A:579 G", "A:580 G", "A:581 G", "A:582 A", "A:583 C", "A:584 C", "A:585 A", "A:586 A", "A:587 C", "A:588 U", "A:589 A", "A:590 U", "A:591 G", "A:592 U", "A:593 A", "A:594 G", "A:595 G", "A:596 U", "A:597 C", "A:598 C", "A:599 C", "A:600 U", "A:601 A", "A:602 C", "A:603 C", "A:604 G", "A:605 G", "A:606 U", "A:607 C", "A:608 A", "A:609 U", "A:610 C", "A:611 A", "A:612 A", "A:613 A", "A:614 A", "A:615 G", "A:616 C", "A:617 G", "A:618 U", "A:619 C", "A:620 A", "A:621 A", "A:622 U", "A:623 U", "A:624 G", "A:625 A", "A:626 U", "A:627 G", "A:628 A", "A:629 C", "A:630 C", "A:631 G", "A:632 G", "A:633 U", "A:634 A", "A:635 G", "A:636 G", "A:637 A", "A:638 G", "A:639 C", "A:640 C", "A:641 A", "A:642 C", "A:643 G", "A:644 U", "A:645 G", "A:646 U", "A:647 U", "A:648 G", "A:649 A", "A:650 C", "A:651 C", "A:652 A", "A:653 C", "A:654 A", "A:655 A", "A:656 G", "A:657 U", "A:658 G", "A:659 A", "A:660 U", "A:661 A", "A:662 A", "A:663 A", "A:664 C", "A:665 A", "A:666 G", "A:667 C", "A:668 C", "A:669 A", "A:670 G", "A:671 C", "A:672 G", "A:673 C", "A:674 U", "A:675 G", "A:676 A", "A:677 G", "A:678 G", "A:679 A", "A:680 A", "A:681 U", "A:682 G", "A:683 A", "A:684 C", "A:685 G", "A:686 C", "A:687 A", "A:688 C", "A:689 C", "A:690 U", "A:691 C", "A:692 A", "A:693 G", "A:694 C", "A:695 G", "A:696 C", "A:697 U", "A:698 G", "A:699 G", "A:700 C", "A:701 U", "A:702 U", "A:703 A", "A:704 C", "A:705 A", "A:706 G", "A:707 G", "A:708 A", "A:709 U", "A:710 U", "A:711 G", "A:712 G", "A:713 A", "A:714 C", "A:715 A", "A:716 A", "A:717 A", "A:718 A", "A:719 A", "A:720 C", "A:721 A", "A:722 U", "A:723 A", "A:724 G", "A:725 A", "A:726 U", "A:727 U", "A:728 G", "A:729 U", "A:730 C", "A:731 C", "A:732 A", "A:733 U", "A:734 G", "A:735 C", "A:736 G", "A:737 A", "A:738 U", "A:739 A", "A:740 C", "A:741 C", "A:742 U", "A:743 G", "A:744 A", "A:745 A", "A:746 A", "A:747 A", "A:748 C", "A:749 A", "A:750 A", "A:751 A", "A:752 U", "A:753 C", "A:754 A", "A:755 U", "A:756 U", "A:757 C", "A:758 A", "A:759 G", "A:760 G", "A:761 U", "A:762 A", "A:763 U", "A:764 C", "A:765 G", "A:766 G", "A:767 C", "A:768 G", "A:769 U", "A:770 G", "A:771 C", "A:772 G", "A:773 U", "A:774 U", "A:775 C", "A:776 C", "A:777 G", "A:778 A", "A:779 A", "A:780 A", "A:781 G", "A:782 A", "A:783 G", "A:784 C", "A:785 C", "A:786 A", "A:787 A", "A:788 U", "A:789 C", "A:790 G", "A:791 G", "A:792 A", "A:793 A", "A:794 C", "A:795 G", "A:796 C", "A:797 A", "A:798 C", "A:799 G", "A:800 C", "A:801 G", "A:802 A", "A:803 A", "A:804 G", "A:805 G", "A:806 U", "A:807 G", "A:808 C", "A:809 C", "A:810 A", "A:811 G", "A:812 A", "A:813 U", "A:814 G", "A:815 G", "A:816 U", "A:817 U", "A:818 U", "A:819 G", "A:820 G", "A:821 C", "A:822 A", "A:823 C", "A:824 C", "A:825 U", "A:826 U", "A:827 C", "A:828 C", "A:829 A", "A:830 A", "A:831 U", "A:832 A", "A:833 U", "A:834 U", "A:835 A", "A:836 G", "A:837 U", "A:838 U", "A:839 C", "A:840 G", "A:841 C", "A:842 U", "A:843 A", "A:844 A", "A:845 U", "A:846 A", "A:847 U", "A:848 A", "A:849 U", "A:850 C", "A:851 C", "A:852 U", "A:853 G", "A:854 U", "A:855 A", "A:856 A", "A:857 G", "A:858 C", "A:859 C", "A:860 G", "A:861 A", "A:862 C", "A:863 G", "A:864 C", "A:865 U", "A:866 A", "A:867 G", "A:868 G", "A:869 G", "A:870 A", "A:871 U", "A:872 G", "A:873 G", "A:874 U", "A:875 U", "A:876 C", "A:877 C", "A:878 U", "A:879 A", "A:880 G", "A:881 C", "A:882 G", "A:883 U", "A:884 C", "A:885 G", "A:886 G", "A:887 C", "A:888 U", "A:889 U", "A:890 C", "A:891 U", "A:892 C", "A:893 G", "A:894 C", "A:895 U", "A:896 U", "A:897 C", "A:898 G", "A:899 G", "A:900 C", "A:901 G", "A:902 A", "A:903 G", "A:904 A", "A:905 A", "A:906 U", "A:907 U", "A:908 A", "A:909 G", "A:910 G", "A:911 U", "A:912 G", "A:913 C", "A:914 G", "A:915 A", "A:916 G", "A:917 C", "A:918 G", "A:919 C", "A:920 U", "A:921 C", "A:922 U", "A:923 U", "A:924 U", "A:925 U", "A:926 A", "A:927 G", "A:928 A", "A:929 U", "A:930 G", "A:931 G", "A:932 U", "A:933 U", "A:934 U", "A:935 A", "A:936 A", "A:937 A", "A:938 A", "A:939 G", "A:940 A", "A:941 G", "A:942 C", "A:943 G", "A:944 C", "A:945 U", "A:946 C", "A:947 G", "A:948 C", "A:949 A", "A:950 C", "A:951 C", "A:952 U", "A:953 A", "A:954 A", "A:955 U", "A:956 G", "A:957 U", "A:958 U", "A:959 U", "A:960 A", "A:961 U", "A:962 C", "A:963 A", "A:964 C", "A:965 U", "A:966 U", "A:967 G", "A:968 U"]
+patches = []
+site = []
+
+[[candidate]]
+from = "A:89 U .. A:92 G"
+range = [88, 91]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:147 U .. A:150 G"
+range = [146, 149]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:837 U .. A:840 G"
+range = [836, 839]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:895 U .. A:898 G"
+range = [894, 897]
+sequence = "UUCG"
+
+[[loop]]
+class = "120KL"
+context = "as found"
+drawn_nm = 25.85
+from = "A:63 G .. A:817 U"
+fwd = [62, 68]
+key = "1"
+rev = [810, 816]
+sequence = "GAUGGUU/GAUGGUU"
+source = "dot-bracket"
+
+[[loop]]
+class = "120KL"
+context = "as found"
+drawn_nm = 29.04
+from = "A:121 G .. A:875 U"
+fwd = [120, 126]
+key = "2"
+rev = [868, 874]
+sequence = "GAUGGUU/GAUGGUU"
+source = "dot-bracket"
+
+[[loop]]
+class = "120KL"
+context = "as found"
+drawn_nm = 21.69
+from = "A:179 G .. A:933 U"
+fwd = [178, 184]
+key = "3"
+rev = [926, 932]
+sequence = "GAUGGUU/GAUGGUU"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 9.64
+from = "A:220 U .. A:489 A"
+fwd = [219, 224]
+key = "4"
+rev = [483, 488]
+sequence = "UAAGCG/CGCUUA"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 0.48
+from = "A:253 A .. A:456 U"
+fwd = [252, 257]
+key = "5"
+rev = [450, 455]
+sequence = "AUGAUA/UAUCAU"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 0.59
+from = "A:290 C .. A:427 G"
+fwd = [289, 294]
+key = "6"
+rev = [421, 426]
+sequence = "CGCACU/AGUGCG"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 0.5
+from = "A:318 U .. A:389 A"
+fwd = [317, 322]
+key = "7"
+rev = [383, 388]
+sequence = "UAUAAU/AUUAUA"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 0.54
+from = "A:517 U .. A:786 A"
+fwd = [516, 521]
+key = "8"
+rev = [780, 785]
+sequence = "UGGCUC/GAGCCA"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 0.5
+from = "A:550 G .. A:753 C"
+fwd = [549, 554]
+key = "9"
+rev = [747, 752]
+sequence = "GAUUUG/CAAAUC"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 0.56
+from = "A:587 C .. A:724 G"
+fwd = [586, 591]
+key = "10"
+rev = [718, 723]
+sequence = "CUAUGU/ACAUAG"
+source = "dot-bracket"
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 0.53
+from = "A:615 G .. A:686 C"
+fwd = [614, 619]
+key = "11"
+rev = [680, 685]
+sequence = "GCGUCA/UGACGC"
+source = "dot-bracket"
+
+[source]
+kind = "structure"
+path = "/Users/cgeary/ClaudeScience/RNAmodeling/_scratch/road_fibers/ZigZag-B-2X.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 0
+link_median_A = 1.596
+links_stretched = 69
+loops = 11
+nucleotides = 968
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = false
+stem_pairs = 383
+strands = [968]
+template_fit_rms_max_A = 0.3552
+template_fit_rms_median_A = 0.0444

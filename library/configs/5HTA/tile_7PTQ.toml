@@ -1,0 +1,10 @@
+# Setup 'tile_7PTQ' for 5HTA (Publised_Set reference library, 2026-10-13).
+# Fig. 2c (fig_monomers row c): the 5HT-A tile against PDB 7PTQ.
+# Source: RNAtwine_manuscript/data/experimental_set_2026-10-10, run '5HTA' (logs/5HTA.log): adopted defaults, no config.
+# 2026-10-10 build: E 256.560220, converged, grad ratio 6.23e-6, 0 hard clashes, 4/4; C1' rms 1.209 nm to 7PTQ
+# (as drawn 1.128).
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+# [loops]: none needed - every loop of this design is drawn closed (within 4.15 nm),
+# so the 'ask' rule closes it.

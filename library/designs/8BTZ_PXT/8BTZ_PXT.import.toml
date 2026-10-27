@@ -1,0 +1,89 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+crossing = []
+ligand = []
+loop = []
+notes = ["2551 hydrogen atoms dropped"]
+origin = ["A:1 G", "A:2 G", "A:3 A", "A:4 A", "A:5 U", "A:6 A", "A:7 U", "A:8 C", "A:9 G", "A:10 U", "A:11 C", "A:12 A", "A:13 U", "A:14 G", "A:15 G", "A:16 U", "A:17 G", "A:18 A", "A:19 U", "A:20 U", "A:21 C", "A:22 G", "A:23 U", "A:24 C", "A:25 A", "A:26 C", "A:27 C", "A:28 A", "A:29 U", "A:30 G", "A:31 A", "A:32 G", "A:33 G", "A:34 C", "A:35 U", "A:36 A", "A:37 G", "A:38 A", "A:39 U", "A:40 C", "A:41 U", "A:42 C", "A:43 A", "A:44 U", "A:45 A", "A:46 U", "A:47 C", "A:48 U", "A:49 A", "A:50 G", "A:51 C", "A:52 G", "A:53 C", "A:54 U", "A:55 U", "A:56 U", "A:57 C", "A:58 G", "A:59 A", "A:60 G", "A:61 C", "A:62 G", "A:63 C", "A:64 U", "A:65 A", "A:66 G", "A:67 A", "A:68 G", "A:69 U", "A:70 C", "A:71 C", "A:72 U", "A:73 U", "A:74 A", "A:75 U", "A:76 C", "A:77 U", "A:78 A", "A:79 G", "A:80 C", "A:81 C", "A:82 G", "A:83 G", "A:84 U", "A:85 U", "A:86 U", "A:87 A", "A:88 U", "A:89 A", "A:90 C", "A:91 U", "A:92 U", "A:93 U", "A:94 C", "A:95 G", "A:96 A", "A:97 G", "A:98 U", "A:99 G", "A:100 U", "A:101 G", "A:102 A", "A:103 A", "A:104 C", "A:105 C", "A:106 C", "A:107 G", "A:108 A", "A:109 U", "A:110 A", "A:111 U", "A:112 U", "A:113 C", "A:114 C", "A:115 G", "A:116 C", "A:117 G", "A:118 G", "A:119 A", "A:120 U", "A:121 C", "A:122 A", "A:123 C", "A:124 U", "A:125 A", "A:126 U", "A:127 G", "A:128 A", "A:129 G", "A:130 U", "A:131 C", "A:132 G", "A:133 U", "A:134 U", "A:135 C", "A:136 G", "A:137 C", "A:138 G", "A:139 G", "A:140 C", "A:141 U", "A:142 C", "A:143 A", "A:144 U", "A:145 A", "A:146 G", "A:147 U", "A:148 C", "A:149 C", "A:150 G", "A:151 G", "A:152 C", "A:153 U", "A:154 C", "A:155 A", "A:156 A", "A:157 A", "A:158 G", "A:159 G", "A:160 A", "A:161 C", "A:162 A", "A:163 U", "A:164 C", "A:165 A", "A:166 U", "A:167 G", "A:168 G", "A:169 C", "A:170 C", "A:171 U", "A:172 G", "A:173 U", "A:174 U", "A:175 C", "A:176 G", "A:177 C", "A:178 A", "A:179 G", "A:180 G", "A:181 U", "A:182 U", "A:183 G", "A:184 U", "A:185 G", "A:186 A", "A:187 U", "A:188 U", "A:189 A", "A:190 U", "A:191 G", "A:192 A", "A:193 G", "A:194 U", "A:195 G", "A:196 A", "A:197 G", "A:198 C", "A:199 C", "A:200 G", "A:201 G", "A:202 G", "A:203 U", "A:204 A", "A:205 A", "A:206 G", "A:207 G", "A:208 C", "A:209 A", "A:210 U", "A:211 A", "A:212 C", "A:213 C", "A:214 G", "A:215 U", "A:216 U", "A:217 C", "A:218 G", "A:219 C", "A:220 G", "A:221 G", "A:222 U", "A:223 A", "A:224 U", "A:225 G", "A:226 U", "A:227 C", "A:228 U", "A:229 U", "A:230 A", "A:231 C", "A:232 G", "A:233 A", "A:234 U", "A:235 C", "A:236 C", "A:237 G", "A:238 C"]
+patches = []
+site = []
+
+[[candidate]]
+from = "A:19 U .. A:22 G"
+range = [18, 21]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:55 U .. A:58 G"
+range = [54, 57]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:92 U .. A:95 G"
+range = [91, 94]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:133 U .. A:136 G"
+range = [132, 135]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:173 U .. A:176 G"
+range = [172, 175]
+sequence = "UUCG"
+
+[[candidate]]
+from = "A:215 U .. A:218 G"
+range = [214, 217]
+sequence = "UUCG"
+
+[[lock]]
+from = "A:39 U .. A:194 U"
+reason = "6 crossing pair(s) 39-44 / 187-192 between unpaired runs, which no stem or loop holds"
+sequence = "UCUCAUAUUUAUGAGU"
+sites = [38, 39, 40, 41, 42, 43, 44, 45, 186, 187, 188, 189, 190, 191, 192, 193]
+
+[[lock]]
+from = "A:67 A .. A:162 A"
+reason = "6 crossing pair(s) 67-72 / 155-160 between unpaired runs, which no stem or loop holds"
+sequence = "AGUCCUUAAAAGGACA"
+sites = [66, 67, 68, 69, 70, 71, 72, 73, 154, 155, 156, 157, 158, 159, 160, 161]
+
+[[not_a_loop]]
+fwd = [39, 44]
+reason = "no kissing-loop context: 5' half in a strand of 6 nt at offset 0, run 8, 3' half in a strand of 6 nt at offset 0, run 8"
+rev = [187, 192]
+sequence = "CUCAUA/UAUGAG"
+
+[[not_a_loop]]
+fwd = [67, 72]
+reason = "no kissing-loop context: 5' half in a strand of 6 nt at offset 0, run 8, 3' half in a strand of 6 nt at offset 0, run 8"
+rev = [155, 160]
+sequence = "GUCCUU/AAGGAC"
+
+[rebuild]
+residues = 238
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[source]
+kind = "structure"
+path = "/Users/cgeary/ClaudeScience/RNAmodeling/RCSB Origami/8btz PXT 5.39A.cif"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 0
+link_median_A = 1.606
+links_stretched = 0
+loops = 0
+nucleotides = 238
+oxrna_export = false
+pair_source = "inferred"
+patched = false
+stem_pairs = 95
+strands = [238]
+template_fit_rms_max_A = 0.0862
+template_fit_rms_median_A = 0.044

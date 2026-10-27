@@ -1,0 +1,59 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+candidate = []
+crossing = []
+ligand = []
+lock = []
+not_a_loop = []
+notes = ["sequence replaced as given (23 bases changed)"]
+origin = ["A:1 G", "A:2 G", "A:3 A", "A:4 U", "A:5 A", "A:6 U", "A:7 U", "A:8 C", "A:9 C", "A:10 C", "A:11 G", "A:12 A", "A:13 C", "A:14 G", "A:15 A", "A:16 U", "A:17 G", "A:18 A", "A:19 G", "A:20 G", "A:21 C", "A:22 U", "A:23 G", "A:24 G", "A:25 A", "A:26 C", "A:27 U", "A:28 C", "A:29 U", "A:30 G", "A:31 A", "A:32 A", "A:33 G", "A:34 C", "A:35 C", "A:36 U", "A:37 C", "A:38 C", "A:39 A", "A:40 C", "A:41 G", "A:42 G", "A:43 A", "A:44 G", "A:45 U", "A:46 U", "A:47 C", "A:48 A", "A:49 G", "A:50 C", "A:51 C", "A:52 U", "A:53 G", "A:54 G", "A:55 G", "A:56 A", "A:57 G", "A:58 U", "A:59 A", "A:60 U", "A:61 C", "A:62 C", "A:63 C", "A:64 G", "A:65 G", "A:66 U", "A:67 A", "A:68 U", "A:69 U", "A:70 U", "A:71 G", "A:72 C", "A:73 C", "A:74 G", "A:75 A", "A:76 C", "A:77 G", "A:78 A", "A:79 U", "A:80 G", "A:81 A", "A:82 G", "A:83 G", "A:84 U", "A:85 C", "A:86 U", "A:87 U", "A:88 G", "A:89 A", "A:90 U", "A:91 C", "A:92 U", "A:93 G", "A:94 A", "A:95 A", "A:96 G", "A:97 C", "A:98 U", "A:99 C", "A:100 G", "A:101 C", "A:102 A", "A:103 C", "A:104 G", "A:105 G", "A:106 A", "A:107 U", "A:108 C", "A:109 G", "A:110 A", "A:111 G", "A:112 A", "A:113 C", "A:114 C", "A:115 U", "A:116 G", "A:117 G", "A:118 C", "A:119 A", "A:120 A", "A:121 G", "A:122 U", "A:123 A", "A:124 C", "A:125 C", "A:126 G"]
+patches = []
+site = []
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 5.56
+from = "A:11 G .. A:38 C"
+fwd = [10, 15]
+key = "1"
+rev = [32, 37]
+sequence = "GGAGGC/GCCUCC"
+source = "dot-bracket"
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 5.57
+from = "A:74 G .. A:101 C"
+fwd = [73, 78]
+key = "2"
+rev = [95, 100]
+sequence = "GCGAGC/GCUCGC"
+source = "dot-bracket"
+
+[rebuild]
+residues = 126
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[source]
+kind = "structure"
+path = "build/LZB13.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 0
+link_median_A = 1.597
+links_stretched = 10
+loops = 2
+nucleotides = 126
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = false
+stem_pairs = 47
+strands = [126]
+template_fit_rms_max_A = 0.0637
+template_fit_rms_median_A = 0.0427

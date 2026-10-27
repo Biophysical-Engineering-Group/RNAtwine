@@ -1,0 +1,26 @@
+# Setup 'type2_dimer_9ZCC_other_isomer' for 6HBC_prog (Publised_Set reference library, 2026-10-13).
+# Fig. 3b (fig_multimers row b): type-2 dimer joined through the clasp loop 1 in its other isomer, against
+# PDB 9ZCC by shape only (9ZCC is the twist-corrected 6HB-TC, another design: see ../6HBTC_9ZC9).
+# Source: RNAtwine_manuscript/data/experimental_set_2026-10-10/configs/type2_other_isomer.toml (junction-state search off, as in the figure).
+# 2026-10-10 build: E 679.096349 (facing offset 5.0 nm kept; 3.0 nm 686.147582, 4.0 nm 679.315316),
+# converged, grad ratio 1.78e-7, 0 hard clashes, 10/10; mean distance 0.822 nm to 9ZCC (placed 0.891);
+# barrels 11.97 nm apart at 3.6 deg (9ZCC 9.89 nm, 31.2 deg).
+# Loop 1 role: 'close' is what this run resolves (drawn 4.148 nm); the assembly joins it across copies.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[flags]
+clasp_isomer_other = "1"
+assembly_junction_states = "off"
+
+[assembly]
+copies = 2
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 0, site = "1" }
+
+[loops]
+"1" = "close"   # the clasp, drawn 4.148 nm apart: within the 4.15 nm 'ask' limit by 0.002 nm, so stated

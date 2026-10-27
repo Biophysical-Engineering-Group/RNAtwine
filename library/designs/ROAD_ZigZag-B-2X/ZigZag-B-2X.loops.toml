@@ -1,0 +1,14 @@
+# Kissing-loop roles for ZigZag-B-2X, written by RNAtwine.
+# close: the halves pair with each other on the tile. open: left free.
+# join: a connector to another copy (free on a lone tile).
+# A loop not listed takes the default rule (loop_roles_default).
+[loops]
+"1" = "join"   # halves drawn 25.8 nm apart
+"2" = "join"   # halves drawn 29.0 nm apart
+"3" = "join"   # halves drawn 21.7 nm apart
+"4" = "close"   # halves drawn 9.6 nm apart
+# Loop 4 (2026-10-13): an internal 180KL, kept closed. The ROAD target structure
+# (road_input/ZigZag-B-2X.trace.txt) pairs nt 219-224 with 483-488 in the same layer as
+# the seven internal 180KLs drawn closed (loops 5-11), and the halves are fully
+# complementary (UAAGCG / CGCUUA, AA..A flanks like the others). Only the RNAbuild model
+# leaves it open.

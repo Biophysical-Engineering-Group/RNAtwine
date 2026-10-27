@@ -1,0 +1,7 @@
+>5HTA_TC
+Sequence:
+GGGCACUUACCCUUUAGUGCGAAGGUUUCGACCUUCGAUCCAUUUGUUCGCAAAUGGGAUGAUCUUCGGAUCAUCCGCGUAGUCUGUUCAGUCGUUUCGACGACUGGCCCCACUUCGGUGGGGCCACGGUACUUAGAAGUGAACACUAAGUGUCGUGAACACCAUUUGGUUAACUGCUCAAACUAAAUGGUGAUGAGGGAAGGAAUGACCCUCAUCGGACUACGCGAUCCGAGUGAUGGGAAUGGCUGACCCAUCGCUCGGCACUGGAGGGUGAGUGCCCCUCAUUCGCAUAAGGGCCGACCCAGACAACAGCCAAGUUUGGGUCGGAGAUGCGAACAUUCCACGCAUCUGAACGGUUGAGAACUUACAAGGGCAAGAGCAGAGUCCUUGUAAGGGCUUUACACGUCAAGUUCACAGACGUGUAAGGCCCGUCGCCCUUCGGGGCGACGUUCACGGCAUUUCGAUGCCGUGCAGCCUGUUCGCAGGCUGCUUGACCGUUCCCCUGCCCUUUCGAGGGCAGACUACUCUUCGGAGUAGUCUUAUGUGAAUGAG
+Structure:
+((((((((((((((((((((((((((....)))))))(((((((((....)))))))(((((((....)))))))((((((((((((((((((((....)))))))(((((((....)))))))((((((((((((..[[[[[[.))))))))))))))((((((((((((..[[[[[[.))))))))))))(((((((..[[[[[[.))))))))))))))))))))((((((((((((..[[[[[[.)))))))))))))))))))))))))))))))(((((((((((((((((((((((((((..]]]]]].)))))))))))(((((((..]]]]]].)))))))((((((((((((((((((((((((..]]]]]].)))))))))))(((((((((((((..]]]]]].)))))))))))))((((((((....))))))))))((((((((....))))))))(((((((....))))))))))))))))))))(((((((....)))))))(((((((....)))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(138, 143)], 'ind_rev': [(409, 414)], 'dE': 1.0}, '2': {'ind_fwd': [(173, 178)], 'ind_rev': [(376, 381)], 'dE': 1.0}, '3': {'ind_fwd': [(201, 206)], 'ind_rev': [(336, 341)], 'dE': 1.0}, '4': {'ind_fwd': [(242, 247)], 'ind_rev': [(309, 314)], 'dE': 1.0}}

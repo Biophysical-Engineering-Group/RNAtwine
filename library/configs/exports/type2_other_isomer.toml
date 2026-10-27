@@ -1,0 +1,11 @@
+[assembly]
+copies = 2
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 0, site = "1" }
+[flags]
+clasp_isomer_other = "1"
+assembly_junction_states = "off"

@@ -1,0 +1,7 @@
+>LCS27
+Sequence:
+GGAUACUUCAACUGUACACGGAGGCACUGAUGGACUACUGAAGCUCGCACGGUAGUUCAUCAGGUGUACGGUUGAGGUAUCCCGUGACUCGCGAGCACUGCUUUGAUGCUGAAGCCUCCACGGCAUCAGAGCAGGAGUCACG
+Structure:
+((((((((((((((((((([[[[[[.((((((((((((((..[[[[[[.)))))))))))))))))))))))))))))))))((((((((]]]]]].((((((((((((((..]]]]]].))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(19, 24)], 'ind_rev': [(113, 118)], 'dE': 1.0}, '2': {'ind_fwd': [(42, 47)], 'ind_rev': [(90, 95)], 'dE': 1.0}}

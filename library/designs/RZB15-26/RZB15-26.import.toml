@@ -1,0 +1,59 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+candidate = []
+crossing = []
+ligand = []
+lock = []
+not_a_loop = []
+notes = ["sequence replaced as given (23 bases changed)"]
+origin = ["A:1 G", "A:2 G", "A:3 A", "A:4 U", "A:5 A", "A:6 U", "A:7 U", "A:8 C", "A:9 C", "A:10 C", "A:11 G", "A:12 A", "A:13 C", "A:14 G", "A:15 A", "A:16 U", "A:17 G", "A:18 A", "A:19 G", "A:20 G", "A:21 C", "A:22 U", "A:23 G", "A:24 G", "A:25 A", "A:26 C", "A:27 G", "A:28 A", "A:29 U", "A:30 C", "A:31 U", "A:32 G", "A:33 A", "A:34 A", "A:35 G", "A:36 C", "A:37 C", "A:38 U", "A:39 C", "A:40 C", "A:41 A", "A:42 C", "A:43 G", "A:44 G", "A:45 A", "A:46 U", "A:47 C", "A:48 G", "A:49 U", "A:50 U", "A:51 C", "A:52 A", "A:53 G", "A:54 C", "A:55 C", "A:56 U", "A:57 G", "A:58 G", "A:59 G", "A:60 A", "A:61 G", "A:62 U", "A:63 A", "A:64 U", "A:65 C", "A:66 C", "A:67 C", "A:68 G", "A:69 G", "A:70 U", "A:71 A", "A:72 U", "A:73 U", "A:74 U", "A:75 G", "A:76 C", "A:77 C", "A:78 G", "A:79 A", "A:80 C", "A:81 G", "A:82 A", "A:83 U", "A:84 G", "A:85 A", "A:86 G", "A:87 G", "A:88 C", "A:89 U", "A:90 U", "A:91 U", "A:92 G", "A:93 A", "A:94 G", "A:95 U", "A:96 G", "A:97 U", "A:98 C", "A:99 U", "A:100 A", "A:101 U", "A:102 A", "A:103 G", "A:104 G", "A:105 U", "A:106 A", "A:107 C", "A:108 C", "A:109 U", "A:110 G", "A:111 A", "A:112 A", "A:113 G", "A:114 C", "A:115 U", "A:116 C", "A:117 G", "A:118 C", "A:119 A", "A:120 C", "A:121 G", "A:122 G", "A:123 G", "A:124 U", "A:125 A", "A:126 C", "A:127 U", "A:128 U", "A:129 A", "A:130 U", "A:131 A", "A:132 G", "A:133 G", "A:134 C", "A:135 A", "A:136 C", "A:137 U", "A:138 C", "A:139 A", "A:140 G", "A:141 A", "A:142 G", "A:143 C", "A:144 C", "A:145 U", "A:146 G", "A:147 G", "A:148 C", "A:149 A", "A:150 A", "A:151 G", "A:152 U", "A:153 A", "A:154 C", "A:155 C", "A:156 G"]
+patches = []
+site = []
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 6.16
+from = "A:11 G .. A:40 C"
+fwd = [10, 15]
+key = "1"
+rev = [34, 39]
+sequence = "GGAGGC/GCCUCC"
+source = "dot-bracket"
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 9.24
+from = "A:78 G .. A:118 C"
+fwd = [77, 82]
+key = "2"
+rev = [112, 117]
+sequence = "GCGAGC/GCUCGC"
+source = "dot-bracket"
+
+[rebuild]
+residues = 156
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[source]
+kind = "structure"
+path = "build/RZB15-26.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 0
+link_median_A = 1.596
+links_stretched = 10
+loops = 2
+nucleotides = 156
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = false
+stem_pairs = 62
+strands = [156]
+template_fit_rms_max_A = 0.0638
+template_fit_rms_median_A = 0.0426

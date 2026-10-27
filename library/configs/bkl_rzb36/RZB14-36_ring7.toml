@@ -1,0 +1,45 @@
+# RZB14-36: annulus; paper 7-10 tiles (26-38 nm), predicted 8-9; topology T, closed, 7 copies (Liu et al. 2020 Nat Chem)
+[assembly]
+copies = 7
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "2" }
+b = { copy = 0, site = "2" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "2" }
+b = { copy = 2, site = "2" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "2" }
+b = { copy = 3, site = "2" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "2" }
+b = { copy = 4, site = "2" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 6, site = "1" }
+[[assembly.join]]
+a = { copy = 6, site = "2" }
+b = { copy = 5, site = "2" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 0, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 6, site = "2" }

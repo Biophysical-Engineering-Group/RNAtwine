@@ -1,0 +1,39 @@
+[assembly]
+copies = 4
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+[[assembly.join]]
+a = { copy = 0, site = "4" }
+b = { copy = 1, site = "4" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "3" }
+b = { copy = 2, site = "3" }
+[[assembly.join]]
+a = { copy = 1, site = "4" }
+b = { copy = 2, site = "4" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "3" }
+b = { copy = 3, site = "3" }
+[[assembly.join]]
+a = { copy = 2, site = "4" }
+b = { copy = 3, site = "4" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 0, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "3" }
+b = { copy = 0, site = "3" }
+[[assembly.join]]
+a = { copy = 3, site = "4" }
+b = { copy = 0, site = "4" }
+[flags]

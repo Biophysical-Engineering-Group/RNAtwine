@@ -1,0 +1,16 @@
+# control: one design, ring of 4, copy k's K5 joined to copy k+1's K3 (the tRNA square's copy order)
+[assembly]
+copies = 4
+[[assembly.join]]
+a = { copy = 0, site = "K5" }
+b = { copy = 1, site = "K3" }
+[[assembly.join]]
+a = { copy = 1, site = "K5" }
+b = { copy = 2, site = "K3" }
+[[assembly.join]]
+a = { copy = 2, site = "K5" }
+b = { copy = 3, site = "K3" }
+[[assembly.join]]
+a = { copy = 3, site = "K5" }
+b = { copy = 0, site = "K3" }
+# one model (2026-10-19): the adopted flags; the three M2 overrides removed

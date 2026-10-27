@@ -1,0 +1,22 @@
+# Setup 'dimer_7R6M_facing3nm_diagnostic' for TetGID_7EZ0 (Publised_Set reference library, 2026-10-13).
+# DIAGNOSTIC, not the default: the 3 nm facing start alone, which reaches the cryo-EM-like arrangement
+# (E 55.019642, 2.21 pN nm above the kept dimer; copy 4.8 A core C1' rms to 7R6M, spacing +2.9%).
+# Source: RNAtwine_manuscript/data/rock_figure_2026-10-13/tetgid/run_relaxes.sh 'facing3' (tetgid_dimer.toml + assembly_facing_offset_nm = 3; that run also
+# set junction_state_workers = 1, which changes the wall time only).
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[flags]
+assembly_facing_offset_nm = 3.0
+
+[assembly]
+copies = 2
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 0, site = "1" }
+
+[loops]
+"1" = "join"   # the KL120 join (P6b GAUGGUU / L8 AACCAUC), drawn 6.32 nm apart

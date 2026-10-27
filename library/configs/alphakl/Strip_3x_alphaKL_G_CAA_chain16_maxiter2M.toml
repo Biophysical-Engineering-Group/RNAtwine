@@ -1,0 +1,146 @@
+# Open chain of 16 copies of Strip_3x_alphaKL_G_CAA (alphaKL fibril; alphakl_2026-10-13/fibrils).
+# Copy k's connector halves pair copy k+1's partner halves through every aKL connector, head to tail
+# (paper Fig. 4c / 6e scheme: a-a', b-b', c-c'...). No [flags]: the adopted set of the binary that runs it.
+
+# copy count 8 -> 16 (C.G. 26 Oct)
+[assembly]
+copies = 16
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "2" }
+b = { copy = 2, site = "2" }
+[[assembly.join]]
+a = { copy = 1, site = "3" }
+b = { copy = 2, site = "3" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "2" }
+b = { copy = 3, site = "2" }
+[[assembly.join]]
+a = { copy = 2, site = "3" }
+b = { copy = 3, site = "3" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "2" }
+b = { copy = 4, site = "2" }
+[[assembly.join]]
+a = { copy = 3, site = "3" }
+b = { copy = 4, site = "3" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "2" }
+b = { copy = 5, site = "2" }
+[[assembly.join]]
+a = { copy = 4, site = "3" }
+b = { copy = 5, site = "3" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 6, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "2" }
+b = { copy = 6, site = "2" }
+[[assembly.join]]
+a = { copy = 5, site = "3" }
+b = { copy = 6, site = "3" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 7, site = "1" }
+[[assembly.join]]
+a = { copy = 6, site = "2" }
+b = { copy = 7, site = "2" }
+[[assembly.join]]
+a = { copy = 6, site = "3" }
+b = { copy = 7, site = "3" }
+[[assembly.join]]
+a = { copy = 7, site = "1" }
+b = { copy = 8, site = "1" }
+[[assembly.join]]
+a = { copy = 7, site = "2" }
+b = { copy = 8, site = "2" }
+[[assembly.join]]
+a = { copy = 7, site = "3" }
+b = { copy = 8, site = "3" }
+[[assembly.join]]
+a = { copy = 8, site = "1" }
+b = { copy = 9, site = "1" }
+[[assembly.join]]
+a = { copy = 8, site = "2" }
+b = { copy = 9, site = "2" }
+[[assembly.join]]
+a = { copy = 8, site = "3" }
+b = { copy = 9, site = "3" }
+[[assembly.join]]
+a = { copy = 9, site = "1" }
+b = { copy = 10, site = "1" }
+[[assembly.join]]
+a = { copy = 9, site = "2" }
+b = { copy = 10, site = "2" }
+[[assembly.join]]
+a = { copy = 9, site = "3" }
+b = { copy = 10, site = "3" }
+[[assembly.join]]
+a = { copy = 10, site = "1" }
+b = { copy = 11, site = "1" }
+[[assembly.join]]
+a = { copy = 10, site = "2" }
+b = { copy = 11, site = "2" }
+[[assembly.join]]
+a = { copy = 10, site = "3" }
+b = { copy = 11, site = "3" }
+[[assembly.join]]
+a = { copy = 11, site = "1" }
+b = { copy = 12, site = "1" }
+[[assembly.join]]
+a = { copy = 11, site = "2" }
+b = { copy = 12, site = "2" }
+[[assembly.join]]
+a = { copy = 11, site = "3" }
+b = { copy = 12, site = "3" }
+[[assembly.join]]
+a = { copy = 12, site = "1" }
+b = { copy = 13, site = "1" }
+[[assembly.join]]
+a = { copy = 12, site = "2" }
+b = { copy = 13, site = "2" }
+[[assembly.join]]
+a = { copy = 12, site = "3" }
+b = { copy = 13, site = "3" }
+[[assembly.join]]
+a = { copy = 13, site = "1" }
+b = { copy = 14, site = "1" }
+[[assembly.join]]
+a = { copy = 13, site = "2" }
+b = { copy = 14, site = "2" }
+[[assembly.join]]
+a = { copy = 13, site = "3" }
+b = { copy = 14, site = "3" }
+[[assembly.join]]
+a = { copy = 14, site = "1" }
+b = { copy = 15, site = "1" }
+[[assembly.join]]
+a = { copy = 14, site = "2" }
+b = { copy = 15, site = "2" }
+[[assembly.join]]
+a = { copy = 14, site = "3" }
+b = { copy = 15, site = "3" }
+
+# Run length only (not physics): iteration cap of the final relax and final crossover stage raised from 400000 (lead/C.G. 2026-10-26, option c; as the B-4X run-length check).
+[flags]
+plain_maxiter = 2000000

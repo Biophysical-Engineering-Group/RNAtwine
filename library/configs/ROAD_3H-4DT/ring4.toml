@@ -1,0 +1,40 @@
+# Setup 'ring4' for 3H-4DT (Publised_Set reference library, 2026-10-13).
+# Ring of 4 copies. Used in: fig_road_assemblies_2026-10-13 b.
+# Source: RNAtwine_manuscript/data/road_assemblies_2026-10-13/configs/3H-4DT_ring4.toml (no radius pinned: the ring relax runs its three starts - belt at the
+# join fit's radius, belt at the chord radius, principal-axis ring - and keeps the lowest; here 'belt-fit').
+# This setup's run (runs/ring4.pdb) is the figure's model (RNAtwine_manuscript/data/road_assemblies_2026-10-13/relaxed/3H-4DT_ring4_builtin.pdb).
+# 2026-10-13 build (summary.json, evening): E 2232.996393, abnormal, grad ratio 1.55e-07, 4 hard clashes, 16/16; centroid ring diameter 19.59 nm;
+# closure 3.16 kT per tile above the tile's lowest size.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 4
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "2" }
+b = { copy = 2, site = "2" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "2" }
+b = { copy = 3, site = "2" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 0, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "2" }
+b = { copy = 0, site = "2" }
+
+[loops]
+"1" = "join"   # halves drawn 15.8 nm apart
+"2" = "join"   # halves drawn 21.8 nm apart

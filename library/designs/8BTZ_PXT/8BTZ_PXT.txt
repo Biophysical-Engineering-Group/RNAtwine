@@ -1,0 +1,7 @@
+>8BTZ_PXT
+Sequence:
+GGAAUAUCGUCAUGGUGAUUCGUCACCAUGAGGCUAGAUCUCAUAUCUAGCGCUUUCGAGCGCUAGAGUCCUUAUCUAGCCGGUUUAUACUUUCGAGUGUGAACCCGAUAUUCCGCGGAUCACUAUGAGUCGUUCGCGGCUCAUAGUCCGGCUCAAAGGACAUCAUGGCCUGUUCGCAGGUUGUGAUUAUGAGUGAGCCGGGUAAGGCAUACCGUUCGCGGUAUGUCUUACGAUCCGC
+Structure:
+((((((((((((((((((....)))))))))((((((((......(((((((((....)))))))))......))))))))((((((((((....)))))))))))))))))))((((((((((((((((((....)))))))))))((((((((......(((((((((((....)))))))))))......))))))))(((((((((((((....))))))))))))))))))))
+Pseudoknots info:
+{}

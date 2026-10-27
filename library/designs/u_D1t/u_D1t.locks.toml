@@ -1,0 +1,5 @@
+# RNAtwine import locks: regions held at their imported geometry. Delete a [[lock]] to free it.
+[[lock]]
+contacts = [[8, 19], [8, 70], [8, 76], [8, 77], [14, 18], [15, 17], [15, 72], [16, 73], [17, 72], [17, 73], [18, 21], [18, 72], [19, 70], [19, 75], [63, 68], [63, 69], [63, 70], [63, 77], [64, 68], [64, 69], [64, 77], [68, 78], [68, 79], [69, 75], [69, 78], [70, 75], [70, 77]]
+reason = "11 unpaired nucleotides in unexplained base contacts; NARROWED 2026-10-14 (free variable-arm hinge): sites [7, 111] and their contacts [[7, 76], [76, 111]] removed by hand"
+sites = [8, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 62, 63, 64, 65, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79]

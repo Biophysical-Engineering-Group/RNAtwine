@@ -1,0 +1,7 @@
+>RA_B
+Sequence:
+GGGAAAGCCAUGGACAUGGUGAAGUCCACACGCCAUGUCCGUGGCAAGUCAGACCGAACGUGAAGCCUGCACGCGUUCGGUCUGGCACUAGCGUGU
+Structure:
+......(((((((((((((((.........)))))))))))))))..(((((((((((((((.........)))))))))))))))..........
+Pseudoknots info:
+{'K5': {'ind_fwd': [(23, 28)], 'ind_rev': [], 'dE': 1.0}, 'K3': {'ind_fwd': [(64, 69)], 'ind_rev': [], 'dE': 1.0}}

@@ -1,0 +1,7 @@
+>3H-2DT
+Sequence:
+AUCUUGGUGGACGUGAUGAGGAGAGGAGCGAGAUGGUUUCGCUCCUCUUCCCCAACAUUCGUGUUGGGUGCAAGCCCCGGGUGUCAGGCGAUGGUUGCCUGACACCCGGGGCUUGCAGCCCACACCCGAAAAGAUUACGGGUGUGGGCGACGUAUGACCCAAAUACAGCAUGGGUCAUACGCCUCAUCACGUCCACCAAGAUCACCACGCAUCCCGUGGCGCUAUUGAAGCUGUAACAAUAGCGCCACAUGUUCCGUCGGAAAAUCUUACCGACGGAACAUGUGGUCCAGCUGCAACCGAUGGUUGGUUGCAGCUGGACCACGGACACUGUUCGCAGUGUCACCCCGAUGGUUGGGGUGGAUGCGUGGUG
+Structure:
+((((((((((((((((((((((((((((((([[[[[[[))))))))))(((((((((....)))))))((((((((((((((((((((([[[[[[[)))))))))))))))))))))(((((((((((..[[[[[[.)))))))))))))(((((((((((..[[[[[[.))))))))))))))))))))))))))))))))(((((((((((((((((((((((((..]]]]]].)))))))))))(((((((((((((..]]]]]].)))))))))))))((((((((((((((((]]]]]]]))))))))))))))))))(((((((....)))))))(((((]]]]]]])))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(31, 37)], 'ind_rev': [(346, 352)], 'dE': 1.0}, '2': {'ind_fwd': [(89, 95)], 'ind_rev': [(298, 304)], 'dE': 1.0}, '3': {'ind_fwd': [(130, 135)], 'ind_rev': [(262, 267)], 'dE': 1.0}, '4': {'ind_fwd': [(163, 168)], 'ind_rev': [(229, 234)], 'dE': 1.0}}

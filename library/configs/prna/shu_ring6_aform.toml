@@ -1,0 +1,26 @@
+# Shu 2013 Toolkit I hexamer (ExBa'-ExCb'-ExDc'-ExEd'-ExFe'-ExAf'), one representative subunit per copy (decision log item 4).
+# Copy k's R site (bulge strand's 7 kissing nt, new 45-51) joins copy k+1's L site (D loop's 7 kissing nt, new 85-91).
+# Joins are declared on patch S's generic A-form kissing family (decision log item 1): the shipped c01de0a binary
+# refuses kl_family = "...:aform" until S lands. Adopted flags (one model; the M2 overrides removed, 2026-10-19).
+[assembly]
+copies = 6
+[[assembly.join]]
+a = { copy = 0, site = "R" }
+b = { copy = 1, site = "L" }
+[[assembly.join]]
+a = { copy = 1, site = "R" }
+b = { copy = 2, site = "L" }
+[[assembly.join]]
+a = { copy = 2, site = "R" }
+b = { copy = 3, site = "L" }
+[[assembly.join]]
+a = { copy = 3, site = "R" }
+b = { copy = 4, site = "L" }
+[[assembly.join]]
+a = { copy = 4, site = "R" }
+b = { copy = 5, site = "L" }
+[[assembly.join]]
+a = { copy = 5, site = "R" }
+b = { copy = 0, site = "L" }
+[flags]
+kl_family = "R:aform,L:aform"

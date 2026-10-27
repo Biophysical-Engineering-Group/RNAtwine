@@ -1,0 +1,7 @@
+# Kissing-loop roles for 7EZ0_REPLACED (Publised_Set reference library, 2026-10-13).
+# close: the halves pair with each other on the tile. open: left free.
+# join: a connector to another copy (free on a lone tile).
+# A loop not listed takes the default rule (loop_roles_default).
+# Loop 1 joins copy k to copy k+1 in the trimer; free on a lone tile.
+[loops]
+"1" = "join"   # the KL120 join (halves GAUGGUU / AACCAUC), drawn 9.80 nm apart

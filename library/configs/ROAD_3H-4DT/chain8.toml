@@ -1,0 +1,55 @@
+# Setup 'chain8' for 3H-4DT (Publised_Set reference library, 2026-10-13).
+# fig_road_chains_views_2026-10-13 (supplementary): the open chain of 8, which coils onto itself past the
+# natural ring size. Source: RNAtwine_manuscript/data/road_assemblies_2026-10-13/configs/3H-4DT_chain8.toml. 2026-10-13 data: E 5545.169368, abnormal, grad ratio 4.66e-06, 17 hard clashes, 30/30.
+# Panel b's chain energies come from `rnatwine ring-scan` (chains from their own placement and from each ring).
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 8
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "2" }
+b = { copy = 1, site = "2" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "2" }
+b = { copy = 2, site = "2" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "2" }
+b = { copy = 3, site = "2" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "2" }
+b = { copy = 4, site = "2" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "2" }
+b = { copy = 5, site = "2" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 6, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "2" }
+b = { copy = 6, site = "2" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 7, site = "1" }
+[[assembly.join]]
+a = { copy = 6, site = "2" }
+b = { copy = 7, site = "2" }
+
+[loops]
+"1" = "join"   # halves drawn 15.8 nm apart
+"2" = "join"   # halves drawn 21.8 nm apart

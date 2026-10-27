@@ -1,0 +1,10 @@
+# Setup 'sheet_EMD-13592' for 5HTB_3X (Publised_Set reference library, 2026-10-13).
+# Fig. 2e (fig_monomers row e): the three-tile 5HT-B sheet against the hand-corrected map EMD-13592.
+# Source: RNAtwine_manuscript/data/experimental_set_2026-10-10, run '5HTB_3X' (logs/5HTB_3X.log): adopted defaults, no config.
+# 2026-10-10 build: E 743.261964, grad ratio 6.66e-7 (abnormal label), 0 hard clashes, 12/12; mean distance
+# 0.235 nm from the model's sites to the density (as drawn 0.530).
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+# [loops]: none needed - every loop of this design is drawn closed (within 4.15 nm),
+# so the 'ask' rule closes it.

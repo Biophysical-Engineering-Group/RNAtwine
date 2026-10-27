@@ -1,0 +1,13 @@
+# 6HB-C type-1 dimer (PDB 9SD9): two copies swapped reciprocally through internal kissing
+# loop 5, each copy's 5' half pairing the other copy's 3' half. Loop 5 closes on a lone tile,
+# so the start swings its hairpin arms clear (model::arm_swing), and the adopted
+# assembly_junction_states = "dimers" solves every stacking state of the junctions next to
+# the loop-5 arms and keeps the lowest.
+[assembly]
+copies = 2
+[[assembly.join]]
+a = { copy = 0, site = "5" }
+b = { copy = 1, site = "5" }
+[[assembly.join]]
+a = { copy = 1, site = "5" }
+b = { copy = 0, site = "5" }

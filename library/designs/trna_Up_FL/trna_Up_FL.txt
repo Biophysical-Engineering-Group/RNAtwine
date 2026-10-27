@@ -1,0 +1,7 @@
+>trna_Up_FL
+Sequence:
+GGCACCUCCGUGGUUCGAAUCCACGUACCAGCCUGGAUGAAGUGGACACGUCCAGGCUGGUAUGGCCGAGCGGCUGAAGGCACUCGUAGUGAAGUCCACACGCUACGAGUAGGUGCCCUCUGGUC
+Structure:
+(((((((.(((((.......)))))((((((((((((((..[[[[[[.))))))))))))))..(((...........)))((((((((((..]]]]]].)))))))))))))))))........
+Pseudoknots info:
+{'1': {'ind_fwd': [(41, 46)], 'ind_rev': [(93, 98)], 'dE': 1.0}, 'T': {'ind_fwd': [(117, 122)], 'ind_rev': [], 'dE': 1.0}}

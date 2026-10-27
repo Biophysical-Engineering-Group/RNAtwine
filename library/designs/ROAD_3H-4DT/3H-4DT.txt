@@ -1,0 +1,7 @@
+>3H-4DT
+Sequence:
+UAGGCUGCAGAACCUGAACUGGUACGGAGAUGGGAUGGUUCCAUCUCCGUACUUUAGCAGUACUUCGGUACUGCGUUGGGCAGCUGUCGACGCCUGAUGGUUAGGCGUCGACAGCUGCCCAACCGGGCGAAUGCAACAGGAUAGCAUUCGCCCGUAAAUGCAUGCAUUCAAGGAACCAGAAUGCAUGCACAGUUCAGGUUCUGCAGCCUAAAUCGAUACGAGGCUUAAAAGGCAAAAGGUUCCAUUGCCUUUUAUUGCGCACGGGUAAAUCCUGAACCCGUGCGCAAUAACUCGAUUUGAACGCCGAUGGUUGGCGUUCAAAUCGAGUUAAGCAUUAGCGUUCGCGCUAAUAACCCGAUGGUUGGGUUCUCGUAUCGAUU
+Structure:
+((((((((((((((((((((((((((((((((([[[[[[[))))))))))))(((((((((((....)))))))((((((((((((((((((((([[[[[[[)))))))))))))))))))))(((((((((((..[[[[[[.)))))))))))))))(((((((((((..[[[[[[.))))))))))))))))))))))))))))))))(((((((((((((((((((((((((..]]]]]].)))))))))(((((((((((((..]]]]]].)))))))))))))(((((((((((((((((]]]]]]])))))))))))))))))))))(((((((....)))))))(((((]]]]]]])))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(33, 39)], 'ind_rev': [(356, 362)], 'dE': 1.0}, '2': {'ind_fwd': [(95, 101)], 'ind_rev': [(305, 311)], 'dE': 1.0}, '3': {'ind_fwd': [(136, 141)], 'ind_rev': [(268, 273)], 'dE': 1.0}, '4': {'ind_fwd': [(171, 176)], 'ind_rev': [(237, 242)], 'dE': 1.0}}

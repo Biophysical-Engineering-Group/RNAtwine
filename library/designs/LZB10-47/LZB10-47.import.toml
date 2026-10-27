@@ -1,0 +1,59 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+candidate = []
+crossing = []
+ligand = []
+lock = []
+not_a_loop = []
+notes = ["sequence replaced as given (23 bases changed)"]
+origin = ["A:1 G", "A:2 G", "A:3 A", "A:4 U", "A:5 A", "A:6 U", "A:7 U", "A:8 C", "A:9 C", "A:10 C", "A:11 G", "A:12 A", "A:13 C", "A:14 G", "A:15 A", "A:16 U", "A:17 G", "A:18 A", "A:19 G", "A:20 G", "A:21 A", "A:22 C", "A:23 A", "A:24 U", "A:25 C", "A:26 U", "A:27 G", "A:28 A", "A:29 A", "A:30 G", "A:31 C", "A:32 C", "A:33 U", "A:34 C", "A:35 C", "A:36 A", "A:37 C", "A:38 G", "A:39 G", "A:40 A", "A:41 U", "A:42 G", "A:43 U", "A:44 C", "A:45 C", "A:46 U", "A:47 G", "A:48 G", "A:49 G", "A:50 A", "A:51 G", "A:52 U", "A:53 A", "A:54 U", "A:55 C", "A:56 C", "A:57 C", "A:58 G", "A:59 G", "A:60 U", "A:61 A", "A:62 U", "A:63 U", "A:64 U", "A:65 G", "A:66 C", "A:67 C", "A:68 G", "A:69 A", "A:70 C", "A:71 G", "A:72 A", "A:73 U", "A:74 G", "A:75 A", "A:76 G", "A:77 G", "A:78 C", "A:79 U", "A:80 U", "A:81 U", "A:82 G", "A:83 A", "A:84 U", "A:85 G", "A:86 A", "A:87 G", "A:88 G", "A:89 U", "A:90 C", "A:91 U", "A:92 A", "A:93 C", "A:94 G", "A:95 U", "A:96 A", "A:97 C", "A:98 A", "A:99 U", "A:100 C", "A:101 U", "A:102 A", "A:103 U", "A:104 C", "A:105 A", "A:106 G", "A:107 C", "A:108 U", "A:109 A", "A:110 G", "A:111 U", "A:112 C", "A:113 G", "A:114 G", "A:115 U", "A:116 U", "A:117 C", "A:118 A", "A:119 C", "A:120 U", "A:121 G", "A:122 A", "A:123 A", "A:124 G", "A:125 C", "A:126 U", "A:127 C", "A:128 G", "A:129 C", "A:130 A", "A:131 C", "A:132 G", "A:133 G", "A:134 U", "A:135 G", "A:136 A", "A:137 A", "A:138 C", "A:139 U", "A:140 G", "A:141 A", "A:142 C", "A:143 U", "A:144 A", "A:145 G", "A:146 U", "A:147 U", "A:148 G", "A:149 A", "A:150 U", "A:151 A", "A:152 G", "A:153 G", "A:154 U", "A:155 G", "A:156 U", "A:157 A", "A:158 U", "A:159 G", "A:160 U", "A:161 A", "A:162 G", "A:163 A", "A:164 U", "A:165 C", "A:166 U", "A:167 C", "A:168 A", "A:169 U", "A:170 C", "A:171 A", "A:172 G", "A:173 A", "A:174 G", "A:175 C", "A:176 C", "A:177 U", "A:178 G", "A:179 G", "A:180 C", "A:181 A", "A:182 A", "A:183 G", "A:184 U", "A:185 A", "A:186 C", "A:187 C", "A:188 G"]
+patches = []
+site = []
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 4.76
+from = "A:11 G .. A:35 C"
+fwd = [10, 15]
+key = "1"
+rev = [29, 34]
+sequence = "GGAGGC/GCCUCC"
+source = "dot-bracket"
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 15.12
+from = "A:68 G .. A:129 C"
+fwd = [67, 72]
+key = "2"
+rev = [123, 128]
+sequence = "GCGAGC/GCUCGC"
+source = "dot-bracket"
+
+[rebuild]
+residues = 188
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[source]
+kind = "structure"
+path = "build/LZB10-47.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 0
+link_median_A = 1.596
+links_stretched = 10
+loops = 2
+nucleotides = 188
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = false
+stem_pairs = 78
+strands = [188]
+template_fit_rms_max_A = 0.0638
+template_fit_rms_median_A = 0.0424

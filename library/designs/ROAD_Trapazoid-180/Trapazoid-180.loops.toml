@@ -1,0 +1,9 @@
+# Kissing-loop roles for Trapazoid-180, written by RNAtwine.
+# close: the halves pair with each other on the tile. open: left free.
+# join: a connector to another copy (free on a lone tile).
+# A loop not listed takes the default rule (loop_roles_default).
+[loops]
+"1" = "join"   # halves drawn 11.7 nm apart
+"8" = "join"   # halves drawn 9.9 nm apart
+# Loops 1 and 8 (2026-10-13): the two joins of the strip (configs/Trapazoid-180_strip8.toml);
+# closed on its own tile, loop 8 (drawn 9.9 nm apart) folds the tile.

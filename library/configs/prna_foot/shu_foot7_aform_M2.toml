@@ -1,0 +1,64 @@
+# Shu 2013 Fig. 6 foot-to-foot heptamer: two Toolkit I heptamer (ExBa'-ExCb'-ExDc'-ExEd'-ExFe'-ExGf'-ExAg') rings joined by one 6-bp
+# 5'-CGAUCG-3' duplex (Shu Methods: the 3' end of ExAb' extended; Fig. 4: one bridge per particle).
+# Copies 0..6 = ring 1, 7..13 = ring 2. Copies 0 and 7: the tailed design ExBa_7JQQ_K_P6 (129 nt, site P = 124-129);
+# the others: the Toolkit I design ExBa_7JQQ_K (123 nt), as in the A-E rings. Ring joins as A-E: copy k's R (bulge
+# strand's 7 kissing nt) to copy k+1's L (D loop's 7 kissing nt). Foot-to-foot: copy 0's P to copy 7's P (self-
+# complementary, one join pairs both strands). Every join declared on the A-form family (decision log items 1, 9).
+# M2 flags as ../../monomers/configs/M2.toml. Per-copy designs (batch 4 item 5, interim CLI rnatwine_1017_stageY):
+# the design on the command line, ExBa_7JQQ_K.dat, is every other copy's. A relative design path is read from
+# this file's folder (foot/assemblies/configs -> foot/monomer/designs).
+[assembly]
+copies = 14
+[[assembly.join]]
+a = { copy = 0, site = "R" }
+b = { copy = 1, site = "L" }
+[[assembly.join]]
+a = { copy = 1, site = "R" }
+b = { copy = 2, site = "L" }
+[[assembly.join]]
+a = { copy = 2, site = "R" }
+b = { copy = 3, site = "L" }
+[[assembly.join]]
+a = { copy = 3, site = "R" }
+b = { copy = 4, site = "L" }
+[[assembly.join]]
+a = { copy = 4, site = "R" }
+b = { copy = 5, site = "L" }
+[[assembly.join]]
+a = { copy = 5, site = "R" }
+b = { copy = 6, site = "L" }
+[[assembly.join]]
+a = { copy = 6, site = "R" }
+b = { copy = 0, site = "L" }
+[[assembly.join]]
+a = { copy = 7, site = "R" }
+b = { copy = 8, site = "L" }
+[[assembly.join]]
+a = { copy = 8, site = "R" }
+b = { copy = 9, site = "L" }
+[[assembly.join]]
+a = { copy = 9, site = "R" }
+b = { copy = 10, site = "L" }
+[[assembly.join]]
+a = { copy = 10, site = "R" }
+b = { copy = 11, site = "L" }
+[[assembly.join]]
+a = { copy = 11, site = "R" }
+b = { copy = 12, site = "L" }
+[[assembly.join]]
+a = { copy = 12, site = "R" }
+b = { copy = 13, site = "L" }
+[[assembly.join]]
+a = { copy = 13, site = "R" }
+b = { copy = 7, site = "L" }
+[[assembly.join]]
+a = { copy = 0, site = "P" }
+b = { copy = 7, site = "P" }
+[[assembly.copy]]
+copy = 0
+design = "../../designs/ExBa_7JQQ_K_P6/ExBa_7JQQ_K_P6.dat"
+[[assembly.copy]]
+copy = 7
+design = "../../designs/ExBa_7JQQ_K_P6/ExBa_7JQQ_K_P6.dat"
+[flags]
+kl_family = "R:aform,L:aform,P:aform"

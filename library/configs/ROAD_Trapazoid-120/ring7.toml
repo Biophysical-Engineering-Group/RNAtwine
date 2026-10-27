@@ -1,0 +1,80 @@
+# Setup 'ring7' for Trapazoid-120 (Publised_Set reference library, 2026-10-13).
+# Ring of 7 copies. Used in: fig_road_assemblies_2026-10-13 b.
+# Source: RNAtwine_manuscript/data/road_assemblies_2026-10-13/configs/Trapazoid-120_ring7.toml (no radius pinned: the ring relax runs its three starts - belt at the
+# join fit's radius, belt at the chord radius, principal-axis ring - and keeps the lowest; here 'ring').
+# This setup's run (runs/ring7.pdb) is the figure's model (RNAtwine_manuscript/data/road_assemblies_2026-10-13/relaxed/Trapazoid-120_ring7_builtin.pdb).
+# 2026-10-13 build (summary.json, evening): E 14129.346847, converged, grad ratio 4.89e-05, 7 hard clashes, 63/63; centroid ring diameter 30.15 nm;
+# closure 221.17 kT per tile above the tile's lowest size.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 7
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "3" }
+b = { copy = 1, site = "3" }
+[[assembly.join]]
+a = { copy = 0, site = "4" }
+b = { copy = 1, site = "4" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "3" }
+b = { copy = 2, site = "3" }
+[[assembly.join]]
+a = { copy = 1, site = "4" }
+b = { copy = 2, site = "4" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "3" }
+b = { copy = 3, site = "3" }
+[[assembly.join]]
+a = { copy = 2, site = "4" }
+b = { copy = 3, site = "4" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "3" }
+b = { copy = 4, site = "3" }
+[[assembly.join]]
+a = { copy = 3, site = "4" }
+b = { copy = 4, site = "4" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "3" }
+b = { copy = 5, site = "3" }
+[[assembly.join]]
+a = { copy = 4, site = "4" }
+b = { copy = 5, site = "4" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 6, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "3" }
+b = { copy = 6, site = "3" }
+[[assembly.join]]
+a = { copy = 5, site = "4" }
+b = { copy = 6, site = "4" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 0, site = "1" }
+[[assembly.join]]
+a = { copy = 6, site = "3" }
+b = { copy = 0, site = "3" }
+[[assembly.join]]
+a = { copy = 6, site = "4" }
+b = { copy = 0, site = "4" }
+
+[loops]
+"1" = "join"   # halves drawn 24.5 nm apart
+"3" = "join"   # halves drawn 18.4 nm apart
+"4" = "join"   # halves drawn 12.2 nm apart

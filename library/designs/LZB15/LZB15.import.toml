@@ -1,0 +1,59 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+candidate = []
+crossing = []
+ligand = []
+lock = []
+not_a_loop = []
+notes = ["sequence replaced as given (23 bases changed)"]
+origin = ["A:1 G", "A:2 G", "A:3 A", "A:4 U", "A:5 A", "A:6 U", "A:7 U", "A:8 C", "A:9 C", "A:10 C", "A:11 G", "A:12 A", "A:13 C", "A:14 G", "A:15 A", "A:16 U", "A:17 G", "A:18 A", "A:19 G", "A:20 G", "A:21 C", "A:22 U", "A:23 G", "A:24 G", "A:25 A", "A:26 C", "A:27 G", "A:28 A", "A:29 U", "A:30 C", "A:31 U", "A:32 G", "A:33 A", "A:34 A", "A:35 G", "A:36 C", "A:37 C", "A:38 U", "A:39 C", "A:40 C", "A:41 A", "A:42 C", "A:43 G", "A:44 G", "A:45 A", "A:46 U", "A:47 C", "A:48 G", "A:49 U", "A:50 U", "A:51 C", "A:52 A", "A:53 G", "A:54 C", "A:55 C", "A:56 U", "A:57 G", "A:58 G", "A:59 G", "A:60 A", "A:61 G", "A:62 U", "A:63 A", "A:64 U", "A:65 C", "A:66 C", "A:67 C", "A:68 G", "A:69 G", "A:70 U", "A:71 A", "A:72 U", "A:73 U", "A:74 U", "A:75 G", "A:76 C", "A:77 C", "A:78 G", "A:79 A", "A:80 C", "A:81 G", "A:82 A", "A:83 U", "A:84 G", "A:85 A", "A:86 G", "A:87 G", "A:88 U", "A:89 C", "A:90 U", "A:91 U", "A:92 G", "A:93 U", "A:94 A", "A:95 U", "A:96 G", "A:97 C", "A:98 U", "A:99 G", "A:100 A", "A:101 A", "A:102 G", "A:103 C", "A:104 U", "A:105 C", "A:106 G", "A:107 C", "A:108 A", "A:109 C", "A:110 G", "A:111 G", "A:112 C", "A:113 A", "A:114 U", "A:115 A", "A:116 C", "A:117 G", "A:118 A", "A:119 G", "A:120 A", "A:121 C", "A:122 C", "A:123 U", "A:124 G", "A:125 G", "A:126 C", "A:127 A", "A:128 A", "A:129 G", "A:130 U", "A:131 A", "A:132 C", "A:133 C", "A:134 G"]
+patches = []
+site = []
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 6.16
+from = "A:11 G .. A:40 C"
+fwd = [10, 15]
+key = "1"
+rev = [34, 39]
+sequence = "GGAGGC/GCCUCC"
+source = "dot-bracket"
+
+[[loop]]
+class = "bKL"
+context = "as found"
+drawn_nm = 6.16
+from = "A:78 G .. A:107 C"
+fwd = [77, 82]
+key = "2"
+rev = [101, 106]
+sequence = "GCGAGC/GCUCGC"
+source = "dot-bracket"
+
+[rebuild]
+residues = 134
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[source]
+kind = "structure"
+path = "build/LZB15.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 0
+link_median_A = 1.596
+links_stretched = 10
+loops = 2
+nucleotides = 134
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = false
+stem_pairs = 51
+strands = [134]
+template_fit_rms_max_A = 0.0638
+template_fit_rms_median_A = 0.0427

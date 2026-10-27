@@ -1,0 +1,68 @@
+# to12_hs: TO antiprism, 8 copies, square KL rings 0-3 and 4-7, tail edges [(0, 5), (1, 4), (2, 7), (3, 6)]
+[assembly]
+copies = 8
+[[assembly.copy]]
+copy = 0
+design = "../../designs/u_Af1t/u_Af1t.dat"
+[[assembly.copy]]
+copy = 1
+design = "../../designs/u_Bf2t/u_Bf2t.dat"
+[[assembly.copy]]
+copy = 2
+design = "../../designs/u_Cf3t/u_Cf3t.dat"
+[[assembly.copy]]
+copy = 3
+design = "../../designs/u_Df4t/u_Df4t.dat"
+[[assembly.copy]]
+copy = 4
+design = "../../designs/u_Hf2tp/u_Hf2tp.dat"
+[[assembly.copy]]
+copy = 5
+design = "../../designs/u_Ef1tp/u_Ef1tp.dat"
+[[assembly.copy]]
+copy = 6
+design = "../../designs/u_Ff4tp/u_Ff4tp.dat"
+[[assembly.copy]]
+copy = 7
+design = "../../designs/u_Gf3tp/u_Gf3tp.dat"
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 2, site = "1" }
+[[assembly.join]]
+a = { copy = 2, site = "1" }
+b = { copy = 3, site = "1" }
+[[assembly.join]]
+a = { copy = 3, site = "1" }
+b = { copy = 0, site = "1" }
+[[assembly.join]]
+a = { copy = 4, site = "1" }
+b = { copy = 5, site = "1" }
+[[assembly.join]]
+a = { copy = 5, site = "1" }
+b = { copy = 6, site = "1" }
+[[assembly.join]]
+a = { copy = 6, site = "1" }
+b = { copy = 7, site = "1" }
+[[assembly.join]]
+a = { copy = 7, site = "1" }
+b = { copy = 4, site = "1" }
+[[assembly.join]]
+a = { copy = 0, site = "T" }
+b = { copy = 5, site = "T" }
+[[assembly.join]]
+a = { copy = 1, site = "T" }
+b = { copy = 4, site = "T" }
+[[assembly.join]]
+a = { copy = 2, site = "T" }
+b = { copy = 7, site = "T" }
+[[assembly.join]]
+a = { copy = 3, site = "T" }
+b = { copy = 6, site = "T" }
+[loops]
+"1" = "join"
+[flags]
+assembly_join_duplex = true
+# one model (2026-10-19): adopted flags; the M2 overrides removed

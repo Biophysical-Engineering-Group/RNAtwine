@@ -1,0 +1,26 @@
+# 3WJ-square: copies 0-3 = 3WJ-A..D; KL joins only
+# run design (copy 0): designs/w3_A/w3_A.dat
+[assembly]
+copies = 4
+[[assembly.join]]
+a = { copy = 1, site = "K5" }
+b = { copy = 0, site = "K3" }
+[[assembly.join]]
+a = { copy = 2, site = "K5" }
+b = { copy = 1, site = "K3" }
+[[assembly.join]]
+a = { copy = 3, site = "K5" }
+b = { copy = 2, site = "K3" }
+[[assembly.join]]
+a = { copy = 0, site = "K5" }
+b = { copy = 3, site = "K3" }
+[[assembly.copy]]
+copy = 1
+design = "../../designs/w3_B/w3_B.dat"
+[[assembly.copy]]
+copy = 2
+design = "../../designs/w3_C/w3_C.dat"
+[[assembly.copy]]
+copy = 3
+design = "../../designs/w3_D/w3_D.dat"
+# one model (2026-10-19): the adopted flags; the three M2 overrides removed

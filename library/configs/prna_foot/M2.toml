@@ -1,0 +1,6 @@
+# M2 (junction spec 2026-10-14 §1): M1 (adopted flags) with the three origami crossover terms off.
+# Stand-in for the deposit band for imported natural junctions (scope batch 3 item 2).
+[flags]
+crossover_natural = false
+xo_stage = false
+crossover_rest_source = "inferred"

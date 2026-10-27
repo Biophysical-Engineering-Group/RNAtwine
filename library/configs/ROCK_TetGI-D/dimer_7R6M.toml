@@ -1,0 +1,20 @@
+# Setup 'dimer_7R6M' for TetGID_7EZ0 (Publised_Set reference library, 2026-10-13).
+# ROCK figure 2026-10-13 panel d (fig_rock_assemblies): the TetGI-D C2 dimer, copy 0's P6b half joined to copy 1's
+# L8 half and back, against the C2 dimer rebuilt from PDB 7R6M (EMD-24282). Facing offsets 3/4/5 nm searched.
+# Source: RNAtwine_manuscript/data/rock_figure_2026-10-13/tetgid/configs/tetgid_dimer.toml (design regenerated with the P14 lock).
+# rock_figure_2026-10-13 (same binary): E 52.813233, converged, grad ratio 3.18e-9, 16 hard clashes, 2/2, 4 nm kept
+# (3 nm 55.019642, 5 nm 79.059739); core C1' spacing 10.259 nm vs 10.160 (+1.0%).
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 2
+[[assembly.join]]
+a = { copy = 0, site = "1" }
+b = { copy = 1, site = "1" }
+[[assembly.join]]
+a = { copy = 1, site = "1" }
+b = { copy = 0, site = "1" }
+
+[loops]
+"1" = "join"   # the KL120 join (P6b GAUGGUU / L8 AACCAUC), drawn 6.32 nm apart

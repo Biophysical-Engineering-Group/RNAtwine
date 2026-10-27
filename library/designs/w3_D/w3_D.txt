@@ -1,0 +1,7 @@
+>w3_D
+Sequence:
+GGGACGGACAGCGUGCAUGGUGAAGCUCGCACGCCAUGCACGCUGCAGACCGAACGUGAAGCCUCCACGCGUUCGGUCUGCUAACGUUCCU
+Structure:
+((((((....((((((((((((.........)))))))))))).((((((((((((((.........))))))))))))))...)))))).
+Pseudoknots info:
+{'K5': {'ind_fwd': [(24, 29)], 'ind_rev': [], 'dE': 1.0}, 'K3': {'ind_fwd': [(60, 65)], 'ind_rev': [], 'dE': 1.0}}

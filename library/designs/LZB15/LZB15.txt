@@ -1,0 +1,7 @@
+>LZB15
+Sequence:
+GGAUAUUCACGGAGGCACUGCUGGACGAUCUGAAGCCUCCACGGAUCGUUCAGCAGGUGAGUAUCCCGGUAUUUGUCGCGAGCACUGUCUUGUAUGCUGAAGCUCGCACGGCAUACGAGACAGGACAAGUACCG
+Structure:
+(((((((((([[[[[[.(((((((((((((((..]]]]]].)))))))))))))))))))))))))((((((((((([[[[[[.(((((((((((((((..]]]]]].))))))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(10, 15)], 'ind_rev': [(34, 39)], 'dE': 1.0}, '2': {'ind_fwd': [(77, 82)], 'ind_rev': [(101, 106)], 'dE': 1.0}}

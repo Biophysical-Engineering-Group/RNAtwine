@@ -1,0 +1,61 @@
+# RNAtwine import manifest: where each part of the design folder beside it came from.
+ambiguous_sequence = []
+break = []
+crossing = []
+ligand = []
+not_a_loop = []
+notes = ["1 5MU read as its parent base (U)", "1 PSU read as its parent base (U)", "sequence replaced as given (33 bases changed)"]
+origin = ["A:1 G", "A:2 C", "A:3 C", "A:4 U", "A:5 C", "A:6 C", "A:7 C", "A:8 U", "A:9 C", "A:10 G", "A:11 C", "A:12 G", "A:13 G", "A:14 G", "A:15 5MU", "A:16 PSU", "A:17 C", "A:18 G", "A:19 A", "A:20 A", "A:21 U", "A:22 C", "A:23 C", "A:24 C", "A:25 G", "A:26 C", "A:27 C", "A:28 C", "A:29 U", "A:30 C", "A:31 U", "A:32 C", "A:33 C", "A:34 C", "A:35 U", "A:36 G", "A:37 G", "A:38 A", "A:39 U", "A:40 G", "A:41 A", "A:42 A", "A:43 G", "A:44 U", "A:45 G", "A:46 G", "A:47 A", "A:48 C", "A:49 A", "A:50 C", "A:51 A", "A:52 U", "A:53 C", "A:54 C", "A:55 A", "A:56 G", "A:57 G", "A:58 G", "A:59 A", "A:60 G", "A:61 A", "A:62 G", "A:63 G", "A:64 U", "A:65 G", "A:66 C", "A:67 C", "A:68 C", "A:69 G", "A:70 A", "A:71 G", "A:72 U", "A:73 G", "A:74 G", "A:75 C", "A:76 U", "A:77 G", "A:78 A", "A:79 A", "A:80 G", "A:81 G", "A:82 G", "A:83 A", "A:84 C", "A:85 A", "A:86 C", "A:87 G", "A:88 A", "A:89 A", "A:90 G", "A:91 U", "A:92 G", "A:93 A", "A:94 A", "A:95 G", "A:96 U", "A:97 C", "A:98 C", "A:99 A", "A:100 C", "A:101 A", "A:102 C", "A:103 A", "A:104 C", "A:105 U", "A:106 U", "A:107 C", "A:108 G", "A:109 U", "A:110 G", "A:111 U", "A:112 A", "A:113 G", "A:114 G", "A:115 G", "A:116 G", "A:117 G", "A:118 G", "A:119 C", "A:120 C", "A:121 C", "A:122 A", "A:123 U", "A:124 G", "A:125 G", "A:126 U", "A:127 C"]
+patches = ["modified nucleotides modelled as unmodified RNA: 1 5MU as U, 1 PSU as U; the modification is not modelled (its extra atoms are not exported)"]
+
+[[candidate]]
+from = "A:15 5MU .. A:21 U"
+range = [14, 20]
+sequence = "UUCGAAU"
+
+[[lock]]
+from = "A:8 U .. A:112 A"
+reason = "11 unpaired nucleotides in unexplained base contacts"
+sequence = "UCCGUUCGAAUCAUGGCGAGCGGCUGAAGA"
+sites = [7, 8, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 62, 63, 64, 65, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 111]
+
+[[loop]]
+class = "180KL"
+context = "as found"
+drawn_nm = 9.13
+from = "A:43 G .. A:100 C"
+fwd = [42, 47]
+key = "1"
+rev = [94, 99]
+sequence = "GUGGAC/GUCCAC"
+source = "dot-bracket"
+
+[rebuild]
+residues = 127
+severe_clashes = 0
+severe_per_1000 = 0.0
+untrustworthy = false
+
+[[site]]
+key = "T"
+range = [119, 124]
+sequence = "CCAGAG"
+
+[source]
+kind = "structure"
+path = "/Users/cgeary/ClaudeScience/RNAmodeling/RNAtwine_manuscript/data/career_2026-10-13/trna/v2/build/U_FL/U_input.pdb"
+rnatwine = "0.3.0"
+
+[summary]
+connector_sites = 1
+link_median_A = 1.606
+links_stretched = 3
+loops = 1
+nucleotides = 127
+oxrna_export = false
+pair_source = "dot-bracket"
+patched = true
+stem_pairs = 40
+strands = [127]
+template_fit_rms_max_A = 0.473
+template_fit_rms_median_A = 0.0506

@@ -1,0 +1,8 @@
+# Kissing-loop roles for ZigZag-B-4X, written by RNAtwine.
+# close: the halves pair with each other on the tile. open: left free.
+# join: a connector to another copy (free on a lone tile).
+# A loop not listed takes the default rule (loop_roles_default).
+[loops]
+"1" = "join"   # halves drawn 43.8 nm apart
+"2" = "join"   # halves drawn 47.6 nm apart
+"3" = "join"   # halves drawn 52.8 nm apart

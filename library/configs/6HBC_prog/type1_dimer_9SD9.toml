@@ -1,0 +1,21 @@
+# Setup 'type1_dimer_9SD9' for 6HBC_prog (Publised_Set reference library, 2026-10-13).
+# Fig. 3a (fig_multimers row a): type-1 dimer, two copies swapped reciprocally through loop 5, against
+# PDB 9SD9 (2'-F); Table 1 also scores it against 9ZC8 (5mC). The conformer search picks the stacking state.
+# Source: RNAtwine_manuscript/data/experimental_set_2026-10-10/configs/6hbc_type1_dimer.toml (= assembly_configs/6hbc_type1_dimer.toml).
+# 2026-10-10 build: E 566.128752 (facing offset 4.0 nm kept; 3.0 nm 566.161180, 5.0 nm 566.169658),
+# grad ratio 2.2e-8 (abnormal label), 0 hard clashes, 10/10; C1' rms 1.514 nm to 9SD9 (per copy 1.191; placed 5.033).
+# Loop 5 is drawn closed (0.6 nm), so it keeps 'close' under every rule; the assembly joins it across copies.
+# Runs as: rnatwine relax <design>.dat --config <this file>  (app: Assemble > saved setups).
+# Flags not listed are the adopted set of the binary that runs it.
+
+[assembly]
+copies = 2
+[[assembly.join]]
+a = { copy = 0, site = "5" }
+b = { copy = 1, site = "5" }
+[[assembly.join]]
+a = { copy = 1, site = "5" }
+b = { copy = 0, site = "5" }
+
+[loops]
+"1" = "close"   # the clasp, drawn 4.148 nm apart: within the 4.15 nm 'ask' limit by 0.002 nm, so stated

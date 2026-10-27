@@ -1,0 +1,7 @@
+>8BU8_2PXT_int
+Sequence:
+GUUACUCACCUCUUCGGAGAAAACGGUCCGAGCGUGGUUCGCCACUAAAAUACCGUUUUGGCCUGAAUGUGUCUGGUCCUUCCGCAGCCGUUUGAUGAGUUCGCUCAUCAUAGCGGGCUUACCAAACAGUUCGCUGCCACCGUGCGGAAGCAGUUUCGACUGAUAGAUCACGGUGGGACUAUUCGUAGUCUUUGGUGAGCUCGUUACGUUUCUUCGGAAACGAACGGCUGAUCUAUGACCAGAUGUAUUCAGGCCGUGAGUAACGUCGCCGUACAUCUUCGGAUGUAGCGUCCCUAUUUUACAAACUUCGGUUUGGCUCGGAGGGACGCAGCAGGGUUCGCCCUGCUCGGCGAC
+Structure:
+((((((((((((....)))((((((((......((((....))))......))))))))(((((((((((((((((((......(((((((((((((((....)))))))(((((.(((.(((((((((....)))((((((((......((((....))))......))))))))(((((....))))))))))).))).)))))((((((....))))))))))))))......))))))))))))))))))))))))))))(((((((((((((....))))))((((((((......(((((....)))))......))))))))(((((((....))))))))))))))
+Pseudoknots info:
+{}

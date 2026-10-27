@@ -1,0 +1,26 @@
+# RA tectosquare: copies 0-3 = RA-A, RA-B, RA-C, RA-D; KL joins only
+# run design (copy 0): designs/RA_A/RA_A.dat
+[assembly]
+copies = 4
+[[assembly.join]]
+a = { copy = 1, site = "K5" }
+b = { copy = 0, site = "K3" }
+[[assembly.join]]
+a = { copy = 2, site = "K5" }
+b = { copy = 1, site = "K3" }
+[[assembly.join]]
+a = { copy = 3, site = "K5" }
+b = { copy = 2, site = "K3" }
+[[assembly.join]]
+a = { copy = 0, site = "K5" }
+b = { copy = 3, site = "K3" }
+[[assembly.copy]]
+copy = 1
+design = "../../designs/RA_B/RA_B.dat"
+[[assembly.copy]]
+copy = 2
+design = "../../designs/RA_C/RA_C.dat"
+[[assembly.copy]]
+copy = 3
+design = "../../designs/RA_D/RA_D.dat"
+# one model (2026-10-19): the adopted flags; the three M2 overrides removed

@@ -1,0 +1,7 @@
+>LZB13
+Sequence:
+GGAUAUUCACGGAGGCACUGCUGGACUCUGAAGCCUCCACGGAGUUCAGCAGGUGAGUAUCCCGGUAUUUGUCGCGAGCACUGUCUUGAUCUGAAGCUCGCACGGAUCGAGACAGGACAAGUACCG
+Structure:
+(((((((((([[[[[[.(((((((((((((..]]]]]].)))))))))))))))))))))))((((((((((([[[[[[.(((((((((((((..]]]]]].))))))))))))))))))))))))
+Pseudoknots info:
+{'1': {'ind_fwd': [(10, 15)], 'ind_rev': [(32, 37)], 'dE': 1.0}, '2': {'ind_fwd': [(73, 78)], 'ind_rev': [(95, 100)], 'dE': 1.0}}
