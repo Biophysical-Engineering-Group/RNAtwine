@@ -274,7 +274,7 @@ pub fn walk_one_more(
         (c * copy_nt..(c + 1) * copy_nt).map(|i| chain.row(i)).collect()
     };
     let (last, before) = (block(m - 1), block(m - 2));
-    let (r, t) = rnatwine_core::solve::klregister::kabsch(&before, &last);
+    let (r, t) = rnatwine_core::linalg::rigid_align(&before, &last);
     let carried: Vec<Vec3> = last.iter().map(|&p| add(mat_vec(&r, p), t)).collect();
     let axis = rotation_axis(&r).unwrap_or_else(|| {
         normalized(sub(mean(&carried), mean(&last)), 1e-12).unwrap_or([0.0, 0.0, 1.0])

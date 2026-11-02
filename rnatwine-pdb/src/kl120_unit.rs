@@ -10,9 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rnatwine_core::analysis::helixfit::kabsch;
 use rnatwine_core::geom::{dist, Vec3};
 use rnatwine_core::io::pyfurnace_pk::KissingLoop;
+use rnatwine_core::linalg::{rigid_align, rigid_fit};
 use rnatwine_core::model::build::RelaxationCase;
 use rnatwine_core::model::kissing_loop::KL_STEM_MAX_GAP;
 use rnatwine_core::model::kl120_motif::{KL120_MOTIF_COM_SITES_NM, N_BP, N_SITES};
@@ -86,7 +86,7 @@ pub fn kl120_unit() -> Result<Kl120Unit> {
     // written as the deposit's core.
     let rest: Vec<Vec3> =
         KL120_MOTIF_COM_SITES_NM.iter().map(|p| [10.0 * p[0], 10.0 * p[1], 10.0 * p[2]]).collect();
-    let (r, t, _) = kabsch(&rest, &out.sites);
+    let (r, t) = rigid_align(&rest, &out.sites);
     out.sites = rest.iter().map(|&p| xform(&r, t, p)).collect();
     Ok(out)
 }
@@ -184,7 +184,7 @@ pub fn place_halves(
         }
         let src: Vec<Vec3> = sel.iter().map(|&(s, _)| unit.sites[s]).collect();
         let dst: Vec<Vec3> = sel.iter().map(|&(_, nt)| at[nt]).collect();
-        let (r, t, e) = kabsch(&src, &dst);
+        let (r, t, e) = rigid_fit(&src, &dst);
         rms[h] = e;
         for &(s, nt) in &sel {
             let placed: Residue =
@@ -315,7 +315,7 @@ pub fn core_rms(unit: &Kl120Unit, residues: &[Residue]) -> Option<f64> {
             q.push(*atom(&unit.residues[s], name)?);
         }
     }
-    Some(kabsch(&p, &q).2)
+    Some(rigid_fit(&p, &q).2)
 }
 
 #[cfg(test)]

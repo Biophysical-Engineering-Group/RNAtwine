@@ -565,7 +565,7 @@ pub fn lattice_start_spread(
             continue;
         }
         let ca: Vec<Vec3> = (0..l).map(|i| placed.row(ka * l + i)).collect();
-        let (rm, _, _) = crate::analysis::helixfit::kabsch(&c0, &ca);
+        let (rm, _) = crate::linalg::rigid_align(&c0, &ca);
         let dg = sub3(cen(kb), cen(ka));
         let d = [
             rm[0][0] * dg[0] + rm[1][0] * dg[1] + rm[2][0] * dg[2],

@@ -44,9 +44,7 @@ fn unit_c1() -> Vec<Vec3> {
 
 /// Kabsch RMSD of two equal-length C1' sets, Angstrom.
 fn fit_rmsd(a: &[Vec3], b: &[Vec3]) -> f64 {
-    let (r, t, rms) = kabsch(a, b);
-    let _ = (r, t);
-    rms
+    rnatwine_core::linalg::rigid_fit(a, b).2
 }
 
 #[test]

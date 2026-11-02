@@ -26,188 +26,6 @@ pub const K_POSE: f64 = K_REGISTER;
 /// rung, not the first, to distinguish a hinge from a formed loop.
 pub const CLOSED_FACTOR: f64 = 1.6;
 
-/// Rotation `R` and translation `c` placing template `p` onto target `q`.
-///
-/// Applies a `sign(det)` reflection fix so the result is a proper rotation,
-/// not a mirror; returns row-major `R` such that `p @ R.T + c` matches `q`.
-#[must_use]
-pub fn kabsch(p: &[[f64; 3]], q: &[[f64; 3]]) -> ([[f64; 3]; 3], [f64; 3]) {
-    let n = p.len() as f64;
-    let mut pc = [0.0; 3];
-    let mut qc = [0.0; 3];
-    for (a, b) in p.iter().zip(q) {
-        for d in 0..3 {
-            pc[d] += a[d];
-            qc[d] += b[d];
-        }
-    }
-    for d in 0..3 {
-        pc[d] /= n;
-        qc[d] /= n;
-    }
-
-    // H = (P - pc)^T (Q - qc)
-    let mut h = [[0.0; 3]; 3];
-    for (a, b) in p.iter().zip(q) {
-        for i in 0..3 {
-            for j in 0..3 {
-                h[i][j] += (a[i] - pc[i]) * (b[j] - qc[j]);
-            }
-        }
-    }
-
-    let (u, _s, vt) = svd3(h);
-    // d = sign(det(Vt.T @ U.T)); R = Vt.T @ diag(1,1,d) @ U.T
-    let vtt = transpose3(vt);
-    let ut = transpose3(u);
-    let d = det3(matmul3(vtt, ut)).signum();
-    let dmat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, d]];
-    let r = matmul3(matmul3(vtt, dmat), ut);
-
-    // c = qc - R @ pc
-    let mut c = [0.0; 3];
-    for i in 0..3 {
-        c[i] = qc[i] - (r[i][0] * pc[0] + r[i][1] * pc[1] + r[i][2] * pc[2]);
-    }
-    (r, c)
-}
-
-/// Apply a Kabsch `(R, c)` to one row: `p @ R.T + c`.
-#[inline]
-#[must_use]
-fn apply_rc(r: &[[f64; 3]; 3], c: &[f64; 3], p: [f64; 3]) -> [f64; 3] {
-    [
-        r[0][0] * p[0] + r[0][1] * p[1] + r[0][2] * p[2] + c[0],
-        r[1][0] * p[0] + r[1][1] * p[1] + r[1][2] * p[2] + c[1],
-        r[2][0] * p[0] + r[2][1] * p[1] + r[2][2] * p[2] + c[2],
-    ]
-}
-
-fn transpose3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let mut o = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            o[i][j] = m[j][i];
-        }
-    }
-    o
-}
-
-fn matmul3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let mut o = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            o[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
-        }
-    }
-    o
-}
-
-fn det3(m: [[f64; 3]; 3]) -> f64 {
-    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-}
-
-/// A 3x3 SVD `A = U S V^T`, returning `(U, S, V^T)`.
-///
-/// Singular values come back sorted descending with `U`/`V` columns permuted
-/// to match.
-#[must_use]
-pub fn svd3(a: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [f64; 3], [[f64; 3]; 3]) {
-    // Work on columns of `w` (= A V), accumulating V.
-    let mut w = a;
-    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-
-    let col = |m: &[[f64; 3]; 3], j: usize| [m[0][j], m[1][j], m[2][j]];
-    let dotc = |m: &[[f64; 3]; 3], i: usize, j: usize| {
-        m[0][i] * m[0][j] + m[1][i] * m[1][j] + m[2][i] * m[2][j]
-    };
-
-    // 30 sweeps is far past convergence for 3x3 and keeps cost trivially bounded.
-    for _ in 0..30 {
-        let mut off = 0.0_f64;
-        for (i, j) in [(0usize, 1usize), (0, 2), (1, 2)] {
-            let alpha = dotc(&w, i, i);
-            let beta = dotc(&w, j, j);
-            let gamma = dotc(&w, i, j);
-            off = off.max(gamma.abs());
-            if gamma.abs() < 1e-300 {
-                continue;
-            }
-            let zeta = (beta - alpha) / (2.0 * gamma);
-            let t = zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
-            let c = 1.0 / (1.0 + t * t).sqrt();
-            let s = c * t;
-            for row in 0..3 {
-                let (wi, wj) = (w[row][i], w[row][j]);
-                w[row][i] = c * wi - s * wj;
-                w[row][j] = s * wi + c * wj;
-                let (vi, vj) = (v[row][i], v[row][j]);
-                v[row][i] = c * vi - s * vj;
-                v[row][j] = s * vi + c * vj;
-            }
-        }
-        if off < 1e-18 {
-            break;
-        }
-    }
-
-    // Column norms are the singular values; sort descending.
-    let mut order = [0usize, 1, 2];
-    let norms = [
-        col(&w, 0).iter().map(|x| x * x).sum::<f64>().sqrt(),
-        col(&w, 1).iter().map(|x| x * x).sum::<f64>().sqrt(),
-        col(&w, 2).iter().map(|x| x * x).sum::<f64>().sqrt(),
-    ];
-    order.sort_by(|&i, &j| norms[j].partial_cmp(&norms[i]).unwrap_or(std::cmp::Ordering::Equal));
-
-    let mut s = [0.0; 3];
-    let mut u = [[0.0; 3]; 3];
-    let mut vv = [[0.0; 3]; 3];
-    for (k, &j) in order.iter().enumerate() {
-        s[k] = norms[j];
-        for row in 0..3 {
-            vv[row][k] = v[row][j];
-            u[row][k] = if norms[j] > 1e-150 { w[row][j] / norms[j] } else { 0.0 };
-        }
-    }
-    // Complete zero U columns via Gram-Schmidt so det(U) stays meaningful for the reflection fix.
-    for k in 0..3 {
-        if s[k] > 1e-150 {
-            continue;
-        }
-        let fixed: Vec<[f64; 3]> = (0..3)
-            .filter(|&j| j != k && s[j] > 1e-150)
-            .map(|j| [u[0][j], u[1][j], u[2][j]])
-            .chain(
-                // columns already completed in an earlier iteration of this loop
-                (0..k).filter(|&j| s[j] <= 1e-150).map(|j| [u[0][j], u[1][j], u[2][j]]),
-            )
-            .collect();
-        let mut filled = false;
-        for trial in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
-            let mut v = trial;
-            for f in &fixed {
-                let d = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
-                for i in 0..3 {
-                    v[i] -= d * f[i];
-                }
-            }
-            let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-            if n > 1e-8 {
-                for i in 0..3 {
-                    u[i][k] = v[i] / n;
-                }
-                filled = true;
-                break;
-            }
-        }
-        debug_assert!(filled, "three trial axes cannot all lie in a 2-plane");
-    }
-    (u, s, transpose3(vv))
-}
-
 /// Template geometry from a CLOSED loop, plus the loops needing it.
 ///
 /// The template is a formed loop's own 12-nucleotide arrangement, never an
@@ -472,15 +290,19 @@ impl KLRegisterTerm {
         self.groups.is_empty()
     }
 
-    /// Template placed on the current loop by a single optimal Kabsch fit.
+    /// Template placed on the current loop by a single optimal rigid fit
+    /// ([`crate::linalg::rigid_align`], least squares over the loop's sites).
     ///
     /// Must stay a single optimal fit: [`Self::energy_gradient`] drops
     /// `dtarget/dpos` via the envelope theorem, which requires optimality.
     #[must_use]
     pub fn targets(&self, pos: &Positions, n: usize) -> Vec<[f64; 3]> {
         let x: Vec<[f64; 3]> = self.groups[n].iter().map(|&i| pos.row(i)).collect();
-        let (r, c) = kabsch(&self.templates[n], &x);
-        self.templates[n].iter().map(|&p| apply_rc(&r, &c, p)).collect()
+        let (r, c) = crate::linalg::rigid_align(&self.templates[n], &x);
+        self.templates[n]
+            .iter()
+            .map(|&p| crate::linalg::add(crate::linalg::mat_vec(&r, p), c))
+            .collect()
     }
 
     /// Per-loop pose deviation from the template, in Angstrom.
@@ -667,8 +489,8 @@ impl KLPoseTerm {
     #[must_use]
     pub fn target_b(&self, pos: &Positions, n: usize) -> Vec<[f64; 3]> {
         let x: Vec<[f64; 3]> = self.half_a[n].iter().map(|&i| pos.row(i)).collect();
-        let (r, c) = kabsch(&self.t_a[n], &x);
-        self.t_b[n].iter().map(|&p| apply_rc(&r, &c, p)).collect()
+        let (r, c) = crate::linalg::rigid_align(&self.t_a[n], &x);
+        self.t_b[n].iter().map(|&p| crate::linalg::add(crate::linalg::mat_vec(&r, p), c)).collect()
     }
 
     /// Per-loop half-to-half pose deviation, in Angstrom.

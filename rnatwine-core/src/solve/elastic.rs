@@ -1132,11 +1132,19 @@ where
     // Scatter the free coordinates into a full position array, leaving the fixed
     // rows at their held values.
     let mut work = pos.clone();
+    let mut seen = pos.clone();
     let res = {
         let free_ref = &free;
         let work_ref = &mut work;
+        // The positions the shape stop superposes: every site, the fixed ones where they are held.
+        let mut shape = |x: &[f64]| -> Vec<crate::geom::Vec3> {
+            for (k, &i) in free_ref.iter().enumerate() {
+                seen.set_row(i, [x[k * 3], x[k * 3 + 1], x[k * 3 + 2]]);
+            }
+            seen.rows().collect()
+        };
         model.with_evaluator(|eval| {
-            crate::solve::lbfgs::minimize_observed(
+            crate::solve::lbfgs::minimize_shaped(
                 |x: &[f64], g: &mut [f64]| {
                     for (k, &i) in free_ref.iter().enumerate() {
                         work_ref.set_row(i, [x[k * 3], x[k * 3 + 1], x[k * 3 + 2]]);
@@ -1152,6 +1160,7 @@ where
                 &x0,
                 opt,
                 obs,
+                Some(&mut shape),
             )
         })
     };
@@ -1198,8 +1207,15 @@ where
     let res = {
         let work_ref = &mut work;
         let mut seen = Expanded { sym, outer: obs, full: pos.clone() };
+        // The shape stop superposes the whole assembly, so a copy turning about an axis other
+        // than the symmetry's still reads as a change of shape.
+        let mut full = pos.clone();
+        let mut shape = |x: &[f64]| -> Vec<crate::geom::Vec3> {
+            sym.expand(x, &mut full);
+            full.rows().collect()
+        };
         model.with_evaluator(|eval| {
-            crate::solve::lbfgs::minimize_observed(
+            crate::solve::lbfgs::minimize_shaped(
                 |x: &[f64], g: &mut [f64]| {
                     sym.expand(x, work_ref);
                     let out = eval(work_ref);
@@ -1209,6 +1225,7 @@ where
                 &x0,
                 opt,
                 &mut seen,
+                Some(&mut shape),
             )
         })
     };

@@ -40,7 +40,7 @@ Every `relax` prints a report. A result is these four lines together, never ener
 | report line | meaning |
 |---|---|
 | `energy` | elastic energy, pN·nm; comparable only between runs of the same design under the same model (flags) |
-| `grad ratio` | **the convergence test: below 6e-5 is converged.** The `termination` label (`converged`, `iteration_cap`, `abnormal`) is unreliable on its own: `abnormal` often appears on converged runs, and a run can say `converged` and still stall |
+| `grad ratio` | **the convergence test: below 6e-5 is converged.** The `termination` label (`converged`, `iteration_cap`, `settled`, `abnormal`) is unreliable on its own: `abnormal` often appears on converged runs, a run can say `converged` and still stall, and `settled` (the shape moved < 0.025 nm over the last 20000 iterations, from 100k on) is not a minimum |
 | `hard clashes` | nucleotide contacts closer than 0.45 nm (`close contacts` counts 0.45–0.60 nm) |
 | `KL formed` | kissing loops closed / total. A twist-register test, not a distance test: the per-loop lines give each loop's gap and twist error |
 

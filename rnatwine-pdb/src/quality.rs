@@ -231,17 +231,7 @@ pub fn c1_rms(a: &[Residue], b: &[Residue]) -> Option<f64> {
     if p.len() < 3 {
         return None;
     }
-    let (r, c) = rnatwine_core::solve::klregister::kabsch(&p, &q);
-    let s: f64 = p
-        .iter()
-        .zip(&q)
-        .map(|(x, y)| {
-            let z: Vec3 =
-                std::array::from_fn(|k| r[k][0] * x[0] + r[k][1] * x[1] + r[k][2] * x[2] + c[k]);
-            d(z, *y).powi(2)
-        })
-        .sum();
-    Some((s / p.len() as f64).sqrt())
+    Some(rnatwine_core::linalg::rigid_fit(&p, &q).2)
 }
 
 impl Quality {

@@ -558,13 +558,7 @@ impl Forward<'_, '_> {
         } else {
             &[]
         };
-        let c = self.outer.on_iterate(&lbfgs::Progress {
-            n_iter: p.n_iter,
-            n_fev: p.n_fev,
-            energy: p.energy,
-            grad_inf: p.grad_inf,
-            x,
-        });
+        let c = self.outer.on_iterate(&lbfgs::Progress { x, ..*p });
         if c == lbfgs::Control::Stop {
             self.cancelled = true;
         }
@@ -607,7 +601,11 @@ pub fn relax_dombend_q_observed(
         let e0 = model.energy_gradient_via(&q0, eval).0;
         let mut work = q0.clone();
         let mut fwd = Forward { model, scales: &s, outer, cancelled: false };
-        let out = lbfgs::minimize_observed(
+        let mut shape = |z: &[f64]| -> Vec<crate::geom::Vec3> {
+            let q: Vec<f64> = z.iter().zip(&s).map(|(z, s)| z * s).collect();
+            model.positions(&q).rows().collect()
+        };
+        let out = lbfgs::minimize_shaped(
             |z: &[f64], g: &mut [f64]| {
                 for ((w, zi), si) in work.iter_mut().zip(z).zip(&s) {
                     *w = zi * si;
@@ -621,6 +619,7 @@ pub fn relax_dombend_q_observed(
             &z0,
             &opt,
             &mut fwd,
+            Some(&mut shape),
         );
         let res = match out {
             lbfgs::Outcome::Completed(r) => *r,
@@ -656,7 +655,7 @@ pub fn relax_dombend_q_observed(
 
 /// Iteration cap of one stage of the domain-bend drive: a cap, not a target, since upstream
 /// runs each stage to its own solver termination.
-pub const DOM_BEND_MAXITER: usize = 400_000;
+pub const DOM_BEND_MAXITER: usize = crate::solve::lbfgs::MAXITER;
 
 /// Iterations between two progress tests inside a stage. The test watches in flight (an
 /// [`crate::solve::lbfgs::Observer`]) because restarting the minimizer per block discards
@@ -697,6 +696,9 @@ pub enum StageExit {
     Stalled,
     /// The stage spent its iteration cap.
     Cap,
+    /// The shape stop fired ([`crate::solve::lbfgs::ShapeStop`]): the stage's shape stopped
+    /// changing short of a minimum.
+    Settled,
 }
 
 impl StageExit {
@@ -707,6 +709,7 @@ impl StageExit {
             Self::Solver => "solver",
             Self::Stalled => "stalled",
             Self::Cap => "cap",
+            Self::Settled => "settled",
         }
     }
 }
@@ -998,7 +1001,13 @@ fn run_stage(
     let gtol = Options::default().gtol;
     if !(block > 0 && stall_frac > 0.0 && block < maxiter) {
         let (res, q) = relax_dombend_q_observed(dm, Some(q_in), gtol, maxiter, outer)?;
-        let exit = if res.n_iter >= maxiter { StageExit::Cap } else { StageExit::Solver };
+        let exit = if res.termination == crate::model::Termination::Settled {
+            StageExit::Settled
+        } else if res.n_iter >= maxiter {
+            StageExit::Cap
+        } else {
+            StageExit::Solver
+        };
         return Some(StageRun {
             res,
             q,
@@ -1042,7 +1051,11 @@ fn run_stage(
                 trace: Vec::new(),
             };
             let mut work = q0.clone();
-            let out = lbfgs::minimize_observed(
+            let mut shape = |z: &[f64]| -> Vec<crate::geom::Vec3> {
+                let q: Vec<f64> = z.iter().zip(&s).map(|(z, s)| z * s).collect();
+                dm.positions(&q).rows().collect()
+            };
+            let out = lbfgs::minimize_shaped(
                 |z: &[f64], g: &mut [f64]| {
                     for ((w, zi), si) in work.iter_mut().zip(z).zip(&s) {
                         *w = zi * si;
@@ -1056,11 +1069,18 @@ fn run_stage(
                 &z0,
                 &opt,
                 &mut watch,
+                Some(&mut shape),
             );
             let (z, n_iter, n_fev, exit, msg, ok) = match out {
                 lbfgs::Outcome::Completed(r) => {
                     let hit = r.n_iter >= maxiter;
-                    let e = if hit { StageExit::Cap } else { StageExit::Solver };
+                    let e = if r.exit == lbfgs::Exit::Settled {
+                        StageExit::Settled
+                    } else if hit {
+                        StageExit::Cap
+                    } else {
+                        StageExit::Solver
+                    };
                     (r.x, r.n_iter, r.n_fev, e, r.exit.message(), r.exit.success())
                 }
                 lbfgs::Outcome::Cancelled { .. } if watch.fwd.cancelled => return None,

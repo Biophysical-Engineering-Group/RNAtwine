@@ -129,8 +129,8 @@ fn percentile(v: &mut [f64], q: f64) -> f64 {
 
 /// Half-to-half rotation of `x` against `reference`, degrees.
 fn half_bend(x: &[Vec3], reference: &[Vec3]) -> f64 {
-    use crate::analysis::helixfit::kabsch;
     use crate::geom::{dot, sub};
+    use crate::linalg::rigid_align;
     use crate::linalg::{add, mat_vec, mean};
     let c = mean(reference);
     let long = crate::linalg::svd_right_centred(reference).0[0];
@@ -141,9 +141,9 @@ fn half_bend(x: &[Vec3], reference: &[Vec3]) -> f64 {
     if pick(reference, true).len() < 3 || pick(reference, false).len() < 3 {
         return f64::NAN;
     }
-    let (r1, t1, _) = kabsch(&pick(x, true), &pick(reference, true));
+    let (r1, t1) = rigid_align(&pick(x, true), &pick(reference, true));
     let xa: Vec<Vec3> = x.iter().map(|&p| add(mat_vec(&r1, p), t1)).collect();
-    let (r2, _, _) = kabsch(&pick(&xa, false), &pick(reference, false));
+    let (r2, _) = rigid_align(&pick(&xa, false), &pick(reference, false));
     ((r2[0][0] + r2[1][1] + r2[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees()
 }
 
@@ -318,7 +318,7 @@ pub fn score_lattice(
         Some(fr) => {
             let mut dev: Vec<f64> = inner
                 .iter()
-                .map(|&k| crate::analysis::helixfit::kabsch(&tile(pos, k, l), fr).2 * 10.0)
+                .map(|&k| crate::linalg::rigid_fit(&tile(pos, k, l), fr).2 * 10.0)
                 .collect();
             let mut bend: Vec<f64> = inner
                 .iter()

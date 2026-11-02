@@ -18,7 +18,6 @@
 //!
 //! Long-form notes: docs/assembly.md
 
-use crate::analysis::helixfit::kabsch;
 use crate::geom::{Positions, Vec3};
 use crate::linalg::{add, mat_vec, Mat3};
 use crate::{Error, Result};
@@ -199,8 +198,7 @@ pub fn four_way_junctions(
 
 /// The rigid motion `x -> R x + t` putting the pose `from` onto the pose `to`.
 fn fit(from: &[Vec3], to: &[Vec3]) -> (Mat3, Vec3) {
-    let (r, t, _) = kabsch(from, to);
-    (r, t)
+    crate::linalg::rigid_align(from, to)
 }
 
 /// Put junction `j` of the configuration `com` (and its orientation vectors `a1`, `a3`, when
@@ -228,7 +226,7 @@ pub fn pivot(
     let mut worst = 0.0_f64;
     for k in (0..4).filter(|&k| k != j.anchor) {
         let target = place(pose(src(k)));
-        let (r, t, rms) = kabsch(&pose(k), &target);
+        let (r, t, rms) = crate::linalg::rigid_fit(&pose(k), &target);
         worst = worst.max(rms);
         moves.push((k, r, t));
     }

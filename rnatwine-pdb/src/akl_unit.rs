@@ -9,9 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rnatwine_core::analysis::helixfit::kabsch;
 use rnatwine_core::geom::dist;
 use rnatwine_core::io::pyfurnace_pk::{KissingLoop, UnpairedKl};
+use rnatwine_core::linalg::{rigid_align, rigid_fit};
 use rnatwine_core::model::build::RelaxationCase;
 use rnatwine_core::model::Strands;
 
@@ -182,7 +182,7 @@ pub fn akl_template(lib: &BTreeMap<char, Residue>) -> Result<(Vec<Residue>, f64)
             "the aKL half-unit asset carries too few core sugar atoms to rebuild the core".into(),
         ));
     }
-    let (r, t, rmsd) = kabsch(&src, &dst);
+    let (r, t, rmsd) = rigid_fit(&src, &dst);
     for k in 0..AKL_CORE_NT {
         res[AKL_IDX_CORE_FIRST + k] =
             ideal[k].iter().map(|(n, v)| (n.clone(), xform(&r, t, *v))).collect();
@@ -215,7 +215,7 @@ pub fn thread_base(
     if src.len() < 3 {
         return None;
     }
-    let (r, t, _) = kabsch(&src, &dst);
+    let (r, t) = rigid_align(&src, &dst);
     Some(
         mon.iter()
             .map(|(name, v)| {
@@ -449,7 +449,7 @@ pub fn place_akl_units(
             rep.skipped_unplaced_flank.push(s.key.clone());
             continue;
         }
-        let (r, t, rmsd) = kabsch(&src, &dst);
+        let (r, t, rmsd) = rigid_fit(&src, &dst);
 
         let mut emitted: Vec<(usize, Residue)> = Vec::with_capacity(AKL_LOOP_NT);
         for (k, nt) in s.emitted().enumerate() {

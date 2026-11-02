@@ -119,6 +119,8 @@ pub struct Progress {
     /// **Infinity** norm of the gradient — the same norm the final report uses,
     /// so a reader is not comparing two different quantities.
     pub grad_inf: f64,
+    /// The last shape test's rms change over its window, nm (`lbfgs::ShapeStop`).
+    pub shape_change_nm: Option<f64>,
 }
 
 pub enum SolveOutcome {
@@ -537,6 +539,7 @@ impl Observer for WorkerObserver {
                 n_fev: p.n_fev,
                 energy: p.energy,
                 grad_inf: p.grad_inf,
+                shape_change_nm: p.shape_change_nm,
             });
         }
         if p.n_iter.is_multiple_of(self.every) && !p.x.is_empty() {
@@ -2152,8 +2155,15 @@ pub fn solve_with_progress_from(
             let t = t0.elapsed().as_secs_f64();
             if t - last >= every_s {
                 last = t;
+                let shape = p.shape_change_nm.map_or(String::new(), |d| {
+                    format!(
+                        "   shape moved {d:.3} nm / {}",
+                        rnatwine_core::solve::lbfgs::SETTLE_WINDOW
+                    )
+                });
                 eprintln!(
-                    "progress          {:>7.0} s   iteration {:>7}   energy {:>16.6}   |g| {:.2e}",
+                    "progress          {:>7.0} s   iteration {:>7}   energy {:>16.6}   |g| \
+                     {:.2e}{shape}",
                     t, p.n_iter, p.energy, p.grad_inf
                 );
             }
@@ -2329,19 +2339,7 @@ pub fn copies_alike(pos: &Positions, copies: usize, copy_nt: usize) -> bool {
     let first = block(0);
     (1..copies).all(|c| {
         let other = block(c);
-        let (r, t) = rnatwine_core::solve::klregister::kabsch(&other, &first);
-        let ss: f64 = other
-            .iter()
-            .zip(&first)
-            .map(|(x, y)| {
-                (0..3)
-                    .map(|k| {
-                        (r[k][0] * x[0] + r[k][1] * x[1] + r[k][2] * x[2] + t[k] - y[k]).powi(2)
-                    })
-                    .sum::<f64>()
-            })
-            .sum();
-        (ss / copy_nt as f64).sqrt() <= COPIES_ALIKE_NM
+        rnatwine_core::linalg::rigid_fit(&other, &first).2 <= COPIES_ALIKE_NM
     })
 }
 

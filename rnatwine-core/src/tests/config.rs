@@ -41,8 +41,8 @@ fn the_adopted_config_parses_to_the_adopted_effective_values() {
     assert_eq!(c.flags.propeller_scale, 0.15);
     assert_eq!(c.flags.k_diagonal_bend, Some(8065.0));
     assert!((c.flags.k_stack_scale - 4.0).abs() < 1e-15);
-    // From the defaults.
-    assert_eq!(c.flags.plain_maxiter, 400_000);
+    // The 4M ceiling (step K; the shape stop ends most solves well before it).
+    assert_eq!(c.flags.plain_maxiter, 4_000_000);
     assert_eq!(c.run.trials, Some(1));
 }
 

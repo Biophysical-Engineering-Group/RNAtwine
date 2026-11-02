@@ -77,14 +77,12 @@ its bend, twist and groove phase against a target fragment. Distinct from
 ### `analysis/report.rs`: the report checks
 
 - `check` assesses a relaxation against the built structure. `termination` is `converged`,
-  `iteration_cap` or `abnormal`; only the first counts as converged. `twist_reference`
+  `iteration_cap`, `settled`, `stalled` or `abnormal`; only the first counts as converged. `twist_reference`
   supplies a measured twist profile, else `KL_REFERENCE_TWIST_DEG`. Whether a loop was
   already closed in the export uses its **worst** rung, never the mean
   (`KL_WAS_CLOSED_MAX_NM`).
-- `kabsch_align` superposes with reflection corrected, centring `mobile`, rotating, then
-  adding `target`'s centroid. `kabsch_rotation_pub` is `R = Vᵀ diag(1, 1, d) Uᵀ`,
-  `d = sign(det(Vᵀ Uᵀ))`, with V from the SVD of `H` and U from the SVD of `Hᵀ`: the shortcut
-  `u_k = H v_k / sigma_k` loses orthonormality when `H` is near-singular.
+- Displacement and RMSD from built superpose the relaxed structure on the built one with
+  `linalg::align_onto`, the one superposition ([numerics.md](numerics.md#superposition)).
 - `local_rotations` gives each nucleotide the Kabsch rotation of its neighbourhood
   (`window` backbone neighbors either side plus its partner's window; identity below three
   neighbors). Orientation vectors are not derivable from positions but transform with the
@@ -301,7 +299,8 @@ splayed, partly zipped loop as closed.
 - **Termination.** `abnormal` after zero iterations carries no `ITERATION LIMIT` text.
   `Termination::classify` reads the gradient first: `converged` is |g|_inf at or below the
   gradient stop (`lbfgs::GRAD_STOP_PN`, 1e-3 pN) at exit, whatever the exit; above it the
-  label is the exit's (`iteration_cap`, `stalled`, `abnormal`) ([numerics.md](numerics.md)).
+  label is the exit's (`iteration_cap`, `settled`, `stalled`, `abnormal`)
+  ([numerics.md](numerics.md)).
 
 ### `model/motif_rest.rs`: template-consistent motif rests
 
@@ -1825,7 +1824,7 @@ out of register can even lower rung energy. Judge these terms on twist and half-
 never on gap.
 
 - **`KLRegisterTerm`** fits a formed loop's 12-nucleotide pose onto the whole unit by one optimal
-  Kabsch fit (`targets`) and restrains harmonically toward it. The gradient is the plain
+  rigid fit (`targets`, `linalg::rigid_align`) and restrains harmonically toward it. The gradient is the plain
   `k (x - target)`: the derivative through the optimal `R`, `c` vanishes by the envelope theorem,
   which holds only because the fit is optimal. Do not average two half-anchored fits (that breaks
   the envelope theorem and the analytic gradient) and do not weight interface points (the fit
@@ -1835,7 +1834,8 @@ never on gap.
   feeling the restraint, with an elementary exact gradient (a `1e-12` guard per length). A
   one-sided form (anchor one half by Kabsch, restrain the other) puts zero force on the anchored
   half, and its analytic gradient on that half is wrong, since the fit is the argmin of the
-  half-A residual, not of this energy. Twist is not restrained (closed-loop twist varies too
+  half-A residual, not of this energy. `target_b`, which places half B by the fit of half A
+  (`linalg::rigid_align`), is read only for the deviation angle `dev_ang`. Twist is not restrained (closed-loop twist varies too
   widely).
 - **Templates** (`register_templates`, `RegisterTemplates`): `closed_factor` selects credible
   template sources and must not exclude any loop from restraint; every loop of 4 or more pairs is
@@ -1846,11 +1846,8 @@ never on gap.
   family it is the motif's (`register_templates_fixed`).
 - `K_REGISTER` = 30 pN/nm per nucleotide, scaled by 8.0 to 240; `K_POSE` = `K_REGISTER` so neither
   dominates, scaled by 2.0 to 60.
-- `svd3` is a one-sided Jacobi SVD (squaring into `AᵀA` halves precision on small singular values,
-  where a near-degenerate template lives), sorted descending. A zero `U` column is completed by
-  Gram-Schmidt against a trial basis (a cross product fails for rank 1), so `det(U)` stays
-  meaningful for the reflection fix in `kabsch`, which returns a proper rotation: a mirrored target
-  must not be satisfied at zero energy.
+- Both fits are `linalg::rigid_align`, which returns a proper rotation: a mirrored target must not
+  be satisfied at zero energy.
 
 ### `propeller.rs`: crossover propeller
 

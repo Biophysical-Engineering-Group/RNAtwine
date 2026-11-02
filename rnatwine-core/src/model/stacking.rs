@@ -920,7 +920,7 @@ pub fn seated_frame(
     joints: &[DuplexJoint],
     layout: &crate::model::assembly::CopyLayout,
 ) -> Option<Positions> {
-    use crate::analysis::helixfit::kabsch;
+    use crate::linalg::rigid_align;
     use crate::linalg::{add, mat_vec};
     type Pose = ([[f64; 3]; 3], Vec3);
     if layout.is_empty() {
@@ -955,10 +955,10 @@ pub fn seated_frame(
         // Seat the unposed copy's half onto the duplex the posed copy's half carries.
         let seat = |from: &[usize], tf: &[Vec3], to: &[usize], tt: &[Vec3], pf: &Pose| {
             let local: Vec<Vec3> = from.iter().map(|&n| apply(pf, pos.row(n))).collect();
-            let (r1, t1, _) = kabsch(tf, &local);
+            let (r1, t1) = rigid_align(tf, &local);
             let target: Vec<Vec3> = tt.iter().map(|&v| add(mat_vec(&r1, v), t1)).collect();
             let mine: Vec<Vec3> = to.iter().map(|&n| pos.row(n)).collect();
-            let (r2, t2, _) = kabsch(&mine, &target);
+            let (r2, t2) = rigid_align(&mine, &target);
             let off =
                 (0..3).flat_map(|a| (0..3).map(move |b| (a, b))).fold(0.0_f64, |m, (a, b)| {
                     m.max((r2[a][b] - if a == b { 1.0 } else { 0.0 }).abs())

@@ -134,3 +134,81 @@ fn a_fit_from_three_point_pairs_still_returns_a_rotation() {
     let d_out = norm(crate::geom::sub(m(src[0]), m(src[2])));
     assert!((d_src - d_out).abs() < 1e-9, "the fit deformed its input: {d_src} -> {d_out}");
 }
+
+#[test]
+fn align_onto_recovers_a_pure_rotation_exactly() {
+    // A 90 deg rotation about z, applied to a non-symmetric point set.
+    let target: [Vec3; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.3, 0.4, 1.7]];
+    let mobile: Vec<Vec3> = target.iter().map(|p| [-p[1], p[0], p[2]]).collect();
+    let back = align_onto(&mobile, &target);
+    for (i, (b, t)) in back.iter().zip(&target).enumerate() {
+        let d = norm(crate::geom::sub(*b, *t));
+        assert!(d < 1e-14, "vertex {i} off by {d}");
+    }
+}
+
+#[test]
+fn align_onto_never_reflects() {
+    // A mirrored copy cannot be superposed by a proper rotation, so the fit
+    // must leave residual rather than silently flipping handedness.
+    let target: [Vec3; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mir: Vec<Vec3> = target.iter().map(|p| [p[0], p[1], -p[2]]).collect();
+    let back = align_onto(&mir, &target);
+    let worst =
+        back.iter().zip(&target).map(|(b, t)| norm(crate::geom::sub(*b, *t))).fold(0.0, f64::max);
+    assert!(worst > 0.1, "a reflection was accepted as a rotation ({worst})");
+    let rms = (back
+        .iter()
+        .zip(&target)
+        .map(|(b, t)| {
+            let d = crate::geom::sub(*b, *t);
+            dot(d, d)
+        })
+        .sum::<f64>()
+        / 4.0)
+        .sqrt();
+    assert!((rigid_fit(&mir, &target).2 - rms).abs() < 1e-12, "the two helpers agree");
+}
+
+/// A proper rotation: orthonormal, determinant +1.
+fn is_rotation(r: &Mat3) -> bool {
+    (0..3).all(|i| {
+        (0..3).all(|j| {
+            let g: f64 = (0..3).map(|k| r[k][i] * r[k][j]).sum();
+            (g - f64::from(u8::from(i == j))).abs() < 1e-9
+        })
+    }) && (det(r) - 1.0).abs() < 1e-9
+}
+
+#[test]
+fn a_fit_of_too_few_or_collinear_points_is_still_a_rotation_and_still_exact() {
+    // What a call site handing in fewer than three points, or a straight run of them, gets:
+    // a proper rotation whose free part (about the line, or any axis) is arbitrary, carrying
+    // the points onto their targets as well as a rigid motion can.
+    let rot = rot_a_to_b([0.0, 0.0, 1.0], normalized([0.3, -0.7, 0.6], 0.0).unwrap());
+    let moved = |s: &[Vec3]| -> Vec<Vec3> {
+        s.iter().map(|&p| add(mat_vec(&rot, p), [1.0, 2.0, -0.5])).collect()
+    };
+    let empty: [Vec3; 0] = [];
+    let (r0, t0, e0) = rigid_fit(&empty, &empty);
+    assert!(is_rotation(&r0) && t0 == [0.0; 3] && e0.is_nan(), "no points: {r0:?} {t0:?} {e0}");
+    let one = [[0.4, -1.0, 2.0]];
+    let two = [[0.4, -1.0, 2.0], [1.4, -0.5, 2.5]];
+    let line: Vec<Vec3> =
+        (0..5).map(|k| [0.2 * k as f64, -0.1 * k as f64, 0.3 * k as f64]).collect();
+    // A line whose first fill direction (z) is not perpendicular to it, and one along z.
+    let line_xz: Vec<Vec3> = (0..4).map(|k| [0.6 * k as f64, 0.0, 0.8 * k as f64]).collect();
+    let line_z: Vec<Vec3> = (0..4).map(|k| [1.0, -2.0, 0.5 * k as f64]).collect();
+    // Three points span a plane only: one singular value is roundoff (local_rotations' windows
+    // at a strand end).
+    let three = [[0.0, 0.0, 0.0], [1.0, 0.2, 0.0], [0.3, 0.9, 0.1]];
+    let three_tilted = [[1.0, 2.0, 3.0], [1.7, 1.1, 2.4], [0.2, 2.9, 3.3]];
+    for src in
+        [&one[..], &two[..], &line[..], &line_xz[..], &line_z[..], &three[..], &three_tilted[..]]
+    {
+        let dst = moved(src);
+        let (r, _, e) = rigid_fit(src, &dst);
+        assert!(is_rotation(&r), "{} point(s): not a rotation {r:?}", src.len());
+        assert!(e < 1e-12, "{} point(s): residual {e}", src.len());
+    }
+}

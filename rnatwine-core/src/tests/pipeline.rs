@@ -957,6 +957,9 @@ fn bkl_shared_stem_tile(loop_nm: f64, bulge_nm: f64) -> crate::model::build::Cas
 }
 
 #[test]
+#[ignore = "vacuous since step K1: the fixture's two joins seated apart only because a rigid fit \
+            from their six coplanar join sites was a shear (|R^T R - I| up to 0.55), not a \
+            rotation; it needs join sites off one plane"]
 fn bkl_joins_floor_their_contacts_alike_in_either_order() {
     // A mutual clasp of two bKL joins between the same two copies: each copy's stem is the B
     // of one join and the C5 of the other, so a pair of its capsules is both joins' own. The

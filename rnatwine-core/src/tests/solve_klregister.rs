@@ -38,63 +38,6 @@ pub(super) fn two_loop_design() -> (Positions, Vec<KissingLoop>) {
 }
 
 #[test]
-fn svd3_reconstructs_and_is_orthonormal() {
-    let a = [[3.0, 1.0, -2.0], [0.5, 2.0, 4.0], [-1.0, 0.25, 1.5]];
-    let (u, s, vt) = svd3(a);
-    assert!(s[0] >= s[1] && s[1] >= s[2], "descending: {s:?}");
-    // U S V^T == A
-    let smat = [[s[0], 0.0, 0.0], [0.0, s[1], 0.0], [0.0, 0.0, s[2]]];
-    let rec = matmul3(matmul3(u, smat), vt);
-    for i in 0..3 {
-        for j in 0..3 {
-            assert!((rec[i][j] - a[i][j]).abs() < 1e-12, "{i},{j}");
-        }
-    }
-    // orthonormality
-    let uu = matmul3(transpose3(u), u);
-    let vv = matmul3(vt, transpose3(vt));
-    for i in 0..3 {
-        for j in 0..3 {
-            let want = f64::from(i == j);
-            assert!((uu[i][j] - want).abs() < 1e-12);
-            assert!((vv[i][j] - want).abs() < 1e-12);
-        }
-    }
-}
-
-#[test]
-fn svd3_handles_a_rank_deficient_matrix() {
-    // Coplanar points give rank-2 H; the zero U column must still be completed or det(U) = 0.
-    let a = [[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.5, 1.0, 0.0]];
-    let (u, s, _vt) = svd3(a);
-    assert!(s[1] < 1e-12 && s[2] < 1e-12, "rank 1: {s:?}");
-    assert!((det3(u).abs() - 1.0).abs() < 1e-10, "U stays orthonormal");
-}
-
-#[test]
-fn kabsch_recovers_a_known_rigid_motion_and_never_reflects() {
-    let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    // 40 deg about z, then a translation
-    let (c40, s40) = (40.0_f64.to_radians().cos(), 40.0_f64.to_radians().sin());
-    let rot = [[c40, -s40, 0.0], [s40, c40, 0.0], [0.0, 0.0, 1.0]];
-    let t = [0.3, -1.2, 4.0];
-    let q: Vec<[f64; 3]> = p.iter().map(|&x| apply_rc(&rot, &t, x)).collect();
-    let (r, c) = kabsch(&p, &q);
-    for (a, b) in p.iter().zip(&q) {
-        let got = apply_rc(&r, &c, *a);
-        for d in 0..3 {
-            assert!((got[d] - b[d]).abs() < 1e-10);
-        }
-    }
-    assert!((det3(r) - 1.0).abs() < 1e-10, "proper rotation, not a reflection");
-
-    // Mirrored target must not be fit via reflection - sign(det) fix forbids it.
-    let qm: Vec<[f64; 3]> = q.iter().map(|&x| [x[0], x[1], -x[2]]).collect();
-    let (rm, _cm) = kabsch(&p, &qm);
-    assert!((det3(rm) - 1.0).abs() < 1e-10);
-}
-
-#[test]
 fn every_loop_is_restrained_but_only_closed_ones_may_be_the_source() {
     let (pos, kls) = two_loop_design();
     let info = register_templates(&pos, &kls, KL_TARGET_NM, CLOSED_FACTOR, None, None);

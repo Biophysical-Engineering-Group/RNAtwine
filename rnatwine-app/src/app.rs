@@ -3969,8 +3969,9 @@ impl RnatwineApp {
         if r.termination != "converged" {
             ui.label(
                 RichText::new(
-                    "Termination is not 'converged'. Capped is not converged, and an \
-                     abnormal exit is suspect whatever the energy.",
+                    "Termination is not 'converged'. Capped is not converged, settled (the \
+                     shape stopped changing) is not a minimum, and an abnormal exit is suspect \
+                     whatever the energy.",
                 )
                 .color(ui_hex(palette::RED))
                 .small(),

@@ -6,6 +6,36 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **A shape stop for long solves, and a 4M ceiling (refactor step K2).** The shape stop (`lbfgs::ShapeStop`): from
+  iteration 100k of a solve on, every 20000 iterations its positions are superposed on those one window earlier, and a
+  solve whose shape moved less than 0.025 nm rms stops, labelled `settled` ("shape moved < 0.025 nm over the last 20000
+  iterations; NOT a minimum") everywhere a termination is reported (run summary, report, app, history, progress line).
+  The iteration ceiling is raised from 400k to 4M (`lbfgs::MAXITER`, the `plain_maxiter` default and
+  `configs/adopted.toml`, and the drive's `DOM_BEND_MAXITER`), so a solve that hit 400k now runs until its shape
+  settles or it converges. The threshold is chosen from a calibration at 0.01, 0.025 and 0.05 nm
+  ([docs/numerics.md](docs/numerics.md)).
+- **One superposition (refactor step K1).** Every rigid fit is `linalg::rigid_align` (`R·p + t`), with two thin
+  helpers, `linalg::rigid_fit` (adds the rms) and `linalg::align_onto` (returns the moved points). Removed:
+  `klregister::{kabsch, svd3}` and their matrix helpers, `report::{kabsch_align, kabsch_rotation}`, `helixfit::kabsch`,
+  `motif_lock::kabsch_rmsd`.
+  - The fits agree with the old ones to roundoff on non-degenerate inputs (rotation entries within 6.2e-12, and 4.3e-11
+    where the points are nearly planar, on the equivalence cases), but results are not bit-identical, and a run that sits at
+    a branch point lands in another minimum: on the equivalence harness the C04 ring of two, the C08 walk (4.169 ->
+    13.021, the branch point the step A sensitivity check found; the old Jacobi fit and its plain arithmetic at the two
+    KL-register target fits alone give 4.169 back) and C20 converge elsewhere, and C09 moves at its 3000-iteration cap.
+    The `score --bits` total energies of the 198 figure models move by at most 4.3e-14 relative. The ROAD 3H-4DT ring scan
+    still picks 5, now by 4.3 kT (closure 16.9 kT at 5, 21.2 at 4; P8f had 26.4 and 26.6): ring 5 relaxes from another
+    start to 681.436 pN nm (P8f 684.263) and its open chain to 609.01 (P8f 571.32).
+  - Two old fits were wrong on degenerate inputs, and the merge changes what they reported. `report::kabsch_align`
+    (the `RMSD from built` line, the scene's displacement colours) paired two independent SVDs, so with two equal
+    singular values (a symmetric ring) its rotation was not the best one (on C05's ring of five, an rms of 2.049 nm
+    where the best superposition gives 1.967).
+    `rigid_align` itself returned a matrix that was not a rotation when one singular value was roundoff (three points,
+    or a plane): it now drops such a direction (`RIGID_ALIGN_RANK_TOL`, 1e-12 of the largest) and rebuilds it, which
+    fixes the strand-end orientations `local_rotations` writes into `.dat` files and copy placement from coplanar join
+    sites, which was a shear (no figure model has such sites: their scores are unchanged; a synthetic bKL fixture did,
+    and `bkl_joins_floor_their_contacts_alike_in_either_order` is ignored until it has join sites off one plane). A
+    full-rank fit takes the same arithmetic as before.
 - **Code that does not run is removed (refactor step A).** Every shipped output is bit-identical except the
   messages and written files listed below (checked on the equivalence harness: 198 figure-model scores and 76 CLI
   cases).

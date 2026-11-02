@@ -216,25 +216,6 @@ pub fn build_duplex_with(seq: &str, lib: &RnaLib) -> Result<Duplex> {
     Ok(d)
 }
 
-/// Superpose `p` onto `q`. Returns `(R, t, rmsd)` with `q ~ p @ R.T + t` (unlike
-/// [`crate::analysis::report::kabsch_align`], which returns moved coordinates).
-#[must_use]
-pub fn kabsch(p: &[Vec3], q: &[Vec3]) -> (Mat3, Vec3, f64) {
-    let pc = crate::linalg::mean(p);
-    let qc = crate::linalg::mean(q);
-    let pcen: Vec<Vec3> = p.iter().map(|&v| sub(v, pc)).collect();
-    let qcen: Vec<Vec3> = q.iter().map(|&v| sub(v, qc)).collect();
-    let r = crate::analysis::report::kabsch_rotation_pub(&pcen, &qcen);
-    let t = sub(qc, mat_vec(&r, pc));
-    let mut ss = 0.0;
-    for (a, b) in p.iter().zip(q.iter()) {
-        let m = mat_vec(&r, *a);
-        let d = [m[0] + t[0] - b[0], m[1] + t[1] - b[1], m[2] + t[2] - b[2]];
-        ss += dot(d, d);
-    }
-    (r, t, (ss / p.len() as f64).sqrt())
-}
-
 /// The exact screw axis of the builder's one base-pair step (32.7012 deg, 2.8105 A, 11.0088
 /// bp/turn); twisting about it rather than an SVD-fitted axis introduces no spurious bend.
 #[must_use]
@@ -620,7 +601,7 @@ pub fn fit_fragment(
             x = bent.rows().collect();
         }
         let src: Vec<Vec3> = pi.iter().map(|&i| x[i]).collect();
-        let (_r, _t, rmsd) = kabsch(&src, &q);
+        let rmsd = crate::linalg::rigid_fit(&src, &q).2;
         Ok((rmsd, x))
     };
 

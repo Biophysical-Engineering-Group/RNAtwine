@@ -114,7 +114,7 @@ fn a_loop_solved_at_the_motif_rest_is_written_as_the_2bj2_core() {
         .zip(&u.bases)
         .map(|(r, &b)| crate::oxframe::fit(b, r).expect("frame").site)
         .collect();
-    let (_, _, e) = kabsch(&rest, &ox);
+    let e = rigid_fit(&rest, &ox).2;
     assert!(e < 1.0, "motif rest on the asset's oxRNA sites: {e:.3} A");
     // ...which sit closer across every loop pair: fitted on those, the halves would part.
     for k in 0..N_BP {

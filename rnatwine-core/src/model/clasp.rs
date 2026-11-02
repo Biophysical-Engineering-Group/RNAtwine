@@ -263,7 +263,7 @@ pub fn half_turn(fwd: &[[f64; 3]], rev: &[[f64; 3]]) -> Vec<[f64; 3]> {
     }
     let p: Vec<[f64; 3]> = fwd[..n - 1].iter().chain(rev[..n - 1].iter()).copied().collect();
     let q: Vec<[f64; 3]> = fwd[1..n].iter().chain(rev[1..n].iter()).copied().collect();
-    let (r, c) = crate::solve::klregister::kabsch(&p, &q);
+    let (r, c) = crate::linalg::rigid_align(&p, &q);
     // The rotation axis from the antisymmetric part (row-major r, x' = r x + c).
     let mut u = [r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]];
     let nu = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();

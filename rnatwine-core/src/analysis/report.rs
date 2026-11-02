@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crate::geom::{dot, sub, Positions, Vec3};
 use crate::io::elastic_build::EdgeClass;
 use crate::io::pyfurnace_pk::{UnpairedKl, UnpairedKlClass};
-use crate::linalg::{det, mat_vec, matmul, transpose, Mat3};
+use crate::linalg::{det, Mat3};
 use crate::model::kissing_loop::{twist_error_with, KL_REFERENCE_TWIST_DEG};
 use crate::model::{RelaxationCase, Termination};
 use crate::solve::elastic::RelaxResult;
@@ -40,82 +40,6 @@ pub const RISE_TOL_NM: f64 = 0.02;
 /// Worst built rung distance at or below which a loop was already paired in the export, nm:
 /// max, not mean, since a mean can call a loop closed while its cage is braced open.
 pub const KL_WAS_CLOSED_MAX_NM: f64 = 1.5;
-
-/// Kabsch superposition: `mobile` rotated and translated onto `target`, no scaling, reflection
-/// corrected.
-///
-/// # Panics
-/// Debug-asserts equal lengths.
-#[must_use]
-pub fn kabsch_align(mobile: &Positions, target: &Positions) -> Positions {
-    debug_assert_eq!(mobile.len(), target.len(), "kabsch_align needs matched sets");
-    let mrows: Vec<Vec3> = mobile.rows().collect();
-    let trows: Vec<Vec3> = target.rows().collect();
-    let mc_centre = crate::linalg::mean(&mrows);
-    let tc_centre = crate::linalg::mean(&trows);
-    let mc: Vec<Vec3> = mrows.iter().map(|&r| sub(r, mc_centre)).collect();
-    let tc: Vec<Vec3> = trows.iter().map(|&r| sub(r, tc_centre)).collect();
-    let r = kabsch_rotation(&mc, &tc);
-    let moved: Vec<Vec3> = mc
-        .iter()
-        .map(|&v| {
-            let w = mat_vec(&r, v);
-            [w[0] + tc_centre[0], w[1] + tc_centre[1], w[2] + tc_centre[2]]
-        })
-        .collect();
-    Positions::from_rows(&moved)
-}
-
-/// The rotation carrying already-centered `src` onto already-centered `dst`:
-/// `R = Vᵀ diag(1, 1, d) Uᵀ` with `d = sign(det(Vᵀ Uᵀ))`, from the SVD of `H = srcᵀ dst`.
-#[must_use]
-pub(crate) fn kabsch_rotation_pub(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
-    kabsch_rotation(src_centred, dst_centred)
-}
-
-#[must_use]
-fn kabsch_rotation(src_centred: &[Vec3], dst_centred: &[Vec3]) -> Mat3 {
-    let mut h: Mat3 = [[0.0; 3]; 3];
-    for (a, b) in src_centred.iter().zip(dst_centred.iter()) {
-        for i in 0..3 {
-            for j in 0..3 {
-                h[i][j] += a[i] * b[j];
-            }
-        }
-    }
-    // V from SVD of H, U from SVD of Hᵀ - the `H v_k / sigma_k` shortcut is unstable when H is near-singular.
-    let hrows: [Vec3; 3] = [h[0], h[1], h[2]];
-    let ht = transpose(&h);
-    let htrows: [Vec3; 3] = [ht[0], ht[1], ht[2]];
-    let (vt, _sig) = crate::linalg::svd_right(&hrows);
-    let (ut_rows, _sig_t) = crate::linalg::svd_right(&htrows);
-    // Singular-vector signs are independent between the two decompositions, so pair them: `u_kᵀ H v_k` must be `+sigma_k`. A degenerate direction leaves this near 0, which is the underdetermined case, not an error.
-    let mut u: Mat3 = [[0.0; 3]; 3];
-    for k in 0..3 {
-        let hv = mat_vec(&h, vt[k]);
-        let s = if dot(ut_rows[k], hv) < 0.0 { -1.0 } else { 1.0 };
-        for i in 0..3 {
-            u[i][k] = s * ut_rows[k][i];
-        }
-    }
-    let mut vmat: Mat3 = [[0.0; 3]; 3];
-    for k in 0..3 {
-        for i in 0..3 {
-            vmat[i][k] = vt[k][i];
-        }
-    }
-    let ut = transpose(&u);
-    let r = matmul(&vmat, &ut);
-    if det(&r) < 0.0 {
-        let mut vflip = vmat;
-        for row in vflip.iter_mut() {
-            row[2] = -row[2];
-        }
-        matmul(&vflip, &ut)
-    } else {
-        r
-    }
-}
 
 /// Project onto principal axes, so a flat origami lies in the xy plane (`reference` supplies
 /// the frame when given). Axis signs are arbitrary: a viewing transform only, read by no metric.
@@ -963,6 +887,7 @@ impl RelaxationReport {
         let label = match self.termination {
             Termination::Converged => "converged",
             Termination::IterationCap => "PLATEAU AT CAP",
+            Termination::Settled => "SETTLED, NOT A MINIMUM",
             Termination::Stalled => "STALLED ABOVE THE GRADIENT STOP",
             Termination::Abnormal => "ABNORMAL TERMINATION",
         };
@@ -1024,7 +949,8 @@ impl Default for CheckOptions {
 }
 
 /// Assess a relaxation result against the as-built structure. `termination` is `'converged' |
-/// 'iteration_cap' | 'abnormal'`; only `'converged'` is a gradient-converged minimum.
+/// 'iteration_cap' | 'settled' | 'stalled' | 'abnormal'`; only `'converged'` is a
+/// gradient-converged minimum.
 #[must_use]
 pub fn check(
     case: &RelaxationCase,
@@ -1040,7 +966,10 @@ pub fn check(
     let (pose_dom, pose_src) = case_pose_domains(case);
     let thirds = sequence_thirds(pos_b.len());
 
-    let aligned = kabsch_align(pos_r, pos_b);
+    let aligned = Positions::from_rows(&crate::linalg::align_onto(
+        &pos_r.rows().collect::<Vec<_>>(),
+        &pos_b.rows().collect::<Vec<_>>(),
+    ));
     let disp: Vec<f64> =
         (0..pos_b.len()).map(|i| crate::geom::norm(sub(aligned.row(i), pos_b.row(i)))).collect();
 
@@ -1229,7 +1158,7 @@ pub fn hit_iteration_cap(message: &str) -> bool {
     m.contains("ITERATION") && m.contains("LIMIT")
 }
 
-/// Classify how a solve ended: `converged`, `iteration_cap` or `abnormal`.
+/// Classify how a solve ended ([`Termination::classify`]).
 #[must_use]
 pub fn termination(message: &str, ok: bool, grad_norm: Option<f64>) -> Termination {
     Termination::classify(hit_iteration_cap(message), message, ok, grad_norm)
@@ -1266,11 +1195,7 @@ pub fn local_rotations(
         }
         let a: Vec<Vec3> = idx.iter().map(|&k| pos_built.row(k)).collect();
         let b: Vec<Vec3> = idx.iter().map(|&k| pos_new.row(k)).collect();
-        let ca = crate::linalg::mean(&a);
-        let cb = crate::linalg::mean(&b);
-        let ac: Vec<Vec3> = a.iter().map(|&v| sub(v, ca)).collect();
-        let bc: Vec<Vec3> = b.iter().map(|&v| sub(v, cb)).collect();
-        out[i] = kabsch_rotation(&ac, &bc);
+        out[i] = crate::linalg::rigid_align(&a, &b).0;
     }
     out
 }

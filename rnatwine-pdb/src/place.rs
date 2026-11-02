@@ -7,10 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rnatwine_core::analysis::helixfit::kabsch;
 use rnatwine_core::geom::Positions;
 use rnatwine_core::geom::{dist, dot, norm, sub, Vec3};
 use rnatwine_core::linalg::{cross, mat_vec, normalized, Mat3};
+use rnatwine_core::linalg::{rigid_align, rigid_fit};
 use rnatwine_core::model::bending as bnd;
 use rnatwine_core::model::build::RelaxationCase;
 
@@ -224,7 +224,7 @@ pub fn swap_base_ring(
     }
     let src: Vec<Vec3> = frame.iter().map(|a| *atom(&libp, a).unwrap()).collect();
     let dst: Vec<Vec3> = frame.iter().map(|a| *atom(&resp, a).unwrap()).collect();
-    let (r, t, _rms) = kabsch(&src, &dst);
+    let (r, t) = rigid_align(&src, &dst);
 
     // The sugar keeps the RESIDUE's atom order and the ring follows in LIBRARY
     // order.
@@ -355,7 +355,7 @@ pub fn screw_steps(seg: &[(usize, usize)], pos_ang: &[Vec3]) -> Vec<(f64, Vec3)>
                 [pos_ang[seg[q].0], pos_ang[seg[q].1], pos_ang[seg[q + 1].0], pos_ang[seg[q + 1].1]]
             };
             let (from, to) = (quad(k), quad(k + 1));
-            let (r, t, _) = kabsch(&from, &to);
+            let (r, t) = rigid_align(&from, &to);
             // A rotation's axis is undefined at zero angle; an A-form step turns
             // 32.7 deg, so this only guards a degenerate input.
             let Some(mut ax) = rnatwine_core::linalg::rotation_axis(&r) else {
@@ -583,7 +583,7 @@ fn build_piece(
     let next_frame = (rnatwine_core::linalg::transpose(&frames[l].0), frames[l].1);
     let bound_deg = bend_bound_deg(l, radial_extent(&pc.cloud, axis));
     let cl: Vec<Vec3> = pc.c1_rows.iter().map(|&i| pc.cloud[i]).collect();
-    let (_, _, rms_straight) = kabsch(&cl, &pc.tgt);
+    let rms_straight = rigid_fit(&cl, &pc.tgt).2;
     let start = grid_start(&pc, axis)?;
     Ok(Piece {
         span,
@@ -611,7 +611,7 @@ fn grid_start(pc: &PieceCloud, axis: Option<Vec3>) -> Result<(f64, f64)> {
                 bnd::apply_bend(&cloud_pos, deg, BEND_MIN_FRAC, ph, 0.0, axis, bnd::RISE_ANG)?
             };
             let mv: Vec<Vec3> = pc.c1_rows.iter().map(|&i| moved.row(i)).collect();
-            let (_, _, rms) = kabsch(&mv, &pc.tgt);
+            let rms = rigid_fit(&mv, &pc.tgt).2;
             if best.as_ref().is_none_or(|b| rms < b.0) {
                 best = Some((rms, deg, ph));
             }
@@ -784,7 +784,7 @@ fn join_placement(
 ) -> (Mat3, Vec3) {
     let src: Vec<Vec3> = prev.term_rows.iter().map(|&i| prev.pc.cloud[i]).collect();
     let dst: Vec<Vec3> = prev.term_rows.iter().map(|&i| prev_bent.row(i)).collect();
-    let (rk, tk, _) = kabsch(&src, &dst);
+    let (rk, tk) = rigid_align(&src, &dst);
     // Carry the next ideal frame through the same motion, then into the world.
     let (nf, no) = prev.next_frame;
     let world_rot = matmul3(&prev_place.0, &matmul3(&rk, &nf));
@@ -793,7 +793,7 @@ fn join_placement(
     // head of `cur` IS that piece's bent pair-0 frame.
     let hsrc: Vec<Vec3> = cur.head_rows.iter().map(|&i| cur.pc.cloud[i]).collect();
     let hdst: Vec<Vec3> = cur.head_rows.iter().map(|&i| cur_bent.row(i)).collect();
-    let (ra, ta, _) = kabsch(&hsrc, &hdst);
+    let (ra, ta) = rigid_align(&hsrc, &hdst);
     let q = matmul3(&world_rot, &rnatwine_core::linalg::transpose(&ra));
     (q, sub(world_org, mat_vec(&q, ta)))
 }
@@ -836,7 +836,7 @@ fn fit_body(pieces: &[Piece], base: usize) -> Result<Body> {
         )?
     };
     let mv: Vec<Vec3> = first.pc.c1_rows.iter().map(|&i| bent0.row(i)).collect();
-    let (r0, t0, _) = kabsch(&mv, &first.pc.tgt);
+    let (r0, t0) = rigid_align(&mv, &first.pc.tgt);
     let m_init = (r0, t0);
     let all_tgt: Vec<Vec3> = pieces.iter().flat_map(|p| p.pc.tgt.iter().copied()).collect();
     let pivot = rnatwine_core::linalg::mean(&all_tgt);
@@ -1065,7 +1065,7 @@ pub fn place_hairpin(
     if src.len() < 3 {
         return Placed::new();
     }
-    let (r, t, _) = kabsch(&src, &dst);
+    let (r, t) = rigid_align(&src, &dst);
 
     let mut out = Placed::new();
     for (k, &nt) in loop_idx.iter().enumerate() {
@@ -1145,7 +1145,7 @@ pub fn retype_in_frame(res: &Residue, want: char, lib: &BTreeMap<char, Residue>)
     let (Some(p), Some(q)) = (pick(&mono, frame(want)), pick(res, frame(have))) else {
         return res.clone();
     };
-    let (r, c) = rnatwine_core::solve::klregister::kabsch(&p, &q);
+    let (r, c) = rigid_align(&p, &q);
     let carry = |v: Vec3| -> Vec3 {
         std::array::from_fn(|k| r[k][0] * v[0] + r[k][1] * v[1] + r[k][2] * v[2] + c[k])
     };
@@ -1188,17 +1188,7 @@ pub fn fit_residual(from: &[Vec3], to: &[Vec3]) -> f64 {
     if from.len() != to.len() || from.len() < 3 {
         return f64::INFINITY;
     }
-    let (r, c) = rnatwine_core::solve::klregister::kabsch(from, to);
-    let s: f64 = from
-        .iter()
-        .zip(to)
-        .map(|(x, y)| {
-            (0..3)
-                .map(|k| (r[k][0] * x[0] + r[k][1] * x[1] + r[k][2] * x[2] + c[k] - y[k]).powi(2))
-                .sum::<f64>()
-        })
-        .sum();
-    (s / from.len() as f64).sqrt()
+    rigid_fit(from, to).2
 }
 
 /// `run` with up to [`SOURCE_FLANK_SITES`] covalent neighbors on each side: the sites that
@@ -1255,7 +1245,7 @@ pub fn place_graft(g: &Graft, placed: &Placed, pos_ang: &[Vec3]) -> Placed {
         return out;
     }
     let now: Vec<Vec3> = g.frame_sites.iter().map(|&i| pos_ang[i]).collect();
-    let (r, c) = rnatwine_core::solve::klregister::kabsch(&g.frame_at_ang, &now);
+    let (r, c) = rigid_align(&g.frame_at_ang, &now);
     let carry = |v: Vec3| -> Vec3 {
         std::array::from_fn(|k| r[k][0] * v[0] + r[k][1] * v[1] + r[k][2] * v[2] + c[k])
     };
@@ -1466,9 +1456,7 @@ pub fn place_short_paired_runs(
         // Applied in CENTROID form (`R @ (v - sc) + dc`), not `R @ v + t`.
         let sc = rnatwine_core::linalg::mean(&src);
         let dc = rnatwine_core::linalg::mean(&dst);
-        let scen: Vec<Vec3> = src.iter().map(|&v| sub(v, sc)).collect();
-        let dcen: Vec<Vec3> = dst.iter().map(|&v| sub(v, dc)).collect();
-        let (r, _t, _rms) = kabsch(&scen, &dcen);
+        let r = rigid_align(&src, &dst).0;
         let xf = |atoms: &Residue| -> Residue {
             atoms
                 .iter()

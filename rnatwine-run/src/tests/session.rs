@@ -1237,17 +1237,7 @@ fn fixture_ring3(tag: &str) -> (DesignFiles, rnatwine_core::model::assembly::Ass
 fn rms_nm(a: &Positions, b: &Positions) -> f64 {
     assert_eq!(a.len(), b.len());
     let (p, q): (Vec<_>, Vec<_>) = (b.rows().collect(), a.rows().collect());
-    let (r, t) = rnatwine_core::solve::klregister::kabsch(&p, &q);
-    let sq: f64 = p
-        .iter()
-        .zip(&q)
-        .map(|(x, y)| {
-            (0..3)
-                .map(|k| (r[k][0] * x[0] + r[k][1] * x[1] + r[k][2] * x[2] + t[k] - y[k]).powi(2))
-                .sum::<f64>()
-        })
-        .sum();
-    (sq / a.len() as f64).sqrt()
+    rnatwine_core::linalg::rigid_fit(&p, &q).2
 }
 
 /// The ring's flags for the parity tests: the joins declared A-form, and the copies placed by

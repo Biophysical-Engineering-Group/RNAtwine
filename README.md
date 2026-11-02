@@ -155,8 +155,10 @@ Four numbers describe a solve, and the report prints all four: energy, terminati
 hard clashes and kissing loops formed. Read them together, never the energy alone. The
 `conditioning barrier` line counts records held at a degenerate-reading barrier (weight below
 1): a result is reported as resting on one when it does.
-`termination` is `converged`, `iteration_cap` or `abnormal`, and a capped or abnormal
-run is a caveat on its energy.
+`termination` is `converged`, `iteration_cap`, `settled`, `stalled` or `abnormal`, and
+every label but `converged` is a caveat on its energy: `settled` means the shape stopped
+changing (less than 0.025 nm rms over the last 20000 iterations) before the gradient reached
+its stop, so the structure is the run's answer but the energy is not a minimum's.
 
 `kl_formed` is a 5-degree twist-register test, not a distance test: a loop can be
 closed in distance and still read as not formed. The report prints each loop's gap

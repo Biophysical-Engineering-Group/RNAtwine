@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rnatwine_core::analysis::helixfit::kabsch;
 use rnatwine_core::geom::{dist, Positions, Vec3};
+use rnatwine_core::linalg::{rigid_align, rigid_fit};
 use rnatwine_core::model::build::RelaxationCase;
 use rnatwine_core::model::kissing_loop as klm;
 use rnatwine_core::model::kl_motif as klmotif;
@@ -387,7 +387,7 @@ pub fn kl_reference_unit(
         if src.len() < 3 {
             return None;
         }
-        let (r, t, _) = kabsch(&src, &dst);
+        let (r, t) = rigid_align(&src, &dst);
         if whole_unit {
             used = (KL_UNIT_FIRST_RES..=KL_UNIT_LOOP_FIRST_RES + KL_UNIT_LOOP_NT)
                 .filter(|rn| k.contains_key(rn))
@@ -503,7 +503,7 @@ pub fn place_kl_rigid(
                 fits.clear();
                 break;
             }
-            fits.push(kabsch(&src, &dst));
+            fits.push(rigid_fit(&src, &dst));
         }
 
         let (r0, t0, rms) = if fits.is_empty() {
@@ -521,7 +521,7 @@ pub fn place_kl_rigid(
             if src.len() < 3 || src.len() != dst.len() {
                 continue;
             }
-            kabsch(&src, &dst)
+            rigid_fit(&src, &dst)
         } else {
             let mean = fits.iter().map(|f| f.2).sum::<f64>() / fits.len() as f64;
             (fits[0].0, fits[0].1, mean)
@@ -744,7 +744,7 @@ pub fn place_aa_bulges(
         if src.len() < 3 {
             continue;
         }
-        let (r, t, _) = kabsch(&src, &dst);
+        let (r, t) = rigid_align(&src, &dst);
         let k_aa = rows
             .iter()
             .position(|&p| p == (a, b))
@@ -765,7 +765,7 @@ pub fn place_aa_bulges(
                 }
             }
             if gsrc.len() >= 3 {
-                let (rt, tt, _) = kabsch(&gsrc, &gdst);
+                let (rt, tt) = rigid_align(&gsrc, &gdst);
                 pair_res = (
                     ta.iter().map(|(at, v)| (at.clone(), xform(&rt, tt, *v))).collect(),
                     tb.iter().map(|(at, v)| (at.clone(), xform(&rt, tt, *v))).collect(),
@@ -817,7 +817,7 @@ pub fn refit_kl_bodies(
         let p0: Vec<Vec3> =
             nts.iter().map(|nt| *atom(&placed[nt], "C1'").expect("filtered above")).collect();
         let t0v: Vec<Vec3> = nts.iter().map(|&nt| pos_ang[nt]).collect();
-        let (r0, t0, _rms) = kabsch(&p0, &t0v);
+        let (r0, t0) = rigid_align(&p0, &t0v);
         let pmean = rnatwine_core::linalg::mean(&p0);
         let anchor = xform(&r0, t0, pmean);
 

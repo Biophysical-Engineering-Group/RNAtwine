@@ -81,7 +81,7 @@ impl LockedMotif {
         let got: Vec<[f64; 3]> =
             self.sites.iter().filter(|&&g| g < pos.len()).map(|&g| pos.row(g)).collect();
         let kabsch = if got.len() == self.declared_nm.len() && !got.is_empty() {
-            kabsch_rmsd(&self.declared_nm, &got)
+            crate::linalg::rigid_fit(&self.declared_nm, &got).2
         } else {
             f64::NAN
         };
@@ -320,7 +320,7 @@ pub fn cage_one(
     let built: Vec<[f64; 3]> =
         cell.sites.iter().filter(|&&g| g < pos.len()).map(|&g| pos.row(g)).collect();
     let rmsd = if built.len() == cell.coords_nm.len() {
-        kabsch_rmsd(&cell.coords_nm, &built)
+        crate::linalg::rigid_fit(&cell.coords_nm, &built).2
     } else {
         f64::NAN
     };
@@ -337,16 +337,6 @@ pub fn cage_one(
         declared_nm: cell.coords_nm.clone(),
         declared_pairs,
     }
-}
-
-/// Residual of a reflection-free Kabsch superposition of `a` onto `b`, nm; diagnostic only,
-/// since an internal distance cage is invariant under rigid motion.
-#[must_use]
-pub fn kabsch_rmsd(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
-    if a.len() != b.len() || a.is_empty() {
-        return f64::NAN;
-    }
-    crate::analysis::helixfit::kabsch(a, b).2
 }
 
 #[cfg(test)]

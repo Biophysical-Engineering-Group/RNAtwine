@@ -363,7 +363,9 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
         ));
     }
     for (label, r) in [(&a.arm, ra), (&b.arm, rb)] {
-        if r.termination != Termination::Converged {
+        if r.termination == Termination::Settled {
+            caveats.push(format!("{label} ended {}", Termination::settle_note()));
+        } else if r.termination != Termination::Converged {
             caveats.push(format!(
                 "{label} ended {} — that iterate is not a minimum, so its metrics describe \
                  wherever the solver stopped",

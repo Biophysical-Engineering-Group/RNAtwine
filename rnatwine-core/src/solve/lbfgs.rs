@@ -20,6 +20,100 @@ pub const GRAD_STOP_PN: f64 = 1.0e-3;
 /// Default [`Options::fresh_restarts`].
 pub const FRESH_RESTARTS: usize = 8;
 
+/// Iteration from which a long solve tests whether its shape has stopped changing
+/// ([`ShapeStop`]). Most solves adopt their shape within seconds and then only wiggle; a solve
+/// below this many iterations is never stopped for its shape.
+pub const SETTLE_FROM_ITER: usize = 100_000;
+
+/// Iterations between two shape tests: each superposes the current positions on those of this
+/// many iterations earlier ([`crate::linalg::rigid_fit`]).
+pub const SETTLE_WINDOW: usize = 20_000;
+
+/// A solve is settled when its shape moved less than this rms, nm, over the last
+/// [`SETTLE_WINDOW`] iterations after superposition. One value for every design (docs/numerics.md):
+/// the longest chain ends 0.75 nm rms from its converged shape at 38% of the CPU time of the run
+/// without the stop (0.01 nm: 0.29 nm at 56%; 0.05 nm: 4.8 nm at 27%).
+pub const SETTLE_RMSD_NM: f64 = 0.025;
+
+/// Default [`Options::maxiter`]: the ceiling, reached only by a solve whose shape is still
+/// changing at its last test.
+pub const MAXITER: usize = 4_000_000;
+
+/// The shape stop: from [`Self::from_iter`] on, every [`Self::window`] iterations, the current
+/// positions are superposed on the snapshot taken one window earlier, and the solve stops as
+/// [`Exit::Settled`] when they moved less than [`Self::rmsd_nm`] rms. It needs the solve's
+/// positions, so only [`minimize_shaped`] reads it. The gradient stop, the function test and the
+/// fresh starts are unchanged; a settled solve is NOT a minimum.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeStop {
+    /// First iteration a test can stop the solve at.
+    pub from_iter: usize,
+    /// Iterations between tests, and between a test's two shapes.
+    pub window: usize,
+    /// Settled below this rms change after superposition, nm.
+    pub rmsd_nm: f64,
+}
+
+impl ShapeStop {
+    /// [`SETTLE_FROM_ITER`], [`SETTLE_WINDOW`], [`SETTLE_RMSD_NM`].
+    pub const ADOPTED: Self =
+        Self { from_iter: SETTLE_FROM_ITER, window: SETTLE_WINDOW, rmsd_nm: SETTLE_RMSD_NM };
+
+    /// The line a settled solve is reported with.
+    #[must_use]
+    pub fn note(&self) -> String {
+        format!(
+            "settled — shape moved < {} nm over the last {} iterations; NOT a minimum",
+            self.rmsd_nm, self.window
+        )
+    }
+}
+
+/// A [`ShapeStop`] through one solve: when the next test is due, the shape one window back,
+/// and the last test's change.
+#[derive(Debug, Clone)]
+pub struct ShapeWatch {
+    stop: ShapeStop,
+    next: usize,
+    snapshot: Option<Vec<crate::geom::Vec3>>,
+    /// The last test's rms change over its window, nm; `None` before the first.
+    pub last_change_nm: Option<f64>,
+}
+
+impl ShapeWatch {
+    /// No snapshot yet; the first is taken one window before [`ShapeStop::from_iter`].
+    #[must_use]
+    pub fn new(stop: ShapeStop) -> Self {
+        Self {
+            stop,
+            next: stop.from_iter.saturating_sub(stop.window),
+            snapshot: None,
+            last_change_nm: None,
+        }
+    }
+
+    /// Whether iterate `n_iter` is a test (or the first snapshot).
+    #[must_use]
+    pub fn due(&self, n_iter: usize) -> bool {
+        n_iter >= self.next
+    }
+
+    /// Record the positions `now` of iterate `n_iter`, which is [`Self::due`]: superposed on
+    /// the snapshot one window back, the change is kept, and `true` returned when the solve is
+    /// settled. `now` becomes the snapshot the next test compares against.
+    pub fn record(&mut self, n_iter: usize, now: Vec<crate::geom::Vec3>) -> bool {
+        let mut settled = false;
+        if let Some(before) = &self.snapshot {
+            let moved = crate::linalg::rigid_fit(&now, before).2;
+            self.last_change_nm = Some(moved);
+            settled = n_iter >= self.stop.from_iter && moved < self.stop.rmsd_nm;
+        }
+        self.snapshot = Some(now);
+        self.next = n_iter + self.stop.window;
+        settled
+    }
+}
+
 /// Line-search tolerances, fixed by `mainlb`'s declarations; not tunable options.
 const LS_FTOL: f64 = 1.0e-3;
 const LS_GTOL: f64 = 0.9;
@@ -49,6 +143,9 @@ pub struct Options {
     pub grad_stop: f64,
     /// Most fresh starts a solve takes to reach [`Options::grad_stop`].
     pub fresh_restarts: usize,
+    /// The shape stop, for a solve whose positions the driver can read ([`minimize_shaped`]);
+    /// ignored by [`minimize`] and [`minimize_observed`].
+    pub shape_stop: Option<ShapeStop>,
 }
 
 /// Which line search the driver uses. [`LineSearch::Backtracking`] enforces no curvature
@@ -70,12 +167,13 @@ impl Default for Options {
             gtol: 1.0e-10,
             ftol: 1.0e-16,
             maxcor: 30,
-            maxiter: 400_000,
-            maxfun: 800_000,
+            maxiter: MAXITER,
+            maxfun: 2 * MAXITER,
             maxls: 20,
             line_search: LineSearch::MoreThuente,
             grad_stop: GRAD_STOP_PN,
             fresh_restarts: FRESH_RESTARTS,
+            shape_stop: Some(ShapeStop::ADOPTED),
         }
     }
 }
@@ -93,6 +191,9 @@ pub enum Exit {
     /// Line search failed with no correction pairs to discard. A reproduced
     /// outcome on real fixtures, not an error.
     AbnormalLineSearch,
+    /// The shape stop fired ([`ShapeStop`]): the positions moved less than its threshold over
+    /// its window, above the gradient stop. Not a minimum.
+    Settled,
 }
 
 impl Exit {
@@ -105,6 +206,7 @@ impl Exit {
             Self::IterationLimit => "STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT",
             Self::EvaluationLimit => "STOP: TOTAL NO. OF F,G EVALUATIONS EXCEEDS LIMIT",
             Self::AbnormalLineSearch => "ABNORMAL: ",
+            Self::Settled => "SETTLED: SHAPE MOVED LESS THAN THE SHAPE STOP OVER ITS WINDOW",
         }
     }
 
@@ -113,7 +215,7 @@ impl Exit {
     pub fn warnflag(self) -> i32 {
         match self {
             Self::ConvergedGradient | Self::ConvergedFunction => 0,
-            Self::IterationLimit | Self::EvaluationLimit => 1,
+            Self::IterationLimit | Self::EvaluationLimit | Self::Settled => 1,
             Self::AbnormalLineSearch => 2,
         }
     }
@@ -165,6 +267,9 @@ pub struct Progress<'a> {
     /// Infinity norm of the gradient at this iterate. NOT the L2 norm.
     pub grad_inf: f64,
     pub x: &'a [f64],
+    /// The last shape test's rms change, nm, over its window ([`ShapeStop`]); `None` before the
+    /// first test, and in a solve without one.
+    pub shape_change_nm: Option<f64>,
 }
 
 /// Watches a solve in flight.
@@ -260,13 +365,33 @@ where
 }
 
 /// [`minimize`] with an [`Observer`] that can report progress and cancel. Panics as
-/// [`minimize`].
-#[allow(clippy::too_many_lines)]
-pub fn minimize_observed<F, O>(mut f: F, x0: &[f64], opt: &Options, obs: &mut O) -> Outcome
+/// [`minimize`]. [`Options::shape_stop`] is not read: the driver has no positions to test.
+pub fn minimize_observed<F, O>(f: F, x0: &[f64], opt: &Options, obs: &mut O) -> Outcome
 where
     F: FnMut(&[f64], &mut [f64]) -> f64,
     O: Observer + ?Sized,
 {
+    minimize_shaped(f, x0, opt, obs, None)
+}
+
+/// The positions of a solve at its iterate `x`, for the shape stop ([`minimize_shaped`]).
+pub type ShapeOf<'a> = &'a mut dyn FnMut(&[f64]) -> Vec<crate::geom::Vec3>;
+
+/// [`minimize_observed`] with the [`Options::shape_stop`] tested on `shape(x)`, the solve's
+/// positions at iterate `x` (built only at a test).
+#[allow(clippy::too_many_lines)]
+pub fn minimize_shaped<F, O>(
+    mut f: F,
+    x0: &[f64],
+    opt: &Options,
+    obs: &mut O,
+    mut shape: Option<ShapeOf<'_>>,
+) -> Outcome
+where
+    F: FnMut(&[f64], &mut [f64]) -> f64,
+    O: Observer + ?Sized,
+{
+    let mut watch = opt.shape_stop.filter(|_| shape.is_some()).map(ShapeWatch::new);
     let n = x0.len();
     let mut x = x0.to_vec();
     let mut g = vec![0.0; n];
@@ -449,10 +574,22 @@ where
         if n_fev > opt.maxfun {
             break Exit::EvaluationLimit;
         }
+        // The shape stop, AFTER the convergence tests and the caps so it relabels neither.
+        if let (Some(w), Some(points)) = (watch.as_mut(), shape.as_mut()) {
+            if w.due(n_iter) && w.record(n_iter, points(&x)) {
+                break Exit::Settled;
+            }
+        }
 
         // Placed AFTER every break test, so a converged or capped iterate cannot be relabelled `Cancelled`.
-        if obs.on_iterate(&Progress { n_iter, n_fev, energy: fx, grad_inf: sbgnrm, x: &x })
-            == Control::Stop
+        if obs.on_iterate(&Progress {
+            n_iter,
+            n_fev,
+            energy: fx,
+            grad_inf: sbgnrm,
+            x: &x,
+            shape_change_nm: watch.as_ref().and_then(|w| w.last_change_nm),
+        }) == Control::Stop
         {
             return Outcome::Cancelled { n_iter, n_fev };
         }

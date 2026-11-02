@@ -2882,6 +2882,7 @@ fn termination_caveat(t: &str, stalled: bool) -> String {
         "iteration_cap" => {
             "   [CAPPED — this is NOT converged; the run hit its iteration limit]".to_string()
         }
+        "settled" => format!("   [{}]", rnatwine_core::model::Termination::settle_note()),
         "stalled" => format!(
             "   [STALLED — this is NOT converged; {}]",
             rnatwine_core::model::Termination::STALL_CAVEAT

@@ -9,9 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rnatwine_core::analysis::helixfit::kabsch;
 use rnatwine_core::geom::{dist, Vec3};
 use rnatwine_core::io::pyfurnace_pk::KissingLoop;
+use rnatwine_core::linalg::{rigid_align, rigid_fit};
 use rnatwine_core::model::build::{RelaxationCase, Strand};
 use rnatwine_core::model::hih_motif::{self, HIH_MOTIF_COM_SITES_NM, N_BP, N_LOOP, N_SITES};
 
@@ -79,7 +79,7 @@ pub fn hih_unit() -> Result<HihUnit> {
     // superposed on its own oxRNA sites: a loop solved at rest is written as the deposit.
     let rest: Vec<Vec3> =
         HIH_MOTIF_COM_SITES_NM.iter().map(|p| [10.0 * p[0], 10.0 * p[1], 10.0 * p[2]]).collect();
-    let (r, t, _) = kabsch(&rest, &out.sites);
+    let (r, t) = rigid_align(&rest, &out.sites);
     out.sites = rest.iter().map(|&p| xform(&r, t, p)).collect();
     Ok(out)
 }
@@ -147,7 +147,7 @@ pub fn place_halves(
         }
         let src: Vec<Vec3> = sel.iter().map(|&(s, _)| unit.sites[s]).collect();
         let dst: Vec<Vec3> = sel.iter().map(|&(_, nt)| at[nt]).collect();
-        let (r, t, e) = kabsch(&src, &dst);
+        let (r, t, e) = rigid_fit(&src, &dst);
         rms[h] = e;
         for &(s, nt) in &sel {
             let placed: Residue =

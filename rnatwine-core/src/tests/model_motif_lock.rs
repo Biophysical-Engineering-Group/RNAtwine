@@ -227,10 +227,10 @@ fn the_kabsch_residual_is_a_diagnostic_and_no_pose_is_applied() {
     // sits from the motif it claims to draw.
     let a = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let shifted = [[5.0, 5.0, 5.0], [6.0, 5.0, 5.0], [5.0, 6.0, 5.0]];
-    assert!(kabsch_rmsd(&a, &shifted) < 1e-9, "a rigid move is no residual");
+    let rms = |b: &[[f64; 3]]| crate::linalg::rigid_fit(&a, b).2;
+    assert!(rms(&shifted) < 1e-9, "a rigid move is no residual");
     let stretched = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    assert!(kabsch_rmsd(&a, &stretched) > 0.1, "a changed shape is");
-    assert!(kabsch_rmsd(&a, &a[..2]).is_nan(), "mismatched lengths make no claim");
+    assert!(rms(&stretched) > 0.1, "a changed shape is");
 }
 
 #[test]

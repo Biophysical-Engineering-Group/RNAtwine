@@ -336,7 +336,8 @@ pub struct Scene {
 #[derive(Debug, Clone)]
 pub struct ReportSummary {
     pub energy: f64,
-    /// `'converged' | 'iteration_cap' | 'abnormal'`. Capped is not converged.
+    /// `'converged' | 'iteration_cap' | 'settled' | 'stalled' | 'abnormal'`. Capped is not
+    /// converged, and settled is not a minimum.
     pub termination: String,
     /// The label with the stall qualifier, for display.
     pub termination_label: String,
@@ -686,7 +687,10 @@ pub fn build_scene(
     let bend_unmeasured: Vec<bool> = m0.iter().map(|&m| !m).collect();
 
     // Displacement uses Kabsch-aligned built geometry, matching `report::check`'s rmsd_nm.
-    let aligned = rnatwine_core::analysis::report::kabsch_align(pos_relaxed, &case.pos_built);
+    let aligned = rnatwine_core::geom::Positions::from_rows(&rnatwine_core::linalg::align_onto(
+        &relaxed_rows,
+        &built_rows,
+    ));
     let displacement_nm: Vec<f32> = (0..n)
         .map(|i| {
             let d = sub_f64(aligned.row(i), case.pos_built.row(i));
@@ -834,14 +838,11 @@ pub fn live_frame(built: &[Vec3], x: &[f64]) -> Option<(Vec<Vec3>, Vec<f32>)> {
     let mobile: Vec<[f64; 3]> = x.as_chunks::<3>().0.to_vec();
     let target: Vec<[f64; 3]> =
         built.iter().map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]).collect();
-    let aligned = rnatwine_core::analysis::report::kabsch_align(
-        &rnatwine_core::geom::Positions::from_rows(&mobile),
-        &rnatwine_core::geom::Positions::from_rows(&target),
-    );
+    let aligned = rnatwine_core::linalg::align_onto(&mobile, &target);
     let mut pos = Vec::with_capacity(n);
     let mut disp = Vec::with_capacity(n);
     for (i, t) in target.iter().enumerate() {
-        let a = aligned.row(i);
+        let a = aligned[i];
         let d = [a[0] - t[0], a[1] - t[1], a[2] - t[2]];
         pos.push([a[0] as f32, a[1] as f32, a[2] as f32]);
         disp.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32);

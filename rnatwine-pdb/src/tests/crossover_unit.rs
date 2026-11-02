@@ -1,5 +1,5 @@
 use super::*;
-use rnatwine_core::analysis::helixfit::kabsch;
+use rnatwine_core::linalg::rigid_fit;
 
 use crate::residues::{monomer_primed, rnalib};
 
@@ -84,7 +84,7 @@ fn aform_on_base(dep: &Residue, base: char) -> Residue {
     assert!(names.len() >= 6, "base atoms in common: {names:?}");
     let p: Vec<Vec3> = names.iter().map(|n| *atom(&mono, n).unwrap()).collect();
     let q: Vec<Vec3> = names.iter().map(|n| *atom(dep, n).unwrap()).collect();
-    let (r, t, rms) = kabsch(&p, &q);
+    let (r, t, rms) = rigid_fit(&p, &q);
     assert!(rms < 0.35, "base superposition rms {rms:.3} A");
     let mv = |v: Vec3| -> Vec3 {
         [

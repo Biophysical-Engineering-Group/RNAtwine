@@ -207,6 +207,11 @@ pub fn rotation_axis(r: &Mat3) -> Option<Vec3> {
     normalized(best, 1e-12)
 }
 
+/// A singular value of [`rigid_align`]'s cross-covariance below this fraction of the largest
+/// is roundoff, not a direction of the fit: three points always give one, a plane or a line of
+/// points more.
+pub const RIGID_ALIGN_RANK_TOL: f64 = 1e-12;
+
 /// Kabsch fit: the rotation `r` and translation `t` minimizing
 /// `sum |src_i @ r^T + t - dst_i|^2`. Reflection-free (determinant corrected),
 /// so `r` is a proper rotation. Apply as `x @ r.T + t`.
@@ -229,21 +234,30 @@ pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
     // is well conditioned unless H is rank-deficient (a degenerate point set).
     let hrows: [Vec3; 3] = [h[0], h[1], h[2]];
     let (vt_of_h, _) = svd_right(&hrows);
-    // U's columns: u_k = H v_k / sigma_k, computed from H directly.
+    // U's columns: u_k = H v_k / sigma_k, computed from H directly. A sigma_k at roundoff
+    // relative to the largest (three points, a plane, a line) leaves H v_k pointing anywhere:
+    // that column is dropped and rebuilt below, as an exactly vanished one is.
+    let hv: [Vec3; 3] = [0, 1, 2].map(|k| mat_vec(&h, vt_of_h[k]));
+    let n_max = hv.iter().map(|&v| norm(v)).fold(0.0_f64, f64::max);
     let mut u = [[0.0; 3]; 3];
-    for k in 0..3 {
-        let hv = mat_vec(&h, vt_of_h[k]);
-        let n = norm(hv);
-        let col = if n > 1e-300 { scale(hv, 1.0 / n) } else { [0.0; 3] };
+    for (k, &v) in hv.iter().enumerate() {
+        let n = norm(v);
+        let col = if n > 1e-300 && n > RIGID_ALIGN_RANK_TOL * n_max {
+            scale(v, 1.0 / n)
+        } else {
+            [0.0; 3]
+        };
         for i in 0..3 {
             u[i][k] = col[i];
         }
     }
     // If a singular value vanished the corresponding U column is zero; fill it
     // with the cross product of the other two so U stays orthonormal.
+    let mut filled = false;
     for k in 0..3 {
         let col = [u[0][k], u[1][k], u[2][k]];
         if norm(col) < 0.5 {
+            filled = true;
             let (a, b) = ((k + 1) % 3, (k + 2) % 3);
             let ca = [u[0][a], u[1][a], u[2][a]];
             let cb = [u[0][b], u[1][b], u[2][b]];
@@ -253,12 +267,12 @@ pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
             }
         }
     }
-    // `H` from fewer than four point pairs is rank-deficient, and the fill above
-    // repairs only a column that vanished outright — two columns that came back
-    // parallel leave `U` singular and the result is then not a rotation at all. The
-    // repair runs only when that has happened, so a full-rank fit takes the same
-    // arithmetic it always did.
-    if det(&u).abs() < 0.5 {
+    // `H` from fewer than four point pairs is rank-deficient. A fill from a column that is
+    // itself a fill (points on a line) need not be perpendicular to the first, and two
+    // columns that came back parallel leave `U` singular; either way the result would not
+    // be a rotation. The repair runs only when a column was filled or `U` is singular, so a
+    // full-rank fit takes the same arithmetic it always did.
+    if filled || det(&u).abs() < 0.5 {
         u = orthonormalise(&u);
     }
     // V as a matrix with v_k in column k.
@@ -280,6 +294,29 @@ pub fn rigid_align(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3) {
     }
     let t = crate::geom::sub(cd, mat_vec(&r, cs));
     (r, t)
+}
+
+/// [`rigid_align`] of `src` onto `dst`, and the rms distance between `src` so moved and `dst`
+/// (in the inputs' units; NaN for empty sets).
+#[must_use]
+pub fn rigid_fit(src: &[Vec3], dst: &[Vec3]) -> (Mat3, Vec3, f64) {
+    let (r, t) = rigid_align(src, dst);
+    let ss: f64 = src
+        .iter()
+        .zip(dst)
+        .map(|(s, d)| {
+            let e = crate::geom::sub(add(mat_vec(&r, *s), t), *d);
+            dot(e, e)
+        })
+        .sum();
+    (r, t, (ss / src.len() as f64).sqrt())
+}
+
+/// `src` moved onto `dst` by [`rigid_align`].
+#[must_use]
+pub fn align_onto(src: &[Vec3], dst: &[Vec3]) -> Vec<Vec3> {
+    let (r, t) = rigid_align(src, dst);
+    src.iter().map(|&s| add(mat_vec(&r, s), t)).collect()
 }
 
 /// The nearest orthonormal frame to a matrix's columns, by Gram-Schmidt.

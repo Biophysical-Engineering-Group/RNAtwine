@@ -418,3 +418,57 @@ fn a_reset_memory_gives_steepest_descent_again() {
     m.two_loop(&g, &mut d);
     assert_eq!(d, vec![-1.0, 1.0], "theta must go back to 1");
 }
+
+/// `n` points of a fixed irregular shape, turned `deg` about z, moved by `t`, and the shape
+/// itself stretched by `stretch` along x.
+fn shape_at(deg: f64, t: f64, stretch: f64) -> Vec<crate::geom::Vec3> {
+    let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+    (0..9)
+        .map(|k| {
+            let k = k as f64;
+            let p = [(1.0 + stretch) * (0.7 * k).cos() * k, (1.3 * k).sin(), 0.2 * k];
+            [c * p[0] - s * p[1] + t, s * p[0] + c * p[1], p[2]]
+        })
+        .collect()
+}
+
+#[test]
+fn the_shape_stop_ignores_rigid_motion_and_waits_for_its_first_iteration() {
+    let stop = ShapeStop { from_iter: 100, window: 20, rmsd_nm: 0.05 };
+    let mut w = ShapeWatch::new(stop);
+    // The first snapshot is one window before the first test; nothing earlier is due.
+    assert!(!w.due(79) && w.due(80));
+    assert!(!w.record(80, shape_at(0.0, 0.0, 0.0)));
+    assert_eq!(w.last_change_nm, None, "a snapshot is not a test");
+    assert!(!w.due(99) && w.due(100));
+    // A large rigid motion and no change of shape: settled at the first test.
+    assert!(w.record(100, shape_at(70.0, 12.0, 0.0)));
+    assert!(w.last_change_nm.unwrap() < 1e-12);
+}
+
+#[test]
+fn the_shape_stop_runs_on_while_the_shape_still_changes() {
+    let stop = ShapeStop { from_iter: 100, window: 20, rmsd_nm: 0.05 };
+    let mut w = ShapeWatch::new(stop);
+    // A change of shape below the threshold before the first test does not stop the solve.
+    assert!(!w.record(80, shape_at(0.0, 0.0, 0.0)));
+    assert!(!w.record(100, shape_at(0.0, 0.0, 0.05)), "a 5% stretch is a change of shape");
+    assert!(w.last_change_nm.unwrap() > 0.05);
+    // A test skipped past (a fresh start) compares with the last snapshot, a window apart.
+    assert!(!w.due(119) && w.due(120));
+    assert!(w.record(127, shape_at(30.0, -4.0, 0.0501)));
+    assert!(w.due(147) && !w.due(146));
+}
+
+#[test]
+fn a_settled_exit_is_its_own_label_and_never_converged() {
+    use crate::model::Termination;
+    let msg = Exit::Settled.message();
+    assert!(!crate::analysis::report::hit_iteration_cap(msg), "{msg}");
+    assert_eq!(Termination::classify(false, msg, true, Some(0.5)), Termination::Settled);
+    // A settled solve whose gradient is at the gradient stop is converged, as any exit is.
+    assert_eq!(Termination::classify(false, msg, true, Some(1e-4)), Termination::Converged);
+    assert_eq!(Termination::Settled.as_str(), "settled");
+    assert!(Termination::settle_note().contains("NOT a minimum"));
+    assert!(!Exit::Settled.success());
+}

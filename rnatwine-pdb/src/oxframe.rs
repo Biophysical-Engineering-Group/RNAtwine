@@ -8,7 +8,7 @@
 //! Long-form notes: docs/pdb_import.md
 
 use rnatwine_core::geom::Vec3;
-use rnatwine_core::solve::klregister::kabsch;
+use rnatwine_core::linalg::rigid_align;
 
 use crate::residues::Residue;
 
@@ -177,7 +177,7 @@ pub fn fit(base: char, atoms: &Residue) -> Option<Frame> {
         return None;
     }
     // `p @ R.T + c` matches `q`: the template origin lands on `c`, its axes on R's columns.
-    let (r, c) = kabsch(&p, &q);
+    let (r, c) = rigid_align(&p, &q);
     let map = |v: Vec3| {
         [
             r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2] + c[0],

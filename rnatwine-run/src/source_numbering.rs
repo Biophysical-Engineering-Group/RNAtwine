@@ -255,7 +255,7 @@ pub fn carry(
             let p: Vec<Vec3> = sites.iter().map(|&i| ang(built_nm, i)).collect();
             let q: Vec<Vec3> = sites.iter().map(|&i| ang(now_nm, i)).collect();
             let place: Box<dyn Fn(Vec3) -> Vec3> = if sites.len() >= 3 {
-                let (r, c) = rnatwine_core::solve::klregister::kabsch(&p, &q);
+                let (r, c) = rnatwine_core::linalg::rigid_align(&p, &q);
                 Box::new(move |v: Vec3| {
                     std::array::from_fn(|k| r[k][0] * v[0] + r[k][1] * v[1] + r[k][2] * v[2] + c[k])
                 })

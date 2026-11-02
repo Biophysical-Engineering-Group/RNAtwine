@@ -311,7 +311,7 @@ impl RelaxationCase {
     }
 }
 
-/// How a solve ended: `'converged' | 'iteration_cap' | 'stalled' | 'abnormal'`. `converged`
+/// How a solve ended: `'converged' | 'iteration_cap' | 'settled' | 'stalled' | 'abnormal'`. `converged`
 /// means exactly that the gradient's infinity norm is at or below the gradient stop
 /// ([`crate::solve::lbfgs::GRAD_STOP_PN`]) at exit, whatever the exit route; every other label
 /// names the exit of a run that did not get there. "Capped" is not "converged", and an
@@ -321,6 +321,11 @@ pub enum Termination {
     Converged,
     /// Stopped at the iteration limit above the gradient stop: not a minimum.
     IterationCap,
+    /// Stopped by the shape stop above the gradient stop: the shape moved less than
+    /// [`crate::solve::lbfgs::SETTLE_RMSD_NM`] over the last
+    /// [`crate::solve::lbfgs::SETTLE_WINDOW`] iterations ([`crate::solve::lbfgs::ShapeStop`]).
+    /// Not a minimum.
+    Settled,
     /// The energy stopped falling above the gradient stop and every fresh start was spent.
     Stalled,
     /// The line search failed above the gradient stop, or the energy is not finite.
@@ -343,6 +348,9 @@ impl Termination {
         if hit_iteration_cap {
             return Self::IterationCap;
         }
+        if message.to_uppercase().contains("SETTLED") {
+            return Self::Settled;
+        }
         if message.to_uppercase().contains("ABNORMAL") || !ok {
             return Self::Abnormal;
         }
@@ -358,6 +366,7 @@ impl Termination {
         match self {
             Self::Converged => "converged",
             Self::IterationCap => "iteration_cap",
+            Self::Settled => "settled",
             Self::Stalled => "stalled",
             Self::Abnormal => "abnormal",
         }
@@ -373,6 +382,12 @@ impl Termination {
         } else {
             self.as_str().to_string()
         }
+    }
+
+    /// What a `settled` label means, spelled out wherever it is printed.
+    #[must_use]
+    pub fn settle_note() -> String {
+        crate::solve::lbfgs::ShapeStop::ADOPTED.note()
     }
 
     /// What to suspect at a stall: the function-reduction test fired above the gradient stop.

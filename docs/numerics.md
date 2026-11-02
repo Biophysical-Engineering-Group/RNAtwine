@@ -112,9 +112,9 @@ function-reduction test, the iteration cap and the evaluation cap still do.
 `Termination::classify` reads the final gradient first: `converged` means exactly that the
 energy is finite and |g|_inf is at or below the stop at exit, whatever the exit route (a cap,
 a function-reduction exit or a line-search failure that ends there is converged). Above the
-stop the label names the exit: `iteration_cap`, `stalled` (the function-reduction test fired
-and every fresh start was spent) or `abnormal` (a line-search failure, or a non-finite
-energy). Every report gives |g|_inf beside a label that is not `converged`: the CLI's
+stop the label names the exit: `iteration_cap`, `settled` (the shape stop below fired),
+`stalled` (the function-reduction test fired and every fresh start was spent) or `abnormal` (a
+line-search failure, or a non-finite energy). Every report gives |g|_inf beside a label that is not `converged`: the CLI's
 `termination` line (`iteration_cap at |g|inf 6.4e-02 pN (stop 1e-3)`) and its `gradient`
 line, and the run file's `Summary::grad_inf_pn` (`NaN` in an older file).
 
@@ -133,6 +133,48 @@ file written before the stop may carry `converged` with `Summary::stalled`, and 
 (`grad_ratio()`, final over the built geometry's |g|_inf under full stiffness) is still
 reported, and above `STALL_GRAD_RATIO` (6e-5) it triggers the stall remedies (the curl polish,
 the stall kicks; [physics.md](physics.md)); it decides no label.
+
+### The shape stop
+
+Most solves adopt their shape within seconds and then only wiggle; a long chain can keep
+changing shape for millions of iterations. The iteration cap (`lbfgs::MAXITER`, 4M, and
+`plain_maxiter`) is therefore a ceiling reached only by a run whose shape is still changing,
+and the shape stop (`lbfgs::ShapeStop`) ends the others. From iteration `SETTLE_FROM_ITER`
+(100k) of a solve on, every `SETTLE_WINDOW` (20000) iterations the solve's positions are
+superposed (`linalg::rigid_fit`) on its positions one window earlier; when they moved less than
+`SETTLE_RMSD_NM` (0.025 nm) rms, the solve stops and is labelled `settled`: "shape moved <
+0.025 nm over the last 20000 iterations; NOT a minimum". The test runs after the gradient stop, the
+function test and the caps, so it relabels none of them, and a solve that ends below the
+gradient stop is `converged` whatever stopped it. The stall test and the fresh starts are
+unchanged. The positions tested are every site: a solve with held sites reads them where they
+are held, a symmetric solve reads the whole assembly (a copy turning about another axis is a
+change of shape), and the domain-bend drive reads the positions its reduced parameters build.
+One pair (window, threshold) holds for every design; there is no per-design value. The CLI's
+progress line gives the last test's change (`shape moved 0.123 nm / 20000`).
+
+The pair was calibrated on runs that hit the old 400k cap, at 0.01, 0.025 and 0.05 nm, and
+0.025 nm was chosen. A long chain's shape keeps creeping by 0.01-0.05 nm per 20000 iterations
+for a million iterations or more, so a looser threshold stops it earlier and leaves more of
+that creep undone. Against the run without the stop: at 0.05 nm LZB13_chain23 ended 4.8 nm rms
+from the shape it converges to and RZB13-24_chain12 2.6 nm; at 0.025 nm 0.75 nm and 1.34 nm; at
+0.01 nm 0.29 nm and 1.68 nm. For RZB13-24_chain12 all three are within what a roundoff-level
+change alone moves that chain (3.0 nm between the code before and after the superposition
+merge, both capped at 400k). The CPU time, as a share of the run without the stop, was 27%, 38%
+and 56% for LZB13_chain23 and 28%, 41% and 65% for RZB13-24_chain12. A ring scan's closure is
+the same under every threshold and without the stop (3H-4DT size 5: 72.42-72.43 pN nm).
+
+### Superposition
+
+Every rigid fit is `linalg::rigid_align` (least squares, determinant corrected so the result
+is a proper rotation), applied as `R·p + t`; `linalg::rigid_fit` adds the rms after the fit and
+`linalg::align_onto` returns the moved points. The rotation is `V diag(1, 1, d) Uᵀ` from the
+cross-covariance `H`, with `U`'s columns `H v_k / sigma_k`. A singular value below
+`RIGID_ALIGN_RANK_TOL` (1e-12) of the largest is roundoff, not a direction of the fit: three
+points always give one, a plane or a line of points more. Its column is rebuilt perpendicular to
+the others, so the fit stays a proper rotation that carries the points onto their targets as
+closely as a rigid motion can; the rotation about a line (or, from one point, any rotation) is
+then arbitrary, and a call site that needs it determined checks for three points first. A
+full-rank fit never takes that branch.
 
 ### Parallel term evaluation
 

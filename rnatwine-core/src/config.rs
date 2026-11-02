@@ -284,7 +284,7 @@ impl Default for Flags {
             quick_start: false,
             curl_scale: crate::units::CURL_SCALE,
             kl_stem_k: None,
-            plain_maxiter: 400_000,
+            plain_maxiter: crate::solve::lbfgs::MAXITER,
             propeller_scale: crate::units::PROPELLER_SCALE,
             twist_scale: 1.0,
             twist_axis: crate::solve::twist::TwistAxis::OneTurn,
@@ -840,7 +840,9 @@ pub static FLAGS: &[FlagSpec] = &[
         note: Some(
             "Not physics: this cannot move the minimum, only whether the run reaches it. A run \
              that stops here is labeled iteration_cap and is NOT converged. Designs of a few \
-             hundred nucleotides can need 20000+, so a low cap silently returns a non-minimum.",
+             hundred nucleotides can need 20000+, so a low cap silently returns a non-minimum. \
+             From 100k iterations on, a run whose shape stops changing ends first, labeled \
+             settled (the shape stop, lbfgs::ShapeStop), which is not a minimum either.",
         ),
     },
     FlagSpec {

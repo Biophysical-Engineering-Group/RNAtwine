@@ -81,7 +81,8 @@ pub struct Summary {
     pub n_nt: usize,
     /// Final energy.
     pub energy: f64,
-    /// `converged` | `iteration_cap` | `stalled` | `abnormal` — a caveat, not a success flag.
+    /// `converged` | `iteration_cap` | `settled` | `stalled` | `abnormal` — a caveat, not a
+    /// success flag.
     /// `converged` is the gradient stop; files written before it may carry a `converged` that
     /// [`Summary::stalled`] qualifies.
     pub termination: String,
