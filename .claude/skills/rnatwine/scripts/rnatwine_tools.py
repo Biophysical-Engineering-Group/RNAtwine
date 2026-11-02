@@ -135,13 +135,27 @@ def _cif_fields(line):
     return out
 
 
+def _is_c1(name):
+    """Whether an atom name is C1' in any convention: `C1'`, or the older `C1*`."""
+    return name.strip().replace("*", "'") == "C1'"
+
+
 def _c1_atoms(path):
     """[(chain, residue number, x, y, z)] of the C1' atoms of a PDB or mmCIF file, in file
-    order, Angstrom."""
+    order, Angstrom. Reads `C1*` as `C1'`, the first model only, and one alternate location
+    per residue (blank or the first seen), as the Rust reader does."""
     text = Path(path).read_text()
-    out = []
+    out, seen = [], set()
+
+    def keep(chain, resnum, icode, alt, xyz):
+        key = (chain, resnum, icode)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append((chain, resnum, *xyz))
+
     if str(path).lower().endswith((".cif", ".mmcif")):
-        cols, rows, in_loop = [], False, False
+        cols, rows, in_loop, model = [], False, False, None
         for line in text.splitlines():
             if line.startswith("loop_"):
                 cols, in_loop, rows = [], True, False
@@ -153,18 +167,27 @@ def _c1_atoms(path):
                 rows = True
                 f = _cif_fields(line)
                 d = dict(zip(cols, f))
+                m = d.get("pdbx_PDB_model_num", "1")
+                model = m if model is None else model
+                if m != model:
+                    continue
                 name = d.get("label_atom_id", d.get("auth_atom_id", ""))
-                if name == "C1'":
-                    out.append((d.get("auth_asym_id", d.get("label_asym_id")),
-                                int(d.get("auth_seq_id", d.get("label_seq_id", "0"))),
-                                float(d["Cartn_x"]), float(d["Cartn_y"]), float(d["Cartn_z"])))
+                if _is_c1(name):
+                    icode = d.get("pdbx_PDB_ins_code", "?")
+                    keep(d.get("auth_asym_id", d.get("label_asym_id")),
+                         int(d.get("auth_seq_id", d.get("label_seq_id", "0"))),
+                         "" if icode in ("?", ".") else icode,
+                         d.get("label_alt_id", "."),
+                         (float(d["Cartn_x"]), float(d["Cartn_y"]), float(d["Cartn_z"])))
             elif in_loop and rows and not line.startswith(("ATOM", "HETATM")):
                 in_loop = False
     else:
         for line in text.splitlines():
-            if line.startswith(("ATOM", "HETATM")) and line[12:16].strip() == "C1'":
-                out.append((line[21], int(line[22:26]), float(line[30:38]),
-                            float(line[38:46]), float(line[46:54])))
+            if line.startswith("ENDMDL"):
+                break
+            if line.startswith(("ATOM", "HETATM")) and _is_c1(line[12:16]):
+                keep(line[21], int(line[22:26]), line[26:27].strip(), line[16:17],
+                     (float(line[30:38]), float(line[38:46]), float(line[46:54])))
     return out
 
 

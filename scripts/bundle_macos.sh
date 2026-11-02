@@ -3,11 +3,13 @@
 # Build RNAtwine.app — a double-clickable macOS application bundle.
 #
 #   ./scripts/bundle_macos.sh              # build --release, then assemble
-#   ./scripts/bundle_macos.sh --no-build   # assemble from an existing binary
-#   ./scripts/bundle_macos.sh --out DIR    # put the bundle somewhere else
+#   ./scripts/bundle_macos.sh --no-build   # assemble from existing binaries
+#   ./scripts/bundle_macos.sh --out DIR    # put the bundle and CLI somewhere else
 #
-# The result is `target/RNAtwine.app`. Drag it to /Applications and
-# double-click it.
+# The results are `bin/RNAtwine.app` and the command-line tool `bin/rnatwine`, at the
+# repository root (cargo's own build output stays in `target/`). Double-click the app; it
+# opens on the repository's `library/designs/`. A copy dragged to /Applications works too,
+# but no longer finds the library by itself.
 #
 # ---------------------------------------------------------------------------
 # What a `.app` actually is, and why the bare binary is not one
@@ -47,7 +49,7 @@ BIN_NAME="rnatwine-app"          # cargo's output name
 MIN_MACOS="11.0"                 # arm64 floor; wgpu/Metal needs Big Sur or later
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out_dir="$repo_root/target"
+out_dir="$repo_root/bin"
 do_build=1
 
 while [ $# -gt 0 ]; do
@@ -73,8 +75,8 @@ echo "==> $APP_NAME $version -> $app"
 # 1. Build
 # ---------------------------------------------------------------------------
 if [ "$do_build" -eq 1 ]; then
-  echo "==> cargo build --release -p rnatwine-app"
-  ( cd "$repo_root" && cargo build --release -p rnatwine-app )
+  echo "==> cargo build --release -p rnatwine-app -p rnatwine-cli"
+  ( cd "$repo_root" && cargo build --release -p rnatwine-app -p rnatwine-cli )
 fi
 
 binary="$repo_root/target/release/$BIN_NAME"
@@ -208,6 +210,15 @@ codesign -dv "$app" 2>&1 | sed 's/^/    /'
 file "$contents/MacOS/$APP_NAME" | sed 's/^/    /'
 if [ -f "$contents/Resources/$APP_NAME.icns" ]; then
   echo "    icon: $(du -h "$contents/Resources/$APP_NAME.icns" | cut -f1)"
+fi
+
+cli="$repo_root/target/release/rnatwine"
+if [ -f "$cli" ]; then
+  cp "$cli" "$out_dir/rnatwine"
+  chmod +x "$out_dir/rnatwine"
+  echo "    command-line tool: $out_dir/rnatwine"
+else
+  echo "!! no CLI at $cli — run without --no-build to build it" >&2
 fi
 
 echo

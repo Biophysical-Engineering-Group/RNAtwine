@@ -23,7 +23,7 @@ The app computes no physics. Every number comes from `rnatwine-core`, plus one
 
 ### Top bar
 
-The light / dark switch comes first, then **Relax** in blue, the tabs, **Reset**, **Relaxed** /
+The light / dark switch comes first, then **Relax** in blue, the tabs, **Back to drawing**, **Reset view**, **Relaxed** /
 **Initial** once a result is on screen, and then the representation (**Coarse** / **Full
 atom**). The app opens dark, whatever the system theme, since its palette is chosen against
 it. The switch changes the theme for the session.
@@ -31,10 +31,16 @@ it. The switch changes the theme for the session.
 - **Relax** runs whatever the Assemble tab is set up for and says so: "Relax tile",
   "Relax 6 copies", "Relax tube 12 x 6", "Grow dendrimer". While a relax runs, the same
   button, in red, is **Cancel relax**. The Designs tab's solve button is the same action.
-- **Reset** shows the design as pyFuRNAce drew it, built under the current flags and loop
+- **Back to drawing** shows the design as pyFuRNAce drew it, built under the current flags and loop
   roles and unrelaxed. Earlier runs stay in Results. Opening a design does the same, so its
   loops can be picked before any relax. The drawing is built on a worker thread, since the
   largest designs take seconds, and a result for a design that is no longer open is dropped.
+- **Reset view** frames the whole design again; it moves the camera and nothing else. Zoom,
+  by scroll or trackpad pinch, stays between 0.05 and 20 times the framing distance and
+  moves at most 1.25 times per input event, so the design cannot be lost from view.
+- Once a relax draws its first live iterate, **truss strain** and **bending change**
+  colouring switch to **shift from built**: those two are evaluated where the scene was
+  built and would not move with the structure.
 - **Cancel relax** stops the relax at its next iterate. The app keeps no result, and the last
   live iterate stays on screen, labeled as one.
 - **Relaxed** / **Initial** switch a result between its relaxed geometry and the design as
@@ -45,6 +51,9 @@ it. The switch changes the theme for the session.
 - **The line over the view** (`shown.rs`) says what is drawn: the initial model, a relaxed
   run (or assembly and its copies), the initial geometry of a run, or a relax in progress
   or stopped. A relax in progress or stopped is drawn in amber and is never called a result.
+  An imported design (an `<name>.import.toml` beside its `.dat`) opens as **AS IMPORTED**:
+  the input's coordinates, not yet the model. A relax puts each recognized loop on the
+  model's template and the stems on A-form; only the import's locks keep their geometry.
   The line adds "settings changed since" when the flags, loop roles or assembly setup differ
   from what the drawn model was built or solved under. A run redrawn from the runs list
   carries no settings and is never called out of date.
@@ -73,7 +82,7 @@ it. The switch changes the theme for the session.
 - **Opening another design** (`forget_design`, the same on every open path) drops its
   results, runs list, exports, assembly setup, loop table and other-isomer choices, all of
   which name that design's loops or connectors. Reopening the same design keeps the isomer
-  choices. **Reset** also clears the other-isomer choices, since the drawing has every clasp
+  choices. **Back to drawing** also clears the other-isomer choices, since the drawing has every clasp
   in its drawn isomer.
 - **Full atom** is the full-atom view (drawn ball-and-stick) of the current run's
   coordinates, relaxed or initial as the switch says. Each geometry's structure is built
@@ -88,7 +97,7 @@ it. The switch changes the theme for the session.
 
 | tab | holds |
 |---|---|
-| Designs | folder browser (rescan, registry picker when `RNATWINE_DESIGNS` is set), open a single design, import a structure (PDB, mmCIF or oxRNA; the import dialog, `import_ui.rs`, see [pdb_import.md](pdb_import.md)), the KL template reference (choose / clear), solve and cancel |
+| Designs | folder browser, opening on the last folder or else the repository's `library/designs/` (found above the executable or working directory; **Library** returns there), with rescan, registry picker when `RNATWINE_DESIGNS` is set, open a single design, import a structure (PDB, mmCIF or oxRNA; the import dialog, `import_ui.rs`, see [pdb_import.md](pdb_import.md)), the KL template reference (choose / clear), solve and cancel |
 | Parameters | the knobs by group, collapsed, with an amber count on a changed group; load/save a parameter `.toml`; reset to adopted; the compiled constants. The `Assembly placement` group holds the placement flags, `Experimental` the off-by-default trials |
 | Assemble | the start screen, saved setups, and three setups: Tile / copies, Tube / sheet, Dendrimer (below) |
 | Adjust | stem, dovetail and linker length edits at the selected nucleotide, made by the user's pyFuRNAce and relaxed from the shape on screen (below) |

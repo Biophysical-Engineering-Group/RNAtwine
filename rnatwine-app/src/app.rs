@@ -261,6 +261,8 @@ pub struct RnatwineApp {
     scan: Option<Scan>,
     /// Remembered across launches, so the app reopens where the user left off.
     prefs: Prefs,
+    /// The repository's design library, found once at startup ([`crate::prefs::repo_library`]).
+    library: Option<std::path::PathBuf>,
 
     /// Every completed solve this session, bounded. A re-run adds to this; it never overwrites.
     history: History,
@@ -453,6 +455,7 @@ impl RnatwineApp {
             tab: Tab::Designs,
             scan: None,
             prefs: Prefs::default(),
+            library: None,
             history: History::new(),
             showing: None,
             compare_with: None,
@@ -464,13 +467,14 @@ impl RnatwineApp {
             only_changed: false,
         };
 
-        // A folder that has since been deleted or unmounted is dropped silently
-        // and the app opens on an empty browser.
+        // The last folder scanned, else the repository's design library. A remembered folder
+        // that has since been deleted or unmounted is passed over silently.
         app.prefs = Prefs::load();
-        if let Some(dir) = app.prefs.last_folder.clone() {
-            if dir.is_dir() {
-                app.scan_folder(&dir, false);
-            }
+        app.library = crate::prefs::repo_library();
+        let start =
+            app.prefs.last_folder.clone().filter(|d| d.is_dir()).or_else(|| app.library.clone());
+        if let Some(dir) = start {
+            app.scan_folder(&dir, false);
         }
         app
     }
@@ -518,8 +522,11 @@ impl RnatwineApp {
     /// Open the folder picker. **This is the app's front door.**
     fn open_folder_dialog(&mut self) {
         let mut dlg = rfd::FileDialog::new().set_title("Choose a folder of RNA origami designs");
-        // Start where the user last was, not at the process working directory.
-        if let Some(d) = self.prefs.last_folder.as_ref().filter(|p| p.is_dir()) {
+        // Start where the user last was, else in the repository's library, not at the
+        // process working directory.
+        let start =
+            self.prefs.last_folder.clone().filter(|p| p.is_dir()).or_else(|| self.library.clone());
+        if let Some(d) = start {
             dlg = dlg.set_directory(d);
         }
         if let Some(p) = dlg.pick_folder() {
@@ -594,6 +601,18 @@ impl RnatwineApp {
                 .clicked()
             {
                 self.open_folder_dialog();
+            }
+            if let Some(lib) = self.library.clone() {
+                if ui
+                    .button("Library")
+                    .on_hover_text(format!(
+                        "Open the repository's design library, with its saved setups: {}",
+                        lib.display()
+                    ))
+                    .clicked()
+                {
+                    self.scan_folder(&lib, true);
+                }
             }
             if let Some(s) = &self.scan {
                 let root = s.root.clone();
@@ -2908,7 +2927,12 @@ impl RnatwineApp {
                 self.highlight_kl = None;
                 self.representation = Representation::Coarse;
                 self.showing_start = false;
-                self.shown = Some(Shown::Initial { settings: d.settings });
+                // An import's manifest sits beside its `.dat`: the drawing is the input as read.
+                let imported = self
+                    .files
+                    .as_ref()
+                    .is_some_and(|f| f.dat.with_extension("import.toml").is_file());
+                self.shown = Some(Shown::Initial { settings: d.settings, imported });
                 self.draw_state.mark_dirty();
                 if d.reset {
                     self.status = format!(
@@ -3049,6 +3073,11 @@ impl RnatwineApp {
         self.live_at = Some(std::time::Instant::now());
         if !matches!(self.shown, Some(Shown::Live { .. })) {
             self.shown_before_live = self.shown.clone();
+            // Truss strain and bending change are evaluated where the scene was built and
+            // would stand still while the structure moves; shift from built follows each iterate.
+            if matches!(self.view.colour_mode, ColourMode::Strain | ColourMode::BendChange) {
+                self.view.colour_mode = ColourMode::Displacement;
+            }
         }
         let mut drawn = false;
         if let Some(l) = self.loaded.as_mut() {
@@ -3752,7 +3781,7 @@ impl RnatwineApp {
         if ui.button("quarter roll").clicked() {
             self.camera.view_preset(ViewPreset::RollQuarter);
         }
-        if ui.button("reset camera").clicked() {
+        if ui.button("Reset view").clicked() {
             self.camera = Camera::framing(&scene.bounds, 42_f32.to_radians());
         }
 
@@ -4047,11 +4076,26 @@ impl eframe::App for RnatwineApp {
                 ui.separator();
                 let idle = self.job.is_none() && self.files.is_some();
                 if ui
-                    .add_enabled(idle && self.drawing.is_none(), egui::Button::new("Reset"))
-                    .on_hover_text("Show the design as pyFuRNAce drew it, unrelaxed. Earlier runs stay in Results.")
+                    .add_enabled(
+                        idle && self.drawing.is_none(),
+                        egui::Button::new("Back to drawing"),
+                    )
+                    .on_hover_text(
+                        "Show the design as pyFuRNAce drew it, unrelaxed. Earlier runs stay in \
+                         Results. To recentre the picture instead, use Reset view.",
+                    )
                     .clicked()
                 {
                     self.reset_to_drawing();
+                }
+                if ui
+                    .add_enabled(self.loaded.is_some(), egui::Button::new("Reset view"))
+                    .on_hover_text("Frame the whole design again. Changes the camera only.")
+                    .clicked()
+                {
+                    if let Some(l) = &self.loaded {
+                        self.camera = Camera::framing(&l.scene.bounds, 42_f32.to_radians());
+                    }
                 }
                 ui.separator();
                 // One switch for the geometry drawn, coarse and full atom alike.
@@ -4172,9 +4216,13 @@ impl eframe::App for RnatwineApp {
                 self.adjust.centre_paused = true;
             }
             if response.hovered() {
-                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                // Two-finger scroll and a trackpad pinch both zoom; the camera bounds each step.
+                let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
                 if scroll.abs() > 0.0 {
                     self.camera.zoom(scroll);
+                }
+                if pinch != 1.0 {
+                    self.camera.zoom_by(pinch);
                 }
             }
 

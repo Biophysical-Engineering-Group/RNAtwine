@@ -7,8 +7,9 @@
 /// What the viewport is drawing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shown {
-    /// The design as drawn, not relaxed; `settings` is what it was built under.
-    Initial { settings: String },
+    /// The design as drawn, not relaxed; `settings` is what it was built under. `imported`:
+    /// the design came from `rnatwine import`, so the drawing is the input's coordinates.
+    Initial { settings: String, imported: bool },
     /// A finished relax: its run number and copies; `settings` is what it ran under, when
     /// known (a run redrawn from the runs list does not carry it). `quick`: a quick relax
     /// from a carried shape (`quick_start`), an approximate result.
@@ -53,7 +54,11 @@ impl Shown {
             }
         };
         let mut t = match self {
-            Self::Initial { .. } => "INITIAL MODEL (not relaxed)".to_string(),
+            Self::Initial { imported: false, .. } => "INITIAL MODEL (not relaxed)".to_string(),
+            Self::Initial { imported: true, .. } => "AS IMPORTED (not relaxed): the input's \
+                 coordinates; a relax puts recognized loops on the model's templates and stems \
+                 on A-form"
+                .to_string(),
             Self::Relaxed { run, copies, quick: false, .. } => {
                 format!("{}, run #{run}", what(*copies, "RELAXED", "RELAXED ASSEMBLY"))
             }
@@ -90,8 +95,8 @@ impl Shown {
             ),
         };
         match self {
-            Self::Initial { settings } if changed(Some(settings)) => {
-                t.push_str("  |  settings changed since: Reset redraws it");
+            Self::Initial { settings, .. } if changed(Some(settings)) => {
+                t.push_str("  |  settings changed since: Back to drawing redraws it");
             }
             Self::Relaxed { settings, .. } | Self::RelaxStart { settings, .. }
                 if changed(settings.as_deref()) =>

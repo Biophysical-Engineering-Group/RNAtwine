@@ -100,3 +100,16 @@ fn a_file_from_before_the_python_field_still_reads() {
     assert_eq!(got.pyfurnace_python, None);
     std::fs::remove_dir_all(&d).ok();
 }
+
+#[test]
+fn the_library_is_found_above_a_bundle_and_only_beside_its_figure_list() {
+    let root = std::env::temp_dir().join(format!("rnatwine_lib_{}", std::process::id()));
+    let exe_dir = root.join("bin/RNAtwine.app/Contents/MacOS");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    std::fs::create_dir_all(root.join("library/designs")).unwrap();
+    assert_eq!(library_above(&exe_dir), None, "no figures.csv: not the repository's library");
+    std::fs::write(root.join("library/figures.csv"), "case\n").unwrap();
+    assert_eq!(library_above(&exe_dir), Some(root.join("library/designs")));
+    assert_eq!(library_above(&root), Some(root.join("library/designs")));
+    std::fs::remove_dir_all(&root).ok();
+}

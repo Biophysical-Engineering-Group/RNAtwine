@@ -174,6 +174,50 @@ fn zoom_is_multiplicative_and_reversible() {
 }
 
 #[test]
+fn a_scroll_burst_moves_one_bounded_step_and_zoom_stays_near_the_framing() {
+    let mut cam = Camera::framing(&Bounds::of(&[[-1.0; 3], [1.0; 3]]), 0.9);
+    let d0 = cam.distance;
+    cam.zoom(1e6);
+    assert!((cam.distance - d0 / ZOOM_STEP_MAX).abs() / d0 < 1e-5, "one event, one step");
+    for _ in 0..500 {
+        cam.zoom(5000.0);
+    }
+    assert!((cam.distance - d0 * ZOOM_NEAR_FRACTION).abs() / d0 < 1e-5);
+    for _ in 0..500 {
+        cam.zoom_by(0.01);
+    }
+    assert!((cam.distance - d0 * ZOOM_FAR_MULTIPLE).abs() / d0 < 1e-4);
+}
+
+#[test]
+fn a_non_finite_zoom_or_pinch_is_ignored_and_a_poisoned_camera_returns_to_its_framing() {
+    let mut cam = Camera::framing(&Bounds::of(&[[-1.0; 3], [1.0; 3]]), 0.9);
+    let d0 = cam.distance;
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        cam.zoom(bad);
+        cam.zoom_by(bad);
+    }
+    cam.zoom_by(0.0);
+    cam.zoom_by(-2.0);
+    assert_eq!(cam.distance, d0);
+    cam.orbit(f32::NAN, 0.0);
+    assert!(cam.rotation.iter().all(|v| v.is_finite()));
+    assert_eq!(cam.distance, d0);
+    cam.pan(f32::INFINITY, 0.0);
+    assert!(cam.target.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn a_pinch_zooms_in_the_same_sense_as_scrolling_up() {
+    let mut a = Camera::framing(&Bounds::of(&[[-1.0; 3], [1.0; 3]]), 0.9);
+    let mut b = a.clone();
+    a.zoom(100.0);
+    b.zoom_by((100.0 * ZOOM_PER_SCROLL_POINT).exp());
+    assert!((a.distance - b.distance).abs() / a.distance < 1e-6);
+    assert!(a.distance < Camera::framing(&Bounds::of(&[[-1.0; 3], [1.0; 3]]), 0.9).distance);
+}
+
+#[test]
 fn a_point_behind_the_camera_is_not_pickable() {
     let cam = Camera::framing(&Bounds::of(&[[-2.0; 3], [2.0; 3]]), 0.9);
     let (o, d) = cam.ray(0.0, 0.0, 1.0);

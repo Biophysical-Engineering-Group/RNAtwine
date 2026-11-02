@@ -8,6 +8,29 @@
 
 use std::path::{Path, PathBuf};
 
+/// The repository's design library, `library/designs/`, in the nearest folder above `start`
+/// (itself included) that holds it beside `library/figures.csv`; the second file keeps a
+/// stray `library/designs` elsewhere from passing for the repository's.
+#[must_use]
+pub fn library_above(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find_map(|d| {
+        let lib = d.join("library");
+        (lib.join("designs").is_dir() && lib.join("figures.csv").is_file())
+            .then(|| lib.join("designs"))
+    })
+}
+
+/// The design library of the repository the app was built in: looked for above the
+/// executable (`bin/RNAtwine.app/Contents/MacOS/` or `target/release/` in a checkout), then
+/// above the working directory. `None` for an app copied out of its checkout.
+#[must_use]
+pub fn repo_library() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    exe.as_deref()
+        .and_then(library_above)
+        .or_else(|| std::env::current_dir().ok().as_deref().and_then(library_above))
+}
+
 /// The remembered state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Prefs {

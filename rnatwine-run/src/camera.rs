@@ -17,6 +17,18 @@ use crate::math::{
 /// A coordinate closer to zero than this (nm) is not a usable sign reference.
 pub const SIGN_DEADBAND: f64 = 1e-6;
 
+/// Zoom per scroll point: `exp(0.0015)` closer per point scrolled up.
+pub const ZOOM_PER_SCROLL_POINT: f32 = 0.0015;
+
+/// Largest zoom factor one input event applies, either way.
+pub const ZOOM_STEP_MAX: f32 = 1.25;
+
+/// Closest the eye comes to the target, as a fraction of the framing distance.
+pub const ZOOM_NEAR_FRACTION: f32 = 0.05;
+
+/// Farthest the eye goes from the target, as a multiple of the framing distance.
+pub const ZOOM_FAR_MULTIPLE: f32 = 20.0;
+
 /// The result of [`canonical_frame`]: principal-axis coordinates with a
 /// reproducible sign, plus the flips that were applied.
 #[derive(Debug, Clone)]
@@ -315,6 +327,7 @@ impl Camera {
         let qy = quat_axis_angle(up, -dx * std::f32::consts::PI);
         let qx = quat_axis_angle(right, -dy * std::f32::consts::PI);
         self.rotation = quat_normalize(quat_mul(quat_mul(qy, qx), self.rotation));
+        self.keep_finite();
     }
 
     /// Pan by a screen drag, in fractions of viewport height, scaled by the world height at
@@ -326,12 +339,44 @@ impl Camera {
             self.target,
             add(scale(right, -dx * world_per_frac), scale(up, dy * world_per_frac)),
         );
+        self.keep_finite();
     }
 
     /// Zoom by a scroll delta. Multiplicative, so each notch is the same
     /// perceived step whether the camera is near or far.
     pub fn zoom(&mut self, delta: f32) {
-        self.distance = (self.distance * (-delta * 0.0015).exp()).clamp(1e-2, 1e6);
+        if delta.is_finite() {
+            // Bound the exponent first: a large burst would overflow `exp` to infinity.
+            let most = ZOOM_STEP_MAX.ln();
+            self.zoom_by((delta * ZOOM_PER_SCROLL_POINT).clamp(-most, most).exp());
+        }
+    }
+
+    /// Zoom by a factor, `> 1` moving closer: a trackpad pinch. One call moves at most
+    /// [`ZOOM_STEP_MAX`] either way, so a fast flick or a scroll burst cannot throw the
+    /// design out of view in a single frame, and the distance stays within
+    /// [`ZOOM_NEAR_FRACTION`]..[`ZOOM_FAR_MULTIPLE`] of the framing distance.
+    pub fn zoom_by(&mut self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let step = factor.clamp(1.0 / ZOOM_STEP_MAX, ZOOM_STEP_MAX);
+        let home = self.home.1;
+        self.distance =
+            (self.distance / step).clamp(home * ZOOM_NEAR_FRACTION, home * ZOOM_FAR_MULTIPLE);
+        self.keep_finite();
+    }
+
+    /// Return to the framing when any camera value is not finite, so a bad input can never
+    /// leave the viewport blank until the view is reset by hand.
+    pub fn keep_finite(&mut self) {
+        let ok = self.distance.is_finite()
+            && self.distance > 0.0
+            && self.target.iter().all(|v| v.is_finite())
+            && self.rotation.iter().all(|v| v.is_finite());
+        if !ok {
+            self.reset();
+        }
     }
 
     /// Snap to a named view. Rotates the camera only; geometry and reported numbers are untouched.

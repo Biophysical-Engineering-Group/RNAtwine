@@ -1320,7 +1320,8 @@ pub fn positions_from_cif_c1(path: &std::path::Path) -> Result<rnatwine_core::ge
         let f: Vec<&str> = l.split_whitespace().collect();
         let at = |name: &str| cols.iter().position(|c| *c == name).and_then(|i| f.get(i).copied());
         let atom = at("label_atom_id").or_else(|| at("auth_atom_id")).unwrap_or("");
-        if atom.trim_matches('"') != "C1'" {
+        // `C1*` is the older spelling of `C1'`.
+        if rnatwine_pdb::pdbread::normalize_name(atom.trim_matches('"')) != "C1'" {
             continue;
         }
         let xyz: Vec<f64> = ["Cartn_x", "Cartn_y", "Cartn_z"]
@@ -4328,7 +4329,8 @@ fn atoms_by_index(
         ) else {
             continue;
         };
-        by_res.entry(i).or_default().push((l[12..16].trim().to_string(), [x, y, z]));
+        let name = rnatwine_pdb::pdbread::normalize_name(&l[12..16]);
+        by_res.entry(i).or_default().push((name, [x, y, z]));
     }
     by_res
 }

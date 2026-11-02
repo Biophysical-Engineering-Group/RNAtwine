@@ -2,9 +2,9 @@ use super::*;
 
 #[test]
 fn the_drawing_says_it_is_not_relaxed_and_says_when_the_settings_moved() {
-    let s = Shown::Initial { settings: "a".into() };
+    let s = Shown::Initial { settings: "a".into(), imported: false };
     assert_eq!(s.label("a"), "INITIAL MODEL (not relaxed)");
-    assert!(s.label("b").ends_with("settings changed since: Reset redraws it"));
+    assert!(s.label("b").ends_with("settings changed since: Back to drawing redraws it"));
     assert!(!s.provisional());
 }
 
@@ -58,4 +58,13 @@ fn a_quick_relax_says_it_is_approximate_and_points_to_a_full_relax() {
         .label("a")
         .starts_with("QUICK RELAX OF THE ASSEMBLY (2 copies), run #6: approximate"));
     assert!(!q.provisional(), "a quick relax is a result, only an approximate one");
+}
+
+#[test]
+fn an_imported_drawing_says_it_is_the_input_not_the_model() {
+    let s = Shown::Initial { settings: "a".into(), imported: true };
+    assert!(s.label("a").starts_with("AS IMPORTED (not relaxed)"));
+    assert!(Shown::Initial { settings: "a".into(), imported: false }
+        .label("a")
+        .starts_with("INITIAL MODEL"));
 }

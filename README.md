@@ -177,8 +177,13 @@ cargo run --release -p rnatwine-app
 On macOS, build a double-clickable bundle instead:
 
 ```sh
-./scripts/bundle_macos.sh          # -> target/RNAtwine.app
+./scripts/bundle_macos.sh          # -> bin/RNAtwine.app and bin/rnatwine
 ```
+
+Cargo keeps its build output in `target/`; the script copies the finished app and the
+command-line tool to `bin/` at the repository root. The app opens on the repository's
+`library/designs/` (or the folder last opened), and the Designs tab's **Library** button
+returns there.
 
 ### Running it
 

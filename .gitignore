@@ -2,9 +2,10 @@
 # binary, so a blanket `*.pdb` or `assets/` rule would break the build. Output
 # rules are anchored to the repository root or to `out/`.
 
-# Build output
+# Build output (cargo's in target/; the app bundle and CLI copied to bin/)
 /target
 /target-struct
+/bin/
 
 # macOS
 .DS_Store
