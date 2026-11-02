@@ -4166,3 +4166,7 @@ fn grow(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/skill.rs"]
+mod skill_tests;

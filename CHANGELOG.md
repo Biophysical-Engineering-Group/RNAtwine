@@ -6,6 +6,14 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **The agent skill is for any coding agent.** It moved from `.claude/skills/rnatwine/` to
+  `skills/rnatwine/` (`SKILL.md` and `scripts/rnatwine_tools.py`), and a root `AGENTS.md` points
+  agents to it with the build, test and reporting rules. `.claude/skills/rnatwine/SKILL.md` is a
+  pointer, so tools that look there still find it. The skill now describes the shipped library
+  and `bin/`, and its parameter example names real flags. A CLI test
+  (`rnatwine-cli/src/tests/skill.rs`) checks the skill against the code: every command and
+  option it writes, every flag it sets (and none removed), the shape-stop numbers it quotes,
+  and every repository path it names.
 - **A shape stop for long solves, and a 4M ceiling (refactor step K2).** The shape stop (`lbfgs::ShapeStop`): from
   iteration 100k of a solve on, every 20000 iterations its positions are superposed on those one window earlier, and a
   solve whose shape moved less than 0.025 nm rms stops, labelled `settled` ("shape moved < 0.025 nm over the last 20000

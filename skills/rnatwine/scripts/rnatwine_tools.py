@@ -10,7 +10,7 @@ Standard library only, except `c1_rmsd` (numpy). As a command:
     rnatwine_tools.py batch JOBS OUTDIR [-j N]   one relax per line of JOBS: tag<TAB>arguments
 
 The binary is `$RNATWINE_BIN`, else `rnatwine` on PATH, else this repository's
-`target/release/rnatwine`.
+`bin/rnatwine` (from scripts/bundle_macos.sh), else `target/release/rnatwine`.
 """
 import os
 import re
@@ -22,13 +22,13 @@ from pathlib import Path
 
 # solve::elastic::STALL_GRAD_RATIO: below this the relax is converged, whatever its label.
 CONVERGED_GRAD_RATIO = 6.0e-5
-REPO = Path(__file__).resolve().parents[4]
+REPO = Path(__file__).resolve().parents[3]  # skills/rnatwine/scripts/ -> the repository
 
 
 def find_binary():
     """The `rnatwine` binary to run, or raise FileNotFoundError."""
     for cand in (os.environ.get("RNATWINE_BIN"), shutil.which("rnatwine"),
-                 str(REPO / "target" / "release" / "rnatwine")):
+                 str(REPO / "bin" / "rnatwine"), str(REPO / "target" / "release" / "rnatwine")):
         if cand and Path(cand).is_file() and os.access(cand, os.X_OK):
             return cand
     raise FileNotFoundError(

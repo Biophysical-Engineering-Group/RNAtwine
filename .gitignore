@@ -36,5 +36,5 @@ out/*.dat
 __pycache__/
 *.pyc
 
-# Personal Claude Code settings; the shared skill in .claude/skills/ is committed
+# Personal agent-tool settings. The skill is in skills/rnatwine/; the pointer in .claude/skills/ is committed
 .claude/settings.local.json
