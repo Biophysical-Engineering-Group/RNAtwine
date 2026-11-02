@@ -16,11 +16,8 @@ use rnatwine_fixture as fx;
 fn case_for(name: &str, flags: &Flags) -> rnatwine_core::model::build::RelaxationCase {
     let d = fx::labelled("axis-bend-ramp", name);
     let mut o = CaseOptions::new();
-    o.min_kl_bp = Some(flags.min_bp);
     o.kl_template_source = flags.kl_template_source;
     o.kl_weld_motif = flags.kl_weld_motif;
-    o.kl_template = flags.kl_template;
-    o.kl_bkl_motif = flags.kl_bkl_motif;
     o.kl_flank_motif = flags.kl_flank_motif;
     o.elastic.crossover_rest_source = flags.crossover_rest_source;
     build_case(&d.dat, &d.forces, &d.txt, &o).expect("builds")

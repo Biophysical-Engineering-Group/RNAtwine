@@ -692,22 +692,13 @@ pub struct PlacementOptions<'a> {
     /// geometry (`ring_placement`) instead of at the walk's seated poses. Inert for
     /// anything but a single ring, and for a lattice.
     pub expand: bool,
-    /// Whether a join may name a HALF-DECLARED loop whose own sequence is palindromic: its
-    /// reverse half is its own sequence, so the partner is the same range on another copy.
-    pub palindromic_sites: bool,
     /// Whether a synthesised join takes the plain duplex register (`true`) or the
     /// library entry for its own length (`false`).
     pub join_duplex: bool,
-    /// Whether each copy is placed by every join it has with copies already placed, with no
-    /// agreement limit (`assembly_place_all_joins`).
-    pub place_all_joins: bool,
     /// Loop keys, comma-separated, whose clasp closes in its other isomer
     /// (`clasp_isomer_other`): a join through one places its partner from the loop interface
     /// turned 180 degrees about the loop duplex's axis ([`crate::model::clasp::half_turn`]).
     pub isomer_other: &'a str,
-    /// Whether a dimer joined to itself through one loop both ways is placed facing
-    /// (`assembly_facing`, [`facing_site`]).
-    pub facing: bool,
     /// The facing placement's offset between the copies' loop centers, nm; `None` places at
     /// [`FACING_OFFSET_UNSEARCHED_NM`] (a build outside the session's offset search).
     pub facing_offset_nm: Option<f64>,
@@ -717,19 +708,13 @@ pub struct PlacementOptions<'a> {
     pub belt: bool,
     /// Where the belt puts copy 0's centroid ([`BeltRadius`]).
     pub belt_radius: BeltRadius,
-    /// Choose a four-pair join's motif by its halves' context (`kl_context_select`,
-    /// [`lib::select`]); the build sets it from its own options.
+    /// Choose a four-pair join's motif by its halves' context ([`lib::select`]); the build
+    /// sets it from its own options (on under the motif template).
     pub kl_context_select: bool,
-    /// The hand-in-hand family in the four-pair library (`kl_hih_motif`).
-    pub kl_hih_motif: bool,
     /// Kissing-loop families declared per key (`kl_family`).
     pub kl_family: &'a str,
-    /// Which geometry a six-pair join's KL motif reads (`kl_template`, [`lib::in_force`]): the one
-    /// its cage rests on, so a copy is placed where the cage holds it; the build sets it from its
-    /// own options.
-    pub kl_template: lib::KlTemplate,
     /// Whether a six-pair join of a hairpin half with a bulge half is a branched kissing loop,
-    /// placed on the bKL motif (`kl_bkl_motif`, [`crate::model::bkl_motif`]) as the build cages
+    /// placed on the bKL motif ([`crate::model::bkl_motif`]) as the build cages
     /// it; the build sets it from its own options.
     pub kl_bkl_motif: bool,
     /// The designs `[[assembly.copy]]` names, read, by copy index; a copy whose table names a
@@ -838,8 +823,6 @@ pub enum BeltRadius {
     /// The radius that keeps the join fit's copy-to-copy chord at the ring's size
     /// ([`chord_radius_nm`], `assembly_belt_chord`).
     Chord,
-    /// A radius the run sets, nm (`assembly_belt_radius_nm`).
-    Set(f64),
 }
 
 /// Relative difference within which the chord radius counts as the fit's own: the ring-start
@@ -913,7 +896,6 @@ pub fn belt_poses(
     let r = match radius {
         BeltRadius::Fit => r_nat,
         BeltRadius::Chord => r_chord,
-        BeltRadius::Set(r) => r,
     };
     let shift = scale(radial, r / r_nat - 1.0);
     let out = (0..n)
@@ -1144,12 +1126,6 @@ impl AssemblyPlan {
             self.design_nt()
         )
     }
-
-    /// Keys of the joins that cross copies — the population a report keeps separate.
-    #[must_use]
-    pub fn inter_copy_keys(&self) -> BTreeSet<String> {
-        self.joins.iter().filter(|j| j.inter_copy).map(|j| j.key.clone()).collect()
-    }
 }
 
 /// Build `spec.copies` copies of `base`, with the declared joins replacing the pseudoknots
@@ -1232,7 +1208,7 @@ pub fn replicate(
     // The synthesised sites whose sequence pairs with itself: a join through one is a duplex.
     let mut palindromic_sites: BTreeSet<String> = BTreeSet::new();
     let mut site_notices: Vec<String> = Vec::new();
-    for (t, kind) in kinds.iter().enumerate().filter(|_| popts.palindromic_sites) {
+    for (t, kind) in kinds.iter().enumerate() {
         let (duplex_keys, synthesised) = (&mut duplex_keys[t], &mut synthesised[t]);
         let of =
             if t == 0 { String::new() } else { format!(" of {}", kind_name(spec, &kind_of, t)) };
@@ -1333,11 +1309,7 @@ pub fn replicate(
         format!("drawn tile with loop(s) {} turned for the other isomer", keys.join(", "))
     };
     let fam = lib::parse_declarations(popts.kl_family)?;
-    let select = lib::Selection {
-        context: popts.kl_context_select,
-        declared: &fam,
-        hih: popts.kl_hih_motif,
-    };
+    let select = lib::Selection { context: popts.kl_context_select, declared: &fam };
     let grids: Vec<lib::ContextGrid> = kinds
         .iter()
         .map(|kind| {
@@ -1355,8 +1327,7 @@ pub fn replicate(
     } else {
         vec![None; spec.joins.len()]
     };
-    let geoms =
-        join_geometry(&spec.joins, &by_copy, &isomer, &grids, select, popts.kl_template, &bkl)?;
+    let geoms = join_geometry(&spec.joins, &by_copy, &isomer, &grids, select, &bkl)?;
     // Each copy's own drawn tile, nm, what the walk places it from.
     let drawn: Vec<Positions> = kinds.iter().map(|kind| kind.conf.pos_nm()).collect();
     let unstacked_loops: Vec<String> =
@@ -1365,14 +1336,14 @@ pub fn replicate(
     // partner slot is the tile's own other half and the copies start on top of each other.
     let mut swing_notices = Vec::new();
     let swing = if spec.lattice.is_none() && n > 1 && !mixed {
-        swing_plan(base, &src, spec, &geoms, popts.place_all_joins, &mut swing_notices)
+        swing_plan(base, &src, spec, &geoms, &mut swing_notices)
     } else {
         None
     };
     let place_pos = swing.as_ref().map_or_else(|| src.clone(), |s| s.template.clone());
     let templates: Vec<&Positions> =
         (0..n).map(|k| if kind_of[k] == 0 { &place_pos } else { &drawn[kind_of[k]] }).collect();
-    let mut place = place_copies(&templates, &geoms, popts.place_all_joins)?;
+    let mut place = place_copies(&templates, &geoms)?;
     place.notices.extend(swing_notices);
     if mixed {
         place.notices.push(
@@ -1387,7 +1358,7 @@ pub fn replicate(
     // The facing geometry seats the joined loop in its isomer itself, so its own hairpins
     // start as drawn; any other clasp named for its other isomer is turned.
     let facing = match facing_site(spec) {
-        Some(key) if popts.facing && !mixed => {
+        Some(key) if !mixed => {
             let others: Vec<&str> = isomer.iter().copied().filter(|k| *k != key).collect();
             let (fsrc, fturns) = isomer_start(base, &others)?;
             let from = if fturns.is_empty() {
@@ -1419,7 +1390,7 @@ pub fn replicate(
     {
         let open = swing
             .as_ref()
-            .and_then(|_| place_copies(&vec![&src; n], &geoms, popts.place_all_joins).ok())
+            .and_then(|_| place_copies(&vec![&src; n], &geoms).ok())
             .and_then(|p| belt_poses(&src, &p.poses, n, popts.belt_radius))
             .map(|(p, b)| (p, b, false));
         open.or_else(|| {
@@ -1564,9 +1535,6 @@ pub fn replicate(
                  (assembly_belt_chord); the fit's own radius is {:.2} nm",
                 b.natural_radius_nm
             ),
-            BeltRadius::Set(_) => {
-                format!("assembly_belt_radius_nm; the join fit gives {:.2} nm", b.natural_radius_nm)
-            }
         };
         let note = format!(
             "the {n} copies START on a flat belt about the join fit's screw axis (the fit turns \
@@ -1623,7 +1591,7 @@ pub fn replicate(
                     Some(s) if s.len() == l => {
                         let sc = reoriented(base, s);
                         let sc_nm = sc.pos_nm();
-                        let sp = place_copies(&vec![&sc_nm; n], &geoms, popts.place_all_joins)?;
+                        let sp = place_copies(&vec![&sc_nm; n], &geoms)?;
                         place.notices.push(
                         "the lattice starts from its staged template: one copy taken through the \
                          pre-relax ramps before the copies are placed (template = \"staged\")"
@@ -1694,33 +1662,7 @@ pub fn replicate(
         .map(|g| {
             const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             let (src, dst) = slot(&drawn_tpls, g, g.donor, (IDENTITY, [0.0; 3]));
-            let mut seat = rigid_align(&src, &dst);
-            // PROBE C3 (PROBE_C3=1): the seat both halves agree on. One motif instance and the
-            // receiver's pose are fitted together on both drawn halves, so the seat is the same
-            // whichever half the declaration names first (a fit anchored on one half is not).
-            if std::env::var("PROBE_C3").is_ok_and(|v| v == "1") {
-                let here: Vec<Vec3> = g.fwd.iter().map(|&i| drawn_tpls[g.donor].row(i)).collect();
-                let mut msrc: Vec<Vec3> = g.tpl_fwd.clone();
-                msrc.extend(g.tpl_rev.iter().copied());
-                for _ in 0..20000 {
-                    let mut mdst = here.clone();
-                    mdst.extend(src.iter().map(|&p| apply(seat, p)));
-                    let f = rigid_align(&msrc, &mdst);
-                    let tgt: Vec<Vec3> = g.tpl_rev.iter().map(|&p| apply(f, p)).collect();
-                    let next = rigid_align(&src, &tgt);
-                    let mut dmax: f64 = 0.0;
-                    for r in 0..3 {
-                        for c in 0..3 {
-                            dmax = dmax.max((next.0[r][c] - seat.0[r][c]).abs());
-                        }
-                        dmax = dmax.max((next.1[r] - seat.1[r]).abs());
-                    }
-                    seat = next;
-                    if dmax < 1e-15 {
-                        break;
-                    }
-                }
-            }
+            let seat = rigid_align(&src, &dst);
             let (pd, pr) = (place.poses[g.donor], place.poses[g.receiver]);
             let back = (transpose(&pr.0), scale(mat_vec(&transpose(&pr.0), pr.1), -1.0));
             (g.key.clone(), compose(pd, compose(seat, back)))
@@ -2197,7 +2139,6 @@ fn join_geometry(
     isomer_other: &[&str],
     grids: &[lib::ContextGrid],
     select: lib::Selection<'_>,
-    kl_template: lib::KlTemplate,
     bkl: &[Option<crate::model::build::Strand>],
 ) -> Result<Vec<JoinGeom>> {
     let mut out = Vec::with_capacity(joins.len());
@@ -2301,7 +2242,7 @@ fn join_geometry(
         // on the A-form family has its own length's duplex.
         let (tpl, rung_nm, source) = match pick.entry {
             Some(e) => {
-                let e = lib::in_force(e, kl_template);
+                let e = lib::in_force(e);
                 ((e.register_template)(), (e.rung_nm)(), e.source)
             }
             None => {
@@ -2330,7 +2271,7 @@ fn join_geometry(
         });
     }
     if !refused.is_empty() {
-        return Err(lib::refusal(&refused, select.hih));
+        return Err(lib::refusal(&refused));
     }
     Ok(out)
 }
@@ -2353,7 +2294,6 @@ fn swing_plan(
     pos: &Positions,
     spec: &AssemblySpec,
     geoms: &[JoinGeom],
-    all_joins: bool,
     notices: &mut Vec<String>,
 ) -> Option<SwingPlan> {
     use crate::model::arm_swing as sw;
@@ -2428,7 +2368,7 @@ fn swing_plan(
     for (label, w) in options {
         let t = if label == "as drawn" { Some(pos.clone()) } else { sw::swung(pos, &all, w) };
         let Some(t) = t else { continue };
-        let Ok(p) = place_copies(&vec![&t; n], geoms, all_joins) else { continue };
+        let Ok(p) = place_copies(&vec![&t; n], geoms) else { continue };
         let mut posed = Vec::with_capacity(n * l);
         for &pose in &p.poses {
             posed.extend((0..l).map(|i| apply(pose, t.row(i))));
@@ -2496,10 +2436,10 @@ struct Placement {
 /// joined to the placed set, from its highest-numbered placed neighbour (ties by the joins'
 /// canonical order, [`AssemblySpec::sort_joins`]), and fits the receiving copy's loop onto the
 /// motif half superposed on the donating loop. The walk is therefore one function of the join
-/// graph, whatever order the joins were declared in. Without `all_joins`, further joins to that copy enter the fit only while within the
-/// motif's rung separation; with it, every join to a placed copy is fitted together. Joins
-/// between two placed copies are measured (the closure); an unreached component is offset clear.
-fn place_copies(tpl: &[&Positions], geoms: &[JoinGeom], all_joins: bool) -> Result<Placement> {
+/// graph, whatever order the joins were declared in. Every join from the new copy to a placed
+/// copy is fitted together. Joins between two placed copies are measured (the closure); an
+/// unreached component is offset clear.
+fn place_copies(tpl: &[&Positions], geoms: &[JoinGeom]) -> Result<Placement> {
     const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let copies = tpl.len();
     let mut poses: Vec<Option<(Mat3, Vec3)>> = vec![None; copies];
@@ -2553,18 +2493,14 @@ fn place_copies(tpl: &[&Positions], geoms: &[JoinGeom], all_joins: bool) -> Resu
                 (g.1.receiver, g.1.donor)
             };
             let anchor = poses[from].expect("the anchor is placed");
-            // `all_joins` (assembly_place_all_joins): the new copy is fitted to its joins with
-            // EVERY placed copy, and the one-rung agreement gate below is lifted.
-            let (multi, admit) = (all_joins, all_joins);
+            // The new copy is fitted to its joins with EVERY placed copy (the anchor `from`
+            // among them).
             let candidates: Vec<usize> = (0..geoms.len())
                 .filter(|&i| {
                     let (d, r) = (geoms[i].donor, geoms[i].receiver);
                     !used[i]
-                        && (d == from && r == to
-                            || d == to && r == from
-                            || multi
-                                && (d == to && r != to && poses[r].is_some()
-                                    || r == to && d != to && poses[d].is_some()))
+                        && (d == to && r != to && poses[r].is_some()
+                            || r == to && d != to && poses[d].is_some())
                 })
                 .collect();
             let (mut group, mut src, mut dst) = (Vec::new(), Vec::new(), Vec::new());
@@ -2578,12 +2514,6 @@ fn place_copies(tpl: &[&Positions], geoms: &[JoinGeom], all_joins: bool) -> Resu
                     dst.iter().copied().chain(d).collect(),
                 );
                 let (r, t) = rigid_align(&try_src, &try_dst);
-                let res = rmsd(&try_src, &try_dst, &r, t);
-                // A join enters the fit only while the fit stays within the motif's own rung separation;
-                // past that it is measured instead.
-                if !group.is_empty() && res >= geoms[i].rung_nm && !admit {
-                    continue;
-                }
                 group.push(i);
                 src = try_src;
                 dst = try_dst;

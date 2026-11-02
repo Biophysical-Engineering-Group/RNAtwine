@@ -377,7 +377,7 @@ fn the_flank_cage_completes_the_twenty_six_site_cage_and_rests_the_covalent_step
     assert!(rep.skipped.as_deref().is_some_and(|s| s.contains("5 pairs")));
 }
 
-// ─── the tilted template (`kl_template`, the default) ───────────────────────
+// ─── the tilted template ──────────────────────────────────────────────────
 
 /// The six distances among a stem's four welded sites on geometry `g`, ascending.
 fn unit_distances(g: &Geometry, closing: (usize, usize), second: (usize, usize)) -> Vec<f64> {

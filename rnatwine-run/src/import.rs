@@ -174,7 +174,7 @@ impl Input {
 }
 
 /// How to import.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ImportOptions {
     /// Design name; defaults to the input's file stem.
     pub name: Option<String>,
@@ -194,25 +194,6 @@ pub struct ImportOptions {
     pub unlock: Vec<usize>,
     /// How unexplained regions are locked.
     pub cage: CageScheme,
-    /// Read a four-pair crossing between a bulge strand and a hairpin loop as a hand-in-hand
-    /// loop (`kl_hih_motif`, on), instead of releasing and locking it.
-    pub kl_hih_motif: bool,
-}
-
-impl Default for ImportOptions {
-    fn default() -> Self {
-        Self {
-            name: None,
-            out_dir: None,
-            frame: 0,
-            dot_bracket: None,
-            sequence: None,
-            sites: Vec::new(),
-            unlock: Vec::new(),
-            cage: CageScheme::default(),
-            kl_hih_motif: true,
-        }
-    }
 }
 
 /// A strand break and why.
@@ -915,11 +896,13 @@ fn find_locks(st: &Staged, pairs: &[(usize, usize)], contact_clusters: bool) -> 
 /// unpaired nucleotide that is anchored (an H-bond to a non-neighbor, phosphate oxygens
 /// aside, or a stack on one) or stacked joins a module with those it contacts or is linked
 /// to, through the stem pairs it touches. A module with [`LOCK_MIN_MODULE_ANCHORED`]
-/// anchored nucleotides is split by rigid component ([`rigidity::rigid_components`], bars as
+/// anchored nucleotides is split by rigid component ([`rigid_components`], bars as
 /// [`HBOND_BARS`] says); a piece with [`LOCK_MIN_PIECE_ANCHORED`] is locked with the stem
 /// nucleotides of its component that it touches, their partners, and any unpaired
 /// nucleotide between two of its sites. A piece's free neighbors and other pieces stay to
 /// the model.
+///
+/// [`rigid_components`]: rnatwine_core::analysis::rigidity::rigid_components
 fn interaction_locks(st: &Staged, stems: &[(usize, usize)], loops: &[InferredLoop]) -> Vec<Lock> {
     use rnatwine_core::analysis::rigidity;
     use std::collections::{BTreeMap, BTreeSet};
@@ -1428,7 +1411,7 @@ pub fn import(input: &Input, opts: &ImportOptions) -> Result<ImportReport> {
     let (mut kept, mut loop_class, mut loop_context, mut context_released) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for l in loops {
-        match kl_context::resolve_with(&l, &partner, &st.seq, &linked, opts.kl_hih_motif) {
+        match kl_context::resolve_with(&l, &partner, &st.seq, &linked, true) {
             kl_context::Verdict::Loop { class, loop_, how }
                 if judge || how == kl_context::Resolution::AsFound =>
             {

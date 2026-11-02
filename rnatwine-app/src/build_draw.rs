@@ -8,7 +8,7 @@
 
 use crate::render::{CylinderInstance, DrawData, SphereInstance};
 use rnatwine_run::colour::{self, palette, Rgb};
-use rnatwine_run::math::{add, length, normalize_or, scale, sub, Vec3};
+use rnatwine_run::math::{length, normalize_or, sub, Vec3};
 use rnatwine_run::scene::{BondKind, ColourMode, Scene};
 
 /// Everything the user can toggle about the picture.
@@ -302,13 +302,6 @@ pub fn pick_cpu(scene: &Scene, origin: Vec3, dir: Vec3, tolerance: f32) -> Optio
         }
     }
     best
-}
-
-/// Midpoint of a bond, for placing a label.
-#[must_use]
-pub fn bond_midpoint(scene: &Scene, i: u32, j: u32) -> Vec3 {
-    let (a, b) = (scene.pos[i as usize], scene.pos[j as usize]);
-    scale(add(a, b), 0.5)
 }
 
 #[cfg(test)]

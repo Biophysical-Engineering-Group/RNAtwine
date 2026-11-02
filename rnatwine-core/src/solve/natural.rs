@@ -1,7 +1,7 @@
 //! Natural junctions: multi-way junctions of a design's stems that are not RNA-origami
 //! crossovers, and so take no crossover-family record.
 //!
-//! A junction is **natural** by topology alone (`natural_junction`): it belongs to a multi-way
+//! A junction is **natural** by topology alone: it belongs to a multi-way
 //! loop of the design's stems (kissing-loop pairs and pairs between strands left out) that
 //! closes three or more stems and has at least one unpaired nucleotide. RNA-origami crossovers
 //! are *perfect* junctions - four (or six) stems meeting with no unpaired nucleotide (every ROAD

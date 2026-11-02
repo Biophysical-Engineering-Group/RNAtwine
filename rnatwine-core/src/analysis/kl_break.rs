@@ -14,7 +14,7 @@ use crate::linalg::{matmul, rigid_align, transpose, Mat3};
 /// folded, kcal/mol. Reported as assumed wherever it is used.
 pub const ASSUMED_KL_DG_KCAL: f64 = -6.0;
 
-/// The scale on a loop's free energy the release is compared against (`kl_break_dg_scale`):
+/// The scale on a loop's free energy the release is compared against:
 /// a loop breaks when its release exceeds `scale x |dG|`.
 ///
 /// Calibrated on deposited tiles, every loop of which is formed: the largest ratio of release

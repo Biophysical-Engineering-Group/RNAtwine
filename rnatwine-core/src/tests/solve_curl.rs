@@ -185,18 +185,6 @@ fn the_term_rests_at_the_built_azimuth_so_designed_curvature_is_free() {
         assert!(t.energy(&pos) < 1e-20, "refitting energy too");
         // The energy's own derivative is zero at its minimum.
         assert!(g.iter().all(|&x| x == 0.0), "azim {azim}: the analytic gradient at rest");
-        // The frozen-axis difference (`curl_frozen_axis`) is not identically zero: at the rest
-        // azimuth the energy is a quadratic minimum, so the central-difference gradient cancels
-        // only to O(h^2) truncation and O(eps*E/h) rounding, leaving a small nonzero floor.
-        let mut frozen = t.clone();
-        frozen.frozen_axis = true;
-        let (_, g) = frozen.energy_gradient(&pos);
-        let ginf = g.iter().fold(0.0_f64, |m, &x| m.max(x.abs()));
-        assert!(
-            ginf > 1e-10 && ginf < 1e-6,
-            "azim {azim}: built gradient floor {ginf:e} should sit in Python's \
-                 1.9e-8 to 3.6e-8 band, not at zero"
-        );
     }
 }
 
@@ -299,7 +287,7 @@ fn the_gradient_is_the_true_energys_derivative_axis_nucleotides_included() {
     // nucleotide of stack A carries its share, against the true energy's central differences.
     let (pos, segs) = crossover_fixture(11, 2.3, 40.0);
     let t = term_for(&pos, &segs);
-    assert!(!t.frozen_axis && !t.is_empty());
+    assert!(!t.is_empty());
     let mut p = rolled_and_tilted(&pos, &segs);
     for (k, v) in p.as_mut_slice().iter_mut().enumerate() {
         *v += 0.01 * (((k * 7919) % 13) as f64 / 6.0 - 1.0);
@@ -309,7 +297,9 @@ fn the_gradient_is_the_true_energys_derivative_axis_nucleotides_included() {
     let (worst, scale) = true_energy_residual(&t, &p, &g, 1e-6);
     assert!(scale > 1e-3, "the fixture must leave the term active, |g| {scale:e}");
     assert!(worst < 1e-6 * scale.max(1.0), "residual {worst:e} of {scale:e}");
-    let flank = t.flank();
+    // The four flanking nucleotides per record.
+    let flank: std::collections::BTreeSet<usize> =
+        t.recs.iter().flat_map(|r| [r.pair_a.0, r.pair_a.1, r.pair_b.0, r.pair_b.1]).collect();
     assert!(t
         .touched()
         .iter()
@@ -457,66 +447,6 @@ fn an_axis_without_weight_prices_the_record_at_its_worst_case() {
 }
 
 #[test]
-fn the_opt_in_frozen_axis_gradient_is_exact_for_the_frozen_energy_only() {
-    // `curl_frozen_axis` (opt-in, off in every shipped set): the Python's approximation, kept
-    // as it was.
-    let (pos, segs) = crossover_fixture(11, 2.3, 40.0);
-    let mut t = term_for(&pos, &segs);
-    t.frozen_axis = true;
-    assert!(!t.is_empty());
-    let p = rolled_and_tilted(&pos, &segs);
-    let (_e, g) = t.energy_gradient(&p);
-    let axes = t.axes(&p);
-    let frozen = |q: &Positions| -> f64 { t.e_batch(q, &axes).iter().sum() };
-
-    let flank = t.flank();
-    let h = 1e-7;
-    let (mut worst_frozen, mut worst_refit) = (0.0_f64, 0.0_f64);
-    for &i in &flank {
-        for c in 0..3 {
-            let mut q = p.clone();
-            let orig = q.as_mut_slice()[i * 3 + c];
-            q.as_mut_slice()[i * 3 + c] = orig + h;
-            let (fp, rp) = (frozen(&q), t.energy(&q));
-            q.as_mut_slice()[i * 3 + c] = orig - h;
-            let (fm, rm) = (frozen(&q), t.energy(&q));
-            let ana = g[i * 3 + c];
-            worst_frozen = worst_frozen.max(((fp - fm) / (2.0 * h) - ana).abs());
-            worst_refit = worst_refit.max(((rp - rm) / (2.0 * h) - ana).abs());
-        }
-    }
-    // Exact against the frozen energy, to finite-difference precision.
-    assert!(
-        worst_frozen < 1e-4,
-        "the gradient must be exact for the frozen energy, residual {worst_frozen:e}"
-    );
-
-    // Against the refitting energy the approximation must show up and must not be small: the gradient assigns zero to an axis-only nucleotide whose displacement moves the refitted axis and therefore the energy.
-    let axis_only: Vec<usize> = t.touched().into_iter().filter(|i| !flank.contains(i)).collect();
-    assert!(!axis_only.is_empty(), "helix A's interior nucleotides are axis-only");
-    let mut worst_axis_only = 0.0_f64;
-    for &i in &axis_only {
-        for c in 0..3 {
-            let mut q = p.clone();
-            let orig = q.as_mut_slice()[i * 3 + c];
-            q.as_mut_slice()[i * 3 + c] = orig + h;
-            let rp = t.energy(&q);
-            q.as_mut_slice()[i * 3 + c] = orig - h;
-            let rm = t.energy(&q);
-            let ana = g[i * 3 + c];
-            assert_eq!(ana, 0.0, "the frozen gradient must be zero at nt {i}");
-            worst_axis_only = worst_axis_only.max(((rp - rm) / (2.0 * h) - ana).abs());
-        }
-    }
-    assert!(
-        worst_axis_only > 1e-3,
-        "the axis-only residual IS the approximation; if it is ~0 the fixture \
-             does not exercise axis motion, got {worst_axis_only:e}"
-    );
-    let _ = worst_refit;
-}
-
-#[test]
 fn a_stack_shorter_than_the_axis_floor_yields_no_record() {
     // MIN_AXIS_BP guards axis trustworthiness: below it the record is dropped rather than fitted from too little.
     let (pos, segs) = crossover_fixture(7, 2.3, 40.0);
@@ -531,45 +461,4 @@ fn stacks_too_far_apart_to_face_each_other_yield_no_record() {
     let (pos, segs) = crossover_fixture(11, 6.0, 0.0);
     let t = term_for(&pos, &segs);
     assert!(t.is_empty(), "a {MAX_FACING_NM} nm facing cut should drop a 6 nm separation");
-}
-
-#[test]
-fn the_curl_polish_switches_the_frozen_gradient_to_the_exact_one_and_nothing_else() {
-    // Under `curl_frozen_axis` the polish's exact mode is the true energy's central difference.
-    let (pos, segs) = crossover_fixture(11, 2.3, 40.0);
-    let mut t = term_for(&pos, &segs);
-    t.frozen_axis = true;
-    let p = rolled_and_tilted(&pos, &segs);
-    let (e_frozen, g_frozen) = t.energy_gradient(&p);
-    assert!(
-        crate::solve::Term::set_consistent_gradient(&mut t, true),
-        "a term with records switches"
-    );
-    let (e, g) = t.energy_gradient(&p);
-    assert_eq!(e.to_bits(), t.energy(&p).to_bits(), "the energy is the true energy");
-    assert_eq!(e.to_bits(), e_frozen.to_bits(), "only the gradient changes");
-    let (worst, scale) = true_energy_residual(&t, &p, &g, 1e-7);
-    assert!(scale > 1e-3, "the fixture must leave the term active, |g| {scale:e}");
-    assert!(
-        worst < 1e-4 * scale.max(1.0),
-        "exact for the true energy, residual {worst:e} of {scale:e}"
-    );
-    // Axis-only nucleotides, zero in the frozen gradient, carry a derivative now.
-    let flank = t.flank();
-    let axis_only = t.touched().into_iter().filter(|i| !flank.contains(i)).collect::<Vec<_>>();
-    assert!(axis_only
-        .iter()
-        .any(|&i| (0..3).any(|c| g[i * 3 + c].abs() > 1e-3 && g_frozen[i * 3 + c] == 0.0)));
-    // And back: the frozen gradient, bit for bit.
-    assert!(crate::solve::Term::set_consistent_gradient(&mut t, false));
-    let (_, g_back) = t.energy_gradient(&p);
-    assert!(g_back.iter().zip(&g_frozen).all(|(a, b)| a.to_bits() == b.to_bits()));
-    // A term with no records has nothing to switch, and the adopted gradient has no other mode.
-    let mut none = term_for(&crossover_fixture(4, 2.3, 0.0).0, &crossover_fixture(4, 2.3, 0.0).1);
-    assert!(none.is_empty() && !crate::solve::Term::set_consistent_gradient(&mut none, true));
-    let mut adopted = term_for(&pos, &segs);
-    assert!(!crate::solve::Term::set_consistent_gradient(&mut adopted, true));
-    let (_, g_a) = adopted.energy_gradient(&p);
-    let (_, g_a0) = term_for(&pos, &segs).energy_gradient(&p);
-    assert!(g_a.iter().zip(&g_a0).all(|(a, b)| a.to_bits() == b.to_bits()));
 }

@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 
 use crate::residues::Residue;
+use rnatwine_core::geom::sub;
 use rnatwine_core::geom::Vec3;
+use rnatwine_core::linalg::cross;
 
 /// Donor-acceptor heavy-atom distance at most this, A.
 pub const HBOND_MAX_A: f64 = 3.5;
@@ -130,16 +132,8 @@ const BACKBONE: [(&str, &[&str], Group); 7] = [
     ("OP3", &["P"], Group::Phosphate),
 ];
 
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
 fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn norm(a: Vec3) -> f64 {

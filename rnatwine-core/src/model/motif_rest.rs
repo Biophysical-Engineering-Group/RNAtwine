@@ -1,30 +1,15 @@
-//! PROBE ONLY (scratch tree, never shipped): rests read on each motif's own geometry.
+//! Rests read on each caged motif's own geometry.
 //!
 //! Every stretch edge, bend triple and twist step lying wholly inside one motif footprint and
 //! its abutting helices takes its rest from that motif's own geometry: the template sites (the
 //! footprint's caged sites, motif frame), each abutting helix laid as the model's ideal A-form
 //! duplex (`helixfit::HelixParams::default()`) from the template's two terminal pairs. An element
 //! with any nucleotide that is neither a template site of the footprint nor on one of its laid
-//! runs keeps its drawn rest. Staged by `PROBE_MOTIF_REST_STAGE` (probe only): 0 off, 1 held,
-//! 2 held + seated (one-pair), 3 + run interior. `PROBE_HELD_TWIST` = `template` (default) or
-//! `drop` selects how a held twist step is treated. At stage 3 the run interiors are laid by the
-//! S3c rule ([`Plan::with_conserved_twist`]) unless `PROBE_S3C=0` (the P6 rule: A-form twist).
+//! runs keeps its drawn rest.
 use crate::geom::{Positions, Vec3};
 use crate::linalg::{add, mat_vec, rigid_align, Mat3};
 use crate::model::build::MotifFootprint;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The rule stage (release default 3 = S1-S3; 0 = BB, probe only).
-#[must_use]
-pub fn stage() -> u8 {
-    std::env::var("PROBE_MOTIF_REST_STAGE").ok().and_then(|s| s.parse().ok()).unwrap_or(3)
-}
-
-/// Whether a held twist step leaves the term (`drop`) instead of resting on the template.
-#[must_use]
-pub fn held_twist_drop() -> bool {
-    std::env::var("PROBE_HELD_TWIST").is_ok_and(|s| s == "drop")
-}
 
 /// Where an element's rest comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,63 +20,6 @@ pub enum Class {
     Seated,
     /// Every nucleotide on a laid run, none a template site of any footprint.
     Run,
-}
-
-/// PROBE: whether stage 3 lays run interiors by S3c (default) or by the P6 rule (`PROBE_S3C=0`).
-#[must_use]
-pub fn s3c_on() -> bool {
-    std::env::var("PROBE_S3C").is_ok_and(|v| v == "1")
-}
-
-/// The ideal duplex pair `k` of a run whose interior past pair `ns` turns `tau` (radians) per
-/// step: A-form up to pair `ns`, then `tau`; rise, radius, groove offset and stagger A-form.
-/// `None` is [`ideal`] (A-form throughout), bit for bit.
-fn ideal_law(k: i64, law: Option<(i64, f64)>) -> (Vec3, Vec3) {
-    match law {
-        Some((ns, tau)) if k > ns => {
-            let p = crate::model::helixfit::HelixParams::default();
-            let om = p.twist_deg.to_radians() * ns as f64 + tau * (k - ns) as f64;
-            let z = p.rise * k as f64;
-            (
-                [p.r_bb * om.cos(), p.r_bb * om.sin(), z],
-                [p.r_bb * (om + p.delta).cos(), p.r_bb * (om + p.delta).sin(), z + p.stagger],
-            )
-        }
-        _ => ideal(k),
-    }
-}
-
-/// Twist of the step from pair `(a1, b1)` to `(a2, b2)`: the signed rotation of the first rung
-/// onto the second about the chord between the pairs' midpoints (the twist term's step read).
-#[must_use]
-pub fn step_twist(a1: Vec3, b1: Vec3, a2: Vec3, b2: Vec3) -> f64 {
-    let sub3 = |p: Vec3, q: Vec3| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-    let v1 = sub3(b1, a1);
-    let v2 = sub3(b2, a2);
-    let u = [
-        0.5 * (a2[0] + b2[0] - a1[0] - b1[0]),
-        0.5 * (a2[1] + b2[1] - a1[1] - b1[1]),
-        0.5 * (a2[2] + b2[2] - a1[2] - b1[2]),
-    ];
-    let un = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
-    let uh = [u[0] / un, u[1] / un, u[2] / un];
-    let cx = [
-        v1[1] * v2[2] - v1[2] * v2[1],
-        v1[2] * v2[0] - v1[0] * v2[2],
-        v1[0] * v2[1] - v1[1] * v2[0],
-    ];
-    let dot = |p: Vec3, q: Vec3| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
-    let s = dot(uh, cx);
-    let c = dot(v1, v2) - dot(v1, uh) * dot(v2, uh);
-    s.atan2(c)
-}
-
-/// [`step_twist`] of one step of the ideal duplex turning `tau` per step.
-fn ideal_step_twist(tau: f64) -> f64 {
-    let law = Some((0, tau));
-    let (a0, b0) = ideal_law(0, law);
-    let (a1, b1) = ideal_law(1, law);
-    step_twist(a0, b0, a1, b1)
 }
 
 fn ideal(k: i64) -> (Vec3, Vec3) {
@@ -142,10 +70,6 @@ pub struct Geom {
     pub run_sides: Vec<Vec<(usize, usize)>>,
     /// Each run's number of template-site pairs at its end, parallel to `frames`.
     pub run_nsite: Vec<usize>,
-    /// Each run's interior twist law `(ns, tau)` under S3c, `None` for A-form.
-    pub twist_law: Vec<Option<(i64, f64)>>,
-    /// S3c per run: (drawn total, held + seated total, tau, interior steps), radians.
-    pub s3c: Vec<Option<(f64, f64, f64, usize)>>,
 }
 
 /// Every footprint's geometry and the nucleotide lookups.
@@ -263,8 +187,6 @@ impl Plan {
                 g.frames.push(frame);
                 g.run_sides.push(sides.clone());
                 g.run_nsite.push(n_site);
-                g.twist_law.push(None);
-                g.s3c.push(None);
                 for (k, &(a, b)) in sides.iter().enumerate() {
                     g.chain.insert((a.min(b), a.max(b)), (run_id, k as i64, a));
                 }
@@ -326,13 +248,8 @@ impl Plan {
         // the one whose sites in the element's own copy come first in that copy (so each copy
         // of an assembly, a ring's closing copy included, chooses alike), then the lower first
         // site: never on the order the footprints happen to be keyed in.
-        let old_order = std::env::var("PROBE_OLD_CLASSIFY").is_ok();
-        let global_tie = std::env::var("PROBE_GLOBAL_TIE").is_ok();
         let own_copy = nts.first().map_or(0, |&n| self.copy_local(n).0);
         let pick = |ok: &dyn Fn(&Geom) -> bool| -> Option<usize> {
-            if old_order {
-                return cand.iter().copied().find(|&f| ok(&self.geoms[f]));
-            }
             cand.iter().copied().filter(|&f| ok(&self.geoms[f])).min_by_key(|&f| {
                 let g = &self.geoms[f];
                 let depth = nts
@@ -346,16 +263,13 @@ impl Plan {
                     })
                     .max()
                     .unwrap_or(0);
-                let in_copy = if global_tie {
-                    0
-                } else {
-                    g.site
-                        .keys()
-                        .filter(|&&s| self.copy_local(s).0 == own_copy)
-                        .map(|&s| self.copy_local(s).1)
-                        .min()
-                        .unwrap_or(usize::MAX)
-                };
+                let in_copy = g
+                    .site
+                    .keys()
+                    .filter(|&&s| self.copy_local(s).0 == own_copy)
+                    .map(|&s| self.copy_local(s).1)
+                    .min()
+                    .unwrap_or(usize::MAX);
                 (depth, in_copy, g.site.keys().next().copied().unwrap_or(usize::MAX))
             })
         };
@@ -428,120 +342,8 @@ impl Plan {
         let (r, t) = g.frames[x.1]?;
         let a_first = seg[x.0].0 == x.3;
         let (ta, tb) = if a_first { (seg[qt].0, seg[qt].1) } else { (seg[qt].1, seg[qt].0) };
-        let (pa, pb) = ideal_law(k, g.twist_law.get(x.1).copied().flatten());
+        let (pa, pb) = ideal(k);
         Some([(ta, add(mat_vec(&r, pa), t)), (tb, add(mat_vec(&r, pb), t))])
-    }
-
-    /// S3c: lay each anchored run's interior (pairs past the first laid one) as an ideal duplex
-    /// with A-form rise, radius, groove offset and stagger and one twist per step, chosen so the
-    /// run's total twist (the [`step_twist`] reads over all its steps, sites included) equals the
-    /// drawn run's in `drawn`. Held and seated steps keep their S3 geometry (sites, and the first
-    /// laid pair's A-form continuation), so the interior takes up the difference. Each copy of an
-    /// assembly reads copy 0's drawing, so every copy lays alike. No parameter: the target is the
-    /// drawing's own twist.
-    #[must_use]
-    pub fn with_conserved_twist(mut self, drawn: &Positions) -> Self {
-        let mut to_global: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-        for (i, &cl) in self.copy_local.iter().enumerate() {
-            to_global.insert(cl, i);
-        }
-        let copy_local = self.copy_local.clone();
-        let cl = |n: usize| copy_local.get(n).copied().unwrap_or((0, n));
-        let (lo, hi) = (1f64.to_radians(), 89f64.to_radians());
-        let (f_lo, f_hi) = (ideal_step_twist(lo), ideal_step_twist(hi));
-        for g in &mut self.geoms {
-            for r in 0..g.frames.len() {
-                let Some((rot, tr)) = g.frames[r] else { continue };
-                let sides = g.run_sides[r].clone();
-                let ns = g.run_nsite[r];
-                if sides.len() < ns + 2 {
-                    continue;
-                }
-                let n_int = sides.len() - 1 - ns;
-                // Read the drawing on copy 0's nucleotides when the whole run lies in one copy.
-                let c0 = cl(sides[0].0).0;
-                let one_copy = sides.iter().all(|&(a, b)| cl(a).0 == c0 && cl(b).0 == c0);
-                let dmap = |n: usize| {
-                    if one_copy {
-                        to_global.get(&(0, cl(n).1)).copied().unwrap_or(n)
-                    } else {
-                        n
-                    }
-                };
-                let d = |n: usize| drawn.row(dmap(n));
-                let t_drawn: f64 = sides
-                    .windows(2)
-                    .map(|w| step_twist(d(w[0].0), d(w[0].1), d(w[1].0), d(w[1].1)))
-                    .sum();
-                let pp =
-                    |n: usize| g.site.get(&n).copied().or_else(|| g.laid.get(&n).map(|&(p, _)| p));
-                let mut t_fixed = 0.0;
-                let mut ok = true;
-                for w in sides.windows(2).take(ns) {
-                    match (pp(w[0].0), pp(w[0].1), pp(w[1].0), pp(w[1].1)) {
-                        (Some(a1), Some(b1), Some(a2), Some(b2)) => {
-                            t_fixed += step_twist(a1, b1, a2, b2)
-                        }
-                        _ => ok = false,
-                    }
-                }
-                let target = (t_drawn - t_fixed) / n_int as f64;
-                if !ok || !(target > f_lo && target < f_hi) {
-                    continue;
-                }
-                let (mut a, mut b) = (lo, hi);
-                for _ in 0..200 {
-                    let m = 0.5 * (a + b);
-                    if ideal_step_twist(m) < target {
-                        a = m
-                    } else {
-                        b = m
-                    }
-                }
-                let tau = 0.5 * (a + b);
-                let law = Some((ns as i64, tau));
-                g.twist_law[r] = law;
-                g.s3c[r] = Some((t_drawn, t_fixed, tau, n_int));
-                for (k, &(na, nb)) in sides.iter().enumerate().skip(ns + 1) {
-                    let (pa, pb) = ideal_law(k as i64, law);
-                    g.laid.insert(na, (add(mat_vec(&rot, pa), tr), true));
-                    g.laid.insert(nb, (add(mat_vec(&rot, pb), tr), true));
-                }
-            }
-        }
-        self
-    }
-
-    /// Runs S3c relaid, runs it left A-form, and the largest |tau - A-form| over the relaid, degrees.
-    #[must_use]
-    pub fn s3c_summary(&self) -> (usize, usize, f64) {
-        let aform = crate::model::helixfit::HelixParams::default().twist_deg;
-        let (mut n, mut skip, mut worst) = (0, 0, 0.0f64);
-        for g in &self.geoms {
-            for (r, f) in g.frames.iter().enumerate() {
-                if f.is_none() || g.run_sides[r].len() < g.run_nsite[r] + 2 {
-                    continue;
-                }
-                match g.s3c[r] {
-                    Some((_, _, tau, _)) => {
-                        n += 1;
-                        worst = worst.max((tau.to_degrees() - aform).abs());
-                    }
-                    None => skip += 1,
-                }
-            }
-        }
-        (n, skip, worst)
-    }
-
-    /// Whether an element of `class` is read under the probe stage `s`.
-    #[must_use]
-    pub fn in_stage(class: Class, s: u8) -> bool {
-        match class {
-            Class::Held => s >= 1,
-            Class::Seated => s >= 2,
-            Class::Run => s >= 3,
-        }
     }
 
     /// Full-length rows with footprint `f`'s geometry written over `base` (other rows as given).
@@ -558,52 +360,3 @@ impl Plan {
         Positions::from_rows(&rows)
     }
 }
-
-/// What the stretch/bend pass changed, by class.
-#[derive(Debug, Clone, Default)]
-pub struct RestReport {
-    pub stage: u8,
-    pub n_footprints: usize,
-    pub stretch: BTreeMap<Class, usize>,
-    pub bend: BTreeMap<Class, usize>,
-    pub twist_rested: BTreeMap<Class, usize>,
-    pub twist_dropped: usize,
-    pub twist_chord_off_geom: usize,
-    pub twist_chord_virtual: usize,
-    pub worst_anchor_resid_nm: f64,
-    pub runs: usize,
-    pub runs_unanchored: usize,
-    pub runs_skipped: usize,
-}
-
-impl RestReport {
-    #[must_use]
-    pub fn line(&self) -> String {
-        format!(
-            "PROBE motif rests: stage {}, {} footprint(s), runs {} ({} unanchored, {} skipped), worst anchor resid {:.4} nm; stretch {:?}; bend {:?}; twist rested {:?}, dropped {}, chord virtual {}, chord off-geometry {}",
-            self.stage, self.n_footprints, self.runs, self.runs_unanchored, self.runs_skipped,
-            self.worst_anchor_resid_nm, self.stretch, self.bend, self.twist_rested, self.twist_dropped,
-            self.twist_chord_virtual, self.twist_chord_off_geom
-        )
-    }
-}
-
-/// PROBE: FNV-1a over 64-bit words, for logging that rests and sets are built once.
-#[must_use]
-pub fn probe_hash(words: impl IntoIterator<Item = u64>) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for w in words {
-        for b in w.to_le_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    h
-}
-
-/// PROBE: build counter for PROBE_REST_DUMP file names.
-pub static PROBE_DUMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
-#[path = "../tests/model_motif_rest.rs"]
-mod tests;

@@ -1,8 +1,8 @@
-# coax_chain OFF.
+# Coaxial chaining OFF.
 #
 # It is a competing restraint, not a barrier: a clasp closes by arm swing, so a
 # coaxial-stacking restraint across the junction that must hinge is a restraint
-# against the hinge. Handing the model a closed clasp with coax_chain on reopens it.
+# against the hinge. Handing the model a closed clasp with coaxial chaining on reopens it.
 #
 # A different calibration from configs/adopted.toml (k_stack_scale 4.0,
 # k_diagonal_bend 8065.0, curl_scale 0.1): both are kept. The stiffness values below were
@@ -21,11 +21,8 @@ workers = 1                     # one design per process, BLAS threading off (OM
 
 [flags]
 # --- kissing loops: closure is the primary objective, geometry follows from it ----------------
-kl_register       = true
 kl_fixture        = true
 kl_half_rigid     = true
-kl_stem_braces    = true
-kl_release_flank  = true        # frees the unpaired flank member; rungs stay pinned
 kl_formed_rest    = true        # rest the loop-to-stem welds on a FORMED pose, not the compressed
                                 # layout. Body-loop twist error 15.6 -> 0.8 deg, H-bond 4.53 -> 3.34.
                                 # Rest lengths only -- no coordinate is moved.
@@ -41,19 +38,12 @@ stall_kicks        = 0          # likewise: the recipe predates stall kicks
 xo_stage           = false      # likewise: the recipe predates the final crossover stage
 curl_polish        = false      # likewise: and the curl polish
 crossover_uncapped = false      # likewise
-ss_linker_free     = false
-
-# --- THE CHANGE THIS FILE EXISTS FOR ---------------------------------------------------------
-coax_chain        = false       # see the header: it holds the clasp open
 
 # --- helix mechanics -------------------------------------------------------------------------
-twist_term        = true
 twist_scale       = 16.0        # helices resist winding, so twist propagates to the crossovers
 k_stack_scale     = 1.0         # stiff stack truss, NOT the 0.033 softening
 k_diagonal_bend   = 3676.0      # bending stiffness under that stiffer truss
-curl_term         = true
 curl_scale        = 1.0         # holds the designed cross-section
-capsules          = true        # full-backbone exclusion, single strands included
 
 [constants]
 # 3.0e3, against a library default of 5.0e4. Pinned here because a constant

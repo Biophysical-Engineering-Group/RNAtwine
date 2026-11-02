@@ -37,135 +37,13 @@ k_stack_scale    = 4.0
 fn the_adopted_config_parses_to_the_adopted_effective_values() {
     let c = Config::from_toml(ADOPTED).expect("adopted.toml parses");
     assert_eq!(c.flags, Flags::adopted(), "the embedded copy has drifted from Flags::adopted()");
-    assert!(c.flags.kl_release_flank, "adopted.toml turns this ON");
     assert_eq!(c.flags.curl_scale, 0.05);
     assert_eq!(c.flags.propeller_scale, 0.15);
     assert_eq!(c.flags.k_diagonal_bend, Some(8065.0));
     assert!((c.flags.k_stack_scale - 4.0).abs() < 1e-15);
-    assert_eq!(c.flags.kl_bend_balance_k, 8.0e4);
     // From the defaults.
-    assert_eq!(c.flags.k_rep, 6000.0);
-    assert_eq!(c.flags.min_bp, 6);
     assert_eq!(c.flags.plain_maxiter, 400_000);
-    assert_eq!(c.flags.crossover_scale, 8.0);
-    assert_eq!(c.flags.kl_coaxial_scale, 6.0);
     assert_eq!(c.run.trials, Some(1));
-}
-
-#[test]
-fn the_legacy_set_differs_from_the_adopted_set_in_exactly_forty_four_fields() {
-    // The Python-parity contract: five template/ramp flags, the crossover rest
-    // source, the export crossover closure, the export stack fit, the covalent
-    // wall, the seam stack step, the flank cage, the all-atom steric relief, the two
-    // adopted stiffness-hierarchy terms and the three physics values the references were
-    // generated under. `curvature_wall` is NOT here: it is off in both sets, being
-    // opt-in, and `ss_linker_free` is off in both for the same reason.
-    // `duplex_rest_source` IS here: the adopted set takes a grossly misplaced pair's
-    // rests from A-form, the legacy set keeps the built lengths. `dom_bend` IS here: the
-    // reduced pre-solve is an adopted default and is pinned OFF in the parity set, since
-    // the Python references were generated with no pre-solve. `motif_lock` IS here for
-    // the same reason: it is an adopted default and the references predate the design
-    // export entirely. `assembly_place_all_joins` IS here: an adopted default, pinned OFF
-    // so the earlier placement stays reachable. `loop_roles_default`
-    // IS here: the adopted rule asks for a role for loops drawn wider than the clasp, the
-    // legacy set closes every loop as the Python did. `assembly_junction_states` IS here: dimers solve their junction
-    // states in the adopted set, the legacy set keeps every junction drawn. `clasp_scale` IS
-    // here: clasp hinges are weak in the adopted set, uniform in the legacy one.
-    // `axis_bend_onset_deg` and `stall_kicks` ARE here: progressive helix stiffening and stall
-    // kicks are adopted, the legacy set stays harmonic and never kicks. `curl_polish` IS here:
-    // the adopted set polishes a curl stall, the legacy set does not; and `akl_unit`: the
-    // adopted export places alpha-kissing-loop arms, the legacy one does not.
-    // `propeller_scale` IS here: 0.15 adopted, the legacy set pinned at the 0.25 its
-    // references carry. `assembly_facing` and `xo_stage` ARE here: the facing dimer placement
-    // and the final crossover stage are adopted, the legacy set places by the join fit and
-    // runs one relax. `propeller_live_shaft` IS here: the adopted set reads each propeller
-    // shaft from the current coordinates, the references were generated with it fixed at
-    // build. `assembly_symmetric` IS here: rings are solved exactly symmetric in the adopted
-    // set, the legacy set solves every copy on its own. `assembly_belt` IS here: a ring starts
-    // on a belt about its join's axis in the adopted set, at the walk in the legacy one.
-    // `kl_cage_ramp_converge` IS here: an assembly's ramp stages converge in the adopted set and
-    // stop at their cap in the legacy one. `kl_coax_axis` IS here: the adopted KL coaxial
-    // restraint reads the stems' helix axes, the legacy one the centroid angle (unpinned until
-    // 2026-10-17, it moved the legacy 3HT off its golden from 2026-09-26). `curl_frozen_axis` is
-    // NOT here: off in both, one consistent curl gradient for every set (2026-10-17).
-    // `assembly_join_stack` IS here: every inter-copy duplex join stacks across its nicks in the
-    // adopted set (2026-10-17), the legacy set keeps each join a helix of its own.
-    // `natural_junction` and `nick_bend_scale` ARE here (H1, batch 5b): crossovers at natural
-    // junctions leave the crossover family and true nicks bend at 0.1 of the helix's EI in the
-    // adopted set; the legacy set keeps every crossover in the family and every seam at the
-    // helix's EI, as the references were generated. `kl_template` IS here (H2, batch 5b-2): the
-    // adopted six-pair KL motif holds its stems at 7PTQ's tilt on the model's own helix
-    // (`tilted`); the legacy set keeps the deposited template (`deposit`). A
-    // forty-fifth means an adopted default leaked into the legacy set
-    // (or the reverse); a missing one means a legacy pin was dropped and a moved default
-    // now moves the goldens.
-    let (a, l) = (Flags::adopted(), Flags::legacy_python());
-    let mut differ: Vec<&str> =
-        FLAGS.iter().filter(|s| (s.get)(&a) != (s.get)(&l)).map(|s| s.name).collect();
-    differ.sort_unstable();
-    assert_eq!(
-        differ,
-        [
-            "akl_unit",
-            "assembly_belt",
-            "assembly_expand",
-            "assembly_facing",
-            "assembly_join_stack",
-            "assembly_junction_states",
-            "assembly_palindromic_sites",
-            "assembly_place_all_joins",
-            "assembly_symmetric",
-            "axis_bend",
-            "axis_bend_onset_deg",
-            "backbone_wall",
-            "capsule_chain_local",
-            "clasp_scale",
-            "coaxial_seam_stack",
-            "crossover_rest_source",
-            "crossover_uncapped",
-            "crossover_unit",
-            "curl_polish",
-            "curl_scale",
-            "dom_bend",
-            "duplex_rest_source",
-            "k_diagonal_bend",
-            "k_stack_scale",
-            "kl_bkl_motif",
-            "kl_cage_ramp",
-            "kl_cage_ramp_converge",
-            "kl_coax_axis",
-            "kl_flank_motif",
-            "kl_template",
-            "kl_template_source",
-            "kl_weld_motif",
-            "loop_roles_default",
-            "motif_lock",
-            "motif_lock_validate",
-            "natural_junction",
-            "nick_bend_scale",
-            "propeller_live_shaft",
-            "propeller_scale",
-            "stack_fit",
-            "stall_kicks",
-            "steric_relief",
-            "twist_axis",
-            "xo_stage",
-        ]
-    );
-    assert_eq!(l.crossover_rest_source, CrossoverRestSource::Inferred);
-    assert_eq!(a.crossover_rest_source, CrossoverRestSource::Deposit);
-    assert_eq!(l.crossover_unit, CrossoverUnit::Rotate);
-    assert_eq!(a.crossover_unit, CrossoverUnit::Deposit);
-    // And the legacy physics is pinned at the values the references carry, not
-    // inherited from the adopted set.
-    assert!((l.k_stack_scale - 1.0 / 30.0).abs() < 1e-15);
-    assert_eq!(l.k_diagonal_bend, Some(459.5));
-    assert_eq!(l.curl_scale, 0.5);
-    assert!((a.k_stack_scale - 4.0).abs() < 1e-15);
-    assert_eq!(a.k_diagonal_bend, Some(8065.0));
-    assert_eq!(a.curl_scale, 0.05);
-    assert_eq!(l.propeller_scale, 0.25);
-    assert_eq!(a.propeller_scale, 0.15);
 }
 
 #[test]
@@ -190,15 +68,51 @@ fn every_out_of_scope_flag_is_rejected_by_name() {
 }
 
 #[test]
-fn coax_chain_is_accepted_only_as_false() {
-    // `false` is accepted since it describes the built model exactly, letting configs load without implementing an unused term.
-    let c = Config::from_toml("[flags]\ncoax_chain = false\n").expect("false is accepted");
-    assert!(!c.flags.coax_chain);
-    // `true` is refused by name: the term is not implemented, and reporting a
-    // term that was never built is what the contract prevents.
-    let e = Config::from_toml("[flags]\ncoax_chain = true\n").unwrap_err().to_string();
-    assert!(e.contains("coax_chain"), "{e}");
-    assert!(e.contains("OUT OF SCOPE"), "{e}");
+fn a_removed_flag_loads_at_its_fixed_value_and_is_refused_at_any_other() {
+    // Every run saved before the removal records each removed flag at the value the code now
+    // always uses, so that value loads, and is ignored.
+    for (name, fixed) in REMOVED_FLAGS {
+        let line = match fixed {
+            Fixed::Absent => continue,
+            f => format!("[flags]\n{name} = {f}\n"),
+        };
+        let c = Config::from_toml(&line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        assert_eq!(c.flags, Flags::adopted(), "{line}");
+    }
+    // Any other value names the flag and the value the code runs at.
+    for line in [
+        "[flags]\ncoax_chain = true\n",
+        "[flags]\nmin_bp = 7\n",
+        "[flags]\nk_rep = 6000.5\n",
+        "[flags]\nstack_fit = \"grid\"\n",
+        "[flags]\nkl_half_k = 1.0\n",
+        "[flags]\nreference_dat = \"a.dat\"\n",
+    ] {
+        let e = Config::from_toml(line).unwrap_err().to_string();
+        let name = line.trim_start_matches("[flags]\n").split(' ').next().expect("a key");
+        assert!(e.contains(name) && e.contains("was removed"), "{line}: {e}");
+    }
+    // An integer reads as the number it states.
+    assert!(Config::from_toml("[flags]\nk_rep = 6000\n").is_ok());
+    // `kl_bkl_motif = false` was required beside any template but the motif's, and still loads
+    // there; under the motif it names a branch that is gone.
+    let c = Config::from_toml(
+        "[flags]\nkl_template_source = \"coarse\"\nkl_weld_motif = false\nkl_bkl_motif = false\n",
+    )
+    .expect("coarse with the bKL off");
+    assert_eq!(c.flags.kl_template_source.as_str(), "coarse");
+    let e = Config::from_toml("[flags]\nkl_bkl_motif = false\n").unwrap_err().to_string();
+    assert!(e.contains("kl_bkl_motif"), "{e}");
+}
+
+#[test]
+fn a_written_table_names_no_removed_flag() {
+    let t = Flags::adopted().to_toml_table();
+    assert_eq!(t.len(), FLAGS.len());
+    for (name, _) in REMOVED_FLAGS {
+        assert!(!t.contains_key(name), "{name} is written");
+        assert!(flag_spec(name).is_none(), "{name} is still a flag");
+    }
 }
 
 #[test]
@@ -243,93 +157,20 @@ fn a_constant_that_agrees_passes_and_one_that_would_change_behaviour_raises() {
 
 #[test]
 fn the_in_scope_flag_count_matches_the_contract() {
-    // `kl_template_source` is a `build_case` argument and `twist_axis` selects
-    // an observable that has no upstream counterpart; neither moved between
-    // scopes, so the total in-scope-plus-out-of-scope count is 91.
-    // `kl_weld_motif` (motif weld cage) has no upstream counterpart either: 92.
-    // `kl_bkl_motif` (branched motif) has none either: 93.
-    // `kl_cage_ramp` (stiffness continuation) has none either: 94.
-    // `crossover_rest_source` (deposit crossover rest) has none either: 95.
-    // `crossover_unit` (export crossover closure) has none either: 96.
-    // `backbone_wall` (covalent step wall) has none either: 97.
-    // `coaxial_seam_stack` (seam stack step) has none either: 98.
-    // `kl_flank_motif` (flank cage) has none either: 99.
-    // `stack_fit` (export stack fit) has none either: 100.
-    // `curvature_wall` (per-step curvature harmonic and wall) has none either: 101.
-    // `stack_axis_smooth` (propagated-walk axis smoothing) has none either: 102.
-    // `export_seam_span` (exporter stacks across a design-coaxial seam) has none either: 103.
-    // `curvature_scale` (the scale the curvature rate is read at) has none either: 104.
-    // `crossover_rest_target` (what a retargeted crossover rests on) has none either: 105.
-    // `segment_split_declared` (split a stack at a declared bulge) has none either: 106.
-    // `steric_relief` (all-atom steric relief in the exporter) has none either: 107.
-    // `duplex_rest_source` (where a rung and its diagonals rest) has none either: 108.
-    // `axis_bend` (two-sided axis-curvature harmonic) has none either: 109.
-    // `ss_linker_free` (softened one-sided single-stranded steps) has none either: 110.
-    // `crossover_uncapped` (crossover angle term without its cap) has none either: 111.
-    // `rigid_seed` (bounded rigid-body seed before the fold) has none either: 112.
-    // `rigid_seed_maxiter` (its iteration budget) has none either: 113.
-    // `rigid_seed_merge_stacked` (fuse adjacent stacks into one seed body): 114.
-    // `twist_band` (harmonic only inside the deposit twist band) has none either: 115.
-    // `rigid_stage` (staged rigid-body drive before the fold) has none either: 116.
-    // `rigid_stage_maxiter` (its per-stage iteration budget) has none either: 117.
-    // `rigid_stage_schedule` (which cage schedule it walks) has none either: 118.
-    // `dom_bend` (domain-bend drive before the fold) has none either: 119.
-    // `dom_bend_maxiter` (its per-stage iteration budget) has none either: 120.
-    // `dom_bend_schedule` (which cage schedule it walks) has none either: 121.
-    // `bend_polish` (per-stack bending relax before the continuations): 122.
-    // `bend_polish_maxiter` (its iteration budget) has none either: 123.
-    // `dom_bend_precondition` (length scales for the reduced solves): 124.
-    // `dom_bend_stage_stall` (relative-progress exit for one stage): 125.
-    // `motif_lock` (hold a declared motif at its own exported geometry): 126.
-    // `motif_lock_unpaired` (widen it to cells declaring no pairing): 127.
-    // `akl_unit` (the alpha-kissing-loop half-unit in the export): 128.
-    // `dom_bend_copy_domain` (one rigid domain per assembled copy): 129.
-    // `assembly_strain_report` (solve one free copy for the per-copy strain figure): 130.
-    // `motif_lock_validate` (refuse a cage whose declared geometry is unphysical): 131.
-    // `motif_boundary_brace` (ideal-duplex rests where a cage meets its helix): 132.
-    // `motif_capsule` (a steric envelope of the caged motif's own width): 133.
-    // `assembly_expand` (a single ring starts from the principal-axis ring construction): 134.
-    // `assembly_palindromic_sites` (join a half-declared palindromic loop): 135.
-    // `assembly_join_duplex` (straight register for a synthesised join): 136.
-    // `min_kl_bp` (closing-restraint floor, split off the stack floor): 137.
-    // `assembly_join_parent_frame` (place an aKL partner by its parent helix): 138.
-    // `akl_pairing_repair` (temporary: restore an alphaKL loop-out's pairing): 143.
-    // (`min_kl_bp` retired 2026-09-26 - RETIRED_FLAGS - so the counts below drop by one.)
-    // `assembly_clearance` (open seated copies to contact clearance): 144.
-    // `kl_coax_axis` (KL stems restrained on their axes at the deposits' angle): 145.
-    // `assembly_place_all_joins` (place each copy by all its joins to placed copies): 146.
-    // (Nine more retired 2026-09-26 - RETIRED_FLAGS - the three `rigid_seed*`,
-    // `assembly_clearance`, `assembly_stage_shells`, `assembly_join_parent_frame`,
-    // `linker_rebuild`, `backbone_rest_ideal` and `akl_pairing_repair`: 137.)
-    // `assembly_junction_states` (solve every stacking state of the junctions by a join): 138.
-    // `propeller_live_shaft` (the propeller shaft read from the current coordinates): 139.
-    // `clasp_scale`, `clasp_retighten` (the two-stage clasp fold): 141.
-    // `clasp_isomer_other`, `axis_bend_onset_deg`, `stall_kicks`, `stall_kick_nm`: 145.
-    // `curl_polish` (a stalled final relax continued with curl's exact gradient): 146.
-    // `capsule_chain_local` (only capsules near each other along a chain may overlap): 147.
-    // `junction_state_workers`, `junction_state_cut` (the conformer search side by side, and
-    // its cut at the end of the rigid-body drive): 149.
-    // `quick_start` (a relax from a supplied shape without the start-up stages): 150.
-    // `assembly_facing`, `assembly_facing_offset_nm` (the facing dimer placement), `xo_stage`,
-    // `xo_final`, `xo_bend_k`, `xo_propeller_offset_deg`, `xo_propeller_scale` (the final
-    // crossover stage): 157.
-    // `aptamer_motif` (a library aptamer at its reference deposit's geometry): 158.
-    // `seat_drawn_cells` (a cell drawn between carried cells moved onto them): 159.
-    // `assembly_symmetric` (an assembly solved as an exact ring): 160.
-    // `assembly_belt`, `assembly_belt_radius_nm` (a ring started on a belt about its join's
-    // axis): 162. `kl_cage_ramp_converge` (an assembly's ramp stages run to convergence): 163.
-    // `clasp_joins` (a loop joined between copies counted as a clasp): 164.
-    // `assembly_reference` retired, `assembly_strain_report` (the free copy's solve made
-    // skippable): 164. `kl_break_test`, `kl_break_per_copy`, `kl_break_dg_scale` (loops that
-    // can break): 167. `assembly_belt_chord` (a belt keeping the join fit's chord): 168.
-    // `assembly_join_stack` (duplex joins between copies stacked across their nicks): 169.
-    // `kl_context_select`, `kl_family` (four-pair loops chosen by context or declaration): 171.
-    // `kl_hih_motif` (the pRNA hand-in-hand motif): 172. `assembly_strain_unbraced` (the
-    // strain's references without braces at their joined sites): 173. `curl_frozen_axis` (the
-    // Python's frozen-axis curl gradient, opt-in): 174. `natural_junction`, `nick_bend_scale`
-    // (H1: natural junctions out of the crossover family; the seam bend at true nicks): 176.
-    // `kl_template` (H2: the six-pair KL motif's geometry): 177.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 177);
+    // 40 flags in scope and 45 names refused as out of scope; the removed flags are fixed
+    // values, not flags, and no name is in two of the four tables.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 85);
+    assert_eq!(REMOVED_FLAGS.len(), 92);
+    let mut seen = std::collections::BTreeSet::new();
+    let names = FLAGS
+        .iter()
+        .map(|s| s.name)
+        .chain(OUT_OF_SCOPE_FLAGS)
+        .chain(REMOVED_FLAGS.iter().map(|(n, _)| *n))
+        .chain(RETIRED_FLAGS.iter().map(|(n, _)| *n));
+    for n in names {
+        assert!(seen.insert(n), "{n} is named twice");
+    }
 }
 
 /// Every field of `Flags` and its rendered value, read off the derived `Debug`.
@@ -387,18 +228,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    // + curl_polish: 101, + capsule_chain_local: 102;
-    // + junction_state_workers, junction_state_cut: 104, + quick_start: 105;
-    // + assembly_facing, assembly_facing_offset_nm, xo_stage, xo_final, xo_bend_k,
-    // xo_propeller_offset_deg, xo_propeller_scale: 112, + aptamer_motif: 113,
-    // + seat_drawn_cells: 114, + assembly_symmetric: 115, + assembly_belt,
-    // assembly_belt_radius_nm: 117, + kl_cage_ramp_converge: 118, + clasp_joins: 119;
-    // - assembly_reference, + assembly_strain_report: 119; + kl_break_test,
-    // kl_break_per_copy, kl_break_dg_scale: 122; + assembly_belt_chord: 123;
-    // + assembly_join_stack: 124; + kl_context_select, kl_family: 126; + kl_hih_motif: 127;
-    // + assembly_strain_unbraced: 128; + curl_frozen_axis: 129; + natural_junction,
-    // nick_bend_scale: 131; + kl_template: 132.
-    assert_eq!(fields.len(), 132, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 40, "the in-scope flag count moved");
 }
 
 #[test]
@@ -406,10 +236,6 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
     // Catches the copy-paste the seven hand-written sites invited: a `set`
     // that assigns the neighbouring field silently parses one flag into
     // another, and a `get` that reads the wrong one hides it again.
-    //
-    // `coax_chain` accepts only `false` and `contact_mode` only "quadratic",
-    // so those two cannot be moved at all — which is itself the assertion.
-    const IMMOVABLE: [&str; 2] = ["coax_chain", "contact_mode"];
     let base = Flags::default();
     let before = field_map(&base);
     for s in FLAGS {
@@ -431,43 +257,9 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
                 assert_ne!(t, "inferred");
                 FlagValue::Text("inferred".to_string())
             }
-            FlagValue::Text(t) if s.name == "duplex_rest_source" => {
-                // Poked to the NON-adopted value, since `aform` is now the default and
-                // writing the value a field already holds would test nothing.
-                assert_ne!(t, "built");
-                FlagValue::Text("built".to_string())
-            }
             FlagValue::Text(t) if s.name == "crossover_unit" => {
                 assert_ne!(t, "rotate");
                 FlagValue::Text("rotate".to_string())
-            }
-            FlagValue::Text(t) if s.name == "stack_fit" => {
-                assert_ne!(t, "grid");
-                FlagValue::Text("grid".to_string())
-            }
-            FlagValue::Text(t) if s.name == "kl_template" => {
-                assert_ne!(t, "deposit");
-                FlagValue::Text("deposit".to_string())
-            }
-            FlagValue::Text(t) if s.name == "curvature_scale" => {
-                assert_ne!(t, "per_step");
-                FlagValue::Text("per_step".to_string())
-            }
-            FlagValue::Text(t) if s.name == "rigid_stage_schedule" => {
-                assert_ne!(t, "full");
-                FlagValue::Text("full".to_string())
-            }
-            FlagValue::Text(t) if s.name == "dom_bend_schedule" => {
-                assert_ne!(t, "full");
-                FlagValue::Text("full".to_string())
-            }
-            FlagValue::Text(t) if s.name == "crossover_rest_target" => {
-                assert_ne!(t, "deposit");
-                FlagValue::Text("deposit".to_string())
-            }
-            FlagValue::Text(t) if s.name == "loop_roles_default" => {
-                assert_ne!(t, "close");
-                FlagValue::Text("close".to_string())
             }
             FlagValue::Text(t) if s.name == "assembly_junction_states" => {
                 assert_ne!(t, "off");
@@ -484,12 +276,6 @@ fn every_table_entry_reads_and_writes_the_field_its_name_points_at() {
             FlagValue::Text(t) => FlagValue::Text(t),
             FlagValue::OptText(_) => FlagValue::OptText(Some("sibling.dat".to_string())),
         };
-        if IMMOVABLE.contains(&s.name) {
-            // Refused, or accepted and identical — either way nothing moves.
-            drop((s.set)(&mut f, moved));
-            assert_eq!(f, base, "{}: it has one legal value and a field still moved", s.name);
-            continue;
-        }
         (s.set)(&mut f, moved.clone()).unwrap_or_else(|e| panic!("{}: {e}", s.name));
         assert_eq!((s.get)(&f), moved, "{}: get does not read back what set wrote", s.name);
         let changed: Vec<&str> =
@@ -523,59 +309,30 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     // A field added to `Flags` but forgotten in `to_toml_table` would make
     // saved runs silently drop it.
     let t = Flags::adopted().to_toml_table();
-    assert_eq!(
-        t.len(),
-        130,
-        "rendered {} keys; 130 in-scope flags render unconditionally \
-             (132 minus the two reference paths, which are None here)",
-        t.len()
-    );
-    let f = Flags {
-        reference_dat: Some("a.dat".into()),
-        reference_txt: Some("a.txt".into()),
-        ..Flags::adopted()
-    };
-    assert_eq!(f.to_toml_table().len(), 132);
+    assert_eq!(t.len(), 40, "rendered {} keys; all 40 flags render unconditionally", t.len());
 }
 
 #[test]
 fn the_weld_cage_flag_is_refused_without_the_motif_and_with_formed_rests() {
     // The weld cage is on by default, so a config that departs from the motif
     // template trips the check without ever writing kl_weld_motif. Refused, and
-    // the message says what to write to get the legacy behaviour.
+    // the message says what to write.
     for tpl in ["coarse", "deposited", "deposited+intra", "coarse+intra"] {
         let e = Config::from_toml(&format!("[flags]\nkl_template_source = \"{tpl}\"\n"))
             .unwrap_err()
             .to_string();
         assert!(e.contains("kl_weld_motif") && e.contains("motif"), "{tpl}: {e}");
-        // Both motif-bound defaults are named, with both fixes, in one message.
         assert!(e.contains("kl_weld_motif = false"), "{tpl}: the fix is not named: {e}");
-        assert!(e.contains("kl_bkl_motif = false"), "{tpl}: the bKL fix is not named: {e}");
-        // With only the weld off the branched motif still trips it, naming itself alone.
-        let e = Config::from_toml(&format!(
-            "[flags]\nkl_weld_motif = false\nkl_template_source = \"{tpl}\"\n"
-        ))
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("kl_bkl_motif = true (the default)"), "{tpl}: {e}");
-        assert!(e.contains("kl_bkl_motif = false") && !e.contains("kl_weld_motif = false"), "{e}");
-        // With both off, every other template loads; key order cannot matter.
+        // With the weld off, every other template loads; key order cannot matter.
         for text in [
-            format!(
-                "[flags]\nkl_weld_motif = false\nkl_bkl_motif = false\nkl_template_source = \"{tpl}\"\n"
-            ),
-            format!(
-                "[flags]\nkl_template_source = \"{tpl}\"\nkl_bkl_motif = false\nkl_weld_motif = false\n"
-            ),
+            format!("[flags]\nkl_weld_motif = false\nkl_template_source = \"{tpl}\"\n"),
+            format!("[flags]\nkl_template_source = \"{tpl}\"\nkl_weld_motif = false\n"),
         ] {
-            let c = Config::from_toml(&text).expect("template + weld and bKL off loads");
-            assert!(!c.flags.kl_weld_motif && !c.flags.kl_bkl_motif);
+            let c = Config::from_toml(&text).expect("template + weld off loads");
+            assert!(!c.flags.kl_weld_motif);
             assert_eq!(c.flags.kl_template_source.as_str(), tpl);
         }
     }
-    // The bKL motif alone is fine to turn off under the motif template.
-    let c = Config::from_toml("[flags]\nkl_bkl_motif = false\n").expect("loads");
-    assert!(!c.flags.kl_bkl_motif && c.flags.kl_weld_motif);
     // Two sources of weld rests never both win: kl_formed_rest alone trips the
     // default weld, with the same fix named.
     let e = Config::from_toml("[flags]\nkl_formed_rest = true\n").unwrap_err().to_string();
@@ -591,63 +348,18 @@ fn the_weld_cage_flag_is_refused_without_the_motif_and_with_formed_rests() {
         .expect("formed rests + weld off");
     assert!(c.flags.kl_formed_rest && !c.flags.kl_weld_motif);
     assert_eq!(c.flags.kl_template_source.as_str(), "motif");
-    // The defaults, the adopted set and the legacy set are all consistent.
+    // The defaults and the adopted set are consistent.
     assert!(Config::from_toml("[flags]\nkl_weld_motif = true\n").is_ok());
     assert!(Flags::default().check_combinations().is_ok());
     assert!(Flags::adopted().check_combinations().is_ok());
-    assert!(Flags::legacy_python().check_combinations().is_ok());
 }
 
 #[test]
-fn the_domain_bend_drive_refuses_a_zero_budget_and_a_second_pre_solve() {
-    // A zero stage budget hands back the built geometry, which is what the flag being
-    // off already expresses.
-    let e = Config::from_toml("[flags]\ndom_bend = true\ndom_bend_maxiter = 0\n")
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("dom_bend_maxiter = 0") && e.contains("dom_bend = false"), "{e}");
-    // Two reduced pre-solves over overlapping coordinates: only the second's pose
-    // reaches the continuations, so one handoff in the report would be dead.
-    let e = Config::from_toml("[flags]\ndom_bend = true\nrigid_stage = true\n")
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("dom_bend") && e.contains("rigid_stage"), "{e}");
+fn the_domain_bend_drive_ships_on() {
     let c = Config::from_toml("[flags]\ndom_bend = true\n").expect("dom_bend alone");
     assert!(c.flags.dom_bend);
-    assert_eq!(c.flags.dom_bend_maxiter, crate::solve::dombend::DOM_BEND_MAXITER);
-    // The measured schedule on this model, not the one the upstream docstring asks for:
-    // the three-domain design folds to E 9291 with 10 hard clashes under the ramp against
-    // 21280 and 30 going straight to full strength, and on the panel "full" costs up to
-    // +102.8% energy where "ramp" costs +5.6% on the same design.
-    assert_eq!(c.flags.dom_bend_schedule, crate::solve::rigid::StageSchedule::Ramp);
-    assert_eq!(Flags::adopted().dom_bend_schedule, crate::solve::rigid::StageSchedule::Ramp);
-    // ON in the shipped sets, and pinned OFF in the parity set: the Python references were
-    // generated with no reduced pre-solve.
     assert!(Flags::default().dom_bend);
     assert!(Flags::adopted().dom_bend);
-    assert!(!Flags::legacy_python().dom_bend);
-    assert_eq!(Flags::legacy_python().dom_bend_schedule, crate::solve::rigid::StageSchedule::Ramp);
-}
-
-#[test]
-fn the_bending_polish_refuses_a_zero_budget_and_ships_off() {
-    // A zero budget does not hand the stage's input back - the driver takes its first
-    // iteration before testing the cap - so the run would move the structure by a step no
-    // report describes as a stage. That is the refusal's reason.
-    let e = Config::from_toml("[flags]\nbend_polish = true\nbend_polish_maxiter = 0\n")
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("bend_polish_maxiter = 0") && e.contains("bend_polish = false"), "{e}");
-    // Independent of the drive, as upstream's own hand-off is: it runs whether or not a
-    // reduced pre-solve preceded it, so no combination of the two is refused.
-    let c = Config::from_toml("[flags]\nbend_polish = true\n").expect("bend_polish alone");
-    assert!(c.flags.bend_polish);
-    assert_eq!(c.flags.bend_polish_maxiter, crate::solve::dombend::BEND_POLISH_MAXITER);
-    // OFF in every shipped set: measured on the panel it raises the energy on four designs
-    // and by three decades on one, and its bend block leaves the isometric regime.
-    assert!(!Flags::default().bend_polish);
-    assert!(!Flags::adopted().bend_polish);
-    assert!(!Flags::legacy_python().bend_polish);
 }
 
 #[test]
@@ -655,10 +367,9 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
     let d = Flags::default();
     assert_eq!(d.kl_template_source, crate::model::build::TemplateChoice::Motif);
     assert!(d.kl_weld_motif);
-    assert!(d.kl_bkl_motif);
     assert_eq!(d.twist_axis, crate::solve::twist::TwistAxis::OneTurn);
     assert!(!d.kl_formed_rest);
-    // The shipped adopted.toml writes the four explicitly, to the same values.
+    // The shipped adopted.toml writes these explicitly, to the same values.
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/adopted.toml");
     // Assert on the parsed values, not the text: the app's writer re-emits this
     // file with its own key spacing, and the physics is what must not drift.
@@ -669,92 +380,19 @@ fn the_defaults_are_the_motif_with_its_weld_and_the_one_turn_observable() {
         "adopted.toml must select the motif"
     );
     assert!(flags.kl_weld_motif, "adopted.toml must keep the weld cage on");
-    assert!(flags.kl_bkl_motif, "adopted.toml must keep the bKL motif on");
-    // Written explicitly in the file AND true in the compiled defaults. The two have
-    // disagreed before, and a file that omits the key reads as whatever the default is,
-    // so a moved default would silently redefine what the shipped config means.
-    assert!(flags.motif_lock, "adopted.toml must turn the declared-motif cage on");
-    assert!(Flags::default().motif_lock, "and the compiled default must agree with it");
-    assert!(
-        std::fs::read_to_string(path).expect("readable").contains("motif_lock = true"),
-        "adopted.toml must write the key, not inherit it from the default"
-    );
-    assert!(!flags.motif_lock_unpaired, "the population with no declared pairing stays off");
-    assert!(!Flags::default().motif_lock_unpaired);
     assert_eq!(
         flags.twist_axis,
         crate::solve::twist::TwistAxis::OneTurn,
         "adopted.toml must read twist about the one-turn chord"
     );
     assert_eq!(flags, Flags::adopted());
-    // The legacy set differs from the adopted set in those five, the crossover rest
-    // source, and the three physics values the Python references were generated under.
-    let l = Flags::legacy_python();
-    assert_eq!(l.kl_template_source, crate::model::build::TemplateChoice::Coarse);
-    assert!(!l.kl_weld_motif);
-    assert!(!l.kl_bkl_motif);
-    assert_eq!(l.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
-    assert!(!l.kl_cage_ramp, "the legacy set has no motif cage to ramp");
-    assert!(!l.kl_cage_ramp_converge, "nor converged ramp stages");
-    assert_eq!(l.crossover_rest_source, CrossoverRestSource::Inferred);
-    assert!(!l.backbone_wall, "the references were generated without the covalent wall");
-    assert!(!l.coaxial_seam_stack, "the references were generated with hinged seams");
-    assert!(!l.kl_flank_motif, "the references were generated with free flanks");
-    assert!(!l.steric_relief, "the references were generated with no steric relief");
-    assert!(!l.axis_bend, "the references predate the axis-bend harmonic");
-    assert!(!l.crossover_uncapped, "and the uncapped crossover angle term");
-    assert!(!l.motif_lock, "and the design export the declared-motif cage reads");
-    assert!(!l.propeller_live_shaft, "and each propeller shaft fixed at build");
-    let restored = Flags {
-        axis_bend: true,
-        crossover_uncapped: true,
-        backbone_wall: true,
-        coaxial_seam_stack: true,
-        kl_flank_motif: true,
-        kl_template_source: crate::model::build::TemplateChoice::Motif,
-        kl_weld_motif: true,
-        kl_bkl_motif: true,
-        twist_axis: crate::solve::twist::TwistAxis::OneTurn,
-        kl_cage_ramp: true,
-        crossover_rest_source: CrossoverRestSource::Deposit,
-        crossover_unit: CrossoverUnit::Deposit,
-        duplex_rest_source: crate::io::elastic_build::DuplexRestSource::Aform,
-        stack_fit: StackFitMode::Chained,
-        steric_relief: true,
-        k_stack_scale: crate::units::K_STACK_SCALE,
-        k_diagonal_bend: Some(crate::units::K_DIAGONAL_BEND),
-        curl_scale: crate::units::CURL_SCALE,
-        propeller_scale: crate::units::PROPELLER_SCALE,
-        // The last three: adopted defaults, pinned off in the parity set.
-        dom_bend: true,
-        motif_lock: true,
-        motif_lock_validate: true,
-        assembly_expand: true,
-        assembly_palindromic_sites: true,
-        assembly_place_all_joins: true,
-        assembly_strain_report: true,
-        loop_roles_default: crate::config::LoopRoleDefault::Ask,
-        assembly_junction_states: crate::config::JunctionStates::Dimers,
-        clasp_scale: 0.01,
-        axis_bend_onset_deg: 2.2,
-        stall_kicks: 3,
-        curl_polish: true,
-        akl_unit: true,
-        capsule_chain_local: true,
-        assembly_facing: true,
-        xo_stage: true,
-        propeller_live_shaft: true,
-        assembly_symmetric: true,
-        assembly_belt: true,
-        kl_cage_ramp_converge: true,
-        kl_coax_axis: true,
-        assembly_join_stack: true,
-        natural_junction: true,
-        nick_bend_scale: 0.1,
-        kl_template: crate::model::kl_library::KlTemplate::Tilted,
-        ..l
-    };
-    assert_eq!(restored, Flags::adopted());
+    // adopted.toml names no removed flag.
+    let text = std::fs::read_to_string(path).expect("readable");
+    let table: toml::Table = text.parse().expect("TOML");
+    let written = table["flags"].as_table().expect("a [flags] table");
+    for (name, _) in REMOVED_FLAGS {
+        assert!(!written.contains_key(name), "adopted.toml writes the removed {name}");
+    }
 }
 
 #[test]
@@ -803,79 +441,6 @@ fn crossover_unit_round_trips_and_refuses_an_unknown_name() {
     for n in CrossoverUnit::NAMES {
         assert_eq!(CrossoverUnit::parse(n).unwrap().as_str(), n);
     }
-}
-
-#[test]
-fn duplex_rest_source_round_trips_and_refuses_an_unknown_name() {
-    use crate::io::elastic_build::DuplexRestSource;
-    let mut f = Flags::default();
-    assert_eq!(f.duplex_rest_source, DuplexRestSource::Aform, "the adopted default");
-    assert_eq!(
-        Flags::legacy_python().duplex_rest_source,
-        DuplexRestSource::Built,
-        "the parity contract rests duplex edges where the Python references did"
-    );
-    f.duplex_rest_source = DuplexRestSource::Aform;
-    let t = f.to_toml_table();
-    assert_eq!(t["duplex_rest_source"].as_str(), Some("aform"));
-    let c = Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\n").unwrap();
-    assert_eq!(c.flags.duplex_rest_source, DuplexRestSource::Aform);
-    let e = Config::from_toml("[flags]\nduplex_rest_source = \"ideal\"\n").unwrap_err();
-    assert!(e.to_string().contains("duplex_rest_source"), "{e}");
-}
-
-#[test]
-fn aform_duplex_rests_do_not_need_the_cage_ramp() {
-    // The rest walk owns its stages: the pipeline enters the stage loop when a rest moves
-    // OR a cage triggers, so a design with no caged loop still rides the fractions. The
-    // pair was refused while the dependency was believed to run the other way.
-    assert!(
-        Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\nkl_cage_ramp = false\n")
-            .is_ok(),
-        "the rest continuation is independent of the cage ramp"
-    );
-    assert!(Config::from_toml("[flags]\nduplex_rest_source = \"aform\"\n").is_ok());
-}
-
-#[test]
-fn axis_bend_together_with_the_curvature_wall_is_refused() {
-    // Both price the same observable, and their harmonics rest in different places.
-    let e = Config::from_toml("[flags]\naxis_bend = true\ncurvature_wall = true\n").unwrap_err();
-    let m = e.to_string();
-    assert!(m.contains("axis_bend") && m.contains("curvature_wall"), "{m}");
-    assert!(Config::from_toml("[flags]\naxis_bend = true\n").is_ok());
-    // `axis_bend` is ON by default, so asking for the wall alone is asking for both and
-    // is refused. The message says so, since the default is what the config did not
-    // write; a config that wants the wall turns the harmonic off in the same table.
-    let e = Config::from_toml("[flags]\ncurvature_wall = true\n").unwrap_err();
-    let m = e.to_string();
-    assert!(m.contains("axis_bend = false"), "the refusal must name the way out: {m}");
-    assert!(Config::from_toml("[flags]\ncurvature_wall = true\naxis_bend = false\n").is_ok());
-}
-
-#[test]
-fn the_declared_motif_widening_without_the_selection_is_refused() {
-    // The widening names a population the selection never reads, so a config asking for
-    // it alone would report a set of cells it never held. Refused at load, as every
-    // contradictory combination is, and the message says both ways out.
-    let e = Config::from_toml("[flags]\nmotif_lock = false\nmotif_lock_unpaired = true\n")
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("motif_lock_unpaired") && e.contains("motif_lock = true"), "{e}");
-    // And the pair is legal in the only order that does something.
-    let c = Config::from_toml("[flags]\nmotif_lock = true\nmotif_lock_unpaired = true\n")
-        .expect("the widening loads with the selection on");
-    assert!(c.flags.motif_lock && c.flags.motif_lock_unpaired);
-}
-
-#[test]
-fn ss_linker_free_without_the_backbone_wall_is_refused() {
-    // The wall entry is where the freed step's only lower bound lives.
-    let e =
-        Config::from_toml("[flags]\nss_linker_free = true\nbackbone_wall = false\n").unwrap_err();
-    let m = e.to_string();
-    assert!(m.contains("ss_linker_free") && m.contains("backbone_wall"), "{m}");
-    assert!(Config::from_toml("[flags]\nss_linker_free = true\n").is_ok());
 }
 
 #[test]
@@ -946,7 +511,6 @@ fn junction_states_apply_to_dimers_by_default_and_parse_their_three_names() {
     assert!(a.applies(2) && !a.applies(1) && !a.applies(3), "adopted: two copies only");
     assert!(JunctionStates::All.applies(5) && !JunctionStates::All.applies(1));
     assert!(!JunctionStates::Off.applies(2));
-    assert_eq!(Flags::legacy_python().assembly_junction_states, JunctionStates::Off);
     for n in JunctionStates::NAMES {
         assert_eq!(JunctionStates::parse(n).expect("a name").as_str(), n);
     }
@@ -954,44 +518,21 @@ fn junction_states_apply_to_dimers_by_default_and_parse_their_three_names() {
 }
 
 #[test]
-fn the_clasp_fold_refuses_a_retightening_with_nothing_softened_and_a_scale_outside_0_1() {
-    let e = Config::from_toml("[flags]\nclasp_scale = 1.0\nclasp_retighten = true\n")
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("clasp_retighten") && e.contains("clasp_scale"), "{e}");
+fn the_clasp_fold_refuses_a_scale_outside_0_1() {
     assert!(Config::from_toml("[flags]\nclasp_scale = 1.0\n").is_ok(), "the hinge rule turned off");
     for bad in ["0.0", "-0.5", "1.5"] {
         let e =
-            Config::from_toml(&format!("[flags]\nclasp_scale = {bad}\nclasp_retighten = false\n"))
-                .unwrap_err()
-                .to_string();
+            Config::from_toml(&format!("[flags]\nclasp_scale = {bad}\n")).unwrap_err().to_string();
         assert!(e.contains("outside (0, 1]"), "{bad}: {e}");
     }
-    // Shipped: the two-stage fold at a quarter stiffness; the parity set folds in one stage.
-    let a = Flags::adopted();
-    assert!((a.clasp_scale - 0.01).abs() < 1e-12 && !a.clasp_retighten);
-    let l = Flags::legacy_python();
-    assert!(l.clasp_scale == 1.0 && !l.clasp_retighten);
+    // Shipped: the clasp stems at 1% through the whole relax.
+    assert!((Flags::adopted().clasp_scale - 0.01).abs() < 1e-12);
 }
 
 #[test]
-fn the_axis_bend_onset_and_stall_kicks_refuse_values_that_mean_nothing() {
-    for bad in ["-1.0", "nan"] {
-        let t = format!("[flags]\naxis_bend_onset_deg = {bad}\n");
-        if let Ok(tbl) = t.parse::<toml::Table>() {
-            let e = Config::from_toml(&t).map(|_| ()).unwrap_err().to_string();
-            assert!(e.contains("axis_bend_onset_deg"), "{bad}: {e}");
-            drop(tbl);
-        }
-    }
-    let e = Config::from_toml("[flags]\nstall_kicks = 2\nstall_kick_nm = 0.0\n")
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("stall_kick_nm") && e.contains("stall_kicks"), "{e}");
-    assert!(Config::from_toml("[flags]\nstall_kicks = 0\nstall_kick_nm = 0.0\n").is_ok());
-    assert!(Config::from_toml("[flags]\naxis_bend_onset_deg = 0.0\n").is_ok(), "0 is harmonic");
+fn the_shipped_stall_kicks_and_clasp_isomers() {
     let a = Flags::adopted();
-    assert!((a.axis_bend_onset_deg - 2.2).abs() < 1e-12 && a.stall_kicks == 3);
+    assert_eq!(a.stall_kicks, 3);
     assert!(a.clasp_isomer_other.is_empty(), "every clasp as drawn unless the user names one");
 }
 
@@ -1004,33 +545,12 @@ fn a_single_numeric_loop_key_is_accepted_for_the_other_isomer() {
 }
 
 #[test]
-fn the_curl_polish_refuses_a_model_without_curl() {
-    let e = Config::from_toml("[flags]\ncurl_term = false\n").expect_err("adopted polish, no curl");
-    let e = e.to_string();
-    assert!(e.contains("curl_polish") && e.contains("curl_term = false"), "{e}");
-    assert!(Config::from_toml("[flags]\ncurl_term = false\ncurl_polish = false\n").is_ok());
-    assert!(Flags::adopted().curl_polish && !Flags::legacy_python().curl_polish);
-}
-
-#[test]
-fn the_chain_local_capsule_rule_refuses_a_model_without_capsules() {
-    let e =
-        Config::from_toml("[flags]\ncapsules = false\n").expect_err("adopted rule, no capsules");
-    let e = e.to_string();
-    assert!(e.contains("capsule_chain_local") && e.contains("capsules = false"), "{e}");
-    assert!(Config::from_toml(
-        "[flags]\ncapsules = false\ncapsule_chain_local = false\nmotif_capsule = false\n"
-    )
-    .is_ok());
-}
-
-#[test]
 fn the_final_crossover_stage_changes_the_four_stage_flags_and_nothing_else() {
     let a = Flags::adopted();
     assert!(a.xo_stage && !a.xo_final);
     let f = a.final_stage().expect("adopted runs the final stage");
     assert!(f.xo_final && !f.xo_stage && !f.dom_bend);
-    assert_eq!(f.propeller_scale, a.xo_propeller_scale);
+    assert_eq!(f.propeller_scale, crate::solve::xobend::XO_PROPELLER_SCALE);
     let back = Flags {
         xo_stage: true,
         xo_final: false,
@@ -1040,15 +560,12 @@ fn the_final_crossover_stage_changes_the_four_stage_flags_and_nothing_else() {
     };
     assert_eq!(format!("{back:?}"), format!("{a:?}"));
     assert!(Flags { xo_stage: false, ..a }.final_stage().is_none());
-    assert!(Flags::legacy_python().final_stage().is_none(), "the legacy path has no final stage");
 }
 
 #[test]
 fn a_final_stage_inside_itself_and_bad_stage_values_are_refused() {
     let a = Flags::adopted();
     assert!(Flags { xo_final: true, ..a.clone() }.check_combinations().is_err());
-    assert!(Flags { xo_bend_k: -1.0, ..a.clone() }.check_combinations().is_err());
-    assert!(Flags { xo_propeller_scale: f64::NAN, ..a.clone() }.check_combinations().is_err());
     assert!(Flags { assembly_facing_offset_nm: Some(0.0), ..a.clone() }
         .check_combinations()
         .is_err());

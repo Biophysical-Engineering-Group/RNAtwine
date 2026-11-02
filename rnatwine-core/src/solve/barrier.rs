@@ -73,9 +73,6 @@ pub fn barriers(t: &OptionalTerms, pos: &Positions) -> Vec<BarrierCount> {
     if let Some(b) = t.twist.as_ref().and_then(|x| x.barrier(pos)) {
         out.push(b);
     }
-    if let Some(b) = t.curvature.as_ref().and_then(|x| x.barrier(pos)) {
-        out.push(b);
-    }
     if let Some(b) = t.axis_bend.as_ref().and_then(|x| x.barrier(pos)) {
         out.push(b);
     }

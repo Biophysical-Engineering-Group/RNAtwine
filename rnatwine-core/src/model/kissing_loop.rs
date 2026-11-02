@@ -225,23 +225,6 @@ pub const KL_TWIST_PER_STEP_DEPOSITED_DEG: f64 = 29.0;
 /// [`KL_TWIST_PER_STEP_DEPOSITED_DEG`] caps the coarse template's twist.
 pub const KL_TWIST_PER_STEP_MODEL_DEG: f64 = 22.5;
 
-/// Uses the live constant `units::K_KL_PHYSICAL` (3.0e4 pN/nm), not
-/// `units::K_KL_ENERGY_DERIVED` (30 pN/nm).
-#[must_use]
-pub fn stiffness_note() -> &'static str {
-    "A kissing loop is a handful of hydrogen bonds. Setting its spring constant \
-     to the base-pair value (3e4 pN/nm, more than ten times the backbone's \
-     2.6e3) makes it pull with force ~ k * gap; at a 2.5 nm gap that is ~74000 \
-     pN, stiffer than a covalent bond. Nothing in the network resists it, so \
-     instead of the arms bending, the nearest short stem telescopes: measured \
-     rise went from 0.281 to 0.368 nm/bp (+31%) on the two 7-bp stems flanking \
-     the KL. Deriving k from the annotated free energy (-8.5 kcal/mol over a \
-     ~0.3 nm bond range) gives ~1300 pN/nm, which is an upper bound. A sweep \
-     over 300 / 100 / 30 / 10 pN/nm closed the KL to 10.22 A at every value, \
-     but only 30 and below left the flanking stems at their A-form rise. \
-     Hence 30."
-}
-
 /// Lift the full intra-KL geometry from a design where the KL is formed.
 ///
 /// Returns 16 entries in fixed order (float summation isn't associative); `kl_ref` must
@@ -1292,7 +1275,7 @@ pub fn kl_unit_pinned_members(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CageReport {
     pub n_edges: usize,
-    /// Unpaired flank members left out of the cage (`kl_release_flank`).
+    /// Unpaired flank members left out of the cage.
     pub n_flank_released: usize,
     /// Edges not appended because an endpoint is a motif-governed site.
     pub n_governed_dropped: usize,

@@ -1,8 +1,9 @@
 //! Helix curvature: how far the duplex axis turns per base-pair step.
 //!
 //! A step can turn the axis without changing any truss distance, so curvature is otherwise
-//! unpriced. Stiffness comes from the dsRNA persistence length; above [`CURV_THRESHOLD_DEG`]
-//! a quartic wall rises to [`CURV_CEILING_DEG`]. Radians internally, degrees at the
+//! unpriced. This module holds the comb observable over windows of a stack; the axis-bend
+//! term ([`crate::solve::axisbend`]) prices it and the report reads it against
+//! [`CURV_THRESHOLD_DEG`] and [`CURV_CEILING_DEG`]. Radians internally, degrees at the
 //! reporting surface.
 //!
 //! Long-form notes: docs/term_reference.md
@@ -18,9 +19,6 @@ pub const KT_PN_NM: f64 = 4.28;
 
 /// dsRNA bending persistence length, nm.
 pub const LP_NM: f64 = 60.0;
-
-/// dsRNA bending modulus, pN*nm^2: `B = kT * Lp`.
-pub const B_BEND: f64 = KT_PN_NM * LP_NM;
 
 /// Weight of the middle axis estimate in the three-term comb, `-2 cos(2 * twist)`: weights
 /// `(1, w, 1)` cancel the single-window bend-phase error at twice the helical frequency. From
@@ -45,8 +43,8 @@ const CURV_AXES_MAX: usize = CURV_WINDOW_MAX_BP - 2;
 /// Combs at [`CURV_WINDOW_MAX_BP`]: one per three consecutive window axes.
 const CURV_COMBS_MAX: usize = CURV_WINDOW_MAX_BP - 4;
 
-/// What the calibrated observable is reduced to before the wall reads it; both scales share
-/// the comb estimator, threshold and ceiling.
+/// What the calibrated observable is reduced to before it is read; both scales share the
+/// comb estimator, threshold and ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CurvScale {
     /// Adjacent combs: the axis turn across ONE step. HIGH-PASS (per-site scatter reads as
@@ -60,32 +58,6 @@ pub enum CurvScale {
 }
 
 impl CurvScale {
-    /// Every accepted name, in the order a panel offers them.
-    pub const NAMES: [&'static str; 2] = ["coherent", "per_step"];
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Coherent => Self::NAMES[0],
-            Self::PerStep => Self::NAMES[1],
-        }
-    }
-
-    /// Parse a config name.
-    ///
-    /// # Errors
-    /// [`crate::Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
-    pub fn parse(s: &str) -> crate::Result<Self> {
-        match s {
-            "coherent" => Ok(Self::Coherent),
-            "per_step" => Ok(Self::PerStep),
-            other => Err(crate::Error::Inconsistent(format!(
-                "curvature_scale = {other:?} is not one of {:?}",
-                Self::NAMES
-            ))),
-        }
-    }
-
     /// Base pairs one window spans.
     #[must_use]
     pub fn window_bp(self) -> usize {
@@ -112,24 +84,18 @@ impl CurvScale {
 pub const MIN_CURV_BP: usize = CURV_WINDOW_BP;
 
 /// Gain of the comb observable against true axis curvature (median over bend phase, 0.5 to
-/// 8 deg/bp); folded into [`K_CURV`] as `1 / gain^2`, as `twist::TWIST_OBS_GAIN` is.
+/// 8 deg/bp); folded into the axis-bend stiffness as `1 / gain^2`, as `twist::TWIST_OBS_GAIN` is.
 pub const CURV_OBS_GAIN: f64 = 0.995;
 
-/// Per-step curvature stiffness, pN*nm/rad^2: `B / h`, in the observable's coordinate.
-pub const K_CURV: f64 = (B_BEND / RISE_NM) / (CURV_OBS_GAIN * CURV_OBS_GAIN);
-
-/// Curvature the harmonic carries alone, degrees per step: the thermal rms bend of an 11-bp
+/// Curvature a duplex reaches thermally, degrees per step: the thermal rms bend of an 11-bp
 /// segment, `sqrt(L / Lp)` = 13.0 deg, spread coherently (1.18 deg per step).
 pub const CURV_THRESHOLD_DEG: f64 = 1.2;
 
-/// Curvature the wall makes prohibitive, degrees per step: inner-fibre compression of the
+/// Curvature no exported duplex can take, degrees per step: inner-fibre compression of the
 /// ATOMISTIC duplex binds first (`(1 - k*r)` against the backbone step's 21.57% allowance),
 /// so at the exported radial extent 1.102 nm `k <= 0.195_7 rad/nm` and `h * k = 3.15 deg`.
 /// `rnatwine_pdb::place::bend_bound_deg` is ~2.5x looser.
 pub const CURV_CEILING_DEG: f64 = 3.15;
-
-/// Wall energy at the ceiling, pN*nm — 100 kT, a barrier rather than a constraint.
-pub const CURV_WALL_CEIL_PN_NM: f64 = 100.0 * KT_PN_NM;
 
 /// Rung-cross-product norm at which a window's axis is numerically absent, nm^2: a floor on
 /// the arithmetic, six decades below the conditioning criterion [`AXIS_COND_LO`].
@@ -152,24 +118,6 @@ pub const AXIS_COND_LO: f64 = 0.000_866_98;
 /// Conditioning at and above which a window is priced at full stiffness: five thermal twist
 /// fluctuations. A-form sits at 1.0, 9.4x above, so no drawn duplex window is tapered.
 pub const AXIS_COND_HI: f64 = 0.106_557;
-
-/// Stages the wall's ceiling energy is raised through before the final relax (as
-/// [`crate::solve::cageramp::CAGE_RAMP_STAGES`]); the final relax runs at full strength.
-pub const CURV_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
-
-/// Iteration cap per ramp stage, as [`crate::solve::cageramp::CAGE_RAMP_STAGE_MAXITER`].
-pub const CURV_RAMP_STAGE_MAXITER: usize = 3000;
-
-/// What one wall-continuation stage did, mirroring `cageramp::RampStage`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CurvRampStage {
-    /// Multiplier on [`CURV_WALL_CEIL_PN_NM`] this stage ran at.
-    pub scale: f64,
-    pub n_iter: usize,
-    /// Energy at the end of the stage, pN*nm.
-    pub energy: f64,
-    pub termination: crate::model::Termination,
-}
 
 /// One curvature reading: the pair indices its window spans. Fixed capacity so the energy
 /// path allocates nothing; `n_bp` says how much of `pairs` is live.
@@ -388,7 +336,7 @@ pub(crate) fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes>
     Some(WindowAxes { rung, g, ahat, alen, cond, taper, dtaper, chat, clen, weight })
 }
 
-/// Windows at a conditioning barrier, for the curvature wall and the axis bend alike: each
+/// Windows at a conditioning barrier, for the axis bend: each
 /// window's smallest axis conditioning against [`AXIS_COND_HI`] (0 where it has no axis).
 pub(crate) fn window_barrier(
     term: &'static str,
@@ -522,219 +470,6 @@ pub(crate) fn scatter_weight_gradient(
 fn angle_from_cos(c: f64) -> f64 {
     let q = (2.0 - 2.0 * c).max(0.0);
     2.0 * (q.sqrt() / 2.0).min(1.0).asin()
-}
-
-/// Wall and harmonic energy at curvature `phi`, and `dE/d(phi)`. Three pieces, C1 at both joins:
-///
-/// - `phi <= thr`: the harmonic alone.
-/// - `thr < phi <= ceil`: plus `e_ceil * x^4`, `x` the overshoot in ceiling widths.
-/// - `phi > ceil`: plus `e_ceil` and a LINEAR continuation at the quartic's ceiling slope.
-///
-/// The linear tail keeps trial points within reach of the line search.
-fn wall_energy(phi: f64, k: f64, thr: f64, ceil: f64, e_ceil: f64) -> (f64, f64) {
-    let mut e = 0.5 * k * phi * phi;
-    let mut de = k * phi;
-    let span = (ceil - thr).max(1.0e-12);
-    if phi > ceil {
-        let slope = 4.0 * e_ceil / span;
-        e += e_ceil + slope * (phi - ceil);
-        de += slope;
-    } else if phi > thr {
-        let x = (phi - thr) / span;
-        e += e_ceil * x * x * x * x;
-        de += 4.0 * e_ceil * x * x * x / span;
-    }
-    (e, de)
-}
-
-/// Harmonic-plus-wall restraint on per-step axis curvature, resting at zero.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CurvatureTerm {
-    /// Which reduction the windows carry.
-    pub scale: CurvScale,
-    /// The restrained windows.
-    pub windows: Vec<CurvWindow>,
-    /// The base-pair step each window is attributed to, as pair indices in its stack.
-    pub steps: Vec<(usize, usize)>,
-    /// Harmonic stiffness, pN*nm/rad^2, already multiplied by the caller's scale.
-    pub k: f64,
-    /// Threshold and ceiling, radians — the derived values, before any exemption.
-    pub thr: f64,
-    pub ceil: f64,
-    /// Per-window onset and ceiling, radians. Equal to `thr`/`ceil` for every window
-    /// whose BUILT curvature is compliant; raised to the built value for one that is not
-    /// (see [`CurvatureTerm::new`]).
-    pub thr_i: Vec<f64>,
-    pub ceil_i: Vec<f64>,
-    /// Windows whose onset was moved up because the built geometry already exceeded the ceiling,
-    /// `(window index, built curvature in degrees)`; reported, never silent.
-    pub exempt: Vec<(usize, f64)>,
-    /// Wall energy at the ceiling, pN*nm.
-    pub e_ceil: f64,
-    /// Nucleotide count, for gradient sizing.
-    pub n_nt: usize,
-}
-
-impl CurvatureTerm {
-    /// Build over `segments`, resting at zero curvature. A window whose BUILT curvature already
-    /// exceeds the ceiling (usually a bulge, nick or motif merged into a plain run) gets its onset
-    /// moved up to that value, wall width kept, so it does not take all of the first gradient;
-    /// never moved below the derived values (see [`Self::exempt`]).
-    #[must_use]
-    pub fn new(
-        n_nt: usize,
-        segments: &[Vec<(usize, usize)>],
-        exclude_pairs: &[(usize, usize)],
-        min_bp: usize,
-        scale_factor: f64,
-        pos_built: &Positions,
-        scale: CurvScale,
-    ) -> Self {
-        let ws = curv_windows(segments, exclude_pairs, min_bp, scale);
-        let (thr0, ceil0) = (CURV_THRESHOLD_DEG.to_radians(), CURV_CEILING_DEG.to_radians());
-        let width = ceil0 - thr0;
-        let mut thr_i = Vec::with_capacity(ws.len());
-        let mut ceil_i = Vec::with_capacity(ws.len());
-        let mut exempt = Vec::new();
-        for (idx, (w, _)) in ws.iter().enumerate() {
-            let phi0 = curvature(pos_built, w).unwrap_or(0.0);
-            if phi0 > ceil0 {
-                exempt.push((idx, phi0.to_degrees()));
-                thr_i.push(phi0);
-                ceil_i.push(phi0 + width);
-            } else {
-                thr_i.push(thr0);
-                ceil_i.push(ceil0);
-            }
-        }
-        Self {
-            scale,
-            windows: ws.iter().map(|(w, _)| *w).collect(),
-            steps: ws.iter().map(|(_, s)| *s).collect(),
-            k: K_CURV * scale_factor,
-            thr: thr0,
-            ceil: ceil0,
-            thr_i,
-            ceil_i,
-            exempt,
-            e_ceil: CURV_WALL_CEIL_PN_NM,
-            n_nt,
-        }
-    }
-
-    /// Append another term's windows, built on other stacks (or on other rest coordinates) with
-    /// the same scale and stiffness, so one term restrains both sets.
-    pub fn append(&mut self, other: Self) {
-        let n = self.windows.len();
-        self.windows.extend(other.windows);
-        self.steps.extend(other.steps);
-        self.thr_i.extend(other.thr_i);
-        self.ceil_i.extend(other.ceil_i);
-        self.exempt.extend(other.exempt.into_iter().map(|(i, d)| (i + n, d)));
-    }
-
-    /// Windows whose onset was moved up to their built curvature.
-    #[must_use]
-    pub fn n_exempt(&self) -> usize {
-        self.exempt.len()
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.windows.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.windows.is_empty()
-    }
-
-    /// Per-window curvature in degrees per step; a degenerate window reads zero.
-    #[must_use]
-    pub fn curvature_deg(&self, pos: &Positions) -> Vec<f64> {
-        self.windows.iter().map(|w| curvature(pos, w).unwrap_or(0.0).to_degrees()).collect()
-    }
-
-    /// `(above threshold, above ceiling)` window counts at `pos`.
-    #[must_use]
-    pub fn exceedances(&self, pos: &Positions) -> (usize, usize) {
-        let d = self.curvature_deg(pos);
-        (
-            d.iter().filter(|&&x| x > CURV_THRESHOLD_DEG).count(),
-            d.iter().filter(|&&x| x > CURV_CEILING_DEG).count(),
-        )
-    }
-
-    /// Energy and gradient, allocating the gradient.
-    #[must_use]
-    pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
-        let mut g = vec![0.0; self.n_nt * 3];
-        let e = self.accumulate(pos, &mut g);
-        (e, g)
-    }
-
-    /// Windows at a conditioning barrier ([`crate::solve::barrier`]): an axis estimate under
-    /// [`AXIS_COND_HI`] A-form units.
-    #[must_use]
-    pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
-        window_barrier("curvature", &self.windows, pos)
-    }
-
-    /// Window `idx`'s worst-case energy: at the largest reading its window can give, a
-    /// half-turn between its end combs over its baseline.
-    #[must_use]
-    pub fn e_max(&self, idx: usize) -> f64 {
-        let phi = std::f64::consts::PI / self.windows[idx].baseline_steps() as f64;
-        wall_energy(phi, self.k, self.thr_i[idx], self.ceil_i[idx], self.e_ceil).0
-    }
-
-    /// Energy, writing the gradient into a zeroed `3N` buffer. A window whose axes are not
-    /// determined fades toward its worst case ([`Self::e_max`]): a degenerate reading is a
-    /// barrier, never an escape.
-    pub fn accumulate(&self, pos: &Positions, grad: &mut [f64]) -> f64 {
-        let mut e_tot = 0.0;
-        for (idx, w) in self.windows.iter().enumerate() {
-            let Some(a) = window_axes(pos, w) else {
-                // No axis at all: the worst case, no force.
-                e_tot += self.e_max(idx);
-                continue;
-            };
-            let phi = curvature_from_axes(&a, w);
-            let (e, de_dphi) =
-                wall_energy(phi, self.k, self.thr_i[idx], self.ceil_i[idx], self.e_ceil);
-            // Weighted by the conditioning taper and faded toward the worst case, and the
-            // weight carries its own gradient: the window's energy is
-            // `weight(x) * E(phi(x)) + (1 - weight(x)) * e_max`.
-            let wt = a.weight();
-            let de_dw = if wt == 1.0 {
-                e_tot += e;
-                e
-            } else {
-                let e_max = self.e_max(idx);
-                e_tot += wt * e + (1.0 - wt) * e_max;
-                e - e_max
-            };
-            if wt > 0.0 {
-                scatter_gradient(&a, w, wt * de_dphi, grad);
-            }
-            scatter_weight_gradient(&a, w, de_dw, grad);
-        }
-        e_tot
-    }
-}
-
-impl crate::solve::Term for CurvatureTerm {
-    fn name(&self) -> &'static str {
-        "curvature"
-    }
-
-    fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
-        self.accumulate(pos, grad)
-    }
-
-    fn box_clone(&self) -> Box<dyn crate::solve::Term> {
-        Box::new(self.clone())
-    }
 }
 
 #[cfg(test)]

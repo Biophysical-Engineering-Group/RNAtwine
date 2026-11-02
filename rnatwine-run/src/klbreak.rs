@@ -1,8 +1,7 @@
 //! The kissing-loop break test (`kl_break_test`): after the relax, each closed loop is opened in
 //! a warm re-relax, and it breaks if that releases more elastic energy than its free energy.
 //!
-//! An exactly symmetric assembly tests a loop in every copy at once (`kl_break_per_copy` tests
-//! each on its own, without the symmetry). A loop's free energy is its export's `E`, else its
+//! An exactly symmetric assembly tests a loop in every copy at once. A loop's free energy is its export's `E`, else its
 //! two halves cofolded by ViennaRNA's `RNAcofold` when one is found, else
 //! [`ASSUMED_KL_DG_KCAL`], and the report names which. Entropy is ignored.
 //!
@@ -182,7 +181,7 @@ pub struct BreakReport {
     pub relaxes: usize,
     pub wall_s: f64,
     pub symmetric: bool,
-    /// The scale on `|dG|` the release was compared against (`kl_break_dg_scale`).
+    /// The scale on `|dG|` the release was compared against.
     pub dg_scale: f64,
 }
 
@@ -256,8 +255,7 @@ pub fn kl_break_test(
         || rnatwine_core::model::assembly::CopyLayout::uniform(1, case.n_nt()),
         |a| a.layout.clone(),
     );
-    let symmetric =
-        !flags.kl_break_per_copy && solved.state.symmetry.is_some() && case.assembly.is_some();
+    let symmetric = solved.state.symmetry.is_some() && case.assembly.is_some();
     let mut rf = flags.final_stage().unwrap_or_else(|| flags.clone());
     rf.quick_start = true;
     rf.assembly_strain_report = false;
@@ -363,7 +361,7 @@ pub fn kl_break_test(
             } else {
                 term_release(&base_terms, &st)
             };
-            let threshold = flags.kl_break_dg_scale * dg_pn[gi];
+            let threshold = rnatwine_core::analysis::kl_break::KL_BREAK_DG_SCALE * dg_pn[gi];
             let c = Candidate { group: gi, open: open[gi], release_pn_nm: r, dg_pn_nm: threshold };
             tried.push((c, s));
         }
@@ -416,7 +414,7 @@ pub fn kl_break_test(
             relaxes,
             wall_s: t0.elapsed().as_secs_f64(),
             symmetric,
-            dg_scale: flags.kl_break_dg_scale,
+            dg_scale: rnatwine_core::analysis::kl_break::KL_BREAK_DG_SCALE,
         },
     ))
 }

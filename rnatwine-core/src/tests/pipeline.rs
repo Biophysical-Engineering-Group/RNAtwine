@@ -65,7 +65,7 @@ fn a_loop_left_open_gets_no_bend_balance_across_it() {
 fn a_loop_left_open_adds_no_capsule_pseudo_segment() {
     let (closed, open) =
         (two_loops("pipeline-cap-closed", false), two_loops("pipeline-cap-open", true));
-    let min_bp = Flags::adopted().min_bp;
+    let min_bp = MIN_BP;
     let (pc, _) = capsule_segments(&closed, &closed.pos_built, min_bp);
     let (po, _) = capsule_segments(&open, &open.pos_built, min_bp);
     assert_eq!(pc.len(), closed.segments.len() + closed.kissing_loops.len());
@@ -116,14 +116,10 @@ fn a_relax_leaves_an_open_loop_s_halves_where_the_layout_puts_them() {
 
 /// Whether any start-up stage ran, by what the fold recorded.
 fn ran_a_stage(st: &AssemblyState, out: &FoldResult) -> bool {
-    st.rigid_stage.is_some()
-        || st.dom_bend.is_some()
-        || st.bend_polish.is_some()
+    st.dom_bend.is_some()
         || out.ramp.as_ref().is_some_and(cageramp::RampReport::ran)
         || out.duplex_rest.is_some()
-        || !st.curvature_ramp.is_empty()
         || !st.axis_bend_ramp.is_empty()
-        || !st.twist_band_ramp.is_empty()
 }
 
 #[test]
@@ -318,8 +314,7 @@ fn sticky_end_dimer_with(m: usize, n: usize, opts: &CaseOptions) -> Result<Relax
         pivots: Vec::new(),
         per_copy: Vec::new(),
     };
-    let popts =
-        PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
+    let popts = PlacementOptions { join_duplex: true, ..Default::default() };
     crate::model::build::build_case_assembled(&sticky_end_tile(m, n), &spec, opts, popts)
 }
 
@@ -388,7 +383,7 @@ fn a_duplex_joint_meets_its_two_stems_and_is_read_seated_when_it_starts_apart() 
     let js = joint_stack(&case, &p0, &[]).expect("a duplex joint");
     assert_eq!(js.joints.len(), 1);
     assert_eq!(js.seams.len(), 2, "one seam at each nick");
-    let (plain, framed) = js.runs(&p0, true);
+    let (plain, framed) = js.runs(&p0);
     assert!(plain.is_empty());
     assert_eq!(framed.len(), 1);
     assert_eq!(framed[0].0.len(), 10 + 6 + 10, "helix, joint and helix are one run");
@@ -398,7 +393,7 @@ fn a_duplex_joint_meets_its_two_stems_and_is_read_seated_when_it_starts_apart() 
     let apart = move_copy_1(&p0, l, 40.0, [0.0, 0.0, 3.0], [2.0, -1.0, 4.0]);
     let js2 = joint_stack(&case, &apart, &[]).expect("still a joint");
     assert_eq!(js2.seams.len(), 2);
-    let (_, framed2) = js2.runs(&apart, true);
+    let (_, framed2) = js2.runs(&apart);
     let f = &framed2[0].1;
     let worst = (0..p0.len())
         .map(|i| crate::geom::norm(crate::geom::sub(f.row(i), p0.row(i))))
@@ -436,8 +431,7 @@ fn sticky_end_split_dimer(m: usize, n: usize, cut: usize) -> RelaxationCase {
         pivots: Vec::new(),
         per_copy: Vec::new(),
     };
-    let popts =
-        PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
+    let popts = PlacementOptions { join_duplex: true, ..Default::default() };
     crate::model::build::build_case_assembled(&tile, &spec, &CaseOptions::new(), popts)
         .expect("the split sticky end builds")
 }
@@ -466,8 +460,7 @@ fn a_sticky_end_written_as_two_half_site_joins_stacks_as_the_one_written_whole()
     assert_eq!(seams(&a), seams(&b));
     assert_eq!(seams(&b).len(), 2, "a seam at each nick, none between the halves");
     // The solve model stacks the same joint seams.
-    let mut flags = Flags::adopted();
-    flags.assembly_join_stack = true;
+    let flags = Flags::adopted();
     let mut counts = Vec::new();
     for mut case in [whole, split] {
         let mut st = AssemblyState::default();
@@ -487,27 +480,22 @@ fn a_sticky_end_written_as_two_half_site_joins_is_capsuled_as_the_one_written_wh
     let (m, n, cut) = (10, 7, 4);
     let whole = sticky_end_dimer(m, n).expect("build");
     let split = sticky_end_split_dimer(m, n, cut);
-    let flags = Flags::adopted();
     let (sw, ss) = (
-        capsule_segments(&whole, &whole.pos_built, flags.min_bp),
-        capsule_segments(&split, &split.pos_built, flags.min_bp),
+        capsule_segments(&whole, &whole.pos_built, MIN_BP),
+        capsule_segments(&split, &split.pos_built, MIN_BP),
     );
     assert_eq!(sw.0, ss.0, "the same capsule segments, pseudo-segments included");
     let declared: Vec<Vec<(usize, usize)>> =
         whole.closing_loops().iter().map(|k| k.pairs.clone()).collect();
     assert_eq!(
         sw.0,
-        crate::solve::capsule::segments_with_closable_loops(
-            &whole.segments,
-            &declared,
-            flags.min_bp
-        ),
+        crate::solve::capsule::segments_with_closable_loops(&whole.segments, &declared, MIN_BP),
         "a single join as declared"
     );
     assert_eq!(sw.0.len(), whole.segments.len() + 1, "the 7-bp join is covered");
     let radius = crate::solve::capsule::HELIX_RADIUS_NM;
-    let (tw, _, _) = capsule_term(&whole, &flags, &whole.pos_built, radius);
-    let (ts, _, _) = capsule_term(&split, &flags, &split.pos_built, radius);
+    let (tw, _) = capsule_term(&whole, &whole.pos_built, radius);
+    let (ts, _) = capsule_term(&split, &split.pos_built, radius);
     assert_eq!(tw.data.pairs, ts.data.pairs);
     assert_eq!(
         (tw.n_join_contacts, tw.n_seated_between_copies),
@@ -532,44 +520,6 @@ fn a_join_the_phase_gate_reads_open_is_left_unstacked_until_it_forms() {
 }
 
 #[test]
-fn a_two_copy_duplex_join_is_left_a_helix_of_its_own_with_the_join_stack_off() {
-    // With the flag off (the legacy set; adopted on since 2026-10-19), the solve model is the one
-    // of a join left as a helix of its own: the counts and the energy at a loaded pose are those
-    // that model reads (energy bits recorded on that build when off was the default, compared to
-    // 1e-12 relative). With the flag on, the nicks take seams.
-    assert!(Flags::adopted().assembly_join_stack, "adopted on");
-    assert!(!Flags::legacy_python().assembly_join_stack, "legacy off");
-    let flags = Flags { assembly_join_stack: false, ..Flags::adopted() };
-    for (n, edges, triples, bits) in
-        [(6, 172, 56, 0x40a1_879e_1650_0435_u64), (9, 265, 68, 0x40cb_98c4_6c35_3516)]
-    {
-        let want = f64::from_bits(bits);
-        let mut off = sticky_end_dimer(10, n).expect("build");
-        let l = off.assembly.as_ref().expect("plan").design_nt();
-        let pos = move_copy_1(&off.pos_built, l, 4.0, [0.0, 0.3, 4.0], [0.02, -0.03, 0.01]);
-        let mut so = AssemblyState::default();
-        build_solve_model(&mut off, &flags, &mut so).expect("solve model");
-        assert_eq!(so.n_seam_stack_joint, 0, "{n} bp: no joint seams");
-        assert_eq!((off.model.stretch.edges.len(), off.model.bend.triples.len()), (edges, triples));
-        // The steric contact rule (P8d; nick_contact before it) is the one term added since the bits
-        // were recorded: at this loaded pose it prices the pairs the moved copy brings under its onset.
-        // The rest of the model must still read the recorded energy.
-        let eg = off.model.energy_gradient_full(&pos, false, true);
-        let nick = eg.term("contact").unwrap_or(0.0);
-        assert!(nick >= 0.0, "{n} bp: contact {nick}");
-        let e = eg.energy - nick;
-        assert!((e - want).abs() <= 1e-12 * want, "{n} bp: {e} (+ contact {nick}) against {want}");
-        let mut on = sticky_end_dimer(10, n).expect("build");
-        let mut sn = AssemblyState::default();
-        let stacked = Flags { assembly_join_stack: true, ..flags.clone() };
-        build_solve_model(&mut on, &stacked, &mut sn).expect("solve model");
-        assert_eq!(sn.n_seam_stack_joint, 2, "{n} bp: a seam at each nick");
-        let e_on = on.model.energy_gradient(&pos).0;
-        assert!(e_on > 1.1 * want, "{n} bp: the stacked joint loads ({e_on} against {want})");
-    }
-}
-
-#[test]
 fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
     use crate::model::assembly::{replicate, AssemblySpec, Join, JoinSite, PlacementOptions};
     use crate::solve::term::Term;
@@ -587,8 +537,7 @@ fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
         pivots: Vec::new(),
         per_copy: Vec::new(),
     };
-    let popts =
-        PlacementOptions { palindromic_sites: true, join_duplex: true, ..Default::default() };
+    let popts = PlacementOptions { join_duplex: true, ..Default::default() };
     let (mut one, _) = replicate(&sticky_end_tile(m, n), &spec, popts).expect("replicate");
     one.pkf.kissing_loops.clear();
     one.pkf.incomplete.clear();
@@ -599,7 +548,7 @@ fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
         crate::model::build::build_case_from(i, o).expect("one design")
     }
     assert_eq!(drawn.pos_built, joined.pos_built, "the same coordinates");
-    let flags = Flags { assembly_join_stack: true, ..Flags::adopted() };
+    let flags = Flags::adopted();
     let (mut sa, mut sb) = (AssemblyState::default(), AssemblyState::default());
     build_solve_model(&mut joined, &flags, &mut sa).expect("solve model");
     build_solve_model(&mut drawn, &flags, &mut sb).expect("solve model");
@@ -957,9 +906,7 @@ fn a_bkl_motifs_own_geometry_scores_zero_capsule_at_its_seat() {
     let mut j_rows: Vec<[f64; 3]> = i0.clone();
     j_rows.extend((j.0..=j.1).rev().map(|x| motif.row(x + l)));
     assert!(bkl_loop_rms(&j_rows) < 1e-6, "the arrangement is the motif's");
-    let flags = Flags::adopted();
-    let (t, _, _) =
-        capsule_term(&case, &flags, &case.pos_built, crate::solve::capsule::HELIX_RADIUS_NM);
+    let (t, _) = capsule_term(&case, &case.pos_built, crate::solve::capsule::HELIX_RADIUS_NM);
     let nodes = t.nodes(&motif);
     let copies = |c: usize| -> std::collections::BTreeSet<usize> {
         t.data.cap_nt[c].iter().map(|&x| plan.layout.copy_of(x)).collect()
@@ -1020,9 +967,8 @@ fn bkl_joins_floor_their_contacts_alike_in_either_order() {
     let case = bkl_assembly(&a, Some(&b), 2, &[(0, 1), (1, 0)]);
     let plan = case.assembly.as_ref().expect("an assembly");
     assert_eq!(plan.motif_sources, vec!["bKL motif for 6 bp".to_string()]);
-    let flags = Flags::adopted();
     let p0 = &case.pos_built;
-    let (t, _, _) = capsule_term(&case, &flags, p0, crate::solve::capsule::HELIX_RADIUS_NM);
+    let (t, _) = capsule_term(&case, p0, crate::solve::capsule::HELIX_RADIUS_NM);
     let joins = capsule_join_halves(&case, plan);
     assert_eq!(joins.len(), 2);
     let read = |js: &[(crate::model::assembly::JoinHalves, crate::solve::capsule::JoinSeat)]| {

@@ -304,12 +304,6 @@ pub fn step_twist_deg() -> f64 {
     screw_axis().2
 }
 
-/// Rise of the builder's step, Angstrom, computed from the transforms. 2.8105 A.
-#[must_use]
-pub fn step_rise_ang() -> f64 {
-    screw_axis().3
-}
-
 /// Over- or under-twist a built duplex by `delta_deg_per_bp`, holding the center fixed; strand
 /// A residue `i` and its partner, strand B `n_bp + 1 - i`, rotate together.
 #[must_use]
@@ -814,14 +808,6 @@ pub fn calibrate(
     let sol =
         crate::analysis::lm::least_squares(resid, x0, crate::analysis::lm::LmOptions::default())?;
     Ok((mhf::HelixParams::from_vector(sol.x), sol.rms()))
-}
-
-/// [`calibrate`] at default settings, `min_bp = 11, n_use = 6`.
-pub fn calibrate_default(
-    pos: &Positions,
-    segments: &[Vec<(usize, usize)>],
-) -> Result<(crate::model::helixfit::HelixParams, f64)> {
-    calibrate(pos, segments, 11, 6)
 }
 
 #[cfg(test)]

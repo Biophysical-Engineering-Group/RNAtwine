@@ -32,13 +32,6 @@ pub trait Term: std::fmt::Debug + Send {
     /// as `Box::new(self.clone())`.
     fn box_clone(&self) -> Box<dyn Term>;
 
-    /// Restore every per-record stiffness factor to 1, returning how many records were scaled:
-    /// the clasp rule's retightening ([`crate::model::clasp`]). Terms without per-record
-    /// factors have nothing to restore.
-    fn clear_weights(&mut self) -> usize {
-        0
-    }
-
     /// Switch a term whose descent gradient approximates its energy's to the exact one, or
     /// back: the curl polish ([`crate::pipeline`]). Returns whether that changed anything, false
     /// for a term without such a mode.

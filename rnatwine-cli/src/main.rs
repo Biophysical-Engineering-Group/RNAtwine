@@ -83,8 +83,8 @@ enum Command {
         /// kissing nucleotides (a hand-in-hand loop's bulge half).
         #[arg(long = "site", value_name = "KEY=RANGE")]
         sites: Vec<String>,
-        /// A flag the import reads, `--set kl_hih_motif=false` (the only one): a four-pair
-        /// crossing between a bulge strand and a hairpin loop is then released and locked.
+        /// A flag the import reads, `--set kl_hih_motif=true` (the only one, and its only
+        /// value since the flag was removed): accepted for old command lines.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
         /// Decline the lock holding any of these design indices, `FIRST-LAST` or one index;
@@ -237,9 +237,8 @@ enum Command {
         /// Which KL template family to build: `motif` (the default), `coarse`,
         /// `deposited`, `deposited+intra`, `coarse+intra`. The choice changes
         /// the answer. `coarse` needs a formed loop (this design's own or
-        /// `--reference`'s) and `--set kl_weld_motif=false --set
-        /// kl_bkl_motif=false`, since the weld cage and the branched-loop motif
-        /// are on by default and have no motif to rest on under any other
+        /// `--reference`'s) and `--set kl_weld_motif=false`, since the weld
+        /// cage is on by default and has no motif to rest on under any other
         /// template. Sugar for `--set kl_template_source=<v>`.
         #[arg(long = "kl-template", value_name = "SOURCE")]
         kl_template: Option<String>,
@@ -309,6 +308,11 @@ enum Command {
         /// config's `[loops]`.
         #[arg(long = "role", value_name = "KEY=ROLE")]
         role: Vec<String>,
+        /// Also print each energy and every term's energy as its exact f64 (IEEE-754 bits and
+        /// the round-trip decimal), and an FNV-1a hash of the gradient's bits at these
+        /// coordinates and at the built geometry: for comparing two builds bit for bit.
+        #[arg(long)]
+        bits: bool,
     },
     /// Dev tool: central-difference every term of the model `score` evaluates at given (or
     /// built) coordinates, each against its own analytic gradient, and report every term where
@@ -632,7 +636,7 @@ fn import_cmd(
             bail!("import --set {item:?}: the import reads only kl_hih_motif");
         }
     }
-    let kl_hih_motif = apply_overrides(Flags::adopted(), set)?.kl_hih_motif;
+    apply_overrides(Flags::adopted(), set)?;
     let text_or_file = |s: Option<String>| -> Result<Option<String>> {
         Ok(match s {
             Some(v) if std::path::Path::new(&v).is_file() => Some(std::fs::read_to_string(&v)?),
@@ -667,7 +671,6 @@ fn import_cmd(
             .collect::<Result<Vec<_>>>()?
             .concat(),
         cage: import::CageScheme::parse(cage)?,
-        kl_hih_motif,
     };
     let r = import::import(&src, &opts)?;
     println!(
@@ -892,8 +895,8 @@ fn main() -> Result<()> {
                 start.as_deref(),
             )
         }
-        Command::Score { design, coords, config, set, role } => {
-            score_cmd(&design, &coords, config.as_deref(), &set, &role)
+        Command::Score { design, coords, config, set, role, bits } => {
+            score_cmd(&design, &coords, config.as_deref(), &set, &role, bits)
         }
         Command::RingScan { design, config, sizes, set, role, csv } => {
             ring_scan_cmd(&design, &config, &sizes, &set, &role, csv.as_deref())
@@ -1237,13 +1240,9 @@ fn print_loop_roles(loops: &[rnatwine_core::model::loop_roles::LoopInfo]) {
 }
 
 /// For a command that builds without solving: the loops it built with their provisional role
-/// because nothing gave them one (`loop_roles_default = "ask"`).
-fn print_provisional(
-    files: &DesignFiles,
-    flags: &Flags,
-    assembly: Option<&AssemblySpec>,
-) -> Result<()> {
-    let loops = session::loop_roles_for(files, flags, assembly)?;
+/// because nothing gave them one.
+fn print_provisional(files: &DesignFiles, assembly: Option<&AssemblySpec>) -> Result<()> {
+    let loops = session::loop_roles_for(files, assembly)?;
     let pending: Vec<String> = rnatwine_core::model::loop_roles::undecided(&loops)
         .iter()
         .map(|l| format!("{} {} ({:.1} nm)", l.key, l.role.as_str(), l.drawn_nm))
@@ -1271,9 +1270,10 @@ fn loops_cmd(
 ) -> Result<()> {
     use rnatwine_core::model::loop_roles::{decision_order, loops_tsv, undecided_lines};
     let files = design_files(design, config, roles)?;
-    let flags = load_flags(config, set)?;
+    // Read for its refusals only: the roles take nothing from the flags.
+    load_flags(config, set)?;
     let assembly = load_assembly(config)?;
-    let loops = session::loop_roles_for(&files, &flags, assembly.as_ref())?;
+    let loops = session::loop_roles_for(&files, assembly.as_ref())?;
     let pending = undecided_lines(&loops);
     if tsv {
         print!("{}", loops_tsv(&loops));
@@ -1288,10 +1288,9 @@ fn loops_cmd(
     }
     let (top, rest) = decision_order(&loops);
     println!(
-        "{}: {} declared loop(s); default rule \"{}\"; saved roles {}{}",
+        "{}: {} declared loop(s); default rule \"ask\"; saved roles {}{}",
         files.name,
         loops.len(),
-        flags.loop_roles_default.as_str(),
         if session::roles_path(&files).exists() {
             session::roles_path(&files).display().to_string()
         } else {
@@ -1372,7 +1371,7 @@ fn apply_overrides(base: Flags, set: &[String]) -> Result<Flags> {
             .parse::<toml::Table>()
             .ok()
             .and_then(|t| t.get("x").cloned())
-            // A bare word: `--set contact_mode=quadratic` without quotes.
+            // A bare word: `--set twist_axis=midpoint` without quotes.
             .unwrap_or_else(|| toml::Value::String(raw.to_string()));
         table.insert(key.to_string(), parsed);
     }
@@ -1587,7 +1586,7 @@ fn validate(
     let v = builtcheck::validate_built(&case);
 
     println!("design            {}", f.name);
-    print_provisional(&f, &flags, None)?;
+    print_provisional(&f, None)?;
     println!("n_nt              {}", case.n_nt());
     println!(
         "steps judged      {}   ({} crossover-class, {} with non-adjacent partners)",
@@ -1768,9 +1767,9 @@ fn relax(
             f.termination,
             f.iterations,
             f.solve_s,
-            solved.flags.xo_bend_k,
-            solved.flags.xo_propeller_offset_deg,
-            solved.flags.xo_propeller_scale
+            rnatwine_core::solve::xobend::XO_BEND_K,
+            rnatwine_core::solve::xobend::XO_PROPELLER_OFFSET_DEG,
+            rnatwine_core::solve::xobend::XO_PROPELLER_SCALE
         );
     }
     print_ramp(solved.ramp.as_ref());
@@ -1781,7 +1780,6 @@ fn relax(
     print_lattice_score(&solved);
     print_loop_roles(&solved.loops);
     print_assembly_extras(&solved.state);
-    print_twist_band_relaxed(&solved.case, &solved.pos);
     print_axis_bend_relaxed(&solved.case, &solved.pos);
     print_motif_extras(&solved.case, &solved.report);
     print_cage_coverage(&solved.case);
@@ -1891,6 +1889,7 @@ fn score_cmd(
     config: Option<&Path>,
     set: &[String],
     roles: &[String],
+    bits: bool,
 ) -> Result<()> {
     let files = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
@@ -1920,10 +1919,7 @@ fn score_cmd(
             _ => String::new(),
         }
     );
-    println!(
-        "not solved        the energy at these coordinates under the model a relax minimises{}",
-        if s.scored.retightened { ", its clasps at full stiffness as a relax ends" } else { "" }
-    );
+    println!("not solved        the energy at these coordinates under the model a relax minimises");
     println!();
     println!("energy            {:.6}", s.scored.energy);
     println!("energy at built   {:.6}", s.scored.energy_built);
@@ -1947,7 +1943,38 @@ fn score_cmd(
             println!("assembly          {n}");
         }
     }
+    if bits {
+        print_bits(s);
+    }
     Ok(())
+}
+
+/// `score --bits`: every energy as its exact f64, and the gradient's bits hashed (FNV-1a over
+/// each component's little-endian bytes), at the scored and at the built coordinates. The
+/// gradients come from evaluating the scored model again, which returns the same energy.
+fn print_bits(mut s: session::ScoredRun) {
+    let fnv = |v: &[f64]| {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in v.iter().flat_map(|x| x.to_bits().to_le_bytes()) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    };
+    let line = |name: &str, x: f64| println!("bits              {name} {:016x} {x:?}", x.to_bits());
+    let sc = &s.scored;
+    line("energy", sc.energy);
+    line("energy_built", sc.energy_built);
+    line("grad_inf", sc.grad_inf);
+    line("grad_inf_built", sc.grad_inf_built);
+    for (name, e) in &sc.terms {
+        line(&format!("term {name}"), *e);
+    }
+    let g = s.case.model.energy_gradient_full(&s.pos, false, false).grad;
+    let built = s.case.pos_built.clone();
+    let g0 = s.case.model.energy_gradient_full(&built, false, false).grad;
+    println!("bits              gradient {:016x} ({} components)", fnv(&g), g.len());
+    println!("bits              gradient_built {:016x}", fnv(&g0));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2413,7 +2440,7 @@ fn export_pdb(
                 print_source_numbering(out, &files.dat, assembly.as_ref(), &case, &pos)?;
             }
             println!("{} ({what})", files.name);
-            print_provisional(&files, &flags, assembly.as_ref())?;
+            print_provisional(&files, assembly.as_ref())?;
             if start {
                 if let Some(a) = &case.assembly {
                     for n in &a.notices {
@@ -2471,10 +2498,6 @@ fn export_pdb(
                 println!("    {n}");
             }
             println!("  {}", e.stack_line());
-            let pick = e.stack_pick_line();
-            if !pick.is_empty() {
-                println!("  {pick}");
-            }
             print_steric(&e);
             dump_stack_fit(stack_fit_csv, &e)?;
         }
@@ -2718,43 +2741,10 @@ fn print_motif_reproduction(
     }
 }
 
-/// The library aptamers `aptamer_motif` caged, skipped, or did not search for. Prints
-/// nothing with the flag off.
-fn print_aptamers(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
-    for n in &rep.aptamer_notices {
-        println!("aptamer motif     {n}");
-    }
-    for m in rep.locked.iter().take(rep.n_aptamer) {
-        println!(
-            "aptamer motif     {} at its deposit's geometry: {} nt, {} cage + {} pair edge(s), \
-             {} model edge(s) re-rested; rests {:.3}-{:.3} nm; Kabsch residual of the build \
-             against the deposit {:.3} nm",
-            m.label,
-            m.n_sites,
-            m.n_cage_edges,
-            m.n_pair_edges,
-            m.n_rested,
-            m.rest_span_nm.0,
-            m.rest_span_nm.1,
-            m.kabsch_rmsd_nm
-        );
-    }
-    for (label, n) in &rep.aptamer_skipped {
-        println!(
-            "aptamer motif     SKIPPED {label}: {n} nucleotide(s) already governed by a \
-             kissing-loop cage"
-        );
-    }
-}
-
-/// What `motif_lock` read from the design export and caged.
-///
-/// Prints nothing at all when the flag is off, so a run without it is byte-identical to
-/// one from before the flag existed. With the flag on it always prints, including when
-/// there was nothing to lock: "on and nothing found" and "off" are different facts.
+/// What `motif_lock` read from the design export and caged: nothing when the design has no
+/// export and no notice, else every cell, including when there was nothing to lock.
 fn print_motif_lock(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
     use rnatwine_core::model::motif_lock as ml;
-    print_aptamers(rep);
     if rep.version.is_empty() && rep.notices.is_empty() {
         return;
     }
@@ -2764,7 +2754,7 @@ fn print_motif_lock(rep: &rnatwine_core::model::motif_lock::MotifLockReport) {
         }
         return;
     }
-    let declared = &rep.locked[rep.n_aptamer.min(rep.locked.len())..];
+    let declared = &rep.locked;
     println!(
         "motif lock        export v{}, {} declared cell(s), {} candidate(s) \
          (autopairing off); {} caged over {} nucleotide(s), {} new edge(s)",
@@ -2912,40 +2902,6 @@ fn grad_stop_fragment(t: &str, grad_inf_pn: f64) -> String {
             rnatwine_core::solve::lbfgs::GRAD_STOP_PN
         )
     }
-}
-
-/// The four metrics plus termination, together. Never energy alone.
-/// Prints the KL-diagonal boost and `kl_formed_rest` facts, when present.
-///
-/// The boost is read back off the model (matched by edge stiffness value)
-/// rather than the requested scale, because `K_KL_PHYSICAL` can collide with
-/// a value the pipeline's own rescale already matches, understating the
-/// boost while the flag still shows the requested scale.
-///
-/// The motif path's own lines: which template, what the formed test was scored
-/// against, and what the weld cage did per loop. Silent on every other path, so
-/// the default report is unchanged.
-/// What the axis-bend term is still holding at the RELAXED geometry.
-///
-/// The built-geometry line says the design drew duplexes; this one says how many of
-/// them survived the relax as duplexes. A window the taper switched off is a stack the
-/// term let go of, and it is not silent.
-/// Steps left outside the twist band after the relax, by side. Nothing is printed
-/// without a band: zero out-of-band steps and no band to be outside of are not the same
-/// statement.
-fn print_twist_band_relaxed(
-    case: &rnatwine_core::model::build::RelaxationCase,
-    pos: &rnatwine_core::geom::Positions,
-) {
-    let Some(t) = case.model.terms.twist.as_ref().filter(|t| t.band.is_some()) else { return };
-    let (u, o) = t.outside_band(pos);
-    let dev = t.deviation_deg(pos);
-    let worst = dev.iter().copied().fold(0.0_f64, |m, d| if d.abs() > m.abs() { d } else { m });
-    println!(
-        "  after relax     {u} step(s) under and {o} over the band of {} restrained; worst \
-         deviation {worst:.1} deg",
-        t.len()
-    );
 }
 
 fn print_axis_bend_relaxed(
@@ -3226,92 +3182,12 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
     } else if let Some(why) = &st.symmetry_declined {
         println!("symmetry          not solved as a ring ({why}); every copy solved on its own");
     }
-    if let Some(s) = &st.rigid_stage {
-        for (k, l) in s.lines().iter().enumerate() {
-            println!("{}{l}", if k == 0 { "rigid stage       " } else { "  " });
-        }
-    }
-    // Same argument as the staged drive's: the per-stage pose is what says whether the
-    // drive moved the structure or only relaxed it, and a REJECTED handoff means the
-    // fold started from the built geometry whatever the flag says.
+    // The per-stage pose is what says whether the drive moved the structure or only relaxed
+    // it, and a REJECTED handoff means the fold started from the built geometry whatever the
+    // flag says.
     if let Some(s) = &st.dom_bend {
         for (k, l) in s.lines().iter().enumerate() {
             println!("{}{l}", if k == 0 { "domain bend       " } else { "  " });
-        }
-    }
-    // After both, as it runs after both. A refused polish is printed for the same reason a
-    // refused seed is: it says the continuations started from the geometry the stage was
-    // handed, which the energy alone would not.
-    if let Some(s) = &st.bend_polish {
-        for (k, l) in s.lines().iter().enumerate() {
-            println!("{}{l}", if k == 0 { "bend polish       " } else { "  " });
-        }
-    }
-    // The wall's continuation stages and its built-relative exemptions, both of which
-    // change what the reported energy means.
-    if !st.curvature_ramp.is_empty() {
-        println!(
-            "curvature ramp    {} stage(s) before the final relax, {} iteration(s) total",
-            st.curvature_ramp.len(),
-            st.curvature_ramp.iter().map(|s| s.n_iter).sum::<usize>()
-        );
-        for stage in &st.curvature_ramp {
-            println!(
-                "  wall x{:<9} {:>6} iteration(s)  E {:>16.3}  {:?}",
-                stage.scale, stage.n_iter, stage.energy, stage.termination
-            );
-        }
-    }
-    if !st.curvature_stacks_bp.is_empty() {
-        use rnatwine_core::solve::curvature as cvm;
-        let v = &st.curvature_stacks_bp;
-        let n_short = v.iter().filter(|&&n| n < cvm::CURV_COHERENT_WINDOW_BP).count();
-        println!(
-            "curvature stacks  {} stack(s) offered, {} window(s) restrained; length bp \
-             max/median/min {}/{}/{}, {} shorter than a {}-bp coherent window",
-            v.len(),
-            st.n_curvature,
-            v[0],
-            v[v.len() / 2],
-            v[v.len() - 1],
-            n_short,
-            cvm::CURV_COHERENT_WINDOW_BP
-        );
-    }
-    if !st.curvature_exempt.is_empty() {
-        let worst: Vec<String> =
-            st.curvature_exempt.iter().take(8).map(|(i, d)| format!("w{i} {d:.1}")).collect();
-        println!(
-            "curvature exempt  {} of {} window(s) whose BUILT curvature already exceeded the \
-             ceiling; onset moved to the built value, so the term never pushes a kink it \
-             inherited (deg/step: {})",
-            st.curvature_exempt.len(),
-            st.n_curvature,
-            worst.join(", ")
-        );
-    }
-    if let Some(b) = st.twist_band {
-        use rnatwine_core::solve::twist as twm;
-        let (u, o) = st.twist_band_built;
-        println!(
-            "twist band        harmonic within -{:.2} / +{:.2} deg of each step's rest, wall \
-             k {:.0} pN*nm/rad^2 one half-width out ({:.2}x the harmonic's); {u} step(s) \
-             under and {o} over the band at BUILD",
-            b.under.to_degrees(),
-            b.over.to_degrees(),
-            b.k_wall,
-            b.k_wall / twm::K_TWIST_ONE_TURN
-        );
-    }
-    if !st.twist_band_ramp.is_empty() {
-        println!(
-            "twist band ramp   {} stage(s) before the final relax, {} iteration(s) total; the \
-             final relax runs at the full wall and is the one reported",
-            st.twist_band_ramp.len(),
-            st.twist_band_ramp.iter().map(|s| s.n_iter).sum::<usize>()
-        );
-        for stage in &st.twist_band_ramp {
-            println!("  {}", stage.line());
         }
     }
     if !st.axis_bend_ramp.is_empty() {
@@ -3414,16 +3290,6 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             );
         }
     }
-    if st.n_ss_linker > 0 {
-        println!(
-            "ss linkers        {} step(s) with both endpoints unpaired softened to {:.3} of \
-             K_BACKBONE and capped at an ABSOLUTE {:.3} nm; longest such step at build {:.3} nm",
-            st.n_ss_linker,
-            rnatwine_core::units::SS_LINKER_K_RATIO,
-            rnatwine_core::units::SS_LINKER_STEP_UPPER_NM,
-            st.ss_linker_max_built_nm
-        );
-    }
     if st.seam_stacked {
         println!(
             "coaxial seams     {} merged into stack steps ({} diagonal edge(s), {} bend triple(s); \
@@ -3444,24 +3310,6 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
              as the design's own (diagonals and bend triples counted above); every stack record \
              across a joint rests where the joint is seated",
             st.n_seam_stack_joint
-        );
-    }
-    if st.motif_braced && st.motif_brace.ran() {
-        let b = &st.motif_brace;
-        println!(
-            "motif boundary    {} step(s) where a caged motif meets its helix braced on the \
-             ideal duplex: {} backbone + {} diagonal rest(s) and {} bend rest angle(s) \
-             rewritten ({} diagonal(s) and {} triple(s) appended); largest move {:.3} nm and \
-             {:.1} deg; {} pair(s) split across a boundary and left alone",
-            b.n_steps,
-            b.n_backbone_rested,
-            b.n_diagonal_rested,
-            b.n_triple_rested,
-            b.n_diagonal_added,
-            b.n_triple_added,
-            b.max_move_nm,
-            b.max_angle_move_deg,
-            b.n_split_pairs
         );
     }
     if !st.clasp_isomer_turns.is_empty() {
@@ -3510,14 +3358,10 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
     }
     if !st.clasps.is_empty() {
         println!(
-            "clasps            {} ({}); {} crossover/propeller/curl record(s) on their stems softened{}",
+            "clasps            {} ({}); {} crossover/propeller/curl record(s) on their stems softened",
             st.clasps.len(),
             st.clasps.join(", "),
             st.n_clasp_softened,
-            st.clasp_fold.as_ref().map_or(String::new(), |f| format!(
-                "; fold energy {:.6} (grad ratio {:.2e}, {} iterations), then retightened at full stiffness",
-                f.energy, f.grad_ratio, f.n_iter
-            ))
         );
     }
     if st.n_capsule_chain_pairs > 0 {
@@ -3537,22 +3381,6 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
         );
     }
 
-    if st.n_motif_envelope > 0 {
-        let caps: usize = st.motif_capsule_caps.iter().map(|&(n, _)| n).sum();
-        let radii: Vec<String> =
-            st.motif_capsule_caps.iter().map(|&(_, r)| format!("{r:.4}")).collect();
-        println!(
-            "motif envelope    {} caged motif(s) given {} capsule(s) over {} nucleotide(s), \
-             radius {} nm [half the closest approach between two of the motif's own declared \
-             sites that are not covalent neighbors — the largest radius at which its declared \
-             geometry does not overlap itself]; {} eligible capsule pair(s) touch one",
-            st.n_motif_envelope,
-            caps,
-            st.n_motif_capsule_nt,
-            radii.join(", "),
-            st.n_motif_capsule_pairs
-        );
-    }
     if let Some(d) = &st.kl_diag {
         match d.k_after {
             Some(k) => println!(
@@ -4181,23 +4009,6 @@ fn print_measures(r: &RelaxationReport) {
     }
 }
 
-/// Formats a report as a single tab-separated line, for a batch driver.
-#[allow(dead_code)]
-fn one_line(name: &str, s: &Solved) -> String {
-    let r = &s.report;
-    format!(
-        "{name}\tE={:.6}\t{}\tKL={}/{}\tclash={}\trmsd={:.6}\tstacks={}/{}",
-        r.energy_final,
-        r.termination_label(),
-        r.kl_formed_n(),
-        r.kl_total(),
-        r.n_clashes_045,
-        r.rmsd_nm,
-        r.stacks_disturbed,
-        r.stacks_total
-    )
-}
-
 /// Grow an assembly one unit at a time and report every step.
 #[allow(clippy::too_many_arguments)]
 fn grow(
@@ -4345,7 +4156,6 @@ fn grow(
                 j.a.copy, j.a.site, j.b.copy, j.b.site
             ));
         }
-        t.push_str("\n[flags]\nassembly_palindromic_sites = true\n");
         std::fs::write(path, t)?;
         println!("joins written     {}", path.display());
     }

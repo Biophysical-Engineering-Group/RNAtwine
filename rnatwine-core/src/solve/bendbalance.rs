@@ -378,7 +378,7 @@ impl crate::solve::Term for BendBalanceTerm {
     }
 }
 
-// The long bond at the KL-stem seam comes from kl_release_flank plus linker rest length, not this term - do not "fix" it here; see solve::kllinker.
+// The long bond at the KL-stem seam comes from the flank release plus linker rest length, not this term - do not "fix" it here; see solve::kllinker.
 
 #[cfg(test)]
 #[path = "../tests/solve_bendbalance.rs"]

@@ -2,8 +2,8 @@
 //!
 //! Rung distance restraints don't constrain relative orientation, so
 //! [`KLRegisterTerm`] Kabsch-fits the whole 12-nt unit while [`KLPoseTerm`]
-//! restrains half-to-half pose directly. Adopted scales: kl_register_scale =
-//! 8.0, kl_pose_scale = 2.0. Judge these terms on twist, never on rung gap.
+//! restrains half-to-half pose directly. Scales: `pipeline::KL_REGISTER_SCALE` 8.0,
+//! `pipeline::KL_POSE_SCALE` 2.0. Judge these terms on twist, never on rung gap.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -13,12 +13,12 @@ use std::collections::BTreeMap;
 
 /// Base stiffness of the whole-unit register restraint, pN/nm per nucleotide.
 ///
-/// Adopted `kl_register_scale = 8.0` gives `k = 240.0`.
+/// `pipeline::KL_REGISTER_SCALE` 8.0 gives `k = 240.0`.
 pub const K_REGISTER: f64 = 30.0;
 
 /// Base stiffness of the half-to-half pose restraint, pN/nm.
 ///
-/// Must stay the same scale as [`K_REGISTER`]. Adopted `kl_pose_scale = 2.0` gives `k = 60.0`.
+/// Must stay the same scale as [`K_REGISTER`]. `pipeline::KL_POSE_SCALE` 2.0 gives `k = 60.0`.
 pub const K_POSE: f64 = K_REGISTER;
 
 /// A loop counts CLOSED, and is a credible template source, when its worst
@@ -374,7 +374,7 @@ pub fn register_templates_fixed(
 
 /// Pull each loop pair toward the pose of a formed loop, as one rigid unit.
 ///
-/// Adopted `k = K_REGISTER * kl_register_scale = 30.0 * 8.0 = 240.0`.
+/// `k = K_REGISTER * KL_REGISTER_SCALE = 30.0 * 8.0 = 240.0`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KLRegisterTerm {
     /// Stiffness after the scale is folded in, pN/nm.
@@ -669,16 +669,6 @@ impl KLPoseTerm {
         let x: Vec<[f64; 3]> = self.half_a[n].iter().map(|&i| pos.row(i)).collect();
         let (r, c) = kabsch(&self.t_a[n], &x);
         self.t_b[n].iter().map(|&p| apply_rc(&r, &c, p)).collect()
-    }
-
-    /// Where half A should sit, given where half B currently is.
-    ///
-    /// The mirror of [`Self::target_b`].
-    #[must_use]
-    pub fn target_a(&self, pos: &Positions, n: usize) -> Vec<[f64; 3]> {
-        let x: Vec<[f64; 3]> = self.half_b[n].iter().map(|&i| pos.row(i)).collect();
-        let (r, c) = kabsch(&self.t_b[n], &x);
-        self.t_a[n].iter().map(|&p| apply_rc(&r, &c, p)).collect()
     }
 
     /// Per-loop half-to-half pose deviation, in Angstrom.

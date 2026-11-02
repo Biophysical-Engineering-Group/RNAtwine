@@ -1,10 +1,10 @@
 //! A six-base-pair kissing-loop motif (PDB 7PTQ) on the center-of-mass footing: 20 coarse
 //! sites, the all-pairs cage templates built from them, and the scoring references a
 //! motif-templated case carries; the default entry of [`crate::model::kl_library`] (a bKL is
-//! scored by [`crate::model::bkl_motif`] under `kl_bkl_motif`).
+//! scored by [`crate::model::bkl_motif`]).
 //!
-//! Two geometries of the same four loops ([`Geometry`], chosen by `kl_template`): the tilted
-//! template ([`TILTED`], the default), the loop and flanks on the bead footing `rnatwine
+//! Two geometries of the same four loops ([`Geometry`]): the tilted template ([`TILTED`], the
+//! one loops are caged on), the loop and flanks on the bead footing `rnatwine
 //! import` gives the deposit and each stem's two welded pairs the model's own A-form unit at
 //! 7PTQ's mean tilt, the whole symmetric under the loop's pseudo two-fold (one tilt for both
 //! stems); and the deposited template ([`DEPOSIT`], the legacy value), every site through the
@@ -186,7 +186,7 @@ pub const KL_MOTIF_FLANK_SPREAD_ANG: [f64; N_FLANK] = [0.36, 0.62, 0.46, 0.42, 0
 /// step is helical; this is why the covalent wall's upper limit sits above 0.72 nm.
 pub const KL_MOTIF_FLANK_STEP_INTO_LOOP_NM: f64 = 0.715;
 
-// The tilted template (`kl_template = "tilted"`, the default), symmetric under the loop's pseudo
+// The tilted template (the one loops are caged on), symmetric under the loop's pseudo
 // two-fold. Built from the four 7PTQ chain C loops on the bead footing `rnatwine import` gives them
 // (no C1' -> COM map; loop-superposed, the 26 x 26 site distances averaged and embedded by
 // classical MDS with stress refinement), each stem's two welded pairs the model's own ideal A-form
@@ -251,12 +251,12 @@ pub struct Geometry {
 }
 
 /// The deposited template: [`KL_MOTIF_COM_SITES_NM`] and [`KL_MOTIF_FLANK_COM_SITES_NM`]
-/// (`kl_template = "deposit"`, the legacy value).
+/// (the six-pair library entry's geometry; no loop is caged on it).
 pub const DEPOSIT: Geometry =
     Geometry { sites: &KL_MOTIF_COM_SITES_NM, flank: &KL_MOTIF_FLANK_COM_SITES_NM };
 
 /// The tilted template: [`KL_MOTIF_TILTED_COM_SITES_NM`] and
-/// [`KL_MOTIF_TILTED_FLANK_COM_SITES_NM`] (`kl_template = "tilted"`, the default).
+/// [`KL_MOTIF_TILTED_FLANK_COM_SITES_NM`].
 pub const TILTED: Geometry =
     Geometry { sites: &KL_MOTIF_TILTED_COM_SITES_NM, flank: &KL_MOTIF_TILTED_FLANK_COM_SITES_NM };
 
@@ -859,7 +859,7 @@ fn weld_edges_on(
 
 /// Scoring references a motif-templated case carries (`None` on every other path). The
 /// top-level fields are the default entry's; a loop the library gives another entry, or a
-/// bKL under `kl_bkl_motif`, carries its own set in `loops`.
+/// bKL, carries its own set in `loops`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KlMotifRefs {
     /// [`rung_angle_profile`] - the formed test's twist reference.

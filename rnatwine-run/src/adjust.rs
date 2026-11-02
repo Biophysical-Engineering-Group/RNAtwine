@@ -17,6 +17,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use anyhow::{anyhow, bail, Context, Result};
 use rnatwine_core::geom::{Positions, Vec3};
 use rnatwine_core::io::design_edit::{EditableDesign, SiteKind};
+use rnatwine_core::linalg::add;
 use rnatwine_core::model::junction_state::JunctionPivot;
 use serde::Deserialize;
 
@@ -888,10 +889,6 @@ pub fn carry_positions(current: &Positions, map: &[i64], drawn: &Positions) -> R
 
 fn dist2(a: Vec3, b: Vec3) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
-}
-
-fn add(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 /// The rigid motion `x -> r x + t` taking `from[i]` onto `to[j]` over `pairs` `(i, j)`: what

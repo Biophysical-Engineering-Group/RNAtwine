@@ -252,8 +252,7 @@ impl CrossoverAngle {
         )
     }
 
-    /// Build from pre-computed records, which is how `kl_coaxial_term` constructs
-    /// the second instance.
+    /// Build from pre-computed records.
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn from_records(
@@ -288,17 +287,6 @@ impl CrossoverAngle {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.recs.is_empty()
-    }
-
-    /// The three centroids of each record.
-    #[must_use]
-    pub fn centroids(&self, pos: &Positions) -> Vec<(Vec3, Vec3, Vec3)> {
-        self.recs
-            .iter()
-            .map(|r| {
-                (centroid_of(pos, &r.far_a), centroid_of(pos, &r.mid), centroid_of(pos, &r.far_b))
-            })
-            .collect()
     }
 
     /// The deviation from the rest, or from the band's nearer edge, at the angle `th`; `None`
@@ -421,12 +409,6 @@ impl CrossoverAngle {
         let e = self.accumulate(pos, &mut g);
         (e, g)
     }
-
-    /// The slot name this instance reports through [`crate::solve::Term`].
-    #[must_use]
-    pub fn slot_name(&self) -> &'static str {
-        self.slot
-    }
 }
 
 impl CrossoverAngle {
@@ -461,12 +443,6 @@ impl crate::solve::Term for CrossoverAngle {
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
-    }
-
-    fn clear_weights(&mut self) -> usize {
-        let n = self.weights.iter().filter(|&&w| w != 1.0).count();
-        self.weights.clear();
-        n
     }
 }
 
@@ -675,54 +651,6 @@ fn median(v: &[f64]) -> Option<f64> {
     Some(if n % 2 == 1 { s[n / 2] } else { 0.5 * (s[n / 2 - 1] + s[n / 2]) })
 }
 
-/// [`CrossoverAngle`] configured as a KL coaxial-alignment restraint.
-///
-/// `term` is `None` when no formed loop exists; rest is passed as a bend (`180 - rest_deg`).
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn kl_coaxial_term(
-    pos: &Positions,
-    pairs: &[(usize, usize)],
-    kissing_loops: &[KlSpec],
-    bulge_pairs: &[(usize, usize)],
-    strands: &crate::model::Strands,
-    k: f64,
-    cap_kcal: Option<f64>,
-    scale_factor: f64,
-    n_stem: usize,
-    kl_target_nm: f64,
-) -> (Option<CrossoverAngle>, KlCoaxInfo) {
-    let (recs, info) = kl_coaxial_records(
-        pos,
-        pairs,
-        kissing_loops,
-        bulge_pairs,
-        strands,
-        n_stem,
-        kl_target_nm,
-        0.5,
-    );
-    let Some(rest) = info.rest_deg else {
-        return (None, info);
-    };
-    if recs.is_empty() {
-        return (None, info);
-    }
-    let n_nt = pos.len();
-    let t = CrossoverAngle::from_records(
-        recs,
-        Vec::new(),
-        180.0 - rest,
-        None,
-        k,
-        cap_kcal,
-        scale_factor,
-        n_nt,
-        "kl_coax",
-    );
-    (Some(t), info)
-}
-
 /// Rest of the KL stem-axis angle, degrees: the angle between the two hairpin stems' helix
 /// axes, each pointing away from the loop (180 = coaxial). Measured with [`stem_axis`] on 18
 /// kissing loops on the heavy-atom center-of-mass footing: PDB 7PTQ (4 loops, mean 168.0),
@@ -785,9 +713,9 @@ pub struct KlAxisRecord {
     pub sign_b: f64,
 }
 
-/// KL coaxial restraint on the stem AXES, held at [`KL_COAX_AXIS_REST_DEG`]. Replaces the
-/// centroid angle of [`kl_coaxial_term`], which reads a sideways offset of the loop duplex as
-/// a bend (a layout-straight loop reads 151.3 there).
+/// KL coaxial restraint on the stem AXES, held at [`KL_COAX_AXIS_REST_DEG`]. A centroid angle
+/// reads a sideways offset of the loop duplex as a bend (a layout-straight loop reads 151.3
+/// there), which is why the stem axes are read instead.
 #[derive(Debug, Clone)]
 pub struct KlAxisTerm {
     /// One record per loop.

@@ -1,13 +1,11 @@
-//! Loads a design and runs the adopted fold, producing a [`Scene`].
+//! Loads a design and builds its [`Scene`]: at the built geometry, or at given positions.
 //!
-//! One entry point, [`load_and_solve`], so the app, the headless renderer and
-//! the benchmark all go through the same path. Design inputs are resolved
-//! through [`rnatwine_core::registry`] from `RNATWINE_DESIGNS`; this crate
-//! ships none and names none.
+//! Design inputs are resolved through [`rnatwine_core::registry`] from `RNATWINE_DESIGNS`;
+//! this crate ships none and names none.
 //!
 //! Long-form notes: docs/registry.md
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use rnatwine_core::analysis::report::{check, CheckOptions};
@@ -52,42 +50,7 @@ pub fn skip_notice(what: &str) -> String {
     rnatwine_core::registry::skip_notice(what)
 }
 
-/// Recover undeclared bulged kissing loops from the design's dot-paren.
-///
-/// Classification is structural, not geometric; an empty result (absent/unparseable structure) is normal, not an error.
-#[must_use]
-pub fn detect_bkl_units(
-    txt: &Path,
-    case: &rnatwine_core::model::RelaxationCase,
-) -> Vec<crate::scene::BklUnit> {
-    let Ok(pk) = rnatwine_core::io::pyfurnace_pk::read_pseudoknots(txt) else {
-        return Vec::new();
-    };
-    let Some(structure) = pk.structure.as_deref() else {
-        return Vec::new();
-    };
-    // Coordinates supplied so `mean_pair_ang` and `rise_asymmetry_ang` are
-    // populated for display alongside the classification.
-    rnatwine_core::io::pyfurnace_pk::detect_bkls(
-        structure,
-        &pk.kissing_loops,
-        MIN_BKL_BP,
-        Some(&case.pos_built),
-    )
-    .into_iter()
-    .filter(|e| !e.declared)
-    .map(|e| crate::scene::BklUnit {
-        pairs: e.helix.pairs.iter().map(|&(a, b)| (a as u32, b as u32)).collect(),
-        mean_pair_ang: e.mean_pair_ang,
-        rise_asymmetry_ang: e.rise_asymmetry_ang,
-    })
-    .collect()
-}
-
-/// Minimum base pairs for a pseudoknot helix to count as a bKL candidate.
-pub const MIN_BKL_BP: usize = 4;
-
-/// What [`load_and_solve`] returns beyond the scene.
+/// A loaded scene and the wall times of its build and its fold (zero when it was not folded).
 pub struct Loaded {
     /// The renderable scene.
     pub scene: Scene,
@@ -95,76 +58,6 @@ pub struct Loaded {
     pub build_s: f64,
     /// Wall time for the fold, seconds.
     pub solve_s: f64,
-}
-
-/// Build, fold and assess a design by name, under [`Flags::adopted`].
-///
-/// Propagates errors from build, assembly and relaxation.
-pub fn load_and_solve(name: &str) -> Result<Loaded> {
-    load_and_solve_flags(name, &Flags::adopted())
-}
-
-/// As [`load_and_solve`], under an explicit flag set.
-///
-/// Propagates errors from build, assembly and relaxation.
-pub fn load_and_solve_flags(name: &str, flags: &Flags) -> Result<Loaded> {
-    let (dat, forces, txt, refs) =
-        paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
-    load_and_solve_paths(name, &dat, &forces, &txt, refs, flags)
-}
-
-/// As [`load_and_solve_flags`], with explicit paths.
-///
-/// Propagates pipeline errors.
-pub fn load_and_solve_paths(
-    name: &str,
-    dat: &Path,
-    forces: &Path,
-    txt: &Path,
-    refs: Option<(PathBuf, PathBuf)>,
-    flags: &Flags,
-) -> Result<Loaded> {
-    // The one build-options constructor every solve uses, so the viewer builds the case
-    // the solver does.
-    let files = crate::session::DesignFiles::discover(dat)?;
-    let opts = crate::session::build_options(&files, flags, refs.as_ref(), None)?;
-
-    let t0 = std::time::Instant::now();
-    let mut case =
-        build_case(dat, forces, txt, &opts).with_context(|| format!("build_case({name})"))?;
-    let build_s = t0.elapsed().as_secs_f64();
-
-    let bkls = detect_bkl_units(txt, &case);
-
-    let t1 = std::time::Instant::now();
-    let mut state = AssemblyState::default();
-    let out = pipeline::fold_plain(&mut case, flags, &mut state, None)
-        .with_context(|| format!("fold_plain({name})"))?;
-    let solve_s = t1.elapsed().as_secs_f64();
-
-    let report = check(
-        &case,
-        &out.relax,
-        None,
-        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
-    );
-
-    // One evaluation supplies both the total and the split, so the strain map
-    // and the energy it is captioned with come from the same geometry.
-    let eg = case.model.energy_gradient_full(&out.pos, true, false);
-    let per_vertex = eg.per_vertex.clone().unwrap_or_default();
-
-    let scene = build_scene(name, &case, &out.pos, &report, eg.energy, &per_vertex, &bkls);
-    Ok(Loaded { scene, build_s, solve_s })
-}
-
-/// Build a design and return the scene at the BUILT geometry, without folding.
-///
-/// Propagates errors from build and assembly.
-pub fn load_built_only(name: &str) -> Result<Loaded> {
-    let (dat, _, _, refs) = paths(name).with_context(|| skip_notice(&format!("loading {name}")))?;
-    let files = crate::session::DesignFiles::discover(&dat)?;
-    load_built_files(&files, &Flags::adopted(), refs.as_ref())
 }
 
 /// The assembly `spec` of `files`' design as a scene at `pos` (every copy, assembled order,
@@ -238,12 +131,7 @@ pub fn scene_at(
         stalled: false,
         per_vertex_energy: eg.per_vertex.clone(),
     };
-    let report = check(
-        &case,
-        &relax,
-        None,
-        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
-    );
+    let report = check(&case, &relax, None, CheckOptions::default());
     let mut scene = build_scene(
         name,
         &case,
@@ -307,12 +195,7 @@ pub fn load_built_with_positions(
         stalled: false,
         per_vertex_energy: eg.per_vertex.clone(),
     };
-    let report = check(
-        &case,
-        &relax,
-        None,
-        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
-    );
+    let report = check(&case, &relax, None, CheckOptions::default());
     let scene = build_scene(
         name,
         &case,

@@ -491,15 +491,6 @@ impl Scene {
         let p95 = v[(v.len() * 95 / 100).min(v.len() - 1)];
         p95.max(1e-6)
     }
-
-    /// Nucleotides participating in a hard clash.
-    #[must_use]
-    pub fn clash_nucleotides(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = self.clashes.iter().flat_map(|c| [c.i as u32, c.j as u32]).collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    }
 }
 
 /// The nucleotide `i` pairs with in `bonds`: its base-pair partner, else its kissing-loop

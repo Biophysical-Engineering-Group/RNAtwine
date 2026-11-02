@@ -1112,8 +1112,8 @@ impl RnatwineApp {
         ui.add_enabled_ui(self.adjust.relax_after, |ui| {
             ui.checkbox(&mut self.adjust.quick, "quick relax (fast, approximate)").on_hover_text(
                 "A fast look at each edit: the relax goes straight to the final relax from \
-                     the shape on screen, skipping the start-up stages (rigid-body drive, \
-                     bending polish, stiffness, curvature, axis-bend and twist-band ramps). It \
+                     the shape on screen, skipping the start-up stages (domain-bend drive, \
+                     stiffness, rest and axis-bend ramps). It \
                      can settle where a full relax from the drawing would not go, most often \
                      after several base pairs are added in one place, and can leave clashes. \
                      When you are done editing, Relax on the top bar relaxes the edited design \

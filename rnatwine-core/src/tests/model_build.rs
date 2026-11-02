@@ -228,13 +228,9 @@ fn a_half_declared_entry_the_dot_bracket_pairs_is_reported_as_partner_in_structu
     );
 }
 
-/// Build the donor design's elastic model under one `duplex_rest_source`.
-fn build_under(
-    dat: &std::path::Path,
-    forces: &std::path::Path,
-    source: DuplexRestSource,
-) -> BuiltElastic {
-    let params = ElasticParams { duplex_rest_source: source, ..ElasticParams::default() };
+/// Build the donor design's elastic model under one duplex rest source.
+fn build_under(dat: &std::path::Path, forces: &std::path::Path) -> BuiltElastic {
+    let params = ElasticParams::default();
     let n = eb::read_configuration(dat).expect("the donor .dat must read").n();
     build_elastic(dat, forces, &params, None, &[], &Strands::single(n))
         .expect("the donor design must build")
@@ -243,27 +239,17 @@ fn build_under(
 #[test]
 fn aform_leaves_a_well_built_design_byte_identical_to_built() {
     // The point of the threshold. A design whose pairs are all where A-form says they
-    // belong has nothing to repair, so selecting `aform` must not perturb it at all --
+    // belong has nothing to repair, so the A-form rests must not perturb it at all --
     // not by the ~1e-4 nm the ideals differ from its built lengths, which is enough to
     // move a solve's iteration count.
     let d = fixture::two_loops("duplex-rest", fixture::Declare::Both);
     let (dat, forces) = (d.dat.clone(), d.forces.clone());
-    let b = build_under(&dat, &forces, DuplexRestSource::Built);
-    let a = build_under(&dat, &forces, DuplexRestSource::Aform);
-
+    let a = build_under(&dat, &forces);
     assert!(
         a.duplex_retarget_pending.is_empty(),
         "a healthy design proposed {} retarget(s)",
         a.duplex_retarget_pending.len()
     );
-    // And the plan is a plan: `build_elastic` writes no retargeted rest, whatever the
-    // source, because which edges a cage owns is not known until the cages are laid.
-    assert_eq!(b.model.stretch.rest_len.len(), a.model.stretch.rest_len.len());
-    for (k, (rb, ra)) in
-        b.model.stretch.rest_len.iter().zip(a.model.stretch.rest_len.iter()).enumerate()
-    {
-        assert_eq!(rb, ra, "edge {k} ({:?}) moved: {rb} -> {ra}", b.edge_class[k]);
-    }
 }
 
 /// The donor `.dat` with one declared pair pulled `extra_nm` further apart, and that pair.
@@ -313,8 +299,9 @@ fn aform_retargets_a_misplaced_pair_together_with_its_own_diagonals() {
     let (wide, (i, j)) = dat_with_one_widened_pair(&dir, &dat, &forces, 1.5)
         .expect("the fixture declares pairs, so one of them can be widened");
 
-    let b = build_under(&wide, &forces, DuplexRestSource::Built);
-    let mut a = build_under(&wide, &forces, DuplexRestSource::Aform);
+    let mut a = build_under(&wide, &forces);
+    // `build_elastic` writes no retargeted rest: the plan is applied once the cages are known.
+    let built = a.model.stretch.rest_len.clone();
     // The plan is written here, as `build_case` writes it: nothing is caged in this
     // fixture, so the whole plan applies.
     let a_edges = a.edges.clone();
@@ -334,7 +321,7 @@ fn aform_retargets_a_misplaced_pair_together_with_its_own_diagonals() {
     for k in 0..a.edges.len() {
         let (x, y) = a.edges[k];
         let touches = x == i || x == j || y == i || y == j;
-        let (rb, ra) = (b.model.stretch.rest_len[k], a.model.stretch.rest_len[k]);
+        let (rb, ra) = (built[k], a.model.stretch.rest_len[k]);
         match a.edge_class[k] {
             EdgeClass::Rung if x.min(y) == i.min(j) && x.max(y) == i.max(j) => {
                 assert!(

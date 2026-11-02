@@ -26,9 +26,8 @@ phosphate rebuild can bridge (O3'-P 7-8 Å). Under `crossover_rest_source = "dep
 strained at each crossover and relaxes toward the deposit span. `"inferred"` rests each
 crossover on the design's own shortest crossovers (`infer_crossover_rest`).
 
-`CROSSOVER_REST_DEPOSIT_MAX_NM` = 1.044 is the longest crossover span in the two deposits
-available as files (7PTQ chain C, 16 crossovers, and 7PTL chain B, 20, on the mass-weighted
-heavy-atom COM). Their 36 steps have mean 0.879 +/- 0.054, median 0.886 and range 0.786-1.044.
+The longest crossover span in the two deposits available as files (7PTQ chain C, 16
+crossovers, and 7PTL chain B, 20, on the mass-weighted heavy-atom COM) is 1.044 nm. Their 36 steps have mean 0.879 +/- 0.054, median 0.886 and range 0.786-1.044.
 The same pass gives the covalent per-deposit medians 0.506 / 0.510 nm behind
 `COVALENT_STEP_MEDIAN_NM` (0.51). The other three deposits are not on hand, so 1.044 is a floor
 on the pooled maximum.
@@ -77,8 +76,8 @@ into the first loop nucleotide of a kissing loop, `kl_motif::KL_MOTIF_FLANK_STEP
 than a hard ceiling: 6 deposit steps exceed it.
 
 `K_COVALENT_WALL` = 7.5e4 pN/nm is the adopted effective rung stiffness (see the wall below).
-`SS_LINKER_K_RATIO` = 0.5682 makes a single-stranded linker step softer than a helical one
-while keeping it restrained. The equipartition figures behind it are in
+A single-stranded linker step is about 1.8x softer than a helical one in the deposits (variance
+ratio 0.5682); the model does not soften it. The equipartition figures are in
 [term_reference.md](term_reference.md#single-stranded-linker-steps).
 
 ### Stiffness and rigidity constants
@@ -116,9 +115,7 @@ are unchanged within 0.01 nm. 8.0 was tried and rejected (the ring of 3 crumples
 the truss alone delivers 27.4 nm at 4.0 (14.4 nm at 0.25) and truss + axis_bend 73.4 nm (60.4), inside the
 measured dsRNA range of 57-72 nm (Lipfert et al. 2014; Abels et al. 2005; Kebbekus et al. 1995).
 
-The legacy flag set (`Flags::legacy_python()`) pins `K_DIAGONAL_BEND_LEGACY` = 459.5
-(`K_DIAGONAL_BEND_UNSOFTENED` halved), `CURL_SCALE_LEGACY` = 0.5 and `K_STACK_SCALE_LEGACY`
-= 1/30. The builder emits `model::build::K_DIAGONAL_BEND_SOFT` = 459.5 on the bend-sensitive
+The builder emits `model::build::K_DIAGONAL_BEND_SOFT` = 459.5 on the bend-sensitive
 diagonal, and `k_diagonal_bend` rescales those edges: `None` leaves 459.5, and `Some(8065.0)`
 is the tuned stiffness.
 
@@ -181,8 +178,8 @@ rung `i -> j`, the twist-dominant cross-diagonal `i -> j-1` and the bend-sensiti
 They follow the five shape parameters, and at `HelixParams::default` they are 1.022147 /
 1.267775 / 0.832680 nm. Otherwise `build_elastic` takes all three from the input coordinates,
 which makes them properties of the exporting tool: a declared pair drawn 5.4 nm apart is
-rested 5.4 nm apart, and the relaxation preserves the error. `duplex_rest_source = "aform"`
-substitutes these values for every declared pair.
+rested 5.4 nm apart, and the relaxation preserves the error. The build therefore substitutes
+these values for every declared pair.
 
 Consistency checks:
 
@@ -208,9 +205,8 @@ solved energy changes. `fit_segment` uses fixed shape parameters.
 `CROSSOVER_REST_MAX_NM` and paired at both ends (a bulge step touches an unpaired nucleotide).
 It never compares against an expected length, which varies by design family. Without it a
 crossover step can be held 2-3x too long through every relaxation (an O3'-P step near 1.60 Å
-read as 3.65 Å). `CROSSOVER_REST_BUILT_NM` = 1.111 is the pyFuRNAce span the retarget uses
-under `crossover_rest_target = "built"`. `"deposit"` rests on `CROSSOVER_REST_NM`, gates at
-`CROSSOVER_REST_DEPOSIT_MAX_NM`, and also requires non-consecutive partners. A long crossover
+read as 3.65 Å). `CROSSOVER_REST_BUILT_NM` = 1.111 is the pyFuRNAce span the retarget rests
+such a step on. A long crossover
 is a sugar rotation rather than a stretched chain (the deposited O3'-P is 1.61 Å across the
 C1'-C1' range). Under `crossover_rest_source = "deposit"` every crossover edge already rests
 on the deposit span, so the retarget finds nothing to do.
@@ -246,7 +242,7 @@ members where the cage pulls hardest, and the longest backbone edges of every de
 kissing loops. The step from the second 5' flank into the first loop nucleotide is 0.71 nm in
 every deposited loop. A covalent step between two motif sites therefore rests on the motif
 distance (one edge, no duplicate), bending triples over three motif sites rest at the motif's
-angle, and the `bulge_rest` and `crossover_rest` retargets stand aside for them. For the
+angle, and the bulge and crossover rest retargets stand aside for them. For the
 branched motif, only the flanks the two 8TVZ instances agree on are caged: the hairpin's first
 5' flank differs by 4.6 Å between them and is left to the chain.
 
@@ -282,7 +278,7 @@ segments are an indexing artifact (runs of `(i, j) -> (i + 1, j - 1)`), so a sea
 segments stacked end to end at build is a stack step rather than a junction. Left as one
 backbone edge and a 300 pN/nm strut, a seam would be the cheapest place in the lattice to
 absorb strain, and seams would hinge while interior steps stayed at rest.
-`coaxial_seam_stack` gives the seam the interior step's members at the same stiffness: both
+The seam stack step gives the seam the interior step's members at the same stiffness: both
 diagonals, the missing bending triples, the twist step and the one-turn chords. They rest on
 the seam's own built geometry, so an already-relaxed design pays nothing. The coaxial-junction
 strut and the seam braces stay.
@@ -304,8 +300,7 @@ helix can kink.
 
 A duplex join between copies (a sticky end, an inverted cap, or a palindromic duplex declared on
 the A-form family) continues a stem on each copy, as a nicked stem continues within one design.
-Under `assembly_join_stack` (adopted since 2026-10-19: one model, every inter-copy duplex join
-stacks across its nicks) RNAtwine treats each such join as one more segment, and each of its two nicks as a seam to the stem it continues. The seam test is
+Since 2026-10-19 (one model: every inter-copy duplex join stacks across its nicks) RNAtwine treats each such join as one more segment, and each of its two nicks as a seam to the stem it continues. The seam test is
 topological: a strand runs covalently from the join's end pair into the stem's end pair, on a
 step that is not a crossover. The seams take the members of a design seam (both diagonals and
 the missing bending triples), and the twist, curvature and axis-bend terms read the runs they
@@ -354,8 +349,7 @@ how far the drawing departs from the declared motif.
 - **A declared pairing is required.** A cell is caged only if it also declares a non-empty
   pairing, which asserts geometry the dot-bracket cannot express and where the export is the
   better authority. A cell declaring no pairing (tetraloops, in practice) asserts nothing
-  beyond what the ideals describe. These cells are held only under `motif_lock_unpaired`,
-  which is off by default while the choice is open. The layout draws a 4-nucleotide loop
+  beyond what the ideals describe. These cells are not held. The layout draws a 4-nucleotide loop
   straight, whereas the exporter's library geometry folds it (0.57 nm apart), and holding the
   cells costs formed loops and adds clashes.
 - **Boundary edges.** A cage declares distances between its own sites only, so an edge with
@@ -373,18 +367,10 @@ how far the drawing departs from the declared motif.
   0.2081 and 0.5. It applies to drawn cells only. An import's lock file holds measured regions,
   and a compact natural RNA's rigid core legitimately covers 37-40% of the molecule (7EZ0 144
   of 387 nt, 7R6N 142 of 354 under `--cage interactions`).
-- **`aptamer_motif`** (off) cages every library aptamer a design carries at its reference
-  deposit's geometry (`model::aptamer_motif`). For iSpinach that is 5OB3: the 34 nucleotides of
-  the lock `import --cage interactions` writes for 5OB3, all member pairs at `K_KL_PHYSICAL`, a
-  deposit pair the design lacks at `K_STACK`, and existing edges re-rested. An instance is the
-  two halves' letters, each within one strand, and the two pairs that bound the motif. The
-  aptamers are laid before the declared motifs, so an import's own lock over the same
-  nucleotides is skipped. On an 8TVZ import the free aptamer holds to a Kabsch rms of
-  0.001 nm after relax.
-- **`motif_lock_validate`** (adopted) checks a cell's declared coordinates before caging and
-  refuses a cage whose checks fail. The flag's note names the checks.
+- **Validation.** A cell's declared coordinates are checked before caging, and a cage whose
+  checks fail is refused (`model::motif_check`).
 
-### The cage/helix boundary brace (`model/motifseam.rs`)
+### The cage/helix boundary
 
 A caged motif meets its flanking helix at a base-pair step whose two pairs belong to different
 authorities. The members straddling the boundary (two backbone steps, two cross-diagonals and
@@ -393,24 +379,13 @@ layout's drawing. Where that drawing is bad, a backbone step can be rested near 
 the ideal strand step's 0.509 nm. The wall is rest-relative, so it then admits a torn backbone
 that no rest-relative metric reports.
 
-`motif_boundary_brace` writes the ideal A-form duplex onto the straddling members only:
-
-- the backbone steps take `helixfit::strand_step_nm`;
-- the cross-diagonals take `helixfit::duplex_rests` (twist-dominant `(i, j-1)`, bend-sensitive
-  `(i+1, j)`);
-- a bending triple takes `helixfit::strand_turn_rad` only where its three nucleotides are three
-  consecutive base pairs.
-
-Rungs stay as they are, and a pair split across the boundary is counted and skipped. Missing
-diagonals and triples are appended, as `coaxial_seam_stack` does. A move larger than
-`DUPLEX_RETARGET_MIN_MOVE_NM` rides the rest continuation.
-
-**Why it ships off.** Where it was measured, the brace closed the defect (the four boundary
-steps back inside the deposit envelope, hard clashes 9 -> 6), but the final relax then exited
-after 1 iteration at a 3.40e-4 gradient ratio, against 12 iterations at 1.21e-4 without it. A
-declared-motif cage fixes the motif's shape and leaves its pose to the layout's drawing, and
-the motif body moved as little as 0.01 nm relative to its stack between built and relaxed. The
-brace therefore pulls a boundary against a body the model cannot move. The way forward is to
+Writing the ideal A-form duplex onto the straddling members alone was measured and is not
+built: it closed the defect (the four boundary steps back inside the deposit envelope, hard
+clashes 9 -> 6), but the final relax then exited after 1 iteration at a 3.40e-4 gradient ratio,
+against 12 iterations at 1.21e-4 without it. A declared-motif cage fixes the motif's shape and
+leaves its pose to the layout's drawing, and the motif body moved as little as 0.01 nm relative
+to its stack between built and relaxed, so such a brace pulls a boundary against a body the
+model cannot move. The way forward is to
 place a caged motif as a rigid body from its reference coordinates onto the ideal-duplex
 positions of its boundary pairs, then cage it, as a kissing-loop template is placed. That
 proposal has to answer three questions:
@@ -421,8 +396,7 @@ proposal has to answer three questions:
   often sit mid-stack, which should be checked against the stack fit;
 - what it touches. A placement step writing `pos_built` for the motif's sites moves the built
   geometry every downstream measurement uses (RMSD from built, built-rest braces, the
-  crossover and duplex rest corrections, the cage-ramp trigger, every golden), so it wants its
-  own flag.
+  crossover and duplex rest corrections, the cage-ramp trigger, every golden).
 
 **A braced seam as bending stiffness.** `what_bracing_a_seam_is_worth_as_persistence_length`
 (`#[ignore]`, a measurement) runs the axis-bend calibration over a 44-bp truss. Contiguous, it
@@ -473,15 +447,15 @@ oriented relative to the next. A stack can therefore turn its axis while every e
 rest. Built geometry reads under 2e-3°/step on the curvature observable, and relaxes without
 the term gave medians of 0.6-2.0°/step and maxima far above.
 
-`K_CURV = (B_BEND / RISE_NM) / CURV_OBS_GAIN^2`: a worm-like chain of modulus `B = kT * Lp`
+The persistence-length stiffness `(B / RISE_NM) / CURV_OBS_GAIN^2`: a worm-like chain of modulus `B = kT * Lp`
 bent by `dphi` over arc length `h` costs `0.5 (B/h) dphi^2`. With `Lp` = 60 nm, `B` is
 256.8 pN·nm² and `B/h` is 913.9 pN·nm/rad² at `h` = 0.281 nm. The constant is calibrated in the
 observable's own coordinate, hence `1/gain^2`. For scale, `K_TWIST_ONE_TURN = C/h` = 1523
 against 914, the expected ratio for dsRNA's `C` = 428 and `B` = 257 pN·nm².
 
-`curvature_wall` is opt-in (off). Where crossover and kissing-loop geometry demands turns the
-derived compression ceiling forbids, the capped strain moves elsewhere and the export gets
-worse. The numbers are in [term_reference.md](term_reference.md#why-the-flag-ships-off). A
+There is no wall at the ceiling. Where crossover and kissing-loop geometry demands turns the
+derived compression ceiling forbids, a wall moved the capped strain elsewhere and the export got
+worse. The numbers are in [term_reference.md](term_reference.md#why-there-is-no-curvature-wall). A
 per-step ceiling is also necessary without being sufficient for back-mappability: the
 exporter's representable set is a chain of planar arcs, each within its own bound.
 
@@ -496,15 +470,14 @@ cap stays active suggests a motif the segmentation is missing.
 
 A clasp is a kissing loop the relax has to pull shut, because it is drawn open: its worst drawn
 rung lies beyond `KL_WAS_CLOSED_MAX_NM` = 1.5 nm, the report's "traveled" test. A loop left
-open by its role is not a clasp. Nor, by default, is a loop joined to another copy
-(`clasp_joins`, off). A joined loop pulls nothing through its own tile, so softening it only
+open by its role is not a clasp. Nor is a loop joined to another copy. A joined loop pulls nothing through its own tile, so softening it only
 frees the arms that set how the copies sit. A clasp's stems are the stacks holding the first
 paired nucleotide within `CLASP_STEM_REACH` = 3 steps outside each loop half.
 
 The crossover-angle, propeller and curl records on those stems are scaled by `clasp_scale`
 (0.01) through the whole relax, so a clasp's hinge is weak: a closing clasp pulls the junction
-it attaches through into the conformer it needs. `clasp_retighten` restores full stiffness after
-the fold. It is off, since restoring or re-resting the hinges both fit the deposits worse. The
+it attaches through into the conformer it needs. Full stiffness is not restored after the
+fold, since restoring or re-resting the hinges both fit the deposits worse. The
 rule reads loop geometry, roles and joins only, so a circular permutation of the strand softens
 the same stems. A design with no clasp keeps empty weights and is bit-identical.
 
@@ -535,7 +508,7 @@ final crossover stage (`Flags::final_stage`), with three changes:
 - **Crossover bend** (`xo_bend`): one record per helix per crossover with `LEV` = 4 stacked
   pairs on each side. The reading is the angle between the rung-difference axes before and
   after the crossover pair, in the plane toward the partner helix's pair. The term is harmonic,
-  with stiffness `xo_bend_k`, about `XO_BEND_REST_DEG` = -8.4 degrees (away from the partner):
+  with stiffness `xobend::XO_BEND_K` (1000), about `XO_BEND_REST_DEG` = -8.4 degrees (away from the partner):
   the median over the 36 records of 7PTL, 7PTK, 7PTQ and 7PTS read on C1' atoms. The drawings
   read 0. A crossover is a covalent step between paired nucleotides of two stacked runs through
   at most two unpaired nucleotides, and a crossover nearer a run end than `LEV` gets no record.
@@ -548,8 +521,7 @@ final crossover stage (`Flags::final_stage`), with three changes:
   deposits 7PTL, 7PTK, 7PTQ and 7PTS give (their 36 crossovers, a record per helix, on C1'
   atoms) is tapered: the smallest cross product reads 0.114 A-form units (7PTK), against
   `AXIS_COND_HI` = 0.107.
-- **Propeller rests** move `xo_propeller_offset_deg` (16 degrees) off the drawn angle, at
-  `propeller_scale` = `xo_propeller_scale` (1.5). The deposits cross about that much more than
+- **Propeller rests** move 16 degrees off the drawn angle, at `propeller_scale` 1.5. The deposits cross about that much more than
   the drawing on average, and their per-crossover angles are too scattered to use one by one.
 - **The domain-bend drive is off**, because the fold is done.
 
@@ -561,7 +533,7 @@ marks the stage's own relax and is refused together with `xo_stage`.
 
 ### Progressive helix stiffening (`solve/axisbend.rs`)
 
-With `axis_bend_onset_deg` above 0 the axis-bend term is `k (d^2/2 + d^4 / (4 ks^2))` for a
+The axis-bend term is `k (d^2/2 + d^4 / (4 ks^2))` for a
 window `d` off its rest, with `ks` the onset. Bending costs what the harmonic did up to about
 the onset and stiffens beyond it, so a helix bends smoothly and resists a kink at one step.
 Beyond `AXIS_BEND_LINEAR_BEYOND` = 3 onsets it continues linearly at the slope reached there,
@@ -573,22 +545,15 @@ that removes kinks from a clasp tile without failing a start.
 
 ### Curl polish (`pipeline.rs`, `solve/curl.rs`)
 
-Under `curl_frozen_axis` (opt-in, off in every shipped set; otherwise curl's gradient is its
-energy's own since 2026-10-17) curl descends a frozen-axis gradient, an approximation of its energy (see
-[term_reference.md](term_reference.md)). Where little else is left, as on a structure imported
-nearly at rest, the approximation is most of the gradient and the relax stalls. With
-`curl_polish`, a final relax whose gradient ratio stays above `STALL_GRAD_RATIO`
-continues from its end with curl's exact gradient (`CurlTerm::accumulate_consistent`: per
-record, central differences over the flanking and axis nucleotides, about ten times the frozen
-cost). The polish runs before any stall kick and is kept on the kicks' rule. A kept polish
-leaves curl exact for the rest of the fold. A relax that converges never runs it, so its
-result is unchanged. The report gives the energy, the gradient ratio, the iterations and how
-far the sites moved.
+`curl_polish` continues a stalled final relax with a consistent gradient for terms whose solve
+gradient is an approximation of their energy. Since 2026-10-17 curl's gradient is its energy's
+own and no attached term has such an approximation, so the polish has nothing to switch and
+never runs.
 
 ### Stall kicks (`pipeline.rs`)
 
 A final relax whose gradient ratio stays above `STALL_GRAD_RATIO` restarts from its own end
-with every site displaced by a Gaussian of `stall_kick_nm` (0.03 nm, a tenth of a base-pair
+with every site displaced by a Gaussian of `STALL_KICK_NM` (0.03 nm, a tenth of a base-pair
 step), up to `stall_kicks` (3) times while it stays stalled. A kick is kept only if it converges
 where the current result did not, or ends lower at the same status, so a converged result stays
 as it is. The generator is seeded (`STALL_KICK_SEED`), so a run is reproducible, and a different
@@ -609,7 +574,7 @@ form no junction. A coaxial stack across a nick is still found.
 | `chirality` flip energy | ~10 kT (43 pN*nm) | `flip_energy` is what to calibrate `k_chi` against: a flipped step thermally inaccessible without overwhelming bending |
 | `crossover::CROSSOVER_K_BAND` | 1235 pN*nm/rad^2 | geometric mean of a stacking-derived value and an equipartition estimate from observed within-position motion (an upper bound, since observed motion understates thermal motion) |
 | `crossover::KL_COAX_K` | 979 pN*nm/rad^2 | the continuous-duplex value: a formed loop plus its two stems is one helix |
-| `klregister::K_REGISTER` | 30 pN/nm per nt | sized against the KL attraction it supplements; the adopted `kl_register_scale` 8.0 gives 240 |
+| `klregister::K_REGISTER` | 30 pN/nm per nt | sized against the KL attraction it supplements; `KL_REGISTER_SCALE` 8.0 gives 240 |
 | `propeller::K_PROPELLER` | `2 * 3.4 * 6.9477 / (25 deg)^2` ~ 248 pN*nm/rad^2 | a GC/GC stack, 3.4 kcal/mol = 23.6 kT, costed at the 25 deg natural interhelical bend |
 
 The point-contact term (`solve/contact.rs`) stays off the solved model, and its constants serve

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rnatwine_core::geom::{dist, dot, norm, sub, Vec3};
 use rnatwine_core::io::elastic_build::EdgeClass;
+use rnatwine_core::linalg::cross;
 use rnatwine_core::model::build::RelaxationCase;
 
 use crate::place::Placed;
@@ -1087,10 +1088,6 @@ pub fn wrap_deg(d: f64) -> f64 {
         d += 360.0;
     }
     d
-}
-
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// The seven step torsions of two placed residues, degrees, in [`TORSION_NAMES`] order.

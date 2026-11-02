@@ -148,9 +148,8 @@ pub struct OptionalTerms {
     /// KL coaxial-alignment restraint: holds `stemA | KL | stemB` collinear.
     pub kl_coax: Option<Box<dyn Term>>,
 
-    /// Per-step twist restraint; without it the stack truss re-winds at ~0 kT. Concrete (as
-    /// `curvature` and `axis_bend` are) so the band continuation can soften its wall between
-    /// stages.
+    /// Per-step twist restraint; without it the stack truss re-winds at ~0 kT. Concrete, as
+    /// `axis_bend` is.
     pub twist: Option<crate::solve::twist::TwistTerm>,
 
     /// Crossover propeller restraint: prices relative rotation at a crossover's ball-joint
@@ -169,19 +168,14 @@ pub struct OptionalTerms {
     /// stems' angles; not zero at built geometry if asymmetric.
     pub bend_balance: Option<Box<dyn Term>>,
 
-    /// Per-step axis curvature: harmonic to the persistence length, then a wall at the largest
-    /// turn the atomistic exporter can build. LAST in [`TERM_ORDER`], so attaching it leaves
-    /// the other terms' accumulation order unchanged.
-    pub curvature: Option<crate::solve::curvature::CurvatureTerm>,
-
     /// Helix roll about a neighbor at a crossover, the mode that rolls a
     /// sheet or kinks a loop out of plane.
-    /// Gradient is the energy's own, the axis differentiated through its fit; the Python's
-    /// frozen-axis finite difference under `curl_frozen_axis` (opt-in).
+    /// Gradient is the energy's own, the axis differentiated through its fit.
     pub curl: Option<Box<dyn Term>>,
 
     /// Per-step axis curvature as a two-sided harmonic about the BUILT curvature, calibrated
-    /// to dsRNA's persistence length; after `curvature` in [`TERM_ORDER`] for the same reason.
+    /// to dsRNA's persistence length; after `capsule` in [`TERM_ORDER`], so attaching it leaves
+    /// the other terms' accumulation order unchanged.
     pub axis_bend: Option<crate::solve::axisbend::AxisBendTerm>,
 
     /// Directional helix bend at crossovers, in the final crossover stage only; after
@@ -196,7 +190,7 @@ pub struct OptionalTerms {
 /// Order [`ElasticModel::energy_gradient`] accumulates the optional terms in.
 /// Load-bearing, not cosmetic: a different order won't reproduce a given
 /// total bit-for-bit. `stretch`/`bend` precede this list; `contact_gap` is last.
-pub const TERM_ORDER: [&str; 13] = [
+pub const TERM_ORDER: [&str; 12] = [
     "propeller",
     "curl",
     "kl_register",
@@ -206,7 +200,6 @@ pub const TERM_ORDER: [&str; 13] = [
     "kl_coax",
     "crossover",
     "capsule",
-    "curvature",
     "axis_bend",
     "xo_bend",
     "contact",
@@ -244,9 +237,6 @@ impl OptionalTerms {
         if let Some(t) = self.capsule.as_mut() {
             out.push(&mut **t);
         }
-        if let Some(t) = self.curvature.as_mut() {
-            out.push(t as &mut dyn Term);
-        }
         if let Some(t) = self.axis_bend.as_mut() {
             out.push(t as &mut dyn Term);
         }
@@ -257,27 +247,6 @@ impl OptionalTerms {
             out.push(&mut **t);
         }
         out
-    }
-
-    /// The slot names of the attached terms, in [`TERM_ORDER`].
-    #[must_use]
-    pub fn attached_names(&self) -> Vec<&'static str> {
-        let present = [
-            ("propeller", self.propeller.is_some()),
-            ("curl", self.curl.is_some()),
-            ("kl_register", self.kl_register.is_some()),
-            ("kl_pose", self.kl_pose.is_some()),
-            ("twist", self.twist.is_some()),
-            ("bend_balance", self.bend_balance.is_some()),
-            ("kl_coax", self.kl_coax.is_some()),
-            ("crossover", self.crossover.is_some()),
-            ("capsule", self.capsule.is_some()),
-            ("curvature", self.curvature.is_some()),
-            ("axis_bend", self.axis_bend.is_some()),
-            ("xo_bend", self.xo_bend.is_some()),
-            ("contact", self.contact.is_some()),
-        ];
-        present.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect()
     }
 }
 
@@ -297,10 +266,6 @@ pub struct ElasticModel {
     /// the edge list is allowed: an edge past the end has no wall, so edges appended after
     /// the walls were set are unwalled. Empty means no edge is walled.
     pub wall: Vec<Option<WallBand>>,
-    /// Per-edge ABSOLUTE stretch ceiling, parallel to `stretch.edges`; `None` or past the end
-    /// leaves the edge two-sided at its own rest. Where set, the harmonic reads
-    /// `max(0, L - ceiling)`, independent of the drawn rest.
-    pub ss_ceiling: Vec<Option<f64>>,
     /// The optional physics terms.
     pub terms: OptionalTerms,
     /// When set, [`relax_observed`] solves over copy 0's coordinates alone, every other copy
@@ -333,12 +298,6 @@ impl EnergyGradient {
     #[must_use]
     pub fn grad_inf(&self) -> f64 {
         self.grad.iter().fold(0.0_f64, |m, x| m.max(x.abs()))
-    }
-
-    /// The L2 gradient norm.
-    #[must_use]
-    pub fn grad_l2(&self) -> f64 {
-        self.grad.iter().map(|x| x * x).sum::<f64>().sqrt()
     }
 
     /// One term's energy, by slot name. `None` if not itemised or absent.
@@ -414,7 +373,6 @@ impl ElasticModel {
             k_rep: 0.0,
             max_dev: MaxDev::None,
             wall: Vec::new(),
-            ss_ceiling: Vec::new(),
             terms: OptionalTerms::default(),
             symmetry: None,
             scratch: Vec::new(),
@@ -433,46 +391,6 @@ impl ElasticModel {
         }
         self.wall = covalent.iter().map(|&c| c.then_some(band)).collect();
         Ok(covalent.iter().filter(|&&c| c).count())
-    }
-
-    /// Turn the edges flagged in `ss` into softened one-sided springs and return how many changed:
-    /// stiffness times `k_ratio`, harmonic above the absolute `ceiling`, the wall replaced by an
-    /// absolute lower limit at `floor`. Call AFTER [`Self::set_covalent_wall`], which replaces the
-    /// whole wall list. Errors when `ss` is longer than the edge list.
-    pub fn set_ss_linker_edges(
-        &mut self,
-        ss: &[bool],
-        k_ratio: f64,
-        ceiling: f64,
-        floor: f64,
-        wall_k: f64,
-    ) -> Result<usize> {
-        if ss.len() > self.stretch.len() {
-            return Err(Error::Inconsistent(format!(
-                "ss mask has {} entries for {} edges",
-                ss.len(),
-                self.stretch.len()
-            )));
-        }
-        self.ss_ceiling.resize(self.stretch.len(), None);
-        self.wall.resize(self.stretch.len(), None);
-        let mut n = 0;
-        for (k, &is_ss) in ss.iter().enumerate() {
-            if !is_ss {
-                continue;
-            }
-            self.stretch.k_edge[k] *= k_ratio;
-            self.ss_ceiling[k] = Some(ceiling);
-            // The band is stored as a deviation from rest, so the absolute floor becomes
-            // a per-edge offset; that is what makes it independent of the drawn rest.
-            self.wall[k] = Some(WallBand {
-                lo: floor - self.stretch.rest_len[k],
-                hi: f64::INFINITY,
-                k: wall_k,
-            });
-            n += 1;
-        }
-        Ok(n)
     }
 
     /// Append bending triples resting at their `pos0` angles, with `pos0` Voronoi lengths,
@@ -770,7 +688,6 @@ impl ElasticModel {
             k_rep: 0.0,
             max_dev: MaxDev::None,
             wall: Vec::new(),
-            ss_ceiling: Vec::new(),
             terms: OptionalTerms::default(),
             symmetry: None,
             scratch: Vec::new(),
@@ -833,13 +750,7 @@ impl ElasticModel {
             // A coincident pair (`l <= 1e-12`) gets a unit divisor rather than
             // dividing by zero; the energy still uses the true `l`.
             let ls = if l > 1e-12 { l } else { 1.0 };
-            let dev_rest = l - self.stretch.rest_len[k];
-            // An edge with an absolute ceiling measures its deviation from THAT, and only
-            // upwards; `dev_rest` still feeds the wall, whose band is rest-relative.
-            let dev = match self.ss_ceiling.get(k).copied().flatten() {
-                Some(c) => (l - c).max(0.0),
-                None => dev_rest,
-            };
+            let dev = l - self.stretch.rest_len[k];
             let ke = self.stretch.k_edge[k];
 
             let (e_edge, coef) = match self.max_dev.get(k) {
@@ -852,7 +763,7 @@ impl ElasticModel {
             };
             let (e_edge, coef) = match self.wall.get(k).copied().flatten() {
                 Some(w) => {
-                    let over = w.overshoot(dev_rest);
+                    let over = w.overshoot(dev);
                     if over == 0.0 {
                         (e_edge, coef)
                     } else {

@@ -51,10 +51,6 @@ fn helix_steps_are_untouched_and_the_output_is_deterministic() {
     assert_eq!(p1, p2, "two deposit exports must be bit-identical");
     assert_eq!(r1.crossover_unit, r2.crossover_unit);
     assert_eq!(r0.crossover_unit.n_steps, 0, "the rotation path reports no crossover work");
-    let (_, rl) =
-        rnatwine_pdb::export(&case, &pos, &seq, &ExportOptions::legacy_python()).expect("export");
-    assert_eq!(rl.crossover_unit.n_steps, 0, "nor does the legacy set");
-    assert!(rl.stack_chain.is_empty(), "the legacy stack fit has no chained fit to report");
 
     // Every crossover step counted exactly once, and every residue not flanking one is
     // identical to the rotation export.

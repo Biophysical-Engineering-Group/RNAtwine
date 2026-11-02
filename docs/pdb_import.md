@@ -153,7 +153,7 @@ inference:
    - a bKL's branch half as a 7-nt strand between same-direction runs of 2 or more, 6 kissing
      then 1, against a 180KL half (`))[[[[[[.))`)
    - an aKL half as 1 + 4 + 4 of a 9-nt strand between runs of 4 or more (`((((.[[[[....((((`)
-   - a hand-in-hand loop (`hih`, `kl_hih_motif`) as four pairs between a 6-9 nt bulge strand
+   - a hand-in-hand loop (`hih`) as four pairs between a 6-9 nt bulge strand
      that ends in its four kissing nucleotides and a 5-7 nt hairpin loop on a stem of 2 or more
      pairs, with at most one nucleotide after its four (`((.....[[[[((` against `((..]]]].))`)
 
@@ -308,8 +308,7 @@ line above and below its cells), and the same swaps keep one strand. The drawing
 the same, and the 3D check holds (0.0000 nm). Use it for a blueprint that will have kissing
 loops installed.
 
-**Cells drawn in pyFuRNAce between carried cells** (`seat_drawn_cells`, on;
-`model::cell_seat`). pyFuRNAce places a new cell by its join to one neighbor, and a carried
+**Cells drawn in pyFuRNAce between carried cells** (`model::cell_seat`). pyFuRNAce places a new cell by its join to one neighbor, and a carried
 cell's dummy ends are the import's nucleotides on either side of it rather than the new
 cell's. A loop swapped into a carried stem therefore lands as if its first nucleotide were the
 old loop's, and its other end can miss the stem. On 7EZ0, the P6b loop swapped for a
@@ -399,7 +398,7 @@ declines every lock holding any of those design indices, and the note line names
 declined. Deleting its entry from the file after import does the same until the next import.
 The core reads the file into the same form as a pyFuRNAce export's motif cells, so
 `model::motif_lock` cages them unchanged. Their geometry is measured rather than drawn, so the
-drawn-motif check (`motif_lock_validate`) is skipped for them, since real non-helical steps
+drawn-motif check (`model::motif_check`) is skipped for them, since real non-helical steps
 and stacks fall outside the ideal duplex's bands. A pyFuRNAce export beside a design wins over
 a lock file.
 

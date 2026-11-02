@@ -160,7 +160,7 @@ pub struct Solved {
     /// What the assembly built, including the delivered KL-diagonal stiffness and whether the
     /// formed-rest pose converged; neither is recoverable from coordinates or flags.
     pub state: AssemblyState,
-    /// What the stiffness ramp measured and did; `None` under `kl_cage_ramp = false`.
+    /// What the stiffness ramp measured and did; `None` when it did not run.
     pub ramp: Option<rnatwine_core::solve::cageramp::RampReport>,
     /// What the duplex rest continuation did; `None` when no rest was retargeted.
     pub duplex_rest: Option<rnatwine_core::solve::cageramp::RestReport>,
@@ -408,7 +408,7 @@ pub struct StateScore {
     /// kept while any converged.
     pub converged: bool,
     /// Abandoned at the end of the rigid-body drive, this many times the lowest energy there
-    /// among it and the conformers before it ([`Flags::junction_state_cut`]); never scored.
+    /// among it and the conformers before it ([`JUNCTION_STATE_CUT`]); never scored.
     pub abandoned: Option<f64>,
 }
 
@@ -792,20 +792,9 @@ fn case_options(flags: &Flags, reference: Option<&(PathBuf, PathBuf)>) -> CaseOp
     // it did not reach this call it would silently fall back to `coarse`.
     opts.kl_template_source = flags.kl_template_source;
     opts.kl_weld_motif = flags.kl_weld_motif;
-    opts.kl_template = flags.kl_template;
-    opts.kl_bkl_motif = flags.kl_bkl_motif;
-    opts.kl_context_select = flags.kl_context_select;
-    opts.kl_hih_motif = flags.kl_hih_motif;
     opts.kl_family.clone_from(&flags.kl_family);
     opts.kl_flank_motif = flags.kl_flank_motif;
     opts.elastic.crossover_rest_source = flags.crossover_rest_source;
-    opts.elastic.duplex_rest_source = flags.duplex_rest_source;
-    opts.motif_lock = flags.motif_lock;
-    opts.motif_lock_unpaired = flags.motif_lock_unpaired;
-    opts.motif_lock_validate = flags.motif_lock_validate;
-    opts.aptamer_motif = flags.aptamer_motif;
-    opts.degenerate_step_repair = flags.degenerate_step_repair;
-    opts.seat_drawn_cells = flags.seat_drawn_cells;
     opts.symmetric_ring = flags.assembly_symmetric;
     opts
 }
@@ -872,16 +861,13 @@ pub fn save_roles(
 }
 
 /// Every declared loop of the design, for one copy alone, and its role: given
-/// (`files.roles`), else saved, else `flags.loop_roles_default`.
+/// (`files.roles`), else saved, else the `"ask"` default.
 ///
 /// # Errors
 /// When the design cannot be read, its roles file is malformed, or a given or saved role
 /// names a loop the design does not declare.
-pub fn loop_roles(
-    files: &DesignFiles,
-    flags: &Flags,
-) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
-    loop_roles_joined(files, flags, &BTreeSet::new())
+pub fn loop_roles(files: &DesignFiles) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
+    loop_roles_joined(files, &BTreeSet::new())
 }
 
 /// [`loop_roles`] for a run of `assembly` (`None`: the tile alone): under `"ask"` the loops
@@ -891,14 +877,9 @@ pub fn loop_roles(
 /// As [`loop_roles`].
 pub fn loop_roles_for(
     files: &DesignFiles,
-    flags: &Flags,
     assembly: Option<&AssemblySpec>,
 ) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
-    loop_roles_joined(
-        files,
-        flags,
-        &assembly.map(AssemblySpec::sites_joined_across).unwrap_or_default(),
-    )
+    loop_roles_joined(files, &assembly.map(AssemblySpec::sites_joined_across).unwrap_or_default())
 }
 
 /// [`loop_roles`] with the loops a run joins across copies named by key.
@@ -907,22 +888,15 @@ pub fn loop_roles_for(
 /// As [`loop_roles`].
 pub fn loop_roles_joined(
     files: &DesignFiles,
-    flags: &Flags,
     joined: &BTreeSet<String>,
 ) -> Result<Vec<rnatwine_core::model::loop_roles::LoopInfo>> {
     let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt)?;
     let saved = read_saved_roles(files)?;
-    rnatwine_core::model::loop_roles::resolve(
-        &inputs,
-        flags.loop_roles_default,
-        saved.as_ref(),
-        files.roles.as_ref(),
-        joined,
-    )
-    .with_context(|| format!("loop roles for {}", files.name))
+    rnatwine_core::model::loop_roles::resolve(&inputs, saved.as_ref(), files.roles.as_ref(), joined)
+        .with_context(|| format!("loop roles for {}", files.name))
 }
 
-/// A solve refused because kissing loops have no role (`loop_roles_default = "ask"`): the
+/// A solve refused because kissing loops have no role: the
 /// design and one line per loop ([`rnatwine_core::model::loop_roles::undecided_lines`]).
 /// Its message names the ways to give them one.
 #[derive(Debug, Clone, PartialEq)]
@@ -963,11 +937,7 @@ impl std::fmt::Display for UndecidedLoops {
              {}.loops.toml, read by every later run).",
             self.design
         )?;
-        write!(
-            f,
-            "loop_roles_default = \"drawn\" (closes loops drawn within 10 nm, opens the rest) or \
-             \"close\" restores a rule that decides every loop."
-        )
+        Ok(())
     }
 }
 
@@ -1006,7 +976,7 @@ pub fn build_options(
     reference: Option<&(PathBuf, PathBuf)>,
     assembly: Option<&AssemblySpec>,
 ) -> Result<CaseOptions> {
-    let loops = loop_roles_for(files, flags, assembly)?;
+    let loops = loop_roles_for(files, assembly)?;
     Ok(options_for(flags, reference, &loops, assembly.map_or(1, |a| a.copies)))
 }
 
@@ -1243,7 +1213,6 @@ pub fn joins_toml(spec: &AssemblySpec) -> String {
             j.a.copy, j.a.site, j.b.copy, j.b.site
         ));
     }
-    t.push_str("\n[flags]\nassembly_palindromic_sites = true\n");
     t
 }
 
@@ -2507,33 +2476,28 @@ pub fn read_copy_designs(spec: &AssemblySpec) -> Result<Vec<(usize, CaseInputs)>
 pub fn placement_options(flags: &Flags) -> rnatwine_core::model::assembly::PlacementOptions<'_> {
     rnatwine_core::model::assembly::PlacementOptions {
         expand: flags.assembly_expand,
-        palindromic_sites: flags.assembly_palindromic_sites,
         join_duplex: flags.assembly_join_duplex,
-        place_all_joins: flags.assembly_place_all_joins,
         lattice_template: None,
         isomer_other: &flags.clasp_isomer_other,
-        facing: flags.assembly_facing,
         facing_offset_nm: flags.assembly_facing_offset_nm,
         belt: flags.assembly_belt,
         belt_radius: belt_radius(flags),
-        kl_context_select: flags.kl_context_select,
-        kl_hih_motif: flags.kl_hih_motif,
+        kl_context_select: true,
         kl_family: &flags.kl_family,
-        kl_template: flags.kl_template,
-        kl_bkl_motif: flags.kl_bkl_motif,
+        kl_bkl_motif: true,
         copy_designs: &[],
     }
 }
 
-/// The belt radius the flags ask for: a set radius, else the chord radius under
-/// `assembly_belt_chord`, else the join fit's own.
+/// The belt radius the flags ask for: the chord radius under `assembly_belt_chord`, else the
+/// join fit's own.
 #[must_use]
 pub fn belt_radius(flags: &Flags) -> rnatwine_core::model::assembly::BeltRadius {
     use rnatwine_core::model::assembly::BeltRadius;
-    match (flags.assembly_belt_radius_nm, flags.assembly_belt_chord) {
-        (Some(r), _) => BeltRadius::Set(r),
-        (None, true) => BeltRadius::Chord,
-        (None, false) => BeltRadius::Fit,
+    if flags.assembly_belt_chord {
+        BeltRadius::Chord
+    } else {
+        BeltRadius::Fit
     }
 }
 
@@ -2676,20 +2640,18 @@ fn cut_ratio(at: &[Checkpoint], k: usize, cut: f64) -> Option<f64> {
 /// rather than several at once on one core each.
 pub const CONFORMERS_ONE_AT_A_TIME_NT: usize = 4000;
 
-/// How many conformers of `n` to solve at once, and why: `set` (the flag) when at least 1;
-/// otherwise one at a time for an assembled model of `nt` nucleotides at or above
+/// A junction-state conformer whose energy after the rigid-body drive exceeds this multiple of
+/// the lowest so far is abandoned before its relax.
+pub const JUNCTION_STATE_CUT: f64 = 3.0;
+
+/// How many conformers of `n` to solve at once, and why: one at a time for an assembled model
+/// of `nt` nucleotides at or above
 /// [`CONFORMERS_ONE_AT_A_TIME_NT`], and up to half of `cores` below it; never more than the
 /// thread cap `cap` ([`rnatwine_core::solve::pool::thread_cap`]). With more than one at once,
 /// each conformer's solve is serial ([`rnatwine_core::solve::pool::set_serial_on_this_thread`]).
 #[must_use]
-pub fn conformer_workers(
-    set: usize,
-    n: usize,
-    nt: usize,
-    cores: usize,
-    cap: Option<usize>,
-) -> (usize, String) {
-    let (w, why) = conformer_workers_uncapped(set, n, nt, cores);
+pub fn conformer_workers(n: usize, nt: usize, cores: usize, cap: Option<usize>) -> (usize, String) {
+    let (w, why) = conformer_workers_uncapped(n, nt, cores);
     match cap {
         Some(c) if c.max(1) < w => (
             c.max(1),
@@ -2703,11 +2665,8 @@ pub fn conformer_workers(
     }
 }
 
-fn conformer_workers_uncapped(set: usize, n: usize, nt: usize, cores: usize) -> (usize, String) {
+fn conformer_workers_uncapped(n: usize, nt: usize, cores: usize) -> (usize, String) {
     let n = n.max(1);
-    if set > 0 {
-        return (set.min(n), format!("{} at once as set", set.min(n)));
-    }
     if nt >= CONFORMERS_ONE_AT_A_TIME_NT {
         return (
             1,
@@ -2723,7 +2682,7 @@ fn conformer_workers_uncapped(set: usize, n: usize, nt: usize, cores: usize) -> 
 /// result carries a notice listing every conformer and its energy.
 ///
 /// Conformers solve several at a time ([`conformer_workers`]), each an independent solve, so
-/// the result does not depend on how many. With [`Flags::junction_state_cut`] above 0, a
+/// the result does not depend on how many. With [`JUNCTION_STATE_CUT`] above 0, a
 /// conformer whose energy at the end of the rigid-body drive exceeds that many times the lowest
 /// there among it and the conformers BEFORE it is abandoned: it waits for those, so which are
 /// abandoned depends on neither timing nor the worker count. The view is fed from the
@@ -2747,24 +2706,16 @@ pub fn solve_junction_states(
     // states searched, and the others move to theirs through the stages.
     inner.quick_start = false;
     let n = states.len();
-    let cut = flags.junction_state_cut;
+    let cut = JUNCTION_STATE_CUT;
     // The assembled size, from the drawing's one line per nucleotide; unreadable counts as large.
     let nt = std::fs::read_to_string(&files.dat).map_or(usize::MAX, |t| {
         t.lines().skip(3).filter(|l| !l.trim().is_empty()).count() * spec.copies.max(1)
     });
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let (workers, why) = conformer_workers(
-        flags.junction_state_workers,
-        n,
-        nt,
-        cores,
-        rnatwine_core::solve::pool::thread_cap(),
-    );
+    let (workers, why) = conformer_workers(n, nt, cores, rnatwine_core::solve::pool::thread_cap());
     let stall = rnatwine_core::solve::elastic::STALL_GRAD_RATIO;
     let converged = |s: &Solved| s.report.ratio_unmeasured || s.report.grad_ratio <= stall;
-    // Ranked on the fold's energy: under the clasp rule the conformer is chosen while the clasp
-    // stems are soft, and the matured energy that follows describes that choice, not a new one.
-    let rank = |s: &Solved| s.state.clasp_fold.as_ref().map_or(s.energy, |f| f.energy);
+    let rank = |s: &Solved| s.energy;
     let labels: Vec<String> = states
         .iter()
         .map(|st| {
@@ -2962,7 +2913,6 @@ pub fn solve_junction_states(
         }
     }
     let any_converged = solved.iter().any(|(_, s)| converged(s));
-    let ranked_on_fold = solved.iter().any(|(_, s)| s.state.clasp_fold.is_some());
     let best = (0..solved.len())
         .filter(|&i| !any_converged || converged(&solved[i].1))
         .min_by(|&a, &b| rank(&solved[a].1).total_cmp(&rank(&solved[b].1)))
@@ -2970,7 +2920,7 @@ pub fn solve_junction_states(
     let n_ab = ab.iter().filter(|a| a.is_some()).count();
     let mut lines = vec![format!(
         "junction states: {} solved{} (terminal four-way junctions whose moving pieces carry a \
-         joined site, each drawn or pivoted; {why}); kept the lowest {}energy{}",
+         joined site, each drawn or pivoted; {why}); kept the lowest energy{}",
         solved.len(),
         if n_ab > 0 {
             format!(
@@ -2980,7 +2930,6 @@ pub fn solve_junction_states(
         } else {
             String::new()
         },
-        if ranked_on_fold { "fold (soft-clasp) " } else { "" },
         if any_converged {
             " among the converged solves"
         } else {
@@ -2998,12 +2947,8 @@ pub fn solve_junction_states(
         }
         let Some((_, s)) = solved.iter().find(|(i, _)| *i == k) else { continue };
         lines.push(format!(
-            "  {:<44} {}E {:>12.3}  grad ratio {:.2e}{}{}",
+            "  {:<44} E {:>12.3}  grad ratio {:.2e}{}{}",
             labels[k],
-            s.state
-                .clasp_fold
-                .as_ref()
-                .map_or(String::new(), |f| format!("fold E {:>10.3}  ", f.energy)),
             s.energy,
             s.report.grad_ratio,
             if converged(s) { "" } else { "  (stalled)" },
@@ -3093,7 +3038,7 @@ fn build_for(
         BuildSpec::Unrestrained(keys, _) => keys.iter().cloned().collect(),
         BuildSpec::Design => BTreeSet::new(),
     };
-    let loops = loop_roles_joined(files, flags, &joined)?;
+    let loops = loop_roles_joined(files, &joined)?;
     require_roles(files, &loops)?;
     // The free copy the per-copy strain figure subtracts (`assembly_strain_report`); nothing is
     // placed from it. `None` for everything that assembles nothing, which is every design run.
@@ -3199,8 +3144,7 @@ pub fn solve_blocking_spec(
     if let BuildSpec::Assembled(spec) = build {
         // Both searches vary a start copies of different designs do not take.
         let one_design = !spec.has_copy_designs();
-        if flags.assembly_facing
-            && one_design
+        if one_design
             && flags.assembly_facing_offset_nm.is_none()
             && start_from.is_none()
             && rnatwine_core::model::assembly::facing_site(spec).is_some()
@@ -3210,11 +3154,9 @@ pub fn solve_blocking_spec(
         // A single ring has three symmetric starts, the belt about its join's axis at the fit's
         // radius and at the chord radius, and the ring about the copy's principal axis; each
         // suits a different kind of ring, so each is relaxed and the lowest final energy kept.
-        // A set belt radius asks for the belt alone.
         if flags.assembly_belt
             && one_design
             && flags.assembly_expand
-            && flags.assembly_belt_radius_nm.is_none()
             && start_from.is_none()
             && ring_of_three_or_more(spec)
         {
@@ -3450,62 +3392,6 @@ pub fn gradient_check(
     })
 }
 
-/// The model the relax's last solve minimises, and so the one [`score`] evaluates and a start
-/// at a minimum is tested under: the final crossover stage's when it runs, else the run's own,
-/// every cage whole either way (each is built with [`PhaseGate::Off`]).
-/// PROBE (scratch tree only): the case a relax's last solve minimises, assembled at `at` exactly
-/// as [`gradient_check`] does, for the stall probe example.
-///
-/// # Errors
-/// As the build.
-pub fn probe_final_case(
-    files: &DesignFiles,
-    flags: &Flags,
-    assembly: Option<&AssemblySpec>,
-    at: &rnatwine_core::geom::Positions,
-) -> Result<rnatwine_core::model::build::RelaxationCase> {
-    let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
-    let model = final_model(flags);
-    let Some(Built { mut case, .. }) =
-        build_for(files, &model, None, &build, PhaseGate::Off, None, &[], None)?
-    else {
-        anyhow::bail!("the build was cancelled");
-    };
-    pipeline::score_at(&mut case, &model, &mut AssemblyState::default(), at)?;
-    Ok(case)
-}
-
-/// PROBE (scratch tree only): the case a relax's FIRST solve minimises (crossover stage off, the
-/// phase gate read at `start`), assembled at `at`, for the propeller-gradient probe.
-///
-/// # Errors
-/// As the build.
-pub fn probe_first_case(
-    files: &DesignFiles,
-    flags: &Flags,
-    assembly: Option<&AssemblySpec>,
-    start: &rnatwine_core::geom::Positions,
-    at: &rnatwine_core::geom::Positions,
-) -> Result<rnatwine_core::model::build::RelaxationCase> {
-    let build = assembly.map_or(BuildSpec::Design, BuildSpec::Assembled);
-    let first = Flags { xo_stage: false, ..flags.clone() };
-    let Some(Built { mut case, .. }) = build_for(
-        files,
-        &first,
-        None,
-        &build,
-        PhaseGate::Start(Some(start)),
-        None,
-        &[],
-        Some(start),
-    )?
-    else {
-        anyhow::bail!("the build was cancelled");
-    };
-    pipeline::score_at(&mut case, &first, &mut AssemblyState::default(), at)?;
-    Ok(case)
-}
-
 fn final_model(flags: &Flags) -> Flags {
     flags.final_stage().unwrap_or_else(|| flags.clone())
 }
@@ -3651,24 +3537,6 @@ fn solve_ring_starts(
             _ => String::new(),
         };
         words.push(format!("{}{radius} E {:.6}", start.describe(), s.energy));
-        // PROBE (scratch tree only): the start's result scored under the design-built model.
-        if std::env::var("PROBE_START_CHECK").is_ok() {
-            if let BuildSpec::Assembled(spec) = build {
-                match score(files, flags, reference, Some(spec), &s.pos) {
-                    Ok(sc) => eprintln!(
-                        "PROBE START CHECK {}: relax E {:.6} score E {:.6} diff {:+.3e} {}",
-                        start.describe(),
-                        s.energy,
-                        sc.scored.energy,
-                        s.energy - sc.scored.energy,
-                        if (s.energy - sc.scored.energy).abs() <= 1e-6 { "OK" } else { "FAIL" }
-                    ),
-                    Err(e) => {
-                        eprintln!("PROBE START CHECK {}: score failed: {e}", start.describe())
-                    }
-                }
-            }
-        }
         tried.push((start, Some(s.energy)));
         solved.push((start, s));
     }
@@ -3786,12 +3654,7 @@ fn solve_one(
     };
 
     // The report must describe the same reduction the wall priced.
-    let report = check(
-        &case,
-        &out.relax,
-        None,
-        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
-    );
+    let report = check(&case, &out.relax, None, CheckOptions::default());
     // One evaluation supplies both, so the strain map and the energy it is
     // captioned with cannot come from different geometries.
     let eg = case.model.energy_gradient_full(&out.pos, true, false);
@@ -3936,12 +3799,7 @@ pub fn score(
         stalled: false,
         per_vertex_energy: None,
     };
-    let report = check(
-        &case,
-        &relax,
-        None,
-        CheckOptions { curvature_scale: flags.curvature_scale, ..CheckOptions::default() },
-    );
+    let report = check(&case, &relax, None, CheckOptions::default());
     Ok(ScoredRun {
         files: files.clone(),
         flags: flags.clone(),
@@ -4044,17 +3902,13 @@ pub struct ExportSummary {
     pub placement_census: Vec<(&'static str, usize)>,
     /// Per-piece helical-stack fits, in export order.
     pub stack_fit: Vec<rnatwine_pdb::place::StackFit>,
-    /// Per-stack chained fits, in export order. Empty under `stack_fit = "grid"`.
+    /// Per-stack chained fits, in export order.
     pub stack_chain: Vec<rnatwine_pdb::place::StackChainFit>,
     /// In-stack backbone steps crossing a piece boundary, and whether the chain broke there.
     pub stack_joins: Vec<rnatwine_pdb::place::StackJoin>,
-    /// Per-stack frame-propagated fits; empty unless `stack_fit = "propagated"`.
-    pub stack_prop: Vec<rnatwine_pdb::propagate::PropFit>,
     /// Exporter stacks as `(n_bp, coarse segments joined)`; an entry above one
     /// spans that many design-coaxial seams plus one.
     pub stack_runs: Vec<(usize, usize)>,
-    /// Per-stack fit choices. Empty unless `stack_fit = "select"`.
-    pub stack_picks: Vec<rnatwine_pdb::export::StackFitPick>,
     /// Heavy-atom steric contacts on the coordinates written.
     pub steric: rnatwine_pdb::steric::StericReport,
     /// Crossover restrained bond-angle statistics on the same coordinates.
@@ -4192,54 +4046,6 @@ impl ExportSummary {
         s
     }
 
-    /// What the per-stack fit selector chose, by stack length and axis turn; empty in every
-    /// other fit mode. Fewer in-stack backbone steps outside tolerance wins, whole-stack C1'
-    /// rmsd breaks the tie (`rnatwine_pdb::export::score_stack_fit`).
-    #[must_use]
-    pub fn stack_pick_line(&self) -> String {
-        if self.stack_picks.is_empty() {
-            return String::new();
-        }
-        let p = &self.stack_picks;
-        let walk = p.iter().filter(|x| x.took_walk).count();
-        let unavail = p.iter().filter(|x| !x.walk_available).count();
-        let bucket = |sel: &dyn Fn(&rnatwine_pdb::export::StackFitPick) -> bool| {
-            let g: Vec<_> = p.iter().filter(|x| sel(x)).collect();
-            let w = g.iter().filter(|x| x.took_walk).count();
-            format!("{w}/{}", g.len())
-        };
-        let mut s = format!(
-            "stack fit select: {} stack(s), {walk} took the propagated walk, {} the chained \
-             fit ({unavail} had no walk candidate)",
-            p.len(),
-            p.len() - walk
-        );
-        s.push_str(&format!(
-            "\n  walk taken by length bp   <=11: {}, 12-24: {}, >=25: {}",
-            bucket(&|x| x.n_bp <= 11),
-            bucket(&|x| x.n_bp > 11 && x.n_bp < 25),
-            bucket(&|x| x.n_bp >= 25)
-        ));
-        s.push_str(&format!(
-            "\n  walk taken by axis turn   <10 deg: {}, 10-45: {}, >=45: {}",
-            bucket(&|x| x.turn_deg < 10.0),
-            bucket(&|x| x.turn_deg >= 10.0 && x.turn_deg < 45.0),
-            bucket(&|x| x.turn_deg >= 45.0)
-        ));
-        let (wd, cd): (usize, usize) = p
-            .iter()
-            .fold((0, 0), |(a, b), x| (a + x.walk.n_step_defect, b + x.chain.n_step_defect));
-        let taken: usize = p
-            .iter()
-            .map(|x| if x.took_walk { x.walk.n_step_defect } else { x.chain.n_step_defect })
-            .sum();
-        s.push_str(&format!(
-            "\n  in-stack step defects     walk-everywhere {wd}, chain-everywhere {cd}, \
-             selected {taken}"
-        ));
-        s
-    }
-
     /// The per-piece and per-stack fit as CSV, for a diagnostic dump. Row kinds `piece`, `stack`
     /// and `join` (one per in-stack backbone step crossing a piece boundary, `index` its 5'
     /// nucleotide, `n_bodies` 1 when the chain broke there, 0 when continuous by
@@ -4291,28 +4097,6 @@ impl ExportSummary {
                 u8::from(j.broke),
                 j.kink_deg,
                 j.screw_rise_ang
-            ));
-        }
-        // `screw_*` on a `prop` row is the coarse axis arc length per base-pair
-        // step, which is what the walk is compared against, not a fitted rise.
-        for (k, f) in self.stack_prop.iter().enumerate() {
-            s.push_str(&format!(
-                "prop,{k},{},1,{:.6},,,,,,{:.6},{:.6},{:.6},,,,,,{:.6},{:.6},{:.6},,,,{:.6},,,,\
-                 {:.6},{:.6},{:.6},{:.6},{}\n",
-                f.n_bp,
-                f.turn_deg,
-                f.dev_max,
-                f.drift_first_ang,
-                f.drift_last_ang,
-                f.rise_med,
-                f.rise_p90,
-                f.rise_max,
-                f.rms_c1,
-                f.axis_len_ang,
-                f.smooth_move_ang,
-                f.dev_med,
-                f.dev_p90,
-                self.stack_runs.get(k).map_or(1, |r| r.1)
             ));
         }
         s
@@ -4667,12 +4451,8 @@ pub fn import_grafts(dat: &Path, case: &RelaxationCase) -> Vec<rnatwine_pdb::pla
 pub fn export_options(flags: &Flags) -> rnatwine_pdb::ExportOptions {
     rnatwine_pdb::ExportOptions {
         crossover_unit: flags.crossover_unit,
-        stack_fit: flags.stack_fit,
-        stack_axis_smooth: flags.stack_axis_smooth,
-        export_seam_span: flags.export_seam_span,
         kl_flank_motif: flags.kl_flank_motif,
         steric_relief: flags.steric_relief,
-        akl_unit: flags.akl_unit,
         ..Default::default()
     }
 }
@@ -4762,9 +4542,7 @@ fn summarise_export(
             c
         },
         stack_fit: rep.export.stack_fit.clone(),
-        stack_prop: rep.export.stack_prop.clone(),
         stack_runs: rep.export.stack_runs.clone(),
-        stack_picks: rep.export.stack_picks.clone(),
         stack_chain: rep.export.stack_chain.clone(),
         stack_joins: rep.export.stack_joins.clone(),
         steric: rep.steric.clone(),

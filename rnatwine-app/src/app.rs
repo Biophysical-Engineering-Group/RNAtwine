@@ -781,8 +781,6 @@ impl RnatwineApp {
         }
     }
 
-    // `loader::load_and_solve` blocks the calling thread for the whole fold; used by
-    // the headless renderer and benchmark, where blocking is acceptable.
     /// Open a file dialog and adopt whatever design the pick belongs to.
     /// Any one file of the triple works; [`DesignFiles::discover`] finds the rest.
     fn open_dialog(&mut self) {
@@ -933,7 +931,7 @@ impl RnatwineApp {
     ///
     /// Rebuilds the scene from the stored coordinates and report, reusing the case
     /// from the current `solved` (valid only until `History::clear` runs on design
-    /// change). A run whose `min_bp` differs built a different case and is refused.
+    /// change). A run whose coordinates do not fit the current case is refused.
     fn show_run(&mut self, id: usize) {
         let Some(e) = self.history.get(id).cloned() else {
             return;
@@ -1755,8 +1753,7 @@ impl RnatwineApp {
     /// [`knobs::set`], the same setter the config reader uses, so the panel
     /// cannot reach a field by a route the reader does not have. The
     /// `expect`s are unreachable: `the_kind_of_every_knob_matches_the_type_of_its_field`
-    /// pins the variant, and the only flag whose setter refuses a value —
-    /// `coax_chain` — is not a knob.
+    /// pins the variant.
     fn knob_row(ui: &mut egui::Ui, flags: &mut Flags, k: &knobs::Knob) -> bool {
         let mut changed = false;
         // The tooltip carries the term first, then the hazard.
@@ -2547,11 +2544,11 @@ impl RnatwineApp {
         }
     }
 
-    /// Refuse to relax while a kissing loop has no role (`loop_roles_default = "ask"`): the
+    /// Refuse to relax while a kissing loop has no role: the
     /// message names them and points to the Kissing loops panel. `true` when refused.
     fn refuse_undecided(&mut self, spec: Option<&AssemblySpec>) -> bool {
         let Some(f) = &self.files else { return false };
-        let Ok(loops) = rnatwine_run::session::loop_roles_for(f, &self.flags, spec) else {
+        let Ok(loops) = rnatwine_run::session::loop_roles_for(f, spec) else {
             // The solve reports a roles file it cannot read.
             return false;
         };
@@ -2584,17 +2581,11 @@ impl RnatwineApp {
             return;
         };
         let joined = spec.as_ref().map(AssemblySpec::sites_joined_across).unwrap_or_default();
-        let sig = format!(
-            "{}|{}|{:?}|{:?}",
-            f.dat.display(),
-            self.flags.loop_roles_default.as_str(),
-            f.roles,
-            joined
-        );
+        let sig = format!("{}|{}|{:?}|{:?}", f.dat.display(), "ask", f.roles, joined);
         if self.loops_sig.as_deref() == Some(sig.as_str()) {
             return;
         }
-        match rnatwine_run::session::loop_roles_joined(f, &self.flags, &joined) {
+        match rnatwine_run::session::loop_roles_joined(f, &joined) {
             Ok(l) => {
                 self.loops = l;
                 self.loops_error = None;

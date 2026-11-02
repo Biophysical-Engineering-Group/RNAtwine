@@ -7,11 +7,7 @@
 //! ([`CurlTerm::accumulate_analytic`]). A record whose reading is not determined - an axis whose
 //! sign or null direction is ill-conditioned ([`exact_axis_weighted`]), or a facing step or rung
 //! with no length perpendicular to it ([`facing_weight`]) - fades, C1, to its worst-case energy:
-//! a degenerate reading is a barrier, never an escape. Until 2026-10-17 it froze the axis per call
-//! and differenced the four flanking nucleotides, an approximation every result descended and
-//! where a relax stalled; that path is kept, as the Python computed it, under the opt-in flag
-//! `curl_frozen_axis` ([`CurlTerm::frozen_axis`], off in every shipped set), with the curl
-//! polish's exact difference ([`CurlTerm::consistent`]).
+//! a degenerate reading is a barrier, never an escape.
 //!
 //! Long-form notes: docs/term_reference.md
 
@@ -44,7 +40,7 @@ pub const MIN_AXIS_BP: usize = 8;
 /// Do not collapse other modules' stack-length floors to this value.
 pub const MIN_EXACT_MIDPOINTS: usize = 4;
 
-/// Default finite-difference step for the frozen-axis gradient, nm.
+/// Finite-difference step of a record whose axis the closed form cannot fit, nm.
 pub const CURL_FD_H: f64 = 1e-5;
 
 /// Maximum midpoint separation, nm, for two stacks to count as facing.
@@ -411,14 +407,6 @@ pub struct CurlTerm {
     /// Per-record stiffness factors, empty for all 1: set by
     /// [`crate::model::clasp::weights`] on a clasp's stems.
     pub weights: Vec<f64>,
-    /// Under [`Self::frozen_axis`], differentiate the true energy by central differences
-    /// instead of the frozen-axis energy: the curl polish only. False from [`Self::new`].
-    pub consistent: bool,
-    /// Descend the frozen-axis approximation the Python did (`curl_frozen_axis`, opt-in, off in
-    /// every shipped set): the axis fitted once per call and held while the four flanking
-    /// nucleotides are differenced. Not the energy's derivative. False from [`Self::new`]: the
-    /// gradient is [`Self::accumulate_analytic`].
-    pub frozen_axis: bool,
 }
 
 impl CurlTerm {
@@ -444,8 +432,6 @@ impl CurlTerm {
             n_nt: pos_built.len(),
             rest_deg,
             weights: Vec::new(),
-            consistent: false,
-            frozen_axis: false,
         }
     }
 
@@ -471,19 +457,6 @@ impl CurlTerm {
                 m.insert(x, ());
             }
             for &x in &r.axis_nt {
-                m.insert(x, ());
-            }
-        }
-        m.into_keys().collect()
-    }
-
-    /// The four flanking nucleotides per record — the only ones the frozen-axis
-    /// gradient differences.
-    #[must_use]
-    pub fn flank(&self) -> Vec<usize> {
-        let mut m: BTreeMap<usize, ()> = BTreeMap::new();
-        for r in &self.recs {
-            for x in [r.pair_a.0, r.pair_a.1, r.pair_b.0, r.pair_b.1] {
                 m.insert(x, ());
             }
         }
@@ -542,7 +515,7 @@ impl CurlTerm {
     /// Per-record energy for all records at once, against given axes and their weights
     /// ([`Self::priced`]); a record whose stack has no axis at all is priced at its worst case.
     ///
-    /// Both the frozen-axis gradient and any per-term gradient check difference this.
+    /// A per-term gradient check differences this.
     #[must_use]
     pub fn e_batch_weighted(&self, pos: &Positions, axes: &[Option<(Vec3, f64)>]) -> Vec<f64> {
         let mut out = vec![0.0; self.recs.len()];
@@ -603,63 +576,12 @@ impl CurlTerm {
         self.e_batch_weighted(pos, &axes).iter().sum()
     }
 
-    /// Energy and gradient: the energy's own derivative ([`Self::accumulate_analytic`]), or
-    /// under [`Self::frozen_axis`] the frozen-axis finite difference (or, polishing, the true
-    /// energy's central difference).
+    /// Energy and gradient: the energy's own derivative ([`Self::accumulate_analytic`]).
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() {
             return 0.0;
         }
-        if !self.frozen_axis {
-            return self.accumulate_analytic(pos, g);
-        }
-        if self.consistent {
-            return self.accumulate_consistent(pos, g);
-        }
-        self.accumulate_frozen(pos, g)
-    }
-
-    /// Energy and gradient by the frozen-axis finite difference (`curl_frozen_axis`).
-    ///
-    /// `h = 1e-5` (1e-6 cancels worse); batching double-counts a shared nucleotide's derivative across records by design - preserve this.
-    pub fn accumulate_frozen(&self, pos: &Positions, g: &mut [f64]) -> f64 {
-        let axes = self.axes_weighted(pos);
-        let e: f64 = self.e_batch_weighted(pos, &axes).iter().sum();
-        let h = self.h;
-        let mut pw = pos.clone();
-        for slot in 0..4 {
-            let idx: Vec<usize> = self
-                .recs
-                .iter()
-                .map(|r| match slot {
-                    0 => r.pair_a.0,
-                    1 => r.pair_a.1,
-                    2 => r.pair_b.0,
-                    _ => r.pair_b.1,
-                })
-                .collect();
-            for a in 0..3 {
-                // Save, perturb all of this slot's nucleotides, evaluate, restore.
-                let sav: Vec<f64> = idx.iter().map(|&i| pw.as_mut_slice()[i * 3 + a]).collect();
-                for (n, &i) in idx.iter().enumerate() {
-                    pw.as_mut_slice()[i * 3 + a] = sav[n] + h;
-                }
-                let ep = self.e_batch_weighted(&pw, &axes);
-                for (n, &i) in idx.iter().enumerate() {
-                    pw.as_mut_slice()[i * 3 + a] = sav[n] - h;
-                }
-                let em = self.e_batch_weighted(&pw, &axes);
-                for (n, &i) in idx.iter().enumerate() {
-                    pw.as_mut_slice()[i * 3 + a] = sav[n];
-                }
-                // Accumulate: a nucleotide appearing twice in this slot gets its
-                // derivative added twice.
-                for (n, &i) in idx.iter().enumerate() {
-                    g[i * 3 + a] += (ep[n] - em[n]) / (2.0 * h);
-                }
-            }
-        }
-        e
+        self.accumulate_analytic(pos, g)
     }
 
     /// The true energy and its exact gradient: per record, the axis refitted and the azimuth
@@ -834,35 +756,6 @@ impl CurlTerm {
         }
     }
 
-    /// The true energy's gradient: per record, central differences (step `h`) over every
-    /// nucleotide its energy reads, the four flanking ones and those its axis is fitted from.
-    /// About ten times the frozen-axis cost; run only by the curl polish.
-    pub fn accumulate_consistent(&self, pos: &Positions, g: &mut [f64]) -> f64 {
-        let h = self.h;
-        let mut pw = pos.clone();
-        let mut e = 0.0;
-        for (i, r) in self.recs.iter().enumerate() {
-            e += self.e_one(pos, i);
-            let mut nts = r.axis_nt.clone();
-            nts.extend([r.pair_a.0, r.pair_a.1, r.pair_b.0, r.pair_b.1]);
-            nts.sort_unstable();
-            nts.dedup();
-            for &x in &nts {
-                for a in 0..3 {
-                    let k = x * 3 + a;
-                    let s = pw.as_mut_slice()[k];
-                    pw.as_mut_slice()[k] = s + h;
-                    let ep = self.e_one(&pw, i);
-                    pw.as_mut_slice()[k] = s - h;
-                    let em = self.e_one(&pw, i);
-                    pw.as_mut_slice()[k] = s;
-                    g[k] += (ep - em) / (2.0 * h);
-                }
-            }
-        }
-        e
-    }
-
     /// Energy and gradient, allocating the gradient.
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
@@ -925,20 +818,6 @@ impl crate::solve::Term for CurlTerm {
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
-    }
-
-    fn clear_weights(&mut self) -> usize {
-        let n = self.weights.iter().filter(|&&w| w != 1.0).count();
-        self.weights.clear();
-        n
-    }
-
-    fn set_consistent_gradient(&mut self, on: bool) -> bool {
-        // Only the frozen-axis approximation has an exact mode to switch to; the analytic
-        // gradient already is the energy's.
-        let changed = self.frozen_axis && self.consistent != on && !self.recs.is_empty();
-        self.consistent = on;
-        changed
     }
 }
 

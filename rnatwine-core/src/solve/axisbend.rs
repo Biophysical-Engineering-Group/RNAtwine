@@ -26,7 +26,7 @@ pub const AXIS_BEND_EI: f64 = AXIS_BEND_LP_NM * KT_PN_NM;
 
 /// Per-step axis-bend stiffness, pN*nm/rad^2: `EI / h`, in the observable's coordinate.
 ///
-/// Divided by the squared observable gain, as [`crate::solve::curvature::K_CURV`] is.
+/// Divided by the squared observable gain ([`crate::solve::curvature::CURV_OBS_GAIN`]).
 pub const K_AXIS_BEND: f64 = (AXIS_BEND_EI / RISE_NM) / (CURV_OBS_GAIN * CURV_OBS_GAIN);
 
 /// The reduction the term reads the observable at, not configurable: rod energy is
@@ -34,16 +34,14 @@ pub const K_AXIS_BEND: f64 = (AXIS_BEND_EI / RISE_NM) / (CURV_OBS_GAIN * CURV_OB
 /// low-pass and would average away the local kinks this term prices.
 pub const AXIS_BEND_SCALE: CurvScale = CurvScale::PerStep;
 
-/// Stiffness scale of each stage the harmonic is softened through before the final relax,
-/// as [`crate::solve::curvature::CURV_RAMP_STAGES`]; the final relax runs at [`K_AXIS_BEND`]
-/// exactly.
+/// Stiffness scale of each stage the harmonic is softened through before the final relax; the
+/// final relax runs at [`K_AXIS_BEND`] exactly.
 pub const AXIS_BEND_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 
 /// Iteration cap of one ramp stage; a stage that hits it is reported, not retried.
 pub const AXIS_BEND_RAMP_STAGE_MAXITER: usize = 3000;
 
-/// What one axis-bend continuation stage did, mirroring
-/// [`crate::solve::curvature::CurvRampStage`].
+/// What one axis-bend continuation stage did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AxisBendRampStage {
     /// Multiplier on [`K_AXIS_BEND`] this stage ran at.
@@ -85,11 +83,15 @@ pub struct AxisBendTerm {
     /// `(window index in the offered set, built curvature deg/step)`.
     pub dropped: Vec<(usize, f64)>,
     /// `1 / onset^2`, rad^-2, for the progressive law; 0 keeps the harmonic one. Set from
-    /// [`crate::config::Flags::axis_bend_onset_deg`].
+    /// [`AXIS_BEND_ONSET_DEG`].
     pub onset_inv2: f64,
     /// Multiplier on the onset while it is phased in: `INFINITY` is harmonic, 1 the target law.
     pub onset_mul: f64,
 }
+
+/// Bend rate at which the axis-bend term starts to stiffen, degrees per step: the onset of
+/// the progressive law.
+pub const AXIS_BEND_ONSET_DEG: f64 = 2.2;
 
 /// Beyond this multiple of the onset the progressive law continues linearly at the slope it
 /// reached there (C1), so a window built far off cannot dominate the line search.
@@ -99,14 +101,14 @@ pub const AXIS_BEND_LINEAR_BEYOND: f64 = 3.0;
 /// stiffness ramp and before the final relax at the target onset.
 pub const AXIS_BEND_ONSET_PHASE_IN: [f64; 3] = [8.0, 4.0, 2.0];
 
-/// Built curvature above which a window is dropped rather than rested, degrees per step:
-/// the curvature wall's ceiling. No duplex step bends this far; such a reading straddles a
-/// junction or a splayed pair, and a harmonic resting there breaks the line search. The
-/// wall moves its onset instead ([`crate::solve::curvature::CurvatureTerm::exempt`]).
+/// Built curvature above which a window is dropped rather than rested, degrees per step
+/// ([`crate::solve::curvature::CURV_CEILING_DEG`]). No duplex step bends this far; such a
+/// reading straddles a junction or a splayed pair, and a harmonic resting there breaks the
+/// line search.
 pub const AXIS_BEND_BUILT_MAX_DEG: f64 = crate::solve::curvature::CURV_CEILING_DEG;
 
 /// Built curvature below which a window rests at ZERO rather than at its built reading,
-/// degrees per step: the curvature wall's roughness threshold.
+/// degrees per step ([`crate::solve::curvature::CURV_THRESHOLD_DEG`]).
 ///
 /// Load-bearing numerically: the observable is an UNSIGNED magnitude, so
 /// `(kappa - kappa_rest)^2` is smooth at `kappa = 0` only when `kappa_rest = 0`; any nonzero
@@ -115,8 +117,7 @@ pub const AXIS_BEND_REST_FLOOR_DEG: f64 = crate::solve::curvature::CURV_THRESHOL
 
 impl AxisBendTerm {
     /// Build over `segments`, resting each window at its built curvature, not zero: where a
-    /// design draws a bend, a zero rest would fight the input, and it would duplicate the
-    /// curvature wall (a config asking for both is refused).
+    /// design draws a bend, a zero rest would fight the input.
     #[must_use]
     pub fn new(
         n_nt: usize,
@@ -237,7 +238,7 @@ impl AxisBendTerm {
         }
     }
 
-    /// Windows at a conditioning barrier ([`crate::solve::barrier`]), as the curvature wall's.
+    /// Windows at a conditioning barrier ([`crate::solve::barrier`]).
     #[must_use]
     pub fn barrier(&self, pos: &Positions) -> Option<crate::solve::barrier::BarrierCount> {
         crate::solve::curvature::window_barrier("axis_bend", &self.windows, pos)

@@ -1,7 +1,7 @@
 //! Small linear algebra helpers on top of `rnatwine_core::linalg`.
 
 use rnatwine_core::geom::{dot, norm, sub, Vec3};
-use rnatwine_core::linalg::{cross, mat_vec, normalized, Mat3};
+use rnatwine_core::linalg::{cross, mat_vec, Mat3};
 
 /// Rotation matrix of a rotation vector (axis * angle, radians).
 ///
@@ -88,18 +88,6 @@ pub fn rotation_between(a: Vec3, b: Vec3) -> Mat3 {
 #[must_use]
 pub fn eye() -> Mat3 {
     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-}
-
-/// Rodrigues rotation of `v` about `axis` (through the origin) by `theta` radians.
-#[must_use]
-pub fn rotate_about(v: Vec3, axis: Vec3, theta: f64) -> Vec3 {
-    let Some(a) = normalized(axis, 1e-12) else {
-        return v;
-    };
-    let (c, s) = (theta.cos(), theta.sin());
-    let x = cross(a, v);
-    let d = dot(a, v) * (1.0 - c);
-    [v[0] * c + x[0] * s + a[0] * d, v[1] * c + x[1] * s + a[1] * d, v[2] * c + x[2] * s + a[2] * d]
 }
 
 /// A point at `rad` from `pivot` and `bond` from `tgt`, and whether it is exact.

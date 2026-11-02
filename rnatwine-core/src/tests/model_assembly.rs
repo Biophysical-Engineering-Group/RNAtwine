@@ -176,36 +176,13 @@ fn copy_zero_keeps_the_designs_own_coordinates() {
 }
 
 #[test]
-fn a_placed_join_sits_at_the_motif_separation_and_the_closing_one_is_only_measured() {
-    // The construction's defining property: a join it USED holds its two halves at the
-    // motif's own rung, and the one it did not use is left wherever the path put it.
+fn every_join_of_a_ring_places_a_copy_and_none_is_left_to_measure() {
+    // Each copy is placed by every join it has with copies already placed, so the ring's
+    // closing join seats its copy too and no join is left over to measure.
     let base = fixture();
     let (_, plan) = replicate(&base, &ring(5), PlacementOptions::default()).expect("a ring");
-    assert_eq!(plan.closure.len(), 1, "a five-ring closes on exactly one join");
-    let c = &plan.closure[0];
-    assert!(
-        (plan.placed_rung_nm - c.target_rung_nm).abs() < 0.25,
-        "the placed joins rest at {:.3} nm, not the motif's {:.3}",
-        plan.placed_rung_nm,
-        c.target_rung_nm
-    );
-    assert!(
-        c.mean_rung_nm.is_finite() && c.rmsd_nm.is_finite() && c.turn_deg.is_finite(),
-        "the closure residual must be a number: {c:?}"
-    );
-}
-
-#[test]
-fn placing_by_all_joins_seats_the_ring_closing_copy_by_both_of_its_joins() {
-    // Without it the walk places each copy from ONE neighbour and the ring's last join is
-    // only measured. With it the last copy is fitted to its joins with BOTH placed
-    // neighbours at once, so every join places a copy and none is left to measure.
-    let base = fixture();
-    let old = replicate(&base, &ring(5), PlacementOptions::default()).expect("a ring").1;
-    let all = PlacementOptions { place_all_joins: true, ..PlacementOptions::default() };
-    let new = replicate(&base, &ring(5), all).expect("a ring").1;
-    assert_eq!(old.closure.len(), 1, "the earlier rule measures the closing join");
-    assert!(new.closure.is_empty(), "every join places a copy: {:?}", new.closure);
+    assert!(plan.closure.is_empty(), "every join places a copy: {:?}", plan.closure);
+    assert!(plan.placed_rung_nm.is_finite());
 }
 
 #[test]
@@ -647,34 +624,6 @@ fn palindromic_tile_arm(arm: &str) -> CaseInputs {
 }
 
 #[test]
-fn a_join_on_a_palindromic_half_declaration_is_refused_without_the_flag() {
-    // The refusal is the pre-existing behaviour, and it is what made a set of identical
-    // connectors unassemblable: there is no reverse half to pair.
-    let spec = AssemblySpec {
-        copies: 2,
-        joins: vec![Join {
-            a: JoinSite { copy: 0, site: "p1".into() },
-            b: JoinSite { copy: 1, site: "p1".into() },
-        }],
-        lattice: None,
-        pivots: Vec::new(),
-        per_copy: Vec::new(),
-    };
-    let popts = PlacementOptions {
-        expand: false,
-        palindromic_sites: false,
-        join_duplex: true,
-        place_all_joins: false,
-        lattice_template: None,
-        isomer_other: "",
-        ..PlacementOptions::default()
-    };
-    let err = replicate(&palindromic_tile(), &spec, popts).expect_err("must refuse");
-    let msg = format!("{err}");
-    assert!(msg.contains("does not declare"), "unexpected refusal: {msg}");
-}
-
-#[test]
 fn an_inverted_palindromic_cap_takes_the_duplex_register_by_default() {
     // Flanks 1/2: the shorter flank is 5'. An inverted cap does not stack coaxially, so it
     // takes linker + ideal duplex + linker without the override flag. Choosing by length
@@ -736,9 +685,7 @@ fn self_join_p1() -> AssemblySpec {
 fn register_opts(join_duplex: bool) -> PlacementOptions<'static> {
     PlacementOptions {
         expand: false,
-        palindromic_sites: true,
         join_duplex,
-        place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
         ..PlacementOptions::default()
@@ -759,9 +706,7 @@ fn a_palindromic_site_pairs_its_core_only_and_gets_a_duplex_register() {
     };
     let popts = PlacementOptions {
         expand: false,
-        palindromic_sites: true,
         join_duplex: true,
-        place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
         ..PlacementOptions::default()
@@ -804,9 +749,7 @@ fn a_branch_point_may_carry_a_join_on_every_arm() {
     };
     let popts = PlacementOptions {
         expand: false,
-        palindromic_sites: true,
         join_duplex: true,
-        place_all_joins: false,
         lattice_template: None,
         isomer_other: "",
         ..PlacementOptions::default()
@@ -1011,14 +954,13 @@ fn a_belt_turns_copy_0_about_the_join_screw_axis_with_no_rise() {
         let v = sub(p, c);
         norm(sub(v, scale(u, dot(v, u))))
     };
-    for want in [BeltRadius::Fit, BeltRadius::Set(7.5), BeltRadius::Chord] {
+    for want in [BeltRadius::Fit, BeltRadius::Chord] {
         let (belt, info) = belt_poses(&pos, &poses, 3, want).expect("a belt");
         assert!((info.join_turn_deg - 142.0).abs() < 1e-9, "turn {}", info.join_turn_deg);
         assert!((info.join_rise_nm + 4.0).abs() < 1e-9, "rise {}", info.join_rise_nm);
         assert_eq!(info.radius, want);
         let r = match want {
             BeltRadius::Fit => info.natural_radius_nm,
-            BeltRadius::Set(r) => r,
             BeltRadius::Chord => info.chord_radius_nm,
         };
         assert!((info.radius_nm - r).abs() < 1e-12);
@@ -1770,35 +1712,4 @@ fn an_assembly_reports_the_contacts_inside_one_copy_beside_its_start_overlap() {
         Some(0..c.pos_built.len() / 2),
     );
     assert_eq!(n == 0, lines[tile_at.unwrap()].contains("no hard contact"), "{lines:?}");
-}
-
-/// [`fixture`] with one declared loop `"x"` of six pairs (0-5 with 14-19), the length the
-/// six-pair KL entry describes, and the same two stem pairs.
-fn fixture_six() -> CaseInputs {
-    let mut f = fixture();
-    let x = KissingLoop::from_ranges("x", (0, 5), (14, 19), -10.0, 1.0);
-    let mut pairs: Vec<(usize, usize)> = vec![(7, 12), (8, 11)];
-    pairs.extend(x.pairs.iter().map(|&(a, b)| (a.min(b), a.max(b))));
-    pairs.sort_unstable();
-    f.pairs = pairs;
-    f.pkf.kissing_loops = vec![x];
-    f
-}
-
-#[test]
-fn a_six_pair_join_is_placed_on_the_kl_template_its_cage_rests_on() {
-    // The placement fits each copy onto the partner half of the join's motif: under
-    // `kl_template` the same geometry the build cages the loop on, so a copy starts where the
-    // cage holds it (the tilted template by default, the deposited one under its legacy value).
-    use crate::model::kl_library::KlTemplate;
-    let base = fixture_six();
-    let target = |t: KlTemplate| {
-        let popts = PlacementOptions { kl_template: t, ..PlacementOptions::default() };
-        let (_, plan) = replicate(&base, &ring(5), popts).expect("a ring");
-        assert_eq!(plan.closure.len(), 1, "a five-ring closes on exactly one join");
-        plan.closure[0].target_rung_nm
-    };
-    assert_eq!(PlacementOptions::default().kl_template, KlTemplate::Tilted);
-    assert_eq!(target(KlTemplate::Tilted), crate::model::kl_motif::rung_nm_tilted());
-    assert_eq!(target(KlTemplate::Deposit), crate::model::kl_motif::rung_nm());
 }

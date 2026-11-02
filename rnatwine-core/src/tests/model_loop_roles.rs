@@ -1,8 +1,8 @@
 use super::*;
 
-/// A loop under the `"drawn"` rule: at its default unless `role` differs (given).
+/// A loop at the role it is built with where nothing is solved, unless `role` differs (given).
 fn info(key: &str, drawn_nm: f64, role: Role) -> LoopInfo {
-    let default = default_role(LoopRoleDefault::Drawn, drawn_nm, false);
+    let default = Some(provisional_role(drawn_nm));
     LoopInfo {
         key: key.into(),
         bp: 6,
@@ -15,7 +15,7 @@ fn info(key: &str, drawn_nm: f64, role: Role) -> LoopInfo {
     }
 }
 
-/// A loop the `"ask"` rule leaves undecided: no default, the provisional role in force.
+/// A loop the default leaves undecided: no default, the provisional role in force.
 fn undecided_info(key: &str, drawn_nm: f64) -> LoopInfo {
     LoopInfo {
         key: key.into(),
@@ -30,43 +30,20 @@ fn undecided_info(key: &str, drawn_nm: f64) -> LoopInfo {
 }
 
 #[test]
-fn the_drawn_rule_opens_only_loops_drawn_wide_apart() {
-    for joined in [false, true] {
-        assert_eq!(default_role(LoopRoleDefault::Drawn, 0.6, joined), Some(Role::Close));
-        assert_eq!(
-            default_role(LoopRoleDefault::Drawn, 9.7, joined),
-            Some(Role::Close),
-            "a loop drawn under the cutoff closes, joined or not"
-        );
-        assert_eq!(
-            default_role(LoopRoleDefault::Drawn, 12.2, joined),
-            Some(Role::Open),
-            "a loop drawn past the cutoff opens"
-        );
-        assert_eq!(
-            default_role(LoopRoleDefault::Close, 150.0, joined),
-            Some(Role::Close),
-            "legacy closes every loop"
-        );
-    }
-}
-
-#[test]
-fn the_ask_rule_closes_up_to_the_clasp_joins_what_the_run_joins_and_asks_for_the_rest() {
-    let ask = LoopRoleDefault::Ask;
+fn the_default_closes_up_to_the_clasp_joins_what_the_run_joins_and_asks_for_the_rest() {
     assert_eq!(CLOSE_LOOP_NM, 4.15);
     // drawn closed, and the deposited barrel tile's clasp at 4.148 nm: close, joined or not
     for d in [0.6, 4.148, 4.15] {
-        assert_eq!(default_role(ask, d, false), Some(Role::Close), "{d} nm");
-        assert_eq!(default_role(ask, d, true), Some(Role::Close), "{d} nm joined");
+        assert_eq!(default_role(d, false), Some(Role::Close), "{d} nm");
+        assert_eq!(default_role(d, true), Some(Role::Close), "{d} nm joined");
     }
     // wider: a join when the run joins it across copies, otherwise no role
     for d in [4.151, 9.644, 9.912, 12.2, 150.0] {
-        assert_eq!(default_role(ask, d, true), Some(Role::Join), "{d} nm joined");
-        assert_eq!(default_role(ask, d, false), None, "{d} nm alone");
+        assert_eq!(default_role(d, true), Some(Role::Join), "{d} nm joined");
+        assert_eq!(default_role(d, false), None, "{d} nm alone");
     }
     // a loop whose halves could not be measured is asked about, never closed silently
-    assert_eq!(default_role(ask, f64::NAN, false), None);
+    assert_eq!(default_role(f64::NAN, false), None);
 }
 
 #[test]

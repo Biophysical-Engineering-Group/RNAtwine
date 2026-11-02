@@ -1,6 +1,5 @@
 //! Domains as rigid bodies with a per-stack bend on top: six parameters per domain, two per
-//! helical stack, three per unpaired nucleotide left loose; ungrouped, eight per stack (the
-//! bending polish). The bend parameters are a Cartesian vector in degrees of TOTAL stack
+//! helical stack, three per unpaired nucleotide left loose. The bend parameters are a Cartesian vector in degrees of TOTAL stack
 //! bend. Each stack's vector passes through [`bounded_bend`], a soft-knee limiter that keeps
 //! its direction, leaves it exact below [`DRIVE_BEND_KNEE`] of the limit and saturates it
 //! smoothly at [`DRIVE_BEND_LIMIT_DEG_PER_BP`], past which the map no longer gives a helix
@@ -99,8 +98,7 @@ pub type Eval<'e> = dyn FnMut(&Positions) -> (f64, Vec<f64>) + 'e;
 /// Domains rigid, stacks bendable, loose nucleotides free.
 ///
 /// Parameter layout: `6 * n_dom` (rotation in radians, translation in nm), `2 * n_stack`
-/// (bend vector, degrees), `3 * n_loose` (nm), then `6 * n_copy` for an assembled copy
-/// partition: a rigid motion of each whole copy, applied on top of its domains.
+/// (bend vector, degrees), then `3 * n_loose` (nm).
 #[derive(Debug, Clone)]
 pub struct DomainBendModel {
     pub elastic: ElasticModel,
@@ -116,11 +114,6 @@ pub struct DomainBendModel {
     dcen: Vec<Vec3>,
     /// Unpaired nucleotides bound to a domain, as `(nucleotide, domain)`.
     bound: Vec<(usize, usize)>,
-    /// Which copy each nucleotide belongs to, or `usize::MAX` for none. Empty when the
-    /// model carries no copy partition.
-    copy_of: Vec<usize>,
-    /// Centroid of each copy's built coordinates, nm — what its rotation turns about.
-    ccen: Vec<Vec3>,
 }
 
 impl DomainBendModel {
@@ -148,16 +141,10 @@ impl DomainBendModel {
         self.bound.len()
     }
 
-    /// Copies carrying six rigid parameters of their own. `0` without a partition.
-    #[must_use]
-    pub fn n_copy(&self) -> usize {
-        self.ccen.len()
-    }
-
     /// Length of the reduced parameter vector.
     #[must_use]
     pub fn n_param(&self) -> usize {
-        6 * self.n_dom() + 2 * self.n_stack() + 3 * self.n_loose() + 6 * self.n_copy()
+        6 * self.n_dom() + 2 * self.n_stack() + 3 * self.n_loose()
     }
 
     /// Offset of the bend block in the parameter vector.
@@ -170,24 +157,6 @@ impl DomainBendModel {
     #[must_use]
     pub fn loose_offset(&self) -> usize {
         6 * self.n_dom() + 2 * self.n_stack()
-    }
-
-    /// Offset of the copy block. Equal to [`Self::n_param`] when there is none.
-    #[must_use]
-    pub fn copy_offset(&self) -> usize {
-        self.loose_offset() + 3 * self.n_loose()
-    }
-
-    /// The copy transform `c` carries at `q`, as a rotation about the copy's centroid and
-    /// a translation. The identity for a model with no copy block.
-    fn copy_pose(&self, c: usize, q: &[f64]) -> (Mat3, Vec3) {
-        let o = self.copy_offset() + 6 * c;
-        (so3_exp([q[o], q[o + 1], q[o + 2]]), [q[o + 3], q[o + 4], q[o + 5]])
-    }
-
-    /// Where copy `c`'s transform sends a point its domains put at `p`.
-    fn copy_map(&self, c: usize, r: &Mat3, t: Vec3, p: Vec3) -> Vec3 {
-        add(add(mat_vec(r, sub(p, self.ccen[c])), self.ccen[c]), t)
     }
 
     /// The zero parameter vector - the built pose, exactly.
@@ -234,45 +203,7 @@ impl DomainBendModel {
                 *v = inv;
             }
         }
-        // A copy's rotation takes the same lever-arm rule over the copy's nucleotides, and both
-        // its blocks are divided by the copy's domain count: one copy parameter stands for that
-        // many domain parameters and its gradient is their sum.
-        let co = self.copy_offset();
-        let per_copy = self.domains_per_copy();
-        for c in 0..self.n_copy() {
-            let lever = self.copy_nt(c).iter().fold(0.0_f64, |m, &nt| {
-                m.max(crate::geom::norm(sub(self.pos0.row(nt), self.ccen[c])))
-            });
-            let share = 1.0 / per_copy[c].max(1) as f64;
-            let inv = share / lever.max(DOMAIN_LEVER_FLOOR_NM);
-            for v in &mut s[co + 6 * c..co + 6 * c + 3] {
-                *v = inv;
-            }
-            for v in &mut s[co + 6 * c + 3..co + 6 * c + 6] {
-                *v = share;
-            }
-        }
         s
-    }
-
-    /// How many domains each copy carries. A domain is counted for the copy its first
-    /// nucleotide belongs to; the partition is contiguous, so no domain spans two copies.
-    fn domains_per_copy(&self) -> Vec<usize> {
-        let mut n = vec![0usize; self.n_copy()];
-        for g in &self.groups {
-            let Some(&nt) = g.first().and_then(|&k| self.stacks[k].idx.first()) else { continue };
-            if let Some(&c) = self.copy_of.get(nt) {
-                if c < n.len() {
-                    n[c] += 1;
-                }
-            }
-        }
-        n
-    }
-
-    /// Nucleotides of one copy.
-    fn copy_nt(&self, c: usize) -> Vec<usize> {
-        self.copy_of.iter().enumerate().filter(|(_, &k)| k == c).map(|(i, _)| i).collect()
     }
 
     /// Largest lever arm of one domain, nm - the radius its rotations are scaled by.
@@ -308,23 +239,6 @@ impl DomainBendModel {
     /// Assemble full nucleotide coordinates from the reduced parameters.
     #[must_use]
     pub fn positions(&self, q: &[f64]) -> Positions {
-        let mut pos = self.layout(q);
-        // Last, and on top of everything the domains, bends and loose nucleotides did:
-        // the copy block moves a whole copy of an assembly as one body.
-        for c in 0..self.n_copy() {
-            let (r, t) = self.copy_pose(c, q);
-            for (nt, &k) in self.copy_of.iter().enumerate() {
-                if k == c {
-                    pos.set_row(nt, self.copy_map(c, &r, t, pos.row(nt)));
-                }
-            }
-        }
-        pos
-    }
-
-    /// Nucleotide coordinates before any copy block moves them; the copy gradient's lever arms
-    /// are measured from this geometry.
-    fn layout(&self, q: &[f64]) -> Positions {
         let mut pos = self.pos0.clone();
         for d in 0..self.n_dom() {
             let w = [q[6 * d], q[6 * d + 1], q[6 * d + 2]];
@@ -360,17 +274,17 @@ impl DomainBendModel {
     /// Energy and its gradient with respect to the reduced parameters: analytic except the bend
     /// map's own Jacobian, central differences over [`bending::bend_core`].
     pub fn energy_gradient(&mut self, q: &[f64]) -> (f64, Vec<f64>) {
-        let (pre, pos) = self.cartesian(q);
+        let pos = self.positions(q);
         let (e, gc) = self.elastic.energy_gradient(&pos);
-        (e, self.reduce(q, &pre, gc))
+        (e, self.reduce(q, gc))
     }
 
     /// [`Self::energy_gradient`] with the elastic model's energy and Cartesian gradient taken
     /// from `eval` ([`Self::with_evaluator`]'s): the same arithmetic on the same values.
     pub fn energy_gradient_via(&self, q: &[f64], eval: &mut Eval<'_>) -> (f64, Vec<f64>) {
-        let (pre, pos) = self.cartesian(q);
+        let pos = self.positions(q);
         let (e, gc) = eval(&pos);
-        (e, self.reduce(q, &pre, gc))
+        (e, self.reduce(q, gc))
     }
 
     /// Run `f` with this model and an evaluation of its elastic model
@@ -395,66 +309,10 @@ impl DomainBendModel {
         out
     }
 
-    /// The layout at `q` before the copy poses (`pre`) and after them (`pos`, the positions
-    /// the elastic model is evaluated at); both the same without a copy block.
-    fn cartesian(&self, q: &[f64]) -> (Positions, Positions) {
-        let pre = self.layout(q);
-        let pos = if self.n_copy() == 0 {
-            pre.clone()
-        } else {
-            let mut p = pre.clone();
-            for c in 0..self.n_copy() {
-                let (r, t) = self.copy_pose(c, q);
-                for (nt, &k) in self.copy_of.iter().enumerate() {
-                    if k == c {
-                        p.set_row(nt, self.copy_map(c, &r, t, pre.row(nt)));
-                    }
-                }
-            }
-            p
-        };
-        (pre, pos)
-    }
-
     /// The gradient with respect to the reduced parameters at `q`, from the Cartesian one `gc`
-    /// at [`Self::cartesian`]'s positions, whose pre-copy layout is `pre`.
-    fn reduce(&self, q: &[f64], pre: &Positions, gc: Vec<f64>) -> Vec<f64> {
+    /// at [`Self::positions`]'s positions.
+    fn reduce(&self, q: &[f64], gc: Vec<f64>) -> Vec<f64> {
         let mut g = vec![0.0; self.n_param()];
-        // The copy block first, from the Cartesian gradient and the lever arms of the geometry it
-        // moved; then that gradient pulled back through each copy's rotation for every block below.
-        // Both are identities without a copy block.
-        let co = self.copy_offset();
-        let gc = if self.n_copy() == 0 {
-            gc
-        } else {
-            let mut pulled = gc.clone();
-            for c in 0..self.n_copy() {
-                let (r, _) = self.copy_pose(c, q);
-                let w = [q[co + 6 * c], q[co + 6 * c + 1], q[co + 6 * c + 2]];
-                let jr = so3_right_jacobian(w);
-                let (mut acc_rot, mut acc_tra) = ([0.0_f64; 3], [0.0_f64; 3]);
-                for (nt, &k) in self.copy_of.iter().enumerate() {
-                    if k != c {
-                        continue;
-                    }
-                    let fk = [gc[3 * nt], gc[3 * nt + 1], gc[3 * nt + 2]];
-                    // R^T applied to the Cartesian gradient: the quantity the copy
-                    // rotation contracts against, and the gradient with respect to the
-                    // pre-copy coordinates every other block is written in.
-                    let rtf = crate::linalg::vec_mat(fk, &r);
-                    let lev = cross(sub(pre.row(nt), self.ccen[c]), rtf);
-                    for a in 0..3 {
-                        acc_rot[a] += lev[a];
-                        acc_tra[a] += fk[a];
-                        pulled[3 * nt + a] = rtf[a];
-                    }
-                }
-                let rot = mat_vec(&transpose(&jr), acc_rot);
-                g[co + 6 * c..co + 6 * c + 3].copy_from_slice(&rot);
-                g[co + 6 * c + 3..co + 6 * c + 6].copy_from_slice(&acc_tra);
-            }
-            pulled
-        };
         let bo = self.bend_offset();
         for d in 0..self.n_dom() {
             let w = [q[6 * d], q[6 * d + 1], q[6 * d + 2]];
@@ -565,7 +423,7 @@ pub struct BendShape {
 }
 
 /// One [`Stack`] per segment: its helix fit, canonical bend setup and centroid. Shared by
-/// both constructors, so they never differ in the bend map.
+/// the constructor and the tests.
 fn build_stacks(segments: &[Vec<(usize, usize)>], pos0: &Positions) -> crate::Result<Vec<Stack>> {
     let p = helixfit::HelixParams::default();
     let mut stacks: Vec<Stack> = Vec::with_capacity(segments.len());
@@ -598,45 +456,8 @@ fn build_stacks(segments: &[Vec<(usize, usize)>], pos0: &Positions) -> crate::Re
     Ok(stacks)
 }
 
-/// Build the reduced model with each stack its own body and every unpaired nucleotide free:
-/// the per-stack limit of [`build_domain_bend`], never above its energy at the same
-/// coordinates, the bend anchored on the stack's built centroid.
-///
-/// # Errors
-/// Propagates the helix fit and bend setup.
-pub fn build_bendable(
-    elastic: ElasticModel,
-    segments: &[Vec<(usize, usize)>],
-    pos0: &Positions,
-) -> crate::Result<DomainBendModel> {
-    let stacks = build_stacks(segments, pos0)?;
-    let groups: Vec<Vec<usize>> = (0..stacks.len()).map(|k| vec![k]).collect();
-    let dcen: Vec<Vec3> = stacks.iter().map(|s| s.cen).collect();
-    let mut held = vec![false; pos0.len()];
-    for s in &stacks {
-        for &i in &s.idx {
-            held[i] = true;
-        }
-    }
-    let loose: Vec<usize> = (0..pos0.len()).filter(|&i| !held[i]).collect();
-    Ok(DomainBendModel {
-        elastic,
-        pos0: pos0.clone(),
-        groups,
-        loose,
-        stacks,
-        dcen,
-        bound: Vec::new(),
-        // The polish is per stack and carries no copy block: a whole-copy motion is
-        // already reachable there, since every stack of a copy has its own six parameters.
-        copy_of: Vec::new(),
-        ccen: Vec::new(),
-    })
-}
-
 /// Build the reduced model: stacks from `segments`, domains from `groups` (which must index
-/// the SAME `segments`); unpaired nucleotides join the domain their backbone reaches, and each
-/// `copies` entry adds six rigid parameters.
+/// the SAME `segments`); unpaired nucleotides join the domain their backbone reaches.
 ///
 /// # Errors
 /// Propagates the helix fit and bend setup, which fail on a degenerate stack.
@@ -649,7 +470,6 @@ pub fn build_domain_bend(
     edges: &[(usize, usize)],
     edge_class: &[crate::io::elastic_build::EdgeClass],
     travelling_nt: &std::collections::BTreeSet<usize>,
-    copies: &[Vec<usize>],
 ) -> crate::Result<(DomainBendModel, AttachReport)> {
     let stacks = build_stacks(segments, pos0)?;
     // Every stack belongs to exactly one domain; one not named by `groups` becomes a
@@ -713,48 +533,10 @@ pub fn build_domain_bend(
             }
         }
     }
-    // A copy names its own nucleotides, so the partition is read straight off the list; a
-    // nucleotide no entry names keeps `usize::MAX` and no copy moves it.
-    let mut copy_of = vec![usize::MAX; pos0.len()];
-    let mut ccen: Vec<Vec3> = Vec::with_capacity(copies.len());
-    for (c, ids) in copies.iter().enumerate() {
-        for &nt in ids {
-            copy_of[nt] = c;
-        }
-        ccen.push(crate::linalg::mean(&ids.iter().map(|&nt| pos0.row(nt)).collect::<Vec<_>>()));
-    }
-    if copies.is_empty() {
-        copy_of.clear();
-    }
     Ok((
-        DomainBendModel {
-            elastic,
-            pos0: pos0.clone(),
-            groups: gs,
-            loose,
-            stacks,
-            dcen,
-            bound,
-            copy_of,
-            ccen,
-        },
+        DomainBendModel { elastic, pos0: pos0.clone(), groups: gs, loose, stacks, dcen, bound },
         rep,
     ))
-}
-
-/// Minimise over the reduced parameters, returning the iterate as well. The bend block has
-/// no box bound ([`DomainBendModel::shape`] reports isometry). With `precondition` the
-/// solve runs in `z = q / scales`; the returned iterate is in `q` and the reported gradient
-/// norm is the unscaled one.
-pub fn relax_dombend_q(
-    model: &mut DomainBendModel,
-    q_init: Option<&[f64]>,
-    gtol: f64,
-    maxiter: usize,
-    precondition: bool,
-) -> (RelaxResult, Vec<f64>) {
-    relax_dombend_q_observed(model, q_init, gtol, maxiter, precondition, &mut lbfgs::NoObserver)
-        .expect("NoObserver cannot cancel; see lbfgs::Outcome")
 }
 
 /// Hands an outer observer each iterate of a reduced solve as positions, built only when it
@@ -796,18 +578,21 @@ impl lbfgs::Observer for Forward<'_, '_> {
     }
 }
 
-/// [`relax_dombend_q`] reporting to `outer`, which sees the iterate as positions; `None`
-/// when `outer` stopped it (no result, as [`lbfgs::Outcome::Cancelled`]).
+/// Minimise over the reduced parameters, returning the iterate as well, reporting to `outer`,
+/// which sees the iterate as positions; `None` when `outer` stopped it (no result, as
+/// [`lbfgs::Outcome::Cancelled`]). The bend block has no box bound
+/// ([`DomainBendModel::shape`] reports isometry). The solve runs preconditioned, in
+/// `z = q / scales` ([`DomainBendModel::domain_scales`]); the returned iterate is in `q` and
+/// the reported gradient norm is the unscaled one.
 pub fn relax_dombend_q_observed(
     model: &mut DomainBendModel,
     q_init: Option<&[f64]>,
     gtol: f64,
     maxiter: usize,
-    precondition: bool,
     outer: &mut dyn lbfgs::Observer,
 ) -> Option<(RelaxResult, Vec<f64>)> {
     let q0 = q_init.map_or_else(|| model.zero_params(), <[f64]>::to_vec);
-    let s = if precondition { model.domain_scales() } else { vec![1.0; model.n_param()] };
+    let s = model.domain_scales();
     let z0: Vec<f64> = q0.iter().zip(&s).map(|(q, s)| q / s).collect();
     let opt = Options {
         gtol,
@@ -869,8 +654,8 @@ pub fn relax_dombend_q_observed(
     })
 }
 
-/// Iteration cap of one stage of the domain-bend drive when a config sets none: a cap, not
-/// a target, as [`crate::solve::rigid::RIGID_STAGE_MAXITER`].
+/// Iteration cap of one stage of the domain-bend drive: a cap, not a target, since upstream
+/// runs each stage to its own solver termination.
 pub const DOM_BEND_MAXITER: usize = 400_000;
 
 /// Iterations between two progress tests inside a stage. The test watches in flight (an
@@ -988,11 +773,6 @@ pub struct BendStageReport {
     pub grad_blocks_built: [f64; 4],
     /// The same four norms after the scales are applied.
     pub grad_blocks_scaled: [f64; 4],
-    /// Copies carrying six rigid parameters of their own; `0` without a copy partition.
-    pub n_copy: usize,
-    /// Copy-block reduced gradient infinity norm at the BUILT pose,
-    /// `[rot, tra, rot_scaled, tra_scaled]`.
-    pub grad_copy_built: [f64; 4],
     /// `|S g_q|_2 / |g_cart|_2` at the built geometry: how much of the Cartesian descent
     /// available there lies along the collective coordinates, on a common nm footing.
     /// A trajectory quantity, not a design label - see `docs/term_reference.md`.
@@ -1046,25 +826,6 @@ impl BendStageReport {
                 self.descent_fraction_built
             ),
         ];
-        if self.n_copy > 0 {
-            // The spread is recomputed with the copy block in it: a block the
-            // preconditioner leaves decades from the others is the conditioning the
-            // drive then spends its line searches on.
-            let with =
-                |b: [f64; 4], rot: f64, tra: f64| spread(&[b[0], b[1], b[2], b[3], rot, tra]);
-            out.push(format!(
-                "copy block        {} copy/copies, 6 parameters each; |g|_inf at built  rot \
-                 {:.3e} -> {:.3e} | tra {:.3e} -> {:.3e}  (block spread including it {:.2e} \
-                 -> {:.2e})",
-                self.n_copy,
-                self.grad_copy_built[0],
-                self.grad_copy_built[2],
-                self.grad_copy_built[1],
-                self.grad_copy_built[3],
-                with(self.grad_blocks_built, self.grad_copy_built[0], self.grad_copy_built[1]),
-                with(self.grad_blocks_scaled, self.grad_copy_built[2], self.grad_copy_built[3])
-            ));
-        }
         out.push(format!("pose at built     {}", self.pose_built.compact()));
         for s in &self.stages {
             out.push(format!(
@@ -1232,13 +993,11 @@ fn run_stage(
     maxiter: usize,
     block: usize,
     stall_frac: f64,
-    precondition: bool,
     outer: &mut dyn lbfgs::Observer,
 ) -> Option<StageRun> {
     let gtol = Options::default().gtol;
     if !(block > 0 && stall_frac > 0.0 && block < maxiter) {
-        let (res, q) =
-            relax_dombend_q_observed(dm, Some(q_in), gtol, maxiter, precondition, outer)?;
+        let (res, q) = relax_dombend_q_observed(dm, Some(q_in), gtol, maxiter, outer)?;
         let exit = if res.n_iter >= maxiter { StageExit::Cap } else { StageExit::Solver };
         return Some(StageRun {
             res,
@@ -1250,7 +1009,7 @@ fn run_stage(
         });
     }
     let q0 = q_in.to_vec();
-    let s = if precondition { dm.domain_scales() } else { vec![1.0; dm.n_param()] };
+    let s = dm.domain_scales();
     let z0: Vec<f64> = q0.iter().zip(&s).map(|(q, s)| q / s).collect();
     let opt = Options {
         gtol,
@@ -1379,8 +1138,7 @@ fn descent_fraction(model: &DomainBendModel, q: &[f64], eval: &mut Eval<'_>) -> 
 /// stack bend, loose nucleotide. `scales` is applied componentwise first, so passing all
 /// ones gives the unscaled reading.
 fn grad_blocks(model: &mut DomainBendModel, q: &[f64], scales: &[f64]) -> [f64; 4] {
-    let (nd, bo, lo, co) =
-        (model.n_dom(), model.bend_offset(), model.loose_offset(), model.copy_offset());
+    let (nd, bo, lo) = (model.n_dom(), model.bend_offset(), model.loose_offset());
     let g: Vec<f64> = model.energy_gradient(q).1.iter().zip(scales).map(|(g, s)| g * s).collect();
     let inf = |s: &[f64]| s.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     let mut out = [0.0_f64; 4];
@@ -1389,29 +1147,16 @@ fn grad_blocks(model: &mut DomainBendModel, q: &[f64], scales: &[f64]) -> [f64; 
         out[1] = out[1].max(inf(&g[6 * d + 3..6 * d + 6]));
     }
     out[2] = inf(&g[bo..lo]);
-    out[3] = inf(&g[lo..co]);
+    out[3] = inf(&g[lo..]);
     out
-}
-
-/// Reduced gradient infinity norm over the copy block: `(rotation, translation)`.
-fn grad_copy(model: &mut DomainBendModel, q: &[f64], scales: &[f64]) -> (f64, f64) {
-    let (co, nc) = (model.copy_offset(), model.n_copy());
-    let g: Vec<f64> = model.energy_gradient(q).1.iter().zip(scales).map(|(g, s)| g * s).collect();
-    let inf = |s: &[f64]| s.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let (mut rot, mut tra) = (0.0_f64, 0.0_f64);
-    for c in 0..nc {
-        rot = rot.max(inf(&g[co + 6 * c..co + 6 * c + 3]));
-        tra = tra.max(inf(&g[co + 6 * c + 3..co + 6 * c + 6]));
-    }
-    (rot, tra)
 }
 
 /// Reduced gradient infinity norm over each of the three blocks.
 fn grad_split(model: &mut DomainBendModel, q: &[f64]) -> (f64, f64, f64) {
-    let (bo, lo, co) = (model.bend_offset(), model.loose_offset(), model.copy_offset());
+    let (bo, lo) = (model.bend_offset(), model.loose_offset());
     let g = model.energy_gradient(q).1;
     let inf = |s: &[f64]| s.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    (inf(&g[..bo]), inf(&g[bo..lo]), inf(&g[lo..co]))
+    (inf(&g[..bo]), inf(&g[bo..lo]), inf(&g[lo..]))
 }
 
 /// Run the domain-bend drive over a cage schedule and return the geometry to hand the fold.
@@ -1431,13 +1176,11 @@ pub fn dombend_positions(
     edges: &[(usize, usize)],
     edge_class: &[crate::io::elastic_build::EdgeClass],
     travelling_nt: &std::collections::BTreeSet<usize>,
-    copies: &[Vec<usize>],
     cage_edges: &[usize],
     schedule: &[f64],
     maxiter: usize,
     block: usize,
     stall_frac: f64,
-    precondition: bool,
     pose_domains: &[Vec<usize>],
     pose_source: crate::analysis::report::PoseDomainSource,
     outer: &mut dyn lbfgs::Observer,
@@ -1454,7 +1197,6 @@ pub fn dombend_positions(
         edges,
         edge_class,
         travelling_nt,
-        copies,
     )?;
     let q0 = dm.zero_params();
     let grad_split_built = grad_split(&mut dm, &q0);
@@ -1462,9 +1204,6 @@ pub fn dombend_positions(
     let ones = vec![1.0; dm.n_param()];
     let grad_blocks_built = grad_blocks(&mut dm, &q0, &ones);
     let grad_blocks_scaled = grad_blocks(&mut dm, &q0, &sc);
-    let (copy_rot, copy_tra) = grad_copy(&mut dm, &q0, &ones);
-    let (copy_rot_s, copy_tra_s) = grad_copy(&mut dm, &q0, &sc);
-    let grad_copy_built = [copy_rot, copy_tra, copy_rot_s, copy_tra_s];
     let descent_fraction_built = dm.with_evaluator(|dm, eval| descent_fraction(dm, &q0, eval));
 
     let mut stages: Vec<BendStageRow> = Vec::new();
@@ -1478,8 +1217,7 @@ pub fn dombend_positions(
         // Warm start in the SAME reduced coordinates: the ITERATE is carried over, not
         // just the coordinates, since restarting from zero would discard the pose.
         let t_stage = std::time::Instant::now();
-        let Some(run) = run_stage(&mut dm, &q, maxiter, block, stall_frac, precondition, outer)
-        else {
+        let Some(run) = run_stage(&mut dm, &q, maxiter, block, stall_frac, outer) else {
             return Ok(None);
         };
         let wall_s = t_stage.elapsed().as_secs_f64();
@@ -1523,8 +1261,6 @@ pub fn dombend_positions(
         grad_split_built,
         grad_blocks_built,
         grad_blocks_scaled,
-        n_copy: dm.n_copy(),
-        grad_copy_built,
         descent_fraction_built,
         energy_built,
         pose_built: domain_pose(pos_built, pose_domains, pose_source),
@@ -1534,123 +1270,6 @@ pub fn dombend_positions(
         cage_k_drift,
     };
     Ok(Some((if accepted { pos } else { pos_built.clone() }, report)))
-}
-
-/// Iteration budget of the bending polish when a config sets none; unlike the drive's
-/// per-stage cap, a stage can genuinely spend it.
-pub const BEND_POLISH_MAXITER: usize = 60_000;
-
-/// What the bending polish did.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PolishReport {
-    /// Helical stacks, each carrying six rigid parameters and two of bend.
-    pub n_stack: usize,
-    /// Unpaired nucleotides keeping three coordinates - here, all of them.
-    pub n_loose: usize,
-    /// Length of the reduced parameter vector.
-    pub n_param: usize,
-    /// Reduced gradient infinity norm at the INCOMING geometry, per block:
-    /// `(stack rigid, stack bend, loose nucleotide)`. The block that dominates is the one
-    /// the stage has room to move.
-    pub grad_split_in: (f64, f64, f64),
-    /// Energy of the incoming geometry on the caller's own model, pN*nm.
-    pub energy_in: f64,
-    /// Energy of the polished geometry on that same model, so the pair is comparable.
-    pub energy_out: f64,
-    /// Iterations the stage used.
-    pub n_iter: usize,
-    /// Iterations it was allowed.
-    pub maxiter: usize,
-    /// Reduced gradient infinity norm at the stage's end.
-    pub grad_inf: f64,
-    /// How the stage's relax ended.
-    pub termination: crate::model::Termination,
-    /// What the bend block came to.
-    pub shape: BendShape,
-    /// RMS displacement from the incoming geometry, without superposition, nm.
-    pub rmsd_nm: f64,
-    /// Whether the polished geometry was handed on. `false` means the incoming one was.
-    pub accepted: bool,
-}
-
-impl PolishReport {
-    /// The report lines: blocks, the gradient split, the relax, the handoff.
-    #[must_use]
-    pub fn lines(&self) -> Vec<String> {
-        vec![
-            format!(
-                "{} stack(s), {} loose unpaired nt; {} parameters (6+2/stack + 3/loose)",
-                self.n_stack, self.n_loose, self.n_param
-            ),
-            format!(
-                "reduced |g|_inf in   rigid {:.3e} | stack bend {:.3e} | loose nt {:.3e}",
-                self.grad_split_in.0, self.grad_split_in.1, self.grad_split_in.2
-            ),
-            format!(
-                "{:>7} / {} iteration(s) [{}]  |g| {:.3e}  bend max {:.3} deg/bp, {} near the \
-                 {DRIVE_BEND_LIMIT_DEG_PER_BP} limit (parameter up to {:.2}x it); moved {:.4} nm RMS",
-                self.n_iter,
-                self.maxiter,
-                self.termination.as_str(),
-                self.grad_inf,
-                self.shape.max_deg_per_bp,
-                self.shape.n_near_limit,
-                self.shape.max_param_over_limit,
-                self.rmsd_nm
-            ),
-            format!(
-                "E {:.3} -> {:.3} on the assembled model{}",
-                self.energy_in,
-                self.energy_out,
-                if self.accepted { "" } else { "  REJECTED: incoming geometry handed on instead" }
-            ),
-        ]
-    }
-}
-
-/// Relax the incoming geometry over per-stack rigid-plus-bend coordinates, a restriction of
-/// the Cartesian problem that only improves conditioning. Runs on a CLONE of `model`; a
-/// non-finite result or one above the incoming energy is refused and `pos_in` returned.
-///
-/// # Errors
-/// Propagates [`build_bendable`].
-pub fn polish_positions(
-    model: &mut ElasticModel,
-    segments: &[Vec<(usize, usize)>],
-    pos_in: &Positions,
-    maxiter: usize,
-    precondition: bool,
-) -> crate::Result<(Positions, PolishReport)> {
-    let energy_in = model.energy_gradient_full(pos_in, false, false).energy;
-    let mut bm = build_bendable(model.clone(), segments, pos_in)?;
-    let q0 = bm.zero_params();
-    let grad_split_in = grad_split(&mut bm, &q0);
-    let (res, q) =
-        relax_dombend_q(&mut bm, Some(&q0), Options::default().gtol, maxiter, precondition);
-    let energy_out = model.energy_gradient_full(&res.pos, false, false).energy;
-    let accepted = energy_out.is_finite() && energy_out <= energy_in;
-    let mut acc = 0.0;
-    for i in 0..pos_in.len() {
-        let d = sub(res.pos.row(i), pos_in.row(i));
-        acc += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    }
-    let rmsd_nm = (acc / pos_in.len() as f64).sqrt();
-    let report = PolishReport {
-        n_stack: bm.n_stack(),
-        n_loose: bm.n_loose(),
-        n_param: bm.n_param(),
-        grad_split_in,
-        energy_in,
-        energy_out,
-        n_iter: res.n_iter,
-        maxiter,
-        grad_inf: res.grad_norm,
-        termination: res.termination,
-        shape: bm.shape(&q),
-        rmsd_nm,
-        accepted,
-    };
-    Ok((if accepted { res.pos } else { pos_in.clone() }, report))
 }
 
 #[cfg(test)]

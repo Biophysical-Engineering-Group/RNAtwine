@@ -52,7 +52,7 @@ pub struct AbRow {
     /// Stacked base-pair steps whose handedness changed from the build, of the total.
     pub flipped_steps: (usize, usize),
     /// Duplex rests moved off their built length, and the largest move in nm. `(0, 0.0)`
-    /// under `duplex_rest_source = "built"`, so an A/B pair over that flag reads the
+    /// under built duplex rests, so an A/B pair over that choice reads the
     /// retarget the arm applied rather than only its consequences.
     pub duplex_rest_retargeted: (usize, f64),
     /// How the solve ended. A capped run is **not** converged.

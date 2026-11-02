@@ -25,7 +25,6 @@ pub mod pdbread;
 pub mod place;
 pub mod powell;
 pub mod progress;
-pub mod propagate;
 pub mod quality;
 pub mod relief;
 pub mod repair;

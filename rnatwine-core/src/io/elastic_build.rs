@@ -439,47 +439,6 @@ impl CrossoverRestSource {
     }
 }
 
-/// Where the three duplex edge classes ([`EdgeClass::Rung`], [`EdgeClass::DiagonalT`],
-/// [`EdgeClass::DiagonalB`]) take their rest lengths from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DuplexRestSource {
-    /// Each edge rests at its own built length, so a declared pair drawn 5 nm apart is
-    /// rested 5 nm apart and relaxation preserves the error exactly.
-    #[default]
-    Built,
-    /// Every declared pair rests on the ideal A-form duplex
-    /// ([`crate::model::helixfit::duplex_rests`]), whatever the build drew.
-    Aform,
-}
-
-impl DuplexRestSource {
-    /// Every accepted name, in the order a panel offers them.
-    pub const NAMES: [&'static str; 2] = ["built", "aform"];
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Built => Self::NAMES[0],
-            Self::Aform => Self::NAMES[1],
-        }
-    }
-
-    /// Parse a config name.
-    ///
-    /// # Errors
-    /// [`Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
-    pub fn parse(s: &str) -> Result<Self> {
-        match s {
-            "built" => Ok(Self::Built),
-            "aform" => Ok(Self::Aform),
-            other => Err(Error::Inconsistent(format!(
-                "duplex_rest_source = {other:?} is not one of {:?}",
-                Self::NAMES
-            ))),
-        }
-    }
-}
-
 /// [`classify_edges`] with the covalent steps re-labeled by topology instead of span.
 ///
 /// A step `i -> i+1` is a crossover when both nucleotides are paired, their partners

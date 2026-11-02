@@ -53,16 +53,6 @@ rfd = "0.15"
 name = "rnatwine-app"
 path = "src/main.rs"
 
-# Binaries rather than examples: `cargo run --bin` keeps them in the default
-# `cargo build`, so they cannot rot silently.
-[[bin]]
-name = "render-fixtures"
-path = "src/bin/render_fixtures.rs"
-
-[[bin]]
-name = "bench-instancing"
-path = "src/bin/bench_instancing.rs"
-
 [dev-dependencies]
 serde_json.workspace = true
 # Shader validation without a GPU: naga is the same front end wgpu uses, so

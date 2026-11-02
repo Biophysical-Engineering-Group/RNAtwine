@@ -29,7 +29,7 @@ to chain for which question. The model itself is described in `docs/`, starting 
   or a long run, tell the user how many runs, roughly how long, and how many at once.
 - **Size parallel runs to the machine.** Check load with `uptime`, and the core count, first. Large
   relaxes use extra threads themselves, and a dimer's conformer search solves several states
-  side by side (`junction_state_workers`), so count those as several jobs.
+  side by side, so count those as several jobs.
 - **Show structures.** Users judge models by eye. Write a PDB (or mmCIF for large assemblies,
   chosen by the file extension) and hand over the file, rather than only a table of numbers.
 
@@ -91,14 +91,13 @@ from the design's own files.
 ### Kissing-loop roles and clasp isomers
 
 Every declared kissing loop has a role: `close` (its halves pair on this tile), `open` (left
-free) or `join` (a connector to another copy, free on a lone tile). By default
-(`loop_roles_default = "ask"`), a loop drawn no farther apart than the barrel tile's clasp
-(4.15 nm) closes, and a loop drawn farther apart that the run's assembly joins across copies
-is a `join`. Any other loop is left without a role. Relax, score, ring-scan, ab and grow refuse
-until it gets one, and the refusal lists each such loop (key, halves, drawn distance). Decide
-from the design rather than from the distance: a connector to another copy is `join`, and a
-loop the designer meant to close inside the tile is `close`. There are three ways, the first
-two for one run:
+free) or `join` (a connector to another copy, free on a lone tile). A loop drawn no farther
+apart than the barrel tile's clasp (4.15 nm) closes, and a loop drawn farther apart that the
+run's assembly joins across copies is a `join`. Any other loop is left without a role. Relax,
+score, ring-scan, ab and grow refuse until it gets one, and the refusal lists each such loop
+(key, halves, drawn distance). Decide from the design rather than from the distance: a
+connector to another copy is `join`, and a loop the designer meant to close inside the tile is
+`close`. There are three ways, the first two for one run:
 
 ```bash
 rnatwine relax tile.dat --role 4=close                       # on any solving command
@@ -110,7 +109,6 @@ rnatwine relax tile.dat --set clasp_isomer_other=1           # loop "1" closes i
 
 `rnatwine loops`, `validate`, `export-pdb --built` and the app's viewer keep working with
 undecided loops. They build them with the old 10 nm rule's role and say so.
-`loop_roles_default = "drawn"` restores the old rule (open beyond 10 nm, close the rest).
 
 A clasp's isomer is the user's choice per loop, and the relax leaves it as chosen. To compare
 isomers, relax each and compare fits and clashes, not energies alone.
@@ -180,8 +178,7 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
 
   By default all three are relaxed and the lowest final energy is kept, so a ring takes up to
   three relaxes. The chord start is skipped when within 1 % of the fit's radius, and the
-  `ring starts relaxed` line gives each. `--set assembly_belt_radius_nm=R` runs the belt alone
-  with copy 0's centroid R nm from the axis. `assembly_expand=false` runs the belt alone (at
+  `ring starts relaxed` line gives each. `assembly_expand=false` runs the belt alone (at
   the chord radius with `assembly_belt_chord=true`), and `assembly_belt=false` runs the ring.
   The relaxed ring keeps the arrangement its start sets, so say which start a result came
   from. A belt far wider than either radius leaves the copies apart: their joined arms stretch
@@ -193,11 +190,11 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   cells one pseudoknot id pair in pyFuRNAce (`1` and `1'`) declares the loop instead. Its arms
   are then swung open before the copies are placed, which can relax a little lower.
 - **An assembly's joins are modeled alike from any start.** A join apart at the start gets its
-  kissing-loop rungs only until it forms. Each stage of the stiffness ramp runs to convergence
-  (`kl_cage_ramp_converge`), so where a stage stops is independent of how far apart the
-  copies started. A loop joined between copies keeps full hinge stiffness (`clasp_joins`
-  off), since softening it only frees the arms that set how the copies sit. Assembly relaxes
-  take longer (a dimer with its three facing offsets: 5-9 min).
+  kissing-loop rungs only until it forms. Each stage of the stiffness ramp runs to convergence,
+  so where a stage stops is independent of how far apart the copies started. A loop joined
+  between copies keeps full hinge stiffness, since softening it only frees the arms that set
+  how the copies sit. Assembly relaxes take longer (a dimer with its three facing offsets:
+  5-9 min).
 - **Rings and dimers of identical copies are solved exactly symmetric**
   (`assembly_symmetric`). Copy k is copy 0 turned k * 360 / n degrees about one axis, so the
   copies stay in one shape. Read the `symmetry` line (above). Such a solve cannot reach an
@@ -207,7 +204,7 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   in the same run, and `--set assembly_strain_report=false` skips that copy's solve.
 - **Loops that can break** (`--set kl_break_test=true`, off by default). After the relax, each
   closed loop is released in a warm re-relax and left open if that frees more than
-  `kl_break_dg_scale` (6) times its free energy. The free energy is the export's `E`, else
+  6 times its free energy. The free energy is the export's `E`, else
   `RNAcofold` on the halves when it is on the PATH, else -6 kcal/mol, marked assumed. The
   scale is calibrated so that every loop of the deposited structures holds, with the most
   strained (a young clasp isomer that holds for hours) closest to breaking. It ranks strain
@@ -301,9 +298,9 @@ rnatwine relax tile.dat --set k=v --set k2=v2 --save-config resolved.toml       
 
 `configs/adopted.toml` documents every default with its reason. `CHANGELOG.md` says when a
 default moved, and energies from before a move are incomparable with energies after it.
-Examples are the propeller shaft read from the current coordinates (`propeller_live_shaft`),
-the symmetric ring and belt defaults above, the converged ramp and stiff joined loops, the
-`"ask"` loop rule, and the third ring start. Unknown, retired or contradictory flags are
+Examples are the propeller shaft read from the current coordinates, the symmetric ring and
+belt defaults above, the converged ramp and stiff joined loops, the `"ask"` loop rule, and the
+third ring start. Unknown, retired or contradictory flags are
 refused at load with the reason, so read it rather than working around it. When testing a
 change, run it on several designs and judge by the fit to experimental structures, clashes
 and convergence.

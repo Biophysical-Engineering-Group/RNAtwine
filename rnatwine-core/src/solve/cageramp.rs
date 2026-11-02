@@ -24,7 +24,7 @@ pub const CAGE_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 pub const CAGE_RAMP_STAGE_MAXITER: usize = 3000;
 
 /// The minimizer's options for one ramp stage: capped at [`CAGE_RAMP_STAGE_MAXITER`], or the
-/// plain fold's when the stage runs to convergence (`kl_cage_ramp_converge`, an assembly).
+/// plain fold's when the stage runs to convergence (an assembly).
 #[must_use]
 pub fn stage_options(converge: bool) -> crate::solve::lbfgs::Options {
     let plain = crate::solve::lbfgs::Options::default();
@@ -65,16 +65,15 @@ impl RestPlan {
     }
 }
 
-/// The continuation plan for a case's retargeted duplex rests, plus `extra`: from the built
-/// length in the retarget record to the ideal already on the model. `extra` carries other
-/// `(edge, previous rest)` moves (the cage-boundary brace); an edge in both keeps its BUILT
-/// start and is written once.
+/// The continuation plan for a case's retargeted duplex rests: from the built length in the
+/// retarget record to the ideal already on the model. An edge recorded twice keeps its first
+/// BUILT start and is written once.
 #[must_use]
-pub fn rest_plan(case: &RelaxationCase, extra: &[(usize, f64)]) -> RestPlan {
+pub fn rest_plan(case: &RelaxationCase) -> RestPlan {
     let m = &case.model.stretch;
     let mut p = RestPlan::default();
     let mut seen = std::collections::BTreeSet::new();
-    for &(i, built) in case.duplex_retarget.from_built.iter().chain(extra) {
+    for &(i, built) in &case.duplex_retarget.from_built {
         if !seen.insert(i) {
             continue;
         }

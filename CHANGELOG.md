@@ -6,6 +6,28 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Code that does not run is removed (refactor step A).** Every shipped output is bit-identical except the
+  messages and written files listed below (checked on the equivalence harness: 198 figure-model scores and 76 CLI
+  cases).
+  - `score --bits` prints every energy as its exact f64 and a gradient hash.
+  - The `PROBE_*` environment switches and the oracles behind them are removed, with the `PROBE motif rests:` line
+    they printed unconditionally.
+  - The legacy presets (`Flags::legacy_python`, `CaseOptions::legacy_python`, `ExportOptions::legacy_python`) are
+    retired, and 92 flags that only ever ran at one value are removed; the code is fixed at that value. A config may
+    still name a removed flag at its fixed value (every saved run does) and it is ignored; any other value is refused
+    by name ([docs/config.md](docs/config.md)). Written configs and run headers no longer list them. Removed:
+    `akl_unit`, `aptamer_motif`, `assembly_belt_radius_nm`, `assembly_facing`, `assembly_join_stack`, `assembly_palindromic_sites`, `assembly_place_all_joins`, `axis_bend_onset_deg`, `backbone_wall`, `bend_polish`, `bend_polish_maxiter`, `brace_long_scale`, `bulge_pairs`, `bulge_rest`, `capsule_chain_local`, `capsule_radius_nm`, `capsules`, `clasp_joins`, `clasp_retighten`, `coax_chain`, `coaxial_seam_stack`, `contact_mode`, `crossover_band`, `crossover_rest`, `crossover_rest_target`, `crossover_scale`, `curl_frozen_axis`, `curl_term`, `curvature_scale`, `curvature_wall`, `degenerate_step_repair`, `dom_bend_copy_domain`, `dom_bend_maxiter`, `dom_bend_precondition`, `dom_bend_schedule`, `dom_bend_stage_stall`, `duplex_rest_source`, `export_seam_span`, `junction_state_cut`, `junction_state_workers`, `k_rep`, `kl_bend_balance`, `kl_bend_balance_k`, `kl_bkl_motif`, `kl_break_dg_scale`, `kl_break_per_copy`, `kl_cage_ramp`, `kl_cage_ramp_converge`, `kl_coax_axis`, `kl_coaxial`, `kl_coaxial_n_stem`, `kl_coaxial_scale`, `kl_context_select`, `kl_fixture_k`, `kl_half_all`, `kl_half_k`, `kl_hih_motif`, `kl_pose_scale`, `kl_register`, `kl_register_scale`, `kl_release_flank`, `kl_stem_braces`, `kl_template`, `loop_roles_default`, `min_bp`, `motif_boundary_brace`, `motif_capsule`, `motif_lock`, `motif_lock_unpaired`, `motif_lock_validate`, `natural_junction`, `nick_bend_scale`, `propeller_live_shaft`, `propeller_term`, `reference_dat`, `reference_txt`, `rigid_stage`, `rigid_stage_maxiter`, `rigid_stage_schedule`, `seam_braces`, `seat_drawn_cells`, `segment_split_declared`, `ss_linker_free`, `stack_axis_smooth`, `stack_fit`, `stall_kick_nm`, `twist_band`, `twist_term`, `twist_under_penalty`, `xo_bend_k`, `xo_propeller_offset_deg`, `xo_propeller_scale`.
+  - The code paths behind other values are gone: the staged rigid-body drive, the bending polish, the domain-bend copy
+    block, the curvature wall and its ramp, the twist band, curl's frozen-axis gradient, the fixed propeller shaft,
+    the centroid KL coaxial term, the caged-motif capsule envelopes, the cage/helix boundary brace, the library
+    aptamer cage, the single-stranded linker ceiling, the grid and frame-propagated stack fits and the seam-spanned
+    export stacks, the second loader pipeline (`load_and_solve*`, `load_built_only`) and the `render-fixtures` and
+    `bench-instancing` binaries, and functions nothing calls.
+  - Messages and files that change: a config writing `coax_chain = true` now gets the removed-flag message; the
+    `parameters` line no longer lists `kl_bkl_motif`; the `KL FLAG kl_context_select` / `kl_hih_motif` provenance
+    records are no longer written; `grow --save-joins` and growth snapshots no longer write
+    `[flags] assembly_palindromic_sites = true`.
+  - `curl_polish` is kept but has nothing to switch: no attached term has an approximate gradient any more.
 - **`library/`: the inputs that regenerate every figure model.** 73 designs with their setups beside them and start files;
   `figures.csv` (229 commands, paths relative to `library/`); `designs.csv` (each design's origin: 4 pyFuRNAce-native,
   4 ROCK blueprints carrying imported motif 3D, 65 imported from atomistic models); `references.csv` and

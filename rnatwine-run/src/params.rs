@@ -51,13 +51,6 @@ impl Provenance {
     pub fn warns(self) -> bool {
         matches!(self, Self::Measured | Self::FittedUntracedTarget | Self::ReproducedDefect)
     }
-
-    /// Whether editing this means leaving a value somebody established, as
-    /// opposed to a default nobody tuned.
-    #[must_use]
-    pub fn is_a_fit(self) -> bool {
-        matches!(self, Self::Measured | Self::FittedUntracedTarget | Self::ReproducedDefect)
-    }
 }
 
 /// One row of the parameter panel.
@@ -182,10 +175,7 @@ pub fn tuned_flags() -> Vec<Row> {
             value: f.curl_scale,
             unit: "",
             provenance: Provenance::Measured,
-            note: "Under curl_frozen_axis (opt-in) CurlTerm's frozen-axis \
-                   finite-difference gradient is NOT conservative, so a line search assuming \
-                   g.d < 0 implies descent can stall, and raising this makes that more likely. \
-                   Otherwise the gradient is the energy's own.",
+            note: "The gradient is the energy's own.",
         },
         Row {
             name: "propeller_scale",
@@ -206,21 +196,6 @@ pub fn tuned_flags() -> Vec<Row> {
                    changes nothing.",
         },
         Row {
-            name: "kl_bend_balance_k",
-            value: f.kl_bend_balance_k,
-            unit: "pN/nm",
-            provenance: Provenance::Measured,
-            note: "",
-        },
-        Row {
-            name: "min_bp",
-            #[allow(clippy::cast_precision_loss)]
-            value: f.min_bp as f64,
-            unit: "bp",
-            provenance: Provenance::Measured,
-            note: "",
-        },
-        Row {
             name: "k_stack_scale",
             value: f.k_stack_scale,
             unit: "",
@@ -232,11 +207,11 @@ pub fn tuned_flags() -> Vec<Row> {
     ]
 }
 
-/// Why `k_rep` is shown as a diagnostic and never as a "repulsion" slider.
+/// Why `K_REP` is shown as a diagnostic and never as a "repulsion" slider.
 ///
 /// It reaches the solved energy only through the capsule term's cylinder stiffness.
 pub const K_REP_CAVEAT: &str =
-    "k_rep is NOT a repulsion strength. It reaches the solved energy only through the \
+    "K_REP is NOT a repulsion strength. It reaches the solved energy only through the \
      capsule term's cylinder stiffness; the point term it also feeds is not attached to \
      the solved model. CapsuleContact is the only steric term in the adopted energy.";
 

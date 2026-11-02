@@ -26,7 +26,7 @@ pub fn pdb_remarks(f: &Flags) -> Vec<String> {
 }
 
 /// The kissing-loop provenance of the exported `case`, one item per line: whether
-/// `kl_context_select`, `kl_hih_motif` and `assembly_strain_unbraced` were on, each `kl_family`
+/// `assembly_strain_unbraced` was on, each `kl_family`
 /// declaration, `clasp_isomer_other`, and every loop's family and how it was chosen, or why the
 /// cage did not reach it. A loop the library refused stops the build, so no export carries one.
 #[must_use]
@@ -41,8 +41,6 @@ pub fn kl_lines(case: &RelaxationCase, f: &Flags) -> Vec<String> {
         }
     };
     let mut out = vec![
-        format!("KL FLAG kl_context_select: {}", on(f.kl_context_select)),
-        format!("KL FLAG kl_hih_motif: {}", on(f.kl_hih_motif)),
         format!("KL FLAG assembly_strain_unbraced: {}", on(f.assembly_strain_unbraced)),
         format!("KL FAMILY DECLARED: {}", list(&f.kl_family)),
         format!("CLASP ISOMER OTHER: {}", list(&f.clasp_isomer_other)),
@@ -199,16 +197,8 @@ pub fn stamp_pdb_with(text: &str, remarks: &[String]) -> String {
     out
 }
 
-/// Rewrite a PDB file in place, adding the provenance records.
-///
-/// # Errors
-/// Filesystem failures.
-pub fn stamp_pdb_file(path: &std::path::Path, f: &Flags) -> std::io::Result<()> {
-    stamp_pdb_file_with(path, &pdb_remarks(f))
-}
-
-/// [`stamp_pdb_file`] with the kissing-loop lines of the exported `case` after the parameter
-/// set ([`pdb_remarks_for`]).
+/// Stamp the exported PDB (or mmCIF) at `path` with the provenance REMARK lines: the parameter
+/// set followed by the kissing-loop lines of the exported `case` ([`pdb_remarks_for`]).
 ///
 /// # Errors
 /// Filesystem failures.

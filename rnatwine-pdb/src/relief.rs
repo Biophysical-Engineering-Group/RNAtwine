@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use rnatwine_core::geom::sub;
 use rnatwine_core::geom::Vec3;
+use rnatwine_core::linalg::cross;
 use rnatwine_core::model::Strands;
 use rnatwine_core::solve::lbfgs;
 
@@ -327,14 +329,6 @@ const CHIRAL_CENTRES: [(&str, &str, &str, &str); 4] = [
 /// Signed volume at `c`: `(a-c) . ((b-c) x (d-c))`.
 fn signed_volume(c: Vec3, a: Vec3, b: Vec3, d: Vec3) -> f64 {
     dot(sub(a, c), cross(sub(b, c), sub(d, c)))
-}
-
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// The restraint lists, in flat atom indices.

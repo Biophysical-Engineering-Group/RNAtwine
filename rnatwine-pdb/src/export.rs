@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rnatwine_core::geom::Vec3;
 use rnatwine_core::model::build::RelaxationCase;
 
-use rnatwine_core::config::{CrossoverUnit, StackFitMode};
+use rnatwine_core::config::CrossoverUnit;
 
 use crate::aform_unit;
 use crate::akl_unit::{self, AklReport};
@@ -21,8 +21,7 @@ use crate::hih_unit;
 use crate::kl::{self, KlPlacement, KlRefit};
 use crate::kl120_unit;
 use crate::par;
-use crate::place::{self, Placed, StackChainFit, StackFit, StackJoin, STACK_ARC_MAX_BP};
-use crate::propagate::{self, PropFit};
+use crate::place::{self, Placed, StackChainFit, StackFit, StackJoin};
 use crate::repair::{self, ClosureReport, LinkageRecord};
 use crate::residues::{self, Residue};
 use crate::seq::RandomSequenceReport;
@@ -46,25 +45,12 @@ pub struct ExportOptions {
     /// How crossover linkages are closed: the deposit-prior refit with the phosphate
     /// rotation as fallback (default), or the rotation alone (legacy).
     pub crossover_unit: CrossoverUnit,
-    /// How a stack longer than one arc is fitted: split on turning and chained into one body
-    /// (default), or the legacy equal-length split with each piece fitted independently.
-    pub stack_fit: StackFitMode,
-    /// Second-difference smoothing weight on the coarse axis the `propagated` fit walks; see
-    /// [`propagate::AXIS_SMOOTH_LAMBDA`]. Inert under the other two fits.
-    pub stack_axis_smooth: f64,
-    /// Concatenate segments joined by a design-coaxial seam into one exporter stack, tested on
-    /// the coordinates being exported; the coarse segments are untouched.
-    pub export_seam_span: bool,
     /// Register each KL half against the deposited motif's site order, so loop and caged flank
     /// nucleotides take the matching library residues; off, the residues are laid on in order.
     pub kl_flank_motif: bool,
     /// Open heavy-atom overlaps after placement and closure; see [`crate::relief`]. On
     /// by default. Off leaves the structure exactly as the closure passes left it.
     pub steric_relief: bool,
-    /// Place a template half-unit at each declared alpha-kissing-loop connector; see
-    /// [`crate::akl_unit`]. Off in [`ExportOptions::default`], leaving those bulges to the generic
-    /// linker; the adopted flag set turns it on.
-    pub akl_unit: bool,
     /// Residues whose atoms are given rather than built: an imported motif locked at its
     /// geometry ([`crate::place::place_graft`]). Empty for a pyFuRNAce design.
     pub grafts: Vec<crate::place::Graft>,
@@ -83,29 +69,10 @@ impl Default for ExportOptions {
             stack_axis_flip: false,
             random_sequence_seed: Some(0),
             crossover_unit: CrossoverUnit::Deposit,
-            akl_unit: false,
-            stack_fit: StackFitMode::Chained,
-            stack_axis_smooth: propagate::AXIS_SMOOTH_LAMBDA,
-            export_seam_span: false,
             kl_flank_motif: true,
             steric_relief: true,
             grafts: Vec::new(),
             loop_source: None,
-        }
-    }
-}
-
-impl ExportOptions {
-    /// The legacy export: the phosphate rotation alone at crossovers, the equal-length grid
-    /// stack fit, and the library unit laid onto the detected KL run in order.
-    #[must_use]
-    pub fn legacy_python() -> Self {
-        Self {
-            crossover_unit: CrossoverUnit::Rotate,
-            stack_fit: StackFitMode::Grid,
-            kl_flank_motif: false,
-            steric_relief: false,
-            ..Self::default()
         }
     }
 }
@@ -229,33 +196,7 @@ impl ExportTimings {
             ),
         ]
     }
-
-    /// The same figures as a one-row CSV body, columns in `TIMING_CSV_HEADER` order.
-    #[must_use]
-    pub fn csv_row(&self) -> String {
-        format!(
-            "{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}\n",
-            self.library_ms,
-            self.stacks_ms,
-            self.motifs_ms,
-            self.refit_ms,
-            self.crossover_ms,
-            self.closure_ms,
-            self.linkage_ms,
-            self.relief_ms,
-            self.sequence_ms,
-            self.write_ms,
-            self.measure_ms,
-            self.total_ms,
-            self.pdb_total_ms,
-        )
-    }
 }
-
-/// Column names of [`ExportTimings::csv_row`].
-pub const TIMING_CSV_HEADER: &str = "library_ms,stacks_ms,motifs_ms,refit_ms,crossover_ms,\
-                                     closure_ms,linkage_ms,relief_ms,sequence_ms,write_ms,\
-                                     measure_ms,export_total_ms,pdb_total_ms";
 
 /// Everything [`export`] measured.
 #[derive(Debug, Clone, PartialEq)]
@@ -304,19 +245,14 @@ pub struct ExportReport {
     pub n_stacks: usize,
     /// Per-piece stack fits.
     pub stack_fit: Vec<StackFit>,
-    /// Per-stack chained fits; empty under `stack_fit = "grid"`.
+    /// Per-stack chained fits.
     pub stack_chain: Vec<StackChainFit>,
     /// Every backbone step crossing a piece boundary inside a chained stack, and whether the
-    /// chain broke there; empty under `stack_fit = "grid"`.
+    /// chain broke there.
     pub stack_joins: Vec<StackJoin>,
-    /// Per-stack frame-propagated fits; empty unless `stack_fit = "propagated"`. A stack too
-    /// short for an axis falls back to the chained fit and has no entry.
-    pub stack_prop: Vec<PropFit>,
     /// Exporter stacks after seam spanning: `(n_bp, n_segments_joined)`; above one, the stack
     /// spans that many design-coaxial seams plus one.
     pub stack_runs: Vec<(usize, usize)>,
-    /// Per-stack fit choices under [`StackFitMode::Select`]; empty in every other mode.
-    pub stack_picks: Vec<StackFitPick>,
     /// Per-KL placement diagnostics.
     pub kl_report: Vec<KlPlacement>,
     /// Per-body refit diagnostics.
@@ -328,189 +264,13 @@ pub struct ExportReport {
     /// The deposit-prior crossover closure's report; empty (`n_steps = 0`) under
     /// `CrossoverUnit::Rotate`.
     pub crossover_unit: CrossoverUnitReport,
-    /// The alpha-kissing-loop unit pass's report; `ran = false` under `akl_unit = false`.
+    /// The alpha-kissing-loop unit pass's report; `ran = false` when no alpha loop was placed.
     pub akl_unit: AklReport,
     /// The steric relief pass's report; `ran = false` under `steric_relief = false`.
     pub relief: crate::relief::ReliefReport,
     /// Wall-clock cost per stage. The `export_pdb`-only fields are zero when
     /// [`export`] was called directly.
     pub timings: ExportTimings,
-}
-
-/// The exporter's stack definition: `case.segments`, with segments joined by a design-coaxial
-/// seam ([`rnatwine_core::model::stacking::coaxial_seams`], on the exported coordinates)
-/// concatenated into one run, plus each run's segment count; a non-duplex merge stays unspanned.
-#[must_use]
-pub fn seam_spanned_stacks(
-    case: &RelaxationCase,
-    pos_ang: &[Vec3],
-    span: bool,
-) -> Vec<(Vec<(usize, usize)>, usize)> {
-    let plain = || case.segments.iter().map(|s| (s.clone(), 1usize)).collect::<Vec<_>>();
-    if !span {
-        return plain();
-    }
-    // The seam test works in nm; the export places from Angstrom.
-    let nm: Vec<Vec3> = pos_ang.iter().map(|p| [0.1 * p[0], 0.1 * p[1], 0.1 * p[2]]).collect();
-    let seams = rnatwine_core::model::stacking::coaxial_seams(
-        &rnatwine_core::geom::Positions::from_rows(&nm),
-        &case.segments,
-        rnatwine_core::units::COAXIAL_STEP_MID_NM,
-        rnatwine_core::units::COAXIAL_STEP_RUNG_DEG,
-    );
-    if seams.is_empty() {
-        return plain();
-    }
-    // One run per segment to start; `owner[si]` is the run holding segment `si`.
-    let mut run: Vec<Vec<(usize, usize)>> = case.segments.clone();
-    let mut count: Vec<usize> = vec![1; run.len()];
-    let mut owner: Vec<usize> = (0..run.len()).collect();
-    let mut alive: Vec<bool> = vec![true; run.len()];
-    for s in &seams {
-        let (a, b) = (owner[s.lo], owner[s.hi]);
-        if a == b {
-            continue;
-        }
-        // Both orientations of both runs; the first concatenation that is a single duplex wins (a
-        // reversed run with swapped slots is the same duplex read from the other end).
-        let cands = [
-            [run[a].clone(), run[b].clone()],
-            [run[a].clone(), flip(&run[b])],
-            [flip(&run[a]), run[b].clone()],
-            [flip(&run[a]), flip(&run[b])],
-        ];
-        let mut merged: Option<Vec<(usize, usize)>> = None;
-        for c in &cands {
-            for pair in [[0usize, 1usize], [1, 0]] {
-                let mut v = c[pair[0]].clone();
-                v.extend_from_slice(&c[pair[1]]);
-                if is_one_duplex(&v) {
-                    merged = Some(v);
-                    break;
-                }
-            }
-            if merged.is_some() {
-                break;
-            }
-        }
-        let Some(v) = merged else { continue };
-        run[a] = v;
-        count[a] += count[b];
-        alive[b] = false;
-        for o in &mut owner {
-            if *o == b {
-                *o = a;
-            }
-        }
-    }
-    (0..run.len()).filter(|&k| alive[k]).map(|k| (std::mem::take(&mut run[k]), count[k])).collect()
-}
-
-/// A pair run read from the other end: reversed, with each pair's slots swapped.
-fn flip(run: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    run.iter().rev().map(|&(a, b)| (b, a)).collect()
-}
-
-/// Does the `.0` slot advance by exactly one nucleotide at every step?
-fn is_one_duplex(run: &[(usize, usize)]) -> bool {
-    run.windows(2).all(|w| w[1].0 == w[0].0 + 1)
-}
-
-/// Full-atom coordinates for a whole design, in one call.
-/// # Errors: propagates the residue library, duplex builder, and `apply_bend`.
-#[allow(clippy::too_many_lines)]
-fn dist(a: Vec3, b: Vec3) -> f64 {
-    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-}
-
-/// How one candidate stack placement scored.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StackFitScore {
-    /// Backbone steps inside the stack outside `BOND_TARGET_ANG +- BOND_TOL_ANG`.
-    pub n_step_defect: usize,
-    /// Backbone steps measured — both ends placed and carrying O3' and P.
-    pub n_step: usize,
-    /// Whole-stack C1' rmsd against the coarse sites, Angstrom.
-    pub rms_c1: f64,
-}
-
-/// What [`StackFitMode::Select`] chose for one stack, and what it chose against.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StackFitPick {
-    pub n_bp: usize,
-    /// Total turning of the stack's coarse axis, degrees.
-    pub turn_deg: f64,
-    /// Whether the propagated walk produced a candidate: a stack shorter than
-    /// [`propagate::PROP_MIN_BP`] or with a degenerate axis produces none.
-    pub walk_available: bool,
-    /// The walk's score; zeroed when it produced no candidate.
-    pub walk: StackFitScore,
-    /// The chained fit's score.
-    pub chain: StackFitScore,
-    /// `true` when the walk was taken.
-    pub took_walk: bool,
-}
-
-/// Score one candidate stack placement on its own atoms: in-stack backbone steps whose O3'-P
-/// falls outside [`crate::repair::BOND_TARGET_ANG`] +/- [`crate::repair::BOND_TOL_ANG`]
-/// (what `validate --export-steps` counts), then C1' rmsd as the tie-break. Steps leaving
-/// the stack belong to the closure pass.
-fn score_stack_fit(at: &place::Placed, seg: &[(usize, usize)], pos_ang: &[Vec3]) -> StackFitScore {
-    use crate::repair::{BOND_TARGET_ANG, BOND_TOL_ANG};
-    let mut n_step = 0usize;
-    let mut n_step_defect = 0usize;
-    for &i in at.keys() {
-        let (Some(ri), Some(rj)) = (at.get(&i), at.get(&(i + 1))) else { continue };
-        let (Some(o3), Some(p)) = (residues::atom(ri, "O3'"), residues::atom(rj, "P")) else {
-            continue;
-        };
-        n_step += 1;
-        if (dist(*o3, *p) - BOND_TARGET_ANG).abs() > BOND_TOL_ANG {
-            n_step_defect += 1;
-        }
-    }
-    let mut sq = 0.0;
-    let mut n = 0usize;
-    for &(a, b) in seg {
-        for i in [a, b] {
-            if let Some(c1) = at.get(&i).and_then(|r| residues::atom(r, "C1'")) {
-                let d = dist(*c1, pos_ang[i]);
-                sq += d * d;
-                n += 1;
-            }
-        }
-    }
-    let rms_c1 = if n == 0 { f64::INFINITY } else { (sq / n as f64).sqrt() };
-    StackFitScore { n_step_defect, n_step, rms_c1 }
-}
-
-/// Pick between the propagated walk and the chained fit for one stack: `(took_walk, atoms,
-/// walk score, chain score)`. The chained fit is the closer fit wherever it succeeds, so the
-/// walk is taken exactly where the chain cannot represent the stack (`n_bodies > 1`,
-/// `n_at_bound > 0` or `status != 0`); both [`score_stack_fit`] scores are recorded.
-type WalkCandidate = (place::Placed, propagate::PropFit);
-type ChainCandidate =
-    (place::Placed, Vec<place::StackFit>, Option<place::StackChainFit>, Vec<place::StackJoin>);
-
-/// Whether the chained fit declared it could not represent the stack; a missing fit report
-/// counts as a failure.
-fn chain_failed(c: Option<&place::StackChainFit>) -> bool {
-    c.is_none_or(|c| c.n_bodies > 1 || c.n_at_bound > 0 || c.status != 0)
-}
-
-fn pick_stack_fit(
-    seg: &[(usize, usize)],
-    pos_ang: &[Vec3],
-    walk: Option<&WalkCandidate>,
-    chain: &ChainCandidate,
-) -> (bool, place::Placed, StackFitScore, StackFitScore) {
-    let zero = StackFitScore { n_step_defect: 0, n_step: 0, rms_c1: 0.0 };
-    let sc = score_stack_fit(&chain.0, seg, pos_ang);
-    let Some((wat, _)) = walk else { return (false, chain.0.clone(), zero, sc) };
-    let sw = score_stack_fit(wat, seg, pos_ang);
-    let took = chain_failed(chain.2.as_ref());
-    (took, if took { wat.clone() } else { chain.0.clone() }, sw, sc)
 }
 
 /// One stack's placement, kept in its own slot so the merge order is the stack order
@@ -520,12 +280,11 @@ struct StackPlacement {
     fit: Vec<StackFit>,
     chain: Vec<StackChainFit>,
     joins: Vec<StackJoin>,
-    prop: Vec<PropFit>,
-    pick: Option<StackFitPick>,
 }
 
-/// Place one exporter stack under `opts.stack_fit`, reading and writing only its own segment
-/// (which makes the stack pass safe to fan out).
+/// Place one exporter stack, reading and writing only its own segment (which makes the stack
+/// pass safe to fan out). The stack is split on turning and every join pinned, so a curved
+/// stack comes out as one continuous helix; see [`place::stack_chain`].
 ///
 /// # Errors: propagates the duplex builder and the bend fit.
 fn fit_one_stack(
@@ -535,103 +294,8 @@ fn fit_one_stack(
     lib: &BTreeMap<char, Residue>,
     opts: &ExportOptions,
 ) -> Result<StackPlacement> {
-    let mut out = StackPlacement {
-        at: place::Placed::new(),
-        fit: Vec::new(),
-        chain: Vec::new(),
-        joins: Vec::new(),
-        prop: Vec::new(),
-        pick: None,
-    };
-    if opts.stack_fit == StackFitMode::Select {
-        // Both fits on the same stack, scored on their own atoms; see
-        // `pick_stack_fit`.
-        let a = (seg.len() >= propagate::PROP_MIN_BP)
-            .then(|| {
-                propagate::stack_propagate(
-                    seg,
-                    pos_ang,
-                    seq,
-                    lib,
-                    opts.stack_axis_smooth,
-                    propagate::Rise::Trace,
-                )
-            })
-            .transpose()?
-            .and_then(|(at, pf)| pf.map(|pf| (at, pf)));
-        let b = place::stack_chain(seg, pos_ang, seq, lib, opts.stack_axis_flip)?;
-        let (pick, at, sc_walk, sc_chain) = pick_stack_fit(seg, pos_ang, a.as_ref(), &b);
-        out.pick = Some(StackFitPick {
-            n_bp: seg.len(),
-            turn_deg: a
-                .as_ref()
-                .map_or_else(|| b.2.as_ref().map_or(0.0, |c| c.turn_deg), |(_, pf)| pf.turn_deg),
-            walk_available: a.is_some(),
-            walk: sc_walk,
-            chain: sc_chain,
-            took_walk: pick,
-        });
-        out.at = at;
-        if pick {
-            if let Some((_, pf)) = a {
-                out.prop.push(pf);
-            }
-        } else {
-            out.fit.extend(b.1);
-            out.chain.extend(b.2);
-            out.joins.extend(b.3);
-        }
-        return Ok(out);
-    }
-    let walk = match opts.stack_fit {
-        StackFitMode::Propagated => Some(propagate::Rise::Ideal),
-        StackFitMode::PropagatedTrace => Some(propagate::Rise::Trace),
-        _ => None,
-    };
-    if let Some(rise) = walk.filter(|_| seg.len() >= propagate::PROP_MIN_BP) {
-        // Walks the stack's own coarse axis one base pair per step, so there
-        // are no pieces and no joins; see `propagate::stack_propagate`.
-        let (at, pf) =
-            propagate::stack_propagate(seg, pos_ang, seq, lib, opts.stack_axis_smooth, rise)?;
-        if let Some(pf) = pf {
-            out.at = at;
-            out.prop.push(pf);
-            return Ok(out);
-        }
-        // A degenerate axis (coincident coarse sites) leaves no frame to
-        // place from; the chained fit below still has a bend to try.
-    }
-    if opts.stack_fit != StackFitMode::Grid {
-        // Splits on turning and pins every join, so a curved stack comes out
-        // as one continuous helix; see `place::stack_chain`.
-        let (at, fs, ch, js) = place::stack_chain(seg, pos_ang, seq, lib, opts.stack_axis_flip)?;
-        out.at = at;
-        out.fit.extend(fs);
-        out.chain.extend(ch);
-        out.joins.extend(js);
-        return Ok(out);
-    }
-    // Long stacks are split before fitting - the grid search fails silently on one that curves too much; pieces target ~11 bp, cut on step boundaries.
-    let mut pieces: Vec<&[(usize, usize)]> = vec![seg];
-    if seg.len() > STACK_ARC_MAX_BP {
-        let npc = seg.len().div_ceil(STACK_ARC_MAX_BP);
-        let size = seg.len().div_ceil(npc);
-        let cut: Vec<&[(usize, usize)]> = (0..npc)
-            .map(|k| &seg[k * size..((k + 1) * size).min(seg.len())])
-            .filter(|p| p.len() >= 4)
-            .collect();
-        if !cut.is_empty() {
-            pieces = cut;
-        }
-    }
-    for pc in pieces {
-        let (at, f) = place::stack_atoms(pc, pos_ang, seq, lib, opts.stack_axis_flip)?;
-        out.at.extend(at);
-        if let Some(f) = f {
-            out.fit.push(f);
-        }
-    }
-    Ok(out)
+    let (at, fit, chain, joins) = place::stack_chain(seg, pos_ang, seq, lib, opts.stack_axis_flip)?;
+    Ok(StackPlacement { at, fit, chain: chain.into_iter().collect(), joins })
 }
 
 pub fn export(
@@ -682,12 +346,10 @@ pub fn export_observed(
     let mut fit: Vec<StackFit> = Vec::new();
     let mut chain: Vec<StackChainFit> = Vec::new();
     let mut joins: Vec<StackJoin> = Vec::new();
-    let mut prop: Vec<PropFit> = Vec::new();
-    // The exporter's own stack definition: under `export_seam_span` a run the design stacks end
-    // to end is ONE stack here, though the coarse model keeps its segments apart.
-    let runs = seam_spanned_stacks(case, pos_ang, opts.export_seam_span);
+    // The exporter's stacks are the coarse model's segments, one run each.
+    let runs: Vec<(Vec<(usize, usize)>, usize)> =
+        case.segments.iter().map(|s| (s.clone(), 1usize)).collect();
     let stack_runs: Vec<(usize, usize)> = runs.iter().map(|(r, k)| (r.len(), *k)).collect();
-    let mut picks: Vec<StackFitPick> = Vec::new();
     // One fan-out over the stacks, merged in stack order: each fit reads only shared inputs and
     // claims only its own nucleotides, so merging by index keeps the results sequential.
     let fitted =
@@ -698,8 +360,6 @@ pub fn export_observed(
         fit.extend(out.fit);
         chain.extend(out.chain);
         joins.extend(out.joins);
-        prop.extend(out.prop);
-        picks.extend(out.pick);
     }
     let n_stack = placed.len();
     timings.stacks_ms = lap();
@@ -712,7 +372,7 @@ pub fn export_observed(
     let n_from_short = short_at.len();
     placed.extend(short_at);
 
-    // Overwrites stack_atoms duplex atoms with real KL geometry where they overlap - intended, hence KL runs after stacks.
+    // Overwrites the stack fit's duplex atoms with real KL geometry where they overlap - intended, hence KL runs after stacks.
     let (ku, mut kl_rep) =
         kl::place_kl_rigid(case, pos_ang, seq, &variants, opts.kl_relax_ends, opts.kl_flank_motif);
     let n_klunit = ku.len();
@@ -739,13 +399,9 @@ pub fn export_observed(
 
     // Before the bulge, hairpin and linker passes, which would otherwise claim the
     // connector's loop; after the KL units, which own any nucleotide they share.
-    let mut akl_rep = akl_unit::AklReport::default();
-    if opts.akl_unit {
-        let ctx = akl_unit::AklContext::of(case);
-        let (at, rep) = akl_unit::place_akl_units(&ctx, &placed, seq, &lib)?;
-        akl_rep = rep;
-        placed.extend(at);
-    }
+    let akl_ctx = akl_unit::AklContext::of(case);
+    let (akl_at, akl_rep) = akl_unit::place_akl_units(&akl_ctx, &placed, seq, &lib)?;
+    placed.extend(akl_at);
 
     // Imported motifs locked at their geometry: after the stacks and loop units, which keep
     // their own residues, and before the loop and linker passes, which would rebuild these.
@@ -975,11 +631,9 @@ pub fn export_observed(
         n_linkage_broken: link_recs.len(),
         n_stacks: stack_runs.len(),
         stack_fit: fit,
-        stack_prop: prop,
         stack_runs,
         stack_chain: chain,
         stack_joins: joins,
-        stack_picks: picks,
         kl_report: kl_rep,
         kl_refit: refit_rep,
         closure,

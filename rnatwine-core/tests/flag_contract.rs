@@ -23,20 +23,18 @@ fn coax_off_flags() -> Flags {
 }
 
 /// The adopted flag set is `Default` PLUS `configs/adopted.toml`, and the
-/// difference is not cosmetic: it changes which terms and edges are built.
+/// difference is not cosmetic: it changes the bending stiffness the truss is built at.
 #[test]
 fn the_adopted_flags_differ_from_the_bare_signature_defaults() {
     let d = Flags::default();
     let a = Flags::adopted();
-    assert!(!d.kl_release_flank && a.kl_release_flank);
     assert_eq!(d.k_diagonal_bend, None);
     assert_eq!(a.k_diagonal_bend, Some(8065.0));
-    // And the four the config pins at values that currently equal the code
+    // And the three the config pins at values that currently equal the code
     // defaults — a guard against either codebase drifting.
     assert_eq!(a.curl_scale, 0.05);
     assert_eq!(a.k_stack_scale, 4.0);
     assert_eq!(a.propeller_scale, 0.15);
-    assert_eq!(a.kl_bend_balance_k, 8.0e4);
 }
 
 /// The shipped `configs/adopted.toml` must parse, and must give exactly
@@ -57,7 +55,7 @@ fn a_config_may_set_coax_chain_false_but_not_true() {
     // term that is not implemented.
     assert!(Config::from_toml("[flags]\ncoax_chain = false\n").is_ok());
     let e = Config::from_toml("[flags]\ncoax_chain = true\n").unwrap_err().to_string();
-    assert!(e.contains("coax_chain") && e.contains("OUT OF SCOPE"), "{e}");
+    assert!(e.contains("coax_chain") && e.contains("was removed"), "{e}");
 }
 
 #[test]
@@ -66,14 +64,13 @@ fn the_coax_off_config_loads_and_carries_the_recipes_flags() {
     // Every flag the recipe needs, checked against the shipped file.
     assert!(f.kl_formed_rest, "coax_off must set kl_formed_rest");
     assert_eq!(f.kl_stem_k, Some(3.0e3), "the [constants] override must route onto the flag");
-    assert!(!f.coax_chain, "coax_off sets coax_chain false");
     assert_eq!(f.kl_template_source, TemplateChoice::Motif, "the built-in template; no reference");
     assert!(!f.kl_weld_motif, "the formed rest replaces the motif weld cage");
     assert_eq!(f.twist_axis, rnatwine_core::solve::twist::TwistAxis::Midpoint);
     assert!((f.k_stack_scale - 1.0).abs() < 1e-12);
     assert_eq!(f.k_diagonal_bend, Some(3676.0));
-    assert!(f.twist_term && (f.twist_scale - 16.0).abs() < 1e-12);
-    assert!(f.kl_half_rigid && f.kl_stem_braces && f.capsules);
+    assert!((f.twist_scale - 16.0).abs() < 1e-12);
+    assert!(f.kl_half_rigid);
     // The boost is not in the config; it is supplied as a parameter.
     assert_eq!(
         f.kl_diag_scale, None,

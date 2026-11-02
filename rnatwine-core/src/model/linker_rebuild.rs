@@ -9,6 +9,7 @@
 
 use crate::geom::{self, Vec3};
 use crate::io::elastic_build::Configuration;
+use crate::linalg::{add, scale};
 use crate::model::strands::Strands;
 
 /// A covalent step drawn shorter than this, nm, is degenerate: its two nucleotides sit on
@@ -95,12 +96,6 @@ pub fn respace_degenerate_runs(
     notes
 }
 
-fn add(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-fn scale(a: Vec3, s: f64) -> Vec3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
 fn lerp(a: Vec3, b: Vec3, t: f64) -> Vec3 {
     add(scale(a, 1.0 - t), scale(b, t))
 }

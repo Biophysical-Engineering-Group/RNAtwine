@@ -104,7 +104,7 @@ pub fn rnalib() -> Result<BTreeMap<char, Residue>> {
     let mut out: BTreeMap<char, Residue> = BTreeMap::new();
     for (b, atoms) in lib {
         // `load_rnalib` normalises names to `'`; the monomer table's own
-        // notation is `*`, and `stack_atoms` indexes `C1*`, so restore it here.
+        // notation is `*`, and the stack fit indexes `C1*`, so restore it here.
         out.insert(b, atoms.into_iter().map(|a| (unprime(&a.name), a.xyz)).collect());
     }
     Ok(out)
@@ -234,18 +234,6 @@ pub fn read_pdb_residues(text: &str, keep: &str) -> Result<(Vec<Residue>, Vec<St
         set_atom(&mut res[last], &name, xyz);
     }
     Ok((res, typ))
-}
-
-/// The residues of a named KL motif, in chain order.
-///
-/// Returns the FULL chain; callers split anchor pair vs motif body via [`crate::kl::KL_MOTIFS`].
-#[must_use]
-pub fn motif_residues<'a>(
-    name: &str,
-    chains: &'a BTreeMap<char, Vec<Residue>>,
-) -> Option<&'a Vec<Residue>> {
-    let (ch, _, _) = crate::kl::kl_motif(name)?;
-    chains.get(&ch)
 }
 
 /// One ATOM/HETATM record: chain, residue number, residue name, atom name and position.

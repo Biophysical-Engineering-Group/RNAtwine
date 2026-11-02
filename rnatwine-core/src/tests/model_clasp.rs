@@ -21,28 +21,28 @@ fn sites(n: usize, far: &[usize]) -> Positions {
 }
 
 #[test]
-fn a_clasp_is_a_loop_drawn_open_or_joined_and_never_one_left_open_on_purpose() {
+fn a_clasp_is_a_loop_drawn_open_and_never_one_joined_or_left_open_on_purpose() {
     // Loops drawn 0.4 nm-per-step apart: pairs (10, 13) and (11, 12) are 1.2 and 0.4 nm,
     // under the 1.5 nm test, so "closed" is drawn closed; "open" pairs 20..22 with 40..42.
     let pos = sites(60, &[40, 41, 42]);
     let loops = vec![kl("closed", 10, 12, 2), kl("open", 20, 40, 3), kl("joined", 30, 32, 2)];
     let joined: HashSet<&str> = ["joined"].into_iter().collect();
     let keys = |got: Vec<&KissingLoop>| got.iter().map(|k| k.key.clone()).collect::<Vec<_>>();
-    assert_eq!(keys(clasps(&loops, &pos, &joined, true, |_| false)), ["open", "joined"]);
-    // Set to open by its role, a drawn-open loop closes nothing, and neither does a joined one.
-    assert_eq!(keys(clasps(&loops, &pos, &joined, true, |k| k == "open")), ["joined"]);
-    assert!(clasps(&loops, &pos, &HashSet::new(), true, |k| k == "open").is_empty());
+    assert_eq!(keys(clasps(&loops, &pos, &joined, |_| false)), ["open"]);
+    // Set to open by its role, a drawn-open loop closes nothing.
+    assert!(clasps(&loops, &pos, &joined, |k| k == "open").is_empty());
+    assert!(clasps(&loops, &pos, &HashSet::new(), |k| k == "open").is_empty());
 }
 
 #[test]
-fn a_joined_loop_is_a_clasp_only_under_clasp_joins_however_it_is_drawn() {
-    // "joined" drawn open, as a join's half is: without clasp_joins it is still no clasp.
+fn a_joined_loop_is_never_a_clasp_however_it_is_drawn() {
+    // "joined" drawn open, as a join's half is: joined, it is still no clasp.
     let pos = sites(60, &[40, 41, 42]);
     let loops = vec![kl("open", 20, 50, 3), kl("joined", 30, 40, 3)];
     let joined: HashSet<&str> = ["joined"].into_iter().collect();
     let keys = |got: Vec<&KissingLoop>| got.iter().map(|k| k.key.clone()).collect::<Vec<_>>();
-    assert_eq!(keys(clasps(&loops, &pos, &joined, false, |_| false)), ["open"]);
-    assert_eq!(keys(clasps(&loops, &pos, &joined, true, |_| false)), ["open", "joined"]);
+    assert_eq!(keys(clasps(&loops, &pos, &joined, |_| false)), ["open"]);
+    assert_eq!(keys(clasps(&loops, &pos, &HashSet::new(), |_| false)), ["open", "joined"]);
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn the_rule_does_not_depend_on_where_the_strand_is_numbered_from() {
     let pos = sites(n, &[40, 41, 42]);
     let segments = vec![vec![(16, 45)], vec![(24, 36)], vec![(5, 55)]];
     let loops = vec![kl("c", 20, 40, 3)];
-    let got = stems(n, &segments, &clasps(&loops, &pos, &HashSet::new(), false, |_| false));
+    let got = stems(n, &segments, &clasps(&loops, &pos, &HashSet::new(), |_| false));
     let rows: Vec<[f64; 3]> = (0..n).map(|i| pos.row((i + n - 9) % n)).collect();
     let pos_r = Positions::from_rows(&rows);
     let seg_r: Vec<Vec<(usize, usize)>> =
@@ -90,7 +90,7 @@ fn the_rule_does_not_depend_on_where_the_strand_is_numbered_from() {
         rev_range: (rot(40), rot(42)),
         ..loops[0].clone()
     };
-    let got_r = stems(n, &seg_r, &clasps(&[k_r], &pos_r, &HashSet::new(), false, |_| false));
+    let got_r = stems(n, &seg_r, &clasps(&[k_r], &pos_r, &HashSet::new(), |_| false));
     assert_eq!(got, got_r);
     assert_eq!(got, [true, true, false]);
 }

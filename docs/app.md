@@ -313,8 +313,7 @@ reminder to relax the written design for the final model.
    retracted, and the second is a test hook for the coordinate-attribution test.
 
 A GUI needs a GPU device, so it cannot be launched in a headless environment. The app
-compiles and its unit tests run there, and `render-fixtures` renders offscreen where a GPU
-exists.
+compiles and its unit tests run there.
 
 ---
 
@@ -422,8 +421,8 @@ arm and a capped arm are not comparable.
 
 - Rows are in `RelaxationReport::summary` order: termination first, because it qualifies
   everything below it, then the judgment metrics, the diagnostics and the energy.
-- Loops are paired by key rather than index, since `min_bp` can change which loops are
-  scored.
+- Loops are paired by key rather than index, since a template change can change which loops
+  are scored.
 - `flag_diff` goes through `knobs::get`, so only differences a user could have caused
   appear, plus the reference paths, which change the physics but belong to the Designs tab.
 - Any physics-flag difference changes the objective, so the energy delta is marked as not
@@ -433,8 +432,8 @@ arm and a capped arm are not comparable.
 ### Knobs (`knobs.rs`)
 
 The knobs are the editable parameters, held as data rather than widget code. They are every
-in-scope `Flags` field except those in `NOT_KNOBS` (`coax_chain`, `reference_dat`,
-`reference_txt`), each with its group, widget, clamp range, provenance, and whether changing
+in-scope `Flags` field except those in `NOT_KNOBS` (`clasp_isomer_other`, `kl_family`,
+`xo_final`, `quick_start`), each with its group, widget, clamp range, provenance, and whether changing
 it rebuilds the case.
 
 **Where a flag is written down.** A flag exists in three adjacent places in
@@ -457,21 +456,20 @@ reader type-checks rather than range-checks.
 grayed out, and a config naming one is refused. Retired flags (`config::RETIRED_FLAGS`) are
 refused with the reason they were retired. `ExportOptions::kl_relax_ends` and
 `stack_axis_flip` are outside the modeling options. The run is one deterministic relax from
-the built geometry, without a multistart. `reference_dat`/`reference_txt` are paths owned by
-the Designs tab's file picker, which checks the sibling `.txt` and names the donor design.
+the built geometry, without a multistart. A reference pair is owned by the Designs tab's file
+picker, which checks the sibling `.txt` and names the donor design.
 
-**`k_rep` is capsule cylinder stiffness.** `k_rep` also configures a point-repulsion term,
-which is left out of the solved model. The only route by which `k_rep` reaches the solved
-energy is `solve::capsule::CapsuleContact`, so the knob is labeled as capsule cylinder
-stiffness (`no_knob_calls_k_rep_a_repulsion_strength`).
+**`K_REP` is capsule cylinder stiffness.** It reaches the solved energy only through
+`solve::capsule::CapsuleContact`; the point-repulsion term it would also configure is left out
+of the solved model. It is a constant, not a knob
+(`k_rep_is_not_offered_and_its_caveat_says_what_it_actually_does`).
 
 **Template family.** `TEMPLATE_SOURCES` lists the five KL template families: `coarse`,
 `deposited`, `deposited+intra`, `coarse+intra`, and `motif` (the default). It is a combo
 over an enum (`Kind::EnumChoice`, written through `set_template_source`), so a misspelled
-name is unrepresentable. The reader refuses any family but `motif` while `kl_weld_motif` or
-`kl_bkl_motif` is on. The panel then shows the reader's message and disables solve until the
-flags agree. `min_bp` and `kl_template_source` reach `build_case`, so an A/B across either
-compares two topologies.
+name is unrepresentable. The reader refuses any family but `motif` while `kl_weld_motif` is
+on. The panel then shows the reader's message and disables solve until the flags agree.
+`kl_template_source` reaches `build_case`, so an A/B across it compares two topologies.
 
 **Exports.** `to_config_toml` writes `[flags]` only, in `configs/adopted.toml`'s schema. A
 `[run]` block would carry machine paths into a shared file, and `[constants]` can only
@@ -628,6 +626,6 @@ nucleotide and colors atoms by nucleotide. `residues_within` checks it.
 ### Loader (`loader.rs`)
 
 The loader gives registry access by name: `registry()`, `paths(name)`
-([registry.md](registry.md)), `load_and_solve`, `load_and_solve_paths`, and
-`load_built_only`. `load_built_only` returns the scene at the built geometry (a synthetic
-zero-iteration result) for showing a design immediately and for the rendering benchmark.
+([registry.md](registry.md)). `load_built_files` returns the scene at the built geometry (a
+synthetic zero-iteration result) for showing a design immediately; `scene_at` and
+`assembled_scene_at` give the scene at given positions.

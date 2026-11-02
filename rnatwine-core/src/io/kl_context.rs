@@ -48,7 +48,7 @@ pub enum KlClass {
     /// Two 9-nt strands kissing four pairs edge to edge.
     Akl,
     /// A bulge strand kissing a hairpin loop four pairs, the pRNA hand-in-hand motif
-    /// (`kl_hih_motif`).
+    ///
     Hih,
 }
 
@@ -231,7 +231,7 @@ pub fn loop_halves(
 }
 
 /// The class two halves' sites make, if any, with the hand-in-hand class when `hih`
-/// (`kl_hih_motif`).
+///
 #[must_use]
 pub fn class_of_with(f: &HalfSite, r: &HalfSite, hih: bool) -> Option<KlClass> {
     class_of(f, r).or_else(|| (hih && is_hih(f, r)).then_some(KlClass::Hih))
@@ -295,7 +295,7 @@ pub fn resolve(l: &InferredLoop, partner: &[usize], seq: &[char], linked: &[bool
     resolve_with(l, partner, seq, linked, false)
 }
 
-/// [`resolve`], with the hand-in-hand class when `hih` (`kl_hih_motif`). A hand-in-hand
+/// [`resolve`], with the hand-in-hand class when `hih`. A hand-in-hand
 /// loop is taken as found; the repairs below are the other classes'.
 #[must_use]
 pub fn resolve_with(

@@ -12,8 +12,8 @@ kissing-loop and crossover units, backbone repair, steric relief, and the residu
 The solver produces one coordinate per nucleotide. The exporter generates geometry that is
 correct by construction and places it on that trace, in this order:
 
-1. **Helical stacks** (`place::stack_atoms`, `stack_chain`, `propagate::stack_propagate`):
-   ideal A-form per stack, fitted to the coarse trace (`stack_fit`, below). The stacks are
+1. **Helical stacks** (`place::stack_chain`): ideal A-form per stack, fitted to the coarse
+   trace (below). The stacks are
    most of the structure, and everything else references them.
 2. **Short paired runs** (`place::place_short_paired_runs`): 1-2 bp runs without an axis of
    their own inherit the frame of the helix they abut. This pass runs before the linker pass,
@@ -25,7 +25,7 @@ correct by construction and places it on that trace, in this order:
    (`kl120_unit::place_kl120_units`, below), each formed hand-in-hand loop the 7JQQ unit
    (`hih_unit::place_hih_units`, below), each formed loop declared on the A-form family one
    A-form stack (`aform_unit::place_aform_units`, below), and then the alpha kissing-loop half-units
-   (`akl_unit`, adopted) are placed, one per arm. Then come an imported design's **grafts**
+   (`akl_unit`) are placed, one per arm. Then come an imported design's **grafts**
    (`place::place_graft`): locked motifs placed from the atoms they were read with
    ([docs/pdb_import.md](pdb_import.md)). After the kissing-loop refit, an imported design's
    loops and single strands whose sites still fit the input are placed from its atoms over
@@ -91,8 +91,6 @@ export appends `REMARK 250` records saying how each kissing loop was modeled
 (`provenance::kl_lines`):
 
 ```
-REMARK 250 KL FLAG kl_context_select: on
-REMARK 250 KL FLAG kl_hih_motif: on
 REMARK 250 KL FLAG assembly_strain_unbraced: on
 REMARK 250 KL FAMILY DECLARED: none
 REMARK 250 CLASP ISOMER OTHER: none
@@ -111,26 +109,11 @@ REMARK 250 KL LOOP 0_2: 180KL, 6 bp, by length
 
 ---
 
-## Helical stacks (`stack_fit`)
+## Helical stacks (the chained fit)
 
-`stack_fit` changes the exported PDB only. Every coarse term stays as it is, and
-`rnatwine relax` is byte-identical under every value.
-
-| value | what it does |
-|---|---|
-| `chained` (default) | split on equal turning, fit the pieces as one chained body |
-| `grid` | legacy: equal-length pieces, each fitted independently on a bend/phase grid |
-| `propagated` | walk the smoothed coarse axis one pair per step at the ideal rise |
-| `propagated_trace` | the same walk, each pair at its own axial position |
-| `select` | fit both `propagated_trace` and `chained` per stack and take the walk only where the chain could not represent the stack (more than one body, a piece at the bend bound, or no convergence) |
-
-### Why independent pieces tear (`grid`)
-
-`grid` cuts a stack into `ceil(len / 11)` equal pieces, dropping any under 4 bp, and fits
-each independently. The fit is a grid over `BEND_GRID = [0, 5, 10, 20, 30, 45]` degrees of
-bend crossed with `PHASE_GRID` at 45° steps, scored by C1' RMSD after a free Kabsch
-superposition. The backbone at a piece boundary then closes only if two independent fits
-happen to agree, and the 45° ceiling cannot represent a piece that needs more.
+Each stack is split on equal turning and its pieces are fitted as one chained body. Fitting
+pieces independently tears the backbone at a piece boundary unless two independent fits happen
+to agree.
 
 ### Splitting on equal turning
 
@@ -222,56 +205,6 @@ lists every in-stack backbone step crossing a piece boundary and whether the cha
 there. "No in-stack defect sits at a continuous join" is therefore checkable against the
 file. The CLI prints a `stack fit:` line, and `export-pdb --stack-fit-csv <path>` writes the
 table.
-
-### The frame-propagated walk (`propagated`, `propagated_trace`; `propagate.rs`)
-
-The chained fit is a chain of planar arcs, which follow a space curve only while the
-osculating plane holds still, so a stack whose curvature plane rotates must be cut. The walk
-places a stack along its own coarse helical axis, one pair per step, without pieces, joins or
-bends:
-
-1. **Recover the axis.** For each step the rigid motion carrying pairs `(q, q+1)` onto
-   `(q+1, q+2)` is a screw, and `aform::screw_params` returns its axis line exactly. Pair `k`
-   is projected onto the line of the screw centered on it, since pair midpoints spiral and
-   their tangent would measure the spiral. On an ideal duplex every step returns the same line
-   (`the_recovered_axis_is_exact_on_an_ideal_duplex`: direction to 1.5e-6°, rise to
-   `RISE_ANG` within 5e-3 Å).
-2. **Smooth it.** `smooth_curve` minimizes
-   `sum |node - raw|^2 + lambda sum |second difference|^2` per component (a discrete cubic
-   smoothing spline) at `AXIS_SMOOTH_LAMBDA` (`stack_axis_smooth`, default 4.0). A straight
-   axis is a fixed point. The penalty couples across a design-coaxial seam inside a spanned
-   run, and the constant's doc records why.
-3. **Walk it.** Each pair is placed at an arc length on the smoothed axis, oriented by the
-   local tangent, with its azimuth from the coarse rung vector, so the design's own twist is
-   carried. `Rise::Ideal` (`propagated`) places pair `k` at `a + k * RISE_ANG` (`a` the
-   least-squares offset), paying arc-length mismatch as terminal drift. `Rise::Trace`
-   (`propagated_trace`) places each pair at its own axial position, so drift is zero and the
-   mismatch becomes backbone strain for closure.
-4. **Place the atoms.** The ideal duplex is expressed once per pair in its own axis frame and
-   put back on the world frame. Base pairs are inclined ~19° to the axis, so the frame is built
-   from the rung's axis-perpendicular part, and the inclination lives in the template. Given
-   an ideal duplex, the walk returns the generator's coordinates to 2.4e-3 Å (median 1.4e-3),
-   the generator's own self-consistency.
-
-`ExportReport::stack_prop` holds one `PropFit` per stack: pairs, smoothed axis length and
-turning, smoothing displacement, coarse axial spacing, C1' deviation, end drift, and seams in
-the run. `--stack-fit-csv` writes them as `prop` rows. The walk has no join to tear. On
-stacks that are short and near-ideal, though, it places the crossover-flanking nucleotides
-worse than the chained fit's free per-body superposition, so `chained` is the default and
-`select` combines the two. Under `Rise::Ideal`, an axis longer than the ideal rise delivers
-still ends off its sites, and the drift figures say by how much.
-
-### Stacks across a design-coaxial seam (`export_seam_span`, off)
-
-The coarse model stacks across a design-coaxial seam (`coaxial_seam_stack`), while by default
-the exporter's stacks stop at one. `export::seam_spanned_stacks` concatenates segments joined
-by a seam into one exporter stack. It uses `model::stacking::coaxial_seams` at the coarse
-model's two limits, read on the coordinates being exported, so a seam the relax opened stays
-unspanned. A merged run is accepted only when its `.0` slot advances by exactly one
-nucleotide at every step (a single 5'-to-3' duplex), and the four orientations are tried.
-The option is off by default because it costs more than it gains. The seam defect class
-falls, but the crossover class rises more, since a merged run's ends move and the crossovers
-hang off them.
 
 ---
 
@@ -400,7 +333,7 @@ in-run A:A of the design's own KL unit (`None` if there is none), centered on it
 Which endpoint pairs with which comes from the design's bulge detection. The template is
 superposed on every atom the anchor pair shares with what is placed. That is usually one
 anchor row, since two C1' points fix an axis but leave the rotation about it free. It is used
-only where both designed bases are adenine, since `bulge_pairs` is geometric and also matches
+only where both designed bases are adenine, since the bulge-pair rule is geometric and also matches
 A:U and A:C. A residue from the template already carries a correct adenine and skips the base
 swap.
 
@@ -455,7 +388,7 @@ bounding box on the origin and records the translation after the title
 large even when centered (about 2000 Å along an axis) is refused with a pointer to `.cif`,
 which has no such limit and always keeps the model's own frame.
 
-## Alpha kissing-loop half-units (`akl_unit`, adopted)
+## Alpha kissing-loop half-units (`akl_unit`)
 
 An alpha kissing loop is a four-base-pair inter-unit interface presented inside a
 nine-nucleotide bulge. Without a template its bulge falls to the generic linker path, and the
@@ -718,10 +651,7 @@ become a silent substitution. `build_strand` is exactly helical, and O3'(i)-P(i+
 ### Placement (`place.rs`)
 
 - The stack bend axis is the leading principal direction of the atom cloud. Its sign is fixed
-  by pointing from the first strand-A residue's C1' toward the last (`oriented_axis`). Under
-  `stack_fit = "grid"` a stack longer than `STACK_ARC_MAX_BP` (11, one turn, the minimum for a
-  bend direction) is cut into `ceil(len / 11)` arcs. One arc cannot follow a strongly curved
-  helix, and the grid search fails silently.
+  by pointing from the first strand-A residue's C1' toward the last (`oriented_axis`).
 - `build_duplex` makes strand B the Watson-Crick complement of A, so at a non-canonical pair
   the designed base is substituted on strand B. Otherwise its ring would mismatch its
   glycosidic atom.

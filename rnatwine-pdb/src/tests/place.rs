@@ -24,7 +24,7 @@ fn the_swap_preserves_the_callers_asterisk_notation() {
     let a = swap_base_ring(&g, 'A', &lib).expect("swap");
     assert!(
         uses_asterisk(&a),
-        "stack_atoms indexes C1* downstream; returning prime names raises there"
+        "the stack fit indexes C1* downstream; returning prime names raises there"
     );
 }
 
@@ -235,35 +235,6 @@ fn a_strongly_curved_stack_comes_out_continuous() {
         c.drift_first_ang,
         c.drift_last_ang
     );
-    let mut legacy = Placed::new();
-    let n = seg.len();
-    let npc = n.div_ceil(STACK_ARC_MAX_BP);
-    let size = n.div_ceil(npc);
-    let mut worst_legacy = 0.0f64;
-    let mut cuts: Vec<usize> = Vec::new();
-    for s in (0..n).step_by(size) {
-        let e = (s + size).min(n);
-        if e - s < 4 {
-            continue;
-        }
-        let (at, _) = stack_atoms(&seg[s..e], &sites, &seq, &lib, false).expect("legacy");
-        legacy.extend(at);
-        if s > 0 {
-            cuts.push(s);
-        }
-    }
-    for &q in &cuts {
-        for nt5 in [seg[q - 1].0, seg[q].1] {
-            let (Some(x), Some(y)) = (legacy.get(&nt5), legacy.get(&(nt5 + 1))) else { continue };
-            let (Some(o3), Some(pp)) = (atom(x, "O3'"), atom(y, "P")) else { continue };
-            worst_legacy = worst_legacy.max((dist(*o3, *pp) - O3P_IDEAL_ANG).abs());
-        }
-    }
-    assert!(
-        worst_legacy > 0.15,
-        "the legacy split must tear this stack for the comparison to mean anything, \
-         got {worst_legacy:.3} A"
-    );
 }
 
 #[test]
@@ -294,26 +265,6 @@ fn a_piece_far_past_the_grid_ceiling_is_fitted() {
     // Geometry, not just the parameter: within a sixth of an Angstrom.
     assert!(c.rms_c1 < 0.15, "C1' rms {:.3} A", c.rms_c1);
     assert!(c.max_dev_ang < 0.30, "worst C1' deviation {:.3} A", c.max_dev_ang);
-
-    // The grid path cannot get there: its ceiling is 45 deg.
-    let (grid, gf) = stack_atoms(&seg, &sites, &seq, &lib, false).expect("legacy");
-    let g = gf.expect("legacy fit");
-    assert!(
-        g.bend_deg <= BEND_GRID[BEND_GRID.len() - 1],
-        "the grid path is capped by construction"
-    );
-    assert!(
-        (g.bend_deg - 45.0).abs() < 1e-9,
-        "the grid path should sit on its ceiling, got {:.1} deg",
-        g.bend_deg
-    );
-    assert!(
-        g.rms_bent > 10.0 * c.rms_c1,
-        "the grid path should be an order of magnitude worse here: {:.3} A against {:.3} A",
-        g.rms_bent,
-        c.rms_c1
-    );
-    assert_eq!(grid.len(), 22, "both paths place the same nucleotides");
 }
 
 #[test]
@@ -386,51 +337,6 @@ fn the_chained_fit_is_deterministic() {
     assert_eq!(one.0, two.0, "two fits of the same stack must place the same atoms");
     assert_eq!(one.2, two.2, "and report the same fit");
     assert_eq!(one.3, two.3, "and the same joins");
-}
-
-#[test]
-fn the_legacy_path_is_pinned_to_the_grid_fit() {
-    use rnatwine_core::config::StackFitMode;
-    assert_eq!(
-        crate::ExportOptions::legacy_python().stack_fit,
-        StackFitMode::Grid,
-        "the Python-parity export must not move to the chained fit"
-    );
-    assert_eq!(
-        rnatwine_core::config::Flags::legacy_python().stack_fit,
-        StackFitMode::Grid,
-        "and neither must the parity flag set"
-    );
-    assert_eq!(crate::ExportOptions::default().stack_fit, StackFitMode::Chained);
-    assert_eq!(rnatwine_core::config::Flags::adopted().stack_fit, StackFitMode::Chained);
-}
-
-#[test]
-fn a_straight_stack_is_placed_as_the_grid_path_places_it() {
-    let lib = rnalib().expect("library");
-    let n = 22usize;
-    let (seg, sites, seq) = arc_sites(n, 0.0, 0.0);
-    let (chained, _f, c, joins) = stack_chain(&seg, &sites, &seq, &lib, false).expect("chain");
-    assert_eq!(c.expect("fit").n_bodies, 1);
-    assert!(joins.iter().all(|j| !j.broke));
-    // The legacy split of a 22 bp stack: two equal pieces, each fitted alone.
-    let mut grid = Placed::new();
-    for (s, e) in [(0usize, 11usize), (11, 22)] {
-        let (at, _) = stack_atoms(&seg[s..e], &sites, &seq, &lib, false).expect("legacy");
-        grid.extend(at);
-    }
-    let mut worst = 0.0f64;
-    for (nt, r) in &grid {
-        let other = chained.get(nt).expect("the same nucleotides");
-        for (name, v) in r {
-            let w = atom(other, name).expect("the same atoms");
-            worst = worst.max(dist(*v, *w));
-        }
-    }
-    // A straight stack has nothing for either path to bend, so they agree to
-    // within the joint fit's own convergence: 0.25 A is a quarter of the 0.9 A
-    // footing offset production carries and a fortieth of a base-pair rise.
-    assert!(worst < 0.25, "straight-stack placements differ by {worst:.3} A");
 }
 
 #[test]

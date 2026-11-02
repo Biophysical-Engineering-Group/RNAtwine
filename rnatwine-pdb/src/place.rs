@@ -49,7 +49,7 @@ pub fn loop_motif_chain(n: usize) -> Option<char> {
     }
 }
 
-/// The bend magnitudes [`stack_atoms`] grid-searches.
+/// The bend magnitudes the chained fit's starting grid searches ([`stack_chain`]).
 pub const BEND_GRID: [f64; 6] = [0.0, 5.0, 10.0, 20.0, 30.0, 45.0];
 
 /// The bend phases.
@@ -138,9 +138,8 @@ pub struct StackJoin {
     pub screw_rise_ang: f64,
 }
 
-/// What [`stack_atoms`] measured while fitting one helical piece. `rms_bent` is a
-/// best-case per-piece number under [`stack_atoms`] (free superposition) and the deviation
-/// the whole-stack fit leaves under [`stack_chain`].
+/// What [`stack_chain`] measured while fitting one helical piece. `rms_bent` is the deviation
+/// the whole-stack fit leaves on the piece.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StackFit {
     pub n_bp: usize,
@@ -243,7 +242,7 @@ pub fn swap_base_ring(
 }
 
 /// One piece's ideal A-form duplex as a flat atom cloud, with its C1' targets. Rows run strand A
-/// pair 0 upward then strand B; [`stack_atoms`] and [`stack_chain`] index by row, so never reorder.
+/// pair 0 upward then strand B; [`stack_chain`] indexes by row, so never reorder.
 pub(crate) struct PieceCloud {
     /// Every atom of both strands, ideal local coordinates.
     pub(crate) cloud: Vec<Vec3>,
@@ -318,60 +317,6 @@ pub(crate) fn piece_cloud(
         .collect();
 
     Ok(PieceCloud { cloud, owner, c1_rows, tgt, residues_a })
-}
-
-/// Full-atom coordinates for one helical stack, bent onto its relaxed trace; one free
-/// superposition per call, so the joins are unconstrained ([`stack_chain`] constrains them).
-pub fn stack_atoms(
-    seg: &[(usize, usize)],
-    pos_ang: &[Vec3],
-    seq: &[char],
-    lib: &BTreeMap<char, Residue>,
-    axis_flip: bool,
-) -> Result<(Placed, Option<StackFit>)> {
-    let n = seg.len();
-    if n < 2 {
-        // One base pair defines no rise or twist. `place_short_paired_runs`
-        // exists to catch these.
-        return Ok((Placed::new(), None));
-    }
-    let PieceCloud { cloud, owner, c1_rows, tgt, residues_a } =
-        piece_cloud(seg, pos_ang, seq, lib)?;
-
-    // Deterministic bend axis (see `stack_atoms`); `axis_flip` inverts it, for tests only.
-    let mut axis = oriented_axis(&cloud, &residues_a);
-    if axis_flip {
-        axis = axis.map(|a| [-a[0], -a[1], -a[2]]);
-    }
-
-    let cloud_pos = Positions::from_rows(&cloud);
-    let mut best: Option<(f64, f64, f64, Positions, Mat3, Vec3)> = None;
-    for &deg in &BEND_GRID {
-        let phases: &[f64] = if deg == 0.0 { &[0.0] } else { &PHASE_GRID };
-        for &ph in phases {
-            let moved = if deg == 0.0 {
-                cloud_pos.clone()
-            } else {
-                bnd::apply_bend(&cloud_pos, deg, BEND_MIN_FRAC, ph, 0.0, axis, bnd::RISE_ANG)?
-            };
-            let mv: Vec<Vec3> = c1_rows.iter().map(|&i| moved.row(i)).collect();
-            let (r, t, rms) = kabsch(&mv, &tgt);
-            if best.as_ref().is_none_or(|b| rms < b.0) {
-                best = Some((rms, deg, ph, moved, r, t));
-            }
-        }
-    }
-    let (rms_bent, deg, ph, moved, r, t) = best.expect("the grid always has the zero-bend entry");
-    let cl: Vec<Vec3> = c1_rows.iter().map(|&i| cloud[i]).collect();
-    let (_, _, rms_straight) = kabsch(&cl, &tgt);
-
-    let mut out = Placed::new();
-    for (row, (is_a, idx, k)) in owner.iter().enumerate() {
-        let nt = if *is_a { seg[*idx].0 } else { seg[*idx].1 };
-        let w = xform(&r, t, moved.row(row));
-        set_atom(out.entry(nt).or_default(), &prime(k), w);
-    }
-    Ok((out, Some(StackFit { n_bp: n, rms_straight, rms_bent, bend_deg: deg, phase_deg: ph })))
 }
 
 /// The bend axis for a stack's atom cloud: the leading SVD direction, signed from the first
@@ -654,8 +599,6 @@ fn build_piece(
 }
 
 /// The grid search's best `(bend, phase)` for one piece, the chained fit's STARTING point only.
-/// `stack_atoms` keeps its own copy of this loop so its floating-point operation order never
-/// changes.
 fn grid_start(pc: &PieceCloud, axis: Option<Vec3>) -> Result<(f64, f64)> {
     let cloud_pos = Positions::from_rows(&pc.cloud);
     let mut best: Option<(f64, f64, f64)> = None;

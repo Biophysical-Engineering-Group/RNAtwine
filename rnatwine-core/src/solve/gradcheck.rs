@@ -2,8 +2,6 @@
 //!
 //! `check_gradient` displaces by `scale` before probing so no term sits at
 //! rest; `gradient_probe` probes the given geometry with no displacement.
-//! Under `curl_frozen_axis` (opt-in), `CurlTerm`'s frozen-axis gradient makes a
-//! too-SMALL full-model residual a failure as well as a too-large one ([`Tolerance`]).
 //!
 //! Long-form notes: docs/numerics.md
 
@@ -41,70 +39,6 @@ impl Probe {
     #[must_use]
     pub fn passes(&self, tol: f64) -> bool {
         self.max_scaled_err <= tol
-    }
-}
-
-/// Expected scaled residuals on the full model under `curl_frozen_axis` (opt-in), set by
-/// `CurlTerm`'s frozen-axis approximation, as measured on the Python. A too-small residual fails
-/// like a too-large one. Otherwise curl's gradient is its energy's own and every term reaches
-/// `curl_detached`.
-#[derive(Debug, Clone, Copy)]
-pub struct Tolerance {
-    /// Residual expected at the built geometry: 1.4e-10.
-    pub at_built: f64,
-    /// At the 0.02 nm perturbation: 1.7e-3.
-    pub at_002: f64,
-    /// At the 0.10 nm perturbation: 7.6e-2.
-    pub at_010: f64,
-    /// What every term other than curl must reach: 1e-9.
-    pub curl_detached: f64,
-}
-
-impl Default for Tolerance {
-    fn default() -> Self {
-        Self { at_built: 1.4e-10, at_002: 1.7e-3, at_010: 7.6e-2, curl_detached: 1.0e-9 }
-    }
-}
-
-impl Tolerance {
-    /// The expected residual for a geometry label (`"built"`,
-    /// `"perturbed_0.020nm"`, `"perturbed_0.100nm"`), or `None` for an
-    /// unrecognised one.
-    #[must_use]
-    pub fn for_label(&self, label: &str) -> Option<f64> {
-        match label {
-            "built" => Some(self.at_built),
-            "perturbed_0.020nm" => Some(self.at_002),
-            "perturbed_0.100nm" => Some(self.at_010),
-            _ => None,
-        }
-    }
-
-    /// Judge a full-model probe: within an order of magnitude of the expected
-    /// curl residual in either direction; `Err` names which side failed.
-    pub fn check_full_model(&self, label: &str, p: &Probe) -> std::result::Result<(), String> {
-        let Some(expect) = self.for_label(label) else {
-            return Err(format!("no measured residual recorded for geometry {label:?}"));
-        };
-        let e = p.max_scaled_err;
-        if e > expect * 10.0 {
-            return Err(format!(
-                "{label}: scaled residual {e:.3e} exceeds the measured curl residual \
-                 {expect:.3e} by more than 10x — this is a gradient error, not curl's \
-                 frozen-axis approximation"
-            ));
-        }
-        // "built" is excluded: its residual sits at the FD noise floor, where a
-        // smaller value is uninformative.
-        if label != "built" && e < expect / 100.0 {
-            return Err(format!(
-                "{label}: scaled residual {e:.3e} is 100x SMALLER than the measured \
-                 {expect:.3e}. Curl's frozen-axis difference IS the full-model residual, \
-                 so a residual this small means curl is detached or has an axis-tracking \
-                 gradient, which descends a different path (docs/numerics.md)"
-            ));
-        }
-        Ok(())
     }
 }
 

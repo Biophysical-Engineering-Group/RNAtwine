@@ -535,17 +535,6 @@ impl Renderer {
             pass.draw(0..4, 0..self.n_spheres);
         }
     }
-
-    /// Vertices submitted for the current instance counts — the number the
-    /// instancing comparison actually turns on.
-    #[must_use]
-    pub fn vertex_count(&self) -> u64 {
-        let per_sphere = match self.mode {
-            SphereMode::Impostor => 4,
-            SphereMode::Mesh(_) => u64::from(self.mesh_index_count),
-        };
-        u64::from(self.n_spheres) * per_sphere + u64::from(self.n_cylinders) * 14
-    }
 }
 
 /// A depth texture sized to a target.

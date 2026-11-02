@@ -3,7 +3,7 @@
 //!
 //! A loop takes the entry for its pair count, or the shortest longer entry truncated; a loop
 //! longer than every entry is refused by name. A loop the four-pair entry covers is chosen by
-//! where its halves sit (`kl_context_select`) or by declaration (`kl_family`), and refused
+//! where its halves sit (under the motif template) or by declaration (`kl_family`), and refused
 //! when no family fits. A loop declared on the A-form family takes neither rule.
 //!
 //! Long-form notes: docs/term_reference.md
@@ -147,48 +147,6 @@ pub static KL_MOTIFS: [MotifEntry; 3] = [
     },
 ];
 
-/// Which geometry the six-pair KL entry reads (`kl_template`): the same four 7PTQ loops either
-/// way ([`kl_motif::Geometry`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum KlTemplate {
-    /// The loop and flanks on the import's bead footing, each stem's two welded pairs the
-    /// model's A-form unit at 7PTQ's mean stem tilt, the whole symmetric under the loop's
-    /// two-fold ([`kl_motif::TILTED`]); a six-pair loop is read from its lower-numbered half.
-    /// The default and the adopted setting.
-    #[default]
-    Tilted,
-    /// Every site through the C1' -> COM footing map ([`kl_motif::DEPOSIT`]). The legacy value.
-    Deposit,
-}
-
-impl KlTemplate {
-    /// Every accepted name, in the order a panel offers them.
-    pub const NAMES: [&'static str; 2] = ["tilted", "deposit"];
-
-    /// The config name.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tilted => Self::NAMES[0],
-            Self::Deposit => Self::NAMES[1],
-        }
-    }
-
-    /// Parse a config name.
-    ///
-    /// # Errors
-    /// [`Error::Inconsistent`] for a name that is neither.
-    pub fn parse(s: &str) -> Result<Self> {
-        match s.trim() {
-            "tilted" => Ok(Self::Tilted),
-            "deposit" => Ok(Self::Deposit),
-            other => Err(Error::Inconsistent(format!(
-                "unknown kl_template {other:?}; expected tilted or deposit"
-            ))),
-        }
-    }
-}
-
 /// The six-pair KL entry on the tilted template: [`KL_MOTIFS`]'s six-pair entry with every site
 /// read from [`kl_motif::TILTED`]. Not in the length list: [`in_force`] puts a loop on it.
 pub static KL_TILTED_ENTRY: MotifEntry = MotifEntry {
@@ -209,22 +167,12 @@ pub static KL_TILTED_ENTRY: MotifEntry = MotifEntry {
     twist_tol_deg: None,
 };
 
-/// The six-pair KL entry of template `t`: [`default_entry`] on the deposited template,
-/// [`KL_TILTED_ENTRY`] on the tilted one.
+/// The entry a loop is caged on: `e` itself, except the six-pair KL entry ([`default_entry`]),
+/// which is caged on [`KL_TILTED_ENTRY`]. Every other entry has one geometry.
 #[must_use]
-pub fn kl_entry(t: KlTemplate) -> &'static MotifEntry {
-    match t {
-        KlTemplate::Tilted => &KL_TILTED_ENTRY,
-        KlTemplate::Deposit => default_entry(),
-    }
-}
-
-/// The entry a loop is caged on under template `t`: `e` itself, except the six-pair KL entry
-/// ([`default_entry`]), which is [`kl_entry`]`(t)`. Every other entry has one geometry.
-#[must_use]
-pub fn in_force(e: &'static MotifEntry, t: KlTemplate) -> &'static MotifEntry {
+pub fn in_force(e: &'static MotifEntry) -> &'static MotifEntry {
     if std::ptr::eq(e, default_entry()) {
-        kl_entry(t)
+        &KL_TILTED_ENTRY
     } else {
         e
     }
@@ -327,13 +275,13 @@ pub fn check_loop_size(key: &str, n_pairs: usize) -> Result<()> {
 }
 
 /// A family a loop can be declared on (`kl_family`): the four-pair motifs, which the context
-/// also chooses for a loop of four pairs or fewer (`kl_context_select`), and the A-form family,
+/// also chooses for a loop of four pairs or fewer, and the A-form family,
 /// which only a declaration chooses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
     /// The alpha kissing loop: both halves in 9-nt bulges with the A-minor tail.
     Akl,
-    /// The pRNA hand-in-hand loop: a bulge strand kissing a hairpin loop (`kl_hih_motif`).
+    /// The pRNA hand-in-hand loop: a bulge strand kissing a hairpin loop.
     Hih,
     /// An ideal A-form kissing helix of the loop's own length, any length and any context, with
     /// no stem welded ([`duplex_join::aform_refs`]).
@@ -499,12 +447,10 @@ impl std::fmt::Debug for Pick {
 /// What a selection reads beyond the loop: whether the context decides, and the declarations.
 #[derive(Debug, Clone, Copy)]
 pub struct Selection<'a> {
-    /// `kl_context_select`.
+    /// Choose by context (the motif template).
     pub context: bool,
     /// `kl_family`, parsed.
     pub declared: &'a Declarations,
-    /// `kl_hih_motif`: the hand-in-hand family is in the library.
-    pub hih: bool,
 }
 
 /// The stems and covalent steps a loop's context is read on.
@@ -664,8 +610,7 @@ pub fn select(
         });
     }
     let akl = Pick { entry: Some(base), family: Some(Family::Akl), chosen: Chosen::Length };
-    // Without `kl_hih_motif` the library has no hand-in-hand family to read the context for.
-    let hih_ctx = if sel.hih && n_pairs == hih_motif::N_BP { ctx.hih_hairpin() } else { None };
+    let hih_ctx = if n_pairs == hih_motif::N_BP { ctx.hih_hairpin() } else { None };
     let hih =
         |h: Strand, chosen| Pick { entry: Some(hih_entry(h)), family: Some(Family::Hih), chosen };
     let shapes = || format!("{n_pairs} pairs; {}", ctx.describe());
@@ -675,9 +620,6 @@ pub fn select(
             shapes()
         ))),
         Some(Family::Akl) => Ok(Ok(Pick { chosen: Chosen::Declared, ..akl })),
-        Some(Family::Hih) if !sel.hih => {
-            Ok(Err("declared hih in kl_family, but kl_hih_motif is off".to_string()))
-        }
         Some(Family::Hih) if n_pairs != hih_motif::N_BP => Ok(Err(format!(
             "declared hih in kl_family, which describes {} pairs, not {n_pairs}",
             hih_motif::N_BP
@@ -705,30 +647,23 @@ pub fn select(
     }
 }
 
-/// The error for loops [`select`] refused, `(key, reason)`, naming each and the fixes; `hih`
-/// (`kl_hih_motif`) adds the hand-in-hand family's shapes.
+/// The error for loops [`select`] refused, `(key, reason)`, naming each and the fixes.
 #[must_use]
-pub fn refusal(refused: &[(String, String)], hih: bool) -> Error {
+pub fn refusal(refused: &[(String, String)]) -> Error {
     let lines: Vec<String> = refused.iter().map(|(k, why)| format!("  KL {k:?}: {why}")).collect();
-    let (hih_shape, hih_key) = if hih {
-        (
-            " The hih needs one half in a 6-9 nt bulge strand that ends in its four kissing \
-             nucleotides, and the other in a 5-7 nt hairpin loop on a stem of 2 or more pairs, \
-             with at most one nucleotide after its four.",
-            " or \"KEY:hih\"",
-        )
-    } else {
-        ("", "")
-    };
+    let (hih_shape, hih_key) = (
+        " The hih needs one half in a 6-9 nt bulge strand that ends in its four kissing \
+         nucleotides, and the other in a 5-7 nt hairpin loop on a stem of 2 or more pairs, \
+         with at most one nucleotide after its four.",
+        " or \"KEY:hih\"",
+    );
     Error::Inconsistent(format!(
         "no kissing-loop family fits the context or the declaration of {} loop(s), and the \
-         library cages no loop on a template that does not fit it (kl_context_select, \
-         kl_family):\n{}\nThe \
+         library cages no loop on a template that does not fit it (kl_family):\n{}\nThe \
          aKL needs both halves in a 9-nt strand between same-direction runs of 4 or more pairs, \
          at offset 1 with a 4-nt tail (the A-minor run).{hih_shape} Declare a loop's family \
          with kl_family = \"KEY:aKL\"{hih_key}, or \"KEY:aform\" for an A-form helix of the \
-         loop's own length with no stem welded, or set kl_context_select = false to choose by \
-         loop length",
+         loop's own length with no stem welded",
         refused.len(),
         lines.join("\n")
     ))

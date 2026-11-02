@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::error::{Error, Result};
 use crate::geom::Positions;
-use crate::io::elastic_build::{
-    self as eb, CrossoverRestSource, DuplexRestSource, EdgeClass, EdgeSet,
-};
+use crate::io::elastic_build::{self as eb, CrossoverRestSource, EdgeClass, EdgeSet};
 use crate::io::pyfurnace_pk::{self as pk, KissingLoop};
 use crate::model::kissing_loop as klmod;
 use crate::model::kl_library as lib;
@@ -129,7 +127,7 @@ pub struct CageCoverage {
     pub bkl_motif: Vec<String>,
     /// bKL-classified loops that stayed on the KL motif, key -> why. The report names each.
     pub bkl_fallback: BTreeMap<String, String>,
-    /// Why no bKL classification ran at all under `kl_bkl_motif`, when it did not.
+    /// Why no bKL classification ran at all, when it did not.
     pub bkl_note: Option<String>,
     /// Loops the four-pair entry covers whose family the context or a declaration chose, key
     /// -> family and how (`"aKL by context"`); empty when selection is by length.
@@ -151,7 +149,7 @@ pub struct CageCoverage {
     /// Bending triples over one motif cage's sites whose rest angle the flank cage set.
     pub n_bends_rested: usize,
     /// The steps of `n_covalent_rested`, normalized `(min, max)`; the rest retargets
-    /// (`bulge_rest`, `crossover_rest`) leave them alone.
+    /// (the bulge and crossover rest retargets) leave them alone.
     pub motif_rested: BTreeSet<(usize, usize)>,
     /// Built-rest brace edges dropped for touching a governed site, by family
     /// (`"kl_half_rigid"`, `"kl_fixture"`, `"kl_stem_braces"`, `"seam_braces"`,
@@ -178,11 +176,6 @@ impl CageCoverage {
     #[must_use]
     pub fn n_caged(&self) -> usize {
         self.caged.len()
-    }
-
-    #[must_use]
-    pub fn is_caged(&self, key: &str) -> bool {
-        self.caged.iter().any(|k| k == key)
     }
 
     #[must_use]
@@ -265,18 +258,18 @@ pub struct RelaxationCase {
     /// `kl_template_source = "motif"`.
     pub motif_footprint: BTreeMap<String, MotifFootprint>,
 
-    /// Duplex edges rested off their built length by `duplex_rest_source = "aform"`, and
+    /// Duplex edges rested off their built length to the A-form ideal, and
     /// where they came from; empty under `"built"`.
     pub duplex_retarget: DuplexRetarget,
 
-    /// What `motif_lock` read and caged. Default, with no notices, when the flag is off.
+    /// What `motif_lock` read and caged. Default, with no notices, when there is no export.
     pub motif_lock: crate::model::motif_lock::MotifLockReport,
 
     /// Where one molecule ends and the next begins. No covalent structure (backbone edge,
     /// bending triple, exported chain) crosses a boundary; pairing-derived structure may.
     pub strands: Strands,
     pub strand_notices: Vec<String>,
-    /// One line per degenerate step `degenerate_step_repair` respaced or left as drawn.
+    /// One line per degenerate step the degenerate-step repair respaced or left as drawn.
     pub linker_notices: Vec<String>,
 
     /// What the `[assembly]` block built; `None` is one copy with its pseudoknots as declared.
@@ -305,13 +298,6 @@ impl RelaxationCase {
     #[must_use]
     pub fn restrains(&self, key: &str) -> bool {
         !self.unrestrained_loops.contains_key(key) && !self.released_loops.contains(key)
-    }
-
-    /// Kissing loops that carry a closing restraint: the open ones minus those deliberately
-    /// left unrestrained. Denominator of the "KLs formed / total" metric.
-    #[must_use]
-    pub fn restrained_open_loops(&self) -> Vec<&KissingLoop> {
-        self.open_loops.iter().filter(|k| !self.unrestrained_loops.contains_key(&k.key)).collect()
     }
 
     /// Unpaired loops the dot-bracket pairs to another region — the subset whose absence
@@ -420,66 +406,6 @@ pub const CROSSOVER_REST_MAX_NM: f64 = 1.15;
 /// the pyFuRNAce built span. Distinct from [`crate::units::CROSSOVER_REST_NM`], the deposit
 /// value under `crossover_rest_source = "deposit"`.
 pub const CROSSOVER_REST_BUILT_NM: f64 = 1.111;
-
-/// What a step [`correct_crossover_rest`] retargets is rested on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CrossoverRestTarget {
-    /// [`CROSSOVER_REST_BUILT_NM`], gated at [`CROSSOVER_REST_MAX_NM`]: the design
-    /// tool's own crossover span, which no deposit reaches.
-    #[default]
-    Built,
-    /// [`crate::units::CROSSOVER_REST_NM`], gated at
-    /// [`crate::units::CROSSOVER_REST_DEPOSIT_MAX_NM`] and restricted to steps whose
-    /// two nucleotides pair into non-consecutive partners — the topological
-    /// helix-jumping test, so an ordinary long backbone step is left alone.
-    Deposit,
-}
-
-impl CrossoverRestTarget {
-    /// Every accepted name, in the order a panel offers them.
-    pub const NAMES: [&'static str; 2] = ["built", "deposit"];
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Built => Self::NAMES[0],
-            Self::Deposit => Self::NAMES[1],
-        }
-    }
-
-    /// Parse a config name.
-    ///
-    /// # Errors
-    /// [`crate::Error::Inconsistent`] for anything but a name in [`Self::NAMES`].
-    pub fn parse(s: &str) -> Result<Self> {
-        match s {
-            "built" => Ok(Self::Built),
-            "deposit" => Ok(Self::Deposit),
-            other => Err(crate::Error::Inconsistent(format!(
-                "crossover_rest_target = {other:?} is not one of {:?}",
-                Self::NAMES
-            ))),
-        }
-    }
-
-    /// The gate a step's current rest must exceed to be retargeted, nm.
-    #[must_use]
-    pub fn gate_nm(self) -> f64 {
-        match self {
-            Self::Built => CROSSOVER_REST_MAX_NM,
-            Self::Deposit => crate::units::CROSSOVER_REST_DEPOSIT_MAX_NM,
-        }
-    }
-
-    /// The rest a retargeted step is given, nm.
-    #[must_use]
-    pub fn rest_nm(self) -> f64 {
-        match self {
-            Self::Built => CROSSOVER_REST_BUILT_NM,
-            Self::Deposit => crate::units::CROSSOVER_REST_NM,
-        }
-    }
-}
 
 /// Why a loop declared on the A-form family has no weld or flank cage, as both reports say.
 const AFORM_UNWELDED: &str = "the A-form family welds no stem: the loop's stems and unpaired \
@@ -615,8 +541,6 @@ pub struct ElasticParams {
     pub crossover_rest_nm: Option<f64>,
     /// How crossover edges are found and rested when `crossover_rest_nm` is `None`.
     pub crossover_rest_source: CrossoverRestSource,
-    /// Rest source for the rung and cross-diagonals: built lengths or the ideal A-form duplex.
-    pub duplex_rest_source: DuplexRestSource,
     pub with_diagonals: bool,
 }
 
@@ -634,7 +558,6 @@ impl Default for ElasticParams {
             ei_ssrna: Some(EI_SSRNA),
             crossover_rest_nm: None,
             crossover_rest_source: CrossoverRestSource::Deposit,
-            duplex_rest_source: DuplexRestSource::Built,
             with_diagonals: true,
         }
     }
@@ -643,8 +566,7 @@ impl Default for ElasticParams {
 /// Build an `ElasticModel` from a PyfuRNAce export.
 ///
 /// `skip_pairs` must list every OPEN kissing loop's pairs. `kl_pairs` lists every kissing-loop
-/// pair; under `Deposit` none bounds a crossover. Under `duplex_rest_source = "aform"` the
-/// model keeps its BUILT duplex rests and returns the retarget as `duplex_retarget_pending`
+/// pair; under `Deposit` none bounds a crossover. The model keeps its BUILT duplex rests and returns the retarget as `duplex_retarget_pending`
 /// for [`apply_duplex_retarget`]. No backbone edge or bending triple spans a molecule
 /// boundary in `strands`.
 pub fn build_elastic(
@@ -715,7 +637,7 @@ pub fn build_elastic_from(
     // pair drawn apart is asked to close; `apply_duplex_retarget` writes the plan once the
     // cages are known. Backbone and crossover rests have their own retarget paths.
     let mut duplex_retarget = DuplexRetargetPlan::default();
-    if params.duplex_rest_source == DuplexRestSource::Aform {
+    {
         let ideal =
             crate::model::helixfit::duplex_rests(crate::model::helixfit::HelixParams::default());
 
@@ -865,9 +787,6 @@ impl TemplateChoice {
 /// Options for [`build_case`]; the adopted values come from [`CaseOptions::new`].
 #[derive(Debug, Clone, Default)]
 pub struct CaseOptions {
-    /// Shortest loop that gets a closing restraint. `None`, the default, restrains EVERY
-    /// declared loop: the PK assignment is authoritative.
-    pub min_kl_bp: Option<usize>,
     /// Assignment keys to leave unrestrained, for a site that binds a tile absent
     /// from this simulation.
     pub skip_kl_keys: Vec<String>,
@@ -875,7 +794,7 @@ pub struct CaseOptions {
     /// then removed ([`crate::model::kl_release`]). The break test's open state. A key naming
     /// no restrained loop is ignored.
     pub release_kl_keys: Vec<String>,
-    /// Loops the KL braces (`kl_fixture`, `kl_stem_braces`, `kl_half_rigid`) leave out: the
+    /// Loops the KL braces (`kl_fixture`, the stem braces, `kl_half_rigid`) leave out: the
     /// joined sites of a per-copy strain reference (`assembly_strain_unbraced`).
     pub unbraced_kl_keys: Vec<String>,
     /// KL spring constant. `None` uses [`crate::units::K_KL_PHYSICAL`].
@@ -906,37 +825,8 @@ pub struct CaseOptions {
     /// Extend the motif cage to the two terminal pairs of each abutting stem (`kl_weld_motif`).
     /// Legal only with [`TemplateChoice::Motif`]; `build_case` refuses it otherwise.
     pub kl_weld_motif: bool,
-    /// Which geometry the six-pair KL motif entry reads (`kl_template`, [`lib::KlTemplate`]):
-    /// the tilted template (the default) or the deposited one (the legacy value). Inert
-    /// without [`TemplateChoice::Motif`].
-    pub kl_template: lib::KlTemplate,
-    /// Score, cage and weld every branched kissing loop against the bKL motif (`kl_bkl_motif`).
-    /// Legal only with [`TemplateChoice::Motif`].
-    pub kl_bkl_motif: bool,
-    /// Choose a loop the four-pair entry covers by its context (`kl_context_select`,
-    /// [`lib::select`]). Inert without [`TemplateChoice::Motif`].
-    pub kl_context_select: bool,
-    /// The hand-in-hand family in the four-pair library (`kl_hih_motif`).
-    pub kl_hih_motif: bool,
     /// Kissing-loop families declared per key (`kl_family`, [`lib::parse_declarations`]).
     pub kl_family: String,
-    /// Hold each motif the design export could not infer a pairing for at its own exported
-    /// geometry (`motif_lock`).
-    pub motif_lock: bool,
-    /// Widen `motif_lock` to motifs that declare no pairing (`motif_lock_unpaired`).
-    pub motif_lock_unpaired: bool,
-    /// Refuse a declared motif's cage when its own declared geometry is not physical
-    /// (`motif_lock_validate`). Inert without `motif_lock`.
-    pub motif_lock_validate: bool,
-    /// Hold every library aptamer the design carries at its reference deposit's geometry
-    /// (`aptamer_motif`).
-    pub aptamer_motif: bool,
-    /// Respace unpaired runs holding a covalent step drawn at (near) zero length
-    /// (`degenerate_step_repair`).
-    pub degenerate_step_repair: bool,
-    /// Move a cell pyFuRNAce drew between carried cells onto the carried nucleotides it
-    /// joins ([`crate::model::cell_seat`], `seat_drawn_cells`).
-    pub seat_drawn_cells: bool,
     /// Build an assembly of identical copies for an exact-ring solve (`assembly_symmetric`):
     /// its start and where the phase gate reads are each moved onto the nearest exact ring
     /// before the gate reads them, so every copy's loops are gated alike
@@ -968,42 +858,9 @@ impl CaseOptions {
             elastic: ElasticParams::default(),
             kl_template_source: TemplateChoice::Motif,
             kl_weld_motif: true,
-            kl_template: lib::KlTemplate::Tilted,
-            kl_bkl_motif: true,
-            kl_context_select: true,
-            kl_hih_motif: true,
             kl_flank_motif: true,
-            motif_lock_validate: true,
-            degenerate_step_repair: true,
-            seat_drawn_cells: true,
             ..Self::default()
         }
-    }
-
-    /// The legacy build: [`Self::new`] with the coarse template, no weld cage, no bKL motif,
-    /// and crossovers classified by span and rested on the inferred length.
-    #[must_use]
-    pub fn legacy_python() -> Self {
-        Self {
-            kl_template_source: TemplateChoice::Coarse,
-            kl_weld_motif: false,
-            kl_template: lib::KlTemplate::Deposit,
-            kl_bkl_motif: false,
-            kl_flank_motif: false,
-            degenerate_step_repair: false,
-            seat_drawn_cells: false,
-            elastic: ElasticParams {
-                crossover_rest_source: CrossoverRestSource::Inferred,
-                ..ElasticParams::default()
-            },
-            ..Self::new()
-        }
-    }
-
-    /// Whether [`CaseInputs::repair_layout`] has anything to do.
-    #[must_use]
-    pub fn repairs_layout(&self) -> bool {
-        self.seat_drawn_cells || self.degenerate_step_repair || !self.junction_pivots.is_empty()
     }
 
     #[must_use]
@@ -1023,7 +880,7 @@ impl CaseOptions {
 /// [`CageCoverage`]). The chosen template is on `RelaxationCase::template_source`.
 ///
 /// # Errors
-/// `kl_weld_motif`/`kl_bkl_motif` without `Motif`, a bKL with a pair count the branched
+/// `kl_weld_motif` without `Motif`, a bKL with a pair count the branched
 /// motif cannot describe ([`Error::Inconsistent`]); read and index failures propagate.
 #[allow(clippy::too_many_lines)]
 pub fn build_case(
@@ -1076,24 +933,20 @@ impl CaseInputs {
     /// A junction pivot naming steps that are not a terminal four-way junction.
     pub fn repair_layout(&mut self, opts: &CaseOptions) -> Result<Vec<String>> {
         let mut notes = Vec::new();
-        if opts.seat_drawn_cells {
-            if let Some(e) = &self.export {
-                notes.extend(crate::model::cell_seat::seat_drawn_cells(
-                    &mut self.conf,
-                    &self.strands,
-                    &e.seats,
-                    crate::units::OXU_TO_NM,
-                ));
-            }
-        }
-        if opts.degenerate_step_repair {
-            notes.extend(crate::model::linker_rebuild::respace_degenerate_runs(
+        if let Some(e) = &self.export {
+            notes.extend(crate::model::cell_seat::seat_drawn_cells(
                 &mut self.conf,
-                &self.pairs,
                 &self.strands,
+                &e.seats,
                 crate::units::OXU_TO_NM,
             ));
         }
+        notes.extend(crate::model::linker_rebuild::respace_degenerate_runs(
+            &mut self.conf,
+            &self.pairs,
+            &self.strands,
+            crate::units::OXU_TO_NM,
+        ));
         if !opts.junction_pivots.is_empty() {
             let js = self.four_way_junctions();
             notes.extend(crate::model::junction_state::apply(
@@ -1178,14 +1031,11 @@ impl CaseInputs {
 /// As [`build_case`], less the read failures.
 #[allow(clippy::too_many_lines)]
 pub fn build_case_from(inputs: &CaseInputs, opts: &CaseOptions) -> Result<RelaxationCase> {
-    if opts.repairs_layout() {
-        let mut fixed = inputs.clone();
-        let notes = fixed.repair_layout(opts)?;
-        let mut case = build_case_from_inner(&fixed, opts)?;
-        case.linker_notices = notes;
-        return Ok(case);
-    }
-    build_case_from_inner(inputs, opts)
+    let mut fixed = inputs.clone();
+    let notes = fixed.repair_layout(opts)?;
+    let mut case = build_case_from_inner(&fixed, opts)?;
+    case.linker_notices = notes;
+    Ok(case)
 }
 
 /// Whether `k` joins two copies of an assembly laid out as `layout`: its halves lie in different
@@ -1228,8 +1078,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             let len = |r: (usize, usize)| r.1 + 1 - r.0;
             let six = len(k.fwd_range) == crate::model::kl_motif::N_BP
                 && len(k.rev_range) == crate::model::kl_motif::N_BP;
-            if opts.kl_template == lib::KlTemplate::Tilted
-                && six
+            if six
                 && k.rev_range.0 < k.fwd_range.0
                 && !is_join(k, opts.phase_gate_join_layout.as_ref())
             {
@@ -1270,8 +1119,6 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // Which loops the cage reaches: the motif cages every loop that passes the gate, closed
     // or not; every other template cages open loops only.
     let motif_on = opts.kl_template_source == TemplateChoice::Motif;
-    let min_bp_kl = opts.min_kl_bp.unwrap_or(0);
-    let gated = |k: &KissingLoop| role_open(k) || k.pairs.len() < min_bp_kl;
     let mut cage = CageCoverage::default();
     let mut caged: Vec<&KissingLoop> = Vec::new();
     for k in &kls {
@@ -1284,7 +1131,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             continue;
         }
         if built_open(k) {
-            if gated(k) {
+            if role_open(k) {
                 unrestrained.insert(k.key.clone(), k.pairs.len());
                 cage.uncaged.insert(
                     k.key.clone(),
@@ -1300,10 +1147,6 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                     opts.kl_template_source.as_str()
                 ),
             );
-            continue;
-        } else if gated(k) {
-            cage.uncaged
-                .insert(k.key.clone(), "closed at build; below the legacy loop floor".into());
             continue;
         } else {
             cage.closed_at_build.push(k.key.clone());
@@ -1375,7 +1218,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // The template chain. Each deposited-family variant is tested ahead of
     // `template_from` and the coarse lift.
     let (template, source) = if opts.kl_template_source == TemplateChoice::Motif {
-        ((lib::kl_entry(opts.kl_template).loop_template)(), TemplateSource::Motif)
+        ((lib::KL_TILTED_ENTRY.loop_template)(), TemplateSource::Motif)
     } else if opts.kl_template_source == TemplateChoice::Deposited {
         (klmod::kl_template_deposited(6), TemplateSource::Deposited)
     } else if opts.kl_template_source == TemplateChoice::DepositedIntra {
@@ -1457,17 +1300,9 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             opts.kl_template_source.as_str()
         )));
     }
-    if opts.kl_bkl_motif && !motif_on {
-        return Err(Error::Inconsistent(format!(
-            "kl_bkl_motif needs kl_template_source = \"motif\" (this build has {:?}); the \
-             branched motif replaces the KL motif loop by loop and has nothing to replace \
-             under another template. Set kl_bkl_motif = false to build with this template",
-            opts.kl_template_source.as_str()
-        )));
-    }
     // The six-pair KL entry of the template in force: every loop on it is scored on the
     // case's top-level references, its own entry otherwise.
-    let kl_default = lib::kl_entry(opts.kl_template);
+    let kl_default: &'static lib::MotifEntry = &lib::KL_TILTED_ENTRY;
     let mut kl_motif = if motif_on {
         Some(crate::model::kl_motif::KlMotifRefs::with_default(kl_default.refs()))
     } else {
@@ -1488,24 +1323,18 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             opts.kl_template_source.as_str()
         )));
     }
-    let select = lib::Selection {
-        context: opts.kl_context_select,
-        declared: &declared,
-        hih: opts.kl_hih_motif,
-    };
-    let grid = (opts.kl_context_select || !declared.is_empty()).then(|| {
-        lib::ContextGrid::new(
-            pos.len(),
-            &pairs,
-            kls.iter().flat_map(|k| k.pairs.iter().copied()),
-            &strands,
-        )
-    });
+    let select = lib::Selection { context: true, declared: &declared };
+    let grid = Some(lib::ContextGrid::new(
+        pos.len(),
+        &pairs,
+        kls.iter().flat_map(|k| k.pairs.iter().copied()),
+        &strands,
+    ));
     let mut refused: Vec<(String, String)> = Vec::new();
 
     // A four-pair loop the context or a declaration puts on the hand-in-hand motif is a bulge
     // kissing a hairpin, which the bKL classifier would read as a short bKL: it is left out.
-    let hih_keys: BTreeSet<String> = if motif_on && opts.kl_hih_motif {
+    let hih_keys: BTreeSet<String> = if motif_on {
         caged
             .iter()
             .filter(|k| k.pairs.len() == crate::model::hih_motif::N_BP)
@@ -1550,7 +1379,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
     // gives a non-default entry, by key.
     let mut entry_of: BTreeMap<String, &'static lib::MotifEntry> = BTreeMap::new();
     let mut bkl_of: BTreeMap<String, Strand> = BTreeMap::new();
-    if let (true, Some(refs)) = (opts.kl_bkl_motif, kl_motif.as_mut()) {
+    if let Some(refs) = kl_motif.as_mut() {
         let bkl_candidates: Vec<&KissingLoop> = caged
             .iter()
             .copied()
@@ -1628,7 +1457,6 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
                 }
                 let e = lib::in_force(
                     pick.entry.expect("an aform loop is caged before the library is read"),
-                    opts.kl_template,
                 );
                 if !std::ptr::eq(e, kl_default) {
                     entry_of.insert(loop_.key.clone(), e);
@@ -1694,7 +1522,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
             new_edges.extend(mine);
         }
         if !refused.is_empty() {
-            return Err(lib::refusal(&refused, opts.kl_hih_motif));
+            return Err(lib::refusal(&refused));
         }
         // Each loop the library put on a non-default entry is scored by that entry.
         if let Some(refs) = kl_motif.as_mut() {
@@ -1982,165 +1810,53 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         }
     }
 
-    // PROBE (scratch tree only): stretch and bend rests read on each motif's own geometry
-    // (`model::motif_rest`), staged by PROBE_MOTIF_REST_STAGE. Off (0) leaves the build as BB.
-    {
-        use crate::model::motif_rest::{turn, Plan, RestReport};
-        let stage = crate::model::motif_rest::stage();
-        if stage > 0 && !motif_footprint.is_empty() {
-            let plan = Plan::new(&motif_footprint, &cage.governed, &pairs)
-                .with_layout(opts.phase_gate_join_layout.as_ref());
-            // S3c: run interiors at the drawing's own total twist (PROBE_S3C=0: the P6 rule).
-            let plan = if stage >= 3 && crate::model::motif_rest::s3c_on() {
-                let p = plan.with_conserved_twist(&model.pos0);
-                let (n, skip, worst) = p.s3c_summary();
-                eprintln!("PROBE S3c: {n} run(s) relaid at their drawn total twist, {skip} left A-form; largest |tau - A-form| {worst:.2} deg");
-                p
-            } else {
-                plan
+    // Stretch and bend rests inside a caged motif's footprint and its abutting helices are read on
+    // the motif's own geometry (`model::motif_rest`): held, seated and run elements alike.
+    if !motif_footprint.is_empty() {
+        use crate::model::motif_rest::{turn, Plan};
+        let plan = Plan::new(&motif_footprint, &cage.governed, &pairs)
+            .with_layout(opts.phase_gate_join_layout.as_ref());
+        for k in 0..edges.len().min(model.stretch.edges.len()) {
+            if !matches!(
+                cls[k],
+                EdgeClass::Backbone | EdgeClass::Rung | EdgeClass::DiagonalT | EdgeClass::DiagonalB
+            ) {
+                continue;
+            }
+            let (i, j) = model.stretch.edges[k];
+            if (i.min(j), i.max(j)) != (edges[k].0.min(edges[k].1), edges[k].0.max(edges[k].1)) {
+                continue;
+            }
+            let Some((_, f)) = plan.classify(&[i, j]) else { continue };
+            let (Some(p), Some(q)) = (plan.pos(f, i), plan.pos(f, j)) else { continue };
+            model.stretch.rest_len[k] =
+                ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+            cage.motif_rested.insert((i.min(j), i.max(j)));
+        }
+        for t in 0..model.bend.triples.len() {
+            let (x, y, z) = model.bend.triples[t];
+            let Some((_, f)) = plan.classify(&[x, y, z]) else { continue };
+            let (Some(p), Some(q), Some(r)) = (plan.pos(f, x), plan.pos(f, y), plan.pos(f, z))
+            else {
+                continue;
             };
-            let mut rep =
-                RestReport { stage, n_footprints: plan.geoms.len(), ..RestReport::default() };
-            for g in &plan.geoms {
-                rep.runs += g.n_runs;
-                rep.runs_unanchored += g.n_runs_unanchored;
-                rep.runs_skipped += g.n_runs_skipped;
-                rep.worst_anchor_resid_nm = rep.worst_anchor_resid_nm.max(g.worst_anchor_resid_nm);
-            }
-            for k in 0..edges.len().min(model.stretch.edges.len()) {
-                if !matches!(
-                    cls[k],
-                    EdgeClass::Backbone
-                        | EdgeClass::Rung
-                        | EdgeClass::DiagonalT
-                        | EdgeClass::DiagonalB
-                ) {
-                    continue;
-                }
-                let (i, j) = model.stretch.edges[k];
-                if (i.min(j), i.max(j)) != (edges[k].0.min(edges[k].1), edges[k].0.max(edges[k].1))
-                {
-                    continue;
-                }
-                let Some((c, f)) = plan.classify(&[i, j]) else { continue };
-                if !Plan::in_stage(c, stage) {
-                    continue;
-                }
-                let (Some(p), Some(q)) = (plan.pos(f, i), plan.pos(f, j)) else { continue };
-                model.stretch.rest_len[k] =
-                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
-                cage.motif_rested.insert((i.min(j), i.max(j)));
-                *rep.stretch.entry(c).or_default() += 1;
-            }
-            for t in 0..model.bend.triples.len() {
-                let (x, y, z) = model.bend.triples[t];
-                let Some((c, f)) = plan.classify(&[x, y, z]) else { continue };
-                if !Plan::in_stage(c, stage) {
-                    continue;
-                }
-                let (Some(p), Some(q), Some(r)) = (plan.pos(f, x), plan.pos(f, y), plan.pos(f, z))
-                else {
-                    continue;
-                };
-                model.bend.rest_angle[t] = turn(p, q, r);
-                *rep.bend.entry(c).or_default() += 1;
-            }
-            eprintln!("{}", rep.line());
-        }
-        if std::env::var("PROBE_HASH").is_ok() {
-            let hs = crate::model::motif_rest::probe_hash(
-                model
-                    .stretch
-                    .edges
-                    .iter()
-                    .zip(&model.stretch.rest_len)
-                    .flat_map(|(&(i, j), r)| [i as u64, j as u64, r.to_bits()]),
-            );
-            let hb = crate::model::motif_rest::probe_hash(
-                model
-                    .bend
-                    .triples
-                    .iter()
-                    .zip(&model.bend.rest_angle)
-                    .flat_map(|(&(x, y, z), r)| [x as u64, y as u64, z as u64, r.to_bits()]),
-            );
-            let plan = Plan::new(&motif_footprint, &cage.governed, &pairs)
-                .with_layout(opts.phase_gate_join_layout.as_ref());
-            let mut cl: Vec<u64> = Vec::new();
-            for &(i, j) in &model.stretch.edges {
-                if let Some((c, f)) = plan.classify(&[i, j]) {
-                    cl.extend([i as u64, j as u64, c as u64, f as u64]);
-                }
-            }
-            for &(x, y, z) in &model.bend.triples {
-                if let Some((c, f)) = plan.classify(&[x, y, z]) {
-                    cl.extend([x as u64, y as u64, z as u64, c as u64, f as u64]);
-                }
-            }
-            if let Ok(dir) = std::env::var("PROBE_REST_DUMP") {
-                let k = crate::model::motif_rest::PROBE_DUMP_SEQ
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let mut s = String::new();
-                for (&(i, j), r) in model.stretch.edges.iter().zip(&model.stretch.rest_len) {
-                    s.push_str(&format!("s\t{i}\t{j}\t\t{r:.17e}\n"));
-                }
-                for (&(x, y, z), r) in model.bend.triples.iter().zip(&model.bend.rest_angle) {
-                    s.push_str(&format!("b\t{x}\t{y}\t{z}\t{r:.17e}\n"));
-                }
-                let fp: Vec<String> = motif_footprint
-                    .iter()
-                    .map(|(key, f)| {
-                        format!("f\t{key}\t{:?}", f.sites.iter().take(4).collect::<Vec<_>>())
-                    })
-                    .collect();
-                s.push_str(&fp.join("\n"));
-                let _ = std::fs::write(format!("{dir}/build_{k:03}_{}.tsv", pairs.len()), s);
-            }
-            eprintln!(
-                "PROBE HASH build n_nt {} stretch {:016x} bend {:016x} class+footprint {:016x} ({} edges, {} triples)",
-                pairs.len(), hs, hb, crate::model::motif_rest::probe_hash(cl), model.stretch.edges.len(), model.bend.triples.len()
-            );
+            model.bend.rest_angle[t] = turn(p, q, r);
         }
     }
 
-    // Last of the cages: a library aptamer at its reference deposit's geometry, then a
-    // declared motif at its own exported geometry only where nothing deposit-derived (a
-    // kissing-loop template or an aptamer) governs the nucleotides.
+    // Last of the cages: a declared motif at its own exported geometry, only where nothing
+    // deposit-derived (a kissing-loop template) governs the nucleotides.
     let mut motif_sites: BTreeSet<usize> = BTreeSet::new();
-    let aptamers = if opts.aptamer_motif {
-        Some(lock_aptamers(
-            pkf.sequence.as_deref(),
-            &strands,
-            &mut model,
-            &pairs,
-            &mut cage,
-            &pos,
-            &mut motif_sites,
-        ))
-    } else {
-        None
-    };
-    let mut motif_lock = if opts.motif_lock {
-        lock_declared_motifs(
-            inputs,
-            &mut model,
-            &pairs,
-            &mut cage,
-            &pos,
-            opts.motif_lock_unpaired,
-            opts.motif_lock_validate,
-            &mut motif_sites,
-        )
-    } else {
-        crate::model::motif_lock::MotifLockReport::default()
-    };
-    if let Some((locked, skipped, notes)) = aptamers {
-        motif_lock.n_aptamer = locked.len();
-        motif_lock.locked.splice(0..0, locked);
-        motif_lock.aptamer_skipped = skipped;
-        motif_lock.aptamer_notices = notes;
-    }
-
+    let motif_lock = lock_declared_motifs(
+        inputs,
+        &mut model,
+        &pairs,
+        &mut cage,
+        &pos,
+        false,
+        true,
+        &mut motif_sites,
+    );
     // The A-form retarget goes on AFTER every cage, and skips what a cage owns: one
     // authority per edge, decided once. Nothing is released afterwards.
     let duplex_retarget = apply_duplex_retarget(
@@ -2227,24 +1943,14 @@ pub fn build_case_assembled(
     }
     let drawn = inputs;
     // Repaired BEFORE placement, which reads the arm geometry the joins are fitted on.
-    let rebuilt;
-    let mut notes = Vec::new();
-    let inputs = if opts.repairs_layout() {
-        let mut fixed = inputs.clone();
-        notes = fixed.repair_layout(opts)?;
-        rebuilt = fixed;
-        &rebuilt
-    } else {
-        inputs
-    };
+    let mut fixed = inputs.clone();
+    let notes = fixed.repair_layout(opts)?;
+    let inputs = &fixed;
     // The joins' motifs are chosen as the build chooses its loops'.
     let popts = crate::model::assembly::PlacementOptions {
-        kl_context_select: opts.kl_context_select
-            && opts.kl_template_source == TemplateChoice::Motif,
-        kl_hih_motif: opts.kl_hih_motif,
+        kl_context_select: opts.kl_template_source == TemplateChoice::Motif,
         kl_family: &opts.kl_family,
-        kl_template: opts.kl_template,
-        kl_bkl_motif: opts.kl_bkl_motif && opts.kl_template_source == TemplateChoice::Motif,
+        kl_bkl_motif: opts.kl_template_source == TemplateChoice::Motif,
         ..popts
     };
     let (assembled, mut plan) = crate::model::assembly::replicate(inputs, spec, popts)?;
@@ -2315,9 +2021,7 @@ pub fn build_case_assembled(
     gated_opts.phase_gate_join_layout = Some(plan.layout.clone());
     let build_opts = &gated_opts;
     let mut case = build_case_from(&assembled, build_opts)?;
-    if opts.repairs_layout() {
-        case.linker_notices = notes;
-    }
+    case.linker_notices = notes;
     // A loop the drawing closes within the tile must still be closed where the assembly
     // starts; anything that opened one (a pivot, an isomer turn, the placement) is listed.
     let joined: BTreeSet<&str> =
@@ -2392,12 +2096,9 @@ pub fn build_case_assembled(
 /// The positions, nm, a build of `inputs` under `opts` starts from: the layout repaired as
 /// [`build_case_from`] repairs it.
 fn placement_nm(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Positions> {
-    if opts.repairs_layout() {
-        let mut fixed = inputs.clone();
-        fixed.repair_layout(opts)?;
-        return Ok(fixed.conf.pos_nm());
-    }
-    Ok(inputs.conf.pos_nm())
+    let mut fixed = inputs.clone();
+    fixed.repair_layout(opts)?;
+    Ok(fixed.conf.pos_nm())
 }
 
 /// `start` and `gate_at` (a plan of `n` copies of `l` nucleotides) each moved onto the nearest
@@ -2501,53 +2202,6 @@ fn rest_existing_edges(
     n
 }
 
-/// Find every library aptamer the design carries and lay its cage on the model
-/// (`aptamer_motif`): the caged motifs, the instances skipped for sharing nucleotides with a
-/// kissing-loop cage, and why none was searched for. Nothing here fails the build.
-fn lock_aptamers(
-    seq: Option<&str>,
-    strands: &Strands,
-    model: &mut ElasticModel,
-    pairs: &[(usize, usize)],
-    cage: &mut CageCoverage,
-    pos: &Positions,
-    motif_sites: &mut BTreeSet<usize>,
-) -> (Vec<crate::model::motif_lock::LockedMotif>, Vec<(String, usize)>, Vec<String>) {
-    use crate::model::aptamer_motif as am;
-    let Some(seq) = seq else {
-        return (Vec::new(), Vec::new(), vec!["the design has no sequence to search".into()]);
-    };
-    let seq: String = seq.chars().filter(|&c| c != '&').map(|c| c.to_ascii_uppercase()).collect();
-    if seq.len() != pos.len() {
-        return (
-            Vec::new(),
-            Vec::new(),
-            vec![format!(
-                "the sequence holds {} letters for {} nucleotides; not searched",
-                seq.len(),
-                pos.len()
-            )],
-        );
-    }
-    let have = klmod::normalised_edge_set(model);
-    let p = am::plan(
-        &seq,
-        pairs,
-        strands,
-        &have,
-        &cage.governed,
-        pos,
-        crate::units::K_KL_PHYSICAL,
-        crate::units::K_STACK,
-    );
-    rest_existing_edges(model, cage, p.plan.rested.iter().map(|(&k, &r)| (k, r)));
-    motif_sites.extend(p.plan.governed.iter().copied());
-    cage.governed.extend(p.plan.governed.iter().copied());
-    // Unstaged, as a declared motif's cage is (`lock_declared_motifs`).
-    klmod::append_edges(model, &p.plan.edges);
-    (p.plan.report.locked, p.skipped_overlap, Vec::new())
-}
-
 /// Read the design export and lay each selected motif's cage on the model. Nothing here
 /// fails the build: every absence and rejection is a notice. Existing edges are re-rested,
 /// and caged nucleotides go into `motif_sites` so the `aform` retarget never reaches them.
@@ -2603,26 +2257,23 @@ pub struct CrossoverRestRecord {
     pub j: usize,
     /// Rest length before, nm.
     pub before_nm: f64,
-    /// Rest length after, nm — [`CrossoverRestTarget::rest_nm`].
+    /// Rest length after, nm — [`CROSSOVER_REST_BUILT_NM`].
     pub after_nm: f64,
 }
 
 /// Retarget backbone steps at strand crossovers to a physical rest length.
 ///
-/// Only index-consecutive steps resting longer than [`CrossoverRestTarget::gate_nm`] with both
-/// ends paired; under [`CrossoverRestTarget::Deposit`] the partners must also be non-consecutive
-/// (helix-jumping). `protect` steps (motif-rested) are skipped. An `EdgeClass::Crossov` step
-/// already rests below either gate, so this reaches only unlabelled crossovers.
+/// Only index-consecutive steps resting longer than [`CROSSOVER_REST_MAX_NM`] with both ends
+/// paired, rested at [`CROSSOVER_REST_BUILT_NM`]. `protect` steps (motif-rested) are skipped.
+/// An `EdgeClass::Crossov` step already rests below the gate, so this reaches only unlabelled
+/// crossovers.
 pub fn correct_crossover_rest(
     model: &mut ElasticModel,
     pairs: &[(usize, usize)],
     protect: &BTreeSet<(usize, usize)>,
-    target: CrossoverRestTarget,
 ) -> Vec<CrossoverRestRecord> {
     let paired: HashSet<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
-    let partner: std::collections::HashMap<usize, usize> =
-        pairs.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
-    let (gate, rest) = (target.gate_nm(), target.rest_nm());
+    let (gate, rest) = (CROSSOVER_REST_MAX_NM, CROSSOVER_REST_BUILT_NM);
     let mut recs = Vec::new();
     for n in 0..model.stretch.len() {
         let (i, j) = model.stretch.edges[n];
@@ -2636,13 +2287,6 @@ pub fn correct_crossover_rest(
         }
         if !paired.contains(&i) || !paired.contains(&j) {
             continue;
-        }
-        if target == CrossoverRestTarget::Deposit {
-            // The helix-jumping test: consecutive partners mean the helix continues.
-            let (pi, pj) = (partner[&i], partner[&j]);
-            if pi.abs_diff(pj) == 1 {
-                continue;
-            }
         }
         model.stretch.rest_len[n] = rest;
         recs.push(CrossoverRestRecord { i, j, before_nm: before, after_nm: rest });

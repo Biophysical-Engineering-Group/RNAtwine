@@ -172,15 +172,6 @@ pub fn strand_step_nm(p: HelixParams) -> f64 {
     norm(sub(a[1], a[0]))
 }
 
-/// Turning angle at the middle site of three consecutive sites on one strand of an ideal
-/// A-form duplex, radians: the rest angle of a bending triple inside a duplex run.
-#[must_use]
-pub fn strand_turn_rad(p: HelixParams) -> f64 {
-    let (a, _) = ideal_duplex(3, p).expect("3 bp is in range");
-    let (u, v) = (sub(a[1], a[0]), sub(a[2], a[1]));
-    (crate::geom::dot(u, v) / (norm(u) * norm(v))).clamp(-1.0, 1.0).acos()
-}
-
 /// Split a segment's base-pair list into the two strands' coordinates.
 #[must_use]
 pub fn segment_coords(pos: &Positions, seg: &[(usize, usize)]) -> (Vec<Vec3>, Vec<Vec3>) {

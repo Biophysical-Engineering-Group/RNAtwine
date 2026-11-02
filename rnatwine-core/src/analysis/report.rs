@@ -750,7 +750,7 @@ pub struct RelaxationReport {
     /// Median rest length of the crossover edges, nm; NaN when there are none.
     pub crossover_rest_nm: f64,
     /// Duplex edges (rung and cross-diagonal) rested off their built length by
-    /// `duplex_rest_source = "aform"`; always 0 under `"built"`. Read beside `validate`'s
+    /// the A-form duplex rests. Read beside `validate`'s
     /// malformed-rung count, which it need not equal.
     pub duplex_rest_retargeted: usize,
     /// Largest built -> ideal move over those edges, nm; 0.0 when none moved.
@@ -956,24 +956,6 @@ impl RelaxationReport {
         self.kl.iter().map(|k| (k.key.clone(), k.formed)).collect()
     }
 
-    /// Per-loop rung gap, Angstrom, by key.
-    #[must_use]
-    pub fn kl_distance_ang_map(&self) -> HashMap<String, f64> {
-        self.kl.iter().map(|k| (k.key.clone(), k.gap_ang)).collect()
-    }
-
-    /// Per-loop twist error, degrees, by key.
-    #[must_use]
-    pub fn kl_twist_error_deg_map(&self) -> HashMap<String, f64> {
-        self.kl.iter().map(|k| (k.key.clone(), k.twist_error_deg)).collect()
-    }
-
-    /// Per-loop `was_closed`, by key.
-    #[must_use]
-    pub fn kl_was_closed_map(&self) -> HashMap<String, bool> {
-        self.kl.iter().map(|k| (k.key.clone(), k.was_closed)).collect()
-    }
-
     /// One-line summary. The label is spelled out (`PLATEAU AT CAP`, `ABNORMAL TERMINATION`) so
     /// "capped" is never read as "converged".
     #[must_use]
@@ -1033,18 +1015,11 @@ pub struct CheckOptions {
     pub twist_tol_deg: f64,
     /// Per-stack rise-change tolerance, nm. Default [`RISE_TOL_NM`].
     pub rise_tol_nm: f64,
-    /// Which curvature reduction the report describes. Must match the run's
-    /// `curvature_scale` flag, or the two disagree about what a reading means.
-    pub curvature_scale: crate::solve::curvature::CurvScale,
 }
 
 impl Default for CheckOptions {
     fn default() -> Self {
-        Self {
-            twist_tol_deg: TWIST_TOL_DEG,
-            rise_tol_nm: RISE_TOL_NM,
-            curvature_scale: crate::solve::curvature::CurvScale::default(),
-        }
+        Self { twist_tol_deg: TWIST_TOL_DEG, rise_tol_nm: RISE_TOL_NM }
     }
 }
 
@@ -1168,8 +1143,10 @@ pub fn check(
     let net_twist = stack_net_twist_deviation(pos_b, pos_r, &case.segments);
     let winding_defects = net_twist.iter().filter(|d| d.abs() > WINDING_DEFECT_DEG).count();
     // Axis curvature at both geometries, so the report says what the cap moved.
-    let curv_b = stack_curvature_deg(pos_b, &case.segments, opts.curvature_scale);
-    let curv_r = stack_curvature_deg(pos_r, &case.segments, opts.curvature_scale);
+    let curv_b =
+        stack_curvature_deg(pos_b, &case.segments, crate::solve::curvature::CurvScale::Coherent);
+    let curv_r =
+        stack_curvature_deg(pos_r, &case.segments, crate::solve::curvature::CurvScale::Coherent);
     let count = |v: &[f64]| {
         (
             v.iter().filter(|&&x| x > crate::solve::curvature::CURV_THRESHOLD_DEG).count(),

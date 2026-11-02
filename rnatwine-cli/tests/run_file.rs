@@ -138,3 +138,43 @@ fn relax_from_a_supplied_start_reports_that_starts_overlap() {
     assert!(line.contains("start overlap (the supplied start): "), "{line}");
     assert!(!line.contains(": none"), "{line}");
 }
+
+#[test]
+fn score_bits_appends_exact_energies_and_changes_nothing_else() {
+    let fx = rnatwine_fixture::labelled("cli-score-bits", "closed");
+    let roles: Vec<String> = fx.keys.iter().map(|k| format!("{k}=close")).collect();
+    let mut common = vec!["--set", "plain_maxiter=40"];
+    for r in &roles {
+        common.extend(["--role", r.as_str()]);
+    }
+    let run = fx.dir.join("one.rtrun");
+    let mut args = vec!["relax", path(&fx.dat), "--save", path(&run)];
+    args.extend(&common);
+    let o = rnatwine(&args);
+    assert!(o.status.success(), "the design relaxes: {}", text(&o));
+
+    let mut args = vec!["score", path(&fx.dat), "--coords", path(&run)];
+    args.extend(&common);
+    let plain = rnatwine(&args);
+    args.push("--bits");
+    let bits = rnatwine(&args);
+    assert!(plain.status.success() && bits.status.success(), "{}{}", text(&plain), text(&bits));
+    // Every line but the build's wall time, which no two runs share.
+    let lines = |o: &Output| -> Vec<String> {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| !l.starts_with("built in"))
+            .map(str::to_string)
+            .collect()
+    };
+    let (p, b) = (lines(&plain), lines(&bits));
+    assert_eq!(b[..p.len()], p[..], "--bits only appends");
+    assert!(b[p.len()..].iter().all(|l| l.starts_with("bits ")), "{:?}", &b[p.len()..]);
+
+    let field = |l: &str, k: usize| l.split_whitespace().nth(k).expect("a field").to_string();
+    let e6 = field(p.iter().find(|l| l.starts_with("energy ")).expect("an energy line"), 1);
+    let eb = b.iter().find(|l| l.starts_with("bits") && field(l, 1) == "energy").expect("bits");
+    let x = f64::from_bits(u64::from_str_radix(&field(eb, 2), 16).expect("hex bits"));
+    assert_eq!(format!("{x:.6}"), e6, "the exact energy is the printed one");
+    assert_eq!(field(eb, 3).parse::<f64>().expect("a decimal").to_bits(), x.to_bits());
+}

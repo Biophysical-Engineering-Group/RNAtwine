@@ -21,11 +21,6 @@ pub const COAXIAL_REST_ANGLE_RAD: f64 = PI;
 /// Re-exported from [`crate::units`] so the two stay one value.
 pub const NATURAL_CROSSOVER_ANGLE_DEG: f64 = crate::units::NATURAL_CROSSOVER_ANGLE_DEG;
 
-/// Crossover torsional stiffness from stacking free energy, pN*nm/rad^2.
-///
-/// Only used when `crossover_band` is off; the default path uses `CROSSOVER_K_BAND` instead.
-pub const CROSSOVER_K_THETA_FROM_STACKING: f64 = 409.0;
-
 /// Coaxial-junction angular stiffness, pN*nm/rad^2.
 ///
 /// **REPORTING ONLY — does not enter the energy.** See the module docs.

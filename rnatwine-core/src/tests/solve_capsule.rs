@@ -256,185 +256,6 @@ fn a_kissing_loop_gets_a_pseudo_segment_only_when_long_enough() {
     assert_eq!(out[out.len() - 1], kl6);
 }
 
-// ── caged-motif envelopes ────────────────────────────────────────────────────
-
-/// Positions, helix segments and the loose run's nucleotides.
-type LooseRunFixture = (Positions, Vec<Vec<(usize, usize)>>, Vec<usize>);
-
-/// Two parallel duplexes plus a loose run of nucleotides threaded between them, which is
-/// the shape a caged motif has: no helix covers it, so only the full-coverage pass does.
-fn duplexes_with_loose_run(sep: f64) -> LooseRunFixture {
-    let (base, segs) = two_duplexes(8, sep);
-    let mut rows: Vec<Vec3> = (0..base.len()).map(|i| base.row(i)).collect();
-    let first = rows.len();
-    // Nine nucleotides down the midline between the two axes.
-    for k in 0..9 {
-        rows.push([0.5 * sep, 0.0, 0.281 * k as f64]);
-    }
-    let run = (first..first + 9).collect();
-    (Positions::from_rows(&rows), segs, run)
-}
-
-fn term_with(
-    pos: &Positions,
-    segs: &[Vec<(usize, usize)>],
-    motifs: &[MotifEnvelope],
-) -> CapsuleContact {
-    let ungrouped = CapsuleContact::with_motifs(
-        pos,
-        segs,
-        6,
-        HELIX_RADIUS_NM,
-        K_CYL,
-        BP_PER_CAPSULE,
-        false,
-        FLOOR_MARGIN_NM,
-        true,
-        SINGLE_STRAND_RADIUS_NM,
-        None,
-        None,
-        motifs,
-        &[],
-    );
-    let groups = capsule_groups(&ungrouped.data, segs, &[]);
-    CapsuleContact::with_motifs(
-        pos,
-        segs,
-        6,
-        HELIX_RADIUS_NM,
-        K_CYL,
-        BP_PER_CAPSULE,
-        false,
-        FLOOR_MARGIN_NM,
-        true,
-        SINGLE_STRAND_RADIUS_NM,
-        Some(groups),
-        None,
-        motifs,
-        &[],
-    )
-}
-
-#[test]
-fn the_radius_is_half_the_motifs_own_closest_non_adjacent_approach() {
-    // Sites 0,1,2,3 in a line 0.5 nm apart: the closest NON-ADJACENT approach is 0,2 at
-    // 1.0 nm, so the radius is 0.5. The adjacent 0.5 nm steps are a backbone and are
-    // meant to touch.
-    let sites = [10usize, 11, 12, 13];
-    let declared = [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0], [1.5, 0.0, 0.0]];
-    let r = motif_radius_nm(&sites, &declared).expect("four sites");
-    assert!((r - 0.5).abs() < 1e-12, "{r}");
-}
-
-#[test]
-fn a_motif_that_declares_nothing_to_measure_gets_no_envelope() {
-    // Two adjacent sites only: every pair is a covalent neighbour, so there is no
-    // non-adjacent approach and no radius. A guess would be worse than no envelope.
-    assert_eq!(motif_radius_nm(&[4, 5], &[[0.0; 3], [0.5, 0.0, 0.0]]), None);
-    // Mismatched lengths are a caller error, not a radius.
-    assert_eq!(motif_radius_nm(&[4, 5, 6], &[[0.0; 3], [0.5, 0.0, 0.0]]), None);
-}
-
-#[test]
-fn an_empty_motif_list_reproduces_the_legacy_constructor_exactly() {
-    let (pos, segs, _) = duplexes_with_loose_run(3.0);
-    let legacy = CapsuleContact::new(
-        &pos,
-        &segs,
-        6,
-        HELIX_RADIUS_NM,
-        K_CYL,
-        BP_PER_CAPSULE,
-        false,
-        FLOOR_MARGIN_NM,
-        true,
-        SINGLE_STRAND_RADIUS_NM,
-        None,
-    );
-    let empty = term_with(&pos, &segs, &[]);
-    // `term_with` groups and `new` above does not, so compare the ungrouped capsule
-    // geometry, which is what the motif split could have changed.
-    assert_eq!(legacy.data.caps, empty.data.caps);
-    assert_eq!(legacy.data.cap_nt, empty.data.cap_nt);
-    assert_eq!(legacy.data.radius, empty.data.radius);
-    assert!(legacy.data.cap_motif.iter().all(Option::is_none));
-    assert_eq!(legacy.n_strand_caps, empty.n_strand_caps);
-    assert!(empty.motif_caps.is_empty());
-    assert_eq!(empty.n_motif_nt, 0);
-    assert_eq!(empty.n_motif_pairs, 0);
-}
-
-#[test]
-fn a_caged_motif_takes_its_nucleotides_off_the_free_strand_and_into_its_own_group() {
-    let (pos, segs, run) = duplexes_with_loose_run(3.0);
-    let env = MotifEnvelope { sites: run.clone(), radius_nm: 0.4 };
-    let plain = term_with(&pos, &segs, &[]);
-    let with = term_with(&pos, &segs, std::slice::from_ref(&env));
-
-    // Same nucleotides covered, by the same number of capsules: this is a re-labelling
-    // of coverage, not new coverage.
-    let covered = |t: &CapsuleContact| -> BTreeSet<usize> {
-        t.data.cap_nt.iter().flatten().copied().collect()
-    };
-    assert_eq!(covered(&plain), covered(&with));
-    assert_eq!(plain.data.caps.len(), with.data.caps.len());
-    assert_eq!(with.n_motif_nt, run.len());
-    assert_eq!(with.motif_caps.len(), 1);
-    assert!((with.motif_caps[0].1 - 0.4).abs() < 1e-12);
-
-    // Every capsule over the run carries the motif's radius and tag; no other does.
-    for c in 0..with.data.caps.len() {
-        let is_run = with.data.cap_nt[c].iter().all(|i| run.contains(i));
-        assert_eq!(with.data.cap_motif[c].is_some(), is_run, "capsule {c}");
-        if is_run {
-            assert!((with.data.radius[c] - 0.4).abs() < 1e-12);
-        }
-    }
-    // And it now repels the helices it is threaded between, which it did not before.
-    assert!(
-        with.n_motif_pairs > 0,
-        "the envelope must reach the helices: {:?}",
-        with.n_motif_pairs
-    );
-    assert!(
-        with.data.pairs.len() > plain.data.pairs.len(),
-        "{} vs {}",
-        with.data.pairs.len(),
-        plain.data.pairs.len()
-    );
-}
-
-#[test]
-fn a_motifs_own_capsules_never_repel_each_other() {
-    let (pos, segs, run) = duplexes_with_loose_run(3.0);
-    let env = MotifEnvelope { sites: run.clone(), radius_nm: 0.4 };
-    let t = term_with(&pos, &segs, std::slice::from_ref(&env));
-    for &(a, b) in &t.data.pairs {
-        assert!(
-            !(t.data.cap_motif[a].is_some() && t.data.cap_motif[a] == t.data.cap_motif[b]),
-            "capsules {a} and {b} are both the same motif's; the cage already declares \
-             every distance inside it"
-        );
-    }
-}
-
-#[test]
-fn the_envelope_prices_a_helix_driven_into_it() {
-    let (pos, segs, run) = duplexes_with_loose_run(3.0);
-    let env = MotifEnvelope { sites: run.clone(), radius_nm: 0.4 };
-    let t = term_with(&pos, &segs, std::slice::from_ref(&env));
-    let (far, _) = t.energy_gradient(&pos);
-    // Slide the loose run onto the first duplex's axis.
-    let mut rows: Vec<Vec3> = (0..pos.len()).map(|i| pos.row(i)).collect();
-    for &i in &run {
-        rows[i][0] = 0.0;
-    }
-    let near = Positions::from_rows(&rows);
-    let (hit, _) = t.energy_gradient(&near);
-    assert!(hit > far, "driving the motif into a helix must cost: {hit} vs {far}");
-    assert!(hit > 0.0);
-}
-
 #[test]
 fn the_neighbour_list_gives_the_full_loops_bits_through_small_steps_and_jumps() {
     // Four duplexes: two touching, two far off, so the list holds a strict subset.
@@ -494,7 +315,7 @@ fn chain_term(
     linked: Option<&dyn Fn(usize) -> bool>,
 ) -> CapsuleContact {
     let build = |groups, reach| {
-        CapsuleContact::with_motifs(
+        CapsuleContact::with_chains(
             pos,
             segs,
             6,
@@ -507,7 +328,6 @@ fn chain_term(
             SINGLE_STRAND_RADIUS_NM,
             groups,
             reach,
-            &[],
             &[],
         )
     };
@@ -523,7 +343,6 @@ fn reach_counts_a_pair_as_one_place_and_stops_at_a_strand_break() {
     let segs = vec![vec![(0, 9), (1, 8), (2, 7)]];
     let d = CapsuleData {
         cap_nt: vec![vec![0, 9], vec![4], vec![1, 8]],
-        cap_motif: vec![None, None, Some(0)],
         n_nt: 10,
         ..CapsuleData::default()
     };
@@ -534,10 +353,10 @@ fn reach_counts_a_pair_as_one_place_and_stops_at_a_strand_break() {
         Some([0, 1, 8, 9].into_iter().collect()),
         "one step: the next pair, both strands"
     );
-    // A strand capsule and a motif capsule take the same reach (2026-10-17): the unpaired
-    // nucleotide's covalent neighbours, and the motif's next pairs, both strands.
+    // A strand capsule takes its unpaired nucleotide's covalent neighbours (2026-10-17), and a
+    // capsule over one pair the next pairs, both strands.
     assert_eq!(r[1], Some([3, 4, 5].into_iter().collect()), "a strand capsule's reach");
-    assert_eq!(r[2], Some([0, 1, 2, 7, 8, 9].into_iter().collect()), "a motif capsule's reach");
+    assert_eq!(r[2], Some([0, 1, 2, 7, 8, 9].into_iter().collect()), "a one-pair capsule's reach");
     assert_eq!(chain_reach(&d, &segs, &all, 2)[0], Some([0, 1, 2, 7, 8, 9].into_iter().collect()));
     // Broken after 0 and after 8: nothing is reachable from the pair (0, 9).
     let broken = |i: usize| i != 0 && i != 8;
@@ -596,7 +415,7 @@ fn a_strand_capsule_never_bridges_two_strands() {
         .collect();
     let pos = Positions::from_rows(&rows);
     let build = |starts: &[usize]| {
-        CapsuleContact::with_motifs(
+        CapsuleContact::with_chains(
             &pos,
             &[],
             6,
@@ -609,7 +428,6 @@ fn a_strand_capsule_never_bridges_two_strands() {
             SINGLE_STRAND_RADIUS_NM,
             None,
             None,
-            &[],
             starts,
         )
     };

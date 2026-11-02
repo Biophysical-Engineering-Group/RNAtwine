@@ -180,16 +180,6 @@ impl StericReport {
             })
             .collect()
     }
-
-    /// `role_i,role_j,n_near,n_severe` rows, for a diagnostic dump.
-    #[must_use]
-    pub fn role_csv(&self) -> String {
-        let mut s = String::from("role_i,role_j,n_near,n_severe\n");
-        for ((a, b), (near, severe)) in &self.by_role {
-            s.push_str(&format!("{},{},{near},{severe}\n", a.as_str(), b.as_str()));
-        }
-        s
-    }
 }
 
 /// One entry of [`StericReport::by_role`]: the role pair and its `(near, severe)` counts.
@@ -457,25 +447,6 @@ pub fn contacts(atoms: &[Option<Residue>], roles: &[Role], strands: &Strands) ->
     found.sort_by(|x, y| x.d_ang.total_cmp(&y.d_ang));
     rep.pairs = found;
     rep
-}
-
-/// Every contact of one structure as CSV, for a per-pair diff against a deposit.
-#[must_use]
-pub fn contact_csv(rep: &StericReport) -> String {
-    let mut s = String::from("res_i,res_j,atom_i,atom_j,d_ang,role_i,role_j\n");
-    for c in &rep.pairs {
-        s.push_str(&format!(
-            "{},{},{},{},{:.4},{},{}\n",
-            c.i + 1,
-            c.j + 1,
-            c.name_i,
-            c.name_j,
-            c.d_ang,
-            c.roles.0.as_str(),
-            c.roles.1.as_str()
-        ));
-    }
-    s
 }
 
 /// Score every crossover step's restrained bond angles on the delivered coordinates, with

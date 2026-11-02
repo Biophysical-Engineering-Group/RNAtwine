@@ -228,9 +228,6 @@ pub struct PropellerTerm {
     pub recs: Vec<PropellerRecord>,
     /// Stiffness times scale.
     pub k: f64,
-    /// Read the shaft from the current coordinates (the two pairs' midpoints) instead of
-    /// the construction-time vector, so a rigid motion changes nothing.
-    pub live_shaft: bool,
     /// Finite-difference step, nm.
     pub h: f64,
     pub n_nt: usize,
@@ -254,7 +251,6 @@ impl PropellerTerm {
         Self {
             recs: propeller_pairs(pos_built, segments, junctions, min_bp),
             k: k * scale_factor,
-            live_shaft: false,
             h,
             n_nt: pos_built.len(),
             weights: Vec::new(),
@@ -266,14 +262,11 @@ impl PropellerTerm {
         self.recs.len()
     }
 
-    /// The shaft a record is read about: the construction-time vector, or the live one.
+    /// The shaft a record is read about, from the current coordinates (the two pairs'
+    /// midpoints), so a rigid motion changes nothing.
     #[must_use]
     pub fn shaft(&self, pos: &Positions, r: &PropellerRecord) -> Option<Vec3> {
-        if self.live_shaft {
-            live_axis(pos, r.pair_a, r.pair_b)
-        } else {
-            Some(r.axis)
-        }
+        live_axis(pos, r.pair_a, r.pair_b)
     }
 
     #[must_use]
@@ -311,15 +304,15 @@ impl PropellerTerm {
     }
 
     /// Record `r`'s conditioning about shaft `ax`: the product of C1 tapers on the lengths
-    /// of its two pair vectors perpendicular to the shaft and, under the live shaft, on the
-    /// step between the two pairs' midpoints the shaft is read from
+    /// of its two pair vectors perpendicular to the shaft and on the step between the two
+    /// pairs' midpoints the shaft is read from
     /// ([`PROPELLER_COND_LO_NM`], [`PROPELLER_COND_HI_NM`]). Where any vanishes the angle takes
     /// every value within a vanishing displacement.
     #[must_use]
     pub fn cond_weight(&self, pos: &Positions, r: &PropellerRecord, ax: Vec3) -> f64 {
         let taper = |x: f64| crate::solve::twist::cond_taper(x).0;
         let mut w = 1.0;
-        if self.live_shaft {
+        {
             let mid =
                 |p: (usize, usize)| scale(crate::linalg::add(pos.row(p.0), pos.row(p.1)), 0.5);
             w *= taper(norm(sub(mid(r.pair_b), mid(r.pair_a))));
@@ -371,94 +364,24 @@ impl PropellerTerm {
             .collect()
     }
 
-    /// One record's energy, as [`Self::e_batch`] computes it for that record.
-    #[must_use]
-    pub fn e_rec(&self, ri: usize, pos: &Positions) -> f64 {
-        let r = &self.recs[ri];
-        let Some(ax) = self.shaft(pos, r) else { return self.e_max(ri) };
-        let w = self.cond_weight(pos, r, ax);
-        if w == 0.0 {
-            return self.e_max(ri);
-        }
-        match phi(pos, r.pair_a, r.pair_b, ax) {
-            None => self.e_max(ri),
-            Some(p) => {
-                let d = wrap_half_turn(p - r.rest);
-                let e = 0.5 * self.k * d * d * self.weights.get(ri).copied().unwrap_or(1.0);
-                if w == 1.0 {
-                    e
-                } else {
-                    w * e + (1.0 - w) * self.e_max(ri)
-                }
-            }
-        }
-    }
-
-    /// PROBE: per-record central differences, each record differenced in its own four
-    /// nucleotides alone (no cross-talk between records sharing a nucleotide in different slots).
-    pub fn accumulate_per_record(&self, pos: &Positions, g: &mut [f64]) -> f64 {
-        let e: f64 = self.e_batch(pos).iter().sum();
-        let h = self.h;
-        let mut pw = pos.clone();
-        for (ri, r) in self.recs.iter().enumerate() {
-            for i in [r.pair_a.0, r.pair_a.1, r.pair_b.0, r.pair_b.1] {
-                for a in 0..3 {
-                    let k = i * 3 + a;
-                    let x = pw.as_slice()[k];
-                    pw.as_mut_slice()[k] = x + h;
-                    let ep = self.e_rec(ri, &pw);
-                    pw.as_mut_slice()[k] = x - h;
-                    let em = self.e_rec(ri, &pw);
-                    pw.as_mut_slice()[k] = x;
-                    g[k] += (ep - em) / (2.0 * h);
-                }
-            }
-        }
-        e
-    }
-
     /// Energy, adding the gradient into `g`: [`Self::accumulate_fd`], the batched central
-    /// differences of [`Self::e_batch`] (bit for bit those of the previous release wherever no
-    /// record's stencil straddles a conditioning-taper corner) with a second-order one-sided
-    /// stencil for a record whose stencil would straddle one. PROBE: `PROBE_PROP_GRAD` =
-    /// `analytic` ([`Self::accumulate_analytic`], off by default), `central` (the previous
-    /// release's plain central differences, [`Self::accumulate_fd_central`]) or `record`.
+    /// differences of [`Self::e_batch`] with a second-order one-sided stencil for a record whose
+    /// stencil would straddle a conditioning-taper corner.
     pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() {
             return 0.0;
         }
-        match std::env::var("PROBE_PROP_GRAD").as_deref() {
-            Ok("analytic") => self.accumulate_analytic(pos, g),
-            Ok("central") => self.accumulate_fd_central(pos, g),
-            Ok("record") => self.accumulate_per_record(pos, g),
-            _ => self.accumulate_fd(pos, g),
-        }
+        self.accumulate_fd(pos, g)
     }
 
-    /// PROBE (off by default): energy and the analytic gradient, `W k w_r d dphi + (e - e_max) dW`
-    /// per record ([`Self::record_gradient`]); the energy is [`Self::e_batch`]'s, bit for bit.
-    pub fn accumulate_analytic(&self, pos: &Positions, g: &mut [f64]) -> f64 {
-        if self.recs.is_empty() {
-            return 0.0;
-        }
-        let e: f64 = self.e_batch(pos).iter().sum();
-        for ri in 0..self.recs.len() {
-            self.record_gradient(ri, pos, g);
-        }
-        e
-    }
-
-    /// Record `r`'s conditioning lengths, nm: the live shaft's midpoint step (infinite under the
-    /// construction-time shaft, which no stencil moves) and its two pair vectors' parts
-    /// perpendicular to the shaft (0 where the shaft is undefined).
+    /// Record `r`'s conditioning lengths, nm: the shaft's midpoint step and its two pair
+    /// vectors' parts perpendicular to the shaft (0 where the shaft is undefined).
     #[must_use]
     pub fn cond_lengths(&self, pos: &Positions, r: &PropellerRecord) -> [f64; 3] {
-        let chord = if self.live_shaft {
+        let chord = {
             let mid =
                 |p: (usize, usize)| scale(crate::linalg::add(pos.row(p.0), pos.row(p.1)), 0.5);
             norm(sub(mid(r.pair_b), mid(r.pair_a)))
-        } else {
-            f64::INFINITY
         };
         match self.shaft(pos, r) {
             None => [chord, 0.0, 0.0],
@@ -472,152 +395,13 @@ impl PropellerTerm {
         }
     }
 
-    /// Record `ri`'s analytic gradient, added into `g`: `W k w_r d dphi + (e - e_max) dW`, with
-    /// `phi` and `W` read as [`crate::solve::twist::rotation_about`] reads a step (the same angle
-    /// and the same three tapers), about the live shaft or the record's construction-time axis.
-    pub fn record_gradient(&self, ri: usize, pos: &Positions, g: &mut [f64]) {
-        let r = &self.recs[ri];
-        let Some(ax) = self.shaft(pos, r) else { return };
-        let w = self.cond_weight(pos, r, ax);
-        if w == 0.0 {
-            return;
-        }
-        let Some(p) = phi(pos, r.pair_a, r.pair_b, ax) else { return };
-        let d = wrap_half_turn(p - r.rest);
-        let kw = self.k * self.weights.get(ri).copied().unwrap_or(1.0);
-        let e = 0.5 * kw * d * d;
-        let va = sub(pos.row(r.pair_a.1), pos.row(r.pair_a.0));
-        let vb = sub(pos.row(r.pair_b.1), pos.row(r.pair_b.0));
-        let mid = |q: (usize, usize)| scale(crate::linalg::add(pos.row(q.0), pos.row(q.1)), 0.5);
-        let u = if self.live_shaft { sub(mid(r.pair_b), mid(r.pair_a)) } else { r.axis };
-        let (_, _, dphi, dw) = crate::solve::twist::rotation_about(va, vb, u);
-        let (cphi, cw) = (w * kw * d, if w == 1.0 { 0.0 } else { e - self.e_max(ri) });
-        // Frozen shaft: the chord term and its taper do not depend on the sites.
-        let (du_phi, du_w) = if self.live_shaft { (dphi[2], dw[2]) } else { ([0.0; 3], [0.0; 3]) };
-        let gv = |k: usize| -> Vec3 {
-            [
-                cphi * dphi[k][0] + cw * dw[k][0],
-                cphi * dphi[k][1] + cw * dw[k][1],
-                cphi * dphi[k][2] + cw * dw[k][2],
-            ]
-        };
-        let (ga, gb) = (gv(0), gv(1));
-        let gu = [
-            cphi * du_phi[0] + cw * du_w[0],
-            cphi * du_phi[1] + cw * du_w[1],
-            cphi * du_phi[2] + cw * du_w[2],
-        ];
-        // va = a1 - a0, vb = b1 - b0, u = (b0 + b1)/2 - (a0 + a1)/2.
-        let sites = [
-            (r.pair_a.0, -1.0, -0.5),
-            (r.pair_a.1, 1.0, -0.5),
-            (r.pair_b.0, -1.0, 0.5),
-            (r.pair_b.1, 1.0, 0.5),
-        ];
-        for (n, (i, sv, su)) in sites.into_iter().enumerate() {
-            let gvec = if n < 2 { ga } else { gb };
-            for c in 0..3 {
-                g[i * 3 + c] += sv * gvec[c] + su * gu[c];
-            }
-        }
-    }
-
-    /// The batched central-difference gradient of the previous release, unchanged: the oracle
-    /// [`Self::accumulate_fd`] equals bit for bit away from the taper corners.
-    pub fn accumulate_fd_central(&self, pos: &Positions, g: &mut [f64]) -> f64 {
-        if self.recs.is_empty() {
-            return 0.0;
-        }
-        if std::env::var("PROBE_PROP_REC").is_ok() {
-            for (ri, r) in self.recs.iter().enumerate() {
-                let ax = self.shaft(pos, r);
-                let (w, perp, d) = match ax {
-                    Some(ax) => {
-                        let pl: Vec<f64> = [r.pair_a, r.pair_b]
-                            .iter()
-                            .map(|q| {
-                                let v = sub(pos.row(q.1), pos.row(q.0));
-                                norm(sub(v, scale(ax, dot(v, ax))))
-                            })
-                            .collect();
-                        (
-                            self.cond_weight(pos, r, ax),
-                            pl,
-                            phi(pos, r.pair_a, r.pair_b, ax)
-                                .map(|p| wrap_half_turn(p - r.rest).to_degrees()),
-                        )
-                    }
-                    None => (f64::NAN, vec![], None),
-                };
-                eprintln!("PROBE prop rec {ri} a {:?} b {:?} rest {:.3} deg d {:?} deg w {w} perp {:?} e {:.6}", r.pair_a, r.pair_b, r.rest.to_degrees(), d, perp, self.e_rec(ri, pos));
-            }
-        }
-        if std::env::var("PROBE_DEBUG").is_ok() {
-            let mut slot_of: std::collections::HashMap<usize, std::collections::BTreeSet<usize>> =
-                std::collections::HashMap::new();
-            for r in &self.recs {
-                for (s, i) in
-                    [r.pair_a.0, r.pair_a.1, r.pair_b.0, r.pair_b.1].into_iter().enumerate()
-                {
-                    slot_of.entry(i).or_default().insert(s);
-                }
-            }
-            let cross = slot_of.values().filter(|s| s.len() > 1).count();
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| {
-                eprintln!(
-                    "PROBE propeller {} record(s), {} nucleotide(s) in two or more different slots",
-                    self.recs.len(),
-                    cross
-                )
-            });
-        }
-        let e: f64 = self.e_batch(pos).iter().sum();
-        let h = std::env::var("PROBE_PROP_H")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(self.h);
-        let mut pw = pos.clone();
-        for slot in 0..4 {
-            let idx: Vec<usize> = self
-                .recs
-                .iter()
-                .map(|r| match slot {
-                    0 => r.pair_a.0,
-                    1 => r.pair_a.1,
-                    2 => r.pair_b.0,
-                    _ => r.pair_b.1,
-                })
-                .collect();
-            for a in 0..3 {
-                let sav: Vec<f64> = idx.iter().map(|&i| pw.as_mut_slice()[i * 3 + a]).collect();
-                for (n, &i) in idx.iter().enumerate() {
-                    pw.as_mut_slice()[i * 3 + a] = sav[n] + h;
-                }
-                let ep = self.e_batch(&pw);
-                for (n, &i) in idx.iter().enumerate() {
-                    pw.as_mut_slice()[i * 3 + a] = sav[n] - h;
-                }
-                let em = self.e_batch(&pw);
-                for (n, &i) in idx.iter().enumerate() {
-                    pw.as_mut_slice()[i * 3 + a] = sav[n];
-                }
-                for (n, &i) in idx.iter().enumerate() {
-                    g[i * 3 + a] += (ep[n] - em[n]) / (2.0 * h);
-                }
-            }
-        }
-        e
-    }
-
     /// The batched central differences of [`Self::e_batch`] (every record's slot-`s` site moved by
     /// `+-h` at once, each record's difference credited to its own site), except where a record's
     /// stencil straddles a corner of the conditioning taper ([`PROPELLER_COND_LO_NM`],
     /// [`PROPELLER_COND_HI_NM`]: the energy is C1 there and its second derivative jumps, so a
     /// central difference across it is biased). Such a record takes the second-order one-sided
     /// difference on the side its current lengths lie on, `(-3 e0 + 4 e(s) - e(2s)) / 2s` with
-    /// `s = h / 10`, or its mirror, so no stencil crosses a corner. Every other record's difference is the central one
-    /// of [`Self::accumulate_fd_central`], bit for bit. The energy is [`Self::e_batch`]'s.
+    /// `s = h / 10`, or its mirror, so no stencil crosses a corner. Every other record takes the plain central difference. The energy is [`Self::e_batch`]'s.
     pub fn accumulate_fd(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         if self.recs.is_empty() {
             return 0.0;
@@ -725,9 +509,7 @@ impl PropellerTerm {
         let mid = |p: (usize, usize)| scale(crate::linalg::add(pos.row(p.0), pos.row(p.1)), 0.5);
         for r in &self.recs {
             let mut v = Vec::with_capacity(3);
-            if self.live_shaft {
-                v.push(("shaft_nm", norm(sub(mid(r.pair_b), mid(r.pair_a))), hi));
-            }
+            v.push(("shaft_nm", norm(sub(mid(r.pair_b), mid(r.pair_a))), hi));
             match self.shaft(pos, r) {
                 Some(ax) => {
                     for q in [r.pair_a, r.pair_b] {
@@ -758,12 +540,6 @@ impl crate::solve::Term for PropellerTerm {
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
-    }
-
-    fn clear_weights(&mut self) -> usize {
-        let n = self.weights.iter().filter(|&&w| w != 1.0).count();
-        self.weights.clear();
-        n
     }
 }
 

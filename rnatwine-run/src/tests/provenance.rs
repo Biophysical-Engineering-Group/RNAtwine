@@ -3,7 +3,7 @@ use super::*;
 fn edited() -> Flags {
     let mut f = Flags::adopted();
     f.curl_scale = 1.0;
-    f.capsules = false;
+    f.crossover_uncapped = false;
     f
 }
 
@@ -15,7 +15,7 @@ fn an_adopted_run_says_adopted_and_a_changed_one_says_it_is_not() {
     let s = dat_stamp(&edited());
     assert!(s.contains("NON-ADOPTED"), "{s}");
     assert!(s.contains("NOT an adopted-path result"), "{s}");
-    assert!(s.contains("curl_scale") && s.contains("capsules"), "{s}");
+    assert!(s.contains("curl_scale") && s.contains("crossover_uncapped"), "{s}");
     assert!(s.contains("1.000000") && s.contains("false"), "{s}");
 }
 
@@ -27,11 +27,11 @@ fn the_dat_stamp_is_exactly_one_line() {
         assert_eq!(s.lines().count(), 1, "the dat stamp must be one line: {s}");
     }
     let mut all = Flags::adopted();
-    all.capsules = false;
-    all.kl_coaxial = false;
-    all.twist_term = false;
-    all.curl_term = false;
-    all.propeller_term = false;
+    all.crossover_uncapped = false;
+    all.axis_bend = false;
+    all.dom_bend = false;
+    all.xo_stage = false;
+    all.curl_polish = false;
     all.k_stack_scale = 0.9;
     all.curl_scale = 2.0;
     assert_eq!(dat_stamp(&all).lines().count(), 1);
@@ -133,10 +133,8 @@ fn every_remark_fits_the_pdb_record_width() {
     // A reader that parses columns will mis-split a long record.
     let mut f = Flags::adopted();
     f.k_diagonal_bend = Some(1234.5);
-    f.kl_bend_balance_k = 1.0e5;
     f.curl_scale = 3.0;
     f.propeller_scale = 2.0;
-    f.min_bp = 9;
     for r in pdb_remarks(&f) {
         assert!(r.len() <= 80, "REMARK is {} chars: {r}", r.len());
         assert!(r.starts_with("REMARK 250 "), "{r}");
@@ -197,28 +195,24 @@ fn fixture_case(tag: &str, f: &Flags) -> (crate::session::DesignFiles, Relaxatio
 }
 
 #[test]
-fn the_kl_lines_name_the_selection_flags_the_declarations_and_each_loops_family() {
+fn the_kl_lines_name_the_strain_flag_the_declarations_and_each_loops_family() {
     let f = Flags::adopted();
     let (_, case) = fixture_case("provenance-kl-lines", &f);
     let lines = kl_lines(&case, &f);
     assert_eq!(
-        lines[..5],
+        lines[..3],
         [
-            "KL FLAG kl_context_select: on",
-            "KL FLAG kl_hih_motif: on",
             "KL FLAG assembly_strain_unbraced: on",
             "KL FAMILY DECLARED: none",
             "CLASP ISOMER OTHER: none",
         ]
     );
     // The fixture's two six-pair loops, both on the 180KL motif by their length.
-    assert_eq!(lines.len(), 5 + case.kissing_loops.len());
+    assert_eq!(lines.len(), 3 + case.kissing_loops.len());
     for k in &case.kissing_loops {
         assert!(lines.contains(&format!("KL LOOP {}: 180KL, 6 bp, by length", k.key)), "{lines:?}");
     }
     let g = Flags {
-        kl_context_select: false,
-        kl_hih_motif: false,
         assembly_strain_unbraced: false,
         kl_family: "R:hih, L:hih".into(),
         clasp_isomer_other: "1,2".into(),
@@ -226,10 +220,8 @@ fn the_kl_lines_name_the_selection_flags_the_declarations_and_each_loops_family(
     };
     let lines = kl_lines(&case, &g);
     assert_eq!(
-        lines[..5],
+        lines[..3],
         [
-            "KL FLAG kl_context_select: off",
-            "KL FLAG kl_hih_motif: off",
             "KL FLAG assembly_strain_unbraced: off",
             "KL FAMILY DECLARED: R:hih, L:hih",
             "CLASP ISOMER OTHER: 1, 2",
@@ -292,11 +284,11 @@ fn a_loop_declared_aform_is_recorded_as_declared_and_exported_as_an_a_form_stack
     let g = Flags { kl_family: format!("{key}:aform"), ..Flags::adopted() };
     let (_, case) = fixture_case("provenance-aform", &g);
     let lines = kl_lines(&case, &g);
-    assert_eq!(lines[3], format!("KL FAMILY DECLARED: {key}:aform"));
+    assert_eq!(lines[1], format!("KL FAMILY DECLARED: {key}:aform"));
     assert!(lines.contains(&format!("KL LOOP {key}: aform, 6 bp, declared")), "{lines:?}");
     assert!(lines.contains(&format!("KL LOOP {other}: 180KL, 6 bp, by length")), "{lines:?}");
-    // The undeclared run's records are as before: five, then one per loop by length.
-    assert_eq!(kl_lines(&plain, &f).len(), 5 + plain.kissing_loops.len());
+    // The undeclared run's records are as before: three, then one per loop by length.
+    assert_eq!(kl_lines(&plain, &f).len(), 3 + plain.kissing_loops.len());
     let dir = std::env::temp_dir().join("rnatwine-provenance-aform");
     std::fs::create_dir_all(&dir).expect("scratch");
     let out = dir.join("built.pdb");

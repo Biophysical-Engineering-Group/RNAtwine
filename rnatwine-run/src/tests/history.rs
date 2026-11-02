@@ -227,10 +227,7 @@ fn a_capped_or_abnormal_run_is_flagged_as_not_a_minimum() {
 fn a_stalled_converged_arm_carries_the_qualifier_and_the_caveat() {
     let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let mut f = Flags::adopted();
-    f.kl_cage_ramp = false;
-    // Adopted `aform` requires the ramp (it is what walks a retargeted rest), so pin
-    // the built rests here rather than build a flag set the loader would refuse.
-    f.duplex_rest_source = rnatwine_core::io::elastic_build::DuplexRestSource::Built;
+    f.curl_scale = 1.0;
     let mut b = entry("demo", f, 20, 24957.4, Termination::Converged);
     b.report.stalled = true;
     b.report.grad_ratio = 9.22e-5;
@@ -255,19 +252,6 @@ fn comparing_two_designs_says_so_rather_than_producing_a_table() {
 }
 
 #[test]
-fn a_min_bp_change_is_flagged_as_two_topologies() {
-    // The knob that reaches `build_case`. An A/B across it is not a
-    // parameter comparison in the same sense as the others.
-    let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
-    let mut f = Flags::adopted();
-    f.min_bp = 8;
-    let b = entry("demo", f, 20, 90.0, Termination::Converged);
-    let caveat = compare(&a, &b).caveat.expect("caveat");
-    assert!(caveat.contains("min_bp"), "{caveat}");
-    assert!(caveat.contains("TOPOLOGIES"), "{caveat}");
-}
-
-#[test]
 fn identical_flags_are_called_out_rather_than_left_to_look_like_a_result() {
     let a = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
     let b = entry("demo", Flags::adopted(), 20, 96.1, Termination::Converged);
@@ -278,7 +262,7 @@ fn identical_flags_are_called_out_rather_than_left_to_look_like_a_result() {
 
 #[test]
 fn loops_are_paired_by_key_not_by_position() {
-    // `min_bp` can change which loops are scored. A positional pairing would
+    // A template change can change which loops are scored. A positional pairing would
     // then compare one loop's gap against a different loop's.
     let mut a = entry("x", Flags::adopted(), 20, 1.0, Termination::Converged);
     a.report.kl = vec![kl_detail("0_3", 10.0, 5.0, true), kl_detail("1_4", 11.0, 30.0, false)];
@@ -308,7 +292,7 @@ fn an_energy_delta_across_two_objectives_is_labelled_as_not_a_ranking() {
     // A physics-flag change can flip the sign of the energy delta vs. the raw value; shown unqualified this would rank the arms backwards.
     let a = entry("design_a", Flags::adopted(), 20, 3289.9887, Termination::Converged);
     let mut f = Flags::adopted();
-    f.kl_register_scale = 0.5;
+    f.twist_scale = 0.5;
     let b = entry("design_a", f, 20, 3193.8033, Termination::Converged);
     let c = compare(&a, &b);
     assert!(c.energy_incomparable, "a physics-flag change must flag the energy");

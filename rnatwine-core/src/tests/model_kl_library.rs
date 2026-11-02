@@ -77,7 +77,7 @@ fn an_entrys_refs_carry_its_own_profile_and_target() {
     assert!(last(&b.twist_profile_deg) < b.twist_profile_deg[b.twist_profile_deg.len() - 2]);
 }
 
-// ─── selection by context (`kl_context_select`, `kl_family`) ─────────────────────────────
+// ─── selection by context (`kl_family`) ───────────────────────────────────────────────
 
 use crate::io::elastic_build::Configuration;
 use crate::io::kl_context::{half_site, partner_of};
@@ -178,8 +178,8 @@ fn the_fixtures_read_as_an_akl_pair_and_as_a_bulge_kissing_a_hairpin() {
 #[test]
 fn a_four_pair_loop_is_caged_on_the_akl_only_where_its_context_is_the_akls() {
     let none = Declarations::new();
-    let on = Selection { context: true, declared: &none, hih: true };
-    let off = Selection { context: false, declared: &none, hih: true };
+    let on = Selection { context: true, declared: &none };
+    let off = Selection { context: false, declared: &none };
     let a = context(AKL_DB, AKL_LOOP);
     let p = select("1", 4, &a, on).expect("sized").expect("fits");
     assert_eq!((p.source(), p.family, p.chosen), ("aKL motif", Some(Family::Akl), Chosen::Context));
@@ -203,7 +203,7 @@ fn a_four_pair_loop_is_caged_on_the_akl_only_where_its_context_is_the_akls() {
 fn a_declaration_decides_a_loop_no_family_fits_and_is_read_off_a_joins_sites() {
     let l = context(HP7_DB, HP7_LOOP);
     let decl = parse_declarations("1:aKL").expect("parses");
-    let sel = Selection { context: true, declared: &decl, hih: true };
+    let sel = Selection { context: true, declared: &decl };
     let p = select("1", 4, &l, sel).expect("sized").expect("declared");
     assert_eq!((p.source(), p.chosen), ("aKL motif", Chosen::Declared));
     // A join answers to either site and a copy's loop to its own key.
@@ -212,7 +212,7 @@ fn a_declaration_decides_a_loop_no_family_fits_and_is_read_off_a_joins_sites() {
     assert_eq!(key_names("3#2"), vec!["3#2", "3"]);
     assert_eq!(declared_family(&sites, "R#0->L#1"), Some(Family::Akl));
     assert_eq!(declared_family(&sites, "3#1"), None);
-    let sel = Selection { context: true, declared: &sites, hih: true };
+    let sel = Selection { context: true, declared: &sites };
     let p = select("R#0->L#1", 4, &l, sel).expect("sized").expect("declared");
     assert_eq!(p.chosen, Chosen::Declared);
     // Malformed text is refused, by what is wrong with it.
@@ -235,31 +235,15 @@ fn a_declaration_decides_a_loop_no_family_fits_and_is_read_off_a_joins_sites() {
 fn a_build_refuses_a_four_pair_loop_no_family_fits_and_names_both_halves() {
     let hp7 = tile(HP7_DB, &[HP7_LOOP]);
     let e = build_case_from(&hp7, &CaseOptions::new()).expect_err("refused").to_string();
-    assert!(e.contains("KL \"1\"") && e.contains("kl_context_select"), "{e}");
+    assert!(e.contains("KL \"1\"") && e.contains("kl_family"), "{e}");
     assert!(e.contains("strand of 9 nt") && e.contains("hairpin loop of 7 nt"), "{e}");
-    // By length it builds on the aKL, as before; declared, it builds on the aKL and says so.
-    let off = CaseOptions { kl_context_select: false, ..CaseOptions::new() };
-    let c = build_case_from(&hp7, &off).expect("by length");
-    assert_eq!(c.kl_motif.as_ref().expect("motif").for_loop("1").source, "aKL motif");
-    assert!(c.cage.four_pair.is_empty(), "by length is not reported as a choice");
+    // Declared, it builds on the aKL and says so.
     let decl = CaseOptions { kl_family: "1:aKL".into(), ..CaseOptions::new() };
     let d = build_case_from(&hp7, &decl).expect("declared");
     assert_eq!(d.cage.four_pair.get("1").map(String::as_str), Some("aKL declared"));
-    assert_eq!(format!("{:?}", d.model), format!("{:?}", c.model), "the same aKL cage");
+    assert_eq!(d.kl_motif.as_ref().expect("motif").for_loop("1").source, "aKL motif");
     let bad = CaseOptions { kl_family: "9:aKL".into(), ..CaseOptions::new() };
     assert!(build_case_from(&hp7, &bad).is_err(), "a key naming no loop");
-}
-
-#[test]
-fn an_akl_design_builds_the_same_model_with_the_context_read_or_not() {
-    let akl = tile(AKL_DB, &[AKL_LOOP]);
-    let on = build_case_from(&akl, &CaseOptions::new()).expect("an aKL by context");
-    let off = CaseOptions { kl_context_select: false, ..CaseOptions::new() };
-    let off = build_case_from(&akl, &off).expect("an aKL by length");
-    assert_eq!(on.cage.four_pair.get("1").map(String::as_str), Some("aKL by context"));
-    assert_eq!(format!("{:?}", on.model), format!("{:?}", off.model));
-    assert_eq!(format!("{:?}", on.kl_motif), format!("{:?}", off.kl_motif));
-    assert_eq!(on.pos_built, off.pos_built);
 }
 
 #[test]
@@ -286,7 +270,7 @@ fn a_join_between_copies_is_chosen_by_the_context_of_its_two_halves() {
     assert!(replicate(&hp7, &spec, decl).is_ok(), "declared");
 }
 
-// ─── the hand-in-hand family (`kl_hih_motif`) ───────────────────────────────────────────
+// ─── the hand-in-hand family ─────────────────────────────────────────────────────────────
 
 /// A duplex with a 9-nt bulge whose last four nucleotides (9-12) kiss a 7-nt hairpin loop
 /// (core 35-38 at offset 2, one nucleotide after): the 7JQQ shapes (9,5,0) and (7,2,1).
@@ -299,7 +283,7 @@ const HIH_REV_LOOP: TileLoop = ("1", (6, 9), (24, 27));
 #[test]
 fn a_bulge_kissing_a_hairpin_in_the_deposits_shapes_is_caged_on_the_hih() {
     let none = Declarations::new();
-    let on = Selection { context: true, declared: &none, hih: true };
+    let on = Selection { context: true, declared: &none };
     let c = context(HIH_DB, HIH_LOOP);
     let p = select("1", 4, &c, on).expect("sized").expect("hih");
     assert_eq!((p.source(), p.family, p.chosen), ("hih motif", Some(Family::Hih), Chosen::Context));
@@ -319,11 +303,8 @@ fn a_bulge_kissing_a_hairpin_in_the_deposits_shapes_is_caged_on_the_hih() {
         select("1", 5, &c, on).expect("sized").expect("by length").entry.map(|e| e.n_bp),
         Some(6)
     );
-    // Without the family, the loop is refused as before it existed, and by length is the aKL.
-    let off = Selection { context: true, declared: &none, hih: false };
-    let why = select("1", 4, &c, off).expect("sized").expect_err("no family");
-    assert_eq!(why, format!("4 pairs; {}", c.describe()));
-    let len = Selection { context: false, declared: &none, hih: true };
+    // By length it is the aKL.
+    let len = Selection { context: false, declared: &none };
     assert_eq!(select("1", 4, &c, len).expect("sized").expect("aKL").family, Some(Family::Akl));
 }
 
@@ -333,10 +314,10 @@ fn a_hih_declaration_needs_a_hairpin_and_a_strand_and_never_overrides_another_fa
     let wide = "((((..........((((....))))))))((((.......))))";
     let w = context(wide, ("1", (10, 13), (36, 39)));
     let none = Declarations::new();
-    let on = Selection { context: true, declared: &none, hih: true };
+    let on = Selection { context: true, declared: &none };
     assert!(select("1", 4, &w, on).expect("sized").is_err(), "outside the bounds");
     let d = parse_declarations("1:hih").expect("parses");
-    let sel = Selection { context: true, declared: &d, hih: true };
+    let sel = Selection { context: true, declared: &d };
     let p = select("1", 4, &w, sel).expect("sized").expect("declared");
     assert_eq!(
         (p.family, p.chosen, p.entry.and_then(|e| e.hairpin)),
@@ -348,20 +329,11 @@ fn a_hih_declaration_needs_a_hairpin_and_a_strand_and_never_overrides_another_fa
     let short = "(((.........(((....))))))(((.........(((....))))))";
     let e = select("1", 4, &context(short, ("1", (4, 7), (29, 32))), sel).expect("sized");
     assert!(e.expect_err("two strands").contains("one hairpin-loop half and one strand half"));
-    // Declared aKL on a hand-in-hand loop's shapes is refused; with the family off it is
-    // the only four-pair family and is taken.
+    // Declared aKL on a hand-in-hand loop's shapes is refused.
     let a = parse_declarations("1:aKL").expect("parses");
-    let sel = Selection { context: true, declared: &a, hih: true };
+    let sel = Selection { context: true, declared: &a };
     let e = select("1", 4, &context(HIH_DB, HIH_LOOP), sel).expect("sized").expect_err("hih");
     assert!(e.contains("a hand-in-hand loop's"), "{e}");
-    let off = Selection { context: true, declared: &a, hih: false };
-    assert_eq!(
-        select("1", 4, &context(HIH_DB, HIH_LOOP), off).expect("s").expect("aKL").family,
-        Some(Family::Akl)
-    );
-    let off = Selection { context: true, declared: &d, hih: false };
-    let e = select("1", 4, &w, off).expect("sized").expect_err("off");
-    assert!(e.contains("kl_hih_motif is off"), "{e}");
 }
 
 #[test]
@@ -377,41 +349,6 @@ fn a_hih_loop_builds_on_the_hih_cage_and_is_tested_at_its_own_tolerance() {
     let w = refs.welds.iter().find(|w| w.key == "1").expect("weld report");
     assert_eq!((w.motif, w.n_stem_pairs_i, w.n_stem_pairs_j), ("hih", 2, 2), "{w:?}");
     assert!(!c.cage.bkl_fallback.contains_key("1"), "not read as a short bKL");
-    // Off, the build refuses it as it did before the family existed.
-    let off = CaseOptions { kl_hih_motif: false, ..CaseOptions::new() };
-    let e = build_case_from(&t, &off).expect_err("no family").to_string();
-    let n_tree = super::refusal(
-        &[("1".into(), format!("4 pairs; {}", context(HIH_DB, HIH_LOOP).describe()))],
-        false,
-    );
-    assert_eq!(e, n_tree.to_string());
-}
-
-#[test]
-fn without_a_hih_loop_the_family_changes_no_build() {
-    for (db, l) in [(AKL_DB, AKL_LOOP), (HP7_DB, HP7_LOOP)] {
-        let t = tile(db, &[l]);
-        for ctx in [true, false] {
-            let on = CaseOptions { kl_context_select: ctx, ..CaseOptions::new() };
-            let off = CaseOptions { kl_hih_motif: false, ..on.clone() };
-            match (build_case_from(&t, &on), build_case_from(&t, &off)) {
-                (Ok(a), Ok(b)) => {
-                    assert_eq!(format!("{:?}", a.model), format!("{:?}", b.model));
-                    assert_eq!(format!("{:?}", a.kl_motif), format!("{:?}", b.kl_motif));
-                    assert_eq!(format!("{:?}", a.cage), format!("{:?}", b.cage));
-                }
-                // Off, the refusal is the one before the family existed; on, it adds the
-                // family's shapes to the same loop lines.
-                (Err(a), Err(b)) => {
-                    let why = format!("4 pairs; {}", context(db, l).describe());
-                    let before = super::refusal(&[("1".into(), why.clone())], false);
-                    assert_eq!(b.to_string(), before.to_string());
-                    assert!(a.to_string().contains(&why) && a.to_string().contains("The hih"));
-                }
-                (a, b) => panic!("{db}: {:?} against {:?}", a.is_ok(), b.is_ok()),
-            }
-        }
-    }
 }
 
 #[test]
@@ -447,7 +384,7 @@ fn a_ring_of_five_joined_bulge_to_hairpin_is_built_on_the_hih_and_solved_as_an_e
         pivots: Vec::new(),
     };
     let opts = CaseOptions { symmetric_ring: true, ..CaseOptions::new() };
-    let popts = PlacementOptions { palindromic_sites: true, ..PlacementOptions::default() };
+    let popts = PlacementOptions::default();
     let mut case = crate::model::build::build_case_assembled(&t, &spec, &opts, popts)
         .expect("a ring of hih joins builds");
     let plan = case.assembly.clone().expect("an assembly");
@@ -499,10 +436,8 @@ fn aform_is_declared_for_a_loop_of_any_length_and_chosen_by_nothing_else() {
     assert_eq!(Family::Aform.word(), "aform");
     let none = Declarations::new();
     let d = parse_declarations("1:aform").expect("parses");
-    let (on, sel) = (
-        Selection { context: true, declared: &none, hih: true },
-        Selection { context: true, declared: &d, hih: true },
-    );
+    let (on, sel) =
+        (Selection { context: true, declared: &none }, Selection { context: true, declared: &d });
     for (db, l) in [(BH7_DB, BH7_LOOP), (HP7_DB, HP7_LOOP), (AKL_DB, AKL_LOOP)] {
         let c = context(db, l);
         // Declared: every length, the four-pair entry's and those past the library's included.
@@ -531,25 +466,25 @@ fn an_aform_declaration_is_read_off_a_joins_sites_and_refused_where_they_disagre
     let both = parse_declarations("R:aform, L:AForm").expect("parses");
     let one = parse_declarations("R:aform").expect("parses");
     for d in [&both, &one] {
-        let sel = Selection { context: true, declared: d, hih: true };
+        let sel = Selection { context: true, declared: d };
         let p = select("R#0->L#1", 7, &c, sel).expect("sized").expect("declared");
         assert_eq!((p.family, p.chosen), (Some(Family::Aform), Chosen::Declared));
     }
     let mixed = parse_declarations("R:aform, L:aKL").expect("parses");
-    let sel = Selection { context: true, declared: &mixed, hih: true };
+    let sel = Selection { context: true, declared: &mixed };
     let why = select("R#0->L#1", 4, &c, sel).expect("sized").expect_err("the sites disagree");
     assert!(why.contains("declare different families"), "{why}");
     // The join's own key decides over its sites, either way round.
     let own = parse_declarations("R#0->L#1:aKL, R:aform").expect("parses");
-    let sel = Selection { context: true, declared: &own, hih: true };
+    let sel = Selection { context: true, declared: &own };
     let p = select("R#0->L#1", 4, &c, sel).expect("sized").expect("declared");
     assert_eq!(p.family, Some(Family::Akl));
     let own = parse_declarations("R#0->L#1:aform, R:aKL").expect("parses");
-    let sel = Selection { context: true, declared: &own, hih: true };
+    let sel = Selection { context: true, declared: &own };
     let p = select("R#0->L#1", 7, &c, sel).expect("sized").expect("declared");
     assert_eq!(p.family, Some(Family::Aform));
     // A refusal names the A-form family as a way out.
-    let e = refusal(&[("1".into(), "4 pairs".into())], true).to_string();
+    let e = refusal(&[("1".into(), "4 pairs".into())]).to_string();
     assert!(e.contains("\"KEY:aform\" for an A-form helix of the loop's own length"), "{e}");
 }
 
@@ -669,7 +604,7 @@ fn a_ring_of_five_seven_pair_joins_declared_aform_builds_solves_as_a_ring_and_cl
         pivots: Vec::new(),
     };
     let opts = CaseOptions { symmetric_ring: true, ..declared("R:aform") };
-    let popts = PlacementOptions { palindromic_sites: true, ..PlacementOptions::default() };
+    let popts = PlacementOptions::default();
     let mut case = crate::model::build::build_case_assembled(&bh7_sites(), &spec, &opts, popts)
         .expect("a ring of A-form joins builds");
     let plan = case.assembly.clone().expect("an assembly");
@@ -754,7 +689,7 @@ fn a_four_pair_family_declared_on_a_longer_loop_is_refused_with_the_reason_not_d
     let l = context(HP6_DB, HP6_LOOP);
     for (decl, family) in [("1:aKL", "aKL"), ("1:hih", "hih"), ("R:aKL,L:aKL", "aKL")] {
         let d = parse_declarations(decl).expect("parses");
-        let sel = Selection { context: true, declared: &d, hih: true };
+        let sel = Selection { context: true, declared: &d };
         let key = if decl.starts_with('R') { "R#0->L#1" } else { "1" };
         for n in [5, 6, 7] {
             let why = select(key, n, &l, sel).expect("sized").expect_err(decl);
@@ -767,15 +702,15 @@ fn a_four_pair_family_declared_on_a_longer_loop_is_refused_with_the_reason_not_d
     }
     // Undeclared, and declared on the family that fits any length, as before.
     let none = Declarations::new();
-    let sel = Selection { context: true, declared: &none, hih: true };
+    let sel = Selection { context: true, declared: &none };
     let p = select("1", 6, &l, sel).expect("sized").expect("by length");
     assert_eq!((p.source(), p.chosen), ("KL motif", Chosen::Length));
     let a = parse_declarations("1:aform").expect("parses");
-    let sel = Selection { context: true, declared: &a, hih: true };
+    let sel = Selection { context: true, declared: &a };
     assert_eq!(select("1", 6, &l, sel).expect("sized").expect("aform").family, Some(Family::Aform));
     // Sites that disagree are reported on a longer loop too.
     let d = parse_declarations("R:aKL,L:hih").expect("parses");
-    let sel = Selection { context: true, declared: &d, hih: true };
+    let sel = Selection { context: true, declared: &d };
     let why = select("R#0->L#1", 6, &l, sel).expect("sized").expect_err("disagree");
     assert!(why.contains("declare different families"), "{why}");
 }
@@ -795,7 +730,6 @@ fn a_build_refuses_a_four_pair_family_declared_on_a_six_pair_loop_and_builds_it_
         kl_family: "1:aform".into(),
         kl_template_source: crate::model::build::TemplateChoice::Coarse,
         kl_weld_motif: false,
-        kl_bkl_motif: false,
         ..CaseOptions::new()
     };
     let e = build_case_from(&hp6, &coarse).expect_err("coarse").to_string();
@@ -803,21 +737,11 @@ fn a_build_refuses_a_four_pair_family_declared_on_a_six_pair_loop_and_builds_it_
 }
 
 #[test]
-fn the_six_pair_entry_reads_the_template_in_force_and_no_other_entry_moves() {
-    assert_eq!(KlTemplate::default(), KlTemplate::Tilted, "the adopted geometry");
-    for n in KlTemplate::NAMES {
-        assert_eq!(KlTemplate::parse(n).expect("a name it lists").as_str(), n);
-    }
-    let e = KlTemplate::parse("rebuilt").expect_err("not a template");
-    assert!(e.to_string().contains("tilted or deposit"), "{e}");
-    assert!(std::ptr::eq(kl_entry(KlTemplate::Deposit), default_entry()));
-    assert!(std::ptr::eq(kl_entry(KlTemplate::Tilted), &KL_TILTED_ENTRY));
-    for t in [KlTemplate::Tilted, KlTemplate::Deposit] {
-        assert!(std::ptr::eq(in_force(default_entry(), t), kl_entry(t)));
-        for e in KL_MOTIFS.iter().chain(HIH_ENTRIES.iter()) {
-            if !std::ptr::eq(e, default_entry()) {
-                assert!(std::ptr::eq(in_force(e, t), e), "{} moved", e.source);
-            }
+fn the_six_pair_entry_reads_the_tilted_template_and_no_other_entry_moves() {
+    assert!(std::ptr::eq(in_force(default_entry()), &KL_TILTED_ENTRY));
+    for e in KL_MOTIFS.iter().chain(HIH_ENTRIES.iter()) {
+        if !std::ptr::eq(e, default_entry()) {
+            assert!(std::ptr::eq(in_force(e), e), "{} moved", e.source);
         }
     }
     // The tilted entry is the six-pair entry in every field but its geometry.
@@ -838,47 +762,20 @@ fn the_six_pair_entry_reads_the_template_in_force_and_no_other_entry_moves() {
 /// Two hairpins on 4-pair stems, each with a 9-nt loop in the deposit's context (two unpaired
 /// 5' of the kiss, one 3'); loop "1" kisses 6-11 with 23-28.
 const KL6_DB: &str = "((((.........))))((((.........))))";
-const KL6_LOOP: TileLoop = ("1", (6, 11), (23, 28));
-
-#[test]
-fn a_six_pair_loop_is_caged_and_scored_on_the_template_in_force() {
-    // kl_template chooses the six-pair motif's geometry for the whole build: the case's
-    // references and the loop, weld and flank rests all come from it, never a mix.
-    let t = tile(KL6_DB, &[KL6_LOOP]);
-    let build = |k: KlTemplate| {
-        build_case_from(&t, &CaseOptions { kl_template: k, ..CaseOptions::new() })
-            .expect("a six-pair loop builds")
-    };
-    assert_eq!(CaseOptions::new().kl_template, KlTemplate::Tilted);
-    assert_eq!(CaseOptions::legacy_python().kl_template, KlTemplate::Deposit);
-    let (tilted, deposit) = (build(KlTemplate::Tilted), build(KlTemplate::Deposit));
-    for (c, g) in [(&tilted, kl_motif::TILTED), (&deposit, kl_motif::DEPOSIT)] {
-        let refs = c.kl_motif.as_ref().expect("motif refs");
-        let r = refs.for_loop("1");
-        assert_eq!(r.source, "KL motif");
-        assert_eq!(r.register_template, g.register_template().as_slice());
-        assert_eq!(r.rung_nm, g.rung_nm());
-        assert_eq!(r.twist_profile_deg, g.rung_angle_profile().as_slice());
-        assert_eq!(refs.register_template, g.register_template(), "the case's own references");
-    }
-    assert_ne!(tilted.model.stretch.rest_len, deposit.model.stretch.rest_len);
-}
 
 #[test]
 fn a_six_pair_loop_builds_and_relaxes_alike_whichever_half_is_declared_first() {
     // On the tilted template, symmetric under the loop's two-fold, a six-pair loop is read from
     // its lower-numbered half: its two declarations are one model, to the bit, and relax to the
-    // same coordinates. The deposited template (legacy) tells its halves apart.
+    // same coordinates.
     let (lo, hi) = ((6, 11), (23, 28));
     let as_written = tile(KL6_DB, &[("1", hi, lo)]);
     let mut reversed = tile(KL6_DB, &[("1", lo, hi)]);
     // Only the declaration differs: the design's base pairs are read from its own files.
     reversed.pairs.clone_from(&as_written.pairs);
-    let build = |t: &CaseInputs, k: KlTemplate| {
-        build_case_from(t, &CaseOptions { kl_template: k, ..CaseOptions::new() })
-            .expect("a six-pair loop builds")
-    };
-    let (a, b) = (build(&as_written, KlTemplate::Tilted), build(&reversed, KlTemplate::Tilted));
+    let build =
+        |t: &CaseInputs| build_case_from(t, &CaseOptions::new()).expect("a six-pair loop builds");
+    let (a, b) = (build(&as_written), build(&reversed));
     assert_eq!(a.model.stretch.edges, b.model.stretch.edges);
     assert_eq!(a.model.stretch.rest_len, b.model.stretch.rest_len);
     assert_eq!(a.model.bend.rest_angle, b.model.bend.rest_angle);
@@ -890,6 +787,4 @@ fn a_six_pair_loop_builds_and_relaxes_alike_whichever_half_is_declared_first() {
     let (ra, rb) = (relax(a), relax(b));
     assert_eq!(ra.energy.to_bits(), rb.energy.to_bits(), "{} against {}", ra.energy, rb.energy);
     assert_eq!(ra.pos, rb.pos);
-    let (da, db) = (build(&as_written, KlTemplate::Deposit), build(&reversed, KlTemplate::Deposit));
-    assert_ne!(da.model.stretch.rest_len, db.model.stretch.rest_len);
 }

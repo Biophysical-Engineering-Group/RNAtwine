@@ -34,7 +34,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::geom::sub;
 use crate::geom::Vec3;
+use crate::linalg::{cross, scale};
 use crate::linalg::{mat_vec, matmul, transpose, Mat3};
 use crate::{Error, Result};
 
@@ -2004,20 +2006,8 @@ fn drawn_locks(e: &crate::io::DesignExport) -> Option<(String, toml::Table)> {
 
 // ── small vector and rotation helpers ──
 
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn scale(a: Vec3, s: f64) -> Vec3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
 fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn norm(a: Vec3) -> f64 {

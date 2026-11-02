@@ -10,14 +10,9 @@ use anyhow::{Context, Result};
 
 use crate::wgpu;
 
-use crate::build_draw::{self, ViewOptions};
 use crate::render::{
-    depth_attachment, DepthTarget, DrawData, Renderer, SphereMode, Uniforms, OFFSCREEN_FORMAT,
-    PICK_FORMAT,
+    depth_attachment, DepthTarget, DrawData, Renderer, Uniforms, OFFSCREEN_FORMAT, PICK_FORMAT,
 };
-use rnatwine_run::camera::Camera;
-use rnatwine_run::math::Mat4;
-use rnatwine_run::scene::Scene;
 
 /// wgpu's required row alignment for texture-to-buffer copies.
 const COPY_ALIGN: u32 = 256;
@@ -229,49 +224,6 @@ pub fn write_png(path: &std::path::Path, rgba: &[u8], width: u32, height: u32) -
     Ok(())
 }
 
-/// Render a scene to a PNG at the given path, framing it with a fresh camera.
-///
-/// Returns the pixel data too, so callers can assert without re-reading the file.
-///
-/// # Errors
-/// On device, render or IO failure.
-pub fn render_scene_to_png(
-    hl: &Headless,
-    scene: &Scene,
-    opts: &ViewOptions,
-    path: &std::path::Path,
-    width: u32,
-    height: u32,
-    camera: Option<&Camera>,
-) -> Result<Vec<u8>> {
-    let mut renderer = Renderer::new(&hl.device, OFFSCREEN_FORMAT, SphereMode::Impostor);
-    let mut target = OffscreenTarget::new(&hl.device, width, height);
-    let owned;
-    let cam = match camera {
-        Some(c) => c,
-        None => {
-            owned = Camera::framing(&scene.bounds, 42_f32.to_radians());
-            &owned
-        }
-    };
-    let aspect = width as f32 / height as f32;
-    let radius = scene.bounds.radius();
-    let u =
-        Uniforms::new(&cam.view(), &cam.projection(aspect, radius), width as f32, height as f32);
-    let data = build_draw::build(scene, opts);
-    let bg = rnatwine_run::colour::srgb_hex(rnatwine_run::colour::palette::BACKGROUND);
-    let rgba = target.render(
-        &hl.device,
-        &hl.queue,
-        &mut renderer,
-        &data,
-        &u,
-        [f64::from(bg[0]), f64::from(bg[1]), f64::from(bg[2])],
-    )?;
-    write_png(path, &rgba, width, height)?;
-    Ok(rgba)
-}
-
 /// A single-pixel GPU pick.
 ///
 /// Renders the pick pass at full viewport size and reads back one pixel; a scissored
@@ -402,13 +354,6 @@ impl PickTarget {
         self.readback.unmap();
         Ok(if id == 0 { None } else { Some(id - 1) })
     }
-}
-
-/// Orthographic camera framing the scene, so two scenes are directly comparable in scale.
-#[must_use]
-pub fn ortho_projection(scene: &Scene, aspect: f32) -> Mat4 {
-    let r = scene.bounds.radius();
-    Mat4::orthographic(r * 1.1, aspect, 0.01, r * 8.0)
 }
 
 #[cfg(test)]

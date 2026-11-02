@@ -77,9 +77,8 @@ fn the_library_unit_is_the_deposited_motifs_own_half_at_the_registered_offsets()
 }
 
 #[test]
-fn the_export_default_places_flanks_from_the_motif_and_the_legacy_recipe_does_not() {
+fn the_export_default_places_flanks_from_the_motif() {
     assert!(crate::ExportOptions::default().kl_flank_motif);
-    assert!(!crate::ExportOptions::legacy_python().kl_flank_motif);
 }
 
 /// The synthetic designs, built at the adopted case options: two loops closed at build,

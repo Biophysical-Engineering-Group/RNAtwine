@@ -1,6 +1,5 @@
 //! The deposited branched kissing-loop motif (PDB 8TVZ) on the center-of-mass footing: 24
-//! coarse sites, their all-pairs cages, and the scoring references of a bKL under
-//! `kl_bkl_motif`. The J half is a bulge in a kinked helix: C3 (3' of it) is coaxial with the
+//! coarse sites, their all-pairs cages, and the scoring references of a bKL. The J half is a bulge in a kinked helix: C3 (3' of it) is coaxial with the
 //! loop, C5 (5' of it) leaves at 118 degrees and is caged at [`K_BKL_BRANCH`], not `k_kl`.
 //!
 //! Every rest length is a distance between center-of-mass sites; C1' is provenance.
@@ -132,7 +131,7 @@ pub const N_FLANK: usize = 4;
 pub const N_SITES_EXT: usize = N_SITES + N_FLANK;
 /// The first 5' flank of the hairpin half (two nucleotides 5' of `I1`). NOT caged: the two
 /// deposited instances place it 4.6 A apart after the loop superposition, so one model is
-/// wrong there; `kl_release_flank` keeps governing it.
+/// wrong there; the flank release keeps governing it.
 pub const FLANK_I_5A: usize = 24;
 /// The second 5' flank of the hairpin half (the nucleotide 5' of `I1`); caged at `k_kl`
 /// (instances 1.26 A apart, inside the C3 block's 1.66 A).

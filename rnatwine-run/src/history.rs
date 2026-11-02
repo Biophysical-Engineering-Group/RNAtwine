@@ -315,7 +315,7 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
         num("energy, pN*nm", a.energy, b.energy, 6),
     ];
 
-    // Loops are paired by key, not index — `min_bp` can change which loops are scored.
+    // Loops are paired by key, not index — a template change can change which loops are scored.
     let kl: Vec<KlPair> = ra
         .kl
         .iter()
@@ -351,13 +351,6 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
             "different nucleotide counts ({} and {}); RMSD and the out-of-plane extent are not \
              comparable across them",
             ra.n_nt, rb.n_nt
-        ));
-    }
-    if a.flags.min_bp != b.flags.min_bp {
-        caveats.push(format!(
-            "min_bp differs ({} and {}), which moves the rigid-body decomposition \
-             — these are two TOPOLOGIES, not one topology under two parameter sets",
-            a.flags.min_bp, b.flags.min_bp
         ));
     }
     if kl.len() != ra.kl.len() || kl.len() != rb.kl.len() {
@@ -408,29 +401,13 @@ pub fn compare(a: &Entry, b: &Entry) -> Comparison {
 /// Flag-level differences between two arms, as `name: a -> b`, over exposed knobs only.
 #[must_use]
 pub fn flag_diff(a: &Flags, b: &Flags) -> Vec<String> {
-    let mut out: Vec<String> = knobs::knobs()
+    knobs::knobs()
         .into_iter()
         .filter_map(|k| {
             let (x, y) = (knobs::get(a, k.name())?, knobs::get(b, k.name())?);
             (x != y).then(|| format!("{}: {x} -> {y}", k.name()))
         })
-        .collect();
-    let show = |p: &Option<String>| p.clone().unwrap_or_else(|| "none".to_string());
-    if a.reference_dat != b.reference_dat {
-        out.push(format!(
-            "reference_dat: {} -> {}  [the KL template comes from a different design]",
-            show(&a.reference_dat),
-            show(&b.reference_dat)
-        ));
-    }
-    if a.reference_txt != b.reference_txt {
-        out.push(format!(
-            "reference_txt: {} -> {}",
-            show(&a.reference_txt),
-            show(&b.reference_txt)
-        ));
-    }
-    out
+        .collect()
 }
 
 impl Comparison {

@@ -126,46 +126,6 @@ fn a_wrong_gradient_is_detected_rather_than_passing() {
 }
 
 #[test]
-fn the_tolerance_table_holds_the_measured_curl_residuals() {
-    let t = Tolerance::default();
-    assert_eq!(t.for_label("built"), Some(1.4e-10));
-    assert_eq!(t.for_label("perturbed_0.020nm"), Some(1.7e-3));
-    assert_eq!(t.for_label("perturbed_0.100nm"), Some(7.6e-2));
-    assert_eq!(t.for_label("something_else"), None);
-}
-
-#[test]
-fn a_suspiciously_small_residual_fails_as_loudly_as_a_large_one() {
-    // The asymmetric check that catches curl's gradient being made analytic.
-    let t = Tolerance::default();
-    let mut p = Probe {
-        n_probe: 60,
-        eps: 1e-6,
-        grad_inf: 1.0,
-        max_abs_err: 0.0,
-        max_scaled_err: 1.7e-3,
-        max_rel_err: 0.0,
-        mean_rel_err: 0.0,
-        worst_component: None,
-        worst_numeric: 0.0,
-        worst_analytic: 0.0,
-    };
-    assert!(t.check_full_model("perturbed_0.020nm", &p).is_ok());
-
-    p.max_scaled_err = 1.0;
-    let e = t.check_full_model("perturbed_0.020nm", &p).unwrap_err();
-    assert!(e.contains("exceeds"), "{e}");
-
-    p.max_scaled_err = 1e-12;
-    let e = t.check_full_model("perturbed_0.020nm", &p).unwrap_err();
-    assert!(e.contains("SMALLER"), "{e}");
-
-    // But at built, 1e-12 is fine — 1.4e-10 is already at the FD floor.
-    p.max_scaled_err = 1e-12;
-    assert!(t.check_full_model("built", &p).is_ok());
-}
-
-#[test]
 fn sampling_is_without_replacement_and_spread_over_the_structure() {
     let idx = sample_indices(582, 60);
     assert_eq!(idx.len(), 60);

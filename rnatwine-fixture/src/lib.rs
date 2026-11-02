@@ -8,6 +8,8 @@
 //! Long-form notes: docs/fixture.md
 use std::path::{Path, PathBuf};
 
+use rnatwine_core::geom::sub;
+use rnatwine_core::linalg::{add, cross};
 use rnatwine_core::model::helixfit::{ideal_duplex, strand_step_nm, HelixParams};
 use rnatwine_core::units::{CROSSOVER_REST_NM, OXU_TO_NM};
 
@@ -461,16 +463,8 @@ fn forces_text(pairs: &[(usize, usize)]) -> String {
     s
 }
 
-fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
 fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
-}
-
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
@@ -479,10 +473,6 @@ fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn unit(a: [f64; 3]) -> [f64; 3] {

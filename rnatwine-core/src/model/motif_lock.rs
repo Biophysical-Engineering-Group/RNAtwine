@@ -121,15 +121,6 @@ pub struct MotifLockReport {
     pub notices: Vec<String>,
     /// Cells from an import's lock file: measured geometry, caged without the drawn-motif check.
     pub n_measured: usize,
-    /// Of [`Self::locked`], the library aptamers (`aptamer_motif`), first in the list. Held
-    /// at their reference deposit's geometry, so the capsule, the boundary brace and the
-    /// atomistic export treat them as every caged motif.
-    pub n_aptamer: usize,
-    /// Aptamer instances skipped for sharing nucleotides with a kissing-loop cage: label,
-    /// nucleotides shared.
-    pub aptamer_skipped: Vec<(String, usize)>,
-    /// Why no aptamer was searched for, when none was.
-    pub aptamer_notices: Vec<String>,
 }
 
 impl MotifLockReport {
@@ -268,8 +259,7 @@ pub fn plan(
     out
 }
 
-/// Lay one cell's cage into the plan and report it. Also used by
-/// [`crate::model::aptamer_motif`], whose rests are a deposit's rather than an export's.
+/// Lay one cell's cage into the plan and report it.
 #[must_use]
 pub fn cage_one(
     cell: &MotifCell,

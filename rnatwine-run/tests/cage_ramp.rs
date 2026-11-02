@@ -16,11 +16,8 @@ use rnatwine_fixture as fx;
 fn case_for(name: &str, flags: &Flags) -> rnatwine_core::model::build::RelaxationCase {
     let d = fx::labelled("cage-ramp", name);
     let mut o = CaseOptions::new();
-    o.min_kl_bp = Some(flags.min_bp);
     o.kl_template_source = flags.kl_template_source;
     o.kl_weld_motif = flags.kl_weld_motif;
-    o.kl_template = flags.kl_template;
-    o.kl_bkl_motif = flags.kl_bkl_motif;
     // Without the flank cage: its edges rest a built flank up to 0.6 nm from the motif,
     // which is a far member by the ramp's own rule, and these tests are about the loops.
     o.kl_flank_motif = false;
@@ -44,34 +41,6 @@ fn fold(
     {
         FoldOutcome::Completed(r) => *r,
         FoldOutcome::Cancelled { .. } => panic!("no observer, so it cannot cancel"),
-    }
-}
-
-#[test]
-fn a_design_with_no_far_open_loop_skips_the_ramp_and_solves_identically() {
-    let flags = Flags::adopted();
-    let mut off = flags.clone();
-    off.kl_cage_ramp = false;
-    // The ramp is also what walks a retargeted duplex rest to the ideal, so turning it
-    // off while `aform` is adopted would compare two different problems, not two
-    // ramp settings. Hold the rests at their built lengths for both arms.
-    off.duplex_rest_source = rnatwine_core::io::elastic_build::DuplexRestSource::Built;
-    for name in ["closed", "bare"] {
-        let mut a = case_for(name, &flags);
-        let plan = cageramp::plan(&a, &a.pos_built, CAGE_RAMP_TRIGGER_NM);
-        assert_eq!(plan.per_loop.len(), a.kissing_loops.len(), "{name}: every loop measured");
-        assert!(!plan.runs(), "{name}: {:?}", plan.per_loop);
-        let mut b = case_for(name, &off);
-        let ra = fold(&mut a, &flags);
-        let rb = fold(&mut b, &off);
-        let rep = ra.ramp.as_ref().expect("the flag is on, so the plan is reported");
-        assert!(!rep.ran(), "{name}");
-        assert!(rb.ramp.is_none(), "{name}: the flag is off");
-        // Byte-identical: the same minimiser on the same model from the same start.
-        assert_eq!(ra.relax.energy.to_bits(), rb.relax.energy.to_bits(), "{name}");
-        assert_eq!(ra.relax.n_iter, rb.relax.n_iter, "{name}");
-        assert_eq!(ra.relax.termination, rb.relax.termination, "{name}");
-        assert_eq!(ra.pos.as_slice(), rb.pos.as_slice(), "{name}: coordinates");
     }
 }
 
@@ -111,13 +80,4 @@ fn a_loop_built_far_from_its_cage_triggers_the_ramp_and_the_stiffness_comes_back
     assert_eq!(r.relax.energy0.to_bits(), e0.energy.to_bits());
     assert_eq!(r.relax.grad_norm0.to_bits(), e0.grad_inf().to_bits());
     assert!(r.relax.energy < r.relax.energy0);
-}
-
-#[test]
-fn the_legacy_template_has_no_cage_for_the_ramp_to_measure() {
-    let flags = Flags::legacy_python();
-    let case = case_for("open", &flags);
-    assert!(case.cage.cage_edges.is_empty());
-    let plan = cageramp::plan(&case, &case.pos_built, CAGE_RAMP_TRIGGER_NM);
-    assert!(plan.per_loop.is_empty() && !plan.runs());
 }

@@ -94,11 +94,8 @@ fn the_export_summary_line_carries_all_four_numbers() {
         crossover_steps: (20, 17, 2, 1),
         crossover_notes: Vec::new(),
         placement_census: vec![("stacks", 22), ("linkers", 11)],
-        // The propagated walk is not the default, so the fixture carries no
-        // `prop` row; `stack_runs` is one entry per coarse segment, unspanned.
-        stack_prop: Vec::new(),
+        // `stack_runs` is one entry per coarse segment.
         stack_runs: vec![(11, 1), (22, 1)],
-        stack_picks: Vec::new(),
         stack_fit: vec![rnatwine_pdb::place::StackFit {
             n_bp: 11,
             rms_straight: 0.88,
@@ -257,12 +254,9 @@ fn the_export_key_separates_every_field_it_claims_to_cover() {
 fn the_export_options_a_run_implies_follow_its_flags_and_leave_the_two_test_knobs_alone() {
     let mut f = Flags::adopted();
     f.steric_relief = false;
-    f.akl_unit = false;
     let o = export_options(&f);
     assert!(!o.steric_relief);
-    assert!(!o.akl_unit);
     assert_eq!(o.crossover_unit, f.crossover_unit);
-    assert_eq!(o.stack_fit, f.stack_fit);
     // RETRACTED and test-only respectively: neither is a modelling choice, so no flag
     // may reach them.
     assert!(!o.kl_relax_ends);
@@ -429,8 +423,7 @@ fn loop_roles_resolve_given_over_saved_over_the_default_and_refuse_a_stranger() 
     // roles file written beside it starts absent.
     let fx = rnatwine_fixture::labelled("session-loop-roles", "closed");
     let mut f = DesignFiles::discover(&fx.dat).expect("discover");
-    let flags = Flags::adopted();
-    let base = crate::session::loop_roles(&f, &flags).expect("default roles");
+    let base = crate::session::loop_roles(&f).expect("default roles");
     assert_eq!(base.len(), 2, "both declared loops take a role");
     assert!(base.iter().all(|l| l.source == Source::Default && Some(l.role) == l.default));
     let key = base[0].key.clone();
@@ -439,25 +432,20 @@ fn loop_roles_resolve_given_over_saved_over_the_default_and_refuse_a_stranger() 
     let mut saved = base.clone();
     saved[0].role = flip;
     crate::session::save_roles(&f, &saved).expect("save");
-    let s = crate::session::loop_roles(&f, &flags).expect("saved roles");
+    let s = crate::session::loop_roles(&f).expect("saved roles");
     assert_eq!((s[0].role, s[0].source), (flip, Source::Saved));
     // given beats saved
     let mut g = Roles::new();
     g.insert(key.clone(), Role::Join);
     f.roles = Some(g);
-    let s = crate::session::loop_roles(&f, &flags).expect("given roles");
+    let s = crate::session::loop_roles(&f).expect("given roles");
     assert_eq!((s[0].role, s[0].source), (Role::Join, Source::Given));
     // a loop the design does not declare is refused, by name
     let mut bad = Roles::new();
     bad.insert("no_such_loop".into(), Role::Open);
     f.roles = Some(bad);
-    let e = crate::session::loop_roles(&f, &flags).expect_err("a stranger is refused");
+    let e = crate::session::loop_roles(&f).expect_err("a stranger is refused");
     assert!(format!("{e:#}").contains("no_such_loop"), "{e:#}");
-    // the legacy rule closes every loop nobody named
-    f.roles = None;
-    std::fs::remove_file(crate::session::roles_path(&f)).expect("remove roles file");
-    let legacy = crate::session::loop_roles(&f, &Flags::legacy_python()).expect("legacy");
-    assert!(legacy.iter().all(|l| l.role == Role::Close));
 }
 
 #[test]
@@ -468,7 +456,7 @@ fn an_undecided_loop_stops_every_solve_and_names_the_ways_to_decide() {
     let fx = rnatwine_fixture::labelled("session-ask", "open");
     let mut f = DesignFiles::discover(&fx.dat).expect("discover");
     let flags = Flags::adopted();
-    let loops = crate::session::loop_roles(&f, &flags).expect("roles");
+    let loops = crate::session::loop_roles(&f).expect("roles");
     assert_eq!(loops.len(), 1);
     let (key, drawn) = (loops[0].key.clone(), loops[0].drawn_nm);
     assert!(drawn > CLOSE_LOOP_NM && drawn <= OPEN_LOOP_NM, "drawn {drawn}");
@@ -495,7 +483,7 @@ fn an_undecided_loop_stops_every_solve_and_names_the_ways_to_decide() {
     // a given role decides it, whichever it is
     for r in [Role::Close, Role::Open, Role::Join] {
         f.roles = Some(Roles::from([(key.clone(), r)]));
-        let l = crate::session::loop_roles(&f, &flags).expect("given");
+        let l = crate::session::loop_roles(&f).expect("given");
         assert_eq!((l[0].role, l[0].source), (r, Source::Given));
         crate::session::require_roles(&f, &l).expect("decided");
     }
@@ -511,24 +499,15 @@ fn an_undecided_loop_stops_every_solve_and_names_the_ways_to_decide() {
         pivots: Vec::new(),
         per_copy: Vec::new(),
     };
-    let j = crate::session::loop_roles_for(&f, &flags, Some(&spec)).expect("joined");
+    let j = crate::session::loop_roles_for(&f, Some(&spec)).expect("joined");
     assert_eq!(
         (j[0].role, j[0].source, j[0].default),
         (Role::Join, Source::Joined, Some(Role::Join))
     );
     crate::session::require_roles(&f, &j).expect("a join is a role");
-    let free = crate::session::loop_roles_joined(&f, &flags, &spec.sites_joined_across())
+    let free = crate::session::loop_roles_joined(&f, &spec.sites_joined_across())
         .expect("the free copy's");
     assert_eq!(free[0].source, Source::Joined);
-    // the other rules decide every loop, as before
-    for (rule, want) in [
-        (rnatwine_core::config::LoopRoleDefault::Drawn, Role::Close),
-        (rnatwine_core::config::LoopRoleDefault::Close, Role::Close),
-    ] {
-        let g = Flags { loop_roles_default: rule, ..flags.clone() };
-        let l = crate::session::loop_roles(&f, &g).expect("rule");
-        assert_eq!((l[0].role, l[0].source), (want, Source::Default));
-    }
 }
 
 #[test]
@@ -536,7 +515,7 @@ fn listing_viewing_and_exporting_the_drawing_keep_working_with_an_undecided_loop
     let fx = rnatwine_fixture::labelled("session-ask-read", "open");
     let f = DesignFiles::discover(&fx.dat).expect("discover");
     let flags = Flags::adopted();
-    let loops = crate::session::loop_roles(&f, &flags).expect("listing");
+    let loops = crate::session::loop_roles(&f).expect("listing");
     assert!(loops[0].undecided());
     let tsv = rnatwine_core::model::loop_roles::loops_tsv(&loops);
     assert!(
@@ -580,7 +559,6 @@ fn every_term_is_invariant_under_a_rigid_motion_once_the_propeller_shaft_is_live
     let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
     let mut flags = Flags::adopted();
     flags.plain_maxiter = 1;
-    flags.propeller_live_shaft = true;
     let solved = solve_blocking_spec(&files, &flags, None, &BuildSpec::Design, None, None)
         .expect("solves")
         .expect("not canceled");
@@ -691,28 +669,25 @@ fn the_cut_compares_a_conformer_only_with_itself_and_those_before_it() {
 #[test]
 fn conformers_solve_side_by_side_only_when_each_solve_takes_one_core() {
     // A small dimer on 18 cores: 9 at once, never more than there are conformers.
-    assert_eq!(conformer_workers(0, 9, 1120, 18, None).0, 9);
-    assert_eq!(conformer_workers(0, 3, 1120, 18, None).0, 3);
-    assert_eq!(conformer_workers(0, 9, 1120, 4, None).0, 2);
-    assert_eq!(conformer_workers(0, 9, 1120, 1, None).0, 1);
+    assert_eq!(conformer_workers(9, 1120, 18, None).0, 9);
+    assert_eq!(conformer_workers(3, 1120, 18, None).0, 3);
+    assert_eq!(conformer_workers(9, 1120, 4, None).0, 2);
+    assert_eq!(conformer_workers(9, 1120, 1, None).0, 1);
     // From the one-at-a-time size: one at a time, whatever the cores.
     let big = CONFORMERS_ONE_AT_A_TIME_NT;
-    assert_eq!(conformer_workers(0, 9, big, 64, None).0, 1);
-    assert!(conformer_workers(0, 9, big, 64, None).1.contains("already runs on several threads"));
+    assert_eq!(conformer_workers(9, big, 64, None).0, 1);
+    assert!(conformer_workers(9, big, 64, None).1.contains("already runs on several threads"));
     assert_eq!(
-        conformer_workers(0, 9, usize::MAX, 64, None).0,
+        conformer_workers(9, usize::MAX, 64, None).0,
         1,
         "an unreadable size counts as large"
     );
-    // A number is used as given, capped at the conformers.
-    assert_eq!(conformer_workers(4, 9, big, 64, None).0, 4);
-    assert_eq!(conformer_workers(12, 9, 1120, 64, None).0, 9);
-    // The thread cap bounds all of these, a number set included, and says so.
-    assert_eq!(conformer_workers(0, 9, 1120, 18, Some(3)).0, 3);
-    assert!(conformer_workers(0, 9, 1120, 18, Some(3)).1.contains("thread cap"));
-    assert_eq!(conformer_workers(12, 9, 1120, 64, Some(2)).0, 2);
-    assert_eq!(conformer_workers(0, 9, 1120, 18, Some(64)).0, 9, "a cap never adds");
-    assert_eq!(conformer_workers(0, 9, big, 64, Some(1)).0, 1);
+    // The thread cap bounds all of these, and says so.
+    assert_eq!(conformer_workers(9, 1120, 18, Some(3)).0, 3);
+    assert!(conformer_workers(9, 1120, 18, Some(3)).1.contains("thread cap"));
+    assert_eq!(conformer_workers(9, 1120, 64, Some(2)).0, 2);
+    assert_eq!(conformer_workers(9, 1120, 18, Some(64)).0, 9, "a cap never adds");
+    assert_eq!(conformer_workers(9, big, 64, Some(1)).0, 1);
 }
 
 #[test]
@@ -1092,7 +1067,7 @@ fn the_strain_reference_is_the_lower_of_the_lone_copy_and_the_copies_cut_from_th
     // A copy's share less its joins, to within the built-rest stretch and bend edges at the
     // joined sites: the reference copy carries no braces there but keeps those edges at their
     // drawn rests, which in the assembly the join's cage replaces (the motif governs the sites).
-    // On the tilted KL template (`kl_template`, 2026-10-23) the cage seats each stem at 7PTQ's
+    // On the tilted KL template (2026-10-23) the cage seats each stem at 7PTQ's
     // tilt, off the drawn rests the reference copy keeps: 235.093 against a share of 216.862
     // (+8.4 %); 194.478 against 192.784 (+0.9 %) on the deposited template, bound 2 % then.
     assert!(
@@ -1275,13 +1250,15 @@ fn rms_nm(a: &Positions, b: &Positions) -> f64 {
     (sq / a.len() as f64).sqrt()
 }
 
-/// The ring's flags for the parity tests: the joins declared A-form, and one start, a belt at
-/// a set radius, on which the joins start apart.
+/// The ring's flags for the parity tests: the joins declared A-form, and the copies placed by
+/// the ring step from the tile's own geometry.
 fn ring3_flags(xo_stage: bool) -> Flags {
     let mut flags = Flags::adopted();
     flags.kl_family = "loop1:aform".into();
     flags.xo_stage = xo_stage;
-    flags.assembly_belt_radius_nm = Some(6.0);
+    // The ring step from the tile's own geometry: the belt at the join fit's radius would
+    // stack this fixture's copies onto one another.
+    flags.assembly_belt = false;
     flags
 }
 
@@ -1291,8 +1268,7 @@ fn a_relax_does_not_depend_on_the_order_the_joins_are_declared_in() {
     // from the belt and from the placement walk.
     let (files, spec) = fixture_ring3("session-join-order");
     let mut walk = ring3_flags(false);
-    walk.assembly_belt = false;
-    walk.assembly_belt_radius_nm = None;
+    walk.assembly_expand = false;
     for flags in [ring3_flags(false), walk] {
         let solve = |joins: Vec<rnatwine_core::model::assembly::Join>| {
             let spec = rnatwine_core::model::assembly::AssemblySpec { joins, ..spec.clone() };
@@ -1523,12 +1499,7 @@ fn a_ring_is_gated_the_same_through_the_direct_api_as_through_the_session() {
     use rnatwine_core::solve::symmetry::CyclicSymmetry;
     let (files, spec) = fixture_ring3("session-direct-gate");
     let ring = ring3_flags(false);
-    let walk = Flags {
-        assembly_belt_radius_nm: None,
-        assembly_expand: false,
-        assembly_belt_chord: false,
-        ..ring.clone()
-    };
+    let walk = Flags { assembly_expand: false, assembly_belt_chord: false, ..ring.clone() };
     for (flags, held, moved) in [(ring, 3, true), (walk, 0, false)] {
         assert!(flags.assembly_symmetric);
         let build = BuildSpec::Assembled(&spec);
@@ -1537,7 +1508,7 @@ fn a_ring_is_gated_the_same_through_the_direct_api_as_through_the_session() {
                 .expect("builds")
                 .expect("not canceled")
                 .case;
-        let loops = loop_roles_joined(&files, &flags, &spec.sites_joined_across()).expect("roles");
+        let loops = loop_roles_joined(&files, &spec.sites_joined_across()).expect("roles");
         let mut opts = options_for(&flags, None, &loops, spec.copies);
         opts.symmetric_ring = true;
         assert!(opts.phase_gate_at.is_none());
@@ -1597,11 +1568,11 @@ fn a_relax_through_the_final_stage_from_its_own_result_returns_its_energy() {
 #[test]
 fn the_same_coordinates_score_the_same_in_every_term_whatever_the_placement() {
     let (files, spec) = fixture_ring3("session-placement-parity");
-    // Two placements of one assembly: the ring step on a belt at a set radius, and the belt at
-    // the join fit's own radius without it. They place the copies differently (the built
-    // geometry the rests and the contact term are read from is not the same).
+    // Two placements of one assembly: the ring step, and the placement walk without it. They
+    // place the copies differently (the built geometry the rests and the contact term are read
+    // from is not the same).
     let set = ring3_flags(false);
-    let fit = Flags { assembly_belt_radius_nm: None, assembly_expand: false, ..set.clone() };
+    let fit = Flags { assembly_expand: false, ..set.clone() };
     let build = |f: &Flags| {
         build_for(&files, f, None, &BuildSpec::Assembled(&spec), PhaseGate::Off, None, &[], None)
             .expect("builds")

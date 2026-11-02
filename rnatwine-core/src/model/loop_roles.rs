@@ -2,14 +2,13 @@
 //!
 //! The export declares every kissing loop as two halves, pairing each other or another copy.
 //! Each loop's [`Role`] is the run's given role, else the design's saved `<name>.loops.toml`,
-//! else the `loop_roles_default` rule; under `"ask"` that rule leaves a loop UNDECIDED, and a
-//! solve refuses to start until it has a role. A loop not closed gets no closing restraint on
+//! else the default rule ([`default_role`]), which leaves a loop UNDECIDED when neither its
+//! drawing nor a join decides it, and a solve refuses to start until it has a role. A loop not closed gets no closing restraint on
 //! its own tile ([`skip_keys`]); an assembly still pairs a joined site across copies.
 //!
 //! Long-form notes: docs/assembly.md
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::LoopRoleDefault;
 use crate::error::{Error, Result};
 use crate::io::pyfurnace_pk::KissingLoop;
 use crate::model::build::CaseInputs;
@@ -203,22 +202,23 @@ pub fn drawn_separation_nm(inputs: &CaseInputs, kl: &KissingLoop) -> f64 {
     }
 }
 
-/// The default rule's role for a loop drawn `drawn_nm` apart that the run's assembly joins
-/// across copies (`joined`) or not; `None` when the rule asks.
+/// The default role for a loop drawn `drawn_nm` apart that the run's assembly joins across
+/// copies (`joined`) or not: closed within [`CLOSE_LOOP_NM`], a join when joined, otherwise
+/// `None` (the run asks for a role).
 #[must_use]
-pub fn default_role(rule: LoopRoleDefault, drawn_nm: f64, joined: bool) -> Option<Role> {
-    match rule {
-        LoopRoleDefault::Close => Some(Role::Close),
-        LoopRoleDefault::Drawn if drawn_nm > OPEN_LOOP_NM => Some(Role::Open),
-        LoopRoleDefault::Drawn => Some(Role::Close),
-        LoopRoleDefault::Ask if drawn_nm <= CLOSE_LOOP_NM => Some(Role::Close),
-        LoopRoleDefault::Ask if joined => Some(Role::Join),
-        LoopRoleDefault::Ask => None,
+pub fn default_role(drawn_nm: f64, joined: bool) -> Option<Role> {
+    if drawn_nm <= CLOSE_LOOP_NM {
+        Some(Role::Close)
+    } else if joined {
+        Some(Role::Join)
+    } else {
+        None
     }
 }
 
 /// The role an undecided loop is BUILT with where nothing is solved (the viewer, a
-/// blueprint, `validate`, an export of the built coordinates): the `"drawn"` rule's.
+/// blueprint, `validate`, an export of the built coordinates): open past [`OPEN_LOOP_NM`],
+/// closed otherwise.
 #[must_use]
 pub fn provisional_role(drawn_nm: f64) -> Role {
     if drawn_nm > OPEN_LOOP_NM {
@@ -228,9 +228,9 @@ pub fn provisional_role(drawn_nm: f64) -> Role {
     }
 }
 
-/// Every declared loop with its role: given, else saved, else the default rule, which under
-/// `"ask"` makes a loop the run's assembly joins across copies (`joined`, by loop key) a join
-/// and leaves a loop drawn wider than [`CLOSE_LOOP_NM`] and joined by nothing undecided.
+/// Every declared loop with its role: given, else saved, else [`default_role`], which makes a
+/// loop the run's assembly joins across copies (`joined`, by loop key) a join and leaves a loop
+/// drawn wider than [`CLOSE_LOOP_NM`] and joined by nothing undecided.
 ///
 /// # Errors
 /// [`Error::Inconsistent`] when the given or saved roles name a loop the design does not
@@ -238,7 +238,6 @@ pub fn provisional_role(drawn_nm: f64) -> Role {
 /// ignored.
 pub fn resolve(
     inputs: &CaseInputs,
-    rule: LoopRoleDefault,
     saved: Option<&Roles>,
     given: Option<&Roles>,
     joined: &BTreeSet<String>,
@@ -261,14 +260,14 @@ pub fn resolve(
         .iter()
         .map(|kl| {
             let drawn_nm = drawn_separation_nm(inputs, kl);
-            let default = default_role(rule, drawn_nm, joined.contains(&kl.key));
+            let default = default_role(drawn_nm, joined.contains(&kl.key));
             let (role, source) = if let Some(&r) = given.and_then(|g| g.get(&kl.key)) {
                 (r, Source::Given)
             } else if let Some(&r) = saved.and_then(|s| s.get(&kl.key)) {
                 (r, Source::Saved)
             } else {
                 match default {
-                    // Only the ask rule gives a join, and only for a joined loop.
+                    // Only a joined loop is given a join.
                     Some(Role::Join) => (Role::Join, Source::Joined),
                     Some(r) => (r, Source::Default),
                     None => (provisional_role(drawn_nm), Source::Undecided),

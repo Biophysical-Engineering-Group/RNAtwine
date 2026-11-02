@@ -14,167 +14,46 @@
 # splits every stack at its register breaks, so that splitting is part of this path.
 axis_bend = true
 crossover_uncapped = true
-# The reduced pre-solve, and the schedule it walks. Adopted on the panel: the three-domain
+# The reduced pre-solve. Adopted on the panel: the three-domain
 # design folds (pairwise domain-axis angles 1.7/4.0/4.5 degrees without it, 41.7/80.1/58.4
 # with, at 33 nm of shape change), and the other eleven designs move under a nanometre in
 # shape. Costs are recorded rather than hidden: +7.8% energy and 1 -> 5 hard clashes on the
-# worst of them. "ramp" is the measured schedule, against the upstream docstring's
-# instruction to go straight to full strength - see the flag note.
+# worst of them.
 dom_bend = true
-dom_bend_schedule = "ramp"
-# Not adopted: it costs a minimum on one design and worsens the kinking on two.
-ss_linker_free = false
 
-backbone_wall = true
-brace_long_scale = 1.0
-coaxial_seam_stack = true
-bulge_pairs = true
-bulge_rest = true
-capsule_radius_nm = "none"
-capsules = true
 # Clasp hinges are weak: the junction restraints on the stems of a loop the relax must pull
-# shut, or one joined to another copy, stay at 1% through the whole relax. Restoring them after
-# the fold fitted the deposits worse. clasp_isomer_other names clasps to close in their other
-# isomer; empty closes every clasp as drawn.
+# shut, or one joined to another copy, stay at 1% through the whole relax. clasp_isomer_other
+# names clasps to close in their other isomer; empty closes every clasp as drawn.
 clasp_isomer_other = ""
-clasp_retighten = false
-# A loop joined between copies is not a clasp (2026-10-09): its hinge keeps full stiffness.
-clasp_joins = false
 clasp_scale = 0.01
-# Helices bend smoothly but do not kink: the axis-bend term stiffens progressively from 2.2
-# degrees per step, phased in after its ramp.
-axis_bend_onset_deg = 2.2
 # A final relax that stalls is restarted from its own end, every site nudged by 0.03 nm, up to
 # three times; a kick is kept only if it converges or ends lower at the same status.
 stall_kicks = 3
-stall_kick_nm = 0.03
 # Before any kick, a stalled final relax is continued with curl's exact gradient (curl descends a
 # frozen-axis approximation, which is what stalls it where little else is left).
 curl_polish = true
-# Curl's gradient is its energy's own, the axis differentiated through its fit; the Python's
-# frozen-axis approximation is opt-in only, off in every shipped set (2026-10-17). With it off
-# the polish above has nothing to do.
-curl_frozen_axis = false
-# A dimer's conformers solved side by side when each solve takes one core (0: chosen from the
-# model's size and the machine's cores), and one far behind at the end of the rigid-body drive
-# abandoned (2026-09-29).
-junction_state_workers = 0
-junction_state_cut = 3.0
-coax_chain = false
-contact_mode = "quadratic"
-crossover_band = true
 crossover_natural = true
-crossover_rest = true
 crossover_rest_source = "deposit"
 crossover_unit = "deposit"
-stack_fit = "chained"
 steric_relief = true
-# Alpha-kissing-loop arms from the template half-unit, not the generic linker (2026-09-29).
-akl_unit = true
-# Along one coaxial chain only capsules within seven stacking steps may overlap (2026-09-29).
-capsule_chain_local = true
-crossover_scale = 8.0
 # Curl halved and propeller softened on a screen against 7PTL, 7PTK and EMD-13592 (2026-09-29).
 curl_scale = 0.05
-curl_term = true
 k_diagonal_bend = 8065.0
-k_rep = 6000.0
 k_stack_scale = 4.0
-kl_bend_balance = true
-kl_bend_balance_k = 80000.0
-kl_bkl_motif = true
-# A loop of four pairs or fewer takes its motif from where its halves sit (2026-10-15): the aKL
-# only where both halves lie in an aKL bulge with its A-minor tail. A loop no family fits is
-# refused, and kl_family declares a family per loop or site key.
-kl_context_select = true
 kl_family = ""
-# The pRNA hand-in-hand motif (2026-10-15): a four-pair loop between a bulge strand and a hairpin
-# loop, caged on the consensus of the five 7JQQ interfaces and tested at 7.5 degrees.
-kl_hih_motif = true
-kl_cage_ramp = true
-# An assembly's ramp stages run to convergence (2026-10-09): capped at 3000 iterations, where a
-# stage stopped depended on how far apart the copies started.
-kl_cage_ramp_converge = true
 
-# A declared pair more than half a pair-width from the A-form ideal was never placed
-# as a pair by the design tool; its rests come from A-form instead of from the built
-# coordinates, walked there across the cage ramp. A pair within that threshold keeps
-# its built rest, so a well-built design is unaffected to the last digit.
-duplex_rest_source = "aform"
-
-# A motif the design exporter could not infer a pairing for AND which declares a pairing
-# of its own is held at its own exported geometry: that pairing is not expressible in the
-# dot-bracket and not reachable from the A-form ideals. Over the fourteen-design panel the
-# rule selects exactly one motif on one design, and the other thirteen are byte-identical
-# to the flag being off. The population that declares NO pairing stays off — the layout
-# and the exporter's own library disagree about its shape, so whether to hold it is open.
-motif_lock = true
-motif_lock_unpaired = false
-
-# Caging a declared cell asserts the export's coordinates for it are the shape the design
-# means, and nothing checked that assertion. Three checks against the model's own ideal
-# duplex and the deposit envelope — every covered site placed, every covalent step inside
-# [0.40, 0.75] nm, every declared pair between the ideal bend-sensitive diagonal and the
-# ideal rung plus one strand step, no unbonded unpaired sites inside the hard-clash cutoff
-# — and a REFUSAL, not a repair, when one fails.
-motif_lock_validate = true
-
-# Not adopted, and not because it is wrong. A cage declares distances between two of its
-# OWN sites only, so the two backbone steps, the two cross-diagonals and the bending
-# triples of the step where a caged motif meets its helix have a rest from neither the
-# cage nor the stack machinery and keep whatever the layout drew. On the one panel design
-# with a caged motif the four boundary covalent steps relax to 0.981/1.202/0.398/0.487 nm
-# without this and 0.632/0.400/0.519/0.578 nm with it — two torn backbones, at up to 2.4x
-# the 0.509 nm bond length, brought back inside the deposit envelope — and hard clashes go
-# 9 -> 6. But the final relax then exits after 1 iteration at a 3.40e-4 gradient ratio,
-# against 12 and 1.21e-4. A declared-motif cage is an INTERNAL DISTANCE cage: invariant
-# under every rigid motion, so it fixes the motif's shape and has no opinion about its
-# pose, and the pose is the layout's. The brace restrains the boundary against a pose
-# nothing can move. Placing a caged motif as a rigid body onto its boundary pairs, the way
-# a kissing-loop template is placed, is what would change this. The other thirteen designs
-# carry no caged motif and are byte-identical either way.
-motif_boundary_brace = false
-
-# Not adopted: the envelope is real — it prices 2108 pN*nm at the geometry the clash count
-# calls clean, which is helices standing inside a motif no metric was watching — but the
-# term has no stiffness continuation and the solve cannot relieve it from the built
-# geometry. On the one design that carries a cage it moves the final relax from 246
-# iterations at a 2.87e-5 gradient ratio to 64 at 3.56e-4. A k_rep continuation of the
-# kind the cage and the axis-bend term already have is what would change this.
-motif_capsule = false
-kl_coaxial = true
-kl_coaxial_n_stem = 6
-kl_coaxial_scale = 6.0
 kl_diag_scale = "none"
 kl_fixture = true
-kl_fixture_k = "none"
 kl_flank_motif = true
 kl_formed_rest = false
-kl_half_all = true
-kl_half_k = 50000.0
 kl_half_rigid = true
-kl_pose_scale = 2.0
-kl_register = true
-kl_register_scale = 8.0
-kl_release_flank = true
-kl_stem_braces = true
 kl_stem_k = "none"
 kl_template_source = "motif"
 kl_weld_motif = true
-min_bp = 6
 plain_maxiter = 400000
-# The propeller shaft read from the current coordinates (2026-10-09): the term is then invariant
-# under a rigid motion like every other, and an assembly's copies are priced alike. C1' rms to
-# 7PTL 0.00, 7PTK -0.09, 7PTQ +0.05, 7PTS -0.09 nm and to the 5HT-B three-tile map +0.02 nm,
-# against the shaft fixed at build.
-propeller_live_shaft = true
 propeller_scale = 0.15
-propeller_term = true
-seam_braces = true
 twist_axis = "one_turn"
 twist_scale = 1.0
-twist_term = true
-twist_under_penalty = 1.0
 
 # The final crossover stage (2026-10-02): once the fold has found its basin, relax again with
 # each helix at a crossover bent away from the helix it crosses to (rest 8.4 degrees, the
@@ -184,31 +63,16 @@ twist_under_penalty = 1.0
 # (7PTL, 7PTK, 7PTQ, 7PTS, the 5HT-B three-tile map, 9SD9, 9ZCC): better on 7PTL, 7PTS and
 # the map, worse on 7PTK (+0.14 nm) and 7PTQ (+0.06 nm).
 xo_stage = true
-xo_bend_k = 1000.0
-xo_propeller_offset_deg = 16.0
-xo_propeller_scale = 1.5
-# A dimer joined to itself through one loop both ways starts FACING: the copies on the axis
-# perpendicular to the loop's halves, each half toward the other copy's complementary half. The
-# offset is chosen by the lowest final energy of relaxes from 3, 4 and 5 nm.
-assembly_facing = true
 # Every copy of a ring solved as the image of copy 0 (2026-10-09; `solve::symmetry`): only the
 # turn between copies is imposed. An assembly that is not a ring is solved without it.
 assembly_symmetric = true
 # A single ring of three or more copies starts on a flat belt about its join's screw axis
 # (2026-10-09): each copy keeps the orientation the join gives it, copies 360/n apart with no
-# rise; the rests stay the join fit's. The radius is the join fit's own unless set.
+# rise; the rests stay the join fit's. The radius is the join fit's own.
 assembly_belt = true
-assembly_belt_radius_nm = "none"
 # With assembly_expand also on, the ring is relaxed from three starts and the lowest final
 # energy kept (2026-10-13): the belt at the fit's radius, the belt at the radius keeping the
 # fit's copy-to-copy chord (skipped within 1 % of the fit's), and the ring construction. This
 # flag only picks the chord radius for a belt started alone.
 assembly_belt_chord = false
-# Every duplex join between copies (on the plain duplex register, or through palindromic sites
-# declared on the A-form family) stacks across its two nicks, as the same duplex drawn in one design does (2026-10-17,
-# C.G.: one model).
-assembly_join_stack = true
-# A declared loop drawn farther apart than the deposited clasp (4.15 nm) closes only when told
-# to (2026-10-13): a join when the run's assembly joins it, otherwise the run asks for a role.
-loop_roles_default = "ask"
 assembly_facing_offset_nm = "none"

@@ -24,7 +24,7 @@ use crate::residues::{atom, atom_either, prime, Residue};
 
 /// Kissing-loop motifs: `(library chain, first residue index, residue count)`.
 ///
-/// `stack_atoms` must not build these as ideal duplex stacks - the KL loop geometry differs.
+/// The stack fit must not build these as ideal duplex stacks - the KL loop geometry differs.
 pub const KL_MOTIFS: [(&str, char, usize, usize); 10] = [
     ("180KL", 'K', 2, 11),
     ("120KL", 'L', 2, 7),

@@ -7,10 +7,8 @@
 //! Long-form notes: docs/term_reference.md
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use crate::analysis::report::local_rotations;
-use crate::error::{Error, Result};
 use crate::geom::{dot, Positions, Vec3};
 use crate::linalg::mat_vec;
 use crate::units::OXU_TO_NM;
@@ -18,38 +16,10 @@ use crate::units::OXU_TO_NM;
 /// Neighbourhood half-width the orientation rotations are fitted over.
 pub const ROTATION_WINDOW: usize = 2;
 
-/// Write relaxed coordinates to an oxDNA `.dat`, reusing a template's header.
+/// Write relaxed nm coordinates into a template `.dat`'s text: header, box line and untouched
+/// columns copied verbatim; with `pos_built`, `a1`/`a3` rotated to follow the local frame.
 ///
-/// `pos_nm` is divided by [`OXU_TO_NM`] on output; errors if `pos_nm`'s particle count doesn't match the template, or the template has fewer than three header lines.
-pub fn write_configuration(
-    path: impl AsRef<Path>,
-    pos_nm: &Positions,
-    template_dat: impl AsRef<Path>,
-    pos_built: Option<&Positions>,
-    pairs: &[(usize, usize)],
-) -> Result<()> {
-    let out = render_configuration(pos_nm, template_dat.as_ref(), pos_built, pairs)?;
-    let path = path.as_ref();
-    std::fs::write(path, out).map_err(|e| Error::io(path, e))
-}
-
-/// [`write_configuration`]'s output as a `String`, without touching disk.
-///
-/// Errors as [`write_configuration`].
-pub fn render_configuration(
-    pos_nm: &Positions,
-    template_dat: &Path,
-    pos_built: Option<&Positions>,
-    pairs: &[(usize, usize)],
-) -> Result<String> {
-    let text = std::fs::read_to_string(template_dat).map_err(|e| Error::io(template_dat, e))?;
-    render_configuration_from_str(pos_nm, &text, pos_built, pairs)
-        .map_err(|msg| Error::format(template_dat, msg))
-}
-
-/// [`render_configuration`] on template text already in memory.
-///
-/// Errors describe the mismatch; path-taking wrappers attach the template path.
+/// Errors describe the mismatch.
 pub fn render_configuration_from_str(
     pos_nm: &Positions,
     template: &str,

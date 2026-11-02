@@ -138,22 +138,19 @@ tile. So every declared loop has a role (`model::loop_roles`):
 
 Per loop, the role comes from the first of these that names it: the run's `[loops]` table (a
 config, `--role KEY=ROLE` on the command, or the app's edits), the design's saved
-`<name>.loops.toml` beside its `.dat`, and the `loop_roles_default` flag. A role naming a loop
-outside the design's declared loops is refused.
+`<name>.loops.toml` beside its `.dat`, and the default rule. A role naming a loop outside the
+design's declared loops is refused. The default rule (`loop_roles::default_role`) closes a
+loop no table names when it is drawn within `CLOSE_LOOP_NM` (4.15 nm); a loop drawn farther
+apart and joined across copies by the run's assembly (`AssemblySpec::sites_joined_across`) is a
+join, source `joined`; any other loop is **undecided**.
 
-| `loop_roles_default` | a loop no table names |
-|---|---|
-| `"ask"` (adopted) | drawn within `CLOSE_LOOP_NM` (4.15 nm): close. Drawn farther apart and joined across copies by the run's assembly (`AssemblySpec::sites_joined_across`): join, source `joined`. Otherwise **undecided** |
-| `"drawn"` (the previous default) | drawn more than `OPEN_LOOP_NM` (10 nm) apart: open; otherwise close |
-| `"close"` (the legacy set) | close |
-
-The `"ask"` threshold is the widest loop a drawn tile closes on itself: the clasp of the
+The threshold is the widest loop a drawn tile closes on itself: the clasp of the
 deposited barrel tile, drawn 4.148 nm apart. Every other loop drawn closed sits at 0.5-0.7
 nm. A connector to another copy is declared the same way as a loop inside the tile, and the
 model lacks a reachability test that would tell them apart. A loop drawn farther apart than the clasp
-therefore gets its role from the run or the designer, rather than from a distance. The
-`"drawn"` rule's 10 nm closes some connectors on their own tile (a strip tile's join drawn
-9.9 nm apart folds the tile), and some internal loops it cannot tell from them.
+therefore gets its role from the run or the designer, rather than from a distance. A 10 nm
+rule (the previous default) closed some connectors on their own tile (a strip tile's join drawn
+9.9 nm apart folds the tile), and some internal loops it could not tell from them.
 
 A solve waits until every loop has a role (`session::require_roles`). A relax, score, ring
 scan, A/B, growth or break test, and an export that solves first, all refuse with
@@ -224,7 +221,7 @@ start as the fit places them and the block says so.
 ### A dimer joined to itself through one loop: the facing placement
 
 A two-copy assembly whose two joins both go through the same loop, one each way (copy 0's
-loop to copy 1's and back), starts facing (`assembly_facing`, `facing_site`). On a single
+loop to copy 1's and back), starts facing (`facing_site`). On a single
 copy, `u` is the line from the loop's forward half to its reverse half and `c` their
 midpoint. `n` is perpendicular to `u` and points from the tile's center out through `c`. Each
 half's hairpin arm turns `FACING_SWING_DEG` = 45° about its stem base, away from the other half
@@ -253,8 +250,8 @@ copy so keeps the orientation its join gives it relative to the axis. Only the t
 and the rise change, and the joins open by what that costs.
 
 Copy 0 is first moved straight out from the axis until its centroid lies at the belt's radius
-(`BeltRadius`). That radius is the join fit's own, the **chord radius**
-(`assembly_belt_chord`, `chord_radius_nm`), or a set one (`assembly_belt_radius_nm`). The fit
+(`BeltRadius`). That radius is the join fit's own or the **chord radius**
+(`assembly_belt_chord`, `chord_radius_nm`). The fit
 places copy 1 a chord `2 r_fit sin(turn / 2)` from copy 0 across the axis. `n` copies `360 / n`
 degrees apart keep that chord at `r_n = r_fit sin(turn / 2) / sin(pi / n)`, so at the chord
 radius neighboring copies sit as far apart as the fit places them. The chord kept leaves out
@@ -356,8 +353,8 @@ The images are proper rotations, never reflections. A single copy, and an assemb
 reference solve, are solved as without the flag.
 
 **The ring.** The axis is fitted once per fold, to that fold's start as given, and the start
-is moved onto the ring. The reduced pre-solves (`rigid_stage`, `dom_bend`, `bend_polish`) then
-run from it as without the flag. They move each copy's bodies on their own, and a stalled
+is moved onto the ring. The reduced pre-solve (`dom_bend`) then runs from it as without the
+flag. It moves each copy's bodies on their own, and a stalled
 drive leaves the copies apart: on the three-copy ring one arm differed by 6 nm from copy to
 copy. Their result is put back on the ring by keeping one copy whole. Each copy's own ring
 (the copy turned onto every place) is scored, and the lowest in energy is the start of the
@@ -414,13 +411,12 @@ For a ring, the fold then checks the energy at the symmetric start: copy `k`'s g
 be copy 0's turned onto it. The test is `gradient_asymmetry` at most `ALIKE_TOL` = 1e-6 of the
 largest component. The `symmetry` report line gives the turn, the axis, how far the start
 moved and the asymmetry. Above the tolerance the line is tagged `COPIES NOT MODELLED ALIKE`,
-with the cause where the fold recognizes one. The known cause is the propeller term at
-`propeller_live_shaft = false`. Each crossover is then read about a shaft fixed in space at
-build, so a copy turned into another's place is priced differently. The symmetric solve then
-still runs, to a constrained minimum.
+with the cause where the fold recognizes one. The symmetric solve then still runs, to a
+constrained minimum. (A propeller shaft fixed in space at build was the known cause, since a
+copy turned into another's place was priced differently; the shaft is now always read live.)
 
 Measured on a 1,158-nt three-copy ring and a 1,440-nt dimer in two forms, the symmetric
-start's gradient asymmetry is at most 5.3e-10 with `propeller_live_shaft = true`. Each
+start's gradient asymmetry is at most 5.3e-10. Each
 symmetric result relaxed again without the constraint returns to its energy within 1e-6
 pN·nm. The solve takes fewer iterations at the same cost per evaluation, and it cannot reach
 an asymmetric minimum.
@@ -464,14 +460,14 @@ A structure from outside the model,
 such as a deposit, scores high on local deviations from the ideal helices alone. A score
 therefore compares arrangements only between geometries relaxed in the same model.
 
-The conformers are independent solves and run side by side (`junction_state_workers`; at 0,
-adopted, `session::conformer_workers` chooses the count). An assembled model of 4000
+The conformers are independent solves and run side by side (`session::conformer_workers`
+chooses the count). An assembled model of 4000
 nucleotides or more runs one at a time, since its every solve already spreads its terms over
 several threads. Below that size, up to half the cores the machine reports run at once, and
 at most as many as there are conformers. The kept result is the same whatever the number
 running at once. Memory stays small, at about 15 kB per nucleotide per conformer.
 
-`junction_state_cut` (3, adopted; 0 solves every one) abandons a conformer whose energy at the
+`session::JUNCTION_STATE_CUT` (3) abandons a conformer whose energy at the
 end of the rigid-body drive (`dom_bend`) exceeds that many times the lowest there. The lowest
 is taken over the conformer and those before it in the search's order. The cut waits for
 those, so which conformers are abandoned depends neither on timing nor on the worker count. An
@@ -529,7 +525,7 @@ and design export are replicated at that copy's index offset. Then, for each joi
 The cage, register template and formed test of a joined kissing loop come from the
 motif-library entry the loop's length selects, so a joined site is restrained exactly as the
 intra-copy loop it replaces. A six-pair join of a hairpin half with a bulge half is a branched
-kissing loop (`kl_bkl_motif`, on): the build cages it on the bKL motif, and the placement walk
+kissing loop: the build cages it on the bKL motif, and the placement walk
 seats it there too (the bKL motif's 12 loop sites, oriented by which half is the hairpin; the
 report's motif line reads `bKL motif for 6 bp`), so the seat the capsule term reads a join's
 contacts on is the geometry its cage holds. A join on the plain duplex register (a sticky end, or an inverted
@@ -541,8 +537,7 @@ seats it there. The walk and the build read the declaration alike. *In the code:
 `model::duplex_join`.
 
 `assembly_join_duplex` (off) forces the plain A-form duplex register on every join instead
-of choosing it by arm type. `assembly_palindromic_sites` (on) lets a join name a
-half-declared loop. Its sequence chooses the paired core when it can: a self-complementary
+of choosing it by arm type. A join may name a half-declared loop. Its sequence chooses the paired core when it can: a self-complementary
 core, or exactly one complementary half-declared loop, with the flanks staying linkers. A
 unique partner that pairs more bases than the loop's own palindromic run is the partner, so
 a sticky end whose letters contain a short palindrome pairs its whole duplex. When the
@@ -591,13 +586,13 @@ neighbour (ties by that order), and carries it:
 - the motif entry the loop selects supplies a register template, both halves in one frame
   (half I then half J, `2 * n_bp` rows, `J(k)` pairing `I(k)`). The entry is the one for the
   loop's length, except that a four-pair join is chosen by its two halves' context on the tile
-  (`kl_context_select`), as the build chooses its loops
+  (`PlacementOptions::kl_context_select`), as the build chooses its loops
 - the donating half of that template is superposed on the donating loop as drawn, which
   puts the template in the world
 - the receiving half, read off the same frame, is where the partner belongs
 - the moving copy is the rigid fit of its own loop onto those points
 
-With `assembly_place_all_joins` (adopted) every join between the moving copy and any placed
+Every join between the moving copy and any placed
 copy enters that one fit. A copy reached by a reciprocal pair, by three connectors at a branch
 point, or closing a 2x2 block of a lattice is so placed by least squares over all of them.
 With the flag off, a copy is fitted only to joins with the copy the walk reached it from, and a
@@ -821,7 +816,7 @@ the one used, and calls the strain a lower bound only when `E_N / N` is below ev
 one.
 
 `assembly_strain_unbraced` (on) builds both references without the kissing-loop braces of their
-joined sites (`kl_fixture`, `kl_stem_braces`, `kl_half_rigid`). A joined site is uncaged on the
+joined sites (`kl_fixture`, the KL stem braces, `kl_half_rigid`). A joined site is uncaged on the
 one copy, so these braces would otherwise reach it and hold its halves at the drawn distances,
 which the assembly's caged joins do not. Off braces them as before. The change touches only the
 strain's reference copies, never a design run or the assembly itself. A loop opened by its role

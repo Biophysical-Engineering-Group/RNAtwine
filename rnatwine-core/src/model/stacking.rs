@@ -156,67 +156,6 @@ pub fn radial_struts(
     Ok(finish_struts(pos, edges, k, true))
 }
 
-/// Continuation struts across `coaxial` junctions (not crossovers), to stop end fraying;
-/// `pos` must be an unstrained reference configuration.
-#[must_use]
-pub fn coaxial_struts(
-    pos: &Positions,
-    junctions: &[crate::solve::junction::Junction],
-    segments: &[Vec<(usize, usize)>],
-    k: f64,
-    n_bp: usize,
-) -> Struts {
-    let mid = |p: (usize, usize)| scale(crate::linalg::add(pos.row(p.0), pos.row(p.1)), 0.5);
-    let mut edges = Vec::new();
-    for j in junctions {
-        if j.kind != crate::solve::junction::JunctionKind::Coaxial {
-            continue;
-        }
-        if j.body_a >= segments.len() || j.body_b >= segments.len() {
-            continue;
-        }
-        let (sa, sb) = (&segments[j.body_a], &segments[j.body_b]);
-        if sa.len() < n_bp || sb.len() < n_bp {
-            continue;
-        }
-        // Four candidate end pairings; ties break toward the first, so order is
-        // observable.
-        let cands = [
-            (sa[sa.len() - 1], sb[0]),
-            (sa[0], sb[sb.len() - 1]),
-            (sa[sa.len() - 1], sb[sb.len() - 1]),
-            (sa[0], sb[0]),
-        ];
-        let mut which = 0usize;
-        let mut best = f64::INFINITY;
-        for (n, &(p, q)) in cands.iter().enumerate() {
-            let d = norm(sub(mid(p), mid(q)));
-            if d < best {
-                best = d;
-                which = n;
-            }
-        }
-        let ta = if which == 0 || which == 2 { sa[sa.len() - 1] } else { sa[0] };
-        let tb = if which == 0 || which == 3 { sb[0] } else { sb[sb.len() - 1] };
-        let ia = sa.iter().position(|&x| x == ta).unwrap_or(0);
-        let ib = sb.iter().position(|&x| x == tb).unwrap_or(0);
-        for u in 0..n_bp {
-            // Walk inward from whichever end was chosen.
-            let pa = if ia + 1 >= sa.len() {
-                sa[ia.saturating_sub(u)]
-            } else {
-                sa[(ia + u).min(sa.len() - 1)]
-            };
-            let pb =
-                if ib == 0 { sb[(ib + u).min(sb.len() - 1)] } else { sb[ib.saturating_sub(u)] };
-            edges.push((pa.0, pb.0));
-            edges.push((pa.1, pb.1));
-            edges.push((pa.0, pb.1));
-        }
-    }
-    finish_struts(pos, edges, k, true)
-}
-
 /// Attach rest lengths and stiffnesses, optionally deduplicating and sorting.
 fn finish_struts(pos: &Positions, edges: Vec<(usize, usize)>, k: f64, dedupe: bool) -> Struts {
     let edges: Vec<(usize, usize)> = if dedupe {

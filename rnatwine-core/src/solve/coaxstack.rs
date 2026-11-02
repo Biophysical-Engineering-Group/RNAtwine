@@ -398,27 +398,6 @@ pub fn clasp_gap_nm(pos: &Positions, kl: &KissingLoop) -> Option<f64> {
         .then(|| kl.pairs.iter().map(|&(x, y)| pos.dist(x, y)).fold(0.0f64, f64::max))
 }
 
-/// Chain links contributed by a clasp that is open at built geometry.
-///
-/// A rest length taken from built geometry across it holds the clasp open, not straight — never use it directly.
-#[must_use]
-pub fn unformed_bridges(
-    pos: &Positions,
-    segments: &[Vec<(usize, usize)>],
-    kissing_loops: &[KissingLoop],
-) -> Vec<(usize, usize)> {
-    let links = coax_links(pos, segments, kissing_loops, true);
-    let mut out = Vec::new();
-    for b in kl_bridges(pos, segments, kissing_loops, &links) {
-        let gap =
-            kissing_loops.iter().find(|k| k.key == b.key).and_then(|kl| clasp_gap_nm(pos, kl));
-        if gap.is_some_and(|g| g > UNFORMED_CLASP_NM) {
-            out.push((b.seg_a, b.seg_b));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

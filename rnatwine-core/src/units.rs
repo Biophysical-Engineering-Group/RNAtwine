@@ -32,11 +32,6 @@ pub const CROSSOVER_REST_NM: f64 = 0.920;
 /// 1-sigma spread of the individual deposit crossovers about [`CROSSOVER_REST_NM`], nm.
 pub const CROSSOVER_REST_SD_NM: f64 = 0.066;
 
-/// Longest crossover span in the deposits on file (PDB 7PTQ chain C, 7PTL chain B), nm, on
-/// the center-of-mass footing: a floor on the pooled maximum, since the other three deposits
-/// [`CROSSOVER_REST_NM`] pools over are not on hand.
-pub const CROSSOVER_REST_DEPOSIT_MAX_NM: f64 = 1.044;
-
 /// Coaxial test for a covalent step whose two nucleotides pair into different helical
 /// runs: the two base-pair midpoints lie closer than this, nm, and the rung vectors
 /// are within [`COAXIAL_STEP_RUNG_DEG`]. A crossover fails it (midpoints ~1.9 nm apart).
@@ -65,11 +60,6 @@ pub const COVALENT_STEP_UPPER_NM: f64 = 0.75;
 /// the envelope is at least as stiff as any rung it would otherwise deform. Added to the
 /// harmonic [`K_BACKBONE`], not substituted for it.
 pub const K_COVALENT_WALL: f64 = 7.5e4;
-
-/// Stretch stiffness of a step between two UNPAIRED nucleotides, as a fraction of the
-/// paired-step value: the ratio of pooled C1'-C1' step variances in PDB 7PTQ and 7PTL
-/// (`k = kT / var`), about 1.8x softer. See docs/term_reference.md.
-pub const SS_LINKER_K_RATIO: f64 = 0.5682;
 
 /// Absolute ceiling on a step between two unpaired nucleotides, nm: the larger deposit 99th
 /// percentile. Absolute because a rest taken from the drawing puts an over-long linker step
@@ -117,7 +107,8 @@ pub const EI_SSRNA: f64 = 1.5 * 4.28;
 /// `diagonalT`: twist is a zero-energy mode of this truss and needs an explicit term.
 pub const K_DIAGONAL_BEND_UNSOFTENED: f64 = 919.0;
 
-/// Shortest kissing loop that gets a closing restraint, base pairs.
+/// Shortest paired run read as a helix, base pairs: the floor of the rigid-body domains, the
+/// capsule term and the solver's pose domains, and of the bulged-loop detector.
 pub const MIN_BP: usize = 6;
 /// `curl_scale` from `configs/adopted.toml`: curl softening applied to bending
 /// stiffness, tuned with [`K_DIAGONAL_BEND`] and [`K_STACK_SCALE`] against
@@ -131,16 +122,11 @@ pub const CURL_SCALE_LEGACY: f64 = 0.5;
 /// not silence it (`K_CURL * CURL_SCALE` = 70 against `K_PROPELLER * 0.15` = 37 pN nm/rad^2).
 /// 0.15 from the same screen as [`CURL_SCALE`]; 0.25 before.
 pub const PROPELLER_SCALE: f64 = 0.15;
-/// `propeller_scale` in the legacy set.
-pub const PROPELLER_SCALE_LEGACY: f64 = 0.25;
 /// `k_diagonal_bend` from `configs/adopted.toml`, pN/nm: the bend-sensitive
 /// diagonal stiffness, tuned against deposited structures together with
 /// [`CURL_SCALE`] and [`K_STACK_SCALE`]. Applies to the diagonal edges only;
 /// loop closure is insensitive to it.
 pub const K_DIAGONAL_BEND: f64 = 8065.0;
-/// `k_diagonal_bend` in the legacy set: the measured/fitted [`K_DIAGONAL_BEND_UNSOFTENED`]
-/// halved ("bending at 50%").
-pub const K_DIAGONAL_BEND_LEGACY: f64 = 459.5;
 /// `k_stack_scale` from `configs/adopted.toml`: the truss rescale applied to
 /// edges built at [`K_STACK`]. Tuned at 0.25 against deposited structures together
 /// with [`K_DIAGONAL_BEND`] and [`CURL_SCALE`]; raised to 4.0 in P8f (2026-10-27) so the
@@ -149,7 +135,7 @@ pub const K_DIAGONAL_BEND_LEGACY: f64 = 459.5;
 pub const K_STACK_SCALE: f64 = 4.0;
 /// `k_stack_scale` in the legacy set.
 pub const K_STACK_SCALE_LEGACY: f64 = 1.0 / 30.0;
-/// `kl_bend_balance_k` from `configs/adopted.toml`: the lowest value on the ladder
+/// the adopted KL bend-balance stiffness: the lowest value on the ladder
 /// that leaves backbones smooth.
 pub const KL_BEND_BALANCE_K: f64 = 8.0e4;
 /// `solve.curl.MIN_AXIS_BP` override from `configs/adopted.toml`: 8 is where the
@@ -158,10 +144,3 @@ pub const MIN_AXIS_BP: usize = 8;
 /// Natural crossover out-of-plane angle, degrees, measured from a full-atom
 /// hairpin-ribozyme junction.
 pub const NATURAL_CROSSOVER_ANGLE_DEG: f64 = 24.1;
-
-/// Convert a bending rigidity `EI` (pN*nm^2) to the internal `k_bend`, dividing by
-/// `OXU_TO_NM` to match the continuum form (nm) to the internal one (oxDNA units).
-#[must_use]
-pub fn kappa_from_ei(ei_pn_nm2: f64) -> f64 {
-    ei_pn_nm2 / OXU_TO_NM
-}

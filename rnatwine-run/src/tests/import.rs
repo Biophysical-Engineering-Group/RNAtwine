@@ -413,20 +413,16 @@ fn bulge_and_hairpin() -> (Vec<char>, Vec<oxframe::Frame>) {
 const HIH_DB: &str = "((((.....[[[[((((....))))))))((((..]]]].)))).";
 
 #[test]
-fn a_bulge_kissing_a_hairpin_loop_imports_as_a_hih_loop_and_off_as_before() {
+fn a_bulge_kissing_a_hairpin_loop_imports_as_a_hih_loop() {
     let (seq, f) = bulge_and_hairpin();
     assert_eq!(seq.len(), HIH_DB.len());
     let dir = scratch("hih");
     let pdb = dir.join("tile.pdb");
     std::fs::write(&pdb, pdb_text(&seq, &f, &[('A', seq.len())])).expect("write");
     let opts = ImportOptions { dot_bracket: Some(HIH_DB.into()), ..Default::default() };
-    assert!(opts.kl_hih_motif, "on by default");
     let r = import(&Input::Structure(pdb.clone()), &opts).expect("imports");
     assert_eq!(r.loops.len(), 1);
     assert_eq!(r.loop_class, [Some(kl_context::KlClass::Hih)]);
-    let off = ImportOptions { kl_hih_motif: false, ..opts };
-    let r = import(&Input::Structure(pdb), &off).expect("imports");
-    assert_eq!(r.loop_class, [None], "no class, as before the family existed");
 }
 
 #[test]

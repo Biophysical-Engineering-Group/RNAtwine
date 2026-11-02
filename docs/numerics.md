@@ -214,12 +214,12 @@ geometry under full stiffness, so `grad_ratio` measures the whole solve.
 The trigger sits in a gap between measured populations. A loop pre-closed on the KL motif
 reads 0.286-0.292 nm, a coarse-built loop 0.55 nm, a pre-closed bKL 0.82 nm, and an open loop
 1.7-11 nm, and 0.4 nm is the midpoint of the first gap. A design whose loops all sit below it
-skips the ramp and is bit-identical to `kl_cage_ramp = false`. Under every template but
+skips the ramp and is bit-identical to a relax without it. Under every template but
 `motif`, `CageCoverage::cage_edges` is empty and the ramp has nothing to scale.
 
 A stage that hits its cap is a warm start rather than a result, and stage energies (under a
-scaled cage) are incomparable with the final energy. For an assembly of more than one copy
-(`kl_cage_ramp_converge`, adopted), each stage instead runs to its solver termination. Every
+scaled cage) are incomparable with the final energy. For an assembly of more than one copy,
+each stage instead runs to its solver termination. Every
 stage of every assembly had hit the cap, so the final minimum depended on how far apart the
 copies started. A three-copy ring started from a 7.5 nm belt ended at 88.83 capped and 102.38
 converged. From its join fit's 4.02 nm it ended at 79.23 and 1.95 nm from the C3 ring capped,
@@ -228,7 +228,7 @@ and at 79.22 and 1.53 nm converged. Stages are reported beside the four metrics 
 
 ### The duplex rest continuation
 
-A duplex rest retargeted by `duplex_rest_source = "aform"` can start 4.4 nm from its new
+A duplex rest retargeted to the A-form ideal can start 4.4 nm from its new
 rest at `K_STACK`, a gradient of order 3e5 pN, and applied at once it makes the first line
 search fail. The rest is therefore walked from its built length to the ideal through
 `DUPLEX_REST_STAGE_FRACTIONS` (0.25, 0.50, 0.75), reaching the ideal only at the final
@@ -240,8 +240,8 @@ a cage gradient. The rest schedule is a linear fraction of a distance because th
 must be spread evenly. The pipeline enters the stage loop when a rest moves **or** a cage
 triggers, and runs over the union of the two schedules, reading each with `get`. A schedule
 that runs out simply stops moving, and neither indexes the other off the end. The rest
-continuation is independent of the cage ramp: `duplex_rest_source = "aform"` with
-`kl_cage_ramp = false` still rides the rest fractions. `set_rest_fraction` writes the ideal
+continuation is independent of the cage ramp: a design with no caged loop still rides the
+rest fractions. `set_rest_fraction` writes the ideal
 exactly at fraction 1, never an interpolation. The retarget count and largest move are
 reported (CLI `duplex rests` line, `AbRow::duplex_rest_retargeted`).
 
@@ -297,13 +297,8 @@ reports the worst absolute error scaled by the gradient's infinity norm. `eps = 
 near the crossover of truncation error (`eps^2`) and cancellation error (`1/eps`) at these
 stiffnesses (up to 3e5), and changing it changes the reported residuals.
 
-Under `curl_frozen_axis` (opt-in, the Python's gradient) `CurlTerm` uses a frozen-axis
-finite-difference gradient, so the full-model residual stays above the floor at large
-perturbations. `Tolerance` encodes that path's measured range, and `check_full_model` fails a
-residual an order of magnitude off in **either** direction: far below means curl is missing or
-not on the frozen path. At the built geometry (residual ~1.4e-10, near the central-difference
-floor) only the upper bound is checked. In every shipped set curl's gradient is its energy's
-own (`CurlTerm::accumulate_analytic`, 2026-10-17) and every term reaches `curl_detached`.
+Curl's gradient is its energy's own (`CurlTerm::accumulate_analytic`, 2026-10-17), so every
+term reaches the central-difference floor.
 
 ### `solve/termcheck.rs`: per-term checks
 

@@ -11,14 +11,15 @@ use crate::config::Flags;
 use crate::error::Result;
 use crate::geom::Positions;
 use crate::model::build::{self as bld, RelaxationCase};
-use crate::model::{kissing_loop as klmod, kl_diag as kld, motifseam as mseam, stacking as stk};
+use crate::model::{kissing_loop as klmod, kl_diag as kld, stacking as stk};
 use crate::solve::elastic::RelaxResult;
 use crate::solve::lbfgs::Options;
 use crate::solve::{
     axisbend as abm, bendbalance as bb, cageramp, capsule as cap, coaxstack as cst,
-    crossover as cx, curl as cu, curvature as cvm, junction as jnc, klformed as kfm,
-    klregister as klr, propeller as prp, twist as twm,
+    crossover as cx, curl as cu, junction as jnc, klformed as kfm, klregister as klr,
+    propeller as prp, twist as twm,
 };
+use crate::units::MIN_BP;
 
 /// Truss rescale applied on the plain route when the caller leaves it unset.
 ///
@@ -28,16 +29,30 @@ pub const K_STACK_SCALE_DEFAULT: f64 = crate::units::K_STACK_SCALE;
 /// Truss rescale on the staged route.
 pub const K_STACK_SCALE_STAGED: f64 = 1.0;
 
-/// The soft stage of a clasp fold, recorded before the full stiffness came back.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ClaspFold {
-    /// Energy with the clasp stems softened, pN*nm. The junction-state search ranks on this.
-    pub energy: f64,
-    /// Its gradient ratio.
-    pub grad_ratio: f64,
-    /// Its iterations.
-    pub n_iter: usize,
-}
+/// Stiffness of the steric contact rule and of the capsule cylinders.
+pub const K_REP: f64 = 6000.0;
+
+/// Bending stiffness of a seam-stack triple across a true nick, as a fraction of
+/// [`crate::units::EI_STRAND`].
+pub const NICK_BEND_SCALE: f64 = 0.1;
+
+/// Stem pairs on each side of a kissing loop that the KL coaxial records read.
+pub const KL_COAXIAL_N_STEM: usize = 6;
+
+/// Scale on the KL coaxial-axis restraint.
+pub const KL_COAXIAL_SCALE: f64 = 6.0;
+
+/// Scale on the KL register restraint's stiffness [`klr::K_REGISTER`].
+pub const KL_REGISTER_SCALE: f64 = 8.0;
+
+/// Scale on the KL pose restraint's stiffness [`klr::K_POSE`].
+pub const KL_POSE_SCALE: f64 = 2.0;
+
+/// Scale on the natural crossover-angle term.
+pub const CROSSOVER_SCALE: f64 = 8.0;
+
+/// Displacement scale of a stall kick, nm.
+pub const STALL_KICK_NM: f64 = 0.03;
 
 /// One stall kick: a relax from the stalled result with every site displaced.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -122,13 +137,8 @@ pub struct AssemblyState {
     /// Covalent walls set on the backbone-class edges.
     pub walled: bool,
 
-    /// Single-stranded linker edges softened. Not idempotent — the stiffness is
-    /// multiplied, so a second application would soften twice.
-    pub ss_linker_set: bool,
     /// Design-coaxial seams given stack steps.
     pub seam_stacked: bool,
-    /// Cage/helix boundary steps braced.
-    pub motif_braced: bool,
     /// The bend-diagonal stiffness actually applied, when overridden.
     pub k_diagonal_bend: Option<f64>,
     /// The truss scale actually applied.
@@ -153,24 +163,6 @@ pub struct AssemblyState {
     pub n_curl: usize,
     pub n_propeller: usize,
     pub n_twist: usize,
-    /// The band the twist penalty holds inside; `None` under `twist_band = false`.
-    pub twist_band: Option<crate::solve::twist::TwistBand>,
-    /// `(undertwisted, overtwisted)` restrained steps outside that band at BUILD.
-    pub twist_band_built: (usize, usize),
-    /// What each band-continuation stage did; empty when no band is set.
-    pub twist_band_ramp: Vec<crate::solve::twist::TwistBandRampStage>,
-    /// Curvature windows restrained.
-    pub n_curvature: usize,
-    /// Base-pair length of every stack the curvature term was offered, longest first
-    /// (seam-merged unless `segment_split_declared`).
-    pub curvature_stacks_bp: Vec<usize>,
-    /// `(above threshold, above ceiling)` curvature windows at the built geometry.
-    pub curvature_built: (usize, usize),
-    /// Curvature windows whose wall onset was moved up to their built value, as
-    /// `(window index, built deg/step)`. Reported, never silent.
-    pub curvature_exempt: Vec<(usize, f64)>,
-    /// What each wall-continuation stage did; empty when the term is not attached.
-    pub curvature_ramp: Vec<crate::solve::curvature::CurvRampStage>,
     /// Axis-bend windows restrained.
     pub n_axis_bend: usize,
     /// What each axis-bend continuation stage did; empty when the term is not attached.
@@ -187,11 +179,6 @@ pub struct AssemblyState {
     /// smallest axis conditioning, smallest comb norm)`. A design tool's own duplexes read 1.0,
     /// so anything smaller is a stack whose register does not continue.
     pub axis_bend_cond_built: (usize, usize, f64, f64),
-    /// Backbone edges softened and given an absolute ceiling as single-stranded linkers.
-    pub n_ss_linker: usize,
-    /// Those edges' longest BUILT length, nm — the population the absolute ceiling is
-    /// for, which a rest-relative band cannot see.
-    pub ss_linker_max_built_nm: f64,
     /// Records held by the KL coaxial term.
     pub n_kl_coax: usize,
     /// Records held by the crossover-angle term.
@@ -199,7 +186,7 @@ pub struct AssemblyState {
     /// Capsule pairs after same-chain exclusion.
     pub n_capsule_pairs: usize,
     /// Of those, pairs along one chain beyond [`cap::CHAIN_OVERLAP_STEPS`] that repel only under
-    /// `capsule_chain_local`.
+    /// the chain-local rule.
     pub n_capsule_chain_pairs: usize,
     /// Capsule floors removed between copies of an assembly.
     pub n_capsule_unfloored: usize,
@@ -211,9 +198,6 @@ pub struct AssemblyState {
     pub clasps: Vec<String>,
     /// Crossover, propeller and curl records softened on those stems.
     pub n_clasp_softened: usize,
-    /// The fold's result before `clasp_retighten` restored full stiffness; `None` when nothing
-    /// was softened or the flag is off.
-    pub clasp_fold: Option<ClaspFold>,
     /// The clasp hairpins turned for their other isomer (`clasp_isomer_other`).
     pub clasp_isomer_turns: Vec<crate::model::clasp::HairpinTurn>,
     /// The progressive axis-bend law's phase-in stages; `scale` is the onset multiplier.
@@ -222,16 +206,6 @@ pub struct AssemblyState {
     pub curl_polish: Option<CurlPolish>,
     /// Every stall kick tried on the final relax, in order.
     pub stall_kicks: Vec<StallKick>,
-    /// What the cage/helix boundary brace wrote.
-    pub motif_brace: crate::model::motifseam::BoundaryBrace,
-    /// Caged motifs given a steric envelope of their own.
-    pub n_motif_envelope: usize,
-    /// Per envelope, `(capsules, radius nm)`.
-    pub motif_capsule_caps: Vec<(usize, f64)>,
-    /// Nucleotides those capsules cover.
-    pub n_motif_capsule_nt: usize,
-    /// Eligible capsule pairs with an envelope on one side.
-    pub n_motif_capsule_pairs: usize,
     /// Backbone-class edges carrying a covalent wall.
     pub n_wall: usize,
     /// Design-coaxial seams merged into stack steps.
@@ -244,11 +218,11 @@ pub struct AssemblyState {
     pub n_seam_stack_bends: usize,
     /// Crossover bend records (final crossover stage only).
     pub n_xo_bend: usize,
-    /// Natural junctions (`solve::natural`) found under `natural_junction`.
+    /// Natural junctions (`solve::natural`) found.
     pub natural: crate::solve::natural::NaturalJunctions,
     /// Crossover-bend records left out at natural junctions (final crossover stage only).
     pub n_xo_bend_natural: usize,
-    /// Seam bend triples softened by `nick_bend_scale` (true nicks only): at a design's own
+    /// Seam bend triples softened by [`NICK_BEND_SCALE`] (true nicks only): at a design's own
     /// seams, and at joins.
     pub n_nick_soft_design: usize,
     /// See `n_nick_soft_design`.
@@ -269,13 +243,8 @@ pub struct AssemblyState {
     /// Check `PoseReport::converged`: a capped pose is not formed geometry, and neither are
     /// the welds retargeted on it.
     pub kl_formed_rest: Option<(kfm::PoseReport, kfm::WeldReport)>,
-    /// What the staged rigid-body drive did; `None` under `rigid_stage = false`.
-    pub rigid_stage: Option<crate::solve::rigid::StageReport>,
     /// What the domain-bend drive did; `None` under `dom_bend = false`.
     pub dom_bend: Option<crate::solve::dombend::BendStageReport>,
-    /// What the bending polish did; `None` under `bend_polish = false`. A refused polish
-    /// (`PolishReport::accepted`) handed on the geometry it was given.
-    pub bend_polish: Option<crate::solve::dombend::PolishReport>,
     /// RMS displacement, without superposition, of a supplied start from the built coordinates,
     /// nm (the rests did not move with it); `None` when the fold started at built.
     pub start_from_rmsd_nm: Option<f64>,
@@ -305,18 +274,16 @@ pub fn seam_segments(case: &RelaxationCase) -> Vec<Vec<(usize, usize)>> {
     crate::solve::rigid::helix_segments(&case.pairs, bld::SEAM_SEGMENT_MIN_BP)
 }
 
-/// The stack set the curvature-family terms read, and the number of register cuts: seam-merged
-/// runs (unless `segment_split_declared`), cut where the BUILT reading breaks register. Shared
-/// by the curvature wall and the axis-bend term.
+/// The stack set the axis-bend term reads, and the number of register cuts: seam-merged runs,
+/// cut where the BUILT reading breaks register.
 #[must_use]
 pub fn curvature_family_segments(
     case: &RelaxationCase,
-    flags: &crate::config::Flags,
     seams: &[stk::CoaxialSeam],
     pos_built: &Positions,
     exclude_pairs: &[(usize, usize)],
 ) -> (Vec<Vec<(usize, usize)>>, usize) {
-    let merged = if seams.is_empty() || flags.segment_split_declared {
+    let merged = if seams.is_empty() {
         case.segments.clone()
     } else {
         stk::merge_seam_segments(&case.segments, seams)
@@ -358,15 +325,11 @@ impl JointStack {
             .collect()
     }
 
-    /// The stack runs (merged across every seam when `merge`), split into those inside one copy
-    /// and those crossing a joint, each crossing run with its seated frame.
+    /// The stack runs, merged across every seam, split into those inside one copy and those
+    /// crossing a joint, each crossing run with its seated frame.
     #[must_use]
-    pub fn runs(&self, p0: &Positions, merge: bool) -> (Vec<Vec<(usize, usize)>>, Vec<FramedRun>) {
-        let runs = if merge {
-            stk::merge_seam_segments(&self.segments, &self.seams)
-        } else {
-            self.segments.clone()
-        };
+    pub fn runs(&self, p0: &Positions) -> (Vec<Vec<(usize, usize)>>, Vec<FramedRun>) {
+        let runs = stk::merge_seam_segments(&self.segments, &self.seams);
         let (mut plain, mut framed) = (Vec::new(), Vec::new());
         for r in runs {
             match stk::seated_frame(p0, &r, &self.joints, &self.layout) {
@@ -391,8 +354,7 @@ pub type FramedRun = (Vec<(usize, usize)>, Positions);
 /// The [`JointStack`] of an assembly whose duplex joins (on the plain duplex register, or
 /// through palindromic sites declared on the A-form family) meet stems by covalent steps; `None` for a single copy, an
 /// assembly with no such join, a join that meets no stem, or one the phase gate reads open where
-/// the solve starts. The solve builds it under
-/// [`Flags::assembly_join_stack`](crate::config::Flags::assembly_join_stack), adopted.
+/// the solve starts. The solve always builds it.
 #[must_use]
 pub fn joint_stack(
     case: &RelaxationCase,
@@ -478,18 +440,17 @@ type FamilyGroup = (Vec<Vec<(usize, usize)>>, Option<Positions>);
 /// its seated frame. Without a [`JointStack`], [`curvature_family_segments`] as one group.
 fn curvature_family_groups(
     case: &RelaxationCase,
-    flags: &crate::config::Flags,
     seams: &[stk::CoaxialSeam],
     joint: Option<&JointStack>,
     pos_built: &Positions,
     exclude_pairs: &[(usize, usize)],
 ) -> (Vec<FamilyGroup>, usize) {
     let Some(js) = joint else {
-        let (segs, n_cut) = curvature_family_segments(case, flags, seams, pos_built, exclude_pairs);
+        let (segs, n_cut) = curvature_family_segments(case, seams, pos_built, exclude_pairs);
         return (vec![(segs, None)], n_cut);
     };
     let max = crate::solve::axisbend::AXIS_BEND_BUILT_MAX_DEG;
-    let (plain, framed) = js.runs(pos_built, !flags.segment_split_declared);
+    let (plain, framed) = js.runs(pos_built);
     let (segs, mut n_cut) =
         crate::solve::curvature::split_at_register_breaks(&plain, exclude_pairs, pos_built, max);
     let mut out = vec![(segs, None)];
@@ -513,13 +474,11 @@ fn curvature_family_groups(
 #[must_use]
 /// The stacked non-canonical pairs the KL coaxial term anchors on, read within each copy of an
 /// assembly only (a pair across copies is where a start happens to place them), all of them
-/// for a single design. PROBE_OLD_KLCOAX=1 reads them across copies as before.
+/// for a single design.
 fn kl_coax_bulge_pairs(case: &RelaxationCase, p0: &Positions) -> Vec<(usize, usize)> {
     let bp = klmod::bulge_pairs(p0, &case.pairs, klmod::NONCANONICAL_PAIR_TOL_NM);
     match case.assembly.as_ref().filter(|a| a.copies > 1) {
-        Some(a) if std::env::var("PROBE_OLD_KLCOAX").is_err() => {
-            bp.into_iter().filter(|&(i, j)| a.layout.same_copy(i, j)).collect()
-        }
+        Some(a) => bp.into_iter().filter(|&(i, j)| a.layout.same_copy(i, j)).collect(),
         _ => bp,
     }
 }
@@ -692,14 +651,6 @@ pub fn assembly_seam_braces(
     )
 }
 
-/// Base pairs of every open kissing loop, as `build_case` judged openness.
-///
-/// Distinct from [`unformed_kl_pairs`] - the two "not closed" predicates differ.
-#[must_use]
-pub fn open_kl_pairs(case: &RelaxationCase) -> Vec<(usize, usize)> {
-    case.open_loops.iter().flat_map(|k| k.pairs.iter().copied()).collect()
-}
-
 /// Attaches every adopted physical term to `case.model`, in place.
 ///
 /// Errors propagate from the coaxial-restraint builder and from a truss rescale whose selector matches nothing.
@@ -732,51 +683,19 @@ pub fn build_solve_model(
     // ── covalent wall ──
     // Walls index the case's own edges, which are the model's first edges in order;
     // everything appended below is unwalled by construction.
-    if flags.backbone_wall && !state.walled {
+    if !state.walled {
         let covalent: Vec<bool> =
             case.edge_class.iter().map(|c| *c == crate::io::EdgeClass::Backbone).collect();
         state.n_wall = case.model.set_covalent_wall(&covalent, covalent_wall_band())?;
         state.walled = true;
     }
 
-    // After the wall, which replaces the whole wall list. A step with ONE unpaired endpoint is
-    // the hinge's ANCHOR and keeps the duplex treatment (the ssRNA bend rigidity's `paired` test).
-    if flags.ss_linker_free && !state.ss_linker_set {
-        let paired: std::collections::HashSet<usize> =
-            case.pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
-        let ss: Vec<bool> = case
-            .edges
-            .iter()
-            .zip(case.edge_class.iter())
-            .map(|(&(a, b), &cls)| {
-                cls == crate::io::EdgeClass::Backbone
-                    && !paired.contains(&a)
-                    && !paired.contains(&b)
-            })
-            .collect();
-        state.ss_linker_max_built_nm = case
-            .edges
-            .iter()
-            .zip(ss.iter())
-            .filter(|(_, &s)| s)
-            .map(|(&(a, b), _)| p0.dist(a, b))
-            .fold(0.0_f64, f64::max);
-        state.n_ss_linker = case.model.set_ss_linker_edges(
-            &ss,
-            crate::units::SS_LINKER_K_RATIO,
-            crate::units::SS_LINKER_STEP_UPPER_NM,
-            crate::units::COVALENT_STEP_LOWER_NM,
-            crate::units::K_COVALENT_WALL,
-        )?;
-        state.ss_linker_set = true;
-    }
-
     // ── design-coaxial seams as stack steps ──
     // Before the seam braces (which skip edges already present) and before the two
     // rescales (which match the builder's raw diagonal stiffnesses, used here too).
-    let mut seams: Vec<stk::CoaxialSeam> = Vec::new();
+    let seams: Vec<stk::CoaxialSeam>;
     let mut joint: Option<JointStack> = None;
-    if flags.coaxial_seam_stack {
+    {
         let found = stk::coaxial_seams(
             &p0,
             &case.segments,
@@ -784,7 +703,7 @@ pub fn build_solve_model(
             crate::units::COAXIAL_STEP_RUNG_DEG,
         );
         // A seam inside a KL coaxial stem run is that term's to hold.
-        let klcoax_runs: Vec<std::collections::BTreeSet<usize>> = if flags.kl_coaxial {
+        let klcoax_runs: Vec<std::collections::BTreeSet<usize>> = {
             let specs = kl_coax_specs(case);
             let bp = kl_coax_bulge_pairs(case, &p0);
             let (recs, _) = cx::kl_coaxial_records(
@@ -793,7 +712,7 @@ pub fn build_solve_model(
                 &specs,
                 &bp,
                 &case.strands,
-                flags.kl_coaxial_n_stem,
+                KL_COAXIAL_N_STEM,
                 crate::units::KL_TARGET_NM,
                 0.5,
             );
@@ -802,8 +721,6 @@ pub fn build_solve_model(
                     [r.far_a.iter().copied().collect(), r.far_b.iter().copied().collect()]
                 })
                 .collect()
-        } else {
-            Vec::new()
         };
         let in_klcoax = |s: &stk::CoaxialSeam| {
             klcoax_runs
@@ -814,9 +731,8 @@ pub fn build_solve_model(
         state.n_seam_stack_klcoax = theirs.len();
         if !state.seam_stacked {
             let have = klmod::normalised_edge_set(&case.model);
-            let placed = std::env::var("PROBE_SEAM_PLACED").is_ok_and(|v| v == "1");
             let brace_edges: std::collections::BTreeSet<(usize, usize)> =
-                match case.assembly.as_ref().filter(|_| !placed) {
+                match case.assembly.as_ref() {
                     Some(plan) => {
                         assembly_seam_braces(case, plan, &p0).into_iter().map(|(e, _)| e).collect()
                     }
@@ -850,14 +766,14 @@ pub fn build_solve_model(
             let mut st = st;
             let triples = stk::seam_bend_triples(&mine, &case.segments);
             let mut ei = vec![crate::units::EI_STRAND; triples.len()];
-            if flags.nick_bend_scale != 1.0 {
+            {
                 // Seam by seam, in `seam_bend_triples`' order: only true nicks.
                 let mut k = 0;
                 for s in &mine {
                     let m = stk::seam_bend_triples(std::slice::from_ref(s), &case.segments).len();
                     if seam_is_nick(s, &case.strands) {
                         for x in &mut ei[k..k + m] {
-                            *x *= flags.nick_bend_scale;
+                            *x *= NICK_BEND_SCALE;
                         }
                         state.n_nick_soft_design += m;
                     }
@@ -907,11 +823,9 @@ pub fn build_solve_model(
             state.n_seam_stack_bends = triples.len();
             // The nicks of each duplex join between copies, stacked as the design's own seams
             // are, at the rests of the seated joint.
-            if flags.assembly_join_stack {
-                joint = joint_stack(case, &p0, &mine);
-            }
+            joint = joint_stack(case, &p0, &mine);
             if let Some(js) = &joint {
-                let (_, framed) = js.runs(&p0, true);
+                let (_, framed) = js.runs(&p0);
                 let norm2 = |(a, b): (usize, usize)| (a.min(b), a.max(b));
                 for sm in &js.seams[js.n_design_seams..] {
                     let frame = framed
@@ -929,9 +843,9 @@ pub fn build_solve_model(
                     append_struts(&mut case.model, &st.edges, &st.rest, &st.k);
                     let triples = stk::seam_bend_triples(std::slice::from_ref(sm), &js.segments);
                     let mut ei = vec![crate::units::EI_STRAND; triples.len()];
-                    if flags.nick_bend_scale != 1.0 && seam_is_nick(sm, &case.strands) {
+                    if seam_is_nick(sm, &case.strands) {
                         for x in &mut ei {
-                            *x *= flags.nick_bend_scale;
+                            *x *= NICK_BEND_SCALE;
                         }
                         state.n_nick_soft_joint += ei.len();
                     }
@@ -959,13 +873,11 @@ pub fn build_solve_model(
     let governed = case.cage.governed.clone();
 
     // Must run before the k_stack_scale rescale, which matches on k_edge == K_STACK and would rescale a later brace too.
-    if flags.seam_braces && !state.seam_braced {
+    if !state.seam_braced {
         // An assembly's braces are read in placement-independent frames (each copy's own rows,
         // each join's seated pose), so no start or placement changes the model; a design that is
-        // not an assembly keeps the one geometry it has, p0, bit for bit as before.
-        // PROBE (scratch tree only, census): PROBE_SEAM_PLACED=1 reads an assembly's braces on p0 as before P8c.
-        let placed = std::env::var("PROBE_SEAM_PLACED").is_ok_and(|v| v == "1");
-        let s = if let Some(plan) = case.assembly.as_ref().filter(|_| !placed) {
+        // not an assembly keeps the one geometry it has, p0.
+        let s = if let Some(plan) = case.assembly.as_ref() {
             let have: std::collections::BTreeSet<(usize, usize)> =
                 case.model.stretch.edges.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
             let kept: Vec<((usize, usize), f64)> = assembly_seam_braces(case, plan, &p0)
@@ -1006,7 +918,7 @@ pub fn build_solve_model(
 
     // ── A:A bulge rungs, and the two rest-length retargets ──
     // Bulge rungs come BEFORE the rest corrections, which read the edge list.
-    if flags.bulge_pairs && !state.bulge_paired {
+    if !state.bulge_paired {
         // Built at the unscaled K_STACK, so a bulge rung isn't softer than a base pair and the rescale below can match it.
         let (n_bulge, _bg, dropped) = klmod::add_bulge_pairs(
             &mut case.model,
@@ -1016,7 +928,7 @@ pub fn build_solve_model(
             &governed,
         );
         note_dropped(&mut case.cage, "bulge_pairs", dropped);
-        if flags.bulge_rest {
+        {
             // Runs from KL units, not per-bulge windows, so the two leading steps get distinct lengths.
             // Only the loops the model restrains as a kissing complex: the retarget is the
             // complex's bulge geometry, and a loop left open or unrestrained has none.
@@ -1026,37 +938,13 @@ pub fn build_solve_model(
             let recs = klmod::correct_bulge_rest(&mut case.model, &runs, &case.cage.motif_rested);
             state.n_bulge_rest = recs.len();
         }
-        if flags.crossover_rest {
-            let recs = bld::correct_crossover_rest(
-                &mut case.model,
-                &case.pairs,
-                &case.cage.motif_rested,
-                flags.crossover_rest_target,
-            );
+        {
+            let recs =
+                bld::correct_crossover_rest(&mut case.model, &case.pairs, &case.cage.motif_rested);
             state.n_crossover_rest = recs.len();
         }
         state.bulge_paired = true;
         state.n_bulge = n_bulge;
-    }
-
-    // ── the cage/helix boundary as a stack step ──
-    // The ideal duplex on the straddling members, as the seam block does. AFTER the two rest
-    // corrections (so it has the last word) and before the two rescales.
-    if flags.motif_boundary_brace && !state.motif_braced {
-        let sites: std::collections::BTreeSet<usize> =
-            case.motif_lock.locked.iter().flat_map(|m| m.sites.iter().copied()).collect();
-        state.motif_brace = mseam::brace(
-            &mut case.model,
-            &p0,
-            &case.pairs,
-            &sites,
-            crate::model::helixfit::HelixParams::default(),
-            bld::DUPLEX_RETARGET_MIN_MOVE_NM,
-            crate::units::K_BACKBONE,
-            crate::units::K_STACK,
-            bld::K_DIAGONAL_BEND_SOFT,
-        )?;
-        state.motif_braced = true;
     }
 
     // The loops the KL braces reach: all but a strain reference's joined sites, which the
@@ -1069,7 +957,7 @@ pub fn build_solve_model(
         .collect();
 
     // ── KL stem braces ──
-    if flags.kl_stem_braces && !state.kl_stem_braced {
+    if !state.kl_stem_braced {
         let tmpl = klmod::kl_stem_template(&p0, &case.pairs, &braced);
         let rep = klmod::add_kl_stem_braces(
             &mut case.model,
@@ -1078,7 +966,7 @@ pub fn build_solve_model(
             &braced,
             flags.kl_stem_k.unwrap_or(klmod::KL_STEM_K),
             tmpl,
-            flags.brace_long_scale,
+            1.0,
             &governed,
         );
         note_dropped(&mut case.cage, "kl_stem_braces", rep.n_governed_dropped);
@@ -1094,10 +982,10 @@ pub fn build_solve_model(
             &case.pairs,
             &braced,
             &case.segments,
-            flags.kl_fixture_k.unwrap_or(klmod::KL_FIXTURE_K),
+            klmod::KL_FIXTURE_K,
             1.0,
             klmod::KL_FIXTURE_TERMINAL_BP,
-            flags.kl_release_flank,
+            true,
             &governed,
         );
         note_dropped(&mut case.cage, "kl_fixture", rep.n_governed_dropped);
@@ -1123,10 +1011,10 @@ pub fn build_solve_model(
             &case.pairs,
             &braced,
             &akl_sites,
-            flags.kl_half_k,
+            klmod::KL_HALF_K,
             crate::units::KL_TARGET_NM,
-            flags.kl_half_all,
-            flags.kl_release_flank,
+            true,
+            true,
             &governed,
         );
         note_dropped(&mut case.cage, "kl_half_rigid", rep.n_governed_dropped);
@@ -1184,87 +1072,83 @@ pub fn build_solve_model(
     }
 
     // ── KL register and pose ──
-    if flags.kl_register {
-        // The motif path supplies the template; otherwise reference_kl/reference_pos borrow a
-        // sibling's formed loop. A loop deliberately left free gets no closing restraint of ANY
-        // kind: with register and pose but no cage it is still pulled shut.
-        let restrained_kls: Vec<_> =
-            case.kissing_loops.iter().filter(|k| case.restrains(&k.key)).cloned().collect();
-        let fixed = case.kl_motif.as_ref().map(|m| {
-            klr::register_templates_fixed(
-                &p0,
-                &restrained_kls,
-                crate::units::KL_TARGET_NM,
-                klr::CLOSED_FACTOR,
-                &m.register_template,
-                "motif",
-            )
-        });
-        // A loop the library put on its own motif - branched, or a length the default
-        // entry does not describe - takes that motif's template; the record's template is
-        // the default entry's for every other loop.
-        let loop_templates: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = case
-            .kl_motif
-            .as_ref()
-            .map(|m| {
-                restrained_kls
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, k)| {
-                        m.loops.get(&k.key).map(|b| (i, b.register_template.clone()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let rt = match &fixed {
-            Some(info) => klr::KLRegisterTerm::from_info_with(
-                info.clone(),
-                &restrained_kls,
-                klr::K_REGISTER,
-                flags.kl_register_scale,
-                &loop_templates,
-            ),
-            None => klr::KLRegisterTerm::new(
-                &p0,
-                &restrained_kls,
-                crate::units::KL_TARGET_NM,
-                klr::K_REGISTER,
-                flags.kl_register_scale,
-                klr::CLOSED_FACTOR,
-                case.reference_kl.as_ref(),
-                case.reference_pos.as_ref(),
-            ),
-        };
-        if !rt.is_empty() {
-            state.n_klreg = rt.len();
-            case.model.terms.kl_register = Some(Box::new(rt));
-        }
-        // Anchors half A and restrains half B to the template's ideal spacing, not the as-built pose.
-        let pt = match fixed {
-            Some(info) => klr::KLPoseTerm::from_info_with(
-                info,
-                &restrained_kls,
-                klr::K_POSE,
-                flags.kl_pose_scale,
-                true,
-                &loop_templates,
-            ),
-            None => klr::KLPoseTerm::new(
-                &p0,
-                &restrained_kls,
-                crate::units::KL_TARGET_NM,
-                klr::K_POSE,
-                flags.kl_pose_scale,
-                klr::CLOSED_FACTOR,
-                case.reference_kl.as_ref(),
-                case.reference_pos.as_ref(),
-                true,
-            ),
-        };
-        if !pt.is_empty() {
-            state.n_klpose = pt.len();
-            case.model.terms.kl_pose = Some(Box::new(pt));
-        }
+    // The motif path supplies the template; otherwise reference_kl/reference_pos borrow a
+    // sibling's formed loop. A loop deliberately left free gets no closing restraint of ANY
+    // kind: with register and pose but no cage it is still pulled shut.
+    let restrained_kls: Vec<_> =
+        case.kissing_loops.iter().filter(|k| case.restrains(&k.key)).cloned().collect();
+    let fixed = case.kl_motif.as_ref().map(|m| {
+        klr::register_templates_fixed(
+            &p0,
+            &restrained_kls,
+            crate::units::KL_TARGET_NM,
+            klr::CLOSED_FACTOR,
+            &m.register_template,
+            "motif",
+        )
+    });
+    // A loop the library put on its own motif - branched, or a length the default
+    // entry does not describe - takes that motif's template; the record's template is
+    // the default entry's for every other loop.
+    let loop_templates: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = case
+        .kl_motif
+        .as_ref()
+        .map(|m| {
+            restrained_kls
+                .iter()
+                .enumerate()
+                .filter_map(|(i, k)| m.loops.get(&k.key).map(|b| (i, b.register_template.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rt = match &fixed {
+        Some(info) => klr::KLRegisterTerm::from_info_with(
+            info.clone(),
+            &restrained_kls,
+            klr::K_REGISTER,
+            KL_REGISTER_SCALE,
+            &loop_templates,
+        ),
+        None => klr::KLRegisterTerm::new(
+            &p0,
+            &restrained_kls,
+            crate::units::KL_TARGET_NM,
+            klr::K_REGISTER,
+            KL_REGISTER_SCALE,
+            klr::CLOSED_FACTOR,
+            case.reference_kl.as_ref(),
+            case.reference_pos.as_ref(),
+        ),
+    };
+    if !rt.is_empty() {
+        state.n_klreg = rt.len();
+        case.model.terms.kl_register = Some(Box::new(rt));
+    }
+    // Anchors half A and restrains half B to the template's ideal spacing, not the as-built pose.
+    let pt = match fixed {
+        Some(info) => klr::KLPoseTerm::from_info_with(
+            info,
+            &restrained_kls,
+            klr::K_POSE,
+            KL_POSE_SCALE,
+            true,
+            &loop_templates,
+        ),
+        None => klr::KLPoseTerm::new(
+            &p0,
+            &restrained_kls,
+            crate::units::KL_TARGET_NM,
+            klr::K_POSE,
+            KL_POSE_SCALE,
+            klr::CLOSED_FACTOR,
+            case.reference_kl.as_ref(),
+            case.reference_pos.as_ref(),
+            true,
+        ),
+    };
+    if !pt.is_empty() {
+        state.n_klpose = pt.len();
+        case.model.terms.kl_pose = Some(Box::new(pt));
     }
 
     // Must run after every edge-appending term, and at top level, not nested inside another flag's block.
@@ -1288,16 +1172,18 @@ pub fn build_solve_model(
         }
     }
 
-    // Must sit at top level, not nested in another flag's block, or the flag no-ops.
-    if flags.kl_bend_balance {
+    {
         // A loop left open has no motif to balance across: its chord is the gap to its
         // partner, and restraining the stems to it pulls the halves together.
         let sites =
             bb::bend_sites(&p0, &case.pairs, &case.closing_loops(), &case.segments, bb::NSTEP);
         if !sites.is_empty() {
             state.n_bend_balance = sites.len();
-            case.model.terms.bend_balance =
-                Some(Box::new(bb::BendBalanceTerm::new(sites, flags.kl_bend_balance_k, 0.0)));
+            case.model.terms.bend_balance = Some(Box::new(bb::BendBalanceTerm::new(
+                sites,
+                crate::units::KL_BEND_BALANCE_K,
+                0.0,
+            )));
         }
     }
 
@@ -1309,7 +1195,7 @@ pub fn build_solve_model(
     state.clasps = keys;
 
     // ── natural junctions (`solve::natural`): out of the crossover family ──
-    let natural = if flags.natural_junction {
+    let natural = {
         let js = jnc::find_junctions(
             &p0,
             &case.segments,
@@ -1318,15 +1204,13 @@ pub fn build_solve_model(
             Some(&case.strands),
         );
         crate::solve::natural::natural_junctions(&p0, &case.segments, &js, &natural_stems(case))
-    } else {
-        crate::solve::natural::NaturalJunctions::default()
     };
     // The crossover family's junctions: every one but the natural (all of them, untouched,
     // when there is none).
     let family = |js: Vec<jnc::Junction>| if natural.is_empty() { js } else { natural.keep(&js) };
 
     // ── curl ──
-    if flags.curl_term {
+    {
         let js = family(jnc::find_junctions(
             &p0,
             &case.segments,
@@ -1343,7 +1227,6 @@ pub fn build_solve_model(
             crate::units::MIN_AXIS_BP,
             cu::CURL_FD_H,
         );
-        t.frozen_axis = flags.curl_frozen_axis;
         t.weights = crate::model::clasp::weights(
             &t.recs.iter().map(|r| Some((r.body_a, r.body_b))).collect::<Vec<_>>(),
             &clasp_stems,
@@ -1357,7 +1240,7 @@ pub fn build_solve_model(
     }
 
     // ── propeller ──
-    if flags.propeller_term {
+    {
         let js = family(jnc::find_junctions(
             &p0,
             &case.segments,
@@ -1374,10 +1257,9 @@ pub fn build_solve_model(
             flags.propeller_scale,
             prp::PROPELLER_FD_H,
         );
-        t.live_shaft = flags.propeller_live_shaft;
         if flags.xo_final {
             // The final crossover stage rests every propeller record off the drawing.
-            let off = flags.xo_propeller_offset_deg.to_radians();
+            let off = crate::solve::xobend::XO_PROPELLER_OFFSET_DEG.to_radians();
             for r in &mut t.recs {
                 r.rest += off;
             }
@@ -1395,7 +1277,7 @@ pub fn build_solve_model(
     }
 
     // ── twist ──
-    if flags.twist_term {
+    {
         // Steps touching an UNFORMED kissing loop are excluded: welding such a step
         // at built geometry is the defect that kept a hinged clasp from closing.
         let excl = unformed_kl_pairs(case, &p0);
@@ -1407,12 +1289,6 @@ pub fn build_solve_model(
         };
         // Two segments joined by a design-coaxial seam are one helix to the twist term:
         // the seam step and the one-turn chords across it are restrained like any other.
-        // The band's wall carries `twist_scale` with the harmonic, so the ratio the wall
-        // stiffness is derived from survives a rescale of the term.
-        let band = flags.twist_band.then(|| twm::TwistBand {
-            k_wall: twm::K_TWIST_WALL * flags.twist_scale,
-            ..twm::TwistBand::deposits()
-        });
         let build = |pos: &Positions, segs: &[Vec<(usize, usize)>], excl: &[(usize, usize)]| {
             twm::TwistTerm::with_axis(
                 pos,
@@ -1421,235 +1297,89 @@ pub fn build_solve_model(
                 excl,
                 twm::MIN_STACK_BP,
                 1.0,
-                flags.twist_under_penalty,
+                twm::TWIST_UNDER_PENALTY,
                 flags.twist_axis,
-                band,
             )
         };
-        let (t, band_built) = if let Some(js) = &joint {
+        let t = if let Some(js) = &joint {
             // A run across a joint between copies rests on its seated frame.
             let excl = js.without_joint_pairs(excl);
-            let (plain, framed) = js.runs(&p0, true);
+            let (plain, framed) = js.runs(&p0);
             let mut t = build(&p0, &plain, &excl);
-            let mut built = t.outside_band(&p0);
             for (r, f) in &framed {
-                let u = build(f, std::slice::from_ref(r), &excl);
-                let b = u.outside_band(f);
-                built = (built.0 + b.0, built.1 + b.1);
-                t.append(u);
+                t.append(build(f, std::slice::from_ref(r), &excl));
             }
-            (t, built)
+            t
         } else {
             let twist_segments = if seams.is_empty() {
                 case.segments.clone()
             } else {
                 stk::merge_seam_segments(&case.segments, &seams)
             };
-            let t = build(&p0, &twist_segments, &excl);
-            let built = t.outside_band(&p0);
-            (t, built)
+            build(&p0, &twist_segments, &excl)
         };
-        // PROBE (scratch tree only): twist rests read on each motif's own geometry
-        // (`model::motif_rest`); a held step rests on the template, or leaves the term under
-        // PROBE_HELD_TWIST=drop.
+        // Twist rests inside a caged motif's footprint and its abutting helices are read on the
+        // motif's own geometry (`model::motif_rest`), as the build reads stretch and bend rests;
+        // a held step rests on the template.
         let mut t = t;
-        {
-            use crate::model::motif_rest::{Class, Plan, RestReport};
-            let stage = crate::model::motif_rest::stage();
-            if let Ok(path) = std::env::var("PROBE_TWIST_DUMP_DRAWN") {
-                // PROBE: the drawn twist rests before the rule, with each step's class (0 held,
-                // 1 seated, 2 run interior, by Plan::classify; '-' = everything else).
-                let plan = (!case.motif_footprint.is_empty()).then(|| {
-                    Plan::new(&case.motif_footprint, &case.cage.governed, &case.pairs)
-                        .with_layout(case.assembly.as_ref().map(|a| &a.layout))
-                });
-                let mut s = String::new();
-                for i in 0..t.steps.len() {
-                    let (a1, b1, a2, b2) = t.steps[i];
-                    let c = plan.as_ref().and_then(|p| p.classify(&[a1, b1, a2, b2]));
-                    let c = c.map_or("-".to_string(), |(c, f)| format!("{}:{f}", c as u8));
-                    s.push_str(&format!("{a1}\t{b1}\t{a2}\t{b2}\t{:.12}\t{c}\n", t.phi0[i]));
-                }
-                let _ = std::fs::write(path, s);
-            }
-            if stage > 0 && !case.motif_footprint.is_empty() && !t.is_empty() {
-                let plan = Plan::new(&case.motif_footprint, &case.cage.governed, &case.pairs)
-                    .with_layout(case.assembly.as_ref().map(|a| &a.layout));
-                // S3c, on the same drawing the stretch and bend pass read ([`Plan::with_conserved_twist`]).
-                let plan = if stage >= 3 && crate::model::motif_rest::s3c_on() {
-                    plan.with_conserved_twist(&case.pos_built)
+        if !case.motif_footprint.is_empty() && !t.is_empty() {
+            use crate::model::motif_rest::Plan;
+            let plan = Plan::new(&case.motif_footprint, &case.cage.governed, &case.pairs)
+                .with_layout(case.assembly.as_ref().map(|a| &a.layout));
+            let mut rows: std::collections::BTreeMap<usize, Positions> =
+                std::collections::BTreeMap::new();
+            let chord_segs: Vec<Vec<(usize, usize)>> = if seams.is_empty() {
+                case.segments.clone()
+            } else {
+                stk::merge_seam_segments(&case.segments, &seams)
+            };
+            for i in 0..t.steps.len() {
+                let (a1, b1, a2, b2) = t.steps[i];
+                let Some((_, f)) = plan.classify(&[a1, b1, a2, b2]) else { continue };
+                if t.chords.is_empty() {
+                    let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
+                    t.phi0[i] = twm::phi_and_grad(x, t.steps[i]).phi;
                 } else {
-                    plan
-                };
-                let drop = crate::model::motif_rest::held_twist_drop();
-                let mut rep =
-                    RestReport { stage, n_footprints: plan.geoms.len(), ..RestReport::default() };
-                let mut rows: std::collections::BTreeMap<usize, Positions> =
-                    std::collections::BTreeMap::new();
-                let chord_segs: Vec<Vec<(usize, usize)>> = if seams.is_empty() {
-                    case.segments.clone()
-                } else {
-                    stk::merge_seam_segments(&case.segments, &seams)
-                };
-                let mut keep = vec![true; t.steps.len()];
-                for i in 0..t.steps.len() {
-                    let (a1, b1, a2, b2) = t.steps[i];
-                    let Some((c, f)) = plan.classify(&[a1, b1, a2, b2]) else { continue };
-                    if !Plan::in_stage(c, stage) {
-                        continue;
-                    }
-                    if c == Class::Held && drop {
-                        keep[i] = false;
-                        rep.twist_dropped += 1;
-                        continue;
-                    }
-                    if t.chords.is_empty() {
-                        let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
-                        t.phi0[i] = twm::phi_and_grad(x, t.steps[i]).phi;
-                    } else {
-                        let ((la, lb), (ha, hb)) = t.chords[i];
-                        let missing: Vec<(usize, usize)> = [(la, lb), (ha, hb)]
-                            .into_iter()
-                            .filter(|&(u, v)| plan.pos(f, u).is_none() || plan.pos(f, v).is_none())
-                            .collect();
-                        if !missing.is_empty() {
-                            let seg = chord_segs.iter().find(|s| {
-                                s.iter().any(|&p| {
-                                    (p.0.min(p.1), p.0.max(p.1)) == (a1.min(b1), a1.max(b1))
-                                })
+                    let ((la, lb), (ha, hb)) = t.chords[i];
+                    let missing: Vec<(usize, usize)> = [(la, lb), (ha, hb)]
+                        .into_iter()
+                        .filter(|&(u, v)| plan.pos(f, u).is_none() || plan.pos(f, v).is_none())
+                        .collect();
+                    if !missing.is_empty() {
+                        let seg = chord_segs.iter().find(|s| {
+                            s.iter()
+                                .any(|&p| (p.0.min(p.1), p.0.max(p.1)) == (a1.min(b1), a1.max(b1)))
+                        });
+                        let virt: Option<Vec<[(usize, crate::geom::Vec3); 2]>> =
+                            seg.and_then(|s| {
+                                missing.iter().map(|&m| plan.virtual_pair(f, s, m)).collect()
                             });
-                            let virt: Option<Vec<[(usize, crate::geom::Vec3); 2]>> =
-                                seg.and_then(|s| {
-                                    missing.iter().map(|&m| plan.virtual_pair(f, s, m)).collect()
-                                });
-                            if let Some(v) = virt {
-                                let base = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
-                                let mut rr: Vec<crate::geom::Vec3> = base.rows().collect();
-                                for pr in &v {
-                                    for &(n, x) in pr {
-                                        rr[n] = x;
-                                    }
+                        if let Some(v) = virt {
+                            let base = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
+                            let mut rr: Vec<crate::geom::Vec3> = base.rows().collect();
+                            for pr in &v {
+                                for &(n, x) in pr {
+                                    rr[n] = x;
                                 }
-                                let x = Positions::from_rows(&rr);
-                                t.phi0[i] = twm::phi_and_grad_one_turn(
-                                    &x,
-                                    (t.steps[i], (la, lb), (ha, hb)),
-                                )
-                                .phi;
-                                *rep.twist_rested.entry(c).or_default() += 1;
-                                rep.twist_chord_virtual += 1;
-                                continue;
                             }
-                        }
-                        if [la, lb, ha, hb].iter().any(|&n| plan.pos(f, n).is_none()) {
-                            rep.twist_chord_off_geom += 1;
-                            if rep.twist_chord_off_geom <= 6 && std::env::var("PROBE_DEBUG").is_ok()
-                            {
-                                eprintln!(
-                                    "PROBE chord off: fp {} class {:?} step {:?} chord lo ({},{}) hi ({},{}) missing {:?}",
-                                    plan.geoms[f].key, c, t.steps[i], la, lb, ha, hb,
-                                    [la, lb, ha, hb].iter().filter(|&&n| plan.pos(f, n).is_none()).collect::<Vec<_>>()
-                                );
-                            }
+                            let x = Positions::from_rows(&rr);
+                            t.phi0[i] =
+                                twm::phi_and_grad_one_turn(&x, (t.steps[i], (la, lb), (ha, hb)))
+                                    .phi;
                             continue;
                         }
-                        let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
-                        t.phi0[i] =
-                            twm::phi_and_grad_one_turn(x, (t.steps[i], (la, lb), (ha, hb))).phi;
                     }
-                    *rep.twist_rested.entry(c).or_default() += 1;
+                    if [la, lb, ha, hb].iter().any(|&n| plan.pos(f, n).is_none()) {
+                        continue;
+                    }
+                    let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
+                    t.phi0[i] = twm::phi_and_grad_one_turn(x, (t.steps[i], (la, lb), (ha, hb))).phi;
                 }
-                if keep.iter().any(|k| !k) {
-                    let idx: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
-                    if !t.chords.is_empty() {
-                        t.chords = idx.iter().map(|&i| t.chords[i]).collect();
-                    }
-                    if !t.k_scale.is_empty() {
-                        t.k_scale = idx.iter().map(|&i| t.k_scale[i]).collect();
-                    }
-                    t.phi0 = idx.iter().map(|&i| t.phi0[i]).collect();
-                    t.steps = idx.iter().map(|&i| t.steps[i]).collect();
-                }
-                if std::env::var("PROBE_HASH").is_ok() {
-                    let mut w: Vec<u64> = Vec::new();
-                    for i in 0..t.steps.len() {
-                        let (a1, b1, a2, b2) = t.steps[i];
-                        w.extend([a1 as u64, b1 as u64, a2 as u64, b2 as u64, t.phi0[i].to_bits()]);
-                    }
-                    let mut cl: Vec<u64> = Vec::new();
-                    for &(a1, b1, a2, b2) in &t.steps {
-                        if let Some((c, f)) = plan.classify(&[a1, b1, a2, b2]) {
-                            cl.extend([a1 as u64, c as u64, f as u64]);
-                        }
-                    }
-                    eprintln!(
-                        "PROBE HASH twist {} steps phi0 {:016x} class+footprint {:016x}",
-                        t.steps.len(),
-                        crate::model::motif_rest::probe_hash(w),
-                        crate::model::motif_rest::probe_hash(cl)
-                    );
-                }
-                if let Ok(path) = std::env::var("PROBE_TWIST_DUMP") {
-                    let mut s = String::new();
-                    for i in 0..t.steps.len() {
-                        let (a1, b1, a2, b2) = t.steps[i];
-                        let ch = t.chords.get(i).map(|c| format!("{:?}", c)).unwrap_or_default();
-                        s.push_str(&format!("{a1}\t{b1}\t{a2}\t{b2}\t{:.12}\t{ch}\n", t.phi0[i]));
-                    }
-                    let _ = std::fs::write(path, s);
-                }
-                eprintln!("{}", rep.line());
             }
         }
         if !t.is_empty() {
             state.n_twist = t.len();
-            state.twist_band = t.band;
-            state.twist_band_built = band_built;
             case.model.terms.twist = Some(t);
-        }
-    }
-
-    // ── curvature ──
-    if flags.curvature_wall {
-        // A window over an unformed loop measures a splayed pair, not a duplex.
-        let excl = unformed_kl_pairs(case, &p0);
-        let excl = match &joint {
-            Some(js) => js.without_joint_pairs(excl),
-            None => excl,
-        };
-        let (groups, n_cut) =
-            curvature_family_groups(case, flags, &seams, joint.as_ref(), &p0, &excl);
-        state.n_register_cuts = n_cut;
-        let mut t: Option<cvm::CurvatureTerm> = None;
-        let (mut built, mut stacks_bp) = ((0, 0), Vec::new());
-        for (segs, frame) in &groups {
-            let pos = frame.as_ref().unwrap_or(&p0);
-            let u = cvm::CurvatureTerm::new(
-                p0.len(),
-                segs,
-                &excl,
-                cvm::MIN_CURV_BP,
-                1.0,
-                pos,
-                flags.curvature_scale,
-            );
-            let e = u.exceedances(pos);
-            built = (built.0 + e.0, built.1 + e.1);
-            stacks_bp.extend(segs.iter().map(Vec::len));
-            match &mut t {
-                Some(t) => t.append(u),
-                None => t = Some(u),
-            }
-        }
-        state.curvature_stacks_bp = {
-            stacks_bp.sort_unstable_by(|a, b| b.cmp(a));
-            stacks_bp
-        };
-        if let Some(t) = t.filter(|t| !t.is_empty()) {
-            state.n_curvature = t.len();
-            state.curvature_built = built;
-            state.curvature_exempt = t.exempt.clone();
-            case.model.terms.curvature = Some(t);
         }
     }
 
@@ -1660,8 +1390,7 @@ pub fn build_solve_model(
             Some(js) => js.without_joint_pairs(excl),
             None => excl,
         };
-        let (groups, n_cut) =
-            curvature_family_groups(case, flags, &seams, joint.as_ref(), &p0, &excl);
+        let (groups, n_cut) = curvature_family_groups(case, &seams, joint.as_ref(), &p0, &excl);
         state.n_register_cuts = n_cut;
         let mut t: Option<abm::AxisBendTerm> = None;
         let mut cond: Option<(usize, usize, f64, f64)> = None;
@@ -1679,10 +1408,8 @@ pub fn build_solve_model(
             }
         }
         let Some(mut t) = t else { unreachable!("there is always one group") };
-        if flags.axis_bend_onset_deg > 0.0 {
-            let ks = flags.axis_bend_onset_deg.to_radians();
-            t.onset_inv2 = 1.0 / (ks * ks);
-        }
+        let ks = crate::solve::axisbend::AXIS_BEND_ONSET_DEG.to_radians();
+        t.onset_inv2 = 1.0 / (ks * ks);
         if !t.is_empty() {
             state.n_axis_bend = t.len();
             state.axis_bend_max_rest_deg = t.max_rest_deg();
@@ -1715,25 +1442,22 @@ pub fn build_solve_model(
             case.model.terms.xo_bend = Some(crate::solve::xobend::XoBendTerm::new(
                 recs,
                 crate::solve::xobend::XO_BEND_REST_DEG,
-                flags.xo_bend_k,
+                crate::solve::xobend::XO_BEND_K,
             ));
         }
     }
 
     // The one steric rule (P8d): every pair the report's clash finder counts repels below the
-    // onset (`steric::CONTACT_D0_NM`), at `k_rep`; zero at and beyond it. Replaces nick_contact.
-    // PROBE (scratch tree): `PROBE_CONTACT=0` detaches it.
-    if std::env::var("PROBE_CONTACT").map_or(true, |v| v != "0") {
-        case.model.terms.contact = Some(Box::new(crate::solve::steric::StericTerm::new(
-            case.pos_built.len(),
-            &case.pairs,
-            crate::solve::steric::CONTACT_D0_NM,
-            flags.k_rep,
-        )));
-    }
+    // onset (`steric::CONTACT_D0_NM`), at [`K_REP`]; zero at and beyond it.
+    case.model.terms.contact = Some(Box::new(crate::solve::steric::StericTerm::new(
+        case.pos_built.len(),
+        &case.pairs,
+        crate::solve::steric::CONTACT_D0_NM,
+        K_REP,
+    )));
 
     // Rest angle comes from the design's own already-formed loops; skipped when none exist.
-    if flags.kl_coaxial && flags.kl_coax_axis {
+    {
         // The stem axes, not the centroids: needs no formed loop, since its rest is the
         // deposits' and not the design's.
         let specs = kl_coax_specs(case);
@@ -1746,7 +1470,7 @@ pub fn build_solve_model(
             &specs,
             &bp,
             &case.strands,
-            flags.kl_coaxial_n_stem,
+            KL_COAXIAL_N_STEM,
             crate::units::KL_TARGET_NM,
             0.5,
         );
@@ -1754,33 +1478,14 @@ pub fn build_solve_model(
             &p0,
             &case.pairs,
             &recs,
-            flags.kl_coaxial_n_stem,
+            KL_COAXIAL_N_STEM,
             cx::KL_COAX_K,
             Some(cx::KL_COAX_CAP_KCAL),
-            flags.kl_coaxial_scale,
+            KL_COAXIAL_SCALE,
         );
         state.n_kl_coax = t.len();
         case.model.terms.kl_coax =
             (!t.is_empty()).then(|| Box::new(t) as Box<dyn crate::solve::Term>);
-    } else if flags.kl_coaxial {
-        let specs = kl_coax_specs(case);
-        let bp = kl_coax_bulge_pairs(case, &p0);
-        let (t, info) = cx::kl_coaxial_term(
-            &p0,
-            &case.pairs,
-            &specs,
-            &bp,
-            &case.strands,
-            cx::KL_COAX_K,
-            // Always capped: the KL coaxial instance shares the code path but not the
-            // flag, so `crossover_uncapped` cannot reach it.
-            Some(cx::KL_COAX_CAP_KCAL),
-            flags.kl_coaxial_scale,
-            flags.kl_coaxial_n_stem,
-            crate::units::KL_TARGET_NM,
-        );
-        state.n_kl_coax = info.n_recs;
-        case.model.terms.kl_coax = t.map(|x| Box::new(x) as Box<dyn crate::solve::Term>);
     }
 
     // Not zero at built geometry by design: it carries the lattice's stored tension.
@@ -1792,16 +1497,8 @@ pub fn build_solve_model(
             None,
             Some(&case.strands),
         ));
-        let band = if flags.crossover_band {
-            Some((cx::NATURAL_BEND_LO_DEG, cx::NATURAL_BEND_HI_DEG))
-        } else {
-            None
-        };
-        let k_theta = if flags.crossover_band {
-            cx::CROSSOVER_K_BAND
-        } else {
-            jnc::CROSSOVER_K_THETA_FROM_STACKING
-        };
+        let band = Some((cx::NATURAL_BEND_LO_DEG, cx::NATURAL_BEND_HI_DEG));
+        let k_theta = cx::CROSSOVER_K_BAND;
         let mut t = cx::CrossoverAngle::new(
             &p0,
             &case.segments,
@@ -1813,7 +1510,7 @@ pub fn build_solve_model(
             cx::MIN_STACK_BP,
             &js,
             cx::MAX_BUILT_BEND_DEG,
-            flags.crossover_scale,
+            CROSSOVER_SCALE,
         );
         t.weights = crate::model::clasp::weights(
             &t.recs.iter().map(|r| r.bodies).collect::<Vec<_>>(),
@@ -1828,18 +1525,14 @@ pub fn build_solve_model(
     state.natural = natural;
 
     // ── volumetric helix exclusion ──
-    if flags.capsules {
-        let radius = flags.capsule_radius_nm.unwrap_or(cap::HELIX_RADIUS_NM);
-        let (t, n_envelope, n_unfloored) = capsule_term(case, flags, &p0, radius);
-        state.n_motif_envelope = n_envelope;
+    {
+        let radius = cap::HELIX_RADIUS_NM;
+        let (t, n_unfloored) = capsule_term(case, &p0, radius);
         state.n_capsule_unfloored = n_unfloored;
         state.n_capsule_seated = t.n_seated_between_copies;
         state.n_capsule_join_own = t.n_join_contacts;
         state.n_capsule_pairs = t.data.pairs.len();
         state.n_capsule_chain_pairs = t.n_chain_pairs;
-        state.motif_capsule_caps = t.motif_caps.clone();
-        state.n_motif_capsule_nt = t.n_motif_nt;
-        state.n_motif_capsule_pairs = t.n_motif_pairs;
         case.model.terms.capsule = Some(Box::new(t));
     }
 
@@ -2010,10 +1703,9 @@ fn capsule_loop_pairs(
     // Ordered by the strand that comes first within its own copy (copy-relative index, then the
     // global index), so every join of a ring, the closing one included, is cut alike.
     let layout = case.assembly.as_ref().map(|a| &a.layout).filter(|l| !l.is_empty());
-    let global_tie = std::env::var("PROBE_GLOBAL_TIE").is_ok();
     let local = |i: usize| -> usize {
         match layout {
-            Some(l) if !global_tie => i - l.start(l.copy_of(i)),
+            Some(l) => i - l.start(l.copy_of(i)),
             _ => i,
         }
     };
@@ -2036,11 +1728,7 @@ fn capsule_loop_pairs(
     let mut out = Vec::new();
     for k in closing {
         match groups.get(&k.key).filter(|&&(_, n)| n > 1) {
-            None => out.push(if std::env::var("PROBE_OLD_KL_CAPS").is_ok() {
-                k.pairs.clone()
-            } else {
-                canon(&k.pairs)
-            }),
+            None => out.push(canon(&k.pairs)),
             Some(&(g, _)) => {
                 // The merged run, ordered along its helix, at the first member's place.
                 if let Some(mut pairs) = runs.remove(&g) {
@@ -2141,37 +1829,22 @@ pub fn capsule_segments(case: &RelaxationCase, p0: &Positions, min_bp: usize) ->
 }
 
 /// The volumetric helix exclusion term at helix capsule radius `radius` nm, with the count of
-/// motif envelopes it carries and of floors it removed between copies of an assembly.
+/// floors it removed between copies of an assembly.
 fn capsule_term(
     case: &RelaxationCase,
-    flags: &Flags,
     p0: &Positions,
     radius: f64,
-) -> (cap::CapsuleContact, usize, usize) {
-    let (pseudo, chains) = capsule_segments(case, p0, flags.min_bp);
-    // Each caged motif's own envelope, sized by its own declared geometry. A motif
-    // that declares no usable spacing yields no envelope rather than a guessed one.
-    let motifs: Vec<cap::MotifEnvelope> = if flags.motif_capsule {
-        case.motif_lock
-            .locked
-            .iter()
-            .filter_map(|m| {
-                cap::motif_radius_nm(&m.sites, &m.declared_nm)
-                    .map(|r| cap::MotifEnvelope { sites: m.sites.clone(), radius_nm: r })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // `k_rep` reaches the capsule term as its cylinder stiffness — the
+) -> (cap::CapsuleContact, usize) {
+    let (pseudo, chains) = capsule_segments(case, p0, MIN_BP);
+    // [`K_REP`] reaches the capsule term as its cylinder stiffness — the
     // only route by which the default touches the solved energy.
     let build = |groups, reach| {
-        cap::CapsuleContact::with_motifs(
+        cap::CapsuleContact::with_chains(
             p0,
             &pseudo,
-            flags.min_bp,
+            MIN_BP,
             radius,
-            flags.k_rep,
+            K_REP,
             cap::BP_PER_CAPSULE,
             true,
             cap::FLOOR_MARGIN_NM,
@@ -2179,7 +1852,6 @@ fn capsule_term(
             cap::SINGLE_STRAND_RADIUS_NM,
             groups,
             reach,
-            &motifs,
             case.strands.starts(),
         )
     };
@@ -2187,7 +1859,7 @@ fn capsule_term(
     let ungrouped = build(None, None);
     let groups = cap::capsule_groups(&ungrouped.data, &pseudo, &chains);
     // Along its own chain a capsule is exempt only near itself, so no chain folds through itself.
-    let reach = flags.capsule_chain_local.then(|| {
+    let reach = Some({
         let n = p0.len();
         let linked = |i: usize| i + 1 < n && case.strands.same_strand(i, i + 1);
         cap::chain_reach(&ungrouped.data, &pseudo, &linked, cap::CHAIN_OVERLAP_STEPS)
@@ -2200,7 +1872,7 @@ fn capsule_term(
         let joins = capsule_join_halves(case, plan);
         t.between_copies(&plan.layout, p0, &joins, cap::FLOOR_MARGIN_NM)
     });
-    (t, motifs.len(), n_unfloored)
+    (t, n_unfloored)
 }
 
 /// Seams whose two segments are also joined by a coaxial junction (which carries one
@@ -2300,10 +1972,9 @@ pub struct FoldResult {
     pub trials: Vec<Trial>,
     /// The full relax record, for callers that want the gradient and message.
     pub relax: RelaxResult,
-    /// What the stiffness ramp measured and did; `None` under `kl_cage_ramp = false`.
+    /// What the stiffness ramp measured and did; `None` when it did not run.
     pub ramp: Option<cageramp::RampReport>,
-    /// What the duplex rest continuation did; `None` when no rest was staged, which is
-    /// always so under `duplex_rest_source = "built"`.
+    /// What the duplex rest continuation did; `None` when no rest was staged.
     pub duplex_rest: Option<cageramp::RestReport>,
 }
 
@@ -2341,12 +2012,6 @@ pub enum FoldOutcome {
     },
 }
 
-/// Whether the fold ends at full clasp stiffness: [`fold_plain`]'s last solve, and the model
-/// [`score_at`] evaluates.
-fn retightens(flags: &Flags, state: &AssemblyState) -> bool {
-    flags.clasp_retighten && state.n_clasp_softened > 0
-}
-
 /// The energy at given coordinates, without solving: what [`score_at`] returns.
 #[derive(Debug, Clone)]
 pub struct Scored {
@@ -2360,8 +2025,6 @@ pub struct Scored {
     pub energy_built: f64,
     /// See [`Self::energy_built`].
     pub grad_inf_built: f64,
-    /// The softened clasps were restored to full stiffness, as the fold restores them.
-    pub retightened: bool,
 }
 
 impl Scored {
@@ -2373,7 +2036,7 @@ impl Scored {
 }
 
 /// The energy of `at` under the model the final solve of [`fold_plain`] minimizes: the same
-/// assembly, and the clasps at full stiffness when the fold retightens them. No coordinate
+/// assembly, with its clasps as the fold leaves them. No coordinate
 /// moves. Every model choice (clasps, cages, junction states) is the build's, as in a relax;
 /// `at` changes none.
 ///
@@ -2395,12 +2058,6 @@ pub fn score_at(
         )));
     }
     build_solve_model(case, flags, state)?;
-    let retightened = retightens(flags, state);
-    if retightened {
-        for t in case.model.terms.attached_mut() {
-            t.clear_weights();
-        }
-    }
     let eg = case.model.energy_gradient_full(at, false, true);
     let eg0 = case.model.energy_gradient_full(&case.pos_built, false, false);
     Ok(Scored {
@@ -2409,7 +2066,6 @@ pub fn score_at(
         terms: eg.terms.unwrap_or_default(),
         energy_built: eg0.energy,
         grad_inf_built: eg0.grad_inf(),
-        retightened,
     })
 }
 
@@ -2535,60 +2191,6 @@ where
     // Where the fold begins, for the gradient ratio's reference (`ratio_reference`).
     let start0 = start.clone();
 
-    // Staged rigid-body drive, ahead of every continuation: the reduced solve runs on a copy and
-    // returns coordinates only; its cage edges are the ones the stiffness continuation scales.
-    if flags.rigid_stage && quick {
-        state.quick_skipped.push("rigid stage");
-    }
-    if flags.rigid_stage && !quick {
-        let groups = crate::solve::junction::domain_groups(
-            &p0,
-            &case.segments,
-            &case.edges,
-            &case.edge_class,
-            true,
-        );
-        // Nucleotides of every loop still to travel: the attachment tiebreak applies to
-        // these, because a loop left loose absorbs its own cage pull.
-        let mut travelling: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-        for l in &case.open_loops {
-            for &(i, j) in &l.pairs {
-                travelling.insert(i);
-                travelling.insert(j);
-            }
-        }
-        let cage_edges: Vec<usize> =
-            case.cage.cage_edges.values().flat_map(|v| v.iter().copied()).collect();
-        let (pose_dom, pose_src) = crate::analysis::report::case_pose_domains(case);
-        let (staged, rep) = crate::solve::rigid::stage_positions(
-            &mut case.model,
-            &case.pairs,
-            &start,
-            flags.min_bp,
-            // No sequence-adjacent stack fusion: `groups` supplies the domain bodies.
-            false,
-            Some(&groups),
-            &case.edges,
-            &case.edge_class,
-            &travelling,
-            &cage_edges,
-            &flags.rigid_stage_schedule.scales(),
-            flags.rigid_stage_maxiter,
-            &pose_dom,
-            pose_src,
-        );
-        // The drive ran on a copy, so the relax below must see exactly the stiffnesses
-        // the assembly wrote. Asserted rather than trusted: a scaled cage surviving the
-        // handoff would make every metric after it describe a different model.
-        assert!(
-            rep.cage_k_drift == 0.0,
-            "rigid_stage changed the fold's own cage stiffness by {:.3e} pN/nm",
-            rep.cage_k_drift
-        );
-        start = staged;
-        state.rigid_stage = Some(rep);
-    }
-
     // ── domain-bend drive ──
     // Stacks and domains come from ONE list (helix_segments at min_bp, then domain_groups over
     // it), so a group index names the helix it is applied to.
@@ -2596,7 +2198,7 @@ where
         state.quick_skipped.push("domain-bend drive");
     }
     if flags.dom_bend && !quick {
-        let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
+        let segs = crate::solve::rigid::helix_segments(&case.pairs, MIN_BP);
         let groups =
             crate::solve::junction::domain_groups(&p0, &segs, &case.edges, &case.edge_class, true);
         let mut travelling: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
@@ -2611,16 +2213,8 @@ where
         // The pose is measured on the SOLVER's own partition here, not on the report's
         // travelled arcs: these are the bodies the drive rotates, so a stage's pose is a
         // pose of what moved.
-        let pose_dom = crate::analysis::report::solver_pose_domains(case, flags.min_bp);
-        let schedule = flags.dom_bend_schedule.scales();
-        // One rigid body per assembled copy, on top of its domains; copies are contiguous in the
-        // index range. Empty without an assembly.
-        let copies: Vec<Vec<usize>> = match &case.assembly {
-            Some(a) if flags.dom_bend_copy_domain && a.copies > 1 => {
-                (0..a.copies).map(|k| a.layout.range(k).collect()).collect()
-            }
-            _ => Vec::new(),
-        };
+        let pose_dom = crate::analysis::report::solver_pose_domains(case, MIN_BP);
+        let schedule = crate::solve::rigid::stage_scales();
         let Some((driven, rep)) = crate::solve::dombend::dombend_positions(
             &mut case.model,
             &segs,
@@ -2629,13 +2223,11 @@ where
             &case.edges,
             &case.edge_class,
             &travelling,
-            &copies,
             &cage_edges,
             &schedule,
-            flags.dom_bend_maxiter,
+            crate::solve::dombend::DOM_BEND_MAXITER,
             crate::solve::dombend::DOM_BEND_STAGE_BLOCK,
-            flags.dom_bend_stage_stall,
-            flags.dom_bend_precondition,
+            crate::solve::dombend::DOM_BEND_STAGE_STALL,
             &pose_dom,
             crate::analysis::report::PoseDomainSource::SolverDomains,
             &mut &mut *obs,
@@ -2648,7 +2240,7 @@ where
         if obs.on_checkpoint("rigid-body drive") == crate::solve::lbfgs::Control::Stop {
             return Ok(FoldOutcome::Cancelled { n_iter: 0, n_fev: 0 });
         }
-        // The drive ran on a copy; asserted, as for the staged drive.
+        // The drive ran on a copy of the model; asserted.
         assert!(
             rep.cage_k_drift == 0.0,
             "dom_bend changed the fold's own cage stiffness by {:.3e} pN/nm",
@@ -2658,29 +2250,10 @@ where
         state.dom_bend = Some(rep);
     }
 
-    // ── bending polish ──
-    // Between the reduced pre-solves and every continuation, and independent of both. Each
-    // stack keeps six rigid parameters, so junction and linker strain can relax.
-    if flags.bend_polish && quick {
-        state.quick_skipped.push("bend polish");
-    }
-    if flags.bend_polish && !quick {
-        let segs = crate::solve::rigid::helix_segments(&case.pairs, flags.min_bp);
-        let (polished, rep) = crate::solve::dombend::polish_positions(
-            &mut case.model,
-            &segs,
-            &start,
-            flags.bend_polish_maxiter,
-            flags.dom_bend_precondition,
-        )?;
-        start = polished;
-        state.bend_polish = Some(rep);
-    }
-
     // The pre-solves' result back on the ring: the copy whose own ring is lowest in energy,
     // rather than a mean of copies the drives moved apart. Not for a copy-less fold.
     if let Some((sym, mut rep)) = ring {
-        if state.rigid_stage.is_some() || state.dom_bend.is_some() || state.bend_polish.is_some() {
+        if state.dom_bend.is_some() {
             let mut best: Option<(usize, f64, Positions)> = None;
             for j in 0..sym.copies {
                 let cand = sym.ring_of_copy(&start, j);
@@ -2694,20 +2267,19 @@ where
                 start = cand;
             }
         }
-        ring_alike(case, flags, &sym, &start, &mut rep);
+        ring_alike(case, &sym, &start, &mut rep);
         case.model.symmetry = Some(sym);
         state.symmetry = Some(rep);
     }
 
     // Report and plan are held apart, not as one pair: the stage loop writes the report
     // while it reads the plan's edge list.
-    let cage_plan =
-        flags.kl_cage_ramp.then(|| cageramp::plan(case, &start, cageramp::CAGE_RAMP_TRIGGER_NM));
+    let cage_plan = Some(cageramp::plan(case, &start, cageramp::CAGE_RAMP_TRIGGER_NM));
     let mut ramp_report =
         cage_plan.as_ref().map(|p| cageramp::RampReport::new(p, cageramp::CAGE_RAMP_TRIGGER_NM));
     // The second continuation over the same stages: a retargeted duplex rest walks from its
     // built length to the A-form ideal; empty unless `aform` moved a rest past the rung band.
-    let rest = cageramp::rest_plan(case, &state.motif_brace.from_built);
+    let rest = cageramp::rest_plan(case);
     let cage_runs = cage_plan.as_ref().is_some_and(cageramp::RampPlan::runs);
     let cage_edges: &[usize] = cage_plan.as_ref().map_or(&[], |p| p.edges.as_slice());
     let mut rest_report = (rest.runs() && !quick).then(|| cageramp::RestReport {
@@ -2735,10 +2307,9 @@ where
         } else {
             Vec::new()
         };
-        // An assembly's stages run to convergence (`kl_cage_ramp_converge`): capped, where a
+        // An assembly's stages run to convergence : capped, where a
         // stage stopped depended on how far apart the copies started.
-        let converge =
-            flags.kl_cage_ramp_converge && case.assembly.as_ref().is_some_and(|a| a.copies > 1);
+        let converge = case.assembly.as_ref().is_some_and(|a| a.copies > 1);
         let stage_opt = cageramp::stage_options(converge);
         // Two independent schedules run over the union of their stages: one that has run out stops
         // moving, and neither indexes the other's length.
@@ -2802,65 +2373,6 @@ where
         }
         restore_continuation(case, cage_runs, cage_edges, &k0, &rest);
     }
-
-    // ── curvature wall continuation ──
-    // A design needing global reorganisation cannot do it against a rigid wall: soften by three
-    // decades, reorganise, restore by copy from the constant.
-    let mut curv_ramp: Vec<cvm::CurvRampStage> = Vec::new();
-    if quick {
-        if let Some(t) = case.model.terms.curvature.as_mut() {
-            t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
-            state.quick_skipped.push("curvature ramp");
-        }
-    } else if case.model.terms.curvature.is_some() {
-        let stage_opt = Options {
-            maxiter: cvm::CURV_RAMP_STAGE_MAXITER,
-            maxfun: cvm::CURV_RAMP_STAGE_MAXITER * 2,
-            ..Options::default()
-        };
-        for &scale in &cvm::CURV_RAMP_STAGES {
-            if let Some(t) = case.model.terms.curvature.as_mut() {
-                t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM * scale;
-            }
-            obs.on_phase("curvature ramp");
-            match crate::solve::elastic::relax_observed(
-                &mut case.model,
-                Some(&start),
-                &[],
-                None,
-                &stage_opt,
-                false,
-                obs,
-            ) {
-                Ok(crate::solve::elastic::RelaxOutcome::Completed(r)) => {
-                    curv_ramp.push(cvm::CurvRampStage {
-                        scale,
-                        n_iter: r.n_iter,
-                        energy: r.energy,
-                        termination: r.termination,
-                    });
-                    start = r.pos;
-                }
-                Ok(crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev }) => {
-                    if let Some(t) = case.model.terms.curvature.as_mut() {
-                        t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
-                    }
-                    return Ok(FoldOutcome::Cancelled { n_iter, n_fev });
-                }
-                Err(e) => {
-                    if let Some(t) = case.model.terms.curvature.as_mut() {
-                        t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
-                    }
-                    return Err(e);
-                }
-            }
-        }
-        if let Some(t) = case.model.terms.curvature.as_mut() {
-            t.e_ceil = cvm::CURV_WALL_CEIL_PN_NM;
-        }
-    }
-    let curv_ramp_ran = !curv_ramp.is_empty();
-    state.curvature_ramp = curv_ramp;
 
     // ── axis-bend continuation ──
     // As for the wall: soften three decades, let the structure travel, restore by copy from the
@@ -2954,57 +2466,6 @@ where
     let axis_ramp_ran = !axis_ramp.is_empty();
     state.axis_bend_ramp = axis_ramp;
 
-    // ── twist band continuation ──
-    // The band is narrowed onto the structure, not faded in, and restored by copy from the
-    // assembled band, so the final relax runs on the deposit edges.
-    let mut band_ramp: Vec<twm::TwistBandRampStage> = Vec::new();
-    if quick {
-        if let Some(full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
-            state.quick_skipped.push("twist-band ramp");
-            set_twist_band_width(case, &full, 1.0);
-        }
-    } else if let Some(band_full) = case.model.terms.twist.as_ref().and_then(|t| t.band) {
-        let stage_opt = Options {
-            maxiter: twm::TWIST_BAND_RAMP_STAGE_MAXITER,
-            maxfun: twm::TWIST_BAND_RAMP_STAGE_MAXITER * 2,
-            ..Options::default()
-        };
-        for &scale in &twm::TWIST_BAND_RAMP_WIDTHS {
-            set_twist_band_width(case, &band_full, scale);
-            obs.on_phase("twist-band ramp");
-            match crate::solve::elastic::relax_observed(
-                &mut case.model,
-                Some(&start),
-                &[],
-                None,
-                &stage_opt,
-                false,
-                obs,
-            ) {
-                Ok(crate::solve::elastic::RelaxOutcome::Completed(r)) => {
-                    band_ramp.push(twm::TwistBandRampStage {
-                        scale,
-                        n_iter: r.n_iter,
-                        energy: r.energy,
-                        termination: r.termination,
-                    });
-                    start = r.pos;
-                }
-                Ok(crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev }) => {
-                    set_twist_band_width(case, &band_full, 1.0);
-                    return Ok(FoldOutcome::Cancelled { n_iter, n_fev });
-                }
-                Err(e) => {
-                    set_twist_band_width(case, &band_full, 1.0);
-                    return Err(e);
-                }
-            }
-        }
-        set_twist_band_width(case, &band_full, 1.0);
-    }
-    let band_ramp_ran = !band_ramp.is_empty();
-    state.twist_band_ramp = band_ramp;
-
     let opt = Options {
         maxiter: flags.plain_maxiter,
         maxfun: flags.plain_maxiter * 2,
@@ -3033,21 +2494,16 @@ where
     if start_from.is_some()
         || ramp_report.as_ref().is_some_and(cageramp::RampReport::ran)
         || rest_report.is_some()
-        || curv_ramp_ran
         || axis_ramp_ran
-        || band_ramp_ran
-        || state.rigid_stage.is_some()
         || state.dom_bend.is_some()
-        || state.bend_polish.is_some()
     {
         (r.energy0, r.grad_norm0) = ratio_reference(case, &p0, &start0);
         r.stalled = r.is_stall();
     }
 
-    // ── curl polish: continue a stalled final relax with curl's exact gradient ──
-    // Descending the frozen-axis gradient, a relax stalls where that approximation is most of
-    // the gradient left. Only a stalled result is polished, so a converging run is untouched;
-    // a kept polish leaves curl exact for anything after it (the kicks included).
+    // ── curl polish: continue a stalled final relax with a consistent gradient ──
+    // Only a stalled result is polished, and only a term whose solve gradient approximates its
+    // energy's has anything to switch; no attached term has one, so the polish never runs.
     state.curl_polish = None;
     if flags.curl_polish {
         let eg0 = ratio_reference(case, &p0, &start0);
@@ -3123,7 +2579,7 @@ where
                     for x in &mut q {
                         let (radius, phase) = rng.box_muller();
                         // (sigma * radius) * phase: the association the kicks were validated with.
-                        *x += flags.stall_kick_nm * radius * phase;
+                        *x += STALL_KICK_NM * radius * phase;
                     }
                     q
                 })
@@ -3160,34 +2616,6 @@ where
                 r = r2;
             }
         }
-    }
-
-    // ── clasp retightening: the conformer was chosen soft; mature it at full stiffness ──
-    if retightens(flags, state) {
-        let fold = ClaspFold { energy: r.energy, grad_ratio: r.grad_ratio(), n_iter: r.n_iter };
-        for t in case.model.terms.attached_mut() {
-            t.clear_weights();
-        }
-        obs.on_phase("clasp retightening");
-        r = match crate::solve::elastic::relax_observed(
-            &mut case.model,
-            Some(&r.pos),
-            &[],
-            None,
-            &opt,
-            false,
-            obs,
-        )? {
-            crate::solve::elastic::RelaxOutcome::Completed(r2) => *r2,
-            crate::solve::elastic::RelaxOutcome::Cancelled { n_iter, n_fev } => {
-                return Ok(FoldOutcome::Cancelled { n_iter, n_fev })
-            }
-        };
-        // Measured against the built geometry under the full model, like every staged solve,
-        // so `grad_ratio` describes the whole fold.
-        (r.energy0, r.grad_norm0) = ratio_reference(case, &p0, &start0);
-        r.stalled = r.is_stall();
-        state.clasp_fold = Some(fold);
     }
 
     case.model.symmetry = None;
@@ -3298,7 +2726,6 @@ fn ring_refusal(a: &crate::model::assembly::AssemblyPlan) -> Option<String> {
 /// takes: the gradient asymmetry there, and its cause where the fold knows it.
 fn ring_alike(
     case: &RelaxationCase,
-    flags: &Flags,
     sym: &crate::solve::symmetry::CyclicSymmetry,
     start: &Positions,
     rep: &mut crate::solve::symmetry::SymmetryReport,
@@ -3306,15 +2733,6 @@ fn ring_alike(
     // An evaluation on a clone: the case's own model is not touched before the solve.
     let eg = case.model.clone().energy_gradient_full(start, false, false);
     rep.gradient_asymmetry = sym.gradient_asymmetry(&eg.grad);
-    // The one term known to depend on orientation in space: each crossover read about a shaft
-    // fixed at build prices a copy turned onto another's place differently from that copy.
-    if !rep.alike() && case.model.terms.propeller.is_some() && !flags.propeller_live_shaft {
-        rep.cause = Some(
-            "the propeller term reads each crossover about a shaft fixed in space at build \
-             (propeller_live_shaft = false)"
-                .to_string(),
-        );
-    }
 }
 
 /// End both continuations: cage stiffness back to its assembled values, retargeted duplex
@@ -3337,16 +2755,6 @@ fn restore_continuation(
     }
     if rest.runs() {
         cageramp::set_rest_fraction(&mut case.model, rest, 1.0);
-    }
-}
-
-/// Widen the twist band to `scale` times its assembled half-widths, wall stiffness
-/// untouched. `scale = 1.0` writes the assembled edges back exactly rather than dividing
-/// a widened pair back down.
-fn set_twist_band_width(case: &mut RelaxationCase, full: &twm::TwistBand, scale: f64) {
-    if let Some(b) = case.model.terms.twist.as_mut().and_then(|t| t.band.as_mut()) {
-        b.under = full.under * scale;
-        b.over = full.over * scale;
     }
 }
 
@@ -3410,13 +2818,9 @@ fn clasp_stems(case: &RelaxationCase, flags: &Flags) -> (Vec<String>, Vec<bool>)
         .as_ref()
         .map(|a| a.joins.iter().map(|j| j.key.as_str()).collect())
         .unwrap_or_default();
-    let found = crate::model::clasp::clasps(
-        &case.kissing_loops,
-        &case.pos_built,
-        &joined,
-        flags.clasp_joins,
-        |k| case.unrestrained_loops.contains_key(k),
-    );
+    let found = crate::model::clasp::clasps(&case.kissing_loops, &case.pos_built, &joined, |k| {
+        case.unrestrained_loops.contains_key(k)
+    });
     let keys = found.iter().map(|k| k.key.clone()).collect();
     (keys, crate::model::clasp::stems(case.pos_built.len(), &case.segments, &found))
 }

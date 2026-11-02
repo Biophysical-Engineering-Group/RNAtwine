@@ -475,15 +475,6 @@ pub fn verify_against_geometry(
         .collect()
 }
 
-/// [`verify_against_geometry`] with `closed_tol_nm = 0.15`, `target_nm = 1.0222`.
-#[must_use]
-pub fn verify_against_geometry_default(
-    kls: &[KissingLoop],
-    pos_nm: &Positions,
-) -> Vec<KlGeometryRow> {
-    verify_against_geometry(kls, pos_nm, 0.15, KL_TARGET_NM)
-}
-
 /// Bracket layers used for pseudoknots in the dot-bracket string, in the order they're
 /// assigned. Round brackets are nested secondary structure and are deliberately excluded.
 pub const PK_BRACKETS: [(char, char); 9] = [

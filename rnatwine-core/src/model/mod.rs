@@ -5,7 +5,6 @@ pub mod build;
 // Declared up front so concurrent porting tracks never contend over this file.
 pub mod aform;
 pub mod akl_motif;
-pub mod aptamer_motif;
 pub mod arm_swing;
 pub mod assembly;
 pub mod bending;
@@ -28,7 +27,6 @@ pub mod loop_roles;
 pub mod motif_check;
 pub mod motif_lock;
 pub mod motif_rest;
-pub mod motifseam;
 pub mod reference;
 pub mod stacking;
 pub mod strands;

@@ -134,7 +134,7 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     let dat = a_design();
     let mut changed = Flags::adopted();
     changed.curl_scale = 1.0;
-    changed.capsules = false;
+    changed.twist_scale = 2.0;
     let s = solve(&dat, &changed, None);
 
     let out = dir.join("edited.relaxed.dat");
@@ -146,7 +146,7 @@ fn a_relaxed_dat_written_from_edited_flags_says_so_and_still_parses() {
     let side = rnatwine_run::provenance::dat_provenance_path(&out);
     let decl = std::fs::read_to_string(&side).expect("the provenance sidecar must exist");
     assert!(decl.contains("NON-ADOPTED"), "the run does not declare itself: {decl}");
-    assert!(decl.contains("curl_scale") && decl.contains("capsules"), "{decl}");
+    assert!(decl.contains("curl_scale") && decl.contains("twist_scale"), "{decl}");
 
     // And the configuration itself stays standard: no comment in the header.
     for (i, line) in text.lines().take(3).enumerate() {
@@ -230,10 +230,8 @@ fn a_parameter_set_saved_by_the_app_is_one_the_cli_can_load() {
     // `Config::load` is exactly what `rnatwine relax --config` calls.
     let dir = scratch();
     let mut f = Flags::adopted();
-    f.capsules = false;
-    f.capsule_chain_local = false;
     f.k_stack_scale = 0.2;
-    f.kl_fixture_k = Some(5.0e4);
+    f.kl_stem_k = Some(5.0e4);
 
     let p = dir.join("params.toml");
     std::fs::write(&p, knobs::to_config_toml(&f)).expect("write");

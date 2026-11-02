@@ -38,17 +38,6 @@ impl Image {
         n as f64 / (self.width as f64 * self.height as f64)
     }
 
-    /// Count pixels whose color is within `tol` of `want` in every channel.
-    #[must_use]
-    pub fn count_near(&self, want: [u8; 3], tol: u8) -> usize {
-        self.rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|px| (0..3).all(|k| px[k].abs_diff(want[k]) <= tol))
-            .count()
-    }
-
     /// Bounding box of non-background pixels, as `(x0, y0, x1, y1)` inclusive.
     #[must_use]
     pub fn ink_bounds(&self, background: [u8; 3], tol: u8) -> Option<(u32, u32, u32, u32)> {
