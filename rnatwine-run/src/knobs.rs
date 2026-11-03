@@ -565,6 +565,14 @@ pub fn knobs() -> Vec<Knob> {
             changes_the_case: true,
         },
         Knob {
+            spec: spec("assembly_bent_start"),
+            group: G::Assembly,
+            kind: Kind::Bool,
+            unit: "",
+            provenance: P::Measured,
+            changes_the_case: true,
+        },
+        Knob {
             spec: spec("assembly_strain_report"),
             group: G::Assembly,
             kind: Kind::Bool,

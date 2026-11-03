@@ -343,7 +343,8 @@ n)`, keeping the fit's centroid-to-centroid chord across the axis; the rise is n
 carries it to the run. `session::belt_radius` maps the flags (a set radius wins over
 `assembly_belt_chord`). `session::solve_ring_starts` relaxes `RingStart::BeltFit`, then
 `BeltChord` unless `chord_is_fit` (within `BELT_CHORD_SKIP_FRAC`, 1 %) or there is no belt,
-then `Ring`, keeping the lowest final energy; `Solved::ring_starts` holds every start's
+then `Ring`, then (with `assembly_bent_start`) `Bent`, keeping the lowest final energy;
+`Solved::ring_starts` holds every start's
 energy, the kept one and both radii, and `ring_scan` writes them per size.
 
 ### `model/helixfit.rs`: coarse duplex fitting

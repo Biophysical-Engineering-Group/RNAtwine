@@ -303,6 +303,12 @@ impl crate::solve::Term for AxisBendTerm {
         self.accumulate(pos, grad)
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for w in &self.windows {
+            out.push(w.pairs[..w.n_bp].iter().flat_map(|&(a, b)| [a, b]).collect());
+        }
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }

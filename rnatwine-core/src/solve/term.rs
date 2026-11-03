@@ -32,6 +32,13 @@ pub trait Term: std::fmt::Debug + Send {
     /// as `Box::new(self.clone())`.
     fn box_clone(&self) -> Box<dyn Term>;
 
+    /// The groups of sites this term's energy reads together at `pos`, for the Hessian's
+    /// sparsity pattern ([`crate::solve::hessian`]): every two sites of a group may be coupled,
+    /// and no two sites outside a common group are. A contact term gives the pairs within its
+    /// cutoff and its list's skin. A superset is safe; a missing pair makes the coloured
+    /// Hessian wrong in that entry.
+    fn couplings(&mut self, pos: &Positions, out: &mut Vec<Vec<usize>>);
+
     /// Switch a term whose descent gradient approximates its energy's to the exact one, or
     /// back: the curl polish ([`crate::pipeline`]). Returns whether that changed anything, false
     /// for a term without such a mode.
@@ -71,6 +78,9 @@ mod tests {
             let x = pos.row(0)[0];
             grad[0] = self.k * x;
             0.5 * self.k * x * x
+        }
+        fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+            out.push(vec![0]);
         }
         fn box_clone(&self) -> Box<dyn Term> {
             Box::new(self.clone())

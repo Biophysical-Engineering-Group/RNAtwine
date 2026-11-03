@@ -949,6 +949,9 @@ pub struct RelaxResult {
     pub stalled: bool,
     /// Per-vertex energy at the final structure, when asked for.
     pub per_vertex_energy: Option<Vec<f64>>,
+    /// The exact-Hessian preconditioner's record ([`crate::solve::precond`]); `None` when the
+    /// solve had none.
+    pub precond: Option<crate::solve::lbfgs::PrecondStats>,
 }
 
 impl RelaxResult {
@@ -1129,6 +1132,27 @@ where
         .flat_map(|&i| (0..3).map(move |c| i * 3 + c))
         .fold(0.0_f64, |m, k| m.max(eg0.grad[k].abs()));
 
+    // The exact-Hessian preconditioner on the free sites (`solve::precond`), on the schedule
+    // of `opt.precondition`.
+    let mut map = vec![None; n];
+    for (k, &i) in free.iter().enumerate() {
+        map[i] = Some(k);
+    }
+    let base = pos.clone();
+    let free_pc = free.clone();
+    let mut pc = crate::solve::precond::ModelPrecond::new(
+        crate::solve::hessian::PatternSource::of(model),
+        crate::solve::precond::SiteMap::Free(map),
+        free.len(),
+        Box::new(move |x: &[f64]| {
+            let mut p = base.clone();
+            for (k, &i) in free_pc.iter().enumerate() {
+                p.set_row(i, [x[k * 3], x[k * 3 + 1], x[k * 3 + 2]]);
+            }
+            p
+        }),
+    );
+
     // Scatter the free coordinates into a full position array, leaving the fixed
     // rows at their held values.
     let mut work = pos.clone();
@@ -1143,8 +1167,9 @@ where
             }
             seen.rows().collect()
         };
+        let pc_ref: &mut dyn crate::solve::lbfgs::Preconditioner = &mut pc;
         model.with_evaluator(|eval| {
-            crate::solve::lbfgs::minimize_shaped(
+            crate::solve::lbfgs::minimize_preconditioned(
                 |x: &[f64], g: &mut [f64]| {
                     for (k, &i) in free_ref.iter().enumerate() {
                         work_ref.set_row(i, [x[k * 3], x[k * 3 + 1], x[k * 3 + 2]]);
@@ -1161,6 +1186,7 @@ where
                 opt,
                 obs,
                 Some(&mut shape),
+                Some(pc_ref),
             )
         })
     };
@@ -1202,6 +1228,17 @@ where
     let x0 = sym.copy0(pos);
     let mut work = pos.clone();
     sym.expand(&x0, &mut work);
+    // The preconditioner over copy 0's sites: every model site is its copy-0 image's.
+    let mut full_pc = pos.clone();
+    let mut pc = crate::solve::precond::ModelPrecond::new(
+        crate::solve::hessian::PatternSource::of(model),
+        crate::solve::precond::SiteMap::Copy0 { copy_nt: sym.copy_nt },
+        sym.copy_nt,
+        Box::new(move |x: &[f64]| {
+            sym.expand(x, &mut full_pc);
+            full_pc.clone()
+        }),
+    );
     let eg0 = model.energy_gradient_full(&work, false, false);
     let (energy0, grad_norm0) = (eg0.energy, eg0.grad_inf());
     let res = {
@@ -1214,8 +1251,9 @@ where
             sym.expand(x, &mut full);
             full.rows().collect()
         };
+        let pc_ref: &mut dyn crate::solve::lbfgs::Preconditioner = &mut pc;
         model.with_evaluator(|eval| {
-            crate::solve::lbfgs::minimize_shaped(
+            crate::solve::lbfgs::minimize_preconditioned(
                 |x: &[f64], g: &mut [f64]| {
                     sym.expand(x, work_ref);
                     let out = eval(work_ref);
@@ -1226,6 +1264,7 @@ where
                 opt,
                 &mut seen,
                 Some(&mut shape),
+                Some(pc_ref),
             )
         })
     };
@@ -1290,10 +1329,7 @@ fn relax_result(
     // `termination`'s stationary-point reclassification needs both.
     let ok = eg.energy.is_finite();
     let msg = res.exit.message();
-    let hit_cap = {
-        let up = msg.to_uppercase();
-        up.contains("ITERATION") && up.contains("LIMIT")
-    };
+    let hit_cap = crate::analysis::report::hit_iteration_cap(msg);
     let termination = crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_norm));
     let mut out = RelaxResult {
         ok,
@@ -1308,6 +1344,7 @@ fn relax_result(
         termination,
         stalled: false,
         per_vertex_energy: eg.per_vertex,
+        precond: res.precond.clone(),
     };
     out.stalled = out.is_stall();
     out

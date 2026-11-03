@@ -6,6 +6,28 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Bent-copy start, exact-Hessian preconditioned solver, negative-curvature check and thermal
+  spread (refactor step R5).**
+  - *Start* (`assembly_bent_start`, on): a chain or ring whose joins repeat every `p` copies is
+    started from the open chain of `3p + 1` copies with the same joins, relaxed first. A chain
+    starts as copies of that chain's bent middle unit along its screw, at seven turns (the
+    short chain's own and -1.5 to +1.5 degrees a unit), each relaxed and the lowest kept (the
+    starts relax several at once, each serial, within the thread cap; same result); a
+    ring's search adds the bent unit's belt as a fourth start. Lattices, copies cut from
+    several designs, junction pivots and join lists with no repeat start as before, with a
+    notice. `model::bent_start`, `session::solve_bent_starts`.
+  - *Solver*: from iteration 20,000 with |g| at or below 1 pN, L-BFGS starts its two-loop
+    recursion from the inverse of the Hessian made positive definite (`L |D| L'` of the
+    coloured finite-difference Hessian plus a 1e-4 pN/nm ridge, rebuilt every 200 iterations;
+    `solve::hessian`, `solve::sparse_ldlt`, `solve::precond`). New stop: the Newton decrement
+    at or below 0.1 kT, confirmed by the energy and the gradient (`converged_newton`). The shape
+    stop no longer ends a relax; it stays for the domain-bend drive. Every term declares its
+    coupled sites (`Term::couplings`). New dependency: `faer` 0.24.4 (sparse LDL^T).
+  - *After the final stage*: the lowest modes by shift-invert Lanczos; a mode below -1e-3
+    pN/nm is escaped along (at most three times), and the harmonic RMSF per nucleotide at 310 K
+    is printed, written to `<out>.rmsf.csv` and to the `--pdb` B-factor column as RMSF in A (a
+    REMARK says it is not a B-factor; 999.99 marks a nucleotide the spread does not determine)
+    (`solve::modes`).
 - **The agent skill is for any coding agent.** It moved from `.claude/skills/rnatwine/` to
   `skills/rnatwine/` (`SKILL.md` and `scripts/rnatwine_tools.py`), and a root `AGENTS.md` points
   agents to it with the build, test and reporting rules. `.claude/skills/rnatwine/SKILL.md` is a

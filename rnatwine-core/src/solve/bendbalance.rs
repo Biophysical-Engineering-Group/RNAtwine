@@ -373,6 +373,14 @@ impl crate::solve::Term for BendBalanceTerm {
         e
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for st in &self.sites {
+            let ((p1a, p1b), (q1a, q1b)) = st.a1;
+            let ((p2a, p2b), (q2a, q2b)) = st.a2;
+            out.push(vec![p1a, p1b, q1a, q1b, p2a, p2b, q2a, q2b]);
+        }
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }

@@ -1736,7 +1736,7 @@ fn relax(
             s,
         )?);
     }
-    let solved = session::solve_with_progress_from(
+    let mut solved = session::solve_with_progress_from(
         &files,
         &flags,
         refs.as_ref(),
@@ -1746,6 +1746,32 @@ fn relax(
     )?;
 
     print_report(&files.name, &solved.report, &solved.case.strands, solved.build_s, solved.solve_s);
+    if let Some(c) = &solved.state.curvature {
+        println!("curvature         {}", c.line());
+    }
+    let spread = match session::thermal_spread(&mut solved) {
+        Ok((sp, secs)) => {
+            print_spread(
+                &sp,
+                secs,
+                solved.case.assembly.as_ref().and_then(|a| a.layout.uniform_len()),
+            );
+            Some(sp)
+        }
+        Err(e) => {
+            println!("thermal spread    not computed: {e}");
+            None
+        }
+    };
+    if let (Some(sp), Some(out)) = (&spread, save.or(pdb).or(write_dat)) {
+        let csv = out.with_extension("rmsf.csv");
+        session::write_spread_csv(
+            &csv,
+            sp,
+            solved.case.assembly.as_ref().and_then(|a| a.layout.uniform_len()),
+        )?;
+        println!("thermal spread    per nucleotide in {}", csv.display());
+    }
     if let Some(l) = &start_line {
         println!(
             "{l}; RMS from the built geometry {:.6} nm",
@@ -1817,6 +1843,14 @@ fn relax(
     if let Some(p) = pdb {
         let e = session::export_pdb(&files, &solved.case, &solved.pos, &solved.flags, p)?;
         println!("\nPDB export ({})", p.display());
+        if let Some(sp) = &spread {
+            let marked = session::set_pdb_rmsf_column(p, sp)?;
+            println!(
+                "  B-factor column: harmonic RMSF in A (not a B-factor); {marked} of {} nucleotides marked {:.2}, not determined",
+                sp.rmsf_nm.len(),
+                session::PDB_RMSF_SENTINEL_A
+            );
+        }
         if source_numbering {
             print_source_numbering(p, &files.dat, assembly.as_ref(), &solved.case, &solved.pos)?;
         }
@@ -2888,6 +2922,10 @@ fn termination_caveat(t: &str, stalled: bool) -> String {
             rnatwine_core::model::Termination::STALL_CAVEAT
         ),
         "abnormal" => "   [ABNORMAL — suspect whatever the energy says]".to_string(),
+        "converged_newton" => {
+            "   [converged — the Newton decrement under the exact Hessian is at most 0.1 kT]"
+                .to_string()
+        }
         _ => "   [unrecognized label]".to_string(),
     }
 }
@@ -3712,6 +3750,31 @@ fn join_line(
 /// the shortest run that averages out one pair's own tilt without spanning a bend.
 const STEM_AXIS_BP: usize = 3;
 
+/// The thermal spread's summary: RMSF quantiles, per copy for an assembly, and the found modes.
+fn print_spread(sp: &rnatwine_core::solve::modes::Spread, secs: f64, copy_nt: Option<usize>) {
+    let q = |v: &[f64]| -> (f64, f64, f64, f64) {
+        let mut s = v.to_vec();
+        s.sort_by(f64::total_cmp);
+        (s[0], s[s.len() / 2], s[(s.len() * 9) / 10], s[s.len() - 1])
+    };
+    let (lo, med, p90, hi) = q(&sp.rmsf_nm);
+    let count = |c: char| sp.modes.iter().filter(|m| m.1 == c).count();
+    println!(
+        "thermal spread    harmonic RMSF at 310 K, nm: min {lo:.3}, median {med:.3}, p90 {p90:.3}, max {hi:.3}   [{} lowest modes found: {} rigid, {} negative, {} undetermined (below {:.0e} pN/nm) left out, {} kept; {} nucleotides undetermined; {secs:.1} s]",
+        sp.modes.len(),
+        count('r'),
+        count('-'),
+        count('0'),
+        rnatwine_core::solve::modes::SPREAD_FLOOR_PN_NM,
+        count('+'),
+        sp.undetermined.iter().filter(|&&u| u).count()
+    );
+    if let Some(c) = copy_nt.filter(|&c| c > 0 && sp.rmsf_nm.len() > c) {
+        let per: Vec<String> = sp.rmsf_nm.chunks(c).map(|ch| format!("{:.2}", q(ch).1)).collect();
+        println!("                  median per copy, nm: {}", per.join(" "));
+    }
+}
+
 fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f64, solve_s: f64) {
     println!("design            {}  ({} nt)", name, r.n_nt);
     if !strands.is_single() {
@@ -3737,6 +3800,9 @@ fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f6
         termination_caveat(r.termination.as_str(), r.stalled)
     );
     println!("iterations        {}", r.n_iter);
+    if let Some(s) = &r.solver {
+        println!("solver            {s}");
+    }
     println!(
         "gradient          |g|_inf {:.2e} pN   [converged at or below {:.0e} pN]",
         r.grad_inf_pn,

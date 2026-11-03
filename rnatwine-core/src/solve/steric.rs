@@ -158,6 +158,12 @@ impl Term for StericTerm {
         }
     }
 
+    fn couplings(&mut self, pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        // The pair list holds every pair within the cutoff and its skin.
+        self.refresh(pos);
+        out.extend(self.list.iter().map(|&(i, j)| vec![i, j]));
+    }
+
     fn box_clone(&self) -> Box<dyn Term> {
         Box::new(self.clone())
     }

@@ -239,6 +239,11 @@ pub struct Flags {
     /// size (`model::assembly::chord_radius_nm`) instead of the fit's own radius, when the
     /// belt starts alone. The ring-start search relaxes this start whatever the flag says.
     pub assembly_belt_chord: bool,
+    /// Start an assembly whose joins repeat one pattern from a relaxed short chain of the same
+    /// joins (`model::bent_start`): an open chain as copies of its bent middle unit along its
+    /// screw, a ring on the belt about that screw's axis (a fourth start of the ring-start
+    /// search, or the belt itself when it starts alone). ON by default.
+    pub assembly_bent_start: bool,
     /// FORCE the plain A-form duplex register on every synthesised join. Off by default:
     /// the register is then chosen by arm type (an inverted palindromic cap - shorter
     /// flank 5' - takes the duplex; a coaxial 180 cap and a unique couple take the
@@ -305,6 +310,7 @@ impl Default for Flags {
             assembly_expand: true,
             assembly_belt: true,
             assembly_belt_chord: false,
+            assembly_bent_start: true,
             assembly_join_duplex: false,
             assembly_facing_offset_nm: None,
             assembly_symmetric: true,
@@ -1149,6 +1155,28 @@ pub static FLAGS: &[FlagSpec] = &[
              skips it when the chord radius is within 1 % of the fit's. This flag picks the \
              radius only when the belt starts alone (assembly_expand off). The fit's rise is not part of the chord kept, \
              as the belt has none.",
+        ),
+    },
+    FlagSpec {
+        name: "assembly_bent_start",
+        get: |f| FlagValue::Bool(f.assembly_bent_start),
+        set: |f, v| v.boolean().map(|x| f.assembly_bent_start = x),
+        help: "model::bent_start - start a repeated chain or ring from the bent middle unit of a \
+               relaxed short chain of the same joins, placed along its screw or on its belt",
+        note: Some(
+            "ON by default (2026-11-03). For a join list that repeats every p copies (an open \
+             chain longer than 3p + 1 copies, or a ring of three or more units), the open chain \
+             of 3p + 1 copies with the same joins is relaxed first; the screw from its middle \
+             unit (copies p .. 2p) to the next is the long chain's own. A chain then starts as \
+             copies of that bent unit along the screw, at seven turns (its own and -1.5 to +1.5 \
+             degrees a unit), each relaxed and the lowest kept; a ring as those copies on the \
+             belt about the screw's axis, which the ring-start search relaxes as a fourth start \
+             (kept when lowest) and a belt started alone (assembly_expand off) takes in place of \
+             the drawn copy's. The model, its rests and every term stay the drawn design's. \
+             Measured on the 23-copy LZB13 chain (plain solver): E 5378.996 from the -1.0 degree \
+             start against 5378.673 from the drawn start, in 1202 s against 2736 s. A lattice, \
+             copies cut from several designs, junction pivots or no repeat start as before, \
+             with a notice.",
         ),
     },
     FlagSpec {

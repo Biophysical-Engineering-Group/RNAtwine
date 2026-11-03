@@ -159,7 +159,7 @@ fn the_lowest_start_is_kept_and_the_spread_reads_highest_less_lowest() {
         ring_formed: (4, 4),
         ring_clashes: 0,
         ring_start: "flags",
-        start_energies: [None; 3],
+        start_energies: [None; 4],
         radii_nm: None,
         chain_energy: 9.5,
         chain_termination: "converged".into(),
@@ -260,7 +260,7 @@ fn each_chain_is_relaxed_from_every_start_and_the_lowest_kept() {
 #[test]
 fn a_closure_that_is_no_strain_is_flagged_and_tied_ring_starts_are_named() {
     let st = |from: &str, energy| ChainStart { from: from.into(), energy };
-    let row = |closure: f64, starts: Vec<ChainStart>, energies: [Option<f64>; 3]| ScanRow {
+    let row = |closure: f64, starts: Vec<ChainStart>, energies: [Option<f64>; 4]| ScanRow {
         size: 5,
         ring_energy: 10.0 + closure,
         ring_termination: "converged".into(),
@@ -279,7 +279,7 @@ fn a_closure_that_is_no_strain_is_flagged_and_tied_ring_starts_are_named() {
         chain_fit_pn_nm: None,
         wall_s: 1.0,
     };
-    let distinct = [Some(20.0), Some(25.0), Some(30.0)];
+    let distinct = [Some(20.0), Some(25.0), Some(30.0), None];
     // A sound closure: positive, the chain's starts within it, no tie.
     let ok = row(8.0, vec![st("own", 10.0), st("ring", 11.0)], distinct);
     assert!(ok.closure_flags().is_empty() && ok.ring_starts_tied().is_empty());
@@ -292,7 +292,8 @@ fn a_closure_that_is_no_strain_is_flagged_and_tied_ring_starts_are_named() {
     assert!(w[0].contains("is negative") && w[1].contains("spread 3.00"), "{w:?}");
     // Two starts within a tenth of kT of the lowest are one set; a third further off is not.
     let tie = crate::session::RING_START_TIE_PN_NM;
-    let tied = row(8.0, vec![st("own", 10.0)], [Some(20.0), Some(20.0 + 0.5 * tie), Some(21.0)]);
+    let tied =
+        row(8.0, vec![st("own", 10.0)], [Some(20.0), Some(20.0 + 0.5 * tie), Some(21.0), None]);
     assert_eq!(tied.ring_starts_tied(), vec!["belt-fit", "belt-chord"]);
     assert!(warnings(std::slice::from_ref(&tied))[0].contains("are tied"));
     let text = csv(&[bad, tied]);

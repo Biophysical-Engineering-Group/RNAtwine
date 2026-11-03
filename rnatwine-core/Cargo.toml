@@ -16,6 +16,8 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 # Run configs are TOML (`configs/adopted.toml`'s schema); a hand-rolled reader
 # would be a second dialect.
 toml.workspace = true
+# The preconditioner's sparse LDL^T factorisation (solve::sparse_ldlt); the workspace pins it.
+faer.workspace = true
 
 [dev-dependencies]
 rnatwine-fixture = { path = "../rnatwine-fixture" }

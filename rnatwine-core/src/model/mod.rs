@@ -8,6 +8,7 @@ pub mod akl_motif;
 pub mod arm_swing;
 pub mod assembly;
 pub mod bending;
+pub mod bent_start;
 pub mod bkl_motif;
 pub mod cell_seat;
 pub mod clasp;

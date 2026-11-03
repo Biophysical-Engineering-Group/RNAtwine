@@ -173,6 +173,7 @@ fn the_kl_formed_denominator_excludes_an_unpaired_kl() {
         termination: Termination::Converged,
         stalled: false,
         per_vertex_energy: None,
+        precond: None,
     };
     let r = crate::analysis::report::check(
         &f.half,
@@ -211,6 +212,7 @@ fn a_half_declared_entry_the_dot_bracket_pairs_is_reported_as_partner_in_structu
         termination: Termination::Converged,
         stalled: false,
         per_vertex_energy: None,
+        precond: None,
     };
     let r = crate::analysis::report::check(
         &f.half,

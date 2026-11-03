@@ -119,6 +119,9 @@ fn seam_is_nick(s: &stk::CoaxialSeam, strands: &crate::model::strands::Strands) 
 /// Caller-owned: passed in explicitly so re-assembling onto a fresh record can't double-restrain the model.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AssemblyState {
+    /// The final stage's negative-curvature check ([`crate::solve::modes`]); `None` before the
+    /// final stage or without the preconditioned schedule.
+    pub curvature: Option<crate::solve::modes::CurvatureCheck>,
     /// Coaxial junction restraints appended.
     pub coaxial_added: bool,
     /// Released loops' cross-loop coupling removed ([`crate::model::kl_release::mask`]).
@@ -2618,6 +2621,26 @@ where
         }
     }
 
+    // ── negative-curvature check (solve::modes): the final crossover stage's end (`xo_final`),
+    // escaped along any mode of clearly negative curvature, each sign relaxed and the lower
+    // kept. The stages before it hand their end to the next stage, which relaxes it again ──
+    if flags.xo_final && opt.precondition.is_some() {
+        if case.model.symmetry.is_some() {
+            state.curvature = Some(crate::solve::modes::CurvatureCheck {
+                skipped: Some(
+                    "a symmetric ring: an escape would break the symmetry it is solved in".into(),
+                ),
+                ..Default::default()
+            });
+        } else {
+            obs.on_phase("negative-curvature check");
+            match curvature_check(case, &mut r, &opt, obs)? {
+                Some(c) => state.curvature = Some(c),
+                None => return Ok(FoldOutcome::Cancelled { n_iter: r.n_iter, n_fev: r.n_fev }),
+            }
+        }
+    }
+
     case.model.symmetry = None;
     let clash45 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.45).len();
     let clash60 = report::clashes_with(&r.pos, &case.pairs, report::MIN_CHAIN_SEP, 0.60).len();
@@ -2666,6 +2689,107 @@ where
 /// the gradient where the fold began, `start`, instead; where that is a minimum too, the record
 /// says the ratio measures nothing ([`crate::solve::elastic::RelaxResult::ratio_measures`]). The
 /// energy is the built geometry's either way.
+/// The negative-curvature check of a relaxed `r` ([`crate::solve::modes`]): the lowest modes
+/// at its end; along the most negative one, a step of [`crate::solve::modes::ESCAPE_STEP_NM`]
+/// each way, each relaxed (preconditioned from its first iteration at or below
+/// [`crate::solve::lbfgs::PRECOND_GRAD_ON_PN`], the gate of its Newton stop too), the lower
+/// kept when it
+/// is more than 0.1 kT below `r`; again from there, at most
+/// [`crate::solve::modes::MAX_ESCAPES`] times. `None` when a relax was cancelled.
+fn curvature_check<O>(
+    case: &mut RelaxationCase,
+    r: &mut crate::solve::elastic::RelaxResult,
+    opt: &Options,
+    obs: &mut O,
+) -> Result<Option<crate::solve::modes::CurvatureCheck>>
+where
+    O: crate::solve::lbfgs::Observer + ?Sized,
+{
+    use crate::solve::modes::{
+        lowest_modes, negative_modes, Escape, CHECK_MODES, ESCAPE_STEP_NM, MAX_ESCAPES,
+    };
+    let t0 = std::time::Instant::now();
+    let mut out = crate::solve::modes::CurvatureCheck::default();
+    let escape_opt = Options {
+        precondition: Some(crate::solve::lbfgs::Precondition {
+            from_iter: 0,
+            ..crate::solve::lbfgs::Precondition::ADOPTED
+        }),
+        ..*opt
+    };
+    for round in 0..=MAX_ESCAPES {
+        let (h, fev) = crate::solve::hessian::model_hessian(&mut case.model, &r.pos);
+        out.n_fev += fev;
+        let modes = match lowest_modes(&h, CHECK_MODES) {
+            Ok((m, _)) => m,
+            Err(e) => {
+                out.skipped = Some(format!("the Hessian could not be factorised ({e:?})"));
+                break;
+            }
+        };
+        out.lowest = modes.iter().map(|m| m.lambda).collect();
+        let neg = negative_modes(&modes);
+        out.n_negative = neg.len();
+        let Some(m) = neg.first().copied().cloned() else { break };
+        if round == MAX_ESCAPES {
+            break;
+        }
+        let n = r.pos.len();
+        let peak = (0..n)
+            .map(|i| {
+                (m.vector[3 * i].powi(2)
+                    + m.vector[3 * i + 1].powi(2)
+                    + m.vector[3 * i + 2].powi(2))
+                .sqrt()
+            })
+            .fold(0.0_f64, f64::max);
+        let alpha = ESCAPE_STEP_NM / peak.max(1e-12);
+        let mut tried: Vec<(i8, crate::solve::elastic::RelaxResult)> = Vec::new();
+        for sign in [1i8, -1] {
+            let mut x = r.pos.clone();
+            for (k, v) in x.as_mut_slice().iter_mut().enumerate() {
+                *v += f64::from(sign) * alpha * m.vector[k];
+            }
+            match crate::solve::elastic::relax_observed(
+                &mut case.model,
+                Some(&x),
+                &[],
+                None,
+                &escape_opt,
+                false,
+                obs,
+            )? {
+                crate::solve::elastic::RelaxOutcome::Completed(x) => tried.push((sign, *x)),
+                crate::solve::elastic::RelaxOutcome::Cancelled { .. } => return Ok(None),
+            }
+        }
+        let e_before = r.energy;
+        let best = tried
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1 .1.energy.total_cmp(&b.1 .1.energy))
+            .map(|(k, _)| k);
+        // Kept only for a gain above the convergence target: below it the start is converged
+        // as it is, and its own stop label stands.
+        let kept =
+            best.filter(|&k| tried[k].1.energy < e_before - crate::solve::lbfgs::NEWTON_STOP_PN_NM);
+        out.escapes.push(Escape {
+            lambda: m.lambda,
+            energy_before: e_before,
+            energy_plus: tried[0].1.energy,
+            energy_minus: tried[1].1.energy,
+            kept: kept.map(|k| tried[k].0),
+        });
+        let Some(k) = kept else { break };
+        let (_, mut r2) = tried.swap_remove(k);
+        (r2.energy0, r2.grad_norm0) = (r.energy0, r.grad_norm0);
+        r2.stalled = r2.is_stall();
+        *r = r2;
+    }
+    out.wall_s = t0.elapsed().as_secs_f64();
+    Ok(Some(out))
+}
+
 fn ratio_reference(case: &mut RelaxationCase, p0: &Positions, start: &Positions) -> (f64, f64) {
     let eg0 = case.model.energy_gradient_full(p0, false, false);
     let g0 = eg0.grad_inf();

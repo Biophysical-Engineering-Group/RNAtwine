@@ -157,9 +157,9 @@ fn a_constant_that_agrees_passes_and_one_that_would_change_behaviour_raises() {
 
 #[test]
 fn the_in_scope_flag_count_matches_the_contract() {
-    // 40 flags in scope and 45 names refused as out of scope; the removed flags are fixed
+    // 41 flags in scope and 45 names refused as out of scope; the removed flags are fixed
     // values, not flags, and no name is in two of the four tables.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 85);
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 86);
     assert_eq!(REMOVED_FLAGS.len(), 92);
     let mut seen = std::collections::BTreeSet::new();
     let names = FLAGS
@@ -228,7 +228,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 40, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 41, "the in-scope flag count moved");
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     // A field added to `Flags` but forgotten in `to_toml_table` would make
     // saved runs silently drop it.
     let t = Flags::adopted().to_toml_table();
-    assert_eq!(t.len(), 40, "rendered {} keys; all 40 flags render unconditionally", t.len());
+    assert_eq!(t.len(), 41, "rendered {} keys; all 41 flags render unconditionally", t.len());
 }
 
 #[test]

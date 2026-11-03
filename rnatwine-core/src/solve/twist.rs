@@ -654,6 +654,17 @@ impl crate::solve::Term for TwistTerm {
         self.accumulate(pos, grad)
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for (idx, s) in self.steps.iter().enumerate() {
+            let mut g = vec![s.0, s.1, s.2, s.3];
+            if self.axis == TwistAxis::OneTurn {
+                let (lo, hi) = self.chords[idx];
+                g.extend([lo.0, lo.1, hi.0, hi.1]);
+            }
+            out.push(g);
+        }
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }

@@ -130,6 +130,7 @@ pub fn scene_at(
         termination: rnatwine_core::model::Termination::Converged,
         stalled: false,
         per_vertex_energy: eg.per_vertex.clone(),
+        precond: None,
     };
     let report = check(&case, &relax, None, CheckOptions::default());
     let mut scene = build_scene(
@@ -194,6 +195,7 @@ pub fn load_built_with_positions(
         // Not a minimiser exit, so not a stall either.
         stalled: false,
         per_vertex_energy: eg.per_vertex.clone(),
+        precond: None,
     };
     let report = check(&case, &relax, None, CheckOptions::default());
     let scene = build_scene(

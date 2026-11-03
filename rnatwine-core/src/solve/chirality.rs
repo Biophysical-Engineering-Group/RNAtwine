@@ -215,6 +215,10 @@ impl crate::solve::Term for ChiralityTerm {
         self.accumulate(pos, grad)
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        out.extend(self.quads.iter().map(|q| q.to_vec()));
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }

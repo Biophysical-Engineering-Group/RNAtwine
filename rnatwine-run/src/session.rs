@@ -222,6 +222,9 @@ pub enum RingStart {
     BeltChord,
     /// The ring construction about the copy's smallest principal axis (`assembly_expand`).
     Ring,
+    /// The belt of a relaxed short chain's bent middle unit about its screw's axis
+    /// (`assembly_bent_start`, `model::bent_start`).
+    Bent,
 }
 
 impl RingStart {
@@ -232,6 +235,7 @@ impl RingStart {
             Self::BeltFit => "belt-fit",
             Self::BeltChord => "belt-chord",
             Self::Ring => "ring",
+            Self::Bent => "bent-belt",
         }
     }
 
@@ -242,6 +246,7 @@ impl RingStart {
             Self::BeltFit => "belt at the join fit's radius",
             Self::BeltChord => "belt at the chord radius",
             Self::Ring => "ring about the copy's principal axis",
+            Self::Bent => "belt of the short chain's bent copy",
         }
     }
 
@@ -249,9 +254,12 @@ impl RingStart {
     #[must_use]
     pub fn alone(self) -> &'static str {
         match self {
-            Self::BeltFit => "assembly_expand = false",
-            Self::BeltChord => "assembly_expand = false, assembly_belt_chord = true",
+            Self::BeltFit => "assembly_expand = false, assembly_bent_start = false",
+            Self::BeltChord => {
+                "assembly_expand = false, assembly_belt_chord = true, assembly_bent_start = false"
+            }
             Self::Ring => "assembly_belt = false",
+            Self::Bent => "assembly_expand = false",
         }
     }
 }
@@ -3138,6 +3146,312 @@ pub fn solve_blocking_spec(
     start_from: Option<&rnatwine_core::geom::Positions>,
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
+    // The bent-copy start: a chain or ring whose joins repeat starts from a relaxed short chain
+    // of the same joins. A chain, or a belt started alone, takes it here; the ring-start search
+    // relaxes it as one more start. Any other assembly starts as before, and says why.
+    let mut bent_notes = Vec::new();
+    if let (BuildSpec::Assembled(spec), None, true) = (build, start_from, flags.assembly_bent_start)
+    {
+        use rnatwine_core::model::bent_start::{repeat_pattern, Pattern};
+        let pattern = repeat_pattern(spec);
+        let searched = flags.assembly_belt && flags.assembly_expand && ring_of_three_or_more(spec);
+        let alone = match pattern {
+            Pattern::Chain { period } => Ok((period, false)),
+            Pattern::Ring { period } if period > 1 => Ok((period, true)),
+            Pattern::Ring { .. } if searched => Err(None),
+            Pattern::Ring { period } if flags.assembly_belt => Ok((period, true)),
+            Pattern::Ring { .. } => Err(Some(
+                "the ring starts from the ring construction (assembly_belt off)".to_string(),
+            )),
+            Pattern::Other(why) => Err(Some(why)),
+        };
+        match alone {
+            Ok((period, ring)) => match bent_start(files, flags, spec, period, ring, wiring)? {
+                None => return Ok(None),
+                Some(Ok((starts, note, secs))) => {
+                    return solve_bent_starts(
+                        files, flags, reference, build, spec, period, starts, note, secs, wiring,
+                    );
+                }
+                Some(Err(why)) => bent_notes.push(format!("bent-copy start not used: {why}")),
+            },
+            Err(Some(why)) => bent_notes.push(format!("bent-copy start not used: {why}")),
+            Err(None) => {}
+        }
+    }
+    let out = solve_blocking_spec_placed(files, flags, reference, build, start_from, wiring)?;
+    Ok(out.map(|s| if bent_notes.is_empty() { s } else { with_notices(s, bent_notes) }))
+}
+
+/// Each bent-copy start relaxed, the lowest final energy kept: a chain's turn scan
+/// ([`rnatwine_core::model::bent_start::TURN_SCAN_DEG`]), a ring's one belt. Starts within
+/// [`RING_START_TIE_PN_NM`] of the lowest are tied and the first in search order is kept. The
+/// notice lists every start's turn, final energy, final interior turn and wall time; the kept
+/// solve's time is the short chain's and the starts' wall together. The starts relax several
+/// at once, each serial on its own thread, at most the run's thread cap
+/// ([`rnatwine_core::solve::pool::thread_cap`]); the result does not depend on how many.
+#[allow(clippy::too_many_arguments)]
+fn solve_bent_starts(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    spec: &AssemblySpec,
+    period: usize,
+    starts: Vec<(f64, f64, Positions)>,
+    note: String,
+    short_s: f64,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    use rnatwine_core::model::bent_start::interior_turn;
+    let copy_nt = starts.first().map_or(0, |s| s.2.len() / spec.copies.max(1));
+    let n = starts.len();
+    // The starts are independent solves: several at once, each serial on its own thread, at
+    // most the run's thread cap (half the cores without one). A solve's result does not depend
+    // on its threads, so neither does the kept start.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let workers =
+        rnatwine_core::solve::pool::thread_cap().unwrap_or((cores / 2).max(1)).clamp(1, n.max(1));
+    let cancels: Vec<Arc<AtomicBool>> = (0..n).map(|_| Arc::new(AtomicBool::new(false))).collect();
+    let (txs, rxs): (Vec<_>, Vec<_>) = (0..n).map(|_| mpsc::channel::<Progress>()).unzip();
+    let previews: Vec<Arc<Mutex<Option<Vec<f64>>>>> =
+        (0..n).map(|_| Arc::new(Mutex::new(None))).collect();
+    let counters: Vec<Arc<AtomicUsize>> = (0..n).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+    let lives: Vec<Arc<Mutex<Live>>> =
+        (0..n).map(|_| Arc::new(Mutex::new(Live::default()))).collect();
+    let status: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
+    let next = AtomicUsize::new(0);
+    #[allow(clippy::type_complexity)]
+    let results: Vec<Mutex<Option<(Result<Option<Solved>>, f64)>>> =
+        (0..n).map(|_| Mutex::new(None)).collect();
+    let t_all = std::time::Instant::now();
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| {
+                rnatwine_core::solve::pool::set_serial_on_this_thread(workers > 1);
+                loop {
+                    let k = next.fetch_add(1, Ordering::SeqCst);
+                    if k >= n {
+                        break;
+                    }
+                    status[k].store(1, Ordering::SeqCst);
+                    let t0 = std::time::Instant::now();
+                    let w = wiring
+                        .map(|_| (&txs[k], &cancels[k], &previews[k], &counters[k], &lives[k]));
+                    let out =
+                        solve_blocking_spec(files, flags, reference, build, Some(&starts[k].2), w);
+                    if let Ok(mut r) = results[k].lock() {
+                        *r = Some((out, t0.elapsed().as_secs_f64()));
+                    }
+                    status[k].store(2, Ordering::SeqCst);
+                }
+            });
+        }
+        // The monitor: the run's Cancel reaches every start, and the progress shown is the
+        // lowest-numbered start's still relaxing.
+        if let Some((tx, cancel, _, _, live)) = wiring {
+            loop {
+                let st: Vec<usize> = status.iter().map(|s| s.load(Ordering::SeqCst)).collect();
+                if st.iter().all(|&x| x == 2) {
+                    break;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    cancels.iter().for_each(|c| c.store(true, Ordering::Relaxed));
+                }
+                let focus = st.iter().position(|&x| x == 1);
+                for (k, rx) in rxs.iter().enumerate() {
+                    let mut last = None;
+                    while let Ok(m) = rx.try_recv() {
+                        last = Some(m);
+                    }
+                    if let (Some(m), Some(f)) = (last, focus) {
+                        if k == f {
+                            let _ = tx.send(m);
+                        }
+                    }
+                }
+                if let Ok(mut l) = live.lock() {
+                    l.phase = format!(
+                        "bent-copy starts: {} of {n} relaxed, {workers} at once",
+                        st.iter().filter(|&&x| x == 2).count()
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    });
+    let wall_all = t_all.elapsed().as_secs_f64();
+    let mut solved: Vec<(f64, f64, Solved, f64)> = Vec::new();
+    let mut words = Vec::new();
+    for (k, (delta, turn, _)) in starts.iter().enumerate() {
+        let got = results[k].lock().ok().and_then(|mut r| r.take());
+        let Some((out, wall)) = got else { return Ok(None) };
+        let Some(s) = out? else { return Ok(None) };
+        let end = interior_turn(&s.pos, copy_nt, period)
+            .map_or(String::new(), |(m, sd)| format!(", ends at {m:.2} ± {sd:.2} degrees"));
+        words.push(format!("turn {turn:.2} ({delta:+.1}) E {:.6}{end}, {wall:.0} s", s.energy));
+        solved.push((*delta, *turn, s, wall));
+    }
+    let Some(lowest) = solved.iter().map(|x| x.2.energy).min_by(f64::total_cmp) else {
+        return Ok(None);
+    };
+    let tied: Vec<usize> = (0..solved.len())
+        .filter(|&k| solved[k].2.energy - lowest <= RING_START_TIE_PN_NM)
+        .collect();
+    let kept = tied[0];
+    let total: f64 = short_s + wall_all;
+    let n = solved.len();
+    let (_, turn, mut s, _) = solved.swap_remove(kept);
+    s.solve_s = total;
+    let line = if n == 1 {
+        format!("{note}; relaxed: {}", words.join("; "))
+    } else {
+        format!(
+            "{note}; {n} starts relaxed, {workers} at once in {wall_all:.0} s: {}; kept the turn \
+             {turn:.2} start, the lowest final energy{}",
+            words.join("; "),
+            if tied.len() > 1 {
+                format!(
+                    " ({} starts within {RING_START_TIE_PN_NM:.2} pN·nm, 0.1 kT, of it: the first \
+                     in search order is kept)",
+                    tied.len()
+                )
+            } else {
+                String::new()
+            }
+        )
+    };
+    Ok(Some(with_notices(s, vec![line])))
+}
+
+/// Short chains relaxed in this process, by design, joins and flags: positions and energy.
+static SHORT_CHAINS: Mutex<Vec<(String, Positions, f64)>> = Mutex::new(Vec::new());
+
+/// A relaxed short chain's positions and energy.
+struct ShortChain {
+    pos: Positions,
+    energy: f64,
+}
+
+/// The bent-copy start (`assembly_bent_start`, [`rnatwine_core::model::bent_start`]): the
+/// open chain of `3 p + 1` copies with `spec`'s joins relaxed under `flags`, and
+/// `spec.copies` copies placed from its bent middle unit: along its screw for a chain, once
+/// for each turn of the scan ([`rnatwine_core::model::bent_start::TURN_SCAN_DEG`]); on the belt
+/// about the screw's axis for a ring (at [`belt_radius`]; its closure sets the turn, so there is
+/// no scan). Returns the starts (offset, turn, positions), the notice and the short chain's
+/// wall time; `Some(Err)` says why there is none; `None` is a cancelled solve.
+#[allow(clippy::type_complexity)]
+fn bent_start(
+    files: &DesignFiles,
+    flags: &Flags,
+    spec: &AssemblySpec,
+    period: usize,
+    ring: bool,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<std::result::Result<(Vec<(f64, f64, Positions)>, String, f64), String>>> {
+    use rnatwine_core::model::bent_start as bs;
+    let short = bs::short_chain_spec(spec, period);
+    if let Some((_, _, _, _, live)) = wiring {
+        if let Ok(mut l) = live.lock() {
+            l.phase = format!("bent-copy start: the {}-copy chain", short.copies);
+        }
+    }
+    let t0 = std::time::Instant::now();
+    // The same short chain serves every size of a ring scan: relaxed once per design, joins
+    // and flags in a process.
+    let key = format!("{files:?}|{short:?}|{flags:?}");
+    let cached = SHORT_CHAINS
+        .lock()
+        .ok()
+        .and_then(|c| c.iter().find(|e| e.0 == key).map(|e| (e.1.clone(), e.2)));
+    let (pos, energy, reused) = match cached {
+        Some((p, e)) => (p, e, true),
+        None => {
+            let Some(s) = solve_blocking_spec(
+                files,
+                flags,
+                None,
+                &BuildSpec::Assembled(&short),
+                None,
+                wiring,
+            )?
+            else {
+                return Ok(None);
+            };
+            if let Ok(mut c) = SHORT_CHAINS.lock() {
+                c.push((key, s.pos.clone(), s.energy));
+            }
+            (s.pos, s.energy, false)
+        }
+    };
+    let secs = t0.elapsed().as_secs_f64();
+    let s = ShortChain { pos, energy };
+    let copy_nt = s.pos.len() / short.copies;
+    if copy_nt == 0 || copy_nt * short.copies != s.pos.len() {
+        return Ok(Some(Err(format!(
+            "the short chain's {} sites do not split into {} copies",
+            s.pos.len(),
+            short.copies
+        ))));
+    }
+    let b = bs::bent_unit(&s.pos, copy_nt, period);
+    let mut starts = Vec::new();
+    if ring {
+        let Some(pos) = bs::place(&b, spec.copies, true, belt_radius(flags)) else {
+            return Ok(Some(Err("the short chain's screw gives no belt".to_string())));
+        };
+        starts.push((0.0, 360.0 / spec.copies.div_ceil(period) as f64, pos));
+    } else {
+        for delta in bs::TURN_SCAN_DEG {
+            let Some(t) = b.turned(delta) else {
+                return Ok(Some(Err("the short chain's screw has no turn".to_string())));
+            };
+            if let Some(pos) = bs::place(&t, spec.copies, false, belt_radius(flags)) {
+                starts.push((delta, t.turn_deg, pos));
+            }
+        }
+    }
+    let unit = if period == 1 { "copy".to_string() } else { format!("{period}-copy unit") };
+    let placed = if ring {
+        format!(
+            "{} of them on the belt about its screw's axis, 360/{} degrees apart",
+            spec.copies.div_ceil(period),
+            spec.copies.div_ceil(period)
+        )
+    } else {
+        format!(
+            "{} of them along its screw, turned {} degrees more a unit",
+            spec.copies.div_ceil(period),
+            bs::TURN_SCAN_DEG.map(|d| format!("{d:+.1}")).join(", ")
+        )
+    };
+    let note = format!(
+        "bent-copy start: the {}-copy chain of the same joins {} (E {:.6} \
+         pN·nm), its middle {unit} turned {:.2} degrees and moved {:.3} nm along the axis to the \
+         next; {placed}",
+        short.copies,
+        if reused {
+            "relaxed earlier in this process".to_string()
+        } else {
+            format!("relaxed in {secs:.1} s")
+        },
+        s.energy,
+        b.turn_deg,
+        b.rise_nm
+    );
+    Ok(Some(Ok((starts, note, secs))))
+}
+
+/// [`solve_blocking_spec`] past the bent-copy start: the facing, ring-start and junction-state
+/// searches, then the staged solve.
+fn solve_blocking_spec_placed(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    start_from: Option<&rnatwine_core::geom::Positions>,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
     // A facing dimer's offset is chosen by relaxing from each and keeping the lowest final
     // energy. A supplied start replaces the placement, so there is nothing to choose.
     if let BuildSpec::Assembled(spec) = build {
@@ -3484,20 +3798,28 @@ fn solve_ring_starts(
     wiring: Option<Wiring<'_>>,
 ) -> Result<Option<Solved>> {
     use rnatwine_core::model::assembly::{chord_is_fit, BELT_CHORD_SKIP_FRAC};
+    let classic = Flags { assembly_bent_start: false, ..flags.clone() };
     let flags_for = |start: RingStart| match start {
         RingStart::BeltFit => {
-            Flags { assembly_expand: false, assembly_belt_chord: false, ..flags.clone() }
+            Flags { assembly_expand: false, assembly_belt_chord: false, ..classic.clone() }
         }
         RingStart::BeltChord => {
-            Flags { assembly_expand: false, assembly_belt_chord: true, ..flags.clone() }
+            Flags { assembly_expand: false, assembly_belt_chord: true, ..classic.clone() }
         }
-        RingStart::Ring => Flags { assembly_belt: false, ..flags.clone() },
+        RingStart::Ring => Flags { assembly_belt: false, ..classic.clone() },
+        RingStart::Bent => {
+            Flags { assembly_expand: false, assembly_belt_chord: false, ..flags.clone() }
+        }
     };
+    let mut starts = vec![RingStart::BeltFit, RingStart::BeltChord, RingStart::Ring];
+    if flags.assembly_bent_start {
+        starts.push(RingStart::Bent);
+    }
     let mut solved: Vec<(RingStart, Solved)> = Vec::new();
     let mut tried: Vec<(RingStart, Option<f64>)> = Vec::new();
     let mut words = Vec::new();
     let mut radii_nm: Option<(f64, f64)> = None;
-    for start in [RingStart::BeltFit, RingStart::BeltChord, RingStart::Ring] {
+    for start in starts {
         if start == RingStart::BeltChord {
             let skip = match radii_nm {
                 None => Some("the copies give no belt".to_string()),
@@ -3797,6 +4119,7 @@ pub fn score(
         termination: rnatwine_core::model::Termination::Abnormal,
         stalled: false,
         per_vertex_energy: None,
+        precond: None,
     };
     let report = check(&case, &relax, None, CheckOptions::default());
     Ok(ScoredRun {
@@ -4262,6 +4585,105 @@ impl<T> PerGeometry<T> {
 /// `flags` is required - pass `Flags::adopted()` when exporting unsolved coordinates,
 /// since the written file's `REMARK 250` records name the parameter set used. The records
 /// after them name each kissing loop's family (`provenance::kl_lines`).
+/// The harmonic thermal spread of `s` on its final model at its relaxed positions
+/// ([`rnatwine_core::solve::modes::thermal_spread`]), with its wall time, s.
+pub fn thermal_spread(s: &mut Solved) -> Result<(rnatwine_core::solve::modes::Spread, f64)> {
+    let t0 = std::time::Instant::now();
+    s.case.model.symmetry = None;
+    let (h, _) = rnatwine_core::solve::hessian::model_hessian(&mut s.case.model, &s.pos);
+    let spread = rnatwine_core::solve::modes::thermal_spread(&h, &s.pos)
+        .map_err(|e| anyhow::anyhow!("the thermal spread's factorisation failed: {e:?}"))?;
+    Ok((spread, t0.elapsed().as_secs_f64()))
+}
+
+/// The PDB B-factor column's value that marks a nucleotide whose RMSF it does not hold: one
+/// the spread does not determine ([`rnatwine_core::solve::modes::Spread::undetermined`]), or
+/// one whose RMSF reaches the column's width (100 nm). Also the column's largest value.
+pub const PDB_RMSF_SENTINEL_A: f64 = 999.99;
+
+/// The per-nucleotide thermal spread as CSV: nucleotide, copy, RMSF (nm and A), and whether the
+/// spread determines it (`undetermined` 1: it carries a share of a mode left out).
+pub fn write_spread_csv(
+    path: &Path,
+    spread: &rnatwine_core::solve::modes::Spread,
+    copy_nt: Option<usize>,
+) -> Result<()> {
+    let mut out = String::from("nt,copy,rmsf_nm,rmsf_a,undetermined\n");
+    for (i, r) in spread.rmsf_nm.iter().enumerate() {
+        let copy = copy_nt.map_or(0, |c| i / c.max(1));
+        let u = u8::from(spread.undetermined.get(i).copied().unwrap_or(false));
+        out.push_str(&format!("{i},{copy},{r:.6},{:.3},{u}\n", 10.0 * r));
+    }
+    std::fs::write(path, out).with_context(|| format!("writing {}", path.display()))
+}
+
+/// The B-factor column of the PDB at `path` set to each nucleotide's harmonic RMSF in A
+/// (residues in the order written are the nucleotides in order), with a REMARK saying it is not
+/// a B-factor. [`PDB_RMSF_SENTINEL_A`] marks an undetermined nucleotide and one beyond the
+/// column. Returns the nucleotides so marked.
+pub fn set_pdb_rmsf_column(
+    path: &Path,
+    spread: &rnatwine_core::solve::modes::Spread,
+) -> Result<usize> {
+    let rmsf_nm = &spread.rmsf_nm;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut out = String::with_capacity(text.len() + 200);
+    let mut residue: Option<String> = None;
+    let mut k: usize = 0;
+    let mut capped = std::collections::BTreeSet::new();
+    let mut remark_done = false;
+    for line in text.lines() {
+        let is_atom = line.starts_with("ATOM  ") || line.starts_with("HETATM");
+        if is_atom && !remark_done {
+            out.push_str(
+                "REMARK   3 B-FACTOR COLUMN: HARMONIC RMSF AT 310 K IN ANGSTROM, NOT A B-FACTOR\n",
+            );
+            out.push_str(&format!(
+                "REMARK   3 {PDB_RMSF_SENTINEL_A:.2}: NOT DETERMINED (A LOOSE MODE BELOW 1E-4 PN/NM, OR RMSF >= 100 NM)\n"
+            ));
+            remark_done = true;
+        }
+        if is_atom && line.len() >= 66 {
+            let key = line[17..27].to_string();
+            if residue.as_ref() != Some(&key) {
+                if residue.is_some() {
+                    k += 1;
+                }
+                residue = Some(key);
+            }
+            let Some(&r) = rmsf_nm.get(k) else {
+                anyhow::bail!(
+                    "{} has more residues than the {} nucleotides",
+                    path.display(),
+                    rmsf_nm.len()
+                );
+            };
+            let mut b = 10.0 * r;
+            if b >= PDB_RMSF_SENTINEL_A || spread.undetermined.get(k).copied().unwrap_or(false) {
+                b = PDB_RMSF_SENTINEL_A;
+                capped.insert(k);
+            }
+            out.push_str(&line[..60]);
+            out.push_str(&format!("{b:6.2}"));
+            out.push_str(&line[66..]);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if residue.is_some() && k + 1 != rmsf_nm.len() {
+        anyhow::bail!(
+            "{} has {} residues for {} nucleotides",
+            path.display(),
+            k + 1,
+            rmsf_nm.len()
+        );
+    }
+    std::fs::write(path, out).with_context(|| format!("writing {}", path.display()))?;
+    Ok(capped.len())
+}
+
 pub fn export_pdb(
     files: &DesignFiles,
     case: &RelaxationCase,

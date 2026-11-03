@@ -48,15 +48,22 @@ Every `relax` prints a report. A result is these four lines together, never ener
 | report line | meaning |
 |---|---|
 | `energy` | elastic energy, pN·nm; comparable only between runs of the same design under the same model (flags) |
-| `grad ratio` | **the convergence test: below 6e-5 is converged.** The `termination` label (`converged`, `iteration_cap`, `settled`, `abnormal`) is unreliable on its own: `abnormal` often appears on converged runs, a run can say `converged` and still stall, and `settled` (the shape moved < 0.025 nm over the last 20000 iterations, from 100k on) is not a minimum |
+| `grad ratio` | **the convergence test: below 6e-5 is converged.** The `termination` label (`converged`, `converged_newton`, `iteration_cap`, `settled`, `abnormal`) is unreliable on its own: `abnormal` often appears on converged runs, a run can say `converged` and still stall, and `settled` (the shape moved < 0.025 nm over the last 20000 iterations, from 100k on) is not a minimum. `converged_newton` (long solves: past 20,000 iterations, with \|g\| at or below 1 pN, the exact-Hessian preconditioner's Newton decrement is at most 0.1 kT) is converged; the `solver` line names the stop |
 | `hard clashes` | nucleotide contacts closer than 0.45 nm (`close contacts` counts 0.45–0.60 nm) |
 | `KL formed` | kissing loops closed / total. A twist-register test, not a distance test: the per-loop lines give each loop's gap and twist error |
 
 Other useful lines are `term energies` (which terms carry the strain), `final stage` (see
 below), `clasps`, `loop roles` and `RMSD from built`. For assemblies there is also the
 `assembly` block: placement, per-join gaps, per-copy strain, the `junction states:` list with
-`<- kept`, and the `facing offsets relaxed` / `ring starts relaxed` lines naming the start that
-was kept.
+`<- kept`, and the `facing offsets relaxed` / `ring starts relaxed` / `bent-copy start` lines
+naming the start that was kept.
+
+After the final stage two more lines: `curvature` (the lowest Hessian modes at the end; along
+a negative one the solve steps off and keeps the step only when 0.1 kT lower) and `thermal
+spread` (harmonic RMSF per nucleotide at 310 K, written to `<out>.rmsf.csv`). With `--pdb` the
+B-factor column holds that RMSF in A, NOT a B-factor (a REMARK says so), and 999.99 marks a
+nucleotide the spread does not determine. Along a long chain's soft modes the RMSF is several
+nm: read it as a guide to which parts are loose, not as a prediction.
 
 For an assembly of identical copies, the `symmetry` line says how it was solved.
 `solved as a Cn ring` gives the axis and the `gradient asymmetry` at the start, which is near
@@ -157,10 +164,11 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   relaxes the config's join layout as a ring and as an open chain of each size. It prints the
   closure strain (`E_ring - E_chain`, also per copy and in kT). Each ring is the best of the
   ring starts below (the `start` column, and the CSV adds each start's energy and both radii).
-  Each chain is relaxed from several starts and the lowest kept: its own placement, the ring
-  opened at each join, and chains cut from the rings one copy larger and smaller (the `from`
+  Each chain is relaxed from several starts and the lowest kept: its own placement (the
+  bent-copy start below, where the joins repeat), the ring opened at each join, and chains cut from the rings one copy larger and smaller (the `from`
   column, and `spread` over the starts). Every ring is relaxed first, and a ring of alike
-  copies gives one start of each kind, so a size takes about six to eight relaxes. After the
+  copies gives one start of each kind, so a size takes about six to eight relaxes, and six more where the chain takes the bent-copy
+  start's seven turns. After the
   table it prints the chains' line fit (`mu`, `b`, residuals) and the closure against the
   fitted chain. Several sizes within about 1 kT per copy of the lowest is the expected result,
   since the experiments show a distribution of ring sizes too. Report the set of near-equal
@@ -174,8 +182,16 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
 - **A dimer joined to itself through one loop both ways** is placed facing and relaxed from
   three offsets, and the lowest final energy is kept. That is three relaxes, and
   `--set assembly_facing_offset_nm=4` fixes the offset when you need one run.
+- **A chain or ring whose joins repeat** (every `p` copies) starts from a short chain of
+  `3p + 1` copies with the same joins, relaxed first (`assembly_bent_start`, on). A chain is
+  placed as copies of that chain's bent middle copy along its screw at seven turns (its own
+  and -1.5 to +1.5 degrees a copy, 0.5 apart), each relaxed and the lowest kept; the
+  `bent-copy start` line lists each start's energy and final turn. That is seven relaxes,
+  several at once within the thread cap. Lattices, copies cut from several designs and joins
+  with no repeat start from the drawing, with a notice. A kept start at either end of the scan
+  (-1.5 or +1.5) may mean the best turn lies beyond it: say so.
 - **A ring of three or more copies joined alike** (copy k to copy k + 1 all round) has three
-  symmetric starts:
+  symmetric starts, and a fourth from the bent copy above (a belt of it, kept only when lowest):
   - a flat belt about the join's own screw axis at the join fit's radius (`assembly_belt`),
     each copy keeping the orientation its join gives it
   - the same belt at the radius that keeps the fit's copy-to-copy distance,
@@ -307,8 +323,9 @@ rnatwine relax tile.dat --set twist_scale=1.2 --set curl_scale=0.1 --save-config
 `configs/adopted.toml` documents every default with its reason. `CHANGELOG.md` says when a
 default moved, and energies from before a move are incomparable with energies after it.
 Examples are the propeller shaft read from the current coordinates, the symmetric ring and
-belt defaults above, the converged ramp and stiff joined loops, the `"ask"` loop rule, and the
-third ring start. Unknown, retired or contradictory flags are
+belt defaults above, the converged ramp and stiff joined loops, the `"ask"` loop rule, the
+third ring start, and the bent-copy start with the exact-Hessian solver (2026-11: open chains
+relax lower than before, so ring-scan closure energies from before it are underestimates). Unknown, retired or contradictory flags are
 refused at load with the reason, so read it rather than working around it. When testing a
 change, run it on several designs and judge by the fit to experimental structures, clashes
 and convergence.

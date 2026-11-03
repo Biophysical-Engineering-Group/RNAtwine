@@ -1790,3 +1790,35 @@ fn the_brace_set_ignores_join_order_and_copy_labels_and_is_ring_symmetric() {
     }
     eprintln!("p8c ring3 labels: {} brace edge(s)", b0.len());
 }
+
+#[test]
+fn the_pdb_b_column_holds_the_rmsf_in_angstrom_and_marks_the_undetermined() {
+    let d = scratch("rmsf_column");
+    let pdb = d.join("three.pdb");
+    let atom = |serial: usize, res: usize| {
+        format!(
+            "ATOM  {serial:5}  P     G A{res:4}    {:8.3}{:8.3}{:8.3}  1.00  0.00           P",
+            serial as f64, 0.0, 0.0
+        )
+    };
+    let lines = [atom(1, 1), atom(2, 1), atom(3, 2), atom(4, 3)];
+    std::fs::write(&pdb, format!("HEADER    TEST\n{}\nEND\n", lines.join("\n"))).expect("write");
+    let spread = rnatwine_core::solve::modes::Spread {
+        rmsf_nm: vec![0.123, 0.2, 150.0],
+        modes: Vec::new(),
+        undetermined: vec![false, true, false],
+    };
+    let marked = set_pdb_rmsf_column(&pdb, &spread).expect("column");
+    assert_eq!(marked, 2);
+    let text = std::fs::read_to_string(&pdb).expect("read");
+    assert!(text.contains("NOT A B-FACTOR"), "{text}");
+    let b: Vec<&str> =
+        text.lines().filter(|l| l.starts_with("ATOM")).map(|l| l[60..66].trim()).collect();
+    assert_eq!(b, ["1.23", "1.23", "999.99", "999.99"]);
+    let csv = d.join("three.rmsf.csv");
+    write_spread_csv(&csv, &spread, None).expect("csv");
+    let rows: Vec<String> =
+        std::fs::read_to_string(&csv).expect("read").lines().map(str::to_string).collect();
+    assert_eq!(rows[0], "nt,copy,rmsf_nm,rmsf_a,undetermined");
+    assert_eq!(rows[2], "1,0,0.200000,2.000,1");
+}

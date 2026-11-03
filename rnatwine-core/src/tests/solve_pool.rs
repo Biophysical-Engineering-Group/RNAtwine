@@ -25,6 +25,10 @@ impl Term for Probe {
         }
         e * self.calls as f64
     }
+    fn couplings(&mut self, pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        // Each site's energy reads that site alone.
+        out.extend((0..pos.len()).map(|i| vec![i]));
+    }
     fn box_clone(&self) -> Box<dyn Term> {
         Box::new(self.clone())
     }

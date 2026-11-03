@@ -647,6 +647,7 @@ pub fn relax_dombend_q_observed(
                 termination: crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_inf)),
                 stalled: false,
                 per_vertex_energy: None,
+                precond: None,
             },
             x,
         ))
@@ -1120,6 +1121,7 @@ fn run_stage(
             termination,
             stalled: exit == StageExit::Stalled,
             per_vertex_energy: None,
+            precond: None,
         };
         Some(StageRun { res, q, exit, rate_first, rate_last, trace })
     })

@@ -634,6 +634,39 @@ pub struct KlSplit {
     pub travelled_total: usize,
 }
 
+/// The stop that ended a preconditioned solve and the preconditioner's record, in one line.
+#[must_use]
+pub fn solver_line(r: &RelaxResult, p: &crate::solve::lbfgs::PrecondStats) -> String {
+    let stop = if r.message.contains("NEWTON") {
+        "the Newton decrement (0.1 kT)"
+    } else if r.message.contains("PROJECTED GRADIENT") {
+        "the gradient stop"
+    } else if r.message.contains("ITERATIONS") {
+        "the iteration ceiling, NOT converged"
+    } else if r.message.contains("RELATIVE REDUCTION") {
+        "the function test"
+    } else if r.message.contains("EVALUATIONS") {
+        "the evaluation ceiling, NOT converged"
+    } else {
+        "a failed line search"
+    };
+    let pre = match p.first_iter {
+        None => "the preconditioner was never built (the solve ended first)".to_string(),
+        Some(it) => format!(
+            "preconditioned from iteration {it}: {}{}{}",
+            p.summary,
+            p.newton_decrement
+                .map_or(String::new(), |d| format!("; Newton decrement {d:.2e} pN·nm")),
+            if p.parked > 0 {
+                format!("; put aside {} time(s), the energy not falling above 1 pN", p.parked)
+            } else {
+                String::new()
+            }
+        ),
+    };
+    format!("stopped by {stop}; {pre}")
+}
+
 /// The outcome of one relaxation, scored against the as-built structure.
 #[derive(Debug, Clone)]
 pub struct RelaxationReport {
@@ -659,6 +692,9 @@ pub struct RelaxationReport {
     /// already a minimum, the ratio measures nothing, and no stall is called by it.
     pub ratio_unmeasured: bool,
     pub n_iter: usize,
+    /// Which stop ended the solve, and what the exact-Hessian preconditioner did in it
+    /// ([`crate::solve::precond`]); `None` for a solve without the preconditioned schedule.
+    pub solver: Option<String>,
     /// RMS displacement from the built structure after superposition, nm.
     pub rmsd_nm: f64,
     /// Largest single-nucleotide displacement after superposition, nm.
@@ -890,6 +926,7 @@ impl RelaxationReport {
             Termination::Settled => "SETTLED, NOT A MINIMUM",
             Termination::Stalled => "STALLED ABOVE THE GRADIENT STOP",
             Termination::Abnormal => "ABNORMAL TERMINATION",
+            Termination::NewtonConverged => "converged (Newton decrement)",
         };
         let s = self.kl_split();
         // Absent rather than zero: the fragment appears only for a design that has one.
@@ -1091,13 +1128,17 @@ pub fn check(
     RelaxationReport {
         n_nt: pos_b.len(),
         energy_final: result.energy,
-        converged: result.termination == Termination::Converged,
+        converged: matches!(
+            result.termination,
+            Termination::Converged | Termination::NewtonConverged
+        ),
         termination: result.termination,
         grad_inf_pn: result.grad_norm,
         grad_ratio: result.grad_ratio(),
         stalled: result.stalled,
         ratio_unmeasured: !result.ratio_measures(),
         n_iter: result.n_iter,
+        solver: result.precond.as_ref().map(|p| solver_line(result, p)),
         rmsd_nm: mean_sq.sqrt(),
         max_disp_nm: disp.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         crossover_min_ang: cx_min,
@@ -1151,11 +1192,12 @@ pub fn check(
     }
 }
 
-/// Did the solver stop because it ran out of iterations? Read from L-BFGS-B's own message.
+/// Did the solver stop because it ran out of iterations or of evaluations? Read from
+/// L-BFGS-B's own message.
 #[must_use]
 pub fn hit_iteration_cap(message: &str) -> bool {
     let m = message.to_uppercase();
-    m.contains("ITERATION") && m.contains("LIMIT")
+    m.contains("LIMIT") && (m.contains("ITERATION") || m.contains("EVALUATION"))
 }
 
 /// Classify how a solve ended ([`Termination::classify`]).

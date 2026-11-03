@@ -441,6 +441,12 @@ impl crate::solve::Term for CrossoverAngle {
         self.accumulate(pos, grad)
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for r in &self.recs {
+            out.push(r.far_a.iter().chain(&r.mid).chain(&r.far_b).copied().collect());
+        }
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }
@@ -938,6 +944,12 @@ impl crate::solve::Term for KlAxisTerm {
             Self::scatter(pos, &r.b, g_sb, g);
         }
         e
+    }
+
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for r in &self.recs {
+            out.push(r.a.iter().chain(&r.b).flat_map(|&(i, j)| [i, j]).collect());
+        }
     }
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {

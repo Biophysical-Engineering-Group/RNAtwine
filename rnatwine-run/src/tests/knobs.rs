@@ -37,7 +37,7 @@ fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
 #[test]
 fn the_knob_count_is_the_number_this_track_reports() {
     // Reported in the CLI's structured output; must change with the count.
-    assert_eq!(knobs().len(), 36, "the editable-knob count moved");
+    assert_eq!(knobs().len(), 37, "the editable-knob count moved");
     // quick_start (set by the Adjust tab), xo_final (set by xo_stage), and the two per-loop
     // texts clasp_isomer_other and kl_family.
     assert_eq!(NOT_KNOBS.len(), 4);
@@ -305,6 +305,7 @@ fn the_template_the_rests_and_the_assembly_knobs_rebuild_the_case() {
             "assembly_expand",
             "assembly_belt",
             "assembly_belt_chord",
+            "assembly_bent_start",
         ],
         "the case-rebuilding knob set changed"
     );

@@ -69,6 +69,96 @@ impl ShapeStop {
     }
 }
 
+/// Iteration of a solve at which its preconditioner is first built ([`Precondition`]): the
+/// start-up iterations of plain L-BFGS take the large strain out of a start, where a Hessian
+/// would be read far from any minimum and a Newton-like step would not descend.
+pub const PRECOND_FROM_ITER: usize = SETTLE_WINDOW;
+
+/// Iterations between two builds of the preconditioner; the L-BFGS memory is cleared at each.
+pub const PRECOND_REFRESH: usize = 200;
+
+/// The preconditioner is first built only once the gradient is at or below this, pN: the
+/// Hessian's quadratic model holds near a minimum, not across a strained start, where a step
+/// from it descends but goes nowhere (on LZB13 from the drawn start, built at 20,000 iterations
+/// with |g| at 100 pN, the solve then stopped 136 pN·nm above the minimum).
+pub const PRECOND_GRAD_ON_PN: f64 = 1.0;
+
+/// Refreshes over which a preconditioned solve whose energy fell no more than the Newton stop,
+/// with the gradient above [`PRECOND_GRAD_ON_PN`], is stalled: the preconditioner is put aside
+/// and plain L-BFGS goes on ([`Precondition`]).
+pub const PRECOND_STALL_REFRESHES: usize = 10;
+
+/// The Newton-decrement stop, pN·nm: 0.1 kT. With `P` the preconditioner (the Hessian made
+/// positive definite), `g' P^-1 g / 2` is the energy a Newton step would still release; a
+/// solve below it is converged to well under thermal noise.
+pub const NEWTON_STOP_PN_NM: f64 = 0.1 * crate::solve::curvature::KT_PN_NM;
+
+/// The preconditioned schedule ([`minimize_preconditioned`]): from [`Self::from_iter`] on, once
+/// the gradient is at or below [`Self::grad_on`], the two-loop recursion starts from `P^-1`
+/// instead of a multiple of the identity, `P` rebuilt every [`Self::refresh`] iterations. The
+/// solve stops as [`Exit::ConvergedNewton`] when the Newton decrement is at or below
+/// [`Self::newton_stop`], the energy fell by no more than that since a build at least
+/// [`Self::refresh`] iterations back, and the gradient is at or below [`Self::grad_on`]: the
+/// quadratic model's word is taken only where the solve itself confirms it. Where the energy
+/// falls no more than that over [`PRECOND_STALL_REFRESHES`] refreshes with the gradient still
+/// above [`Self::grad_on`], the iterate is not in the model's reach: the preconditioner is put
+/// aside and plain L-BFGS goes on for another [`PRECOND_FROM_ITER`] iterations (at least
+/// [`Self::from_iter`]) before it is tried again. The shape stop is not tested.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Precondition {
+    pub from_iter: usize,
+    pub refresh: usize,
+    pub newton_stop: f64,
+    /// The gradient, pN, at or below which the first build is made and the Newton stop may end
+    /// the solve, and above which a stalled solve puts the preconditioner aside.
+    pub grad_on: f64,
+}
+
+impl Precondition {
+    /// [`PRECOND_FROM_ITER`], [`PRECOND_REFRESH`], [`NEWTON_STOP_PN_NM`], [`PRECOND_GRAD_ON_PN`].
+    pub const ADOPTED: Self = Self {
+        from_iter: PRECOND_FROM_ITER,
+        refresh: PRECOND_REFRESH,
+        newton_stop: NEWTON_STOP_PN_NM,
+        grad_on: PRECOND_GRAD_ON_PN,
+    };
+}
+
+/// An approximate Hessian for [`minimize_preconditioned`], applied as its inverse.
+pub trait Preconditioner {
+    /// Build `P` at `x`, evaluating the solve's own objective `f` as it needs. `Err` says why
+    /// it could not; the solve then continues unpreconditioned until the next build.
+    fn build(
+        &mut self,
+        x: &[f64],
+        f: &mut dyn FnMut(&[f64], &mut [f64]) -> f64,
+    ) -> std::result::Result<(), String>;
+    /// `r = P^-1 r`.
+    fn apply(&self, r: &mut [f64]);
+    /// Gradient evaluations every build so far spent.
+    fn n_fev(&self) -> usize;
+    /// One line on the builds: sizes, times, regularised pivots.
+    fn summary(&self) -> String;
+}
+
+/// What the preconditioner did in one solve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrecondStats {
+    /// Builds, and of them those that failed.
+    pub builds: usize,
+    pub failed: usize,
+    /// The iteration of the first build; `None` when the solve ended before it.
+    pub first_iter: Option<usize>,
+    /// Gradient evaluations the builds spent (not in [`Result_::n_fev`]).
+    pub n_fev: usize,
+    /// The last Newton decrement read, pN·nm.
+    pub newton_decrement: Option<f64>,
+    /// Times it was put aside, the energy not falling with the gradient above its threshold.
+    pub parked: usize,
+    /// [`Preconditioner::summary`].
+    pub summary: String,
+}
+
 /// A [`ShapeStop`] through one solve: when the next test is due, the shape one window back,
 /// and the last test's change.
 #[derive(Debug, Clone)]
@@ -146,6 +236,9 @@ pub struct Options {
     /// The shape stop, for a solve whose positions the driver can read ([`minimize_shaped`]);
     /// ignored by [`minimize`] and [`minimize_observed`].
     pub shape_stop: Option<ShapeStop>,
+    /// The preconditioned schedule, read only by [`minimize_preconditioned`] given a
+    /// preconditioner; with both, the shape stop is not tested.
+    pub precondition: Option<Precondition>,
 }
 
 /// Which line search the driver uses. [`LineSearch::Backtracking`] enforces no curvature
@@ -174,6 +267,7 @@ impl Default for Options {
             grad_stop: GRAD_STOP_PN,
             fresh_restarts: FRESH_RESTARTS,
             shape_stop: Some(ShapeStop::ADOPTED),
+            precondition: Some(Precondition::ADOPTED),
         }
     }
 }
@@ -194,6 +288,8 @@ pub enum Exit {
     /// The shape stop fired ([`ShapeStop`]): the positions moved less than its threshold over
     /// its window, above the gradient stop. Not a minimum.
     Settled,
+    /// The Newton decrement under the preconditioner fell to [`Precondition::newton_stop`].
+    ConvergedNewton,
 }
 
 impl Exit {
@@ -207,6 +303,7 @@ impl Exit {
             Self::EvaluationLimit => "STOP: TOTAL NO. OF F,G EVALUATIONS EXCEEDS LIMIT",
             Self::AbnormalLineSearch => "ABNORMAL: ",
             Self::Settled => "SETTLED: SHAPE MOVED LESS THAN THE SHAPE STOP OVER ITS WINDOW",
+            Self::ConvergedNewton => "CONVERGENCE: NEWTON DECREMENT <= 0.1 KT",
         }
     }
 
@@ -214,7 +311,7 @@ impl Exit {
     #[must_use]
     pub fn warnflag(self) -> i32 {
         match self {
-            Self::ConvergedGradient | Self::ConvergedFunction => 0,
+            Self::ConvergedGradient | Self::ConvergedFunction | Self::ConvergedNewton => 0,
             Self::IterationLimit | Self::EvaluationLimit | Self::Settled => 1,
             Self::AbnormalLineSearch => 2,
         }
@@ -246,6 +343,8 @@ pub struct Result_ {
     pub n_restarts: usize,
     /// Times the curvature test rejected an update. `mainlb`'s `nskip`.
     pub n_skipped_updates: usize,
+    /// The preconditioner's record; `None` without one.
+    pub precond: Option<PrecondStats>,
 }
 
 /// What an observer tells the driver to do after an iterate. The observer is read-only: a
@@ -381,17 +480,57 @@ pub type ShapeOf<'a> = &'a mut dyn FnMut(&[f64]) -> Vec<crate::geom::Vec3>;
 /// positions at iterate `x` (built only at a test).
 #[allow(clippy::too_many_lines)]
 pub fn minimize_shaped<F, O>(
-    mut f: F,
+    f: F,
     x0: &[f64],
     opt: &Options,
     obs: &mut O,
-    mut shape: Option<ShapeOf<'_>>,
+    shape: Option<ShapeOf<'_>>,
 ) -> Outcome
 where
     F: FnMut(&[f64], &mut [f64]) -> f64,
     O: Observer + ?Sized,
 {
-    let mut watch = opt.shape_stop.filter(|_| shape.is_some()).map(ShapeWatch::new);
+    minimize_preconditioned(f, x0, opt, obs, shape, None)
+}
+
+/// [`minimize_shaped`] with a preconditioner on [`Options::precondition`]'s schedule: from its
+/// first build on, the two-loop recursion's initial matrix is `P^-1` (rebuilt every
+/// [`Precondition::refresh`] iterations, the memory cleared), the Newton decrement
+/// `g' P^-1 g / 2` is a stop ([`Exit::ConvergedNewton`]), and the shape stop is not tested.
+/// Without either, exactly [`minimize_shaped`].
+#[allow(clippy::too_many_lines)]
+pub fn minimize_preconditioned<F, O>(
+    mut f: F,
+    x0: &[f64],
+    opt: &Options,
+    obs: &mut O,
+    mut shape: Option<ShapeOf<'_>>,
+    mut pre: Option<&mut dyn Preconditioner>,
+) -> Outcome
+where
+    F: FnMut(&[f64], &mut [f64]) -> f64,
+    O: Observer + ?Sized,
+{
+    let schedule = opt.precondition.filter(|_| pre.is_some());
+    if schedule.is_none() {
+        pre = None;
+    }
+    let mut watch =
+        opt.shape_stop.filter(|_| shape.is_some() && schedule.is_none()).map(ShapeWatch::new);
+    let mut stats = schedule.map(|_| PrecondStats {
+        builds: 0,
+        failed: 0,
+        first_iter: None,
+        n_fev: 0,
+        newton_decrement: None,
+        parked: 0,
+        summary: String::new(),
+    });
+    // Whether P is in use, the iteration of its last build, and (iteration, energy) at each.
+    let (mut active, mut last_build): (bool, Option<usize>) = (false, None);
+    let mut built_at: Vec<(usize, f64)> = Vec::new();
+    // The iteration from which a put-aside preconditioner may be built again.
+    let mut park_until = 0usize;
     let n = x0.len();
     let mut x = x0.to_vec();
     let mut g = vec![0.0; n];
@@ -417,6 +556,7 @@ where
             n_corrections: 0,
             n_restarts: 0,
             n_skipped_updates: 0,
+            precond: None,
         }));
     }
 
@@ -437,6 +577,7 @@ where
             n_corrections: 0,
             n_restarts: 0,
             n_skipped_updates: 0,
+            precond: None,
         }));
     }
 
@@ -446,8 +587,67 @@ where
     let mut g_old = vec![0.0; n];
 
     let exit = loop {
+        // The preconditioner's build, on its schedule; the memory starts again from P^-1.
+        if let (Some(p), Some(sc), Some(st)) = (pre.as_deref_mut(), schedule, stats.as_mut()) {
+            let due = match last_build {
+                None => n_iter >= sc.from_iter.max(park_until) && sbgnrm <= sc.grad_on,
+                Some(b) => n_iter >= b + sc.refresh,
+            };
+            if due {
+                last_build = Some(n_iter);
+                built_at.push((n_iter, fx));
+                st.builds += 1;
+                st.first_iter.get_or_insert(n_iter);
+                match p.build(&x, &mut f) {
+                    Ok(()) => {
+                        active = true;
+                        mem.reset();
+                    }
+                    Err(_) => {
+                        st.failed += 1;
+                        active = false;
+                    }
+                }
+                st.n_fev = p.n_fev();
+            }
+        }
         // `cauchy` + `subsm` on an unbounded problem; see the module docs.
-        mem.two_loop(&g, &mut d);
+        let h0: Option<&dyn Preconditioner> = if active { pre.as_deref() } else { None };
+        mem.two_loop(&g, &mut d, h0);
+        // The Newton-decrement stop: the two-loop's own estimate first, then P^-1 itself.
+        if let (Some(p), Some(sc), Some(st)) = (h0, schedule, stats.as_mut()) {
+            // The energy's own fall since a build at least one refresh back.
+            let confirmed = built_at
+                .iter()
+                .rev()
+                .find(|(it, _)| n_iter >= it + sc.refresh)
+                .is_some_and(|&(_, e)| e - fx <= sc.newton_stop);
+            // Stalled: ten refreshes with the energy falling no more than the stop.
+            let stalled = built_at
+                .iter()
+                .rev()
+                .find(|(it, _)| n_iter >= it + PRECOND_STALL_REFRESHES * sc.refresh)
+                .is_some_and(|&(_, e)| e - fx <= sc.newton_stop);
+            if stalled && sbgnrm > sc.grad_on {
+                // Not falling, and not near a minimum: put the preconditioner aside.
+                active = false;
+                last_build = None;
+                built_at.clear();
+                park_until = n_iter + sc.from_iter.max(PRECOND_FROM_ITER);
+                st.parked += 1;
+                mem.reset();
+                continue;
+            }
+            if confirmed && sbgnrm <= sc.grad_on && -0.5 * dot(&g, &d) <= sc.newton_stop {
+                let mut r = g.clone();
+                p.apply(&mut r);
+                let dec = 0.5 * dot(&g, &r);
+                st.newton_decrement = Some(dec);
+                if dec <= sc.newton_stop {
+                    break Exit::ConvergedNewton;
+                }
+            }
+        }
 
         let dtd: f64 = d.iter().map(|v| v * v).sum();
         let dnorm = dtd.sqrt();
@@ -610,6 +810,15 @@ where
     };
 
     let n_corrections = mem.len();
+    if let (Some(p), Some(st)) = (pre.as_deref(), stats.as_mut()) {
+        st.summary = p.summary();
+        st.n_fev = p.n_fev();
+        if st.newton_decrement.is_none() && active {
+            let mut r = g.clone();
+            p.apply(&mut r);
+            st.newton_decrement = Some(0.5 * dot(&g, &r));
+        }
+    }
     Outcome::Completed(Box::new(Result_ {
         x,
         fun: fx,
@@ -620,6 +829,7 @@ where
         n_corrections,
         n_restarts,
         n_skipped_updates: n_skipped,
+        precond: stats,
     }))
 }
 
@@ -683,7 +893,8 @@ impl Memory {
     }
 
     /// `d = -H g` by the standard two-loop recursion, with `H0 = (1/theta) I`.
-    fn two_loop(&self, g: &[f64], d: &mut [f64]) {
+    /// `d = -H g`, the recursion started from `h0`'s `P^-1`, or from `1 / theta` without one.
+    fn two_loop(&self, g: &[f64], d: &mut [f64], h0: Option<&dyn Preconditioner>) {
         d.copy_from_slice(g);
         let k = self.len();
         let mut alpha = vec![0.0; k];
@@ -694,9 +905,13 @@ impl Memory {
                 *dv -= a * yv;
             }
         }
-        let gamma = 1.0 / self.theta;
-        for dv in d.iter_mut() {
-            *dv *= gamma;
+        if let Some(p) = h0 {
+            p.apply(d);
+        } else {
+            let gamma = 1.0 / self.theta;
+            for dv in d.iter_mut() {
+                *dv *= gamma;
+            }
         }
         for i in 0..k {
             let b = self.rho[i] * dot(&self.y[i], d);

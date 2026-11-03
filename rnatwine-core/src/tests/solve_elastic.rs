@@ -122,6 +122,7 @@ fn record(
         termination,
         stalled: false,
         per_vertex_energy: None,
+        precond: None,
     };
     r.stalled = r.is_stall();
     r
@@ -288,6 +289,10 @@ impl Term for Wobble {
             grad[3 * i + 2] += 2.0 * s * 0.3 * (self.0 * p[0]).sin();
         }
         e
+    }
+    fn couplings(&mut self, pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        // Each site's energy reads that site alone.
+        out.extend((0..pos.len()).map(|i| vec![i]));
     }
     fn box_clone(&self) -> Box<dyn Term> {
         Box::new(self.clone())

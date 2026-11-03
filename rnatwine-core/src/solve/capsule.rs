@@ -960,6 +960,29 @@ impl CapsuleContact {
         e
     }
 
+    /// The sites of every capsule pair within reach and the pair list's skin, each pair's four
+    /// nodes' sites together ([`crate::solve::Term::couplings`]).
+    pub fn pair_couplings(&self, pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        if self.data.pairs.is_empty() {
+            return;
+        }
+        let nodes = self.nodes(pos);
+        let (mid, half) = self.mid_half(&nodes);
+        for (i, &(a, b)) in self.data.pairs.iter().enumerate() {
+            if norm(sub(mid[a], mid[b])) >= half[a] + half[b] + self.rest[i] + PAIR_LIST_SKIN_NM {
+                continue;
+            }
+            let (a0, a1) = self.data.caps[a];
+            let (b0, b1) = self.data.caps[b];
+            out.push(
+                [a0, a1, b0, b1]
+                    .iter()
+                    .flat_map(|&nd| self.data.w[nd].iter().map(|&(s, _)| s))
+                    .collect(),
+            );
+        }
+    }
+
     fn mid_half(&self, nodes: &[Vec3]) -> (Vec<Vec3>, Vec<f64>) {
         let mid =
             self.data.caps.iter().map(|&(a, b)| scale(add(nodes[a], nodes[b]), 0.5)).collect();
@@ -1046,6 +1069,10 @@ impl crate::solve::Term for CapsuleContact {
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
         self.accumulate_listed(pos, grad)
+    }
+
+    fn couplings(&mut self, pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        self.pair_couplings(pos, out);
     }
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {

@@ -569,6 +569,10 @@ impl crate::solve::Term for KLRegisterTerm {
         e
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        out.extend(self.groups.iter().cloned());
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }
@@ -583,6 +587,12 @@ impl crate::solve::Term for KLPoseTerm {
         let (e, g) = KLPoseTerm::energy_gradient(self, pos);
         grad.copy_from_slice(&g);
         e
+    }
+
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for (a, b) in self.half_a.iter().zip(&self.half_b) {
+            out.push(a.iter().chain(b).copied().collect());
+        }
     }
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {

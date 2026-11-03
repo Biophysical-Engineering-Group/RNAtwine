@@ -367,7 +367,7 @@ fn two_loop_with_an_empty_memory_is_steepest_descent() {
     let m = Memory::new(5);
     let g = vec![2.0, -3.0, 0.5];
     let mut d = vec![0.0; 3];
-    m.two_loop(&g, &mut d);
+    m.two_loop(&g, &mut d, None);
     assert_eq!(d, vec![-2.0, 3.0, -0.5], "theta = 1, so d = -g exactly");
 }
 
@@ -402,7 +402,7 @@ fn two_loop_reproduces_the_exact_hessian_on_one_pair() {
     }
     let expect: Vec<f64> = (0..2).map(|i| -(h[i][0] * g[0] + h[i][1] * g[1])).collect();
     let mut d = vec![0.0; 2];
-    m.two_loop(&g, &mut d);
+    m.two_loop(&g, &mut d, None);
     for k in 0..2 {
         assert!((d[k] - expect[k]).abs() < 1e-13, "d = {d:?}, expected {expect:?}");
     }
@@ -415,7 +415,7 @@ fn a_reset_memory_gives_steepest_descent_again() {
     m.reset();
     let g = vec![1.0, -1.0];
     let mut d = vec![0.0; 2];
-    m.two_loop(&g, &mut d);
+    m.two_loop(&g, &mut d, None);
     assert_eq!(d, vec![-1.0, 1.0], "theta must go back to 1");
 }
 

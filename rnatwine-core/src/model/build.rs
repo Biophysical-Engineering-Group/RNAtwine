@@ -319,7 +319,8 @@ impl RelaxationCase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Termination {
     Converged,
-    /// Stopped at the iteration limit above the gradient stop: not a minimum.
+    /// Stopped at the iteration limit, or the evaluation limit, above the gradient stop: not a
+    /// minimum.
     IterationCap,
     /// Stopped by the shape stop above the gradient stop: the shape moved less than
     /// [`crate::solve::lbfgs::SETTLE_RMSD_NM`] over the last
@@ -330,6 +331,11 @@ pub enum Termination {
     Stalled,
     /// The line search failed above the gradient stop, or the energy is not finite.
     Abnormal,
+    /// Stopped by the Newton decrement under the exact-Hessian preconditioner, above the
+    /// gradient stop: the energy a Newton step would still release is at most 0.1 kT
+    /// ([`crate::solve::lbfgs::NEWTON_STOP_PN_NM`]). A minimum to within thermal noise, or a
+    /// saddle the negative-curvature check then escapes.
+    NewtonConverged,
 }
 
 impl Termination {
@@ -351,6 +357,9 @@ impl Termination {
         if message.to_uppercase().contains("SETTLED") {
             return Self::Settled;
         }
+        if ok && message.to_uppercase().contains("NEWTON DECREMENT") {
+            return Self::NewtonConverged;
+        }
         if message.to_uppercase().contains("ABNORMAL") || !ok {
             return Self::Abnormal;
         }
@@ -369,6 +378,7 @@ impl Termination {
             Self::Settled => "settled",
             Self::Stalled => "stalled",
             Self::Abnormal => "abnormal",
+            Self::NewtonConverged => "converged_newton",
         }
     }
 

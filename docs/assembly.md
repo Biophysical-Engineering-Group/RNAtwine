@@ -123,6 +123,40 @@ pair-consistent draw). The export's sequence line names the copies that declared
 counts the declared pairs with an end in one of them that are neither Watson-Crick nor G-U, so
 a sequence that does not pair as the design does shows in the report.
 
+
+## The bent-copy start
+
+`assembly_bent_start` (on; `model::bent_start`, `session::bent_start`). A long chain placed from
+the drawn tile's join fit starts as a nearly straight rod, and most of its relax is the slow
+coiling of that rod into the helix its relaxed copies make. The open chain of `3p + 1` copies
+with the same joins (`p` the repeat, `bent_start::repeat_pattern`) relaxes in under a minute to
+the same local arrangement: its middle unit is bent as the long chain's interior units are, and
+the screw from that unit to the next is the long chain's own. The start places copies of the
+bent unit along that screw. The short chain's ends pull its turn a little off the long chain's,
+so the chain is placed at seven turns (`TURN_SCAN_DEG`: the short chain's own, then -0.5, +0.5,
+-1.0, +1.0, -1.5, +1.5 degrees a unit, rise and axis kept), each relaxed and the lowest final
+energy kept (ties within 0.1 kT go to the first in that order); the notice lists every start's
+turn, final energy, final interior turn and wall time. The starts relax several at once, each
+serial on its own thread, at most the run's thread cap (`RNATWINE_THREADS`; half the cores
+without one): a term evaluation's sum does not depend on its threads (`solve::pool`), so the
+kept start and its coordinates are bit for bit those of the starts relaxed one after another.
+On LZB13_chain23 at 4 threads the seven starts take 150 s together (one after another: 363 s),
+the -1.0 degree start ends at 5378.990 pN nm and is kept (the drawn start: 5378.673 in 2736 s),
+and every start's interior turn ends at 36.79-36.82 degrees.
+
+A ring takes the bent unit on the flat belt about its screw's axis (`belt_poses`): the closure
+sets the turn, so there is no scan. The ring-start search relaxes it as a fourth start after
+the three below and keeps it only when it is lowest; a belt started alone (`assembly_expand`
+off) takes it in place of the drawn copy. A repeat of more than one copy closes on the belt by
+units. The model, its rests and every term stay the drawn design's: only the start changes.
+
+Which assemblies take it is decided by the join list alone: a period `p` for which every
+join, moved `p` copies on (round the ring for a ring), is again a join, no join spans more than
+`p` copies, and consecutive units are joined; a chain must be longer than its short chain. A
+lattice, copies cut from several designs, junction pivots, two copies, or no repeat start as
+before, and the run says why (`bent-copy start not used: ...`). The short chain is relaxed once
+per design, joins and flags in a process, so a ring scan relaxes it once.
+
 ## Kissing-loop roles
 
 pyFuRNAce declares every kissing loop as two halves on one strand, whether the halves pair
@@ -276,7 +310,8 @@ copies sit as their joins turn them. The ring suits a flat tile drawn to lie in 
 plane, where the join fit of a copy against its neighbor can give a turn far from `360 / n`.
 With `assembly_belt` and `assembly_expand` on and no radius set, the run relaxes from up to
 three starts (`RingStart`): the belt at the fit's radius, the belt at the chord radius, and the
-ring. Each is a full relax with its own junction-state search. The run keeps the lowest final
+ring, and with `assembly_bent_start` a fourth, the belt of the short chain's bent unit
+(`RingStart::Bent`, above). Each is a full relax with its own junction-state search. The run keeps the lowest final
 energy, without reference to any deposit. Starts whose final energies lie within a tenth of kT
 of the lowest (0.43 pN·nm, `session::RING_START_TIE_PN_NM`) are tied: the report names them
 as a set, and the first of them in search order is kept, so rounding does not choose among
@@ -704,8 +739,9 @@ come the chain starts (`chain_starts`, `chain_start_spread_pn_nm`, `chain_start_
 `from=E` joined by `;`) and the fit (`chain_fit_mu_pn_nm`, `chain_fit_b_pn_nm`,
 `chain_fit_pn_nm`, `chain_fit_residual_pn_nm`, `closure_fit_pn_nm`, `closure_fit_kt`), and
 last the warnings as codes (`closure_flags`: `negative`, `spread`, `fit_negative`, joined by `;`)
-and the tied ring starts (`ring_starts_tied`). The columns before them are unchanged, so a reader
-of the earlier file still reads it. The scan's
+and the tied ring starts (`ring_starts_tied`), and the bent-unit belt's final energy
+(`ring_bent_belt_pn_nm`, empty when it was not relaxed). The columns before them are unchanged, so
+a reader of the earlier file still reads it. The scan's
 relaxes skip the per-copy strain's reference solves, since the table reports no strain.
 
 The config's `[assembly]` must be a ring or a chain whose copies each join the next through

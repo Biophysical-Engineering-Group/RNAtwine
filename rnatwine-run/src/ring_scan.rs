@@ -106,7 +106,7 @@ pub struct ScanRow {
     pub ring_start: &'static str,
     /// The ring's final energy from each start, in [`RING_STARTS`] order; `None` for a start
     /// not relaxed.
-    pub start_energies: [Option<f64>; 3],
+    pub start_energies: [Option<f64>; 4],
     /// The join fit's belt radius and the chord radius at this size, nm, when there was a belt.
     pub radii_nm: Option<(f64, f64)>,
     /// The lowest of [`Self::chain_starts`].
@@ -236,7 +236,8 @@ pub fn fit_chain(points: &[(usize, f64)]) -> Option<ChainFit> {
 }
 
 /// The ring-start search's starts, in the order [`ScanRow::start_energies`] lists them.
-pub const RING_STARTS: [RingStart; 3] = [RingStart::BeltFit, RingStart::BeltChord, RingStart::Ring];
+pub const RING_STARTS: [RingStart; 4] =
+    [RingStart::BeltFit, RingStart::BeltChord, RingStart::Ring, RingStart::Bent];
 
 /// Copies `first, first + 1, ...` (`take` of them, around a ring of `m`) of `pos`, whose copies
 /// are `copy_nt` rows each, as a chain's copies `0, 1, ...`.
@@ -621,7 +622,7 @@ pub fn csv(rows: &[ScanRow]) -> String {
          belt_fit_radius_nm,belt_chord_radius_nm,chain_starts,chain_start_spread_pn_nm,\
          chain_start_energies,chain_fit_mu_pn_nm,chain_fit_b_pn_nm,chain_fit_pn_nm,\
          chain_fit_residual_pn_nm,closure_fit_pn_nm,closure_fit_kt,closure_flags,\
-         ring_starts_tied\n",
+         ring_starts_tied,ring_bent_belt_pn_nm\n",
     );
     let opt = |v: Option<f64>, d: usize| v.map_or(String::new(), |x| format!("{x:.d$}"));
     let fit = fit_of(rows);
@@ -629,7 +630,7 @@ pub fn csv(rows: &[ScanRow]) -> String {
         let energies: Vec<String> =
             r.chain_starts.iter().map(|c| format!("{}={:.6}", c.from, c.energy)).collect();
         s.push_str(&format!(
-            "{},{:.6},{},{},{},{},{:.6},{},{},{},{},{:.6},{:.6},{:.6},{:.4},{:.2},{},{},{},{},{},{},{},{:.6},{},{},{},{},{},{},{},{},{}\n",
+            "{},{:.6},{},{},{},{},{:.6},{},{},{},{},{:.6},{:.6},{:.6},{:.4},{:.2},{},{},{},{},{},{},{},{:.6},{},{},{},{},{},{},{},{},{},{}\n",
             r.size,
             r.ring_energy,
             r.ring_termination,
@@ -662,7 +663,8 @@ pub fn csv(rows: &[ScanRow]) -> String {
             opt(r.closure_fit_pn_nm(), 6),
             opt(r.closure_fit_pn_nm().map(|c| c / KT_PN_NM), 4),
             r.closure_flags().join(";"),
-            r.ring_starts_tied().join(";")
+            r.ring_starts_tied().join(";"),
+            opt(r.start_energies[3], 6)
         ));
     }
     s

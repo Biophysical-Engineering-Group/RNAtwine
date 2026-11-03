@@ -163,6 +163,80 @@ merge, both capped at 400k). The CPU time, as a share of the run without the sto
 and 56% for LZB13_chain23 and 28%, 41% and 65% for RZB13-24_chain12. A ring scan's closure is
 the same under every threshold and without the stop (3H-4DT size 5: 72.42-72.43 pN nm).
 
+The relax (`elastic::relax_observed`, every solve of the pipeline) runs the preconditioned
+schedule below, and the shape stop is not tested there; it stays for the solves without a
+preconditioner (the domain-bend drive).
+
+### The exact-Hessian preconditioner and the Newton stop
+
+R2 measured why the long chains are slow: the Hessian's condition number is about 1e11, its
+soft modes (4e-5 to 1e-3 pN/nm on LZB13_chain23) are near-rigid motions of whole copies, and
+L-BFGS with a multiple of the identity as its initial matrix creeps along them. The solver now
+starts its two-loop recursion from `P^-1`, `P` the Hessian made positive definite
+(`solve::precond`):
+
+- **Pattern** (`solve::hessian`): every term names the groups of sites its energy reads
+  together (`Term::couplings`); with the stretch edges, bend triples and inline contact pairs
+  (within the gap and 0.5 nm), they give the 3x3 blocks that can be non-zero. A contact term
+  gives its pairs within the cutoff and its list's skin. On LZB13_chain23 (2898 sites) that is
+  298,944 blocks; against brute-force columns at 300 random coordinates no entry outside the
+  pattern is non-zero, and the entries inside agree to 2e-4 on a scale of 2e6.
+- **Hessian**: central differences of the gradient (`FD_STEP_NM`, 1e-5 nm) along the sites of
+  one colour of a distance-2 colouring at a time, one Cartesian component at a time:
+  `2 * 3 * colours` evaluations (184 colours, 1104 evaluations, 0.3 s on LZB13).
+- **Factorisation** (`solve::sparse_ldlt`, the `faer` crate's supernodal LDL^T with AMD
+  ordering): `H + 1e-4 I`, factored without pivoting, each pivot then replaced by
+  `max(|d|, 1e-4)`, so `P = L |D| L'` (`Ldlt::modified`). Where `H` is positive definite `P`
+  is `H`; a negative pivot (a floppy loop not at a minimum) is taken by its size, so every
+  step descends. 2.1M entries in the factor on LZB13; under 0.1 s.
+- **Schedule** (`lbfgs::Precondition::ADOPTED`): plain L-BFGS until iteration
+  `PRECOND_FROM_ITER` (20,000) and the gradient at or below `PRECOND_GRAD_ON_PN` (1 pN): a
+  strained start is far from the quadratic model, and a step from it descends but goes
+  nowhere. Then `P` is built, the correction memory cleared, and rebuilt every
+  `PRECOND_REFRESH` (200) iterations.
+
+Stops: the gradient stop as before; the **Newton stop** (`Exit::ConvergedNewton`, label
+`converged_newton`): the Newton decrement `g' P^-1 g / 2` at or below `NEWTON_STOP_PN_NM`
+(0.1 kT, 0.428 pN nm), with the energy fallen by no more than that since a build at least one
+refresh back and the gradient at or below 1 pN; the 4M ceiling (`iteration_cap`, not
+converged). The confirmation matters: the decrement is a local reading, and on its own it fired
+at |g| 14 pN from LZB13's drawn start, 136 pN nm above the minimum. Where the energy falls no
+more than the stop over ten refreshes with the gradient above 1 pN, the preconditioner is put
+aside and plain L-BFGS goes on for another 20,000 iterations before it is tried again. The CLI's
+`solver` line names the stop that fired and what the preconditioner did.
+
+The ridge is a compromise. At 1e-8 the decrement reads the soft modes' energy faithfully (at
+R2's mid state 1.34 pN nm against 0.12 at 1e-4), but the first steps along them are thousands
+of nm and the gradient jumps tenfold; 1e-4 (R4's setting) steps well, and the energy
+confirmation covers the decrement's under-reading.
+
+### The negative-curvature check and the thermal spread
+
+After the final crossover stage (`xo_final`), `pipeline::curvature_check` reads the lowest 12
+modes of the Hessian at the end by shift-invert Lanczos (`solve::modes::lowest_modes`; the
+shift is placed below the lowest eigenvalue by the inertia of `H - sigma I`, full
+reorthogonalisation). A mode below `NEGATIVE_CURVATURE_PN_NM` (-1e-3 pN/nm) is a direction of
+descent: a step of 0.05 nm (largest site displacement) each way along the most negative one is
+relaxed (preconditioned from its first iteration with |g| at or below 1 pN, the gate of its
+Newton stop as of every solve's) and the lower end kept when it is more than
+0.1 kT below the start, at most three times. The CLI's `curvature` line gives the lowest curvatures and each
+escape. The bound sits well above the noise: at a true minimum of LZB13 the six rigid motions
+read from -4e-5 to +2e-5 pN/nm (the coloured Hessian's noise and the few fixed axes of the
+terms) and the loose end nucleotides down to -1.7e-4.
+
+The thermal spread (`solve::modes::thermal_spread`, the CLI's `thermal spread` line,
+`<out>.rmsf.csv` and the B-factor column of `--pdb`) is the harmonic RMSF of each nucleotide at
+310 K: `RMSF_i^2 = kT sum_k |u_k,i|^2 / lambda_k`, over the 40 lowest modes exactly and over the
+rest through `diag((H + rI)^-1)` less those modes' share. Rigid motions, negative modes and
+modes below 1e-4 pN/nm (which the Hessian does not determine) are left out. It is the
+estimate a molecular-dynamics run about this minimum would converge to; along the soft modes of
+a long chain it is large (several nm), and there the harmonic picture is a guide only. A
+nucleotide carrying 1 % or more of a left-out negative or undetermined mode is itself
+undetermined (`Spread::undetermined`, the CSV's `undetermined` column): its RMSF misses that
+mode. The PDB's B-factor column holds the RMSF in A, not a B-factor (a REMARK says so; as a
+B-factor, `8 pi^2 / 3 RMSF^2` would pass the column's 999.99 at 0.36 nm, so it would saturate for
+a whole long chain), and 999.99 marks an undetermined nucleotide or an RMSF of 100 nm or more.
+
 ### Superposition
 
 Every rigid fit is `linalg::rigid_align` (least squares, determinant corrected so the result

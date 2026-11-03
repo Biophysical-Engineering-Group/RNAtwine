@@ -538,6 +538,12 @@ impl crate::solve::Term for PropellerTerm {
         self.accumulate(pos, grad)
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for r in &self.recs {
+            out.push(vec![r.pair_a.0, r.pair_a.1, r.pair_b.0, r.pair_b.1]);
+        }
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }

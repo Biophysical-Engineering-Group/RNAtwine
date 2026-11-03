@@ -290,6 +290,14 @@ impl crate::solve::Term for XoBendTerm {
         e
     }
 
+    fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
+        for r in &self.recs {
+            let mut g: Vec<usize> = r.pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+            g.extend([r.partner.0, r.partner.1]);
+            out.push(g);
+        }
+    }
+
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
     }

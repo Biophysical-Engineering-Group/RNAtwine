@@ -103,6 +103,9 @@ fn a_short_segment_contributes_an_exact_zero_not_a_nan() {
 #[test]
 fn hit_iteration_cap_needs_both_words() {
     assert!(hit_iteration_cap("STOP: TOTAL NO. of ITERATIONS REACHED LIMIT"));
+    // The evaluation ceiling is a cap too (a preconditioned solve's line searches can reach it
+    // first), never a convergence.
+    assert!(hit_iteration_cap(crate::solve::lbfgs::Exit::EvaluationLimit.message()));
     assert!(!hit_iteration_cap("ABNORMAL_TERMINATION_IN_LNSRCH"));
     // An abnormal exit after 0 iterations has no ITERATION LIMIT text, so a
     // cap-only test would call it converged.
