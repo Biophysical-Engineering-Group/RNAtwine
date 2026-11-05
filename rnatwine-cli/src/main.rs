@@ -298,7 +298,8 @@ enum Command {
         #[arg(long)]
         coords: PathBuf,
         /// Run config, as for `relax` (an `[assembly]` block scores the assembly, in the
-        /// junction state its `[[assembly.pivot]]` names; the drawn state otherwise).
+        /// junction state its `[[assembly.pivot]]` names; else, from a run file of the same
+        /// copies and joins, the state that run kept; else the drawn state).
         #[arg(long)]
         config: Option<PathBuf>,
         /// Override one flag, as for `relax`.
@@ -1927,12 +1928,16 @@ fn score_cmd(
 ) -> Result<()> {
     let files = design_files(design, config, roles)?;
     let flags = load_flags(config, set)?;
-    let assembly = load_assembly(config)?;
     print_arm(&flags);
     let at = session::read_coords_nm(coords)?;
+    let run = if is_run_file(coords) { Some(RunFile::load(coords)?) } else { None };
     // A saved run records the loops its first solve's gate held: the schedule, not the energy.
-    let held: Option<Vec<String>> =
-        if is_run_file(coords) { RunFile::load(coords)?.phase_held } else { None };
+    let held: Option<Vec<String>> = run.as_ref().and_then(|r| r.phase_held.clone());
+    // And the junction state it kept, which the score builds unless the config names one.
+    let (assembly, state_line) = rnatwine_run::runfile::assembly_for_score(
+        load_assembly(config)?,
+        run.as_ref().and_then(|r| r.assembly.as_ref()),
+    );
     let s = session::score(&files, &flags, None, assembly.as_ref(), &at)?;
     let r = &s.report;
     println!("design            {}  ({} nt)", files.name, r.n_nt);
@@ -1953,6 +1958,9 @@ fn score_cmd(
             _ => String::new(),
         }
     );
+    if let Some(line) = &state_line {
+        println!("junction state    {line}");
+    }
     println!("not solved        the energy at these coordinates under the model a relax minimises");
     println!();
     println!("energy            {:.6}", s.scored.energy);

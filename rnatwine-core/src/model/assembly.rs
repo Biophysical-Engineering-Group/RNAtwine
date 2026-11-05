@@ -953,6 +953,7 @@ fn facing_plan(
     key: &str,
     offset_nm: f64,
     from: &str,
+    other: bool,
 ) -> Option<FacingPlan> {
     use crate::model::arm_swing as sw;
     let k = base.pkf.kissing_loops.iter().find(|k| k.key == key)?;
@@ -982,8 +983,9 @@ fn facing_plan(
          half's hairpin arm turned {FACING_SWING_DEG:.0} deg away from the other half, copy 1 \
          turned 180 deg about the axis perpendicular to the halves' line and to the loop's \
          outward direction, each half {offset_nm:.1} nm from the other copy's complementary \
-         half. Only the START is placed so, cut from the {from}, this loop in its drawn \
-         isomer and the junctions as drawn; the build and its rests are the join fit's above"
+         half. Only the START is placed so, cut from the {from}, this loop in its {} \
+         isomer and the junctions as drawn; the build and its rests are the join fit's above",
+        if other { "other" } else { "drawn" }
     );
     let mut by_key = BTreeMap::new();
     by_key.insert(key.to_string(), turns);
@@ -1354,17 +1356,16 @@ pub fn replicate(
         );
     }
     // A facing dimer STARTS facing, cut from the tile the copies are placed from; the build, its
-    // rests and the placement above are the join fit's as for any assembly.
-    // The facing geometry seats the joined loop in its isomer itself, so its own hairpins
-    // start as drawn; any other clasp named for its other isomer is turned.
+    // rests and the placement above are the join fit's as for any assembly. The facing pose
+    // pairs the joined loop in the isomer its hairpins start in, so every clasp named for its
+    // other isomer starts turned, the joined loop included.
     let facing = match facing_site(spec) {
         Some(key) if !mixed => {
-            let others: Vec<&str> = isomer.iter().copied().filter(|k| *k != key).collect();
-            let (fsrc, fturns) = isomer_start(base, &others)?;
+            let (fsrc, fturns) = isomer_start(base, &isomer)?;
             let from = if fturns.is_empty() {
                 "drawn tile".to_string()
             } else {
-                format!("drawn tile with loop(s) {} turned for the other isomer", others.join(", "))
+                format!("drawn tile with loop(s) {} turned for the other isomer", isomer.join(", "))
             };
             facing_plan(
                 base,
@@ -1372,6 +1373,7 @@ pub fn replicate(
                 key,
                 popts.facing_offset_nm.unwrap_or(FACING_OFFSET_UNSEARCHED_NM),
                 &from,
+                isomer.contains(&key),
             )
         }
         _ => None,

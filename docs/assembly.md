@@ -263,10 +263,16 @@ along `u`. Copy 1 is then copy 0 turned 180° about `u x n` through `c + n d / 2
 faces the other copy's complementary half, `d` away, in the loop's isomer.
 
 Only the start is placed this way, and the build and its rests come from the join fit above,
-as for any assembly. The facing start is cut from the drawn tile, with the joined loop in its
-drawn isomer and the junctions as drawn. `u` is read on the tile, and the facing pose itself
-makes the isomer pairing. So `clasp_isomer_other` leaves the joined loop as drawn, though it
-turns any other loop named there. A junction-state pivot that opens the loop would fight the facing
+as for any assembly. The facing start is cut from the drawn tile with the junctions as drawn,
+and with every loop named in `clasp_isomer_other` turned for its other isomer
+(`other_isomer_start`), the joined loop included. `u` is read on that tile, and the facing pose
+pairs the joined loop in the isomer its hairpins start in. Before R7 the joined loop was always
+cut as drawn, so naming it did not reach it. On 6HBC_prog all 20 dimers of the W1 series relaxed
+with the joined loop in the drawn isomer. With the turned start, the loop forms at every site.
+At site 2 the relax returns to the drawn state (500.677 pN·nm both ways). Sites 1, 3, 4 and 5
+give states of their own: 779.6, 546.6, 530.0 and 406.1 pN·nm against 466.1, 503.8, 535.7 and
+355.7 drawn. At site 1 (the 9ZCC setup) the barrels sit 8.2 nm apart at 57°, against 11.8 nm and
+6° drawn, and 9.9 nm and 31° in the deposit. A junction-state pivot that opens the loop would fight the facing
 pose. Every junction state starts from that tile, and the state's pivots act in its rests.
 
 The offset `d` (`assembly_facing_offset_nm`) is chosen by relaxing from each of 3, 4 and 5 nm
@@ -335,9 +341,11 @@ start differing by 0.004 nm in radius.
 A join through a loop named in `clasp_isomer_other` places the partner copy from the other
 isomer's interface: the motif's partner half turned 180° about the loop duplex's axis. The
 single copy the copies are placed from is relaxed from the named clasps' turned hairpins, so
-every copy carries that isomer. On the barrel dimer deposited as 9ZCC, the drawn isomer puts
-the barrels 11.7 nm apart at 85°. The other isomer puts them 10.4 nm apart at 45°, against 9.9
-nm and 31° in the deposit, which is a twist-corrected variant of the modeled tile.
+every copy carries that isomer. The deposit 9ZCC, a twist-corrected variant of the modeled
+tile, puts its barrels 9.9 nm apart at 31° (centroids, and the angle between the copies'
+principal axes). Its setup is a facing dimer, and its relaxed barrels are given in the facing
+section above: 11.8 nm at 6° drawn, 8.2 nm at 57° in the other isomer (R7). Before the facing
+start existed, the walk placed the other isomer 10.4 nm apart at 45°.
 
 ## Junction stacking states
 
@@ -495,8 +503,13 @@ coordinates score the same under any placement.
 `rnatwine score --coords X` builds the same case and evaluates `X` under the model that the
 relax's last solve minimizes (`pipeline::score_at`: the clasps at full stiffness when the fold
 restores them; every cage whole). The case includes an assembly's one-copy reference solve and
-placement, in the junction state its `[[assembly.pivot]]` names or else in the drawn state, and
-the search is skipped. Nothing moves. A relax's own positions score at its energy to the bit.
+placement, and the search is skipped. Nothing moves. The junction state is the one the
+config's `[[assembly.pivot]]` names. A config that names none takes the state the run file kept
+(its `[[assembly.pivot]]`), when the two describe the same copies and joins, and the score's
+`junction state` line says which it used. Scoring a junction-state search's result in the drawn
+state would score its coordinates under another model. Where the run file's assembly differs
+from the config's, the config's assembly is scored in the drawn state, with a note. With no
+config the run file's whole `[assembly]` is used (`runfile::assembly_for_score`). A relax's own positions score at its energy to the bit.
 A run file records the loops its first solve held (`[gate] held`) as a record of the schedule.
 A `.dat` holds 6 decimals, so the score of one matches its relax's energy to about 1e-5. A run
 written before every final solve carried its cages whole may have minimized another energy, and

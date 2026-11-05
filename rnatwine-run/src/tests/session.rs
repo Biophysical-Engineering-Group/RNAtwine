@@ -1864,3 +1864,54 @@ fn the_ring_starts_relaxed_coordinates_score_to_its_relax_energy_under_the_runs_
         plan.notices
     );
 }
+
+/// A facing dimer whose joined loop is named in `clasp_isomer_other` starts from that loop's
+/// hairpins turned about their own stems, as any clasp named so does, and the facing pose pairs
+/// it in that isomer. Before R7 the facing start was cut with the joined loop as drawn, so the
+/// name never reached it: on 6HBC_prog the W1 series' 20 dimers came to 11 distinct states.
+#[test]
+fn a_facing_dimer_named_for_its_other_isomer_starts_from_the_joined_loops_turned_hairpins() {
+    use rnatwine_core::model::assembly::{replicate, AssemblySpec, Join, JoinSite};
+    let dat =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/designs/6HBC_prog/6HBC_prog.dat");
+    let files = DesignFiles::discover(&dat).expect("the library tile discovers");
+    let inputs = CaseInputs::read(&files.dat, &files.forces, &files.txt).expect("the tile reads");
+    let site = |copy| JoinSite { copy, site: "5".to_string() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
+    let start = |other: &str| {
+        let flags = Flags {
+            clasp_isomer_other: other.to_string(),
+            assembly_facing_offset_nm: Some(4.0),
+            ..Flags::adopted()
+        };
+        let (_, plan) = replicate(&inputs, &spec, placement_options(&flags)).expect("a dimer");
+        let note =
+            plan.notices.iter().find(|n| n.contains("placed FACING")).expect("facing").clone();
+        (plan.start_nm.expect("a facing start"), note)
+    };
+    let (drawn, drawn_note) = start("");
+    let (other, other_note) = start("5");
+    assert!(
+        drawn_note.contains("cut from the drawn tile, this loop in its drawn isomer"),
+        "{drawn_note}"
+    );
+    assert!(
+        other_note.contains("loop(s) 5 turned for the other isomer, this loop in its other isomer"),
+        "{other_note}"
+    );
+    // Copy 0's half of loop 5 starts elsewhere: its hairpin is turned 180 degrees about its stem.
+    let k = inputs.pkf.kissing_loops.iter().find(|k| k.key == "5").expect("loop 5");
+    let moved = (k.fwd_range.0..=k.fwd_range.1)
+        .map(|i| {
+            let (a, b) = (other.row(i), drawn.row(i));
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(moved > 1.0, "loop 5's forward half moved only {moved:.3} nm");
+}

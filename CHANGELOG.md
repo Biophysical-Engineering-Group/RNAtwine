@@ -6,6 +6,22 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **A facing dimer named for its joined loop's other isomer starts in it (refactor step R7).**
+  The facing start (`model::assembly::facing_plan`) was cut with the joined loop as drawn, so
+  `clasp_isomer_other` naming that loop changed only the join fit's seat. Every 6HBC_prog dimer
+  of the W1 series relaxed with its joined loop in the drawn isomer, and the series' 20 runs came
+  to 11 distinct states. The facing start now turns every named loop's hairpins, the joined one
+  included, and its note names the isomer. Measured on the default protocol: site 1 (the 9ZCC
+  setup) 466.149 → 779.626 pN·nm, barrels 11.8 nm at 6° → 8.2 nm at 57° (deposit 9.9 nm, 31°);
+  sites 3, 4, 5 give states of their own; site 2 relaxes back to the drawn state.
+- **`score` builds the junction state the run kept (refactor step R7).** A junction-state
+  search keeps its lowest state in the run file (`[[assembly.pivot]]`), but `score --coords
+  <run file>` with the run's config built the drawn state unless the config named a pivot, so it
+  scored the run's coordinates under another model. Now the config's pivot wins; else the run
+  file's kept state, when its copies and joins are the config's; with no config the run file's
+  whole `[assembly]`. The score prints a `junction state` line. Measured: 6HBC_prog's
+  type-1 dimer (kept state [474, 505, 542, 566] +1) scored 66396.929347 and scores 355.708812,
+  its relax energy. `runfile::assembly_for_score`.
 - **The ring start no longer changes the energy function (refactor step R6).** The ring
   construction about the copy's smallest principal axis (`assembly_expand`; the ring-start
   search's `Ring`, run with `assembly_belt = false`) replaced the walk's poses in the build, so

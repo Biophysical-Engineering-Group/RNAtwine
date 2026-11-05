@@ -59,6 +59,55 @@ pub struct RunFile {
     pub summary: Summary,
 }
 
+/// The `[assembly]` a score of this run's coordinates builds, and a line saying which junction
+/// state it takes. `from_config` is the score's own (`--config`): its `[[assembly.pivot]]`
+/// wins when it names one; without, the state the run kept is taken when the config's
+/// copies and joins are the run's; with no `[assembly]` at all, the run's whole one is.
+#[must_use]
+pub fn assembly_for_score(
+    from_config: Option<AssemblySpec>,
+    run: Option<&AssemblySpec>,
+) -> (Option<AssemblySpec>, Option<String>) {
+    let describe = |p: &[rnatwine_core::model::junction_state::JunctionPivot]| {
+        p.iter().map(|j| format!("{:?} {:+}", j.steps, j.turn)).collect::<Vec<_>>().join(", ")
+    };
+    match (from_config, run) {
+        (None, None) => (None, None),
+        (Some(c), None) => (Some(c), None),
+        (None, Some(r)) => {
+            let line = if r.pivots.is_empty() {
+                "the run file's [assembly], drawn state (the state it kept)".to_string()
+            } else {
+                format!("the run file's [assembly] and the state it kept: {}", describe(&r.pivots))
+            };
+            (Some(r.clone()), Some(line))
+        }
+        (Some(c), Some(r)) => {
+            if !c.pivots.is_empty() {
+                let line = format!("the config's [[assembly.pivot]]: {}", describe(&c.pivots));
+                return (Some(c), Some(line));
+            }
+            let canon = |s: &AssemblySpec| {
+                let mut s = s.clone();
+                s.sort_joins();
+                (s.copies, s.joins)
+            };
+            if canon(&c) != canon(r) {
+                let line = "drawn state: the config's copies or joins are not the run's, so the \
+                            state the run kept is not taken"
+                    .to_string();
+                return (Some(c), Some(line));
+            }
+            if r.pivots.is_empty() {
+                return (Some(c), Some("drawn state, the state the run kept".to_string()));
+            }
+            let line =
+                format!("the state the run kept (from the run file): {}", describe(&r.pivots));
+            (Some(AssemblySpec { pivots: r.pivots.clone(), ..c }), Some(line))
+        }
+    }
+}
+
 /// A supplied start whose gradient under the run's final model (every cage whole, the model
 /// a score evaluates) was within the solver's gradient stop, so only the final relax ran from
 /// it, without its start-up stages.

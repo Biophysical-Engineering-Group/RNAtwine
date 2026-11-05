@@ -318,3 +318,38 @@ fn a_start_at_a_minimum_survives_the_round_trip_with_the_schedule_it_skipped() {
     assert_eq!(RunFile::load(&p).expect("load").start_at_minimum, None);
     std::fs::remove_file(&p).ok();
 }
+
+#[test]
+fn a_score_takes_the_junction_state_the_run_kept_unless_the_config_names_one() {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    use rnatwine_core::model::junction_state::JunctionPivot;
+    let site = |copy| JoinSite { copy, site: "5".to_string() };
+    let dimer = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        ..AssemblySpec::default()
+    };
+    let kept = JunctionPivot { steps: [474, 505, 542, 566], turn: 1 };
+    let other = JunctionPivot { steps: [474, 505, 542, 566], turn: -1 };
+    let run = AssemblySpec { pivots: vec![kept], ..dimer.clone() };
+    // The config's [assembly] without a pivot: the run's state.
+    let (a, line) = assembly_for_score(Some(dimer.clone()), Some(&run));
+    assert_eq!(a.expect("an assembly").pivots, vec![kept]);
+    assert!(line.expect("a line").contains("the state the run kept"));
+    // The same joins in another order are the same assembly.
+    let reversed =
+        AssemblySpec { joins: dimer.joins.iter().rev().cloned().collect(), ..dimer.clone() };
+    assert_eq!(assembly_for_score(Some(reversed), Some(&run)).0.expect("one").pivots, vec![kept]);
+    // A pivot the config names wins.
+    let named = AssemblySpec { pivots: vec![other], ..dimer.clone() };
+    assert_eq!(assembly_for_score(Some(named), Some(&run)).0.expect("one").pivots, vec![other]);
+    // No config: the run's whole [assembly].
+    assert_eq!(assembly_for_score(None, Some(&run)).0, Some(run.clone()));
+    // Another assembly than the run's: the config's, drawn, and said so.
+    let three = AssemblySpec { copies: 3, ..dimer.clone() };
+    let (a, line) = assembly_for_score(Some(three.clone()), Some(&run));
+    assert_eq!(a, Some(three));
+    assert!(line.expect("a line").contains("not the run's"));
+    // Coordinates that are not a run file: the config's as it is.
+    assert_eq!(assembly_for_score(Some(dimer.clone()), None), (Some(dimer), None));
+}
