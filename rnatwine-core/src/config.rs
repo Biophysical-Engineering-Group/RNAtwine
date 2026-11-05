@@ -227,8 +227,9 @@ pub struct Flags {
     /// default.
     pub kl_break_test: bool,
     /// Start a single ring of three or more copies from the ring construction about the
-    /// design's own smallest principal axis instead of the walk's seated poses. ON by
-    /// default; inert for a single copy, a dimer, any other join graph and a lattice.
+    /// design's own smallest principal axis instead of the walk's seated poses. The build and
+    /// its rests stay the walk's (a start only, as `assembly_belt`'s). ON by default; inert for
+    /// a single copy, a dimer, any other join graph and a lattice.
     pub assembly_expand: bool,
     /// Start a single ring of three or more copies joined alike on a flat belt about the join
     /// fit's screw axis (`model::assembly::belt_poses`): copy k is copy 0 turned k * 360 / n
@@ -1108,9 +1109,11 @@ pub static FLAGS: &[FlagSpec] = &[
             "Read only when the join graph is exactly the ordered cycle 0-1-...-(n-1)-0 with \
              n >= 3 (`AssemblySpec::is_single_ring`); inert for dimers, for any other join graph \
              and for a lattice, which start from the placement walk or their own construction. \
-             The ring lays copy k at turn 2*pi*k/n about the copy's smallest principal axis, so \
-             closure is exact by construction and no join is fitted; the joins then close in the \
-             solve. The ring axis is the copy's, not the joins': when the join's own screw axis \
+             The ring lays copy k's START at turn 2*pi*k/n about the copy's smallest principal \
+             axis, so the start closes exactly and no join is fitted; the joins then close in the \
+             solve. The build and its rests stay the walk's, as for the belt (since 2026-11-04; \
+             before, the ring step was the build, and a ring start relaxed under other \
+             inter-copy rests than the other starts and than the score of its result). The ring axis is the copy's, not the joins': when the join's own screw axis \
              lies far from the principal axis the ring starts with the copies turned against \
              their joins, and the seated walk (off) is the start to compare. A ring that \
              starts on the belt (assembly_belt, adopted) does not take this ring step. This flag \

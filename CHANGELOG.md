@@ -6,6 +6,19 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **The ring start no longer changes the energy function (refactor step R6).** The ring
+  construction about the copy's smallest principal axis (`assembly_expand`; the ring-start
+  search's `Ring`, run with `assembly_belt = false`) replaced the walk's poses in the build, so
+  the inter-copy rests came from the ring and not from the placement walk: the ring start relaxed
+  under another model than the search's other starts and than a `score` of its own result under
+  the run's flags. It is now a start only, as the belt is (`AssemblyPlan::start_nm`), and the
+  build, its rests and the joins' seats stay the walk's. Measured: `3x_ring6` reported 1074.667
+  pN·nm for coordinates that score 1102.552 (all in `stretch`); the fixed relax reports 1061.276
+  and scores 1061.276. Rings whose ring and walk builds give the same rests are unchanged.
+  Since P8f. `model::assembly::replicate`.
+- Term evaluation does not fan out on a thread marked serial (`solve::pool::set_serial_on_this_thread`):
+  the concurrent bent-copy starts gave each start up to as many term threads again. Results
+  are unchanged (the sum order is fixed).
 - **Bent-copy start, exact-Hessian preconditioned solver, negative-curvature check and thermal
   spread (refactor step R5).**
   - *Start* (`assembly_bent_start`, on): a chain or ring whose joins repeat every `p` copies is

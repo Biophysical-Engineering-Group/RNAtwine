@@ -1480,10 +1480,11 @@ fn the_same_coordinates_score_the_same_whatever_gate_the_start_had() {
 }
 
 /// The direct API, as a caller writes it (`build_case_assembled` with `symmetric_ring` and no
-/// `phase_gate_at`), gates a ring where the session does: both read the placement moved onto
-/// the exact ring the solve starts from, so both hold the same joins and build the same model.
-/// Two placements: the ring about the copy's principal axis, on which the joins start apart,
-/// and the walk, whose copies here coincide, so no ring is fitted and the notice says so.
+/// `phase_gate_at`), gates a ring where the session does: both read the start moved onto the
+/// exact ring the solve starts from, so both hold the same joins and build the same model.
+/// Two starts: the ring about the copy's principal axis (a start only, its own `start_nm`), on
+/// which the joins start apart, and the walk, whose copies here coincide, so no ring is fitted
+/// and the notice says so.
 #[test]
 fn a_ring_is_gated_the_same_through_the_direct_api_as_through_the_session() {
     use rnatwine_core::solve::symmetry::CyclicSymmetry;
@@ -1513,8 +1514,7 @@ fn a_ring_is_gated_the_same_through_the_direct_api_as_through_the_session() {
         assert_eq!(direct.pos_built, session.pos_built);
         assert_eq!(pd.notices, ps.notices);
         let note = if moved {
-            "symmetric ring: moved onto the nearest exact C3 ring: the placement the solve starts \
-             from, where the phase gate reads it,"
+            "symmetric ring: moved onto the nearest exact C3 ring: the start"
         } else {
             "symmetric ring: not moved onto a ring"
         };
@@ -1558,9 +1558,9 @@ fn a_relax_through_the_final_stage_from_its_own_result_returns_its_energy() {
 #[test]
 fn the_same_coordinates_score_the_same_in_every_term_whatever_the_placement() {
     let (files, spec) = fixture_ring3("session-placement-parity");
-    // Two placements of one assembly: the ring step, and the placement walk without it. They
-    // place the copies differently (the built geometry the rests and the contact term are read
-    // from is not the same).
+    // Two starts of one assembly: the ring step, and the placement walk without it. Since
+    // 2026-11-04 the ring step places only the start, so the build (the geometry the rests and
+    // the contact term are read from) is the walk's under both, and every term agrees to the bit.
     let set = ring3_flags(false);
     let fit = Flags { assembly_expand: false, ..set.clone() };
     let build = |f: &Flags| {
@@ -1570,7 +1570,11 @@ fn the_same_coordinates_score_the_same_in_every_term_whatever_the_placement() {
             .case
     };
     let (mut a, mut b) = (build(&set), build(&fit));
-    assert_ne!(a.pos_built, b.pos_built, "two placements");
+    assert_eq!(a.pos_built, b.pos_built, "one build");
+    let start = |c: &rnatwine_core::model::build::RelaxationCase| {
+        c.assembly.as_ref().and_then(|p| p.start_nm.clone())
+    };
+    assert!(start(&a).is_some() && start(&a) != start(&b), "two starts");
     let s = solve_blocking_assembled(&files, &set, None, Some(&spec), None, None)
         .expect("relaxes")
         .expect("not canceled");
@@ -1583,13 +1587,11 @@ fn the_same_coordinates_score_the_same_in_every_term_whatever_the_placement() {
         let mut worst = (0.0_f64, "");
         for ((na, va), (nb, vb)) in ea.terms.iter().zip(&eb.terms) {
             assert_eq!(na, nb);
-            // Not to the bit: each copy's rests are read from its placed rows, a rigid image of
-            // its tile, so the two placements agree within a relative tolerance, not exactly.
             let rel = (va - vb).abs() / va.abs().max(1.0);
             if rel > worst.0 {
                 worst = (rel, na);
             }
-            assert!(rel <= 1.0e-12, "{na}: {va} vs {vb}");
+            assert_eq!(va.to_bits(), vb.to_bits(), "{na}: {va} vs {vb}");
         }
         eprintln!(
             "placement parity at coordinates {k}: worst relative term difference {:.1e} ({})",
@@ -1821,4 +1823,44 @@ fn the_pdb_b_column_holds_the_rmsf_in_angstrom_and_marks_the_undetermined() {
         std::fs::read_to_string(&csv).expect("read").lines().map(str::to_string).collect();
     assert_eq!(rows[0], "nt,copy,rmsf_nm,rmsf_a,undetermined");
     assert_eq!(rows[2], "1,0,0.200000,2.000,1");
+}
+
+/// The ring start (`assembly_expand`, the ring-start search's `Ring`, run with
+/// `assembly_belt = false`) is a start only: its relaxed coordinates score, under the run's
+/// own flags (the belt on), to the energy its relax reports. Before 2026-11-04 the ring step
+/// replaced the walk's poses in the build, and the rests it reads, so this three-copy ring of
+/// the 120KL alphaKL tile relaxed to 541.798 and scored 541.786 (six copies: 1074.67 against
+/// 1102.55).
+#[test]
+fn the_ring_starts_relaxed_coordinates_score_to_its_relax_energy_under_the_runs_flags() {
+    use rnatwine_core::model::assembly::{AssemblySpec, Join, JoinSite};
+    let dat = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../library/designs/Nanoring_3x_alphaKL_G_CAA/Nanoring_3x_alphaKL_G_CAA.dat");
+    let files = DesignFiles::discover(&dat).expect("the library tile discovers");
+    let site = |copy| JoinSite { copy, site: "2".to_string() };
+    let spec = AssemblySpec {
+        copies: 3,
+        joins: (0..3).map(|k| Join { a: site(k), b: site((k + 1) % 3) }).collect(),
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
+    // Short solves: the identity holds wherever the relax stops.
+    let run = Flags { plain_maxiter: 3000, ..Flags::adopted() };
+    assert!(run.assembly_belt && run.assembly_expand);
+    let ring = Flags { assembly_belt: false, assembly_bent_start: false, ..run.clone() };
+    let s = solve_blocking_assembled(&files, &ring, None, Some(&spec), None, None)
+        .expect("relaxes")
+        .expect("not canceled");
+    let e = s.report.energy_final;
+    let sc = score(&files, &run, None, Some(&spec), &s.pos).expect("scores");
+    let rel = (sc.scored.energy - e).abs() / e.abs().max(1.0);
+    eprintln!("ring start: relax {e:.6}, scored under the run's flags {:.6}", sc.scored.energy);
+    assert!(rel <= 1.0e-6, "relax {e} vs score {} (rel {rel:.1e})", sc.scored.energy);
+    let plan = s.case.assembly.as_ref().expect("an assembly");
+    assert!(
+        plan.notices.iter().any(|n| n.contains("START on a ring") && n.contains("assembly_expand")),
+        "{:?}",
+        plan.notices
+    );
 }

@@ -688,9 +688,9 @@ pub struct PlacementOptions<'a> {
     /// One copy through the pre-relax ramps only (a lattice's `Staged` template), nm, in the
     /// design's own nucleotide order. `None` when no lattice asked for it.
     pub lattice_template: Option<&'a Positions>,
-    /// Whether a single ring of copies is laid out on a ring from the design's own
-    /// geometry (`ring_placement`) instead of at the walk's seated poses. Inert for
-    /// anything but a single ring, and for a lattice.
+    /// Whether a single ring of copies STARTS on a ring from the design's own geometry
+    /// (`ring_placement`) instead of at the walk's seated poses. The build and its rests stay
+    /// the walk's, as for the belt. Inert for anything but a single ring, and for a lattice.
     pub expand: bool,
     /// Whether a synthesised join takes the plain duplex register (`true`) or the
     /// library entry for its own length (`false`).
@@ -1417,6 +1417,11 @@ pub fn replicate(
                 .to_string(),
         );
     }
+    // The ring step is a START only, as the belt is: the copies' poses on the ring place the
+    // start, and the build, its rests and the joins' seats stay the walk's. Before
+    // 2026-11-04 it replaced the walk's poses, so the ring start relaxed under other
+    // inter-copy rests than the search's other starts and than the score of its own result.
+    let mut ring_start: Option<(Vec<(Mat3, Vec3)>, String)> = None;
     if popts.expand && !mixed && belt.is_none() && spec.lattice.is_none() && spec.is_single_ring() {
         let pos_nm = place_pos.clone();
         let mut out_sites: Vec<usize> = Vec::new();
@@ -1431,19 +1436,17 @@ pub fn replicate(
         }
         let ring = ring_placement(&pos_nm, &out_sites, &in_sites, n, 1);
         if ring.radius_nm > 0.0 {
-            for (k, p) in place.poses.iter_mut().enumerate() {
-                *p = ring.step(k);
-            }
             let (radius, turn) = (ring.radius_nm, ring.turn_deg);
             let tile = ring.tile_turn_deg;
-            place.notices.push(format!(
-                "{n} copies placed on a ring of radius {radius:.3} nm about the design's own \
-                 smallest principal axis; per-copy turn {turn:.3} deg, tile turn {tile:.2} deg \
-                 [the angle the copy's own outgoing and incoming connectors subtend at its \
-                 centroid, as built]. No join was fitted, so closure is exact BY CONSTRUCTION \
-                 and the placement-time residual above is not a measurement; read closure off \
-                 the relaxed structure"
-            ));
+            let note = format!(
+                "the {n} copies START on a ring of radius {radius:.3} nm about the design's own \
+                 smallest principal axis (assembly_expand); per-copy turn {turn:.3} deg, tile \
+                 turn {tile:.2} deg [the angle the copy's own outgoing and incoming connectors \
+                 subtend at its centroid, as built]. No join was fitted, so the start closes \
+                 exactly; only the START is placed so, and the build, its rests and the joins' \
+                 seats are the join fit's above. Read closure off the relaxed structure"
+            );
+            ring_start = Some(((0..n).map(|k| ring.step(k)).collect(), note));
         }
     }
 
@@ -1466,12 +1469,16 @@ pub fn replicate(
     // The uniform copy length the start constructions below are written for; a mixed assembly
     // reaches none of them.
     let l = base.conf.n();
+    // The poses the start constructions below pose the copies at: the ring's when the ring
+    // step places the start, else the walk's.
+    let start_poses: &[(Mat3, Vec3)] =
+        ring_start.as_ref().map_or(place.poses.as_slice(), |(p, _)| p.as_slice());
     // A clasp turned for its other isomer starts so; the turn is rigid within each hairpin
     // and leaves the drawn tile's frame, so the copies' poses carry it unchanged.
     if !isomer_turns.is_empty() {
         let rows: Vec<Vec3> = (0..n)
             .flat_map(|k| (0..l).map(move |i| (k, i)))
-            .map(|(k, i)| apply(place.poses[k], src.row(i)))
+            .map(|(k, i)| apply(start_poses[k], src.row(i)))
             .collect();
         start_nm = Some(Positions::from_rows(&rows));
     }
@@ -1489,10 +1496,28 @@ pub fn replicate(
                 .collect();
             let t = crate::model::arm_swing::turned(&src, &turns).unwrap_or_else(|| src.clone());
             for i in 0..l {
-                rows.push(apply(place.poses[k], t.row(i)));
+                rows.push(apply(start_poses[k], t.row(i)));
             }
         }
         start_nm = Some(Positions::from_rows(&rows));
+    }
+    if let Some((poses, note)) = &ring_start {
+        // With neither of the constructions above, the copies as the build writes them, at
+        // the ring's poses instead of the walk's: the start the ring step gave before it
+        // became a start only.
+        if start_nm.is_none() {
+            let conf = &kinds[0].conf;
+            let mut rows = Vec::with_capacity(n * l);
+            for &(rot, tr) in poses.iter().take(n) {
+                let tr_ox = scale(tr, 1.0 / crate::units::OXU_TO_NM);
+                for i in 0..l {
+                    rows.push(add(mat_vec(&rot, conf.com.row(i)), tr_ox));
+                }
+            }
+            start_nm = Some(Positions::from_rows(&rows).scaled(crate::units::OXU_TO_NM));
+        }
+        place.notices.push(note.clone());
+        start_notice = Some(note.clone());
     }
     if let Some((poses, b, swung)) = &belt {
         // Each copy as the belt was read on: its arms turned for the loops it joins when the

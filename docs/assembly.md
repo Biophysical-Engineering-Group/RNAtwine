@@ -308,6 +308,13 @@ relaxes from both the fit's and the chord radius and searches only these two.
 The belt and `assembly_expand`'s ring suit different rings. The belt suits a ring whose
 copies sit as their joins turn them. The ring suits a flat tile drawn to lie in the ring's
 plane, where the join fit of a copy against its neighbor can give a turn far from `360 / n`.
+The ring is a start only, as the belt is: copy k is copy 0 turned `k * 360 / n` degrees about
+the copy's smallest principal axis, so the start closes exactly, but the build, its rests and
+the joins' seats are the walk's. Every start of the search below is therefore relaxed and
+scored under one model, the model a `score` of the result reads under the run's own flags.
+Before 2026-11-04 the ring step replaced the walk's poses in the build, so the ring start
+relaxed under other inter-copy rests. On the six-copy alphaKL ring (`3x_ring6`) it reported
+1074.667 pN·nm for coordinates that score 1102.552, all of the difference in `stretch`.
 With `assembly_belt` and `assembly_expand` on and no radius set, the run relaxes from up to
 three starts (`RingStart`): the belt at the fit's radius, the belt at the chord radius, and the
 ring, and with `assembly_bent_start` a fourth, the belt of the short chain's bent unit
@@ -419,7 +426,10 @@ ring in the build (`CaseOptions::symmetric_ring`) before the gate reads them. Fr
 otherwise rested the loops of different copies differently (gradient asymmetry 0.26 on the
 five-copy ring). When the placement is itself the start (a walk, or the ring about the copy's
 principal axis, with no separate start and no geometry given for the gate), the gate reads
-the placement moved onto the exact ring, which is where the solve starts. A caller of
+the placement moved onto the exact ring, which is where the solve starts. The ring about the
+principal axis is now a separate start like the belt (`AssemblyPlan::start_nm`), so it is
+moved onto the exact ring as a start and the gate reads it there: the same geometry the gate
+read when the ring step was the build. A caller of
 `build_case_assembled` and the session therefore gate a ring alike; before this the gate read
 such a placement unmoved and held only the closing join of a walked five-copy ring. The second is a restraint chosen on the built geometry by a threshold or a
 tie: coaxial junction struts, seam stack steps and seam braces. On an ideal drawing such a
@@ -646,8 +656,9 @@ not a join.
 **Rings.** When the join graph is exactly the ordered cycle 0-1-...-(n-1)-0
 (`AssemblySpec::is_single_ring`), the copies start on the belt about the join fit's axis
 (`assembly_belt`, adopted; above), and the build stays the walk's. With the belt off and
-`assembly_expand` on, they start and are built from a ring construction about the copy's
-smallest principal axis. Every other join graph starts from the placement walk. A lattice
+`assembly_expand` on, they start on a ring construction about the copy's smallest principal
+axis, and the build stays the walk's here too. Every other join graph starts from the
+placement walk. A lattice
 never takes either, and a notice says so if `assembly_expand` is on.
 
 Placement is computed in nanometers and written in oxDNA units. The translation is

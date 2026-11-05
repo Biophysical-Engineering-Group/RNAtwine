@@ -533,7 +533,10 @@ impl ElasticModel {
         // Each term gets a zeroed scratch buffer added in whole, to keep summation order fixed.
         let attached = self.terms.attached_mut();
         let cap = crate::solve::pool::thread_cap();
+        // Not on a thread marked serial: a search running several solves at once has given
+        // each its own thread, and terms fanned out under each would multiply the threads.
         let parallel = !per_vertex
+            && !crate::solve::pool::serial_on_this_thread()
             && n >= PARALLEL_TERMS_MIN_NT
             && attached.len() > 1
             && cap.is_none_or(|c| c > 1)
