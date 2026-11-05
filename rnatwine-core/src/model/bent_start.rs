@@ -30,6 +30,44 @@ pub const SHORT_CHAIN_UNITS: usize = 3;
 /// relaxed from the drawing.
 pub const TURN_SCAN_DEG: [f64; 7] = [0.0, -0.5, 0.5, -1.0, 1.0, -1.5, 1.5];
 
+/// Seeds of the short chain, degrees per unit added to the turn of the short chain relaxed from
+/// the drawing: the chain is placed from that relax's bent middle unit turned by each, and
+/// relaxed again. A short chain can settle in more than one arrangement (LCS16: 147 degrees a
+/// copy from the drawing, 55 degrees and 1,551 pN·nm lower from another start), and the long
+/// chain follows the one it is started from; every distinct minimum the seeds reach gives the
+/// long chain its own starts. Fixed offsets, so every run reproduces. Nested: a run takes the
+/// first [`SHORT_CHAIN_SEEDS_DEFAULT`] (or as many as it is asked for), so each larger set holds
+/// each smaller: 4 (+-60, +-120), 10 (and +-10, +-20, +-30), 20 (and +-5, +-15, +-25, +-40, +-50).
+pub const SHORT_CHAIN_SEED_TURNS_DEG: [f64; 20] = [
+    -120.0, -60.0, 60.0, 120.0, -30.0, -20.0, -10.0, 10.0, 20.0, 30.0, -50.0, -40.0, -25.0, -15.0,
+    -5.0, 5.0, 15.0, 25.0, 40.0, 50.0,
+];
+
+/// The seed sets a run may take: the first 4, 10 or 20 of [`SHORT_CHAIN_SEED_TURNS_DEG`].
+pub const SHORT_CHAIN_SEED_LEVELS: [usize; 3] = [4, 10, 20];
+
+/// Seeds a run takes unless asked for another level ([`SHORT_CHAIN_SEED_LEVELS`]). Four take
+/// the large gains (seed study: LCS16_chain24 from 14,064 to 6,160 pN·nm, RZB13-24_chain12 from
+/// 2,800 to 2,686); 10 and 20 lowered some long chains by up to 11 kT more, about as much as
+/// the solver's own settings move the best start found.
+pub const SHORT_CHAIN_SEEDS_DEFAULT: usize = 4;
+
+/// Short-chain minima more than this many kT above the lowest start no long chain: on the
+/// ladders the seeds reach minima hundreds to thousands of pN·nm up (strained arrangements whose
+/// long chains relax for hours to far higher energies), while the minima that led to lower long
+/// chains were within 3 pN·nm of, or below, the drawing's.
+pub const SHORT_CHAIN_WINDOW_KT: f64 = 10.0;
+
+/// Short-chain minima whose whole turn scan a long chain relaxes. With more minima than this,
+/// each minimum's first start (no extra turn) is relaxed first, and only the minima whose first
+/// start ends lowest have the rest of their scan relaxed: a minimum's first start ranks it as
+/// its best start does (R8 seed study), at a fraction of the starts.
+pub const SHORT_CHAIN_KEEP_MINIMA: usize = 3;
+
+/// Two relaxed short chains are one minimum when their middle units' screws turn within this
+/// many degrees of each other (and their energies are tied).
+pub const SHORT_CHAIN_SAME_TURN_DEG: f64 = 1.0;
+
 /// The repeat an assembly's joins make, as [`repeat_pattern`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {

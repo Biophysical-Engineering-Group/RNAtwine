@@ -321,8 +321,9 @@ built geometry): the largest `|start - rest|` over its loop-cage, weld and branc
 ramp is a schedule, run for a loop that starts far from its cage, so a start already at its
 cages runs none. When any loop exceeds `CAGE_RAMP_TRIGGER_NM`
 (0.4 nm), the stiffness of all cage edges is scaled through `CAGE_RAMP_STAGES` (1e-3,
-1e-2, 1e-1). Each stage relaxes from the previous stage's pose under
-`CAGE_RAMP_STAGE_MAXITER` (3000). The assembled stiffness is then restored by copy, never by
+1e-2, 1e-1). Each stage relaxes from the previous stage's pose under a cap:
+`CAGE_RAMP_STAGE_MAXITER` (3000) for a single copy, `CAGE_RAMP_ASSEMBLY_STAGE_MAXITER` (20,000)
+for an assembly. The assembled stiffness is then restored by copy, never by
 dividing back, and the final relax runs with the plain fold's options. Cage rest lengths stay
 fixed throughout. The final record's `energy0` / `grad_norm0` are re-read at the built
 geometry under full stiffness, so `grad_ratio` measures the whole solve.
@@ -334,13 +335,27 @@ skips the ramp and is bit-identical to a relax without it. Under every template 
 `motif`, `CageCoverage::cage_edges` is empty and the ramp has nothing to scale.
 
 A stage that hits its cap is a warm start rather than a result, and stage energies (under a
-scaled cage) are incomparable with the final energy. For an assembly of more than one copy,
-each stage instead runs to its solver termination. Every
-stage of every assembly had hit the cap, so the final minimum depended on how far apart the
-copies started. A three-copy ring started from a 7.5 nm belt ended at 88.83 capped and 102.38
-converged. From its join fit's 4.02 nm it ended at 79.23 and 1.95 nm from the C3 ring capped,
-and at 79.22 and 1.53 nm converged. Stages are reported beside the four metrics (CLI
-`cage ramp` lines, `Summary::ramp` in the run file).
+scaled cage) are incomparable with the final energy. At 3000 every stage of every assembly had
+hit the cap, so the final minimum depended on how far apart the copies started. A three-copy
+ring started from a 7.5 nm belt ended at 88.83 capped and 102.38 converged. From its join fit's
+4.02 nm it ended at 79.23 and 1.95 nm from the C3 ring capped, and at 79.22 and 1.53 nm
+converged.
+
+An assembly's stages then ran to their solver termination (R5-R8). That was 57 % of all start
+time in the R8 seed study (9 chains, 637 starts). Every stage ran past the 20,000-iteration plain
+phase into the preconditioned one, at 3-5 ms an iteration against 0.45. That tail was 79 % of the
+staged time. 43-52 % of each stage's time came after its energy was within 1 kT of where the
+stage ended, polishing a scaled-cage minimum that the next stage moves anyway.
+
+So an assembly's stage now stops at the end of the plain phase
+(`CAGE_RAMP_ASSEMBLY_STAGE_MAXITER` = `PRECOND_FROM_ITER` = 20,000) and never builds the
+preconditioner. The median energy left per stage at that point, in the stage's own model, is
+5.2, 2.1 and 1.3 kT. On 15 test jobs (the 9 study chains, three deposits and three rings at 4
+seeds) the cap took 0.76 of the CPU (0.35-2.42 per job). Deposits ended at the same minimum
+(at most 0.06 nm). Chains and rings moved between neighbouring minima of the same structure,
+both ways: 4 jobs ended more than 1 kT higher, 4 lower, 7 within 1 kT. Dropping the 1e-3 stage
+as well broke LCS16 (+1,115 and +3,736 kT) and was not adopted. Stages are reported beside the
+four metrics (CLI `cage ramp` lines, `Summary::ramp` in the run file).
 
 ### The duplex rest continuation
 

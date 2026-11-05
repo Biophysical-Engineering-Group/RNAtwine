@@ -304,3 +304,48 @@ fn a_closure_that_is_no_strain_is_flagged_and_tied_ring_starts_are_named() {
     assert_eq!(rows[0][at("closure_flags")], "negative;spread");
     assert_eq!(rows[1][at("ring_starts_tied")], "belt-fit;belt-chord");
 }
+
+#[test]
+fn a_scan_in_two_phases_gives_the_scan_in_one() {
+    // The same fixture and flags as `each_chain_is_relaxed_from_every_start_and_the_lowest_kept`:
+    // the rings saved and read back as run files start the chains exactly as the rings in hand.
+    let fx = rnatwine_fixture::labelled("ring-scan-starts", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let key = rnatwine_core::model::build::CaseInputs::read(&fx.dat, &fx.forces, &fx.txt)
+        .expect("reads")
+        .pkf
+        .kissing_loops[0]
+        .key
+        .clone();
+    let site = |copy| JoinSite { copy, site: key.clone() };
+    let spec = AssemblySpec {
+        copies: 2,
+        joins: vec![Join { a: site(0), b: site(1) }, Join { a: site(1), b: site(0) }],
+        lattice: None,
+        pivots: Vec::new(),
+        per_copy: Vec::new(),
+    };
+    let flags =
+        Flags { plain_maxiter: 80, assembly_belt: false, xo_stage: false, ..Flags::adopted() };
+    let one = scan(&files, &flags, None, &spec, &[2, 3], |_| {}).expect("scans");
+    let dir = std::env::temp_dir().join("rnatwine_ring_scan_two_phases");
+    let rings =
+        scan_rings(&files, &flags, None, &spec, &[2, 3], Some(&dir), |_| {}).expect("rings");
+    assert!(ring_run_path(&dir, 2).exists() && ring_run_path(&dir, 3).exists());
+    // each size alone, as the second phase's jobs run
+    let mut chains = Vec::new();
+    for n in [2, 3] {
+        chains
+            .extend(scan_chains(&files, &flags, None, &spec, &[n], &dir, |_| {}).expect("chains"));
+    }
+    for ((a, r), c) in one.iter().zip(&rings).zip(&chains) {
+        assert_eq!(a.ring_energy.to_bits(), r.energy.to_bits(), "ring {}", a.size);
+        assert_eq!(a.chain_energy.to_bits(), c.energy.to_bits(), "chain {}", a.size);
+        assert_eq!(a.chain_from, c.from);
+        assert_eq!(a.chain_starts, c.starts);
+    }
+    assert!(chains[0].starts.iter().any(|s| s.from.starts_with("ring+1")), "2 starts from 3");
+    assert!(chains[1].starts.iter().any(|s| s.from.starts_with("ring-1")), "3 starts from 2");
+    let missing = std::env::temp_dir().join("rnatwine_ring_scan_no_rings");
+    assert!(scan_chains(&files, &flags, None, &spec, &[2], &missing, |_| {}).is_err());
+}

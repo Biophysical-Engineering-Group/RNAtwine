@@ -364,7 +364,7 @@ fn memory_is_capped_at_maxcor() {
 
 #[test]
 fn two_loop_with_an_empty_memory_is_steepest_descent() {
-    let m = Memory::new(5);
+    let mut m = Memory::new(5);
     let g = vec![2.0, -3.0, 0.5];
     let mut d = vec![0.0; 3];
     m.two_loop(&g, &mut d, None);
@@ -471,4 +471,93 @@ fn a_settled_exit_is_its_own_label_and_never_converged() {
     assert_eq!(Termination::Settled.as_str(), "settled");
     assert!(Termination::settle_note().contains("NOT a minimum"));
     assert!(!Exit::Settled.success());
+}
+
+/// A deterministic test vector of length `n` (no two entries alike, mixed signs and scales).
+fn wobble(n: usize, seed: f64) -> Vec<f64> {
+    #[allow(clippy::cast_precision_loss)]
+    (0..n)
+        .map(|i| ((i as f64 + 1.0) * seed).sin() * (1.0 + 0.37 * (i as f64 * 0.11).cos()))
+        .collect()
+}
+
+#[test]
+fn dot_agrees_with_the_plain_sum_and_does_not_depend_on_the_call() {
+    for n in [0, 1, 7, 8, 9, 63, 64, 65, 1001] {
+        let (a, b) = (wobble(n, 0.731), wobble(n, 1.913));
+        let plain: f64 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+        let scale: f64 = a.iter().zip(&b).map(|(x, y)| (x * y).abs()).sum::<f64>().max(1.0);
+        let v = dot(&a, &b);
+        assert!((v - plain).abs() <= 1e-14 * scale, "n {n}: {v} vs {plain}");
+        assert_eq!(v.to_bits(), dot(&a, &b).to_bits());
+        assert_eq!(v.to_bits(), dot(&b, &a).to_bits(), "the products commute");
+    }
+}
+
+/// The two-loop recursion written out plainly (no fused passes), with the module's `dot`.
+fn two_loop_plain(m: &Memory, g: &[f64]) -> Vec<f64> {
+    let mut d = g.to_vec();
+    let k = m.len();
+    let mut alpha = vec![0.0; k];
+    for i in (0..k).rev() {
+        let a = m.rho[i] * dot(&m.s[i], &d);
+        alpha[i] = a;
+        for (dv, yv) in d.iter_mut().zip(m.y[i].iter()) {
+            *dv -= a * yv;
+        }
+    }
+    let gamma = 1.0 / m.theta;
+    for dv in &mut d {
+        *dv *= gamma;
+    }
+    for i in 0..k {
+        let b = m.rho[i] * dot(&m.y[i], &d);
+        let c = alpha[i] - b;
+        for (dv, sv) in d.iter_mut().zip(m.s[i].iter()) {
+            *dv += c * sv;
+        }
+    }
+    d.iter().map(|v| -v).collect()
+}
+
+#[test]
+fn the_fused_two_loop_is_the_plain_recursion_bit_for_bit() {
+    // n not a multiple of the lane count, and more pairs than the memory keeps, so the
+    // oldest pairs' vectors are reused as spares.
+    let n = 203;
+    let mut m = Memory::new(4);
+    for p in 0..7 {
+        #[allow(clippy::cast_precision_loss)]
+        let t = p as f64;
+        let s = wobble(n, 0.3 + 0.1 * t);
+        let mut y = wobble(n, 0.5 + 0.07 * t);
+        for (yv, sv) in y.iter_mut().zip(&s) {
+            *yv += 2.0 * sv; // y's > 0
+        }
+        let (mut ss, mut yy) = m.spare(n);
+        ss.copy_from_slice(&s);
+        yy.copy_from_slice(&y);
+        m.push(ss, yy);
+        let g = wobble(n, 1.7 + t);
+        let mut d = vec![0.0; n];
+        m.two_loop(&g, &mut d, None);
+        let want = two_loop_plain(&m, &g);
+        for (a, b) in d.iter().zip(&want) {
+            assert_eq!(a.to_bits(), b.to_bits(), "pair {p}");
+        }
+    }
+    assert_eq!(m.len(), 4);
+}
+
+#[test]
+fn diff_dot_is_the_differences_and_their_dot() {
+    let n = 37;
+    let (x, xo, g, go) = (wobble(n, 0.2), wobble(n, 0.9), wobble(n, 1.4), wobble(n, 2.3));
+    let (mut s, mut y) = (vec![0.0; n], vec![0.0; n]);
+    let dr = diff_dot(&x, &xo, &g, &go, &mut s, &mut y);
+    for i in 0..n {
+        assert_eq!(s[i].to_bits(), (x[i] - xo[i]).to_bits());
+        assert_eq!(y[i].to_bits(), (g[i] - go[i]).to_bits());
+    }
+    assert_eq!(dr.to_bits(), dot(&y, &s).to_bits());
 }

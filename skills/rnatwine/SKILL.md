@@ -167,10 +167,12 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   Each chain is relaxed from several starts and the lowest kept: its own placement (the
   bent-copy start below, where the joins repeat), the ring opened at each join, and chains cut from the rings one copy larger and smaller (the `from`
   column, and `spread` over the starts). Every ring is relaxed first, and a ring of alike
-  copies gives one start of each kind, so a size takes about six to eight relaxes, and six more where the chain takes the bent-copy
-  start's seven turns. After the
+  copies gives one start of each kind, so a size takes about six to eight relaxes, and more where the chain takes the bent-copy
+  start's turns (below). After the
   table it prints the chains' line fit (`mu`, `b`, residuals) and the closure against the
-  fitted chain. Several sizes within about 1 kT per copy of the lowest is the expected result,
+  fitted chain. A scan of many sizes can run in two phases, one job per size each way
+  (`--rings-only --save-rings DIR`, then `--chains-from DIR`), with the per-size CSVs merged.
+  Several sizes within about 1 kT per copy of the lowest is the expected result,
   since the experiments show a distribution of ring sizes too. Report the set of near-equal
   sizes rather than one predicted size.
 - **Junction stacking states:** for two-copy assemblies (`assembly_junction_states = "dimers"`,
@@ -186,10 +188,20 @@ rnatwine relax --config dimer.toml tile.dat --pdb dimer.pdb --write-dat dimer.da
   `3p + 1` copies with the same joins, relaxed first (`assembly_bent_start`, on). A chain is
   placed as copies of that chain's bent middle copy along its screw at seven turns (its own
   and -1.5 to +1.5 degrees a copy, 0.5 apart), each relaxed and the lowest kept; the
-  `bent-copy start` line lists each start's energy and final turn. That is seven relaxes,
-  several at once within the thread cap. Lattices, copies cut from several designs and joins
+  `bent-copy start` line lists each start's energy and final turn. The short chain is also
+  relaxed from seeds (its middle copy turned +-60 and +-120 degrees a copy; `--short-chain-seeds
+  10` or `20` add more), and each distinct short-chain minimum within 10 kT gives the chain its
+  own seven turns. With more than three minima, only the three whose first start ends lowest
+  get all seven. So a chain takes 7 to 23 relaxes at the default seeds, several at once within
+  the thread cap; the line lists the minima and every start. `--short-chains DIR` shares short chains between runs
+  of the same design, joins and flags. Lattices, copies cut from several designs and joins
   with no repeat start from the drawing, with a notice. A kept start at either end of the scan
-  (-1.5 or +1.5) may mean the best turn lies beyond it: say so.
+  (-1.5 or +1.5) may mean the best turn lies beyond it: say so. On long chains the best start
+  found is a search result: different seeds or solver settings can move it by several kT.
+  For a patient run, offer `--short-chain-seeds 10` or `20`. On the R8 study's nine chain jobs
+  they cost about 2.2x and 2.9x the CPU of the default (1.1-4.8x by design). They lowered the
+  best found by 0.26-1.25 kT a copy on 5 of the 9, by 0.02 on ROAD 3H-2DT, and by nothing on
+  LCS16 (two chains) or RZB13-24. No seed set guarantees the lowest minimum.
 - **A ring of three or more copies joined alike** (copy k to copy k + 1 all round) has three
   symmetric starts, and a fourth from the bent copy above (a belt of it, kept only when lowest):
   - a flat belt about the join's own screw axis at the join fit's radius (`assembly_belt`),

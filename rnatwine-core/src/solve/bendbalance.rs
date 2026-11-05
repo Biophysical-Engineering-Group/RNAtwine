@@ -223,6 +223,13 @@ impl BendBalanceTerm {
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
+        let e = self.accumulate(pos, &mut g);
+        (e, g)
+    }
+
+    /// [`Self::energy_gradient`], writing the gradient into a zeroed `3N` buffer `g` (the
+    /// [`crate::solve::Term`] contract) instead of allocating one.
+    pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         let mut e = 0.0;
         let e_max = self.e_max();
         for st in &self.sites {
@@ -327,7 +334,7 @@ impl BendBalanceTerm {
                 }
             }
         }
-        (e, g)
+        e
     }
 }
 
@@ -368,9 +375,7 @@ impl crate::solve::Term for BendBalanceTerm {
     }
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
-        let (e, g) = BendBalanceTerm::energy_gradient(self, pos);
-        grad.copy_from_slice(&g);
-        e
+        self.accumulate(pos, grad)
     }
 
     fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {

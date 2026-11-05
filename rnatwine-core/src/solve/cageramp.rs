@@ -20,22 +20,26 @@ pub const CAGE_RAMP_TRIGGER_NM: f64 = 0.4;
 /// Stiffness scale of each ramp stage, in order; the final relax runs at 1.
 pub const CAGE_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 
-/// Iteration cap of one ramp stage. A stage is a warm start, not a result.
+/// Iteration cap of one ramp stage of a single copy. A stage is a warm start, not a result.
 pub const CAGE_RAMP_STAGE_MAXITER: usize = 3000;
 
-/// The minimizer's options for one ramp stage: capped at [`CAGE_RAMP_STAGE_MAXITER`], or the
-/// plain fold's when the stage runs to convergence (an assembly).
+/// Iteration cap of one ramp stage of an assembly: the plain phase's length
+/// ([`crate::solve::lbfgs::PRECOND_FROM_ITER`]), so an intermediate stage never builds the
+/// preconditioner. Past it a stage polished its scaled-cage minimum at 3-5 ms an iteration
+/// against 0.45 in the plain phase, which the next stage moves anyway (R8 seed study: 79 % of
+/// the staged relax's time, 43-52 % of each stage's after it was within 1 kT of its end).
+pub const CAGE_RAMP_ASSEMBLY_STAGE_MAXITER: usize = crate::solve::lbfgs::PRECOND_FROM_ITER;
+
+/// The minimizer's options for one ramp stage: the plain fold's, capped at
+/// [`CAGE_RAMP_ASSEMBLY_STAGE_MAXITER`] for an assembly and at [`CAGE_RAMP_STAGE_MAXITER`] for
+/// a single copy.
 #[must_use]
-pub fn stage_options(converge: bool) -> crate::solve::lbfgs::Options {
-    let plain = crate::solve::lbfgs::Options::default();
-    if converge {
-        plain
-    } else {
-        crate::solve::lbfgs::Options {
-            maxiter: CAGE_RAMP_STAGE_MAXITER,
-            maxfun: CAGE_RAMP_STAGE_MAXITER * 2,
-            ..plain
-        }
+pub fn stage_options(assembly: bool) -> crate::solve::lbfgs::Options {
+    let cap = if assembly { CAGE_RAMP_ASSEMBLY_STAGE_MAXITER } else { CAGE_RAMP_STAGE_MAXITER };
+    crate::solve::lbfgs::Options {
+        maxiter: cap,
+        maxfun: cap * 2,
+        ..crate::solve::lbfgs::Options::default()
     }
 }
 

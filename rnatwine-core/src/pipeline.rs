@@ -2310,8 +2310,8 @@ where
         } else {
             Vec::new()
         };
-        // An assembly's stages run to convergence : capped, where a
-        // stage stopped depended on how far apart the copies started.
+        // An assembly's stages stop at the end of the plain phase (20,000 iterations), a single
+        // copy's at 3000 (`cageramp::stage_options`).
         let converge = case.assembly.as_ref().is_some_and(|a| a.copies > 1);
         let stage_opt = cageramp::stage_options(converge);
         // Two independent schedules run over the union of their stages: one that has run out stops

@@ -215,3 +215,60 @@ fn a_crossover_too_near_a_helix_end_or_not_bonded_gets_none() {
     assert!(bonded.remove(&step), "the crossover step is {step:?}");
     assert!(records(&runs, &bonded, pos.len()).is_empty());
 }
+
+/// The record's energy as the term priced it before its gradient was exact: from
+/// [`reading_weighted`], faded toward the worst case.
+fn energy_from_reading(t: &XoBendTerm, x: &[Vec3]) -> f64 {
+    let (rd, w) = reading_weighted(x);
+    if w == 0.0 {
+        return t.e_max();
+    }
+    let d = rd - t.rest;
+    if w == 1.0 {
+        0.5 * t.k * d * d
+    } else {
+        w * 0.5 * t.k * d * d + (1.0 - w) * t.e_max()
+    }
+}
+
+#[test]
+fn the_exact_gradient_matches_a_fine_central_difference_on_every_coordinate() {
+    // Bent records (full weight) and a record inside the taper band; every one of the 60
+    // coordinates against a central difference of the same energy at h = 1e-7 nm.
+    let mut cases: Vec<(Positions, XoBendRecord)> = Vec::new();
+    for bend in [4.0, -10.0, 25.0] {
+        let (pos, runs, _) = two_helices(7, bend, 7);
+        cases.push((pos.clone(), record(&runs, 0, 1, 7)));
+        cases.push((pos, record(&runs, 1, 0, 7)));
+    }
+    cases.push(collapsing_comb(0.008));
+    let mut in_band = 0;
+    for (pos, rec) in cases {
+        let t = XoBendTerm::new(vec![rec.clone()], -8.4, 1000.0);
+        let (x, _) = XoBendTerm::local(&pos, &rec);
+        let w = reading_weighted(&x).1;
+        if w > 0.0 && w < 1.0 {
+            in_band += 1;
+        }
+        let mut gx = [[0.0; 3]; 2 * N_PAIRS + 2];
+        let e = t.record_gradient(&x, t.e_max(), &mut gx);
+        assert_eq!(e.to_bits(), energy_from_reading(&t, &x).to_bits(), "the energy is unchanged");
+        let h = 1e-7;
+        let scale_g = gx.iter().flat_map(|v| v.iter()).fold(0.0_f64, |m, v| m.max(v.abs()));
+        for s in 0..x.len() {
+            for c in 0..3 {
+                let mut xp = x;
+                xp[s][c] += h;
+                let mut xm = x;
+                xm[s][c] -= h;
+                let fd = (energy_from_reading(&t, &xp) - energy_from_reading(&t, &xm)) / (2.0 * h);
+                assert!(
+                    (fd - gx[s][c]).abs() <= 2e-6 * scale_g.max(1.0),
+                    "point {s}/{c}: fd {fd} vs exact {} (w {w})",
+                    gx[s][c]
+                );
+            }
+        }
+    }
+    assert_eq!(in_band, 1);
+}

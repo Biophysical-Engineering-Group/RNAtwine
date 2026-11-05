@@ -297,12 +297,17 @@ impl KLRegisterTerm {
     /// `dtarget/dpos` via the envelope theorem, which requires optimality.
     #[must_use]
     pub fn targets(&self, pos: &Positions, n: usize) -> Vec<[f64; 3]> {
-        let x: Vec<[f64; 3]> = self.groups[n].iter().map(|&i| pos.row(i)).collect();
-        let (r, c) = crate::linalg::rigid_align(&self.templates[n], &x);
+        let (r, c) = self.fit(pos, n);
         self.templates[n]
             .iter()
             .map(|&p| crate::linalg::add(crate::linalg::mat_vec(&r, p), c))
             .collect()
+    }
+
+    /// Loop `n`'s template fit onto `pos` ([`crate::linalg::rigid_align`]): rotation and shift.
+    fn fit(&self, pos: &Positions, n: usize) -> (crate::linalg::Mat3, [f64; 3]) {
+        let x: Vec<[f64; 3]> = self.groups[n].iter().map(|&i| pos.row(i)).collect();
+        crate::linalg::rigid_align(&self.templates[n], &x)
     }
 
     /// Per-loop pose deviation from the template, in Angstrom.
@@ -333,10 +338,19 @@ impl KLRegisterTerm {
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
+        let e = self.accumulate(pos, &mut g);
+        (e, g)
+    }
+
+    /// [`Self::energy_gradient`], writing the gradient into a zeroed `3N` buffer `g` (the
+    /// [`crate::solve::Term`] contract) instead of allocating one.
+    pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         let mut e = 0.0;
         for n in 0..self.len() {
-            let tgt = self.targets(pos, n);
-            for (&i, t) in self.groups[n].iter().zip(&tgt) {
+            // The targets, one at a time (what `targets` returns, without its vector).
+            let (r, c) = self.fit(pos, n);
+            for (&i, &tp) in self.groups[n].iter().zip(&self.templates[n]) {
+                let t = crate::linalg::add(crate::linalg::mat_vec(&r, tp), c);
                 let p = pos.row(i);
                 for d in 0..3 {
                     let dv = p[d] - t[d];
@@ -347,7 +361,7 @@ impl KLRegisterTerm {
                 }
             }
         }
-        (e, g)
+        e
     }
 }
 
@@ -519,6 +533,13 @@ impl KLPoseTerm {
     #[must_use]
     pub fn energy_gradient(&self, pos: &Positions) -> (f64, Vec<f64>) {
         let mut g = vec![0.0; pos.len() * 3];
+        let e = self.accumulate(pos, &mut g);
+        (e, g)
+    }
+
+    /// [`Self::energy_gradient`], writing the gradient into a zeroed `3N` buffer `g` (the
+    /// [`crate::solve::Term`] contract) instead of allocating one.
+    pub fn accumulate(&self, pos: &Positions, g: &mut [f64]) -> f64 {
         let mut e = 0.0;
         for n in 0..self.len() {
             let (ia, ib) = (&self.half_a[n], &self.half_b[n]);
@@ -554,7 +575,7 @@ impl KLPoseTerm {
                 }
             }
         }
-        (e, g)
+        e
     }
 }
 
@@ -564,9 +585,7 @@ impl crate::solve::Term for KLRegisterTerm {
     }
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
-        let (e, g) = KLRegisterTerm::energy_gradient(self, pos);
-        grad.copy_from_slice(&g);
-        e
+        self.accumulate(pos, grad)
     }
 
     fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {
@@ -584,9 +603,7 @@ impl crate::solve::Term for KLPoseTerm {
     }
 
     fn energy_gradient(&mut self, pos: &Positions, grad: &mut [f64]) -> f64 {
-        let (e, g) = KLPoseTerm::energy_gradient(self, pos);
-        grad.copy_from_slice(&g);
-        e
+        self.accumulate(pos, grad)
     }
 
     fn couplings(&mut self, _pos: &Positions, out: &mut Vec<Vec<usize>>) {

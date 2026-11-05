@@ -155,13 +155,23 @@ fn a_rest_report_with_no_cage_still_records_its_own_stages() {
 }
 
 #[test]
-fn an_assemblys_ramp_stage_runs_to_convergence_and_a_single_copys_stays_capped() {
-    let capped = stage_options(false);
+fn an_assemblys_ramp_stage_stops_at_the_plain_phase_and_a_single_copys_at_3000() {
+    let single = stage_options(false);
     assert_eq!(
-        (capped.maxiter, capped.maxfun),
+        (single.maxiter, single.maxfun),
         (CAGE_RAMP_STAGE_MAXITER, 2 * CAGE_RAMP_STAGE_MAXITER)
     );
     let plain = crate::solve::lbfgs::Options::default();
-    let conv = stage_options(true);
-    assert_eq!((conv.maxiter, conv.maxfun, conv.gtol), (plain.maxiter, plain.maxfun, plain.gtol));
+    let assembly = stage_options(true);
+    assert_eq!(
+        (assembly.maxiter, assembly.maxfun, assembly.gtol, assembly.grad_stop),
+        (
+            CAGE_RAMP_ASSEMBLY_STAGE_MAXITER,
+            2 * CAGE_RAMP_ASSEMBLY_STAGE_MAXITER,
+            plain.gtol,
+            plain.grad_stop
+        )
+    );
+    // At the cap the preconditioner has not been built: its first build waits for this iteration.
+    assert_eq!(CAGE_RAMP_ASSEMBLY_STAGE_MAXITER, crate::solve::lbfgs::PRECOND_FROM_ITER);
 }

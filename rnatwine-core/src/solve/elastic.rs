@@ -581,10 +581,17 @@ impl ElasticModel {
             }
             self.scratch = bufs;
         } else {
-            let mut scratch = vec![0.0; n * 3];
+            // The first per-term buffer, kept on the model between evaluations.
+            let mut bufs = std::mem::take(&mut self.scratch);
+            if bufs.is_empty() {
+                bufs.push(Vec::new());
+            }
+            let scratch = &mut bufs[0];
+            scratch.clear();
+            scratch.resize(n * 3, 0.0);
             for t in attached {
                 scratch.iter_mut().for_each(|x| *x = 0.0);
-                let e = t.energy_gradient(pos, &mut scratch);
+                let e = t.energy_gradient(pos, scratch);
                 e_total += e;
                 for (g, s) in grad.iter_mut().zip(scratch.iter()) {
                     *g += *s;
@@ -596,6 +603,7 @@ impl ElasticModel {
                     t.per_vertex_energy(pos, &mut ev);
                 }
             }
+            self.scratch = bufs;
         }
 
         // Soft repulsion between non-excluded pairs closer than `contact_gap`, active

@@ -6,6 +6,58 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **An assembly's cage-ramp stages stop at 20,000 iterations** (`CAGE_RAMP_ASSEMBLY_STAGE_MAXITER`
+  = `PRECOND_FROM_ITER`, the end of the plain phase). They had run to convergence, and in the R8
+  seed study their preconditioned tails were 79 % of the staged relax and 45 % of all start time.
+  A single copy keeps its 3000 cap, and the final relax at full stiffness still converges.
+  Measured on 15 jobs (9 study chains, 3 deposits, 3 rings): 0.76 of the CPU (0.35-2.42 per job).
+  Deposits reach the same minimum, at most 0.06 nm apart. Chains and rings move between
+  neighbouring minima, 4 jobs more than 1 kT higher and 4 lower: LCS16_chain24 6160.500 ->
+  5975.115, RZB13-24_chain12 2685.883 -> 2723.516, Trapazoid-120 ring5_AFM 1317.939 -> 1395.526.
+  *Code:* `cageramp::stage_options`, `CAGE_RAMP_ASSEMBLY_STAGE_MAXITER`.
+- **Seeded short chains, minimum-first starts and shared short chains (refactor step R8).**
+  - *Seeds* (`--short-chain-seeds 4|10|20`, default 4). The bent-copy start's short chain is
+    relaxed from the drawing and then again from seeds: its middle unit turned by fixed
+    offsets per unit, nested so each set holds the smaller (`SHORT_CHAIN_SEED_TURNS_DEG`):
+    4 = +-60, +-120; 10 adds +-10, +-20, +-30; 20 adds +-5, +-15, +-25, +-40, +-50. The seed
+    relaxes run side by side. Every distinct minimum within 10 kT of the lowest
+    (`SHORT_CHAIN_WINDOW_KT`) gives the long chain its own turn scan, and a ring one belt per
+    minimum. Two minima are distinct when their energies differ by more than 0.1 kT or their
+    middle units' screws by more than 1 degree.
+  - *Minimum-first* (`SHORT_CHAIN_KEEP_MINIMA` = 3). With more than three minima, each
+    minimum's first start (no extra turn) relaxes first, and only the three whose first start
+    ended lowest get the rest of their seven-turn scan.
+  - Measured (seed study, all starts relaxed), pN·nm: LCS16_chain24 14063.528 → 6160.500 and
+    RZB13-24_chain12 2800.026 → 2685.883, both at 4 seeds; LZB15_chain22 5146.463 → 5124.679
+    (4) → 5082.934 (10); LZB13_chain8 1718.826 at 4 and 1694.357 at 10. Seeds 10 and 20
+    lowered some long chains by up to 11 kT more, about as much as solver settings alone move
+    the best start found on these chains (±10 kT).
+  - *One short chain for a ring and its chain.* The short chain no longer takes the ring
+    placement flags (`assembly_expand`, `assembly_belt_chord`) or the strain report, so a ring's
+    bent belt and the open chain of the same joins relax the same short chain.
+  - *Shared short chains.* `--short-chains DIR` reads a short-chain set keyed by design, joins,
+    flags and seeds when an earlier run left one, and leaves its own (`RNATWINE-SHORT 1`). `rnatwine
+    short-chains <design> --config <cfg>` relaxes one set and nothing else.
+  - `--save-starts DIR` writes every relaxed start as a run file beside the one kept.
+  - `session::solve_bent_starts`, `session::distinct_short_chains`, `model::bent_start`.
+- **Ring scans in two phases (refactor step R8).** `ring-scan --rings-only --save-rings DIR`
+  relaxes the rings alone and saves each as `ring<n>.rtrun`. `ring-scan --chains-from DIR`
+  relaxes the chains alone, their ring starts read from there (the chain's own size, and one
+  copy larger and smaller where saved). One job per size each way; the per-size CSVs merge into
+  the one-job table. On RZB14-25 sizes 10-15, every ring, chain and start energy matched the
+  one-job scan. `ring_scan::scan_rings`, `ring_scan::scan_chains`.
+- **Solver speed (refactor step R8).**
+  - The L-BFGS two-loop is fused and allocates nothing. Its dot products sum eight partial
+    sums in a fixed order, so the result is the same at any thread count.
+  - KLRegister, KLPose, BendBalance and axis_bend no longer allocate per evaluation.
+  - The curl axis is fitted by Householder QR, then a 3-row Jacobi (`linalg::svd_right_tall`).
+  - The xo_bend gradient is exact (reverse mode through its atan2); it was a central
+    difference, 120 readings per record per evaluation. The energy is bit-identical.
+  - Per iteration at one thread: 9SD9 469 → 238 µs, ring4 420 → 207 µs, LZB13_chain8 224 →
+    141 µs.
+  - Last-digit changes send some solves into other basins of multi-basin designs: the same
+    start reaches a reproducible minimum, but not always the one it reached before.
+
 - **A facing dimer named for its joined loop's other isomer starts in it (refactor step R7).**
   The facing start (`model::assembly::facing_plan`) was cut with the joined loop as drawn, so
   `clasp_isomer_other` naming that loop changed only the join fit's seat. Every 6HBC_prog dimer

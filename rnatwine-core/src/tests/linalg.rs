@@ -212,3 +212,52 @@ fn a_fit_of_too_few_or_collinear_points_is_still_a_rotation_and_still_exact() {
         assert!(e < 1e-12, "{} point(s): residual {e}", src.len());
     }
 }
+
+#[test]
+fn svd_right_tall_agrees_with_svd_right() {
+    // Tall matrices: well spread, nearly planar, exactly planar (rank 2) and nearly a line.
+    #[allow(clippy::cast_precision_loss)]
+    let gen = |m: usize, sx: f64, sy: f64, sz: f64| -> Vec<Vec3> {
+        (0..m)
+            .map(|i| {
+                let t = i as f64;
+                [
+                    sx * (0.9 * t).sin() + 0.1 * t,
+                    sy * (1.7 * t + 0.3).cos(),
+                    sz * (2.3 * t).sin() - 0.05 * t,
+                ]
+            })
+            .collect()
+    };
+    for (m, sx, sy, sz) in [
+        (4, 1.0, 1.0, 1.0),
+        (9, 1.0, 0.6, 0.3),
+        (20, 2.0, 1.0, 1e-4),
+        (20, 2.0, 1.0, 0.0),
+        (31, 1.0, 1e-3, 1e-5),
+        (80, 1.0, 0.5, 0.2),
+    ] {
+        let rows = gen(m, sx, sy, sz);
+        let (va, sa) = svd_right(&rows);
+        let (vb, sb) = svd_right_tall(&rows);
+        for k in 0..3 {
+            assert!(
+                (sa[k] - sb[k]).abs() <= 1e-12 * sa[0],
+                "m {m}: sigma {k} {} vs {}",
+                sa[k],
+                sb[k]
+            );
+        }
+        // Vectors up to sign, where their singular value is separated from the others.
+        for k in 0..3 {
+            let gap = (0..3)
+                .filter(|&j| j != k)
+                .map(|j| (sa[j] - sa[k]).abs())
+                .fold(f64::INFINITY, f64::min);
+            if gap > 1e-6 * sa[0] {
+                let c = dot(va[k], vb[k]).abs();
+                assert!(c > 1.0 - 1e-9, "m {m}: vector {k} |cos| {c}");
+            }
+        }
+    }
+}

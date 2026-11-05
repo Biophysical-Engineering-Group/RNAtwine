@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use crate::geom::{dot, norm, sub, Positions, Vec3};
-use crate::linalg::{cross, normalized, scale, svd_right};
+use crate::linalg::{cross, normalized, scale};
 
 /// Curl stiffness, pN*nm/rad^2.
 ///
@@ -161,7 +161,7 @@ fn exact_fit(m: &[Vec3]) -> Option<Fit> {
     }
     // Smallest right singular vector: `svd_right` orders by DESCENDING singular
     // value, so index 2 is the smallest here.
-    let (vt, sig) = svd_right(&e);
+    let (vt, sig) = crate::linalg::svd_right_tall(&e);
     let u = vt[2];
     let n = norm(u);
     if n < 1e-12 {

@@ -649,7 +649,7 @@ where
             }
         }
 
-        let dtd: f64 = d.iter().map(|v| v * v).sum();
+        let dtd = dot(&d, &d);
         let dnorm = dtd.sqrt();
 
         // `lnsrlb`: first iteration takes a unit-length step, later ones stp = 1.
@@ -795,15 +795,11 @@ where
         }
 
         // `matupd`'s curvature test: skip the pair (rather than restart) when `dr <= epsmch*ddum`, `dr = y's`, `ddum = -gdold*stp`.
-        let mut s = vec![0.0; n];
-        let mut y = vec![0.0; n];
-        for i in 0..n {
-            s[i] = x[i] - x_old[i];
-            y[i] = g[i] - g_old[i];
-        }
-        let dr = dot(&y, &s);
+        let (mut s, mut y) = mem.spare(n);
+        let dr = diff_dot(&x, &x_old, &g, &g_old, &mut s, &mut y);
         if dr <= EPSMCH * (-gd_old * stp) {
             n_skipped += 1;
+            mem.give_back(s, y);
         } else {
             mem.push(s, y);
         }
@@ -833,8 +829,143 @@ where
     }))
 }
 
+/// Lanes of the partial sums in [`dot`] and the fused kernels below.
+const LANES: usize = 8;
+
+/// The eight partial sums of [`dot`] added in a fixed pairwise order, then the tail.
+#[inline(always)]
+fn lane_total(acc: &[f64; LANES], tail: f64) -> f64 {
+    ((acc[0] + acc[4]) + (acc[2] + acc[6])) + ((acc[1] + acc[5]) + (acc[3] + acc[7])) + tail
+}
+
+/// `a . b` over the shorter length, as eight independent partial sums (element `j` goes to lane
+/// `j % 8` of each full block of eight; the tail is summed in order) added pairwise at the end. The
+/// independent sums let the loop vectorise; the order is fixed, so the result is the same on every
+/// run and at any thread count. The fused kernels below accumulate in exactly this order, so each
+/// returns what [`dot`] would return on the values it writes.
+#[inline]
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut acc = [0.0_f64; LANES];
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
+    for (x, y) in ca.iter().zip(cb) {
+        for j in 0..LANES {
+            acc[j] += x[j] * y[j];
+        }
+    }
+    let mut tail = 0.0;
+    for (x, y) in ra.iter().zip(rb) {
+        tail += x * y;
+    }
+    lane_total(&acc, tail)
+}
+
+/// `d -= a * y`, then `s . d` on the new `d` (as [`dot`] sums it), in one pass.
+#[inline]
+fn sub_scaled_dot(d: &mut [f64], a: f64, y: &[f64], s: &[f64]) -> f64 {
+    let n = d.len();
+    let (y, s) = (&y[..n], &s[..n]);
+    let mut acc = [0.0_f64; LANES];
+    let m = n - n % LANES;
+    for ((dc, yc), sc) in d[..m]
+        .as_chunks_mut::<LANES>()
+        .0
+        .iter_mut()
+        .zip(y[..m].as_chunks::<LANES>().0)
+        .zip(s[..m].as_chunks::<LANES>().0)
+    {
+        for j in 0..LANES {
+            dc[j] -= a * yc[j];
+            acc[j] += sc[j] * dc[j];
+        }
+    }
+    let mut tail = 0.0;
+    for i in m..n {
+        d[i] -= a * y[i];
+        tail += s[i] * d[i];
+    }
+    lane_total(&acc, tail)
+}
+
+/// `d *= gamma`, then `y . d` on the new `d` (as [`dot`] sums it), in one pass.
+#[inline]
+fn scale_dot(d: &mut [f64], gamma: f64, y: &[f64]) -> f64 {
+    let n = d.len();
+    let y = &y[..n];
+    let mut acc = [0.0_f64; LANES];
+    let m = n - n % LANES;
+    for (dc, yc) in d[..m].as_chunks_mut::<LANES>().0.iter_mut().zip(y[..m].as_chunks::<LANES>().0)
+    {
+        for j in 0..LANES {
+            dc[j] *= gamma;
+            acc[j] += yc[j] * dc[j];
+        }
+    }
+    let mut tail = 0.0;
+    for i in m..n {
+        d[i] *= gamma;
+        tail += y[i] * d[i];
+    }
+    lane_total(&acc, tail)
+}
+
+/// `d += c * s`, then `y . d` on the new `d` (as [`dot`] sums it), in one pass.
+#[inline]
+fn add_scaled_dot(d: &mut [f64], c: f64, s: &[f64], y: &[f64]) -> f64 {
+    let n = d.len();
+    let (s, y) = (&s[..n], &y[..n]);
+    let mut acc = [0.0_f64; LANES];
+    let m = n - n % LANES;
+    for ((dc, sc), yc) in d[..m]
+        .as_chunks_mut::<LANES>()
+        .0
+        .iter_mut()
+        .zip(s[..m].as_chunks::<LANES>().0)
+        .zip(y[..m].as_chunks::<LANES>().0)
+    {
+        for j in 0..LANES {
+            dc[j] += c * sc[j];
+            acc[j] += yc[j] * dc[j];
+        }
+    }
+    let mut tail = 0.0;
+    for i in m..n {
+        d[i] += c * s[i];
+        tail += y[i] * d[i];
+    }
+    lane_total(&acc, tail)
+}
+
+/// `s = x - x_old`, `y = g - g_old`, and `y . s` (as [`dot`] sums it), in one pass.
+#[inline]
+fn diff_dot(
+    x: &[f64],
+    x_old: &[f64],
+    g: &[f64],
+    g_old: &[f64],
+    s: &mut [f64],
+    y: &mut [f64],
+) -> f64 {
+    let n = s.len();
+    let (x, x_old, g, g_old, y) = (&x[..n], &x_old[..n], &g[..n], &g_old[..n], &mut y[..n]);
+    let mut acc = [0.0_f64; LANES];
+    let m = n - n % LANES;
+    for i in (0..m).step_by(LANES) {
+        for j in 0..LANES {
+            let k = i + j;
+            s[k] = x[k] - x_old[k];
+            y[k] = g[k] - g_old[k];
+            acc[j] += y[k] * s[k];
+        }
+    }
+    let mut tail = 0.0;
+    for k in m..n {
+        s[k] = x[k] - x_old[k];
+        y[k] = g[k] - g_old[k];
+        tail += y[k] * s[k];
+    }
+    lane_total(&acc, tail)
 }
 
 fn inf_norm(v: &[f64]) -> f64 {
@@ -851,17 +982,25 @@ struct Memory {
     /// `matupd`'s `theta = y'y / y's` from the most recent accepted pair. The
     /// initial inverse Hessian is `H0 = (1/theta) I`.
     theta: f64,
+    /// The two-loop's `alpha`, kept so a direction allocates nothing.
+    alpha: Vec<f64>,
+    /// A pair of vectors to fill with the next `s`, `y`: the oldest pair once the memory is
+    /// full, else a skipped pair's, else none (then [`Self::spare`] allocates).
+    spare: Option<(Vec<f64>, Vec<f64>)>,
 }
 
 impl Memory {
     fn new(maxcor: usize) -> Self {
+        let maxcor = maxcor.max(1);
         Self {
-            maxcor: maxcor.max(1),
-            s: std::collections::VecDeque::new(),
-            y: std::collections::VecDeque::new(),
-            rho: std::collections::VecDeque::new(),
+            maxcor,
+            s: std::collections::VecDeque::with_capacity(maxcor),
+            y: std::collections::VecDeque::with_capacity(maxcor),
+            rho: std::collections::VecDeque::with_capacity(maxcor),
             // `mainlb` initialises theta = 1, so the first direction is -g.
             theta: 1.0,
+            alpha: Vec::with_capacity(maxcor),
+            spare: None,
         }
     }
 
@@ -878,13 +1017,29 @@ impl Memory {
         self.theta = 1.0;
     }
 
+    /// Two length-`n` vectors for the next pair; their contents are overwritten by the caller.
+    fn spare(&mut self, n: usize) -> (Vec<f64>, Vec<f64>) {
+        match self.spare.take() {
+            Some((s, y)) if s.len() == n && y.len() == n => (s, y),
+            _ => (vec![0.0; n], vec![0.0; n]),
+        }
+    }
+
+    /// A pair the curvature test skipped: kept for the next [`Self::spare`].
+    fn give_back(&mut self, s: Vec<f64>, y: Vec<f64>) {
+        self.spare = Some((s, y));
+    }
+
+    /// Accept the pair `s`, `y`; a full memory drops its oldest pair, whose vectors become the
+    /// next spare.
     fn push(&mut self, s: Vec<f64>, y: Vec<f64>) {
         let sy = dot(&y, &s);
         let yy = dot(&y, &y);
         self.theta = yy / sy;
         if self.s.len() == self.maxcor {
-            self.s.pop_front();
-            self.y.pop_front();
+            if let (Some(os), Some(oy)) = (self.s.pop_front(), self.y.pop_front()) {
+                self.spare = Some((os, oy));
+            }
             self.rho.pop_front();
         }
         self.rho.push_back(1.0 / sy);
@@ -892,32 +1047,61 @@ impl Memory {
         self.y.push_back(y);
     }
 
-    /// `d = -H g` by the standard two-loop recursion, with `H0 = (1/theta) I`.
-    /// `d = -H g`, the recursion started from `h0`'s `P^-1`, or from `1 / theta` without one.
-    fn two_loop(&self, g: &[f64], d: &mut [f64], h0: Option<&dyn Preconditioner>) {
+    /// `d = -H g` by the standard two-loop recursion, started from `h0`'s `P^-1`, or from
+    /// `H0 = (1/theta) I` without one. Each update of `d` is fused with the next dot product
+    /// on it ([`sub_scaled_dot`], [`scale_dot`], [`add_scaled_dot`]), which sum exactly as
+    /// [`dot`] does, so the direction is that of the plain recursion with [`dot`]'s products.
+    fn two_loop(&mut self, g: &[f64], d: &mut [f64], h0: Option<&dyn Preconditioner>) {
         d.copy_from_slice(g);
         let k = self.len();
-        let mut alpha = vec![0.0; k];
-        for i in (0..k).rev() {
-            let a = self.rho[i] * dot(&self.s[i], d);
-            alpha[i] = a;
-            for (dv, yv) in d.iter_mut().zip(self.y[i].iter()) {
-                *dv -= a * yv;
+        self.alpha.clear();
+        self.alpha.resize(k, 0.0);
+        if k > 0 {
+            // First loop, newest pair first: alpha_i = rho_i s_i . d, then d -= alpha_i y_i.
+            let mut sd = dot(&self.s[k - 1], d);
+            for i in (0..k).rev() {
+                let a = self.rho[i] * sd;
+                self.alpha[i] = a;
+                if i > 0 {
+                    sd = sub_scaled_dot(d, a, &self.y[i], &self.s[i - 1]);
+                } else {
+                    for (dv, yv) in d.iter_mut().zip(self.y[0].iter()) {
+                        *dv -= a * yv;
+                    }
+                }
             }
         }
-        if let Some(p) = h0 {
-            p.apply(d);
-        } else {
-            let gamma = 1.0 / self.theta;
-            for dv in d.iter_mut() {
-                *dv *= gamma;
+        let mut yd = match h0 {
+            Some(p) => {
+                p.apply(d);
+                if k > 0 {
+                    dot(&self.y[0], d)
+                } else {
+                    0.0
+                }
             }
-        }
+            None => {
+                let gamma = 1.0 / self.theta;
+                if k > 0 {
+                    scale_dot(d, gamma, &self.y[0])
+                } else {
+                    for dv in d.iter_mut() {
+                        *dv *= gamma;
+                    }
+                    0.0
+                }
+            }
+        };
+        // Second loop, oldest pair first: beta_i = rho_i y_i . d, then d += (alpha_i - beta_i) s_i.
         for i in 0..k {
-            let b = self.rho[i] * dot(&self.y[i], d);
-            let c = alpha[i] - b;
-            for (dv, sv) in d.iter_mut().zip(self.s[i].iter()) {
-                *dv += c * sv;
+            let b = self.rho[i] * yd;
+            let c = self.alpha[i] - b;
+            if i + 1 < k {
+                yd = add_scaled_dot(d, c, &self.s[i], &self.y[i + 1]);
+            } else {
+                for (dv, sv) in d.iter_mut().zip(self.s[i].iter()) {
+                    *dv += c * sv;
+                }
             }
         }
         for dv in d.iter_mut() {

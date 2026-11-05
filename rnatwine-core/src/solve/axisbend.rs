@@ -10,7 +10,7 @@
 use crate::geom::Positions;
 use crate::solve::curvature::{
     curvature, curvature_from_axes, scatter_gradient, scatter_weight_gradient, window_axes,
-    CurvScale, CurvWindow, CURV_OBS_GAIN, KT_PN_NM, RISE_NM,
+    window_axes_into, CurvScale, CurvWindow, WindowAxes, CURV_OBS_GAIN, KT_PN_NM, RISE_NM,
 };
 
 /// Persistence length this term ADDS, nm.
@@ -258,13 +258,16 @@ impl AxisBendTerm {
     /// barrier, never an escape.
     pub fn accumulate(&self, pos: &Positions, grad: &mut [f64]) -> f64 {
         let mut e_tot = 0.0;
+        // One buffer for every window's axes.
+        let mut axes = WindowAxes::ZERO;
         for (idx, w) in self.windows.iter().enumerate() {
-            let Some(a) = window_axes(pos, w) else {
+            if !window_axes_into(pos, w, &mut axes) {
                 // No axis at all: the worst case, no force.
                 e_tot += self.e_max(idx);
                 continue;
-            };
-            let d = curvature_from_axes(&a, w) - self.rest[idx];
+            }
+            let a = &axes;
+            let d = curvature_from_axes(a, w) - self.rest[idx];
             let (e, de) = self.law(d);
             // The conditioning taper fades the window's energy toward its worst case, so the
             // gradient carries both halves of the product rule.
@@ -278,9 +281,9 @@ impl AxisBendTerm {
                 e - e_max
             };
             if wt > 0.0 {
-                scatter_gradient(&a, w, wt * de, grad);
+                scatter_gradient(a, w, wt * de, grad);
             }
-            scatter_weight_gradient(&a, w, de_dw, grad);
+            scatter_weight_gradient(a, w, de_dw, grad);
         }
         e_tot
     }

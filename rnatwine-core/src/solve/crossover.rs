@@ -674,11 +674,21 @@ pub fn stem_axis(pos: &Positions, stem: &[(usize, usize)]) -> Option<Vec3> {
     if stem.len() < 3 {
         return None;
     }
-    let r: Vec<Vec3> = stem.iter().map(|&(i, j)| sub(pos.row(j), pos.row(i))).collect();
-    let d: Vec<Vec3> = r.windows(2).map(|w| sub(w[1], w[0])).collect();
+    // Rung k, its difference to the next, and the sum of consecutive differences' cross
+    // products, walked once (the order of the old two-pass form, without its two vectors).
+    let rung = |k: usize| {
+        let (i, j) = stem[k];
+        sub(pos.row(j), pos.row(i))
+    };
+    let mut r1 = rung(1);
+    let mut d0 = sub(r1, rung(0));
     let mut s = [0.0; 3];
-    for w in d.windows(2) {
-        s = crate::linalg::add(s, crate::linalg::cross(w[0], w[1]));
+    for k in 2..stem.len() {
+        let r2 = rung(k);
+        let d1 = sub(r2, r1);
+        s = crate::linalg::add(s, crate::linalg::cross(d0, d1));
+        r1 = r2;
+        d0 = d1;
     }
     Some(s)
 }

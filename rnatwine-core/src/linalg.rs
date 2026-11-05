@@ -46,15 +46,28 @@ pub fn mean(rows: &[Vec3]) -> Vec3 {
     scale(s, 1.0 / rows.len() as f64)
 }
 
+/// Rows [`svd_right`] holds on the stack; a taller matrix goes to the heap (same arithmetic).
+const SVD_STACK_ROWS: usize = 64;
+
 /// Right singular vectors of an `(m, 3)` matrix — the rows of `Vt`.
 ///
 /// Returns `(vt_rows, sigma)` in descending order of `sigma`; sign of each vector
 /// is arbitrary, callers must resolve it explicitly.
 #[must_use]
 pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
-    // Columns of A, as three m-vectors held transposed for cache-friendly dots.
+    // Columns of A, as three m-vectors held transposed for cache-friendly dots: on the stack
+    // up to SVD_STACK_ROWS rows (every per-evaluation caller), else on the heap.
     let m = rows.len();
-    let mut a = [vec![0.0; m], vec![0.0; m], vec![0.0; m]];
+    let mut stack = [[0.0; SVD_STACK_ROWS]; 3];
+    let mut heap: [Vec<f64>; 3];
+    let a: [&mut [f64]; 3] = if m <= SVD_STACK_ROWS {
+        let [x, y, z] = &mut stack;
+        [&mut x[..m], &mut y[..m], &mut z[..m]]
+    } else {
+        heap = [vec![0.0; m], vec![0.0; m], vec![0.0; m]];
+        let [x, y, z] = &mut heap;
+        [x.as_mut_slice(), y.as_mut_slice(), z.as_mut_slice()]
+    };
     for (i, r) in rows.iter().enumerate() {
         a[0][i] = r[0];
         a[1][i] = r[1];
@@ -76,9 +89,9 @@ pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
     for _ in 0..30 {
         let mut off: f64 = 0.0;
         for (p, q) in [(0usize, 1usize), (0, 2), (1, 2)] {
-            let app = col_dot(&a[p], &a[p]);
-            let aqq = col_dot(&a[q], &a[q]);
-            let apq = col_dot(&a[p], &a[q]);
+            let app = col_dot(a[p], a[p]);
+            let aqq = col_dot(a[q], a[q]);
+            let apq = col_dot(a[p], a[q]);
             let scale_pq = (app * aqq).sqrt();
             if scale_pq > 0.0 {
                 off = off.max(apq.abs() / scale_pq);
@@ -108,13 +121,65 @@ pub fn svd_right(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
         }
     }
 
-    let mut sig = [0usize, 1, 2].map(|k| col_dot(&a[k], &a[k]).max(0.0).sqrt());
+    let mut sig = [0usize, 1, 2].map(|k| col_dot(a[k], a[k]).max(0.0).sqrt());
     // Descending singular values.
     let mut order = [0usize, 1, 2];
     order.sort_by(|&i, &j| sig[j].partial_cmp(&sig[i]).unwrap_or(std::cmp::Ordering::Equal));
     let vt = order.map(|k| [v[0][k], v[1][k], v[2][k]]);
     sig = order.map(|k| sig[k]);
     (vt, sig)
+}
+
+/// [`svd_right`] of a tall `(m, 3)` matrix through its QR factor: Householder reflections take
+/// `A` to `Q R` with `R` 3x3 upper triangular, and `R` has `A`'s singular values and right
+/// singular vectors (`A^T A = R^T R`), so the Jacobi sweeps run on three rows instead of `m`.
+/// Householder QR is backward stable; the result agrees with [`svd_right`] on `A` to rounding
+/// (singular values to a few ulps of the largest; vectors up to sign, which is arbitrary in both).
+#[must_use]
+pub fn svd_right_tall(rows: &[Vec3]) -> ([Vec3; 3], [f64; 3]) {
+    let m = rows.len();
+    if m <= 3 {
+        return svd_right(rows);
+    }
+    let mut stack = [[0.0; 3]; SVD_STACK_ROWS];
+    let mut heap: Vec<Vec3>;
+    let a: &mut [Vec3] = if m <= SVD_STACK_ROWS {
+        &mut stack[..m]
+    } else {
+        heap = rows.to_vec();
+        &mut heap
+    };
+    if m <= SVD_STACK_ROWS {
+        a.copy_from_slice(rows);
+    }
+    for k in 0..3 {
+        // The reflection taking column k's entries k.. onto a multiple of e_k.
+        let xx: f64 = a[k..].iter().map(|r| r[k] * r[k]).sum();
+        let nx = xx.sqrt();
+        if nx == 0.0 {
+            continue;
+        }
+        let alpha = if a[k][k] > 0.0 { -nx } else { nx };
+        // v = x - alpha e_k, |v|^2 = 2 (|x|^2 - alpha x_k).
+        let vk = a[k][k] - alpha;
+        let vv = 2.0 * (xx - alpha * a[k][k]);
+        if vv == 0.0 {
+            continue;
+        }
+        for j in k + 1..3 {
+            let vtaj = vk * a[k][j] + a[k + 1..].iter().map(|r| r[k] * r[j]).sum::<f64>();
+            let f = 2.0 * vtaj / vv;
+            a[k][j] -= f * vk;
+            for r in a[k + 1..].iter_mut() {
+                r[j] -= f * r[k];
+            }
+        }
+        a[k][k] = alpha;
+        for r in a[k + 1..].iter_mut() {
+            r[k] = 0.0;
+        }
+    }
+    svd_right(&a[..3])
 }
 
 /// `svd_right` on rows already centered by the caller.

@@ -297,43 +297,64 @@ impl WindowAxes {
     }
 }
 
+impl WindowAxes {
+    /// Every entry zero: a buffer for [`window_axes_into`].
+    pub(crate) const ZERO: Self = Self {
+        rung: [[0.0; 3]; CURV_WINDOW_MAX_BP],
+        g: [[0.0; 3]; CURV_WINDOW_MAX_BP - 1],
+        ahat: [[0.0; 3]; CURV_AXES_MAX],
+        alen: [0.0; CURV_AXES_MAX],
+        cond: [0.0; CURV_AXES_MAX],
+        taper: [0.0; CURV_AXES_MAX],
+        dtaper: [0.0; CURV_AXES_MAX],
+        chat: [[0.0; 3]; CURV_COMBS_MAX],
+        clen: [0.0; CURV_COMBS_MAX],
+        weight: 0.0,
+    };
+}
+
 /// Axes of one window, or `None` at a degenerate window.
 pub(crate) fn window_axes(pos: &Positions, w: &CurvWindow) -> Option<WindowAxes> {
+    let mut a = WindowAxes::ZERO;
+    window_axes_into(pos, w, &mut a).then_some(a)
+}
+
+/// [`window_axes`] into a buffer the caller keeps across windows (no per-window copy of the
+/// arrays): writes the window's leading entries, the only ones its readers use, and returns
+/// false at a degenerate window (the buffer's contents are then not a window's).
+pub(crate) fn window_axes_into(pos: &Positions, w: &CurvWindow, out: &mut WindowAxes) -> bool {
     let (n_bp, n_axes, n_combs) = (w.n_bp, w.n_bp - 2, w.n_combs());
-    let mut rung = [[0.0; 3]; CURV_WINDOW_MAX_BP];
     for (t, &(a, b)) in w.bp().iter().enumerate() {
-        rung[t] = sub(pos.row(b), pos.row(a));
+        out.rung[t] = sub(pos.row(b), pos.row(a));
     }
     // Rung DIFFERENCES carry the axis: they cancel the base-pair inclination exactly and stay
     // transverse under any twist, so the observable is blind to twist by construction.
-    let mut g = [[0.0; 3]; CURV_WINDOW_MAX_BP - 1];
     for t in 0..n_bp - 1 {
-        g[t] = sub(rung[t + 1], rung[t]);
+        out.g[t] = sub(out.rung[t + 1], out.rung[t]);
     }
-    let mut ahat = [[0.0; 3]; CURV_AXES_MAX];
-    let mut alen = [0.0; CURV_AXES_MAX];
-    let mut cond = [0.0; CURV_AXES_MAX];
-    let (mut taper, mut dtaper) = ([0.0; CURV_AXES_MAX], [0.0; CURV_AXES_MAX]);
     let mut weight = 1.0;
     for t in 0..n_axes {
-        let (u, n) = unit(cross(g[t], g[t + 1]), CURV_DEGENERATE_NM2)?;
-        ahat[t] = u;
-        alen[t] = n;
-        cond[t] = n / AXIS_CROSS_AFORM_NM2;
-        let (s, ds) = cond_taper(cond[t]);
-        taper[t] = s;
-        dtaper[t] = ds;
+        let Some((u, n)) = unit(cross(out.g[t], out.g[t + 1]), CURV_DEGENERATE_NM2) else {
+            return false;
+        };
+        out.ahat[t] = u;
+        out.alen[t] = n;
+        out.cond[t] = n / AXIS_CROSS_AFORM_NM2;
+        let (s, ds) = cond_taper(out.cond[t]);
+        out.taper[t] = s;
+        out.dtaper[t] = ds;
         weight *= s;
     }
-    let mut chat = [[0.0; 3]; CURV_COMBS_MAX];
-    let mut clen = [0.0; CURV_COMBS_MAX];
     for t in 0..n_combs {
-        let s = add(add(ahat[t], scale(ahat[t + 1], AXIS_COMB_W)), ahat[t + 2]);
-        let (u, n) = unit(s, 1.0e-6)?;
-        chat[t] = u;
-        clen[t] = n;
+        let s = add(add(out.ahat[t], scale(out.ahat[t + 1], AXIS_COMB_W)), out.ahat[t + 2]);
+        let Some((u, n)) = unit(s, 1.0e-6) else {
+            return false;
+        };
+        out.chat[t] = u;
+        out.clen[t] = n;
     }
-    Some(WindowAxes { rung, g, ahat, alen, cond, taper, dtaper, chat, clen, weight })
+    out.weight = weight;
+    true
 }
 
 /// Windows at a conditioning barrier, for the axis bend: each

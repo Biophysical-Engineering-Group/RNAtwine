@@ -3183,28 +3183,26 @@ pub fn solve_blocking_spec(
     Ok(out.map(|s| if bent_notes.is_empty() { s } else { with_notices(s, bent_notes) }))
 }
 
-/// Each bent-copy start relaxed, the lowest final energy kept: a chain's turn scan
-/// ([`rnatwine_core::model::bent_start::TURN_SCAN_DEG`]), a ring's one belt. Starts within
-/// [`RING_START_TIE_PN_NM`] of the lowest are tied and the first in search order is kept. The
-/// notice lists every start's turn, final energy, final interior turn and wall time; the kept
-/// solve's time is the short chain's and the starts' wall together. The starts relax several
-/// at once, each serial on its own thread, at most the run's thread cap
-/// ([`rnatwine_core::solve::pool::thread_cap`]); the result does not depend on how many.
-#[allow(clippy::too_many_arguments)]
-fn solve_bent_starts(
+/// One start's solve, as [`solve_side_by_side`] returns it: the result and its wall seconds,
+/// `None` for a solve that did not report.
+type StartSolve = Option<(Result<Option<Solved>>, f64)>;
+
+/// Independent solves of one build from several starts, several at once, each serial on its own
+/// thread, at most the run's thread cap (half the cores without one). A solve's result does not
+/// depend on its threads, so neither does any result here. The run's Cancel reaches every solve;
+/// the progress shown is the lowest-numbered solve's still relaxing, and the live phase reads
+/// `what: k of n relaxed`. Returns each start's result and wall seconds in start order (`None`
+/// for a solve that did not report), the wall time of all, and the solves run at once.
+#[allow(clippy::type_complexity)]
+fn solve_side_by_side(
     files: &DesignFiles,
     flags: &Flags,
     reference: Option<&(PathBuf, PathBuf)>,
     build: &BuildSpec<'_>,
-    spec: &AssemblySpec,
-    period: usize,
-    starts: Vec<(f64, f64, Positions)>,
-    note: String,
-    short_s: f64,
+    starts: &[&Positions],
+    what: &str,
     wiring: Option<Wiring<'_>>,
-) -> Result<Option<Solved>> {
-    use rnatwine_core::model::bent_start::interior_turn;
-    let copy_nt = starts.first().map_or(0, |s| s.2.len() / spec.copies.max(1));
+) -> (Vec<StartSolve>, f64, usize) {
     let n = starts.len();
     // The starts are independent solves: several at once, each serial on its own thread, at
     // most the run's thread cap (half the cores without one). A solve's result does not depend
@@ -3239,7 +3237,7 @@ fn solve_bent_starts(
                     let w = wiring
                         .map(|_| (&txs[k], &cancels[k], &previews[k], &counters[k], &lives[k]));
                     let out =
-                        solve_blocking_spec(files, flags, reference, build, Some(&starts[k].2), w);
+                        solve_blocking_spec(files, flags, reference, build, Some(starts[k]), w);
                     if let Ok(mut r) = results[k].lock() {
                         *r = Some((out, t0.elapsed().as_secs_f64()));
                     }
@@ -3272,7 +3270,7 @@ fn solve_bent_starts(
                 }
                 if let Ok(mut l) = live.lock() {
                     l.phase = format!(
-                        "bent-copy starts: {} of {n} relaxed, {workers} at once",
+                        "{what}: {} of {n} relaxed, {workers} at once",
                         st.iter().filter(|&&x| x == 2).count()
                     );
                 }
@@ -3281,15 +3279,92 @@ fn solve_bent_starts(
         }
     });
     let wall_all = t_all.elapsed().as_secs_f64();
+    let out = results.into_iter().map(|r| r.into_inner().ok().flatten()).collect();
+    (out, wall_all, workers)
+}
+
+/// Each bent-copy start relaxed, the lowest final energy kept: a chain's turn scan
+/// ([`rnatwine_core::model::bent_start::TURN_SCAN_DEG`]), a ring's one belt. Starts within
+/// [`RING_START_TIE_PN_NM`] of the lowest are tied and the first in search order is kept. The
+/// notice lists every start's turn, final energy, final interior turn and wall time; the kept
+/// solve's time is the short chain's and the starts' wall together. The starts relax several
+/// at once, each serial on its own thread, at most the run's thread cap
+/// ([`rnatwine_core::solve::pool::thread_cap`]); the result does not depend on how many.
+#[allow(clippy::too_many_arguments)]
+fn solve_bent_starts(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    build: &BuildSpec<'_>,
+    spec: &AssemblySpec,
+    period: usize,
+    starts: Vec<(usize, f64, f64, Positions)>,
+    note: String,
+    short_s: f64,
+    wiring: Option<Wiring<'_>>,
+) -> Result<Option<Solved>> {
+    use rnatwine_core::model::bent_start::{interior_turn, SHORT_CHAIN_KEEP_MINIMA};
+    let copy_nt = starts.first().map_or(0, |s| s.3.len() / spec.copies.max(1));
+    let n_min = starts.iter().map(|s| s.0 + 1).max().unwrap_or(0);
+    // Minimum first: past SHORT_CHAIN_KEEP_MINIMA minima, each minimum's first start alone,
+    // then the rest of the scan of the minima whose first start ends lowest.
+    let firsts: Vec<usize> = (0..starts.len())
+        .filter(|&k| n_min <= SHORT_CHAIN_KEEP_MINIMA || k == 0 || starts[k].0 != starts[k - 1].0)
+        .collect();
+    let mut results: Vec<StartSolve> = (0..starts.len()).map(|_| None).collect();
+    let run = |ks: &[usize], results: &mut Vec<StartSolve>| {
+        let refs: Vec<&Positions> = ks.iter().map(|&k| &starts[k].3).collect();
+        let (got, wall, workers) =
+            solve_side_by_side(files, flags, reference, build, &refs, "bent-copy starts", wiring);
+        for (&k, r) in ks.iter().zip(got) {
+            results[k] = r;
+        }
+        (wall, workers)
+    };
+    let (mut wall_all, workers) = run(&firsts, &mut results);
+    let mut ranked_minima: Vec<usize> = Vec::new();
+    if firsts.len() < starts.len() {
+        let mut ranked: Vec<(f64, usize)> = Vec::new();
+        for &k in &firsts {
+            match &results[k] {
+                Some((Ok(Some(s)), _)) => ranked.push((s.energy, starts[k].0)),
+                Some((Ok(None), _)) | None => return Ok(None),
+                Some((Err(_), _)) => {}
+            }
+        }
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        ranked_minima = ranked.iter().map(|r| r.1).collect();
+        let kept: Vec<usize> =
+            ranked_minima.iter().take(SHORT_CHAIN_KEEP_MINIMA).copied().collect();
+        let rest: Vec<usize> = (0..starts.len())
+            .filter(|k| !firsts.contains(k) && kept.contains(&starts[*k].0))
+            .collect();
+        wall_all += run(&rest, &mut results).0;
+    }
     let mut solved: Vec<(f64, f64, Solved, f64)> = Vec::new();
     let mut words = Vec::new();
-    for (k, (delta, turn, _)) in starts.iter().enumerate() {
-        let got = results[k].lock().ok().and_then(|mut r| r.take());
-        let Some((out, wall)) = got else { return Ok(None) };
+    let many = starts.iter().any(|s| s.0 > 0);
+    for (k, (minimum, delta, turn, _)) in starts.iter().enumerate() {
+        let from = if many { format!("short chain {} ", minimum + 1) } else { String::new() };
+        let Some((out, wall)) = results[k].take() else {
+            if firsts.len() < starts.len() && !firsts.contains(&k) {
+                let rank = ranked_minima.iter().position(|m| m == minimum).map_or(0, |r| r + 1);
+                words.push(format!(
+                    "{from}turn {turn:.2} ({delta:+.1}) not relaxed: its first start ranked {rank} \
+                     of {n_min}"
+                ));
+                continue;
+            }
+            return Ok(None);
+        };
         let Some(s) = out? else { return Ok(None) };
+        save_start(&s, reference, &format!("start_m{}_d{delta:+.1}", minimum + 1))?;
         let end = interior_turn(&s.pos, copy_nt, period)
             .map_or(String::new(), |(m, sd)| format!(", ends at {m:.2} ± {sd:.2} degrees"));
-        words.push(format!("turn {turn:.2} ({delta:+.1}) E {:.6}{end}, {wall:.0} s", s.energy));
+        words.push(format!(
+            "{from}turn {turn:.2} ({delta:+.1}) E {:.6}{end}, {wall:.0} s",
+            s.energy
+        ));
         solved.push((*delta, *turn, s, wall));
     }
     let Some(lowest) = solved.iter().map(|x| x.2.energy).min_by(f64::total_cmp) else {
@@ -3303,12 +3378,21 @@ fn solve_bent_starts(
     let n = solved.len();
     let (_, turn, mut s, _) = solved.swap_remove(kept);
     s.solve_s = total;
+    let first_note = if firsts.len() < starts.len() {
+        format!(
+            "; {n_min} short-chain minima, more than {SHORT_CHAIN_KEEP_MINIMA}: each minimum's first \
+             start relaxed, then the rest of the scan of the {SHORT_CHAIN_KEEP_MINIMA} whose first start \
+             ended lowest"
+        )
+    } else {
+        String::new()
+    };
     let line = if n == 1 {
-        format!("{note}; relaxed: {}", words.join("; "))
+        format!("{note}{first_note}; relaxed: {}", words.join("; "))
     } else {
         format!(
-            "{note}; {n} starts relaxed, {workers} at once in {wall_all:.0} s: {}; kept the turn \
-             {turn:.2} start, the lowest final energy{}",
+            "{note}{first_note}; {n} starts relaxed, {workers} at once in {wall_all:.0} s: {}; kept \
+             the turn {turn:.2} start, the lowest final energy{}",
             words.join("; "),
             if tied.len() > 1 {
                 format!(
@@ -3324,13 +3408,187 @@ fn solve_bent_starts(
     Ok(Some(with_notices(s, vec![line])))
 }
 
-/// Short chains relaxed in this process, by design, joins and flags: positions and energy.
-static SHORT_CHAINS: Mutex<Vec<(String, Positions, f64)>> = Mutex::new(Vec::new());
+/// Run-level settings of the bent-copy start, not physics: how many short-chain seeds, where
+/// short chains are shared between runs, and where every start's result is saved.
+#[derive(Debug, Clone, Default)]
+pub struct StartSettings {
+    /// Seeds of the short chain ([`rnatwine_core::model::bent_start::SHORT_CHAIN_SEED_LEVELS`]);
+    /// `None` takes [`rnatwine_core::model::bent_start::SHORT_CHAIN_SEEDS_DEFAULT`].
+    pub seeds: Option<usize>,
+    /// A directory short chains are read from and written to, one file per design, joins, flags
+    /// and seed set, so runs of one design relax them once ([`short_chain_file`]).
+    pub short_chain_dir: Option<PathBuf>,
+    /// A directory every relaxed start of a chain is saved in as a run file, for the minima
+    /// a search found beside the one it kept.
+    pub save_starts: Option<PathBuf>,
+}
 
-/// A relaxed short chain's positions and energy.
+static START_SETTINGS: Mutex<StartSettings> =
+    Mutex::new(StartSettings { seeds: None, short_chain_dir: None, save_starts: None });
+
+/// Set this process's [`StartSettings`].
+///
+/// # Errors
+/// A seed count that is not one of the levels.
+pub fn set_start_settings(s: StartSettings) -> Result<()> {
+    use rnatwine_core::model::bent_start::SHORT_CHAIN_SEED_LEVELS;
+    if let Some(n) = s.seeds {
+        if !SHORT_CHAIN_SEED_LEVELS.contains(&n) {
+            bail!("short-chain seeds {n}: one of {SHORT_CHAIN_SEED_LEVELS:?}");
+        }
+    }
+    if let Ok(mut g) = START_SETTINGS.lock() {
+        *g = s;
+    }
+    Ok(())
+}
+
+fn start_settings() -> StartSettings {
+    START_SETTINGS.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// The seeds this process's short chains are relaxed from, in order.
+#[must_use]
+pub fn short_chain_seeds() -> &'static [f64] {
+    use rnatwine_core::model::bent_start::{SHORT_CHAIN_SEEDS_DEFAULT, SHORT_CHAIN_SEED_TURNS_DEG};
+    let n = start_settings().seeds.unwrap_or(SHORT_CHAIN_SEEDS_DEFAULT);
+    &SHORT_CHAIN_SEED_TURNS_DEG[..n.min(SHORT_CHAIN_SEED_TURNS_DEG.len())]
+}
+
+/// Save a relaxed start under this process's `save_starts` directory, named `name`; nothing
+/// without one.
+pub(crate) fn save_start(
+    s: &Solved,
+    reference: Option<&(PathBuf, PathBuf)>,
+    name: &str,
+) -> Result<()> {
+    if let Some(d) = start_settings().save_starts {
+        std::fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
+        s.to_runfile(reference.cloned()).save(d.join(format!("{name}.rtrun")))?;
+    }
+    Ok(())
+}
+
+/// The file a short chain set is shared in, under `dir`: named by a 64-bit FNV-1a hash of its
+/// key (design, short chain, flags and seeds), which the file also holds whole and is checked
+/// against on reading.
+#[must_use]
+pub fn short_chain_file(dir: &Path, key: &str) -> PathBuf {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    dir.join(format!("short_{h:016x}.bin"))
+}
+
+const SHORT_CHAIN_MAGIC: &[u8] = b"RNATWINE-SHORT 1\n";
+
+/// Write a short chain set: magic, key, the relaxes tried, then each minimum's label, energy
+/// and positions, little-endian; to a temporary name, then renamed, so a reader never sees half.
+fn write_short_chains(path: &Path, key: &str, tried: usize, minima: &[ShortChain]) -> Result<()> {
+    let mut b = SHORT_CHAIN_MAGIC.to_vec();
+    let put = |b: &mut Vec<u8>, n: usize| b.extend_from_slice(&(n as u64).to_le_bytes());
+    put(&mut b, key.len());
+    b.extend_from_slice(key.as_bytes());
+    put(&mut b, tried);
+    put(&mut b, minima.len());
+    for m in minima {
+        put(&mut b, m.label.len());
+        b.extend_from_slice(m.label.as_bytes());
+        b.extend_from_slice(&m.energy.to_le_bytes());
+        put(&mut b, m.pos.as_slice().len());
+        for v in m.pos.as_slice() {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, &b).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
+    Ok(())
+}
+
+/// Read a short chain set [`write_short_chains`] wrote for `key`; `None` when there is none, or
+/// the file is another key's or not whole.
+fn read_short_chains(path: &Path, key: &str) -> Option<(usize, Vec<ShortChain>)> {
+    struct Cursor<'a> {
+        b: &'a [u8],
+        at: usize,
+    }
+    impl<'a> Cursor<'a> {
+        fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+            let s = self.b.get(self.at..self.at.checked_add(n)?)?;
+            self.at += n;
+            Some(s)
+        }
+        fn word(&mut self) -> Option<usize> {
+            usize::try_from(u64::from_le_bytes(self.bytes(8)?.try_into().ok()?)).ok()
+        }
+        fn real(&mut self) -> Option<f64> {
+            Some(f64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
+        }
+    }
+    let b = std::fs::read(path).ok()?;
+    let mut c = Cursor { b: &b, at: 0 };
+    if c.bytes(SHORT_CHAIN_MAGIC.len())? != SHORT_CHAIN_MAGIC {
+        return None;
+    }
+    let klen = c.word()?;
+    if c.bytes(klen)? != key.as_bytes() {
+        return None;
+    }
+    let tried = c.word()?;
+    let n = c.word()?;
+    let mut minima = Vec::with_capacity(n);
+    for _ in 0..n {
+        let llen = c.word()?;
+        let label = String::from_utf8(c.bytes(llen)?.to_vec()).ok()?;
+        let energy = c.real()?;
+        let m = c.word()?;
+        let flat: Vec<f64> = (0..m).map(|_| c.real()).collect::<Option<_>>()?;
+        minima.push(ShortChain { label, pos: Positions::from_flat(flat).ok()?, energy });
+    }
+    (c.at == b.len() && !minima.is_empty()).then_some((tried, minima))
+}
+
+/// Short chains relaxed in this process, by design, joins and flags: every distinct minimum
+/// (label, positions, energy), the drawn relax's first.
+#[allow(clippy::type_complexity)]
+static SHORT_CHAINS: Mutex<Vec<(String, usize, Vec<(String, Positions, f64)>)>> =
+    Mutex::new(Vec::new());
+
+/// A relaxed short chain: where it was started from, its positions and energy.
 struct ShortChain {
+    label: String,
     pos: Positions,
     energy: f64,
+}
+
+/// Relax `spec`'s short chain from the drawing and every seed (the first step of its bent-copy
+/// starts) and leave its distinct minima where [`StartSettings::short_chain_dir`] points, for
+/// the runs of the same design, joins, flags and seeds; the notice the starts would carry.
+///
+/// # Errors
+/// An assembly whose joins do not repeat along a chain or ring; a failed relax.
+pub fn relax_short_chains(
+    files: &DesignFiles,
+    flags: &Flags,
+    spec: &AssemblySpec,
+) -> Result<String> {
+    use rnatwine_core::model::bent_start::{repeat_pattern, Pattern};
+    let (period, ring) = match repeat_pattern(spec) {
+        Pattern::Chain { period } => (period, false),
+        Pattern::Ring { period } => (period, true),
+        Pattern::Other(why) => bail!("no short chain: {why}"),
+    };
+    match bent_start(files, flags, spec, period, ring, None)? {
+        Some(Ok((_, note, _))) => Ok(note),
+        Some(Err(why)) => bail!("no short chain: {why}"),
+        None => bail!("the short chain's relax was cancelled"),
+    }
 }
 
 /// The bent-copy start (`assembly_bent_start`, [`rnatwine_core::model::bent_start`]): the
@@ -3348,24 +3606,61 @@ fn bent_start(
     period: usize,
     ring: bool,
     wiring: Option<Wiring<'_>>,
-) -> Result<Option<std::result::Result<(Vec<(f64, f64, Positions)>, String, f64), String>>> {
+) -> Result<Option<std::result::Result<(Vec<(usize, f64, f64, Positions)>, String, f64), String>>> {
     use rnatwine_core::model::bent_start as bs;
     let short = bs::short_chain_spec(spec, period);
+    // The short chain is open: the ring-placement flags (expand, belt chord) do not reach it, so
+    // a ring's bent belt and the open chain of the same joins relax, and share, one short chain.
+    // Nor does the per-copy strain's reference solve, which places nothing.
+    let ring_flags = flags;
+    let flags = &Flags {
+        assembly_expand: false,
+        assembly_belt_chord: false,
+        assembly_strain_report: false,
+        ..flags.clone()
+    };
+    let seed_turns = short_chain_seeds();
     if let Some((_, _, _, _, live)) = wiring {
         if let Ok(mut l) = live.lock() {
             l.phase = format!("bent-copy start: the {}-copy chain", short.copies);
         }
     }
     let t0 = std::time::Instant::now();
-    // The same short chain serves every size of a ring scan: relaxed once per design, joins
-    // and flags in a process.
-    let key = format!("{files:?}|{short:?}|{flags:?}");
+    // The same short chains serve every size of a ring scan: relaxed once per design, joins,
+    // flags and seeds in a process, and once for every run sharing a short-chain directory.
+    let key = format!("{files:?}|{short:?}|{flags:?}|seeds {seed_turns:?}");
+    let file = start_settings().short_chain_dir.map(|d| short_chain_file(&d, &key));
     let cached = SHORT_CHAINS
         .lock()
         .ok()
-        .and_then(|c| c.iter().find(|e| e.0 == key).map(|e| (e.1.clone(), e.2)));
-    let (pos, energy, reused) = match cached {
-        Some((p, e)) => (p, e, true),
+        .and_then(|c| c.iter().find(|e| e.0 == key).map(|e| (e.1, e.2.clone())))
+        .map(|(tried, m)| {
+            (
+                m.into_iter()
+                    .map(|(label, pos, energy)| ShortChain { label, pos, energy })
+                    .collect(),
+                tried,
+                "relaxed earlier in this process".to_string(),
+            )
+        })
+        .or_else(|| {
+            let f = file.as_ref()?;
+            let (tried, m) = read_short_chains(f, &key)?;
+            Some((m, tried, format!("read from {}", f.display())))
+        });
+    let (minima, tried, reused): (Vec<ShortChain>, usize, Option<String>) = match cached {
+        Some((m, tried, from)) => {
+            if let Ok(mut c) = SHORT_CHAINS.lock() {
+                if !c.iter().any(|e| e.0 == key) {
+                    c.push((
+                        key.clone(),
+                        tried,
+                        m.iter().map(|x| (x.label.clone(), x.pos.clone(), x.energy)).collect(),
+                    ));
+                }
+            }
+            (m, tried, Some(from))
+        }
         None => {
             let Some(s) = solve_blocking_spec(
                 files,
@@ -3378,49 +3673,127 @@ fn bent_start(
             else {
                 return Ok(None);
             };
-            if let Ok(mut c) = SHORT_CHAINS.lock() {
-                c.push((key, s.pos.clone(), s.energy));
+            let mut relaxed =
+                vec![ShortChain { label: "the drawing".to_string(), pos: s.pos, energy: s.energy }];
+            let copy_nt = relaxed[0].pos.len() / short.copies.max(1);
+            if copy_nt > 0 && copy_nt * short.copies == relaxed[0].pos.len() {
+                let b0 = bs::bent_unit(&relaxed[0].pos, copy_nt, period);
+                // The seeds are independent relaxes of the short chain: side by side.
+                let seeds: Vec<(f64, Positions)> = seed_turns
+                    .iter()
+                    .filter_map(|&delta| {
+                        b0.turned(delta)
+                            .and_then(|t| bs::place(&t, short.copies, false, belt_radius(flags)))
+                            .map(|p| (delta, p))
+                    })
+                    .collect();
+                let refs: Vec<&Positions> = seeds.iter().map(|s| &s.1).collect();
+                let (results, _, _) = solve_side_by_side(
+                    files,
+                    flags,
+                    None,
+                    &BuildSpec::Assembled(&short),
+                    &refs,
+                    "short-chain seeds",
+                    wiring,
+                );
+                for ((delta, _), got) in seeds.iter().zip(results) {
+                    let Some((out, _)) = got else { return Ok(None) };
+                    let Some(s) = out? else { return Ok(None) };
+                    relaxed.push(ShortChain {
+                        label: format!("{delta:+.0} deg"),
+                        pos: s.pos,
+                        energy: s.energy,
+                    });
+                }
             }
-            (s.pos, s.energy, false)
+            let tried = relaxed.len();
+            let minima = distinct_short_chains(relaxed, copy_nt, period);
+            if let Some(f) = &file {
+                write_short_chains(f, &key, tried, &minima)?;
+            }
+            if let Ok(mut c) = SHORT_CHAINS.lock() {
+                c.push((
+                    key,
+                    tried,
+                    minima.iter().map(|m| (m.label.clone(), m.pos.clone(), m.energy)).collect(),
+                ));
+            }
+            (minima, tried, None)
         }
     };
     let secs = t0.elapsed().as_secs_f64();
-    let s = ShortChain { pos, energy };
-    let copy_nt = s.pos.len() / short.copies;
-    if copy_nt == 0 || copy_nt * short.copies != s.pos.len() {
+    let copy_nt = minima[0].pos.len() / short.copies;
+    if copy_nt == 0 || copy_nt * short.copies != minima[0].pos.len() {
         return Ok(Some(Err(format!(
             "the short chain's {} sites do not split into {} copies",
-            s.pos.len(),
+            minima[0].pos.len(),
             short.copies
         ))));
     }
-    let b = bs::bent_unit(&s.pos, copy_nt, period);
+    let units: Vec<bs::BentUnit> =
+        minima.iter().map(|m| bs::bent_unit(&m.pos, copy_nt, period)).collect();
     let mut starts = Vec::new();
-    if ring {
-        let Some(pos) = bs::place(&b, spec.copies, true, belt_radius(flags)) else {
-            return Ok(Some(Err("the short chain's screw gives no belt".to_string())));
-        };
-        starts.push((0.0, 360.0 / spec.copies.div_ceil(period) as f64, pos));
-    } else {
-        for delta in bs::TURN_SCAN_DEG {
-            let Some(t) = b.turned(delta) else {
-                return Ok(Some(Err("the short chain's screw has no turn".to_string())));
+    for (k, b) in units.iter().enumerate() {
+        if ring {
+            let Some(pos) = bs::place(b, spec.copies, true, belt_radius(ring_flags)) else {
+                if k == 0 {
+                    return Ok(Some(Err("the short chain's screw gives no belt".to_string())));
+                }
+                continue;
             };
-            if let Some(pos) = bs::place(&t, spec.copies, false, belt_radius(flags)) {
-                starts.push((delta, t.turn_deg, pos));
+            starts.push((k, 0.0, 360.0 / spec.copies.div_ceil(period) as f64, pos));
+        } else {
+            for delta in bs::TURN_SCAN_DEG {
+                let Some(t) = b.turned(delta) else {
+                    if k == 0 {
+                        return Ok(Some(Err("the short chain's screw has no turn".to_string())));
+                    }
+                    break;
+                };
+                if let Some(pos) = bs::place(&t, spec.copies, false, belt_radius(ring_flags)) {
+                    starts.push((k, delta, t.turn_deg, pos));
+                }
             }
         }
     }
+    let b = &units[0];
+    let s = &minima[0];
+    let seeds = format!(
+        "; relaxed again from {} seeds, its middle {} turned {} degrees more a unit: {} distinct \
+         minimum/minima of {tried} relaxes",
+        seed_turns.len(),
+        if period == 1 { "copy" } else { "unit" },
+        seed_turns.iter().map(|d| format!("{d:+.0}")).collect::<Vec<_>>().join(", "),
+        minima.len()
+    );
+    let others = if minima.len() > 1 {
+        format!(
+            "; the other short-chain minima: {}",
+            minima[1..]
+                .iter()
+                .zip(&units[1..])
+                .map(|(m, u)| format!(
+                    "from {} E {:.6}, turned {:.2} degrees, {:.3} nm",
+                    m.label, m.energy, u.turn_deg, u.rise_nm
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    } else {
+        String::new()
+    };
     let unit = if period == 1 { "copy".to_string() } else { format!("{period}-copy unit") };
+    let each = if minima.len() > 1 { ", from each short-chain minimum" } else { "" };
     let placed = if ring {
         format!(
-            "{} of them on the belt about its screw's axis, 360/{} degrees apart",
+            "{} of them on the belt about its screw's axis, 360/{} degrees apart{each}",
             spec.copies.div_ceil(period),
             spec.copies.div_ceil(period)
         )
     } else {
         format!(
-            "{} of them along its screw, turned {} degrees more a unit",
+            "{} of them along its screw, turned {} degrees more a unit{each}",
             spec.copies.div_ceil(period),
             bs::TURN_SCAN_DEG.map(|d| format!("{d:+.1}")).join(", ")
         )
@@ -3428,18 +3801,48 @@ fn bent_start(
     let note = format!(
         "bent-copy start: the {}-copy chain of the same joins {} (E {:.6} \
          pN·nm), its middle {unit} turned {:.2} degrees and moved {:.3} nm along the axis to the \
-         next; {placed}",
+         next{seeds}{others}; {placed}",
         short.copies,
-        if reused {
-            "relaxed earlier in this process".to_string()
-        } else {
-            format!("relaxed in {secs:.1} s")
-        },
+        reused.unwrap_or_else(|| format!("relaxed in {secs:.1} s")),
         s.energy,
         b.turn_deg,
         b.rise_nm
     );
     Ok(Some(Ok((starts, note, secs))))
+}
+
+/// The relaxed short chains that start the long chain: the distinct minima within
+/// [`rnatwine_core::model::bent_start::SHORT_CHAIN_WINDOW_KT`] of the lowest, in search order
+/// (the drawing's first). One is the same as an earlier when their energies are within
+/// [`RING_START_TIE_PN_NM`] and their middle units' screws turn within
+/// [`rnatwine_core::model::bent_start::SHORT_CHAIN_SAME_TURN_DEG`].
+fn distinct_short_chains(
+    relaxed: Vec<ShortChain>,
+    copy_nt: usize,
+    period: usize,
+) -> Vec<ShortChain> {
+    use rnatwine_core::model::bent_start as bs;
+    let lowest = relaxed.iter().map(|c| c.energy).fold(f64::INFINITY, f64::min);
+    let window = bs::SHORT_CHAIN_WINDOW_KT * rnatwine_core::solve::curvature::KT_PN_NM;
+    let mut kept: Vec<(ShortChain, f64)> = Vec::new();
+    for c in relaxed {
+        if c.energy - lowest > window || !c.energy.is_finite() {
+            continue;
+        }
+        let turn = if copy_nt > 0 && c.pos.len() == copy_nt * (3 * period + 1) {
+            bs::bent_unit(&c.pos, copy_nt, period).turn_deg
+        } else {
+            f64::NAN
+        };
+        let same = kept.iter().any(|(k, t)| {
+            (k.energy - c.energy).abs() <= RING_START_TIE_PN_NM
+                && (t - turn).abs() <= bs::SHORT_CHAIN_SAME_TURN_DEG
+        });
+        if !same {
+            kept.push((c, turn));
+        }
+    }
+    kept.into_iter().map(|(c, _)| c).collect()
 }
 
 /// [`solve_blocking_spec`] past the bent-copy start: the facing, ring-start and junction-state

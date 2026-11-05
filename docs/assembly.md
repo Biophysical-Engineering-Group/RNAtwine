@@ -144,9 +144,44 @@ On LZB13_chain23 at 4 threads the seven starts take 150 s together (one after an
 the -1.0 degree start ends at 5378.990 pN nm and is kept (the drawn start: 5378.673 in 2736 s),
 and every start's interior turn ends at 36.79-36.82 degrees.
 
+**Seeds.** A short chain can settle in more than one arrangement, and the long chain follows the
+one it starts from (LCS16: 147 degrees a copy from the drawing, 55 degrees and 1,551 pN·nm lower
+from another start). So the short chain is relaxed again from seeds: its bent middle unit turned
+by fixed offsets per unit (`SHORT_CHAIN_SEED_TURNS_DEG`), the first 4, 10 or 20 of them
+(`--short-chain-seeds`, default 4). The sets nest: 4 is +-60 and +-120 degrees; 10 adds +-10,
++-20 and +-30; 20 adds +-5, +-15, +-25, +-40 and +-50. The seed relaxes run side by side.
+
+Every distinct minimum within 10 kT of the lowest (`SHORT_CHAIN_WINDOW_KT`) gives the long chain
+its own seven-turn scan; two relaxes are one minimum when their energies tie (0.1 kT) and their
+middle units' screws turn within 1 degree (`SHORT_CHAIN_SAME_TURN_DEG`). With more than three
+minima (`SHORT_CHAIN_KEEP_MINIMA`), each minimum's first start (no extra turn) relaxes first.
+Only the three whose first start ended lowest get the other six turns. The notice lists the
+seeds, every minimum's energy, turn and rise, and every start's result or why it was not relaxed.
+
+In the R8 seed study, every start relaxed, 4 seeds took LCS16_chain24 from 14,063.5 to 6,160.5
+pN·nm and RZB13-24_chain12 from 2,800.0 to 2,685.9. Ten and 20 seeds lowered some long chains by
+up to 11 kT more; changing only solver settings moves the best start found on these chains by
+about as much.
+
+More seeds are for a patient run. On the study's nine chain jobs, under the rule above, 10 seeds
+cost 1.1-3.7 times the CPU of 4 (2.2 times over the nine) and 20 seeds 1.2-4.8 times (2.9
+times). That is an estimate from the study's per-start times. At 20 seeds the best energy found
+fell, per copy, by:
+
+- 1.25 kT on RZB14-25_chain8;
+- 0.71 kT on LZB13_chain8;
+- 0.53 kT on LZB13_chain23;
+- 0.52 kT on LZB15_chain22;
+- 0.26 kT on LZB10-47_rail4_chain15;
+- 0.02 kT on ROAD 3H-2DT chain8;
+- nothing on LCS16 (chain8 and chain24) or RZB13-24_chain12.
+
+No fixed seed set guarantees the lowest minimum. Going from 10 to 20 seeds found more short-chain
+minima on 7 of the 9 jobs and still lowered the best on 3 of them, by 1.0-4.6 kT.
+
 A ring takes the bent unit on the flat belt about its screw's axis (`belt_poses`): the closure
-sets the turn, so there is no scan. The ring-start search relaxes it as a fourth start after
-the three below and keeps it only when it is lowest; a belt started alone (`assembly_expand`
+sets the turn, so there is no scan. The ring-start search relaxes it (one belt per short-chain
+minimum) as a fourth start after the three below and keeps it only when it is lowest; a belt started alone (`assembly_expand`
 off) takes it in place of the drawn copy. A repeat of more than one copy closes on the belt by
 units. The model, its rests and every term stay the drawn design's: only the start changes.
 
@@ -155,7 +190,16 @@ join, moved `p` copies on (round the ring for a ring), is again a join, no join 
 `p` copies, and consecutive units are joined; a chain must be longer than its short chain. A
 lattice, copies cut from several designs, junction pivots, two copies, or no repeat start as
 before, and the run says why (`bent-copy start not used: ...`). The short chain is relaxed once
-per design, joins and flags in a process, so a ring scan relaxes it once.
+per design, joins, flags and seeds in a process, so a ring scan relaxes it once. Its flags drop
+the ring placement (`assembly_expand`, `assembly_belt_chord`) and the strain report, which do
+not reach an open chain, so a ring and the chain of the same joins share one short chain.
+
+`--short-chains DIR` shares short chains between processes: a run reads the set of its key
+(design, joins, flags, seeds) from `DIR` when an earlier run left it, and leaves its own there
+(`RNATWINE-SHORT 1`). `rnatwine short-chains <design> --config <cfg>` relaxes one set and nothing
+else, so a batch can relax each set once before the jobs that read it. `--save-starts DIR` writes
+every relaxed start as a run file (`start_m<k>_d<turn>.rtrun`; a ring scan's chain starts from
+its rings as `chain<n>_<from>.rtrun`) beside the one kept.
 
 ## Kissing-loop roles
 
@@ -487,7 +531,9 @@ The start's path and an FNV-1a digest of its bytes are printed and written to th
 solve starts (the coordinates it is given, else the build's start: an assembly's placement, a
 design's drawn tile) is caged by its rungs only in the first solve, so its halves can turn into
 register instead of docking rigidly (`session::PhaseGate::Start`). The cage ramp's plan is read
-at the same coordinates. The final solve of every run carries every cage whole: under
+at the same coordinates. An assembly's ramp stages each stop at 20,000 iterations, the end of
+the plain phase (docs/numerics.md, "The cage ramp"); only the final relax at full stiffness
+runs to convergence. The final solve of every run carries every cage whole: under
 `xo_stage` it is the final crossover stage, and without it a final solve runs from the first
 solve's result whenever the gate held a loop (the report's `phase gate` and `final solve`
 lines). The energy a run minimizes is therefore one function of the coordinates, whatever the
@@ -767,6 +813,13 @@ and the tied ring starts (`ring_starts_tied`), and the bent-unit belt's final en
 (`ring_bent_belt_pn_nm`, empty when it was not relaxed). The columns before them are unchanged, so
 a reader of the earlier file still reads it. The scan's
 relaxes skip the per-copy strain's reference solves, since the table reports no strain.
+
+**Two phases.** A scan can run as one job per size each way, so its sizes run side by side:
+`--rings-only --save-rings DIR` relaxes the rings alone and saves each as `ring<n>.rtrun`, then
+`--chains-from DIR` relaxes the chains alone, their ring starts read from the saved rings (the
+chain's own size, and one copy larger and smaller where saved). Each phase's CSV has its own
+columns; merged per size, they give the one-job table. On RZB14-25 sizes 10-15, every ring,
+chain and start energy matched the one-job scan.
 
 The config's `[assembly]` must be a ring or a chain whose copies each join the next through
 the same sites, at any size. Each site always joins the same way round, though the direction

@@ -1537,10 +1537,25 @@ fn a_relax_through_the_final_stage_from_its_own_result_returns_its_energy() {
     let (files, spec) = fixture_ring3("session-start-parity-xo");
     let flags = ring3_flags(true);
     assert!(flags.final_stage().is_some());
-    let s = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
+    let first = solve_blocking_assembled(&files, &flags, None, Some(&spec), None, None)
         .expect("relaxes")
         .expect("not canceled");
-    assert!(s.case.phase_free_loops.is_empty(), "the final stage carries every cage whole");
+    assert!(first.case.phase_free_loops.is_empty(), "the final stage carries every cage whole");
+    // A start at a minimum: the first relax's result when it is within the gradient stop, else
+    // the result of a relax from it (since the ramp stages stop at 20,000 iterations this
+    // fixture's first relax ends abnormal, a line search at the precision floor, above the stop).
+    let s = if first.report.grad_inf_pn <= rnatwine_core::solve::lbfgs::GRAD_STOP_PN {
+        first
+    } else {
+        solve_blocking_assembled(&files, &flags, None, Some(&spec), Some(&first.pos), None)
+            .expect("relaxes")
+            .expect("not canceled")
+    };
+    assert!(
+        s.report.grad_inf_pn <= rnatwine_core::solve::lbfgs::GRAD_STOP_PN,
+        "{}",
+        s.report.termination_label()
+    );
     let again = solve_blocking_assembled(&files, &flags, None, Some(&spec), Some(&s.pos), None)
         .expect("relaxes")
         .expect("not canceled");
@@ -1914,4 +1929,110 @@ fn a_facing_dimer_named_for_its_other_isomer_starts_from_the_joined_loops_turned
         })
         .fold(0.0_f64, f64::max);
     assert!(moved > 1.0, "loop 5's forward half moved only {moved:.3} nm");
+}
+
+/// A 4-copy short chain (period 1) of 3-site copies, each copy the last turned `turn_deg` about z
+/// and raised 1 nm: its middle unit's screw turns `turn_deg`.
+fn screw_chain(turn_deg: f64, energy: f64, label: &str) -> ShortChain {
+    let copy = [[2.0, 0.0, 0.0], [2.5, 0.8, 0.3], [1.6, 0.4, -0.5]];
+    let mut rows = Vec::new();
+    for k in 0..4 {
+        let a = (turn_deg * k as f64).to_radians();
+        let (s, c) = a.sin_cos();
+        for p in copy {
+            rows.push([c * p[0] - s * p[1], s * p[0] + c * p[1], p[2] + k as f64]);
+        }
+    }
+    ShortChain {
+        label: label.to_string(),
+        pos: rnatwine_core::geom::Positions::from_rows(&rows),
+        energy,
+    }
+}
+
+#[test]
+fn short_chain_minima_drop_what_lies_above_the_window() {
+    use rnatwine_core::model::bent_start as bs;
+    let window = bs::SHORT_CHAIN_WINDOW_KT * rnatwine_core::solve::curvature::KT_PN_NM;
+    let kept = distinct_short_chains(
+        vec![
+            screw_chain(36.0, 700.0, "drawn"),
+            screw_chain(50.0, 700.0 + window + 1.0, "too high"),
+            screw_chain(60.0, 700.0 + window - 1.0, "inside"),
+        ],
+        3,
+        1,
+    );
+    let labels: Vec<&str> = kept.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["drawn", "inside"]);
+}
+
+#[test]
+fn short_chain_minima_merge_one_energy_at_one_turn_only() {
+    let kept = distinct_short_chains(
+        vec![
+            screw_chain(36.0, 700.0, "drawn"),
+            // same energy within the tie, same turn within a degree: the drawn's minimum again
+            screw_chain(36.5, 700.0 + RING_START_TIE_PN_NM * 0.5, "same"),
+            // same energy, another turn: another minimum
+            screw_chain(40.0, 700.0, "other turn"),
+            // same turn, another energy: another minimum
+            screw_chain(36.0, 700.0 + 3.0 * RING_START_TIE_PN_NM, "other energy"),
+        ],
+        3,
+        1,
+    );
+    let labels: Vec<&str> = kept.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["drawn", "other turn", "other energy"]);
+}
+
+#[test]
+fn the_screw_chain_fixture_turns_as_built() {
+    use rnatwine_core::model::bent_start as bs;
+    let c = screw_chain(36.0, 0.0, "x");
+    let b = bs::bent_unit(&c.pos, 3, 1);
+    assert!((b.turn_deg - 36.0).abs() < 1e-9, "turn {}", b.turn_deg);
+}
+
+#[test]
+fn a_short_chain_set_round_trips_through_its_file_and_only_for_its_key() {
+    let d = scratch("short_chain_file");
+    let key = "design|short|flags|seeds [-120.0]";
+    let f = short_chain_file(&d, key);
+    assert_eq!(f, short_chain_file(&d, key), "one key, one file");
+    assert_ne!(f, short_chain_file(&d, "another key"));
+    let minima =
+        vec![screw_chain(36.0, 743.008221, "the drawing"), screw_chain(47.1, 751.4, "+60 deg")];
+    write_short_chains(&f, key, 5, &minima).expect("writes");
+    let (tried, back) = read_short_chains(&f, key).expect("reads its own key");
+    assert_eq!(tried, 5);
+    assert_eq!(back.len(), 2);
+    for (a, b) in minima.iter().zip(&back) {
+        assert_eq!(a.label, b.label);
+        assert_eq!(a.energy.to_bits(), b.energy.to_bits());
+        assert_eq!(a.pos.as_slice().len(), b.pos.as_slice().len());
+        assert!(a
+            .pos
+            .as_slice()
+            .iter()
+            .zip(b.pos.as_slice())
+            .all(|(x, y)| x.to_bits() == y.to_bits()));
+    }
+    assert!(read_short_chains(&f, "another key").is_none(), "another key's set is not read");
+    std::fs::write(&f, &std::fs::read(&f).expect("read")[..40]).expect("truncate");
+    assert!(read_short_chains(&f, key).is_none(), "a cut file is not read");
+}
+
+#[test]
+fn the_seed_levels_nest_and_unknown_counts_are_refused() {
+    use rnatwine_core::model::bent_start::{SHORT_CHAIN_SEED_LEVELS, SHORT_CHAIN_SEED_TURNS_DEG};
+    assert_eq!(SHORT_CHAIN_SEED_LEVELS, [4, 10, 20]);
+    assert_eq!(&SHORT_CHAIN_SEED_TURNS_DEG[..4], &[-120.0, -60.0, 60.0, 120.0]);
+    let mut seen: Vec<i64> = SHORT_CHAIN_SEED_TURNS_DEG.iter().map(|d| *d as i64).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 20, "no seed twice");
+    assert!(
+        set_start_settings(StartSettings { seeds: Some(7), ..StartSettings::default() }).is_err()
+    );
 }

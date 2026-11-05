@@ -10,7 +10,7 @@
 //! Long-form notes: docs/assembly.md
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use rnatwine_core::config::Flags;
@@ -22,6 +22,7 @@ use rnatwine_core::model::assembly::{
 use rnatwine_core::model::AssemblySpec;
 
 use crate::assembly_ui::{infer, Layout, Topology};
+use crate::runfile::RunFile;
 use crate::session::{solve_blocking_assembled, DesignFiles, RingStart, Solved};
 
 /// Thermal energy at 37 °C, pN·nm: the unit closure strain is also given in.
@@ -91,6 +92,25 @@ pub struct ChainStart {
     /// walked on at its end).
     pub from: String,
     pub energy: f64,
+}
+
+/// The ring starts whose final energies tie with the lowest
+/// ([`crate::session::RING_START_TIE_PN_NM`]), in search order; empty when no two tie.
+fn starts_tied(start_energies: &[Option<f64>; 4]) -> Vec<&'static str> {
+    let Some(lowest) = start_energies.iter().flatten().copied().min_by(f64::total_cmp) else {
+        return Vec::new();
+    };
+    let tied: Vec<&'static str> = RING_STARTS
+        .iter()
+        .zip(start_energies)
+        .filter(|(_, e)| e.is_some_and(|e| e - lowest <= crate::session::RING_START_TIE_PN_NM))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if tied.len() > 1 {
+        tied
+    } else {
+        Vec::new()
+    }
 }
 
 /// One size's ring, its chain from every start, and the closure strain between them.
@@ -177,21 +197,7 @@ impl ScanRow {
     /// search order, as table words; empty when no two tie.
     #[must_use]
     pub fn ring_starts_tied(&self) -> Vec<&'static str> {
-        let Some(lowest) = self.start_energies.iter().flatten().copied().min_by(f64::total_cmp)
-        else {
-            return Vec::new();
-        };
-        let tied: Vec<&'static str> = RING_STARTS
-            .iter()
-            .zip(&self.start_energies)
-            .filter(|(_, e)| e.is_some_and(|e| e - lowest <= crate::session::RING_START_TIE_PN_NM))
-            .map(|(k, _)| k.as_str())
-            .collect();
-        if tied.len() > 1 {
-            tied
-        } else {
-            Vec::new()
-        }
+        starts_tied(&self.start_energies)
     }
 
     /// `E_ring - (n * mu + b)`, pN·nm: closure against the fitted chain, once fitted.
@@ -358,15 +364,7 @@ pub fn scan(
     sizes: &[usize],
     mut on_row: impl FnMut(&ScanRow),
 ) -> Result<Vec<ScanRow>> {
-    // The scan reports energies, never the per-copy strain, so its relaxes skip the strain's
-    // reference solves (`assembly_strain_report`), which place nothing.
-    let flags = &Flags { assembly_strain_report: false, ..flags.clone() };
-    if spec.has_copy_designs() {
-        bail!(
-            "ring-scan relaxes rings of one design at every size, and the config cuts copies \
-             from designs of their own ([[assembly.copy]] design)"
-        );
-    }
+    let flags = &scan_flags(flags, spec)?;
     let relax = |s: &AssemblySpec, start: Option<&Positions>| -> Result<Solved> {
         solve_blocking_assembled(files, flags, reference, Some(s), start, None)?
             .context("a relax without wiring cannot be cancelled")
@@ -379,69 +377,14 @@ pub fn scan(
         let r = relax(&ring, None)?;
         rings.insert(n, (r, t0.elapsed().as_secs_f64()));
     }
-    let copy_nt =
-        |s: &Solved| s.case.assembly.as_ref().and_then(|a| a.layout.uniform_len()).unwrap_or(0);
+    let ring_pos: BTreeMap<usize, &Positions> =
+        rings.iter().map(|(n, (r, _))| (*n, &r.pos)).collect();
     let mut out = Vec::new();
     for &n in sizes {
         let t0 = std::time::Instant::now();
         let (_, chain) = ring_and_chain(spec, n)?;
         let (r, ring_s) = &rings[&n];
-        let l = copy_nt(r);
-        let own = relax(&chain, None)?;
-        let mut starts = vec![ChainStart { from: "own".into(), energy: own.energy }];
-        let mut solved = vec![own];
-        // Each start a ring gives: its copies taken from `first`, every copy unless alike.
-        let firsts = |s: &Solved, m: usize| -> Vec<usize> {
-            if crate::session::copies_alike(&s.pos, m, copy_nt(s)) {
-                vec![0]
-            } else {
-                (0..m).collect()
-            }
-        };
-        let label = |kind: &str, first: usize, alike: bool| {
-            if alike {
-                kind.to_string()
-            } else {
-                format!("{kind}@{first}")
-            }
-        };
-        let mut tried: Vec<(String, Positions)> = Vec::new();
-        let f = firsts(r, n);
-        let alike = f.len() == 1;
-        for &k in &f {
-            tried.push((label("ring", k, alike), chain_from_ring(&r.pos, n, l, k, n)));
-        }
-        if let Some((big, _)) = rings.get(&(n + 1)) {
-            let f = firsts(big, n + 1);
-            let alike = f.len() == 1;
-            for &k in &f {
-                tried.push((label("ring+1", k, alike), chain_from_ring(&big.pos, n + 1, l, k, n)));
-            }
-        }
-        if let Some((small, _)) = rings.get(&(n - 1)).filter(|_| n > 2) {
-            let (pairs, halves) = (
-                &solved[0].case.pairs,
-                solved[0].case.assembly.as_ref().map(|a| a.join_halves.clone()).unwrap_or_default(),
-            );
-            let overlaps = |p: &Positions| -> usize {
-                start_overlap(p, pairs, &CopyLayout::uniform(n, l), &halves)
-                    .iter()
-                    .filter(|((a, b), _)| *a == n - 1 || *b == n - 1)
-                    .map(|o| o.1)
-                    .sum()
-            };
-            let f = firsts(small, n - 1);
-            let alike = f.len() == 1;
-            for &k in &f {
-                let opened = chain_from_ring(&small.pos, n - 1, l, k, n - 1);
-                tried.push((label("ring-1", k, alike), walk_one_more(&opened, l, overlaps).0));
-            }
-        }
-        for (from, start) in tried {
-            let c = relax(&chain, Some(&start))?;
-            starts.push(ChainStart { from, energy: c.energy });
-            solved.push(c);
-        }
+        let (starts, solved) = relax_chain(&relax, reference, &chain, n, &ring_pos)?;
         let best = lowest(&starts);
         let c = &solved[best];
         let starts_ring = r.ring_starts.as_ref();
@@ -477,6 +420,295 @@ pub fn scan(
         }
     }
     Ok(out)
+}
+
+/// A size's chain relaxed from every start, own placement first: its own placement; the
+/// relaxed ring of its size opened at each join; the chain cut from the relaxed ring one copy
+/// larger at each copy; the relaxed ring one copy smaller opened so, with one copy walked on
+/// ([`walk_one_more`]); each ring start where `rings` holds that ring. A ring whose copies are
+/// alike (`session::copies_alike`) gives one start of each kind, which stands for all.
+///
+/// With a `save_starts` directory set ([`crate::session::StartSettings`]), each ring start's
+/// relaxed chain is saved there as `chain<n>_<from>.rtrun`.
+fn relax_chain(
+    relax: &dyn Fn(&AssemblySpec, Option<&Positions>) -> Result<Solved>,
+    reference: Option<&(PathBuf, PathBuf)>,
+    chain: &AssemblySpec,
+    n: usize,
+    rings: &BTreeMap<usize, &Positions>,
+) -> Result<(Vec<ChainStart>, Vec<Solved>)> {
+    let own = relax(chain, None)?;
+    let l = own.case.assembly.as_ref().and_then(|a| a.layout.uniform_len()).unwrap_or(0);
+    let mut starts = vec![ChainStart { from: "own".into(), energy: own.energy }];
+    let mut solved = vec![own];
+    // Each start a ring gives: its copies taken from `first`, every copy unless alike.
+    let firsts = |p: &Positions, m: usize| -> Vec<usize> {
+        if crate::session::copies_alike(p, m, l) {
+            vec![0]
+        } else {
+            (0..m).collect()
+        }
+    };
+    let label = |kind: &str, first: usize, alike: bool| {
+        if alike {
+            kind.to_string()
+        } else {
+            format!("{kind}@{first}")
+        }
+    };
+    let mut tried: Vec<(String, Positions)> = Vec::new();
+    if let Some(r) = rings.get(&n) {
+        let f = firsts(r, n);
+        let alike = f.len() == 1;
+        for &k in &f {
+            tried.push((label("ring", k, alike), chain_from_ring(r, n, l, k, n)));
+        }
+    }
+    if let Some(big) = rings.get(&(n + 1)) {
+        let f = firsts(big, n + 1);
+        let alike = f.len() == 1;
+        for &k in &f {
+            tried.push((label("ring+1", k, alike), chain_from_ring(big, n + 1, l, k, n)));
+        }
+    }
+    if let Some(small) = rings.get(&(n - 1)).filter(|_| n > 2) {
+        let (pairs, halves) = (
+            &solved[0].case.pairs,
+            solved[0].case.assembly.as_ref().map(|a| a.join_halves.clone()).unwrap_or_default(),
+        );
+        let overlaps = |p: &Positions| -> usize {
+            start_overlap(p, pairs, &CopyLayout::uniform(n, l), &halves)
+                .iter()
+                .filter(|((a, b), _)| *a == n - 1 || *b == n - 1)
+                .map(|o| o.1)
+                .sum()
+        };
+        let f = firsts(small, n - 1);
+        let alike = f.len() == 1;
+        for &k in &f {
+            let opened = chain_from_ring(small, n - 1, l, k, n - 1);
+            tried.push((label("ring-1", k, alike), walk_one_more(&opened, l, overlaps).0));
+        }
+    }
+    for (from, start) in tried {
+        let c = relax(chain, Some(&start))?;
+        crate::session::save_start(&c, reference, &format!("chain{n}_{from}"))?;
+        starts.push(ChainStart { from, energy: c.energy });
+        solved.push(c);
+    }
+    Ok((starts, solved))
+}
+
+/// The flags every scan relax runs under, and the check that the config's copies are one design.
+fn scan_flags(flags: &Flags, spec: &AssemblySpec) -> Result<Flags> {
+    if spec.has_copy_designs() {
+        bail!(
+            "ring-scan relaxes rings of one design at every size, and the config cuts copies \
+             from designs of their own ([[assembly.copy]] design)"
+        );
+    }
+    // The scan reports energies, never the per-copy strain, so its relaxes skip the strain's
+    // reference solves (`assembly_strain_report`), which place nothing.
+    Ok(Flags { assembly_strain_report: false, ..flags.clone() })
+}
+
+/// The run file a ring of `n` copies is saved to by [`scan_rings`] and read from by
+/// [`scan_chains`], in their directory.
+#[must_use]
+pub fn ring_run_path(dir: &Path, n: usize) -> PathBuf {
+    dir.join(format!("ring{n}.rtrun"))
+}
+
+/// One size's ring relaxed alone, the first of a scan in two phases: the ring columns of a
+/// [`ScanRow`].
+#[derive(Debug, Clone)]
+pub struct RingRow {
+    pub size: usize,
+    pub energy: f64,
+    pub termination: String,
+    pub formed: (usize, usize),
+    pub clashes: usize,
+    pub ring_start: &'static str,
+    pub start_energies: [Option<f64>; 4],
+    pub radii_nm: Option<(f64, f64)>,
+    pub wall_s: f64,
+}
+
+/// One size's chain relaxed alone, the second phase: the chain columns of a [`ScanRow`].
+#[derive(Debug, Clone)]
+pub struct ChainRow {
+    pub size: usize,
+    pub energy: f64,
+    pub termination: String,
+    pub formed: (usize, usize),
+    pub own_energy: f64,
+    pub from: String,
+    pub starts: Vec<ChainStart>,
+    pub wall_s: f64,
+}
+
+/// The first phase of a scan in two: each size's ring relaxed as [`scan`] relaxes it and, with
+/// `save_dir`, saved there ([`ring_run_path`]) for the second phase's chain starts.
+///
+/// # Errors
+/// As [`ring_and_chain`], the relaxes and writing the run files.
+pub fn scan_rings(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    sizes: &[usize],
+    save_dir: Option<&Path>,
+    mut on_row: impl FnMut(&RingRow),
+) -> Result<Vec<RingRow>> {
+    let flags = &scan_flags(flags, spec)?;
+    let mut out = Vec::new();
+    for &n in sizes {
+        let t0 = std::time::Instant::now();
+        let (ring, _) = ring_and_chain(spec, n)?;
+        let r = solve_blocking_assembled(files, flags, reference, Some(&ring), None, None)?
+            .context("a relax without wiring cannot be cancelled")?;
+        if let Some(d) = save_dir {
+            std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+            r.to_runfile(reference.cloned()).save(ring_run_path(d, n))?;
+        }
+        let starts_ring = r.ring_starts.as_ref();
+        let row = RingRow {
+            size: n,
+            energy: r.energy,
+            termination: r.report.termination_label(),
+            formed: (r.report.kl_formed_n(), r.report.kl_total()),
+            clashes: r.report.n_clashes_045,
+            ring_start: starts_ring.map_or("flags", |t| t.kept.as_str()),
+            start_energies: RING_STARTS.map(|k| {
+                starts_ring
+                    .and_then(|t| t.tried.iter().find(|(s, _)| *s == k).and_then(|(_, e)| *e))
+            }),
+            radii_nm: starts_ring.and_then(|t| t.radii_nm),
+            wall_s: t0.elapsed().as_secs_f64(),
+        };
+        on_row(&row);
+        out.push(row);
+    }
+    Ok(out)
+}
+
+/// The second phase: each size's chain relaxed from every start [`scan`] gives it, the ring
+/// starts read from the first phase's run files in `ring_dir` ([`ring_run_path`]): its own
+/// size's ring, which must be there, and the rings one copy larger and smaller where they are
+/// (a size at the scan's edge has none beyond it, as in a scan of all sizes at once).
+///
+/// # Errors
+/// As [`ring_and_chain`] and the relaxes; a missing run file of the chain's own size.
+pub fn scan_chains(
+    files: &DesignFiles,
+    flags: &Flags,
+    reference: Option<&(PathBuf, PathBuf)>,
+    spec: &AssemblySpec,
+    sizes: &[usize],
+    ring_dir: &Path,
+    mut on_row: impl FnMut(&ChainRow),
+) -> Result<Vec<ChainRow>> {
+    let flags = &scan_flags(flags, spec)?;
+    let relax = |s: &AssemblySpec, start: Option<&Positions>| -> Result<Solved> {
+        solve_blocking_assembled(files, flags, reference, Some(s), start, None)?
+            .context("a relax without wiring cannot be cancelled")
+    };
+    let mut out = Vec::new();
+    for &n in sizes {
+        let t0 = std::time::Instant::now();
+        let mut loaded: BTreeMap<usize, Positions> = BTreeMap::new();
+        for m in [n - 1, n, n + 1] {
+            let p = ring_run_path(ring_dir, m);
+            if p.exists() {
+                loaded.insert(m, RunFile::load(&p)?.pos);
+            } else if m == n {
+                bail!("no ring of {n} copies to start the chain from: {} is missing", p.display());
+            }
+        }
+        let rings: BTreeMap<usize, &Positions> = loaded.iter().map(|(m, p)| (*m, p)).collect();
+        let (_, chain) = ring_and_chain(spec, n)?;
+        let (starts, solved) = relax_chain(&relax, reference, &chain, n, &rings)?;
+        let best = lowest(&starts);
+        let c = &solved[best];
+        let row = ChainRow {
+            size: n,
+            energy: c.energy,
+            termination: c.report.termination_label(),
+            formed: (c.report.kl_formed_n(), c.report.kl_total()),
+            own_energy: starts[0].energy,
+            from: starts[best].from.clone(),
+            starts,
+            wall_s: t0.elapsed().as_secs_f64(),
+        };
+        on_row(&row);
+        out.push(row);
+    }
+    Ok(out)
+}
+
+/// The first phase's rows as CSV: [`csv`]'s ring columns, by the same names, and the ring's wall.
+#[must_use]
+pub fn ring_csv(rows: &[RingRow]) -> String {
+    let mut s = String::from(
+        "size,ring_energy_pn_nm,ring_termination,ring_kl_formed,ring_kl_total,ring_hard_clashes,\
+         ring_start,ring_belt_fit_pn_nm,ring_belt_chord_pn_nm,ring_axis_pn_nm,belt_fit_radius_nm,\
+         belt_chord_radius_nm,ring_starts_tied,ring_bent_belt_pn_nm,ring_wall_s\n",
+    );
+    let opt = |v: Option<f64>, d: usize| v.map_or(String::new(), |x| format!("{x:.d$}"));
+    for r in rows {
+        s.push_str(&format!(
+            "{},{:.6},{},{},{},{},{},{},{},{},{},{},{},{},{:.2}\n",
+            r.size,
+            r.energy,
+            r.termination,
+            r.formed.0,
+            r.formed.1,
+            r.clashes,
+            r.ring_start,
+            opt(r.start_energies[0], 6),
+            opt(r.start_energies[1], 6),
+            opt(r.start_energies[2], 6),
+            opt(r.radii_nm.map(|x| x.0), 4),
+            opt(r.radii_nm.map(|x| x.1), 4),
+            starts_tied(&r.start_energies).join(";"),
+            opt(r.start_energies[3], 6),
+            r.wall_s
+        ));
+    }
+    s
+}
+
+/// The second phase's rows as CSV: [`csv`]'s chain columns, by the same names, and the chain's
+/// wall.
+#[must_use]
+pub fn chain_csv(rows: &[ChainRow]) -> String {
+    let mut s = String::from(
+        "size,chain_energy_pn_nm,chain_from,chain_termination,chain_kl_formed,chain_kl_total,\
+         chain_own_energy_pn_nm,chain_starts,chain_start_spread_pn_nm,chain_start_energies,\
+         chain_wall_s\n",
+    );
+    for r in rows {
+        let e = r.starts.iter().map(|c| c.energy);
+        let spread = e.clone().fold(f64::NEG_INFINITY, f64::max) - e.fold(f64::INFINITY, f64::min);
+        let energies: Vec<String> =
+            r.starts.iter().map(|c| format!("{}={:.6}", c.from, c.energy)).collect();
+        s.push_str(&format!(
+            "{},{:.6},{},{},{},{},{:.6},{},{:.6},{},{:.2}\n",
+            r.size,
+            r.energy,
+            r.from,
+            r.termination,
+            r.formed.0,
+            r.formed.1,
+            r.own_energy,
+            r.starts.len(),
+            spread,
+            energies.join(";"),
+            r.wall_s
+        ));
+    }
+    s
 }
 
 /// The fit [`scan`] made of `rows`, read back off them; `None` with fewer than two sizes.

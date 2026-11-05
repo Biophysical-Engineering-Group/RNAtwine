@@ -46,6 +46,18 @@ struct Cli {
     /// `RNATWINE_THREADS`, else no cap (a solve takes at most half the cores).
     #[arg(long, global = true, value_name = "N")]
     threads: Option<usize>,
+    /// Seeds a chain's or ring's short chain is relaxed from before its bent-copy starts: 4, 10
+    /// or 20, each set holding the smaller (default 4).
+    #[arg(long, global = true, value_name = "N")]
+    short_chain_seeds: Option<usize>,
+    /// Share short chains through this directory: a run reads the short chain of its design,
+    /// joins, flags and seeds from here when an earlier run left it, and leaves its own.
+    #[arg(long, global = true, value_name = "DIR")]
+    short_chains: Option<PathBuf>,
+    /// Save every relaxed start of a chain here as a run file (`start_m<k>_d<turn>.rtrun`,
+    /// and `chain<n>_<from>.rtrun` for a ring scan's ring starts), beside the one kept.
+    #[arg(long, global = true, value_name = "DIR")]
+    save_starts: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -263,6 +275,21 @@ enum Command {
         #[arg(long)]
         start: Option<PathBuf>,
     },
+    /// Relax a chain's or ring's short chain from the drawing and every seed, and leave its
+    /// distinct minima in `--short-chains` for the runs of the same design, joins and flags.
+    ShortChains {
+        /// Any file of the design.
+        design: PathBuf,
+        /// A config whose `[assembly]` is a chain or ring of repeating joins.
+        #[arg(long)]
+        config: PathBuf,
+        /// Override one flag, as for `relax`.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Give one loop a role for this run, as for `relax`.
+        #[arg(long = "role", value_name = "KEY=ROLE")]
+        role: Vec<String>,
+    },
     /// Relax one join layout as a ring and as an open chain at several sizes, and report each
     /// ring's closure strain: the energy closing its last join costs (`E_ring - E_chain`).
     RingScan {
@@ -275,6 +302,18 @@ enum Command {
         /// The sizes: `3-8`, `3,5,7` or `4`.
         #[arg(long, default_value = "3-8")]
         sizes: String,
+        /// First phase of a scan in two: relax the rings alone, saving each as `ring<n>.rtrun`
+        /// in `--save-rings`; the CSV has the ring columns.
+        #[arg(long, requires = "save_rings", conflicts_with = "chains_from")]
+        rings_only: bool,
+        /// Where the first phase saves its rings.
+        #[arg(long, value_name = "DIR")]
+        save_rings: Option<PathBuf>,
+        /// Second phase: relax the chains alone, their ring starts read from the first phase's
+        /// `ring<n>.rtrun` here (the chain's own size, and one copy larger and smaller where
+        /// saved); the CSV has the chain columns. Merge the two phases' CSVs per size.
+        #[arg(long, value_name = "DIR")]
+        chains_from: Option<PathBuf>,
         /// Override one flag, as for `relax`.
         #[arg(long = "set", value_name = "KEY=VALUE")]
         set: Vec<String>,
@@ -796,6 +835,11 @@ fn main() -> Result<()> {
         }
         rnatwine_core::solve::pool::set_thread_cap(n);
     }
+    session::set_start_settings(session::StartSettings {
+        seeds: cli.short_chain_seeds,
+        short_chain_dir: cli.short_chains.clone(),
+        save_starts: cli.save_starts.clone(),
+    })?;
     match cli.command {
         Command::Import {
             input,
@@ -899,8 +943,36 @@ fn main() -> Result<()> {
         Command::Score { design, coords, config, set, role, bits } => {
             score_cmd(&design, &coords, config.as_deref(), &set, &role, bits)
         }
-        Command::RingScan { design, config, sizes, set, role, csv } => {
-            ring_scan_cmd(&design, &config, &sizes, &set, &role, csv.as_deref())
+        Command::ShortChains { design, config, set, role } => {
+            if cli.short_chains.is_none() {
+                bail!("short-chains leaves its result in --short-chains DIR; name one");
+            }
+            let files = design_files(&design, Some(&config), &role)?;
+            let flags = load_flags(Some(&config), &set)?;
+            let spec = load_assembly(Some(&config))?
+                .with_context(|| format!("{} has no [assembly] block", config.display()))?;
+            print_arm(&flags);
+            println!("design            {}", files.name);
+            println!("{}", session::relax_short_chains(&files, &flags, &spec)?);
+            Ok(())
+        }
+        Command::RingScan {
+            design,
+            config,
+            sizes,
+            rings_only,
+            save_rings,
+            chains_from,
+            set,
+            role,
+            csv,
+        } => {
+            let phase = match (rings_only, save_rings, chains_from) {
+                (true, Some(d), _) => ScanPhase::Rings(d),
+                (_, _, Some(d)) => ScanPhase::Chains(d),
+                _ => ScanPhase::Both,
+            };
+            ring_scan_cmd(&design, &config, &sizes, &phase, &set, &role, csv.as_deref())
         }
         Command::GradCheck {
             design,
@@ -1867,10 +1939,18 @@ fn relax(
     Ok(())
 }
 
+/// Which part of a ring scan a run does: all of it, or one phase of two.
+enum ScanPhase {
+    Both,
+    Rings(PathBuf),
+    Chains(PathBuf),
+}
+
 fn ring_scan_cmd(
     design: &Path,
     config: &Path,
     sizes: &str,
+    phase: &ScanPhase,
     set: &[String],
     roles: &[String],
     csv: Option<&Path>,
@@ -1899,6 +1979,46 @@ fn ring_scan_cmd(
          lowest is kept (from), and spread = highest - lowest over the n starts. Every ring is \
          relaxed first."
     );
+    match phase {
+        ScanPhase::Both => {}
+        ScanPhase::Rings(d) => {
+            println!("phase             rings alone, each saved in {}", d.display());
+            let rows = ring_scan::scan_rings(&files, &flags, None, &spec, &sizes, Some(d), |r| {
+                println!(
+                    "ring {:>3}          E {:.6} pN·nm, {}, KL {}/{}, start {}, {:.0} s",
+                    r.size, r.energy, r.termination, r.formed.0, r.formed.1, r.ring_start, r.wall_s
+                );
+            })?;
+            if let Some(p) = csv {
+                std::fs::write(p, ring_scan::ring_csv(&rows))
+                    .with_context(|| format!("writing {}", p.display()))?;
+                println!("csv               {}", p.display());
+            }
+            return Ok(());
+        }
+        ScanPhase::Chains(d) => {
+            println!("phase             chains alone, ring starts from {}", d.display());
+            let rows = ring_scan::scan_chains(&files, &flags, None, &spec, &sizes, d, |r| {
+                println!(
+                    "chain {:>3}         E {:.6} pN·nm from {}, {}, KL {}/{}, {} starts, {:.0} s",
+                    r.size,
+                    r.energy,
+                    r.from,
+                    r.termination,
+                    r.formed.0,
+                    r.formed.1,
+                    r.starts.len(),
+                    r.wall_s
+                );
+            })?;
+            if let Some(p) = csv {
+                std::fs::write(p, ring_scan::chain_csv(&rows))
+                    .with_context(|| format!("writing {}", p.display()))?;
+                println!("csv               {}", p.display());
+            }
+            return Ok(());
+        }
+    }
     let header = ring_scan::table(&[]);
     println!("{}", header[0]);
     let rows = ring_scan::scan(&files, &flags, None, &spec, &sizes, |r| {
