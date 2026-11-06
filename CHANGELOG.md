@@ -6,6 +6,27 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Two rules of the bent-copy start (refactor step R12).** The short chain is also relaxed from
+  seeds that put the drawn copy on its screw, at the screw's own turn and each seed turn
+  (`with_drawn_copies`; LCS16's 4-copy chain 56 deg / 1,460.7 -> 173.5 deg / 504.8 pN·nm). An
+  open chain's start whose unjoined copies pass through each other has its screw's rise changed
+  by the least multiple of 0.25 nm that clears them (`clear_pitch`; 3H-4DT chain8 4,484 ->
+  845.2 pN·nm). Short-chain files from earlier builds are not read (new key). Neither touches a
+  design drawn in pyFuRNAce: none takes a bent-copy start. *Code:* `model::bent_start`,
+  `session::bent_start`.
+- **Imported helices are ideal A-form (refactor step R12).** Every paired region of a design's
+  imported coordinates (an import manifest, or a blueprint's tagged cells) is a helix: the
+  design's cWW runs of 2 bp or more, and the runs the import annotator finds that the design
+  does not declare (pseudoknots, PX cohesion pairs, kissing-loop helices no template covers),
+  which join the pairs. Each run is placed on the ideal duplex, piecewise over 11-bp windows. A
+  motif lock's nucleotides in a run move to the helix; the rest of the lock keeps its
+  coordinates, and a lock left under 3 sites is dropped. Crossover steps at a released lock or an
+  added run rest at their built length. Imported stems keep their axis-bend windows: 55.5-56.4
+  nm persistence length against 22-24 nm before (duplex calibration). Drawn designs are
+  unchanged. The report's `motif lock` line gives the counts. Tetrahymena monomer: 3 runs added
+  (P13, P14, P7), 238 nt moved, 98 lock nt released, rms to 7R6N chain A 0.283 -> 0.268 nm.
+  *Code:* `model::idealize` (`apply`, `place_run`, `release_from_locks`), `CaseInputs::
+  junction_kept`, `Export::carried_nt`.
 - **An assembly's cage-ramp stages stop at 20,000 iterations** (`CAGE_RAMP_ASSEMBLY_STAGE_MAXITER`
   = `PRECOND_FROM_ITER`, the end of the plain phase). They had run to convergence, and in the R8
   seed study their preconditioned tails were 79 % of the staged relax and 45 % of all start time.

@@ -229,7 +229,43 @@ pub fn bent_unit(relaxed: &Positions, copy_nt: usize, period: usize) -> BentUnit
     BentUnit { unit, copy_nt, period, rot, tra, turn_deg, rise_nm }
 }
 
+/// The same screw carrying the drawn copy instead of the relaxed one: `drawn` (one copy's
+/// sites, nm) superposed onto each copy of `b`'s middle unit. The short chain's seeds turn its
+/// relaxed middle unit, whose copies keep the conformation of the minimum the short chain fell
+/// into; seeds that carry the drawn copy can leave that minimum. `None` when `drawn` is not one
+/// copy.
+#[must_use]
+pub fn with_drawn_copies(b: &BentUnit, drawn: &Positions) -> Option<BentUnit> {
+    if drawn.len() != b.copy_nt || b.unit.len() != b.copy_nt * b.period {
+        return None;
+    }
+    let d: Vec<Vec3> = drawn.rows().collect();
+    let mut unit = Vec::with_capacity(b.unit.len());
+    for j in 0..b.period {
+        let target = &b.unit[j * b.copy_nt..(j + 1) * b.copy_nt];
+        let (rot, tra) = crate::linalg::rigid_align(&d, target);
+        unit.extend(d.iter().map(|&p| add(mat_vec(&rot, p), tra)));
+    }
+    Some(BentUnit { unit, ..b.clone() })
+}
+
+/// Step of an open chain start's pitch clearance, nm a unit ([`clear_pitch`]).
+pub const PITCH_CLEAR_STEP_NM: f64 = 0.25;
+
+/// Largest change of rise an open chain start's pitch clearance tries, nm a unit.
+pub const PITCH_CLEAR_MAX_NM: f64 = 3.0;
+
 impl BentUnit {
+    /// The same unit, its screw's rise along the same axis changed by `d_nm`, with the same
+    /// turn. `None` for a screw with no turn.
+    #[must_use]
+    pub fn lifted(&self, d_nm: f64) -> Option<Self> {
+        let (phi, u, rise, c) = crate::solve::symmetry::screw_of(&self.rot, self.tra)?;
+        let rise = rise + d_nm;
+        let tra = add(crate::geom::sub(c, mat_vec(&self.rot, c)), crate::linalg::scale(u, rise));
+        Some(Self { tra, turn_deg: phi.to_degrees(), rise_nm: rise, ..self.clone() })
+    }
+
     /// The same unit, its screw turned `delta_deg` more about the same axis through the same
     /// point, with the same rise. `None` for a screw with no turn.
     #[must_use]
@@ -314,3 +350,84 @@ pub fn place(b: &BentUnit, copies: usize, ring: bool, radius: BeltRadius) -> Opt
 #[cfg(test)]
 #[path = "../tests/model_bent_start.rs"]
 mod tests;
+
+/// Pairs of sites of different copies (`copy_nt` sites each) closer than `cut` nm, skipping
+/// the copy pairs `joined` accepts. A cell grid, so the count stays linear in the sites.
+#[must_use]
+pub fn unjoined_contacts(
+    pos: &Positions,
+    copy_nt: usize,
+    cut: f64,
+    joined: impl Fn(usize, usize) -> bool,
+) -> usize {
+    use std::collections::HashMap;
+    let cell = |p: Vec3| {
+        ((p[0] / cut).floor() as i64, (p[1] / cut).floor() as i64, (p[2] / cut).floor() as i64)
+    };
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    for i in 0..pos.len() {
+        grid.entry(cell(pos.row(i))).or_default().push(i);
+    }
+    let mut n = 0usize;
+    for i in 0..pos.len() {
+        let (x, y, z) = cell(pos.row(i));
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(v) = grid.get(&(x + dx, y + dy, z + dz)) else { continue };
+                    for &j in v {
+                        let (a, b) = (i / copy_nt, j / copy_nt);
+                        if j <= i || a == b || joined(a.min(b), a.max(b)) {
+                            continue;
+                        }
+                        if crate::geom::norm(crate::geom::sub(pos.row(i), pos.row(j))) < cut {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    n
+}
+
+/// An open chain start of `copies` copies placed along `b`'s screw, cleared of copies that pass
+/// through copies they are not joined to: the screw's rise is changed by the least multiple of
+/// [`PITCH_CLEAR_STEP_NM`] a unit, up to [`PITCH_CLEAR_MAX_NM`], that leaves no such pair
+/// closer than [`crate::analysis::report::CLASH_CUTOFF_NM`] (or the fewest), away from zero
+/// rise first. A screw of nearly zero pitch and about `360/k` degrees a unit stacks copy `i + k`
+/// on copy `i`; the short chain that gives the screw is too short to see it. Returns the
+/// cleared unit, its start, and the pairs before and after; `None` when nothing overlaps or no
+/// change of rise helps.
+#[must_use]
+pub fn clear_pitch(
+    b: &BentUnit,
+    copies: usize,
+    radius: BeltRadius,
+    joined: impl Fn(usize, usize) -> bool,
+) -> Option<(BentUnit, Positions, usize, usize)> {
+    let cut = crate::analysis::report::CLASH_CUTOFF_NM;
+    let count = |p: &Positions| unjoined_contacts(p, b.copy_nt, cut, &joined);
+    let before = count(&place(b, copies, false, radius)?);
+    if before == 0 {
+        return None;
+    }
+    let sign = if b.rise_nm < 0.0 { -1.0 } else { 1.0 };
+    let mut best: Option<(BentUnit, Positions, usize)> = None;
+    let steps = (PITCH_CLEAR_MAX_NM / PITCH_CLEAR_STEP_NM).round() as usize;
+    for k in 1..=steps {
+        for s in [sign, -sign] {
+            let Some(t) = b.lifted(s * k as f64 * PITCH_CLEAR_STEP_NM) else { continue };
+            let Some(p) = place(&t, copies, false, radius) else { continue };
+            let c = count(&p);
+            if best.as_ref().is_none_or(|x| c < x.2) {
+                best = Some((t, p, c));
+            }
+            if c == 0 {
+                let (t, p, c) = best.expect("just set");
+                return Some((t, p, before, c));
+            }
+        }
+    }
+    best.filter(|x| x.2 < before).map(|(t, p, c)| (t, p, before, c))
+}

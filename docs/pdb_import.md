@@ -445,6 +445,48 @@ unlocked one by 3), the four untouched locks were caged and lock 1, whose stem w
 lengthened, was dropped. A native edit of such a design writes the carried locks to its lock
 file with `measured = true`, so they stay measured.
 
+## Imported helices (`rnatwine-core/src/model/idealize.rs`)
+
+When a design with imported coordinates is read (`CaseInputs::read`), every paired region of
+the imported coordinates is made a helix and placed on the ideal duplex the drawn designs use.
+
+- **Why.** Imported coordinates carry base-level scatter (rung length sd about 0.05 nm, twist sd
+  about 1.3 deg per step). The axis-bend comb reads it as 5-9 deg/step of curvature, above
+  `CURV_CEILING_DEG`, so the term dropped nearly every window of an imported stem and the stem
+  ran on the truss alone. In the duplex calibration (40-160 bp) an imported stem read 22-24 nm
+  of persistence length as read and 55.5-56.4 nm idealized, within 0.2 nm of each other from
+  0.03 to 0.10 nm of site scatter.
+- **Which nucleotides.** Every nucleotide of a design with an import manifest
+  (`<stem>.import.toml`), and the nucleotides of a pyFuRNAce blueprint's cells that carry an
+  import's tag (`Export::carried_nt`). A run with none of them is left alone, so a design drawn
+  in pyFuRNAce is unchanged (checked bit for bit on the drawn library designs).
+- **Runs.** A cWW run is `MIN_RUN_BP` = 2 or more consecutive stacked canonical pairs (A-U,
+  G-C, G-U), joined by covalent steps on both strands. The runs are the design's own and the
+  ones the import annotator (`infer::frame_pairs`) finds on the imported coordinates that the
+  design does not declare: pseudoknots (Tetrahymena P13, P14 and P7 in 7EZ0/7R6M designs), PX
+  cohesion pairs (8BTZ, 8BU8), and kissing-loop helices no library template covers. Added runs
+  join the design's pairs and get a stem's terms. A nucleotide of a declared kissing loop is in
+  no run, so a library loop keeps its own cage and template.
+- **Locks.** A lock's nucleotides that lie in a run leave the lock (measured cells and drawn
+  cells the exporter could not infer a pairing for; a drawn stem cell is no lock). A lock left
+  with fewer than `CARRIED_LOCK_MIN_SITES` = 3 sites is dropped. Every other lock nucleotide
+  keeps its imported coordinates and its cage.
+- **Placement.** A run that already fits the ideal duplex within `DRAWN_FIT_RMS_NM` = 0.005 nm
+  is kept as read. A run of at most `WINDOW_BP` = 11 pairs is placed as one rigid ideal duplex;
+  a longer one through every 11-pair window, each pair's frame the weighted mean of its windows'
+  frames (quaternion average, triangular weights). Base-level scatter goes; a bend at the scale
+  of a turn and above stays. Each pair is placed whole, `a1` along the pair and `a3` along the
+  helix axis as pyFuRNAce draws them.
+- **Crossover steps at the seam.** A crossover step with a nucleotide that was released from a
+  lock or belongs to an added run rests at its built length rather than `CROSSOVER_REST_NM`:
+  such a step is a junction the deposit shaped, which the lock rested before (see physics.md,
+  "Imported stems are idealized").
+
+The report's `motif lock` line gives the counts, for example on the Tetrahymena monomer
+(7EZ0): 24 cWW runs, 3 added (all crossing), 238 nt moved (rms 0.101 nm, max 0.394 nm), 98 lock
+nucleotides moved to helix ownership, 2 locks dropped. The relaxed monomer is 0.268 nm rms
+from 7R6N chain A (0.283 nm before).
+
 ## Interaction caging (`--cage interactions`; `import.rs`, `rnatwine-pdb/src/contacts.rs`, `rnatwine-core/src/analysis/rigidity.rs`)
 
 The default scheme (`contacts`, above) locks a cluster of base contacts whole. Under

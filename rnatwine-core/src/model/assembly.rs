@@ -1650,6 +1650,13 @@ pub fn replicate(
             }
         }
     }
+    // Each copy's imported-helix junctions, with the copy's offset.
+    let junction_kept: Vec<usize> = (0..n)
+        .flat_map(|k| {
+            let o = layout.start(k);
+            kinds[kind_of[k]].junction_kept.iter().map(move |&x| x + o)
+        })
+        .collect();
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
     for k in 0..n {
         let o = layout.start(k);
@@ -1912,6 +1919,7 @@ pub fn replicate(
         export,
         export_notices: base.export_notices.clone(),
         unstacked_loops,
+        junction_kept,
     };
     Ok((inputs, plan))
 }
@@ -2889,6 +2897,8 @@ fn replicate_export(
         n_sequence_failed: n_failed,
         // Seated on the tile before it was copied.
         seats: Vec::new(),
+        // Each copy's design was idealized as read, before it was copied.
+        carried_nt: Vec::new(),
     }
 }
 

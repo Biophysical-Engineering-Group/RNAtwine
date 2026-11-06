@@ -97,6 +97,10 @@ pub struct Export {
     /// Cells drawn in pyFuRNAce that join carried cells, for [`crate::model::cell_seat`].
     /// Empty unless some cell carries an import's coordinates.
     pub seats: Vec<CellSeat>,
+    /// Nucleotides of the cells that carry an import's tag (their coordinates are the
+    /// import's), ascending; empty for a design drawn in pyFuRNAce and for an export read from
+    /// an import's lock file or replicated for an assembly. Read by [`crate::model::idealize`].
+    pub carried_nt: Vec<usize>,
 }
 
 impl Export {
@@ -769,6 +773,11 @@ impl Grid {
             n_sequence_verified: verified,
             n_sequence_failed: failed,
             seats,
+            carried_nt: {
+                let mut v: Vec<usize> = carried_nt.iter().copied().collect();
+                v.sort_unstable();
+                v
+            },
         };
         (export, notes)
     }

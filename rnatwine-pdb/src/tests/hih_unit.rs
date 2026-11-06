@@ -144,6 +144,7 @@ fn hih_case() -> (RelaxationCase, KissingLoop) {
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     };
     (build_case_from(&inputs, &CaseOptions::new()).expect("a hih loop by context"), kl)
 }

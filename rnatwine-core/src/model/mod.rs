@@ -15,6 +15,7 @@ pub mod clasp;
 pub mod duplex_join;
 pub mod helixfit;
 pub mod hih_motif;
+pub mod idealize;
 pub mod junction_state;
 pub mod kissing_loop;
 pub mod kl120_motif;

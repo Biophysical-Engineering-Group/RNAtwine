@@ -97,7 +97,8 @@ pub struct LockSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Stacks {
     /// Helix segments, each its pairs `(i, j)` in order along the helix
-    /// ([`rnatwine_core::model::build`]'s `segments`).
+    /// ([`rnatwine_core::model::build`]'s `segments`, less the runs an import's idealization
+    /// adds: [`declared_segments`]).
     pub segments: Vec<Vec<(usize, usize)>>,
     /// Segments stacked end to end, a bKL's projecting helix set apart
     /// ([`rnatwine_core::solve::coaxstack::coax_links`]).
@@ -126,7 +127,8 @@ pub struct StackLoop {
     pub formed: bool,
 }
 
-/// The stacks of the design at `dat`, from RNAtwine's build of it at the imported geometry.
+/// The stacks of the design at `dat`, from RNAtwine's build of it at the imported geometry,
+/// over the pairs its structure declares ([`declared_segments`]).
 ///
 /// # Errors
 /// The design does not build.
@@ -139,7 +141,13 @@ pub fn stacks(dat: &Path) -> Result<Stacks> {
     let opts = crate::session::build_options(&files, &flags, None, None)?;
     let case =
         rnatwine_core::model::build::build_case(&files.dat, &files.forces, &files.txt, &opts)?;
-    let (pos, segs, kls) = (&case.pos_built, &case.segments, &case.kissing_loops);
+    // The drawing carries the design's stems: the runs an import's idealization adds
+    // (`model::idealize`) are helices of the model, not pairs of the design's structure.
+    let segs = match read_txt(dat) {
+        Ok((_, structure, _)) => declared_segments(&case.segments, &declared_pairs(&structure)),
+        Err(_) => case.segments.clone(),
+    };
+    let (pos, segs, kls) = (&case.pos_built, &segs, &case.kissing_loops);
     let links = coax_links(pos, segs, kls, true);
     let bridges = kl_bridges(pos, segs, kls, &links)
         .into_iter()
@@ -155,6 +163,48 @@ pub fn stacks(dat: &Path) -> Result<Stacks> {
         })
         .collect();
     Ok(Stacks { segments: segs.clone(), links, bridges, kissing_loops })
+}
+
+/// Every pair a dot-bracket declares, `(i, j)` with `i < j` by nucleotide (`&` skipped): its
+/// `()` stems and its other brackets (`[]`, `{}`, `<>`, `Aa` ...).
+#[must_use]
+pub fn declared_pairs(structure: &str) -> std::collections::BTreeSet<(usize, usize)> {
+    let mut open: BTreeMap<char, Vec<usize>> = BTreeMap::new();
+    let mut out = std::collections::BTreeSet::new();
+    for (i, c) in structure.chars().filter(|&c| c != '&').enumerate() {
+        let closes = match c {
+            ')' => Some('('),
+            ']' => Some('['),
+            '}' => Some('{'),
+            '>' => Some('<'),
+            c if c.is_ascii_lowercase() => Some(c.to_ascii_uppercase()),
+            _ => None,
+        };
+        if let Some(o) = closes {
+            if let Some(j) = open.get_mut(&o).and_then(Vec::pop) {
+                out.insert((j, i));
+            }
+        } else if matches!(c, '(' | '[' | '{' | '<') || c.is_ascii_uppercase() {
+            open.entry(c).or_default().push(i);
+        }
+    }
+    out
+}
+
+/// `segments` less every pair `declared` does not hold, and less the segments that leaves
+/// empty: the design's own segments, without the runs an import's idealization adds.
+#[must_use]
+pub fn declared_segments(
+    segments: &[Vec<(usize, usize)>],
+    declared: &std::collections::BTreeSet<(usize, usize)>,
+) -> Vec<Vec<(usize, usize)>> {
+    segments
+        .iter()
+        .map(|s| {
+            s.iter().copied().filter(|&(i, j)| declared.contains(&(i.min(j), i.max(j)))).collect()
+        })
+        .filter(|s: &Vec<(usize, usize)>| !s.is_empty())
+        .collect()
 }
 
 /// pyFuRNAce's own 3D export of the blueprint against the design.

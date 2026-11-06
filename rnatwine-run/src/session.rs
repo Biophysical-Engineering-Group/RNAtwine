@@ -3628,7 +3628,7 @@ fn bent_start(
     let t0 = std::time::Instant::now();
     // The same short chains serve every size of a ring scan: relaxed once per design, joins,
     // flags and seeds in a process, and once for every run sharing a short-chain directory.
-    let key = format!("{files:?}|{short:?}|{flags:?}|seeds {seed_turns:?}");
+    let key = format!("{files:?}|{short:?}|{flags:?}|seeds {seed_turns:?}|drawn-copy seeds");
     let file = start_settings().short_chain_dir.map(|d| short_chain_file(&d, &key));
     let cached = SHORT_CHAINS
         .lock()
@@ -3678,13 +3678,32 @@ fn bent_start(
             let copy_nt = relaxed[0].pos.len() / short.copies.max(1);
             if copy_nt > 0 && copy_nt * short.copies == relaxed[0].pos.len() {
                 let b0 = bs::bent_unit(&relaxed[0].pos, copy_nt, period);
+                // The relaxed middle unit's copies keep the minimum's conformation; the same
+                // screw carrying the drawn copy gives a second set of seeds, the screw's own
+                // turn first.
+                let drawn = rnatwine_core::model::build::CaseInputs::read(
+                    &files.dat,
+                    &files.forces,
+                    &files.txt,
+                )
+                .ok()
+                .and_then(|inp| bs::with_drawn_copies(&b0, &inp.conf.pos_nm()));
+                let mut seed_units: Vec<(String, &bs::BentUnit, f64)> =
+                    seed_turns.iter().map(|&d| (format!("{d:+.0} deg"), &b0, d)).collect();
+                if let Some(d) = drawn.as_ref() {
+                    seed_units.extend(
+                        std::iter::once(0.0)
+                            .chain(seed_turns.iter().copied())
+                            .map(|t| (format!("drawn copies {t:+.0} deg"), d, t)),
+                    );
+                }
                 // The seeds are independent relaxes of the short chain: side by side.
-                let seeds: Vec<(f64, Positions)> = seed_turns
+                let seeds: Vec<(String, Positions)> = seed_units
                     .iter()
-                    .filter_map(|&delta| {
-                        b0.turned(delta)
+                    .filter_map(|(label, u, delta)| {
+                        u.turned(*delta)
                             .and_then(|t| bs::place(&t, short.copies, false, belt_radius(flags)))
-                            .map(|p| (delta, p))
+                            .map(|p| (label.clone(), p))
                     })
                     .collect();
                 let refs: Vec<&Positions> = seeds.iter().map(|s| &s.1).collect();
@@ -3697,14 +3716,10 @@ fn bent_start(
                     "short-chain seeds",
                     wiring,
                 );
-                for ((delta, _), got) in seeds.iter().zip(results) {
+                for ((label, _), got) in seeds.iter().zip(results) {
                     let Some((out, _)) = got else { return Ok(None) };
                     let Some(s) = out? else { return Ok(None) };
-                    relaxed.push(ShortChain {
-                        label: format!("{delta:+.0} deg"),
-                        pos: s.pos,
-                        energy: s.energy,
-                    });
+                    relaxed.push(ShortChain { label: label.clone(), pos: s.pos, energy: s.energy });
                 }
             }
             let tried = relaxed.len();
@@ -3734,6 +3749,8 @@ fn bent_start(
     let units: Vec<bs::BentUnit> =
         minima.iter().map(|m| bs::bent_unit(&m.pos, copy_nt, period)).collect();
     let mut starts = Vec::new();
+    // Starts whose rise the pitch clearance changed: (rise before, after, pairs before, after).
+    let mut cleared: Vec<(f64, f64, usize, usize)> = Vec::new();
     for (k, b) in units.iter().enumerate() {
         if ring {
             let Some(pos) = bs::place(b, spec.copies, true, belt_radius(ring_flags)) else {
@@ -3752,7 +3769,18 @@ fn bent_start(
                     break;
                 };
                 if let Some(pos) = bs::place(&t, spec.copies, false, belt_radius(ring_flags)) {
-                    starts.push((k, delta, t.turn_deg, pos));
+                    let joined = |a: usize, b: usize| {
+                        spec.joins.iter().any(|j| {
+                            (j.a.copy == a && j.b.copy == b) || (j.a.copy == b && j.b.copy == a)
+                        })
+                    };
+                    match bs::clear_pitch(&t, spec.copies, belt_radius(ring_flags), joined) {
+                        Some((c, p, before, after)) => {
+                            cleared.push((t.rise_nm, c.rise_nm, before, after));
+                            starts.push((k, delta, c.turn_deg, p));
+                        }
+                        None => starts.push((k, delta, t.turn_deg, pos)),
+                    }
                 }
             }
         }
@@ -3760,7 +3788,8 @@ fn bent_start(
     let b = &units[0];
     let s = &minima[0];
     let seeds = format!(
-        "; relaxed again from {} seeds, its middle {} turned {} degrees more a unit: {} distinct \
+        "; relaxed again from {} seeds, its middle {} turned {} degrees more a unit, and from the \
+         same turns of the screw carrying the drawn copy (its own turn too): {} distinct \
          minimum/minima of {tried} relaxes",
         seed_turns.len(),
         if period == 1 { "copy" } else { "unit" },
@@ -3798,10 +3827,20 @@ fn bent_start(
             bs::TURN_SCAN_DEG.map(|d| format!("{d:+.1}")).join(", ")
         )
     };
+    let pitch = match cleared.first() {
+        None => String::new(),
+        Some(&(r0, r1, b0, a0)) => format!(
+            "; in {} of the starts copies not joined to each other passed through each other, so \
+             the screw's rise was changed (the first: {r0:.3} -> {r1:.3} nm a unit, {b0} -> {a0} \
+             pair(s) within {:.2} nm)",
+            cleared.len(),
+            rnatwine_core::analysis::report::CLASH_CUTOFF_NM
+        ),
+    };
     let note = format!(
         "bent-copy start: the {}-copy chain of the same joins {} (E {:.6} \
          pN·nm), its middle {unit} turned {:.2} degrees and moved {:.3} nm along the axis to the \
-         next{seeds}{others}; {placed}",
+         next{seeds}{others}; {placed}{pitch}",
         short.copies,
         reused.unwrap_or_else(|| format!("relaxed in {secs:.1} s")),
         s.energy,

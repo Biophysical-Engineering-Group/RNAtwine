@@ -221,3 +221,30 @@ fn a_designs_own_drawing_reads_as_such() {
          pyFuRNAce drawing, 7 rows; 0.1 s"
     );
 }
+
+#[test]
+fn every_bracket_of_a_structure_is_a_declared_pair_and_a_strand_break_is_no_nucleotide() {
+    let d = declared_pairs("((..[[..))&..]]<.>Aa");
+    let want: std::collections::BTreeSet<(usize, usize)> =
+        [(0, 9), (1, 8), (4, 13), (5, 12), (14, 16), (17, 18)].into_iter().collect();
+    assert_eq!(d, want);
+    assert!(declared_pairs("....").is_empty());
+}
+
+#[test]
+fn the_stacks_keep_the_designs_pairs_and_drop_a_run_the_import_idealization_added() {
+    let declared: std::collections::BTreeSet<(usize, usize)> =
+        [(0, 19), (1, 18), (2, 17), (30, 41), (31, 40)].into_iter().collect();
+    // a declared segment, one an added run extends, and a run the annotator added alone
+    let segs = vec![
+        vec![(0, 19), (1, 18), (2, 17)],
+        vec![(30, 41), (31, 40), (32, 39)],
+        vec![(22, 27), (23, 26)],
+    ];
+    let kept = declared_segments(&segs, &declared);
+    assert_eq!(kept, vec![vec![(0, 19), (1, 18), (2, 17)], vec![(30, 41), (31, 40)]]);
+    // a pair written j < i is the same pair
+    assert_eq!(declared_segments(&[vec![(19, 0)]], &declared), vec![vec![(19, 0)]]);
+    // a drawn design's segments are all declared: unchanged
+    assert_eq!(declared_segments(&segs[..1], &declared), segs[..1].to_vec());
+}

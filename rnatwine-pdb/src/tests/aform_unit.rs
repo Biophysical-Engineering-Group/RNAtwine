@@ -47,6 +47,7 @@ fn bulge_to_hairpin(family: &str) -> (RelaxationCase, Vec<Vec3>) {
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     };
     let opts = CaseOptions { kl_family: family.into(), ..CaseOptions::new() };
     let case = build_case_from(&inputs, &opts).expect("builds");

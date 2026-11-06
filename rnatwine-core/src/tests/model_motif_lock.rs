@@ -29,6 +29,7 @@ fn export_of(cells: Vec<MotifCell>, n_nt: usize) -> Export {
         n_sequence_verified: 0,
         n_sequence_failed: 0,
         seats: Vec::new(),
+        carried_nt: Vec::new(),
     }
 }
 

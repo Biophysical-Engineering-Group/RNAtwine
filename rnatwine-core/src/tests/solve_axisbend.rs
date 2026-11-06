@@ -50,6 +50,11 @@ const FD_H: f64 = 1.0e-5;
 /// is why raising the rescale does not buy bending stiffness. Rests are the built
 /// distances, so the built stack is at zero energy.
 fn ideal_stack(n_bp: usize, k_stack_scale: f64) -> (ElasticModel, Vec<(usize, usize)>) {
+    stack_on(&ideal_rows(n_bp), k_stack_scale)
+}
+
+/// The ideal duplex's sites, pair `k` on rows `2k` (strand A) and `2k + 1` (strand B).
+fn ideal_rows(n_bp: usize) -> Vec<crate::geom::Vec3> {
     let (ia, ib) = ideal_duplex(n_bp, HelixParams::default()).expect("n_bp in range");
     // Pair k occupies rows 2k and 2k+1, so a pair's two sites are adjacent.
     let mut rows = Vec::with_capacity(2 * n_bp);
@@ -57,7 +62,13 @@ fn ideal_stack(n_bp: usize, k_stack_scale: f64) -> (ElasticModel, Vec<(usize, us
         rows.push(ia[k]);
         rows.push(ib[k]);
     }
-    let pos0 = Positions::from_rows(&rows);
+    rows
+}
+
+/// [`ideal_stack`]'s truss on given sites (pair `k` on rows `2k`, `2k + 1`), rested there.
+fn stack_on(rows: &[crate::geom::Vec3], k_stack_scale: f64) -> (ElasticModel, Vec<(usize, usize)>) {
+    let n_bp = rows.len() / 2;
+    let pos0 = Positions::from_rows(rows);
     let pairs: Vec<(usize, usize)> = (0..n_bp).map(|k| (2 * k, 2 * k + 1)).collect();
 
     let (mut edges, mut k_edge) = (Vec::new(), Vec::new());
@@ -171,7 +182,7 @@ struct BendRun {
 /// itself is held by a stiff penalty on the fitted-axis angle, whose gradient is a finite
 /// difference because the constraint is an alignment.
 fn lp_eff(n_bp: usize, k_stack_scale: f64, axis_bend: bool, delta_deg: f64) -> BendRun {
-    lp_eff_with(n_bp, k_stack_scale, axis_bend, delta_deg, |_, _| {})
+    lp_eff_with(n_bp, k_stack_scale, axis_bend, delta_deg, |_, _| {}, None)
 }
 
 /// [`lp_eff`] with `edit` applied to the stack before the term is attached, so a variant
@@ -182,13 +193,21 @@ fn lp_eff_with(
     axis_bend: bool,
     delta_deg: f64,
     edit: impl Fn(&mut ElasticModel, &[(usize, usize)]),
+    rows: Option<&[crate::geom::Vec3]>,
 ) -> BendRun {
-    let (mut model, pairs) = ideal_stack(n_bp, k_stack_scale);
+    let (mut model, pairs) = match rows {
+        Some(r) => stack_on(r, k_stack_scale),
+        None => ideal_stack(n_bp, k_stack_scale),
+    };
     edit(&mut model, &pairs);
     if axis_bend {
         let segs = vec![pairs.clone()];
         let t = AxisBendTerm::new(model.n(), &segs, &[], 1.0, &model.pos0.clone());
-        assert!(!t.is_empty(), "the reference stack must carry axis-bend windows");
+        // A stack read with its scatter can lose every window: that is what it measures.
+        assert!(
+            rows.is_some() || !t.is_empty(),
+            "the reference stack must carry axis-bend windows"
+        );
         model.terms.axis_bend = Some(t);
     }
     let pos0 = model.pos0.clone();
@@ -549,4 +568,78 @@ fn the_gradient_matches_a_finite_difference_under_the_progressive_law() {
 fn the_onset_phase_in_walks_down_to_the_target() {
     assert!(AXIS_BEND_ONSET_PHASE_IN.windows(2).all(|w| w[0] > w[1]));
     assert!(AXIS_BEND_ONSET_PHASE_IN.iter().all(|&m| m > 1.0), "the final relax runs at x1");
+}
+
+/// Deterministic standard normals (xorshift + Box-Muller).
+fn normals(seed: u64, n: usize) -> Vec<f64> {
+    let mut s = seed | 1;
+    let mut u = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        ((s >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    };
+    (0..n)
+        .map(|_| {
+            let (a, b) = (u(), u());
+            (-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos()
+        })
+        .collect()
+}
+
+#[test]
+fn an_idealized_imported_stack_bends_as_the_drawn_one_whatever_its_site_scatter() {
+    // R12 (`model::idealize`): an imported stem's base-level scatter reads to the comb as
+    // curvature the term drops, so the scattered stack runs on the truss alone. Placed on the
+    // ideal duplex first, it bends as the drawn stack does, from 0 to 1 A of scatter.
+    //
+    // The placed stack keeps a bow of 0.3-1.3 degrees (its windows join with small kinks)
+    // that the comb reads below threshold and rests straight. Holding the bend MAGNITUDE
+    // above built charges that bow too, so this measure reads the placed stack 3-11% stiffer
+    // than the drawn one, rising with the bow. The persistence length is read from the energy
+    // difference between two held bends, so the energy each stack carries at its build
+    // cancels. The calibrated duplex measure (R12 test 2, bends in every plane) reads the
+    // placed stacks within 0.2 nm of each other from 0.03 to 0.10 nm of scatter.
+    let sc = units::K_STACK_SCALE;
+    let clean = ideal_rows(REF_BP);
+    let pairs: Vec<(usize, usize)> = (0..REF_BP).map(|k| (2 * k, 2 * k + 1)).collect();
+    let lp_of = |rows: &[crate::geom::Vec3]| {
+        let a = lp_eff_with(REF_BP, sc, true, 5.0, |_, _| {}, Some(rows));
+        let b = lp_eff_with(REF_BP, sc, true, 15.0, |_, _| {}, Some(rows));
+        let l = stack_length_nm(&Positions::from_rows(rows), &pairs);
+        let (ta, tb) = (a.reached_deg.to_radians(), b.reached_deg.to_radians());
+        2.0 * (b.energy - a.energy) * l / (tb * tb - ta * ta) / crate::solve::curvature::KT_PN_NM
+    };
+    let lp0 = lp_of(&clean);
+    println!("drawn stack Lp_eff {lp0:.2} nm");
+    for (k, &sd) in [0.03_f64, 0.06, 0.10].iter().enumerate() {
+        let z = normals(0x2026_1106 + k as u64, 3 * clean.len());
+        let noisy: Vec<crate::geom::Vec3> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                [x[0] + sd * z[3 * i], x[1] + sd * z[3 * i + 1], x[2] + sd * z[3 * i + 2]]
+            })
+            .collect();
+        let (placed, _) = crate::model::idealize::place_run(&noisy, &pairs, HelixParams::default())
+            .expect("a scattered stack is not ideal");
+        let mut ideal = noisy.clone();
+        for (g, x, _, _) in placed {
+            ideal[g] = x;
+        }
+        let bow = bend_deg(&Positions::from_rows(&ideal), &pairs);
+        let (raw, fixed) = (lp_of(&noisy), lp_of(&ideal));
+        println!(
+            "site scatter {sd} nm: bow {bow:.2} deg; Lp_eff as read {raw:.2} nm, idealized {fixed:.2} nm"
+        );
+        assert!(bow < 2.0, "scatter {sd} nm: the placed stack bows {bow:.2} deg");
+        assert!(
+            (fixed - lp0).abs() < 0.12 * lp0,
+            "scatter {sd} nm: idealized Lp_eff {fixed:.2} nm against the drawn {lp0:.2} nm"
+        );
+        assert!(
+            raw < 0.5 * lp0,
+            "scatter {sd} nm as read should lose the term: Lp_eff {raw:.2} nm"
+        );
+    }
 }

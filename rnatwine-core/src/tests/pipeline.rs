@@ -293,6 +293,7 @@ fn sticky_end_tile(m: usize, n: usize) -> crate::model::build::CaseInputs {
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     }
 }
 
@@ -693,6 +694,7 @@ fn bkl_tile_inputs(
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     }
 }
 

@@ -151,6 +151,30 @@ by fixed offsets per unit (`SHORT_CHAIN_SEED_TURNS_DEG`), the first 4, 10 or 20 
 (`--short-chain-seeds`, default 4). The sets nest: 4 is +-60 and +-120 degrees; 10 adds +-10,
 +-20 and +-30; 20 adds +-5, +-15, +-25, +-40 and +-50. The seed relaxes run side by side.
 
+**Drawn-copy seeds** (R12). A seed turns the screw but keeps the relaxed middle unit's copies, in
+the conformation of the minimum the short chain fell into, and such a seed can relax straight
+back into it. So a second set of seeds puts the drawn copy on the same screw
+(`bent_start::with_drawn_copies`: the drawn copy, as the model reads it, superposed onto each
+copy of the middle unit), at the screw's own turn and at each seed turn: 5 more relaxes at the
+default 4 seeds. Under R12, LCS16's 4-copy chain fell into 56 degrees a copy (1,460.7 pN·nm),
+and the seeds of that unit, +120 degrees (176) among them, all relaxed back there. With the
+drawn-copy seeds its lowest minimum is the 2_1 screw the ladder is built as, 173.5 degrees at
+504.8 pN·nm (1 distinct minimum within 10 kT of 10 relaxes); the short chain took 158 s against
+93 s.
+
+**Pitch clearance** (R12, open chains). A short chain is too short to see a screw that brings a
+copy back onto an earlier one, and a long chain placed along a screw of nearly zero rise and
+about `360/k` degrees a copy stacks copy `i + k` on copy `i`. Before an open chain's start is
+relaxed, the pairs of sites closer than 0.60 nm between copies that are not joined to each
+other are counted (`bent_start::clear_pitch`). When there are any, the screw's rise is changed
+by the least multiple of 0.25 nm a unit (`PITCH_CLEAR_STEP_NM`), up to 3 nm
+(`PITCH_CLEAR_MAX_NM`), that clears them, away from zero rise first, the turn kept. Each of the
+seven turns is cleared on its own. The notice gives the count and the first start's rise. On
+ROAD 3H-4DT chain8 under R12 the screw was 75.2 degrees and -0.004 nm a copy: copies 5 apart
+overlapped (951 pairs). The rise went to -1.004 nm, and the seven starts ended within 0.43
+pN·nm of each other at 845.2 pN·nm, against 4,484-8,476 and turn spreads of 2-16 degrees
+uncleared. A ring's belt is closed and flat, with no pitch to change, so it is not cleared.
+
 Every distinct minimum within 10 kT of the lowest (`SHORT_CHAIN_WINDOW_KT`) gives the long chain
 its own seven-turn scan; two relaxes are one minimum when their energies tie (0.1 kT) and their
 middle units' screws turn within 1 degree (`SHORT_CHAIN_SAME_TURN_DEG`). With more than three

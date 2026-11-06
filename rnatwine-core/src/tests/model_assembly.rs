@@ -41,6 +41,7 @@ fn fixture() -> CaseInputs {
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     }
 }
 
@@ -620,6 +621,7 @@ fn palindromic_tile_arm(arm: &str) -> CaseInputs {
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     }
 }
 
@@ -1324,6 +1326,7 @@ fn a_joined_self_complementary_alpha_core_is_caged_and_braced_like_a_complementa
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     };
     let spec = AssemblySpec {
         copies: 2,
@@ -1468,6 +1471,7 @@ fn nick_tile_stem(s: usize) -> CaseInputs {
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     }
 }
 

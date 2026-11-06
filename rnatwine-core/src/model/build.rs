@@ -946,6 +946,10 @@ pub struct CaseInputs {
     /// Assembled joins on the plain duplex register (inverted caps, whose stems do not stack);
     /// the weld and flank cages skip them. Empty for a single design.
     pub unstacked_loops: Vec<String>,
+    /// Nucleotides whose crossover steps rest at their built length rather than
+    /// [`crate::units::CROSSOVER_REST_NM`]: the junction ends of imported helices
+    /// ([`crate::model::idealize::IdealizeReport::junction_kept`]). Empty for a drawn design.
+    pub junction_kept: Vec<usize>,
 }
 
 impl CaseInputs {
@@ -1019,8 +1023,8 @@ impl CaseInputs {
     ) -> Result<Self> {
         let dat_path = dat_path.as_ref();
         let txt_path = txt_path.as_ref();
-        let conf = eb::read_configuration(dat_path)?;
-        let pairs = eb::mutual_traps(forces_path.as_ref())?;
+        let mut conf = eb::read_configuration(dat_path)?;
+        let mut pairs = eb::mutual_traps(forces_path.as_ref())?;
         let pkf = pk::read_pseudoknots(txt_path)?;
         // Boundaries before anything that walks the chain, and a `.top`/`.txt`
         // disagreement stops the build rather than picking one silently.
@@ -1037,6 +1041,40 @@ impl CaseInputs {
                 export_notices = notes;
             }
         }
+        // Imported coordinates: every paired region a helix, placed on the ideal duplex
+        // (`model::idealize`). A design drawn in pyFuRNAce has none and is left as read.
+        let imported = crate::model::idealize::imported_nucleotides(
+            conf.n(),
+            dat_path.with_extension("import.toml").exists(),
+            export.as_ref(),
+        );
+        let mut junction_kept: Vec<usize> = Vec::new();
+        if imported.iter().any(|&x| x) {
+            let seq = crate::io::top::read_sequence(&top_path);
+            let linked: Vec<bool> =
+                (0..conf.n().saturating_sub(1)).map(|i| strands.is_covalent_step(i)).collect();
+            let mut kl_nt: HashSet<usize> = HashSet::new();
+            for k in &pkf.kissing_loops {
+                kl_nt.extend(k.fwd_range.0..=k.fwd_range.1);
+                kl_nt.extend(k.rev_range.0..=k.rev_range.1);
+            }
+            for (_, e) in &pkf.incomplete {
+                for &(a, b) in e.ind_fwd.iter().chain(&e.ind_rev) {
+                    kl_nt.extend(a..=b);
+                }
+            }
+            let rep = crate::model::idealize::apply(
+                &mut conf,
+                &mut pairs,
+                export.as_mut(),
+                &kl_nt,
+                &seq,
+                &linked,
+                &imported,
+            );
+            export_notices.extend(rep.line());
+            junction_kept = rep.junction_kept;
+        }
         Ok(Self {
             conf,
             pairs,
@@ -1046,6 +1084,7 @@ impl CaseInputs {
             export,
             export_notices,
             unstacked_loops: Vec::new(),
+            junction_kept,
         })
     }
 }
@@ -1080,6 +1119,7 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         export: _,
         export_notices: _,
         unstacked_loops,
+        junction_kept,
     } = inputs;
     let strands = strands.clone();
     let strand_notices = strand_notices.clone();
@@ -1196,6 +1236,22 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         build_elastic_from(conf, in_pairs, &opts.elastic, Some(&skip_pairs), &kl_pairs, &strands)?;
     let mut model = built.model;
     let pos = built.pos;
+    // A crossover step at an imported helix's junction (a nucleotide an added run paired, or
+    // one a lock released to its helix) keeps its built length: the junction keeps the
+    // geometry the import gave it, as the lock held it, instead of the origami crossover's
+    // deposit rest.
+    if !junction_kept.is_empty() {
+        let keep: HashSet<usize> = junction_kept.iter().copied().collect();
+        for k in 0..built.edge_class.len().min(model.stretch.edges.len()) {
+            let (i, j) = model.stretch.edges[k];
+            if built.edge_class[k] == EdgeClass::Crossov
+                && built.edges.get(k) == Some(&(i, j))
+                && (keep.contains(&i) || keep.contains(&j))
+            {
+                model.stretch.rest_len[k] = pos.dist(i, j);
+            }
+        }
+    }
     let edges = built.edges;
     let cls = built.edge_class;
     let pairs = built.pairs;
@@ -1903,7 +1959,6 @@ fn build_case_from_inner(inputs: &CaseInputs, opts: &CaseOptions) -> Result<Rela
         .filter(|&(a, b)| !open_pair_set.contains(&(a.min(b), a.max(b))))
         .collect();
     let segments = crate::solve::rigid::helix_segments(&seg_pairs, SEGMENT_MIN_BP);
-
     // Released: restrained loops (drawn closed or caged to close) the break test names.
     let released_loops: BTreeSet<String> = kls
         .iter()

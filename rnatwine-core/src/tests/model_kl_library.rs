@@ -141,6 +141,7 @@ fn tile(db: &str, loops: &[TileLoop]) -> CaseInputs {
         export: None,
         export_notices: Vec::new(),
         unstacked_loops: Vec::new(),
+        junction_kept: Vec::new(),
     }
 }
 

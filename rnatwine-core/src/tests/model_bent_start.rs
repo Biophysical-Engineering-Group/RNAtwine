@@ -164,3 +164,109 @@ fn a_ring_closes_on_the_belt_about_the_screw_axis() {
         }
     }
 }
+
+/// A blob of 7 points 1 nm across, 3 nm off a z axis screw of `turn_deg` a copy and `rise` nm.
+fn flat_screw(turn_deg: f64, rise: f64) -> BentUnit {
+    let c = [3.0, 0.0, 0.0];
+    let unit: Vec<Vec3> = [
+        [0.0, 0.0, 0.0],
+        [0.5, 0.0, 0.0],
+        [-0.5, 0.0, 0.0],
+        [0.0, 0.5, 0.0],
+        [0.0, -0.5, 0.0],
+        [0.0, 0.0, 0.5],
+        [0.0, 0.0, -0.5],
+    ]
+    .iter()
+    .map(|&d| add(c, d))
+    .collect();
+    let rot = rodrigues([0.0, 0.0, 1.0], turn_deg.to_radians());
+    let rows: Vec<Vec3> = (0..4)
+        .flat_map(|k| unit.iter().map(move |&p| (k, p)))
+        .map(|(k, p)| apply_n(&rot, [0.0, 0.0, rise], p, k))
+        .collect();
+    bent_unit(&Positions::from_rows(&rows), unit.len(), 1)
+}
+
+#[test]
+fn a_lifted_unit_keeps_its_axis_and_turn_and_changes_its_rise() {
+    let (unit, rot, tra) = screw_case();
+    let rows: Vec<Vec3> = (0..4)
+        .flat_map(|k| unit.iter().map(move |&p| (k, p)))
+        .map(|(k, p)| apply_n(&rot, tra, p, k))
+        .collect();
+    let b = bent_unit(&Positions::from_rows(&rows), unit.len(), 1);
+    let t = b.lifted(-0.75).unwrap();
+    assert!(
+        (t.turn_deg - b.turn_deg).abs() < 1e-9 && (t.rise_nm - (b.rise_nm - 0.75)).abs() < 1e-9
+    );
+    let (_, u0, _, c0) = crate::solve::symmetry::screw_of(&b.rot, b.tra).unwrap();
+    let (_, u1, r1, c1) = crate::solve::symmetry::screw_of(&t.rot, t.tra).unwrap();
+    assert!(crate::geom::norm(crate::geom::sub(u0, u1)) < 1e-9);
+    assert!(crate::geom::norm(crate::geom::sub(c0, c1)) < 1e-9);
+    assert!((r1 - t.rise_nm).abs() < 1e-9);
+}
+
+#[test]
+fn a_flat_screw_that_stacks_unjoined_copies_is_lifted_until_they_clear() {
+    // 72 degrees a copy and no rise: copy k + 5 sits on copy k. Only neighbours are joined.
+    let b = flat_screw(72.0, 0.0);
+    let joined = |a: usize, c: usize| c == a + 1;
+    let start = place(&b, 8, false, BeltRadius::Fit).unwrap();
+    let before =
+        unjoined_contacts(&start, b.copy_nt, crate::analysis::report::CLASH_CUTOFF_NM, joined);
+    assert!(before > 0, "the flat start should stack copies 5 apart");
+    let (t, p, n0, n1) = clear_pitch(&b, 8, BeltRadius::Fit, joined).expect("a lift clears it");
+    println!("rise {:.3} -> {:.3} nm, pairs {n0} -> {n1}", b.rise_nm, t.rise_nm);
+    assert_eq!((n0, n1), (before, 0));
+    assert!((t.turn_deg - b.turn_deg).abs() < 1e-9);
+    // The least lift: 5 copies apart must clear the 1 nm blob plus the clash distance, and one
+    // step less must not.
+    assert!(5.0 * t.rise_nm.abs() >= 1.0 + crate::analysis::report::CLASH_CUTOFF_NM - 1e-9);
+    let less = b.lifted(t.rise_nm - b.rise_nm - t.rise_nm.signum() * PITCH_CLEAR_STEP_NM).unwrap();
+    let q = place(&less, 8, false, BeltRadius::Fit).unwrap();
+    assert!(unjoined_contacts(&q, b.copy_nt, crate::analysis::report::CLASH_CUTOFF_NM, joined) > 0);
+    assert_eq!(p.len(), 8 * b.copy_nt);
+}
+
+#[test]
+fn a_start_whose_unjoined_copies_are_clear_is_left_alone() {
+    let b = flat_screw(72.0, 2.0);
+    assert!(clear_pitch(&b, 8, BeltRadius::Fit, |a, c| c == a + 1).is_none());
+    // A pitch that is clear only because the overlapping pairs are joined is left alone too.
+    let b = flat_screw(72.0, 0.0);
+    assert!(clear_pitch(&b, 8, BeltRadius::Fit, |_, _| true).is_none());
+}
+
+#[test]
+fn drawn_copies_ride_the_relaxed_screw_in_place_of_the_relaxed_copies() {
+    // The "relaxed" unit is the drawn copy bent (one point moved); the drawn copy, superposed
+    // on it, replaces it and the screw is kept.
+    let (unit, rot, tra) = screw_case();
+    let mut bent = unit.clone();
+    bent[4] = add(bent[4], [0.0, 0.0, 0.4]);
+    let rows: Vec<Vec3> = (0..4)
+        .flat_map(|k| bent.iter().map(move |&p| (k, p)))
+        .map(|(k, p)| apply_n(&rot, tra, p, k))
+        .collect();
+    let b = bent_unit(&Positions::from_rows(&rows), unit.len(), 1);
+    // The drawn copy anywhere: moved and turned away from the chain.
+    let far = rodrigues([1.0, 0.0, 0.0], 1.0);
+    let drawn: Vec<Vec3> = unit.iter().map(|&p| add(mat_vec(&far, p), [10.0, -4.0, 2.0])).collect();
+    let d = with_drawn_copies(&b, &Positions::from_rows(&drawn)).expect("one copy");
+    assert!((d.turn_deg - b.turn_deg).abs() < 1e-12 && (d.rise_nm - b.rise_nm).abs() < 1e-12);
+    // Its unit is the drawn copy's shape, placed where the relaxed middle copy sits.
+    let rms = |a: &[Vec3], c: &[Vec3]| {
+        (a.iter()
+            .zip(c)
+            .map(|(x, y)| crate::geom::norm(crate::geom::sub(*x, *y)).powi(2))
+            .sum::<f64>()
+            / a.len() as f64)
+            .sqrt()
+    };
+    let (r2, t2) = crate::linalg::rigid_align(&unit, &d.unit);
+    let back: Vec<Vec3> = unit.iter().map(|&p| add(mat_vec(&r2, p), t2)).collect();
+    assert!(rms(&back, &d.unit) < 1e-9, "the drawn shape is kept");
+    assert!(rms(&d.unit, &b.unit) < 0.2, "and sits on the relaxed copy");
+    assert!(with_drawn_copies(&b, &Positions::from_rows(&drawn[..4])).is_none());
+}

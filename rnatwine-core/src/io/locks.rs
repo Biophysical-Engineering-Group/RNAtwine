@@ -177,6 +177,7 @@ pub fn read_beside(
             n_sequence_verified: n_cells,
             n_sequence_failed: 0,
             seats: Vec::new(),
+            carried_nt: Vec::new(),
         }),
         notes,
     ))

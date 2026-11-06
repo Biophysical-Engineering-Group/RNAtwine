@@ -398,6 +398,28 @@ proposal has to answer three questions:
   geometry every downstream measurement uses (RMSD from built, built-rest braces, the
   crossover and duplex rest corrections, the cage-ramp trigger, every golden).
 
+### Imported stems are idealized (`model/idealize.rs`)
+
+An imported stem's sites are placed on the ideal duplex before the build (docs/pdb_import.md,
+"Imported helices"), so its truss, stack and axis-bend windows rest on the same geometry as a
+drawn stem's. Read as imported, the stem's scatter put the comb above `CURV_CEILING_DEG` on
+nearly every window, the axis-bend term dropped them, and the stem bent on the truss alone
+(22-24 nm against 55.5-56.4 nm placed, duplex calibration at 40-160 bp).
+
+A placed stem of more than one window keeps a bow of 0.3-1.3 deg over 36 bp from the joins
+between windows. The comb reads it below `CURV_THRESHOLD_DEG` and rests it straight.
+`an_idealized_imported_stack_bends_as_the_drawn_one_whatever_its_site_scatter` holds the bend
+magnitude, which also charges that bow, and reads the placed stack 3-11% stiffer than the drawn
+one, against 63-78% softer as read.
+
+**Crossover steps at a released lock.** A crossover step (`EdgeClass::Crossov`) normally rests
+at `CROSSOVER_REST_NM`. Inside a lock it is caged at its imported length instead. When the
+step's nucleotides leave the lock for a helix, or belong to a run the annotator added, it
+keeps its built length as rest. Resting those steps at 0.920 nm put the Tetrahymena monomer
+at 574 pN nm of stretch at build, from three steps (192-193, built at 0.474 nm, and the P13 ends
+326-327 and 332-333). With built rests the build has 0.048 pN nm of stretch and the relax ends
+at 0.526 pN nm.
+
 **A braced seam as bending stiffness.** `what_bracing_a_seam_is_worth_as_persistence_length`
 (`#[ignore]`, a measurement) runs the axis-bend calibration over a 44-bp truss. Contiguous, it
 gives 14.38 nm (+5 deg) / 14.36 nm (+15 deg), with one seam cut 0.29 / 0.28 nm, and with that
