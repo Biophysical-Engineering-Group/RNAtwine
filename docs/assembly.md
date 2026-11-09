@@ -219,8 +219,10 @@ the ring placement (`assembly_expand`, `assembly_belt_chord`) and the strain rep
 not reach an open chain, so a ring and the chain of the same joins share one short chain.
 
 `--short-chains DIR` shares short chains between processes: a run reads the set of its key
-(design, joins, flags, seeds) from `DIR` when an earlier run left it, and leaves its own there
-(`RNATWINE-SHORT 1`). `rnatwine short-chains <design> --config <cfg>` relaxes one set and nothing
+(design, joins, flags, seeds, and every loop's role as the short chain's build resolves it) from
+`DIR` when an earlier run left it, and leaves its own there (`RNATWINE-SHORT 1`). The roles in
+the key are the resolved ones, not the ones a config states, so two configs that state roles
+differently but resolve them alike share one short chain (`session::short_chain_key`). `rnatwine short-chains <design> --config <cfg>` relaxes one set and nothing
 else, so a batch can relax each set once before the jobs that read it. `--save-starts DIR` writes
 every relaxed start as a run file (`start_m<k>_d<turn>.rtrun`; a ring scan's chain starts from
 its rings as `chain<n>_<from>.rtrun`) beside the one kept.

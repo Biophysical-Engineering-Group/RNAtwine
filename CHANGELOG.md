@@ -6,6 +6,17 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Solver speed; results unchanged (refactor step R15).** The pooled evaluation claims its terms
+  longest first, by each term's time in the previous evaluation, and sums the term buffers on all
+  of its threads in chunks, each entry still adding its terms in the serial order. The gradient
+  buffer is reused between evaluations. Every result is bit-identical to R14's at any thread
+  count; a single solve at 4 threads runs about 8% more iterations per second, and a 1-thread
+  solve is unchanged. Short chains are shared under the loop roles their build resolves, not the
+  roles a config states, so two setups of one design that resolve alike relax one short chain
+  (4 such pairs in the library). Short-chain files from R14 are not read (new key). *Code:*
+  `solve::pool` (`TermPool::finish_into`, `reorder`), `solve::elastic` (`take_grad`,
+  `recycle_grad`), `session::short_chain_key`.
+
 - **Duplex mechanics calibrated, and a per-step torsional complement (refactor step R14).** The
   twist term now also restrains each step's rise and its rise-twist coupling (`helix_rise_k`
   850 pN/nm, `helix_rise_twist_k` 45 pN/rad). On a stack of 18 bp or more the rise is read on

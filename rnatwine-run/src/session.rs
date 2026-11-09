@@ -3469,9 +3469,30 @@ pub(crate) fn save_start(
     Ok(())
 }
 
+/// The key a short chain set is shared under: the design's files, the short chain, the flags,
+/// the seeds, and every loop's role as the short chain's build resolves it. The roles are the
+/// resolved ones, not the ones a config states: two configs that state roles differently but
+/// resolve them alike build the same short chain, and share it.
+///
+/// # Errors
+/// As [`loop_roles_for`].
+pub fn short_chain_key(
+    files: &DesignFiles,
+    short: &AssemblySpec,
+    flags: &Flags,
+    seed_turns: &[f64],
+) -> Result<String> {
+    let roles: Vec<(String, rnatwine_core::model::loop_roles::Role)> =
+        loop_roles_for(files, Some(short))?.into_iter().map(|l| (l.key, l.role)).collect();
+    let design = DesignFiles { roles: None, ..files.clone() };
+    Ok(format!(
+        "{design:?}|roles {roles:?}|{short:?}|{flags:?}|seeds {seed_turns:?}|drawn-copy seeds"
+    ))
+}
+
 /// The file a short chain set is shared in, under `dir`: named by a 64-bit FNV-1a hash of its
-/// key (design, short chain, flags and seeds), which the file also holds whole and is checked
-/// against on reading.
+/// key ([`short_chain_key`]), which the file also holds whole and is checked against on
+/// reading.
 #[must_use]
 pub fn short_chain_file(dir: &Path, key: &str) -> PathBuf {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -3628,7 +3649,7 @@ fn bent_start(
     let t0 = std::time::Instant::now();
     // The same short chains serve every size of a ring scan: relaxed once per design, joins,
     // flags and seeds in a process, and once for every run sharing a short-chain directory.
-    let key = format!("{files:?}|{short:?}|{flags:?}|seeds {seed_turns:?}|drawn-copy seeds");
+    let key = short_chain_key(files, &short, flags, seed_turns)?;
     let file = start_settings().short_chain_dir.map(|d| short_chain_file(&d, &key));
     let cached = SHORT_CHAINS
         .lock()

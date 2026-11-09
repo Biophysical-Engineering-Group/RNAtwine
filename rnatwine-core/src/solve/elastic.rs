@@ -276,6 +276,30 @@ pub struct ElasticModel {
     scratch: Vec<Vec<f64>>,
 }
 
+thread_local! {
+    /// Gradient buffers handed back by a minimization's evaluation ([`recycle_grad`]), for the
+    /// next pooled evaluation on this thread ([`take_grad`]): a buffer zeroed in place instead of
+    /// a fresh allocation of `3N` zeros every evaluation. The values are the same either way.
+    static GRAD_SPARE: std::cell::RefCell<Option<Vec<f64>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A zeroed buffer of `len`: this thread's spare one when it has that length, else a new one.
+fn take_grad(len: usize) -> Vec<f64> {
+    match GRAD_SPARE.with(|c| c.borrow_mut().take()) {
+        Some(mut v) if v.len() == len => {
+            v.fill(0.0);
+            v
+        }
+        _ => vec![0.0; len],
+    }
+}
+
+/// Hand an evaluation's gradient back for the next pooled evaluation on this thread, which
+/// zeroes it in place instead of allocating a new one.
+pub fn recycle_grad(v: Vec<f64>) {
+    GRAD_SPARE.with(|c| *c.borrow_mut() = Some(v));
+}
+
 /// What [`ElasticModel::energy_gradient_full`] returns.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnergyGradient {
@@ -537,7 +561,7 @@ impl ElasticModel {
         itemise: bool,
     ) -> EnergyGradient {
         let n = pos.len();
-        let mut grad = vec![0.0; n * 3];
+        let mut grad = take_grad(n * 3);
         let mut ev = if per_vertex { vec![0.0; n] } else { Vec::new() };
         let mut terms: Vec<(&'static str, f64)> = Vec::new();
         let mut e_total = 0.0;
@@ -743,16 +767,11 @@ impl ElasticModel {
     ) -> EnergyGradient {
         tp.start(pos);
         let n = pos.len();
-        let mut grad = vec![0.0; n * 3];
+        let mut grad = take_grad(n * 3);
         let mut e_total = 0.0;
         e_total += self.stretch_energy_gradient(pos, &mut grad, None);
         e_total += self.bend_energy_gradient(pos, &mut grad, None);
-        tp.finish(|e, buf| {
-            e_total += e;
-            for (g, s) in grad.iter_mut().zip(buf) {
-                *g += *s;
-            }
-        });
+        tp.finish_into(&mut e_total, &mut grad);
         if let Some(gap) = gap.filter(|g| *g != 0.0) {
             if self.k_rep > 0.0 {
                 e_total += self.inline_repulsion(pos, gap, &mut grad, None);
@@ -1217,7 +1236,9 @@ where
                         g[k * 3 + 1] = out.grad[i * 3 + 1];
                         g[k * 3 + 2] = out.grad[i * 3 + 2];
                     }
-                    out.energy
+                    let e = out.energy;
+                    recycle_grad(out.grad);
+                    e
                 },
                 &x0,
                 opt,
@@ -1295,7 +1316,9 @@ where
                     sym.expand(x, work_ref);
                     let out = eval(work_ref);
                     sym.fold(&out.grad, g);
-                    out.energy
+                    let e = out.energy;
+                    recycle_grad(out.grad);
+                    e
                 },
                 &x0,
                 opt,

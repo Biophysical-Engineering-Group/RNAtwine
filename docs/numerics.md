@@ -263,9 +263,13 @@ none below.
 
 Each evaluation copies the positions to the workers. They claim terms by an index tagged
 with the evaluation's number, so a thread late from one evaluation cannot take a term of the
-next. Each term fills its own zeroed buffer, while the calling thread computes stretch and
-bending and then takes any term still unclaimed. The buffers are added in the fixed serial
-term order, so the result is bit-identical to serial evaluation. An idle thread spins for
+next. Terms are claimed longest first, by each term's time in the previous evaluation, so the
+longest term (usually twist) starts at once and does not finish last. Each term fills its own
+zeroed buffer, while the calling thread computes stretch and bending and then takes any term
+still unclaimed. The buffers are then summed by the calling thread and the workers together,
+in chunks of 8192 entries; every entry adds its terms in the fixed serial term order, so the
+result is bit-identical to serial evaluation at any thread count. The gradient buffer is
+reused from one evaluation to the next (zeroed in place). An idle thread spins for
 `POOL_SPIN` (30 µs) and then sleeps until the next evaluation wakes it. The minimizer's own
 work between evaluations is longer than that, and spinning through it cost twice the CPU for
 no measurable speed. On a dimer a 30.0 s relax took 92 s of CPU at 300 µs, a 30.7 s relax
