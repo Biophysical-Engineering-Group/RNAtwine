@@ -534,3 +534,343 @@ fn built_stems_of_an_ideal_design_read_a_form_twist_in_one_turn_mode() {
 }
 
 // ── the twist band ──────────────────────────────────────────────────────────
+
+// ── the rise part (refactor step R14) ──
+
+/// An A-form duplex (`duplex`) with every site moved `eps` of its height along the axis.
+fn stretched(n_bp: usize, eps: f64) -> (Positions, Vec<Vec<(usize, usize)>>) {
+    let (mut p, segs) = duplex(n_bp, 32.73);
+    for r in p.as_mut_slice().chunks_mut(3) {
+        r[2] *= 1.0 + eps;
+    }
+    (p, segs)
+}
+
+fn with_rise(mut t: TwistTerm, k_h: f64, k_hw: f64) -> TwistTerm {
+    t.k_h = k_h;
+    t.k_hw = k_hw;
+    t
+}
+
+#[test]
+fn the_rise_part_is_off_by_default_and_its_rest_is_the_built_chord() {
+    let (built, segs) = duplex(20, 32.73);
+    let t = one_turn_term(&built, &segs);
+    assert!(!t.has_rise());
+    assert_eq!((t.k_h, t.k_hw), (0.0, 0.0));
+    assert_eq!(t.h0.len(), t.len());
+    assert!(t.span.iter().all(|&s| s == 11.0), "20 bp: every chord spans a turn");
+    for (i, &h) in t.h0.iter().enumerate() {
+        assert!((h - 0.281).abs() < 1e-3, "step {i}: built chord rise {h}");
+        assert_eq!(h.to_bits(), t.step_rise(&built, i).to_bits());
+    }
+    let (short, ss) = duplex(6, 32.73);
+    let ts = one_turn_term(&short, &ss);
+    assert!(ts.span.iter().all(|&s| s == 5.0), "a 6-bp stack's chord is the whole stack");
+    let mid = TwistTerm::new(&built, &segs, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
+    assert!(mid.span.iter().all(|&s| s == 1.0));
+}
+
+#[test]
+fn with_the_rise_part_on_the_built_geometry_still_costs_exactly_zero() {
+    let (built, segs) = duplex(20, 32.73);
+    let t = with_rise(one_turn_term(&built, &segs), 800.0, 300.0);
+    let (e, g) = t.energy_gradient(&built);
+    assert_eq!(e, 0.0);
+    assert!(g.iter().all(|&x| x == 0.0));
+}
+
+#[test]
+fn the_rise_part_gradient_matches_a_central_difference() {
+    // One-turn (centred and clamped chords), the whole-stack chord of a short stack, and the
+    // legacy midpoint chord, each with both the rise and the coupling on.
+    for (n, axis) in
+        [(16usize, TwistAxis::OneTurn), (6, TwistAxis::OneTurn), (12, TwistAxis::Midpoint)]
+    {
+        let (built, segs) = duplex(n, 32.73);
+        let (mut probe, _) = duplex(n, 33.6);
+        for (i, v) in probe.as_mut_slice().iter_mut().enumerate() {
+            *v +=
+                0.004 * ((i % 7) as f64 - 3.0) + if i % 3 == 2 { 0.002 * (i as f64) } else { 0.0 };
+        }
+        let k = if axis == TwistAxis::OneTurn { K_TWIST_ONE_TURN } else { K_TWIST };
+        let t0 = TwistTerm::with_axis(&built, &segs, k, &[], MIN_STACK_BP, 1.0, 1.0, axis);
+        let t = with_rise(t0, 800.0, 300.0);
+        let (abs, scaled) =
+            central_difference_max_abs(&probe, |p| t.energy_gradient(p), 1e-6, None);
+        assert!(
+            scaled < 1e-9,
+            "{n} bp {axis:?}: scaled gradient error {scaled:e} (absolute {abs:e})"
+        );
+    }
+}
+
+#[test]
+fn the_rise_part_is_invariant_under_a_rigid_motion() {
+    let (built, segs) = duplex(18, 32.73);
+    let (mut probe, _) = duplex(18, 33.4);
+    for (i, v) in probe.as_mut_slice().iter_mut().enumerate() {
+        *v += 0.003 * ((i % 5) as f64 - 2.0);
+    }
+    let t = with_rise(one_turn_term(&built, &segs), 800.0, 300.0);
+    let (e, g) = t.energy_gradient(&probe);
+    assert!(e > 0.0);
+    // rotate 0.7 rad about (1, 2, 3) and translate
+    let ax = {
+        let n = (1.0f64 + 4.0 + 9.0).sqrt();
+        [1.0 / n, 2.0 / n, 3.0 / n]
+    };
+    let (s, c) = 0.7f64.sin_cos();
+    let rotm = |v: Vec3| -> Vec3 {
+        let d = ax[0] * v[0] + ax[1] * v[1] + ax[2] * v[2];
+        let x = cross(ax, v);
+        [
+            v[0] * c + x[0] * s + ax[0] * d * (1.0 - c),
+            v[1] * c + x[1] * s + ax[1] * d * (1.0 - c),
+            v[2] * c + x[2] * s + ax[2] * d * (1.0 - c),
+        ]
+    };
+    let rows: Vec<Vec3> = probe
+        .rows()
+        .map(|r| {
+            let q = rotm(r);
+            [q[0] + 3.0, q[1] - 1.5, q[2] + 0.25]
+        })
+        .collect();
+    let moved = Positions::from_rows(&rows);
+    let (e2, g2) = t.energy_gradient(&moved);
+    assert!((e2 - e).abs() <= 1e-10 * e, "E {e} vs {e2} after a rigid motion");
+    for k in 0..probe.len() {
+        let want = rotm([g[3 * k], g[3 * k + 1], g[3 * k + 2]]);
+        for c in 0..3 {
+            assert!(
+                (g2[3 * k + c] - want[c]).abs() < 1e-8,
+                "site {k}: gradient does not rotate with it"
+            );
+        }
+    }
+    // and the gradient of a rigid translation sums to zero
+    for c in 0..3 {
+        let sum: f64 = (0..probe.len()).map(|k| g[3 * k + c]).sum();
+        assert!(sum.abs() < 1e-8, "net force {sum} along axis {c}");
+    }
+}
+
+#[test]
+fn a_uniform_stretch_reads_its_strain_in_the_rise_and_costs_the_closed_form() {
+    let (built, segs) = duplex(30, 32.73);
+    let eps = 1e-3;
+    let (s, _) = stretched(30, eps);
+    let t = with_rise(one_turn_term(&built, &segs), 800.0, 0.0);
+    for i in 0..t.len() {
+        let dh = t.step_rise(&s, i) - t.h0[i];
+        assert!(
+            (dh / (eps * t.h0[i]) - 1.0).abs() < 0.01,
+            "step {i}: rise gain {}",
+            dh / (eps * t.h0[i])
+        );
+    }
+    // the twist read does not move under a stretch, so only the rise part costs
+    let want: f64 = t.h0.iter().map(|h| 0.5 * 800.0 * (eps * h).powi(2)).sum();
+    let (e, _) = t.energy_gradient(&s);
+    assert!((e - want).abs() / want < 0.02, "E {e} vs {want}");
+}
+
+#[test]
+fn an_overtwist_leaves_the_chord_rise_alone_where_the_projected_step_would_read_it() {
+    // 0.1 deg/step more twist: the chord's length moves at second order only. A step's
+    // projection on the chord would read -0.65 nm/rad (chord tilt across the 0.57 nm
+    // bp-midpoint offset), which is why the rise is the chord length.
+    let (built, segs) = duplex(30, 32.73);
+    let (turned, _) = duplex(30, 32.83);
+    let t = one_turn_term(&built, &segs);
+    let alpha = 0.1f64.to_radians();
+    for i in 0..t.len() {
+        let dh = t.step_rise(&turned, i) - t.h0[i];
+        assert!(
+            (dh / alpha).abs() < 0.01,
+            "step {i}: rise moves {dh:e} nm under {alpha:e} rad/step"
+        );
+    }
+}
+
+#[test]
+fn a_positive_coupling_makes_stretch_with_overtwist_dearer_than_stretch_with_undertwist() {
+    let (built, segs) = duplex(30, 32.73);
+    let t = with_rise(one_turn_term(&built, &segs), 800.0, 300.0);
+    let eps = 1e-3;
+    let mk = |dtw: f64| {
+        let (mut p, _) = duplex(30, 32.73 + dtw);
+        for r in p.as_mut_slice().chunks_mut(3) {
+            r[2] *= 1.0 + eps;
+        }
+        p
+    };
+    let (ep, _) = t.energy_gradient(&mk(0.1));
+    let (em, _) = t.energy_gradient(&mk(-0.1));
+    // E(+) - E(-) = 2 k_hw sum(dh dw): dh = eps h0 per step, dw about the read's 1.31 gain x 0.1 deg
+    assert!(ep > em, "E(stretch, overtwist) {ep} vs E(stretch, undertwist) {em}");
+    let sum_dh: f64 = t.h0.iter().map(|h| eps * h).sum();
+    let ratio = (ep - em) / (2.0 * 300.0 * sum_dh * 0.1f64.to_radians());
+    assert!((1.0..1.5).contains(&ratio), "cross term over its unit-gain value: {ratio}");
+}
+
+#[test]
+fn appending_and_resting_on_other_coordinates_carry_the_rise_rest() {
+    let (built, segs) = duplex(20, 32.73);
+    let (other, _) = stretched(20, 0.01);
+    let mut t = one_turn_term(&built, &segs);
+    let u = one_turn_term(&other, &segs);
+    let n = t.len();
+    t.append(u.clone());
+    assert_eq!(t.h0.len(), 2 * n);
+    assert_eq!(t.span.len(), 2 * n);
+    assert_eq!(t.h0[n..], u.h0[..]);
+    let before = (t.phi0[0], t.h0[0]);
+    t.rest_on(0, &other);
+    assert!((t.h0[0] / before.1 - 1.01).abs() < 1e-6, "rest rise follows the coordinates");
+    assert!((t.phi0[0] - before.0).abs() < 1e-9, "a stretch moves no twist rest");
+    t.rest_on(0, &built);
+    assert_eq!((t.phi0[0].to_bits(), t.h0[0].to_bits()), (before.0.to_bits(), before.1.to_bits()));
+}
+
+// ── the offset-cancelling rise read (refactor step R14b) ──
+
+/// `p` bent about the y axis into an arc of radius `rc` nm: plane sections stay plane and
+/// rotate, the axis (x = y = 0) keeps its length.
+fn bent(p: &Positions, rc: f64) -> Positions {
+    let rows: Vec<Vec3> = p
+        .rows()
+        .map(|r| {
+            let th = r[2] / rc;
+            [rc - (rc - r[0]) * th.cos(), r[1], (rc - r[0]) * th.sin()]
+        })
+        .collect();
+    Positions::from_rows(&rows)
+}
+
+#[test]
+fn the_rise_stencil_is_three_one_turn_chords_inside_the_stack_centred_on_the_step() {
+    assert_eq!(RISE_STENCIL_BP, 18);
+    assert!(
+        (RISE_CANCEL_ALPHA - {
+            let c = (32.73f64 / 2.0).to_radians().cos();
+            c / (1.0 + c)
+        })
+        .abs()
+            < 1e-4
+    );
+    for n in [3usize, 8, 17] {
+        assert!((0..n - 1).all(|k| rise_stencil(k, n).is_none()), "{n} bp has no stencil");
+    }
+    for n in [18usize, 19, 30, 60] {
+        for k in 0..n - 1 {
+            let s = rise_stencil(k, n).expect("a stencil");
+            assert_eq!((s[1] - s[0], s[3] - s[2], s[5] - s[4]), (11, 11, 11));
+            assert_eq!((s[2] - s[0], s[4] - s[0]), (5, 6));
+            assert!(s[5] < n, "{n} bp step {k}: stencil {s:?} leaves the stack");
+            // centred on the step's one-turn chord wherever the stack leaves room
+            let (lo, hi) = one_turn_chord(k, n);
+            if lo >= 3 && hi + 3 < n {
+                assert_eq!(2 * s[0] + 17, lo + hi, "{n} bp step {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stack_of_eighteen_or_more_reads_its_rise_on_the_stencil_and_a_shorter_one_on_its_chord() {
+    let (b18, s18) = duplex(18, 32.73);
+    let t18 = one_turn_term(&b18, &s18);
+    assert!(t18.rise_stencil.iter().all(Option::is_some));
+    let (b16, s16) = duplex(16, 32.73);
+    let t16 = one_turn_term(&b16, &s16);
+    assert!(t16.rise_stencil.iter().all(Option::is_none), "16 bp falls back");
+    for i in 0..t16.len() {
+        let ((la, lb), (ha, hb)) = t16.chords[i];
+        let want = chord_rise(b16.row(la), b16.row(lb), b16.row(ha), b16.row(hb), t16.span[i]).0;
+        assert_eq!(t16.step_rise(&b16, i).to_bits(), want.to_bits());
+    }
+    let mid = TwistTerm::new(&b18, &s18, K_TWIST, &[], MIN_STACK_BP, 1.0, 1.0);
+    assert!(mid.rise_stencil.iter().all(Option::is_none), "the midpoint chord has no stencil");
+    // every stencil pair is a read pair, and a coupling once the rise is on
+    let st = t18.rise_stencil[0].expect("a stencil");
+    assert!(st.iter().all(|p| t18.read_pairs(0).contains(p)));
+    let mut off = t18.clone();
+    let mut groups = Vec::new();
+    crate::solve::Term::couplings(&mut off, &b18, &mut groups);
+    assert_eq!(groups[0].len(), 8, "rise off: the twist read's eight sites");
+    let mut on = with_rise(t18, 800.0, 45.0);
+    let mut groups = Vec::new();
+    crate::solve::Term::couplings(&mut on, &b18, &mut groups);
+    assert_eq!(groups[0].len(), 20, "rise on: and the stencil's twelve");
+}
+
+#[test]
+fn a_bend_reads_as_rise_on_the_one_turn_chord_but_not_on_the_stencil() {
+    // 40 bp bent to a 50 nm radius: the one-turn chord between off-axis bp midpoints stretches
+    // or shrinks by kappa r cos(phase) of its length; the stencil's weighted offsets cancel.
+    let (built, segs) = duplex(40, 32.73);
+    let st = one_turn_term(&built, &segs);
+    let mut ch = st.clone();
+    ch.rise_stencil = vec![None; ch.len()];
+    for i in 0..ch.len() {
+        ch.h0[i] = ch.step_rise(&built, i);
+    }
+    let b = bent(&built, 50.0);
+    let rms = |t: &TwistTerm| {
+        let s: f64 = (0..t.len()).map(|i| (t.step_rise(&b, i) / t.h0[i] - 1.0).powi(2)).sum();
+        (s / t.len() as f64).sqrt()
+    };
+    let (r_ch, r_st) = (rms(&ch), rms(&st));
+    assert!(r_ch > 3e-3, "one-turn chord: rms relative rise {r_ch:e} under the bend");
+    assert!(r_st < 0.1 * r_ch, "stencil {r_st:e} vs chord {r_ch:e}");
+}
+
+#[test]
+fn the_stencil_rise_gradient_matches_a_central_difference_and_its_energy_is_zero_at_built() {
+    for n in [18usize, 24, 31] {
+        let (built, segs) = duplex(n, 32.73);
+        let t = with_rise(one_turn_term(&built, &segs), 800.0, 45.0);
+        assert!(t.rise_stencil.iter().all(Option::is_some));
+        let (e0, g0) = t.energy_gradient(&built);
+        assert_eq!(e0, 0.0);
+        assert!(g0.iter().all(|&x| x == 0.0));
+        let (mut probe, _) = duplex(n, 33.4);
+        for (i, v) in probe.as_mut_slice().iter_mut().enumerate() {
+            *v +=
+                0.004 * ((i % 7) as f64 - 3.0) + if i % 3 == 2 { 0.002 * (i as f64) } else { 0.0 };
+        }
+        let probe = bent(&probe, 20.0);
+        let (abs, scaled) =
+            central_difference_max_abs(&probe, |p| t.energy_gradient(p), 1e-6, None);
+        assert!(scaled < 1e-9, "{n} bp: scaled gradient error {scaled:e} (absolute {abs:e})");
+    }
+}
+
+#[test]
+fn a_step_with_its_rise_masked_off_keeps_its_twist_part_alone() {
+    let (built, segs) = duplex(24, 32.73);
+    let (mut probe, _) = duplex(24, 33.4);
+    for (i, v) in probe.as_mut_slice().iter_mut().enumerate() {
+        *v += 0.003 * ((i % 5) as f64 - 2.0);
+    }
+    let twist_only = one_turn_term(&built, &segs);
+    let mut all_off = with_rise(twist_only.clone(), 850.0, 45.0);
+    all_off.rise_on = vec![false; all_off.len()];
+    let (e0, g0) = twist_only.energy_gradient(&probe);
+    let (e1, g1) = all_off.energy_gradient(&probe);
+    assert!((e1 - e0).abs() <= 1e-12 * e0.abs().max(1.0), "E {e1} vs twist alone {e0}");
+    assert!(g0.iter().zip(&g1).all(|(a, b)| (a - b).abs() < 1e-12));
+    assert_eq!(all_off.rise_energy(&probe), 0.0);
+    // half masked: still a true gradient, and the masked steps' stencils leave the couplings
+    let mut half = with_rise(twist_only, 850.0, 45.0);
+    for (i, on) in half.rise_on.iter_mut().enumerate() {
+        *on = i % 2 == 0;
+    }
+    let (abs, scaled) = central_difference_max_abs(&probe, |p| half.energy_gradient(p), 1e-6, None);
+    assert!(scaled < 1e-9, "scaled gradient error {scaled:e} (absolute {abs:e})");
+    let mut groups = Vec::new();
+    crate::solve::Term::couplings(&mut half, &probe, &mut groups);
+    assert_eq!((groups[0].len(), groups[1].len()), (20, 8));
+}

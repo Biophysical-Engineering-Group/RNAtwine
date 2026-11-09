@@ -53,7 +53,21 @@ kl_weld_motif = true
 plain_maxiter = 4000000
 propeller_scale = 0.15
 twist_axis = "one_turn"
-twist_scale = 1.0
+# The duplex calibration (refactor step R14, 2026-11-09): a dsRNA duplex relaxes to Lipfert's
+# stretch modulus, torsional persistence and twist-stretch coupling (S 345-369 pN, C 99.5-101
+# nm, D 10.5-12.2 at 298 K) and a bending persistence length of 59-62 nm, on all seven duplex
+# sources (drawn, imported, regularised, scattered) at 40-160 bp. The twist term carries each
+# step's rise (helix_rise_k, read on the offset-cancelling stencil) and its rise-twist coupling
+# (helix_rise_twist_k); the axis-bend term is scaled to the persistence length. Each twist
+# step's stiffness is the torsional complement max(0, K* - K_truss) of what the bonded truss
+# already holds there (twist_complement_k), so a step at a seam, a nick or a softened clasp
+# stem is held as firmly as a step inside a duplex; twist_scale is the uniform stiffness
+# used only with the complement off.
+twist_scale = 0.035
+helix_rise_k = 850.0
+helix_rise_twist_k = 45.0
+axis_bend_lp_scale = 1.13
+twist_complement_k = 1145.0
 
 # The final crossover stage (2026-10-02): once the fold has found its basin, relax again with
 # each helix at a crossover bent away from the helix it crosses to (rest 8.4 degrees, the

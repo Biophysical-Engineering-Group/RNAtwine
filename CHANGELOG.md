@@ -6,6 +6,32 @@ CI and publishes the wheels (`.github/workflows/`).
 
 ## Unreleased
 
+- **Duplex mechanics calibrated, and a per-step torsional complement (refactor step R14).** The
+  twist term now also restrains each step's rise and its rise-twist coupling (`helix_rise_k`
+  850 pN/nm, `helix_rise_twist_k` 45 pN/rad). On a stack of 18 bp or more the rise is read on
+  three one-turn chords half a turn apart, weighted so the bp-midpoint offsets cancel and a bend
+  does not read as rise; a shorter stack reads its twist chord's length. A step whose built rise
+  is more than 20% off the ideal duplex's read keeps its twist part alone, and a motif re-rest
+  whose rise read leaves the motif keeps the incoming rise rest; the run log's `helix rise` line
+  and the provenance count both. Each twist step's stiffness is `max(0, K* - K_truss)`
+  (`twist_complement_k` K* = 1145 pN·nm/rad²): `K_truss` is the bonded truss's own stiffness
+  against that step's twist, `1/(b' H^-1 b)` with `H` the material Hessian of every stretch edge
+  and bend triple, topology and stiffness as built, on the stacks' ideal duplexes superposed on
+  the built sites (rests re-read there, so no prestress and no dependence on drawing noise). The
+  run log's `twist complement` line gives the distribution and the terms the truss leaves out.
+  On a ring solved as one, each step's `K_truss` is averaged over its images in the other copies,
+  so the copies are modelled alike. A stack under 8 bp carries K* onto its read by the read's
+  gain. The complement needs `twist_axis = "one_turn"`; `configs/coax_off.toml` pins the R14
+  terms off.
+  `twist_scale` (0.035) is the uniform stiffness used only with the complement off;
+  `axis_bend_lp_scale` 1.13. A duplex now relaxes to S 345-369 pN, C 99.5-101 nm, D 10.5-12.2
+  and Lp 59-62 nm at 298 K on all seven sources at 40-160 bp (R12: Lp 55-57 nm, C about twice
+  Lipfert's). Young 6HB-C (7PTK, clasp isomer 1): C1' rms 0.715 -> 0.675 nm, no flipped step.
+  A ring scan prints each ring's flipped-step count. Every flag is written to a saved run; a run
+  file written before R14 lacks the new keys and reloads under the R14 values. *Code:*
+  `solve::twist` (`rise_stencil`, `stencil_rise`, `set_complement`), `pipeline::twist_complement`,
+  `solve::ElasticModel::truss_at`, `ring_scan::RingRow::flipped`.
+
 - **Two rules of the bent-copy start (refactor step R12).** The short chain is also relaxed from
   seeds that put the drawn copy on its screw, at the screw's own turn and each seed turn
   (`with_drawn_copies`; LCS16's 4-copy chain 56 deg / 1,460.7 -> 173.5 deg / 504.8 pN·nm). An

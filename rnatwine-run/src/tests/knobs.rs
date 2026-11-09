@@ -37,7 +37,7 @@ fn every_in_scope_flag_is_either_a_knob_or_named_as_not_one() {
 #[test]
 fn the_knob_count_is_the_number_this_track_reports() {
     // Reported in the CLI's structured output; must change with the count.
-    assert_eq!(knobs().len(), 37, "the editable-knob count moved");
+    assert_eq!(knobs().len(), 41, "the editable-knob count moved");
     // quick_start (set by the Adjust tab), xo_final (set by xo_stage), and the two per-loop
     // texts clasp_isomer_other and kl_family.
     assert_eq!(NOT_KNOBS.len(), 4);
@@ -148,6 +148,11 @@ fn every_scalar_knob_survives_an_edit_and_the_real_round_trip() {
         // leaves the motif or turns formed rests on is exercised with the weld off.
         if matches!(k.name(), "kl_template_source" | "kl_formed_rest") {
             f.kl_weld_motif = false;
+        }
+        // The torsional complement (on by default) needs the one-turn read, so an edit that
+        // leaves it is exercised with the complement off.
+        if k.name() == "twist_axis" {
+            f.twist_complement_k = 0.0;
         }
         let before = get(&f, k.name()).expect("getter");
         let edit = match (&k.kind, before.clone()) {

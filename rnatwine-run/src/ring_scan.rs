@@ -532,6 +532,9 @@ pub struct RingRow {
     pub start_energies: [Option<f64>; 4],
     pub radii_nm: Option<(f64, f64)>,
     pub wall_s: f64,
+    /// Stacked steps whose handedness changed from the build, of the stacked steps: a gate
+    /// (any flip is a failure).
+    pub flipped: (usize, usize),
 }
 
 /// One size's chain relaxed alone, the second phase: the chain columns of a [`ScanRow`].
@@ -586,6 +589,7 @@ pub fn scan_rings(
             }),
             radii_nm: starts_ring.and_then(|t| t.radii_nm),
             wall_s: t0.elapsed().as_secs_f64(),
+            flipped: (r.report.steps.flipped.len(), r.report.steps.n_steps),
         };
         on_row(&row);
         out.push(row);

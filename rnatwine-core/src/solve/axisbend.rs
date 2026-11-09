@@ -35,7 +35,7 @@ pub const K_AXIS_BEND: f64 = (AXIS_BEND_EI / RISE_NM) / (CURV_OBS_GAIN * CURV_OB
 pub const AXIS_BEND_SCALE: CurvScale = CurvScale::PerStep;
 
 /// Stiffness scale of each stage the harmonic is softened through before the final relax; the
-/// final relax runs at [`K_AXIS_BEND`] exactly.
+/// final relax runs at the built stiffness ([`K_AXIS_BEND`] times `axis_bend_lp_scale`) exactly.
 pub const AXIS_BEND_RAMP_STAGES: [f64; 3] = [1e-3, 1e-2, 1e-1];
 
 /// Iteration cap of one ramp stage; a stage that hits it is reported, not retried.

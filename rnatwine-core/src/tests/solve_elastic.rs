@@ -370,3 +370,46 @@ fn the_evaluator_gives_the_serial_bits_on_standing_threads() {
 fn pos0_like(rows: &[[f64; 3]]) -> Positions {
     Positions::from_rows(rows)
 }
+
+#[test]
+fn a_failed_line_search_below_the_newton_stop_is_labelled_converged_newton() {
+    use crate::model::Termination;
+    use crate::solve::lbfgs::{Exit, PrecondStats, Result_, NEWTON_STOP_PN_NM};
+    let res = |dec: Option<f64>, at_end: bool| Result_ {
+        x: vec![0.0; 3],
+        fun: 1.0,
+        jac: vec![2e-3, 0.0, 0.0],
+        n_iter: 20_100,
+        n_fev: 20_500,
+        exit: Exit::AbnormalLineSearch,
+        n_corrections: 0,
+        n_restarts: 0,
+        n_skipped_updates: 0,
+        precond: Some(PrecondStats {
+            builds: 1,
+            failed: 0,
+            first_iter: Some(20_000),
+            n_fev: 900,
+            newton_decrement: dec,
+            decrement_at_end: at_end,
+            parked: 0,
+            summary: String::new(),
+        }),
+    };
+    let label = |r: &Result_| {
+        let eg = EnergyGradient {
+            energy: 1.0,
+            grad: vec![2e-3, 0.0, 0.0],
+            per_vertex: None,
+            terms: None,
+        };
+        let pos = Positions::from_flat(vec![0.0; 3]).expect("one site");
+        relax_result(r, pos, eg, 2e-3, 10.0, 1.0).termination
+    };
+    // At the roundoff floor with the decrement far below the stop: converged by the rule.
+    assert_eq!(label(&res(Some(1e-7), true)), Termination::NewtonConverged);
+    // Above the stop, or a decrement not read at the result, or none: still abnormal.
+    assert_eq!(label(&res(Some(2.0 * NEWTON_STOP_PN_NM), true)), Termination::Abnormal);
+    assert_eq!(label(&res(Some(1e-7), false)), Termination::Abnormal);
+    assert_eq!(label(&res(None, false)), Termination::Abnormal);
+}

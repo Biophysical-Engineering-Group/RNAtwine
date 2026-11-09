@@ -57,10 +57,12 @@ fn the_ramp_runs_every_stage_and_hands_back_the_calibrated_stiffness() {
             assert!(s.n_iter <= AXIS_BEND_RAMP_STAGE_MAXITER, "{name}: {}", s.line());
             assert!(s.energy.is_finite(), "{name}: {}", s.line());
         }
-        // The term the caller is handed back carries the calibrated constant, not a
-        // stage's scale, so the reported energy is the fully stiff term's.
+        // The term the caller is handed back carries the calibrated stiffness (the constant
+        // at the flags' persistence-length scale), not a stage's scale, so the reported energy
+        // is the fully stiff term's.
         let k = case.model.terms.axis_bend.as_ref().expect("attached").k;
-        assert_eq!(k.to_bits(), K_AXIS_BEND.to_bits(), "{name}: stiffness restored exactly");
+        let k_cal = K_AXIS_BEND * flags.axis_bend_lp_scale;
+        assert_eq!(k.to_bits(), k_cal.to_bits(), "{name}: stiffness restored exactly");
         // And the ratio's denominator is the built geometry under that stiffness, which
         // is the same denominator the flags-off arm is judged on.
         let e0 = case.model.energy_gradient_full(&case.pos_built, false, false);

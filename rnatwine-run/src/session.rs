@@ -4630,9 +4630,12 @@ pub fn write_relaxed_dat(solved: &Solved, out: impl AsRef<Path>) -> Result<Optio
     std::fs::write(out, text).with_context(|| format!("writing {}", out.display()))?;
     // After the configuration, so a failure here cannot cost the structure —
     // and reported, so a missing sidecar is never silent.
-    crate::provenance::write_dat_provenance(out, &solved.flags).with_context(|| {
-        format!("writing {}", crate::provenance::dat_provenance_path(out).display())
-    })?;
+    crate::provenance::write_dat_provenance(out, &solved.flags)
+        .and_then(|()| crate::provenance::append_helix_provenance(out, &solved.case))
+        .and_then(|()| crate::provenance::append_termination_provenance(out, &solved.report))
+        .with_context(|| {
+            format!("writing {}", crate::provenance::dat_provenance_path(out).display())
+        })?;
     let Some(top) = solved.files.top.as_ref().filter(|_| !own) else { return Ok(None) };
     let topo =
         std::fs::read_to_string(top).with_context(|| format!("reading {}", top.display()))?;

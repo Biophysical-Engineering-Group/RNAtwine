@@ -153,6 +153,9 @@ pub struct PrecondStats {
     pub n_fev: usize,
     /// The last Newton decrement read, pN·nm.
     pub newton_decrement: Option<f64>,
+    /// Whether [`Self::newton_decrement`] was read at the iterate the solve hands back, under
+    /// the preconditioner in use there: the decrement the convergence rule reads.
+    pub decrement_at_end: bool,
     /// Times it was put aside, the energy not falling with the gradient above its threshold.
     pub parked: usize,
     /// [`Preconditioner::summary`].
@@ -523,6 +526,7 @@ where
         first_iter: None,
         n_fev: 0,
         newton_decrement: None,
+        decrement_at_end: false,
         parked: 0,
         summary: String::new(),
     });
@@ -809,10 +813,14 @@ where
     if let (Some(p), Some(st)) = (pre.as_deref(), stats.as_mut()) {
         st.summary = p.summary();
         st.n_fev = p.n_fev();
-        if st.newton_decrement.is_none() && active {
+        // The decrement at the iterate handed back, whatever the stop, while P is in use: the
+        // convergence rule reads it (a line search failing at the roundoff floor below the Newton
+        // stop is a converged solve). An evaluation of P alone: the iterate does not move.
+        if active {
             let mut r = g.clone();
             p.apply(&mut r);
             st.newton_decrement = Some(0.5 * dot(&g, &r));
+            st.decrement_at_end = true;
         }
     }
     Outcome::Completed(Box::new(Result_ {

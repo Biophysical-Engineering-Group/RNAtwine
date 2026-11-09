@@ -39,6 +39,7 @@ fn report(n_nt: usize, energy: f64, term: Termination, kl: Vec<KlDetail>) -> Rel
         ratio_unmeasured: false,
         n_iter: 1000,
         solver: None,
+        newton_decrement_kt: None,
         rmsd_nm: 0.5,
         max_disp_nm: 1.0,
         crossover_min_ang: f64::NAN,

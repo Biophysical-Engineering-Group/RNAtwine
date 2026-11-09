@@ -51,6 +51,68 @@ pub fn kl_lines(case: &RelaxationCase, f: &Flags) -> Vec<String> {
     out
 }
 
+/// The rise part's line (refactor step R14): steps on the stencil and the chord
+/// fallback, steps the helical gate masked, motif re-rests that kept the incoming rise rest.
+/// Empty while the rise part is off.
+#[must_use]
+pub fn helix_lines(case: &RelaxationCase) -> Vec<String> {
+    case.model
+        .terms
+        .twist
+        .as_ref()
+        .and_then(rnatwine_core::solve::twist::TwistTerm::rise_summary)
+        .map(|s| format!("HELIX RISE: {s}"))
+        .into_iter()
+        .collect()
+}
+
+/// Add the rise part's line ([`helix_lines`]) to the provenance sidecar beside a `.dat`;
+/// nothing while the rise part is off.
+///
+/// # Errors
+/// Filesystem failures.
+pub fn append_helix_provenance(
+    dat_path: &std::path::Path,
+    case: &RelaxationCase,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let lines = helix_lines(case);
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dat_provenance_path(dat_path))?;
+    for l in lines {
+        writeln!(f, "# {l}")?;
+    }
+    Ok(())
+}
+
+/// The final solve's stop and its Newton decrement, as the run log's `termination` line gives
+/// them, for the provenance sidecar beside a `.dat`.
+///
+/// # Errors
+/// Filesystem failures.
+pub fn append_termination_provenance(
+    dat_path: &std::path::Path,
+    report: &rnatwine_core::analysis::report::RelaxationReport,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dat_provenance_path(dat_path))?;
+    writeln!(
+        f,
+        "# TERMINATION: {}{}, |g|inf {:.2e} pN",
+        report.termination_label(),
+        report.decrement_fragment(),
+        report.grad_inf_pn
+    )
+}
+
 /// One loop's family, pair count and how it was chosen, as [`kl_lines`] writes it.
 fn loop_family(case: &RelaxationCase, key: &str, n_bp: usize) -> String {
     if let Some(why) = case.cage.uncaged.get(key) {
@@ -93,7 +155,7 @@ fn family_of(source: &str) -> &str {
 #[must_use]
 pub fn pdb_remarks_for(f: &Flags, case: &RelaxationCase) -> Vec<String> {
     let mut out = pdb_remarks(f);
-    for l in kl_lines(case, f) {
+    for l in kl_lines(case, f).into_iter().chain(helix_lines(case)) {
         for chunk in wrap(&l, 69) {
             out.push(format!("REMARK 250 {chunk}"));
         }

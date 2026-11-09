@@ -44,6 +44,11 @@ twist_scale       = 16.0        # helices resist winding, so twist propagates to
 k_stack_scale     = 1.0         # stiff stack truss, NOT the 0.033 softening
 k_diagonal_bend   = 3676.0      # bending stiffness under that stiffer truss
 curl_scale        = 1.0         # holds the designed cross-section
+# The duplex calibration (refactor step R14) postdates this recipe: pinned off, not inherited.
+helix_rise_k       = 0.0        # no rise part on the twist steps
+helix_rise_twist_k = 0.0
+axis_bend_lp_scale = 1.0
+twist_complement_k = 0.0        # the uniform twist_scale above, as calibrated
 
 [constants]
 # 3.0e3, against a library default of 5.0e4. Pinned here because a constant

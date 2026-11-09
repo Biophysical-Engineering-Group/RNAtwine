@@ -461,6 +461,49 @@ and 1.00° of change for a 1.00°/step rigid rotation, and it needs at least `MI
 geometry. They differ in how they price a relaxed geometry that moves midpoints radially
 without turning rungs.
 
+### Duplex mechanics and the torsional complement (`solve/twist.rs`, `pipeline.rs`)
+
+Refactor step R14 calibrates a free dsRNA duplex against Lipfert et al. 2014 (stretch modulus
+S = 350 ± 100 pN, torsional persistence C = 100 nm, twist-stretch coupling D = 11.5 ± 3.3) and
+a bending persistence length in the measured 57-72 nm range. Three changes carry it.
+
+- **Rise and rise-twist coupling.** Each twist step also restrains its rise, `E = k_w/2 dw^2 +
+  k_h/2 dh^2 + k_hw dh dw` with `helix_rise_k` = 850 pN/nm and `helix_rise_twist_k` = 45 pN/rad,
+  rested at the built value. On a stack of `RISE_STENCIL_BP` = 18 bp or more the rise is read on
+  three one-turn chords half a turn apart, weighted (`RISE_CANCEL_ALPHA`) so the 0.57 nm
+  bp-midpoint offsets cancel and a bend does not read as rise; a shorter stack reads its twist
+  chord's length. A step whose built read is more than `RISE_HELICAL_TOL` = 20% off the ideal
+  duplex's keeps its twist part alone (built reads are bimodal: 2-15% on helical chords, +40% to
+  +880% on chords merged across a seam drawn with a gap). The log's `helix rise` line counts both.
+- **Axis bend** at `axis_bend_lp_scale` = 1.13.
+- **The torsional complement.** The bonded truss already resists twist, and how much depends on
+  the step: inside a duplex the stack diagonals hold most of it, across a nick, a seam or a
+  softened clasp stem much less. A uniform twist stiffness tuned on the duplex therefore leaves
+  those steps soft (young 6HB-C: two steps of the clasp-softened hairpin stems flipped
+  left-handed under the uniform 0.035). Each step's stiffness is instead
+  `k_tw = max(0, K* - K_truss)`, `K*` = `twist_complement_k` = 1145 pN·nm/rad², so every step
+  totals about the same torsional stiffness. `K_truss = 1 / (b' H^-1 b)`: `b` the step's
+  twist-read gradient, `H` the material Hessian `J'KJ` of every stretch edge and bend triple of
+  the built model (topology and stiffnesses as built) on a reference geometry, each stack's
+  ideal duplex superposed on its built sites with the rests re-read there, so there is no
+  prestress and drawing noise does not read as a soft step. `K*` is a stiffness against true
+  helical twist and `K_truss` one against the step's read; on a stack shorter than
+  `MIN_ONE_TURN_BP` = 8 bp the read has the gain `short_stack_gain` (0.953-1.045), and the target
+  on the read is `K* / gain^2`. `H` is ridged by 1e-4 pN/nm for the
+  rigid-body modes and factorized with pivots floored at 1e-4; a negative pivot is counted and
+  logged (none on any design run). The optional terms are not in the truss, and the log names
+  them. On a ring solved as one, each step's `K_truss` is the mean over its images in the other
+  copies, so the copies are modelled alike (the built copies are not exact images; unaveraged,
+  the ring report's gradient asymmetry read up to 2.4e-3). `twist_scale` = 0.035 is the uniform
+  stiffness used only with the complement off, and the complement needs the one-turn read
+  (`twist_axis = "one_turn"`; the midpoint read is refused).
+
+On the 100-bp duplex the truss median is 1090 pN·nm/rad², the same from every source. Seven
+sources (the drawing, two imports, the regularised drawing and three scattered drawings) at 40,
+60, 100 and 160 bp, 298 K, all converged: S 345-369 pN, Lp 59.1-62.0 nm, C 99.5-101.0 nm,
+D 10.5-12.2. `K*` = 1120 and 1170 give C about 97.6 and
+103.3 nm.
+
 ### Axis curvature (`solve/curvature.rs`)
 
 Every truss constraint is local to a base-pair step. Four points with six fixed distances are

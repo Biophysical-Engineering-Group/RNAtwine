@@ -1988,6 +1988,10 @@ fn ring_scan_cmd(
                     "ring {:>3}          E {:.6} pN·nm, {}, KL {}/{}, start {}, {:.0} s",
                     r.size, r.energy, r.termination, r.formed.0, r.formed.1, r.ring_start, r.wall_s
                 );
+                println!(
+                    "         flipped steps {} of {} stacked step(s) changed handedness from the build",
+                    r.flipped.0, r.flipped.1
+                );
             })?;
             if let Some(p) = csv {
                 std::fs::write(p, ring_scan::ring_csv(&rows))
@@ -3411,6 +3415,12 @@ fn print_assembly_extras(st: &rnatwine_core::pipeline::AssemblyState) {
             st.n_xo_bend_natural
         );
     }
+    if let Some(s) = &st.rise_summary {
+        println!("helix rise        {s}");
+    }
+    if let Some(s) = &st.twist_complement {
+        println!("twist complement  {s}");
+    }
     if st.n_axis_bend > 0 {
         use rnatwine_core::solve::axisbend as abm;
         use rnatwine_core::solve::curvature as cvm2;
@@ -3922,8 +3932,9 @@ fn print_report(name: &str, r: &RelaxationReport, strands: &Strands, build_s: f6
     println!();
     println!("energy            {:.6}", r.energy_final);
     println!(
-        "termination       {}{}{}",
+        "termination       {}{}{}{}",
         r.termination_label(),
+        r.decrement_fragment(),
         grad_stop_fragment(r.termination.as_str(), r.grad_inf_pn),
         termination_caveat(r.termination.as_str(), r.stalled)
     );

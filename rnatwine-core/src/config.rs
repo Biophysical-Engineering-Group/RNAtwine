@@ -182,10 +182,25 @@ pub struct Flags {
     pub plain_maxiter: usize,
     /// Propeller scale.
     pub propeller_scale: f64,
-    /// Twist scale.
+    /// Twist scale: the twist term's uniform stiffness, `K_TWIST_ONE_TURN * twist_scale`, wherever
+    /// the per-step torsional complement (`twist_complement_k`) is off. 0.035 (R14).
     pub twist_scale: f64,
     /// Which chord the twist observable rotates about; `OneTurn` is the adopted one.
     pub twist_axis: crate::solve::twist::TwistAxis,
+    /// Rise stiffness of each twist-restrained helix step, pN/nm, on the twist term's own chord
+    /// ([`crate::solve::twist::TwistTerm::k_h`]). 850 (R14); 0 turns the rise part off.
+    pub helix_rise_k: f64,
+    /// Rise-twist coupling of each twist-restrained helix step, pN/rad
+    /// ([`crate::solve::twist::TwistTerm::k_hw`]). 45 (R14).
+    pub helix_rise_twist_k: f64,
+    /// Multiplier on the axis-bend stiffness ([`crate::solve::axisbend::K_AXIS_BEND`]), i.e. on
+    /// the persistence length the term adds. 1.13 (R14).
+    pub axis_bend_lp_scale: f64,
+    /// Per-step torsional complement `K*`, pN*nm/rad^2: each twist step's stiffness becomes
+    /// `max(0, K* - K_truss)`, `K_truss` the bonded truss's own stiffness against that step's
+    /// twist on the noise-free reference geometry (`pipeline::twist_complement`). 1145 (R14);
+    /// 0 turns it off, leaving the uniform `twist_scale`.
+    pub twist_complement_k: f64,
     /// Which KL template family to build; `Motif` is the adopted one.
     /// Every family changes the result, so a departure must be set explicitly.
     pub kl_template_source: crate::model::build::TemplateChoice,
@@ -292,8 +307,12 @@ impl Default for Flags {
             kl_stem_k: None,
             plain_maxiter: crate::solve::lbfgs::MAXITER,
             propeller_scale: crate::units::PROPELLER_SCALE,
-            twist_scale: 1.0,
+            twist_scale: 0.035,
             twist_axis: crate::solve::twist::TwistAxis::OneTurn,
+            helix_rise_k: 850.0,
+            helix_rise_twist_k: 45.0,
+            axis_bend_lp_scale: 1.13,
+            twist_complement_k: 1145.0,
             // The deposited motif is the KL geometry authority: loop cage, weld cage,
             // register template and formed test all come from the same coordinates.
             kl_template_source: crate::model::build::TemplateChoice::Motif,
@@ -868,8 +887,66 @@ pub static FLAGS: &[FlagSpec] = &[
         name: "twist_scale",
         get: |f| FlagValue::Float(f.twist_scale),
         set: |f, v| v.float().map(|x| f.twist_scale = x),
-        help: "TwistTerm scale",
-        note: None,
+        help: "TwistTerm scale (uniform stiffness where twist_complement_k is 0)",
+        note: Some(
+            "0.035 (R14). With twist_complement_k > 0 (the default) each step's stiffness is the \
+             complement's max(0, K* - K_truss) instead, whatever twist_scale is (it must stay \
+             positive).",
+        ),
+    },
+    FlagSpec {
+        name: "helix_rise_k",
+        get: |f| FlagValue::Float(f.helix_rise_k),
+        set: |f, v| v.float().map(|x| f.helix_rise_k = x),
+        help: "solve::twist::TwistTerm — rise stiffness of each twist-restrained step, pN/nm",
+        note: Some(
+            "850 (R14); 0 with helix_rise_twist_k = 0 turns the rise part off. Per step E = k_h/2 dh^2 + k_hw dh dw + \
+             k_w/2 dw^2, k_w the twist term's own stiffness, the rise rested at the built value. \
+             On a stack of RISE_STENCIL_BP (18) bp or more the rise is read on three one-turn \
+             chords half a turn apart, weighted so the bp-midpoint offsets cancel and a bend does \
+             not read as rise; a shorter stack reads its twist chord's length over the steps it \
+             spans. A step whose built rise is more than RISE_HELICAL_TOL (20%) off the ideal \
+             duplex's read keeps its twist part alone; the run log counts them.",
+        ),
+    },
+    FlagSpec {
+        name: "helix_rise_twist_k",
+        get: |f| FlagValue::Float(f.helix_rise_twist_k),
+        set: |f, v| v.float().map(|x| f.helix_rise_twist_k = x),
+        help: "solve::twist::TwistTerm — rise-twist coupling of each twist-restrained step, pN/rad",
+        note: Some(
+            "45 (R14). The cross term k_hw dh dw of helix_rise_k's quadratic; positive k_hw makes an \
+             overwound step shorter. The step's quadratic is positive definite only while \
+             k_hw^2 < helix_rise_k * k_w.",
+        ),
+    },
+    FlagSpec {
+        name: "axis_bend_lp_scale",
+        get: |f| FlagValue::Float(f.axis_bend_lp_scale),
+        set: |f, v| v.float().map(|x| f.axis_bend_lp_scale = x),
+        help: "solve::axisbend — multiplier on K_AXIS_BEND (the persistence length the term adds)",
+        note: Some(
+            "1.13 (R14). Scales the 38.9 nm (AXIS_BEND_LP_NM) the term adds; the ramp stages \
+             scale from the scaled value.",
+        ),
+    },
+    FlagSpec {
+        name: "twist_complement_k",
+        get: |f| FlagValue::Float(f.twist_complement_k),
+        set: |f, v| v.float().map(|x| f.twist_complement_k = x),
+        help: "solve::twist::TwistTerm — per-step torsional complement K* (pN*nm/rad^2; 0 off)",
+        note: Some(
+            "1145 (R14), fitted on the duplex set (C 100 nm at 298 K on all seven sources); 0 \
+             turns it off. Each twist step's stiffness becomes max(0, K* - K_truss), K_truss = \
+             1/(b' H^-1 b): b the step's twist-read gradient, H the material Hessian J'KJ of the \
+             bonded truss (every stretch edge and bend triple, topology and stiffness as built) on \
+             the reference geometry (each stack's ideal duplex superposed on its built sites, the \
+             truss rested there), ridged 1e-4 pN/nm, pivots floored at 1e-4. On a stack under 8 \
+             bp the target is K* over the read's gain squared; on a ring solved as one, K_truss \
+             is averaged over each step's images in the other copies. Needs twist_axis = \
+             \"one_turn\". The run log prints the distribution and the terms the truss leaves \
+             out.",
+        ),
     },
     FlagSpec {
         name: "twist_axis",
@@ -1258,6 +1335,51 @@ impl Flags {
                  junctions unrestrained or pushing the wrong way",
                 self.clasp_scale
             )));
+        }
+        if !(self.helix_rise_k >= 0.0 && self.helix_rise_k.is_finite()) {
+            return Err(Error::Inconsistent(format!(
+                "helix_rise_k = {} must be 0 (off) or a finite positive stiffness in pN/nm",
+                self.helix_rise_k
+            )));
+        }
+        if !self.helix_rise_twist_k.is_finite()
+            || (self.helix_rise_twist_k != 0.0 && self.helix_rise_k <= 0.0)
+        {
+            return Err(Error::Inconsistent(format!(
+                "helix_rise_twist_k = {} needs a finite value and helix_rise_k > 0: a rise-twist \
+                 coupling without a rise stiffness is unbounded below (to turn the rise part off, \
+                 set helix_rise_twist_k = 0 as well)",
+                self.helix_rise_twist_k
+            )));
+        }
+        if !(self.axis_bend_lp_scale > 0.0 && self.axis_bend_lp_scale.is_finite()) {
+            return Err(Error::Inconsistent(format!(
+                "axis_bend_lp_scale = {} must be a finite positive multiplier (axis_bend = false \
+                 turns the term off)",
+                self.axis_bend_lp_scale
+            )));
+        }
+        if !(self.twist_complement_k >= 0.0 && self.twist_complement_k.is_finite()) {
+            return Err(Error::Inconsistent(format!(
+                "twist_complement_k = {} must be 0 (off) or a finite positive K* in pN*nm/rad^2",
+                self.twist_complement_k
+            )));
+        }
+        if self.twist_complement_k > 0.0 && self.twist_scale <= 0.0 {
+            return Err(Error::Inconsistent(
+                "twist_complement_k needs twist_scale > 0: the complement is carried on the twist \
+                 term's per-step factors"
+                    .into(),
+            ));
+        }
+        if self.twist_complement_k > 0.0
+            && self.twist_axis != crate::solve::twist::TwistAxis::OneTurn
+        {
+            return Err(Error::Inconsistent(
+                "twist_complement_k needs twist_axis = \"one_turn\": K* is calibrated on the \
+                 one-turn read, and the midpoint read has no per-step factors to carry it"
+                    .into(),
+            ));
         }
         if let Some(d) = self.assembly_facing_offset_nm {
             if !(d > 0.0 && d.is_finite()) {
@@ -1798,9 +1920,9 @@ impl Flags {
 impl Flags {
     /// Renders as a `[flags]` TOML table, the inverse of [`Flags::from_toml`].
     ///
-    /// Emits every [`FLAGS`] entry, including defaults, so a saved run reloads
-    /// with the exact config it was solved under. Reading and writing walk the
-    /// one table, so a flag cannot parse without also serialising.
+    /// Emits every [`FLAGS`] entry, including defaults, so a saved run reloads with the exact
+    /// config it was solved under. Reading
+    /// and writing walk the one table, so a flag cannot parse without also serialising.
     #[must_use]
     pub fn to_toml_table(&self) -> toml::Table {
         let mut t = toml::Table::new();

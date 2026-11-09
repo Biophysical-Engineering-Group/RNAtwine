@@ -5,6 +5,14 @@
 //! (`OneTurn`, adopted, [`K_TWIST_ONE_TURN`], floor [`MIN_ONE_TURN_BP`]) or about the step's
 //! own midpoint chord (`Midpoint`, legacy, [`K_TWIST`]).
 //!
+//! Each step also carries its rise (refactor step R14; off with `helix_rise_k` and
+//! `helix_rise_twist_k` both 0), rested at the built value:
+//! `E = k_w/2 dw^2 + k_h/2 dh^2 + k_hw dh dw` ([`TwistTerm::k_h`],
+//! [`TwistTerm::k_hw`]). On a stack of [`RISE_STENCIL_BP`] or more the rise is read on three
+//! one-turn chords half a turn apart ([`rise_stencil`], [`stencil_rise`]), weighted so the 0.57 nm
+//! bp-midpoint offsets cancel and a bend does not read as rise; a shorter stack reads its twist
+//! chord's length over the steps it spans.
+//!
 //! Long-form notes: docs/term_reference.md
 
 use crate::geom::{norm, sub, Positions, Vec3};
@@ -316,6 +324,60 @@ pub fn one_turn_chord(k: usize, n: usize) -> (usize, usize) {
     }
 }
 
+/// Weight of the step's own one-turn chord in the offset-cancelling rise read; the two chords
+/// 5 and 6 steps on share the rest equally. `cos(d/2) / (1 + cos(d/2))` at the A-form twist
+/// `d = 32.73 deg`: the 5- and 6-step chords' bp-midpoint offsets sit 163.6 and 196.4 deg round
+/// the axis from the first chord's and sum to `-2 cos(d/2)` of it, so the weighted offsets
+/// cancel and a bend's first-order stretch of an off-axis chord drops out of the read.
+pub const RISE_CANCEL_ALPHA: f64 = 0.4897;
+
+/// Largest relative difference between a step's built rise read and the same read on the
+/// ideal A-form duplex for the rise part to restrain it (refactor step R14). Built
+/// reads are bimodal: helical ones within 2-15% of ideal (drawn, imported, short-stack chords),
+/// and one-turn chords on stacks merged across a seam drawn with a gap, +40% to +880%.
+pub const RISE_HELICAL_TOL: f64 = 0.2;
+
+/// Shortest stack read on the offset-cancelling stencil, bp: three one-turn chords, the last
+/// starting 6 steps on, span 17 steps. A shorter stack reads its twist chord's length.
+pub const RISE_STENCIL_BP: usize = ONE_TURN_STEPS + 7;
+
+/// Pair indices of the offset-cancelling rise read for step `k` of an `n`-bp stack:
+/// `[lo0, hi0, lo1, hi1, lo2, hi2]` for the chords `(i, i+11)`, `(i+5, i+16)`, `(i+6, i+17)`,
+/// the 17-step stencil centred on step `k`'s one-turn chord and shifted inside the stack;
+/// `None` below [`RISE_STENCIL_BP`].
+#[must_use]
+pub fn rise_stencil(k: usize, n: usize) -> Option<[usize; 6]> {
+    if n < RISE_STENCIL_BP {
+        return None;
+    }
+    let (lo, _) = one_turn_chord(k, n);
+    let i = lo.saturating_sub(3).min(n - RISE_STENCIL_BP);
+    let t = ONE_TURN_STEPS;
+    Some([i, i + t, i + 5, i + 5 + t, i + 6, i + 6 + t])
+}
+
+/// Offset-cancelling rise read on the stencil's three chords ([`rise_stencil`], as pairs):
+/// `(alpha |u0| + (1 - alpha)/2 (|u1| + |u2|)) / 11`, nm, `alpha` [`RISE_CANCEL_ALPHA`], and
+/// `(site, d(rise)/d(site))` for the twelve chord-end sites.
+#[must_use]
+pub fn stencil_rise(pos: &Positions, st: &[(usize, usize); 6]) -> (f64, [(usize, Vec3); 12]) {
+    let side = 0.5 * (1.0 - RISE_CANCEL_ALPHA);
+    let w = [RISE_CANCEL_ALPHA, side, side];
+    #[allow(clippy::cast_precision_loss)]
+    let span = ONE_TURN_STEPS as f64;
+    let mut h = 0.0;
+    let mut slots = [(0usize, [0.0; 3]); 12];
+    for c in 0..3 {
+        let (lo, hi) = (st[2 * c], st[2 * c + 1]);
+        let (r, d) = chord_rise(pos.row(lo.0), pos.row(lo.1), pos.row(hi.0), pos.row(hi.1), span);
+        h += w[c] * r;
+        for (s, (&nt, dv)) in [lo.0, lo.1, hi.0, hi.1].iter().zip(d).enumerate() {
+            slots[4 * c + s] = (nt, scale(dv, w[c]));
+        }
+    }
+    (h, slots)
+}
+
 /// Base-pair steps to restrain about the one-turn chord: as [`twist_steps`], floor
 /// [`MIN_SHORT_STACK_BP`]; a stack shorter than [`MIN_ONE_TURN_BP`] measures about its
 /// whole-stack chord. `exclude_pairs` applies to the rung pairs, not the chord ends.
@@ -335,6 +397,23 @@ pub fn one_turn_steps_with_len(
     exclude_pairs: &[(usize, usize)],
     min_bp: usize,
 ) -> Vec<(ChordStep, usize)> {
+    one_turn_steps_with_stencil(segments, exclude_pairs, min_bp)
+        .into_iter()
+        .map(|(s, n, _)| (s, n))
+        .collect()
+}
+
+/// The offset-cancelling rise stencil of one step, as pairs ([`rise_stencil`]).
+pub type RiseStencil = [(usize, usize); 6];
+
+/// [`one_turn_steps_with_len`] with each step's rise stencil ([`rise_stencil`]; `None` on a
+/// stack shorter than [`RISE_STENCIL_BP`]).
+#[must_use]
+pub fn one_turn_steps_with_stencil(
+    segments: &[Vec<(usize, usize)>],
+    exclude_pairs: &[(usize, usize)],
+    min_bp: usize,
+) -> Vec<(ChordStep, usize, Option<RiseStencil>)> {
     let ex: std::collections::HashSet<(usize, usize)> =
         exclude_pairs.iter().map(|&(i, j)| (i.min(j), i.max(j))).collect();
     let mut out = Vec::new();
@@ -349,7 +428,8 @@ pub fn one_turn_steps_with_len(
                 continue;
             }
             let (lo, hi) = one_turn_chord(k, seg.len());
-            out.push((((a1, b1, a2, b2), seg[lo], seg[hi]), seg.len()));
+            let st = rise_stencil(k, seg.len()).map(|ix| ix.map(|i| seg[i]));
+            out.push((((a1, b1, a2, b2), seg[lo], seg[hi]), seg.len(), st));
         }
     }
     out
@@ -389,6 +469,45 @@ pub struct TwistTerm {
     /// Per-step stiffness factor: `1 / gain^2` of the observable for the step's stack
     /// ([`short_stack_gain`]); all 1.0 under [`TwistAxis::Midpoint`].
     pub k_scale: Vec<f64>,
+    /// Rise stiffness, pN/nm: `k_h/2 (h - h0)^2` per step, `h` the offset-cancelling read on
+    /// the step's [`Self::rise_stencil`], or without one the chord's length over the steps it
+    /// spans ([`Self::span`]). 0 (off) unless `helix_rise_k` is set.
+    pub k_h: f64,
+    /// Rise-twist coupling, pN/rad: `k_hw (h - h0) (phi - phi0)` per step. 0 (off) unless
+    /// `helix_rise_twist_k` is set.
+    pub k_hw: f64,
+    /// Built rise per step, nm (read as [`Self::k_h`]'s `h`).
+    pub h0: Vec<f64>,
+    /// Steps each step's chord spans: 1 under [`TwistAxis::Midpoint`], `hi - lo` under
+    /// [`TwistAxis::OneTurn`].
+    pub span: Vec<f64>,
+    /// Per step, the offset-cancelling rise stencil ([`rise_stencil`]) its rise is read on, or
+    /// `None` to read the twist chord's length over [`Self::span`] (a stack shorter than
+    /// [`RISE_STENCIL_BP`], or [`TwistAxis::Midpoint`]).
+    pub rise_stencil: Vec<Option<RiseStencil>>,
+    /// Per step, whether the rise part restrains it (all `true` as built). The pipeline turns it
+    /// off on a step whose rise read leaves one cWW segment (across a seam or a joint), where
+    /// the chord is not a helix rise.
+    pub rise_on: Vec<bool>,
+    /// Steps whose rise part the pipeline's helical gate turned off ([`RISE_HELICAL_TOL`]).
+    /// Never silent: the run log and its provenance print it ([`Self::rise_summary`]).
+    pub rise_masked: usize,
+    /// Motif re-rests that kept a step's incoming rise rest because its rise read reaches past
+    /// the motif. Printed with [`Self::rise_masked`].
+    pub rise_motif_kept: usize,
+}
+
+/// Rise read on a chord between pair midpoints `lo` and `hi`, `span` steps apart: `|u| / span`,
+/// and `d(rise)/d(site)` for `(lo_a, lo_b, hi_a, hi_b)`. Zero gradient on a collapsed chord.
+#[must_use]
+pub fn chord_rise(lo_a: Vec3, lo_b: Vec3, hi_a: Vec3, hi_b: Vec3, span: f64) -> (f64, [Vec3; 4]) {
+    let u = midpoint_chord(lo_a, lo_b, hi_a, hi_b);
+    let un = norm(u);
+    if un == 0.0 {
+        return (0.0, [[0.0; 3]; 4]);
+    }
+    let d = scale(u, 0.5 / (un * span));
+    (un / span, [scale(d, -1.0), scale(d, -1.0), d, d])
 }
 
 impl TwistTerm {
@@ -405,7 +524,8 @@ impl TwistTerm {
     ) -> Self {
         let steps = twist_steps(segments, exclude_pairs, min_bp);
         let phi0 = steps.iter().map(|&s| phi_and_grad(pos_built, s).phi).collect();
-        Self {
+        let n = steps.len();
+        let mut t = Self {
             steps,
             k: k * scale_factor,
             phi0,
@@ -414,7 +534,19 @@ impl TwistTerm {
             axis: TwistAxis::Midpoint,
             chords: Vec::new(),
             k_scale: Vec::new(),
+            k_h: 0.0,
+            k_hw: 0.0,
+            h0: vec![0.0; n],
+            span: vec![1.0; n],
+            rise_stencil: vec![None; n],
+            rise_on: vec![true; n],
+            rise_masked: 0,
+            rise_motif_kept: 0,
+        };
+        for i in 0..n {
+            t.h0[i] = t.step_rise(pos_built, i);
         }
+        t
     }
 
     /// Build from the built geometry about the chosen chord; `k` is that observable's stiffness
@@ -442,15 +574,22 @@ impl TwistTerm {
                 under_penalty,
             ),
             TwistAxis::OneTurn => {
-                let with_len = one_turn_steps_with_len(segments, exclude_pairs, min_bp);
-                let phi0 = with_len
+                let with_st = one_turn_steps_with_stencil(segments, exclude_pairs, min_bp);
+                let phi0 = with_st
                     .iter()
-                    .map(|&(s, _)| phi_and_grad_one_turn(pos_built, s).phi)
+                    .map(|&(s, _, _)| phi_and_grad_one_turn(pos_built, s).phi)
                     .collect();
-                let steps = with_len.iter().map(|&((s, _, _), _)| s).collect();
-                let chords = with_len.iter().map(|&((_, lo, hi), _)| (lo, hi)).collect();
-                let k_scale = with_len.iter().map(|&(_, n)| short_stack_gain(n).powi(-2)).collect();
-                Self {
+                let steps = with_st.iter().map(|&((s, _, _), _, _)| s).collect();
+                let chords = with_st.iter().map(|&((_, lo, hi), _, _)| (lo, hi)).collect();
+                let k_scale =
+                    with_st.iter().map(|&(_, n, _)| short_stack_gain(n).powi(-2)).collect();
+                let rise_stencil = with_st.iter().map(|&(_, _, st)| st).collect();
+                // `one_turn_chord`: `hi - lo` is a turn, or the whole stack when shorter.
+                #[allow(clippy::cast_precision_loss)]
+                let span: Vec<f64> =
+                    with_st.iter().map(|&(_, n, _)| ONE_TURN_STEPS.min(n - 1) as f64).collect();
+                let m = span.len();
+                let mut t = Self {
                     steps,
                     k: k * scale_factor,
                     phi0,
@@ -459,7 +598,19 @@ impl TwistTerm {
                     axis,
                     chords,
                     k_scale,
+                    k_h: 0.0,
+                    k_hw: 0.0,
+                    h0: vec![0.0; m],
+                    span,
+                    rise_stencil,
+                    rise_on: vec![true; m],
+                    rise_masked: 0,
+                    rise_motif_kept: 0,
+                };
+                for i in 0..m {
+                    t.h0[i] = t.step_rise(pos_built, i);
                 }
+                t
             }
         }
     }
@@ -471,6 +622,143 @@ impl TwistTerm {
         self.phi0.extend(other.phi0);
         self.chords.extend(other.chords);
         self.k_scale.extend(other.k_scale);
+        self.h0.extend(other.h0);
+        self.span.extend(other.span);
+        self.rise_stencil.extend(other.rise_stencil);
+        self.rise_on.extend(other.rise_on);
+        self.rise_masked += other.rise_masked;
+        self.rise_motif_kept += other.rise_motif_kept;
+    }
+
+    /// One line on the rise part for the run log and the provenance, `None` while it is off:
+    /// how many steps carry it, on the stencil and on the chord fallback, how many the helical
+    /// gate masked and how many motif re-rests kept the incoming rise rest.
+    #[must_use]
+    pub fn rise_summary(&self) -> Option<String> {
+        if !self.has_rise() {
+            return None;
+        }
+        let on: Vec<usize> = (0..self.len()).filter(|&i| self.step_has_rise(i)).collect();
+        let st = on.iter().filter(|&&i| matches!(self.rise_stencil.get(i), Some(Some(_)))).count();
+        let s = format!(
+            "{} of {} twist step(s) carry the rise part ({} on the offset-cancelling stencil, {} on \
+             the chord fallback); {} masked by the helical gate (built rest more than {:.0}% off \
+             the ideal read); {} motif re-rest(s) kept the incoming rise rest",
+            on.len(),
+            self.len(),
+            st,
+            on.len() - st,
+            self.rise_masked,
+            100.0 * RISE_HELICAL_TOL,
+            self.rise_motif_kept
+        );
+        Some(s)
+    }
+
+    /// Rest step `idx` on `pos` instead of the coordinates it was built on: its twist and its
+    /// rise (a caged motif's template rows).
+    pub fn rest_on(&mut self, idx: usize, pos: &Positions) {
+        self.phi0[idx] = self.step_phi(pos, idx);
+        self.h0[idx] = self.step_rise(pos, idx);
+    }
+
+    /// The chord step `idx` reads its twist about, as its end pairs.
+    fn chord_ends(&self, idx: usize) -> ((usize, usize), (usize, usize)) {
+        match self.axis {
+            TwistAxis::Midpoint => {
+                let (a1, b1, a2, b2) = self.steps[idx];
+                ((a1, b1), (a2, b2))
+            }
+            TwistAxis::OneTurn => self.chords[idx],
+        }
+    }
+
+    /// Rise of step `idx`, nm: the offset-cancelling read on its stencil, or (no stencil) its
+    /// chord's length over [`Self::span`].
+    #[must_use]
+    pub fn step_rise(&self, pos: &Positions, idx: usize) -> f64 {
+        self.rise_read(pos, idx).0
+    }
+
+    /// Rise of step `idx` and `(site, d(rise)/d(site))` slots; `n` slots are valid (12 on a
+    /// stencil, 4 on a chord).
+    fn rise_read(&self, pos: &Positions, idx: usize) -> (f64, [(usize, Vec3); 12], usize) {
+        if let Some(Some(st)) = self.rise_stencil.get(idx) {
+            let (h, slots) = stencil_rise(pos, st);
+            return (h, slots, 12);
+        }
+        let ((la, lb), (ha, hb)) = self.chord_ends(idx);
+        let span = self.span.get(idx).copied().unwrap_or(1.0);
+        let (h, d) = chord_rise(pos.row(la), pos.row(lb), pos.row(ha), pos.row(hb), span);
+        let mut slots = [(0usize, [0.0; 3]); 12];
+        for (k, (&nt, dv)) in [la, lb, ha, hb].iter().zip(d).enumerate() {
+            slots[k] = (nt, dv);
+        }
+        (h, slots, 4)
+    }
+
+    /// The base pairs step `idx`'s rise read touches: its rise stencil's pairs, or (no stencil)
+    /// its chord ends.
+    #[must_use]
+    pub fn rise_pairs(&self, idx: usize) -> Vec<(usize, usize)> {
+        if let Some(Some(st)) = self.rise_stencil.get(idx) {
+            return st.to_vec();
+        }
+        let (lo, hi) = self.chord_ends(idx);
+        vec![lo, hi]
+    }
+
+    /// Whether step `idx` carries the rise part: it is on ([`Self::has_rise`]) and the step's
+    /// read is not masked off ([`Self::rise_on`]).
+    #[must_use]
+    pub fn step_has_rise(&self, idx: usize) -> bool {
+        self.has_rise() && self.rise_on.get(idx).copied().unwrap_or(true)
+    }
+
+    /// Every base pair step `idx`'s twist and rise reads touch: its two rung pairs, its chord
+    /// ends and its rise stencil's pairs.
+    #[must_use]
+    pub fn read_pairs(&self, idx: usize) -> Vec<(usize, usize)> {
+        let (a1, b1, a2, b2) = self.steps[idx];
+        let mut out = vec![(a1, b1), (a2, b2)];
+        if self.axis == TwistAxis::OneTurn {
+            let (lo, hi) = self.chords[idx];
+            out.extend([lo, hi]);
+        }
+        if let Some(Some(st)) = self.rise_stencil.get(idx) {
+            out.extend(st.iter().copied());
+        }
+        out
+    }
+
+    /// Whether the rise part is on.
+    #[must_use]
+    pub fn has_rise(&self) -> bool {
+        self.k_h != 0.0 || self.k_hw != 0.0
+    }
+
+    /// Energy of the rise part alone (`k_h/2 dh^2 + k_hw dh dw`, weighted as the step is), for
+    /// reports; 0 when it is off.
+    #[must_use]
+    pub fn rise_energy(&self, pos: &Positions) -> f64 {
+        if !self.has_rise() {
+            return 0.0;
+        }
+        let mut e = 0.0;
+        for idx in 0..self.steps.len() {
+            let (phi, weight, _, _) = self.step_phi_grad(pos, idx);
+            if weight == 0.0 {
+                continue;
+            }
+            if !self.step_has_rise(idx) {
+                continue;
+            }
+            let raw = phi - self.phi0[idx];
+            let d = raw.sin().atan2(raw.cos());
+            let dh = self.step_rise(pos, idx) - self.h0[idx];
+            e += weight * (0.5 * self.k_h * dh * dh + self.k_hw * dh * d);
+        }
+        e
     }
 
     /// Twist read of step `idx`: its angle, its weight, and `(site, d(phi)/d(site),
@@ -608,6 +896,9 @@ impl TwistTerm {
         if self.steps.is_empty() {
             return 0.0;
         }
+        if self.has_rise() {
+            return self.accumulate_with_rise(pos, g);
+        }
         let mut e = 0.0;
         for idx in 0..self.steps.len() {
             let (phi, weight, slots, n) = self.step_phi_grad(pos, idx);
@@ -645,6 +936,57 @@ impl TwistTerm {
     }
 }
 
+impl TwistTerm {
+    /// [`Self::accumulate`] with the rise part on: per step
+    /// `E = k_w/2 d^2 + k_h/2 dh^2 + k_hw dh d`, `d` the wrapped twist deviation, priced under
+    /// the twist read's weight like the twist alone (`w E + (1 - w) e_max`).
+    fn accumulate_with_rise(&self, pos: &Positions, g: &mut [f64]) -> f64 {
+        let mut e = 0.0;
+        for idx in 0..self.steps.len() {
+            let (phi, weight, slots, n) = self.step_phi_grad(pos, idx);
+            if weight == 0.0 {
+                e += self.e_max(idx);
+                continue;
+            }
+            let raw = phi - self.phi0[idx];
+            let d = raw.sin().atan2(raw.cos());
+            let (e_tw, de) = self.step_energy(idx, d);
+            let (dh, dh_slots, n_h) = if self.step_has_rise(idx) {
+                let (h, sl, n) = self.rise_read(pos, idx);
+                (h - self.h0[idx], sl, n)
+            } else {
+                (0.0, [(0usize, [0.0; 3]); 12], 0)
+            };
+            let e_step = e_tw + 0.5 * self.k_h * dh * dh + self.k_hw * dh * d;
+            // dE/dphi and dE/dh
+            let c_phi = de * d.signum() + self.k_hw * dh;
+            let c_h = self.k_h * dh + self.k_hw * d;
+            let (wf, de_dw) = if weight == 1.0 {
+                (1.0, 0.0)
+            } else {
+                let e_max = self.e_max(idx);
+                (weight, e_step - e_max)
+            };
+            e += if weight == 1.0 {
+                e_step
+            } else {
+                weight * e_step + (1.0 - weight) * self.e_max(idx)
+            };
+            for &(nt, dphi, dw) in &slots[..n] {
+                for c in 0..3 {
+                    g[nt * 3 + c] += wf * c_phi * dphi[c] + de_dw * dw[c];
+                }
+            }
+            for &(nt, dv) in &dh_slots[..n_h] {
+                for c in 0..3 {
+                    g[nt * 3 + c] += wf * c_h * dv[c];
+                }
+            }
+        }
+        e
+    }
+}
+
 impl crate::solve::Term for TwistTerm {
     fn name(&self) -> &'static str {
         "twist"
@@ -661,12 +1003,170 @@ impl crate::solve::Term for TwistTerm {
                 let (lo, hi) = self.chords[idx];
                 g.extend([lo.0, lo.1, hi.0, hi.1]);
             }
+            if self.step_has_rise(idx) {
+                if let Some(Some(st)) = self.rise_stencil.get(idx) {
+                    g.extend(st.iter().flat_map(|&(a, b)| [a, b]));
+                }
+            }
             out.push(g);
         }
     }
 
     fn box_clone(&self) -> Box<dyn crate::solve::Term> {
         Box::new(self.clone())
+    }
+}
+
+/// The per-step torsional complement's ridge on the network Hessian's diagonal, pN/nm: the
+/// rigid-body modes' eigenvalue in the solve. A step's twist read is invariant under rigid
+/// motions, so its gradient has no component along them and the ridge does not enter its
+/// compliance; along a floppy mode of the network it caps the compliance at `|b.v|^2 / ridge`,
+/// which reads as no torsional hold (a full complement).
+pub const COMPLEMENT_RIDGE: f64 = 1e-4;
+
+/// Pivot floor of the complement's factorization: a pivot `d` becomes `max(|d|, floor)`, so a
+/// direction the built geometry holds under tension (a negative curvature) counts at `|d|`.
+pub const COMPLEMENT_PIVOT_FLOOR: f64 = 1e-4;
+
+/// A step counts as at the full `K*` when the network holds less than this share of it.
+pub const COMPLEMENT_FULL_SHARE: f64 = 0.01;
+
+/// The per-step torsional complement's distribution, for the run log.
+#[derive(Debug, Clone, Default)]
+pub struct ComplementStats {
+    /// `K*`, pN*nm/rad^2.
+    pub k_star: f64,
+    /// Steps complemented.
+    pub n: usize,
+    /// `k_tw` min, median, max, pN*nm/rad^2.
+    pub k_min: f64,
+    pub k_median: f64,
+    pub k_max: f64,
+    /// Steps at the full `K*` (the network holds under [`COMPLEMENT_FULL_SHARE`] of it), and at 0
+    /// (the network alone holds `K*` or more).
+    pub n_full: usize,
+    pub n_zero: usize,
+    /// Median of the network's own stiffness `K_truss` (a step's share of its stack's series
+    /// compliance, inverted), pN*nm/rad^2; and of the step-local `1 / (b' H^-1 b)`.
+    pub truss_median: f64,
+    /// Pivots of the truss factorization that were negative (0 for a PSD truss) and floored.
+    pub n_negative_pivots: usize,
+    pub n_floored: usize,
+    /// The model's terms the truss leaves out.
+    pub outside: Vec<String>,
+    /// On a ring solved as one: its copies, and the largest spread of `K_truss` over a step's
+    /// images before they were averaged (max - min over the mean).
+    pub copies_alike: Option<(usize, f64)>,
+    /// Wall time of the Hessian, factorization and solves, s.
+    pub seconds: f64,
+}
+
+impl ComplementStats {
+    /// The run log's line.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "K* {:.1} pN·nm/rad² on {} step(s): k_tw min/median/max {:.1}/{:.1}/{:.1}, {} at the full \
+             K* (truss < {:.0}%), {} at 0; truss K_truss median {:.1}; {:.2} s (truss J'KJ on the \
+             stacks' ideal duplexes superposed on the built geometry, ridge {:.0e} pN/nm, pivot \
+             floor {:.0e}: {} negative, {} floored; not in the truss: {}){}",
+            self.k_star,
+            self.n,
+            self.k_min,
+            self.k_median,
+            self.k_max,
+            self.n_full,
+            COMPLEMENT_FULL_SHARE * 100.0,
+            self.n_zero,
+            self.truss_median,
+            self.seconds,
+            COMPLEMENT_RIDGE,
+            COMPLEMENT_PIVOT_FLOOR,
+            self.n_negative_pivots,
+            self.n_floored,
+            if self.outside.is_empty() { "none".to_string() } else { self.outside.join(", ") },
+            self.copies_alike.map_or_else(String::new, |(n, s)| format!(
+                "; K_truss averaged over each step's images in the ring's {n} copies (largest \
+                 spread {:.2}%)",
+                100.0 * s
+            ))
+        )
+    }
+}
+
+fn median(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    s[s.len() / 2]
+}
+
+impl TwistTerm {
+    /// Step `idx`'s twist-read gradient at `pos` as `(site, d(phi)/d(site))`, one entry per site.
+    #[must_use]
+    pub fn phi_gradient_sparse(&self, pos: &Positions, idx: usize) -> Vec<(usize, Vec3)> {
+        let (_, _, slots, n) = self.step_phi_grad(pos, idx);
+        let mut out: Vec<(usize, Vec3)> = Vec::with_capacity(n);
+        for &(nt, d, _) in &slots[..n] {
+            if let Some(e) = out.iter_mut().find(|(s, _)| *s == nt) {
+                for c in 0..3 {
+                    e.1[c] += d[c];
+                }
+            } else {
+                out.push((nt, d));
+            }
+        }
+        out
+    }
+
+    /// Give step `i` the twist stiffness `max(0, k_star g_i^-2 - k_truss[i])` through its
+    /// per-step factor (the under-twist penalty still applies on top); the distribution, without
+    /// timing. `k_star` is a stiffness against true helical twist and `k_truss[i]` one against
+    /// the step's read, which on a stack shorter than [`MIN_ONE_TURN_BP`] has the gain
+    /// `g_i` = [`short_stack_gain`] against it; the factor the term was built with, `g_i^-2`,
+    /// carries `k_star` onto the read.
+    ///
+    /// # Panics
+    /// If `k_truss` is not one value per step, the term's `k` is not positive, or the term is
+    /// not on the one-turn observable (the only one built with per-step factors).
+    pub fn set_complement(&mut self, k_truss: &[f64], k_star: f64) -> ComplementStats {
+        assert_eq!(k_truss.len(), self.steps.len(), "one K_truss per step");
+        assert!(self.k > 0.0, "the complement rides on a positive k");
+        assert!(
+            self.axis == TwistAxis::OneTurn && self.k_scale.len() == self.steps.len(),
+            "the complement is set on the one-turn observable's per-step factors (axis {:?}, {} \
+             factor(s) for {} step(s))",
+            self.axis,
+            self.k_scale.len(),
+            self.steps.len()
+        );
+        let target: Vec<f64> = self.k_scale.iter().map(|&s| k_star * s).collect();
+        let k_tw: Vec<f64> =
+            k_truss.iter().zip(&target).map(|(&kt, &ks)| (ks - kt).max(0.0)).collect();
+        for (s, &k) in self.k_scale.iter_mut().zip(&k_tw) {
+            *s = k / self.k;
+        }
+        ComplementStats {
+            k_star,
+            n: k_tw.len(),
+            k_min: k_tw.iter().copied().fold(f64::INFINITY, f64::min),
+            k_median: median(&k_tw),
+            k_max: k_tw.iter().copied().fold(0.0, f64::max),
+            n_full: k_truss
+                .iter()
+                .zip(&target)
+                .filter(|&(&kt, &ks)| kt < COMPLEMENT_FULL_SHARE * ks)
+                .count(),
+            n_zero: k_tw.iter().filter(|&&k| k == 0.0).count(),
+            truss_median: median(k_truss),
+            n_negative_pivots: 0,
+            n_floored: 0,
+            outside: Vec::new(),
+            copies_alike: None,
+            seconds: 0.0,
+        }
     }
 }
 

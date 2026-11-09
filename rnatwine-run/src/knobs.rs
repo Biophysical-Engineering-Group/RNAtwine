@@ -362,7 +362,7 @@ pub fn knobs() -> Vec<Knob> {
             group: G::StackingAForm,
             kind: Kind::Num { min: 0.0, max: 100.0, speed: 0.02 },
             unit: "",
-            provenance: P::CodeDefault,
+            provenance: P::Measured,
             changes_the_case: false,
         },
         Knob {
@@ -371,6 +371,39 @@ pub fn knobs() -> Vec<Knob> {
             kind: Kind::Choice(TWIST_AXES),
             unit: "",
             provenance: P::AdoptedConfig,
+            changes_the_case: false,
+        },
+        // The duplex calibration (refactor step R14), measured against Lipfert et al. 2014.
+        Knob {
+            spec: spec("twist_complement_k"),
+            group: G::StackingAForm,
+            kind: Kind::Num { min: 0.0, max: 5000.0, speed: 5.0 },
+            unit: "pN*nm/rad^2",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("helix_rise_k"),
+            group: G::StackingAForm,
+            kind: Kind::Num { min: 0.0, max: 5000.0, speed: 5.0 },
+            unit: "pN/nm",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("helix_rise_twist_k"),
+            group: G::StackingAForm,
+            kind: Kind::Num { min: -500.0, max: 500.0, speed: 1.0 },
+            unit: "pN/rad",
+            provenance: P::Measured,
+            changes_the_case: false,
+        },
+        Knob {
+            spec: spec("axis_bend_lp_scale"),
+            group: G::StackingAForm,
+            kind: Kind::Num { min: 0.01, max: 10.0, speed: 0.01 },
+            unit: "x",
+            provenance: P::Measured,
             changes_the_case: false,
         },
         Knob {

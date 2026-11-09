@@ -166,6 +166,12 @@ pub struct AssemblyState {
     pub n_curl: usize,
     pub n_propeller: usize,
     pub n_twist: usize,
+    /// The twist term's rise-part line ([`crate::solve::twist::TwistTerm::rise_summary`]),
+    /// `None` while the rise part is off.
+    pub rise_summary: Option<String>,
+    /// The per-step torsional complement's line (refactor step R14, `twist_complement_k`;
+    /// [`crate::solve::twist::ComplementStats::line`]); `None` while off.
+    pub twist_complement: Option<String>,
     /// Axis-bend windows restrained.
     pub n_axis_bend: usize,
     /// What each axis-bend continuation stage did; empty when the term is not attached.
@@ -496,6 +502,54 @@ pub fn kl_coax_specs(case: &RelaxationCase) -> Vec<cx::KlSpec> {
         .collect()
 }
 
+/// `p0` with every stack's sites moved onto the ideal A-form duplex of that stack's length
+/// ([`crate::model::helixfit::ideal_duplex`], default parameters; `seg[k].0` on strand a,
+/// `seg[k].1` on strand b), each stack in its own frame: the coordinates a step reads its
+/// template rest on. Stacks share no site (each nucleotide pairs once); a later stack's sites
+/// overwrite an earlier one's if they did.
+fn template_on_segments(p0: &Positions, segs: &[Vec<(usize, usize)>]) -> Positions {
+    use crate::model::helixfit::{ideal_duplex, HelixParams};
+    let mut rows: Vec<crate::geom::Vec3> = p0.rows().collect();
+    for seg in segs {
+        let Ok((a, b)) = ideal_duplex(seg.len(), HelixParams::default()) else { continue };
+        for (k, &(i, j)) in seg.iter().enumerate() {
+            rows[i] = a[k];
+            rows[j] = b[k];
+        }
+    }
+    Positions::from_rows(&rows)
+}
+
+/// `p0` with every stack's sites replaced by the ideal A-form duplex of its length superposed
+/// on them (least squares over the stack's sites), all in `p0`'s frame; sites on no stack keep
+/// `p0`. The per-step torsional complement reads the truss and every twist gradient here, so
+/// site scatter in a drawing does not read as a soft twist.
+fn ideal_on_built(p0: &Positions, segs: &[Vec<(usize, usize)>]) -> Positions {
+    use crate::model::helixfit::{ideal_duplex, HelixParams};
+    let mut rows: Vec<crate::geom::Vec3> = p0.rows().collect();
+    for seg in segs {
+        let Ok((a, b)) = ideal_duplex(seg.len(), HelixParams::default()) else { continue };
+        let mut src = Vec::with_capacity(2 * seg.len());
+        let mut dst = Vec::with_capacity(2 * seg.len());
+        for (k, &(i, j)) in seg.iter().enumerate() {
+            src.push(a[k]);
+            src.push(b[k]);
+            dst.push(p0.row(i));
+            dst.push(p0.row(j));
+        }
+        if src.len() < 3 {
+            continue;
+        }
+        let (r, tr, _) = crate::linalg::rigid_fit(&src, &dst);
+        for (k, &(i, j)) in seg.iter().enumerate() {
+            let (ra, rb) = (crate::linalg::mat_vec(&r, a[k]), crate::linalg::mat_vec(&r, b[k]));
+            rows[i] = [ra[0] + tr[0], ra[1] + tr[1], ra[2] + tr[2]];
+            rows[j] = [rb[0] + tr[0], rb[1] + tr[1], rb[2] + tr[2]];
+        }
+    }
+    Positions::from_rows(&rows)
+}
+
 /// Base pairs of every kissing loop that is not closed at the built geometry.
 ///
 /// Exclude these from terms whose rests come from built geometry, or a hinged clasp gets welded open at its splayed length.
@@ -665,6 +719,9 @@ pub fn build_solve_model(
 ) -> Result<()> {
     // Bound unconditionally: later blocks depend on this regardless of which gated block ran.
     let p0 = case.pos_built.clone();
+    // The reference geometry the torsional complement measures the truss on (set in the twist
+    // block when `twist_complement_k` is on).
+    let mut complement_ref: Option<Positions> = None;
 
     // ── coaxial junction restraints ──
     // Idempotent: appends edges, so a second call would double-restrain.
@@ -1304,27 +1361,59 @@ pub fn build_solve_model(
                 flags.twist_axis,
             )
         };
-        let t = if let Some(js) = &joint {
+        // `tsegs`: the stacks the steps were built on, for the rise gate and the complement's
+        // reference geometry below.
+        let (t, tsegs) = if let Some(js) = &joint {
             // A run across a joint between copies rests on its seated frame.
             let excl = js.without_joint_pairs(excl);
             let (plain, framed) = js.runs(&p0);
             let mut t = build(&p0, &plain, &excl);
+            let mut tsegs = plain.clone();
             for (r, f) in &framed {
                 t.append(build(f, std::slice::from_ref(r), &excl));
+                tsegs.push(r.clone());
             }
-            t
+            (t, tsegs)
         } else {
             let twist_segments = if seams.is_empty() {
                 case.segments.clone()
             } else {
                 stk::merge_seam_segments(&case.segments, &seams)
             };
-            build(&p0, &twist_segments, &excl)
+            let t = build(&p0, &twist_segments, &excl);
+            (t, twist_segments)
+        };
+        let mut t = t;
+        let rise_on = flags.helix_rise_k != 0.0 || flags.helix_rise_twist_k != 0.0;
+        // The helix gate's reads: every stack's sites moved onto the ideal A-form duplex of its
+        // length (`template_on_segments`), and whether a step's reads all lie on one stack (a
+        // read touches one stack's sites only).
+        let helix = (rise_on && !t.is_empty()).then(|| {
+            let seg_of: std::collections::HashMap<(usize, usize), usize> = tsegs
+                .iter()
+                .enumerate()
+                .flat_map(|(s, seg)| seg.iter().map(move |&(a, b)| ((a.min(b), a.max(b)), s)))
+                .collect();
+            let one_stack: Vec<bool> = (0..t.steps.len())
+                .map(|i| {
+                    let mut ids =
+                        t.read_pairs(i).into_iter().map(|(a, b)| seg_of.get(&(a.min(b), a.max(b))));
+                    let first = ids.next().flatten();
+                    first.is_some() && ids.all(|x| x == first)
+                })
+                .collect();
+            (template_on_segments(&p0, &tsegs), one_stack)
+        });
+        // A step's rise read is a helix rise at `h0` when it is within RISE_HELICAL_TOL of the
+        // same read on the ideal duplex. A one-turn chord whose stack is merged across a seam
+        // drawn with a gap reads up to 8x the ideal rise.
+        let helical = |t: &twm::TwistTerm, i: usize, tpl: &Positions, one: bool| {
+            let h_t = t.step_rise(tpl, i);
+            one && h_t > 0.0 && (t.h0[i] / h_t - 1.0).abs() <= twm::RISE_HELICAL_TOL
         };
         // Twist rests inside a caged motif's footprint and its abutting helices are read on the
         // motif's own geometry (`model::motif_rest`), as the build reads stretch and bend rests;
         // a held step rests on the template.
-        let mut t = t;
         if !case.motif_footprint.is_empty() && !t.is_empty() {
             use crate::model::motif_rest::Plan;
             let plan = Plan::new(&case.motif_footprint, &case.cage.governed, &case.pairs)
@@ -1339,9 +1428,20 @@ pub fn build_solve_model(
             for i in 0..t.steps.len() {
                 let (a1, b1, a2, b2) = t.steps[i];
                 let Some((_, f)) = plan.classify(&[a1, b1, a2, b2]) else { continue };
+                // A rise read reaching past the motif keeps its incoming rest: re-read on the
+                // motif's rows it would mix the motif's frame with the build's.
+                let keep_h = t.h0[i];
+                let rise_on_motif = t
+                    .rise_pairs(i)
+                    .iter()
+                    .all(|&(u, v)| plan.pos(f, u).is_some() && plan.pos(f, v).is_some());
                 if t.chords.is_empty() {
                     let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
-                    t.phi0[i] = twm::phi_and_grad(x, t.steps[i]).phi;
+                    t.rest_on(i, x);
+                    if !rise_on_motif {
+                        t.h0[i] = keep_h;
+                        t.rise_motif_kept += 1;
+                    }
                 } else {
                     let ((la, lb), (ha, hb)) = t.chords[i];
                     let missing: Vec<(usize, usize)> = [(la, lb), (ha, hb)]
@@ -1366,9 +1466,11 @@ pub fn build_solve_model(
                                 }
                             }
                             let x = Positions::from_rows(&rr);
-                            t.phi0[i] =
-                                twm::phi_and_grad_one_turn(&x, (t.steps[i], (la, lb), (ha, hb)))
-                                    .phi;
+                            t.rest_on(i, &x);
+                            if !rise_on_motif {
+                                t.h0[i] = keep_h;
+                                t.rise_motif_kept += 1;
+                            }
                             continue;
                         }
                     }
@@ -1376,12 +1478,31 @@ pub fn build_solve_model(
                         continue;
                     }
                     let x = rows.entry(f).or_insert_with(|| plan.rows_on(f, &p0));
-                    t.phi0[i] = twm::phi_and_grad_one_turn(x, (t.steps[i], (la, lb), (ha, hb))).phi;
+                    t.rest_on(i, x);
+                    if !rise_on_motif {
+                        t.h0[i] = keep_h;
+                        t.rise_motif_kept += 1;
+                    }
                 }
             }
         }
+        // The rise part restrains only a step whose final rise rest is a helix rise
+        // (`helical`); any other keeps its twist part alone.
+        if let (true, Some((tpl, one_stack))) = (rise_on, &helix) {
+            for i in 0..t.steps.len() {
+                t.rise_on[i] = helical(&t, i, tpl, one_stack[i]);
+            }
+            t.rise_masked = t.rise_on.iter().filter(|&&on| !on).count();
+        }
+        // The rise part and its coupling to the twist (refactor step R14).
+        t.k_h = flags.helix_rise_k;
+        t.k_hw = flags.helix_rise_twist_k;
         if !t.is_empty() {
             state.n_twist = t.len();
+            state.rise_summary = t.rise_summary();
+            if flags.twist_complement_k > 0.0 {
+                complement_ref = Some(ideal_on_built(&p0, &tsegs));
+            }
             case.model.terms.twist = Some(t);
         }
     }
@@ -1399,7 +1520,7 @@ pub fn build_solve_model(
         let mut cond: Option<(usize, usize, f64, f64)> = None;
         for (segs, frame) in &groups {
             let pos = frame.as_ref().unwrap_or(&p0);
-            let u = abm::AxisBendTerm::new(p0.len(), segs, &excl, 1.0, pos);
+            let u = abm::AxisBendTerm::new(p0.len(), segs, &excl, flags.axis_bend_lp_scale, pos);
             let c = u.conditioning(pos);
             cond = Some(match cond {
                 None => c,
@@ -1556,7 +1677,173 @@ pub fn build_solve_model(
         }
     }
 
+    // The per-step torsional complement (refactor step R14), after every other restraint, so
+    // the network it measures is the one the solve runs on.
+    if flags.twist_complement_k > 0.0 {
+        // A ring solved as one is complemented alike in every copy (`ring_close_restraints`'
+        // rule for the truss itself): the reference geometry is the built one, which is not an
+        // exact ring.
+        let ring = state
+            .ring_closed
+            .and(case.assembly.as_ref())
+            .and_then(|a| a.layout.uniform_len().map(|l| (a.copies, l)));
+        if let Some(stats) = twist_complement(
+            &mut case.model,
+            &p0,
+            complement_ref.as_ref(),
+            flags.twist_complement_k,
+            ring,
+        )? {
+            state.twist_complement = Some(stats.line());
+        }
+    }
+
     Ok(())
+}
+
+/// Set each twist step's stiffness to `max(0, k_star - K_truss)` (refactor step R14).
+/// `K_truss = 1 / (b' H^-1 b)`, `b` the step's twist-read gradient and `H` the Hessian of
+/// the bonded truss ([`crate::solve::ElasticModel::truss_at`]: every stretch edge and bend triple
+/// of the built model, its topology and stiffnesses unchanged) on the reference geometry `p_ref`:
+/// the built geometry with each stack's sites replaced by its ideal duplex superposed on them
+/// ([`ideal_on_built`]), the truss rested there, so `H` is the material part `J' K J` with no
+/// prestress, both read off the built geometry alone. `H` is ridged by
+/// [`crate::solve::twist::COMPLEMENT_RIDGE`] for the rigid-body modes (`b` is rigid-motion
+/// invariant, so they do not enter) and factorized with pivots floored at
+/// [`crate::solve::twist::COMPLEMENT_PIVOT_FLOOR`]: a regularized solve, not a pseudo-inverse.
+/// The optional terms are not part of the truss and are named in the run log. On a ring solved
+/// as one (`ring`: its copies and sites per copy) each step's `K_truss` is the mean over its
+/// images in the other copies ([`alike_over_copies`]). `None` without a twist term.
+///
+/// # Errors
+/// Without a reference geometry, or when the truss Hessian does not factorize.
+fn twist_complement(
+    model: &mut crate::solve::ElasticModel,
+    p0: &Positions,
+    p_ref: Option<&Positions>,
+    k_star: f64,
+    ring: Option<(usize, usize)>,
+) -> Result<Option<crate::solve::twist::ComplementStats>> {
+    use crate::solve::twist as twm;
+    match model.terms.twist.as_ref() {
+        None => return Ok(None),
+        Some(tw) if tw.axis != twm::TwistAxis::OneTurn => {
+            return Err(crate::error::Error::Inconsistent(
+                "twist complement: needs twist_axis = \"one_turn\" (K* is calibrated on the \
+                 one-turn read; the midpoint read has no per-step factors to carry it)"
+                    .into(),
+            ));
+        }
+        Some(_) => {}
+    }
+    let Some(p_ref) = p_ref else {
+        return Err(crate::error::Error::Inconsistent(
+            "twist complement: no reference geometry (the twist block did not set it)".into(),
+        ));
+    };
+    let t0 = std::time::Instant::now();
+    // The model's terms the truss leaves out, by name.
+    let outside: Vec<String> = model
+        .energy_gradient_full(p0, false, true)
+        .terms
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, _)| k)
+        .filter(|k| !matches!(*k, "stretch" | "bend"))
+        .map(str::to_string)
+        .collect();
+    let mut truss = model.truss_at(p_ref);
+    let (mut h, _) = crate::solve::hessian::model_hessian(&mut truss, p_ref);
+    h.shift_diagonal(twm::COMPLEMENT_RIDGE);
+    let fac =
+        crate::solve::sparse_ldlt::Ldlt::modified(&h, twm::COMPLEMENT_PIVOT_FLOOR, faer::Par::Seq)
+            .map_err(|e| {
+                crate::error::Error::Inconsistent(format!(
+                    "twist complement: the truss Hessian did not factorize ({e:?})"
+                ))
+            })?;
+    let Some(tw) = model.terms.twist.as_mut() else { return Ok(None) };
+    let n3 = 3 * p0.len();
+    let m = tw.len();
+    let bs: Vec<Vec<(usize, crate::geom::Vec3)>> =
+        (0..m).map(|i| tw.phi_gradient_sparse(p_ref, i)).collect();
+    let mut comp = vec![0.0; m];
+    const CHUNK: usize = 64;
+    for c0 in (0..m).step_by(CHUNK) {
+        let cols = CHUNK.min(m - c0);
+        let mut y = vec![0.0; n3 * cols];
+        for jj in 0..cols {
+            for &(s, d) in &bs[c0 + jj] {
+                for c in 0..3 {
+                    y[jj * n3 + 3 * s + c] += d[c];
+                }
+            }
+        }
+        fac.solve_many_in_place(&mut y, cols);
+        for jj in 0..cols {
+            let yj = &y[jj * n3..(jj + 1) * n3];
+            comp[c0 + jj] = bs[c0 + jj]
+                .iter()
+                .map(|&(s, d)| d[0] * yj[3 * s] + d[1] * yj[3 * s + 1] + d[2] * yj[3 * s + 2])
+                .sum();
+        }
+    }
+    // A compliance at or below 0 cannot come from a positive semidefinite truss; it reads as
+    // no hold (the full complement).
+    let mut k_truss: Vec<f64> = comp.iter().map(|&c| if c > 0.0 { 1.0 / c } else { 0.0 }).collect();
+    let copies_alike = ring.map(|(copies, copy_nt)| {
+        let sites: Vec<Vec<usize>> =
+            bs.iter().map(|b| b.iter().map(|&(s, _)| s).collect()).collect();
+        (copies, alike_over_copies(&mut k_truss, &sites, copies, copy_nt))
+    });
+    let mut stats = tw.set_complement(&k_truss, k_star);
+    stats.copies_alike = copies_alike;
+    stats.seconds = t0.elapsed().as_secs_f64();
+    stats.n_negative_pivots = fac.n_negative();
+    stats.n_floored = fac.n_regularized();
+    stats.outside = outside;
+    Ok(Some(stats))
+}
+
+/// Put each of `k` at the mean over its step's images in the other copies of a ring of `copies`
+/// copies of `copy_nt` sites (`sites[i]`: step `i`'s sites; an image is the same sites turned a
+/// whole number of copies on), so every copy carries the same values to the bit; the largest
+/// spread within one step's images before the average, max - min over the mean. The reference
+/// geometry a ring's truss is read on is the built one, whose copies are not exact images, so
+/// the solves give each copy slightly different values.
+fn alike_over_copies(k: &mut [f64], sites: &[Vec<usize>], copies: usize, copy_nt: usize) -> f64 {
+    use std::collections::BTreeMap;
+    let canonical = |s: &[usize]| -> Vec<usize> {
+        (0..copies)
+            .map(|r| {
+                let mut v: Vec<usize> = s
+                    .iter()
+                    .map(|&x| ((x / copy_nt + copies - r) % copies) * copy_nt + x % copy_nt)
+                    .collect();
+                v.sort_unstable();
+                v
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let mut orbits: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
+    for (i, s) in sites.iter().enumerate() {
+        orbits.entry(canonical(s)).or_default().push(i);
+    }
+    let mut spread = 0.0_f64;
+    for idx in orbits.values().filter(|idx| idx.len() > 1) {
+        let mean = idx.iter().map(|&i| k[i]).sum::<f64>() / idx.len() as f64;
+        let (lo, hi) = idx
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &i| (lo.min(k[i]), hi.max(k[i])));
+        if mean > 0.0 {
+            spread = spread.max((hi - lo) / mean);
+        }
+        for &i in idx {
+            k[i] = mean;
+        }
+    }
+    spread
 }
 
 /// Every stretch edge and bending triple of `model` given its image one copy on, as many times

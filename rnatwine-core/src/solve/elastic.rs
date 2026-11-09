@@ -472,6 +472,32 @@ impl ElasticModel {
         self.pos0.len()
     }
 
+    /// The bonded truss alone: every stretch edge and bending triple, at the stiffness each has,
+    /// rested on `rest` (lengths, angles and Voronoi lengths read there), with no optional term,
+    /// repulsion, deviation cap, wall or symmetry. Stress-free at `rest`, so its Hessian there is
+    /// the material part `J' K J`, positive semidefinite (refactor step R14).
+    #[must_use]
+    pub fn truss_at(&self, rest: &Positions) -> Self {
+        let mut stretch = self.stretch.clone();
+        for (e, &(i, j)) in stretch.edges.iter().enumerate() {
+            stretch.rest_len[e] = rest.dist(i, j);
+        }
+        let mut bend = self.bend.clone();
+        bend.rest_angle = angles(rest, &bend.triples);
+        bend.l_avg = voronoi_lengths(rest, &bend.triples);
+        Self {
+            pos0: rest.clone(),
+            stretch,
+            bend,
+            k_rep: 0.0,
+            max_dev: MaxDev::None,
+            wall: Vec::new(),
+            terms: OptionalTerms::default(),
+            symmetry: None,
+            scratch: Vec::new(),
+        }
+    }
+
     /// Turning angles at each triple's middle vertex, radians.
     /// Denominator is guarded against zero; the `arccos` argument is
     /// clipped to `[-1, 1]` to avoid a rounding excursion returning NaN.
@@ -1341,7 +1367,20 @@ fn relax_result(
     let ok = eg.energy.is_finite();
     let msg = res.exit.message();
     let hit_cap = crate::analysis::report::hit_iteration_cap(msg);
-    let termination = crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_norm));
+    let mut termination = crate::model::Termination::classify(hit_cap, msg, ok, Some(grad_norm));
+    // The convergence rule: a solve whose line search failed with the preconditioner in use is
+    // converged when the Newton decrement at its result is at most the Newton stop (0.1 kT).
+    // A label only: the result is the same either way.
+    if termination == crate::model::Termination::Abnormal
+        && ok
+        && matches!(res.exit, crate::solve::lbfgs::Exit::AbnormalLineSearch)
+        && res.precond.as_ref().is_some_and(|p| {
+            p.decrement_at_end
+                && p.newton_decrement.is_some_and(|d| d <= crate::solve::lbfgs::NEWTON_STOP_PN_NM)
+        })
+    {
+        termination = crate::model::Termination::NewtonConverged;
+    }
     let mut out = RelaxResult {
         ok,
         pos,

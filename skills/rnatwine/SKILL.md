@@ -53,7 +53,9 @@ Every `relax` prints a report. A result is these four lines together, never ener
 | `KL formed` | kissing loops closed / total. A twist-register test, not a distance test: the per-loop lines give each loop's gap and twist error |
 
 Other useful lines are `term energies` (which terms carry the strain), `final stage` (see
-below), `clasps`, `loop roles` and `RMSD from built`. For assemblies there is also the
+below), `clasps`, `loop roles` and `RMSD from built`. `twist complement` gives each twist
+step's stiffness, `K*` less what the bonded truss already holds there (median, extremes, steps
+at 0), and `helix rise` how many steps carry the rise part. For assemblies there is also the
 `assembly` block: placement, per-join gaps, per-copy strain, the `junction states:` list with
 `<- kept`, and the `facing offsets relaxed` / `ring starts relaxed` / `bent-copy start` lines
 naming the start that was kept.
@@ -329,15 +331,16 @@ Growth is long, so estimate from a short run and ask before a large one.
 
 ```bash
 rnatwine ab tile.dat --set curl_scale=0.1 --expect "less helix curl at the seams"   # one design, two arms
-rnatwine relax tile.dat --set twist_scale=1.2 --set curl_scale=0.1 --save-config resolved.toml  # any flags; the resolved set saved
+rnatwine relax tile.dat --set axis_bend_lp_scale=1.2 --set curl_scale=0.1 --save-config resolved.toml  # any flags; the resolved set saved
 ```
 
 `configs/adopted.toml` documents every default with its reason. `CHANGELOG.md` says when a
 default moved, and energies from before a move are incomparable with energies after it.
 Examples are the propeller shaft read from the current coordinates, the symmetric ring and
 belt defaults above, the converged ramp and stiff joined loops, the `"ask"` loop rule, the
-third ring start, and the bent-copy start with the exact-Hessian solver (2026-11: open chains
-relax lower than before, so ring-scan closure energies from before it are underestimates). Unknown, retired or contradictory flags are
+third ring start, the bent-copy start with the exact-Hessian solver (2026-11: open chains
+relax lower than before, so ring-scan closure energies from before it are underestimates), and
+the duplex calibration with the torsional complement (2026-11-09). Unknown, retired or contradictory flags are
 refused at load with the reason, so read it rather than working around it. When testing a
 change, run it on several designs and judge by the fit to experimental structures, clashes
 and convergence.

@@ -108,6 +108,7 @@ fn a_removed_flag_loads_at_its_fixed_value_and_is_refused_at_any_other() {
 #[test]
 fn a_written_table_names_no_removed_flag() {
     let t = Flags::adopted().to_toml_table();
+    // every flag, the default-valued ones included
     assert_eq!(t.len(), FLAGS.len());
     for (name, _) in REMOVED_FLAGS {
         assert!(!t.contains_key(name), "{name} is written");
@@ -157,9 +158,10 @@ fn a_constant_that_agrees_passes_and_one_that_would_change_behaviour_raises() {
 
 #[test]
 fn the_in_scope_flag_count_matches_the_contract() {
-    // 41 flags in scope and 45 names refused as out of scope; the removed flags are fixed
-    // values, not flags, and no name is in two of the four tables.
-    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 86);
+    // 45 flags in scope (41 and the four R14 ones) and 45 names refused as out of
+    // scope; the removed flags are fixed values, not flags, and no name is in two of the four
+    // tables.
+    assert_eq!(FLAGS.len() + OUT_OF_SCOPE_FLAGS.len(), 90);
     assert_eq!(REMOVED_FLAGS.len(), 92);
     let mut seen = std::collections::BTreeSet::new();
     let names = FLAGS
@@ -228,7 +230,7 @@ fn no_field_of_flags_is_missing_from_the_table() {
         FLAGS.len(),
         fields.len()
     );
-    assert_eq!(fields.len(), 41, "the in-scope flag count moved");
+    assert_eq!(fields.len(), 45, "the in-scope flag count moved");
 }
 
 #[test]
@@ -309,7 +311,7 @@ fn every_in_scope_flag_appears_in_the_rendered_table() {
     // A field added to `Flags` but forgotten in `to_toml_table` would make
     // saved runs silently drop it.
     let t = Flags::adopted().to_toml_table();
-    assert_eq!(t.len(), 41, "rendered {} keys; all 41 flags render unconditionally", t.len());
+    assert_eq!(t.len(), 45, "rendered {} keys; all 45 flags render unconditionally", t.len());
 }
 
 #[test]
@@ -408,6 +410,38 @@ fn the_shipped_coax_off_config_uses_the_built_in_template_and_pins_its_calibrati
         "predates all three"
     );
     assert_eq!(c.flags.twist_axis, crate::solve::twist::TwistAxis::Midpoint);
+    assert!(
+        c.flags.helix_rise_k == 0.0
+            && c.flags.helix_rise_twist_k == 0.0
+            && c.flags.axis_bend_lp_scale == 1.0
+            && c.flags.twist_complement_k == 0.0,
+        "predates the duplex calibration"
+    );
+}
+
+#[test]
+fn the_duplex_calibration_flags_are_range_checked() {
+    let ok = Flags::adopted();
+    for (f, needle) in [
+        (Flags { helix_rise_k: -1.0, ..ok.clone() }, "helix_rise_k"),
+        (Flags { helix_rise_k: 0.0, ..ok.clone() }, "helix_rise_twist_k"),
+        (Flags { helix_rise_twist_k: f64::NAN, ..ok.clone() }, "helix_rise_twist_k"),
+        (Flags { axis_bend_lp_scale: 0.0, ..ok.clone() }, "axis_bend_lp_scale"),
+    ] {
+        let e = f.check_combinations().unwrap_err().to_string();
+        assert!(e.contains(needle), "{e}");
+    }
+    let off = Flags { helix_rise_k: 0.0, helix_rise_twist_k: 0.0, ..ok };
+    assert!(off.check_combinations().is_ok(), "the rise part off");
+}
+
+#[test]
+fn the_complement_is_refused_on_the_midpoint_read() {
+    let f = Flags { twist_axis: crate::solve::twist::TwistAxis::Midpoint, ..Flags::adopted() };
+    let e = f.check_combinations().unwrap_err().to_string();
+    assert!(e.contains("twist_complement_k needs twist_axis"), "{e}");
+    let f = Flags { twist_complement_k: 0.0, ..f };
+    assert!(f.check_combinations().is_ok(), "the midpoint read with the complement off");
 }
 
 #[test]
@@ -573,4 +607,38 @@ fn a_final_stage_inside_itself_and_bad_stage_values_are_refused() {
         .check_combinations()
         .is_ok());
     assert!(a.check_combinations().is_ok());
+}
+
+#[test]
+fn the_r14_flags_are_written_and_read_back_at_the_adopted_values() {
+    let f = Flags::adopted();
+    assert_eq!(
+        (
+            f.twist_scale,
+            f.helix_rise_k,
+            f.helix_rise_twist_k,
+            f.axis_bend_lp_scale,
+            f.twist_complement_k
+        ),
+        (0.035, 850.0, 45.0, 1.13, 1145.0)
+    );
+    let t = f.to_toml_table();
+    for k in [
+        "twist_scale",
+        "helix_rise_k",
+        "helix_rise_twist_k",
+        "axis_bend_lp_scale",
+        "twist_complement_k",
+    ] {
+        assert!(t.contains_key(k), "{k} not written");
+    }
+    let mut g = f.clone();
+    g.helix_rise_k = 0.0;
+    g.helix_rise_twist_k = 0.0;
+    g.twist_complement_k = 0.0;
+    let back = Flags::from_toml(&g.to_toml_table()).expect("reads back");
+    assert_eq!((back.helix_rise_k, back.twist_complement_k), (0.0, 0.0));
+    assert!(Flags { twist_complement_k: -1.0, ..f.clone() }.check_combinations().is_err());
+    assert!(Flags { twist_scale: 0.0, ..f.clone() }.check_combinations().is_err());
+    assert!(Flags { twist_scale: 0.0, twist_complement_k: 0.0, ..f }.check_combinations().is_ok());
 }

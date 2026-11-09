@@ -549,7 +549,10 @@ fn a_two_copy_duplex_join_is_stacked_as_the_same_duplex_drawn_in_one_design() {
         crate::model::build::build_case_from(i, o).expect("one design")
     }
     assert_eq!(drawn.pos_built, joined.pos_built, "the same coordinates");
-    let flags = Flags::adopted();
+    // The twist records compared at one uniform stiffness: the torsional complement sets each
+    // step's from the whole truss, and the joined copies' truss also carries the kissing-loop
+    // join's restraints, which the drawn duplex has none of.
+    let flags = Flags { twist_complement_k: 0.0, ..Flags::adopted() };
     let (mut sa, mut sb) = (AssemblyState::default(), AssemblyState::default());
     build_solve_model(&mut joined, &flags, &mut sa).expect("solve model");
     build_solve_model(&mut drawn, &flags, &mut sb).expect("solve model");
@@ -1020,4 +1023,42 @@ fn bkl_joins_floor_their_contacts_alike_in_either_order() {
     assert!(ea > 0.0, "the loaded pose scores capsule");
     assert_eq!(ea.to_bits(), eb.to_bits(), "{ea} vs {eb}");
     assert_eq!(ga, gb);
+}
+
+#[test]
+fn template_on_segments_moves_only_the_stacks_onto_the_ideal_duplex() {
+    use crate::model::helixfit::{ideal_duplex, HelixParams};
+    // a 14-site frame: a 4-bp stack on (1, 8) (2, 7) (3, 6) (4, 5), a 2-bp stack on (10, 13)
+    // (11, 12); sites 0 and 9 untouched
+    let rows: Vec<crate::geom::Vec3> = (0..14).map(|i| [i as f64, 0.5 * i as f64, -0.25]).collect();
+    let p0 = Positions::from_rows(&rows);
+    let segs = vec![vec![(1, 8), (2, 7), (3, 6), (4, 5)], vec![(10, 13), (11, 12)]];
+    let x = template_on_segments(&p0, &segs);
+    for seg in &segs {
+        let (a, b) = ideal_duplex(seg.len(), HelixParams::default()).expect("ideal");
+        for (k, &(i, j)) in seg.iter().enumerate() {
+            assert_eq!((x.row(i), x.row(j)), (a[k], b[k]));
+        }
+    }
+    for i in [0usize, 9] {
+        assert_eq!(x.row(i), p0.row(i));
+    }
+}
+
+#[test]
+fn a_ring_s_copies_are_complemented_alike_to_the_bit() {
+    // Three copies of four sites; steps 0-2 are one step's images (the last across the wrap),
+    // step 3 has none.
+    let sites = vec![vec![0, 1, 2], vec![4, 5, 6], vec![8, 9, 10], vec![1, 3]];
+    let mut k = vec![1000.0, 1001.0, 999.5, 700.0];
+    let spread = alike_over_copies(&mut k, &sites, 3, 4);
+    let mean = (1000.0 + 1001.0 + 999.5) / 3.0;
+    assert_eq!(k[..3], [mean; 3], "every image the same value");
+    assert_eq!(k[3], 700.0, "a step without images keeps its own");
+    assert!((spread - 1.5 / mean).abs() < 1e-15, "{spread}");
+    // A step across the join from copy 2 to copy 0 is the image of copy 0's to copy 1.
+    let sites = vec![vec![3, 4], vec![7, 8], vec![0, 11]];
+    let mut k = vec![10.0, 11.0, 12.0];
+    alike_over_copies(&mut k, &sites, 3, 4);
+    assert_eq!(k, [11.0; 3]);
 }

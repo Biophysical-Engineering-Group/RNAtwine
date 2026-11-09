@@ -695,6 +695,9 @@ pub struct RelaxationReport {
     /// Which stop ended the solve, and what the exact-Hessian preconditioner did in it
     /// ([`crate::solve::precond`]); `None` for a solve without the preconditioned schedule.
     pub solver: Option<String>,
+    /// The Newton decrement at the result, kT, read under the preconditioner in use there
+    /// (the convergence rule's test, at most 0.1 kT); `None` when none was in use at the end.
+    pub newton_decrement_kt: Option<f64>,
     /// RMS displacement from the built structure after superposition, nm.
     pub rmsd_nm: f64,
     /// Largest single-nucleotide displacement after superposition, nm.
@@ -802,6 +805,17 @@ impl RelaxationReport {
     #[must_use]
     pub fn termination_label(&self) -> String {
         self.termination.label_with_stall(self.stalled, self.grad_ratio)
+    }
+
+    /// The Newton decrement beside the label, as the run log and the provenance print it:
+    /// ` (decrement 5.4e-11 kT)`, or why there is none.
+    #[must_use]
+    pub fn decrement_fragment(&self) -> String {
+        match self.newton_decrement_kt {
+            Some(d) => format!(" (decrement {d:.1e} kT)"),
+            None => " (decrement not read: no exact-Hessian preconditioner in use at the end)"
+                .to_string(),
+        }
     }
 
     /// Loops whose register test passed.
@@ -1139,6 +1153,12 @@ pub fn check(
         ratio_unmeasured: !result.ratio_measures(),
         n_iter: result.n_iter,
         solver: result.precond.as_ref().map(|p| solver_line(result, p)),
+        newton_decrement_kt: result
+            .precond
+            .as_ref()
+            .filter(|p| p.decrement_at_end)
+            .and_then(|p| p.newton_decrement)
+            .map(|d| d / crate::solve::curvature::KT_PN_NM),
         rmsd_nm: mean_sq.sqrt(),
         max_disp_nm: disp.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         crossover_min_ang: cx_min,
