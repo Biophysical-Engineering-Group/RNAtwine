@@ -640,7 +640,7 @@ CI and publishes the wheels (`.github/workflows/`).
   where the axis turns perpendicular to the stack's mean step its sign, taken from the mean step,
   flips; and where the facing step between the two pairs' midpoints, or the flanking rung, has no
   length perpendicular to the axis the azimuth takes every value within a vanishing displacement
-  (an exact-gradient relax of the legacy Nanopore_8H_bKL fixture collapsed one record's facing
+  (an exact-gradient relax of one legacy fixture collapsed one record's facing
   step from 1.23 nm built to 4.9e-7 nm, its energy 2.5e-13 there and 2,576 pN*nm 1e-5 nm away).
   Each record is now `E = W e + (1 - W) e_max` (`CurlTerm::priced`): its harmonic energy faded by
   its conditioning `W` toward its worst case `e_max = k pi^2 / 2` (times its weight), the energy
@@ -666,8 +666,7 @@ CI and publishes the wheels (`.github/workflows/`).
   920.818617 -> 919.924944, Triangle_fix closed 1994.496835 -> 1985.758649 (at the iteration cap);
   3Arm_new (120.596559) and the nanostar dimer (241.534730) unchanged.
   The dev tests' legacy fixtures, frozen -> exact curl: lower or equal on all 23 (6HBC_prog
-  4570.838271 -> 4052.685145, Nanopore_8H_bKL 3972.328249 -> 3833.749449, 3785.982386 with the
-  facing taper), with longer solves (seven reach the 400,000-iteration cap). A per-term gradient
+  4570.838271 -> 4052.685145), with longer solves (seven reach the 400,000-iteration cap). A per-term gradient
   check of the 14-case regression set, the references and the fixtures finds curl consistent at
   every geometry.
   New flag `curl_frozen_axis` (the in-scope flag count 128 -> 129, the knob count 121 -> 122).

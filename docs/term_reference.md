@@ -1433,7 +1433,7 @@ switch.
   the flanking rung on A, has no length perpendicular to the axis the azimuth takes every value
   within a vanishing displacement; a taper on each perpendicular length (0 at
   `CURL_FACING_COND_LO_NM` = 0.05 nm, 1 at `CURL_FACING_COND_HI_NM` = 0.20 nm, twist's rung
-  thresholds). An exact-gradient relax of the legacy Nanopore_8H_bKL fixture had collapsed one
+  thresholds). An exact-gradient relax of one legacy fixture had collapsed one
   record's facing step from 1.23 nm (built) to 4.9e-7 nm, where its energy rose from 2.5e-13 to
   2,576 pN*nm within 1e-5 nm. At their built and relaxed geometries every record of the
   dev-test fixtures and the references, and of the regression set outside three 24-copy chains
