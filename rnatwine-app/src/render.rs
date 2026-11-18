@@ -96,6 +96,36 @@ pub struct CylinderInstance {
     pub id_b: u32,
 }
 
+/// One twine segment: a capsule of a strand's tube, shaded as laid twine (`twine_impostor.wgsl`).
+/// 96 bytes, six `vec4`: (a, radius), (b, s_a), (colour_a, s_b), (colour_b, -), (n_a, -),
+/// (n_b, -). `s` is arc length along the strand and `n` the normal of a frame carried along
+/// it without twist, so the pattern runs unbroken from one segment to the next.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct TwineInstance {
+    pub a: [f32; 3],
+    pub radius: f32,
+    pub b: [f32; 3],
+    pub s_a: f32,
+    pub colour_a: [f32; 3],
+    pub s_b: f32,
+    pub colour_b: [f32; 3],
+    pub _pad0: f32,
+    pub n_a: [f32; 3],
+    pub _pad1: f32,
+    pub n_b: [f32; 3],
+    pub _pad2: f32,
+}
+
+const TWINE_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x4,
+    1 => Float32x4,
+    2 => Float32x4,
+    3 => Float32x4,
+    4 => Float32x4,
+    5 => Float32x4,
+];
+
 const SPHERE_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
     0 => Float32x3,  // centre
     1 => Float32,    // radius
@@ -127,6 +157,14 @@ fn sphere_layout() -> wgpu::VertexBufferLayout<'static> {
         array_stride: std::mem::size_of::<SphereInstance>() as u64,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &SPHERE_ATTRS,
+    }
+}
+
+fn twine_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<TwineInstance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &TWINE_ATTRS,
     }
 }
 
@@ -210,19 +248,21 @@ pub struct DrawData {
     /// Spheres, drawn first.
     pub spheres: Vec<SphereInstance>,
     pub cylinders: Vec<CylinderInstance>,
+    /// Twine segments. Not in the pick pass: the app picks on the CPU.
+    pub twines: Vec<TwineInstance>,
 }
 
 impl DrawData {
     /// Total instance count, for the benchmark and the stats panel.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.spheres.len() + self.cylinders.len()
+        self.spheres.len() + self.cylinders.len() + self.twines.len()
     }
 
     /// Whether there is anything to draw.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.spheres.is_empty() && self.cylinders.is_empty()
+        self.spheres.is_empty() && self.cylinders.is_empty() && self.twines.is_empty()
     }
 }
 
@@ -234,14 +274,17 @@ pub struct Renderer {
     sphere_impostor_pick: wgpu::RenderPipeline,
     cylinder: wgpu::RenderPipeline,
     cylinder_pick: wgpu::RenderPipeline,
+    twine: wgpu::RenderPipeline,
     sphere_mesh: Option<wgpu::RenderPipeline>,
     mesh_vertices: Option<wgpu::Buffer>,
     mesh_indices: Option<wgpu::Buffer>,
     mesh_index_count: u32,
     sphere_instances: GrowBuffer,
     cylinder_instances: GrowBuffer,
+    twine_instances: GrowBuffer,
     n_spheres: u32,
     n_cylinders: u32,
+    n_twines: u32,
     /// Which sphere path is active.
     pub mode: SphereMode,
 }
@@ -311,6 +354,13 @@ impl Renderer {
             ))),
         });
 
+        let twine_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("twine_impostor"),
+            source: wgpu::ShaderSource::Wgsl(shader_source(include_str!(
+                "shaders/twine_impostor.wgsl"
+            ))),
+        });
+
         let depth = Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             // wgpu 30 made both optional: None means "no depth write / no depth
@@ -333,7 +383,8 @@ impl Renderer {
                     vs: &str,
                     fs: &str,
                     inst: wgpu::VertexBufferLayout<'static>,
-                    target: Option<wgpu::ColorTargetState>| {
+                    target: Option<wgpu::ColorTargetState>,
+                    cull: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -343,7 +394,7 @@ impl Renderer {
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(inst)],
                 },
-                primitive: primitive_strip,
+                primitive: wgpu::PrimitiveState { cull_mode: cull, ..primitive_strip },
                 depth_stencil: depth.clone(),
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
@@ -375,6 +426,7 @@ impl Renderer {
             "fs_main",
             sphere_layout(),
             colour_target.clone(),
+            None,
         );
         let sphere_impostor_pick = make(
             "sphere.impostor.pick",
@@ -383,11 +435,30 @@ impl Renderer {
             "fs_pick",
             sphere_layout(),
             pick_target.clone(),
+            None,
         );
-        let cylinder =
-            make("cylinder", &cyl, "vs_main", "fs_main", cylinder_layout(), colour_target.clone());
+        let cylinder = make(
+            "cylinder",
+            &cyl,
+            "vs_main",
+            "fs_main",
+            cylinder_layout(),
+            colour_target.clone(),
+            None,
+        );
+        // The twine's fragment shader is the dear one: one face of each box, so it runs once a
+        // pixel. The far faces, so a camera inside a box still sees its twine.
+        let twine = make(
+            "twine",
+            &twine_module,
+            "vs_main",
+            "fs_main",
+            twine_layout(),
+            colour_target.clone(),
+            Some(wgpu::Face::Back),
+        );
         let cylinder_pick =
-            make("cylinder.pick", &cyl, "vs_main", "fs_pick", cylinder_layout(), pick_target);
+            make("cylinder.pick", &cyl, "vs_main", "fs_pick", cylinder_layout(), pick_target, None);
 
         // The mesh path, built only when selected — compiling it always would
         // cost the icosphere upload on every startup for a path the default does
@@ -459,14 +530,17 @@ impl Renderer {
             sphere_impostor_pick,
             cylinder,
             cylinder_pick,
+            twine,
             sphere_mesh,
             mesh_vertices,
             mesh_indices,
             mesh_index_count,
             sphere_instances: GrowBuffer::new(device, "inst.sphere", 1 << 16),
             cylinder_instances: GrowBuffer::new(device, "inst.cylinder", 1 << 16),
+            twine_instances: GrowBuffer::new(device, "inst.twine", 1 << 16),
             n_spheres: 0,
             n_cylinders: 0,
+            n_twines: 0,
             mode,
         }
     }
@@ -476,8 +550,10 @@ impl Renderer {
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &DrawData) {
         self.sphere_instances.upload(device, queue, &data.spheres);
         self.cylinder_instances.upload(device, queue, &data.cylinders);
+        self.twine_instances.upload(device, queue, &data.twines);
         self.n_spheres = data.spheres.len() as u32;
         self.n_cylinders = data.cylinders.len() as u32;
+        self.n_twines = data.twines.len() as u32;
     }
 
     /// Update the camera block.
@@ -490,6 +566,12 @@ impl Renderer {
     /// Borrows resources independently rather than `&self`, since callers may hand it a `'static` pass.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.bind_group, &[]);
+
+        if self.n_twines > 0 {
+            pass.set_pipeline(&self.twine);
+            pass.set_vertex_buffer(0, self.twine_instances.buffer.slice(..));
+            pass.draw(0..14, 0..self.n_twines);
+        }
 
         // Cylinders draw first so joints resolve by depth rather than draw order.
         if self.n_cylinders > 0 {

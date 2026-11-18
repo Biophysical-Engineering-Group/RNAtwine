@@ -5062,6 +5062,48 @@ pub fn thermal_spread(s: &mut Solved) -> Result<(rnatwine_core::solve::modes::Sp
     Ok((spread, t0.elapsed().as_secs_f64()))
 }
 
+/// A relaxed structure's thermal spread with the soft modes behind it, for the view.
+#[derive(Debug, Clone)]
+pub struct Flexibility {
+    pub spread: rnatwine_core::solve::modes::Spread,
+    /// The modes the spread keeps (positive, not a rigid motion), softest first.
+    pub modes: Vec<rnatwine_core::solve::modes::Mode>,
+    /// Wall time, s.
+    pub secs: f64,
+}
+
+/// The thermal spread of `model` at `pos` ([`thermal_spread`]) and its kept modes. The model
+/// is taken by value: the Hessian is of the model without its symmetry, which the caller's
+/// own model must keep.
+///
+/// # Errors
+/// When a factorisation fails, or the modes found a second time are not the spread's.
+pub fn flexibility(
+    mut model: rnatwine_core::solve::ElasticModel,
+    pos: &Positions,
+) -> Result<Flexibility> {
+    use rnatwine_core::solve::modes;
+    let t0 = std::time::Instant::now();
+    model.symmetry = None;
+    let (h, _) = rnatwine_core::solve::hessian::model_hessian(&mut model, pos);
+    let spread = modes::thermal_spread(&h, pos)
+        .map_err(|e| anyhow::anyhow!("the thermal spread's factorisation failed: {e:?}"))?;
+    let (found, _) = modes::lowest_modes(&h, modes::SPREAD_MODES)
+        .map_err(|e| anyhow::anyhow!("the mode search's factorisation failed: {e:?}"))?;
+    // The spread classed its own copy of these modes: the two searches must agree.
+    let same = found.len() == spread.modes.len()
+        && found
+            .iter()
+            .zip(&spread.modes)
+            .all(|(m, (l, _))| (m.lambda - l).abs() <= 1e-9 * l.abs().max(1.0));
+    if !same {
+        bail!("the modes found for the view are not the ones the thermal spread classed");
+    }
+    let kept = found.into_iter().zip(&spread.modes).filter(|(_, (_, how))| *how == '+');
+    let modes = kept.map(|(m, _)| m).collect();
+    Ok(Flexibility { spread, modes, secs: t0.elapsed().as_secs_f64() })
+}
+
 /// The PDB B-factor column's value that marks a nucleotide whose RMSF it does not hold: one
 /// the spread does not determine ([`rnatwine_core::solve::modes::Spread::undetermined`]), or
 /// one whose RMSF reaches the column's width (100 nm). Also the column's largest value.

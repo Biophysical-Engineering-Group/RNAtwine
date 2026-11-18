@@ -192,8 +192,29 @@ pub fn render(
     let sx = proj.at(0, 0);
     let sy = proj.at(1, 1);
 
-    let spheres: Vec<ViewSphere> = data
-        .spheres
+    // A twine segment is drawn here as its plain capsule: the twine pattern is the GPU shader's.
+    let twine_ends = data.twines.iter().flat_map(|r| {
+        [(r.a, r.colour_a), (r.b, r.colour_b)].map(|(centre, colour)| SphereInstance {
+            centre,
+            radius: r.radius,
+            colour,
+            id: u32::MAX,
+        })
+    });
+    let twine_tubes = data.twines.iter().map(|r| CylinderInstance {
+        a: r.a,
+        radius: r.radius,
+        b: r.b,
+        _pad: 0.0,
+        colour_a: r.colour_a,
+        id_a: u32::MAX,
+        colour_b: r.colour_b,
+        id_b: u32::MAX,
+    });
+    let all_spheres: Vec<SphereInstance> = data.spheres.iter().copied().chain(twine_ends).collect();
+    let all_cylinders: Vec<CylinderInstance> =
+        data.cylinders.iter().copied().chain(twine_tubes).collect();
+    let spheres: Vec<ViewSphere> = all_spheres
         .iter()
         .map(|s: &SphereInstance| ViewSphere {
             centre: to_view(&view, s.centre),
@@ -201,8 +222,7 @@ pub fn render(
             colour: s.colour,
         })
         .collect();
-    let cylinders: Vec<ViewCylinder> = data
-        .cylinders
+    let cylinders: Vec<ViewCylinder> = all_cylinders
         .iter()
         .map(|c: &CylinderInstance| ViewCylinder {
             a: to_view(&view, c.a),

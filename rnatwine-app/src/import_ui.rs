@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Color32, RichText};
+use egui::RichText;
 use rnatwine_core::config::Flags;
 use rnatwine_core::io::kl_context::KlClass;
 use rnatwine_run::blueprint;
@@ -64,13 +64,8 @@ impl PyfurnaceJsonButton {
                     egui::Button::new("Write pyFuRNAce .json"),
                 )
                 .on_hover_text(
-                    "A pyFuRNAce blueprint of this design, its kissing loops as pyFuRNAce \
-                     kissing-loop cells, to open and edit in pyFuRNAce. Drawn one row per \
-                     coaxial stack (pyFuRNAce's own drawing where that cannot be), and every \
-                     cell carries the design's coordinates, so pyFuRNAce's 3D is this design's. \
-                     The file is read back and written only if it carries the same strands, \
-                     stems and loops and the same 3D. Needs pyFuRNAce (the Python set in the \
-                     Adjust tab, or found).",
+                    "A pyFuRNAce blueprint of this design, to open and edit in pyFuRNAce. \
+                         Needs pyFuRNAce.",
                 )
                 .clicked();
             self.spinner(ui);
@@ -114,11 +109,8 @@ impl PyfurnaceJsonButton {
             };
             let click = b
                 .on_hover_text(
-                    "The relaxed shape in a pyFuRNAce .json, to open in pyFuRNAce: a pyFuRNAce \
-                     design keeps its own drawing, an import is drawn one row per coaxial \
-                     stack, and every cell carries the relaxed coordinates. The file is read \
-                     back and written only if pyFuRNAce's 3D export of it is the relaxed \
-                     shape. Needs pyFuRNAce (the Python set in the Adjust tab, or found).",
+                    "The relaxed shape as a pyFuRNAce .json, to open in pyFuRNAce. Needs \
+                         pyFuRNAce.",
                 )
                 .clicked();
             self.spinner(ui);
@@ -203,7 +195,7 @@ impl PyfurnaceJsonButton {
     fn show_last(&self, ui: &mut egui::Ui) {
         if let Some((ok, line)) = &self.last {
             let t = RichText::new(line).small();
-            ui.label(if *ok { t } else { t.color(PATCH) });
+            ui.label(if *ok { t } else { t.color(crate::theme::alert(ui)) });
         }
     }
 }
@@ -219,8 +211,6 @@ fn ask(def: &Path) -> Option<PathBuf> {
     }
     d.save_file()
 }
-
-const PATCH: Color32 = Color32::from_rgb(215, 70, 40);
 
 impl ImportUi {
     /// Import `input` with default options on a worker thread and open the dialog on it.
@@ -307,12 +297,12 @@ impl ImportUi {
         if self.job.is_some() {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new());
-                ui.label("importing, then rebuilding at the imported positions to compare...");
+                ui.label("importing...");
             });
             return None;
         }
         if let Some(e) = &self.error {
-            ui.label(RichText::new(format!("import failed: {e}")).color(PATCH));
+            ui.label(RichText::new(format!("import failed: {e}")).color(crate::theme::alert(ui)));
         }
         let Some(x) = &self.done else { return None };
         let r = &x.report;
@@ -328,10 +318,14 @@ impl ImportUi {
             r.paths.dat.parent().map_or(String::new(), |p| p.display().to_string()),
         ));
         for p in &r.patches {
-            ui.label(RichText::new(format!("INPUT PATCHED  {p}")).color(PATCH).strong());
+            ui.label(
+                RichText::new(format!("INPUT PATCHED  {p}"))
+                    .color(crate::theme::alert(ui))
+                    .strong(),
+            );
         }
         if !r.patches.is_empty() {
-            ui.label("A patched import is one to check against the input, and usually to fix at the source.");
+            ui.label("Check a patched import against the input.");
         }
         egui::CollapsingHeader::new(format!("Gaps: {} strand break(s)", r.breaks.len()))
             .default_open(!r.breaks.is_empty() && r.breaks.len() <= 12)
@@ -427,7 +421,7 @@ impl ImportUi {
         ui.separator();
         ui.label(
             RichText::new(format!(
-                "Locked regions ({}): kept at their imported geometry; untick to decline",
+                "Locked regions ({}), kept at their imported geometry",
                 r.locks.len() + self.declined.len()
             ))
             .strong(),
@@ -448,10 +442,7 @@ impl ImportUi {
         });
 
         ui.separator();
-        ui.label(
-            RichText::new("Quality: the input against its rebuild at the imported positions")
-                .strong(),
-        );
+        ui.label(RichText::new("Quality: the rebuilt model against the input").strong());
         match &x.comparison {
             Ok(c) => {
                 let mut rows = vec![rnatwine_pdb::quality::Quality::header()];
@@ -464,12 +455,14 @@ impl ImportUi {
                 }
                 ui.label(RichText::new(rows.join("\n")).monospace());
                 if let Some(w) = c.untrustworthy_line() {
-                    ui.label(RichText::new(w).color(PATCH));
+                    ui.label(RichText::new(w).color(crate::theme::alert(ui)));
                 }
                 ui.label(RichText::new(c.rebuild_path.display().to_string()).small());
             }
             Err(e) => {
-                ui.label(RichText::new(format!("no comparison: {e}")).color(PATCH));
+                ui.label(
+                    RichText::new(format!("no comparison: {e}")).color(crate::theme::alert(ui)),
+                );
             }
         }
 

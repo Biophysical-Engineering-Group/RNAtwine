@@ -23,6 +23,9 @@ pub const ZOOM_PER_SCROLL_POINT: f32 = 0.0015;
 /// Largest zoom factor one input event applies, either way.
 pub const ZOOM_STEP_MAX: f32 = 1.25;
 
+/// Farthest a pan carries the orbit target from the framing's, in framing distances.
+pub const PAN_REACH: f32 = 1.0;
+
 /// Closest the eye comes to the target, as a fraction of the framing distance.
 pub const ZOOM_NEAR_FRACTION: f32 = 0.05;
 
@@ -227,6 +230,19 @@ impl Camera {
         }
     }
 
+    /// The vertical field of view drawn in a viewport of `aspect` (width over height):
+    /// [`Self::fov_y`] in one at least as wide as it is high, and opened up in a narrower one
+    /// so that the horizontal field is `fov_y`. A framing therefore fits a view of any shape:
+    /// its sphere is fitted to the field of the shorter side.
+    #[must_use]
+    pub fn fov_for(&self, aspect: f32) -> f32 {
+        if aspect >= 1.0 {
+            self.fov_y
+        } else {
+            2.0 * ((self.fov_y * 0.5).tan() / aspect.max(1e-3)).atan()
+        }
+    }
+
     fn fit_distance(radius: f32, fov_y: f32) -> f32 {
         // 1.25 leaves a margin so spheres at the silhouette are not clipped by
         // the frustum edge; their radius is not in `bounds`.
@@ -312,7 +328,7 @@ impl Camera {
     #[must_use]
     pub fn projection(&self, aspect: f32, scene_radius: f32) -> Mat4 {
         let (near, far) = self.depth_range(scene_radius);
-        Mat4::perspective(self.fov_y, aspect.max(1e-3), near, far)
+        Mat4::perspective(self.fov_for(aspect), aspect.max(1e-3), near, far)
     }
 
     #[must_use]
@@ -332,13 +348,19 @@ impl Camera {
 
     /// Pan by a screen drag, in fractions of viewport height, scaled by the world height at
     /// the target plane so a drag tracks the cursor at any zoom.
+    ///
+    /// The target stays within [`PAN_REACH`] framing distances of the framing's own, so a
+    /// drag, however long, cannot carry the design out of reach of the view.
     pub fn pan(&mut self, dx: f32, dy: f32) {
         let (right, up, _) = self.basis();
         let world_per_frac = 2.0 * self.distance * (self.fov_y * 0.5).tan();
-        self.target = add(
+        let moved = add(
             self.target,
             add(scale(right, -dx * world_per_frac), scale(up, dy * world_per_frac)),
         );
+        let (off, far) = (sub(moved, self.home.0), self.home.1 * PAN_REACH);
+        let d = length(off);
+        self.target = if d > far { add(self.home.0, scale(off, far / d)) } else { moved };
         self.keep_finite();
     }
 
@@ -408,7 +430,7 @@ impl Camera {
     #[must_use]
     pub fn ray(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> (Vec3, Vec3) {
         let (right, up, fwd) = self.basis();
-        let t = (self.fov_y * 0.5).tan();
+        let t = (self.fov_for(aspect) * 0.5).tan();
         let dir = add(fwd, add(scale(right, ndc_x * t * aspect), scale(up, ndc_y * t)));
         (self.eye(), normalize_or(dir, fwd))
     }

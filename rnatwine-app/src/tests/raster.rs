@@ -8,6 +8,7 @@ fn uniforms_for(cam: &Camera, r: f32, w: u32, h: u32) -> Uniforms {
 #[test]
 fn a_single_sphere_renders_centred_and_round() {
     let data = DrawData {
+        twines: Vec::new(),
         spheres: vec![SphereInstance {
             centre: [0.0, 0.0, 0.0],
             radius: 1.0,
@@ -33,6 +34,7 @@ fn a_nearer_sphere_occludes_a_farther_one() {
     // Depth ordering is the property that makes the picture readable, and it
     // is independent of draw order — the far sphere is submitted second.
     let data = DrawData {
+        twines: Vec::new(),
         spheres: vec![
             SphereInstance { centre: [0.0, 0.0, 2.0], radius: 1.0, colour: [1.0, 0.0, 0.0], id: 0 },
             SphereInstance {
@@ -55,6 +57,7 @@ fn a_nearer_sphere_occludes_a_farther_one() {
 #[test]
 fn a_cylinder_renders_as_a_bar_along_its_axis() {
     let data = DrawData {
+        twines: Vec::new(),
         spheres: vec![],
         cylinders: vec![CylinderInstance {
             a: [-3.0, 0.0, 0.0],
@@ -80,6 +83,7 @@ fn the_colour_gradient_runs_along_the_bond() {
     // Endpoint colours are interpolated along the bond; this asserts that
     // the gradient actually varies.
     let data = DrawData {
+        twines: Vec::new(),
         spheres: vec![],
         cylinders: vec![CylinderInstance {
             a: [-3.0, 0.0, 0.0],

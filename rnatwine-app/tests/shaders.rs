@@ -13,6 +13,7 @@ fn sources() -> Vec<(&'static str, String)> {
     [
         ("sphere_impostor", include_str!("../src/shaders/sphere_impostor.wgsl")),
         ("cylinder_impostor", include_str!("../src/shaders/cylinder_impostor.wgsl")),
+        ("twine_impostor", include_str!("../src/shaders/twine_impostor.wgsl")),
         ("sphere_mesh", include_str!("../src/shaders/sphere_mesh.wgsl")),
     ]
     .into_iter()
@@ -48,6 +49,7 @@ fn the_entry_points_the_pipelines_name_all_exist() {
     let expected: &[(&str, &[&str])] = &[
         ("sphere_impostor", &["vs_main", "fs_main", "fs_pick"]),
         ("cylinder_impostor", &["vs_main", "fs_main", "fs_pick"]),
+        ("twine_impostor", &["vs_main", "fs_main"]),
         ("sphere_mesh", &["vs_main", "fs_main"]),
     ];
     for (name, src) in sources() {

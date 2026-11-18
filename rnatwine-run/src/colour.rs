@@ -50,10 +50,42 @@ fn ramp_stops(stops: &[u32], t: f32) -> Rgb {
     lerp(srgb_hex(stops[seg]), srgb_hex(stops[seg + 1]), u)
 }
 
+/// The undyed twines the twine style offers when nothing is mapped onto the strand: name and
+/// colour, the default first.
+pub const TWINES: [(&str, u32); 3] =
+    [("jute", palette::TWINE), ("sisal", 0xd6_c0_95), ("hemp", 0xb7_a4_80)];
+
+/// Which twine each copy of an assembly is drawn in, as indices into [`TWINES`], so that
+/// copies joined to each other differ where three twines allow it. `joined` is the pairs
+/// of copies that share a join. Copies are taken in order, each given the first twine,
+/// counting on from `first`, that no copy already joined to it has: two twines alternate
+/// along a chain, a tree or a ring of an even number, and a ring of an odd number takes
+/// the third for its last copy. A copy joined to all three takes them in turn.
+#[must_use]
+pub fn twine_of_copies(first: usize, copies: usize, joined: &[(usize, usize)]) -> Vec<usize> {
+    let n = TWINES.len();
+    let mut out: Vec<usize> = Vec::with_capacity(copies);
+    for k in 0..copies {
+        let taken = |c: usize| {
+            joined.iter().any(|&(a, b)| {
+                let other = if a == k { b } else { a };
+                (a == k || b == k) && other < k && out[other] == c
+            })
+        };
+        let free = (0..n).map(|d| (first + d) % n).find(|&c| !taken(c));
+        out.push(free.unwrap_or((first + k) % n));
+    }
+    out
+}
+
 /// The named palette.
 pub mod palette {
     /// Backbone default / "already formed" blue.
     pub const BLUE: u32 = 0x1f_6f_8b;
+    /// Undyed jute: the strand colour of the twine style when nothing is mapped onto it.
+    pub const TWINE: u32 = 0xbe_9b_63;
+    /// The strand colour when nothing is mapped onto it: sapphire.
+    pub const STRAND: u32 = 0x2a_7e_d1;
     /// Alert red: an open loop, a clash, a KL that had to travel.
     pub const RED: u32 = 0xc1_44_2e;
     /// Amber, for the second-tier callout (unformed-but-closed).
@@ -75,11 +107,6 @@ pub mod palette {
     pub const SELECT: u32 = 0xff_d0_2e;
     /// Background.
     pub const BACKGROUND: u32 = 0x12_14_18;
-    /// Per-stack cycle.
-    pub const STACKS: [u32; 12] = [
-        0x1f_6f_8b, 0xc1_44_2e, 0xc9_8a_2e, 0x4f_7a_3a, 0x7a_4f_8b, 0x2f_8b_7a, 0x8b_5a_2f,
-        0x3a_5f_9a, 0x9a_3a_6a, 0x5a_8b_2f, 0x2f_5a_8b, 0x8b_2f_4f,
-    ];
 }
 
 /// Diverging blue - gray - brick ramp.
@@ -104,6 +131,24 @@ pub fn thermal(t: f32) -> Rgb {
         &[0x1f_6f_8b, 0xd6_c9_8f, 0xf0_8c_28, 0xe0_1b_00],
         t.clamp(0.0, 1.0).powf(BEND_GAMMA),
     )
+}
+
+/// Cap of the flexibility ramp, nm: a harmonic RMSF at or above it is drawn at the ramp's end.
+/// A display choice, not a fit.
+pub const FLEX_CAP_NM: f32 = 1.0;
+
+/// The [`thermal`] stops without its gamma, for a harmonic RMSF in nm against [`FLEX_CAP_NM`]:
+/// the RMSF of a stiff nucleotide is well above zero, so lifting small values would crowd it.
+#[must_use]
+pub fn flexibility(rmsf_nm: f32) -> Rgb {
+    ramp_stops(&[0x1f_6f_8b, 0xd6_c9_8f, 0xf0_8c_28, 0xe0_1b_00], rmsf_nm / FLEX_CAP_NM)
+}
+
+/// Sapphire to sand to gold along a strand, `t` 0 at the 5' end and 1 at the 3' end. Lightness
+/// rises with `t`, so the direction reads without the hue.
+#[must_use]
+pub fn strand_ramp(t: f32) -> Rgb {
+    ramp_stops(&[0x24_63_ae, 0x47_84_ad, 0x8d_a2_90, 0xc8_b3_74, 0xf3_c4_43], t)
 }
 
 /// Normalise a value against a fixed cap and apply [`thermal`].

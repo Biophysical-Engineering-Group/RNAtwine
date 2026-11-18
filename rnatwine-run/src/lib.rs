@@ -12,6 +12,7 @@ pub mod adjust;
 pub mod assembly_ui;
 pub mod atomistic;
 pub mod blueprint;
+pub mod breathe;
 pub mod camera;
 pub mod colour;
 pub mod discover;

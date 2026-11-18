@@ -57,6 +57,11 @@ fn a_ring_setup_round_trips_with_its_roles_and_only_its_changed_flags() {
     assert_eq!(c.flags, flags);
     assert_eq!(c.assembly.as_ref(), Some(&spec));
     assert_eq!(c.loops.as_ref(), Some(&roles));
+    assert_eq!(
+        describe(&c),
+        ("ring of 3, 3 joins".to_string(), 1),
+        "what it builds, and its one moved flag"
+    );
     assert_eq!(list_setups(&f).iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["ring_of_3"]);
 }
 
@@ -83,8 +88,11 @@ fn a_lattice_setup_is_written_as_the_lattice_and_reloads_the_same() {
     assert_eq!(c.flags, Flags::adopted());
     assert_eq!(c.assembly.as_ref(), Some(&spec));
     assert!(c.loops.is_none());
+    assert_eq!(describe(&c), ("tube of 4 x 3 tiles".to_string(), 0));
     // saving under the same name replaces it
     save_setup(&f, "tube", &Flags::adopted(), None, None).expect("replace");
     assert_eq!(list_setups(&f).len(), 1);
-    assert!(read_setup(&p).expect("reload").assembly.is_none());
+    let alone = read_setup(&p).expect("reload");
+    assert!(alone.assembly.is_none());
+    assert_eq!(describe(&alone), ("single tile".to_string(), 0));
 }

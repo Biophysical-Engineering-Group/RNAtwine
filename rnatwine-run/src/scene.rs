@@ -73,8 +73,8 @@ impl BondKind {
             Self::Crossover => "crossover",
             Self::Rung => "base pair",
             Self::KlFormed => "KL formed",
-            Self::KlUnformed => "KL not registered",
-            Self::Bkl => "bKL (undeclared)",
+            Self::KlUnformed => "KL not formed",
+            Self::Bkl => "bKL, not declared",
         }
     }
 }
@@ -103,6 +103,9 @@ pub enum FailureMode {
     Travelled,
     /// The rung gap itself is still open (the two above have closed gaps).
     GapOpen,
+    /// The relax carried no closing restraint for it (its role is open or join, or it was
+    /// released): not tested, and outside the formed fraction.
+    LeftOpen,
 }
 
 impl FailureMode {
@@ -114,6 +117,7 @@ impl FailureMode {
             Self::MisRegistered => "mis-registered",
             Self::Travelled => "traveled",
             Self::GapOpen => "gap open",
+            Self::LeftOpen => "left open",
         }
     }
 }
@@ -147,13 +151,18 @@ pub struct KlUnit {
     /// Whether the loop is in the case's *open* list, from the max rung gap. Openness never
     /// comes from `dE`: `dE == 0.0` occurs on closed loops.
     pub declared_open: bool,
+    /// The relax carried no closing restraint for this loop, so the report has no gap or
+    /// twist for it.
+    pub left_open: bool,
 }
 
 impl KlUnit {
     /// Which population this loop belongs to.
     #[must_use]
     pub fn failure_mode(&self) -> FailureMode {
-        if self.formed {
+        if self.left_open {
+            FailureMode::LeftOpen
+        } else if self.formed {
             FailureMode::Formed
         } else if self.gap_ang > GAP_OPEN_ANG {
             FailureMode::GapOpen
@@ -167,6 +176,9 @@ impl KlUnit {
     /// A one-line description that always states gap **and** twist.
     #[must_use]
     pub fn describe(&self) -> String {
+        if self.left_open {
+            return format!("{}: left open", self.key);
+        }
         format!(
             "{}: gap {:.3} A, twist err {:.3} deg — {}{}",
             self.key,
@@ -234,10 +246,12 @@ pub enum ColourMode {
     Strain,
     /// Change in local backbone curvature between built and relaxed.
     BendChange,
+    /// Harmonic RMSF at 310 K from the model's Hessian at the relaxed geometry.
+    Flexibility,
     /// Displacement from the built geometry, percentile-ranked.
     Displacement,
-    /// One hue per helical stack.
-    Stack,
+    /// Place along its own strand, 5' to 3'.
+    FiveToThree,
     /// KL role: formed / unformed / open / not in a KL.
     KlRole,
     /// Flat.
@@ -247,12 +261,13 @@ pub enum ColourMode {
 impl ColourMode {
     /// All modes, in menu order.
     #[must_use]
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 7] {
         [
             Self::Strain,
             Self::BendChange,
+            Self::Flexibility,
             Self::Displacement,
-            Self::Stack,
+            Self::FiveToThree,
             Self::KlRole,
             Self::Uniform,
         ]
@@ -261,12 +276,13 @@ impl ColourMode {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Self::Strain => "truss strain",
-            Self::BendChange => "bending change",
-            Self::Displacement => "shift from built",
-            Self::Stack => "helical stack",
+            Self::Strain => "strain",
+            Self::BendChange => "bend",
+            Self::Flexibility => "flexibility",
+            Self::Displacement => "displacement",
+            Self::FiveToThree => "5' to 3'",
             Self::KlRole => "KL role",
-            Self::Uniform => "uniform",
+            Self::Uniform => "plain",
         }
     }
 }
@@ -316,6 +332,13 @@ pub struct Scene {
     pub displacement_rank: Vec<f32>,
     /// Observed displacement spread, for the flat-color guard.
     pub displacement_spread: f32,
+    /// Place along its own strand per nucleotide, 0 at the 5' end to 1 at the 3' end.
+    pub strand_frac: Vec<f32>,
+    /// Harmonic RMSF at 310 K per nucleotide, nm ([`Scene::set_flexibility`]); empty until it
+    /// has been computed for the geometry on screen.
+    pub rmsf_nm: Vec<f32>,
+    /// Nucleotides the RMSF does not determine: drawn neutral, not ramp-cold.
+    pub rmsf_undetermined: Vec<bool>,
     /// Hard clashes from the report, indices and distances.
     pub clashes: Vec<Clash>,
     /// The canonical frame the coarse coordinates were mapped into, so other points (e.g. PDB
@@ -378,8 +401,8 @@ impl Scene {
             f64::NAN
         };
         format!(
-            "truss strain (stretch + bend) — {:.4} of {:.4} total energy ({:.1}%); \
-             object terms are not split per vertex, so this is NOT a partition of E",
+            "Stretch and bend energy of each nucleotide: {:.4} of the {:.4} pN nm total \
+             ({:.1}%). The other terms belong to no single nucleotide.",
             self.strain_sum, self.energy_total, pct
         )
     }
@@ -393,21 +416,18 @@ impl Scene {
             .iter()
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
         if self.displacement_nm.is_empty() {
-            return "shift from built — no coordinates".to_string();
+            return "Displacement from the drawing: no coordinates.".to_string();
         }
         let mean = self.displacement_nm.iter().sum::<f32>() / self.displacement_nm.len() as f32;
         if self.displacement_spread <= colour::FLAT_SPREAD_EPS {
             return format!(
-                "shift from built — FLAT: spread {:.2e} nm is below the ramp threshold, so \
-                 every nucleotide draws at mid-ramp rather than amplifying round-off into a \
-                 pattern (span {lo:.4}-{hi:.4} nm)",
-                self.displacement_spread
+                "Displacement from the drawing: the same for every nucleotide \
+                 ({lo:.4}-{hi:.4} nm), so one color."
             );
         }
         format!(
-            "shift from built = |relaxed - built| per nucleotide, PERCENTILE-RANKED — \
-             span {lo:.3}-{hi:.3} nm, mean {mean:.3} nm. The color is the rank, not the \
-             distance; this is displacement, NOT the truss strain the strain mode shows"
+            "Displacement of each nucleotide from the drawing, {lo:.3}-{hi:.3} nm (mean \
+             {mean:.3} nm), colored by rank."
         )
     }
 
@@ -423,6 +443,7 @@ impl Scene {
             FailureMode::MisRegistered,
             FailureMode::Travelled,
             FailureMode::GapOpen,
+            FailureMode::LeftOpen,
         ];
         let by_mode = order
             .into_iter()
@@ -460,22 +481,18 @@ impl Scene {
                         colour::diverging(0.0)
                     }
                 }
-                ColourMode::Stack => {
-                    let s = self.stack_of[i];
-                    if s < 0 {
-                        neutral
-                    } else {
-                        let idx = (s as usize) % palette::STACKS.len();
-                        colour::srgb_hex(palette::STACKS[idx])
-                    }
-                }
+                ColourMode::Flexibility => match self.rmsf_nm.get(i) {
+                    Some(&r) if !self.rmsf_undetermined[i] => colour::flexibility(r),
+                    _ => neutral,
+                },
+                ColourMode::FiveToThree => colour::strand_ramp(self.strand_frac[i]),
                 ColourMode::KlRole => match self.kl_of[i].map(|k| &self.kl_units[k as usize]) {
                     None => neutral,
                     Some(u) if u.formed => colour::srgb_hex(palette::BLUE),
                     Some(u) if u.declared_open => colour::srgb_hex(palette::RED),
                     Some(_) => colour::srgb_hex(palette::AMBER),
                 },
-                ColourMode::Uniform => colour::srgb_hex(palette::BLUE),
+                ColourMode::Uniform => colour::srgb_hex(palette::STRAND),
             })
             .collect()
     }
@@ -492,6 +509,27 @@ impl Scene {
         let p95 = v[(v.len() * 95 / 100).min(v.len() - 1)];
         p95.max(1e-6)
     }
+}
+
+/// Each nucleotide's place along its own strand, 0 at its 5' end to 1 at its 3' end: nucleotides
+/// are numbered 5' to 3' within a strand. `n` nucleotides that are whole copies of `strands`
+/// (an assembly) repeat it copy by copy; any other count is read as one strand.
+#[must_use]
+pub fn strand_fractions(strands: &rnatwine_core::model::strands::Strands, n: usize) -> Vec<f32> {
+    let tile = strands.n_nt();
+    let one = |len: usize, k: usize| if len > 1 { k as f32 / (len - 1) as f32 } else { 0.0 };
+    if tile == 0 || !n.is_multiple_of(tile) {
+        return (0..n).map(|i| one(n, i)).collect();
+    }
+    let mut frac = vec![0.0; n];
+    for chain in strands.chains() {
+        for (k, &i) in chain.iter().enumerate() {
+            for copy in 0..n / tile {
+                frac[copy * tile + i] = one(chain.len(), k);
+            }
+        }
+    }
+    frac
 }
 
 /// The nucleotide `i` pairs with in `bonds`: its base-pair partner, else its kissing-loop
@@ -609,6 +647,7 @@ pub fn build_scene(
             formed: d.is_some_and(|d| d.formed),
             was_closed: d.is_some_and(|d| d.was_closed),
             declared_open: open_keys.contains(kl.key.as_str()),
+            left_open: !case.restrains(&kl.key),
         });
     }
 
@@ -660,7 +699,7 @@ pub fn build_scene(
     // An open KL carries no stack edges, so its pairs are exactly the ones
     // missing here; they must still be drawn, as a gap spanned by a marker.
     let drawn: std::collections::HashSet<(u32, u32)> = bonds.iter().map(|b| (b.i, b.j)).collect();
-    for (idx, u) in kl_units.iter().enumerate() {
+    for (idx, u) in kl_units.iter().enumerate().filter(|(_, u)| !u.left_open) {
         for &(a, b) in &u.pairs {
             let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
             if !drawn.contains(&(lo, hi)) {
@@ -720,6 +759,9 @@ pub fn build_scene(
         displacement_nm,
         displacement_rank,
         displacement_spread,
+        strand_frac: strand_fractions(&case.strands, n),
+        rmsf_nm: Vec::new(),
+        rmsf_undetermined: Vec::new(),
         clashes: report.clash_pairs.clone(),
         frame: frame.clone(),
         report_summary: ReportSummary {
@@ -881,6 +923,39 @@ impl Scene {
     /// Exchange the drawn and built coordinates: a relaxed scene then draws the geometry its
     /// relax started from, and a second call draws the relaxed one again. Displacement is
     /// symmetric and stays valid; clashes still describe the relaxed geometry.
+    /// Adopt a thermal spread computed at this scene's relaxed geometry. One of another size
+    /// is dropped: it belongs to another structure.
+    pub fn set_flexibility(&mut self, spread: Option<&rnatwine_core::solve::modes::Spread>) {
+        match spread.filter(|sp| sp.rmsf_nm.len() == self.n_nt) {
+            Some(sp) => {
+                self.rmsf_nm = sp.rmsf_nm.iter().map(|&r| r as f32).collect();
+                self.rmsf_undetermined = sp.undetermined.clone();
+            }
+            None => {
+                self.rmsf_nm.clear();
+                self.rmsf_undetermined.clear();
+            }
+        }
+    }
+
+    /// What the flexibility ramp shows, for the caption under the colour menu.
+    #[must_use]
+    pub fn flexibility_caveat(&self) -> String {
+        if self.rmsf_nm.is_empty() {
+            return "Flexibility is computed for the relaxed structure.".to_string();
+        }
+        let n_un = self.rmsf_undetermined.iter().filter(|&&u| u).count();
+        let gray = match n_un {
+            0 => String::new(),
+            n => format!(" {n} nucleotide(s) not determined, drawn gray."),
+        };
+        format!(
+            "How far each nucleotide moves in thermal motion about the relaxed structure at \
+             310 K (harmonic RMSF): teal is held in place, red moves {:.1} nm or more.{gray}",
+            colour::FLEX_CAP_NM
+        )
+    }
+
     pub fn swap_geometry(&mut self) {
         std::mem::swap(&mut self.pos, &mut self.pos_built);
     }

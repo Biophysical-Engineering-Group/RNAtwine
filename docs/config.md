@@ -2,7 +2,7 @@
 
 A run config is a TOML file read by `rnatwine_core::config::Config::load` (or
 `Config::from_toml` on text in hand). The CLI takes one with `--config`, and the app reads and
-writes the same schema in its Parameters tab. `rnatwine relax --save-config` writes the
+writes the same schema in its Build step (**Load config** / **Save config**, and saved setups). `rnatwine relax --save-config` writes the
 resolved parameter set back out as a file that `--config` reloads. Per-flag meanings are in
 [term_reference.md](term_reference.md). This page covers the file and the rules that apply to
 every flag.

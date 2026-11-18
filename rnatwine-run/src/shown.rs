@@ -54,54 +54,43 @@ impl Shown {
             }
         };
         let mut t = match self {
-            Self::Initial { imported: false, .. } => "INITIAL MODEL (not relaxed)".to_string(),
-            Self::Initial { imported: true, .. } => "AS IMPORTED (not relaxed): the input's \
-                 coordinates; a relax puts recognized loops on the model's templates and stems \
-                 on A-form"
-                .to_string(),
+            Self::Initial { imported: false, .. } => "AS DRAWN".to_string(),
+            Self::Initial { imported: true, .. } => "AS IMPORTED".to_string(),
             Self::Relaxed { run, copies, quick: false, .. } => {
                 format!("{}, run #{run}", what(*copies, "RELAXED", "RELAXED ASSEMBLY"))
             }
-            Self::Relaxed { run, copies, quick: true, .. } => format!(
-                "{}, run #{run}: approximate; Relax on the top bar for the final model",
-                what(*copies, "QUICK RELAX", "QUICK RELAX OF THE ASSEMBLY")
-            ),
-            Self::RelaxStart { run, copies, .. } => format!(
-                "{} of run #{run} (not relaxed)",
-                what(*copies, "INITIAL MODEL", "INITIAL ASSEMBLY")
-            ),
+            Self::Relaxed { run, copies, quick: true, .. } => {
+                format!(
+                    "{}, run #{run}",
+                    what(*copies, "QUICK RELAX", "QUICK RELAX OF THE ASSEMBLY")
+                )
+            }
+            Self::RelaxStart { run, copies, .. } => {
+                format!("{}, run #{run}", what(*copies, "AS DRAWN", "ASSEMBLY AT ITS START"))
+            }
             Self::Live { n_iter, drawn, phase } => {
                 let stage = if phase.is_empty() { String::new() } else { format!(" ({phase})") };
-                if *drawn {
-                    format!(
-                        "RELAXING{stage}: iteration {}, a live iterate, not a result",
-                        grouped(*n_iter)
-                    )
-                } else {
-                    format!(
-                        "RELAXING{stage}: iteration {}; this iterate does not fit the model shown",
-                        grouped(*n_iter)
-                    )
-                }
+                let shown = if *drawn { "" } else { ", not drawn: another model is on screen" };
+                format!("RELAXING{stage}: iteration {}{shown}", grouped(*n_iter))
             }
-            Self::Stopped { n_iter, why } => format!(
-                "{} at iteration {}: the last live iterate, not a result",
-                why.to_uppercase(),
-                grouped(*n_iter)
-            ),
-            Self::Edited { edits } => format!(
-                "EDITED ({edits} edit{}), not relaxed: the shape carried across the edit",
-                if *edits == 1 { "" } else { "s" }
-            ),
+            Self::Stopped { n_iter, why } => {
+                format!("{} at iteration {}", why.to_uppercase(), grouped(*n_iter))
+            }
+            Self::Edited { edits } => {
+                format!(
+                    "EDITED ({edits} edit{}), not yet relaxed",
+                    if *edits == 1 { "" } else { "s" }
+                )
+            }
         };
         match self {
             Self::Initial { settings, .. } if changed(Some(settings)) => {
-                t.push_str("  |  settings changed since: Back to drawing redraws it");
+                t.push_str("  |  settings changed: Drawing redraws it");
             }
             Self::Relaxed { settings, .. } | Self::RelaxStart { settings, .. }
                 if changed(settings.as_deref()) =>
             {
-                t.push_str("  |  settings changed since: relax again to apply them");
+                t.push_str("  |  settings changed: relax to apply them");
             }
             _ => {}
         }

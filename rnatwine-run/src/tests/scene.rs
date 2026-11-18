@@ -10,6 +10,7 @@ fn unit(key: &str, gap: f64, twist: f64, formed: bool) -> KlUnit {
         formed,
         was_closed: true,
         declared_open: false,
+        left_open: false,
     }
 }
 
@@ -189,4 +190,18 @@ fn the_view_centres_between_a_nucleotide_and_its_partner() {
     assert_eq!(pair_centre(&pos, 1, Some(6)), Some([3.5, 0.0, 7.0]));
     assert_eq!(pair_centre(&pos, 0, None), Some([0.0, 0.0, 0.0]));
     assert_eq!(pair_centre(&pos, 1, Some(40)), None);
+}
+
+#[test]
+fn strand_fractions_run_from_each_strands_own_five_prime_end() {
+    use rnatwine_core::model::strands::{StrandSource, Strands};
+    let two = Strands::from_lengths(&[3, 2], StrandSource::Topology).expect("strands");
+    assert_eq!(strand_fractions(&two, 5), vec![0.0, 0.5, 1.0, 0.0, 1.0]);
+    // Two copies of the same tile: each copy's strands start again.
+    assert_eq!(strand_fractions(&two, 10)[5..], [0.0, 0.5, 1.0, 0.0, 1.0]);
+    // A count that is not whole copies is read as one strand.
+    assert_eq!(strand_fractions(&two, 3), vec![0.0, 0.5, 1.0]);
+    // A one-nucleotide strand has no direction to show.
+    let lone = Strands::from_lengths(&[1, 2], StrandSource::Topology).expect("strands");
+    assert_eq!(strand_fractions(&lone, 3), vec![0.0, 0.0, 1.0]);
 }

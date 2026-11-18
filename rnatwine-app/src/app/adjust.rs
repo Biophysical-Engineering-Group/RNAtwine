@@ -253,7 +253,7 @@ pub(super) struct AdjustUi {
     undo: Vec<(Positions, Vec<i64>, Option<Vec<JunctionPivot>>)>,
     /// Copies on screen (1: the tile alone) and one copy's length: view nucleotide `i` is
     /// the tile's `i % tile_nt`, in copy `i / tile_nt`.
-    copies: usize,
+    pub(super) copies: usize,
     tile_nt: usize,
     /// The assembly on screen, as the last drawing was made.
     spec: Assembly,
@@ -474,7 +474,7 @@ impl RnatwineApp {
         }
         let origin = self.adjust.origin.clone().unwrap_or_else(|| s.files.clone());
         self.status = format!(
-            "{}: adjusting, {}; edits go to {}",
+            "{}: editing lengths, {}; edits go to {}",
             s.files.name,
             s.engine,
             adj::work_dir(&origin).display()
@@ -581,9 +581,8 @@ impl RnatwineApp {
     fn adjust_relax(&mut self, start: Positions) {
         let Some(f) = self.files.clone() else { return };
         if let Err(e) = knobs::validate(&self.flags) {
-            self.adjust.error = Some(format!(
-                "not relaxing: the flags are not a config the reader would accept - {e}"
-            ));
+            self.adjust.error =
+                Some(format!("Not relaxed: the loaded settings are not valid ({e})"));
             return;
         }
         self.load_error = None;
@@ -619,7 +618,7 @@ impl RnatwineApp {
             }
         };
         self.status = format!(
-            "relaxing {name}{how} from the shape carried across the edit ({})...",
+            "relaxing {name}{how} from the edited shape ({})...",
             knobs::arm_label(&self.flags)
         );
         self.job = Some(job);
@@ -646,7 +645,8 @@ impl RnatwineApp {
             Some(Ok(s)) => s,
             Some(Err(err)) => {
                 self.adjust.error = Some(format!(
-                    "the shape could not be carried across the edit ({err}); starting from the drawing"
+                    "the shape could not be kept across the edit ({err}): starting from \
+                         the drawing"
                 ));
                 drawn.pos.clone()
             }
@@ -657,11 +657,8 @@ impl RnatwineApp {
             Some(p) if same_copies => {
                 let r = adj::renumber_pivots(p, &e.map);
                 if r.is_none() {
-                    self.adjust.error = Some(
-                        "the kept junction state's strand steps did not survive the edit: the \
-                         relax searches the states again"
-                            .into(),
-                    );
+                    self.adjust.error =
+                        Some("the edit changed the junction: its states are searched again".into());
                 }
                 r
             }
@@ -795,11 +792,7 @@ impl RnatwineApp {
                 .to_lattice()
                 .and_then(|l| AssemblySpec::from_lattice(l).map_err(|e| e.to_string()))
                 .map(Some),
-            AssembleMode::Dendrimer => Err(
-                "Adjust follows copies, tubes and sheets; dendrimer growth adds units one relax \
-                 at a time, so switch Assemble to Copies or Lattice"
-                    .into(),
-            ),
+            AssembleMode::Dendrimer => Err("Length edits work on copies, tubes and sheets.".into()),
         }
     }
 
@@ -838,12 +831,7 @@ impl RnatwineApp {
 
     /// Why Adjust cannot start on what is open, if it cannot.
     fn adjust_blocked(&self) -> Option<String> {
-        let f = self.files.as_ref()?;
-        if self.adjust.engine == adj::Engine::Pyfurnace {
-            if let Err(e) = adj::design_json(f) {
-                return Some(format!("{e:#}"));
-            }
-        }
+        self.files.as_ref()?;
         if let Err(e) = self.adjust_assembly() {
             return Some(e);
         }
@@ -855,89 +843,23 @@ impl RnatwineApp {
 
     /// The Adjust tab.
     pub(super) fn adjust_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Adjust");
         ui.label(
-            "Add or remove base pairs in a stem or dovetail, or nucleotides in a linker, at the \
-             selected nucleotide. The shape on screen is carried across each edit and relaxed \
-             from there.",
+            "Add or remove base pairs in a stem or dovetail, or nucleotides in a linker, \
+                 at the selected nucleotide. Each edit is relaxed from the shape on screen.",
         );
-        ui.horizontal(|ui| {
-            ui.label("Edits by:");
-            let open = self.adjust.session.is_none();
-            ui.add_enabled_ui(open, |ui| {
-                ui.radio_value(&mut self.adjust.engine, adj::Engine::Native, "RNAtwine")
-                    .on_hover_text(
-                        "RNAtwine's own edits: any design, imports included, no Python. On a \
-                     pyFuRNAce design they give pyFuRNAce's numbering, sequence and structure, and \
-                     its drawing of stems and dovetails; a linker in a loop with no open step is \
-                     redrawn between its two ends.",
-                    );
-                ui.radio_value(&mut self.adjust.engine, adj::Engine::Pyfurnace, "pyFuRNAce")
-                    .on_hover_text(
-                        "Your pyFuRNAce redraws the design from its .json after each edit.",
-                    );
-            });
-        });
-        ui.separator();
+        // The edits are RNAtwine's own. pyFuRNAce is looked for all the same: saving an edited
+        // pyFuRNAce design writes its .json through it.
         if self.adjust.found.is_none() && self.adjust.search.is_none() {
             self.adjust_start_search();
         }
-        match &self.adjust.found {
-            None => {
-                ui.label("looking for a Python with pyFuRNAce...");
-            }
-            Some(Ok(f)) => {
-                ui.label(RichText::new(f.line()).small());
-            }
-            Some(Err(e)) => {
-                let what = if self.adjust.engine == adj::Engine::Pyfurnace {
-                    "pyFuRNAce not found: its edits cannot be made"
-                } else {
-                    "pyFuRNAce not found: a saved pyFuRNAce design gets no .json"
-                };
-                ui.colored_label(ui_hex(palette::AMBER), what);
-                let e = e.clone();
-                ui.collapsing("where it looked", |ui| {
-                    ui.label(RichText::new(e).small().monospace());
-                });
-            }
-        }
-        if self.adjust.python_field.is_empty() {
-            if let Some(p) = &self.prefs.pyfurnace_python {
-                self.adjust.python_field = p.display().to_string();
-            }
-        }
-        let mut use_python = false;
-        ui.horizontal(|ui| {
-            ui.label("Python:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.adjust.python_field)
-                    .hint_text("found automatically"),
-            )
-            .on_hover_text(format!(
-                "The Python whose pyFuRNAce makes the edits. Empty: {}, then conda and PATH.",
-                adj::PYTHON_ENV
-            ));
-            use_python = ui.button("Use").clicked();
-        });
-        if use_python {
-            let t = self.adjust.python_field.trim();
-            self.prefs.pyfurnace_python = (!t.is_empty()).then(|| PathBuf::from(t));
-            let _ = self.prefs.save();
-            self.adjust_start_search();
-        }
-        ui.separator();
+        ui.add_space(4.0);
 
         if self.adjust.session.is_none() {
             self.adjust_start_ui(ui);
             return;
         }
         if self.adjust.work.is_none() {
-            ui.label(if self.adjust.engine == adj::Engine::Pyfurnace {
-                "starting pyFuRNAce..."
-            } else {
-                "opening the working copy..."
-            });
+            ui.label("opening the working copy...");
             return;
         }
         self.adjust_edit_ui(ui);
@@ -950,18 +872,19 @@ impl RnatwineApp {
             Some(Ok(f)) => Some(f.python.clone()),
             _ => None,
         };
-        let engine = self.adjust.engine;
-        let ready = engine == adj::Engine::Native || python.is_some();
+        // Ready once pyFuRNAce has been looked for: found or not, the edits are RNAtwine's.
+        let engine = adj::Engine::Native;
+        let ready = self.adjust.found.is_some();
         match (self.files.clone(), self.adjust_blocked()) {
             (None, _) => {
                 ui.label("Open a design first.");
             }
             (Some(_), Some(why)) => {
-                ui.colored_label(ui_hex(palette::AMBER), why);
+                ui.colored_label(crate::theme::warn(ui), why);
             }
             (Some(f), None) => {
                 let go =
-                    ui.add_enabled(ready, egui::Button::new(format!("Start adjusting {}", f.name)));
+                    ui.add_enabled(ready, egui::Button::new(format!("Start editing {}", f.name)));
                 if go.clicked() && ready {
                     {
                         self.adjust.end();
@@ -980,7 +903,7 @@ impl RnatwineApp {
             }
         }
         if let Some(e) = &self.adjust.error {
-            ui.colored_label(ui_hex(palette::RED), e.as_str());
+            ui.colored_label(crate::theme::alert(ui), e.as_str());
         }
     }
 
@@ -1025,7 +948,7 @@ impl RnatwineApp {
                     ));
                 }
                 if !c.editable() {
-                    ui.colored_label(ui_hex(palette::AMBER), format!("not editable: {}", c.why));
+                    ui.colored_label(crate::theme::warn(ui), format!("not editable: {}", c.why));
                 }
             }
         }
@@ -1049,24 +972,18 @@ impl RnatwineApp {
             {
                 delta = 1;
             }
-            if unit == "bp" {
-                let native = self.adjust.engine == adj::Engine::Native;
-                if ui
-                    .add_enabled(editable && native, egui::Button::new("+1 nt"))
-                    .on_hover_text(if native {
-                        "An unpaired nucleotide after this one on its strand: a bulge, for a \
-                         new hinge. It is drawn flipped out of the helix and nothing else moves; \
-                         +1 nt on it again lengthens the bulge, -1 nt on its last nucleotide \
-                         removes it. Its base is the clicked strand's of the pair chosen, or a \
-                         copy of the clicked one."
-                    } else {
-                        "Bulges are made by the RNAtwine engine: switch Edits by to RNAtwine."
-                    })
+            if unit == "bp"
+                && ui
+                    .add_enabled(editable, egui::Button::new("+1 nt"))
+                    .on_hover_text(
+                        "Add an unpaired nucleotide after this one: a bulge, for a new hinge. \
+                         +1 nt on it lengthens the bulge; -1 nt on its last nucleotide removes \
+                         it.",
+                    )
                     .clicked()
-                {
-                    delta = 1;
-                    bulge = true;
-                }
+            {
+                delta = 1;
+                bulge = true;
             }
             let choices = if unit == "nt" { &NT_CHOICES } else { &PAIR_CHOICES };
             let shown = choices
@@ -1094,32 +1011,23 @@ impl RnatwineApp {
             self.adjust_click(delta, bulge);
         }
         if ui
-            .checkbox(&mut self.adjust.centre, "keep the selected pair centred")
+            .checkbox(&mut self.adjust.centre, "keep the selected pair centered")
             .on_hover_text(
-                "The view follows the selected nucleotide and its partner through edits and \
-                 relaxes; rotate and zoom turn about it. A pan (right- or shift-drag) stops \
-                 the following until the next click or edit.",
+                "The view follows the selected pair through edits. Panning releases it \
+                     until the next click or edit.",
             )
             .changed()
         {
             self.adjust.centre_paused = false;
         }
-        ui.checkbox(&mut self.adjust.relax_after, "relax after each edit, from the carried shape")
-            .on_hover_text(
-            "Each relax starts from the shape on screen, so the result can depend on the order of \
-             the edits. Relax on the top bar relaxes the edited design from its drawing.",
+        ui.checkbox(&mut self.adjust.relax_after, "relax after each edit").on_hover_text(
+            "Each relax starts from the shape on screen. Relax in Build relaxes the edited \
+                 design from its drawing.",
         );
         ui.add_enabled_ui(self.adjust.relax_after, |ui| {
             ui.checkbox(&mut self.adjust.quick, "quick relax (fast, approximate)").on_hover_text(
-                "A fast look at each edit: the relax goes straight to the final relax from \
-                     the shape on screen, skipping the start-up stages (domain-bend drive, \
-                     stiffness, rest and axis-bend ramps). It \
-                     can settle where a full relax from the drawing would not go, most often \
-                     after several base pairs are added in one place, and can leave clashes. \
-                     When you are done editing, Relax on the top bar relaxes the edited design \
-                     from its drawing with every stage: use that result as the model. Off runs \
-                     every stage after each edit. When an edit breaks the kept junction state, \
-                     the states are searched and every stage runs.",
+                "A fast, approximate relax after each edit, skipping the start-up stages. \
+                     When you are done editing, use Relax in Build for the final model.",
             );
         });
         if self.adjust.in_flight {
@@ -1134,7 +1042,7 @@ impl RnatwineApp {
             ui.label(RichText::new(l.as_str()).small());
         }
         if let Some(e) = &self.adjust.error {
-            ui.colored_label(ui_hex(palette::RED), e.as_str());
+            ui.colored_label(crate::theme::alert(ui), e.as_str());
         }
         ui.horizontal(|ui| {
             ui.label(format!("{} edit(s) in force", self.adjust.edits));
@@ -1159,10 +1067,63 @@ impl RnatwineApp {
         });
     }
 
+    /// For a pyFuRNAce design: whether its saved copy gets a pyFuRNAce .json, which
+    /// pyFuRNAce writes, and the Python to find pyFuRNAce in when it was not found.
+    fn adjust_json_ui(&mut self, ui: &mut egui::Ui) {
+        let drawn_in_pyfurnace =
+            self.adjust.origin.as_ref().is_some_and(|o| adj::design_json(o).is_ok());
+        if !drawn_in_pyfurnace {
+            return;
+        }
+        let dim = crate::theme::of(ui).text_dim;
+        let missing = match &self.adjust.found {
+            None => {
+                ui.label(RichText::new("looking for pyFuRNAce...").small().color(dim));
+                return;
+            }
+            Some(Ok(_)) => {
+                let note = "The saved design gets its pyFuRNAce .json.";
+                ui.label(RichText::new(note).small().color(dim));
+                return;
+            }
+            Some(Err(e)) => e.clone(),
+        };
+        let note = "pyFuRNAce was not found: the saved design gets no .json.";
+        ui.label(RichText::new(note).small().color(crate::theme::warn(ui)));
+        if self.adjust.python_field.is_empty() {
+            if let Some(p) = &self.prefs.pyfurnace_python {
+                self.adjust.python_field = p.display().to_string();
+            }
+        }
+        ui.collapsing(RichText::new("Where pyFuRNAce is").small(), |ui| {
+            let mut use_python = false;
+            ui.horizontal(|ui| {
+                ui.label("Python");
+                ui.add(
+                    crate::theme::field(egui::TextEdit::singleline(&mut self.adjust.python_field))
+                        .hint_text("found automatically"),
+                )
+                .on_hover_text(format!(
+                    "The Python that has pyFuRNAce. Empty: {}, then conda and PATH. It is used \
+                     by the next editing session.",
+                    adj::PYTHON_ENV
+                ));
+                use_python = ui.button("Use").clicked();
+            });
+            if use_python {
+                let t = self.adjust.python_field.trim();
+                self.prefs.pyfurnace_python = (!t.is_empty()).then(|| PathBuf::from(t));
+                let _ = self.prefs.save();
+                self.adjust_start_search();
+            }
+            ui.label(RichText::new(missing).small().monospace());
+        });
+    }
+
     fn adjust_save_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Save as");
-            ui.text_edit_singleline(&mut self.adjust.save_name);
+            ui.add(crate::theme::field(egui::TextEdit::singleline(&mut self.adjust.save_name)));
         });
         let name = self.adjust.save_name.trim().to_string();
         let target = self.adjust.origin.as_ref().map(|o| adj::save_dir(o, &name));
@@ -1173,7 +1134,7 @@ impl RnatwineApp {
         }
         let just_saved = target.is_some() && target == self.adjust.saved_dir;
         if name_ok && !free && !just_saved {
-            ui.colored_label(ui_hex(palette::AMBER), "that folder exists; pick another name");
+            ui.colored_label(crate::theme::warn(ui), "that folder exists; pick another name");
         } else if just_saved {
             ui.label(RichText::new("saved there; a new name saves another copy").small());
         }
@@ -1188,9 +1149,10 @@ impl RnatwineApp {
         if let Some(m) = &self.adjust.saved {
             ui.label(RichText::new(m.as_str()).small());
         }
+        self.adjust_json_ui(ui);
         ui.separator();
         let stop = ui
-            .button("Stop adjusting")
+            .button("Stop editing")
             .on_hover_text("Reopen the design as it was. Edits not saved are dropped.")
             .clicked();
         if let Some(w) = &self.adjust.work {

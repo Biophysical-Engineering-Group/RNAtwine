@@ -47,6 +47,7 @@ fn tiny_scene() -> Scene {
             formed: false,
             was_closed: true,
             declared_open: false,
+            left_open: false,
         }],
         bkl_units: vec![],
         kl_of: vec![None, None, Some(0), None, None, Some(0), None, None],
@@ -58,6 +59,9 @@ fn tiny_scene() -> Scene {
         bend_unmeasured: vec![false; n],
         displacement_nm: vec![0.1; n],
         displacement_rank: vec![0.5; n],
+        strand_frac: (0..n).map(|i| i as f32 / (n - 1) as f32).collect(),
+        rmsf_nm: Vec::new(),
+        rmsf_undetermined: Vec::new(),
         displacement_spread: 0.0,
         clashes: vec![rnatwine_core::analysis::report::Clash { i: 1, j: 6, d_nm: 0.21 }],
         report_summary: ReportSummary {
@@ -241,13 +245,15 @@ fn hiding_the_relaxed_structure_still_draws_the_built_overlay() {
 }
 
 #[test]
-fn the_strain_colouring_is_captioned_as_truss_strain_not_total() {
-    // per_vertex splits only stretch, bend and the point contact term; it is NOT a partition
-    // of the energy once object terms attach. The caption must say so.
+fn the_strain_caption_gives_the_share_of_the_energy_the_colours_carry() {
+    // Only stretch and bend are assigned to single nucleotides, so the caption gives what
+    // they sum to beside the total.
     let s = tiny_scene();
     let caption = s.strain_caveat();
-    assert!(caption.contains("truss strain"));
-    assert!(caption.contains("NOT a partition"));
+    assert!(caption.starts_with("Stretch and bend energy of each nucleotide"));
+    assert!(
+        caption.contains(&format!("{:.4} of the {:.4} pN nm total", s.strain_sum, s.energy_total))
+    );
     assert!(s.strain_sum < s.energy_total, "fixture should exercise the gap");
 }
 
@@ -263,6 +269,7 @@ fn kl_statistics_never_pool_distinct_failure_modes() {
         formed: false,
         was_closed: true,
         declared_open: false,
+        left_open: false,
     });
     let stats = s.kl_stats();
     let modes: Vec<FailureMode> = stats.by_mode.iter().map(|x| x.0).collect();
@@ -336,5 +343,254 @@ fn a_dimmed_nucleotide_is_still_exactly_as_clickable() {
         assert_eq!(a.id, b.id, "a pick id changed");
         assert!((a.radius - b.radius).abs() < 1e-9, "a radius changed");
         assert_eq!(a.centre, b.centre, "a position changed");
+    }
+}
+
+#[test]
+fn offsets_move_the_relaxed_structure_and_leave_the_built_overlay() {
+    let s = tiny_scene();
+    let opts = ViewOptions { show_built: true, show_clashes: false, ..Default::default() };
+    let off: Vec<Vec3> = (0..s.n_nt).map(|i| [0.0, 0.0, 0.1 * (i as f32 + 1.0)]).collect();
+    let (rest, moved) = (build(&s, &opts), build_displaced(&s, &opts, Some(&off)));
+    assert_eq!(rest.spheres.len(), moved.spheres.len());
+    for (a, b) in rest.spheres.iter().zip(&moved.spheres) {
+        assert!((b.centre[2] - a.centre[2] - off[a.id as usize][2]).abs() < 1e-6);
+    }
+    for (a, b) in rest.cylinders.iter().zip(&moved.cylinders) {
+        let want = if a.id_a == u32::MAX { 0.0 } else { off[a.id_a as usize][2] };
+        assert!((b.a[2] - a.a[2] - want).abs() < 1e-6, "bond end of {}", a.id_a);
+    }
+    assert!(rest.cylinders.iter().any(|c| c.id_a == u32::MAX), "the overlay is drawn");
+}
+
+#[test]
+fn offsets_for_another_structure_are_ignored() {
+    let s = tiny_scene();
+    let opts = ViewOptions::default();
+    let moved = build_displaced(&s, &opts, Some(&[[1.0, 1.0, 1.0]]));
+    let rest = build(&s, &opts);
+    assert!(rest.spheres.iter().zip(&moved.spheres).all(|(a, b)| a.centre == b.centre));
+}
+
+#[test]
+fn picking_follows_the_structure_as_it_is_drawn() {
+    let s = tiny_scene();
+    // Nucleotide 0 drawn 5 nm along x: a ray down onto its rest place finds nothing, and one
+    // onto where it is drawn finds it.
+    let mut off = vec![[0.0; 3]; s.n_nt];
+    off[0] = [5.0, 0.0, 0.0];
+    let down = [0.0, 0.0, -1.0];
+    assert_eq!(pick_cpu(&s, [0.0, 0.0, 9.0], down, 0.05).map(|(i, _)| i), Some(0));
+    assert_eq!(pick_cpu_displaced(&s, Some(&off), [0.0, 0.0, 9.0], down, 0.05), None);
+    let drawn = pick_cpu_displaced(&s, Some(&off), [5.0, 0.0, 9.0], down, 0.05);
+    assert_eq!(drawn.map(|(i, _)| i), Some(0));
+}
+
+#[test]
+fn flexibility_colours_are_neutral_until_computed_and_where_not_determined() {
+    use rnatwine_core::solve::modes::Spread;
+    let mut s = tiny_scene();
+    let neutral = colour::srgb_hex(palette::NEUTRAL);
+    assert!(s.colours(ColourMode::Flexibility, 1.0).iter().all(|c| *c == neutral));
+    let mut undetermined = vec![false; s.n_nt];
+    undetermined[3] = true;
+    let rmsf_nm: Vec<f64> = (0..s.n_nt).map(|i| 0.1 * i as f64).collect();
+    s.set_flexibility(Some(&Spread { rmsf_nm, modes: vec![], undetermined }));
+    let cols = s.colours(ColourMode::Flexibility, 1.0);
+    assert_eq!(cols[3], neutral);
+    assert_eq!(cols[2], colour::flexibility(0.2));
+    assert!(cols[1] != cols[7]);
+    // A spread of another structure is dropped, not drawn.
+    s.set_flexibility(Some(&Spread {
+        rmsf_nm: vec![0.5],
+        modes: vec![],
+        undetermined: vec![false],
+    }));
+    assert!(s.colours(ColourMode::Flexibility, 1.0).iter().all(|c| *c == neutral));
+}
+
+#[test]
+fn the_five_to_three_colouring_tells_the_two_ends_of_a_strand_apart() {
+    let s = tiny_scene();
+    let cols = s.colours(ColourMode::FiveToThree, 1.0);
+    assert_eq!(cols[0], colour::strand_ramp(0.0));
+    assert_eq!(cols[s.n_nt - 1], colour::strand_ramp(1.0));
+    assert!(cols[0] != cols[s.n_nt - 1]);
+}
+
+#[test]
+fn a_twine_is_one_unbroken_tube_per_strand_through_its_crossovers() {
+    let mut s = tiny_scene();
+    // One strand of five (two backbone steps, a crossover, one more) and a loose end.
+    s.bonds.push(Bond { i: 2, j: 3, kind: BondKind::Backbone, kl: None });
+    let data = build_twine(&s, &ViewOptions::default(), None);
+    assert_eq!(data.twines.len(), 4 * 4, "four steps, four segments a step");
+    assert!(data.spheres.is_empty(), "no nucleotide spheres, and nothing selected");
+    let mut along = 0.0;
+    for (k, r) in data.twines.iter().enumerate() {
+        assert_eq!(r.radius, TWINE_RADIUS_NM);
+        if k > 0 {
+            let before = &data.twines[k - 1];
+            assert_eq!((r.a, r.s_a, r.n_a), (before.b, before.s_b, before.n_b), "segment {k}");
+        }
+        let len = length(sub(r.b, r.a));
+        assert!((r.s_b - r.s_a - len).abs() < 1e-5, "arc length runs with the tube");
+        assert!(r.s_a >= along);
+        along = r.s_b;
+        let t = normalize_or(sub(r.b, r.a), [1.0, 0.0, 0.0]);
+        for n in [r.n_a, r.n_b] {
+            assert!((length(n) - 1.0).abs() < 1e-4);
+            assert!(dot(n, t).abs() < 0.35, "the carried normal stays across the tube: {n:?}");
+        }
+    }
+    // It passes through the nucleotides themselves, the crossover's included.
+    for (k, nt) in [(0, 0), (4, 1), (8, 2), (12, 3)] {
+        assert_eq!(data.twines[k].a, s.pos[nt]);
+    }
+    assert_eq!(data.twines[15].b, s.pos[4]);
+}
+
+#[test]
+fn a_twine_keeps_the_base_pairs_and_marks_the_selection() {
+    let s = tiny_scene();
+    let opts = ViewOptions { selected: Some(5), ..Default::default() };
+    let data = build_twine(&s, &opts, None);
+    // The rung and the KL bond are rods between the twines; backbone and crossover are twine.
+    assert_eq!(data.cylinders.len(), 2);
+    assert!(data.cylinders.iter().all(|c| c.radius < 0.25 * TWINE_RADIUS_NM));
+    assert_eq!(data.spheres.len(), 1);
+    assert_eq!((data.spheres[0].id, data.spheres[0].centre), (5, s.pos[5]));
+    let none = build_twine(&s, &ViewOptions { show_rungs: false, show_kl: false, ..opts }, None);
+    assert!(none.cylinders.is_empty());
+}
+
+#[test]
+fn the_gain_darkens_every_colour_drawn_and_moves_nothing() {
+    let s = tiny_scene();
+    for twine in [false, true] {
+        let draw = |gain: f32| {
+            let o = ViewOptions { gain, ..Default::default() };
+            if twine {
+                build_twine(&s, &o, None)
+            } else {
+                build(&s, &o)
+            }
+        };
+        let (full, half) = (draw(1.0), draw(0.5));
+        assert_eq!(full.spheres.len(), half.spheres.len());
+        for (a, b) in full.spheres.iter().zip(&half.spheres) {
+            assert_eq!((a.centre, a.radius, a.id), (b.centre, b.radius, b.id));
+            assert_eq!(b.colour, a.colour.map(|c| c * 0.5));
+        }
+        for (a, b) in full.cylinders.iter().zip(&half.cylinders) {
+            assert_eq!((a.a, a.b), (b.a, b.b));
+            assert_eq!(b.colour_a, a.colour_a.map(|c| c * 0.5));
+        }
+        for (a, b) in full.twines.iter().zip(&half.twines) {
+            assert_eq!((a.a, a.b, a.s_b), (b.a, b.b, b.s_b));
+            assert_eq!(b.colour_b, a.colour_b.map(|c| c * 0.5));
+        }
+    }
+}
+
+#[test]
+fn uniform_twine_is_the_colour_of_twine_and_a_mapped_colour_stays_mapped() {
+    let s = tiny_scene();
+    let jute = colour::srgb_hex(palette::TWINE);
+    let plain = ViewOptions { colour_mode: ColourMode::Uniform, ..Default::default() };
+    let twine = build_twine(&s, &plain, None);
+    assert!(twine.twines.iter().all(|r| r.colour_a == jute && r.colour_b == jute));
+    // The coarse view's uniform colour is its own, and a ramp is the same in both styles.
+    assert!(build(&s, &plain).spheres.iter().all(|x| x.colour != jute));
+    let strain = ViewOptions { colour_mode: ColourMode::Strain, ..Default::default() };
+    let cols = s.colours(ColourMode::Strain, s.strain_cap());
+    assert_eq!(build_twine(&s, &strain, None).twines[0].colour_a, cols[0]); // Another twine is another colour, and each on offer is its own.
+    let sisal = colour::srgb_hex(colour::TWINES[1].1);
+    let other = build_twine(&s, &ViewOptions { twine: sisal, ..plain }, None);
+    assert!(other.twines.iter().all(|r| r.colour_a == sisal));
+    // In an assembly each copy has its own: here nucleotides 0-3 and 4-7.
+    let by_copy = vec![(0, jute), (4, sisal)];
+    let two = build_twine(&s, &ViewOptions { twine_by_copy: by_copy, ..plain }, None);
+    assert_eq!(two.twines.first().map(|r| r.colour_a), Some(jute));
+    assert_eq!(two.twines.last().map(|r| r.colour_b), Some(sisal));
+    let all: std::collections::HashSet<u32> = colour::TWINES.iter().map(|t| t.1).collect();
+    assert_eq!(all.len(), colour::TWINES.len());
+    assert_eq!(colour::TWINES[0].1, palette::TWINE);
+}
+
+#[test]
+fn the_twine_pattern_stays_with_the_strand_when_the_strand_moves() {
+    let mut s = tiny_scene();
+    s.bonds.push(Bond { i: 2, j: 3, kind: BondKind::Backbone, kl: None });
+    let rest = build_twine(&s, &ViewOptions::default(), None);
+    // The strand's first nucleotide swings out; its last step is too far along to move.
+    let mut offsets = vec![[0.0; 3]; s.n_nt];
+    offsets[0] = [-0.1, 0.25, 0.2];
+    let moved = build_twine(&s, &ViewOptions::default(), Some(&offsets));
+    assert_ne!(moved.twines[0].a, rest.twines[0].a);
+    assert!(moved.twines[1].n_a != rest.twines[1].n_a, "the frame turns with the strand");
+    for (k, (m, r)) in moved.twines.iter().zip(&rest.twines).enumerate() {
+        // Where along the strand each sample is does not change: the pattern cannot slide.
+        assert_eq!((m.s_a, m.s_b), (r.s_a, r.s_b), "segment {k}");
+        let t = normalize_or(sub(m.b, m.a), [1.0, 0.0, 0.0]);
+        for n in [m.n_a, m.n_b] {
+            assert!((length(n) - 1.0).abs() < 1e-4);
+            assert!(dot(n, t).abs() < 0.35, "segment {k}: {n:?} is not across the tube");
+        }
+    }
+    // Past the reach of the moved nucleotide nothing changes at all: a frame carried along
+    // the drawn path, or arc length measured along it, would have changed here too.
+    for k in 12..16 {
+        let (m, r) = (&moved.twines[k], &rest.twines[k]);
+        assert_eq!((m.a, m.b, m.n_a, m.n_b), (r.a, r.b, r.n_a, r.n_b), "segment {k}");
+    }
+    // Moving the whole strand moves no pattern.
+    let shift = vec![[0.3, -0.2, 0.1]; s.n_nt];
+    let carried = build_twine(&s, &ViewOptions::default(), Some(&shift));
+    for (m, r) in carried.twines.iter().zip(&rest.twines) {
+        assert_eq!((m.s_a, m.s_b), (r.s_a, r.s_b));
+        assert!(length(sub(m.n_a, r.n_a)) < 1e-5 && length(sub(m.n_b, r.n_b)) < 1e-5);
+    }
+}
+
+#[test]
+fn the_twine_model_is_in_angstrom_in_the_frame_the_design_was_read_in() {
+    use crate::twine_mesh;
+    let mut s = tiny_scene();
+    s.bonds.push(Bond { i: 2, j: 3, kind: BondKind::Backbone, kl: None });
+    // The viewing frame here: the design's own, moved 3 nm along x and turned a quarter turn
+    // about z, so `y = axes * (x - centre)`.
+    s.frame.centre = [3.0, 0.0, 0.0];
+    s.frame.axes = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let home = |p: Vec3| [(3.0 - p[1]) * 10.0, p[0] * 10.0, p[2] * 10.0];
+    let path = std::env::temp_dir().join(format!("rnatwine_twine_{}.glb", std::process::id()));
+    let opts = ViewOptions::default();
+    let (vertices, triangles) = twine_mesh::export(&path, &s, &opts, true).expect("written");
+    let size = std::fs::metadata(&path).expect("the file").len();
+    let _ = std::fs::remove_file(&path);
+    let (twine, pairs) = twine_mesh::build(&s, &opts, true);
+    assert_eq!(vertices, twine.vertices() + pairs.vertices());
+    assert_eq!(triangles, twine.triangles() + pairs.triangles());
+    // Three arrays of three floats a vertex and three indices a triangle, and the text.
+    assert!(size as usize > vertices * 36 + triangles * 12);
+    // The base pair is a rod; the kissing loop that has not formed is not drawn as one.
+    assert_eq!(pairs.vertices(), 2 * 8 + 2);
+    let (light, _) = twine_mesh::build(&s, &opts, false);
+    assert!(light.triangles() * 3 < twine.triangles(), "smooth plies are the lighter file");
+    // Every nucleotide of the strand lies inside the twine, where the design has it.
+    let bounds = |m: &twine_mesh::Mesh| m.bounds();
+    let (lo, hi) = bounds(&twine);
+    for nt in 0..5 {
+        let p = home(s.pos[nt]);
+        for k in 0..3 {
+            assert!(p[k] > lo[k] - 0.1 && p[k] < hi[k] + 0.1, "nt {nt} axis {k}: {p:?}");
+        }
+    }
+    // And the twine reaches no farther than its own thickness past the strand's ends.
+    let reach = 10.0 * (TWINE_RADIUS_NM + 0.05);
+    let ends: Vec<Vec3> = (0..5).map(|nt| home(s.pos[nt])).collect();
+    for k in 0..3 {
+        let (a, b) = ends.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+        assert!(lo[k] > a - reach - 6.0 && hi[k] < b + reach + 6.0, "axis {k}: {lo:?} {hi:?}");
     }
 }

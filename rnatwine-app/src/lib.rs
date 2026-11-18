@@ -13,16 +13,22 @@
 /// resolve a `wgpu` version distinct from the one `egui-wgpu` is compiled against.
 pub use eframe::wgpu;
 
+pub mod about;
 pub mod app;
 pub mod assemble;
 pub mod atomistic;
 pub mod build_draw;
 pub mod drawstate;
+pub mod estimate;
+pub mod handles;
 pub mod import_ui;
 pub mod offscreen;
 pub mod prefs;
 pub mod raster;
 pub mod render;
+pub mod theme;
+pub mod twine_mesh;
+pub mod twine_ui;
 
 // The headless pipeline, re-exported so `rnatwine_app::<module>` paths keep
 // resolving. These are the SAME modules `rnatwine-cli` uses; there is one

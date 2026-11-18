@@ -113,6 +113,47 @@ pub fn read_setup(p: &Path) -> Result<Config> {
     Config::load(p).with_context(|| format!("reading setup {}", p.display()))
 }
 
+/// What a setup builds, in a few words, and how many of its settings are not the adopted
+/// ones: the line under a saved setup's name.
+#[must_use]
+pub fn describe(cfg: &Config) -> (String, usize) {
+    let what = match &cfg.assembly {
+        None => "single tile".to_string(),
+        Some(a) => match &a.lattice {
+            Some(l) => format!(
+                "{} of {} x {} tiles{}",
+                if l.closed { "tube" } else { "sheet" },
+                l.rows,
+                l.length,
+                if l.seam == 0 { String::new() } else { format!(", seam offset {}", l.seam) }
+            ),
+            None => {
+                // A ring joins as many pairs of copies as it has copies, a chain one fewer;
+                // a pair may be joined through more than one loop.
+                let (n, j) = (a.copies, a.joins.len());
+                let pairs: std::collections::BTreeSet<(usize, usize)> = a
+                    .joins
+                    .iter()
+                    .map(|x| (x.a.copy.min(x.b.copy), x.a.copy.max(x.b.copy)))
+                    .filter(|(lo, hi)| lo != hi)
+                    .collect();
+                let mut s = match (n, pairs.len()) {
+                    (1, _) => "single tile".to_string(),
+                    (2, 1) => format!("dimer, {j} join(s)"),
+                    (_, p) if p == n => format!("ring of {n}, {j} joins"),
+                    (_, p) if p + 1 == n => format!("chain of {n}, {j} joins"),
+                    _ => format!("{n} copies, {j} join(s)"),
+                };
+                if !a.pivots.is_empty() {
+                    s.push_str(&format!(", {} junction(s) in the other state", a.pivots.len()));
+                }
+                s
+            }
+        },
+    };
+    (what, crate::knobs::diff_from_adopted(&cfg.flags).len())
+}
+
 #[cfg(test)]
 #[path = "tests/setups.rs"]
 mod tests;

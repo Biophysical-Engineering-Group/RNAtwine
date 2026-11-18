@@ -2036,3 +2036,57 @@ fn the_seed_levels_nest_and_unknown_counts_are_refused() {
         set_start_settings(StartSettings { seeds: Some(7), ..StartSettings::default() }).is_err()
     );
 }
+
+#[test]
+fn flexibility_keeps_the_positive_modes_of_the_spread_and_leaves_the_model_alone() {
+    let fx = rnatwine_fixture::labelled("session-flexibility", "closed");
+    let files = DesignFiles::discover(&fx.dat).expect("fixture discovers");
+    let s = solve_blocking(&files, &Flags::adopted(), None, None, None)
+        .expect("solves")
+        .expect("a result");
+    let n = s.pos.len();
+    let f = flexibility(s.case.model.clone(), &s.pos).expect("flexibility");
+    assert_eq!(f.spread.rmsf_nm.len(), n);
+    assert_eq!(f.modes.len(), f.spread.modes.iter().filter(|(_, how)| *how == '+').count());
+    assert!(!f.modes.is_empty(), "a relaxed design has soft modes");
+    assert!(f.modes.iter().all(|m| m.lambda > 0.0 && m.vector.len() == 3 * n));
+    assert!(f.modes.windows(2).all(|w| w[0].lambda <= w[1].lambda), "softest first");
+    // The same model again gives the same spread: the first call changed nothing in it.
+    let again = flexibility(s.case.model.clone(), &s.pos).expect("flexibility");
+    assert_eq!(again.spread, f.spread);
+}
+
+#[test]
+fn a_loop_left_open_is_its_own_population_and_draws_no_marker_bond() {
+    use crate::scene::{BondKind, FailureMode};
+    use rnatwine_core::model::loop_roles::{Role, Roles};
+    let fx = rnatwine_fixture::labelled("session-left-open", "open");
+    let mut f = DesignFiles::discover(&fx.dat).expect("discover");
+    let key = crate::session::loop_roles(&f).expect("roles")[0].key.clone();
+    let scene_as = |f: &mut DesignFiles, role: Role| {
+        let mut given = Roles::new();
+        given.insert(key.clone(), role);
+        f.roles = Some(given);
+        crate::loader::load_built_files(f, &Flags::adopted(), None).expect("the drawing").scene
+    };
+    let marker = |s: &crate::scene::Scene| {
+        s.bonds.iter().filter(|b| b.kl.is_some() && b.kind != BondKind::Rung).count()
+    };
+
+    // Left open: no restraint, so no gap or twist to judge and nothing drawn across the gap.
+    let open = scene_as(&mut f, Role::Open);
+    let u = &open.kl_units[0];
+    assert!(u.left_open);
+    assert_eq!(u.failure_mode(), FailureMode::LeftOpen);
+    assert!(u.describe().contains("left open"), "{}", u.describe());
+    assert_eq!(marker(&open), 0, "a loop left open is not a failed closure");
+    let modes: Vec<FailureMode> = open.kl_stats().by_mode.iter().map(|m| m.0).collect();
+    assert_eq!(modes, [FailureMode::LeftOpen]);
+
+    // The same loop asked to close is judged, and its open gap is marked.
+    let close = scene_as(&mut f, Role::Close);
+    let u = &close.kl_units[0];
+    assert!(!u.left_open);
+    assert_ne!(u.failure_mode(), FailureMode::LeftOpen);
+    assert!(marker(&close) > 0, "a closing loop drawn open is spanned by a marker");
+}

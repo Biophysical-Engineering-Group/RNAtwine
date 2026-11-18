@@ -50,7 +50,7 @@ sites = ["1", "8"]
 hand. A strip names at least two sites, and a strip together with `[[assembly.join]]` is
 refused. A saved config writes the join list out, and the app's Strip topology reads it back.
 
-In the app the same block is edited in the Assemble tab (Tile / copies, Tube / sheet). It can
+In the app the same block is edited in the Build step (Tile / copies, Tube / sheet). It can
 be saved per design as `<design>.setups/<name>.toml` ([app.md](app.md)).
 
 **What one copy carries of its own.** A `[[assembly.copy]]` table names a copy and what it
@@ -904,7 +904,7 @@ runs had the free copy's solve off, and the staged run shared the machine with o
 that gave the lowest energy and fewest clashes where the alternatives were compared.
 
 **The score.** A relaxed lattice is scored on its interior (`analysis::lattice_score`, printed
-by `relax` and `export-pdb`, shown in the app's Results tab). Interior means tiles one from
+by `relax` and `export-pdb`, shown in the app's Inspect step). Interior means tiles one from
 each row end (two when a row is at least eight tiles long) and, for a sheet, one row from each
 edge. The score reports:
 

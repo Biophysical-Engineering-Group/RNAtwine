@@ -3019,6 +3019,7 @@ dependencies = [
  "pollster 1.0.1",
  "rfd",
  "rnatwine-core",
+ "rnatwine-fixture",
  "rnatwine-pdb",
  "rnatwine-run",
  "serde_json",

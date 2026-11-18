@@ -55,6 +55,8 @@ path = "src/main.rs"
 
 [dev-dependencies]
 serde_json.workspace = true
+# A small synthetic design for the shell's tests to open and relax.
+rnatwine-fixture = { path = "../rnatwine-fixture" }
 # Shader validation without a GPU: naga is the same front end wgpu uses, so
 # parsing + validating + translating to MSL exercises the real compile path.
 # Version must track wgpu 30's own naga, or it validates a different WGSL dialect

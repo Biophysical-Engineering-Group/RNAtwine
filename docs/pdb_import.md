@@ -205,7 +205,7 @@ loops, the configuration drawn off register (24 of 27 loops, 3 extra) imports ex
 
 ## In the app
 
-**Import structure...** on the Designs tab runs the same import on a worker thread
+**Import structure...** on the Open step runs the same import on a worker thread
 (`import::ImportHandle`) and shows its report to accept or decline before the design opens.
 The report gives the patches first, then the strand gaps and notes, the dot-bracket
 (editable), the kissing loops and the locked regions with a keep box each, and the quality
@@ -214,7 +214,7 @@ table. A declined loop is cleared from the dot-bracket, and a declined lock is p
 `rnatwine import --dot-bracket ... --unlock ...` would. **Open design** opens the folder
 written, and is offered only once the choices shown are the ones written. **Write pyFuRNAce
 .json** beside it, offered on the same terms, writes the design's pyFuRNAce blueprint
-(below). So does the same button on the Results tab while an imported design is open, with or
+(below). So does the same button on the Export step while an imported design is open, with or
 without a relax.
 
 ## pyFuRNAce blueprint (`rnatwine-run/src/blueprint.rs`, `python/pyfurnace_blueprint.py`, `python/pyfurnace_rows.py`)

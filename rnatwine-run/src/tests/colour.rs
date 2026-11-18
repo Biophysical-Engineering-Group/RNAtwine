@@ -77,3 +77,67 @@ fn percentile_ranks_handle_the_empty_and_singleton_cases() {
     let (r, s) = percentile_ranks(&[3.0]);
     assert_eq!((r.as_slice(), s), ([0.0f32].as_slice(), 0.0));
 }
+
+fn luminance(c: Rgb) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+#[test]
+fn the_strand_ramp_lightens_all_the_way_from_the_five_prime_end() {
+    // Direction must read without the hue: a colour-blind reader has only the lightness.
+    let l: Vec<f32> = (0..=20).map(|k| luminance(strand_ramp(k as f32 / 20.0))).collect();
+    assert!(l.windows(2).all(|w| w[1] > w[0]), "{l:?}");
+    assert_eq!(strand_ramp(-1.0), strand_ramp(0.0));
+    assert_eq!(strand_ramp(2.0), strand_ramp(1.0));
+}
+
+#[test]
+fn the_flexibility_ramp_is_linear_to_its_cap_and_flat_beyond_it() {
+    let near = |a: Rgb, b: Rgb| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+    assert!(near(flexibility(0.0), srgb_hex(0x1f_6f_8b)));
+    assert!(near(flexibility(FLEX_CAP_NM), srgb_hex(0xe0_1b_00)));
+    assert_eq!(flexibility(3.0 * FLEX_CAP_NM), flexibility(FLEX_CAP_NM));
+    // No gamma: a third of the cap is the second stop itself.
+    assert!(near(flexibility(FLEX_CAP_NM / 3.0), srgb_hex(0xd6_c9_8f)));
+}
+
+#[test]
+fn copies_joined_to_each_other_never_share_a_twine() {
+    let used = |c: &[usize]| c.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let clash = |c: &[usize], joined: &[(usize, usize)]| joined.iter().any(|&(a, b)| c[a] == c[b]);
+    for copies in 2..=12 {
+        let chain: Vec<(usize, usize)> = (0..copies - 1).map(|k| (k, k + 1)).collect();
+        let mut ring = chain.clone();
+        ring.push((copies - 1, 0));
+        for first in 0..TWINES.len() {
+            let c = twine_of_copies(first, copies, &chain);
+            assert!(!clash(&c, &chain), "chain of {copies}: {c:?}");
+            assert_eq!((c[0], used(&c)), (first, 2), "a chain alternates two, from the first");
+            if copies > 2 {
+                let r = twine_of_copies(first, copies, &ring);
+                assert!(!clash(&r, &ring), "ring of {copies}: {r:?}");
+                // An even ring alternates two; an odd one needs the third, once.
+                assert_eq!(used(&r), if copies % 2 == 1 { 3 } else { 2 }, "ring of {copies}");
+                let third = (first + 2) % TWINES.len();
+                assert_eq!(r.iter().filter(|&&x| x == third).count(), copies % 2);
+            }
+        }
+    }
+    // A tree grown a copy at a time, each joined to one before it: two twines.
+    let tree = [(0, 1), (0, 2), (1, 3), (1, 4), (2, 5), (5, 6)];
+    let c = twine_of_copies(0, 7, &tree);
+    assert!(!clash(&c, &tree) && used(&c) == 2, "{c:?}");
+    // A lattice of three rows of four, each tile joined to two of the next row.
+    let rows: Vec<(usize, usize)> = (0..2)
+        .flat_map(|r| {
+            (0..4).flat_map(move |t| {
+                [(r * 4 + t, (r + 1) * 4 + t), (r * 4 + t, (r + 1) * 4 + (t + 1) % 4)]
+            })
+        })
+        .collect();
+    let c = twine_of_copies(1, 12, &rows);
+    assert!(!clash(&c, &rows), "{c:?}");
+    // Nothing joined: every copy the first twine. No copies: nothing.
+    assert_eq!(twine_of_copies(2, 3, &[]), [2, 2, 2]);
+    assert!(twine_of_copies(0, 0, &[]).is_empty());
+}

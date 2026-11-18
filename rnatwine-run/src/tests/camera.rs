@@ -361,3 +361,72 @@ fn glide_closes_the_gap_smoothly_then_lands_and_keeps_the_orientation() {
     assert_eq!(cam.target, to);
     assert_eq!((cam.rotation, cam.distance), (rot, dist));
 }
+
+#[test]
+fn a_framing_fits_a_view_narrower_than_it_is_high_as_well() {
+    let b = Bounds::of(&[[-8.0, -3.0, -1.0], [8.0, 3.0, 1.0]]);
+    let cam = Camera::framing(&b, 42_f32.to_radians());
+    let r = b.radius();
+    // The left and right ends of the bounding sphere, for views of three shapes: each lands
+    // inside the viewport, and by the same margin in the narrow views as the square one.
+    let edge = |aspect: f32| {
+        let q = cam.view_projection(aspect, r).project_point([r, 0.0, 0.0]).expect("in front");
+        q[0].abs()
+    };
+    let square = edge(1.0);
+    assert!(square < 0.85, "the sphere fits a square view with its margin: {square}");
+    for aspect in [0.9_f32, 0.6, 0.4] {
+        assert!((edge(aspect) - square).abs() < 1e-4, "aspect {aspect}: {}", edge(aspect));
+    }
+    // A wide view keeps the vertical field it always had.
+    assert_eq!(cam.fov_for(2.5), cam.fov_y);
+    assert!(edge(2.5) < square);
+    // Picking agrees with the drawing: the ray through the right edge passes the point drawn there.
+    let (o, d) = cam.ray(square, 0.0, 0.6);
+    let (miss, _) = ray_point_distance(o, d, [r, 0.0, 0.0]).expect("ahead");
+    assert!(miss < 1e-3 * r, "the ray misses the point drawn there by {miss}");
+}
+
+#[test]
+fn a_pan_tracks_the_drag_and_cannot_carry_the_design_out_of_reach() {
+    let b = Bounds::of(&[[-8.0, -3.0, -1.0], [8.0, 3.0, 1.0]]);
+    let home = Camera::framing(&b, 42_f32.to_radians());
+    // A drag of a tenth of the view's height moves the target a tenth of the height of the
+    // world seen at it: the point under the pointer stays under it.
+    let mut cam = home.clone();
+    cam.pan(0.1, 0.0);
+    let seen = 2.0 * cam.distance * (cam.fov_y * 0.5).tan();
+    assert!((length(sub(cam.target, home.target)) - 0.1 * seen).abs() < 1e-4);
+    let q = cam.view_projection(1.0, b.radius()).project_point(home.target).expect("in front");
+    assert!(
+        (q[0] - 0.2).abs() < 1e-4 && q[1].abs() < 1e-5,
+        "a tenth of the height is 0.2 in NDC: {q:?}"
+    );
+
+    // A drag of hundreds of view heights (a delta given in points, say) stops at the reach,
+    // and the way back is one drag, not a reset.
+    for _ in 0..5 {
+        cam.pan(400.0, -250.0);
+    }
+    let off = length(sub(cam.target, home.target));
+    assert!((off - PAN_REACH * home.distance).abs() < 1e-3 * home.distance, "{off}");
+    assert!(cam.target.iter().all(|v| v.is_finite()));
+    assert_eq!((cam.distance, cam.rotation), (home.distance, home.rotation));
+}
+
+#[test]
+fn a_point_nearer_the_eye_projects_to_a_smaller_depth_however_the_view_is_turned() {
+    // What is drawn over the view (the loop handles) is ordered by this depth.
+    let bounds = Bounds { min: [-10.0, -6.0, -3.0], max: [10.0, 6.0, 3.0] };
+    let mut cam = Camera::framing(&bounds, 42_f32.to_radians());
+    for turn in [(0.0, 0.0), (0.44, 0.06), (-0.3, 0.2), (0.9, -0.15)] {
+        cam.orbit(turn.0, turn.1);
+        let (_, _, forward) = cam.basis();
+        let vp = cam.view_projection(1.5, bounds.radius());
+        let along = |d: f32| [forward[0] * d, forward[1] * d, forward[2] * d];
+        let near = vp.project_point(along(-4.0)).expect("in front of the eye");
+        let far = vp.project_point(along(4.0)).expect("in front of the eye");
+        assert!(near[2] < far[2], "turn {turn:?}: near {} far {}", near[2], far[2]);
+        assert!((0.0..=1.0).contains(&near[2]) && (0.0..=1.0).contains(&far[2]));
+    }
+}
